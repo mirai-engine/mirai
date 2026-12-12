@@ -23,7 +23,7 @@ import "mirai:std/jobs"
 // A piece the simulation needs where nothing shown collides is taken in the
 // call that made it.
 
-Work_Kind :: enum u8 {None,Build,Page}
+Work_Kind :: enum u8 {None,Build,Page,Ground}
 
 Work_Slot :: struct {
     counter:jobs.Counter,
@@ -33,6 +33,9 @@ Work_Slot :: struct {
     waits:bool,       // Build: the next call waits for it: a collider an edit changes in a world that plays
     reads:bool,       // its job reads the source: what writes the source waits for it
     background:bool,  // its job runs as a background job (work_slot counts those of builds)
+    ground:bool,      // kept for what the terrains collide with (Ground): a build or a page never takes it
+    due:u32,          // Ground: the call that takes it, waiting for it (Terrain_Resident.pass); until then it reads ahead
+    asked:u32,        // Ground: the last call that asked for it: one no call asks for is let go once it ended
     system:^jobs.Job_System, // that runs its job; nil: it ran where it was made
     phase:core.Phase, // of the call that made it
     epoch:u32,        // of the data then
@@ -44,7 +47,7 @@ Work_Slot :: struct {
     key:Chunk_Key,
     limits:host.Assets_Limits, // Build: of the assets its mesh goes to
     ok:bool,
-    mesh:Chunk_Mesh,  // Build
+    mesh:Chunk_Mesh,  // Build, Ground
     border:Piece_Border, // Build of a node: its border as it was asked for
     join:Chunk_Join,     // Build: what it reads of the joins of its terrain, its cuts in cuts
     cuts:[dynamic]Join_Cut,
@@ -114,7 +117,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
     workers:=jobs.worker_count(job_system)
     data.jobs=workers>1?job_system:nil
     if len(data.work)>0 {return true}
-    count:=clamp(2*workers,WORK_SLOTS_MIN,WORK_SLOTS_MAX)
+    count:=clamp(2*workers,WORK_SLOTS_MIN,WORK_SLOTS_MAX)+GROUND_SLOTS
     block,error:=make([]Work_Slot,count,allocator)
     if error!=nil {return false}
     slots,no_slots:=make([]^Work_Slot,count,allocator)
@@ -122,6 +125,7 @@ work_ready :: proc(data:^Terrain_Data,job_system:^jobs.Job_System,allocator:runt
     for &slot,at in block {
         chunk_mesh_init(&slot.mesh,allocator);slot.allocator=allocator
         for i in 0..<4 {slot.border.sides[i]=make([dynamic]u8,allocator);slot.border.corners[i]=make([dynamic]u8,allocator)}
+        slot.ground=at>=count-GROUND_SLOTS
         slots[at]=&slot
     }
     data.work=slots
@@ -165,9 +169,13 @@ work_busy :: proc(data:^Terrain_Data,source:^Source) -> bool {
 // them free. Without one it neither reads nor builds in this call.
 @(private)
 work_room :: proc "contextless" (data:^Terrain_Data) -> bool {
-    used:=0
-    for slot in data.work {if slot.kind!=.None && !slot.urgent {used+=1}}
-    return 2*used<len(data.work)
+    used,all:=0,0
+    for slot in data.work {
+        if slot.ground {continue}
+        all+=1
+        if slot.kind!=.None && !slot.urgent {used+=1}
+    }
+    return 2*used<all
 }
 
 // A free slot; urgent may take any, the others leave half of them free. One
@@ -175,14 +183,28 @@ work_room :: proc "contextless" (data:^Terrain_Data) -> bool {
 // workers WORK_BACKGROUND_SHARE gives run or wait to run.
 @(private)
 work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
-    used,running:=0,0
+    used,running,all:=0,0,0
     for slot in data.work {
+        if slot.ground {continue}
+        all+=1
         if slot.kind!=.None && !slot.urgent {used+=1}
         if slot.kind==.Build && slot.background && jobs.pending(&slot.counter) {running+=1}
     }
-    if !urgent && 2*used>=len(data.work) {return nil}
+    if !urgent && 2*used>=all {return nil}
     if background && data.jobs!=nil && running>=max(jobs.worker_count(data.jobs)/WORK_BACKGROUND_SHARE,1) {return nil}
-    for slot in data.work {if slot.kind==.None {return slot}}
+    for slot in data.work {if slot.kind==.None && !slot.ground {return slot}}
+    return nil
+}
+
+// Slots kept for what the terrains collide with: a fixed call reads the
+// ground of this many chunks at a time, takes them and goes on, whatever
+// the builds and pages that hold the others.
+GROUND_SLOTS :: 8
+
+// A free slot of those, or none.
+@(private)
+ground_slot :: proc "contextless" (data:^Terrain_Data) -> ^Work_Slot {
+    for slot in data.work {if slot.ground && slot.kind==.None {return slot}}
     return nil
 }
 
@@ -198,7 +220,7 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     slot.timing.asked=time.tick_now()
     if data.jobs==nil {work_run(slot,jobs.OWNER);return}
     // A patient slot is taken once it ended; the others are waited for by the next call of their phase.
-    frame:=work_frame(slot.urgent,slot.waits)
+    frame:=work_frame(slot.urgent,slot.waits) || slot.kind==.Ground
     slot.background=!frame
     jobs.run(data.jobs,jobs.OWNER,.Frame if frame else .Background,work_run,slot,&slot.counter)
 }
@@ -220,17 +242,36 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     slot.waits=waits && key.collision
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
     slot.patient=piece_levels(&entry.source,&entry.quad,index) && !urgent && !slot.waits
+    work_join(data,slot,join,key.join,edges)
+    work_start(data,slot)
+    return true
+}
+
+// What the job of a slot reads of the joins of its terrain: none without a key of them.
+@(private)
+work_join :: proc(data:^Terrain_Data,slot:^Work_Slot,join:^Terrain_Join,key:u64,edges:[4]Edge_Read) {
     slot.join={}
     clear(&slot.cuts)
-    if join!=nil && key.join!=0 {
+    if join!=nil && key!=0 {
         if join.ground!={} {
             if ground:=data_find(data,join.ground);ground!=nil && ground.source.kind==.Heightfield {slot.join={ground=&ground.source,offset=join.offset,lift=join.lift}}
         } else {append(&slot.cuts,..join.cuts[:])}
     }
     slot.join.cuts=slot.cuts[:]
     slot.join.edges=edges
+}
+
+// The reading of what chunk index of a Heightfield collides with
+// (chunk_ground_build), in a slot kept for it: grounds_update takes it in
+// the call that needs it.
+@(private)
+work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,phase:core.Phase,join:^Terrain_Join,edges:[4]Edge_Read) {
+    slot.owner=owner
+    slot.kind,slot.urgent,slot.patient,slot.waits,slot.reads,slot.phase,slot.epoch=.Ground,false,false,false,true,phase,data.epoch
+    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_version(entry,index),Chunk_Key{join=key},false
+    slot.due,slot.asked=0,0
+    work_join(data,slot,join,key,edges)
     work_start(data,slot)
-    return true
 }
 
 // The reading of page index of a grid of a source from its block. False
@@ -290,6 +331,10 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
             chunk_render_prepare(&slot.mesh,slot.limits)
             base.profile_end(zone)
         }
+    case .Ground:
+        zone:=work_zone(slot.system,worker,"terrain ground build")
+        slot.ok=chunk_ground_build(slot.source,chunk_coord(slot.source,slot.index),&slot.mesh,slot.join)
+        base.profile_end(zone)
     case .Page:
         zone:=work_zone(slot.system,worker,"terrain page")
         defer base.profile_end(zone)
@@ -323,7 +368,7 @@ work_release :: proc(slot:^Work_Slot) {
 // it, after waiting for its job if it has not ended.
 @(private)
 work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
-    if slot.kind==.None || slot.phase!=phase && !slot.urgent {return false}
+    if slot.kind==.None || slot.kind==.Ground || slot.phase!=phase && !slot.urgent {return false}
     // A piece shown in its levels is taken once it ended, and its levels are
     // a job of their own that reads no source: an edit does not wait for them.
     for {

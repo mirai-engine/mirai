@@ -368,7 +368,7 @@ terrain_test_write :: proc(t:^testing.T,assets:^host.Assets,path:string,source:^
 }
 
 terrain_test_tables :: proc(w:^Terrain_Test_World) -> Chunk_Tables {
-    return {core.commands_of(test_world_ref(&w.w)),&w.chunks,core.read(&w.transforms),core.read(&w.parents),core.read(&w.ids),&w.colliders,&w.statics,&w.looks}
+    return {core.commands_of(test_world_ref(&w.w)),&w.chunks,core.read(&w.transforms),core.read(&w.parents),core.read(&w.ids),&w.colliders,&w.statics,&w.looks,&w.grounds,&w.collider_fields}
 }
 
 // A dig in the world edits the terrain it touches, in the space of its source;
@@ -438,20 +438,46 @@ a_brush_reads_the_scale_of_its_terrain_across_and_up :: proc(t:^testing.T) {
 terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
     // A tick, and those that take what its jobs built: a rebuilt chunk shows in the tick after it changed,
     // and what no simulation source needs at once comes from jobs over the ticks after.
+    // What collides takes every sample a chunk a tick (collision.odin): those ticks too.
     terrain_test_tick(w,resident,app,time,view,settings,locals)
-    for _ in 0..<8 {
+    for k in 0..<8+512 {
+        reading:=!grounds_settled(w,resident)
         idle:=!work_busy(&w.data,nil) && !resident.cut
         for &source in resident.sources {
             if len(source.pending)>0 {idle=false}
             for chunk in source.chunks {if chunk.resident && !chunk.shown {idle=false}}
         }
-        if idle {break}
+        if !reading && (idle || k>=8) {break}
         terrain_test_tick(w,resident,app,{},view,settings,locals)
     }
 }
 
+// Whether what the Heightfields collide with is all it will be where
+// nothing moves: no job reads ground, and of a source that holds its samples
+// every chunk that collides has them all.
+grounds_settled :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident) -> bool {
+    for slot in w.data.work {if slot.kind==.Ground {return false}}
+    for &source in resident.sources {
+        entry:=data_find(&w.data,source.id)
+        owner:=resident_owner_find(resident,source.owner,source.id)
+        if entry==nil || owner==nil || entry.source.kind!=.Heightfield || !source_samples_held(&entry.source) || len(source.grounds)!=len(owner.nodes) {continue}
+        for ground,i in source.grounds[:owner.quad.first[1]] {
+            if node:=owner.nodes[i];node.cut && node.collide && (!ground.exact || ground.revision!=data_version(entry,i)) {return false}
+        }
+    }
+    return true
+}
+
 // The depth of the piece of a terrain a hit is on: 0 a chunk, above that a node; -1 none.
 piece_depth :: proc(w:^Terrain_Test_World,hit:phys.Hit) -> int {
+    // Of a Heightfield, the node its collider covers (collision.odin).
+    if ground,is_ground:=core.get(&w.grounds,hit.entity);is_ground {
+        terrain,_:=core.get(&w.terrains,ground.owner)
+        entry:=data_find(&w.data,terrain.source)
+        if entry==nil {return -1}
+        q:=quad_of(&entry.source)
+        return quad_depth(&q,int(ground.node))
+    }
     piece,is_piece:=core.get(&w.chunks,hit.entity)
     return is_piece?int(piece.depth):-1
 }
@@ -470,7 +496,7 @@ terrain_test_physics :: proc(w:^Terrain_Test_World,app:^host.App,time:core.Time=
     if m:=&w.collision_meshes;m.js!=nil && jobs.pending(&m.counter) {jobs.wait(m.js,jobs.OWNER,&m.counter)}
     phys.physics_step(&w.state,core.ref(&w.settings),&w.requests,&w.events,&w.collision_meshes,app,time,
         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),&w.moves,&w.joints,
-        core.read(&w.statics),core.read(&w.parents),core.read(&w.names),&w.transforms,&w.bodies,core.read(&w.replicas),&w.character_states,&w.joint_states,{},nil,{},{},nil,nil,&w.problems,{},{},{},{},{},{},{},{},{},{},nil)
+        core.read(&w.statics),core.read(&w.parents),core.read(&w.names),&w.transforms,&w.bodies,core.read(&w.replicas),&w.character_states,&w.joint_states,{},nil,{},{},nil,nil,&w.problems,{},{},{},{},{},{},{},{},{},{},nil,core.read(&w.collider_fields))
 }
 
 @(test)
@@ -577,7 +603,7 @@ play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^test
         if !testing.expect(t,len(play.sources)==1 && len(play.sources[0].chunks)==len(edited)) {return}
         for chunk,i in play.sources[0].chunks {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
         hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
-        testing.expect(t,ok && core.has(&played.chunks,hit.entity),"the pieces Play shows collide")
+        testing.expect(t,ok && (kind==.Heightfield?piece_depth(played,hit)==0:core.has(&played.chunks,hit.entity)),"the pieces Play shows collide")
         // A dig in Play: pieces of its own, the edited World as it was.
         brush:=kind==.Heightfield?Brush{kind=.Raise,center=point,radius=1,amount=1}:Brush{kind=.Carve,center=point,radius=2,amount=1}
         dig(&played.terrain_requests,brush,owner)
@@ -643,8 +669,8 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     changed:=0
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
-    // The edited one, at once without its levels for its collider, then with them.
-    testing.expect_value(t,resident.stats.built,u64(18))
+    // The edited one, once with its levels: what it collides with is read apart, in the tick of the edit.
+    testing.expect_value(t,resident.stats.built,u64(17))
     hit,hit_ok:=phys.raycast({&w.state},{4,20,14},{0,-1,0})
     testing.expect(t,hit_ok && abs(hit.point.y-5)<1e-4)
     disk:Source;defer source_destroy(&disk)

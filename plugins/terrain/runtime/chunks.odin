@@ -117,8 +117,9 @@ chunk_region :: proc "contextless" (s:^Source,coord:[3]i32) -> (low,high:[3]int,
     return low,high,true
 }
 
-// lod: the level of the chunk and of what it shares. The collider keeps
-// every sample, whatever the level shown. The chunk is in its own space
+// lod: the level of the chunk and of what it shares. collision: of a Volume,
+// which collides with the triangles it shows; what a Heightfield collides
+// with is read apart (chunk_ground_build). The chunk is in its own space
 // (chunk_place): its entity stands at mesh.origin of its terrain.
 chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=true,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
     chunk_build_terrain(s,coord,mesh,collision,lod,join) or_return
@@ -288,8 +289,20 @@ chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=t
         }}
         base.truncate(&m.indices,next)
     }
-    if !collision {return true}
-    // The collider keeps every sample, whatever the level shown.
+    return true
+}
+
+// What the chunk of a Heightfield collides with, alone and in its own space
+// (chunk_place): every sample of its region, the holes of its cells, the
+// material each shows and the borders its neighbors continue. No triangle:
+// what it costs is reading its samples, so the call that needs the ground
+// makes it, whatever the piece that shows there.
+chunk_ground_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,join:=Chunk_Join{}) -> bool {
+    chunk_mesh_clear(mesh)
+    low,high,valid:=chunk_region(s,coord)
+    if !valid || s.kind!=.Heightfield {return false}
+    columns,rows:=high.x-low.x+1,high.z-low.z+1
+    mesh.grid=true
     if resize(&mesh.heights,columns*rows)!=nil {return false}
     edges:=join.edges
     for row in 0..<rows {for column in 0..<columns {mesh.heights[row*columns+column]=edge_height(s,&edges,low.x+column,low.z+row)}}
@@ -299,8 +312,15 @@ chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=t
     }
     mesh.columns,mesh.rows=columns,rows
     mesh.cell={s.cell,1,s.cell}
-    if !chunk_cell_materials(s,low.xz,columns,rows,mesh) {return false}
-    return chunk_heightfield_borders(s,low,high,mesh,join.cuts,&edges)
+    if !chunk_cell_materials(s,low.xz,columns,rows,mesh) || !chunk_heightfield_borders(s,low,high,mesh,join.cuts,&edges) {return false}
+    mesh.origin=chunk_origin(s,coord)
+    return true
+}
+
+// The heights chunk_ground_build read, as the assets take them: in the space
+// of the chunk, whose first sample is its origin.
+chunk_ground_field :: proc "contextless" (mesh:^Chunk_Mesh) -> host.Assets_Heightfield {
+    return {heights=mesh.heights[:],columns=mesh.columns,rows=mesh.rows,cell=mesh.cell,disabled_borders=mesh.disabled_borders[:],holes=mesh.holes[:],materials=mesh.materials[:],surfaces=mesh.surfaces[:]}
 }
 
 // The material each cell of a Heightfield collider shows: the one whose
@@ -547,21 +567,13 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
 // editor picks a chunk far from the view by them. levels: as chunk_render_prepare made it.
 chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,collision:=true,picking:=false,levels:=false) -> (id:base.Asset_Id,ok:bool) {
     if len(mesh.geometry.indices)==0 {return {},true}
-    // A Heightfield collides by its heights alone: the triangles stay on the CPU only for the picks of the editor.
-    field:=mesh.grid && collision && mesh.columns>0
-    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking || collision && !field,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
+    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking || collision,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
     if mesh.render_ready {
         options.render_geometry=&mesh.render
     } else if mesh.grid {
         tangents:=make([][4]f32,len(mesh.geometry.normals),context.temp_allocator)
         heightfield_tangents(mesh.geometry.normals[:],tangents)
         options.tangents=tangents
-    }
-    heightfield:host.Assets_Heightfield
-    if field {
-        // In the space of the chunk, whose first sample is its origin.
-        heightfield={heights=mesh.heights[:],columns=mesh.columns,rows=mesh.rows,cell=mesh.cell,disabled_borders=mesh.disabled_borders[:],holes=mesh.holes[:],materials=mesh.materials[:],surfaces=mesh.surfaces[:]}
-        options.heightfield=&heightfield
     }
     slots:=[1]base.Asset_Id{}
     return host.assets_mesh_generate(a,geom.mesh_buffer_view(&mesh.geometry),slots[:],mesh.uv1s[:],options)

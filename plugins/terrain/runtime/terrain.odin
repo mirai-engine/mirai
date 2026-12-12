@@ -32,6 +32,17 @@ Terrain_Chunk :: struct {
     joined:bool `mirai:"transient"`,   // built from a join: a Heightfield chunk with cells a Volume takes, or a Volume chunk in its band; neither displaced nor replaced by a preview
 }
 
+// What a terrain collides with where that is apart from what it shows: a
+// node of a Heightfield, with the heights a Collider_Field of the physics
+// names (collision.odin).
+@(component,derived)
+Terrain_Collider :: struct {
+    owner:core.Entity `mirai:"transient"`,
+    node:u32 `mirai:"transient"`,     // of the quadtree of its terrain: a chunk, or a node above them
+    revision:u32 `mirai:"transient"`, // the change of its node its heights were read at
+    exact:bool `mirai:"transient"`,   // every sample of a chunk; else the coarse grid over its region
+}
+
 @(storage,setting)
 Terrain_Settings :: struct {
     sources:u32 `mirai:"advanced"`,
@@ -279,6 +290,9 @@ Terrain_Resident :: struct {
     picking:bool,           // chunks without a collider keep their triangles on the CPU: while the world does not play, for the picking of the editor
     group:u32,              // the groups pieces_show has gathered so far
     members:[dynamic]u32,   // of the group it gathers
+    grounds_full:bool,      // the entities that collide are taken again from the World (grounds_recover)
+    grounds_seen:[2]core.Seen, // Terrain_Collider and Collider_Field as grounds_update left them: written by someone else since, the same
+    ground_heights:[dynamic]f32, // of the coarse ground of a node, while it goes to the assets
     link:^Resident_Link,    // what the data it builds for names it by (resident_sync)
     shares:^Piece_Shares,   // of the meshes and textures it shows with residents it adopted from or that adopted from it; nil: none
 }
@@ -288,7 +302,7 @@ Terrain_Resident :: struct {
 Terrain_Resident_Stats :: struct {
     built,reused,released,stale,starved,evicted:u64,meshes,visited:u32,
     fixed,visual:Terrain_Phase_Stats, // the calls of the fixed phase, which the simulation reads, and of the others
-    builds,levels,pages,loads:Terrain_Job_Stats, // the jobs taken: the builds of pieces, the cluster levels of those shown before them, the pages read, the sources read
+    builds,levels,pages,loads,grounds:Terrain_Job_Stats, // the jobs taken: the builds of pieces, the cluster levels of those shown before them, the pages read, the sources read, the ground of chunks read
     pending:Terrain_Pending,
 }
 // What the calls of terrain_update of a phase did. Times are of the clock of
@@ -305,7 +319,8 @@ Terrain_Phase_Stats :: struct {
     left:u64,     // of those, the times one stayed for a later call: PUBLISH_VERTICES, PUBLISH_TIME
     meshes:u64,   // meshes published to the assets
     vertices,indices:u64, // of them
-    colliders:u64, // colliders given to pieces
+    colliders:u64, // colliders given: to the pieces of a Volume, and to the ground of a Heightfield
+    exact,coarse:u64, // heights given to that ground: every sample of a chunk, the coarse grid over a node
 }
 // What the jobs of a kind cost, counted when a call takes them. Each ran on a
 // thread of its own: the times add up over jobs that ran at once, and are the
@@ -345,6 +360,16 @@ Resident_Chunk :: struct {
     group:u32,              // Terrain_Resident.group when pieces_show last looked at it
     waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
 }
+// What a node of a Heightfield collides with, whatever piece shows there
+// (collision.odin): its entity and the heights it takes.
+Ground_Piece :: struct {
+    entity:core.Entity,
+    mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate)
+    revision:u32,       // data_version of its node when they were read
+    join:u64,           // Chunk_Key.join then
+    exact:bool,         // every sample of a chunk; else the coarse grid over its region
+    near,keep:u32,      // the last call (Terrain_Resident.pass) a body or a simulation source stood within GROUND_REACH and GROUND_KEEP of it
+}
 // A build of a piece published to the assets, until it shows with the
 // neighbors whose shared edges change with it.
 Staged_Piece :: struct {mesh:base.Asset_Id,maps:Piece_Maps,shape:Piece_Shape,revision:u32,built:Chunk_Key,ready:bool,shared:bool,bare:bool} // shared: maps are those the piece shows; bare: as Resident_Chunk.bare
@@ -356,6 +381,7 @@ Resident_Source :: struct {
     owner:core.Entity,       // the terrain whose pieces these are
     quad:Quad,
     chunks:[]Resident_Chunk, // by node: the chunks, then the nodes of the quadtree
+    grounds:[]Ground_Piece,  // by node, of a Heightfield: what it collides with there
     deep:[]bool,             // by chunk: it shows well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
     dirty:[]bool,            // by node: in pending
@@ -854,7 +880,7 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members);delete(resident.ground_heights)
     piece_border_destroy(&resident.border)
 }
 @(private)
@@ -869,8 +895,9 @@ resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source)
         piece_release(resident,&chunk)
         staged_release(resident,&chunk)
     }
+    for &ground in source.grounds {resident_mesh_release(resident,ground.mesh)}
     resident_texture_release(resident,source.table)
-    delete(source.chunks);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
+    delete(source.chunks);delete(source.grounds);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
     delete(source.join.cuts)
     source^={}
 }
@@ -883,20 +910,21 @@ resident_source :: proc(resident:^Terrain_Resident,entry:^Data_Source,e:core.Ent
     if found!=nil && found.quad==entry.quad && len(found.chunks)==count {return found}
     next:=Resident_Source{id=entry.id,owner=e,quad=entry.quad}
     allocator:=resident.assets.allocator
-    e0,e2,e3,e4,e5,e6:runtime.Allocator_Error
+    e0,e1,e2,e3,e4,e5,e6:runtime.Allocator_Error
     next.chunks,e0=make([]Resident_Chunk,count,allocator)
+    next.grounds,e1=make([]Ground_Piece,count,allocator)
     next.deep,e2=make([]bool,chunks,allocator)
     next.changed,e3=make([dynamic]u32,0,count,allocator)
     next.dirty,e4=make([]bool,count,allocator)
     next.pending,e5=make([dynamic]u32,0,count,allocator)
     next.staged,e6=make([dynamic]u32,0,count,allocator)
-    if e0!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || found==nil && append(&resident.sources,Resident_Source{})!=1 {
-        delete(next.chunks,allocator);delete(next.deep,allocator);delete(next.changed)
+    if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || found==nil && append(&resident.sources,Resident_Source{})!=1 {
+        delete(next.chunks,allocator);delete(next.grounds,allocator);delete(next.deep,allocator);delete(next.changed)
         delete(next.dirty,allocator);delete(next.pending);delete(next.staged)
         source_memory(problems,e,resident.assets,entry.id)
         return nil
     }
-    for &chunk in next.chunks[:chunks] {chunk.wanted.collision=true}
+    for &chunk in next.chunks[:chunks] {chunk.wanted.collision=entry.source.kind!=.Heightfield}
     for i in 0..<count {next.dirty[i]=true;append(&next.pending,u32(i))}
     if found==nil {found=&resident.sources[len(resident.sources)-1]} else {resident_source_free(resident,found)}
     found^=next

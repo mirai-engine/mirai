@@ -57,10 +57,16 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     }
     testing.expect(t,edge_a==17 && edge_b==17)
     // The colliders take the same heights there, and the plane goes on across: no edge stays.
-    for row in 0..<mb.rows {testing.expect(t,abs(mb.heights[row*mb.columns]-ma.heights[row*ma.columns+ma.columns-1])<1e-5)}
-    rows:=ma.rows-1
+    ga,gb:Chunk_Mesh
+    chunk_mesh_init(&ga);defer chunk_mesh_destroy(&ga)
+    chunk_mesh_init(&gb);defer chunk_mesh_destroy(&gb)
+    testing.expect(t,chunk_ground_build(&a,{1,0,0},&ga,into_a))
+    testing.expect(t,chunk_ground_build(&b,{0,0,0},&gb,into_b))
+    if !testing.expect(t,ga.rows>1 && gb.rows==ga.rows) {return}
+    for row in 0..<gb.rows {testing.expect(t,abs(gb.heights[row*gb.columns]-ga.heights[row*ga.columns+ga.columns-1])<1e-5)}
+    rows:=ga.rows-1
     disabled:=0
-    for i in 0..<rows {if ma.disabled_borders[rows+i]!=0 {disabled+=1}}
+    for i in 0..<rows {if ga.disabled_borders[rows+i]!=0 {disabled+=1}}
     testing.expect_value(t,disabled,rows)
     // The normal of the edge is that of the slope, not one of a side alone.
     testing.expect(t,ma.maps.normal[16]==normal_bytes(heightfield_normal(&a,n,0,1,&into_a.edges)))

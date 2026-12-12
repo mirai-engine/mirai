@@ -10,7 +10,7 @@ Shape_Failure :: enum u8 {None,No_Mesh,Mesh_Unreadable,No_Heightfield,Mirrored_H
 
 @(private)
 shape_problem :: proc(s:^Sync,e:core.Entity,collider:Collider,failure:Shape_Failure) {
-    static,_:=core.get(s.statics,e)
+    static,_:=collider_static(s,e)
     name:[base.ASSET_ID_TEXT]u8
     mesh:=host.assets_name(s.app.assets,static.mesh,&name)
     w:=&s.state.world

@@ -784,18 +784,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
     for point in options.hull_points {
         for value in point {if value-value!=0 {return}}
     }
-    if field:=options.heightfield;field!=nil {
-        if field.columns<2 || field.rows<2 || field.columns>max(int)/field.rows || len(field.heights)!=field.columns*field.rows {return}
-        if len(field.disabled_borders)!=0 && len(field.disabled_borders)!=2*(field.rows-1)+2*(field.columns-1) {return}
-        for mask in field.disabled_borders {if mask>1 {return}}
-        if len(field.holes)!=0 && len(field.holes)!=(field.columns-1)*(field.rows-1) {return}
-        for hole in field.holes {if hole>1 {return}}
-        if len(field.materials)>256 || len(field.surfaces)!=0 && (len(field.materials)==0 || len(field.surfaces)!=(field.columns-1)*(field.rows-1)) {return}
-        for surface in field.surfaces {if int(surface)>=len(field.materials) {return}}
-        for value in field.cell {if !(value>0) || value-value!=0 {return}}
-        for value in field.origin {if value-value!=0 {return}}
-        for value in field.heights {if value-value!=0 {return}}
-    }
+    if field:=options.heightfield;field!=nil && !assets_heightfield_valid(field^) {return}
     if len(a.free_meshes)==0 && !base.region_grow(&a.regions[0],&a.meshes) {
         assets_fail(a,{},.Mesh,.Capacity)
         return
@@ -831,30 +820,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
         copy(entry.hull_points,options.hull_points)
         copy(entry.hull_sizes,options.hull_sizes)
     }
-    if field:=options.heightfield;field!=nil {
-        values,error:=make([]f32,len(field.heights),a.allocator)
-        if error!=nil {return}
-        copy(values,field.heights)
-        entry.heightfield=field^
-        entry.heightfield.heights=values
-        entry.heightfield.disabled_borders=nil
-        if len(field.disabled_borders)>0 {
-            borders,failed:=make([]u8,len(field.disabled_borders),a.allocator)
-            if failed!=nil {return}
-            copy(borders,field.disabled_borders)
-            entry.heightfield.disabled_borders=borders
-        }
-        entry.heightfield.holes=nil
-        if len(field.holes)>0 {
-            holes,failed:=make([]u8,len(field.holes),a.allocator)
-            if failed!=nil {return}
-            copy(holes,field.holes)
-            entry.heightfield.holes=holes
-        }
-        failed:mem.Allocator_Error
-        if entry.heightfield.materials,failed=slice.clone(field.materials,a.allocator);failed!=nil {return}
-        if entry.heightfield.surfaces,failed=slice.clone(field.surfaces,a.allocator);failed!=nil {return}
-    }
+    if field:=options.heightfield;field!=nil && !assets_heightfield_hold(&entry,field^,a.allocator) {return}
     entry.bounds_min,entry.bounds_max=geom.mesh_bounds(mesh.positions)
     copy(entry.slot_materials[:],slot_materials)
     if a.renderer!=nil {
@@ -897,6 +863,72 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
     a.stats.meshes+=1
     a.stats.generated+=1
     success=true
+    return id,true
+}
+
+@(private="file")
+assets_heightfield_valid :: proc(field:Assets_Heightfield) -> bool {
+    if field.columns<2 || field.rows<2 || field.columns>max(int)/field.rows || len(field.heights)!=field.columns*field.rows {return false}
+    if len(field.disabled_borders)!=0 && len(field.disabled_borders)!=2*(field.rows-1)+2*(field.columns-1) {return false}
+    for mask in field.disabled_borders {if mask>1 {return false}}
+    if len(field.holes)!=0 && len(field.holes)!=(field.columns-1)*(field.rows-1) {return false}
+    for hole in field.holes {if hole>1 {return false}}
+    if len(field.materials)>256 || len(field.surfaces)!=0 && (len(field.materials)==0 || len(field.surfaces)!=(field.columns-1)*(field.rows-1)) {return false}
+    for surface in field.surfaces {if int(surface)>=len(field.materials) {return false}}
+    for value in field.cell {if !(value>0) || value-value!=0 {return false}}
+    for value in field.origin {if value-value!=0 {return false}}
+    for value in field.heights {if value-value!=0 {return false}}
+    return true
+}
+
+// Copies a valid heightfield into the entry of a generated mesh. False
+// without memory: assets_generated_free lets go of what it copied.
+@(private="file")
+assets_heightfield_hold :: proc(entry:^Assets_Mesh,field:Assets_Heightfield,allocator:mem.Allocator) -> bool {
+    failed:mem.Allocator_Error
+    entry.heightfield=field
+    entry.heightfield.disabled_borders,entry.heightfield.holes,entry.heightfield.materials,entry.heightfield.surfaces=nil,nil,nil,nil
+    if entry.heightfield.heights,failed=slice.clone(field.heights,allocator);failed!=nil {return false}
+    if entry.heightfield.disabled_borders,failed=slice.clone(field.disabled_borders,allocator);failed!=nil {return false}
+    if entry.heightfield.holes,failed=slice.clone(field.holes,allocator);failed!=nil {return false}
+    if entry.heightfield.materials,failed=slice.clone(field.materials,allocator);failed!=nil {return false}
+    if entry.heightfield.surfaces,failed=slice.clone(field.surfaces,allocator);failed!=nil {return false}
+    return true
+}
+
+// A generated mesh that is only what a Heightfield collider takes
+// (assets_heightfield): heights, with no geometry, so nothing draws it and
+// the renderer never hears of it. Like assets_mesh_generate it has an id of
+// its own and lives until assets_mesh_release. A transaction: between frames.
+assets_heightfield_generate :: proc(a:^Assets,field:Assets_Heightfield,label:="") -> (id:base.Asset_Id,ok:bool) {
+    if !assets_heightfield_valid(field) {return}
+    if len(a.free_meshes)==0 && !base.region_grow(&a.regions[0],&a.meshes) {
+        assets_fail(a,{},.Mesh,.Capacity)
+        return
+    }
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,generated=true}
+    base.text_set(entry.label[:],label)
+    if !assets_heightfield_hold(&entry,field,a.allocator) {
+        assets_generated_free(&entry,a.allocator)
+        return
+    }
+    low,high:=field.heights[0],field.heights[0]
+    for height in field.heights {low,high=min(low,height),max(high,height)}
+    entry.bounds_min=field.origin+{0,low*field.cell.y,0}
+    entry.bounds_max=field.origin+{f32(field.columns-1)*field.cell.x,high*field.cell.y,f32(field.rows-1)*field.cell.z}
+    at:u32
+    if len(a.free_meshes)>0 {
+        at=pop(&a.free_meshes)
+        a.meshes[at]=entry
+    } else {
+        append(&a.meshes,entry)
+        at=u32(len(a.meshes)-1)
+    }
+    a.generated_next+=1
+    id={ASSETS_GENERATED_TAG,a.generated_next}
+    a.index[id]={.Mesh,at}
+    a.stats.meshes+=1
+    a.stats.generated+=1
     return id,true
 }
 

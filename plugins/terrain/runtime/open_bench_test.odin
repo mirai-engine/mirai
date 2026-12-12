@@ -50,6 +50,13 @@ bench_terrain_open :: proc(t:^testing.T) {
             count:=int(probe.samples.x)*int(probe.samples.z)
             fmt.printfln("root against chunks: the ground stands %.3f m apart at most, %.4f m on average, over 0.1 m at %.1f %% of the samples",worst,sum/f64(count),100*f64(over)/f64(count))
         }
+        {
+            ground:Chunk_Mesh;chunk_mesh_init(&ground);defer chunk_mesh_destroy(&ground)
+            q:=quad_of(&probe)
+            began:=time.tick_now()
+            for i in 0..<q.first[1] {testing.expect(t,chunk_ground_build(&probe,chunk_coord(&probe,i),&ground))}
+            fmt.printfln("ground: what the %d chunks collide with is read in %.3f ms each on one thread, %d materials",q.first[1],time.duration_milliseconds(time.tick_since(began))/f64(q.first[1]),len(ground.materials))
+        }
         source_destroy(&probe)
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
