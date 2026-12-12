@@ -137,7 +137,7 @@ terrain digs). Library supplies `Journal_Op.body` + region/checksum and applies 
 
 `net_begin` (`input`, `begin`) opens from `Session_Request.open`, else `app.launch` flags
 ([plugin arguments](../../mirai-core/references/host.md#plugin-arguments)): `--server [port]`,
-`--dedicated`, `--invite`, `--connect <invite|addr>`, `--new-player`, `--until-empty`,
+`--dedicated`, `--invite [lan]`, `--connect <invite|addr>`, `--new-player`, `--until-empty`,
 `--status <file>`, `--status-ticks <n>`, `--latency <ms>`, `--jitter <ms>`, `--loss <pct>`. Bad
 flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
 
@@ -148,8 +148,9 @@ flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
   (ping = `2 * latency`). `--status` logs tick-aligned session + object snapshots (`rtt_ms`,
   `sent`, `received`, `problems=`).
 - **Entry modes:** Direct (`--server`/`--connect <addr>`) or invitation (`--server --invite` ->
-  `invite_code(session)` once port-mapped; `invite_give` injects a key without mapping; zeroed on
-  close). Only servers may `save` (clients return `Unavailable`).
+  `invite_code(session)` once the router answers). `--invite lan` skips router mapping.
+  `invite_give` injects a key without mapping. Keys are zeroed on close. Only servers may
+  `save` (clients return `Unavailable`).
 
 ## Scene change
 
@@ -179,6 +180,11 @@ Replicas in `scene.Scene_Reference` sections replicate only to clients that load
 ([extensions](../../mirai-editor/references/extensions.md#a-plugins-game-and-player-processes),
 [editor](../../mirai-editor/references/editor.md#networked-play)).
 
+- **Play menu:** Network selects Listen (Play serves) or Dedicated. The latter starts a separate
+  `mirai-player --attached --dedicated --server <port> --invite lan` with no tile or local seat.
+  The editor validates its invitation from stdout before starting Play as client 1 and opening
+  the other clients. The editor maps the port only for a shared session. Stop, a failed launch,
+  a missing invitation after 30 seconds or server exit ends the group.
 - **Online players** (`play.start` with `online`, `ping_ms`) or shared hosting write
   `.mirai/play/play.scene`, open a server on the first free port from `Net_Settings.port` with an
   invite key, and launch `mirai-player` per online client over `127.0.0.1` (`--latency` = ping/2)

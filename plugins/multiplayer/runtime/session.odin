@@ -27,6 +27,8 @@ import wire "mirai:net"
 
 Status :: enum u8 {Offline,Connecting,Connected,Disconnected}
 
+INVITATION_PREFIX :: "mirai: invitation "
+
 Open_Error :: enum u8 {
     None,
     Transport_Failed, // the socket could not be opened, or the address is not one
@@ -120,6 +122,7 @@ Net_Session :: struct {
     opened:bool,
     launched:bool,    // it opened what the player was launched with: it tells the player how it stands
     until_empty:bool, // launched: a server that ends when the last of the connections it had leaves
+    invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
     wanted:Open_Request,
     mode:wire.Mode,
@@ -310,7 +313,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
                     session_destroy(s)
                     return .Host_Failed,{field="invite",range="a system that gives secure random bytes"}
                 }
-                s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port))
+                if !s.invite_lan {s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port))}
             }
         }
     } else {
@@ -625,7 +628,7 @@ report_update :: proc(s:^Net_Session,app:^host.App) {
         told.served=true
         fmt.printfln("mirai: server on UDP port %d, protocol %016x",s.port,s.protocol.hash)
     }
-    if invited {fmt.printfln("mirai: invitation %s",s.invite_code)}
+    if invited {fmt.printfln(INVITATION_PREFIX+"%s",s.invite_code)}
     if s.joined+s.left!=told.seen {
         told.seen=s.joined+s.left
         fmt.printfln("mirai: %d connections (%d arrived, %d left, %d without notice)",s.connections,s.joined,s.left,s.lost)
@@ -789,7 +792,7 @@ player_id :: proc(secret:[2]u64) -> u64 {
 }
 
 // The arguments of the player the network reads: --server [port], --dedicated
-// (a server nobody plays on), --invite, --connect <invitation or
+// (a server nobody plays on), --invite [lan], --connect <invitation or
 // address>, --new-player, --until-empty, --status <file> (every --status-ticks
 // <n> ticks) and a link worse than the real one, --latency <ms>,
 // --jitter <ms> and --loss <percent>. False, after saying why, when one has a
@@ -813,7 +816,10 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
     }
     if at,on:=host.launch_flag(launch,"--invite");on {
         wanted.invite=true
-        if _,given:=host.launch_value(launch,at);given {return fail("--invite takes no value: the server makes the key of its invitation, which lasts while it serves")}
+        if value,given:=host.launch_value(launch,at);given {
+            if value!="lan" || !wanted.server {return fail("Use --server --invite lan to invite without mapping a router port")}
+            s.invite_lan=true
+        }
     }
     if at,on:=host.launch_flag(launch,"--connect");on {
         text,given:=host.launch_value(launch,at)

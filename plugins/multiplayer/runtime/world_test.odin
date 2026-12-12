@@ -720,3 +720,36 @@ what_the_server_keeps_of_a_section_wins_over_what_a_client_kept :: proc(t:^testi
     testing.expect_value(t,p.problems[0].count,0)
     testing.expect_value(t,p.problems[1].count,0)
 }
+
+@(test)
+a_dedicated_server_invites_without_a_local_seat_or_a_router_mapping :: proc(t:^testing.T) {
+    info,ok:=net_test_info(t)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    world:=new(Net_Test_World)
+    defer free(world)
+    if !testing.expect(t,net_test_init(world,&info)) {return}
+    defer core.world_destroy(&info,.World,world)
+    args:=[]string{"--dedicated","--invite","lan"}
+    taken:[3]bool
+    app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,launch={arguments=args,taken=taken[:]}}
+    session:=new(Net_Session)
+    defer free(session)
+    if !testing.expect(t,launch_read(session,&app) && session.wanted.server && session.wanted.invite) {return}
+    testing.expect_value(t,host.launch_untaken(&app.launch),"")
+    session.mode,session.allocator,session.info=.Server,context.allocator,&info
+    session.desc=settings_resolve({max_clients=4,max_objects=16},app.tick_dt)
+    ref:=core.world_ref(world,&info)
+    error,_:=session_open(session,ref,&app,0)
+    if !testing.expect_value(t,error,Open_Error.None) {return}
+    defer session_destroy(session)
+    testing.expect(t,!session.mapping_on && invite_update(session))
+    code,refused:=wire.invite_decode(session.invite_code)
+    testing.expect(t,refused==.None && int(code.lan.port)==session.port && code.public=={})
+    authority_follow(session,ref)
+    run:input.Run_Players
+    input.input_seats({entities=&world.entities},&app,&world.seats,&world.seat_state,&run,&world.seat_runtime,
+                      {},{},core.ref(&world.bindings),core.ref(&world.network),nil,world.time)
+    core.settle(&info,world,nil)
+    testing.expect(t,world.network.role==.Server && world.seat_state.local_count==0 && core.count(&world.seats)==0)
+}
