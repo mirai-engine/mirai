@@ -465,16 +465,25 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     append(&held.near,true,true)
     append(&held.bands,0,0)
     placed:=[?]pcg.Placed{point(1,0,{1,0,1}),point(1,1,{2,0,2}),point(2,0,{3,0,3}),point(2,1,{4,0,1})}
+    // Only the second layer reaches the rays of the light probes. Both cast shadows.
+    placed[2].scale={3,3,3}
     problems:=new(core.Problems);defer free(problems)
     cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
     if !testing.expect_value(t,len(held.batches),2) {return}
     kept:=held.batches[0]
     testing.expect_value(t,kept.layer,1)
-    renderer.scene.changes={}
+    renderer.scene.changes,renderer.scene.occluders={},{}
     held.near[1]=false
     cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
     testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
     testing.expect_value(t,renderer.scene.changes.count,1)
+    testing.expect_value(t,renderer.scene.occluders.count,1)
+    renderer.scene.changes,renderer.scene.occluders={},{}
+    held.near[0]=false
+    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    testing.expect_value(t,len(held.batches),0)
+    testing.expect_value(t,renderer.scene.changes.count,0)
+    testing.expect_value(t,renderer.scene.occluders.count,1)
     testing.expect_value(t,problems.count,0)
 }
 
