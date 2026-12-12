@@ -55,7 +55,7 @@ Physics_State :: struct {
     epoch:u32, // invalidates host caches when simulation storage is replaced
     synced:u64, // the versions of the tables and assets the bodies were last made from
     prepared:u64, // geometry already available for the first local tick
-    rows_seen:[8]core.Seen, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent and Carried, at the end of the last sync that left every body as its rows
+    rows_seen:[9]core.Seen, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent, Carried and Collider_Field, at the end of the last sync that left every body as its rows
     assets_seen:[2]u64, // Assets.structure and Assets.revision at the end of that sync
     sealed_key:u64, // what a sync reads besides the rows and the assets it finds the changes of, at the last one; 0 makes the next whole
     transforms_seen:core.Seen, // of Transform, at the end of the last tick that left the bodies as their rows
