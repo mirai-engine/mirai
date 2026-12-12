@@ -416,13 +416,14 @@ Play and Simulate run in-process on world copies
 - `play.step`: pauses user Play or steps turn's run through real device input (`keys`, `tap_keys`,
   `mouse_buttons`, `mouse_position`, `mouse_delta`, `text`, `gamepads`, `press`, `drive`,
   `look_at`). `segments` replaces top-level `for`/input; `until` runs up to 8 `play.check`
-  conditions; `trace` samples up to 4 entities/storages/`view` every `every` ticks. Duration `for`
-  accepts ticks (`60`) or seconds (`"1.5s"`).
+  conditions. Duration `for` accepts ticks (`60`) or seconds (`"1.5s"`).
+  `trace` samples up to four entities by `entity` (supports `*`) or `component`, a single `storage`
+  or the `view`. Set `every` to the number of ticks between samples.
 
 ```json
 {"segments": [{"for": 3, "keys": ["Space"]}, {"for": 30, "keys": ["W"]}],
  "until": [{"entity": "Player", "field": "world_position.1", "compare": "Above", "value": 1.2}],
- "trace": {"entities": ["Player"], "fields": ["world_position"], "every": 5}}
+ "trace": {"entity": "Player", "fields": ["world_position"], "every": 5}}
 ```
 
 - `play.audit`: live health check (same result shape as `scene.audit`; adds live UI cursor-capture
