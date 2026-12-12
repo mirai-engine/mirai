@@ -210,7 +210,7 @@ pose_blend :: proc(playback:^Playback,state:^Playing,row:^Pose_Row,content:^host
         _,_,before,_:=inertia_poses(&stack.inertia)
         pose_layers(playback,state,content,animation,before,transforms,worker,previous=true)
     }
-    if !row.faults.memory && len(state.bindings)>0 {
+    if row.programmed || !row.faults.memory && len(state.bindings)>0 {
         row.faults=pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
     }
     if row.programmed {sample_layer_curves(state,content,animation)}
@@ -412,16 +412,18 @@ pose_rows :: proc(batch:^Pose_Batch,first,last:int,worker:int) {
     {
         jobs.worker_zone(ref,"animation.pose.sample")
         for &row in playback.work.rows[first:last] {
+            if row.content==0 {continue}
             state:=&playback.states[row.state]
-            if row.content==0 || state.lod.skip {continue}
+            if state.lod.skip {continue}
             pose_sample_base(playback,state,&row,&playback.work.contents[row.content-1],batch.transforms,worker)
         }
     }
     {
         jobs.worker_zone(ref,"animation.pose.blend")
         for &row in playback.work.rows[first:last] {
+            if row.content==0 {continue}
             state:=&playback.states[row.state]
-            if row.content==0 || state.lod.skip || row.faults.program {continue}
+            if state.lod.skip || row.faults.program {continue}
             pose_blend(playback,state,&row,&playback.work.contents[row.content-1],batch.transforms,worker)
         }
     }
