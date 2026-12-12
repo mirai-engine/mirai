@@ -1,6 +1,7 @@
 package host
 
 import "core:testing"
+import "mirai:platform"
 import "mirai:ui"
 
 // A shipped game's menu is driven from the script: keys and buttons reach the
@@ -46,5 +47,51 @@ the_script_of_the_player_drives_the_ui :: proc(t:^testing.T) {
     for wrong in ([]string{"1 1 pointer:1","1 1 pointer:a,2","1 1 pointer:nan,2","1 1 pointer:1,inf"}) {
         _,valid:=player_script_parse(wrong,script)
         testing.expectf(t,!valid,"'%s' is not a line",wrong)
+    }
+}
+
+@(test)
+a_player_takes_one_controller_from_its_editor_with_or_without_a_surface :: proc(t:^testing.T) {
+    for embedded in ([2]bool{false,true}) {
+        p,error:=platform.create({headless=true})
+        if !testing.expect_value(t,error,platform.Error.None) {return}
+        defer platform.destroy(p)
+        app:=App{platform=p}
+        surface:Player_Surface
+        a:=Player_Attached{input=true}
+        feed :: proc(a:^Player_Attached,line:string) {a.count+=copy(a.pending[a.count:],line)}
+        step :: proc(t:^testing.T,a:^Player_Attached,app:^App,s:^Player_Surface) -> ^platform.Input_Frame {
+            testing.expect(t,attached_frame(a,app,s))
+            platform.frame_begin(app.platform)
+            return platform.input_frame(app.platform)
+        }
+        s:=embedded?&surface:nil
+        buffer:[256]u8
+        pad:=platform.Gamepad_State{connected=true,family=.PlayStation,down={.South},pressed={.South}}
+        pad.axes[.Left_X],pad.axes[.Right_Y],pad.axes[.Left_Trigger]=-0.75,0.5,1
+        feed(&a,"key 0 1 0\nbutton 0 1 1 0 0\n")
+        line:=player_gamepad_line(buffer[:],pad)
+        feed(&a,line[:5])
+        f:=step(t,&a,&app,s)
+        testing.expect(t,!f.gamepads[0].connected && (.A in f.keys_down)==embedded)
+        feed(&a,line[5:])
+        step(t,&a,&app,s)
+        testing.expect_value(t,f.gamepads[0],pad)
+        testing.expect(t,f.device.gamepad && f.device.slot==0 && .Accept in ui_input_from_platform(f).pad)
+        for other in f.gamepads[1:] {testing.expect(t,other=={})}
+        feed(&a,"focus 0\npad 99 0 0 0 0 0 0 0 0 0\npad 1 0 0 0 nan 0 0 0 0 0\n")
+        step(t,&a,&app,s)
+        testing.expect(t,!f.mouse_inside && f.keys_down=={} && f.mouse_down=={} && f.gamepads[0].down=={.South})
+        testing.expect(t,f.gamepads[0].pressed=={} && .South in platform.input_tick_take(p).gamepads[0].pressed)
+        pad.pressed,pad.released={.East},{.East}
+        feed(&a,player_gamepad_line(buffer[:],pad))
+        step(t,&a,&app,s)
+        testing.expect_value(t,f.gamepads[0],pad)
+        feed(&a,player_gamepad_line(buffer[:],{}))
+        step(t,&a,&app,s)
+        testing.expect(t,!f.gamepads[0].connected && !f.device.gamepad && f.gamepads[0].axes=={})
+        testing.expect(t,f.gamepads[0].down=={} && .South in f.gamepads[0].released)
+        step(t,&a,&app,s)
+        testing.expect(t,f.gamepads[0].released=={})
     }
 }

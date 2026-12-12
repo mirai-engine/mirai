@@ -460,6 +460,7 @@ net_play_menu :: proc(s:^editor.Session) {
         ui.label(ctx,"Ping ms",ui.metric(ctx,"font_small"),network?ui.tone(ctx,"text"):ui.tone(ctx,"text_faint"),0)
         if ui.number_field(ctx,ui.id(ctx,"multiplayer.run_ping"),&ping,{width=ui.fixed(98),min=0,max=1000,has_min=true,has_max=true,decimals=0,speed=1,disabled=!network}).changed {n.party.ping=int(ping)}
     }
+    editor.play_devices_menu(s,local_players(s)+n.party.online)
 }
 
 // A guest: join the game the host offers, or leave the one it plays.

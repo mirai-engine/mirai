@@ -1,9 +1,12 @@
 package editor
 
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:host"
+import "mirai:platform"
+import "mirai:std/subprocess"
 import gpu "mirai:render"
 import "mirai:ui"
 
@@ -49,6 +52,101 @@ player_processes_run_the_game_of_the_library_of_the_editor :: proc(t:^testing.T)
         // Attached to this editor, before the arguments of the plugin.
         testing.expect(t,slice.equal(command[:4],[]string{"mirai-player","--attached","--connect","code"}),strings.join(command," ",context.temp_allocator))
         testing.expect(t,slice.contains(command,embedded?"--surface":"--window"),strings.join(command," ",context.temp_allocator))
+        testing.expect(t,slice.contains(command,"--gamepad-stdin")==!embedded)
     }
     testing.expect(t,processes.processes[1].asked.x>0,"a surfaced process is told the pixels of its tile")
+}
+
+@(test)
+each_visible_player_reserves_at_most_one_controller :: proc(t:^testing.T) {
+    for c in ([]struct{players:Play_Players,want:host.Gamepad_Sources}{
+        {PLAY_PLAYERS_DEFAULT,{1,2,3,4}},
+        {{players=1,devices={0=.Keyboard_Mouse}},{}},
+        {{players=1,devices={0=.Gamepad_3}},{3,0,0,0}},
+        {{players=2},{1,2,0,0}},
+        {{players=2,devices={1=.Gamepad_1}},{2,1,0,0}},
+        {{players=2,devices={0=.Keyboard_Mouse,2=.Gamepad_1}},{0,1,0,0}},
+        {{players=3,devices={0=.Gamepad_4,1=.Gamepad_4}},{4,0,1,0}},
+        {{players=4,devices={0=.Gamepad_3,2=.Keyboard_Mouse,3=.Gamepad_1}},{3,2,0,1}},
+    }) {
+        players:=c.players
+        s:=Session{play_players=&players}
+        testing.expect_value(t,play_gamepads(&s),c.want)
+    }
+    // A guest joins alone even if its menu still has split screen selected.
+    split:=Play_Players{players=3,devices={1=.Gamepad_1}}
+    guest:=Session{mode=.Play,play_players=&split}
+    guest.providers={library=1,plays=true,play={joined=proc(s:^Session) -> bool {return true}}}
+    testing.expect_value(t,play_gamepads(&guest),host.Gamepad_Sources{1,2,3,4})
+    players:=Play_Players{players=2,devices={0=.Gamepad_1}}
+    play_device_set(&players,1,.Gamepad_1)
+    testing.expect(t,players.devices[0]==.Automatic && players.devices[1]==.Gamepad_1)
+}
+
+@(test)
+two_clients_receive_separate_gamepads_regardless_of_keyboard_focus :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=host.App{platform=p}
+    players:=Play_Players{players=1,devices={0=.Gamepad_2,1=.Gamepad_1}}
+    processes:=Player_Processes{opened=true}
+    s:=Session{app=&app,processes=&processes,play_players=&players}
+    player_processes_reserve(&s,0,2)
+    pipes:[2]^os.File
+    defer for file,i in pipes {
+        if file!=nil {os.close(file);os.close(processes.processes[i].handle.stdin)}
+    }
+    for &process,i in processes.processes[:2] {
+        read,write,err:=os.pipe()
+        if !testing.expect(t,err==nil) {return}
+        process.handle.pid,process.handle.stdin=1,write
+        player_surface_line(&s,&process,"input")
+        pipes[i]=read
+        platform.input_inject(p,platform.Gamepad_Device_Event{gamepad=u8(i),connected=true})
+        platform.input_inject(p,platform.Gamepad_Axis_Event{gamepad=u8(i),axis=.Left_X,value=f32(i)-0.5})
+    }
+    platform.frame_begin(p)
+    expect_line :: proc(t:^testing.T,file:^os.File,pad:platform.Gamepad_State) {
+        buffer,want:[256]u8
+        ready,_:=subprocess.pipe_has_data(file)
+        if !testing.expect(t,ready) {return}
+        n,_:=os.read(file,buffer[:])
+        testing.expect_value(t,string(buffer[:n]),host.player_gamepad_line(want[:],pad))
+    }
+    for embedded,i in ([2]bool{false,true}) {
+        processes.focus,processes.embedded=i+1,embedded
+        for k in 0..<2 {platform.input_inject(p,platform.Gamepad_Button_Event{gamepad=u8(k),button=.South,down=i==0})}
+        platform.frame_begin(p)
+        testing.expect_value(t,play_gamepads(&s),host.Gamepad_Sources{})
+        for file,k in pipes {expect_line(t,file,platform.input_frame(p).gamepads[1-k])}
+    }
+    platform.input_inject(p,platform.Gamepad_Device_Event{gamepad=1,connected=false})
+    platform.frame_begin(p)
+    _=play_gamepads(&s)
+    expect_line(t,pipes[0],{})
+    ready,_:=subprocess.pipe_has_data(pipes[1])
+    testing.expect(t,!ready,"unchanged controllers stay quiet")
+    player_processes_reserve(&s,1,1)
+    testing.expect_value(t,play_gamepads(&s),host.Gamepad_Sources{2,0,0,0})
+}
+
+@(test)
+the_play_menu_has_a_device_choice_for_each_visible_player :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    gui:=Editor_Ui{ctx=&ctx}
+    players:=PLAY_PLAYERS_DEFAULT
+    s:=Session{gui=&gui,play_players=&players}
+    for count in 1..=PLAYER_PROCESSES {
+        ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+        if ui.box(&ctx,{width=ui.fixed(215),height=ui.FIT,direction=.Column}) {play_devices_menu(&s,count)}
+        frame:=ui.frame_end(&ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+        for i in 1..=PLAYER_PROCESSES {
+            _,found:=ui.widget_rect(&ctx,ui.id(&ctx,"run_device",i))
+            testing.expect_value(t,found,i<=count)
+        }
+    }
 }

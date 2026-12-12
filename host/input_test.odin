@@ -187,3 +187,44 @@ frame_input_is_immediate_without_consuming_or_repeating_tick_input :: proc(t:^te
     app_game_frame(&app,&w)
     testing.expect(t,.Space not_in w.input.keys_down && .Space not_in w.frame.keys_down)
 }
+
+@(test)
+the_game_routes_controllers_before_scripts_for_frames_and_ticks :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    w:Input_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    app:=App{info=test_world_info(&w),platform=p,tick_dt=1.0/60,max_ticks=8,game_input_blocked=true}
+    defer delete(app.worlds)
+    sources:=Gamepad_Sources{3,1,0,0}
+    platform.input_inject(p,platform.Key_Event{key=.A,down=true})
+    for button,i in ([3]platform.Gamepad_Button{.East,.North,.South}) {
+        platform.input_inject(p,platform.Gamepad_Device_Event{gamepad=u8(i),connected=true})
+        platform.input_inject(p,platform.Gamepad_Button_Event{gamepad=u8(i),button=button,down=true})
+    }
+    platform.frame_begin(p)
+    platform.input_tick_discard_keyboard_mouse(p)
+    app_game_frame(&app,&w,step=true,gamepads=&sources)
+    for input in ([2]core.Input{w.input,w.frame.input}) {
+        testing.expect(t,input.keys_down=={} && input.keys_pressed=={})
+        testing.expect(t,input.device.gamepad && input.device.slot==0)
+        testing.expect(t,input.gamepads[0].pressed=={.South} && input.gamepads[1].pressed=={.East})
+        testing.expect(t,input.gamepads[2]=={} && input.gamepads[3]=={})
+    }
+    app.game_input_blocked=false
+    platform.frame_begin(p)
+    app_game_frame(&app,&w,step=true,gamepads=&sources)
+    testing.expect(t,w.input.gamepads[0].down=={.South} && w.input.gamepads[0].pressed=={})
+    testing.expect(t,.A in w.input.keys_down && .A in w.frame.keys_down)
+    script:core.Input
+    script.gamepads[3]={connected=true,pressed={.West}}
+    app_input_add(&app,script,devices=true)
+    app_game_frame(&app,&w,step=true,gamepads=&sources)
+    testing.expect(t,w.input.gamepads==script.gamepads && w.frame.gamepads==script.gamepads)
+    platform.input_inject(p,platform.Gamepad_Button_Event{gamepad=2,button=.South,down=false})
+    platform.frame_begin(p)
+    app_game_frame(&app,&w,dt=3*f64(app.tick_dt),gamepads=&sources)
+    testing.expect(t,w.frame.gamepads[0].released=={.South} && w.input.gamepads[0].released=={})
+}

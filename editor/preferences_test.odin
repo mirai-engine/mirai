@@ -54,6 +54,7 @@ preferences_keep_what_differs_from_the_code_and_come_back :: proc(t:^testing.T) 
     f.v.snap,f.v.fly_speed=true,9
     f.console.hidden={.Debug,.Info}
     f.n.players=3
+    f.n.devices={0=.Keyboard_Mouse,2=.Gamepad_1}
     f.ai.show_agents_in_scene=false
     preferences_save(&f.s)
     data,error:=os.read_entire_file(f.p.file,context.temp_allocator)
@@ -74,6 +75,7 @@ preferences_keep_what_differs_from_the_code_and_come_back :: proc(t:^testing.T) 
     testing.expect(t,f.c.view.columns==7 && f.c.view.arrangement==.Folders)
     testing.expect(t,f.v.snap && f.v.fly_speed==9 && f.v.grid==0.5)
     testing.expect(t,f.console.hidden=={.Debug,.Info} && f.n.players==3 && !f.ai.show_agents_in_scene)
+    testing.expect(t,f.n.devices[0]==.Keyboard_Mouse && f.n.devices[2]==.Gamepad_1)
     // Nothing changed: nothing is written; a Play keeps its layout out of the file.
     written:=f.p.kept.written
     preferences_save(&f.s)

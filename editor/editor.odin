@@ -452,7 +452,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     app,app_error,cause:=host.app_create({
         info=info,root=root,engine_root=engine,threads=jobs.THREADS_AUTO,
         window=windowed,gpu=!options.no_gpu,gpu_validation=options.validation,
-        window_desc=window,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
+        window_desc=window,gamepads=true,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
         // Without a window the mixer plays to nowhere, in real time: what play.record mixes is there.
         audio=windowed || !options.no_gpu?.Device:.None,audio_driver=windowed?"":"dummy",
         assets_root=!options.check_api && os.is_dir(assets)?assets:"",assets_cache=project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator),
@@ -589,7 +589,7 @@ advance :: proc(s:^Session) -> bool {
     if api_idle(s) {return !s.quit}
     // Behind other windows, out of Play and without an agent driving it, the editor runs slow:
     // the transfers of its session go on in their own thread (collab_project.odin).
-    background:=u32(0) if playing(s) || api_active(s) else EDITOR_BACKGROUND_FPS
+    background:=u32(0) if playing(s) || s.processes!=nil && s.processes.opened || api_active(s) else EDITOR_BACKGROUND_FPS
     if app.platform.background!=background {platform.set_background(app.platform,background)}
     if !host.app_frame_begin(app) {
         app.quit=false
@@ -606,6 +606,7 @@ advance :: proc(s:^Session) -> bool {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
+    if s.mode==.Play || s.processes!=nil && s.processes.opened {host.ui_input_gamepad(&app.ui_input,{})}
     play_tab_take(s)
     if simulating(s) {
         platform.window_set_relative_mouse(app.platform,false)
@@ -665,6 +666,8 @@ game_frame :: proc(s:^Session) {
     app:=s.app
     phases:=host.ALL_PHASES-{.Render}
     shown:=shown_world(s).data
+    sources:host.Gamepad_Sources
+    if s.mode==.Play || s.processes!=nil && s.processes.opened {sources=play_gamepads(s)}
     if r:=run_find(s,0);r!=nil {
         mode:=s.mode==.Watch?s.watch.from:s.mode
         if mode==.Simulate || mode==.Simulation_Paused {app.has_script_input=false;app.script_input={};app.script_frame_input={};r.has_input=false}
@@ -675,7 +678,14 @@ game_frame :: proc(s:^Session) {
             history_before(s,r)
             run_input_give(s,r)
             record:host.Frame_Record
-            host.app_game_frame(app,r.world,phases,record=&record)
+            routes:^host.Gamepad_Sources
+            if s.mode==.Play {
+                routes=&sources
+                pad:platform.Gamepad_State
+                if sources[0]!=0 {pad=platform.input_frame(app.platform).gamepads[sources[0]-1]}
+                host.ui_input_gamepad(&app.ui_input,pad)
+            }
+            host.app_game_frame(app,r.world,phases,record=&record,gamepads=routes)
             history_frame(s,r,&record)
         case .Paused,.Simulation_Paused:
             stepped:=r.step

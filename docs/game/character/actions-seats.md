@@ -79,6 +79,23 @@ A seat is a player of this machine (`slot`) or of a connection (`peer`); it exis
   An AI writes it only where the rules are decided. A car reads the same `Move_Input`, so a player
   and an AI drive it alike.
 
+## Controllers in editor Play
+
+Under **Input** in the Play menu, choose a device for each visible player. These choices stay
+in the editor preferences on this machine. They apply to split screen and to the clients in
+[networked Play](../networking.md#run-it).
+
+- **Automatic** gives a single local player every controller. With several players it assigns the
+  remaining controller numbers in order after applying explicit choices.
+- **Keyboard / mouse** reserves no controller. The keyboard and mouse always follow focus.
+  Press F1 and click a view to change focus, or select the client's window.
+- **Gamepad 1** through **Gamepad 4** reserve a controller number, even offline. Assigning a
+  controller to another player returns its previous owner to Automatic. Disconnecting it releases
+  its buttons and centers its axes. Other players keep their controllers.
+
+For example, choose Keyboard / mouse for P1 and Gamepad 1 for P2. P2 can play while P1 has
+focus. A client in its own process receives its assigned controller in local slot 0.
+
 ## Pitfalls that fail silently
 
 - A new action without a default: the project does not build.

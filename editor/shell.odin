@@ -1501,6 +1501,7 @@ play_controls :: proc(s:^Session) {
                 if providers_.plays && plugin.menu!=nil {plugin.menu(s)} else {
                     labels:=[PLAYER_PROCESSES]string{"1","2","3","4"}
                     if chosen:=menu_choices(s,shell_id(g,"run_players"),"Players",labels[:],players.players-1);chosen>=0 {players.players=chosen+1}
+                    play_devices_menu(s,players.players)
                 }
             }
         }
