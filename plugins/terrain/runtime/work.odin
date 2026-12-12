@@ -43,7 +43,7 @@ Work_Slot :: struct {
     id:base.Asset_Id,
     owner:core.Entity, // Build: the terrain whose piece it is
     index:int,        // of the chunk or node, or the id of the page in its grid
-    version:u32,      // Build: the change of the chunk or node it read
+    version:u32,      // Build: the change of the chunk or node it read; Ground: the edits of its chunk (data_edits)
     key:Chunk_Key,
     limits:host.Assets_Limits, // Build: of the assets its mesh goes to
     ok:bool,
@@ -268,7 +268,7 @@ work_join :: proc(data:^Terrain_Data,slot:^Work_Slot,join:^Terrain_Join,key:u64,
 work_ground :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:u64,phase:core.Phase,join:^Terrain_Join,edges:[4]Edge_Read) {
     slot.owner=owner
     slot.kind,slot.urgent,slot.patient,slot.waits,slot.reads,slot.phase,slot.epoch=.Ground,false,false,false,true,phase,data.epoch
-    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_version(entry,index),Chunk_Key{join=key},false
+    slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_edits(entry,index),Chunk_Key{join=key},false
     slot.due,slot.asked=0,0
     work_join(data,slot,join,key,edges)
     work_start(data,slot)

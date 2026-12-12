@@ -107,10 +107,11 @@ Data_Source :: struct {
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
+    edits:[]u32,     // by chunk and node: how many times its samples changed (an edit, a layer, another reading of its file), whatever pages came: what collides there was read at one
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
-    allocator:runtime.Allocator, // of versions, nodes and dirty
+    allocator:runtime.Allocator, // of versions, nodes, edits and dirty
 }
 
 // Where the editor brushes a source, in its space: the chunks of its terrains
@@ -294,6 +295,7 @@ Terrain_Resident :: struct {
     grounds_full:bool,      // the entities that collide are taken again from the World (grounds_recover)
     grounds_seen:[2]core.Seen, // Terrain_Collider and Collider_Field as grounds_update left them: written by someone else since, the same
     ground_heights:[dynamic]f32, // of the coarse ground of a node, while it goes to the assets
+    ground_holes:[dynamic]u8,    // and the cells it leaves out
     link:^Resident_Link,    // what the data it builds for names it by (resident_sync)
     shares:^Piece_Shares,   // of the meshes and textures it shows with residents it adopted from or that adopted from it; nil: none
 }
@@ -366,10 +368,11 @@ Resident_Chunk :: struct {
 Ground_Piece :: struct {
     entity:core.Entity,
     mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate)
-    revision:u32,       // data_version of its node when they were read
-    join:u64,           // Chunk_Key.join then
+    revision:u32,       // data_edits of its node when they were read
+    join:u64,           // wanted then
+    wanted:u64,         // a key of what it reads past its samples: the cells a Volume takes and the terrains beside it, by their edits
     exact:bool,         // every sample of a chunk; else the coarse grid over its region
-    near,keep:u32,      // the last call (Terrain_Resident.pass) a body or a simulation source stood within GROUND_REACH and GROUND_KEEP of it
+    near:u32,           // the last call (Terrain_Resident.pass) a body stood within GROUND_REACH of it
 }
 // A build of a piece published to the assets, until it shows with the
 // neighbors whose shared edges change with it.
@@ -523,7 +526,7 @@ data_find :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Data_Source {
 data_entry_free :: proc(entry:^Data_Source) {
     source_destroy(&entry.source)
     allocator:=entry.allocator if entry.allocator.procedure!=nil else context.allocator
-    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.dirty,allocator);delete(entry.pending)
+    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.edits,allocator);delete(entry.dirty,allocator);delete(entry.pending)
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
@@ -588,6 +591,8 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     entry.versions,error=make([]u32,chunks,allocator)
     if error!=nil {return false}
     entry.nodes,error=make([]u32,total-chunks,allocator)
+    if error!=nil {return false}
+    entry.edits,error=make([]u32,total,allocator)
     if error!=nil {return false}
     entry.dirty,error=make([]bool,total,allocator)
     if error!=nil {return false}
@@ -701,6 +706,11 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
     return i<chunks?entry.versions[i]:entry.nodes[i-chunks]
 }
 
+// How many times the samples of node i of entry changed: what collides
+// there is read again when it differs, and not when a page comes.
+@(private)
+data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?entry.edits[i]:0}
+
 @(private)
 data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=context.allocator) -> bool {
     if data.ready {return true}
@@ -722,7 +732,11 @@ data_mark :: proc(entry:^Data_Source,change:Change) {
     if change.changed {data_ground_mark(entry,change.low,change.high)}
     low,high:=chunk_range(&entry.source,change)
     for z in low.z..=high.z {for y in low.y..=high.y {for x in low.x..=high.x {
-        if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {data_mark_chunk(entry,index);data_mark_nodes(entry,index)}
+        if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
+            data_mark_chunk(entry,index)
+            data_mark_nodes(entry,index)
+            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]+=1}
+        }
     }}}
 }
 // A chunk takes the change of the source: a page that came into memory marks
@@ -889,7 +903,7 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members);delete(resident.ground_heights)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
 }
 @(private)

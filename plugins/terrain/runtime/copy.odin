@@ -33,9 +33,9 @@ data_chunks_copy :: proc(dst,src:^Data_Source) -> bool {
     if dst.allocator.procedure==nil {dst.allocator=context.allocator}
     count:=len(src.dirty)
     a:=dst.allocator
-    if !same(&dst.versions,len(src.versions),a) || !same(&dst.nodes,len(src.nodes),a) || !same(&dst.dirty,count,a) {return false}
+    if !same(&dst.versions,len(src.versions),a) || !same(&dst.nodes,len(src.nodes),a) || !same(&dst.edits,len(src.edits),a) || !same(&dst.dirty,count,a) {return false}
     if reserve(&dst.pending,count)!=nil || resize(&dst.pending,len(src.pending))!=nil {return false}
-    copy(dst.versions,src.versions);copy(dst.nodes,src.nodes)
+    copy(dst.versions,src.versions);copy(dst.nodes,src.nodes);copy(dst.edits,src.edits)
     // What changed is what changed in src: what was built for it shows in the copy (resident_sync).
     copy(dst.dirty,src.dirty);copy(dst.pending[:],src.pending[:])
     dst.quad=src.quad
