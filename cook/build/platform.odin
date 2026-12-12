@@ -30,11 +30,6 @@ MACOS_SDL :: "libSDL3.0.dylib"
 // names its folder.
 platform_flags :: proc(engine_root:string,out:^[dynamic]string,shipped:=false,allocator:=context.allocator) {
     when ODIN_OS==.Linux {
-        // The loader looks in the DT_RPATH of the program for what every library it loads
-        // links, as it does with @rpath on macOS; in the DT_RUNPATH a linker writes by
-        // default, only for what the binary that carries it links. The library of a project
-        // links libraries of the engine that the program that loads it may not.
-        linker_flags_append(out,"-Wl,--disable-new-dtags",allocator)
         sdl:=strings.concatenate({linux_deps(engine_root),"/sdl3/lib"},context.temp_allocator)
         if os.is_dir(sdl) {
             linker_flags_append(out,strings.concatenate({`-L"`,sdl,`" -Wl,-rpath,"`,shipped?`\$ORIGIN`:sdl,`"`},context.temp_allocator),allocator)

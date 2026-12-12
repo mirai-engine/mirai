@@ -400,7 +400,6 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
     names:=shaders.EMBEDDED_NAMES
     catalog:=project.path(root,"shaders/build/catalog.json",allocator=context.temp_allocator)
     embedded:=[3]string{catalog,project.path(root,"shaders/build/manifest.json",allocator=context.temp_allocator),project.path(root,"shaders/build",names[shaders.HOST_BACKEND],allocator=context.temp_allocator)}
-    plan.programs,_=fingerprint(root,compiler,plan.flags[:],nil)
     plan.libraries=make([]Library_Stamp,len(libraries),context.temp_allocator)
     plan.library_flags=make([][]string,len(libraries),context.temp_allocator)
     for &library,which in plan.libraries {
@@ -427,6 +426,10 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
             library.tools=base.hash_mix(library.tools,u64(asset.STREAM_VERSION))
         }
     }
+    // Only the engine programs need to find indirect dependencies of project libraries
+    // beside the executable. Linux RUNPATH covers only direct dependencies.
+    when ODIN_OS==.Linux {linker_flags_append(&plan.flags,"-Wl,--disable-new-dtags,-rpath,$ORIGIN",context.temp_allocator)}
+    plan.programs,_=fingerprint(root,compiler,plan.flags[:],nil)
     previous,stamped:=engine_stamp_read(paths.stamp,libraries)
     // Without the declarations nothing compiles against what stands.
     if !stamped || previous.declares!=DECLARE_VERSION || !os.is_dir(paths.decl) || !os.is_file(paths.declared) {
@@ -941,8 +944,7 @@ engine_program_command :: proc(compiler:string,paths:Engine_Paths,program:Engine
     append(&command,"-json-errors")
     // The program of the editor has the name of its library, and so would their PDBs.
     when ODIN_OS==.Windows {append(&command,fmt.tprintf("-pdb-name:%s",binary_pdb(output,true)))}
-    when ODIN_OS==.Linux {linker_flags_append(&command,"-Wl,-rpath,$ORIGIN",context.temp_allocator)}
-    else when ODIN_OS==.Darwin {linker_flags_append(&command,"-Wl,-rpath,@executable_path",context.temp_allocator)}
+    when ODIN_OS==.Darwin {linker_flags_append(&command,"-Wl,-rpath,@executable_path",context.temp_allocator)}
     return command[:]
 }
 
