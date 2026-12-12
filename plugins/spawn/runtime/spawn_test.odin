@@ -13,6 +13,7 @@ Spawn_World :: struct {
     points:core.Table(Spawn_Point),
     seats:core.Table(input.Seat),
     transforms:core.Table(core.Transform),
+    worlds:core.Table(core.World_Transform),
     parents:core.Table(core.Parent),
     hierarchy:core.Hierarchy,
     places:core.Places,
@@ -160,4 +161,48 @@ a_respawned_body_is_placed_at_rest_at_its_point :: proc(t:^testing.T) {
     asked:=w.places.queue.items[:]
     testing.expect(t,len(asked)==1 && asked[0].entity==body && asked[0].position==[3]f32{1,2,3} && asked[0].at_rest,"it is placed at its point at rest")
     testing.expect_value(t,problems.count,0)
+}
+
+
+@(test)
+opening_streams_the_next_local_spawns_without_using_their_turn :: proc(t:^testing.T) {
+    w:Spawn_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    for i in 0..<4 {
+        e:=core.create(&w.entities)
+        point:=Spawn_Point{players=i!=1}
+        if i!=0 {point.prefab={1,1}}
+        core.add(&w.points,e,point)
+        core.add(&w.worlds,e,core.World_Transform{transform={position={f32(i)*100,0,0},rotation=1,scale=1}})
+    }
+    test_world_settle(&w)
+    frame:=core.Frame_Input{}
+    frame.awaiting_view=true
+    state:Spawning
+    settings:Spawn_Settings
+    origin:scene.Play_Origin
+    players:=input.Run_Players{count=2}
+    opening:scene.Opening_Sources
+    network:core.Network
+    for i in 0..<7 {
+        switch i {
+        case 1: state.next[1]=3
+        case 2: origin={set=true,asked=true,position={50,0,0}}
+        case 3:
+            settings.prefab={2,1}
+            core.add(&w.seats,core.create(&w.entities),input.Seat{slot=0,body=core.entity_at(&w.points,0)})
+            test_world_settle(&w)
+        case 4: network.role=.Client
+        case 5: network.role=.Server
+        case 6: network.role=.Standalone;frame.awaiting_view=false
+        }
+        saved:=state
+        spawn_opening(nil,core.ref(&frame),core.ref(&network),core.ref(&players),core.read(&w.seats),
+                      core.read(&w.points),core.read(&w.worlds),core.ref(&state),core.ref(&settings),core.ref(&origin),&opening)
+        testing.expect_value(t,state,saved)
+        want:=[7][]f32{{200,300},{300,200},{50,200},{300},{},{},{}}
+        testing.expect_value(t,opening.count,len(want[i]))
+        for x,j in want[i] {testing.expect_value(t,opening.positions[j].x,x)}
+    }
 }

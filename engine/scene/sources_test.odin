@@ -33,7 +33,7 @@ sources_that_do_not_fit_are_a_problem_and_only_a_move_is_looked_at_again :: proc
     test_world_settle(&w)
     sources:Streaming_Sources
     run :: proc(sources:^Streaming_Sources,seats:^core.Table(input.Seat),marks:^core.Table(Streaming_Source),worlds:^core.Table(core.World_Transform),motions:^core.Table(core.Motion),problems:^core.Problems) {
-        scene_sources(sources,{},{},core.read(seats),core.read(marks),core.read(worlds),core.read(motions),problems)
+        scene_sources(sources,{},{},{},core.read(seats),core.read(marks),core.read(worlds),core.read(motions),problems)
     }
     run(&sources,&w.seats,&w.marks,&w.worlds,&w.motions,problems)
     testing.expect_value(t,sources.count,SOURCES_MAX)
@@ -119,7 +119,7 @@ the_view_streams_ahead_of_where_it_moves_unless_it_jumped :: proc(t:^testing.T) 
     problems:=new(core.Problems);defer free(problems)
     sources:Streaming_Sources
     run :: proc(sources:^Streaming_Sources,view:core.View,dt:f32,seats:^core.Table(input.Seat),marks:^core.Table(Streaming_Source),worlds:^core.Table(core.World_Transform),motions:^core.Table(core.Motion),problems:^core.Problems) {
-        scene_sources(sources,view,{dt=dt},core.read(seats),core.read(marks),core.read(worlds),core.read(motions),problems)
+        scene_sources(sources,view,{dt=dt},{},core.read(seats),core.read(marks),core.read(worlds),core.read(motions),problems)
     }
     view:=core.View{position={0,0,0},size={640,480}}
     run(&sources,view,0.1,&w.seats,&w.marks,&w.worlds,&w.motions,problems)
@@ -154,7 +154,7 @@ the_simulation_sources_do_not_depend_on_the_view :: proc(t:^testing.T) {
         for &tick,n in ticks[i] {
             core.edit(&w.worlds,body).position.x=10+f32(n)
             test_world_settle(&w)
-            scene_sources(&streaming,{position=view_at,size={640,480}},{dt=f32(i+1)/60},core.read(&w.seats),core.read(&w.marks),core.read(&w.worlds),core.read(&w.motions),problems)
+            scene_sources(&streaming,{position=view_at,size={640,480}},{dt=f32(i+1)/60},{},core.read(&w.seats),core.read(&w.marks),core.read(&w.worlds),core.read(&w.motions),problems)
             scene_simulation_sources(&tick,core.read(&w.seats),core.read(&w.marks),core.read(&w.worlds),core.read(&w.motions),problems)
         }
         testing.expectf(t,streaming.count==3 && streaming.items[0].position==view_at,"the residency loads around the view: %v",streaming.items[:streaming.count])

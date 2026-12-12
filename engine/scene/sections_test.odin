@@ -466,7 +466,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         w:=f.world
         scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
         core.world_settle(section_ref(f))
-        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
     }
     loading :: proc(f:^Section_Fixture,cells:[]core.Entity) -> (set:bit_set[0..<10]) {
         for l in f.loads.items {for c,i in cells {if l.job!=nil && l.entity==c {set+={i}}}}
@@ -489,12 +489,18 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is not ready")
     hold :: proc(w:^Section_World) -> bool {
         w.frame.preparing=false
-        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         return w.frame.preparing
     }
     testing.expect(t,hold(w),"a held seat still needs another opening draw")
     core.edit(&w.seats,seat).remote=true
     testing.expect(t,!hold(w),"remote drivers do not delay the local opening")
+    opening:=Opening_Sources{positions={0={180,0,0}},count=1}
+    for wait in Section_Wait {
+        w.frame.preparing=false
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),core.ref(&opening),{wait=wait},core.read(&w.references),core.read(&w.worlds))
+        testing.expect_value(t,w.frame.preparing,wait==.Hold)
+    }
     core.edit(&w.seats,seat).remote=false
     testing.expect(t,hold(w),"a local driver took over the held body")
     pending:=core.edit(&w.references,cells[9])
@@ -578,7 +584,7 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
             w:=f.world
             scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
             core.world_settle(section_ref(f))
-            scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes))
+            scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         }
         testing.expect_value(t,os.remove(fmt.tprintf("%s/%s",f.folder,gone)),nil)
         w.frame.awaiting_view=true

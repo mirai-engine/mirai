@@ -354,8 +354,16 @@ scene_holds :: proc(
 scene_opening :: proc(
     frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
     marks:^core.Table(Section_Held,.Read),remotes:^core.Table(core.Remote,.Read),
+    opening:core.Ref(Opening_Sources),settings:Section_Settings,
+    references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),
 ) {
-    if !frame.awaiting_view || frame.preparing || core.count(marks)==0 {return}
+    if !frame.awaiting_view || frame.preparing || settings.wait==.Free {return}
+    if opening.ptr!=nil {
+        for position in opening.positions[:clamp(opening.count,0,input.LOCAL_CAPACITY)] {
+            if !ready_at(references,worlds,position) {frame.preparing=true;return}
+        }
+    }
+    if core.count(marks)==0 {return}
     for row in 0..<core.count(seats) {
         seat:=core.at(seats,row)
         if input.seat_local(seat) && core.has(marks,seat.body) && core.owned(remotes,seat.body) {
