@@ -28,6 +28,8 @@ Chunk_Tables :: struct {
     colliders:^core.Table(phys.Collider),
     meshes:^core.Table(render.Mesh_Renderer),
     looks:^core.Table(render.Material_Values),
+    grounds:^core.Table(Terrain_Collider),
+    fields:^core.Table(phys.Collider_Field),
 }
 
 // The slots of Physics_Settings the colliders of terrain chunks can still
@@ -100,7 +102,7 @@ collider_kind :: #force_inline proc "contextless" (kind:Source_Kind) -> phys.Col
 // What piece i of a source collides with: a chunk of a Heightfield its
 // heightfield, a node or a piece of a Volume the triangles it shows.
 @(private)
-piece_collider_kind :: #force_inline proc "contextless" (s:^Source,chunks,i:int) -> phys.Collider_Kind {return i<chunks?collider_kind(s.kind):.Mesh}
+piece_collider_kind :: #force_inline proc "contextless" (s:^Source,chunks,i:int) -> phys.Collider_Kind {return i<chunks || s.kind==.Heightfield?collider_kind(s.kind):.Mesh}
 
 // The slots of Physics_Settings the colliders of a source take: 0 for heightfields, 1 for meshes.
 @(private)
@@ -162,9 +164,10 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
         if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,e)
     }
-    // Its pieces go with it.
+    // Its pieces go with it, and what it collides with.
     for j:=len(resident.sources)-1;j>=0;j-=1 {
         if resident.sources[j].id!=owner.source || resident.sources[j].owner!=owner.entity {continue}
+        for i in 0..<len(resident.sources[j].grounds) {ground_remove(c,resident,&resident.sources[j],i)}
         resident_source_free(resident,&resident.sources[j])
         unordered_remove(&resident.sources,j)
     }
@@ -377,12 +380,15 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         case .None:
         case .Build: work_timing_count(slot.reads?&data.counts.builds:&data.counts.levels,slot.timing)
         case .Page:  work_timing_count(&data.counts.pages,slot.timing)
+        case .Ground: work_timing_count(&data.counts.grounds,slot.timing)
         }
     }
     entry:=data_find(data,slot.id)
     fresh:=slot.epoch==data.epoch && entry!=nil && &entry.source==slot.source
     switch slot.kind {
     case .None:
+    // Let go: the fixed call that still wants it asks for it again (grounds_update).
+    case .Ground:
     case .Build:
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
         if source!=nil && slot.index<len(source.chunks) {source.chunks[slot.index].working=false}
@@ -1036,8 +1042,9 @@ terrain_update :: proc(
     view:core.View,camera_views:core.Ref(camera.Camera_Views),worlds:^core.Table(core.World_Transform,.Read),sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),kept:^core.Table(scene.Far_Kept,.Read),physics:phys.Physics_Settings,
     loads:core.Ref(scene.Section_Loads),waits:^scene.Load_Waits,problems:^core.Problems,focus:Terrain_Focus,queries:^core.Ground_Queries,ground:^Terrain_Ground,
     rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),
+    grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),
 ) {
-    c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks}
+    c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,grounds,fields}
     if queries.open==nil {queries.open=ground_open}
     if resident==nil || app.assets==nil {return}
     if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {
@@ -1182,6 +1189,12 @@ terrain_update :: proc(
         // scheduling new reads so the next Volume root reuses their sample budget.
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         base.profile_end(zone)
+        // What the simulation stands on, whatever shows there: once a tick, and out of Play in the call that chooses.
+        if frame.phase==.Fixed || !time.playing {
+            zone=host.profile_part(app,"terrain colliders")
+            grounds_update(&c,data,resident,worlds,frame.phase,physics,problems,terrains)
+            base.profile_end(zone)
+        }
         // A piece that is wanted where nothing shows is built in this call.
         for round:=0;;round+=1 {
             urgent_left:=false

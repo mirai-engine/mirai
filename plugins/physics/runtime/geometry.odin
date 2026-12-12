@@ -29,7 +29,7 @@ mesh_geometry_equal :: proc(a,b:sim.Mesh) -> bool {
 // Whether the shape of a Mesh or Heightfield collider is what it would make now, where it would put it.
 @(private)
 collider_geometry_unchanged :: proc(s:^Sync,l:^Link,e:core.Entity,collider:Collider,scale:[3]f32,relative:=mm.TRANSFORM_IDENTITY) -> bool {
-    static,_:=core.get(s.statics,e)
+    static,_:=collider_static(s,e)
     w:=&s.state.world
     origin:=collider.center*scale
     #partial switch collider.kind {
@@ -380,7 +380,7 @@ collision_hulls :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,points:^[dyn
 // Hull: of its pieces, or of all its points. waiting: the file of its mesh is still being read.
 @(private)
 auto_kind :: proc(s:^Sync,e:core.Entity,moving:bool) -> (kind:Collider_Kind,waiting:bool) {
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh {return .Hull,false}
     file:^Mesh_File
     if file,waiting=mesh_file(s,static.mesh,.Hull);waiting {return}
@@ -407,7 +407,7 @@ auto_kind :: proc(s:^Sync,e:core.Entity,moving:bool) -> (kind:Collider_Kind,wait
 @(private)
 collider_geometry_waits :: proc(s:^Sync,e:core.Entity,collider:Collider,scale:[3]f32) -> bool {
     if collider.kind!=.Hull && collider.kind!=.Mesh && collider.kind!=.Auto || !core.has(s.colliders,e) {return false}
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh || static.mesh=={} {return false}
     file,waiting:=mesh_file(s,static.mesh,collider.kind==.Mesh?.Mesh:.Hull,collider.kind==.Auto)
     if waiting || collider.kind!=.Mesh {return waiting}
@@ -593,7 +593,7 @@ hull_signs :: proc "contextless" (scale:[3]f32) -> [3]f32 {
 // a hull as hull_geometry makes it. A collider made from what another one already has takes its slot.
 @(private)
 collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale:[3]f32,round:f32) -> (geometry:sim.Geometry,origin:[3]f32,failure:Shape_Failure) {
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh {return {},{},.No_Mesh}
     source,shareable:=geometry_source_of(s.app.assets,kind,static,scale,round)
     if kind==.Hull {
@@ -681,7 +681,7 @@ hull_or_mesh :: proc "contextless" (hull:sim.Hull_Handle,mesh:sim.Mesh_Handle) -
 collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f32,decomposed:=false) -> (pieces:bool,failure:Shape_Failure) {
     points:=make([dynamic]geom.Vec3,context.temp_allocator)
     sizes:=make([dynamic]u32,context.temp_allocator)
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     source:Geometry_Source
     shareable:=false
     // A Hull without a Collider is the sensor of an outline zone (zone_collider).

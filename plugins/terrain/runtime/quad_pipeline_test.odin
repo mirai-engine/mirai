@@ -32,7 +32,7 @@ quad_viewer :: proc(w:^Terrain_Test_World,position:[3]f32) {
 }
 
 @(private="file")
-quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},ticks:=64) {
+quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},ticks:=192) {
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
         quad_tick(w,resident,app,settings,view)

@@ -316,6 +316,8 @@ unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,own
     origin:=source_origin(s)
     m:=mm.transform_matrix(placed)
     loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,colliders:^core.Table(phys.Collider),i:int) -> bool {
+        // A Heightfield collides by itself or within a node above it, whatever shows there.
+        if len(shown.grounds)==len(shown.chunks) && ground_covers(shown,&owner.quad,i) {return true}
         if owner.chunks[i]!=core.NONE && core.staged_has(colliders,owner.chunks[i]) {return true}
         return shown.chunks[i].shown && shown.chunks[i].mesh=={}
     }

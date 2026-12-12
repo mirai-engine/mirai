@@ -166,7 +166,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             root:=int(i)>=q.first[q.depth]
             standing:=root_stands_in(&owner,s,int(i),looked)
             chunk.resident=node.cut || standing || stream && (node.open || root)
-            chunk.wanted.collision=(node.cut || standing || node.visible) && node.collide
+            // A Heightfield collides apart from what it shows (collision.odin): its pieces are built without it.
+            chunk.wanted.collision=s.kind!=.Heightfield && (node.cut || standing || node.visible) && node.collide
             // One kept only to stand in again keeps what it was built with: a collider alone builds nothing.
             if !node.cut && !standing && !node.visible && chunk.shown {chunk.wanted.collision=chunk.built.collision}
             if int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
@@ -246,6 +247,8 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
 node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -> bool {
     n:=&owner.nodes[i]
     if n.want || n.open || n.cut || n.visible || n.covering || n.covered || n.can || n.collide || n.resident {return true}
+    // What collides there is let go by the fixed call that looks at it (grounds_update).
+    if i<len(place.grounds) && place.grounds[i].entity!=core.NONE {return true}
     if i>=len(place.chunks) {return false}
     c:=&place.chunks[i]
     return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
@@ -417,9 +420,12 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
             node.collide=false
             // A piece shown in place of what is wanted keeps the collider it was built with until that shows.
             standing:=node.visible && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].built.collision
-            if !known || entry==nil || !marker.solid || owner.far || !node.cut && !standing && !root_stands_in(&owner,&entry.source,i,looked) {continue}
+            if !known || entry==nil || !marker.solid || owner.far {continue}
+            field:=entry.source.kind==.Heightfield
+            // What a Heightfield collides with follows what it wants, never what stands in for it.
+            if !node.cut && (field || !standing && !root_stands_in(&owner,&entry.source,i,looked)) {continue}
             // A piece built empty takes no slot.
-            if source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
+            if !field && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
             if settings.collision_distance>0 && node.distance>settings.collision_distance {continue}
             node.collide=true
             kind:=collider_room_slot(piece_collider_kind(&entry.source,chunks,i))
@@ -466,13 +472,14 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         roots:=owner.quad.first[owner.quad.depth]
         field:=entry.source.kind==.Heightfield
         bodies:=Bodies_Near{}
-        if len(resident.bodies)>0 {bodies=bodies_near(&entry.source,worlds,owner.entity)}
+        if len(resident.bodies)>0 && !field {bodies=bodies_near(&entry.source,worlds,owner.entity)}
         for at in owner.visit {
             i:=int(at)
             node:=&owner.nodes[i]
             chunk:=&source.chunks[i]
             chunk.visible=node.visible
-            needed:=node.cut && node.collide && (node.ground<=GROUND_REACH || body_over(resident,&entry.source,&owner.quad,&bodies,i))
+            // The ground of a Heightfield is read apart from its pieces (collision.odin): no body makes one urgent.
+            needed:=!field && node.cut && node.collide && (node.ground<=GROUND_REACH || body_over(resident,&entry.source,&owner.quad,&bodies,i))
             // Where a coarser piece still shows with its collider, or empty, the ground is there meanwhile: what replaces it comes from jobs.
             held:=needed && piece_stands_over(&owner,source,i)
             switch {
@@ -604,6 +611,7 @@ Lod_Place :: struct {
     s:^Source,
     q:^Quad,
     chunks:[]Resident_Chunk,
+    grounds:[]Ground_Piece,
     solid:bool, // its chunks take colliders
     views:[LOD_VIEWS][3]f32,
     scale:f32,
@@ -627,7 +635,7 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}
         inverse:=linalg.inverse(placed)
         marker,known:=core.get(terrains,owner.entity)
-        place:=Lod_Place{s=&entry.source,q=&source.quad,chunks=source.chunks,solid=known && marker.solid && !owner.far}
+        place:=Lod_Place{s=&entry.source,q=&source.quad,chunks=source.chunks,grounds=source.grounds,solid=known && marker.solid && !owner.far}
         place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
         for view,v in views.items[:views.count] {
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
@@ -756,7 +764,7 @@ collider_room :: proc(c:^Chunk_Tables,physics:phys.Physics_Settings) -> (room:[2
     room={int(made.heightfields),int(made.meshes)}
     shapes=int(made.shapes)
     for collider,row in c.colliders.values[:core.count(c.colliders)] {
-        if core.has(c.chunks,c.colliders.entities[row]) {continue}
+        if e:=c.colliders.entities[row];core.has(c.chunks,e) || core.has(c.grounds,e) {continue}
         shapes-=1
         if slot:=collider_room_slot(collider.kind);slot>=0 {room[slot]-=1}
     }

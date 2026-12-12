@@ -122,11 +122,11 @@ terrain_resident_and_snapshot_allocation_failures_return_without_indexing_missin
 chunk_collision_masks_remove_flat_seams_and_preserve_convex_crests_and_source_borders :: proc(t:^testing.T) {
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
     height:Source;testing.expect(t,source_make(&height,.Heightfield,{9,1,9},1,4));defer source_destroy(&height)
-    testing.expect(t,chunk_build(&height,{0,0,0},&mesh))
+    testing.expect(t,chunk_ground_build(&height,{0,0,0},&mesh))
     for i in 0..<4 {testing.expect_value(t,mesh.disabled_borders[i],u8(0));testing.expect_value(t,mesh.disabled_borders[4+i],u8(1))}
     source_set(&height,{4,0,0},2)
     source_set(&height,{4,0,1},2)
-    testing.expect(t,chunk_build(&height,{0,0,0},&mesh))
+    testing.expect(t,chunk_ground_build(&height,{0,0,0},&mesh))
     testing.expect_value(t,mesh.disabled_borders[4],u8(0))
     testing.expect_value(t,mesh.disabled_borders[7],u8(1))
     volume:Source;testing.expect(t,source_make(&volume,.Volume,{9,9,9},1,4));defer source_destroy(&volume)
@@ -163,7 +163,9 @@ chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sourc
         expected:Chunk_Mesh;chunk_mesh_init(&expected);defer chunk_mesh_destroy(&expected)
         if !testing.expect(t,chunk_build(source,{0,0,0},&expected)) {return}
         testing.expect(t,len(expected.geometry.indices)>0)
-        testing.expect(t,len(expected.disabled_edges)>0 || len(expected.disabled_borders)>0)
+        // A Heightfield shows without what it collides with, read apart (chunk_ground_build).
+        testing.expect_value(t,len(expected.disabled_edges)>0,source.kind==.Volume)
+        testing.expect_value(t,len(expected.heights)+len(expected.disabled_borders),0)
         for collision in ([5]bool{false,true,false,true,false}) {
             if !testing.expect(t,chunk_build(source,{0,0,0},&reused,collision)) {return}
             a,b:=&reused.geometry,&expected.geometry
@@ -297,16 +299,16 @@ published_chunks_keep_heightfield_geometry_uv_channels_and_immutable_lifetimes :
     source:Source;testing.expect(t,source_make(&source,.Heightfield,{9,1,9},2,4));defer source_destroy(&source)
     source_set(&source,{5,0,4},3)
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&source,{1,0,1},&mesh))
-    id,ok:=chunk_publish(&assets,&mesh);testing.expect(t,ok)
+    testing.expect(t,chunk_ground_build(&source,{1,0,1},&mesh))
+    id,ok:=host.assets_heightfield_generate(&assets,chunk_ground_field(&mesh));testing.expect(t,ok)
     field,found:=host.assets_heightfield(&assets,id);testing.expect(t,found)
     testing.expect_value(t,field.origin,[3]f32{0,0,0})
     testing.expect_value(t,field.cell,[3]f32{2,1,2})
     testing.expect_value(t,field.columns,5);testing.expect_value(t,field.rows,5)
     testing.expect_value(t,field.heights[1],f32(3))
     source_set(&source,{5,0,4},10)
-    testing.expect(t,chunk_build(&source,{1,0,1},&mesh))
-    next,added:=chunk_publish(&assets,&mesh);testing.expect(t,added && next!=id)
+    testing.expect(t,chunk_ground_build(&source,{1,0,1},&mesh))
+    next,added:=host.assets_heightfield_generate(&assets,chunk_ground_field(&mesh));testing.expect(t,added && next!=id)
     testing.expect_value(t,field.heights[1],f32(3))
     testing.expect(t,host.assets_mesh_release(&assets,id))
     _,found=host.assets_heightfield(&assets,id);testing.expect(t,!found)

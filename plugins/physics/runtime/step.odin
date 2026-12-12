@@ -55,6 +55,7 @@ Sync :: struct {
     volumes:^core.Table(volume.Volume,.Read),
     splines:^core.Table(volume.Spline,.Read), // whose points close the loop of an Outline
     statics:^core.Table(render.Mesh_Renderer,.Read),
+    fields:^core.Table(Collider_Field,.Read), // nil for whoever syncs without them
     parents:^core.Table(core.Parent,.Read),
     carried:^core.Table(core.Carried,.Read), // what rides a mount, and what hangs from it, has no body
     hierarchy:core.Ref(core.Hierarchy), // without it every sync is whole
@@ -100,7 +101,7 @@ physics_step :: proc(
     gravities:^core.Table(volume.Gravity,.Read),volumes:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),
     fluid_waves:^core.Table(Fluid_Waves,.Read),winds:^core.Table(volume.Wind,.Read),
     hierarchy:core.Ref(core.Hierarchy),splines:^core.Table(volume.Spline,.Read),ground:core.Ref(core.Ground_Queries),world:core.World_Ref,
-    sections:^core.Table(scene.Scene_Reference,.Read),carried:^core.Table(core.Carried,.Read),
+    sections:^core.Table(scene.Scene_Reference,.Read),carried:^core.Table(core.Carried,.Read),fields:^core.Table(Collider_Field,.Read),
 ) {
     if !state_make(state,settings.ptr,&app.jobs,problems) {
         core.queue_clear(&requests.queue)
@@ -122,7 +123,7 @@ physics_step :: proc(
     state.pass+=1
     s:=Sync{
         state=state,app=app,meshes=meshes,playing=time.playing && time.dt>0,dt=time.dt,resimulating=time.resimulating,
-        rigids=rigids,colliders=colliders,characters=characters,volumes=volumes,splines=splines,statics=statics,parents=parents,hierarchy=hierarchy,names=names,carried=carried,
+        rigids=rigids,colliders=colliders,characters=characters,volumes=volumes,splines=splines,statics=statics,fields=fields,parents=parents,hierarchy=hierarchy,names=names,carried=carried,
         transforms=transforms,motions=motions,targets=targets,character_states=character_states,jumps=jumps,problems=problems,
         budget=BODIES_PER_TICK,
     }
@@ -503,7 +504,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         for row in 0..<core.count(s.colliders) {
             if !uses_mesh(core.at(s.colliders,row).kind) {continue}
             e:=core.entity_at(s.colliders,row)
-            static,has:=core.get(s.statics,e)
+            static,has:=collider_static(s,e)
             if !has || static.mesh=={} {continue}
             if _,found:=slice.binary_search(files[:count],transmute(u128)static.mesh);found {changed_add(s,e,false) or_return}
         }
@@ -1095,6 +1096,16 @@ shapes_place :: proc(s:^Sync,l:^Link,pose:sim.Transform) -> bool {
     return placed
 }
 
+// The mesh the collider of an entity takes its shape from: that of its
+// Mesh_Renderer, or the heights its Collider_Field names.
+@(private)
+collider_static :: proc(s:^Sync,e:core.Entity) -> (static:render.Mesh_Renderer,has:bool) {
+    if static,has=core.get(s.statics,e);has || s.fields==nil {return}
+    field:Collider_Field
+    if field,has=core.get(s.fields,e);has {static.mesh=field.mesh}
+    return
+}
+
 @(private)
 uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
     return kind==.Hull || kind==.Mesh || kind==.Heightfield || kind==.Auto
@@ -1105,7 +1116,7 @@ uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
 @(private)
 shown_of :: proc(s:^Sync,e:core.Entity,collider:Collider) -> (shown:Shown) {
     if !uses_mesh(collider.kind) {return}
-    if static,has:=core.get(s.statics,e);has {shown.mesh,shown.shape=static.mesh,static.shape}
+    if static,has:=collider_static(s,e);has {shown.mesh,shown.shape=static.mesh,static.shape}
     if s.app.assets==nil {return}
     record,file:=asset.registry_find(&s.app.assets.registry,shown.mesh)
     shown.generated=host.assets_mesh_generated(s.app.assets,shown.mesh) || shown.mesh!={} && !file

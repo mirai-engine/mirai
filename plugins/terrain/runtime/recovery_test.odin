@@ -10,7 +10,7 @@ import "mirai:host"
 import "mirai:std/base"
 
 @(private)
-Terrain_Chunk_Damage :: enum {Local,Local_Restored,Parent,Wrong_Parent,Owner,Author}
+Terrain_Chunk_Damage :: enum {Local,Local_Restored,Parent,Wrong_Parent,Owner,Author,Ground_Field,Ground_Node}
 
 @(test)
 incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors :: proc(t:^testing.T) {
@@ -41,8 +41,10 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
         test_world_settle(&w.w)
         terrain_test_update(&w,&resident,&app)
         terrain_test_update(&w,&resident,&app)
-        if !testing.expect(t,len(resident.owners)==1 && len(w.chunks.values)==4) {return}
+        if !testing.expect(t,len(resident.owners)==1 && len(w.chunks.values)==4 && len(w.grounds.values)==4) {return}
         stale:=resident.owners[0].chunks[0]
+        // What collides for chunk 0, an entity apart from the one that shows it.
+        ground:=resident.sources[0].grounds[0].entity
         epoch,built,loads:=w.data.epoch,resident.stats.built,w.data.stats.loads
         switch damage {
         case .Local,.Local_Restored:
@@ -67,6 +69,12 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
             core.add(&w.terrains,author,Terrain{source=id,revision=1,solid=true})
             core.remove(&w.parents,author)
             core.add(&w.colliders,author,phys.collider_box({1.25,2.5,3.75}))
+        case .Ground_Field:
+            stale=ground
+            core.remove(&w.collider_fields,ground)
+        case .Ground_Node:
+            stale=ground
+            core.add(&w.grounds,ground,Terrain_Collider{owner=owner,node=99})
         }
         test_world_settle(&w.w)
         if damage==.Wrong_Parent {
@@ -83,8 +91,15 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
         testing.expect_value(t,w.data.stats.loads,loads)
         expected:=damage==.Owner?0:damage==.Author?8:4
         testing.expect_value(t,len(w.chunks.values),expected)
-        testing.expect_value(t,w.entities.alive,len(w.ids.values)+expected)
+        // What collides: an entity for each chunk, with its heights.
+        testing.expect_value(t,len(w.grounds.values),expected)
+        testing.expect_value(t,len(w.collider_fields.values),expected)
+        testing.expect_value(t,w.entities.alive,len(w.ids.values)+2*expected)
         testing.expect_value(t,len(w.colliders.values),expected+(damage==.Author?1:0))
+        if damage!=.Owner {
+            hit,ok:=phys.raycast({&w.state},{-3,20,-3},{0,-1,0})
+            testing.expectf(t,ok && abs(hit.point.y)<1e-4 && piece_depth(&w,hit)==0,"%v: the ground collides again",damage)
+        }
         if damage==.Local_Restored {testing.expect(t,core.alive(&w.entities,stale) && resident.owners[0].chunks[0]==stale)} else if damage!=.Author {testing.expect(t,!core.alive(&w.entities,stale))}
         tables:=terrain_test_tables(&w)
         for chunk,row in w.chunks.values {
@@ -113,6 +128,6 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
         testing.expect(t,resident.gc_shapes==shapes && resident.gc_parents==parents)
         testing.expect_value(t,assets.structure,structure)
         testing.expect_value(t,w.statics.version,version)
-        testing.expect_value(t,w.entities.alive,len(w.ids.values)+expected)
+        testing.expect_value(t,w.entities.alive,len(w.ids.values)+2*expected)
     }
 }

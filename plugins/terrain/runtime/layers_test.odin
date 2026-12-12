@@ -301,7 +301,7 @@ each_collider_cell_shows_the_material_that_covers_most_of_it :: proc(t:^testing.
     testing.expect(t,grid_prepare(&height.weights,{0,0,0},{1,0,1},height.allocator))
     for x in 0..=1 {for z in 0..=1 {grid_set(&height.weights,x,z,weights_pack({1,0,2},{105,75,75}))}}
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&height,{0,0,0},&mesh,true))
+    testing.expect(t,chunk_ground_build(&height,{0,0,0},&mesh))
     if !testing.expect(t,len(mesh.materials)==2 && mesh.materials[0]=={} && mesh.materials[1]==rock && len(mesh.surfaces)==8*8) {return}
     testing.expect(t,mesh.surfaces[4*8+4]==1 && mesh.surfaces[3*8+3]==1)
     testing.expect_value(t,mesh.surfaces[0],u8(0))
@@ -309,7 +309,7 @@ each_collider_cell_shows_the_material_that_covers_most_of_it :: proc(t:^testing.
     // One material: the cells name none.
     fresh:Source;defer source_destroy(&fresh)
     testing.expect(t,source_make(&fresh,.Heightfield,{9,1,9},1,8))
-    testing.expect(t,chunk_build(&fresh,{0,0,0},&mesh,true))
+    testing.expect(t,chunk_ground_build(&fresh,{0,0,0},&mesh))
     testing.expect(t,len(mesh.materials)==1 && len(mesh.surfaces)==0)
 }
 

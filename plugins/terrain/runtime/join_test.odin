@@ -50,6 +50,7 @@ a_joined_volume_meets_the_ground_on_the_sides_of_its_box_without_a_seam :: proc(
     cuts:=[]Join_Cut{{{24,24},{40,40}}}
     testing.expect(t,chunk_build(&ground,{1,0,1},&mesh,true,{},{cuts=cuts}))
     testing.expect_value(t,len(mesh.geometry.indices),(256-64)*6)
+    testing.expect(t,chunk_ground_build(&ground,{1,0,1},&mesh,{cuts=cuts}))
     taken:=0
     for hole in mesh.holes {taken+=int(hole)}
     testing.expect_value(t,taken,64)
