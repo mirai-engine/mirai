@@ -1889,6 +1889,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if !(settings.wind_distance >= 0) || !(settings.sun_distance >= 0) || !(settings.shadow_tile_pixels > 0) {return false}
 	hardware, made := tracer_settle(r, settings, retry = settings.trace_mode != r.settings.trace_mode)
 	if !made {return false}
+	hardware = geometry_migrate(r, hardware)
 	old := r.settings
 	r.settings = settings
 	if old.texture_max_size != settings.texture_max_size || old.texture_pool_megabytes != settings.texture_pool_megabytes {r.textures.residency.retarget = true}

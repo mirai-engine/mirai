@@ -47,6 +47,7 @@ Mesh_Record :: struct {
 	tested:                          u32, // the slots whose own rows rays ask, a bit each: the BLASes of its cuts hold their triangles apart (mesh_tested)
 	flags:                           u32, // MESH_FLAG_*
 	pose_refs:                       u32,  // active Pose_Slots referencing this source mesh
+	blas_retry:                      u64, // released bytes needed before retrying a refused cut
 	retired:                         bool, // mesh_remove called while pose_refs > 0; freed when last Pose_Slot goes
 	position_step, uv_step, uv1_step, lod_reach: f32,
 	bounds_min, bounds_max:          Vec3,
@@ -593,10 +594,9 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 		render_zone(r, "prepared inputs")
 		words, took := blas_inputs_add(r, m, ahead = ahead)
 		if !took {
-			mesh_release_final(r, handle)
-			return 0, false
-		}
-		if r.transfers != nil {
+			// The pooled clusters can supply the inputs once memory is available.
+			blas_refuse(s, m, len(ahead.indices) / 3)
+		} else if r.transfers != nil {
 			r.transfers.input_triangles += len(ahead.indices) / 3
 			transfer_event(r, .Prepared_Inputs, u32(handle), u64(words) * 4, prepare_ms = ahead.input_ms)
 		}
@@ -656,7 +656,7 @@ mesh_room :: proc(r: ^Renderer, g: asset.Mesh_Geometry, stored: u32, slots: int,
 @(private = "file")
 mesh_pool_counts :: proc(g: asset.Mesh_Geometry, stored: u32, slots: int, rays: ^Mesh_Rays, hardware: bool) -> (vertices, indices, nodes, triangles: int) {
 	for page in g.pages[stored:] {vertices += int(page_words(g, page))}
-	indices = len(g.clusters) * (CLUSTER_WORDS + 1) + len(g.pages) * PAGE_ENTRY_WORDS + len(g.levels) * LEVEL_WORDS + slots
+	indices = len(g.clusters) * CLUSTER_WORDS + len(g.pages) * PAGE_ENTRY_WORDS + len(g.levels) * LEVEL_WORDS + slots
 	if rays == nil {return}
 	for cut in rays.cuts[:rays.count] {
 		if hardware {indices += len(cut.primitives)}
@@ -756,23 +756,36 @@ mesh_tables_publish :: proc(r: ^Renderer, m: ^Mesh_Record, rays: Mesh_Rays, take
 // The cuts of a mesh registered while rays were traced the other way: its
 // trees by software, or its tables by hardware, from the pools.
 @(private)
-mesh_rays_complete :: proc(r: ^Renderer, handle: u32) -> bool {
+mesh_rays_complete :: proc(r: ^Renderer, handle: u32, software := true) -> bool {
 	s := &r.scene
 	m := &s.meshes[handle]
 	if m.vertex_count == 0 {return true}
-	software := !r.hardware_rt
 	if software && m.rays[0].bvh_node_count > 0 || !software && m.rays[0].table_count > 0 {return true}
 	mesh_filled(s, handle)
-	g, decoded := record_decode(s, m^, r.allocator)
-	if !decoded {return false}
-	defer geometry_decoded_free(&g, r.allocator)
+	// A native table needs cluster ordinals only. Decoding every streamed
+	// page on a mode change would duplicate the whole mesh in scratch.
+	g: asset.Mesh_Geometry
+	if software {
+		decoded: bool
+		g, decoded = record_decode(s, m^, r.allocator)
+		if !decoded {return false}
+	} else {
+		pooled := record_pooled(s, m^)
+		g.clusters, g.levels = pooled.clusters, pooled.levels
+	}
+	defer if software {geometry_decoded_free(&g, r.allocator)}
 	for ray, k in m.rays[1:m.ray_count] {g.ray_errors[k] = ray.error}
 	rays, ok := mesh_rays_build(g, software, r.allocator)
 	if !ok {return false}
 	defer mesh_rays_destroy(&rays)
 	if software {
 		if !mesh_rays_publish(r, m, rays) {return false}
-	} else if !mesh_tables_publish(r, m, rays) {return false}
+	} else {
+		words := 0
+		for cut in rays.cuts[:rays.count] {words += len(cut.primitives)}
+		if !pool_room(r, .Index, words) || !pool_reserve(&s.indices, words) ||
+		   !mesh_tables_publish(r, m, rays) {return false}
+	}
 	poses_source_rays_completed(r, Mesh_Handle(handle))
 	range_add(&s.mesh_dirty, {handle, 1})
 	return true
@@ -904,7 +917,7 @@ blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false, ahead: ^M
 			copy(out, ahead.indices)
 		}
 		ray.table_opaque = table_partition(p, m.tested, primitives, out if prepared else nil)
-		if m.tested != 0 {range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})}
+		if !later && m.tested != 0 {range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})}
 		if later {continue}
 		if !prepared {
 			blas_input_positions(p, primitives, positions)
@@ -983,12 +996,17 @@ blas_inputs_release :: proc(r: ^Renderer) {
 	s := &r.scene
 	for &m in s.meshes {
 		for &ray in m.rays[:m.ray_count] {
-			if ray.blas == 0 || ray.input_indices == 0 {continue}
-			if ray.input_vertices > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)}
-			pool_release(&s.indices, &s.pool_free[.Index], ray.input_index, ray.input_indices)
-			ray.input_vertex, ray.input_vertices, ray.input_index, ray.input_indices = 0, 0, 0, 0
+			if ray.blas != 0 {blas_input_free(s, &ray)}
 		}
 	}
+}
+
+@(private)
+blas_input_free :: proc(s: ^Scene_State, ray: ^Mesh_Ray_Record) {
+	if ray.input_indices == 0 {return}
+	pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)
+	pool_release(&s.indices, &s.pool_free[.Index], ray.input_index, ray.input_indices)
+	ray.input_vertex, ray.input_vertices, ray.input_index, ray.input_indices = 0, 0, 0, 0
 }
 
 // The native BLAS of a static mesh cut whose inputs are in the pools.

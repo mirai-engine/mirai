@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:mem/virtual"
 import "core:slice"
 import "mirai:asset"
 import "mirai:rhi"
@@ -417,7 +418,7 @@ Scene_State :: struct {
 	pool_moves:           [Mesh_Pool]Pool_Move,
 	pool_refused:         [Mesh_Pool]Pool_Refusal,
 	pools_grown:          bit_set[Mesh_Pool], // since the last publication
-	blas_refused:         Pool_Refusal, // a BLAS the GPU had no memory for: bytes, its size, while one is refused
+	migrating:            bool, // building native cuts while the software tracer still draws
 	released:             u64, // bytes of meshes, batches, BLASes and textures let go: what the GPU refused may fit after
 	refused:              Geometry_Refused,
 	pool_bytes_max:       u64, // what the buffer of a pool may take, as if the GPU had no more; 0: what the GPU gives
@@ -1305,6 +1306,7 @@ meshes_clear :: proc(r: ^Renderer) {
 	}
 	clear(&s.pose_active)
 	for &m in s.meshes {
+		mesh_stream_free(m.stream)
 		skin_binding_release(r, m.skin_binding)
 		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
 	}
@@ -1314,8 +1316,19 @@ meshes_clear :: proc(r: ^Renderer) {
 	skin_pool_clear(&s.morph_deltas)
 	skin_pool_clear(&s.morph_weights)
 	skin_pool_clear(&s.tangent_welds)
+	scene_instances_clear(s)
+	jobs := s.pages.jobs
+	pages_destroy(r)
+	s.pages.jobs = jobs
+	s.pages.streamed = make([dynamic]u32, r.allocator)
 	clear(&s.vertices)
 	clear(&s.indices)
+	for &region in s.pool_regions {
+		if region.committed == 0 {continue}
+		virtual.decommit(raw_data(region.data), uint(region.committed))
+		region.committed = 0
+	}
+	s.pool_refused, s.refused = {}, {}
 	clear(&s.meshes)
 	clear(&s.displaced)
 	clear(&s.blas_nodes)
@@ -1326,7 +1339,6 @@ meshes_clear :: proc(r: ^Renderer) {
 	for &ranges in s.pool_dirty {clear(&ranges)}
 	clear(&s.mesh_dirty)
 	geometry_uploads_cancel(r)
-	scene_instances_clear(s)
 	batches_clear(s)
 	s.triangle_total = 0
 	s.geometry_dirty = true
@@ -1391,50 +1403,124 @@ geometry_blases_discard :: proc(r:^Renderer,pending:[]rhi.Accel) {
     }
 }
 
+// A large switch keeps drawing with the software trees until all live meshes
+// have native coverage. Small switches still fit the next publication.
+@(private)
+geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
+	s := &r.scene
+	if !hardware {
+		if s.migrating || r.hardware_rt {
+			for &e in s.uploads.entries {
+				if !e.active || !e.inputs {continue}
+				if e.refinement {
+					transfer_event(r, .Mesh_Cancelled, u32(e.request.mesh), 0, e.request.serial, e.start)
+					e = {}
+					continue
+				}
+				// A joined transfer can still have geometry ahead of the native inputs.
+				for range, i in e.ranges[:e.count] {
+					if range.fill == .Inputs {e.count = i;break}
+				}
+				e.inputs, e.done = false, e.at >= e.count
+			}
+			for &m, index in s.meshes {
+				for &ray in m.rays[:m.ray_count] {blas_input_free(s, &ray)}
+				if m.blas_retry == 0 {continue}
+				m.blas_retry = 0
+				mesh_shown(r, u32(index))
+			}
+			s.refused.blases = 0
+			if s.migrating {r.hardware_rt_note = ""}
+			s.migrating = false
+		}
+		return false
+	}
+	if r.hardware_rt {return true}
+	missing, bytes := 0, 0
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
+		missing += 1
+		// A primitive word and twelve input words per triangle. Existing
+		// tables may still be partial after a cancelled migration.
+		bytes += int(m.triangle_count) * 13 * size_of(u32) + size_of(Gpu_Mesh)
+		if s.migrating || m.rays[0].table_count > 0 || mesh_transfer(s, u32(index)) != nil ||
+		   missing > GEOMETRY_UPLOADS || bytes > UPLOAD_FRAME_BYTES {
+			s.migrating, s.geometry_dirty = true, true
+			r.hardware_rt_note = "building native ray structures while tracing by software"
+			return false
+		}
+	}
+	s.migrating = false
+	return true
+}
+
+// A refusal belongs to this mesh. Another, smaller build can still fit.
+@(private)
+blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int) {
+	m.blas_retry = s.released + max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES)
+}
+
 // Reserve the native inputs before the pools are published. A deferred mesh
 // keeps streaming its inputs in the same slot. Large refinements can stream
 // too, since the mandatory cut covers them. Whether another publication is due.
 @(private)
-geometry_blas_inputs :: proc(r:^Renderer,frame:bool) -> (left:bool) {
-    if !r.hardware_rt {return}
-    render_zone(r,"ray inputs")
-    s:=&r.scene
-    // After a BLAS the GPU had no memory for, none is made until enough goes.
-    if s.blas_refused.bytes!=0 && s.released-s.blas_refused.released<max(s.blas_refused.bytes,POOL_RETRY_BYTES) {return}
-    s.blas_refused={}
-    triangles:=0
-    for &m,index in s.meshes {
-        if m.vertex_count==0 {continue}
-        staged:=mesh_transfer(s,u32(index))
-        if staged!=nil && !staged.done {
-            if frame {continue}
-            mesh_filled(s,u32(index))
-        }
-        missing:=false
-        for ray,k in m.rays[:m.ray_count] {missing||=ray.blas==0 && ray.input_indices==0 && ray_cut_wanted(r,m,k)}
-        if !missing {continue}
-        // Immediate geometry must have a traceable cut in the very same submission.
-        // Only refinements may wait behind another mesh's triangle budget.
-        required:=!ray_cut_traceable(m,ray_cut_always(m),true)
-        tables:=m.rays[0].table_count>0
-        cost:=blas_inputs_cost(r,&m) if tables else int(m.triangle_count)
-        if tables && cost==0 {continue}
-        if frame && !required && triangles>0 && triangles+cost>BLAS_INPUT_TRIANGLES {left=true;continue}
-        if !tables && !mesh_rays_complete(r,u32(index)) {continue}
-        queued:=frame && (staged!=nil || !required && blas_inputs_over(r,&m))
-        if queued && staged==nil && !mesh_upload_room(r) {left=true;continue}
-        // The pools have no room: the next publication after enough goes tries again.
-        if _,ok:=blas_inputs_add(r,&m,queued);!ok {s.blas_refused={u64(max(cost,1))*BLAS_TRIANGLE_BYTES,0,s.released};break}
-        serial:u64
-        if queued {serial=blas_inputs_queue(r,u32(index),staged)}
-        if t:=r.transfers;t!=nil {
-            t.input_triangles+=cost
-            transfer_event(r,.Inputs_Queued if queued else .Inputs,u32(index),u64(cost)*48,serial)
-        }
-        triangles+=max(cost,1)
-        range_add(&s.mesh_dirty,{u32(index),1})
-    }
-    return
+geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
+	s := &r.scene
+	if !r.hardware_rt && !s.migrating {return}
+	if s.migrating && !frame {return true}
+	render_zone(r, "ray inputs")
+	triangles := 0
+	room := geometry_upload_budget(s)
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || m.blas_retry > s.released {continue}
+		staged := mesh_transfer(s, u32(index))
+		if staged != nil && !staged.done {
+			if frame {
+				if staged.at != 0 || staged.sent != 0 || s.migrating {continue}
+				bytes := upload_bytes(staged) + u64(blas_inputs_cost(r, &m)) * 48 + size_of(Gpu_Mesh)
+				if bytes > room {continue}
+				room -= bytes
+			}
+			mesh_filled(s, u32(index))
+		}
+		missing := false
+		for ray, k in m.rays[:m.ray_count] {
+			missing ||= ray.blas == 0 && ray.input_indices == 0 && ray_cut_wanted(r, m, k)
+		}
+		if !missing || inputs_queued(s, u32(index)) {continue}
+		required := !ray_cut_traceable(m, ray_cut_always(m), true)
+		tables := m.rays[0].table_count > 0
+		cost := blas_inputs_cost(r, &m) if tables else int(m.triangle_count)
+		if tables && cost == 0 {continue}
+		if frame && (!required || s.migrating) && triangles > 0 &&
+		   triangles + cost > BLAS_INPUT_TRIANGLES {left = true;continue}
+		queued := frame && (staged != nil || s.migrating || m.blas_retry != 0 || !required)
+		if queued && staged == nil && !mesh_upload_room(r) {left = true;continue}
+		if !tables && !mesh_rays_complete(r, u32(index), false) {
+			blas_refuse(s, &m, cost)
+			continue
+		}
+		words, ok := blas_inputs_add(r, &m, queued)
+		if !ok {
+			// Keep new tables on the CPU until the migration can queue their inputs.
+			if s.migrating && !tables {
+				for ray in m.rays[:m.ray_count] {
+					range_remove(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})
+				}
+			}
+			blas_refuse(s, &m, cost)
+			continue
+		}
+		serial: u64
+		if queued {serial = blas_inputs_queue(r, u32(index), staged, !tables || s.migrating)}
+		if t := r.transfers; t != nil {
+			t.input_triangles += words / 12
+			transfer_event(r, .Inputs_Queued if queued else .Inputs, u32(index), u64(words) * 4, serial)
+		}
+		triangles += max(words / 12, 1)
+		range_add(&s.mesh_dirty, {u32(index), 1})
+	}
+	return
 }
 
 BLAS_INPUT_TRIANGLES :: 1<<18 // of the meshes whose native BLAS a frame builds, before the next mesh waits
@@ -1462,10 +1548,9 @@ meshes_tested_update :: proc(r:^Renderer) {
                 ray.blas=0
                 geometry_released(s,u64(ray.table_count)*BLAS_TRIANGLE_BYTES)
             }
-            if ray.input_vertices>0 {pool_release(&s.vertices,&s.pool_free[.Vertex],ray.input_vertex,ray.input_vertices)}
-            if ray.input_indices>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.input_index,ray.input_indices)}
+            blas_input_free(s,&ray)
             if ray.posed_index_count>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.posed_index_word,ray.posed_index_count)}
-            ray.input_vertex,ray.input_vertices,ray.input_index,ray.input_indices,ray.posed_index_word,ray.posed_index_count=0,0,0,0,0,0
+            ray.posed_index_word,ray.posed_index_count=0,0
         }
         poses_source_tested_changed(r, Mesh_Handle(index))
         range_add(&s.mesh_dirty,{u32(index),1})
@@ -1478,32 +1563,72 @@ meshes_tested_update :: proc(r:^Renderer) {
 }
 
 @(private)
-geometry_blases_prepare :: proc(r:^Renderer,pending:^[dynamic]rhi.Accel) -> bool {
-    if !r.hardware_rt {return true}
-    render_zone(r,"BLAS create")
-    s:=&r.scene
-    for &m,index in s.meshes {
-        if m.vertex_count==0 || inputs_queued(s,u32(index)) {continue}
-        for &ray in m.rays[:m.ray_count] {
-            if ray.blas!=0 || ray.input_indices==0 {continue}
-            blas:=rhi.blas_create(r.device,blas_desc(r,m,ray))
-            if blas==0 {
-                // Another cut can still succeed. Deferred meshes stay in their slot.
-                s.blas_refused={u64(ray.table_count)*BLAS_TRIANGLE_BYTES,0,s.released}
-                continue
-            }
-            if _,error:=append(pending,blas);error!=nil {rhi.accel_destroy(r.device,blas);set_error(r,"geometry BLAS list allocation failed");return false}
-            ray.blas=blas
-            transfer_event(r,.Blas,u32(index),u64(ray.input_indices+ray.input_vertices)*4)
-            // The instances that wait for this cut take it.
-            s.ray_cuts_stale=true
-        }
-        if !mesh_pending(s,u32(index)) && !ray_cut_traceable(m,ray_cut_always(m),true) {
-            set_error(r,"geometry publication: mesh %d lacks its mandatory native ray cut",index)
-            return false
-        }
-    }
-    return true
+geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> bool {
+	s := &r.scene
+	if !r.hardware_rt && !s.migrating {return true}
+	render_zone(r, "BLAS create")
+	s.refused.blases = 0
+	hidden := false
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
+		for &ray in m.rays[:m.ray_count] {
+			if ray.blas != 0 || ray.input_indices == 0 || m.blas_retry > s.released {continue}
+			blas: rhi.Accel
+			if s.pool_bytes_max == 0 || u64(ray.table_count) * BLAS_TRIANGLE_BYTES <= s.pool_bytes_max {
+				blas = rhi.blas_create(r.device, blas_desc(r, m, ray))
+			}
+			if blas == 0 {
+				blas_refuse(s, &m, int(ray.table_count))
+				continue
+			}
+			if _, error := append(pending, blas); error != nil {
+				rhi.accel_destroy(r.device, blas)
+				set_error(r, "geometry BLAS list allocation failed")
+				return false
+			}
+			ray.blas = blas
+			transfer_event(r, .Blas, u32(index), u64(ray.input_indices + ray.input_vertices) * 4)
+			s.ray_cuts_stale = true
+		}
+		if m.blas_retry == 0 {continue}
+		missing := 0
+		for ray, k in m.rays[:m.ray_count] {
+			if ray.blas == 0 && ray_cut_wanted(r, m, k) {missing += 1}
+		}
+		s.refused.blases += missing
+		if missing == 0 {
+			m.blas_retry = 0
+			if !mesh_pending(s, u32(index)) {mesh_shown(r, u32(index))}
+			continue
+		}
+		if !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
+		// An immediate mesh can already have instances and batches in this frame.
+		for at := m.first_instance; at >= 0; at = s.instance_next[at] {
+			inst := &s.instances[at]
+			if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {
+				if inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
+			} else {
+				s.hidden_count += 1
+			}
+			before := inst^
+			inst.meta.w |= INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED
+			occluder_moved(s, u32(at), before, inst^)
+			s.hw_instances[at].mask_flags = 0
+			instance_touch(s, u32(at))
+			hidden = true
+		}
+	}
+	if hidden {instances_classify(s);instances_moved(s)}
+	if s.refused.blases > 0 {
+		for at in s.batch.drawn {
+			if mesh_pending(s, u32(s.batch.records[at].desc.mesh)) {
+				s.batch.built = false
+				batches_build(r)
+				break
+			}
+		}
+	}
+	return true
 }
 
 // Copies the ranges through the staging buffer of the slot and builds the
@@ -1635,9 +1760,20 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	if sending {
 		queued=s.uploads
 		budget:=geometry_upload_budget(s) if cmd!=nil else max(u64)
+		// The mesh table was staged above. Leave room for every copied row,
+		// charging just the rows of this queue to streamed geometry.
+		rows: u64
+		for range in s.mesh_dirty {
+			budget -= min(budget, u64(range.count) * size_of(Gpu_Mesh))
+			for &e in s.uploads.entries {
+				if !e.active {continue}
+				at := u32(e.request.mesh)
+				if at >= range.first && at - range.first < range.count {rows += size_of(Gpu_Mesh)}
+			}
+		}
 		spent,taken:=geometry_uploads_take(r,&copies,held,budget)
 		if !taken {s.uploads=queued;return false}
-		if r.transfers!=nil {r.transfers.deferred_bytes+=spent}
+		if r.transfers!=nil {r.transfers.deferred_bytes+=spent+rows}
 	}
 	s.uploads.textures_spent=0
 	pending:=make([dynamic]rhi.Accel,context.temp_allocator)
@@ -1645,6 +1781,16 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		geometry_blases_discard(r,pending[:])
 		if sending {s.uploads=queued}
 		return false
+	}
+	if s.refused.blases > 0 {
+		// The submission owns its staging copy now. A failed submission above
+		// restores the upload cursor and still needs these same input ranges.
+		for &m, index in s.meshes {
+			if m.blas_retry == 0 || inputs_queued(s, u32(index)) {continue}
+			for &ray in m.rays[:m.ray_count] {
+				if ray.blas == 0 {blas_input_free(s, &ray)}
+			}
+		}
 	}
 	clear(&s.mesh_dirty)
 	for &ranges, pool in s.pool_dirty {

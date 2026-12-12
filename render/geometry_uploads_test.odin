@@ -315,6 +315,8 @@ a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^t
 	decoded, decodes := record_decode(s, s.meshes[handle], context.temp_allocator)
 	same :: proc(x, y: []$T) -> bool {return len(x) == len(y) && mem.compare(mem.slice_to_bytes(x), mem.slice_to_bytes(y)) == 0}
 	testing.expect(t, decodes && same(decoded.triangles, g.triangles) && same(decoded.vertices, g.vertices), "it reads what the job saw")
+	meshes_clear(r)
+	testing.expect(t, len(s.pages.streamed) == 0 && s.pages.slot_count == 0 && s.pages.pages_out == 0)
 }
 
 // Deferred native inputs stay with their mesh through the build. Their
@@ -351,7 +353,8 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 			big, _ = mesh_add_geometry(r, big_grid, nil)
 		}
 		small, _ := mesh_add_geometry(r, small_grid, nil)
-		testing.expect(t, blas_inputs_over(r, &s.meshes[big]) && !blas_inputs_over(r, &s.meshes[small]))
+		testing.expect(t, blas_inputs_cost(r, &s.meshes[big]) * 48 > UPLOAD_FRAME_BYTES)
+		testing.expect(t, blas_inputs_cost(r, &s.meshes[small]) * 48 < UPLOAD_FRAME_BYTES)
 		for &ranges in s.pool_dirty {clear(&ranges)}
 		geometry_blas_inputs(r, frame)
 		ray, other := s.meshes[big].rays[0], s.meshes[small].rays[0]

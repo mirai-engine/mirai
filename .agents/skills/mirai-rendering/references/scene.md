@@ -211,11 +211,20 @@ batch that casts shadows.
 - **Pools (`render/pools.odin`).** `pool_room`/`pool_reserve` grow with slack and GPU-copy old
   contents. OOM skips the request, sets `Stats.problem`, and blocks retries of that size until
   equal bytes are freed. The CPU vertex and index mirrors reserve virtual address space up to
-  the device storage range and commit pages as needed. Native BLAS refinements share a
-  `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes the mandatory cut in its submission.
+  the device storage range, commit pages as needed and decommit them on `meshes_clear`.
+  Native BLAS refinements share a `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes
+  the mandatory cut in its submission. After a refusal the mesh keeps its pooled source, releases
+  its upload slot and waits for at least `POOL_RETRY_BYTES` to go. Other meshes can proceed.
+  A missing mandatory cut hides instances, poses and batches until it succeeds. An optional
+  cut can wait while the mandatory one is traced.
   Generated geometry can prepare indexed positions and triangles with `mesh_ahead_make`.
   Previews register immutable meshes via
   `host.assets_mesh_generate` ([host](../../mirai-core/references/host.md#loaded-assets)).
+
+A switch to hardware with more missing meshes than slots or more native inputs than a frame
+keeps tracing the scene by software during preparation. `Settings.trace_mode` holds the request,
+`hardware_ray_tracing_active` the effective choice and `hardware_rt_note` the reason. The switch
+finishes between frames once all mandatory cuts exist. Selecting software cancels native work.
 
 ## Geometry over several frames
 
@@ -228,7 +237,9 @@ batch that casts shadows.
   `mesh_upload_pending`. Early CPU readers flush via `mesh_filled`; `batch_ray` skips uploading
   meshes. Shares `UPLOAD_FRAME_BYTES`/frame with `texture_uploads_record` (textures <= half while
   geometry is queued). Each queue starts after the last slot served. The 4 MiB covers deferred
-  ranges and fresh levels. Immediate ranges, pool moves and retained mip copies are separate.
+  ranges, their mesh rows, native inputs and fresh levels. Geometry and inputs that fit together
+  can go in the same turn. Immediate ranges (including generated meshes), pool moves and retained
+  mip copies are separate.
 - **Hidden until complete.** Instances stay `INSTANCE_FLAG_COLLAPSED` (skipped by `scene_move` and
   outlines). `geometry_uploads_install` reveals them after the final range and a traceable
   mandatory cut. Batches and poses can then use the geometry. `Mesh_Upload.serial` guards slot

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:render"
 import "mirai:rhi"
@@ -522,7 +523,8 @@ textures_materials_name_and_meshes_drawn_arrive_from_jobs :: proc(t:^testing.T) 
     if !testing.expect(t,found) {return}
     assets_prepare(&shape,assets_limits(&a,tail=true),&types)
     defer assets_prepared_free(&shape)
-    testing.expect(t,assets_take(&a,&shape,over_frames=true)!=.Wait)
+    testing.expect_value(t,assets_take(&a,&shape,over_frames=true),Assets_Take.Uploading)
+    testing.expect(t,render.renderer_commit_geometry(r) && !render.mesh_upload_pending(r,shape.mesh_upload))
     loaded:=assets_mesh_shown(&a,rock)
     testing.expect(t,loaded!=nil && loaded.handle!=ASSETS_MESH_NONE && !assets_arriving(&a,rock) && loaded.index_count==3)
     testing.expect(t,!assets_mesh_rigged(&a,rock),"arrived without a skin, its file needs no reading for one")
@@ -606,4 +608,175 @@ a_large_arriving_mesh_lets_what_follows_it_arrive_in_its_frame :: proc(t:^testin
         testing.expect_value(t,st.arrivals[0].busy,i!=0)
     }
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
+}
+
+// A burst smaller than the host's admission allowance but larger than a GPU frame.
+@(test)
+prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
+    device:=shared_device.take_or_skip(t)
+    if device==nil {return}
+    r:=new(render.Renderer);defer free(r)
+    settings:=render.DEFAULT_SETTINGS
+    settings.gi_enabled,settings.taa=false,false
+    if !testing.expect(t,render.renderer_init(r,{device=device,width=64,height=64,settings=settings}),r.error) {return}
+    defer render.renderer_destroy(r)
+    root:=base.test_folder(t,"burst")
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    COUNT :: 32
+    TRIANGLES :: 1440
+    vertices:=make([]asset.Vertex,TRIANGLES*3,context.temp_allocator)
+    indices:=make([]u32,len(vertices),context.temp_allocator)
+    for &v,i in vertices {
+        v={position={f32(i/3%40)+f32(int(i%3==1)),f32(i/120)+f32(int(i%3==2)),0},normal=mm.normal_pack({0,0,1})}
+        indices[i]=u32(i)
+    }
+    g:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build({vertices=vertices},indices,&g,context.temp_allocator)) {return}
+    ids:[COUNT]base.Asset_Id
+    for &id,i in ids {
+        id={9,u64(i+1)}
+        if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%d.mesh",root,i),&types,{id=id,geometry=g}),asset.Error.None) {return}
+    }
+    camera:=render.Camera{position={20,18,50},forward={0,0,-1},up={0,1,0},fov_y=60,near=0.1,far=200}
+    for mode in ([]render.Trace_Mode{.Auto,.Software,.Hardware}) {
+        if mode==.Software && !render.SOFTWARE_TRACER || mode==.Hardware && !r.hardware_rt_verified {continue}
+        render.meshes_clear(r)
+        settings.trace_mode=mode
+        if !testing.expect(t,render.renderer_apply_settings(r,settings),r.error) {return}
+        testing.expect_value(t,r.hardware_rt,mode!=.Software && r.hardware_rt_verified)
+        render.scene_set_environment(r,{direction={0,0,1},color=1,illuminance=3,enabled=true},
+            {sky={0.1,0.3,0.7}})
+        camera.exposure=render.UNIT_EXPOSURE
+        draw:=render.Frame_Desc{camera=camera,camera_cut=true}
+        if !testing.expect(t,render.renderer_frame(r,draw),r.error) {return}
+        blank,_,_,blank_ok:=render.renderer_capture(r)
+        defer delete(blank)
+        ahead,made:=render.mesh_ahead_make(g,1,!r.hardware_rt,context.allocator,generated=true)
+        defer render.mesh_ahead_destroy(&ahead)
+        if !testing.expect(t,made) {return}
+        immediate:=render.Transfer_Report{events=make([]render.Transfer_Event,32,context.temp_allocator)}
+        r.transfers=&immediate
+        defer r.transfers=nil
+        direct,added:=render.mesh_add_geometry(r,g,nil,&ahead)
+        desc:=render.Instance_Desc{object_id=1,mesh=direct,transform=1,tint=1}
+        if !testing.expect(t,blank_ok && added && render.scene_update(r,0,{desc}) &&
+            render.renderer_frame(r,draw),r.error) {return}
+        r.transfers=nil
+        geometry,prepared:u64
+        for event in immediate.events[:immediate.count] {
+            if event.kind==.Mesh {geometry+=event.bytes}
+            if event.kind==.Prepared_Inputs {prepared+=event.bytes}
+        }
+        testing.expect(t,geometry>0 && immediate.deferred_bytes==0 && immediate.levels_bytes==0)
+        testing.expect_value(t,prepared,u64(len(ahead.indices)+len(ahead.positions))*4)
+        testing.expect_value(t,immediate.geometry_bytes,geometry+prepared+size_of(render.Gpu_Mesh))
+        fmt.printfln("%v generated %d, prepared inputs %d, charged 0",mode,geometry,prepared)
+        expected_image,_,_,ref_ok:=render.renderer_capture(r)
+        defer delete(expected_image)
+        if !testing.expect(t,ref_ok && mem.compare(expected_image,blank)!=0) {return}
+        render.meshes_clear(r)
+        a:=new(Assets);defer free(a)
+        if !testing.expect(t,assets_init(a,{root=root,capacity=64,renderer=r})) {return}
+        defer assets_destroy(a)
+        a.arrive=true
+        app:=new(App);defer free(app)
+        app.allocator,app.assets,app.renderer=context.allocator,a,r
+        defer app_assets_releases_stop(app)
+        defer app_textures_stream_stop(app)
+        app.load_profile.loading=true
+        st:=&app.texture_streaming
+        expected:u64
+        for id,i in ids {
+            if !testing.expect(t,assets_mesh_shown(a,id)==nil) {return}
+            read:=&st.arrivals[i]
+            found:bool
+            read.prepared.source,found=assets_source(a,id,context.allocator)
+            if !testing.expect(t,found) {return}
+            assets_prepare(&read.prepared,assets_limits(a,tail=true),&types)
+            if !testing.expect(t,read.prepared.ok && read.prepared.cost<render.UPLOAD_FRAME_BYTES) {return}
+            expected+=u64(read.prepared.cost)
+            read.busy,read.ready=true,true
+        }
+        st.arrived=len(a.arrivals)
+        texture:=render.Texture_Data{format=.RGBA8_Unorm,width=1024,height=2048,
+            source={1024,2048},levels=make([dynamic][]u8,context.temp_allocator)}
+        for mip in 0..<6 {
+            append(&texture.levels,make([]u8,(1024>>uint(mip))*(2048>>uint(mip))*4,context.temp_allocator))
+        }
+        handle,levels,result:=render.texture_add_over_frames(r,&texture,"burst")
+        if !testing.expect_value(t,result,render.Texture_Levels_Result.Set) {return}
+        defer render.texture_remove(r,handle)
+        first,last,build_frames:=0,0,0
+        peak,charged,inputs,rows:u64
+        builds:=0
+        first_ms:f64
+        start:=time.tick_now()
+        for frame in 1..=32 {
+            events:[256]render.Transfer_Event
+            report:=render.Transfer_Report{events=events[:]}
+            r.transfers=&report
+            defer r.transfers=nil
+            app.stats.frames+=1
+            app_textures_stream(app)
+            if first==0 && assets_loaded(a,ids[0]) {
+                desc.mesh=assets_mesh(a,ids[0]).handle
+                if !testing.expect(t,render.scene_update(r,0,{desc})) {return}
+            }
+            draw.camera=camera
+            if frame==3 {draw.camera.forward={0,0,1}}
+            if !testing.expect(t,render.renderer_frame(r,draw),r.error) {return}
+            app_assets_releases_step(app)
+            image,_,_,read:=render.renderer_capture(r)
+            defer delete(image)
+            if first==0 && len(r.scene.instances)>0 && r.scene.hidden_count==0 {
+                first,first_ms=frame,time.duration_milliseconds(time.tick_since(start))
+            }
+            match:=blank if first==0 || frame==3 else expected_image
+            testing.expectf(t,read && mem.compare(image,match)==0,"%v frame %d, first %d",mode,frame,first)
+            for e in report.events[:report.count] {
+                if e.kind==.Inputs_Queued || e.kind==.Inputs {inputs+=e.bytes}
+            }
+            peak=max(peak,report.geometry_bytes+report.levels_bytes)
+            charged+=report.deferred_bytes
+            rows+=report.levels_bytes
+            builds+=report.blases
+            if report.blases>0 {build_frames+=1}
+            testing.expect_value(t,report.lost,0)
+            if app_assets_arriving(app)==0 && !app_assets_uploading(app) && !render.texture_upload_pending(r,levels) {
+                last=frame
+                break
+            }
+        }
+        fmt.printfln("%v: %d meshes, %d expected, %d charged, %d levels, %d native inputs, %d peak, first %d last %d, %d builds over %d frames",
+            mode,COUNT,expected,charged,rows,inputs,peak,first,last,builds,build_frames)
+        fmt.printfln("first %.3f ms, last %.3f ms with readback",first_ms,time.duration_milliseconds(time.tick_since(start)))
+        testing.expect(t,first>0 && first<=2 && last>=4 && last<=12 && rows>0 && peak<=render.UPLOAD_FRAME_BYTES)
+        testing.expect_value(t,charged,expected+COUNT*size_of(render.Gpu_Mesh))
+        testing.expect(t,expected>render.UPLOAD_FRAME_BYTES)
+        testing.expect_value(t,inputs,u64(COUNT*TRIANGLES*48) if r.hardware_rt else 0)
+        testing.expect_value(t,builds,COUNT if r.hardware_rt else 0)
+        testing.expect(t,!r.hardware_rt || build_frames>1)
+        if !r.hardware_rt {continue}
+
+        // All slots fail together. No read or upload may outlive the refusal.
+        testing.expect_value(t,assets_collect(a),COUNT)
+        r.scene.pool_bytes_max=4096
+        defer r.scene.pool_bytes_max=0
+        for id in ids[:render.GEOMETRY_UPLOADS] {
+            item:Assets_Prepared
+            found:bool
+            item.source,found=assets_source(a,id,context.allocator)
+            defer assets_prepared_free(&item)
+            if !testing.expect(t,found) {return}
+            assets_prepare(&item,assets_limits(a),&types)
+            if !testing.expect(t,item.ok && app_assets_take(app,&item,over_frames=true)) {return}
+        }
+        testing.expect(t,!render.mesh_upload_room(r) && app_assets_uploading(app))
+        for _ in 0..<3 {
+            testing.expect(t,render.renderer_frame(r,draw),r.error)
+            app_assets_releases_step(app)
+        }
+        testing.expect(t,!app_assets_uploading(app) && render.mesh_upload_room(r))
+        testing.expect_value(t,r.scene.refused.blases,render.GEOMETRY_UPLOADS)
+    }
 }
