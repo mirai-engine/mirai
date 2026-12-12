@@ -190,8 +190,8 @@ vk_release_buffer_now :: proc(d: ^Device, buffer: Buffer) {
 // VK_STAGING_KEPT_BYTES one for this upload alone, which the slot releases
 // when it is freed again. The GPU reads it after the transaction ends: it is
 // the slot's until its fence signals.
-VK_STAGING_FIRST_BYTES :: u64(256) << 10
-VK_STAGING_KEPT_BYTES :: u64(1) << 20
+VK_STAGING_FIRST_BYTES :: (u64(8) << 20) / VK_IMMEDIATE_SLOTS
+VK_STAGING_KEPT_BYTES :: (u64(32) << 20) / VK_IMMEDIATE_SLOTS
 
 @(private)
 vk_staging_take :: proc(d: ^Device, size: u64) -> (staging: Buffer, bytes: [^]u8) {

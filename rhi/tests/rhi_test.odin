@@ -694,7 +694,7 @@ rhi_uploads_in_a_row_arrive_whole_at_any_size :: proc(t: ^testing.T) {
 	d := test_device(t)
 	if d == nil {return}
 	defer rhi.device_destroy(d)
-	SIZES :: [?]u32{16, 256, 1024, 1024}
+	SIZES :: [?]u32{16, 256, 384, 1024, 1024}
 	textures: [len(SIZES)]rhi.Texture
 	for side, i in SIZES {
 		texels := make([]u8, side * side * 4)
@@ -708,6 +708,11 @@ rhi_uploads_in_a_row_arrive_whole_at_any_size :: proc(t: ^testing.T) {
 	for &w, i in words {w = u32(i)}
 	buffer := rhi.buffer_create(d, {size = u64(len(words) * 4), usage = {.Storage}, memory = .GPU, name = "uploaded"})
 	testing.expect(t, buffer != 0 && rhi.buffer_upload_slice(d, buffer, 0, words), rhi.device_error(d))
+	// Wrap the upload ring twice before reading either the textures or the buffer.
+	for i in 0..<132 {
+		words[i] = 0xff000000 + u32(i)
+		testing.expect(t, rhi.buffer_upload_slice(d, buffer, u64(i * 4), words[i:i+1]), rhi.device_error(d))
+	}
 	for side, i in SIZES {
 		out := make([]u8, side * side * 4)
 		defer delete(out)

@@ -1465,14 +1465,11 @@ immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait := true) -> bool {
 	return vk_immediate_end(d, cmd, wait)
 }
 
-// Uploads between frames do not wait for the GPU: the queue runs them before
-// the frames that follow, whose barriers cover them. VK_IMMEDIATE_SLOTS of
-// them may run at once, each with its command buffer, its fence and its
-// staging, which the next transaction of the slot takes again once its fence
-// signaled: the uploads of a load between two frames do not wait for the
-// frame the GPU runs. What is deleted after one waits for the next frame
-// (vk_defer).
-VK_IMMEDIATE_SLOTS :: 32
+// The queue runs uploads before the frames whose barriers cover them.
+// A burst of 32 small textures leaves room for generated maps. Each slot
+// owns its command buffer, fence and staging until the fence signals.
+// Deletions wait for the next frame (vk_defer).
+VK_IMMEDIATE_SLOTS :: 64
 
 // Frees the slot of the next transaction: waits for the upload it ran, if
 // the GPU still runs it, and releases its staging of one upload.
