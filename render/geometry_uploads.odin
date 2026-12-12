@@ -406,9 +406,15 @@ first_draw_bytes :: proc(r: ^Renderer, e: ^Geometry_Upload) -> u64 {
 	if !r.hardware_rt {
 		return upload_bytes(e) if ray_cut_traceable(m^, cut, false) else 0
 	}
-	if m.blas_retry != 0 || m.rays[cut].table_count == 0 ||
-	   m.stream != nil && m.stream.cut_missing[cut] != 0 {return 0}
+	if !native_cut_available(m, cut) {return 0}
 	return upload_bytes(e) + u64(m.rays[cut].table_count) * BLAS_INPUT_BYTES
+}
+
+// The frame can build the mandatory cut before drawing its first instance.
+@(private)
+native_cut_available :: proc "contextless" (m: ^Mesh_Record, cut: int) -> bool {
+	return m.blas_retry == 0 && m.rays[cut].table_count != 0 &&
+	       (m.stream == nil || m.stream.cut_missing[cut] == 0)
 }
 
 @(private)

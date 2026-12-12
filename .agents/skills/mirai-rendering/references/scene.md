@@ -124,8 +124,11 @@ G-buffer and rays with scene instances.
   The producer limits work per update. Instances, colors, custom values, material values and
   software trees upload as immediate dirty ranges with geometry. Reserve groups and native
   TLAS room while the old version still draws. A hidden block retains materials but has no
-  draw row, shadow, light change, pick or entry in either tracer. `batch_status` is `Pending`
-  until the geometry commit and mesh are ready (CPU-only tests need no commit). A removed mesh,
+  draw row, shadow, light change, pick or entry in either tracer. `batch_status` can return
+  `Ready` immediately. The frame copies even the last block before drawing, just like `batch_set`.
+  A streaming mesh keeps it `Pending`. A replacement waits for the mandatory native BLAS too.
+  Only when there is no old version, pass `initial = true` to both status and publish. This
+  permits a fully loaded mesh to build that BLAS in the draw's command list. A removed mesh,
   expired handle, refused mandatory cut or lost device gives `Failed`. On failure or cancellation
   remove every new block with `batch_remove`. Once all are `Ready`, call `batch_publish` for each
   and remove the old blocks between frames. The next draw writes compact rows and group words,

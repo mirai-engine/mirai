@@ -1830,7 +1830,6 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	}
 	// Meshes whose BLAS waits for the budget of a frame come in the next one.
 	s.geometry_dirty = left
-	s.batch.commits += 1
 	// What goes over frames alone is of meshes nothing draws yet.
 	if dirty {s.tlas_dirty = true}
 	if sending || cmd == nil {geometry_uploads_retire(r, drawing = cmd != nil)}

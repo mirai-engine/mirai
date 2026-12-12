@@ -48,10 +48,10 @@ trace_pixel :: proc(r: ^Renderer, camera: Camera, world: Vec3) -> [2]f32 {
 Trace_Image :: struct {pixels: []u8, width, height: int}
 
 @(private = "file")
-trace_frame :: proc(t: ^testing.T, r: ^Renderer, camera: Camera) -> Trace_Image {
+trace_frame :: proc(t: ^testing.T, r: ^Renderer, camera: Camera, frames := 12) -> Trace_Image {
 	// A new scene: the light it gathers starts over.
 	renderer_camera_cut(r)
-	for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	for _ in 0 ..< frames {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	rhi.device_wait_idle(r.device)
 	pixels, width, height, ok := golden_capture(r)
 	testing.expect(t, ok, r.error)
@@ -106,10 +106,10 @@ a_batch_casts_the_shadows_of_its_instances :: proc(t: ^testing.T) {
 		instanced := trace_frame(t, r, camera)
 		defer delete(instanced.pixels)
 		scene_given(r, posts[:1], nil, sun, sky)
-		handle, error := batch_stage(r, r.world_key, {mesh = box, tint = 1, flags = {.Casts_Shadow, .Ray_Visible}}, batched[:], colors[:])
+		desc := Batch_Desc{mesh = box, tint = 1, flags = {.Casts_Shadow, .Ray_Visible}}
+		handle, error := batch_stage(r, r.world_key, desc, batched[:], colors[:])
 		if !testing.expect_value(t, error, "") {return}
-		testing.expect_value(t, batch_status(r, handle), .Pending)
-		batch_publish(r, handle)
+		testing.expect_value(t, batch_status(r, handle), .Ready)
 		hidden := trace_frame(t, r, camera)
 		defer delete(hidden.pixels)
 		testing.expect_value(t, batch_status(r, handle), .Ready)
@@ -118,7 +118,27 @@ a_batch_casts_the_shadows_of_its_instances :: proc(t: ^testing.T) {
 		if len(hidden.pixels) > 0 && len(empty.pixels) > 0 {
 			testing.expect(t, abs(trace_at(hidden, shadow).x - trace_at(empty, shadow).x) <= 4)
 		}
-		batch_publish(r, handle)
+		// Even a newly loaded mesh casts its shadow on the first frame.
+		testing.expect(t, batch_remove(r, handle))
+		desc.mesh = trace_box(r)
+		handle, error = batch_stage(r, r.world_key, desc, batched[:], colors[:])
+		if !testing.expect_value(t, error, "") {return}
+		if r.hardware_rt {
+			testing.expect_value(t, batch_status(r, handle), .Pending)
+			batch_publish(r, handle)
+		}
+		testing.expect_value(t, batch_status(r, handle, initial = true), .Ready)
+		batch_publish(r, handle, initial = true)
+		first := trace_frame(t, r, camera, 1)
+		defer delete(first.pixels)
+		mesh := &r.scene.meshes[desc.mesh]
+		testing.expect(t, ray_cut_traceable(mesh^, ray_cut_always(mesh^), r.hardware_rt))
+		testing.expect_value(t, r.scene.batch.hw_count, len(batched) if r.hardware_rt else 0)
+		testing.expect_value(t, len(r.scene.batch.traced), 0 if r.hardware_rt else 1)
+		if len(first.pixels) > 0 && len(empty.pixels) > 0 {
+			testing.expectf(t, trace_at(first, shadow).x + 30 < trace_at(empty, shadow).x,
+			                "%v: no shadow on the first frame", provider)
+		}
 		batch := trace_frame(t, r, camera)
 		defer delete(batch.pixels)
 		testing.expect(t, batch_remove(r, handle))
@@ -287,7 +307,8 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 		if !fixture_traces(r, mode) {continue}
 		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
 		s, b := &r.scene, &r.scene.batch
-		desc := Batch_Desc{mesh = trace_box(r), tint = 0.75, flags = {.Casts_Shadow, .Ray_Visible}}
+		desc := Batch_Desc{mesh = trace_box(r), tint = 0.75, flags = {.Casts_Shadow, .Ray_Visible},
+		                   sway = 2, wind = 1}
 		camera := Camera{position = {0, 7, 4}, forward = {0, -7, -4}, up = {0, 1, 0},
 		                 fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
@@ -324,6 +345,9 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 		worst_stage, worst_swap, worst_growth := f64(0), f64(0), f64(0)
 		peak_live := start.resource_bytes
 		for &version, round in blocks {
+			// The first version waits a frame after the last block. The second
+			// swaps as soon as the last block joins the already uploaded ones.
+			uploaded := len(version) - (1 if round > 0 && len(version) > 1 else 0)
 			for &handle, i in version {
 				n := min(BLOCK, COUNT - i * BLOCK)
 				for &v, j in items[:n] {
@@ -340,7 +364,8 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 				worst_stage = max(worst_stage, elapsed)
 				if capacity != cap(s.blas_nodes) {worst_growth = max(worst_growth, elapsed)}
 				testing.expect_value(t, problem, "")
-				testing.expect_value(t, batch_status(r, handle), .Pending)
+				testing.expect_value(t, batch_status(r, handle), .Ready)
+				if i == uploaded {r.transfers = nil;break}
 				ok := renderer_frame(r, {camera = camera})
 				r.transfers = nil
 				if !testing.expect(t, ok, r.error) {return}
@@ -357,18 +382,21 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 				peak_live = max(peak_live, memory.resource_bytes)
 			}
 			for handle in version {if !testing.expect_value(t, batch_status(r, handle), .Ready) {return}}
-			// Read back the last block while the previous version still owns the draw.
-			last, _ := batch_index(s, version[len(version) - 1])
+			// Read back the last uploaded block while the replacement is hidden.
+			last, _ := batch_index(s, version[uploaded - 1])
 			record := &b.records[last]
 			for pool in ([]Mesh_Pool{.Index, .Node}) {
 				at, count := record.words, batch_pool_words(record)
 				if pool == .Node {at, count = record.tree, record.tree_nodes}
 				if count == 0 {continue}
 				buffer, _, size, _, _ := pool_gpu(s, pool)
+				// The final block may have grown a pool whose copy is still pending.
+				resident := buffer^
+				if from := s.pool_moves[pool].from; from != 0 {resident = from}
 				held := upload_pool_bytes(s, pool, at, count)
 				bytes := make([]u8, len(held))
 				defer delete(bytes)
-				if !testing.expect(t, rhi.buffer_read(d, buffer^, u64(at) * u64(size), bytes), rhi.device_error(d)) {return}
+				if !testing.expect(t, rhi.buffer_read(d, resident, u64(at) * u64(size), bytes), rhi.device_error(d)) {return}
 				testing.expect(t, mem.compare(bytes, held) == 0)
 			}
 			tables :: proc(s: ^Scene_State) -> [5]rhi.Buffer {
@@ -376,6 +404,8 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 				        s.tlas_node_buffer, s.tlas_ref_buffer}
 			}
 			before_swap := tables(s)
+			share := f32(round + 1) * 0.25
+			testing.expect(t, batches_wind(r, desc.wind, share))
 			report: Transfer_Report
 			r.transfers = &report
 			began := time.tick_now()
@@ -387,8 +417,24 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 			if !testing.expect(t, ok, r.error) {return}
 			testing.expect_value(t, tables(s), before_swap)
 			publication = max(publication, report.geometry_bytes)
-			testing.expect_value(t, report.geometry_bytes, u64((COUNT + BATCH_GROUP - 1) / BATCH_GROUP * 4))
+			total += report.geometry_bytes
+			moved += report.moved_bytes
+			peak_upload = max(peak_upload, report.geometry_bytes)
+			groups := u64((COUNT + BATCH_GROUP - 1) / BATCH_GROUP * 4)
+			if uploaded == len(version) {
+				testing.expect_value(t, report.geometry_bytes, groups)
+			} else {
+				tail, _ := batch_index(s, version[uploaded])
+				block := &b.records[tail]
+				words := batch_pool_words(block) + block.count + INSTANCE_VALUES_HEADER
+				if block.tree_nodes > 0 {words += block.count}
+				bytes := u64(words) * 4 + u64(block.tree_nodes) * size_of(Gpu_Bvh_Node)
+				// A growth of the group table can also move the old groups.
+				testing.expect(t, report.geometry_bytes >= bytes + groups &&
+				               report.geometry_bytes <= bytes + u64(b.groups.count) * 4)
+			}
 			testing.expect_value(t, len(b.drawn), len(version))
+			for row in b.rows {testing.expect_value(t, row.world_inv[2].y, desc.sway * share)}
 			testing.expect_value(t, b.reserved_rays, 0)
 			testing.expect_value(t, b.hw_count, COUNT if r.hardware_rt else 0)
 			testing.expect_value(t, len(b.traced), 0 if r.hardware_rt else len(version))
