@@ -866,6 +866,122 @@ a_built_chunk_under_a_body_waits_for_its_neighbors_while_the_root_collides :: pr
     testing.expect_value(t,w.problems.count,0)
 }
 
+// What a call counts and the zones it opens, by its phase. The fixed call
+// that finds a body builds its root and the ground near it before it ends
+// (urgent builds in rounds, the jobs it stood waiting for, the meshes it
+// published and the colliders it gave); the frame call of the same frame does
+// none of it again. The main thread opens one zone for the call and one for
+// each of its parts, however many pieces show; the jobs name theirs on the
+// ring of the thread that ran them, and the sum of what they ran is not the
+// time the call waited.
+@(test)
+a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{327,328}
+    pipeline_source(t,root,.Heightfield,{129,1,129},16,id)
+    for threads in ([2]int{0,2}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        // After the job system stopped: no worker records any more.
+        defer if app.profiler.rings_ready {base.profile_destroy(&app.profiler.profile)}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        if !testing.expect(t,host.profile_request(&app)) {return}
+        base.profile_set_enabled(&app.profiler.profile,true)
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data,nil)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        pipeline_owner(&w,id)
+        settings:=Terrain_Settings{resident_distance=10000}
+        view:=core.VIEW_DEFAULT
+        view.position,view.size={-50,0,-50},{64,64}
+        zones:[512]base.Profile_Zone
+        // The zones of the main thread since the cursor: how many carry each name of a part, and those that are none.
+        // builds: what the main thread ran of the jobs it waited for. The zones of the job system are no part of the call.
+        Parts :: struct {whole,take,sources,edits,choose,schedule,urgent,show,ground,commit,builds,other:int}
+        parts :: proc(app:^host.App,cursor:^u64,zones:[]base.Profile_Zone,whole:string) -> (found:Parts) {
+            count,next,_:=host.profile_read(app,host.PROFILE_MAIN,cursor^,zones)
+            cursor^=next
+            for zone in zones[:count] {
+                switch zone.name {
+                case whole:found.whole+=1
+                case "terrain take":found.take+=1
+                case "terrain sources":found.sources+=1
+                case "terrain edits":found.edits+=1
+                case "terrain choose":found.choose+=1
+                case "terrain schedule":found.schedule+=1
+                case "terrain urgent":found.urgent+=1
+                case "terrain show":found.show+=1
+                case "terrain ground":found.ground+=1
+                case "terrain commit":found.commit+=1
+                case "terrain chunk build","terrain node build","terrain render geometry","terrain page","terrain levels","terrain source read","terrain source pieces":found.builds+=1
+                case "job","jobs.wait":
+                case:found.other+=1
+                }
+            }
+            return
+        }
+        cursor:u64
+        pipeline_tick(&w,&resident,&app,settings,view)
+        if !testing.expect_value(t,len(resident.sources),1) {return}
+        fixed,visual:=resident.stats.fixed,resident.stats.visual
+        testing.expect_value(t,fixed.calls,1)
+        testing.expect_value(t,visual,Terrain_Phase_Stats{})
+        testing.expectf(t,fixed.urgent>1 && fixed.rounds>0 && fixed.rounds<=fixed.urgent,"%d threads: %d urgent builds in %d rounds",threads,fixed.urgent,fixed.rounds)
+        testing.expect_value(t,fixed.meshes,resident.stats.built)
+        testing.expect_value(t,fixed.urgent,resident.stats.built)
+        testing.expect(t,fixed.vertices>0 && fixed.indices>0)
+        testing.expect_value(t,fixed.colliders,u64(len(w.colliders.values)))
+        testing.expect_value(t,fixed.taken+fixed.left,0)
+        // With workers the call stood waiting; alone it ran every build where it asked for it.
+        testing.expectf(t,(fixed.waited>0)==(threads>0) && (fixed.wait_ns>0)==(threads>0),"%d threads: waited %d jobs, %d ns",threads,fixed.waited,fixed.wait_ns)
+        builds:=resident.stats.builds
+        testing.expect_value(t,builds.count,fixed.urgent)
+        testing.expect(t,builds.ran_ns>0 && builds.longest_ns<=builds.ran_ns && builds.longest_ns>0)
+        found:=parts(&app,&cursor,zones[:],"terrain fixed")
+        testing.expect_value(t,found.other,0)
+        testing.expect_value(t,[9]int{found.whole,found.take,found.sources,found.edits,found.choose,found.show,found.ground,found.commit,found.urgent},[9]int{1,1,1,1,1,1,1,1,int(fixed.rounds)})
+        testing.expect_value(t,found.schedule,int(fixed.rounds)+1)
+        if threads>0 {
+            // Every build is a zone on the ring of the thread that ran it, the main one included; those no call waits for run meanwhile.
+            named:=0
+            for thread in 0..<host.profile_threads(&app) {
+                since:u64
+                count,_,_:=host.profile_read(&app,thread,since,zones[:])
+                for zone in zones[:count] {if zone.name=="terrain chunk build" || zone.name=="terrain node build" {named+=1}}
+            }
+            testing.expectf(t,named>=int(builds.count) && found.builds>0,"%d builds named on the rings of %d taken, %d zones of them on the main thread",named,builds.count,found.builds)
+        }
+        // The frame call of the same frame: nothing chosen, built, waited for or given again.
+        pipeline_tick(&w,&resident,&app,settings,view,phase=.Frame)
+        testing.expect_value(t,resident.stats.fixed,fixed)
+        visual=resident.stats.visual
+        testing.expect_value(t,visual,Terrain_Phase_Stats{calls=1})
+        found=parts(&app,&cursor,zones[:],"terrain visual")
+        testing.expect_value(t,found,Parts{whole=1,take=1,sources=1,ground=1,commit=1})
+        // Until it settles: what the jobs made is taken by the calls after, never waited for.
+        waited:=resident.stats.fixed.waited
+        for _ in 0..<256 {
+            // Between calls: no call counts it.
+            work_wait(&w.data,nil)
+            pipeline_tick(&w,&resident,&app,settings,view)
+            idle:=!work_busy(&w.data,nil)
+            for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
+            if idle {break}
+        }
+        fixed=resident.stats.fixed
+        testing.expectf(t,fixed.waited==waited,"%d threads: later calls waited for %d jobs",threads,fixed.waited-waited)
+        testing.expect_value(t,fixed.meshes,resident.stats.built)
+        testing.expect_value(t,fixed.colliders>=64,true)
+        testing.expect_value(t,resident.stats.pending,Terrain_Pending{slots=resident.stats.pending.slots})
+        found=parts(&app,&cursor,zones[:],"terrain fixed")
+        testing.expect_value(t,found.other,0)
+        testing.expect_value(t,w.problems.count,0)
+    }
+}
+
 // A streamed Volume with multiple roots whose whole file exceeds
 // Terrain_Settings.samples still builds every root without a terrain.budget
 // problem: roots page one at a time and release their blocks once shown,

@@ -183,6 +183,18 @@ readers; stale results drop by `Data_Source.change`).
   `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
   piece) plus unbuilt Heightfield roots; background builds cap at `WORK_BACKGROUND_SHARE`.
 - Section loads wait for `data_load_begin` via `scene.Load_Waits` so sections join ready.
+- **Measuring.** `Terrain_Resident.stats` counts, per phase (`fixed`, `visual`:
+  `Terrain_Phase_Stats`), the calls, the urgent builds and their rounds, the jobs the main thread
+  stood waiting for (`waited`, `wait_ns`: wall time), the regions of pages read in the call, the
+  results taken or left for the next call, and the meshes, vertices, indices and colliders
+  published. Per kind of job (`builds`, `levels`, `pages`, `loads`: `Terrain_Job_Stats`) it sums
+  the time queued, run and held until taken over every thread: a parallel sum, never a wait.
+  `pending` is what the last call left waiting. The main thread opens one zone per call and part,
+  never per piece: `terrain fixed`/`terrain visual` over `terrain take`, `sources`, `edits`,
+  `choose`, `schedule`, `urgent` (once per round), `show`, `ground` and `commit`. Jobs record
+  `terrain chunk build`, `terrain node build`, `terrain render geometry`, `terrain levels`,
+  `terrain page`, `terrain source read` and `terrain source pieces` on the ring of the thread that
+  ran them, the main one when it waits.
 
 ## Tree and nodes
 
@@ -211,7 +223,9 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
   `shape_test.odin`, `brush_options_test.odin`, `blocks_test.odin`, `page_code_test.odin`,
   `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`).
 - Benchmarks (`-define:TERRAIN_BENCH=true` / `-define:MIRAI_BENCH=true`): `bench_terrain_levels`,
-  `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`.
+  `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`, and
+  `bench_terrain_open` (`-define:TERRAIN_LANDSCAPE=<file.terrain>`: the calls that open one
+  Heightfield, their zones and counters until it settles).
 - Network & debris: `mirai test plugins/terrain_multiplayer/runtime`,
   `mirai test plugins/terrain_debris/runtime`.
 - Editor CPU: `mirai test plugins/terrain/editor`.
