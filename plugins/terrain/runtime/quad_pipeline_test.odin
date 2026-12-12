@@ -82,6 +82,49 @@ quad_owner :: proc(w:^Terrain_Test_World,id:base.Asset_Id,position:[3]f32={}) ->
     return owner
 }
 
+@(test)
+terrain_needs_all_body_positions_only_when_it_has_ground_to_choose :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{587,588}
+    quad_source(t,root,9,4,id)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=64})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    commands:=core.commands_of(test_world_ref(&w.w))
+    view:=core.VIEW_DEFAULT
+    view.size={64,64}
+    for i in 0..<2 {
+        e:=core.create(&w.entities)
+        core.add(&w.worlds,e,core.World_Transform{transform={position={f32(i),1,0},rotation=1,scale=1}})
+        core.add(&w.rigids,e,phys.RIGID_BODY_DYNAMIC)
+    }
+    test_world_settle(&w.w)
+    test_step(&w.terrain,commands,&resident,&app,&w.problems,view=view)
+    testing.expect_value(t,cap(resident.bodies),0)
+    quad_owner(&w,id)
+    w.settings={bodies=16,shapes=16,heightfields=16}
+    failure:=Failing_Allocator{owner=context.allocator,remaining=-1}
+    delete(resident.bodies)
+    resident.bodies=make([dynamic][3]f32,0,1,runtime.Allocator{failing_allocator,&failure})
+    failure.remaining=0
+    test_step(&w.terrain,commands,&resident,&app,&w.problems,view=view)
+    testing.expect_value(t,len(resident.bodies),0)
+    testing.expect(t,w.problems.count==1 && base.text_equal(w.problems.entries[0].code[:],"terrain.memory"))
+    testing.expect_value(t,resident.stats.built,0)
+    failure.remaining=-1
+    core.problems_clear(&w.problems)
+    test_step(&w.terrain,commands,&resident,&app,&w.problems,view=view)
+    testing.expect_value(t,len(resident.bodies),2)
+    test_world_settle(&w.w)
+    testing.expect(t,core.count(&w.grounds)>0,"the next tick restores ground under the bodies")
+    for &p in core.problems_list(&w.problems) {testing.expectf(t,false,"%s",core.problem_text(&p))}
+}
+
 // A streamed Heightfield shows its far chunks as nodes of its quadtree: the
 // terrain covers its region once at every tick as the viewer crosses it.
 @(test)

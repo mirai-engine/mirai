@@ -48,17 +48,19 @@ Collider_Room :: struct {
 // distance: the call that builds it waits for it.
 @(private) URGENT_REACH :: f32(0.5)
 // Where the bodies that move and the characters stand, for the colliders
-// they need at once (resident_cut); without memory for them, none.
+// they need at once. A partial list would leave the last bodies on coarse ground.
 @(private)
-resident_bodies :: proc(resident:^Terrain_Resident,rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),worlds:^core.Table(core.World_Transform,.Read)) {
+resident_bodies :: proc(resident:^Terrain_Resident,rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),worlds:^core.Table(core.World_Transform,.Read)) -> bool {
     clear(&resident.bodies)
+    if len(resident.owners)==0 {return true}
     if rigids!=nil {for row in 0..<core.count(rigids) {
         if core.at(rigids,row).type==.Static {continue}
-        if at,placed:=core.get(worlds,core.entity_at(rigids,row));placed && append(&resident.bodies,at.position)!=1 {return}
+        if at,placed:=core.get(worlds,core.entity_at(rigids,row));placed && append(&resident.bodies,at.position)!=1 {return false}
     }}
     if characters!=nil {for row in 0..<core.count(characters) {
-        if at,placed:=core.get(worlds,core.entity_at(characters,row));placed && append(&resident.bodies,at.position)!=1 {return}
+        if at,placed:=core.get(worlds,core.entity_at(characters,row));placed && append(&resident.bodies,at.position)!=1 {return false}
     }}
+    return true
 }
 
 // Chunk widths from a simulation source within which a chunk that takes a
@@ -1185,6 +1187,12 @@ terrain_update :: proc(
     resident.called=app.stats.frames+1
     if first || frame.phase==.Fixed {
         zone=host.profile_part(app,"terrain choose")
+        if !resident_bodies(resident,rigids,characters,worlds) {
+            clear(&resident.bodies)
+            base.profile_end(zone)
+            core.report(problems,core.NONE,"terrain.memory","out of memory for body positions. Terrain keeps its previous coverage until it can retry. Free memory or reduce the number of moving bodies")
+            return
+        }
         // What changed in the data is chosen for in this call. Pieces that only
         // wait to be built choose nothing again: what they wait for changes
         // the marks of the evaluation when it comes (a page read, a piece shown).
@@ -1194,7 +1202,6 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        resident_bodies(resident,rigids,characters,worlds)
         resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
         resident_cut(resident,data,worlds)
         stream:=settings.resident_distance>0
