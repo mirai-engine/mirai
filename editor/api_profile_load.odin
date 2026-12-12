@@ -65,7 +65,7 @@ Api_Profile_Load_Pipelines :: struct {
     missing_ms:f32 `mirai:"label=The longest one of late was missing"`,
     ahead:int `mirai:"label=Pipelines asked ahead of the frames that draw with them"`,
     ahead_idle:int `mirai:"label=Of ahead, in place and taken by no pass yet"`,
-    missing_at_control:int `mirai:"label=At the first frame with control (control_frame): pipelines its frames had asked for and shaders of programs not in place; their materials drew as their rows"`,
+    missing_at_control:int `mirai:"label=Missing pipelines and pending shader programs at the first frame with local control. Check control_frame to confirm control was observed"`,
 }
 Api_Profile_Load :: struct {
     id:u64 `mirai:"label=Matches the load in profile.frames"`,

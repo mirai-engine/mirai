@@ -889,7 +889,7 @@ app_capture :: proc(app:^App,path:string) -> bool {
 // texture finer than those it has are not in it: Stats.textures_pending.
 App_Pending :: struct {
     programs:int `mirai:"label=Shaders of the material programs of the project being compiled or made, by generation; their materials draw as their rows until they are in place"`,
-    pipelines:int `mirai:"label=Pipelines frames asked for that are being made; meanwhile their programs draw as their rows or their passes without them"`,
+    pipelines:int `mirai:"label=Pipelines missing from the last draw that required a substitute material or an omitted pass"`,
     assets:int `mirai:"label=Meshes and textures frames asked for that are arriving or still going to the GPU; meanwhile a mesh is not drawn and a material shows without its texture"`,
 }
 

@@ -236,12 +236,18 @@ renderer_pipeline_records :: proc(r: ^Renderer, after, until: u64, out: []Pipeli
 	if log == nil {return}
 	sync.guard(&log.mutex)
 	last := min(until, log.asked)
-	for sequence := after + 1; sequence <= last; sequence += 1 {
+	if after >= last {return}
+	// Skip the overwritten prefix without walking the entire lifetime of the renderer.
+	first := max(after, log.asked - min(log.asked, PIPELINE_RECORDS))
+	lost = last - after
+	for index := first; index < last && count < len(out); index += 1 {
+		sequence := index + 1
 		record := record_of(log, sequence)
-		if record == nil || count == len(out) {lost += 1; continue}
-		record_used(log, r.device, (sequence - 1) % PIPELINE_RECORDS)
+		if record == nil {continue}
+		record_used(log, r.device, index % PIPELINE_RECORDS)
 		out[count] = record^
 		count += 1
+		lost -= 1
 	}
 	return
 }

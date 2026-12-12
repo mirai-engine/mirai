@@ -240,11 +240,13 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   frames waited for the driver, overlaps once), `waited`, `late` and `missing_ms` (pipelines
   that went in place after a frame needed them, and the longest), `ahead` / `ahead_idle`
   (asked ahead, and of them taken by no pass yet) and `missing_at_control` (pipelines and
-  programs not in place at `control_frame`: 0 means its materials drew as themselves).
+  programs missing then). Check `control_frame` before interpreting a zero. A variant that only
+  reduces work leaves the full pass available and does not count as missing.
   `variants:true` lists each pipeline asked for since the load began, the route after it
   included: `asker`, `feature`, `state`, `cache_hit`, `asked_ms`, `needed_ms`, `started_ms`,
   `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. Negative times
-  belong to startup before the first scene opened. Section intervals can overlap the scene.
+  belong to startup before the first scene opened. `used_ms` records the first command list bind.
+  Section intervals can overlap the scene.
   `asked` includes `lost` records. A headless session waits where a window draws without.
   Compare `blocked_ms` there with `late` and `missing_ms` in a window.
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,

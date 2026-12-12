@@ -404,6 +404,12 @@ pipeline_records_follow_each_pipeline_from_who_asked_to_where_frames_find_it :: 
 	count, lost = renderer_pipeline_records(r, 0, max(u64), many)
 	testing.expectf(t, count == PIPELINE_RECORDS && lost == u64(len(cases) + 1), "%d kept and %d gone", count, lost)
 	testing.expect(t, many[0].sequence == u64(len(cases) + 2) && pipeline_record_name(&many[0]) == "many", "the oldest kept is first")
+	count, lost = renderer_pipeline_records(r, 0, 2, many)
+	testing.expect(t, count == 0 && lost == 2, "a span entirely before the ring")
+	count, lost = renderer_pipeline_records(r, 0, max(u64), many[:1])
+	testing.expect(t, count == 1 && lost == log.asked - 1, "both overwritten and omitted records")
+	count, lost = renderer_pipeline_records(r, max(u64), max(u64), many)
+	testing.expect(t, count == 0 && lost == 0, "an empty span cannot wrap around")
 }
 
 // What the records of a span add up to: the thread of the frames is blocked

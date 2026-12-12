@@ -21,7 +21,7 @@ Api_Profile_Load_Variant :: struct {
     needed_ms:f32 `mirai:"label=A frame first needed it; 0: none did before it was in place"`,
     started_ms,ended_ms:f32 `mirai:"label=Into and out of the driver; 0 while not"`,
     placed_ms:f32 `mirai:"label=Where the frames find it; 0 while not"`,
-    used_ms:f32 `mirai:"label=A pass first took it; 0: none yet, or none in the 1800 frames after it was in place"`,
+    used_ms:f32 `mirai:"label=First bind in a command list, measured from load start. Zero when no bind was observed"`,
     driver_ms:f32 `mirai:"label=What the driver took for it, on its own thread"`,
     waited_ms:f32 `mirai:"label=What the thread of the frames waited for it; several of a batch wait at once, so their sum is not wall time"`,
     missing_frames:int `mirai:"label=Frames drawn without it after one needed it, when none waited for it"`,
