@@ -1207,7 +1207,7 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
     next:=&held.next
     for b in next.batches {
         if !b.hidden {continue}
-        switch render.batch_status(app.renderer,b.handle) {
+        switch render.batch_status(app.renderer,b.handle,initial=!held.built) {
         case .Pending: return false
         case .Failed:
             cell_next_cancel(resident,held)
@@ -1224,7 +1224,7 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
     }
     for &b in next.batches {
         if !b.hidden {continue}
-        render.batch_publish(app.renderer,b.handle)
+        render.batch_publish(app.renderer,b.handle,initial=!held.built)
         b.hidden=false
     }
     for b in held.batches {
