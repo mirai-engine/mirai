@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 @(private="file")
 CAMERAS :: `{"size":[1440,900],"frames":600,"views":[
@@ -164,6 +165,60 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     for text in ([]string{"flight `raft`","Diagnostic only","| 1 settle | 4 | 47.5 | 120.0 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {
         testing.expectf(t,strings.contains(table,text),"%q is not in:\n%s",text,table)
     }
+}
+
+@(test)
+flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    run:=Flight_Run{route={{frames=1},{frames=2},{frames=1}}}
+    page:struct {frames:[]Flight_Frame}
+    text:=`{"frames":[
+        {"memory":{"world_mb":20,"private_mb":300,"gpu_mb":400}},
+        {"memory":{"world_mb":60,"private_mb":350,"gpu_mb":900}},
+        {"memory":{"world_mb":45,"private_mb":800,"gpu_mb":700}},
+        {"memory":{"world_mb":21,"private_mb":290,"gpu_mb":420}}]}`
+    testing.expect_value(t,serial.text_decode(text,&page),"")
+    append(&run.frames,..page.frames)
+    home:=serial.Json(`{"camera":{"position":[529,-96,-478],
+        "forward":[0,0,-1],"up":[0,1,0],"fov_deg":58.72}}`)
+    away:=serial.Json(`{"camera":{"position":[278,-35,-41],
+        "forward":[0,0,-1],"up":[0,1,0],"fov_deg":58.72}}`)
+    append(&run.chunks,
+        Flight_Chunk{run=home,frames=1,gpu_frames=1,losses={{"Cold","idle"},{"Stand_Ins","pending"}}},
+        Flight_Chunk{run=away,frames=2,gpu_frames=2,lost_passes=3,losses={{"Passes_Lost","lost"}}},
+        Flight_Chunk{run=home,frames=1,gpu_frames=1,losses={{"Cold","idle"}}})
+    flight_memory(&run)
+    testing.expect_value(t,run.memory,Flight_Memory{
+        start={20,300,400},peak={60,800,900},end={21,290,420},change={1,-10,20},returned=true,
+    })
+    table:=flight_markdown(run)
+    for line in ([]string{
+        "Diagnostic only. Cold, Stand_Ins, Passes_Lost. Lost 0 zones and 3 GPU pass details.",
+        "| First frame | 20.00 | 300.00 | 400.00 |",
+        "| Peak | 60.00 | 800.00 | 900.00 |",
+        "| Return to opening view | 21.00 | 290.00 | 420.00 |",
+        "| Change from first frame | 1.00 | -10.00 | 20.00 |",
+    }) {testing.expect(t,strings.contains(table,line),table)}
+    bytes,ok:=serial.text_encode(run,.Line)
+    testing.expect(t,ok)
+    saved:Flight_Run
+    testing.expect_value(t,serial.text_decode(string(bytes),&saved),"")
+    testing.expect_value(t,saved.memory,run.memory)
+    testing.expect_value(t,saved.frames[1].memory,run.frames[1].memory)
+
+    // No confirmed return if interrupted, still moving, or the drawn view did not come back.
+    for i in 0..<3 {
+        run.stopped=i==0?"limit":""
+        run.route[2].turn=i==1?[2]f64{18,0}:[2]f64{}
+        run.chunks[2].run=i==2?away:home
+        flight_memory(&run)
+        testing.expect(t,!run.memory.returned && strings.contains(flight_markdown(run),"Last frame"))
+    }
+    run.frames[1].memory={}
+    run.memory={}
+    run.comparable=true
+    flight_memory(&run)
+    testing.expect(t,!run.comparable && run.memory=={} && len(run.warnings)==1)
 }
 
 @(test)

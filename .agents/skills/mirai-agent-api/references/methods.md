@@ -219,15 +219,17 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     up to 64 zones by the bytes requested in each, across all frames.
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (version 3 keeps the losses,
   p99, worst frame, frames over 16.667 ms and their longest block; an older file is refused, so
-  save it again). `profile.compare` takes `base` or `baseline` (not both). On a condition
-  mismatch or a loss in either it answers `comparable:false`, `verdict:"Invalid"`, the
-  `differences` and `losses`, and no change in time: a saving only counts between two captures
-  that compare. Otherwise `verdict` is `Saving` (the mean frame is shorter and no hitch is
-  worse), `Mixed` (the mean is shorter but a hitch is worse: no saving), `Regression` or
-  `Unchanged` (within `PROFILE_SETTLE_TOLERANCE`). A hitch is p99 or the worst frame over
-  16.667 ms, or the longest block over it; a frame within the budget is none. The verdict rests
-  on one capture a side: `mirai bench compare` alternates pairs to tell a small change from the
-  drift between two runs.
+  save it again). `profile.compare` takes either `base` or `baseline`. Record the same number of
+  frames with the same settings, scene, device, first drawn camera, starting tick and startup
+  pipeline store state. The store state describes what the device read at startup. It cannot
+  certify a hit for a particular pipeline. Engine and project fingerprints, entity counts and
+  worker counts are informational. Unequal lengths, blocking differences or losses on either
+  side yield `comparable:false`, `verdict:"Invalid"`, `differences` and `losses` without deltas.
+  - The verdict checks the mean, longest block and any p99 or maximum above the 60 Hz budget,
+    with 3% tolerance on durations. Every change in the number of frames over budget counts.
+    Improvements alone give `Saving`, including removing a hitch with a flat mean. Worsening
+    alone gives `Regression`. Both give `Mixed` (no saving), neither gives `Unchanged`.
+  - Repeat both runs before relying on one pair. Use identical memory sampling on both sides.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`). `control_frame` is one-based
   from load start. It requires a drawn game tick with a focused local drive, live collision
@@ -260,15 +262,24 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     base's own version there. `--size` (default 1920x1080) is what the views render
     ([sizes](api.md#sessions)); the table header states what each editor read back, and it fails
     when they differ or are not the size asked. Built alike, it acquires `measure.lock`,
-    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`). Partial CPU or GPU
-    coverage, rejected captures or mismatched conditions invalidate the comparison. Exit 1 keeps
-    the raw captures and omits deltas.
+    alternates `--pairs` captures and checks each against the first head capture. The table
+    includes mean, p95, p99, worst frame, frames over budget and longest block. Read the range
+    of paired differences before interpreting a median. Each editor samples memory in a separate
+    frame after all pairs so querying the driver stays outside the timings.
+    Incomplete CPU or GPU coverage, rejected captures, mismatches or missing evidence (including
+    a build without `run`, `over_budget` or `longest_block`) cause exit 1. Inspect the warnings in
+    `bench.md` and raw summaries in `bench.json` under `--out`. No deltas are published.
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
     hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang). Optional
     `preset` applies to the copy and is checked against each capture. `flight.json` keeps resolved
     poses, input segments, load data, capture conditions, notes, losses and GPU coverage.
-    A flight with a rejected chunk is diagnostic only. Compare only complete, matched chunks.
+    Frame times include memory sampling. The report shows world, private process and GPU MiB
+    at the first and last frame ends, their change and each column's peak across all frames.
+    Finish with a still segment at the opening view. `memory.returned` requires a completed route
+    and a matching first drawn camera in the last chunk after a different view was observed.
+    A rejected chunk makes the flight diagnostic only. Check the loss codes in `flight.md` and
+    the details per chunk in `flight.json`. Compare only complete, matched chunks.
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History
