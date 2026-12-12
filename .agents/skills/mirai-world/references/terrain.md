@@ -12,8 +12,9 @@ depth > 0 = `2^depth` node; no `core.Id`, not saved). Each chunk sits at `chunk_
 (`chunk_place`) so kilometer-scale worlds keep f32 precision. Empty resident chunks retain their
 entity for edits.
 Children share the source's material slot and inherit owner `Material_Values` color/emission.
-`terrain_update` writes `Terrain_Chunk`, `Mesh_Renderer`, `Material_Values`, `Collider`, and emits
-new chunk `Transform`/`Parent` via `core.Commands`. Reloads trigger on registry `terrain_stamp`
+`terrain_update` writes `Terrain_Chunk`, `Mesh_Renderer`, `Material_Values`, `Collider`,
+`Terrain_Collider`, `phys.Collider_Field`, and emits new chunk `Transform`/`Parent` via
+`core.Commands`. Reloads trigger on registry `terrain_stamp`
 change; changing `Terrain.source` retires old children; local edits keep unaffected chunk entities.
 
 ## Joining a Volume with a Heightfield
@@ -63,6 +64,30 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
   material for `Collision_Settings.surfaces` friction/restitution. In Edit, all chunks retain CPU
   triangles for picking; in Play only colliders do. `chunk_build` + immutable `chunk_publish` serve
   preview and runtime.
+- **Heightfield collision cover (`collision.odin`).** What a Heightfield collides with is apart
+  from what it shows: each node with `Owner_Node.cut && collide` (they cover the terrain once)
+  owns one entity with `Terrain_Collider{owner, node, revision, exact}`, a `Heightfield` `Collider`
+  and a `phys.Collider_Field` naming a generated geometry-less asset
+  (`host.assets_heightfield_generate`); visual Heightfield pieces carry no collider and no body
+  makes a visual build urgent. Nodes above chunks resample the coarse grid over their region
+  (`ground_coarse`, minus coarse holes and Volume join cuts). A chunk takes every sample, holes,
+  cell materials and neighbor borders with no triangle (`chunk_ground_build`, a `Ground` job in
+  `GROUND_SLOTS` reserved slots), and the coarse grid until then, so nothing is ever uncovered.
+  - *When* a chunk turns exact is a pure function of the World, never of job timing or thread
+    count: in the same fixed call (which waits for its jobs) for chunks within `GROUND_REACH` of
+    a moving body, character or simulation source and for exact chunks an edit changed (a hole
+    drops a sleeping body in that tick; `Data_Source.edits` counts edits per chunk and node,
+    unlike `versions`, which page arrivals also bump); of the rest, the first in index order
+    every `GROUND_TURN` ticks of `Time.tick`, with the pages and jobs of the `GROUND_AHEAD` next
+    read ahead (`work_slot_ahead`) so the tick of its turn finds it read. Out of Play it is taken
+    once read and no call waits.
+  - The rows decide: `grounds_recover` reconciles the resident with `Terrain_Collider` rows after
+    a World copy, rollback or foreign write (a missing mesh is read again in that call), and a
+    streamed solid Heightfield keeps the chunks whose collider is in the World
+    (`resident_needed`), so a World that goes back collides with the same chunks.
+  - Cost (dev, 2041^2 samples, 64 chunks of 255 cells): a chunk reads in ~10 ms on a worker and
+    holds ~327 KB (heights + cell materials), 20.9 MB when all 64 are exact; the coarse grid
+    stands up to 22 m from the samples, which is why near ground is exact at once.
 
 ## Materials and layers
 
@@ -176,25 +201,32 @@ automatic `terrain_multiplayer` bridge syncs edits over an operation journal per
 
 `chunk_build` runs in `std/jobs` (`work.odin`) reading live COW sources (mutations wait for active
 readers; stale results drop by `Data_Source.change`).
-- Runtime dig/edit colliders wait and publish deterministically on the next tick; non-urgent visuals
-  and streamed pieces publish nearest-first within `PUBLISH_VERTICES` and `PUBLISH_TIME` without
-  stalling the main thread, showing Heightfield neighbors together (`pieces_show`) without cracks.
-- Urgent synchronous builds cover only uncovered ground within `GROUND_REACH` of
+- Runtime dig/edit colliders of a Volume wait and publish deterministically on the next tick (a
+  Heightfield collides with the edit in its tick, see the collision cover, and shows it once
+  rebuilt); non-urgent visuals and streamed pieces publish nearest-first within `PUBLISH_VERTICES`
+  and `PUBLISH_TIME` without stalling the main thread, showing Heightfield neighbors together
+  (`pieces_show`) without cracks.
+- Urgent synchronous builds cover only uncovered Volume ground within `GROUND_REACH` of
   `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
   piece) plus unbuilt Heightfield roots; background builds cap at `WORK_BACKGROUND_SHARE`.
 - Section loads wait for `data_load_begin` via `scene.Load_Waits` so sections join ready.
 - **Measuring.** `Terrain_Resident.stats` counts, per phase (`fixed`, `visual`:
   `Terrain_Phase_Stats`), the calls, the urgent builds and their rounds, the jobs the main thread
   stood waiting for (`waited`, `wait_ns`: wall time), the regions of pages read in the call, the
-  results taken or left for the next call, and the meshes, vertices, indices and colliders
-  published. Per kind of job (`builds`, `levels`, `pages`, `loads`: `Terrain_Job_Stats`) it sums
+  results taken or left for the next call, the meshes, vertices, indices and colliders
+  published, and the heights given to Heightfield ground (`exact` chunks, `coarse` pieces). Per
+  kind of job (`builds`, `levels`, `pages`, `loads`, `grounds`: `Terrain_Job_Stats`) it sums
   the time queued, run and held until taken over every thread: a parallel sum, never a wait.
   `pending` is what the last call left waiting. The main thread opens one zone per call and part,
   never per piece: `terrain fixed`/`terrain visual` over `terrain take`, `sources`, `edits`,
-  `choose`, `schedule`, `urgent` (once per round), `show`, `ground` and `commit`. Jobs record
-  `terrain chunk build`, `terrain node build`, `terrain render geometry`, `terrain levels`,
-  `terrain page`, `terrain source read` and `terrain source pieces` on the ring of the thread that
-  ran them, the main one when it waits.
+  `choose`, `colliders`, `schedule`, `urgent` (once per round), `show`, `ground` and `commit`.
+  Jobs record `terrain chunk build`, `terrain node build`, `terrain ground build`,
+  `terrain render geometry`, `terrain levels`, `terrain page`, `terrain source read` and
+  `terrain source pieces` on the ring of the thread that ran them, the main one when it waits.
+  Opening that Heightfield in Play with a body on it costs a 353 ms first fixed call in dev: 250 ms
+  the urgent visual root (`terrain node build` 58 + `terrain render geometry` 191), 80 ms
+  `terrain colliders` (four chunks near the body and the first turn exact, 59 coarse) and 21 ms
+  `terrain schedule`; later fixed calls take ~0.24 ms and wait for no job.
 
 ## Tree and nodes
 
@@ -221,11 +253,13 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 - Runtime CPU: `mirai test plugins/terrain/runtime` (`intent_test.odin`, `volume_tree_test.odin`,
   `edits_test.odin`, `region_test.odin`, `layers_test.odin`, `holes_test.odin`, `shading_test.odin`,
   `shape_test.odin`, `brush_options_test.odin`, `blocks_test.odin`, `page_code_test.odin`,
-  `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`).
+  `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`,
+  `collision_test.odin`).
 - Benchmarks (`-define:TERRAIN_BENCH=true` / `-define:MIRAI_BENCH=true`): `bench_terrain_levels`,
   `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`, and
   `bench_terrain_open` (`-define:TERRAIN_LANDSCAPE=<file.terrain>`: the calls that open one
-  Heightfield, their zones and counters until it settles).
+  Heightfield, their zones and counters until it settles; `-define:TERRAIN_BENCH_BODY=true` sets
+  a body on its middle, `-define:TERRAIN_BENCH_PLAY=true` runs it in Play, a tick a frame).
 - Network & debris: `mirai test plugins/terrain_multiplayer/runtime`,
   `mirai test plugins/terrain_debris/runtime`.
 - Editor CPU: `mirai test plugins/terrain/editor`.
