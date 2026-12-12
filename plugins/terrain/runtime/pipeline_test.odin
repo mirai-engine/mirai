@@ -1070,3 +1070,30 @@ streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc
     testing.expect_value(t,w.problems.count,0)
     testing.expectf(t,int(w.data.samples)<int(settings.samples),"samples settled well below budget: %d of %d",w.data.samples,settings.samples)
 }
+
+// With no workers in Edit every build finishes before the next is queued.
+// It still holds its slot until taken, including when a floor needs one.
+@(test)
+completed_volume_builds_leave_slots_for_the_ground_under_bodies :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{342,343}
+    pipeline_source(t,root,.Volume,{257,17,129},16,id)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    pipeline_owner(&w,id)
+    peak:=0
+    for tick in 0..<16 {
+        pipeline_tick(&w,&resident,&app,playing=false,tick=u64(tick))
+        held:=0
+        for slot in w.data.work {
+            if slot.kind==.Solid {held+=1;testing.expect(t,!jobs.pending(&slot.counter))}
+        }
+        peak=max(peak,held)
+    }
+    testing.expectf(t,peak>0 && peak<=VOLUME_AHEAD_JOBS,"completed builds took %d of %d ground slots",peak,GROUND_SLOTS)
+    testing.expect_value(t,w.problems.count,0)
+}

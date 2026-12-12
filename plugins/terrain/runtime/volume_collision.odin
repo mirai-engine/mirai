@@ -385,9 +385,10 @@ volume_prepare :: proc(v:^Volume_Call,i:int,wait,near:bool,terrains:^core.Table(
     slot:=ground_slot(data)
     if !wait {
         // Without workers a job runs where it is asked for: in Play, in the call of its turn.
-        reading:=0
-        for other in data.work {if other.kind==.Solid && jobs.pending(&other.counter) {reading+=1}}
-        if slot==nil || reading>=VOLUME_AHEAD_JOBS || v.playing && data.jobs==nil {return .Waits}
+        // Completed jobs still own their slots until their result is taken.
+        held:=0
+        for other in data.work {if other.kind==.Solid {held+=1}}
+        if slot==nil || held>=VOLUME_AHEAD_JOBS || v.playing && data.jobs==nil {return .Waits}
     }
     regions:[2]Ground_Region
     regions[0]={at.entry,low,high}
