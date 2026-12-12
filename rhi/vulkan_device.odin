@@ -1476,8 +1476,11 @@ immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait := true) -> bool {
 @(private)
 vk_submit_textures :: proc(d: ^Device) -> bool {
 	if d.texture_batch.count == 0 {return true}
-	if !d.immediate_open || !vk_immediate_end(d, &d.immediate, false) {return false}
 	d.texture_batch = {}
+	if !vk_immediate_end(d, &d.immediate, false) {
+		device_fail(d, .Submission, "cannot submit recorded texture uploads: %s", device_error(d))
+		return false
+	}
 	return true
 }
 
@@ -1525,14 +1528,14 @@ vk_immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait: bool) -> bool {
 	if cmd.in_render_pass {cmd_end_render_pass(cmd)}
 	vk_flush_barriers(cmd)
 	if !vk_check(d, d.dvk.EndCommandBuffer(cmd.cmd), "end immediate list") || d.failure != .None {return false}
+	at := d.immediate_at
+	fence := d.immediate_fences[at]
+	if !vk_check(d, d.dvk.ResetFences(d.handle, 1, &fence), "reset immediate fence") {return false}
 	// On the timeline too, which the waits for the GPU and its watchdog read.
 	d.timeline_value += 1
 	info := vk.CommandBufferSubmitInfo{sType = .COMMAND_BUFFER_SUBMIT_INFO, commandBuffer = cmd.cmd}
 	signal := vk.SemaphoreSubmitInfo{sType = .SEMAPHORE_SUBMIT_INFO, semaphore = d.timeline, value = d.timeline_value, stageMask = {.ALL_COMMANDS}}
 	submit := vk.SubmitInfo2{sType = .SUBMIT_INFO_2, commandBufferInfoCount = 1, pCommandBufferInfos = &info, signalSemaphoreInfoCount = 1, pSignalSemaphoreInfos = &signal}
-	at := d.immediate_at
-	fence := d.immediate_fences[at]
-	d.dvk.ResetFences(d.handle, 1, &fence)
 	sync.mutex_lock(&d.queue_lock)
 	submitted := vk_check(d, d.dvk.QueueSubmit2(d.queue, 1, &submit, fence), "immediate submit")
 	sync.mutex_unlock(&d.queue_lock)

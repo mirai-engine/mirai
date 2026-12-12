@@ -728,6 +728,7 @@ Device_Failure :: enum u8 {
 	None,
 	Lost, // the API reported the device lost: the GPU was reset (its watchdog, a fault such as an access out of bounds) or removed
 	Hung, // work given to the GPU did not finish: a wait passed GPU_WAIT_LIMIT_NS, or the watchdog of Metal stopped it
+	Submission, // accepted resources could not reach the queue and cannot be used safely
 }
 
 // Nanoseconds a wait for the GPU lasts before its work counts as hung. Above

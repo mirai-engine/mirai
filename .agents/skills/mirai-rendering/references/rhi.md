@@ -38,7 +38,8 @@ without virtual dispatch. `render` never sees native handles.
 ## Device loss
 
 - **Single path (`rhi/rhi.odin`).** All loss points call `device_fail` (keeps first);
-  `device_failure` returns `Lost` (reset/fault/removed + `VK_EXT_device_fault`) or `Hung`.
+  `device_failure` returns `Lost` (reset/fault/removed + `VK_EXT_device_fault`), `Hung` or
+  `Submission` when a recorded texture batch failed after its entries could be published.
 - **Stop place (`Features.stop_place`).** Reports open labels, `cmd_timestamp` section and pipeline
   name via Vulkan `VK_AMD_buffer_marker` (`rhi/vulkan_marks.odin`) or Metal
   `MTLCommandBufferErrorOptionEncoderExecutionStatus`.

@@ -433,9 +433,8 @@ rhi_texture_table_is_indexed_per_invocation :: proc(t: ^testing.T) {
 	red_pixels := [16]u8{255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255}
 	blue_pixel := [4]u8{0, 0, 255, 255}
 	gray_pixel := [4]u8{128, 128, 128, 255}
-	testing.expect(t, rhi.texture_upload(d, red, red_pixels[:], 8), rhi.device_error(d))
-	testing.expect(t, rhi.texture_upload(d, red, blue_pixel[:], 4, 1), rhi.device_error(d))
-	testing.expect(t, rhi.texture_upload(d, gray, gray_pixel[:], 4), rhi.device_error(d))
+	testing.expect(t, rhi.texture_upload_levels(d, red, {red_pixels[:], blue_pixel[:]}), rhi.device_error(d))
+	testing.expect(t, rhi.texture_upload_levels(d, gray, {gray_pixel[:]}), rhi.device_error(d))
 	testing.expect(t, rhi.texture_table_set(d, 3, red), rhi.device_error(d))
 	testing.expect(t, rhi.texture_table_set(d, rhi.TEXTURE_TABLE_FIRST - 1, gray), rhi.device_error(d))
 	testing.expect(t, !rhi.texture_table_set(d, u32(rhi.texture_table_limit(d)), gray), "an index past what the table grows to is rejected")
@@ -480,6 +479,7 @@ rhi_texture_table_is_indexed_per_invocation :: proc(t: ^testing.T) {
 	// An entry past the table, after frames read it, grows it twice; the
 	// entries it had keep their textures and the new ones start white.
 	far :: rhi.TEXTURE_TABLE_FIRST * 3 + 1
+	testing.expect(t, rhi.texture_upload_levels(d, red, {red_pixels[:], blue_pixel[:]}), rhi.device_error(d))
 	testing.expect(t, rhi.texture_table_set(d, far, red), rhi.device_error(d))
 	input[6] = {0.5, 0.5, f32(far), 0}
 	input[3] = {0.5, 0.5, f32(far - 1), 0}
@@ -490,6 +490,7 @@ rhi_texture_table_is_indexed_per_invocation :: proc(t: ^testing.T) {
 	testing.expectf(t, near(output[3], {1, 1, 1, 1}), "an entry the table grew without setting is white: %v", output[3])
 
 	// A destroyed texture leaves its entries white instead of dangling.
+	testing.expect(t, rhi.texture_upload_levels(d, red, {red_pixels[:], blue_pixel[:]}), rhi.device_error(d))
 	rhi.texture_destroy(d, red)
 	output = run(t, d, pipeline, sampler, queries, results)
 	testing.expectf(t, near(output[0], {1, 1, 1, 1}) && near(output[6], {1, 1, 1, 1}), "entries 3 and far after their texture was destroyed: %v %v", output[0], output[6])
@@ -1099,7 +1100,7 @@ rhi_device_without_memory_is_refused_and_keeps_its_texture_table :: proc(t:^test
         if step==.Create {
             texture=rhi.texture_create(d,{width=1,height=1,format=.RGBA8_Unorm,usage={.Sampled},name="entry"})
             white:=[4]u8{255,255,255,255}
-            if !testing.expect(t,texture!=0 && rhi.texture_upload(d,texture,white[:],4),rhi.device_error(d)) {return}
+            if !testing.expect(t,texture!=0 && rhi.texture_upload_levels(d,texture,{white[:]}),rhi.device_error(d)) {return}
             if !testing.expect(t,rhi.texture_table_limit(d)>rhi.TEXTURE_TABLE_FIRST,"the device holds a table that grows") {return}
         }
     }
@@ -1259,4 +1260,69 @@ rhi_overlapping_passes_split_the_frame_without_overlap :: proc(t: ^testing.T) {
 	span := f64(timings[4].end_ns - timings[0].start_ns) / 1e6
 	testing.expectf(t, abs(total - span) < 0.001, "the passes sum to %.4f ms, not the %.4f ms the busy GPU spans", total, span)
 	expect_clean(t, d)
+}
+
+// One source is reused as soon as the levels are accepted. Destroying a
+// texture or rejecting another must leave the other copies intact.
+@(test)
+rhi_small_textures_share_staging_until_the_next_list :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	textures: [81]rhi.Texture
+	pixels: [129 * 129 * 4]u8
+	desc := rhi.Texture_Desc{width = 129, height = 129, format = .RGBA8_Unorm, usage = {.Sampled}}
+	start: u64
+	when rhi.SHADER_FORMAT == .Spirv {start = d.timeline_value}
+	for &texture, i in textures {
+		texture = rhi.texture_create(d, desc)
+		for &p, j in pixels {p = u8(i + j)}
+		if !testing.expect(t, rhi.texture_upload_levels(d, texture, {pixels[:]}), rhi.device_error(d)) {return}
+		testing.expect(t, rhi.texture_table_set(d, u32(i), texture), rhi.device_error(d))
+		if i == 1 {
+			testing.expect(t, !rhi.texture_upload_levels(d, texture, {pixels[1:]}))
+			testing.expect(t, !rhi.texture_upload_levels(d, texture, {}))
+			rhi.texture_destroy(d, texture)
+			testing.expect(t, !rhi.texture_upload_levels(d, texture, {pixels[:]}))
+		}
+	}
+	testing.expect(t, rhi.device_wait_idle(d), rhi.device_error(d))
+	when rhi.SHADER_FORMAT == .Spirv {
+		// Three aligned copies fit in the initial 256 KiB of each slot.
+		testing.expect_value(t, d.timeline_value - start, u64(27))
+	}
+	for texture, i in textures {
+		if i == 1 {continue}
+		if !testing.expect(t, rhi.texture_read(d, texture, pixels[:]), rhi.device_error(d)) {return}
+		for p, j in pixels {
+			if p != u8(i + j) {testing.expectf(t, false, "texture %d byte %d changed", i, j); break}
+		}
+		rhi.texture_destroy(d, texture)
+	}
+	expect_clean(t, d)
+}
+
+@(test)
+rhi_texture_batch_ends_before_a_consumer_even_on_loss :: proc(t: ^testing.T) {
+	when rhi.SHADER_FORMAT == .Spirv {
+		d := test_device(t)
+		if d == nil {return}
+		defer rhi.device_destroy(d)
+		tex := rhi.texture_create(d, {width = 1, height = 1, format = .RGBA8_Unorm, usage = {.Sampled}})
+		data := [4]u8{1, 2, 3, 4}
+		before := d.timeline_value
+		for i in 0..<33 {
+			testing.expect(t, rhi.texture_upload_levels(d, tex, {data[:]}), rhi.device_error(d))
+		}
+		testing.expect_value(t, d.timeline_value - before, u64(1))
+		rhi.device_lose(d)
+		_, began := rhi.frame_begin(d)
+		testing.expect(t, !began)
+		failure, _ := rhi.device_failure(d)
+		testing.expect_value(t, failure, rhi.Device_Failure.Lost)
+		testing.expect(t, !rhi.texture_upload_levels(d, tex, {data[:]}))
+		testing.expect(t, !rhi.device_wait_idle(d))
+		rhi.texture_destroy(d, tex)
+		expect_clean(t, d)
+	}
 }
