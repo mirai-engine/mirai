@@ -430,6 +430,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         }
     }
     if !os.is_dir(assets) {_=os.make_directory_all(assets)}
+    // Read-only session copies link the assets folder. Resolve it once, as scene_file does.
+    assets=project.path_absolute(assets,context.temp_allocator)
 
     window:=platform.Window_Desc{
         title="Mirai",chrome=.Custom,size={i32(options.width),i32(options.height)},hidden=options.hidden,density=options.density,
