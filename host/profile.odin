@@ -519,7 +519,7 @@ profile_reserve_rings :: proc(app:^App) -> bool {
     base.profile_set_enabled(&p.profile,false)
     p.rings_ready=true
     if jobs.worker_count(&app.jobs)>0 {jobs.system_profile_set(&app.jobs,&p.profile)}
-    else {p.profile.threads[PROFILE_MAIN].id=sync.current_thread_id()}
+    else {p.profile.thread_ids[PROFILE_MAIN]=sync.current_thread_id()}
     sync.atomic_store(&app.load_profile.zones,&p.profile)
     sync.atomic_store(&app.counter.profile,&p.profile)
     return true

@@ -15,7 +15,7 @@ a_concurrent_drain_keeps_whole_zones_and_only_the_bound_threads_allocations :: p
         p:=cast(^Profile)th.data
         // Before binding this thread no allocation may reach the open main zone.
         profile_allocation(p,99)
-        p.threads[1].id=sync.current_thread_id()
+        p.thread_ids[1]=sync.current_thread_id()
         for i in 1..=N {
             scope:=profile_begin(p,1,"work")
             profile_tag_set(scope,u64(i))
@@ -23,7 +23,7 @@ a_concurrent_drain_keeps_whole_zones_and_only_the_bound_threads_allocations :: p
             profile_end(scope)
         }
     }
-    p.threads[0].id=sync.current_thread_id()
+    p.thread_ids[0]=sync.current_thread_id()
     root:=profile_begin(&p,0,"main")
     th:=thread.create(producer)
     if !testing.expect(t,th!=nil) {return}

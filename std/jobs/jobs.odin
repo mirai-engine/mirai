@@ -173,7 +173,7 @@ worker_count :: #force_inline proc(js:^Job_System) -> int {return len(js.workers
 system_profile_set :: proc "contextless" (js:^Job_System,p:^base.Profile) {
     if p!=nil {
         for &w,i in js.workers[:min(len(js.workers),len(p.threads))] {
-            p.threads[i].id=sync.current_thread_id() if i==OWNER else w.thread.id
+            p.thread_ids[i]=sync.current_thread_id() if i==OWNER else w.thread.id
         }
     }
     intrinsics.atomic_store(&js.profile,p)

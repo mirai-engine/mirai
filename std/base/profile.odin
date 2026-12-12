@@ -35,7 +35,6 @@ Profile_Thread :: struct #align(64) {
     written:u64,          // zones finished since init or the last clear
     depth:u16,
     ring:sync.Atomic_Mutex, // prevents overwrite while another thread copies finished zones
-    id:int,               // OS thread id for allocation attribution, zero if unbound
     own:Profile_Work,
 }
 
@@ -52,6 +51,7 @@ Profile :: struct {
     epoch:i64,         // clock reading at init
     epoch_tick:time.Tick,
     threads:[]Profile_Thread,
+    thread_ids:[]int, // OS ids, zero if unbound. Lookups never read other rings.
     zones:[]Profile_Zone,
     mask:u64,
     allocator:runtime.Allocator,
@@ -76,7 +76,12 @@ profile_init :: proc(p:^Profile,desc:Profile_Desc) -> bool {
     if ring>max(int)/desc.threads {return false}
     threads,first:=slice_make([]Profile_Thread,desc.threads,allocator)
     zones,second:=slice_make([]Profile_Zone,desc.threads*ring,allocator)
-    if !first || !second {delete(threads,allocator);delete(zones,allocator);return false}
+    ids,third:=slice_make([]int,desc.threads,allocator)
+    if !first || !second || !third {
+        delete(threads,allocator);delete(zones,allocator);delete(ids,allocator)
+        return false
+    }
+    p.thread_ids=ids
     for &thread,i in threads {thread.zones=zones[i*ring:][:ring]}
     p.threads=threads;p.zones=zones;p.mask=u64(ring-1);p.allocator=allocator
     when ODIN_ARCH==.amd64 {p.cycles=time.has_invariant_tsc()}
@@ -86,7 +91,7 @@ profile_init :: proc(p:^Profile,desc:Profile_Desc) -> bool {
     return true
 }
 profile_destroy :: proc(p:^Profile) {
-    if p.allocator.procedure!=nil {delete(p.threads,p.allocator);delete(p.zones,p.allocator)}
+    if p.allocator.procedure!=nil {delete(p.threads,p.allocator);delete(p.zones,p.allocator);delete(p.thread_ids,p.allocator)}
     p^={}
 }
 profile_set_enabled :: proc "contextless" (p:^Profile,enabled:bool) {
@@ -107,8 +112,9 @@ profile_allocation :: proc "contextless" (p:^Profile,size:u64) {
     when PROFILE_COMPILED {
         if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) {return}
         id:=sync.current_thread_id()
-        for &state in p.threads {
-            if state.id!=id {continue}
+        for bound,i in p.thread_ids {
+            if bound!=id {continue}
+            state:=&p.threads[i]
             if state.depth!=0 {
                 state.own.allocations+=1
                 state.own.allocated_bytes+=size
