@@ -83,5 +83,13 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
             mesh,visible:=render.mesh_of(&w.statics,&w.generated,core.entity_at(&w.chunks,row))
             testing.expect(t,visible && host.assets_mesh_generated(&assets,mesh.mesh))
         }
+        for remove in ([]bool{false,true}) {
+            if remove {core.remove(&w.terrains,owner)} else {core.add(&w.disabled,owner,core.Disabled{})}
+            test_world_settle(&w.w)
+            test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,time={playing=playing},view=core.VIEW_DEFAULT)
+            test_world_settle(&w.w)
+        }
+        testing.expect_value(t,len(w.chunks.values),0)
+        testing.expect_value(t,len(w.grounds.values),0)
     }
 }

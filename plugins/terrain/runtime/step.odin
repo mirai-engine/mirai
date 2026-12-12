@@ -85,12 +85,24 @@ chunk_entity_matches :: proc(c:^Chunk_Tables,e,owner:core.Entity,coord:[3]i32,de
 @(private)
 terrain_chunks_prune :: proc(c:^Chunk_Tables,terrains:^core.Table(Terrain),resident:^Terrain_Resident) -> bool {
     shapes:=&resident.gc_shapes
-    if !(core.reshaped(c.locals,&shapes[0]) | core.touched(c.parents,&resident.gc_parents) | core.reshaped(c.chunks,&shapes[1]) | core.reshaped(c.ids,&shapes[2]) | core.reshaped(terrains,&shapes[3])) {return false}
+    owners_changed:=core.reshaped(terrains,&shapes[3])
+    if !(core.reshaped(c.locals,&shapes[0]) | core.touched(c.parents,&resident.gc_parents) | core.reshaped(c.chunks,&shapes[1]) | core.reshaped(c.ids,&shapes[2]) | owners_changed) {return false}
     entities:=c.commands.entities
     removed:=make([dynamic]core.Entity,context.temp_allocator)
+    // Inactive children remain inspectable only while their owner has terrain.
+    if owners_changed {
+        for ground,row in c.grounds.values {
+            e:=c.grounds.entities[row]
+            if core.entity_off(entities,e) && core.raw_row(core.raw(terrains),ground.owner)<0 && core.raw_row(core.raw(c.ids),e)<0 {append(&removed,e)}
+        }
+    }
     for chunk,row in c.chunks.values {
         e:=c.chunks.entities[row]
-        if !core.alive(entities,e) || core.entity_off(entities,e) {continue}
+        if !core.alive(entities,e) {continue}
+        if core.entity_off(entities,e) {
+            if owners_changed && core.raw_row(core.raw(terrains),chunk.owner)<0 && core.raw_row(core.raw(c.ids),e)<0 {append(&removed,e)}
+            continue
+        }
         if core.has(c.ids,e) {core.remove(c.chunks,e);continue}
         if !core.alive(entities,chunk.owner) || !core.has(terrains,chunk.owner) || !chunk_entity_matches(c,e,chunk.owner,chunk.coord,chunk.depth) {append(&removed,e)}
     }
