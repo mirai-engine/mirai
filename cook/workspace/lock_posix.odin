@@ -17,6 +17,8 @@ LOCK_EX :: 2
 LOCK_SH :: 1
 @(private="file")
 LOCK_NB :: 4
+@(private="file")
+LOCK_UN :: 8
 
 @(private="file")
 foreign libc {
@@ -38,6 +40,8 @@ lock_try :: proc(path:string,mode:=Lock_Mode.Exclusive) -> (handle:uintptr,taken
 }
 
 @(private)
-lock_close :: proc(handle:uintptr) {
+lock_close :: proc(handle:uintptr,hand_over:=false) {
+    // A concurrent fork can keep the open file alive until exec, even with CLOEXEC.
+    if !hand_over {_=flock(c.int(handle),LOCK_UN)}
     posix.close(posix.FD(handle))
 }
