@@ -11,39 +11,29 @@ import "mirai:std/base"
 // What a Heightfield collides with is apart from what it shows. Each node its
 // terrain wants as a piece and that takes a collider (Owner_Node.cut and
 // collide: they cover the terrain once) has an entity of its own with a
-// Collider and the heights a Collider_Field names: the coarse grid over its
-// region, read in the call, so that a node that opens or closes leaves no
-// hole and nothing collides twice; and for a chunk every sample
-// (chunk_ground_build), which costs the reading of its samples and no
-// triangle.
+// Collider and the heights a Collider_Field names. A node above the chunks
+// takes the coarse grid over its region, read in the call, so that a node
+// that opens or closes leaves no hole and nothing collides twice. A chunk
+// takes every sample (chunk_ground_build), which costs the reading of its
+// samples and no triangle, and the coarse grid until they come.
 //
-// Which chunks take every sample is chosen in each fixed call from what the
+// When a chunk takes its samples is chosen in each fixed call from what the
 // World holds, never from when a job ended: those within GROUND_REACH of a
 // body that moves, a character or a simulation source, and those that had
 // them and changed (an edit), in that call, which waits for the jobs that
-// read them; of a source that holds its samples, one more in each call, the
-// first in the order of its index, read GROUND_AHEAD calls ahead. A paged
-// source keeps the coarse grid where no body is, and goes back to it past
-// GROUND_KEEP. Terrain_Collider says which heights each entity took: a World
-// that is copied or goes back in time collides with the same again
-// (grounds_recover), whatever its resident shows.
+// read them; and one more in each call, the first in the order of its index,
+// read GROUND_AHEAD calls ahead. Terrain_Collider says which heights each
+// entity took: a World that is copied or goes back in time collides with the
+// same again (grounds_recover), whatever its resident shows.
 
-// Chunks of a source that holds its samples whose reading runs ahead of the
-// call that takes them.
+// Chunks whose reading runs ahead of the call that takes them.
 GROUND_AHEAD :: 2
-// As GROUND_REACH: past it from every body and simulation source a chunk of
-// a paged source lets go of its samples for the coarse grid.
-@(private) GROUND_KEEP :: f32(2)
 
 // What the terrains collide with, chosen again: once in each fixed call,
 // after what each wants and shows (resident_cut).
 @(private)
 grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
-    if resident.grounds_full | core.touched(c.grounds,&resident.grounds_seen[0]) | core.touched(c.fields,&resident.grounds_seen[1]) {
-        resident.grounds_full=false
-        grounds_recover(c,resident)
-    }
     // What this call writes is its own.
     defer {
         core.touched(c.grounds,&resident.grounds_seen[0])
@@ -62,8 +52,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         s,q:=&entry.source,&owner.quad
         chunks:=q.first[1]
         grounds_near(resident,s,q,source,worlds,owner.entity,pass)
-        held:=source_samples_held(s)
-        coarse:=held || coarse_ready(s)
+        coarse:=coarse_ready(s)
         edges:[4]Edge_Read
         edged:=false
         ahead:=0
@@ -72,21 +61,16 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             node:=&owner.nodes[i]
             ground:=&source.grounds[i]
             if !node.cut || !node.collide {continue}
-            version,join:=data_version(entry,i),source.chunks[i].wanted.join
+            version,join:=data_edits(entry,i),ground.wanted
             stale:=ground.mesh=={} || ground.revision!=version || ground.join!=join
             if i>=chunks {
                 if stale && coarse {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
                 continue
             }
-            if node.ground<=GROUND_KEEP {ground.keep=pass}
-            if node.ground<=GROUND_REACH {ground.near=pass}
-            if ground.exact && !stale {
-                if !held && coarse && ground.keep!=pass {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
-                continue
-            }
-            // In this call: under a body, or what had every sample and changed.
-            now:=ground.near==pass || ground.exact && (held || ground.keep==pass)
-            if !now && held {
+            if ground.exact && !stale {continue}
+            // In this call: under a body, what had every sample and changed, and the first of the rest.
+            now:=node.ground<=GROUND_REACH || ground.near==pass || ground.exact
+            if !now {
                 now=ahead==0
                 ahead+=1
             }
@@ -99,17 +83,18 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             if !now {
                 // Until every sample comes, the coarse grid: where nothing collided, or what did changed.
                 if stale && coarse {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
-                if !held || ahead>1+GROUND_AHEAD {continue}
+                if ahead>1+GROUND_AHEAD {continue}
+                // Read ahead, once its pages are in memory: jobs read them meanwhile.
                 if slot==nil && ground_slot(data)!=nil {
                     if !edged {edges,edged=owner_edges(resident,data,&owner),true}
-                    slot=ground_start(c,data,resident,entry,source,i,phase,edges,physics,problems,terrains)
+                    slot=ground_start(c,data,resident,entry,source,i,false,phase,edges,physics,problems,terrains)
                 }
                 if slot!=nil {slot.asked=pass}
                 continue
             }
             if slot==nil {
                 if !edged {edges,edged=owner_edges(resident,data,&owner),true}
-                slot=ground_start(c,data,resident,entry,source,i,phase,edges,physics,problems,terrains)
+                slot=ground_start(c,data,resident,entry,source,i,true,phase,edges,physics,problems,terrains)
             }
             if slot!=nil {
                 slot.due,slot.asked=pass,pass
@@ -121,9 +106,9 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     grounds_take(c,data,resident,physics,problems)
 }
 
-// Marks the chunks of a Heightfield within GROUND_REACH and GROUND_KEEP of a
-// body that moves or a character (Terrain_Resident.bodies): only those
-// around each body are looked at.
+// Marks the chunks of a Heightfield within GROUND_REACH of a body that moves
+// or a character (Terrain_Resident.bodies): only those around each body are
+// looked at.
 @(private)
 grounds_near :: proc(resident:^Terrain_Resident,s:^Source,q:^Quad,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,pass:u32) {
     if len(resident.bodies)==0 {return}
@@ -131,21 +116,19 @@ grounds_near :: proc(resident:^Terrain_Resident,s:^Source,q:^Quad,source:^Reside
     if !near.ok {return}
     n:=chunk_counts(s)
     origin:=source_origin(s)
-    reach,keep:=GROUND_REACH*near.width,GROUND_KEEP*near.width
+    reach:=GROUND_REACH*near.width
     for body in resident.bodies {
         local:=(near.inverse*[4]f32{body.x,body.y,body.z,1}).xyz
         // Not a number, or out of the terrain: no chunk.
-        if !(abs(local.x-origin.x)<f32(n.x+4)*near.width && abs(local.z-origin.z)<f32(n.z+4)*near.width) {continue}
-        from:=[2]int{int(math.floor((local.x-origin.x-keep)/near.width)),int(math.floor((local.z-origin.z-keep)/near.width))}
-        to:=[2]int{int(math.floor((local.x-origin.x+keep)/near.width)),int(math.floor((local.z-origin.z+keep)/near.width))}
+        if !(abs(local.x-origin.x)<f32(n.x+2)*near.width && abs(local.z-origin.z)<f32(n.z+2)*near.width) {continue}
+        from:=[2]int{int(math.floor((local.x-origin.x-reach)/near.width)),int(math.floor((local.z-origin.z-reach)/near.width))}
+        to:=[2]int{int(math.floor((local.x-origin.x+reach)/near.width)),int(math.floor((local.z-origin.z+reach)/near.width))}
         for z in max(from.y,0)..=min(to.y,n.z-1) {
             for x in max(from.x,0)..=min(to.x,n.x-1) {
                 i:=chunk_index(s,{i32(x),0,i32(z)})
                 if i<0 || i>=len(source.grounds) {continue}
                 low,high:=node_box(s,q,s.coarse.ranges,i)
-                distance:=scene.box_distance(low,high,local)
-                if distance<=keep {source.grounds[i].keep=pass}
-                if distance<=reach {source.grounds[i].near=pass}
+                if scene.box_distance(low,high,local)<=reach {source.grounds[i].near=pass}
             }
         }
     }
@@ -167,15 +150,15 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
     work_release(slot)
 }
 
-// Asks a job for every sample of chunk i: its pages are read now when they
-// are not in memory. Without a free slot those this call takes are taken
-// first, and then one that reads ahead is let go. nil when its pages do not
-// fit.
+// Asks a job for every sample of chunk i. now: its pages are read in this
+// call when they are not in memory; else jobs start reading them, and it is
+// asked for again. Without a free slot those this call takes are taken
+// first, and then one that reads ahead is let go. nil without its pages.
 @(private)
-ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,i:int,phase:core.Phase,edges:[4]Edge_Read,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
+ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,i:int,now:bool,phase:core.Phase,edges:[4]Edge_Read,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
     s:=&entry.source
     if low,high,paged:=chunk_pages_region(s,i);paged {
-        if ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains);!ready {return nil}
+        if ready,_:=pages_ready(data,resident,entry,low,high,now,phase,problems,terrains);!ready {return nil}
     }
     slot:=ground_slot(data)
     if slot==nil {
@@ -191,7 +174,7 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
     }
     if slot==nil {return nil}
-    work_ground(data,slot,entry,source.owner,i,source.chunks[i].wanted.join,phase,&source.join,edges)
+    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,edges)
     return slot
 }
 
@@ -216,7 +199,7 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         owner:=resident_owner_find(resident,slot.owner,slot.id)
         if source==nil || owner==nil || slot.index>=len(source.grounds) || slot.index>=len(owner.nodes) {continue}
         node:=&owner.nodes[slot.index]
-        if !slot.ok || !node.cut || !node.collide || data_version(entry,slot.index)!=slot.version || source.chunks[slot.index].wanted.join!=slot.key.join {
+        if !slot.ok || !node.cut || !node.collide || data_edits(entry,slot.index)!=slot.version || source.grounds[slot.index].wanted!=slot.key.join {
             if slot.ok {resident.stats.stale+=1}
             continue
         }
@@ -225,7 +208,9 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
 }
 
 // The coarse grid over the region of node i as what it collides with, read
-// here: about a sample every COARSE of the source, without its holes.
+// here: about a sample every COARSE of the source, without the cells the far
+// pieces leave out: where a cell of the coarse grid is at least half holes,
+// and those a Volume that joins it takes.
 @(private)
 ground_coarse :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,physics:phys.Physics_Settings,problems:^core.Problems) {
     s,q:=&entry.source,&owner.quad
@@ -239,8 +224,24 @@ ground_coarse :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
     for row in 0..<rows {
         for column in 0..<columns {heights[row*columns+column]=coarse_height_between(s,f32(low.x)+f32(column)*step.x,f32(low.y)+f32(row)*step.y)}
     }
+    holes:=&resident.ground_holes
+    clear(holes)
+    cuts:=source.join.cuts[:]
+    if holed:=!grid_none(&s.coarse.holes);holed || len(cuts)>0 {
+        if holes.allocator.procedure==nil {holes^=make([dynamic]u8,resident.assets.allocator)}
+        if resize(holes,(columns-1)*(rows-1))!=nil {return}
+        size:=s.coarse.holes.size
+        for row in 0..<rows-1 {
+            for column in 0..<columns-1 {
+                x,z:=int(f32(low.x)+(f32(column)+0.5)*step.x),int(f32(low.y)+(f32(row)+0.5)*step.y)
+                out:=holed && grid_get(&s.coarse.holes,min(x/COARSE,size.x-1),min(z/COARSE,size.z-1))>=128
+                for cut in cuts {out||=x>=cut.low.x && x<cut.high.x && z>=cut.low.y && z<cut.high.y}
+                holes[row*(columns-1)+column]=u8(out)
+            }
+        }
+    }
     origin:=chunk_origin(s,quad_place(s,q,i))
-    field:=host.Assets_Heightfield{heights=heights[:],columns=columns,rows=rows,cell={step.x*s.cell,1,step.y*s.cell}}
+    field:=host.Assets_Heightfield{heights=heights[:],columns=columns,rows=rows,cell={step.x*s.cell,1,step.y*s.cell},holes=holes[:]}
     if ground_set(c,data,resident,owner,entry,source,i,field,origin,false,physics,problems) && data.phase!=nil {data.phase.coarse+=1}
 }
 
@@ -283,11 +284,11 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
         if data.phase!=nil {data.phase.colliders+=1}
         resident.marks+=1
     }
-    core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_version(entry,i),exact})
+    core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_edits(entry,i),exact})
     // The physics makes its shape again from the heights it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
     ground.entity,ground.mesh,ground.exact=e,mesh,exact
-    ground.revision,ground.join=data_version(entry,i),source.chunks[i].wanted.join
+    ground.revision,ground.join=data_edits(entry,i),ground.wanted
     return true
 }
 
@@ -312,7 +313,7 @@ ground_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Residen
         resident.marks+=1
     }
     resident_mesh_release(resident,ground.mesh)
-    ground^={near=ground.near,keep=ground.keep}
+    ground^={near=ground.near,wanted=ground.wanted}
 }
 
 // What the World holds is what collides: the resident takes the entities of
@@ -323,6 +324,8 @@ ground_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Residen
 // that is gone, or that someone else changed, goes.
 @(private)
 grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
+    if !(resident.grounds_full | core.touched(c.grounds,&resident.grounds_seen[0]) | core.touched(c.fields,&resident.grounds_seen[1])) {return}
+    resident.grounds_full=false
     entities:=c.commands.entities
     for value,row in c.grounds.values[:core.count(c.grounds)] {
         e:=c.grounds.entities[row]
@@ -343,13 +346,13 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
             continue
         }
         resident_mesh_release(resident,ground.mesh)
-        ground^={entity=e,exact=value.exact,revision=value.revision}
+        ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted}
     }
     for &source in resident.sources {
         for &ground,i in source.grounds {
             if ground.entity==core.NONE || ground_entity_matches(c,ground.entity,source.owner,i) {continue}
             resident_mesh_release(resident,ground.mesh)
-            ground={}
+            ground={wanted=ground.wanted}
         }
     }
 }

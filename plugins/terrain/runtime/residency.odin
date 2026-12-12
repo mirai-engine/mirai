@@ -222,6 +222,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
                 if source.join.ground!={} && join_band_chunk(s,i,key.lod.level) {key.join=source.join.hash}
                 if s.kind==.Heightfield {
                     low,high,_:=chunk_region(s,coord)
+                    if i<len(source.grounds) {source.grounds[i].wanted=key.join~edge_key(resident,data,&owner,s,low.xz,high.xz,true)}
                     key.join~=edge_key(resident,data,&owner,s,low.xz,high.xz)
                 }
             } else {
@@ -232,7 +233,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
                     a,b:=quad_chunks(q,i)
                     key.border=piece_border(&border,a,b)
                     low,high:=quad_region(s,q,i)
-                    key.join=join_cut_region_key(source.join.cuts[:],low,high)~edge_key(resident,data,&owner,s,low,high)
+                    key.join=join_cut_region_key(source.join.cuts[:],low,high)
+                    if i<len(source.grounds) {source.grounds[i].wanted=key.join}
+                    key.join~=edge_key(resident,data,&owner,s,low,high)
                 }
             }
             chunk.wanted=key
@@ -428,7 +431,7 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
             if !field && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
             if settings.collision_distance>0 && node.distance>settings.collision_distance {continue}
             node.collide=true
-            kind:=collider_room_slot(piece_collider_kind(&entry.source,chunks,i))
+            kind:=collider_slot(entry.source.kind)
             append(&resident.splits,Split{f32(i<chunks?0:1),node.distance,i32(kind),u32(o),u32(i)})
         }
     }
@@ -742,7 +745,12 @@ resident_needed :: proc(resident:^Terrain_Resident,settings:Terrain_Settings,rea
             if i>=chunks {continue}
             node:=&owner.nodes[i]
             switch {
-            case stream: node.resident=scene.resident(node.reach,node.resident)
+            case stream:
+                // A solid Heightfield keeps the chunks that collide in the World, whatever its resident held:
+                // a World that goes back in time collides with the same chunks again.
+                was:=node.resident
+                if place.solid && s.kind==.Heightfield && i<len(place.grounds) {was=place.grounds[i].entity!=core.NONE}
+                node.resident=scene.resident(node.reach,was)
             case s.kind==.Heightfield: node.resident=true
             case: node.resident=place.solid && collider_resident(reach,kind,node.distance,node.resident)
             }

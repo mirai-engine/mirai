@@ -188,7 +188,7 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         copy(adopted.grounds,from.grounds)
         for &ground in adopted.grounds {
             hold(shares,ground.mesh)
-            ground.near,ground.keep=0,0
+            ground.near=0
         }
         adopted.leave=false
         adopted.node_paging=0

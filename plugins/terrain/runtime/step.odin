@@ -96,13 +96,10 @@ shown_touched :: proc "contextless" (terrains:^core.Table(Terrain),c:^Chunk_Tabl
     return core.touched(terrains,&shown[0]) | core.touched(c.looks,&shown[1])
 }
 
+// What the pieces of a source collide with: those of a Heightfield with heights, at any depth,
+// those of a Volume with the triangles they show.
 @(private)
 collider_kind :: #force_inline proc "contextless" (kind:Source_Kind) -> phys.Collider_Kind {return kind==.Heightfield?.Heightfield:.Mesh}
-
-// What piece i of a source collides with: a chunk of a Heightfield its
-// heightfield, a node or a piece of a Volume the triangles it shows.
-@(private)
-piece_collider_kind :: #force_inline proc "contextless" (s:^Source,chunks,i:int) -> phys.Collider_Kind {return i<chunks || s.kind==.Heightfield?collider_kind(s.kind):.Mesh}
 
 // The slots of Physics_Settings the colliders of a source take: 0 for heightfields, 1 for meshes.
 @(private)
@@ -865,7 +862,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         owner.chunks[index]=e
         created=true
     }
-    kind:=piece_collider_kind(s,q.first[1],index)
+    kind:=collider_kind(s.kind)
     wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={}
     old,has_old:=core.get(c.chunks,e)
     held,_:=core.get(c.meshes,e)
@@ -1181,6 +1178,8 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
+        // The chunks a terrain that streams keeps are those that collide in the World (resident_needed).
+        grounds_recover(&c,resident)
         resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
         resident_bodies(resident,rigids,characters,worlds)
         resident_cut(resident,data,worlds)
