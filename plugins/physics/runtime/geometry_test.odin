@@ -1298,3 +1298,56 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
     testing.expect(t,found && hit.entity==e && abs(hit.point.y-2)<1e-4)
     testing.expect_value(t,g.problems.count,0)
 }
+
+// The unload order comes from a map. Only the matching mesh colliders need a
+// visit, in collider order, including the one whose file also left the registry.
+@(test)
+a_burst_of_file_changes_visits_only_the_affected_colliders_in_order :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"physics-file-burst")
+    if root=="" {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    vertices:=[3]asset.Vertex{{position={-1,0,-1}},{position={0,0,1}},{position={1,0,-1}}}
+    indices:=[3]u32{0,1,2}
+    floor:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&floor,context.temp_allocator)) {return}
+    ids:[19]base.Asset_Id
+    for &id,i in ids {
+        id={34,u64(i)}
+        path:=fmt.tprintf("%s/%d.mesh",root,i)
+        if !testing.expect_value(t,asset.mesh_save(path,&types,{id=id,geometry=floor}),asset.Error.None) {return}
+    }
+    g:=new(Geometry_Test)
+    defer free(g)
+    if !physics_test_init(t,&g.f) {return}
+    defer geometry_test_destroy(g)
+    a:=&g.assets
+    if !testing.expect(t,host.assets_init(a,{root=root,capacity=32})) {return}
+    g.app.assets=a
+    for id in ids {if !testing.expect(t,!host.assets_mesh(a,id).failed) {return}}
+    floors:[2]core.Entity
+    for &e,i in floors {
+        e=core.create(&g.entities)
+        core.add(&g.transforms,e,core.Transform{position={4*f32(i),0,0},rotation=1,scale={1,1,1}})
+        core.add(&g.colliders,e,collider_mesh())
+    }
+    core.add(&g.statics,floors[1],render.Mesh_Renderer{mesh=ids[0]})
+    core.add(&g.statics,floors[0],render.Mesh_Renderer{mesh=ids[18]})
+    box:=physics_test_box(&g.f,{10,0,0},{1,1,1})
+    core.add(&g.statics,box,render.Mesh_Renderer{mesh=ids[5]})
+    geometry_test_step(g)
+    testing.expect_value(t,g.problems.count,0)
+    before:=g.state.full_syncs
+    kept:=link_find(&g.state,floors[0]).shape
+    gone:=link_find(&g.state,floors[1]).shape
+    if !testing.expect(t,os.remove(fmt.tprintf("%s/0.mesh",root))==nil && host.assets_refresh(a,{"0.mesh"})) {return}
+    testing.expect_value(t,host.assets_collect(a),len(ids))
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs,before)
+    testing.expect_value(t,link_find(&g.state,floors[0]).shape,kept)
+    testing.expect(t,!sim.shape_valid(&g.state.world,gone))
+    if testing.expect_value(t,len(g.state.sealed),len(floors)) {
+        for e,i in floors {testing.expect_value(t,g.state.sealed[i].entity,e)}
+    }
+}
