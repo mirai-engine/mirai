@@ -130,7 +130,7 @@ vk_zero_new :: proc(d: ^Device, buffer: Buffer) -> bool {
 	list: ^Command_List
 	switch {
 	case d.in_frame:       list = &d.frames[d.slot].list
-	case d.immediate_open: list = &d.immediate
+	case d.immediate_open && d.texture_batch.count == 0: list = &d.immediate
 	}
 	if list == nil {
 		if _, err := append(&d.fresh, buffer); err != nil {
@@ -1014,25 +1014,27 @@ texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: 
 	return vk_immediate_end(d, cmd, false)
 }
 
-// The levels of a texture from its mip 0, tightly packed, in one transaction:
-// one submission for all of them. A load of thousands
-// of textures would otherwise wait for the GPU once per level of each.
+// Consecutive small textures share the initial staging area. Never grow
+// it to fit a batch or borrow the source after the call.
 texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> bool {
 	t := pool_get(&d.textures, base.Handle(texture))
 	if t == nil {return false}
-	if t.desc.depth > 1 {set_error(d, "texture_upload_levels: a 3D texture is written by shaders"); return false}
-	if u32(len(levels)) > t.desc.mip_levels {set_error(d, "texture_upload_levels: %d levels for %d mips", len(levels), t.desc.mip_levels); return false}
-	total: u64
-	for level, mip in levels {
-		size := texture_level_bytes(t.desc, u32(mip))
-		if u64(len(level)) < size {set_error(d, "texture_upload_levels: %d bytes do not cover mip %d", len(level), mip); return false}
-		total = align_up(total, 16) + size
+	total := texture_upload_size(d, t.desc, levels)
+	if total == 0 {return false}
+	cmd := &d.immediate
+	at := align_up(d.texture_batch.bytes, 16)
+	staging: Buffer
+	dst: [^]u8
+	if d.texture_batch.count != 0 && at + total <= VK_STAGING_FIRST_BYTES {
+		if !d.immediate_open || d.failure != .None {return false}
+		staging = d.staging[d.immediate_at]
+		dst = cast([^]u8)buffer_mapped(d, staging)
+	} else {
+		if immediate_begin(d) == nil {return false}
+		staging, dst = vk_staging_take(d, total)
+		if staging == 0 {vk_immediate_end(d, cmd, false); return false}
+		at = 0
 	}
-	cmd := immediate_begin(d)
-	if cmd == nil {return false}
-	staging, dst := vk_staging_take(d, total)
-	if staging == 0 {vk_immediate_end(d, cmd, false); return false}
-	at: u64
 	for level, mip in levels {
 		at = align_up(at, 16)
 		size := texture_level_bytes(t.desc, u32(mip))
@@ -1041,7 +1043,12 @@ texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> b
 		at += size
 	}
 	if .Sampled in t.desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
-	return vk_immediate_end(d, cmd, false)
+	d.texture_batch.bytes = at
+	d.texture_batch.count += 1
+	if at >= VK_STAGING_FIRST_BYTES || d.texture_batch.count == 32 || t.shared != 0 {
+		return vk_submit_textures(d)
+	}
+	return true
 }
 
 // Blocking readback of a whole buffer range into out.

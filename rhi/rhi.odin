@@ -1015,6 +1015,22 @@ texture_level_bytes :: proc(desc: Texture_Desc, mip: u32) -> u64 {
 	return row * rows * u64(max(desc.layers, 1))
 }
 
+// Validate the whole chain before reserving staging or recording a copy.
+@(private)
+texture_upload_size :: proc(d: ^Device, desc: Texture_Desc, levels: [][]u8) -> (total: u64) {
+	if desc.depth > 1 {set_error(d, "texture_upload_levels: a 3D texture is written by shaders"); return 0}
+	if len(levels) == 0 || len(levels) > int(desc.mip_levels) {
+		set_error(d, "texture_upload_levels: %d levels for %d mips", len(levels), desc.mip_levels)
+		return 0
+	}
+	for level, mip in levels {
+		size := texture_level_bytes(desc, u32(mip))
+		if u64(len(level)) < size {set_error(d, "texture_upload_levels: %d bytes do not cover mip %d", len(level), mip); return 0}
+		total = align_up(total, 16) + size
+	}
+	return
+}
+
 // The bytes of every mip of a texture, tightly packed, of all its layers and slices.
 texture_desc_bytes :: proc(desc: Texture_Desc) -> (bytes: u64) {
 	if desc.format == .Undefined {return 0}
