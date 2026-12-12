@@ -258,7 +258,7 @@ Api_Profile_Worker :: struct {
 }
 Api_Profile_Frames :: struct {
     id:int,
-    cold:bool `mirai:"label=Some frames began on a GPU that idled and lowered its clock: their times read high and are no measurement; profile.capture with advance warms it"`,
+    cold:bool `mirai:"label=Long gaps between frames may affect GPU timings. Use profile.capture with advance before comparing"`,
     frames:[]Api_Profile_Frame,
 }
 
@@ -889,7 +889,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     if either&{.Vsync,.Frame_Limit,.Validation,.Stand_Ins}!={} {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost")}
     if .Resized in either {append(&notes,"Render size changed during recording. Keep the viewport size fixed.")}
     if either&{.Passes_Lost,.Zones_Lost,.Stopped,.No_Frames,.Gpu_Unmeasured}!={} {append(&notes,"A capture is not whole: it lost zones, passes or GPU times, or stopped before its frames. Record it again; profile.summary says what it lacks")}
-    if .Cold in either {append(&notes,"The GPU idled between frames. Record with advance before comparing times.")}
+    if .Cold in either {append(&notes,"Gaps between frames may affect GPU timings. Record with advance before comparing times.")}
     if !out.comparable {
         append(&notes,"No change in time is given: a saving only counts between two captures that compare")
         out.notes=notes[:]

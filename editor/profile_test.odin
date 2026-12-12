@@ -393,7 +393,7 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
         cold:=profile_summary(&stepped,4)
         testing.expect(t,!compare_of(&stepped,&stepped).comparable)
         testing.expectf(t,stepped.cold==1 && !cold.comparable,"%v: %d cold",gap,stepped.cold)
-        testing.expect(t,len(cold.losses)==1 && cold.losses[0].code==.Cold && strings.contains(cold.losses[0].text,"the GPU idled"))
+        testing.expect(t,len(cold.losses)==1 && cold.losses[0].code==.Cold && strings.contains(cold.losses[0].text,"The GPU may have slowed"))
         stepped.frames[1].start_ns-=gap.frame
         stepped.after_ns-=gap.after
     }
@@ -816,7 +816,13 @@ a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
     c.frames[1].wait_ms=10
     c.frames[1].waits={slot_ns=9*MS,image_ns=MS,submitted=true,submission=1}
     c.frames[1].waited_frame=0
-    profile_read(&c)
+    c.conditions.vsync=true
+    for headless in ([]bool{true,false}) {
+        c.conditions.headless=headless
+        profile_read(&c)
+        notes:=strings.join(c.reading.notes,"\n",context.temp_allocator)
+        testing.expectf(t,strings.contains(notes,"frame slot or image") && strings.contains(notes,"VSync may contribute")==!headless,"%s",notes)
+    }
     out:=profile_cause_out(&c,c.reading.cause)
     testing.expectf(t,out.code==.Gpu_Wait && out.zone=="" && strings.contains(out.evidence,"from frame 0") && strings.contains(out.evidence,"Image acquisition"),"%v",out)
 }
@@ -863,7 +869,7 @@ a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testi
         {.Stopped,proc(c:^Profile_Capture) {c.state=.Stopped},"Stopped after 2 of 2"},
         {.Zones_Lost,proc(c:^Profile_Capture) {c.lost=62885},"62885 zones were lost"},
         {.Gpu_Unmeasured,proc(c:^Profile_Capture) {c.conditions.backend="Vulkan"},"1 drawn frames lack GPU times"},
-        {.Cold,proc(c:^Profile_Capture) {c.cold=1},"the GPU idled"},
+        {.Cold,proc(c:^Profile_Capture) {c.cold=1},"The GPU may have slowed"},
         {.Vsync,proc(c:^Profile_Capture) {c.conditions.vsync=true},`"vsync":false`},
         {.Frame_Limit,proc(c:^Profile_Capture) {c.conditions.frame_limit=60},`"frame_limit":0`},
         {.Validation,proc(c:^Profile_Capture) {c.conditions.validation=true},"--validation"},

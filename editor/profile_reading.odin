@@ -269,7 +269,7 @@ loss_text :: proc(c:^Profile_Capture,loss:Profile_Loss) -> string {
     case .Passes_Lost: return fmt.aprintf("%d GPU pass details lost. Record fewer frames.",c.lost_passes)
     case .Resized: return "Render size changed during recording. Keep the viewport size fixed."
     case .Gpu_Unmeasured: return fmt.aprintf("%d drawn frames lack GPU times (a submission did not come back): gpu_ms and gpu leave them out",c.reading.gpu_unmeasured)
-    case .Cold: return fmt.aprintf("%d of %d frames began more than %v after the one before, as calls run them one at a time: the GPU idled and lowered its clock, so their GPU times are inflated; profile.capture with advance runs the frames back to back after warming the GPU",c.cold,len(c.frames),PROFILE_SETTLE_GAP)
+    case .Cold: return fmt.aprintf("%d of %d frames began more than %v after the previous frame ended. The GPU may have slowed while idle. Use profile.capture with advance to warm up and record consecutive frames",c.cold,len(c.frames),PROFILE_SETTLE_GAP)
     case .Vsync: return "VSync was on: the frame time includes the wait for the display; " + LIFT_VSYNC
     case .Frame_Limit: return fmt.aprintf("Frames were limited to %d a second: the frame time is the limit, not the cost; %s",k.frame_limit,LIFT_FRAME_LIMIT)
     case .Validation: return "Graphics API validation was on: CPU and GPU times are inflated; open the editor without --validation"
@@ -301,13 +301,13 @@ reading_texts :: proc(c:^Profile_Capture) {
     if c.unsettled {
         append(&notes,fmt.aprintf("The frames were still getting faster after %d frames (%v) run to let the GPU reach its clock: another program loads it or the scene gets cheaper as it runs; a second capture says whether the time holds",c.warmup,PROFILE_SETTLE_MAX))
     } else if c.warmup>0 {
-        append(&notes,fmt.aprintf("%d frames ran before recording, until they stopped getting faster: a GPU that idled starts at a lower clock",c.warmup))
+        append(&notes,fmt.aprintf("%d frames ran before recording, until their times settled",c.warmup))
     }
     if frames>0 && r.bound[.Paced]*2>=frames {
         append(&notes,fmt.aprintf("%d of %d frames wait for pacing (frame_limit %d, vsync %v): the frame time is the limit, not the cost; read cpu_ms, or lift the limit with settings.set",r.bound[.Paced],frames,k.frame_limit,k.vsync))
     } else if frames>0 && r.bound[.Gpu]*2>=frames {
-        append(&notes,fmt.aprintf("%d of %d frames wait for the GPU (wait_ms): CPU savings will not shorten them; the gpu passes say where the GPU goes",r.bound[.Gpu],frames))
-        if k.vsync {append(&notes,"vsync is on: the wait for a frame slot includes the display; with VSync off (settings.set) it is only the GPU")}
+        append(&notes,fmt.aprintf("%d of %d frames spent at least a quarter of their time waiting for a frame slot or image. Check profile.frames for the earlier submission and acquisition time",r.bound[.Gpu],frames))
+        if .Vsync in r.losses {append(&notes,"VSync may contribute to the wait. Repeat with VSync disabled to isolate presentation.")}
     }
     if len(c.pass_names)==1 && c.pass_names[0]=="frame" {append(&notes,"The GPU of this backend is measured per frame, not per pass: gpu has the whole frame only")}
     if r.spikes>0 {append(&notes,fmt.aprintf("%d frames took more than twice the median: profile.frames shows the worst with their zones",r.spikes))}

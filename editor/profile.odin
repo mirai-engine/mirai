@@ -147,7 +147,7 @@ Profile_Capture :: struct {
     sources:[]Profile_Allocation,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
-    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
+    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
     reading:Profile_Reading, // what it says, read once it is built (profile_read)
@@ -496,7 +496,7 @@ profile_worker_times :: proc(c:^Profile_Capture,zones:[]Profile_Zone_Record) {
 
 // Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
 // the end of the one before: those a manual editor ran call by call (engine.step,
-// editor.input, play.step), after which the GPU had lowered its clock. In a
+// editor.input, play.step), after which the GPU may have slowed. In a
 // manual editor the first one counts after the frame before the capture too.
 @(private)
 profile_cold_count :: proc(c:^Profile_Capture) {
@@ -543,9 +543,7 @@ profile_recent :: proc(s:^Session) -> []Profile_Sample {
     return recent
 }
 
-// Whether the last frame of a manual editor, which ran the frames recent,
-// ran on a GPU that idled: those up to it did not run back to back until they
-// stopped getting faster.
+// Whether a manual editor lacks a recent stretch of settled, consecutive frames.
 profile_cold :: proc(manual:bool,recent:[]Profile_Sample) -> bool {
     return manual && (len(recent)==0 || !profile_settled(recent,recent[len(recent)-1].end))
 }
