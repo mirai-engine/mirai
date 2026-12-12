@@ -97,7 +97,8 @@ Navigation_Builds :: struct {
     demand:[Nav_Space]Nav_Demands,
     demand_agents:bit_set[Nav_Space;u8], // the spaces the Nav_Agent rows move in, at the last look
     demand_shapes:[5]core.Shape,         // the rows that look was made of
-    asked_until,tools_until:u64,         // in ticks, the game (nav_want, nav_rebuild) and the tools (builds_want) ask until then
+    asked_until:[Nav_Space]u64,          // in ticks, per space: the game (nav_want, nav_rebuild) asks until then
+    tools_until:u64,                     // in ticks: the tools (builds_want) ask until then
     tools:bool,                          // a tool asked since the last tick
     ticks:u64,            // that published: the clock of Build.due
     // Each build is published in its due tick whatever the threads: one whose job is not done
@@ -554,7 +555,7 @@ builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:
 // that nothing asked for is asked for now.
 @(private)
 demand_update :: proc(
-    b:^Navigation_Builds,asked:bool,agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),
+    b:^Navigation_Builds,asked:Nav_Spaces,agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),
     walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
     nav_sources:^core.Table(Nav_Source,.Read),bakes:^core.Table(Navigation_Bake,.Read),
     bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),
@@ -581,23 +582,23 @@ demand_update :: proc(
     }
     building:=false
     for build in b.builds {building||=build.busy}
-    if asked {b.asked_until=b.ticks+NAV_WANT_TICKS}
+    for space in asked {b.asked_until[space]=b.ticks+NAV_WANT_TICKS}
     if b.tools {b.tools_until=b.ticks+NAV_WANT_TICKS}
     b.tools=false
     everywhere:Nav_Demands
     if core.count(bounds)+core.count(areas)+core.count(links)+core.count(obstacles)>0 {everywhere+={.Authored}}
     if core.count(nav_sources)>0 {everywhere+={.Sources}}
     if core.count(bakes)>0 {everywhere+={.Bakes}}
-    if b.ticks<b.asked_until {
-        everywhere+={.Asked}
-        if building {b.asked_until=b.ticks+NAV_WANT_TICKS}
-    }
     if b.ticks<b.tools_until {
         everywhere+={.Tools}
         if building {b.tools_until=b.ticks+NAV_WANT_TICKS}
     }
     for space in Nav_Space {
         demand:=everywhere
+        if b.ticks<b.asked_until[space] {
+            demand+={.Asked}
+            if building {b.asked_until[space]=b.ticks+NAV_WANT_TICKS}
+        }
         if space in b.demand_agents {demand+={.Agents}}
         gained||=b.demand[space]=={} && demand!={}
         b.demand[space]=demand
@@ -658,7 +659,7 @@ navigation_build :: proc(
         b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
-        if !copied {b.asked_until,b.tools_until,b.demand=0,0,{}}
+        if !copied {b.asked_until,b.tools_until,b.demand={},0,{}}
     }
     bakes_update(n,b,bakes,app,problems,fresh && !reset)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
@@ -670,9 +671,9 @@ navigation_build :: proc(
     }
     areas_update(n,b,areas,volumes,splines,transforms,parents,limits,fresh,problems)
     obstacles_update(n,b,obstacles,colliders,volumes,splines,transforms,parents,physics,limits,time,fresh,problems)
-    requested:=false
+    requested:Nav_Spaces
     for asked in core.take(&requests.queue) {
-        requested=true
+        requested+=asked.spaces if asked.want && asked.spaces!={} else {.Surface,.Air,.Water}
         if asked.want {continue}
         if asked.box=={} {
             for limit in limits.surface {mark_box(n,limit,limits,true)}

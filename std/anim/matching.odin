@@ -703,13 +703,13 @@ match_behind :: #force_inline proc "contextless" (r:Match_Range,row,from,reach:i
 // spans exclude or block are left out. With candidates, it notes the best row of each clip, which
 // bounds each clip by its own best row instead of the best of all, and that of each clip it leaves
 // out, with why.
-match_search :: proc "contextless" (db:^Match_Database,request:Match_Request,current:=-1,whole:=false,span:f32=0,recent:^Match_Recent=nil,candidates:^Match_Candidates=nil) -> (best:int,cost,rate:f32) {
-    if db.lanes==MATCH_LANES_EXTRA {return match_search_lanes(db,request,current,whole,span,recent,candidates,MATCH_LANES_EXTRA)}
-    return match_search_lanes(db,request,current,whole,span,recent,candidates,MATCH_LANES_BASE)
+match_search :: proc "contextless" (db:^Match_Database,request:Match_Request,current:=-1,whole:=false,span:f32=0,recent:^Match_Recent=nil,candidates:^Match_Candidates=nil,max_cost:f32=max(f32)) -> (best:int,cost,rate:f32) {
+    if db.lanes==MATCH_LANES_EXTRA {return match_search_lanes(db,request,current,whole,span,recent,candidates,max_cost,MATCH_LANES_EXTRA)}
+    return match_search_lanes(db,request,current,whole,span,recent,candidates,max_cost,MATCH_LANES_BASE)
 }
 @(private)
-match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Request,current:int,whole:bool,span:f32,recent:^Match_Recent,candidates:^Match_Candidates,$LANES:int) -> (best:int,cost,rate:f32) {
-    best,cost,rate=-1,max(f32),1
+match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Request,current:int,whole:bool,span:f32,recent:^Match_Recent,candidates:^Match_Candidates,max_cost:f32,$LANES:int) -> (best:int,cost,rate:f32) {
+    best,cost,rate=-1,max_cost if candidates==nil else max(f32),1
     if candidates!=nil {candidates^={}}
     rates:=request.event_rates
     event:=len(db.events)==db.rows && anim_finite(request.event) && request.event>0 && anim_finite(rates[0]) && anim_finite(rates[1]) && rates[0]>0 && rates[0]<=rates[1]

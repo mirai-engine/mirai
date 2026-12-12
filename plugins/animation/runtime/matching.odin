@@ -633,7 +633,8 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             if !landing && m.phase!=.Landing {
                 if row>=0 && !entering && !ending && !excluded {query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights)}
                 searched=request
-                best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent)
+                cutoff:=playing_on-info.bias if !forced && playing_on<max(f32) && noted==nil else max(f32)
+                best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent,max_cost=cutoff)
             }
             m.searches+=1;m.cost=min(cost,playing_on)
             jump:=best>=0 && (forced && !passed || playing_on==max(f32) || cost<playing_on-info.bias)

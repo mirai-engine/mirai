@@ -23,6 +23,11 @@ import "mirai:std/base"
 // asked for, and a frame waits for a variant.
 
 PIPELINE_JOBS :: 256 // pipelines asked for and not yet in place; past them one is asked for again later
+// If "cached" synchronous compiles hitch past this threshold repeatedly (e.g.
+// driver evicted its disk cache), stop trusting the sync fast-path and compile
+// asynchronously on the pipeline threads instead.
+PIPELINE_KEPT_HITCH :: 50 * time.Millisecond
+PIPELINE_KEPT_HITCHES :: 2
 
 @(private)
 Pipeline_Job :: struct {
@@ -57,6 +62,8 @@ Pipeline_Thread :: struct {
 	memory: Pipeline_Memory, // which job may start: the threads wait for room (mutex)
 	threads: [PIPELINE_THREADS_MAX]^thread.Thread,
 	thread_count: int,
+	kept_slow: int,       // consecutive or cumulative slow sync compiles from pipeline_desc_kept
+	kept_unhealthy: bool, // driver cache hitched: route even kept pipelines through the workers
 }
 
 // How many pipelines compile at once. The driver takes up to gigabytes to
@@ -267,9 +274,15 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 	t := r.pipeline_thread
 	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
 	needed := !early && !spare && who != .Start && who != .Tracer
-	if t == nil || now || !early && (!r.pipelines_async || !spare && rhi.pipeline_desc_kept(r.device, graphics, compute)) {
+	kept_sync := t != nil && !now && !early && r.pipelines_async && !spare && !t.kept_unhealthy && rhi.pipeline_desc_kept(r.device, graphics, compute)
+	if t == nil || now || !early && (!r.pipelines_async || kept_sync) {
 		record := pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = true)
+		started := time.tick_now()
 		owner^ = rhi.pipeline_create_compute(r.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(r.device, graphics)
+		if kept_sync && time.tick_since(started) >= PIPELINE_KEPT_HITCH {
+			t.kept_slow += 1
+			if t.kept_slow >= PIPELINE_KEPT_HITCHES {t.kept_unhealthy = true}
+		}
 		pipeline_record_made(r.pipeline_log, record, owner^, rhi.pipeline_kept(r.device, owner^), placed = true, frame = r.frame)
 		return true
 	}
