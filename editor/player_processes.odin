@@ -29,7 +29,6 @@ PLAYER_PROCESSES :: 4 // the players of Play and those of other processes are th
 PLAYER_PROCESS_LINE :: 256
 PLAY_COPIES_FOLDER :: "play"     // in the generated folder of the project
 PLAY_SCENE :: "play.scene"       // the copy of the scene the game of this editor runs
-PLAY_HOST_SCENE :: "host.scene"  // the copy of the scene of the game of the host that a guest joins
 
 @(private)
 Player_Process :: struct {

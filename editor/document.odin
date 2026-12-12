@@ -486,7 +486,7 @@ document_opened :: proc(s:^Session) {
     erender.world_light_forget(s.app.renderer,host.app_world_id(s.app,w.data))
     document_source_stamp(s)
     // What Play will play compresses meanwhile.
-    play_animations_load(s,wait=false)
+    play_animations_load(s,w,wait=false)
     ai_reviews_reconcile(s,s.ai)
 }
 

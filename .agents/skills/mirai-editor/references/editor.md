@@ -73,7 +73,7 @@ saves camera/selection. Nothing writes to disk during Play
 - **Agent runs (`Session.runs`, cap `EDITOR_RUNS`):** `play.start` inside an AI turn creates a
   detached offscreen run (`play.status` `detached`; `simulate` and `play.pause` rejected; advances
   only via `play.step` with `Run.ui`/`Run.pointer`; renders via `host.app_capture_world`). Leaving
-  user Play transfers it to an active turn lacking its own. `app.quit` stops Play, not editor;
+  local Play transfers it to an active turn lacking its own. `app.quit` stops Play, not editor;
   unshown run extras are dropped (`extras_mark`/`extras_drop`). All runs end on document change
   (`runs_stop`).
 - **History & recording (`editor/play_history.odin`, non-networked):** `Run_History` records
@@ -131,9 +131,12 @@ Provided by `multiplayer` via `Play_Provider`
   (`gpu.texture_add_shared`) or `--window` fallback
   ([host](../../mirai-core/references/host.md#the-player)); process-only uses `app.ui_only`. Click
   focuses stdin forwarding; F1 releases; Esc stops; `player_processes_poll` logs output/exit.
-- **Turn & collab:** `Play_Provider.turn` creates in-process `Run.player >= 1` runs stepped
-  together by `play.step`. Collab shares `Play_Provider.offer`, `host_menu`, and scene copy
-  ([collaboration](collaboration.md#the-hosts-networked-games)).
+- **Runs:** `run_create` sets up input and local seats for every World. A guest loads the host's
+  snapshot in its own editor as the visible run (one local seat, real time).
+  `Play_Provider.turn` adds in-process clients (`Run.player >= 1`) to a turn's primary run.
+  `play.step` advances only that owner's group. Stopping a network game frees its Worlds,
+  including the network sessions, without handing them to another owner or retaining a replay.
+  See [collaboration](collaboration.md#the-hosts-networked-games).
 
 ## Simulate
 

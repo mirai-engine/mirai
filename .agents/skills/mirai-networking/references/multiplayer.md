@@ -193,10 +193,12 @@ Replicas in `scene.Scene_Reference` sections replicate only to clients that load
   corrections of `Net_Session.diagnostics` (`diagnostics.odin`). Those rings are fixed, live in
   the session outside the `World` (no copy carries them, a rollback keeps them) and note without
   allocating: each state that differs (`replica_differs`) and each rollback (`client_rollback`).
-- **Agents & guests:** Agent `play.start` runs in-process client worlds
-  (`NET_PLAY_STEPPED_TIMEOUT` for stepped ticks). Collaborators join via `play.join` over
-  `.mirai/play/host.scene`
-  ([collaboration](../../mirai-editor/references/collaboration.md#the-hosts-networked-games)).
+- **Agents & guests:** Each in-process run opens its own `Session_Request`. Agent servers and
+  loopback clients wait `NET_PLAY_STEPPED_TIMEOUT` between steps. Each extra client uses a
+  fresh identity. A collaborator's `play.join` uses the normal profile and timeouts in the
+  guest editor. It loads the [host
+  snapshot](../../mirai-editor/references/collaboration.md#the-hosts-networked-games) into its own
+  client World without opening a player process.
 
 ## The tick
 

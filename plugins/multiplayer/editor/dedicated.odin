@@ -105,7 +105,7 @@ dedicated_update :: proc(s:^editor.Session,n:^Net_Play) -> bool {
         net_play_end(s,n,"The scene changed while the dedicated server was starting")
         return false
     }
-    if !editor.play_start(s) {
+    if !editor.play_start(s,players=1) {
         net_play_end(s,n,"The first player could not start")
         return false
     }

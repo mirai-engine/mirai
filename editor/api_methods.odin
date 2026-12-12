@@ -1216,6 +1216,10 @@ api_play_start :: proc(s:^Session,call:^api.Call) {
         api_play_result(s,call,running)
         return
     }
+    if owner==0 && running==nil && play_plugin_active(s) {
+        api.call_fail(call,api.SERVER_ERROR,"A network game is starting; stop it first")
+        return
+    }
     params:=api.call_params(call,Api_Play_Start_Params)
     if params.from!=.Scene && (owner!=0 || params.simulate) {
         api.call_fail(call,api.INVALID_PARAMS,"from places player 1 of the Play of the editor: leave it out in a turn or with simulate")
@@ -1249,7 +1253,7 @@ api_play_start :: proc(s:^Session,call:^api.Call) {
         return
     }
     switch params.from {
-    case .Scene:  s.play_asked={}
+    case .Scene:  if owner==0 {s.play_asked={}}
     case .Camera: s.play_asked=camera_origin(s);s.play_asked.asked=true
     case .Point:  s.play_asked=point_origin(s,params.point)
     }
@@ -1263,7 +1267,7 @@ api_play_start :: proc(s:^Session,call:^api.Call) {
         return
     }
     if error:=play_begin(s,owner,params.players,online,ping);error!="" {
-        s.play_asked={}
+        if owner==0 {s.play_asked={}}
         api.call_fail(call,api.SERVER_ERROR,error)
         return
     }
@@ -1279,7 +1283,7 @@ api_play_after_build :: proc(s:^Session,call:^api.Call,owner:int) {
         // Whoever does not wait sees the build and the game that follows it.
         if api_state(s).left_going {return}
         // Cancelled, the game does not start by itself when the build ends.
-        if api_stop_asked(s) {s.build.play.pending=false;s.play_asked={};return}
+        if api_stop_asked(s) {s.build.play.pending=false;if owner==0 {s.play_asked={}};return}
         api.call_failf(call,api.SERVER_ERROR,"The build still runs after %d s: the game starts when it stands and play.status says so",API_BUILD_SECONDS)
         return
     }
@@ -1340,9 +1344,9 @@ play_begin :: proc(s:^Session,owner,players,online,ping_ms:int) -> string {
         if error!="" {return error}
         if taken {return ""}
     }
-    if !play_start(s,false,owner) {return "The game could not start"}
-    if owner!=0 {
-        if error:=play_turn_runs(s,owner,players,online,ping_ms);error!="" {
+    if !play_start(s,false,owner,players) {return "The game could not start"}
+    if owner!=0 && online>0 {
+        if error:=plugin.play.turn(s,run_find(s,owner),online,ping_ms);error!="" {
             run_stop(s,owner)
             return error
         }
@@ -1735,17 +1739,4 @@ api_probe_of :: proc(result:^build.Result,allocator:runtime.Allocator) -> (r:Api
     for d in result.diagnostics {if d.severity==.Error {r.errors+=1}}
     for d,i in shown {r.diagnostics[i]={fmt.tprint(d.severity),d.file,d.line,d.column,d.message}}
     return
-}
-
-// The runs of a turn: its own, with players local ones, and those a plugin
-// adds for online players (multiplayer: a run per online player that joins
-// the game its run serves).
-@(private)
-play_turn_runs :: proc(s:^Session,owner,players,online,ping:int) -> string {
-    r:=run_find(s,owner)
-    if r==nil {return "The game could not start"}
-    run_configure(s,r,players)
-    if online==0 {return ""}
-    p:=providers(s)
-    return p.play.turn(s,owner,players,online,ping)
 }

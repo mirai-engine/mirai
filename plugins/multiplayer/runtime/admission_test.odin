@@ -33,8 +33,9 @@ a_client_that_cannot_join_is_told_what_to_do :: proc(t:^testing.T) {
     context.logger=log.nil_logger()
     session_start(&s,core.world_ref(&world,&info),&app,&Net_Settings{})
     context.logger=logger
-    defer delete(s.reason_text,app.allocator)
     testing.expectf(t,s.ended && strings.contains(s.reason_text,"copy it again"),"%s",s.reason_text)
+    session_free(&s)
+    testing.expect_value(t,s.reason_text,"")
     Case :: struct {connect,says:string}
     for c in ([]Case{{code,"ask its host for the current code"},{"127.0.0.1:9","the code its host shows"}}) {
         s.wanted.connect={}
@@ -71,6 +72,10 @@ the_key_of_an_invitation_skips_the_world_and_ends_with_its_session :: proc(t:^te
     s.allocator=context.allocator
     invite_give(&s,key)
     testing.expect(t,s.invite==key)
-    session_destroy(&s)
+    session_free(&s)
+    testing.expect(t,s.invite==wire.Invite_Key{})
+    invite_give(&s,key)
+    s.opened=true
+    session_free(&s)
     testing.expect(t,s.invite==wire.Invite_Key{})
 }

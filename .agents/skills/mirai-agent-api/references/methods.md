@@ -480,14 +480,15 @@ Play and Simulate run in-process on world copies
   found what it played.
 - `play.audit` flags `ui.node_collapsed`: a shown content node (text with text, image, button,
   field...) laid out with no width or height; containers, spacers and prompts are exempt.
-- `multiplayer` plugin: `play.join` (outside turns) and `play.network.status`, also inside a
-  turn. Besides the editor's network game (`phase`, `invite`), `run` reads the run of the call
-  (the turn's, or the user's Play), or `player` N, an online client of the turn's game: `role`
-  (`Local` without a network), `links` (`rtt_ms`, `jitter_ms`, `loss`), `rollbacks`,
-  `resimulated` ticks, `recent_resimulations` and the newest 32 `recent_corrections` (`tick`,
-  `entity`, `field`: `Position`/`Rotation`/`Scale`/`Linear`/`Angular` or the component,
-  `magnitude`, `placed`). A client diagnoses prediction; a server shows links only:
-  `mirai rpc --project . play.network.status '{"player":1}' --select run`.
+- `multiplayer` plugin: `play.join` (outside turns) starts a client in the guest editor.
+  Poll `play.network.status` until `run.status` is `Connected` or `phase` returns to `Idle`
+  with a reason. The status method also works inside a turn. Besides the editor's network game
+  (`phase`, `invite`), `run` reads the run of the call (the turn's, or the user's Play), or `player`
+  N, an online client of the turn's game: `role` (`Local` without a network), `links` (`rtt_ms`,
+  `jitter_ms`, `loss`), `rollbacks`, `resimulated` ticks, `recent_resimulations` and the newest 32
+  `recent_corrections` (`tick`, `entity`, `field`: `Position`/`Rotation`/`Scale`/`Linear`/`Angular`
+  or the component, `magnitude`, `placed`). A client diagnoses prediction; a server shows links
+  only: `mirai rpc --project . play.network.status '{"player":1}' --select run`.
 
 ## Simulation
 

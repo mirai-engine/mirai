@@ -50,7 +50,7 @@ import "mirai:ui"
 // travel as chunks of the stores (collab_chunks.odin).
 
 COLLAB_PORT :: 7950 // a host's, unless another is asked; taken, the system gives another
-COLLAB_VERSION :: 11 // of the messages: an editor of another one has another version of the project
+COLLAB_VERSION :: 12 // of the messages: an editor of another one has another version of the project
 COLLAB_PEERS :: 8
 COLLAB_NAME_BYTES :: 32
 COLLAB_SELECTION :: 16
@@ -103,7 +103,7 @@ collab_error_text :: proc(error:Collab_Error) -> string {
 @(private)
 Collab_Message :: enum u8 {
     Hello=1,Welcome,Snapshot,Ready,Edit,Presence,Roster,Reject,
-    Play_Mark,Play_Scene_Request,Play_Scene,           // the scene of a game of the host on the network (collab_play.odin)
+    Play_Scene_Request,Play_Scene,           // the scene of a game of the host on the network (collab_play.odin)
     Agents,                                            // the agents of an editor (collab_agents.odin)
     Ping,                                              // a point of the scene an editor pinged (collab_ping.odin)
     File,                                              // an asset file an editor changed, by its address (collab_files.odin)
@@ -221,8 +221,6 @@ Collab_State :: struct {
     guest_name:[COLLAB_NAME_BYTES]u8,
     guest_name_length:int,
     echoed_edits:u64,     // a guest: its Edit messages the host sent back
-    play_serial:u32,      // a guest: the last game of the host it saw the mark of
-    play_copied:bool,     // and its copy of the scene of that game is written
     figures:[COLLAB_PEERS]Presence, // of the others, by their place in peers
     agent_figures:[COLLAB_PEERS][COLLAB_AGENTS]Presence, // of their agents
     agents_key:u64,  // of the agents of this end as last sent
@@ -949,16 +947,12 @@ collab_receive :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8,now:f64) {
             collab_peer_free(peer)
             collab_roster_send(st)
         }
-    case .Play_Mark:
-        if st.role!=.Guest {return}
-        game:=serial.read_u32(&r)
-        if !r.failed {collab_play_copy(s,st,game)}
     case .Play_Scene_Request:
-        if st.role!=.Host || from<0 {return}
+        if st.role!=.Host || from<0 || !st.peers[from].joined {return}
         game:=serial.read_u32(&r)
-        if !r.failed {collab_play_scene_send(s,st,&st.peers[from],game)}
+        if !r.failed {collab_play_scene_send(s,&st.peers[from],game)}
     case .Play_Scene:
-        if st.role==.Guest {collab_play_scene_take(s,st,&r)}
+        if st.role==.Guest && st.phase==.Joined {collab_play_scene_take(s,&r)}
     case .Agents:
         if st.phase==.Joined && (st.role==.Guest || from>=0 && st.peers[from].joined) {collab_agents_receive(st,from,data)}
     case .Ping:
@@ -1042,15 +1036,22 @@ collab_snapshot_refused :: proc(s:^Session,st:^Collab_State,peer:^Collab_Peer,er
     collab_roster_send(st)
 }
 
+// Both the editable scene and the Play scene arrive as untrusted assets.
+@(private)
+collab_snapshot_open :: proc(s:^Session,source:^asset.Asset,data:[]u8) -> bool {
+    a:=s.app.assets
+    if a==nil || asset.asset_open(source,data)!=.None {return false}
+    view,error:=asset.scene_view(source,&a.types)
+    return error==.None && asset.scene_view_check(view,context.temp_allocator)==.None
+}
+
 // Replaces the World by the scene of the host, all of it or nothing.
 @(private)
 collab_snapshot_load :: proc(s:^Session,st:^Collab_State,data:[]u8) -> bool {
     a:=s.app.assets
     source:asset.Asset
-    if asset.asset_open(&source,data)!=.None {return false}
     defer asset.asset_close(&source)
-    view,view_error:=asset.scene_view(&source,&a.types)
-    if view_error!=.None || asset.scene_view_check(view,context.temp_allocator)!=.None {return false}
+    if !collab_snapshot_open(s,&source,data) {return false}
     runs_stop(s)
     tools_release(s)
     if _,error:=scene.replace(edited_world(s),s.app,&source,&a.types);error!=.None {return false}
@@ -1245,14 +1246,6 @@ collab_edits_send :: proc(s:^Session,st:^Collab_State) {
     collab_broadcast(st,collab_ops_pack(&ops,.Edit,st.self))
     st.sent_edits+=1
     st.sent_ops+=u64(ops.count)
-}
-
-// Whether this end has edits the others were not told of.
-@(private)
-collab_unsent :: proc(s:^Session,st:^Collab_State) -> bool {
-    edits:=s.edits
-    w:=edited_world(s)
-    return len(st.told)>0 || edits.changes_first+u64(len(edits.changes))!=st.cursor || !history.journal_settled(edits,w)
 }
 
 @(private)

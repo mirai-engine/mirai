@@ -168,7 +168,7 @@ escape_closes_a_dialog_with_what_it_asks_about :: proc(t:^testing.T) {
 }
 
 // Whether the scene of a file has an entity named name.
-@(private)
+@(private="file")
 documents_test_has :: proc(f:^Prefab_Fixture,file,name:string) -> bool {
     loaded:asset.Scene
     if asset.scene_load(&loaded,&f.assets.types,file,context.temp_allocator)!=.None {return false}
