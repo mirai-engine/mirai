@@ -302,8 +302,9 @@ Terrain_Resident :: struct {
     link:^Resident_Link,    // what the data it builds for names it by (resident_sync)
     shares:^Piece_Shares,   // of the meshes and textures it shows with residents it adopted from or that adopted from it; nil: none
 }
-// stale: results of jobs whose chunk changed while they ran; starved: chunks
-// shown without the collider Physics_Settings had no slot for.
+// stale: results of jobs whose chunk changed while they ran; starved: nodes
+// under the simulation left without the collider Physics_Settings had no
+// slot for.
 // visited: the nodes the last evaluation of levels looked at.
 Terrain_Resident_Stats :: struct {
     built,reused,released,stale,starved,evicted:u64,meshes,visited:u32,

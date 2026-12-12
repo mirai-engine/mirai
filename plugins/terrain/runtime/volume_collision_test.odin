@@ -36,10 +36,13 @@ Volume_Run :: struct {
     held:bool,    // the background jobs end only once the run did
     view:int,     // 0: follows the body the seat drives; 1: stays far from it, over the dig; 2: none, no viewport
     frames:bool,  // a call of the frame phase after each tick
+    back:bool,    // the World goes back to VOLUME_BACK once it played every tick, and plays from it again
 }
 
 @(private="file") VOLUME_TICKS :: 260
 @(private="file") VOLUME_RAYS :: 9
+// After the third body is made and before the dig: playing from it again digs again.
+@(private="file") VOLUME_BACK :: 60
 
 // What a tick left for the simulation to read.
 @(private="file")
@@ -91,10 +94,12 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
         jobs.run(&app.jobs,jobs.OWNER,.Background,volume_gate_hold,&gate,&gate.counter)
         for intrinsics.atomic_load(&gate.entered)<1 {thread.yield()}
     }
-    w:Terrain_Test_World
-    if !terrain_test_world_init(t,&w) {return false}
-    defer terrain_test_world_free(&w)
+    worlds:[2]Terrain_Test_World
+    defer for &world in worlds {terrain_test_world_free(&world)}
+    for &world in worlds {if !terrain_test_world_init(t,&world) {return false}}
+    w,kept:=&worlds[0],&worlds[1]
     resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    defer work_wait(&kept.data,nil)
     defer work_wait(&w.data,nil)
     defer if run.held {
         intrinsics.atomic_store(&gate.release.pending,0)
@@ -108,13 +113,17 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
     near,far:=[3]f32{-40,1.5,-40},[3]f32{40,1.5,40}
     dig_at:=[3]f32{24,0,-24}
-    runner:=volume_scene_body(&w,near)
-    sleeper:=volume_scene_body(&w,dig_at+{0,1.5,0})
+    runner:=volume_scene_body(w,near)
+    sleeper:=volume_scene_body(w,dig_at+{0,1.5,0})
     dropped:=core.NONE
     test_world_settle(&w.w)
     settings:=Terrain_Settings{resident_distance=run.resident}
     speed:=f32(40)
-    for k in 0..<len(out) {
+    for again in 0..<(run.back?2:1) {
+    // What the resident holds is of the ticks after: the rows of the World that came back decide.
+    if again==1 && !testing.expect(t,test_world_copy(&w.w,&kept.w)) {return false}
+    for k in (again==1?VOLUME_BACK:0)..<len(out) {
+        if run.back && again==0 && k==VOLUME_BACK && !testing.expect(t,test_world_copy(&kept.w,&w.w)) {return false}
         time:=core.Time{playing=true,tick=u64(k),dt=1.0/60}
         at,_:=core.get(&w.transforms,runner)
         // The seat drives the runner: it is a source of the simulation, and of what streams.
@@ -130,7 +139,7 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
         }
         w.streaming.revision+=1
         if k==40 {
-            dropped=volume_scene_body(&w,{43,8,-50})
+            dropped=volume_scene_body(w,{43,8,-50})
             test_world_settle(&w.w)
         }
         if k==70 {dig(&w.terrain_requests,{kind=.Carve,center=dig_at,radius=5,amount=1},owner)}
@@ -152,7 +161,7 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
         app.stats.frames+=1
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,time,{phase=.Fixed},view,meshes=&w.collision_meshes)
         test_world_settle(&w.w)
-        terrain_test_physics(&w,&app,time)
+        terrain_test_physics(w,&app,time)
         test_world_settle(&w.w)
         for e in ([3]core.Entity{runner,sleeper,dropped}) {
             if e==core.NONE {continue}
@@ -194,19 +203,21 @@ volume_scene_run :: proc(t:^testing.T,root:string,id:base.Asset_Id,run:Volume_Ru
         for j in 0..<VOLUME_RAYS {for i in 0..<VOLUME_RAYS {
             origin:=[3]f32{-56+14*f32(i)+0.37,30,-56+14*f32(j)+0.61}
             hit,ok:=phys.raycast({&w.state},origin,{0,-1,0},100)
-            tick.rays[j*VOLUME_RAYS+i]=ok && piece_depth(&w,hit)>=0?hit.point.y:nan
+            tick.rays[j*VOLUME_RAYS+i]=ok && piece_depth(w,hit)>=0?hit.point.y:nan
         }}
         tick.under_depth=-1
         if hit,ok:=phys.raycast({&w.state},tick.runner,{0,-1,0},100,runner);ok {
-            tick.under,tick.under_depth=hit.entity,piece_depth(&w,hit)
+            tick.under,tick.under_depth=hit.entity,piece_depth(w,hit)
         }
+    }
     }
     return testing.expect_value(t,w.problems.count,0)
 }
 
-// A Volume collides the same whoever looks at it, whatever the threads and
-// whenever the jobs that build what it shows end: the bodies, the rays and
-// the entities that collide are those of the first run in every tick. From
+// A Volume collides the same whoever looks at it, whatever the threads,
+// whenever the jobs that build what it shows end, and when the World goes
+// back to a tick and plays it again: the bodies, the rays and the nodes
+// that collide are those of the first run in every tick. From
 // the first one every ray over it meets ground, and the body that runs over
 // it stands on a chunk in every tick.
 @(test)
@@ -215,15 +226,17 @@ a_volume_collides_the_same_whatever_shows_it_and_whenever_its_jobs_end :: proc(t
     id:=base.Asset_Id{341,342}
     volume_scene_source(t,root,id)
     runs:=[?]Volume_Run{
-        {"streamed, no thread, the view on the body",30,0,false,0,true},
-        {"streamed, no thread, the view far over the dig",30,0,false,1,true},
-        {"streamed, no thread, no view and no frame",30,0,false,2,false},
-        {"streamed, 1 thread, background jobs held",30,1,true,0,true},
-        {"streamed, 3 threads, the view on the body",30,3,false,0,true},
-        {"whole, no thread, the view on the body",0,0,false,0,true},
-        {"whole, no thread, the view far over the dig",0,0,false,1,true},
-        {"whole, no thread, no view and no frame",0,0,false,2,false},
-        {"whole, 1 thread, background jobs held",0,1,true,0,true},
+        {"streamed, no thread, the view on the body",30,0,false,0,true,false},
+        {"streamed, no thread, the view far over the dig",30,0,false,1,true,false},
+        {"streamed, no thread, no view and no frame",30,0,false,2,false,false},
+        {"streamed, 1 thread, background jobs held",30,1,true,0,true,false},
+        {"streamed, 3 threads, the view on the body",30,3,false,0,true,false},
+        {"streamed, 3 threads, the world goes back",30,3,false,0,true,true},
+        {"whole, no thread, the view on the body",0,0,false,0,true,false},
+        {"whole, no thread, the view far over the dig",0,0,false,1,true,false},
+        {"whole, no thread, no view and no frame",0,0,false,2,false,false},
+        {"whole, 1 thread, background jobs held",0,1,true,0,true,false},
+        {"whole, no thread, the world goes back",0,0,false,0,true,true},
     }
     first:=make([]Volume_Tick,VOLUME_TICKS);defer delete(first)
     ticks:=make([]Volume_Tick,VOLUME_TICKS);defer delete(ticks)
