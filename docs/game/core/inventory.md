@@ -24,7 +24,9 @@ inv.request(requests, {op=.Move, owner=actor, amount={tool,1}, from=3, at=inv.CE
 inv.request(requests, {op=.Start, owner=actor, recipe=recipe, station=station})
 ```
 
-- Omit `to` to move within the same container, including equipping and unequipping.
+- Omit `to` to move within the same container, including equipping and unequipping. Moving an
+  entire slot between explicit `from` and `at` anchors swaps them atomically when the destination
+  is occupied and both sides fit.
 - `Consume` takes an amount from `from`. `Produce` places one at `at`. Each amount names the item
   and a positive count. Use the anchor of a stack for an exact move.
 - `inv.AUTO` as source takes matching items in order, including equipment last. As destination it

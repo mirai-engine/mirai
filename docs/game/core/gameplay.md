@@ -42,12 +42,14 @@ with no call from the game.
 - **Use:** a press starts a hold of `hold_seconds` (0: the press uses it), its end completes it,
   letting go or losing the focus cancels it, and a new press starts it again.
 - **Reservation:** set `Interactable.exclusive` to let one actor use the target at a time. The
-  first press in actor order wins. Others can focus it and press again after cancellation, actor
-  removal or the tick of completion. Each spatial instance on one entity is independent.
+  first press in actor order wins; competing actors see `Interaction_State.busy` and get a `Busy`
+  event on press until cancellation, actor removal or the tick of completion. Each spatial instance
+  on one entity is independent.
 - **Results:** `core.Ref(scene.Interaction_Events)` gives `Focused`, `Unfocused`, `Started`,
-  `Cancelled` and `Completed` with the actor and the target: a `server` step acts on `Completed`.
-  The derived `scene.Interaction_State` holds the focused `target` and its `hold`, written only
-  when they change; `scene.interaction_progress(state,time)` gives the hold 0 to 1 for a bar.
+  `Cancelled`, `Completed` and `Busy` with the actor and the target: a `server` step acts on
+  `Completed`. The derived `scene.Interaction_State` holds the focused `target`, `busy` and its
+  `hold`, written only when they change; `scene.interaction_progress(state,time)` gives the hold
+  0 to 1 for a bar.
 - **Prompt:** the HUD is the game's. Show what the focused target offers from its own components
   (a name, a price) and the binding of the action; the engine keeps no prompt text.
 

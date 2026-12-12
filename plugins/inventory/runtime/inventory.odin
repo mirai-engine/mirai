@@ -111,18 +111,47 @@ transaction :: proc(
         bag.job={}
     case .Move,.Consume,.Produce:
         if r.amount.count<=0 || r.amount.item=={} {return .Invalid}
+        src_full:=r.op==.Move && r.from!=AUTO && int(r.from)<len(bag.slots) && bag.slots[r.from]==r.amount
         if r.op!=.Produce {take(&bag,data.items,r.amount,r.from) or_return}
         if r.op==.Move && r.to!=core.NONE && r.to!=r.owner {
             other,exists:=core.get(bags,r.to)
             if !exists {return .Missing}
-            put(&other,data.items,r.amount,r.at) or_return
+            move_place(&bag,&other,data.items,r.amount,r.from,r.at,src_full) or_return
             core.edit(bags,r.to)^=other
         } else if r.op!=.Consume {
-            put(&bag,data.items,r.amount,r.at) or_return
+            move_place(&bag,&bag,data.items,r.amount,r.from,r.at,src_full) or_return
         }
     case: return .Invalid
     }
     core.edit(bags,r.owner)^=bag
+    return .None
+}
+
+@(private)
+move_place :: proc(
+    src,dst:^Inventory,items:core.Records(Inventory_Item),amount:Amount,from,at:u8,can_swap:bool,
+) -> Error {
+    try:=dst^
+    err:=put(&try,items,amount,at)
+    if err==.None {
+        dst^=try
+        return .None
+    }
+    if !can_swap || (err!=.Occupied && err!=.Full) || at==AUTO || int(at)>=len(dst.slots) {return err}
+    displaced:=dst.slots[at]
+    if displaced=={} {return err}
+    a,b:=src^,dst^
+    if src==dst {
+        a.slots[at]={}
+        put(&a,items,amount,at) or_return
+        put(&a,items,displaced,from) or_return
+        src^=a
+        return .None
+    }
+    b.slots[at]={}
+    put(&b,items,amount,at) or_return
+    put(&a,items,displaced,from) or_return
+    src^,dst^=a,b
     return .None
 }
 

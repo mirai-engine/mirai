@@ -87,6 +87,24 @@ a_failed_transfer_leaves_both_bags_intact :: proc(t:^testing.T) {
     testing.expect_value(t,apply(&w,data,move),Error.None)
     right,_=core.get(&w.bags,b)
     testing.expect(t,right.slots[2]==Amount{TOOL,1} && right.slots[CELLS]=={})
+    // Atomic swap between explicit slots (and rollback when the displaced item cannot fit).
+    right.slots[CELLS]={TOOL,1}
+    right.slots[2]={B,1}
+    core.edit(&w.bags,b)^=right
+    testing.expect_value(t,apply(&w,data,{op=.Move,owner=b,from=2,at=CELLS,amount={B,1}}),Error.Wrong_Slot)
+    after,_:=core.get(&w.bags,b)
+    testing.expect(t,after==right)
+    // Cross-bag swap of distinct items and footprints (1x1 <-> 2x1) between explicit anchors.
+    core.edit(&w.bags,a).slots[4]={B,2}
+    testing.expect_value(t,apply(&w,data,{op=.Move,owner=a,to=b,from=4,at=0,amount={B,2}}),Error.None)
+    left,_=core.get(&w.bags,a)
+    right,_=core.get(&w.bags,b)
+    testing.expect(t,left.slots[4]==Amount{A,3} && right.slots[0]==Amount{B,2})
+    // Same-bag swap between grid and equipment slot.
+    core.edit(&w.bags,b).slots[1]={TOOL,1}
+    testing.expect_value(t,apply(&w,data,{op=.Move,owner=b,from=1,at=CELLS,amount={TOOL,1}}),Error.None)
+    right,_=core.get(&w.bags,b)
+    testing.expect(t,right.slots[1]==Amount{TOOL,1} && right.slots[CELLS]==Amount{TOOL,1})
 }
 
 @(test)

@@ -54,8 +54,9 @@ INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 Interaction_State :: struct {
     target:core.Entity,
     instance:u64,        // 0 for entity targets; non-zero instance key for spatial-provider targets
-    available:u64, // first tick after completion of an exclusive use
+    available:u64,       // first tick after completion of an exclusive use
     hold:core.Countdown, // from the press to the end of the hold; stopped when it completes or is cancelled
+    busy:bool,           // focused exclusive target is held or just completed by another actor
 }
 
 // How far the hold on the focused target has come, 0 to 1; 0 without one.
@@ -63,7 +64,7 @@ interaction_progress :: proc "contextless" (state:Interaction_State,time:core.Ti
     return core.countdown_progress(state.hold,time)
 }
 
-Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused}
+Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused,Busy}
 
 Interaction_Event :: struct {
     actor,target:core.Entity,
@@ -137,7 +138,7 @@ interaction_step :: proc(
     if !active && core.count(states)==0 {return}
     for actor,row in states.entities[:core.count(states)] {
         if active && core.has(actors,actor) {continue}
-        _=interaction_update(core.at(states,row),actor,core.NONE,0,{},{},time,events,problems)
+        _=interaction_update(core.at(states,row),actor,core.NONE,0,{},{},false,time,events,problems)
         core.remove(states,actor)
     }
     if !active {return}
@@ -156,20 +157,9 @@ interaction_step :: proc(
                 use=input.seat_action(view.aims.runtime,input.seat_of(view.aims.seat_state,actor),interactor.action)
             }
         }
-        if item.exclusive && use.pressed {
-            // Newly focused actors may still have their first row pending.
-            for state,i in states.values[:core.count(states)] {
-                other:=states.entities[i]
-                if other!=actor && core.has(actors,other) && interaction_busy(state,target,instance,time) {
-                    use.pressed=false
-                    break
-                }
-            }
-            for state in states.added {
-                if interaction_busy(state,target,instance,time) {use.pressed=false;break}
-            }
-        }
-        next:=interaction_update(was,actor,target,instance,item,use,time,events,problems)
+        busy:=item.exclusive && (target!=core.NONE || instance!=0) &&
+            interaction_occupied(states,actors,actor,target,instance,time)
+        next:=interaction_update(was,actor,target,instance,item,use,busy,time,events,problems)
         if exists {
             if next!=was {core.edit(states,actor)^=next}
         } else if !core.add(states,actor,next) {
@@ -182,6 +172,22 @@ interaction_step :: proc(
 interaction_busy :: proc(state:Interaction_State,target:core.Entity,instance:u64,time:core.Time) -> bool {
     return state.target==target && state.instance==instance &&
         (state.hold.active || time.tick<state.available)
+}
+
+@(private)
+interaction_occupied :: proc(
+    states:^core.Table(Interaction_State),actors:^core.Table(Interactor,.Read),
+    actor,target:core.Entity,instance:u64,time:core.Time,
+) -> bool {
+    // Newly focused actors may still have their first row pending in states.added.
+    for state,i in states.values[:core.count(states)] {
+        other:=states.entities[i]
+        if other!=actor && core.has(actors,other) && interaction_busy(state,target,instance,time) {return true}
+    }
+    for state in states.added {
+        if interaction_busy(state,target,instance,time) {return true}
+    }
+    return false
 }
 
 @(private)
@@ -258,8 +264,8 @@ interaction_target :: proc(
 
 @(private)
 interaction_update :: proc(
-    previous:Interaction_State,actor,target:core.Entity,instance:u64,item:Interactable,use:input.Action_State,time:core.Time,
-    events:^Interaction_Events,problems:^core.Problems,
+    previous:Interaction_State,actor,target:core.Entity,instance:u64,item:Interactable,use:input.Action_State,busy:bool,
+    time:core.Time,events:^Interaction_Events,problems:^core.Problems,
 ) -> Interaction_State {
     next:=previous
     if next.target!=target || next.instance!=instance {
@@ -269,9 +275,14 @@ interaction_update :: proc(
         if target!=core.NONE || instance!=0 {interaction_emit(events,actor,target,instance,.Focused,problems)}
     }
     if target==core.NONE && instance==0 {return next}
+    next.busy=busy && !next.hold.active
     if use.pressed && !next.hold.active {
-        core.countdown_start(&next.hold,time,item.hold_seconds)
-        interaction_emit(events,actor,target,instance,.Started,problems)
+        if busy {
+            interaction_emit(events,actor,target,instance,.Busy,problems)
+        } else {
+            core.countdown_start(&next.hold,time,item.hold_seconds)
+            interaction_emit(events,actor,target,instance,.Started,problems)
+        }
     }
     if !next.hold.active {return next}
     switch {

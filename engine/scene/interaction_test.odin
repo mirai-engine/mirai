@@ -344,9 +344,12 @@ exclusive_use_releases_on_cancel_or_despawn :: proc(t:^testing.T) {
         interaction_tick(f,1,{down=true,pressed=true})
         first,_:=core.get(&f.w.states,f.actor)
         waiting,_:=core.get(&f.w.states,other)
-        testing.expect(t,first.hold.active && waiting.target==station && !waiting.hold.active)
+        testing.expect(t,first.hold.active && !first.busy && waiting.target==station && !waiting.hold.active && waiting.busy)
+        testing.expect(t,f.w.events.items[len(f.w.events.items)-1]==Interaction_Event{other,station,0,.Busy})
         if gone {core.destroy(&f.w.entities,f.actor)}
         interaction_tick(f,2)
+        waiting,_=core.get(&f.w.states,other)
+        testing.expect(t,waiting.hold.active && !waiting.busy)
         second.actions.states[USE]={down=true}
         interaction_tick(f,4)
         last:=f.w.events.items[len(f.w.events.items)-1]

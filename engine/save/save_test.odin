@@ -212,8 +212,12 @@ an_id_of_the_scene_that_the_lending_sequence_would_give_stays_its_own :: proc(t:
     testing.expect_value(t,core.count(&w.ids),1)
     found:=core.entity_of(&w.entities,taken)
     testing.expect(t,found!=core.NONE && core.has(&w.transforms,found))
-    // A slot whose list of lent Ids runs past its bytes is refused.
+    // A slot whose header or lent Ids were tampered with is refused before touching the world.
     bytes:=serial.writer_bytes(&out)
+    bytes[len(bytes)-1]~=0xff
+    testing.expect_value(t,restore(ref,&f.app,bytes),Error.Corrupt)
+    testing.expect_value(t,core.entity_of(&w.entities,taken),found)
+    bytes[len(bytes)-1]~=0xff
     (cast(^Header)raw_data(bytes)).lent=1<<20
     testing.expect_value(t,restore(ref,&f.app,bytes),Error.Corrupt)
 }
