@@ -1466,10 +1466,9 @@ immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait := true) -> bool {
 }
 
 // The queue runs uploads before the frames whose barriers cover them.
-// A burst of 32 small textures leaves room for generated maps. Each slot
-// owns its command buffer, fence and staging until the fence signals.
-// Deletions wait for the next frame (vk_defer).
-VK_IMMEDIATE_SLOTS :: 64
+// Each slot owns its command buffer, fence and staging until the fence
+// signals. Deletions wait for the next frame (vk_defer).
+VK_IMMEDIATE_SLOTS :: 32
 
 // Frees the slot of the next transaction: waits for the upload it ran, if
 // the GPU still runs it, and releases its staging of one upload.
