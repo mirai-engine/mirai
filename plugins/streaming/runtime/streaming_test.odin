@@ -87,6 +87,26 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     testing.expect_value(t,len(w.requests.queue.items),0)
 }
 
+// The squared distance rounds up even though the exact box test rounds
+// the length to the keep boundary. A broad rejection must still keep it.
+@(test)
+the_sphere_does_not_drop_a_point_on_the_keep_boundary :: proc(t:^testing.T) {
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    core.add(&w.references,e,scene.Scene_Reference{rule=.Spatial,streamed=.Loaded})
+    core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+    test_world_settle(&w)
+    sources:=scene.Streaming_Sources{count=1}
+    p:=[3]f32{4.5,0.001,0}
+    sources.items[0]={position=p,ahead=p,distance=3}
+    seen:Streaming_Seen
+    testing.expect_value(t,scene.box_distance({},{},p)/3,scene.RESIDENT_KEEP)
+    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),{},&seen,&w.requests)
+    testing.expect_value(t,len(w.requests.queue.items),0)
+}
+
 @(private)
 @(test_world)
 Far_World :: struct {

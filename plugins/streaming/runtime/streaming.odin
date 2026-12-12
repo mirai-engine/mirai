@@ -70,7 +70,8 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
 @(private)
 within_reach :: proc "contextless" (sources:^scene.Streaming_Sources,center:[3]f32,radius,load,keep:f32) -> bool {
     for source in sources.items[:clamp(sources.count,0,scene.SOURCES_MAX)] {
-        reach:=radius+keep*(source.distance>0?source.distance:load)
+        // Leave a source movement step to the exact test at rounding boundaries.
+        reach:=radius+scene.SOURCE_MOVE+keep*(source.distance>0?source.distance:load)
         a,b:=center-source.position,center-source.ahead
         if min(linalg.dot(a,a),linalg.dot(b,b))<=reach*reach {return true}
     }
