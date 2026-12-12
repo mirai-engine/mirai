@@ -107,7 +107,8 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     state.waves[0].waves[0]={direction={0.6,0.8},length=14,amplitude=0.5,speed=4.7,phase=1}
     state.waves[0].count,state.waves[0].steepness=1,0.7
     state.bodies[0]={surface={2,1,0,0}}
-    room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
+    room:=fluid_box({bounds={{27,-0.5,-3},{33,3.5,3}},top=3.5,desc={depth=4,density=0}})
+    testing.expect(t,room.scale.x>6 && room.scale.z>6,"the water ends behind the dry walls")
     state.bodies[1]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
     deep:=mm.Transform{{30,-20,0},1,{6,4,6}}
     state.bodies[2]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(deep))),surface={-18,0,1,1}}
@@ -120,7 +121,7 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     testing.expect_value(t,got[0].phases[0][0],terms[0].phase)
     testing.expect_value(t,got[0].surface.x,f32(2-1024))
     floor,top:=dry_span(state.bodies[1])
-    testing.expect(t,abs(floor+0.5)<1e-4 && abs(top-3.5)<1e-4)
+    testing.expect(t,abs(floor+0.501)<1e-4 && abs(top-3.501)<1e-4)
     testing.expect(t,dry_crosses(&state,1,0) && crosses_water(&state,1))
     testing.expect(t,!dry_crosses(&state,2,0),"a dry box deep under the waves")
     testing.expect(t,!dry_crosses(&state,0,1),"a plane is not a dry box")

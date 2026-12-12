@@ -155,7 +155,7 @@ a_place_query_asks_for_the_meshes_it_reads_and_waits_for_them :: proc(t:^testing
     act:=ai.Act(Pick_Act){ctx=&ctx,mind=&m,frame=&m.main,phase=.Update}
     f.tick+=1
     picked:=place_pick(&act,mesh_place_world(&f),mesh_test_near(on_floor,{4,0,0}))
-    testing.expect(t,picked.status==.Waiting && f.places.want && len(f.build_requests.queue.items)==0)
+    testing.expect(t,picked.status==.Waiting && f.places.want=={.Surface} && len(f.build_requests.queue.items)==0)
 
     // With 1 query/tick, waiting queries yield behind off_world.
     f.behavior_settings.queries=1
@@ -165,9 +165,9 @@ a_place_query_asks_for_the_meshes_it_reads_and_waits_for_them :: proc(t:^testing
     unreachable:=place_query(&f.place_requests,island)
     nowhere:=place_query(&f.place_requests,mesh_test_near(off_world,{500,0,500}))
     mesh_test_step(&f)
-    testing.expect(t,!f.places.want && len(f.build_requests.queue.items)==1)
+    testing.expect(t,f.places.want=={} && len(f.build_requests.queue.items)==1)
     mesh_test_step(&f,2)
-    testing.expect_value(t,f.builds.demand[.Surface],nav.Nav_Demands{.Asked})
+    testing.expect_value(t,f.builds.demand,#partial [nav.Nav_Space]nav.Nav_Demands{.Surface={.Asked}})
     r1,_:=core.get(&f.results,on_floor); r2,_:=core.get(&f.results,to_island)
     testing.expect(t,r1.status==.Waiting && r2.status==.Waiting)
     off,answered:=place_result(&f.results,off_world,nowhere)
@@ -220,7 +220,7 @@ the_queries_of_an_agent_ask_for_no_meshes_but_wait_for_its_own :: proc(t:^testin
     testing.expect_value(t,r.status,Place_Status.Waiting)
     found,waited:=mesh_test_answer(&f,walker,first)
     testing.expect(t,waited>0 && found.status==.Found && abs(found.points[0].x-4)<1e-3)
-    testing.expect(t,!f.places.want && len(f.build_requests.queue.items)==0)
+    testing.expect(t,f.places.want=={} && len(f.build_requests.queue.items)==0)
     testing.expect_value(t,f.builds.demand,#partial [nav.Nav_Space]nav.Nav_Demands{.Surface={.Agents}})
 
     // Built tile is read immediately while rebuilding after a collider change.

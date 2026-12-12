@@ -138,10 +138,11 @@ names the Surface program of a water without its own material (empty or unknown:
 - **Dry boxes.** They cut the shafts and the sun that turns off with the priority rules of
   physics. The air floor of a dry box inside a fluid is drawn as a surface of that fluid. A dry
   box of higher priority that crosses a water's surface cuts it in `water_sheet`: what stays
-  inside goes down to its floor, which is the surface, and what stays within a ring and a half of
-  a wall sticks to it. With the camera inside, the box is drawn as an air solid (IOR 1, no
-  medium), which the glass takes as the camera's solid instead of the water: inside there is no
-  water.
+  inside goes down to its floor, which is the surface. Vertices within one and a half cells of a
+  wall snap to it on each axis, so adjoining walls share a corner. The drawn box extends 1 mm
+  past each face to keep the sheet and the air behind opaque walls that fit it exactly.
+  With the camera inside, the box is drawn as an air solid (IOR 1, no medium), which the glass
+  takes as the camera's solid instead of the water.
 
 ## What physics shows
 
@@ -203,9 +204,6 @@ scenes of the demo have them. Station 23 of its physics gallery has an L-shaped 
 - What is not the surface takes the box around a prism, not its loop: its medium and shafts, the
   caustics and the test of which water a point is in (`water_inside`), and the air of a dry one.
 - Where its loop turns in, a triangle of water of at most one ring cell can remain over the notch.
-
-- In the corner of a dry box that crosses a water a triangle of water of at most one ring cell can
-  remain, inclined between the two walls.
 - Far from the camera, the waves that the ring does not show fade from the drawing and not from
   physics: there what floats can depart from the drawn surface.
 - The dark line of the lens is only seen with the near plane within `LENS_WIDTH` of the surface;

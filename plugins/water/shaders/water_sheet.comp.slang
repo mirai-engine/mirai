@@ -122,14 +122,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         float sx = length(dry.to_box[0].xyz), sz = length(dry.to_box[2].xyz);
         if (abs(l.x) > 0.5 + reach * sx || abs(l.z) > 0.5 + reach * sz) continue;
         bool inside = abs(l.x) < 0.5 && abs(l.z) < 0.5;
-        float2 to = clamp(l.xz, -0.5, 0.5);
-        if (inside) {
-            float wall_x = (0.5 - abs(l.x)) / sx, wall_z = (0.5 - abs(l.z)) / sz;
-            if (min(wall_x, wall_z) <= reach) {
-                if (wall_x <= wall_z) to.x = l.x >= 0.0 ? 0.5 : -0.5;
-                else to.y = l.z >= 0.0 ? 0.5 : -0.5;
-            }
-        }
+        // Snap both axes at a corner. Joining points on different walls cuts
+        // diagonally through the air inside the box.
+        float2 wall = step(float2(0.0), l.xz) - 0.5;
+        float2 to = select(abs(l.xz) >= 0.5 - reach * float2(sx, sz), wall, l.xz);
         moved += dry.to_box[0].xyz * ((to.x - l.x) / (sx * sx)) + dry.to_box[2].xyz * ((to.y - l.z) / (sz * sz));
         if (inside) {
             float4 up = dry.to_box[1];

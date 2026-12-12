@@ -462,7 +462,11 @@ extinction :: proc "contextless" (look:Water) -> f32 {
 @(private)
 fluid_box :: proc "contextless" (info:phys.Fluid_Info) -> mm.Transform {
     low,high:=[3]f32{info.bounds.min.x,info.top-info.desc.depth,info.bounds.min.z},[3]f32{info.bounds.max.x,info.top,info.bounds.max.z}
-    return {0.5*(low+high),1,high-low}
+    // A dry box often fits the walls exactly. Keep its glass and the cut of the
+    // water sheet 1 mm behind them so neither competes with the opaque depth.
+    size:=high-low
+    if info.desc.density<=0 {size+={0.002,0.002,0.002}}
+    return {0.5*(low+high),1,size}
 }
 
 // How deep a plane reaches under its surface for its medium, and how far sideways from the camera.
