@@ -114,7 +114,9 @@ app_frame_end     mixer, drawing, pacing
   submissions later). On stop it collects outstanding submissions without drawing extra frames.
   Frame roots survive overflow. `lost` counts CPU zones and `lost_passes` counts GPU details.
   `profile_origin` names the submitting step and activity of a zone. Each allocation belongs to
-  its innermost zone on that thread. Live readers call
+  its innermost zone on that thread. In a main-thread step, use `host.profile_part(app, name)`
+  with a literal name for a batch of work, then `base.profile_end(zone)`. It inherits the step
+  and activity, including in nested scopes. Keep worker jobs on their own rings. Live readers call
   `profile_request` each frame. Optional `memory` samples `core.world_memory` (container
   capacities, not string bytes or non-storage allocs), `base.process_memory`, and device
   memory ([`profile.*`](../../mirai-agent-api/references/methods.md#profiling)).

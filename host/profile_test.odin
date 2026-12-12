@@ -15,6 +15,7 @@ a_request_reserves_the_rings_and_lasts_a_frame :: proc(t:^testing.T) {
     app.allocator = context.allocator
     defer profile_release(&app)
 
+    testing.expect(t, profile_part(nil, "detached").profile == nil)
     testing.expect(t, !profile_active(&app))
     if !testing.expect(t, profile_request(&app)) {return}
     testing.expect(t, app.profiler.rings_ready)

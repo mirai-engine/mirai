@@ -296,12 +296,12 @@ profile_activity_begin :: proc "contextless" (
     return zone
 }
 
-// A zone of the main thread named by a literal, for a part of the frame.
-@(private)
+// A part of a frame or step on the main thread, named by a literal. End it with
+// base.profile_end. A nested zone inherits the enclosing step and activity by default.
 profile_part :: #force_inline proc "contextless" (
     app:^App,name:string,activity:=Profile_Activity.Other,
 ) -> base.Profile_Scope {
-    if !profile_active(app) {return {}}
+    if app==nil || !profile_active(app) {return {}}
     if activity!=.Other {
         return profile_activity_begin(&app.profiler.profile,PROFILE_MAIN,name,activity)
     }
