@@ -468,17 +468,20 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
             }
             m.normal=normal
             for &p in m.points[:m.count] {p.id~=index*0x9e3779b1}
-            cluster_add(collector.flat[:],&collector.flat_count,m.normal,surface,m.points[:m.count])
+            cluster_add(collector.flat[:],&collector.flat_count,m.normal,surface,
+                        m.points[:m.count],speculative)
             return
         }
     }
     for &p in m.points[:m.count] {p.id~=index*0x9e3779b1}
-    cluster_add(collector.clusters[:],&collector.count,m.normal,surface,m.points[:m.count])
+    cluster_add(collector.clusters[:],&collector.count,m.normal,surface,
+                m.points[:m.count],speculative)
 }
 
 // Points along a normal into the cluster of that direction.
 @(private)
-cluster_add :: proc "contextless" (clusters:[]Triangle_Cluster,count:^int,normal:Vec3,surface:u32,points:[]Local_Point) #no_bounds_check {
+cluster_add :: proc "contextless" (clusters:[]Triangle_Cluster,count:^int,normal:Vec3,
+                                   surface:u32,points:[]Local_Point,speculative:f32) #no_bounds_check {
     deepest:=max(f32)
     for point in points {deepest=min(deepest,point.separation)}
     cluster:^Triangle_Cluster
@@ -508,7 +511,14 @@ cluster_add :: proc "contextless" (clusters:[]Triangle_Cluster,count:^int,normal
         cluster.surface=surface
     }
     for point in points {
-        if cluster.count>=CLUSTER_POINTS {break}
+        if cluster.count==CLUSTER_POINTS {
+            // The first triangles may cover only one edge of the footprint. Keep their supports
+            // and let later triangles compete for the same manifold.
+            m:Local_Manifold=---
+            m.normal=cluster.normal
+            manifold_reduce(&m,cluster.points[:],cluster.count,speculative)
+            cluster.count=copy(cluster.points[:],m.points[:m.count])
+        }
         cluster.points[cluster.count]=point
         cluster.count+=1
     }
@@ -552,7 +562,10 @@ collector_finish :: proc(collector:^Triangle_Collector,speculative:f32,out:^[1+E
     for &flat in collector.flat[:collector.flat_count] {
         owned:=false
         for cluster in collector.clusters[:collector.count] {owned||=dot(cluster.normal,flat.normal)>0.99}
-        if !owned {cluster_add(collector.clusters[:],&collector.count,flat.normal,flat.surface,flat.points[:flat.count])}
+        if !owned {
+            cluster_add(collector.clusters[:],&collector.count,flat.normal,flat.surface,
+                        flat.points[:flat.count],speculative)
+        }
     }
     clusters:=collector.clusters[:collector.count]
     for i in 1..<len(clusters) {
