@@ -2,6 +2,7 @@ package mirai_render
 
 import "base:intrinsics"
 import "core:math"
+import "core:mem"
 import "mirai:render/abi"
 import "core:math/linalg"
 import "core:slice"
@@ -898,4 +899,124 @@ a_program_whose_stages_are_made_moves_its_batches_while_another_is_made :: proc(
 	made(r, &resolve, pieces.id, {}, false)
 	made(r, &resolve, grid.id, {}, false)
 	r.program_graphics = {}
+}
+
+@(test)
+staged_blocks_change_the_world_together_and_only_on_publication :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = mem.tracking_allocator(&tracker)
+	scene_init(r)
+	defer scene_destroy(r)
+	s, b := &r.scene, &r.scene.batch
+	mesh := batch_box(r)
+	initial := [2]int{len(s.indices), len(s.blas_nodes)}
+	desc := Batch_Desc{mesh = mesh, tint = 0.75, flags = {.Casts_Shadow, .Ray_Visible},
+	                   sway = 2, wind = 4, vertex = {1, 0, 0, 0}, object_id = 42}
+	one := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, 4)}
+	old, problem := batch_set(r, 0, 0, desc, one[:])
+	if !testing.expect_value(t, problem, "") {return}
+	batches_build(r)
+	s.changes, s.occluders, s.shadow_stale = {}, {}, {}
+	revision, tables := b.revision, b.tables
+	replacement: [3]Batch_Handle
+	for &handle, i in replacement {
+		one[0].position.x = f32(i + 1) * 10
+		handle, problem = batch_stage(r, 0, desc, one[:], {0xff00ff}, {{1, 2, 3, 4}})
+		if !testing.expect_value(t, problem, "") {return}
+		testing.expect_value(t, batch_status(r, handle), .Ready)
+		at, _ := batch_index(s, handle)
+		_, visible := batch_info(r, at)
+		testing.expect(t, !visible && b.records[at].groups == 1 && b.records[at].tree_nodes > 0)
+		_, replaced := batch_set(r, handle, 0, desc, one[:])
+		_, filled := batch_reserve(r, handle, 0, {mesh = mesh}, 1, 0, 1)
+		testing.expect(t, replaced != "" && filled != "")
+		batches_build(r)
+		testing.expect(t, len(b.rows) == 1 && len(b.traced) == 1 && b.tables == tables)
+		testing.expect(t, b.revision == revision && s.changes == {} && s.occluders == {} && s.shadow_stale == {})
+		_, picked := batch_ray(r, 0, {10, 10, 0}, {0, -1, 0}, 100)
+		testing.expect(t, !picked)
+	}
+	for world in ([3]u64{max(u64), 1, 0}) {
+		r.world_key = world
+		batches_build(r)
+		testing.expect_value(t, len(b.rows), 1 if world == 0 else 0)
+	}
+	testing.expect(t, batches_wind(r, 4, 0.5))
+	clear(&s.pool_dirty[.Index])
+	clear(&s.pool_dirty[.Node])
+	before := tracker.total_allocation_count
+	for handle in replacement {batch_publish(r, handle)}
+	testing.expect_value(t, tracker.total_allocation_count, before)
+	testing.expect(t, batch_remove(r, old))
+	batches_build(r)
+	testing.expect(t, s.occluders.count > 0 && s.shadow_stale.count > 0 && s.changes.count > 0)
+	testing.expect(t, b.hooked && len(b.rows) == 3 && len(b.traced) == 3 && b.reserved_rays == 0)
+	testing.expect(t, len(s.pool_dirty[.Node]) == 0)
+	words := u32(0)
+	for range in s.pool_dirty[.Index] {words += range.count}
+	testing.expect_value(t, words, 3)
+	for row, k in b.rows {
+		testing.expect_value(t, row.world_inv[2].y, 4)
+		testing.expect(t, row.custom != 0 && row.material_values != 0)
+		record := &b.records[b.drawn[k]]
+		testing.expect_value(t, s.indices[b.groups.first + record.slot / BATCH_GROUP], u32(k))
+	}
+	hit, picked := batch_ray(r, 0, {10, 10, 0}, {0, -1, 0}, 100)
+	testing.expect(t, picked && hit.handle == replacement[0] && hit.object_id == 42)
+	before = tracker.total_allocation_count
+	for _ in 0..<100 {batches_build(r)}
+	testing.expect_value(t, tracker.total_allocation_count, before)
+	for handle in replacement {testing.expect(t, batch_remove(r, handle))}
+	batches_build(r)
+	testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
+}
+
+@(test)
+batch_cancel_and_failure_release_the_block_and_invalidate_its_generation :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	s, b := &r.scene, &r.scene.batch
+	desc := Batch_Desc{mesh = batch_box(r), tint = 0.75, flags = {.Casts_Shadow}}
+	one := [1]Batch_Instance{batch_instance({1, 0, 0}, 1, 1)}
+	initial := [2]int{len(s.indices), len(s.blas_nodes)}
+	clear(&s.pool_dirty[.Index])
+	clear(&s.pool_dirty[.Node])
+	for _ in 0..<16 {
+		handle, problem := batch_stage(r, 0, desc, one[:], {1}, {{1, 2, 3, 4}})
+		if !testing.expect_value(t, problem, "") {return}
+		testing.expect(t, batch_remove(r, handle) && !batch_remove(r, handle))
+		testing.expect_value(t, batch_status(r, handle), .Failed)
+		testing.expect(t, b.slots == 0 && b.reserved_rays == 0 && len(b.free) == 1)
+		testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
+		testing.expect(t, len(s.pool_dirty[.Index]) == 0 && len(s.pool_dirty[.Node]) == 0)
+	}
+	b.slots = BATCH_INDICES_MAX
+	refused, error := batch_stage(r, 0, desc, one[:])
+	testing.expect(t, refused == 0 && error != "" && b.reserved_rays == 0)
+	testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
+	b.slots = 0
+	empty, invalid := batch_stage(r, 0, desc, nil)
+	testing.expect(t, empty == 0 && invalid != "")
+	gone, _ := batch_stage(r, 0, desc, one[:])
+	testing.expect(t, mesh_remove(r, desc.mesh))
+	desc.mesh = batch_box(r)
+	testing.expect_value(t, batch_status(r, gone), .Failed)
+	batch_publish(r, gone)
+	testing.expect(t, batch_remove(r, gone))
+	epoch := batches_epoch(r)
+	held, _ := batch_stage(r, 0, desc, one[:])
+	meshes_clear(r)
+	desc.mesh = batch_box(r)
+	fresh, _ := batch_stage(r, 0, desc, one[:])
+	testing.expect(t, epoch != batches_epoch(r) && fresh != held)
+	batch_publish(r, held)
+	testing.expect(t, !batch_remove(r, held) && batch_status(r, held) == .Failed)
+	testing.expect(t, batch_status(r, fresh) == .Ready && batch_remove(r, fresh))
 }

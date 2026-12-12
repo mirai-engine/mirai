@@ -214,6 +214,10 @@ a_refused_ray_cut_releases_its_upload_and_does_not_block_other_meshes :: proc(t:
 			batch, error := batch_set(r, 0, r.world_key, {mesh = mesh, tint = 1},
 				{batch_instance({0, 0, 0}, 1, 1)})
 			if !testing.expect_value(t, error, "") {return}
+			staged, problem := batch_stage(r, r.world_key, {mesh = mesh, tint = 1, flags = {.Ray_Visible}},
+				{batch_instance({0, 0, 0}, 1, 1)})
+			if !testing.expect_value(t, problem, "") {return}
+			testing.expect_value(t, batch_status(r, staged), .Pending)
 			// With room for the inputs, only the BLAS itself can be refused.
 			if !inputs {
 				for pool in ([]Mesh_Pool{.Vertex, .Index}) {
@@ -228,6 +232,8 @@ a_refused_ray_cut_releases_its_upload_and_does_not_block_other_meshes :: proc(t:
 			}
 			testing.expect(t, !mesh_upload_pending(r, request) && mesh_upload_room(r))
 			testing.expect(t, s.hidden_count == 1 && len(s.batch.drawn) == 0)
+			testing.expect_value(t, batch_status(r, staged), .Failed)
+			testing.expect(t, batch_remove(r, staged) && s.batch.reserved_rays == 0)
 			testing.expect(t, strings.contains(r.stats.problem, "BLAS"), r.stats.problem)
 			testing.expect(t, s.meshes[mesh].rays[0].input_indices == 0)
 			if !ok {continue}

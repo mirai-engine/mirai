@@ -120,6 +120,16 @@ G-buffer and rays with scene instances.
   distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
   nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
+- **Coherent replacements.** `batch_stage` takes one nonempty CPU block in the real world.
+  The producer limits work per update. Instances, colors, custom values, material values and
+  software trees upload as immediate dirty ranges with geometry. Reserve groups and native
+  TLAS room while the old version still draws. A hidden block retains materials but has no
+  draw row, shadow, light change, pick or entry in either tracer. `batch_status` is `Pending`
+  until the geometry commit and mesh are ready (CPU-only tests need no commit). A removed mesh,
+  expired handle, refused mandatory cut or lost device gives `Failed`. On failure or cancellation
+  remove every new block with `batch_remove`. Once all are `Ready`, call `batch_publish` for each
+  and remove the old blocks between frames. The next draw writes compact rows and group words,
+  uses the current wind and rebuilds the scene TLAS. Status queries are for staged handles only.
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
   optional `batch_color(tint, wet)`. A scale of 0 on an axis (`-0` too) hides that instance

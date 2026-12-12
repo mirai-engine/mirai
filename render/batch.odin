@@ -199,7 +199,8 @@ Batch_Record :: struct {
 	scale:                  f32, // the largest scale of its instances
 	small:                  bool, // every instance within SMALL_INSTANCE_REACH of its centre
 	drawn:                  i32,  // its row among those drawn; -1 when it is not drawn
-	slot, groups:           u32,  // while drawn: its first instance slot and its groups of BATCH_GROUP slots
+	reserved_values:        u32,  // material values before the first draw
+	slot, groups:           u32,  // while prepared or drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
 	reflective, layered, transmits, subsurface: bool, // while drawn: Reflective_Instance of its materials
 	// While drawn: some of its slots blend (Blend, Additive) without
@@ -229,6 +230,7 @@ Batch_State :: struct {
 	boxes:           [dynamic]mm.Aabb,           // its box
 	traced:          [dynamic]u32,               // the batches drawn that rays meet with a tree, an item of the software TLAS each
 	hw:              [dynamic]Batch_Hw,          // the batches drawn that rays meet, whose instances a native TLAS holds
+	reserved_rays:   int,                        // ray instances with slots but no row yet
 	hw_count:        int,                        // those instances
 	reflective:      [dynamic]Reflective_Instance, // batches drawn whose materials need the reflectance target, by their index there
 	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, reflective and counts
@@ -363,6 +365,30 @@ batch_pool_words :: #force_inline proc "contextless" (record: ^Batch_Record) -> 
 
 @(private)
 batch_release :: proc(s: ^Scene_State, record: ^Batch_Record) {
+	if record.drawn < 0 && record.groups > 0 {
+		if batch_classes(record.desc.flags, false) != 0 {s.batch.reserved_rays -= int(record.count)}
+		batch_slots_release(s, record.slot / BATCH_GROUP, record.groups)
+		record.groups = 0
+	}
+	if record.reserved_values != 0 {
+		row := Gpu_Instance{material_values = record.reserved_values}
+		if record.staged {
+			block := instance_material_values_block(s, row.material_values)
+			range_remove(&s.pool_dirty[.Index], {row.material_values - 1, u32(len(block))})
+		}
+		instance_material_values_release(s, &row)
+		record.reserved_values = 0
+	}
+	if record.staged {
+		dirty := &s.pool_dirty[.Index]
+		range_remove(dirty, {record.words, batch_pool_words(record)})
+		if record.colored {range_remove(dirty, {record.colors, record.count})}
+		if record.customized {range_remove(dirty, {record.custom, record.count * 4})}
+		if record.tree_nodes > 0 {
+			range_remove(dirty, {record.order, record.count})
+			range_remove(&s.pool_dirty[.Node], {record.tree, record.tree_nodes})
+		}
+	}
 	if record.count > 0 {pool_release(&s.indices, &s.pool_free[.Index], record.words - (1 if record.filled else 0), batch_pool_words(record))}
 	if record.count > 0 && record.colored {pool_release(&s.indices, &s.pool_free[.Index], record.colors, record.count)}
 	if record.count > 0 && record.customized {pool_release(&s.indices, &s.pool_free[.Index], record.custom, record.count * 4)}
@@ -439,7 +465,11 @@ batch_tree_build :: proc(r: ^Renderer, record: ^Batch_Record) {
 	defer delete(nodes)
 	defer delete(order)
 	if !bvh_build(items, 2, &nodes, &order) {set_error(r, "batch tree of %d instances: out of memory", record.count);return}
-	if !pool_room(r, .Index, len(order)) || !pool_room(r, .Node, len(nodes)) {s.refused.batches += 1;return}
+	if !pool_room(r, .Index, len(order)) || !pool_room(r, .Node, len(nodes)) ||
+	   !pool_reserve(&s.indices, len(order)) || !pool_reserve(&s.blas_nodes, len(nodes)) {
+		s.refused.batches += 1
+		return
+	}
 	first := u32(len(s.indices))
 	append(&s.indices, ..order[:])
 	record.order = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
@@ -447,14 +477,18 @@ batch_tree_build :: proc(r: ^Renderer, record: ^Batch_Record) {
 	append(&s.blas_nodes, ..nodes[:])
 	record.tree_nodes = u32(len(nodes))
 	record.tree = pool_store(&s.blas_nodes, &s.pool_free[.Node], &s.pool_dirty[.Node], node_first)
-	s.geometry_dirty = true
+	if record.staged {
+		record.upload = s.batch.commits + (1 if r.device != nil else 0)
+	} else {
+		s.geometry_dirty = true
+	}
 }
 
 // The trees of the batches rays meet, once rays are traced by software.
 @(private)
 batches_trees_build :: proc(r: ^Renderer) {
 	for &record in r.scene.batch.records {
-		if record.used {batch_tree_build(r, &record)}
+		if record.used && !record.gone {batch_tree_build(r, &record)}
 	}
 	r.scene.batch.built = false
 }
@@ -527,6 +561,10 @@ batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
 	record := &s.batch.records[index]
 	if !record.staged || record.gone {return .Failed}
 	if record.desc.pose != 0 && pose_get(s, record.desc.pose) == nil {return .Failed}
+	if !r.hardware_rt && record.tree_nodes == 0 && batch_classes(record.desc.flags, false) != 0 {
+		return .Failed
+	}
+	if u64(len(s.instances)) + u64(record.slot) + u64(record.count) > BATCH_INDICES_MAX {return .Failed}
 	if r.device != nil {
 		if failure, _ := rhi.device_failure(r.device); failure != .None {return .Failed}
 		mesh := &s.meshes[record.desc.mesh]
@@ -534,6 +572,10 @@ batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
 		   !ray_cut_traceable(mesh^, ray_cut_always(mesh^), true) {return .Failed}
 	}
 	if record.upload > s.batch.commits || mesh_uploading(r, record.desc.mesh) {return .Pending}
+	if r.device != nil && r.hardware_rt && batch_classes(record.desc.flags, false) != 0 &&
+	   len(s.instances) + s.batch.hw_count + s.batch.reserved_rays > int(s.tlas_capacity) {
+		return .Failed
+	}
 	return .Ready
 }
 
@@ -585,14 +627,16 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 	// batch it replaces gives its words back only after.
 	// One that holds them already changes nothing, nor the light around it.
 	if index >= 0 && batch_holds(s, &b.records[index], world, desc, instances, colors, custom) {return handle, ""}
-	if !pool_room(r, .Index, len(instances) * (BATCH_WORDS + 1) + len(colors) + len(custom) * 4) {
+	words_needed := len(instances) * (BATCH_WORDS + 1) + len(colors) + len(custom) * 4
+	if !pool_room(r, .Index, words_needed) || !pool_reserve(&s.indices, words_needed) {
 		s.refused.batches += 1
 		return handle, fmt.tprintf("batch_set: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); fewer sections loaded at once or fewer instances avoid it", len(instances))
 	}
 	mesh := s.meshes[desc.mesh]
+	if staged && !batch_table_room(b) {return 0, "batch_stage: out of memory for batch tables"}
 	if index < 0 {
 		if len(b.free) > 0 {index = int(pop(&b.free))} else {
-			append(&b.records, Batch_Record{drawn = -1})
+			if _, err := append(&b.records, Batch_Record{drawn = -1}); err != nil {return 0, "out of memory for batch records"}
 			index = len(b.records) - 1
 		}
 	} else {
@@ -643,17 +687,56 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 		append(&s.indices, ..mem.slice_data_cast([]u32, custom))
 		record.custom = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
 	}
+	record.staged = staged
 	if !r.hardware_rt {batch_tree_build(r, record)}
+	result := Batch_Handle(u64(record.generation) << 32 | u64(index + 1))
 	if staged {
-		record.staged = true
 		record.upload = b.commits + (1 if r.device != nil else 0)
+		if !batch_prepare(r, record) {
+			batch_remove(r, result)
+			return 0, "batch_stage: no room for the tree, materials or groups of the batch"
+		}
 	} else {
 		batch_changed_near(r, record)
 		s.geometry_dirty = true
 		batch_queue(b, index)
 		b.revision += 1
 	}
-	return Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), ""
+	return result, ""
+}
+
+// Reserve one row in every list a material or tracer change can select.
+// The lists themselves still contain only the batches of the world drawn.
+@(private)
+batch_table_room :: proc(b: ^Batch_State) -> bool {
+	n := mm.next_pow2(max(16, len(b.records) + (1 if len(b.free) == 0 else 0)))
+	for &list in b.owners {if reserve(&list, n) != nil {return false}}
+	return reserve(&b.queue, n) == nil && reserve(&b.free, n) == nil &&
+	       reserve(&b.rows, n) == nil && reserve(&b.drawn, n) == nil &&
+	       reserve(&b.boxes, n) == nil && reserve(&b.dirty, n) == nil &&
+	       reserve(&b.slots_free, n) == nil && reserve(&b.traced, n) == nil &&
+	       reserve(&b.hw, n) == nil && reserve(&b.reflective, n) == nil &&
+	       reserve(&b.counts, n) == nil
+}
+
+@(private)
+batch_prepare :: proc(r: ^Renderer, record: ^Batch_Record) -> bool {
+	if !r.hardware_rt && record.tree_nodes == 0 && batch_classes(record.desc.flags, false) != 0 {
+		return false
+	}
+	row: Gpu_Instance
+	if !batch_values(r, &row, &record.desc) {return false}
+	record.reserved_values = row.material_values
+	groups := (record.count + BATCH_GROUP - 1) / BATCH_GROUP
+	first, taken := batch_slots_take(r, groups)
+	if !taken {return false}
+	record.slot, record.groups = first * BATCH_GROUP, groups
+	if batch_classes(record.desc.flags, false) != 0 {
+		b := &r.scene.batch
+		b.reserved_rays += int(record.count)
+		if r.hardware_rt && r.device != nil && !tlas_room(r, b.reserved_rays) {return false}
+	}
+	return true
 }
 
 // The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of
@@ -736,7 +819,7 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	}
 	if index < 0 {
 		if len(b.free) > 0 {index = int(pop(&b.free))} else {
-			append(&b.records, Batch_Record{drawn = -1})
+			if _, err := append(&b.records, Batch_Record{drawn = -1}); err != nil {return 0, "out of memory for batch records"}
 			index = len(b.records) - 1
 		}
 	} else if !kept {
@@ -800,11 +883,13 @@ batch_remove :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
 	record := &s.batch.records[index]
 	staged := record.staged
 	if !staged {batch_changed_near(r, record)}
-	geometry_released(s, u64(batch_pool_words(record) + (record.count if !record.filled else 0) + (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)) * 4)
+	words := batch_pool_words(record) + (record.count if record.tree_nodes > 0 else 0) +
+	         (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)
+	geometry_released(s, u64(words) * 4 + u64(record.tree_nodes) * size_of(Gpu_Bvh_Node))
 	batch_release(s, record)
 	if record.drawn >= 0 {batch_unplace(s, record)}
 	generation := record.generation + 1
-	record^ = {generation = generation, drawn = -1}
+	record^ = {generation = generation, drawn = -1, queued = record.queued}
 	append(&s.batch.free, u32(index))
 	if !staged {s.geometry_dirty = true;s.batch.revision += 1}
 	return true
@@ -851,7 +936,8 @@ batches_clear :: proc(s: ^Scene_State) {
 	clear(&b.queue);clear(&b.dirty);clear(&b.drawn);clear(&b.rows);clear(&b.boxes);clear(&b.slots_free)
 	clear(&b.traced);clear(&b.hw);clear(&b.reflective);clear(&b.counts)
 	for &owners in b.owners {clear(&owners)}
-	b.groups, b.slots, b.hw_count, b.hooks, b.hooked, b.blended = {}, 0, 0, 0, false, 0
+	b.groups, b.slots, b.hw_count, b.reserved_rays = {}, 0, 0, 0
+	b.hooks, b.hooked, b.blended = 0, false, 0
 	b.bounds_min, b.bounds_max, b.bounds_stale = {1e30, 1e30, 1e30}, {-1e30, -1e30, -1e30}, false
 	b.built = false
 	b.epoch += 1
@@ -902,11 +988,6 @@ batches_build :: proc(r: ^Renderer) {
 	s.active_programs_dirty = true
 	// The rows follow the instances, wherever those end.
 	if instances {batch_rows_dirty(b, 0, len(b.rows))}
-	if len(b.drawn) == 0 && b.groups.count > 0 {
-		pool_release(&s.indices, &s.pool_free[.Index], b.groups.first, b.groups.count)
-		b.groups, b.slots = {}, 0
-		clear(&b.slots_free)
-	}
 	if b.bounds_stale {
 		b.bounds_min, b.bounds_max = {1e30, 1e30, 1e30}, {-1e30, -1e30, -1e30}
 		for box in b.boxes {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, box.min), linalg.max(b.bounds_max, box.max)}
@@ -939,6 +1020,15 @@ batch_drawable :: proc(r: ^Renderer, record: ^Batch_Record) -> bool {
 	       int(record.desc.mesh) < len(s.meshes) && s.meshes[record.desc.mesh].vertex_count > 0 && !mesh_pending(s, u32(record.desc.mesh))
 }
 
+@(private)
+batch_values :: proc(r: ^Renderer, row: ^Gpu_Instance, desc: ^Batch_Desc) -> bool {
+	own := Instance_Own{tint = desc.tint}
+	slots := int(r.scene.meshes[desc.mesh].slot_count)
+	copy(own.slots[:], desc.slot_materials[:min(slots, len(desc.slot_materials))])
+	_, refused := instance_own_give(r, row, own, nil)
+	return !refused
+}
+
 // Writes the row, the box and what the lists take of a batch drawn, which
 // keeps its slots while their number stays; false without room for them.
 @(private)
@@ -949,11 +1039,17 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	groups := (record.count + BATCH_GROUP - 1) / BATCH_GROUP
 	if record.drawn >= 0 && record.groups != groups {batch_unplace(s, record)}
 	if record.drawn < 0 {
-		first, taken := batch_slots_take(r, groups)
-		if !taken {return false}
-		record.slot, record.groups, record.drawn = first * BATCH_GROUP, groups, i32(len(b.drawn))
+		if record.groups == 0 {
+			first, taken := batch_slots_take(r, groups)
+			if !taken {return false}
+			record.slot, record.groups = first * BATCH_GROUP, groups
+		} else if batch_classes(record.desc.flags, false) != 0 {
+			b.reserved_rays -= int(record.count)
+		}
+		record.drawn = i32(len(b.drawn))
 		append(&b.drawn, u32(index))
-		append(&b.rows, Gpu_Instance{})
+		append(&b.rows, Gpu_Instance{material_values = record.reserved_values})
+		record.reserved_values = 0
 		append(&b.boxes, mm.Aabb{{1e30, 1e30, 1e30}, {-1e30, -1e30, -1e30}})
 		batch_groups_write(s, record)
 	}
@@ -962,9 +1058,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	desc := &record.desc
 	material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
 	// Its tint and the rows of its slots, in the pool as those of an instance: without room for them it keeps what it had.
-	own := Instance_Own{tint = desc.tint}
-	copy(own.slots[:], desc.slot_materials[:min(int(mesh.slot_count), len(desc.slot_materials))])
-	instance_own_give(r, &b.rows[k], own, nil)
+	batch_values(r, &b.rows[k], desc)
 	held := b.rows[k].material_values
 	a := instance_alpha(s, mesh, material, held)
 	// A batch draws no glass: blended triangles leave the G-buffer, and
@@ -1027,7 +1121,7 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	b := &s.batch
 	k, last := int(record.drawn), len(b.drawn) - 1
 	index := b.drawn[k]
-	batch_slots_release(b, record.slot / BATCH_GROUP, record.groups)
+	batch_slots_release(s, record.slot / BATCH_GROUP, record.groups)
 	batch_bounds_leave(b, b.boxes[k])
 	batch_hooked(b, record, false)
 	batch_programmed(b, record, false)
@@ -1216,6 +1310,7 @@ batch_slots_take :: proc(r: ^Renderer, groups: u32) -> (first: u32, ok: bool) {
 		if !taken {return}
 		if b.groups.count > 0 {
 			copy(s.indices[at:][:b.groups.count], s.indices[b.groups.first:][:b.groups.count])
+			range_remove(&s.pool_dirty[.Index], b.groups)
 			pool_release(&s.indices, &s.pool_free[.Index], b.groups.first, b.groups.count)
 		}
 		b.groups = {at, room}
@@ -1227,12 +1322,20 @@ batch_slots_take :: proc(r: ^Renderer, groups: u32) -> (first: u32, ok: bool) {
 
 // Gives groups of slots back; those at the end end the slots there.
 @(private)
-batch_slots_release :: proc(b: ^Batch_State, first, groups: u32) {
+batch_slots_release :: proc(s: ^Scene_State, first, groups: u32) {
+	b := &s.batch
+	// A row moved during compaction may itself leave before this frame uploads.
+	range_remove(&s.pool_dirty[.Index], {b.groups.first + first, groups})
 	range_add(&b.slots_free, {first, groups})
 	for range, i in b.slots_free {
 		if range.first + range.count != b.slots / BATCH_GROUP {continue}
 		b.slots = range.first * BATCH_GROUP
 		unordered_remove(&b.slots_free, i)
+		if b.slots == 0 {
+			range_remove(&s.pool_dirty[.Index], b.groups)
+			pool_release(&s.indices, &s.pool_free[.Index], b.groups.first, b.groups.count)
+			b.groups = {}
+		}
 		return
 	}
 }

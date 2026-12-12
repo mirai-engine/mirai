@@ -3120,6 +3120,25 @@ renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity
 	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
 }
 
+// Keep the active TLAS if either allocation for a replacement fails.
+@(private)
+tlas_room :: proc(r: ^Renderer, extra: int) -> bool {
+	s, d := &r.scene, r.device
+	count := max(len(s.instances) + s.batch.hw_count + extra, 1)
+	if count <= int(s.tlas_capacity) {return true}
+	capacity := max(count + count / 2, 64)
+	tlas := rhi.tlas_create(d, u32(capacity), "scene tlas")
+	if tlas == 0 {return false}
+	buffer := rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance),
+	                              usage = {.Storage}, name = "tlas instances"})
+	if buffer == 0 {rhi.accel_destroy(d, tlas);return false}
+	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
+	if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
+	s.tlas, s.tlas_instance_buffer, s.tlas_capacity = tlas, buffer, u32(capacity)
+	s.tlas_dirty = true
+	return true
+}
+
 // Ensures GPU capacity for the current instance/light sets (between frames).
 @(private)
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
@@ -3239,14 +3258,8 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.translucent_entries_capacity = capacity if s.translucent_entries != 0 else 0
 	}
 	// The native TLAS holds the instances and those of the batches rays meet.
-	if tlas_count := max(len(s.instances) + s.batch.hw_count, 1); r.hardware_rt && (u32(tlas_count) > s.tlas_capacity || s.tlas == 0) {
-		capacity := max(tlas_count + tlas_count / 2, 64)
-		if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
-		s.tlas = rhi.tlas_create(d, u32(capacity), "scene tlas")
-		if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
-		s.tlas_instance_buffer = rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance), usage = {.Storage}, name = "tlas instances"})
-		s.tlas_capacity = u32(capacity) if s.tlas != 0 && s.tlas_instance_buffer != 0 else 0
-		s.tlas_dirty = true
+	if r.hardware_rt && !tlas_room(r, s.batch.reserved_rays) && s.batch.reserved_rays > 0 {
+		tlas_room(r, 0)
 	}
 	// Only rays traced by software walk the tree of instances on the GPU.
 	nodes := max(len(s.tlas_nodes), 1)

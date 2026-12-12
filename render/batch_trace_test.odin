@@ -2,6 +2,8 @@ package mirai_render
 
 import "core:fmt"
 import "core:math"
+import "core:mem"
+import "core:time"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:rhi"
@@ -91,7 +93,7 @@ a_batch_casts_the_shadows_of_its_instances :: proc(t: ^testing.T) {
 	camera := Camera{position = {0, 7, 4}, forward = {0, -7, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	// The shadow of the middle post falls away from the sun.
 	shadow := trace_pixel(r, camera, {-1, 0, 0})
-	for provider in ([]Trace_Mode{.Software, .Hardware}) {
+	for provider in ([]Trace_Mode{.Auto, .Software, .Hardware}) {
 		if !fixture_traces(r, provider) {continue}
 		applied := r.settings
 		applied.trace_mode = provider
@@ -103,8 +105,19 @@ a_batch_casts_the_shadows_of_its_instances :: proc(t: ^testing.T) {
 		instanced := trace_frame(t, r, camera)
 		defer delete(instanced.pixels)
 		scene_given(r, posts[:1], nil, sun, sky)
-		handle, error := batch_set(r, 0, r.world_key, {mesh = box, tint = 1, flags = {.Casts_Shadow, .Ray_Visible}}, batched[:], colors[:])
-		testing.expect_value(t, error, "")
+		handle, error := batch_stage(r, r.world_key, {mesh = box, tint = 1, flags = {.Casts_Shadow, .Ray_Visible}}, batched[:], colors[:])
+		if !testing.expect_value(t, error, "") {return}
+		testing.expect_value(t, batch_status(r, handle), .Pending)
+		batch_publish(r, handle)
+		hidden := trace_frame(t, r, camera)
+		defer delete(hidden.pixels)
+		testing.expect_value(t, batch_status(r, handle), .Ready)
+		testing.expect(t, len(r.scene.batch.drawn) == 0 && r.scene.batch.hw_count == 0 &&
+		               len(r.scene.batch.traced) == 0)
+		if len(hidden.pixels) > 0 && len(empty.pixels) > 0 {
+			testing.expect(t, abs(trace_at(hidden, shadow).x - trace_at(empty, shadow).x) <= 4)
+		}
+		batch_publish(r, handle)
 		batch := trace_frame(t, r, camera)
 		defer delete(batch.pixels)
 		testing.expect(t, batch_remove(r, handle))
@@ -251,4 +264,148 @@ a_batch_with_a_basis_is_drawn_where_its_transform_says :: proc(t: ^testing.T) {
 		testing.expectf(t, rms < 1 && apart > 4 * max(rms, 0.5), "%v: with its basis the batch differs from the instance by %.2f (rms of 0-255, at most %v); packed, by %.2f", provider, rms, worst, apart)
 	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// A replacement twice resident for one frame. Count the actual upload in
+// each frame, including the frame that redraws the group table.
+@(test)
+gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
+	COUNT :: #config(STAGED_INSTANCES, 8192)
+	BLOCK :: 4096
+	for mode in ([]Trace_Mode{.Auto, .Software, .Hardware}) {
+		if mode == .Software && !SOFTWARE_TRACER {continue}
+		tracker: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&tracker, context.allocator)
+		defer mem.tracking_allocator_destroy(&tracker)
+		settings := DEFAULT_SETTINGS
+		settings.trace_mode, settings.gi_enabled, settings.taa = mode, false, false
+		f: Fixture
+		if !fixture_init(t, &f, 96, 64, settings, desc = {allocator = mem.tracking_allocator(&tracker)}) {return}
+		defer fixture_destroy(&f)
+		r, d := f.renderer, f.device
+		if !fixture_traces(r, mode) {continue}
+		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
+		s, b := &r.scene, &r.scene.batch
+		desc := Batch_Desc{mesh = trace_box(r), tint = 0.75, flags = {.Casts_Shadow, .Ray_Visible}}
+		camera := Camera{position = {0, 7, 4}, forward = {0, -7, -4}, up = {0, 1, 0},
+		                 fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		start, measured := rhi.device_memory_report(d, nil)
+		if !testing.expect(t, measured) {return}
+		peak_gpu, peak_upload, moved := start.held_bytes, u64(0), u64(0)
+		blocks: [2][(COUNT + BLOCK - 1) / BLOCK]Batch_Handle
+		items := make([]Batch_Instance, BLOCK)
+		defer delete(items)
+		colors := make([]u32, BLOCK)
+		defer delete(colors)
+		for &color in colors {color = BATCH_COLOR_PLAIN}
+		visible, initial := batch_set(r, 0, r.world_key, desc, {batch_instance({0, 0, 0}, 1, 1)})
+		if !testing.expect_value(t, initial, "") {return}
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		// The index pool fits, leaving the software tree to hit pressure.
+		if !testing.expect(t, pool_room(r, .Index, BLOCK * 8 + 128)) {return}
+		s.pool_bytes_max = 1
+		pressure := make([]Batch_Instance, BLOCK * 4 if r.hardware_rt else BLOCK)
+		defer delete(pressure)
+		for &v, i in pressure {v = batch_instance({f32(i), 0, 0}, 1, 1)}
+		before := [2]int{len(s.indices), len(s.blas_nodes)}
+		rejected, refusal := batch_stage(r, r.world_key, desc, pressure)
+		testing.expect(t, rejected == 0 && refusal != "" && b.reserved_rays == 0)
+		testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, before)
+		s.pool_bytes_max = 0
+		geometry_released(s, 1 << 30)
+		cancel, problem := batch_stage(r, r.world_key, desc, pressure[:BLOCK])
+		if !testing.expect_value(t, problem, "") {return}
+		testing.expect(t, batch_remove(r, cancel))
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		testing.expect(t, len(b.drawn) == 1 && batch_remove(r, visible))
+		total, publication := u64(0), u64(0)
+		worst_stage, worst_swap, worst_growth := f64(0), f64(0), f64(0)
+		peak_live := start.resource_bytes
+		for &version, round in blocks {
+			for &handle, i in version {
+				n := min(BLOCK, COUNT - i * BLOCK)
+				for &v, j in items[:n] {
+					k := i * BLOCK + j
+					v = batch_instance({f32(k % 500), -200, f32(k / 500)}, 1, 1)
+				}
+				report: Transfer_Report
+				r.transfers = &report
+				capacity := cap(s.blas_nodes)
+				began := time.tick_now()
+				problem: string
+				handle, problem = batch_stage(r, r.world_key, desc, items[:n], colors[:n])
+				elapsed := time.duration_milliseconds(time.tick_since(began))
+				worst_stage = max(worst_stage, elapsed)
+				if capacity != cap(s.blas_nodes) {worst_growth = max(worst_growth, elapsed)}
+				testing.expect_value(t, problem, "")
+				testing.expect_value(t, batch_status(r, handle), .Pending)
+				ok := renderer_frame(r, {camera = camera})
+				r.transfers = nil
+				if !testing.expect(t, ok, r.error) {return}
+				if !testing.expect_value(t, batch_status(r, handle), .Ready) {return}
+				testing.expect_value(t, len(b.drawn), round * len(version))
+				testing.expect(t, report.geometry_bytes >= u64(n * (BATCH_WORDS + 1) * 4))
+				testing.expect(t, report.geometry_bytes < UPLOAD_FRAME_BYTES)
+				total += report.geometry_bytes
+				moved += report.moved_bytes
+				peak_upload = max(peak_upload, report.geometry_bytes)
+				memory, ok_memory := rhi.device_memory_report(d, nil)
+				testing.expect(t, ok_memory)
+				peak_gpu = max(peak_gpu, memory.held_bytes)
+				peak_live = max(peak_live, memory.resource_bytes)
+			}
+			for handle in version {if !testing.expect_value(t, batch_status(r, handle), .Ready) {return}}
+			// Read back the last block while the previous version still owns the draw.
+			last, _ := batch_index(s, version[len(version) - 1])
+			record := &b.records[last]
+			for pool in ([]Mesh_Pool{.Index, .Node}) {
+				at, count := record.words, batch_pool_words(record)
+				if pool == .Node {at, count = record.tree, record.tree_nodes}
+				if count == 0 {continue}
+				buffer, _, size, _, _ := pool_gpu(s, pool)
+				held := upload_pool_bytes(s, pool, at, count)
+				bytes := make([]u8, len(held))
+				defer delete(bytes)
+				if !testing.expect(t, rhi.buffer_read(d, buffer^, u64(at) * u64(size), bytes), rhi.device_error(d)) {return}
+				testing.expect(t, mem.compare(bytes, held) == 0)
+			}
+			report: Transfer_Report
+			r.transfers = &report
+			began := time.tick_now()
+			for handle in version {batch_publish(r, handle)}
+			if round > 0 {for old in blocks[round - 1] {testing.expect(t, batch_remove(r, old))}}
+			worst_swap = max(worst_swap, time.duration_milliseconds(time.tick_since(began)))
+			ok := renderer_frame(r, {camera = camera})
+			r.transfers = nil
+			if !testing.expect(t, ok, r.error) {return}
+			publication = max(publication, report.geometry_bytes)
+			testing.expect_value(t, report.geometry_bytes, u64((COUNT + BATCH_GROUP - 1) / BATCH_GROUP * 4))
+			testing.expect_value(t, len(b.drawn), len(version))
+			testing.expect_value(t, b.reserved_rays, 0)
+			testing.expect_value(t, b.hw_count, COUNT if r.hardware_rt else 0)
+			testing.expect_value(t, len(b.traced), 0 if r.hardware_rt else len(version))
+			testing.expect(t, !s.tlas_dirty && r.tlas_problem == "", r.tlas_problem)
+			memory, ok_memory := rhi.device_memory_report(d, nil)
+			testing.expect(t, ok_memory)
+			peak_gpu = max(peak_gpu, memory.held_bytes)
+			peak_live = max(peak_live, memory.resource_bytes)
+		}
+		for _ in 0..<4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		allocations := tracker.total_allocation_count
+		{
+			context.allocator = mem.tracking_allocator(&tracker)
+			for _ in 0..<8 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+		}
+		testing.expect_value(t, tracker.total_allocation_count, allocations)
+		fmt.printfln("%v hardware=%v count=%d block=%d bytes total=%d max=%d swap=%d moves=%d gpu_held_start=%d peak=%d renderer_allocator_peak=%d stage_max_ms=%.3f swap_cpu_max_ms=%.3f",
+		             mode, r.hardware_rt, COUNT, BLOCK, total, peak_upload, publication, moved,
+		             start.held_bytes, peak_gpu, tracker.peak_memory_allocated, worst_stage, worst_swap)
+		fmt.printfln("%v gpu_resource_start=%d peak=%d node_bytes=%d node_commit=%d worst_node_resize_ms=%.3f",
+		             mode, start.resource_bytes, peak_live, len(s.blas_nodes) * size_of(Gpu_Bvh_Node),
+		             s.pool_regions[.Node].committed, worst_growth)
+		for handle in blocks[1] {testing.expect(t, batch_remove(r, handle))}
+		testing.expect(t, b.slots == 0 && len(b.drawn) == 0 && len(b.hw) == 0 && len(b.traced) == 0)
+		testing.expectf(t, rhi.device_validation_errors(d) == 0, "%s", rhi.device_validation_message(d))
+	}
 }

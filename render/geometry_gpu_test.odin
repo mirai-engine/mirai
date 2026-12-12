@@ -109,13 +109,22 @@ gpu_what_phase_1_rescues_is_drawn_once :: proc(t: ^testing.T) {
 	N :: 30
 	field := make([]Batch_Instance, N * N, context.temp_allocator)
 	for &b, i in field {b = batch_instance({f32(i % N) - N / 2, f32(i / N) * 0.7 - 10, 20}, 1, {0.5, 0.5, 0.5})}
-	_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, kind = .Grass}, field)
+	desc := Batch_Desc{mesh = cube, tint = 1, kind = .Grass}
+	old, error := batch_set(r, 0, r.world_key, desc, field)
 	testing.expect_value(t, error, "")
+	next: [2]Batch_Handle
+	for &handle, k in next {
+		handle, error = batch_stage(r, r.world_key, desc, field[k*N*N/2:][:N*N/2])
+		testing.expect_value(t, error, "")
+	}
 	camera := Camera{position = {0, 0, -10}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 6 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, r.stats.visible_kinds[.Grass].clusters == 0 && r.stats.tested_kinds[.Grass].instances == N * N, "behind the wall the field is hidden: %v of %v", r.stats.visible_kinds[.Grass], r.stats.tested_kinds[.Grass])
 	testing.expectf(t, r.stats.visible_kinds[.Terrain].instances == 1 && r.stats.visible_late.instances == 0, "the wall is drawn in phase 0 and hides the instance behind it: %v, late %v", r.stats.visible_kinds[.Terrain], r.stats.visible_late)
 	testing.expectf(t, r.stats.visible_kinds[.Static].instances == 0 && r.stats.tested_kinds[.Static].instances == 1, "the instance behind it is tested and hidden: %v", r.stats.tested_kinds[.Static])
+	for handle in next {if !testing.expect_value(t, batch_status(r, handle), .Ready) {return}}
+	for handle in next {batch_publish(r, handle)}
+	testing.expect(t, batch_remove(r, old))
 	// The wall goes: the pyramid of the frame before still hides the field, phase 1 draws it.
 	scene_given(r, nil, nil, {}, {})
 	most: u32

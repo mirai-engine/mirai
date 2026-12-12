@@ -326,7 +326,8 @@ struct My_Frame { float4 params; };
 ## Batches
 
 `engine/render` exposes [instance batches](scene.md#instance-batches) (`batch_set`,
-`batch_reserve`, `batch_remove`, `batches_epoch`, `batch_desc`, `batch_instance`) scoped by
+`batch_stage`, `batch_status`, `batch_publish`, `batch_reserve`,
+`batch_remove`, `batches_epoch`, `batch_desc`, `batch_instance`) scoped by
 `core.World_Id`. Store handles in a `by_world` storage and call `batch_remove` in `release`
 (re-create if `batches_epoch` changes). A batch the GPU fills (`batch_reserve`: room and a box,
 no flags) draws what an `Instances` pass of each view writes into it, nothing without one: the
