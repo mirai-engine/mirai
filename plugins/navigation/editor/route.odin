@@ -45,6 +45,7 @@ route_of :: proc "contextless" (corners:[]ai.Nav_Corner,from:[3]f32) -> editor.R
 route_next :: proc(s:^editor.Session,w:core.World_Ref,body:core.Entity,goal:[3]f32) -> editor.Route {
     n:=core.world_storage_of(w,nav.Navigation)
     if n==nil {return {}}
+    want(s,w)
     if !n.ready {return {state=.Waiting}}
     if n.count==0 {return {}}
     characters,colliders,walks:=core.world_table_of(w,phys.Character),core.world_table_of(w,phys.Collider),core.world_table_of(w,locomotion.Walk)

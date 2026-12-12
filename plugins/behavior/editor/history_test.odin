@@ -13,6 +13,8 @@ import "mirai:std/ai"
 import "mirai:std/base"
 import "mirai:std/serial"
 import behavior "plugins:behavior/runtime"
+import nav "plugins:navigation/runtime"
+import phys "plugins:physics/runtime"
 
 // A guard walks until tick HISTORY_RUN_FROM, when running scores above walking and interrupts it.
 @(private) Guard_Action :: enum u16 {Walk,Run}
@@ -24,6 +26,9 @@ History_Test_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),transforms:core.Table(core.Transform),parents:core.Table(core.Parent),worlds:core.Table(core.World_Transform),
     names:core.Table(core.Name),agents:core.Table(behavior.Mind_Agent),
+    disabled:core.Table(core.Disabled),fars:core.Table(nav.Nav_Far),paths:core.Table(nav.Nav_Path),
+    perceivers:core.Table(behavior.Perceiver),perceptions:core.Table(behavior.Perception),
+    characters:core.Table(phys.Character_State),navigation:nav.Navigation,
     hierarchy:core.Hierarchy,propagation:core.Propagation,jumps:core.Jumps,
     time:core.Time,frame:core.Frame_Time,input:core.Input,world_id:core.World_Id,
 }
@@ -100,6 +105,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test) -> bool {
     f.viewport={orbit=editor.ORBIT_DEFAULT}
     f.gui={layout={left_open=true,right_open=true,library_tab=.Content,bottom_open=true}}
     f.settings=editor.PLAY_HISTORY_DEFAULT
+    f.settings.on=true
     s:=&f.session
     s.app,s.assets_root,s.mode=&f.app,f.root,.Edit
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
@@ -210,4 +216,51 @@ history_reads_a_mind :: proc(t:^testing.T,interval:u64) {
     }
     _,error=history_test_call(f,"behavior.history",`{"entity":"Nobody"}`)
     testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,"Nobody"),"%v",error)
+}
+
+@(test)
+inspection_follows_the_guard_from_a_wall_to_a_pending_route_in_the_far_field :: proc(t:^testing.T) {
+    f:=new(History_Test);defer free(f)
+    defer history_test_close(f)
+    if !history_test_open(t,f) {return}
+    w:=(^History_Test_World)(f.data)
+    e:=w.agents.entities[0]
+    core.add(&w.perceivers,e,{})
+    core.add(&w.perceptions,e,{})
+    core.add(&w.paths,e,{state=.Moving,velocity={2,0,0}})
+    core.add(&w.characters,e,{wall_normal={-1,0,0}})
+    core.settle(&f.info,f.data,nil)
+    inspect_guard :: proc(t:^testing.T,f:^History_Test) -> (out:struct {
+        mind:string,
+        navigation:struct {state:string,far,wall_against_motion:bool},
+        perception:struct {subject:struct {sight:string}},
+    }) {
+        text,error:=history_test_call(f,"behavior.inspect",`{"entity":"Guard","subject":"Guard"}`)
+        if !testing.expectf(t,error.code==0,"%s %s",error.message,error.data) {return}
+        problem:=serial.text_decode(text,&out,context.temp_allocator,skip_unknown=true)
+        testing.expect(t,problem=="",problem)
+        return
+    }
+    w.navigation.count,w.navigation.ready=1,true
+    copy(w.navigation.classes[0].class.name[:],"Human")
+    // The temporary world of a history row goes away before the API writes the response.
+    before:=navigation(editor.edited_world(&f.session),e)
+    w.navigation.classes[0].class.name[0]='X'
+    testing.expect_value(t,base.text_get(before.class[:]),"Human")
+    near:=inspect_guard(t,f)
+    testing.expect(t,near.mind=="guard" && near.navigation.state=="Moving" && near.navigation.wall_against_motion)
+    testing.expect_value(t,near.perception.subject.sight,"Unseeable")
+    core.edit(&w.paths,e).state=.Waiting
+    core.add(&w.fars,e,{})
+    core.add(&w.disabled,e,{})
+    core.settle(&f.info,f.data,nil)
+    testing.expect(t,!core.has(&w.agents,e))
+    far:=inspect_guard(t,f)
+    testing.expect(t,far.mind=="guard" && far.navigation.state=="Waiting" && far.navigation.far && !far.navigation.wall_against_motion)
+    text,error:=history_test_call(f,"behavior.perception",`{"entity":"Guard","subject":"Guard"}`)
+    testing.expectf(t,error.code==0 && strings.contains(text,"Unseeable"),"%s %s",text,error.message)
+    core.disable(&w.perceivers,e)
+    core.settle(&f.info,f.data,nil)
+    _,error=history_test_call(f,"behavior.perception",`{"entity":"Guard"}`)
+    testing.expect_value(t,error.code,api.INVALID_PARAMS)
 }

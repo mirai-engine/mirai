@@ -19,8 +19,8 @@ import nav "plugins:navigation/runtime"
 // gives the agents far from the players their tick. The registry is the same
 // for every world; the state of each agent is plain data in its Mind_Agent and
 // copies with the world, and each world keeps the rows of each mind
-// (Mind_Rows), so that a mind visits only its own agents. A tick that runs
-// again decides nothing. What an action plays (anim.play, anim.look) reaches
+// (Mind_Rows), so that a mind visits only its own agents. A replay runs
+// the same decisions. What an action plays (anim.play, anim.look) reaches
 // the clients through the replicated state of the animation.
 
 MIND_NAME :: 16
@@ -270,8 +270,8 @@ minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think
         rows=w.rows.rows[slot][:]
         total=len(rows)
     }
-    near:=w.settings.think_near if w.settings.ptr!=nil else 0
-    slowest:=core.ticks_of(time,w.settings.think_slowest) if w.settings.ptr!=nil else 0
+    near:=w.settings.ptr.think_near if w.settings.ptr!=nil else 0
+    slowest:=core.ticks_of(time,w.settings.ptr.think_slowest) if w.settings.ptr!=nil else 0
     ctx:=ai.Mind_Context{user=w,tick=time.tick,dt=time.dt,keep=MIND_KEEP,lease=1}
     if w.claims!=nil {ctx.reservations=&w.claims.reservations}
     // The rows after those on are off: of them, the agents far.
@@ -283,7 +283,8 @@ minds_tick :: proc(w:^Mind_World,name:string,acts:^[$A]$P,think:proc(t:^ai.Think
         turn:=mind_turn(w,&agents.values[row],key,time.tick)
         if turn==.Skip {continue}
         e:=core.entity_at(agents,row)
-        agent:=core.edit_at(agents,row)
+        // Every run advances state.ticks, and a stop clears its owner.
+        agent:=core.edit_dirty_at(agents,row)
         if turn==.Stop {
             mind_halt(w,e,agent,acts,&ctx)
             continue
@@ -463,7 +464,6 @@ agent_path :: proc(a:^$T) -> (nav.Nav_Path,bool) {
     return read_row(w.paths,e,far_of(w.fars,e))
 }
 
-@(private)
 behavior_row :: proc "contextless" (table:^core.Table($T,$A),e:core.Entity,include_off:bool) -> int {
     if table==nil {return -1}
     if include_off {return core.raw_row(core.raw(table),e)}
