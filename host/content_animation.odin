@@ -70,11 +70,20 @@ content_animation_entry_pending :: proc "contextless" (c:^Content,entry:^Content
 content_animation_wait :: proc(app:^App,id:base.Asset_Id) -> ^Content_Animation {
     content:=content_animation(app,id)
     if content!=nil || !content_animation_pending(app,id) {return content}
-    entry:=&app.content.animations[app.content.index[id].index]
-    if entry.load==nil {return nil}
+    content_animation_join(app,id)
+    return content_animation(app,id)
+}
+
+@(private)
+content_animation_join :: proc(app:^App,id:base.Asset_Id) {
+    c:=app.content
+    if c==nil {return}
+    ref,known:=c.index[id]
+    if !known || ref.kind!=.Animation {return}
+    entry:=&c.animations[ref.index]
+    if entry.load==nil {return}
     jobs.wait(&app.jobs,jobs.OWNER,&entry.load.counter)
     content_animation_finish(app,entry,job=true)
-    return content_animation(app,id)
 }
 
 // Starts the first load of each .anim that ids name, directly or through the assets they depend
@@ -101,14 +110,11 @@ content_animations_start :: proc(app:^App,ids:[]base.Asset_Id,out:^[dynamic]base
     }
 }
 
-// Whether the first load of one of ids still compresses (content_animation_pending). With wait,
-// it waits for them and takes them, between frames, for a world that must not start without
-// them; false then.
+// A world starting between frames also takes recompressions of its libraries: its character
+// may already name new clips. A running world can keep using the old generation until adoption.
 content_animations_pending :: proc(app:^App,ids:[]base.Asset_Id,wait:=false) -> bool {
     for id in ids {
-        if !content_animation_pending(app,id) {continue}
-        if !wait {return true}
-        _=content_animation_wait(app,id)
+        if wait {content_animation_join(app,id)} else if content_animation_pending(app,id) {return true}
     }
     return false
 }

@@ -310,11 +310,12 @@ id (never reused; input buffers freeable on return):
   ([storage](../../mirai-std/references/anim-storage.md)) and cached under
   `App_Desc.animation_cache` (`project.ANIMATION_CACHE`), keyed by `.anim`, skeletons,
   `asset.VERSION`, `asset.ANIMATION_VERSION`, `anim.COMPRESS_VERSION` and config.
-- With >= 2 workers, compression runs in a job and adopts only at `app_frame_begin`
-  (`app_content_adopt`; pending first load returns `nil` + `content_animation_pending` without a
-  problem; `content_animation_wait` blocks when needed). `content_animations_start`/
-  `content_animations_pending` preload data-referenced `.anim` dependencies before scene load/
-  Play ([scene](../../mirai-gameplay/references/libraries.md#scene),
+- With >= 2 workers, compression runs in a job. A running world adopts at `app_frame_begin`
+  (`app_content_adopt`). During a reload the old generation stays playable. A pending first load
+  returns `nil` + `content_animation_pending` and `content_animation_wait` can wait for it between
+  frames. `content_animations_start` preloads data-referenced `.anim` dependencies. Before Play
+  or a blocking scene load, `content_animations_pending` with `wait=true` takes those dependencies
+  including recompressions ([scene](../../mirai-gameplay/references/libraries.md#scene),
   [play](../../mirai-editor/references/editor.md#play)); code-only ids load lazily and are not
   cooked.
 - **Retargets (`host/content_retarget.odin`):** `content_animation_retarget(app,id,skeleton)` is

@@ -964,8 +964,8 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
 }
 
 // The .anim the edited world can play, directly or through its prefabs and other assets, start
-// their first load; with wait, Play waits for them so that no entity of its world holds a rest
-// pose while its .anim compresses (once per input: later ones come from the project cache).
+// their first load. Play waits for these libraries, including edits still being compressed,
+// before the first tick can use their clips.
 play_animations_load :: proc(s:^Session,wait:bool) {
     ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
     host.world_asset_ids(edited_world(s),&ids)

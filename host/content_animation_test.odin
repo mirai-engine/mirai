@@ -60,7 +60,7 @@ animation_fixture_destroy :: proc(f:^Animation_Fixture) {
 
 // Two clips of a hip that turns and a leg that swings, at `speed`.
 @(private="file")
-animation_fixture_write :: proc(t:^testing.T,f:^Animation_Fixture,speed:f32) -> bool {
+animation_fixture_write :: proc(t:^testing.T,f:^Animation_Fixture,speed:f32,id:=ANIMATION_ID,name:="walk.anim") -> bool {
     COUNT :: 61
     hips,leg:[COUNT]anim.Keyframe
     for k in 0..<COUNT {
@@ -70,8 +70,8 @@ animation_fixture_write :: proc(t:^testing.T,f:^Animation_Fixture,speed:f32) -> 
     }
     tracks:=[2]asset.Animation_Track_Desc{{target="hips",property=.Rotation,keys=hips[:]},{target="hips/leg",property=.Position,keys=leg[:]}}
     clips:=[2]asset.Animation_Clip_Desc{{name="walk",tracks=tracks[:],skeleton=SKELETON_ID},{name="run",tracks=tracks[:1],skeleton=SKELETON_ID}}
-    path:=fmt.tprintf("%s/assets/walk.anim",f.root)
-    return testing.expect_value(t,asset.animation_save(path,&f.types,{id=ANIMATION_ID,clips=clips[:]}),asset.Error.None)
+    path:=fmt.tprintf("%s/assets/%s",f.root,name)
+    return testing.expect_value(t,asset.animation_save(path,&f.types,{id=id,clips=clips[:]}),asset.Error.None)
 }
 
 @(private="file")
@@ -203,6 +203,30 @@ an_animation_compresses_in_a_job_and_keeps_what_it_had_until_it_ends :: proc(t:^
     allocations:=f.tracking.total_allocation_count
     for _ in 0..<8 {testing.expect(t,content_animation(app,ANIMATION_ID)==reloaded)}
     testing.expect_value(t,f.tracking.total_allocation_count,allocations)
+}
+
+@(test)
+starting_a_world_takes_its_recompressed_clips_and_leaves_other_jobs_for_the_next_frame :: proc(t:^testing.T) {
+    f:Animation_Fixture
+    if !animation_fixture(t,&f,"animation-play",threads=2) {return}
+    defer animation_fixture_destroy(&f)
+    app:=&f.app
+    OTHER :: base.Asset_Id{0xa1,2}
+    if !animation_fixture_write(t,&f,1,OTHER,"other.anim") || !testing.expect(t,assets_refresh(&f.assets,{"other.anim"})) {return}
+    content:=content_animation_wait(app,ANIMATION_ID)
+    if !testing.expect(t,content!=nil) {return}
+    before:=animation_samples(content)
+    generation:=content.generation
+    if !animation_fixture_write(t,&f,2) || !testing.expect(t,assets_refresh(&f.assets,{"walk.anim"})) {return}
+    content_refresh(app)
+    testing.expect(t,content_animation(app,ANIMATION_ID)==content && content.generation==generation)
+    if !testing.expect(t,content_animation(app,OTHER)==nil && content_animation_pending(app,OTHER)) {return}
+    ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
+    content_animations_start(app,{ANIMATION_ID},&ids)
+    testing.expect_value(t,len(ids),1)
+    testing.expect(t,!content_animations_pending(app,ids[:],wait=true))
+    testing.expect(t,content.generation!=generation && animation_samples(content)[3]!=before[3])
+    testing.expect(t,content_animation_pending(app,OTHER))
 }
 
 @(private)
