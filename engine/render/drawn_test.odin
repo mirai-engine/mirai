@@ -148,3 +148,38 @@ a_generated_drawing_moves_with_its_owner_but_never_from_another_piece :: proc(t:
     for _ in 0..<32 {testing.expect_value(t,sync_frame(f),0)}
     testing.expect_value(t,tracking.total_allocation_count,allocations)
 }
+
+@(test)
+a_deformer_can_supply_detailed_geometry_without_replacing_the_picked_mesh :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    poses:Posed_Meshes
+    defer posed_free(&poses)
+    w,r:=&f.world,&f.renderer
+    e:=core.create(&w.entities)
+    core.add(&w.worlds,e,core.World_Transform{mm.TRANSFORM_IDENTITY,mm.TRANSFORM_IDENTITY})
+    core.add(&w.generated,e,Generated_Mesh{
+        renderer=MESH_RENDERER_DEFAULT,values=MATERIAL_VALUES_DEFAULT,origin={4,0,0},
+    })
+    base_mesh,detail:=f.assets.shapes[.Cube].handle,f.assets.shapes[.Sphere].handle
+    pose,made:=deformable_create(r,detail)
+    if !testing.expect(t,made) {return}
+    defer pose_remove(r,pose)
+    testing.expect(t,deformable_update(r,pose,{-1,-2,-1},{1,2,1}))
+    for replace in ([3]bool{false,true,false}) {
+        testing.expect(t,posed_set(&poses,e,{pose=pose,source=detail,replace_source=replace}))
+        sync_frame(f,posed=&poses)
+        mesh,placed,ok:=gpu.scene_instance_placed(r,0)
+        testing.expect(t,ok && placed[0,3]==4)
+        testing.expect_value(t,mesh,replace?detail:base_mesh)
+        testing.expect_value(t,gpu.scene_instance_pose(r,0),replace?pose:0)
+        shown,_:=mesh_of(&w.meshes,&w.generated,e)
+        testing.expect_value(t,shown.shape,.Cube)
+        if replace {
+            core.edit(&w.worlds,e).transform.position.y=1
+            sync_frame(f,posed=&poses)
+            testing.expect_value(t,r.scene.tlas_items[0].min.y,f32(-1))
+        }
+    }
+}

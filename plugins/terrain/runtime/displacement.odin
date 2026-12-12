@@ -58,6 +58,7 @@ Displaced :: struct {
     rest:render.Mesh_Handle,
     copy:render.Pose_Handle,
     rest_min,rest_max:[3]f32,
+    placement:Displace_Placement,
     params:Gpu_Displace, // what its vertices were last written with
     made:u64,            // of the vertex buffer they were written in
     settle:bool,         // written in the frame before: once more, so its motion stops
@@ -91,7 +92,7 @@ Gpu_Displace :: struct {
 @(storage,host,free="terrain_displacement_free")
 Terrain_Displacement :: struct {
     displaced:[DISPLACED_CAPACITY]Displaced,
-    world:[DISPLACED_CAPACITY]matrix[4,4]f32, // of each chunk written this frame
+    candidates:[2*DISPLACED_CAPACITY]Displace_Candidate,
     jobs:[DISPLACED_CAPACITY]Gpu_Displace,     // of this frame; rest holds the row of displaced until the pass is recorded
     job_count:int,
     frame:u64,
@@ -115,14 +116,15 @@ terrain_displacement_free :: proc(d:^Terrain_Displacement) {
 // Its entity draws its own mesh again, and its meshes go.
 @(private)
 displaced_release :: proc(assets:^host.Assets,renderer:^render.Renderer,poses:^render.Posed_Meshes,entry:^Displaced) {
-    render.posed_release_deform(poses,renderer,entry.entity,entry.copy)
-    entry.copy=0
-    displaced_unbuild(assets,renderer,entry)
+    displaced_unbuild(assets,renderer,poses,entry)
     entry^={}
 }
 
 @(private)
-displaced_unbuild :: proc(assets:^host.Assets,renderer:^render.Renderer,entry:^Displaced) {
+displaced_unbuild :: proc(
+    assets:^host.Assets,renderer:^render.Renderer,poses:^render.Posed_Meshes,entry:^Displaced,
+) {
+    render.posed_drop(poses,entry.entity)
     if entry.copy!=0 {render.pose_remove(renderer,entry.copy)}
     if entry.mesh!={} {host.assets_mesh_release(assets,entry.mesh)}
     if entry.control!={} {host.assets_texture_release(assets,entry.control)}
@@ -148,12 +150,23 @@ displaced_detail :: proc "contextless" (finest:u8,near,distance:f32) -> u8 {
 }
 
 @(private)
-Displace_Candidate :: struct {entity,owner:core.Entity,coord:[3]i32,source:base.Asset_Id,distance:f32}
+Displace_Placement :: struct {anchor:mm.Vec3,world:mm.Mat4}
+
+@(private)
+Displace_Candidate :: struct {
+    entity,owner:core.Entity,
+    coord:[3]i32,
+    source:base.Asset_Id,
+    distance:f32,
+    placement:Displace_Placement,
+}
 
 @(step="render",loops="game editor",before="render_sync")
 terrain_displace :: proc(
     d:^Terrain_Displacement,data:core.Ref(Terrain_Data),settings:Terrain_Settings,terrains:^core.Table(Terrain,.Read),chunks:^core.Table(Terrain_Chunk,.Read),
     meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),
+    locals:^core.Table(core.Transform,.Read),cameras:^core.Table(render.Camera,.Read),
+    draws:core.Ref(render.Draw_Transforms),
     offsets:^core.Table(render.Draw_Offset,.Read),assets:^host.Assets,renderer:^render.Renderer,allocator:runtime.Allocator,frame:core.Frame_Time,view:core.View,poses:^render.Posed_Meshes,
 ) {
     if renderer==nil || assets==nil {return}
@@ -168,7 +181,10 @@ terrain_displace :: proc(
     anchor:=linalg.round(view.position/step)*step
     reach:=distance
     // The chunks within the distance, nearest first.
-    candidates:=make([dynamic]Displace_Candidate,context.temp_allocator)
+    // Keep one more than can be drawn: it sets the distance where relief fades out.
+    nearer :: proc(a,b:Displace_Candidate) -> bool {return a.distance<b.distance}
+    room:=d.candidates[:]
+    candidates:=room[:0]
     if d.pipeline!=0 {
         for row in 0..<core.count(chunks) {
             chunk:=core.at(chunks,row)
@@ -180,20 +196,31 @@ terrain_displace :: proc(
             if entry==nil || source_displacement(&entry.source)<=0 {continue}
             world,placed:=core.get(worlds,e)
             if !placed {continue}
-            near:=chunk_view_distance(&entry.source,chunk.coord,mm.transform_matrix(world.transform),anchor)
+            origin:mm.Vec3
+            _,shown:=render.mesh_of(meshes,generated,e,origin=&origin)
+            if !shown {continue}
+            eye,m:=render.instance_place(world,frame,offsets,parents,worlds,locals,cameras,e,
+                draws,origin)
+            near:=chunk_view_distance(&entry.source,chunk.coord,m,anchor-eye)
             if near>distance+step {continue}
-            append(&candidates,Displace_Candidate{e,chunk.owner,chunk.coord,marker.source,near})
+            if len(candidates)==len(room) {
+                slice.sort_by(candidates,nearer)
+                candidates=candidates[:DISPLACED_CAPACITY+1]
+            }
+            room[len(candidates)]={e,chunk.owner,chunk.coord,marker.source,near,{eye,m}}
+            candidates=room[:len(candidates)+1]
         }
-        slice.sort_by(candidates[:],proc(a,b:Displace_Candidate) -> bool {return a.distance<b.distance})
+        slice.sort_by(candidates,nearer)
         if len(candidates)>DISPLACED_CAPACITY {reach=candidates[DISPLACED_CAPACITY].distance}
     }
     kept:=candidates[:min(len(candidates),DISPLACED_CAPACITY)]
-    for candidate in kept {
-        if item:=displaced_find(d,candidate.owner,candidate.coord);item!=nil && item.entity==candidate.entity {item.seen=d.frame}
+    for &candidate in kept {
+        if item:=displaced_find(d,candidate.owner,candidate.coord);item!=nil &&
+           item.entity==candidate.entity && item.source==candidate.source {item.seen=d.frame}
     }
     for &item in d.displaced {if item.entity!=core.NONE && item.seen!=d.frame {displaced_release(assets,renderer,poses,&item)}}
     finest:=u8(clamp(settings.displacement_detail,1,4))
-    for candidate in kept {
+    for &candidate in kept {
         item:=displaced_find(d,candidate.owner,candidate.coord)
         if item==nil {
             for &free in d.displaced {if free.entity==core.NONE {item=&free;break}}
@@ -202,6 +229,10 @@ terrain_displace :: proc(
         }
         item.source,item.distance,item.seen=candidate.source,candidate.distance,d.frame
         item.detail=displaced_detail(finest,candidate.distance,distance)
+        if item.placement!=candidate.placement {
+            item.placement=candidate.placement
+            item.params={}
+        }
     }
     // Each side joins another displaced chunk of its terrain at the coarser of their details, or keeps the samples.
     for &item in d.displaced {
@@ -221,7 +252,7 @@ terrain_displace :: proc(
         if item.mesh!={} && item.change==entry.versions[index] && item.built==item.detail && item.fine==item.want {continue}
         if builds>=DISPLACED_BUILDS {continue}
         builds+=1
-        displaced_unbuild(assets,renderer,&item)
+        displaced_unbuild(assets,renderer,poses,&item)
         item.params={}
         item.rest,item.made,item.settle=0,0,false
         if !chunk_detail_build(&entry.source,item.coord,{},item.detail,item.want,&d.building) || !chunk_render_prepare(&d.building,host.assets_limits(assets)) {continue}
@@ -249,38 +280,42 @@ terrain_displace :: proc(
     for &item,at in d.displaced {
         if item.entity==core.NONE {continue}
         e:=item.entity
-        world,placed:=core.get(worlds,e)
         entry:=data_find(data.ptr,item.source)
         rest:=host.assets_mesh(assets,item.mesh)
         // One not shown draws the mesh of its entity.
-        if !item.shown || !(core.has(meshes,e) || core.has(generated,e)) || !placed || entry==nil || rest==nil || rest.handle==host.ASSETS_MESH_NONE || render.is_hidden(hidden,parents,e) {
+        if !item.shown || entry==nil || rest==nil || rest.handle==host.ASSETS_MESH_NONE || render.is_hidden(hidden,parents,e) {
             render.posed_drop(poses,e)
             continue
         }
         if item.copy==0 || item.rest!=rest.handle {
             if item.copy!=0 {
-                render.posed_release_deform(poses,renderer,e,item.copy)
+                render.posed_drop(poses,e)
+                render.pose_remove(renderer,item.copy)
                 item.copy=0
             }
             low,high,known:=render.mesh_bounds(renderer,rest.handle)
             if !known {continue}
-            copy,created:=render.posed_acquire_deform(poses,renderer,e,rest.handle)
+            copy,created:=render.deformable_create(renderer,rest.handle)
             if !created {continue}
             item.params={}
             item.rest,item.copy,item.rest_min,item.rest_max,item.made=rest.handle,copy,low,high,0
         }
         params:=displace_params(assets,&entry.source,&item,finest,anchor,reach)
         if params!=item.params || made!=item.made || item.settle {
-            lift:=source_displacement(&entry.source)/max(abs(world.scale.y),1e-6)
+            m:=item.placement.world
+            stretch:=linalg.length(mm.Vec3{m[0,1],m[1,1],m[2,1]})
+            lift:=source_displacement(&entry.source)/max(stretch,1e-6)
             if render.deformable_update(renderer,item.copy,item.rest_min-lift,item.rest_max+lift) {
                 item.settle=params!=item.params || made!=item.made
                 item.params=params
                 item.made=made
                 params.rest=u32(at)
                 d.jobs[d.job_count]=params
-                d.world[d.job_count]=render.instance_matrix(world,frame,offsets,parents,worlds,e)
                 d.job_count+=1
-            }
+            } else {render.posed_drop(poses,e);continue}
+        }
+        if !render.posed_set(poses,e,{pose=item.copy,source=item.rest,replace_source=true}) {
+            render.posed_drop(poses,e)
         }
     }
     if d.job_count>0 {render.frame_pass(renderer,.Geometry,terrain_displace_record,d)}
@@ -343,12 +378,12 @@ terrain_displace_record :: proc(pass:^render.Pass,user:rawptr) {
     d:=cast(^Terrain_Displacement)user
     if !render.pass_vertices_begin(pass,"terrain displace") {return}
     bound:=false
-    for &job,i in d.jobs[:d.job_count] {
+    for &job in d.jobs[:d.job_count] {
         item:=&d.displaced[job.rest]
         written,rest,count,mesh,known:=render.pass_deformable(pass,item.copy)
         if !known {continue}
         if !bound {render.pass_pipeline(pass,d.pipeline);bound=true}
-        world:=render.origin_matrix(d.world[i],pass.origin)
+        world:=render.origin_matrix(item.placement.world,pass.origin-item.placement.anchor)
         for row in 0..<3 {job.rows[row]={world[row,0],world[row,1],world[row,2],world[row,3]}}
         steps:=pass.origin/render.ORIGIN_STEP
         job.origin={i32(steps.x),i32(steps.y),i32(steps.z),0}
