@@ -158,10 +158,16 @@ work_wait :: proc(data:^Terrain_Data,source:^Source) {
     }
 }
 
-// Whether a slot holds a job or a result over source, nil for any.
+// Whether a slot holds a job or a result over source, nil for any. reading:
+// only what still reads it.
 @(private)
-work_busy :: proc(data:^Terrain_Data,source:^Source) -> bool {
-    for slot in data.work {if slot.kind!=.None && (source==nil || slot.source==source || slot.join.ground==source || edges_read(&slot.join,source)) {return true}}
+work_busy :: proc(data:^Terrain_Data,source:^Source,reading:=false) -> bool {
+    for slot in data.work {
+        if slot.kind==.None || !(source==nil || slot.source==source || slot.join.ground==source || edges_read(&slot.join,source)) {continue}
+        // The ground a job read waits in its slot for the call that takes it, and reads nothing by then.
+        if reading && slot.kind==.Ground && !jobs.pending(&slot.counter) {continue}
+        return true
+    }
     return false
 }
 

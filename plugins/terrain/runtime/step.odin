@@ -550,10 +550,9 @@ pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:
         for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
             i:=grid_page_id(g,{px,py,pz})
             if !grid_absent(g,i) || work_reading(data,&entry.source,grid,i) {continue}
-            if int(data.samples)+PAGE_VALUES>int(data.settings.samples) {
+            if !pages_room(data,PAGE_VALUES) {
                 if ahead {return false}
-                name:[base.ASSET_ID_TEXT]u8
-                core.report(problems,e,"terrain.budget","the pages of terrain source %s near its viewers need more samples than the %d of Terrain_Settings.samples; raise it, or lower Terrain_Settings.resident_distance",host.assets_name(a,entry.id,&name),data.settings.samples)
+                budget_report(data,entry,problems,e,a)
                 return false
             }
             slot:=ahead?work_slot_ahead(data):work_slot(data,false,false)
@@ -563,6 +562,21 @@ pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:
     }
     _=start(data,entry,&s.field,.Field,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.weights,.Weights,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.holes,.Holes,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.paint,.Paint,low,high,phase,problems,e,a,&settled,ahead)
     return
+}
+
+// Whether the budget of samples holds these more, with the pages the jobs are reading.
+@(private)
+pages_room :: proc "contextless" (data:^Terrain_Data,samples:int) -> bool {
+    reading:=0
+    for slot in data.work {if slot.kind==.Page {reading+=PAGE_VALUES}}
+    return int(data.samples)+reading+samples<=int(data.settings.samples)
+}
+
+// The pages a terrain wants in memory do not fit in the samples of Terrain_Settings.
+@(private)
+budget_report :: proc(data:^Terrain_Data,entry:^Data_Source,problems:^core.Problems,e:core.Entity,a:^host.Assets) {
+    name:[base.ASSET_ID_TEXT]u8
+    core.report(problems,e,"terrain.budget","the pages of terrain source %s near its viewers need more samples than the %d of Terrain_Settings.samples; raise it, or lower Terrain_Settings.resident_distance",host.assets_name(a,entry.id,&name),data.settings.samples)
 }
 
 // What the pages a region of a source holds depend on: a page job taken, a
@@ -580,7 +594,8 @@ pages_stamp :: proc "contextless" (data:^Terrain_Data,entry:^Data_Source) -> u64
 
 // Whether the pages of a region of samples are in memory: if not, a build
 // that can wait starts reading them in jobs, and one that cannot reads them
-// now. settled: as pages_start, of one that waits.
+// now, within the budget of samples: past it its terrain says so and it
+// waits too. settled: as pages_start, of one that waits.
 @(private)
 pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int,urgent:bool,phase:core.Phase,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> (ready:bool,settled:bool) {
     s:=&entry.source
@@ -588,6 +603,10 @@ pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
     if !urgent {
         settled=pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident.assets)
         return
+    }
+    if !pages_room(data,source_region_cost(s,low,high)) {
+        budget_report(data,entry,problems,source_owner(terrains,entry.id),resident.assets)
+        return false,false
     }
     before:=source_cost(s)
     read:=source_region_read(s,low,high,entry)
@@ -787,14 +806,15 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         if source==nil {source=&each}
         leave||=each.leave
     }
-    if source==nil || !leave || !source_paged(s) || work_busy(data,s) {return}
+    if source==nil || !leave || !source_paged(s) || work_busy(data,s,true) {return}
     for &each in resident.sources {if each.id==entry.id {each.leave=false}}
     for &each in resident.sources {
         if each.id!=entry.id {continue}
         chunks:=each.quad.first[1]
         for chunk,index in each.chunks {
             switch {
-            case index<chunks: if chunk.resident || chunk.working {chunk_pages_mark(s,index)}
+            // And those of a chunk whose ground is read ahead of its turn.
+            case index<chunks: if chunk.resident || chunk.working || index<len(each.grounds) && each.grounds[index].seen==resident.covered && .Reads in each.grounds[index].marks {chunk_pages_mark(s,index)}
             // A node of a Volume keeps its blocks only while it is building or
             // holds the active paging turn; other waiting roots release theirs.
             case s.kind==.Volume: if chunk.working || each.node_paging==index+1 {

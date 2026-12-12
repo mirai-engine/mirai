@@ -17,18 +17,21 @@ import "mirai:std/jobs"
 cover_height :: proc "contextless" (x,z:int) -> f32 {return math.sin(f32(x)*0.37)*2+math.cos(f32(z)*0.23)*3+f32((x*7+z*13)%5)*0.1}
 
 @(private="file")
-cover_source :: proc(t:^testing.T,root:string,samples,cells:int,id:base.Asset_Id,height:proc "contextless" (x,z:int) -> f32) {
+cover_source :: proc(t:^testing.T,root:string,samples,cells:int,id:base.Asset_Id,height:proc "contextless" (x,z:int) -> f32,name:="source") {
     source:Source;testing.expect(t,source_make(&source,.Heightfield,{samples,1,samples},1,cells));defer source_destroy(&source)
     for z in 0..<samples {for x in 0..<samples {testing.expect(t,source_set(&source,{x,0,z},height(x,z)))}}
     source.revision=1
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&types),asset.Error.None)
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/%s.terrain",root,name),id,&types),asset.Error.None)
 }
 
 @(private="file")
-cover_owner :: proc(w:^Terrain_Test_World,id:base.Asset_Id) -> core.Entity {
+cover_owner :: proc(w:^Terrain_Test_World,id:base.Asset_Id,at:=[3]f32{}) -> core.Entity {
     owner:=core.create(&w.entities)
-    core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
+    placed:=core.TRANSFORM_IDENTITY
+    placed.position=at
+    core.add(&w.transforms,owner,placed)
+    core.add(&w.worlds,owner,core.World_Transform{transform={position=at,rotation=placed.rotation,scale=placed.scale}})
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
     test_world_settle(&w.w)
     return owner
@@ -414,9 +417,11 @@ cover_looks :: proc() -> [4]Cover_Look {
 // What a Heightfield collides with in a tick is the same whoever looks at it
 // and however the frames fall between the ticks: the camera of the player, one
 // far from every body, a free one that darts about in frames of three ticks,
-// or none. The state of the simulation, what each node collides with, where
-// rays end, the handles of what collides and of what is made after it are the
-// same in every tick; and every body stands on every sample under it.
+// or none. What each node collides with, where rays end and what touches each
+// body are the same in every tick, and every body stands on every sample
+// under it. So are the whole state of the simulation, which holds the handle
+// of every collider, the handles of what collides and of what is made after
+// it.
 @(test)
 what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its_frames_fall :: proc(t:^testing.T) {
     cases:=[4]Cover_Case{
@@ -434,7 +439,7 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
         cover_source(t,root,c.samples,c.cells,id,cover_height)
         side:=f32(c.samples-1)
         for path in paths {
-            Run :: [128][2]u64
+            Run :: [128][3]u64
             runs:[len(looks)]Run
             for look,r in looks {
                 assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
@@ -477,8 +482,12 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                         testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-cover_height(x,z))<0.02,
                             "%s, %s, %s, tick %d: body %d over sample (%d, %d) at %v stands on %v (depth %d)",c.name,path.name,look.name,tick,b,x,z,cover_height(x,z),hit.point.y,ok?piece_depth(&w,hit):-1)
                     }
-                    // What collides, and the simulation over it.
-                    h:=phys.state_hash({&w.state})
+                    // What collides, and what it touches.
+                    h:=u64(path.bodies)
+                    for b in 0..<path.bodies {
+                        info,_:=phys.body_info({&w.state},phys.body_of({&w.state},bodies[b]))
+                        h=base.hash_mix(base.hash_mix(h,u64(info.contacts)),u64(transmute(u32)f32(info.pose.position.y)))
+                    }
                     for j in 0..<9 {for i in 0..<9 {
                         at:=[3]f32{(f32(i)/8-0.5)*side*0.98,900,(f32(j)/8-0.5)*side*0.98}
                         hit,ok:=phys.raycast({&w.state},at,{0,-1,0},2000)
@@ -486,13 +495,14 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                     }}
                     for ground in w.grounds.values[:core.count(&w.grounds)] {h=base.hash_mix(base.hash_mix(h,u64(ground.node)),u64(ground.revision)<<1|u64(ground.exact))}
                     runs[r][tick][0]=h
+                    runs[r][tick][1]=phys.state_hash({&w.state})
                     // The handles of what collides, and of what is made after it.
                     ids:=u64(core.count(&w.grounds))
                     for row in 0..<core.count(&w.grounds) {ids=base.hash_mix(ids,u64(w.grounds.entities[row]))}
                     made:=core.create(&w.entities)
                     ids=base.hash_mix(ids,u64(made))
                     core.destroy(&w.entities,made)
-                    runs[r][tick][1]=ids
+                    runs[r][tick][2]=ids
                     // The end of a frame: the view and what streams around it are read again.
                     if (tick+1)%look.every==0 {
                         view.position=look.at(tick,first,side)
@@ -511,9 +521,145 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
                     if !testing.expectf(t,runs[r+1][tick][0]==runs[0][tick][0],"%s, %s: tick %d collides with other ground when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
                 }
                 for tick in 0..<path.ticks {
-                    if !testing.expectf(t,runs[r+1][tick][1]==runs[0][tick][1],"%s, %s: tick %d gives other handles when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
+                    if !testing.expectf(t,runs[r+1][tick][1]==runs[0][tick][1],"%s, %s: tick %d leaves another simulation when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
+                }
+                for tick in 0..<path.ticks {
+                    if !testing.expectf(t,runs[r+1][tick][2]==runs[0][tick][2],"%s, %s: tick %d gives other handles when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
                 }
             }
         }
     }
 }
+
+// Eight Heightfields read by pages, side by side, and ten bodies that cross
+// them, two of them seats of the simulation, within a budget of samples that
+// does not hold every page: more chunks than there are jobs for the ground
+// need every sample in the first tick, and from then on each tick takes those
+// under the bodies and, in its turn, the nearest of the rest of all eight.
+// Every body stands on every sample in every tick; nothing a job read ahead
+// is let go unread; the samples in memory stay within the budget; the call
+// reads pages itself only for the ground the simulation stands on; and what
+// collides is the same with three workers and a camera that follows as with
+// none of either, in frames of three ticks.
+@(test)
+many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground :: proc(t:^testing.T) {
+    SIDE :: 256
+    TICKS :: 120
+    BODIES :: 10
+    root:=base.test_folder(t,"terrain-turn")
+    ids:[8]base.Asset_Id
+    for &id,k in ids {
+        id={361,u64(362+k)}
+        cover_source(t,root,SIDE+1,32,id,cover_height,fmt.tprintf("source%d",k))
+    }
+    place :: proc "contextless" (k:int) -> [3]f32 {return {(f32(k%4)-1.5)*SIDE,0,(f32(k/4)-0.5)*SIDE}}
+    // Each body goes its own way over the eight, about 20 m/s; the odd ones, which are no seats, jump
+    // to another terrain halfway.
+    at :: proc "contextless" (tick,body:int) -> [3]f32 {
+        h:=base.hash_mix(u64(body),0x51ed)
+        from:=[2]f32{(f32(h&0xff)/255-0.5)*3.6*SIDE,(f32(h>>8&0xff)/255-0.5)*1.6*SIDE}
+        if body%2==1 && tick>=TICKS/2 {from={-from.x,-from.y}}
+        turn:=f32(h>>16&0xff)/255*6.2831853
+        return {from.x+math.cos(turn)*f32(tick)/3,1,from.y+math.sin(turn)*f32(tick)/3}
+    }
+    // The height of the terrain under a point of the world, and the sample it is over.
+    under :: proc "contextless" (p:[3]f32) -> (height:f32,spot:[3]f32,ok:bool) {
+        for k in 0..<8 {
+            local:=p-place(k)+{SIDE/2,0,SIDE/2}
+            x,z:=int(math.round(local.x)),int(math.round(local.z))
+            if x<1 || z<1 || x>SIDE-1 || z>SIDE-1 {continue}
+            return cover_height(x,z),{f32(x),0,f32(z)}+place(k)-{SIDE/2,0,SIDE/2},true
+        }
+        return
+    }
+    settings:=Terrain_Settings{resident_distance=70,samples=CONTENTION_SAMPLES}
+    Run :: [TICKS]u64
+    runs:[2]Run
+    for r in 0..<2 {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=2048}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if r==0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()}))}
+        defer if r==0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data,nil)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        w.settings={bodies=64,shapes=1024,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=1024}
+        for id,k in ids {cover_owner(&w,id,place(k))}
+        bodies:[BODIES]core.Entity
+        for &body,b in bodies {body=cover_body(&w,at(0,b))}
+        test_world_settle(&w.w)
+        view:=core.VIEW_DEFAULT
+        view.size=r==0?{64,64}:{}
+        every:=r==0?1:3
+        exact_before,pages_before:=0,u64(0)
+        urgent_most:=0
+        for tick in 0..<TICKS {
+            for body,b in bodies {
+                p:=at(tick,b)
+                if height,_,over:=under(p);over {p.y+=height}
+                phys.move_kinematic(&w.requests,body,p)
+                core.edit(&w.worlds,body).transform.position=p
+                if b%2==0 && b<4 {w.simulation.items[b/2]={p,p,0}}
+            }
+            w.simulation.count=2
+            test_world_settle(&w.w)
+            if tick%every==0 {app.stats.frames+=1}
+            terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,settings)
+            h:=u64(0)
+            for b in 0..<BODIES {
+                height,spot,over:=under(at(tick,b))
+                if !over {continue}
+                hit,ok:=phys.raycast({&w.state},spot+{0,900,0},{0,-1,0},2000)
+                testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-height)<0.02,"run %d, tick %d: body %d at %v stands on %v (depth %d), its samples say %v",r,tick,b,spot,hit.point.y,ok?piece_depth(&w,hit):-1,height)
+                h=base.hash_mix(h,ok?u64(transmute(u32)hit.point.y)<<8|u64(piece_depth(&w,hit)+1):0)
+            }
+            for j in 0..<8 {for i in 0..<16 {
+                hit,ok:=phys.raycast({&w.state},{(f32(i)/15-0.5)*3.9*SIDE,900,(f32(j)/7-0.5)*1.9*SIDE},{0,-1,0},2000)
+                h=base.hash_mix(h,ok?u64(transmute(u32)hit.point.y)<<8|u64(piece_depth(&w,hit)+1):0)
+            }}
+            // What collides, by terrain and node: the rows of the World go in the order their entities took.
+            exact,urgent:=0,0
+            for &source in resident.sources {
+                for ground,i in source.grounds {
+                    if ground.entity==core.NONE {continue}
+                    h=base.hash_mix(base.hash_mix(h,u64(source.id[1])<<32|u64(i)),u64(ground.revision)<<1|u64(ground.exact))
+                    if ground.exact {exact+=1}
+                }
+            }
+            runs[r][tick]=h
+            pages:=resident.stats.fixed.pages
+            // Of the chunks that took every sample in this tick, all but the one of the turn are under the simulation.
+            urgent=max(exact-exact_before-(tick%GROUND_TURN==0?1:0),0)
+            // Where nothing shows, no piece is built in the call that wants it: jobs read every page of the ground.
+            if r==1 {testing.expectf(t,pages==pages_before,"tick %d: the call read %d regions of pages itself, with %d chunks under the simulation",tick,pages-pages_before,urgent)}
+            exact_before,pages_before=exact,pages
+            urgent_most=max(urgent_most,urgent)
+            testing.expectf(t,w.data.samples<=settings.samples,"run %d, tick %d: %d samples in memory of the %d of Terrain_Settings.samples",r,tick,w.data.samples,settings.samples)
+            read,taken:=resident.stats.grounds.count,resident.stats.fixed.exact
+            if !testing.expectf(t,read==taken,"run %d, tick %d: of %d readings of the ground the jobs made, %d went to what collides",r,tick,read,taken) {break}
+            if (tick+1)%every==0 {
+                view.position=at(tick,0)+{0,3,0}
+                w.streaming.count=0
+                if r==0 {
+                    w.streaming.items[0]={view.position,view.position,0}
+                    w.streaming.items[1],w.streaming.items[2]=w.simulation.items[0],w.simulation.items[1]
+                    w.streaming.count=3
+                }
+                w.streaming.revision+=1
+                test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,time=core.Time{playing=true,dt=1.0/60,tick=u64(tick)},frame=core.Frame_Time{phase=.Frame,dt=f32(every)/60},view=view)
+                test_world_settle(&w.w)
+            }
+        }
+        testing.expectf(t,urgent_most>GROUND_SLOTS,"run %d: at most %d chunks under the simulation took every sample in a tick, and %d jobs read the ground",r,urgent_most,GROUND_SLOTS)
+        for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"run %d: %s",r,core.problem_text(&problem))}
+    }
+    for tick in 0..<TICKS {
+        if !testing.expectf(t,runs[1][tick]==runs[0][tick],"tick %d collides with other ground without workers or a view than with them",tick) {break}
+    }
+}
+
+// Of the 819200 samples the heights of the eight sources of that world hold in 200 pages: what shows
+// and what collides around its bodies read up to 276616 of them at once.
+@(private="file") CONTENTION_SAMPLES :: 320*1024

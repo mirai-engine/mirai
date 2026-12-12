@@ -35,10 +35,12 @@ import mm "mirai:std/math"
 // waits for the jobs that read them; and of the rest of every terrain the
 // nearest to a simulation source, one every GROUND_TURN ticks (Time.tick),
 // read ahead with the GROUND_AHEAD after it, so that the tick of its turn
-// finds it read. Out of Play nothing simulates: what the editor streams
-// around stands for the simulation sources, the first of the rest is taken
-// once it was read, and no call waits for it. Terrain_Collider says which
-// heights each entity took: a World that is copied or goes back in time
+// finds it read. Jobs read the pages of a source that is read by pages,
+// within Terrain_Settings.samples, and the call that needs them waits for
+// those jobs (ground_pages). Out of Play nothing simulates: what the editor
+// streams around stands for the simulation sources, the first of the rest
+// is taken once it was read, and no call waits for it. Terrain_Collider says
+// which heights each entity took: a World that is copied or goes back in time
 // collides with the same again (grounds_recover), whatever its resident shows.
 
 // Fixed ticks between two chunks that take every sample in their turn: time
@@ -54,6 +56,7 @@ Cover_Mark :: enum u8 {
     Within, // a chunk within Terrain_Settings.collision_distance of a simulation source
     Open,   // a node with one of those under it: its children collide in its place
     Member, // it collides
+    Reads,  // a chunk whose samples are read ahead of its turn: its pages stay (pages_leave)
 }
 
 // The marks of node i in this call.
@@ -72,6 +75,7 @@ ground_member :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32
 @(private)
 grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
+    resident.covered=pass
     // What this call writes is its own.
     defer {
         core.touched(c.grounds,&resident.grounds_seen[0])
@@ -125,7 +129,9 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             }
         }
     }
-    // What a job reads and no call wants as it read it: let go once it ended.
+    // What a job read stays for its chunk while it waits for these samples, whoever comes before it
+    // in the turn; what no chunk waits for as it was read is let go once its job ended.
+    reading:=0
     for slot in data.work {
         if slot.kind!=.Ground || slot.epoch!=data.epoch {continue}
         wanted:=false
@@ -133,11 +139,9 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
             source:=resident_source_find(resident,slot.id,slot.owner)
             if source!=nil && slot.index<len(source.grounds) {
                 ground:=&source.grounds[slot.index]
-                wanted=ground_member(ground,pass) && slot.version==data_edits(entry,slot.index) && slot.key.join==ground.wanted
-                if wanted && !(.Near in ground.marks || ground.exact) {
-                    wanted=false
-                    for waits in ahead[:waiting] {wanted||=resident.owners[waits.owner].entity==slot.owner && int(waits.node)==slot.index}
-                }
+                fresh:=ground.exact && ground.mesh!={} && ground.revision==slot.version && ground.join==ground.wanted
+                wanted=ground_member(ground,pass) && !fresh && slot.version==data_edits(entry,slot.index) && slot.key.join==ground.wanted
+                if wanted && !(.Near in ground.marks || ground.exact) {reading+=1}
             }
         }
         if wanted {slot.asked=pass} else if !jobs.pending(&slot.counter) {ground_let_go(data,resident,slot)}
@@ -150,18 +154,23 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if i>=at.owner.quad.first[1] || !ground_member(ground,pass) || !(.Near in ground.marks || ground.exact) {continue}
         if ground.exact && ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
-        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,true,phase,physics,problems,terrains)}
+        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,true,true,phase,physics,problems,terrains)}
         if slot!=nil {slot.due,slot.asked=pass,pass}
     }
     grounds_take(c,data,resident,physics,problems,terrains)
     // Of the rest the nearest: in Play in the tick of its turn, read or not; out of it, where nothing
-    // simulates, once it was read. Those after it are read ahead while a slot is free.
+    // simulates, once it was read. It and those after it are read ahead, as many at a time as the
+    // turn looks ahead: the other jobs stay for what the simulation stands on.
     for waits,k in ahead[:waiting] {
         ground_at(&at,data,resident,worlds,sources,settings,waits.owner)
         i:=int(waits.node)
+        at.source.grounds[i].marks+={.Reads}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
         now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter))
-        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,phase,physics,problems,terrains)}
+        if slot==nil && (now || reading<len(ahead)) {
+            slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
+            if slot!=nil && !now {reading+=1}
+        }
         if slot==nil {continue}
         slot.asked=pass
         if now {slot.due=pass}
@@ -393,26 +402,24 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
     work_await(data,data.jobs,&slot.counter)
     if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
     resident.stats.stale+=1
+    // The pages it was read from may go.
+    if source:=resident_source_find(resident,slot.id,slot.owner);source!=nil {source.leave=true}
     work_release(slot)
 }
 
-// Asks a job for every sample of chunk i. now: its pages are read in this
-// call when they are not in memory, and without a free slot those this call
-// takes are taken first, and then one no call wants is waited for and let
-// go; else jobs start reading its pages, it is asked for again, and it
-// takes a slot only if one is free: what reads ahead for a turn is never let
-// go for it. nil without its pages or a slot.
+// Asks a job for every sample of chunk i. now: in this call, which waits
+// for its pages (ground_pages), and without a free slot those this call
+// takes are taken first, and then one no chunk waits for is waited for and
+// let go; else jobs start reading its pages, it is asked for again, and it
+// takes a slot only if one is free. near: the simulation stands on it. nil
+// without its pages or a slot.
 @(private)
-ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,now:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
+ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
     s:=&entry.source
     slot:=ground_slot(data)
     if slot==nil && !now {return nil}
     if low,high,paged:=chunk_pages_region(s,i);paged && !source_region_held(s,low,high) {
-        if !now {
-            pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident.assets,ahead=true)
-            return nil
-        }
-        if ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains);!ready {return nil}
+        if !ground_pages(c,data,resident,entry,low,high,now,near,phase,physics,problems,terrains) {return nil}
     }
     if slot==nil {
         grounds_take(c,data,resident,physics,problems,terrains)
@@ -430,6 +437,45 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,owner_edges(resident,data,owner))
     slot.asked=resident.pass
     return slot
+}
+
+// The pages a chunk reads for its ground, in memory. Jobs read them, within
+// the budget of samples (pages_start), and a call that needs them now waits
+// for those jobs; the call itself reads only what no job could start on, and
+// only within that budget: past it the ground of a chunk the simulation
+// stands on keeps its coarse grid and its terrain says so, and one of the
+// turn waits for the next. False until they are.
+@(private)
+ground_pages :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
+    s:=&entry.source
+    e:=source_owner(terrains,entry.id)
+    pages_start(data,entry,low,high,phase,problems,e,resident.assets,ahead=true)
+    if !now {return false}
+    for slot in data.work {
+        if slot.kind!=.Page || slot.source!=s {continue}
+        first,last:=source_page_region(s,slot.grid,slot.index)
+        if first.x>high.x || first.z>high.z || last.x<low.x || last.z<low.z {continue}
+        work_await(data,data.jobs,&slot.counter)
+        work_take(c,data,resident,slot,physics,problems,terrains)
+    }
+    if source_region_held(s,low,high) {return true}
+    over :: proc "contextless" (data:^Terrain_Data,s:^Source,low,high:[3]int) -> bool {return !pages_room(data,source_region_cost(s,low,high))}
+    if near && over(data,s,low,high) {
+        // Room for it: the pages of the ground this call already asked for, once it took it, and those
+        // nothing reads any more.
+        grounds_take(c,data,resident,physics,problems,terrains)
+        for &source in resident.sources {source.leave=true}
+        for &each in data.entries {pages_leave(data,resident,&each)}
+    }
+    if over(data,s,low,high) {
+        if near {
+            name:[base.ASSET_ID_TEXT]u8
+            core.report(problems,e,"terrain.budget","the ground of terrain source %s under the simulation needs more samples than the %d of Terrain_Settings.samples, and collides with its coarse grid there; raise it, or lower Terrain_Settings.resident_distance",host.assets_name(resident.assets,entry.id,&name),data.settings.samples)
+        }
+        return false
+    }
+    ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains)
+    return ready
 }
 
 // Takes the ground this call asked for, waiting for the jobs that read it:
@@ -468,6 +514,8 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
             continue
         }
         if ground_set(c,data,resident,owner,entry,source,slot.index,chunk_ground_field(&slot.mesh),slot.mesh.origin,true,physics,problems) && data.phase!=nil {data.phase.exact+=1}
+        // The pages it was read from may go.
+        source.leave=true
     }
 }
 
