@@ -48,6 +48,7 @@ Section_World :: struct {
     unresolved:Unresolved_References,
     records:Section_Records,
     root:Scene_Root,
+    frame:core.Frame_Input,
 }
 
 // A project with that World and its assets in a temporary folder, and the
@@ -173,6 +174,7 @@ a_streamed_section_holds_and_comes_back_as_it_was_left :: proc(t:^testing.T) {
     section_level_write(t,&f)
     w:=section_ref(&f)
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+    f.world.frame.view_ready=true
     room,switch_:=section_entity(&f,1),section_entity(&f,2)
     LINK:=base.name_hash("Section_Test_Link")
     testing.expect_value(t,unresolved_target(&f.world.unresolved,switch_,LINK,0),id_in(1,10))
@@ -220,6 +222,7 @@ a_streamed_section_holds_and_comes_back_as_it_was_left :: proc(t:^testing.T) {
     // The shelf did not change and goes; the book on it did, and stays where it is.
     section_stream(&f.requests,room,.Unloaded)
     section_frame(&f)
+    testing.expect(t,f.world.frame.view_ready,"section changes leave local control alone")
     testing.expect(t,!core.alive(&f.world.entities,lamp),"what did not change goes")
     for x in ([]core.Entity{chest,book,coin}) {
         testing.expect(t,row_has(&f.world.dormants,x) && row_has(&f.world.disabled,x) && row_has(&f.world.held,x),"what changed sleeps, off because of its section")
@@ -335,7 +338,10 @@ a_scene_that_replaces_the_world_takes_the_sections_loading :: proc(t:^testing.T)
     asset.scene_entity_add(&menu,2,0,"Button")
     section_save(t,&f,&menu,"menu.scene")
     w:=section_ref(&f)
+    f.world.frame.view_ready=true
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+    testing.expect(t,!f.world.frame.view_ready && f.world.frame.awaiting_view)
+    f.world.frame={view_ready=true}
     room:=section_entity(&f,1)
     section_stream(&f.requests,room,.Active)
     section_frame(&f)
@@ -345,8 +351,10 @@ a_scene_that_replaces_the_world_takes_the_sections_loading :: proc(t:^testing.T)
     job,error:=load_begin(&f.app,MENU)
     if !testing.expect_value(t,error,Error.None) {return}
     load_step(job)
+    testing.expect(t,f.world.frame.view_ready,"the old world still plays until the swap")
     _,error=load_end(job,w)
     testing.expect_value(t,error,Error.None)
+    testing.expect(t,!f.world.frame.view_ready && f.world.frame.awaiting_view)
     testing.expect(t,core.alive(&f.world.entities,room),"the handle of the room names the title now")
     section_frame(&f)
     section_frame(&f)

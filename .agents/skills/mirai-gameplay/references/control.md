@@ -23,6 +23,9 @@ A **seat** (`Seat{slot, remote, body}`) is a player — local (`seat_local`) or 
 - **State**: `Seat` replicates with game children (`peer`, `player`, `body` stay `local`).
   `Seat_States` holds tick state (`seat_feed` local, `seat_receive` remote); `Frame_Actions`
   holds per-slot presentation actions.
+- While [the first view](../../mirai-core/references/host.md#the-frame) is pending, local
+  `Input_Of` and `Frame_Input_Of` actions are blocked. UI reads the devices and its own actions.
+  Remote seats keep their received actions. Held buttons wait for release when control starts.
 - **Holds**: `inp.hold(r, seat, action, value, ticks)` / `inp.let_go` in `^inp.Hold_Requests`
   inject action input by action id (tests, `play.input`). `input_holds` (`fixed`, `begin`)
   applies them for whole ticks before devices; they obey contexts/blocks/re-arming, skip

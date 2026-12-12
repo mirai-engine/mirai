@@ -217,6 +217,7 @@ App :: struct {
     // only its own functions in those phases.
     played:[GAME_FRAMES_KEPT]Played_World,
     played_count:int,
+    first_view:core.World_Id, // world waiting for this frame's draw before local play
 
     device:^rhi.Device,
     gpu_failure:[GPU_FAILURE_TEXT]u8, // what app_gpu_failure says once the device failed

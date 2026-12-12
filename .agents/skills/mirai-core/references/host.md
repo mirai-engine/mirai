@@ -92,6 +92,11 @@ app_frame_end     mixer, drawing, pacing
 - **Input filtering:** `Frame_Input` fills even on 0-tick frames. `game_input_blocked` and
   `game_input_excluded` apply to both `Input` and `Frame_Input`; `app_input_add` delivers once
   to next frame and once to next tick.
+- With asynchronous pipelines, local play waits for the first successful scene draw with the
+  requested pipelines in place. `Frame_Input.view_ready` belongs to the world on screen.
+  `app_scene_replaced` resets it after a root swap. Section changes and rollback leave it alone.
+  `Input.awaiting_view` travels with recorded input. A waiting frame with no tick drops its
+  gameplay edges and deltas so they cannot reach a later tick. UI still sees the frame.
 - **Editor loop:** runs all phases once with `dt = 0`, `Time.playing = false`, `alpha = 1` (Play
   worlds keep game `Time`/`Frame_Time`/`Fixed`).
 - **Frame extras & views:** `^host.Frame_Extras` (`extras_*`: layers, world panels, debug lines,
