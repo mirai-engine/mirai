@@ -63,7 +63,8 @@ Crowd :: struct {
     served:[2][1000]bool,
     wait,gap,sight_gap,burst,decided,rays,wrong:int,
     stable:i64,
-    trace,actions:[240]u64,
+    trace,actions,choices,entries,decisions:[240]u64,
+    changed:[1000]int,
     ns:[240]i64,
 }
 
@@ -123,9 +124,13 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
         if int(m.main.action)==target+1 && !c.served[target][i] {
             c.wait=max(c.wait,tick-1-120*target)
             c.served[target][i]=true
+            if target==1 {c.changed[i]=tick}
         }
         // Saves can reorder tables and remap handles. Compare actions by persistent id.
         c.actions[tick-1]~=base.hash_mix(base.hash_mix(u64(i),u64(c.last[i])),m.main.entered<<16|u64(m.main.action))
+        c.choices[tick-1]~=base.hash_mix(u64(i),u64(m.main.action))
+        c.entries[tick-1]~=base.hash_mix(u64(i),m.main.entered)
+        c.decisions[tick-1]~=base.hash_mix(u64(i),u64(c.last[i]))
         h=base.hash_mix(h,u64(i))
         h=base.hash_mix(h,u64(c.last[i]))
         h=base.hash_mix(h,m.main.entered<<16|u64(m.main.action))
@@ -152,7 +157,7 @@ crowd_tick :: proc(world,shared,_,app:rawptr) {
 }
 
 @(private)
-crowd_run :: proc(t:^testing.T,p:^platform.Platform,n,groups,hz:int,far,reload:bool,trace,continuous:^[240]u64) {
+crowd_run :: proc(t:^testing.T,p:^platform.Platform,n,groups,hz:int,far,reload:bool,trace,continuous:^[240]u64,changes:^[1000]int) {
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
@@ -203,12 +208,17 @@ crowd_run :: proc(t:^testing.T,p:^platform.Platform,n,groups,hz:int,far,reload:b
     core.settle(&info,w,nil)
     for half in 0..<2 {
         if half==1 && reload {
+            before:=w.turns.next
             writer:serial.Writer
             serial.writer_init(&writer,0,context.allocator)
             defer serial.writer_destroy(&writer)
             ref:=host.app_world_ref(&app,w)
             if !testing.expect_value(t,save.capture(ref,nil,context.allocator,&writer),save.Error.None) {return}
             if !testing.expect_value(t,save.restore(ref,&app,serial.writer_bytes(&writer)),save.Error.None) {return}
+            when #config(BEHAVIOR_SCALE,false) {
+                fmt.printf("LOAD n=%d groups=%d far=%v hz=%d cursor=%d->%d restored_memories=%d\n",
+                    n,groups,far,hz,before,w.turns.next,len(w.memories.entities))
+            }
             c.cursor=0
             testing.expect_value(t,w.time.tick,u64(121))
             testing.expect_value(t,len(w.agents.entities),n)
@@ -238,6 +248,24 @@ crowd_run :: proc(t:^testing.T,p:^platform.Platform,n,groups,hz:int,far,reload:b
         if !reload {continuous^=c.actions}
         else {testing.expect(t,continuous^==c.actions,"far movement and decisions diverged across a save")}
     }
+    if !reload {changes^=c.changed}
+    earlier,later,max_delay,first,last:=0,0,0,0,0
+    for tick,i in c.changed[:n] {
+        if first==0 || tick<first {first=tick}
+        last=max(last,tick)
+        if tick<changes[i] {earlier+=1}
+        if tick>changes[i] {later+=1}
+        max_delay=max(max_delay,abs(tick-changes[i]))
+    }
+    if n>0 {
+        testing.expect(t,last<=121+(n+int(c.settings.rays)-1)/int(c.settings.rays))
+        for agent in w.agents.values {testing.expect_value(t,int(agent.state.main.action),2)}
+    }
+    when #config(BEHAVIOR_SCALE,false) {
+        fmt.printf("ENTRY n=%d groups=%d far=%v load=%v hz=%d first=%d last=%d earlier=%d later=%d max_delta=%d choices=%x entries=%x decisions=%x\n",
+            n,groups,far,reload,hz,first,last,earlier,later,max_delay,base.hash64(slice.to_bytes(c.choices[:])),
+            base.hash64(slice.to_bytes(c.entries[:])),base.hash64(slice.to_bytes(c.decisions[:])))
+    }
     late:=0
     for ns in c.ns {if ns>1_000_000_000/60 {late+=1}}
     slice.sort(c.ns[:])
@@ -258,9 +286,10 @@ crowds_receive_both_targets_at_either_frame_rate :: proc(t:^testing.T) {
             if groups==0 && n!=0 {continue}
             for far in ([2]bool{false,true}) {
                 continuous:[240]u64
+                changes:[1000]int
                 for reload in ([2]bool{false,true}) {
                     trace:[240]u64
-                    for hz in ([2]int{60,30}) {crowd_run(t,p,n,groups,hz,far,reload,&trace,&continuous)}
+                    for hz in ([2]int{60,30}) {crowd_run(t,p,n,groups,hz,far,reload,&trace,&continuous,&changes)}
                 }
             }
             if n==0 {break}
