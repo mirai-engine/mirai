@@ -203,9 +203,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     wall time, no part of it, and it can exceed it.
   - `cause` (of the worst frame in the summary, per frame in `profile.frames`): `code` `Zone`
     (the main thread zone whose own time is the most over its median in the capture, with its
-    `owner`), `Gpu_Wait` (slot or image), `Pacing` or `Unknown` (time no zone
-    covers); `ms`, `usual_ms`, `outlier`, `confirmed` (false: a hypothesis, as zones were lost
-    or nothing names the time), `evidence` and `next`, the call that confirms or refutes it.
+    `owner`), `Gpu_Wait` (slot or image), `Job_Wait` (blocked on a counter), `Pacing` or
+    `Unknown` (time no zone covers), `ms`, `usual_ms`, `outlier`, `confirmed` (false for a
+    hypothesis when zones were lost or nothing names the time), `evidence` and `next`, the call
+    that confirms or refutes it.
     A nested zone counts in the innermost alone and the jobs of other threads in none.
   - `profile.frames` separates the job counter waits from useful work each thread did while
     helping. `job_waits` gives the interval, thread, activity and step when known. `waits` names
@@ -214,7 +215,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     wait cannot explain it.
   - `allocation_sources` counts successful requests once, in the innermost zone. A worker
     inherits its submitter. The per-frame totals can also include unknown requests outside
-    zones. A capture keeps the originating step and plugin across reloads.
+    zones. A capture keeps the originating step and plugin across reloads. The summary ranks
+    up to 64 zones by the bytes requested in each, across all frames.
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (version 3 keeps the losses,
   p99, worst frame, frames over 16.667 ms and their longest block; an older file is refused, so
   save it again). `profile.compare` takes `base` or `baseline` (not both). On a condition

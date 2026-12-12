@@ -996,8 +996,9 @@ a_wait_is_never_self_work_even_below_the_frame_bound_threshold :: proc(t:^testin
             if !counter && i==1 {
                 frame.waits={slot_ns=MS,image_ns=3500000,submitted=true}
                 frame.render_wait_ms=rhi.waits_ms(frame.waits)
-                append(&zones,zone_at("frame begin",frame.number,0,1,start+d,4600000),
-                    zone_at("other",frame.number,0,1,start+d+4600000,3*MS))
+                append(&zones,zone_at("frame begin",frame.number,0,1,start+d,400000),
+                    zone_at("frame begin",frame.number,0,1,start+d+400000,4600000),
+                    zone_at("other",frame.number,0,1,start+d+5*MS,3*MS))
                 d=20*MS
             }
             append(&zones,zone_at("frame",frame.number,0,0,start,d))
@@ -1016,7 +1017,7 @@ a_wait_is_never_self_work_even_below_the_frame_bound_threshold :: proc(t:^testin
         }
         for z in c.zones {
             if c.names[z.name]=="jobs.wait" {testing.expect_value(t,z.self_ns,i64(0))}
-            if c.names[z.name]=="frame begin" {testing.expect_value(t,z.self_ns,i64(100000))}
+            if c.names[z.name]=="frame begin" {testing.expect_value(t,z.self_ns,i64(100000) if z.ns==4600000 else z.ns)}
         }
     }
 }

@@ -352,10 +352,6 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record:=Profile_Zone_Record{name_of(&ids,&names,zone.name),frame,int(zone.thread),int(zone.depth),zone.start-epoch,zone.duration,selfs[i]}
         if zone.name==jobs.WAIT_ZONE {record.self_ns=0}
         if zone.thread==0 {
-            if zone.name=="frame begin" {
-                waits:=recording.frames[frame].waits
-                record.self_ns=max(record.self_ns-waits.slot_ns-waits.image_ns,0)
-            }
             append(&main,record)
             if zone.depth==1 && zone.name=="pacing" {c.frames[frame].pacing_ns+=zone.duration}
             if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
@@ -408,9 +404,17 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             c.owners[i].plugin=strings.clone(c.owners[i].plugin)
         }
     }
-    for zone,i in main {
+    // Renderer stats describe the last submission, even when a frame drew several views.
+    begin,has_begin:=ids["frame begin"]
+    charged:=-1
+    #reverse for &zone,i in c.zones[:len(main)] {
         frame:=&c.frames[zone.frame]
-        if frame.zone_count==0 {frame.zone_first=i}
+        if has_begin && zone.name==begin && charged!=zone.frame {
+            waits:=recording.frames[zone.frame].waits
+            zone.self_ns=max(zone.self_ns-waits.slot_ns-waits.image_ns,0)
+            charged=zone.frame
+        }
+        frame.zone_first=i
         frame.zone_count+=1
     }
 
