@@ -337,6 +337,7 @@ Events :: struct {
 
 Stats :: struct {
     bodies,shapes,contacts,joints,tire_joints,characters,fluids:int,
+    body_insertions,static_insertions,static_rebuilds:u64, // since world_init
     breakables,pieces:int,
     awake_bodies,active_contacts,constraints,islands:int,
     carried_contacts:int, // active contacts that reused their manifolds in the last step instead of colliding

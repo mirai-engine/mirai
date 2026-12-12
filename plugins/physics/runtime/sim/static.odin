@@ -77,7 +77,10 @@ static_changes :: proc(w:^World,since:u64,out:[]Aabb) -> (next:u64,count:int,ove
 // tree as it was, without memory.
 world_rebuild_static :: proc(w:^World) -> bool {
     tree:=&w.trees[STATIC_TREE]
-    return 2*tree.placed<tree.proxy_count || spatial.dynamic_tree_rebuild(tree)
+    if 2*tree.placed<tree.proxy_count {return true}
+    spatial.dynamic_tree_rebuild(tree) or_return
+    if tree.proxy_count>=3 {w.stats.static_rebuilds+=1}
+    return true
 }
 
 // Writes into the caller buffers, without allocating, the world triangles of the shapes of static bodies

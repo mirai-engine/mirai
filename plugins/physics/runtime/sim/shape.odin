@@ -202,6 +202,7 @@ shape_create :: proc(w:^World,body_handle:Body_Handle,desc:Shape_Desc,update_mas
     shape.aabb=shape_aabb(w,shape,body_transform_of(body))
     shape.fat=body.type==.Static?shape.aabb:shape_fat(shape.aabb)
     shape.proxy,_=spatial.dynamic_tree_insert(tree,shape.fat,u64(index))
+    if body.type==.Static && shape.proxy>=0 {w.stats.static_insertions+=1}
     if body.type==.Static && shape.filter.block!=0 {static_log_push(w,shape.aabb)}
     if update_mass {body_update_mass(w,body_index)}
     handle:=shape_handle(w,index)

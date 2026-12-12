@@ -18,6 +18,7 @@ body_create :: proc(w:^World,desc:Body_Desc) -> Body_Handle {
         return {}
     }
     w.body_count+=1
+    w.stats.body_insertions+=1
     body:=&w.bodies[index]
     stamp(w,body)
     rotation:=q_normalize(desc.rotation)
@@ -438,7 +439,10 @@ body_type_change :: proc(w:^World,h:Body_Handle,index:i32,type:Body_Type) {
     tree:=&w.trees[type==.Static?STATIC_TREE:DYNAMIC_TREE]
     for s:=body.shape_list;s>=0;s=w.shapes[s].next {
         shape:=&w.shapes[s]
-        if shape.proxy<0 {shape.proxy,_=spatial.dynamic_tree_insert(tree,shape.fat,u64(s))}
+        if shape.proxy<0 {
+            shape.proxy,_=spatial.dynamic_tree_insert(tree,shape.fat,u64(s))
+            if type==.Static && shape.proxy>=0 {w.stats.static_insertions+=1}
+        }
     }
     if was_static!=(type==.Static) {static_log_body(w,index)}
 }

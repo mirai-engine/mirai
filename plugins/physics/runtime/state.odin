@@ -78,6 +78,12 @@ Physics_State :: struct {
     gravity:Gravity_Fields, // what they fall with; not copied, made again from the tables of its world
     targets_seen:core.Seen, // of core.Pose_Target, by physics_pose_targets
     stats:Physics_Stats,
+    full_syncs:[Full_Sync_Reason]u64, // first reason per full scan, outside the simulation
+}
+
+Full_Sync_Reason :: enum {
+    Initial, Retry, Hierarchy, Capacity, Settings, Rows, Bindings,
+    Asset_History, Reload, Mesh_Limit, Scratch,
 }
 
 Physics_Stats :: struct {
