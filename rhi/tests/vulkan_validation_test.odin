@@ -3,6 +3,7 @@ package rhi_tests
 
 import "core:fmt"
 import "core:testing"
+import "core:strings"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
@@ -48,3 +49,44 @@ rhi_validation_detects_a_missing_barrier :: proc(t: ^testing.T) {
 	rhi.buffer_destroy(d, c)
 }
 
+
+// An accepted texture may already be named by a table entry. A failure
+// after recording cannot leave that entry visible to later command lists.
+@(test)
+rhi_a_refused_texture_submission_stops_consumers :: proc(t: ^testing.T) {
+	Step :: enum {End, Reset, Submit}
+	for step in Step {
+		d := shared_device.create_or_skip(t, {validation = true, upload_bytes_per_frame = 1 << 20})
+		if d == nil {return}
+		defer rhi.device_destroy(d)
+		pixel := [4]u8{1, 2, 3, 4}
+		tex := rhi.texture_create(d, {width = 1, height = 1, format = .RGBA8_Unorm, usage = {.Sampled}})
+		if !testing.expect(t, rhi.texture_upload_levels(d, tex, {pixel[:]})) {return}
+		testing.expect(t, rhi.texture_table_set(d, 0, tex), rhi.device_error(d))
+		before := d.timeline_value
+		switch step {
+		case .End:
+			d.dvk.EndCommandBuffer = proc "system" (cmd: vk.CommandBuffer) -> vk.Result {
+				return .ERROR_OUT_OF_HOST_MEMORY
+			}
+		case .Reset:
+			d.dvk.ResetFences = proc "system" (device: vk.Device, count: u32, fences: [^]vk.Fence) -> vk.Result {
+				return .ERROR_OUT_OF_HOST_MEMORY
+			}
+		case .Submit:
+			d.dvk.QueueSubmit2 = proc "system" (queue: vk.Queue, count: u32, info: [^]vk.SubmitInfo2, fence: vk.Fence) -> vk.Result {
+				return .ERROR_OUT_OF_HOST_MEMORY
+			}
+		}
+		testing.expect(t, !rhi.device_wait_idle(d))
+		failure, reason := rhi.device_failure(d)
+		testing.expectf(t, failure == .Submission && strings.contains(reason, "OUT_OF_HOST_MEMORY"), "%v: %v %s", step, failure, reason)
+		testing.expect(t, !d.immediate_open && d.texture_batch.count == 0)
+		testing.expect_value(t, d.timeline_value, before)
+		testing.expect(t, rhi.immediate_begin(d) == nil)
+		_, began := rhi.frame_begin(d)
+		testing.expect(t, !began)
+		rhi.texture_destroy(d, tex)
+		testing.expect_value(t, rhi.device_validation_errors(d), 0)
+	}
+}
