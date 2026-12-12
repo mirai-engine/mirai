@@ -207,19 +207,18 @@ guest replaces its own, its session ends.
 
 While the host shares its scene, its Play always serves the networked game
 ([networked Play](../../mirai-networking/references/multiplayer.md#networked-play)), even without
-online players. How a guest joins:
+online players. The host freezes the starting scene in `.mirai/play/play.scene`.
 
-1. On starting the game, the host first sends what it edited and then a mark (`Play_Mark`, with the
-   game's number) in the ordered stream of edits.
-2. A guest that processes the mark with nothing of its own pending confirmation (its `Edit` messages
-   already returned, nothing unsent from the journal, `collab_unsent`, nor an open gesture or
-   preview) has the server's scene and copies it to `.mirai/play/host.scene`.
-3. If it could not, or entered the session after the mark, on joining it requests it
-   (`Play_Scene_Request`) and the host sends its `.mirai/play/play.scene`
-   (`Play_Scene`), if the game continues.
-4. The guest's player connects to the session's address with the server's port; from outside the
-   host's network, with the one its router mapped, and waits (`Waiting`) while the router has not
-   yet responded. If the host stops serving, the guest's game ends.
+1. A guest chooses **Join game**. It waits for the host's router to answer, then requests the
+   snapshot for the game number in the host's offer (`Play_Scene_Request`).
+2. The host replies with the bytes it saved when Play started (`Play_Scene`). A guest that joined
+   the session later gets the same bytes and scene ID, even after more edits. An empty reply means
+   the game or its snapshot is gone.
+3. The guest validates the snapshot and loads it directly into a new Play World in its editor.
+   Its editable World, document, history and files stay in place. A reply for another game or a
+   cancelled join cannot start Play.
+4. The client connects to the session address with the game's port or the port mapped by the
+   router. Stop, disconnect, failure or the end of the host's game returns the guest to Edit.
 
 ## Where each one plays
 

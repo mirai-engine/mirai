@@ -762,7 +762,15 @@ object_index :: #force_inline proc "contextless" (object:Object) -> int {return 
 
 // The network of a world, when it ends.
 session_free :: proc(s:^Net_Session) {
-    if s.opened {session_destroy(s)}
+    if s.opened {
+        session_destroy(s)
+        // The reason stays readable after disconnect until the World ends.
+        delete(s.reason_text,s.allocator)
+        s.reason_text=""
+    } else {
+        // An editor run can stop before its first network frame.
+        crypto.zero_explicit(&s.invite,size_of(s.invite))
+    }
 }
 
 #assert(crypto.HAS_RAND_BYTES)

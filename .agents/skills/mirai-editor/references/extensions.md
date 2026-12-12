@@ -280,7 +280,9 @@ render as slots and serialize/remap as `Id` (e.g., `Portal.exit`, `Screen.camera
 
 - `editor.Play_Provider` (`multiplayer`): `start`, `menu`, `active`, `stop`, `label`, `poll`,
   `play_begin`, `play_end`, `pump`, `turn`, plus collab hooks `offer`, `game`, `host_menu`,
-  `joined`, `scene_arrived`.
+  `joined`, `scene_arrived`. The snapshot passed to `scene_arrived` is borrowed for the call,
+  or nil if the host could not supply a valid scene. `play_begin` can reject a run before the
+  editor enters Play. `turn` receives the primary run and adds clients for its owner.
 - Editor owns `player_processes_*` ([networked Play](editor.md#networked-play)).
 - `editor.Preferences_Provider` (`name`, `info`, `value`, `default`) persists plugin preferences
   ([preferences](panels.md#preferences)).

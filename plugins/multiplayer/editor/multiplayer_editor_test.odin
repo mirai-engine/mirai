@@ -1,6 +1,13 @@
 package multiplayer_editor
 
+import "core:log"
 import "core:testing"
+import "mirai:asset"
+import "mirai:editor"
+import "mirai:editor/history"
+import input "mirai:engine/input"
+import "mirai:host"
+import "mirai:platform"
 import "mirai:core"
 import wire "mirai:net"
 import "mirai:std/base"
@@ -61,4 +68,136 @@ play_network_status_says_how_the_run_predicts_and_corrects :: proc(t:^testing.T)
         for field,k in c.fields {testing.expectf(t,r.recent_corrections[k].field==field,"case %d: field %d is %s",index,k,r.recent_corrections[k].field)}
         if len(r.recent_resimulations)>0 {testing.expect(t,r.recent_resimulations[0]==Api_Network_Resimulation{from=41,to=43,ticks=3})}
     }
+}
+
+@(private)
+@(test_world,host="Play_Shared",editor="Play_Editor")
+Play_World :: struct {
+    using world:Test_World,
+    ids:core.Table(core.Id),
+    names:core.Table(core.Name),
+    transforms:core.Table(core.Transform),
+    parents:core.Table(core.Parent),
+    hierarchy:core.Hierarchy,
+    id:core.World_Id,
+    seats:input.Run_Players,
+    request:multiplayer.Session_Request,
+}
+
+@(private) Play_Shared :: struct {sessions:core.By_World(multiplayer.Net_Session)}
+@(private) Play_Editor :: struct {play:Net_Play,provider:Multiplayer_Play,collab:editor.Collab}
+
+// The guest and a turn use the same editor and library. Stopping one game
+// must leave the other with its own World, network request and clock.
+@(test)
+a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T) {
+    info,described:=test_info(t,Play_World)
+    if !described {return}
+    defer test_info_destroy(&info)
+    p,error:=platform.create({headless=true,fixed_dt=0.1,pacing=platform.Frame_Pacing{}})
+    if !testing.expect(t,error==.None && p!=nil) {return}
+    defer platform.destroy(p)
+    shared:Play_Shared
+    defer core.world_destroy(&info,.Shared,&shared)
+    tools:=new(Play_Editor);defer free(tools)
+    app:=host.App{info=&info,shared=&shared,platform=p,allocator=context.allocator,tick_dt=1.0/60}
+    defer delete(app.worlds)
+    data:=host.app_world_create(&app)
+    defer host.app_world_free(&app,data)
+    edits:history.Edits
+    defer history.edits_free(&edits)
+    selection:history.Selection
+    defer delete(selection.entities)
+    viewport:=editor.Viewport{orbit=editor.ORBIT_DEFAULT}
+    gui:=new(editor.Editor_Ui);defer free(gui)
+    document:editor.Document
+    build:=new(editor.Build_State);defer free(build)
+    players:=editor.Play_Players{players=3}
+    s:=new(editor.Session);defer free(s)
+    s^={app=&app,info=&info,edit_world=data,editor_world=tools,edits=&edits,selection=&selection,
+        viewport=&viewport,gui=gui,document=&document,build=build,play_players=&players}
+    history.edits_reset(&edits,editor.edited_world(s))
+    defer delete(s.edit_selection.entities)
+    defer editor.runs_stop(s)
+    n:=&tools.play
+    n.party={online=1,ping=32}
+    if !testing.expect_value(t,editor.play_begin(s,7,2,1,80),"") {return}
+    server,client:=editor.run_find(s,7),editor.run_player(s,7,1)
+    if !testing.expect(t,server!=nil && client!=nil && n.phase==.Idle && s.mode==.Edit) {return}
+    a,b:=cast(^Play_World)server.world,cast(^Play_World)client.world
+    testing.expect(t,a.seats.count==2 && b.seats.count==1 && a.request.open.server)
+    testing.expect(t,a.request.open.timeout==NET_PLAY_STEPPED_TIMEOUT && b.request.open.timeout==NET_PLAY_STEPPED_TIMEOUT)
+    testing.expect(t,b.request.open.new_player && b.request.open.latency==0.04 && b.request.open.connect[0]!=0)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"guest-play"),capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    app.assets=&assets
+    copy:asset.Scene
+    asset.scene_init(&copy,&assets.types,{4,5})
+    defer asset.scene_destroy(&copy)
+    asset.scene_entity_add(&copy,12,0,"Host")
+    bytes,encoded:=asset.scene_bytes(&copy,context.temp_allocator)
+    snapshot:asset.Asset
+    if !testing.expect(t,encoded==.None && asset.asset_open(&snapshot,bytes)==.None) {return}
+    defer asset.asset_close(&snapshot)
+    code:=base.text_get(b.request.open.connect[:])
+    invitation,refused:=wire.invite_decode(code)
+    if !testing.expect(t,refused==.None) {return}
+    s.has_project=true
+    st:=new(type_of(tools.collab.state^));defer free(st)
+    tools.collab.state=st
+    st.role,st.phase,st.virtual,st.invitation=.Guest,.Joined,true,invitation
+    peer:=&st.peers[0]
+    defer {
+        for message in peer.out {delete(message)}
+        delete(peer.out)
+    }
+    peer.used,peer.has_pose,peer.serving=true,true,true
+    n.role,n.serial,n.phase,n.port,n.invite=.Server,42,.Running,int(invitation.lan.port),invitation.key
+    peer.offer_size=net_play_offer(s,peer.offer[:])
+    net_play_end(s,n,"")
+    for end in 0..<5 {
+        if !testing.expect_value(t,join(s,n),"") {return}
+        net_play_poll(s)
+        net_play_poll(s)
+        testing.expect(t,len(peer.out)==end+1 && base.text_get(n.connect[:])==code)
+
+        net_play_scene_arrived(s,41,&snapshot)
+        testing.expect(t,n.phase==.Waiting && editor.run_find(s,0)==nil)
+        if end==0 {
+            net_play_stop(s)
+            net_play_scene_arrived(s,42,&snapshot)
+        } else if end==1 {
+            net_play_scene_arrived(s,42,nil)
+        } else {
+            net_play_scene_arrived(s,42,&snapshot)
+            guest:=editor.run_find(s,0)
+            if !testing.expect(t,guest!=nil && s.mode==.Play && n.phase==.Running) {return}
+            w:=cast(^Play_World)guest.world
+            testing.expect(t,core.entity_of(&w.entities,12)!=core.NONE && w.seats.count==1)
+            testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0 && base.text_get(w.request.open.connect[:])==code)
+            testing.expect(t,players.players==3 && n.party==Net_Play_Party{1,32} && editor.player_processes_alive(s)==0)
+            if end==2 {
+                editor.play_stop(s)
+            } else {
+                if end==3 {
+                    // Open through the same paused-game pump as the manual editor.
+                    w.request.open.connect[0]='!'
+                    logger:=context.logger
+                    context.logger=log.nil_logger()
+                    net_play_pump(editor.run_ref(s,guest),&app)
+                    context.logger=logger
+                    session:=host.app_world_storage(&app,w,multiplayer.Net_Session)
+                    testing.expect(t,session.mode==.Client && session.status==.Disconnected && session.reason_text!="")
+                } else {st.phase=.Ended}
+                net_play_poll(s)
+                testing.expect(t,n.reason[0]!=0)
+            }
+        }
+        testing.expect(t,s.mode==.Edit && n.phase==.Idle && n.connect=={} && n.serial==0)
+        testing.expect(t,editor.run_find(s,0)==nil && s.replay.world==nil && host.app_world_count(&app)==3)
+        testing.expect(t,editor.run_find(s,7)==server && editor.run_player(s,7,1)==client)
+    }
+    editor.run_stop(s,7)
+    testing.expect(t,host.app_world_count(&app)==1 && !editor.running(s))
 }

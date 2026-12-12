@@ -92,8 +92,11 @@ api_network_result :: proc(s:^editor.Session,call:^api.Call,player:=0) {
     r.phase,r.role,r.players,r.online,r.ping_ms,r.port,r.game=n.phase,n.role,local_players(s),n.party.online,n.party.ping,n.port,n.serial
     r.processes=editor.player_processes_alive(s)
     if n.phase!=.Idle {
-        invite:=net_play_invite(n)
-        if n.role==.Client {invite,_,_,_=host_game(s)}
+        invite:string
+        if n.role==.Client {
+            r.players,r.online,r.ping_ms=1,0,0
+            invite,_,_,_=host_game(s)
+        } else {invite=net_play_invite(n)}
         base.text_set(r.invite[:],invite)
     }
     base.text_set(r.reason[:],base.text_get(n.reason[:]))
@@ -102,7 +105,7 @@ api_network_result :: proc(s:^editor.Session,call:^api.Call,player:=0) {
 @(private)
 api_play_join :: proc(s:^editor.Session,call:^api.Call) {
     if editor.ai_task_of_call(s,call)!=0 {
-        api.call_fail(call,api.SERVER_ERROR,"A turn plays its own run with play.start; a network game opens windows for the user")
+        api.call_fail(call,api.SERVER_ERROR,"Join game is for the editor user. A turn plays its own run with play.start")
         return
     }
     n:=net_play_of(s)
