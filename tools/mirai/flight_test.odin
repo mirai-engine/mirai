@@ -86,6 +86,8 @@ flight_options_name_the_flight_and_the_limit :: proc(t:^testing.T) {
     o,problem:=flight_options({"demo","raft","--limit","50","--out","bin/x"})
     testing.expect_value(t,problem,"")
     testing.expect(t,o.folder=="demo" && o.flight=="raft" && o.limit==50 && o.out=="bin/x" && !o.release,fmt.tprint(o))
+    o,problem=flight_options({"raft","--timings-only"})
+    testing.expect(t,problem=="" && o.timings_only)
     o,problem=flight_options({"raft","--release"})
     testing.expect(t,problem=="" && o.folder=="." && o.release,problem)
     Case :: struct {args:[]string,problem:string}
@@ -189,7 +191,7 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
         Flight_Chunk{run=home,frames=1,gpu_frames=1,losses={{"Cold","idle"}}})
     flight_memory(&run)
     testing.expect_value(t,run.memory,Flight_Memory{
-        start={20,300,400},peak={60,800,900},end={21,290,420},change={1,-10,20},returned=true,
+        start={20,300,400},peak={60,800,900},end={21,290,420},change={1,-10,20},returned=true,origin_frame=-1,
     })
     table:=flight_markdown(run)
     for line in ([]string{
@@ -214,6 +216,34 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
         flight_memory(&run)
         testing.expect(t,!run.memory.returned && strings.contains(flight_markdown(run),"Last frame"))
     }
+    // The first chunk was cold. Compare against the last clean view before moving.
+    run.route={{frames=1},{frames=1},{keys={"W"},frames=1},{frames=1}}
+    run.chunks[0].problem="Cold"
+    run.chunks[1]=Flight_Chunk{run=home,frames=1,gpu_frames=1}
+    run.chunks[2]=Flight_Chunk{run=away,frames=1,gpu_frames=1}
+    append(&run.chunks,Flight_Chunk{run=home,frames=1,gpu_frames=1})
+    for i in 0..<4 {append(&run.segments,Flight_Done{first=i,count=1})}
+    flight_memory(&run)
+    testing.expect_value(t,run.memory.origin_frame,1)
+    testing.expect_value(t,run.memory.origin,run.frames[1].memory)
+    testing.expect_value(t,run.memory.from_origin,Bench_Memory{-39,-60,-480})
+    testing.expect(t,strings.contains(flight_markdown(run),"| Return vs settled origin | -39.00 | -60.00 | -480.00 |"))
+    for i in 0..<6 {
+        run.segments[1].status.pending.assets=i==0?1:0
+        run.segments[3].status.pending.pipelines=i==1?1:0
+        run.chunks[1].problem=i==2?"Stand_Ins":""
+        run.route[1].turn=i==3?[2]f64{1,0}:{}
+        run.chunks[1].run=i==4?away:home
+        run.segments[1].settle=i==5?90:0
+        run.segments[1].settled=-1
+        flight_memory(&run)
+        testing.expect(t,run.memory.returned && run.memory.origin_frame<0)
+        testing.expect(t,!strings.contains(flight_markdown(run),"Return vs settled origin"))
+    }
+    run.timings_only=true
+    flight_memory(&run)
+    testing.expect(t,run.memory=={} && len(run.warnings)==0 && strings.contains(flight_markdown(run),"No memory sampling"))
+    run.timings_only=false
     run.frames[1].memory={}
     run.memory={}
     run.comparable=true

@@ -16,7 +16,7 @@ import "mirai:std/input"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
-BENCH_FLIGHT_USAGE :: "bench flight [project] <flight> [--limit MS] [--out folder] [--release]"
+BENCH_FLIGHT_USAGE :: "bench flight [project] <flight> [--limit MS] [--timings-only] [--out folder] [--release]"
 
 // mirai bench flight: flies the camera of the editor through a scene of a
 // copy of the project as a flight file says, in a headless editor of its own
@@ -24,7 +24,7 @@ BENCH_FLIGHT_USAGE :: "bench flight [project] <flight> [--limit MS] [--out folde
 // says whether and where its frames hitch: the frame, the GPU and the CPU of
 // each segment, the frames over each of FLIGHT_THRESHOLDS and how many frames
 // after a jump they fall, the slowest frames with their passes, the frames a
-// view takes to settle and the shadows and what is pending at the end of each
+// view takes to settle and what is pending at the end of each
 // segment. A flight is named by its name in FLIGHT_FOLDER or by its path; its
 // cameras are views of CAPTURE_PLAN_FILE, at whose size it flies. Every frame
 // is recorded, in captures of FLIGHT_CHUNK frames read back after each.
@@ -62,7 +62,7 @@ Flight_Segment :: struct {
     position,target:[]f64, // or the pose it jumps to
     fov:f64,               // degrees, vertical, with the pose; 0 keeps that of the editor
     frames:int,            // the frames it runs
-    settle:int,            // or the most it runs still until nothing is pending and no shadow page waits
+    settle:int,            // or the most it runs still until no programs, pipelines or assets are pending
     keys:[]string,         // held all along, with the right button: W A S D Q E, Left_Shift...
     turn:[2]f64,           // mouse_delta of each frame, points
 }
@@ -113,12 +113,14 @@ Flight_Chunk :: struct {
 Flight_Memory :: struct {
     start,peak,end,change:Bench_Memory,
     returned:bool,
+    origin_frame:int, // -1 without a clean opening view and a quiet return
+    origin,from_origin:Bench_Memory,
 }
 
 Flight_Run :: struct {
     project,flight,scene,commit,device,date:string,
     size:[2]int,
-    release:bool,
+    release,timings_only:bool,
     route:[]Flight_Segment, // including the poses resolved from named cameras
     preset:string,
     load:serial.Json,
@@ -135,7 +137,7 @@ Flight_Run :: struct {
 Flight_Options :: struct {
     folder,flight,out:string,
     limit:f64,
-    release:bool,
+    release,timings_only:bool,
 }
 
 // The options of mirai bench flight; problem says what is wrong with them.
@@ -147,6 +149,7 @@ flight_options :: proc(args:[]string) -> (o:Flight_Options,problem:string) {
         if positional(option) {append(&named,option);continue}
         switch option {
         case "--release": o.release=true;continue
+        case "--timings-only": o.timings_only=true;continue
         case "--limit","--out":
         case: return o,fmt.tprintf("there is no option %s",option)
         }
@@ -448,7 +451,7 @@ flight_where :: proc(run:Flight_Run,index:int) -> string {
 @(private="file")
 flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> bool {
     capture:=Bench_Capture_Params{
-        frames=len(events),advance=false,allow_limited=true,memory=true,label="flight",top=FLIGHT_TOP,
+        frames=len(events),advance=false,allow_limited=true,memory=!run.timings_only,label="flight",top=FLIGHT_TOP,
     }
     if _,ok:=flight_call(e,run,"profile.capture",capture);!ok {return false}
     if _,ok:=flight_call(e,run,"editor.input",struct {events:[]Flight_Event}{events});!ok {return false}
@@ -517,7 +520,11 @@ flight_page_valid :: proc(frames:[]Flight_Frame,first,count:int) -> bool {
 flight_status :: proc(e:^Flight_Editor,run:^Flight_Run) -> (status:Flight_Status,ok:bool) {
     text:string
     text,ok=flight_call(e,run,"engine.status",struct {}{})
-    if ok {_=serial.text_decode(text,&status,skip_unknown=true)}
+    if ok && (api.json_member(text,"pending")=="" || serial.text_decode(text,&status,skip_unknown=true)!="") {
+        run.stopped="unreadable pending work in engine.status"
+        e.code=1
+        return {},false
+    }
     return
 }
 
@@ -625,7 +632,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     if os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.eprintfln("mirai bench: could not create %s",out);return 1}
     relative,_:=os.get_relative_path(root,folder,context.temp_allocator)
     relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
-    run:=Flight_Run{project=relative,flight=path,scene=flight.scene,commit=render_commit(root),date=render_stamp(false),size=size,release=o.release,limit=o.limit}
+    run:=Flight_Run{project=relative,flight=path,scene=flight.scene,commit=render_commit(root),date=render_stamp(false),size=size,release=o.release,timings_only=o.timings_only,limit=o.limit}
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
 
     load:Render_Report
@@ -650,14 +657,14 @@ bench_flight :: proc(root:string,args:[]string) -> int {
         return code
     }
     measure:=measure_lock(root,"bench flight")
-    workspace.gpu_load(&load.warnings,{file.pid},"at the start",true)
+    busy:=workspace.gpu_load(&load.warnings,{file.pid},"at the start",true)
     fmt.eprintfln("mirai bench: flying %s in a copy of %s at %dx%d (pid %d)",path,relative,size.x,size.y,file.pid)
     e:=Flight_Editor{port=file.port,pid=file.pid,log=session_log_path(copy)}
     run.route=flight.segments
     run.preset=flight.preset
     run.comparable=true
     if !flight_fly(&e,&run,flight) {run.comparable=false}
-    workspace.gpu_load(&load.warnings,{file.pid},"at the end",true)
+    if workspace.gpu_load(&load.warnings,{file.pid},"at the end",true) || busy {run.comparable=false}
     workspace.lock_release(&measure)
     session_close(copy,file,true,"bench flight")
     log:=join(out,"editor.log")
@@ -683,11 +690,42 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     return 0
 }
 
+// A return can include work left over from opening the scene. Use the last
+// clean, still sample before the first movement and require a quiet return.
+@(private="file")
+flight_origin :: proc(run:^Flight_Run,origin:string) -> int {
+    quiet :: proc(s:Flight_Done) -> bool {
+        return s.count>0 && flight_busy(s.status)==0 && s.status.validation_errors==0 &&
+               s.status.renderer_problem=="" && (s.settle==0 || s.settled>=0)
+    }
+    if len(run.segments)!=len(run.route) || len(run.segments)<2 || !quiet(run.segments[len(run.segments)-1]) {return -1}
+    last,chunk,first:=-1,0,0
+    for s,i in run.segments {
+        leg:=run.route[i]
+        if len(leg.keys)>0 || leg.turn!={} {break}
+        if s.first!=first || s.count<=0 || s.count>len(run.frames)-first {return -1}
+        end:=first+s.count
+        for first<end {
+            if chunk>=len(run.chunks) {return -1}
+            c:=run.chunks[chunk]
+            if c.frames<=0 || c.frames>end-first {return -1}
+            if bench_camera(c.run)!=origin {return last}
+            first+=c.frames
+            chunk+=1
+        }
+        last=quiet(s) && run.chunks[chunk-1].problem==""?end-1:-1
+    }
+    return last
+}
+
 // profile.frames samples at frame end. Different frames can set the three peaks.
 flight_memory :: proc(run:^Flight_Run) {
     run.memory={}
-    if len(run.frames)==0 {return}
-    m:=Flight_Memory{start=run.frames[0].memory,end=run.frames[len(run.frames)-1].memory}
+    if len(run.frames)==0 || run.timings_only {return}
+    change :: proc(a,b:Bench_Memory) -> Bench_Memory {
+        return {b.world_mb-a.world_mb,b.private_mb-a.private_mb,b.gpu_mb-a.gpu_mb}
+    }
+    m:=Flight_Memory{origin_frame=-1,start=run.frames[0].memory,end=run.frames[len(run.frames)-1].memory}
     for f,i in run.frames {
         v:=f.memory
         if v=={} {
@@ -699,8 +737,7 @@ flight_memory :: proc(run:^Flight_Run) {
         m.peak.private_mb=max(m.peak.private_mb,v.private_mb)
         m.peak.gpu_mb=max(m.peak.gpu_mb,v.gpu_mb)
     }
-    m.change={m.end.world_mb-m.start.world_mb,m.end.private_mb-m.start.private_mb,
-              m.end.gpu_mb-m.start.gpu_mb}
+    m.change=change(m.start,m.end)
     // Only the first drawn camera of each chunk is known. A moving finish may have left it.
     if run.stopped=="" && len(run.chunks)>1 && len(run.route)>1 {
         last:=run.route[len(run.route)-1]
@@ -710,6 +747,11 @@ flight_memory :: proc(run:^Flight_Run) {
             for chunk in run.chunks[1:len(run.chunks)-1] {
                 if camera:=bench_camera(chunk.run);camera!="" && camera!=origin {
                     m.returned=true
+                    m.origin_frame=flight_origin(run,origin)
+                    if m.origin_frame>=0 {
+                        m.origin=run.frames[m.origin_frame].memory
+                        m.from_origin=change(m.origin,m.end)
+                    }
                     break
                 }
             }
@@ -730,7 +772,7 @@ flight_markdown :: proc(run:Flight_Run) -> string {
     fmt.sbprintfln(&b,"## %s: flight `%s` at `%s`",run.project,name,run.commit)
     strings.write_byte(&b,'\n')
     device:=run.device!=""?run.device:"an unnamed GPU"
-    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until nothing is pending and no shadow page waits, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
+    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until no programs, pipelines or assets are pending, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
 
     if !run.comparable {
         zones,passes,measured:=u64(0),u64(0),0
@@ -758,6 +800,12 @@ flight_markdown :: proc(run:Flight_Run) -> string {
         bench_memory_row(&b,"Peak",m.peak)
         bench_memory_row(&b,m.returned?"Return to opening view":"Last frame",m.end)
         bench_memory_row(&b,"Change from first frame",m.change)
+        if m.origin_frame>=0 {
+            bench_memory_row(&b,fmt.tprintf("Settled origin (frame %d)",m.origin_frame),m.origin)
+            bench_memory_row(&b,"Return vs settled origin",m.from_origin)
+        }
+    } else if run.timings_only {
+        strings.write_string(&b,"\nNo memory sampling during this flight.\n")
     }
     strings.write_string(&b,"\n| Segment | Frames | Mean | p95 | p99 | Worst | GPU | CPU | Longest GPU or image wait | Longest block over 60 Hz |")
     for limit in thresholds {fmt.sbprintf(&b," > %.2f |",limit)}
