@@ -77,13 +77,15 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     if !known {return}
     result:=api.call_result(call,Api_Render_Inspect_Result)
     result^={entity=e,id=api_entity_id(w,e),name=api.clone_text(call.allocator,entity_name(w,e)),lod=-1}
-    shown,has_mesh:=erender.mesh_of(core.world_table_of(w,erender.Mesh_Renderer),core.world_table_of(w,erender.Generated_Mesh),e,include_inactive=true)
+    origin:mm.Vec3
+    shown,has_mesh:=erender.mesh_of(core.world_table_of(w,erender.Mesh_Renderer),
+        core.world_table_of(w,erender.Generated_Mesh),e,include_inactive=true,origin=&origin)
     result.has_mesh=has_mesh && (shown.mesh!={} || shown.shape!=.None)
     switch {
     case shown.mesh!={}: result.mesh=api.clone_text(call.allocator,asset_path(s,shown.mesh))
     case result.has_mesh: result.mesh=fmt.aprintf("%v",shown.shape,allocator=call.allocator)
     }
-    placed:=entity_world(w,e)
+    placed:=erender.mesh_transform(entity_world(w,e),origin)
     given,_:=entity_get(w,e,erender.Material_Slots)
     mesh:=result.has_mesh?pick_mesh(s.app.assets,shown):nil
     if mesh!=nil {

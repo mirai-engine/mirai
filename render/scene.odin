@@ -2414,6 +2414,8 @@ instance_material_values_release :: proc(s: ^Scene_State, inst: ^Gpu_Instance) {
 scene_instance_was :: proc(r: ^Renderer, descriptor, from: u32) -> bool {
 	s := &r.scene
 	if int(descriptor) >= len(s.instances) || int(from) >= len(s.instances) {return false}
+	// A replacement published while closing the gap has no history to inherit.
+	if s.instance_keys[descriptor] != s.instance_keys[from] {return true}
 	was, inst := s.instances[from], &s.instances[descriptor]
 	inst.prev_world, inst.wet = was.world, was.wet
 	if was.color_count == s.meshes[inst.meta.x & INSTANCE_MESH_MASK].vertex_count {inst.colors, inst.color_count = was.colors, was.color_count}

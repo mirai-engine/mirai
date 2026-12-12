@@ -94,6 +94,12 @@ render.materials_update(r, materials[:], []u32{row}) // row n reads materials[n 
 
 ## Visual instances
 
+- A producer publishes `Generated_Mesh.origin` in entity-local metres with its mesh and values.
+  Zero places the mesh on the entity. `mesh_of` can return the origin with the selected renderer
+  (an authored renderer takes precedence). `mesh_transform` applies it after sampling the owner,
+  with signed scale and rotation. `instance_place` keeps the anchor separate for precision.
+  Changing the origin starts a fresh motion history for the same object, even during compaction.
+
 - `copy_owner` / `copy_variant` separate motion histories for extra instances of one entity while
   keeping its GPU `object_id`. `uniform_color` skips vertex-color tinting (programs still read it)
   and shares resident geometry.

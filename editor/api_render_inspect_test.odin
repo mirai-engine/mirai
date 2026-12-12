@@ -39,14 +39,14 @@ render_inspect_says_why_an_entity_is_not_drawn_before_any_frame :: proc(t:^testi
         testing.expectf(t,len(result.materials)==(c.mesh?1:0),"%s: %d materials",c.name,len(result.materials))
     }
     core.remove(&f.w.meshes,f.lid)
-    core.add(&f.w.generated,f.lid,{renderer={shape=.Cube}})
+    core.add(&f.w.generated,f.lid,{renderer={shape=.Cube},origin={2,-1,3}})
     core.settle(&f.info,&f.w,nil)
     lid,query:=inspect(f,&method,&params,"Lid")
-    testing.expect(t,!query.failed && lid.has_mesh && lid.culled_reason==.Disabled && near3(lid.aabb_max,{0.5,4.5,0.5}))
+    testing.expect(t,!query.failed && lid.has_mesh && lid.culled_reason==.Disabled && near3(lid.aabb_max,{2.5,3.5,3.5}))
     items:=scene_items(&f.s,core.world_ref(&f.w,&f.info),ghosts=true)
     found:=false
     for item in scene_item_next(&items) {
-        if item.entity==f.lid {found=item.body && item.mesh.shape==.Cube}
+        if item.entity==f.lid {found=item.body && item.mesh.shape==.Cube && near3(item.world.position,{2,3,3})}
     }
     testing.expect(t,found,"picking sees the same generated mesh as inspection")
     core.disable(&f.w.generated,f.lid)

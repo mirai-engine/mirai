@@ -84,7 +84,9 @@ scene_item_next :: proc(it:^Scene_Iter) -> (item:Scene_Item,ok:bool) {
     item.entity=e
     if row:=it.worlds!=nil && !it.locals?core.row_of(it.worlds,e):-1;row>=0 {item.world=it.worlds.values[row].transform} else {item.world=entity_world(it.w,e)}
     has_mesh:bool
-    item.mesh,has_mesh=erender.mesh_of(it.meshes,it.generated,e,include_inactive=true)
+    origin:mm.Vec3
+    item.mesh,has_mesh=erender.mesh_of(it.meshes,it.generated,e,include_inactive=true,origin=&origin)
+    item.world=erender.mesh_transform(item.world,origin)
     if it.any_hidden {item.hidden=entity_hidden(it.w,e)}
     item.hidden||=core.entity_off(core.world_entities(it.w),e)
     shown:=!item.hidden || it.ghosts

@@ -56,13 +56,15 @@ terrain_ground_color :: proc(
         entry:=found?data_find(data.ptr,marker.source):nil
         world,placed:=core.get(worlds,e)
         look:=render.appearance_of(looks,generated,e)
-        mesh,drawn:=render.mesh_of(meshes,generated,e)
+        origin:[3]f32
+        mesh,drawn:=render.mesh_of(meshes,generated,e,origin=&origin)
         index:=render.instance_of(sync,e)
         if chunk.depth!=0 || entry==nil || entry.source.kind!=.Heightfield || !placed || !drawn || index<0 {continue}
         if abs(world.rotation.w)<0.99999 || world.scale.x!=world.scale.z {continue}
         revision:=base.hash64(mem.ptr_to_bytes(&look),base.hash64(mem.ptr_to_bytes(&mesh.material),u64(chunk.revision)))
         size:=f32(entry.source.chunk_cells)*entry.source.cell*world.scale.x
-        low:=[2]f32{world.position.x,world.position.z}
+        placed_at:=render.mesh_transform(world.transform,origin)
+        low:=[2]f32{placed_at.position.x,placed_at.position.z}
         append(&wanted,Wanted{{instance=u32(index),low=low,size=size,revision=revision},away(low,size,view)})
     }
     slice.sort_by(wanted[:],proc(a,b:Wanted) -> bool {return a.away<b.away})
