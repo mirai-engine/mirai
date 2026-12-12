@@ -1,5 +1,6 @@
 package navigation
 
+import "base:intrinsics"
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
@@ -467,6 +468,7 @@ navigation_agents :: proc(
         core.report(problems,core.NONE,"navigation.memory","No memory to search paths")
         return
     }
+    zone:=agents_zone(job_system,"navigation.corridors")
     clear(&a.near)
     built:=a.revision!=n.revision
     a.revision=n.revision
@@ -660,14 +662,32 @@ navigation_agents :: proc(
         append(&a.near,Near{entity=e,position=(box.min+box.max)*0.5,velocity=motion.linear,radius=linalg.length(mm.Vec2{half.x,half.z}),height=half.y*2})
     }
     sections:=&builds.ptr.sections if builds.ptr!=nil else nil
+    base.profile_end(zone)
+    zone=agents_zone(job_system,"navigation.search")
     agents_search(n.ptr,a,builds.ptr,paths,agents,characters,grounds,colliders,walks,swims,worlds,physics,sections,budget,time.dt,events,problems)
+    base.profile_end(zone)
+    zone=agents_zone(job_system,"navigation.avoid")
     agents_avoid(n.ptr,a,paths,sources.ptr,time.dt,problems,job_system)
+    base.profile_end(zone)
+    zone=agents_zone(job_system,"navigation.move")
     agents_stuck(n.ptr,a,paths,time.dt,events,problems)
     crossings.count=agents_steer(n.ptr,a,paths,moves,seat_state,grounds,worlds)
     agents_walk(n.ptr,a,paths,walks,motions,placer,physics,characters,time.dt,events)
+    base.profile_end(zone)
+    zone=agents_zone(job_system,"navigation.far")
     agents_far(n,builds,a,agents,paths,moves,seat_state,fars,roamings,disabled,walks,flights,swims,colliders,worlds,placer,bodies,events,time)
+    base.profile_end(zone)
     // A far agent wakes with a fresh route before requesting its own place.
     if placer.places!=nil {a.places_read=len(placer.places.queue.items)}
+}
+
+// A zone of the tick of the agents on the ring of the thread that runs it, in the profile its job
+// system records in, which base.profile_end ends: what following the corridors, the searches, the
+// avoidance, the moves and the far agents cost apart.
+@(private)
+agents_zone :: #force_inline proc "contextless" (js:^jobs.Job_System,name:string) -> base.Profile_Scope {
+    if js==nil {return {}}
+    return base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Acquire),jobs.OWNER,name)
 }
 
 @(private)
