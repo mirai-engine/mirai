@@ -516,17 +516,29 @@ batch_stage :: proc(r: ^Renderer, world: u64, desc: Batch_Desc, instances: []Bat
 	return batch_write(r, 0, world, desc, instances, colors, custom, true)
 }
 
-batch_ready :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
-	index, ok := batch_index(&r.scene, handle)
-	if !ok {return false}
-	b := &r.scene.batch
-	record := &b.records[index]
-	return record.staged && !record.gone && record.upload <= b.commits &&
-	       !mesh_uploading(r, record.desc.mesh)
+Batch_Status :: enum u8 {Pending, Ready, Failed}
+
+// A refused mandatory cut can wait indefinitely for other geometry to leave.
+// Let the owner discard the replacement and keep the previous version instead.
+batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
+	s := &r.scene
+	index, ok := batch_index(s, handle)
+	if !ok {return .Failed}
+	record := &s.batch.records[index]
+	if !record.staged || record.gone {return .Failed}
+	if record.desc.pose != 0 && pose_get(s, record.desc.pose) == nil {return .Failed}
+	if r.device != nil {
+		if failure, _ := rhi.device_failure(r.device); failure != .None {return .Failed}
+		mesh := &s.meshes[record.desc.mesh]
+		if r.hardware_rt && mesh.blas_retry > s.released &&
+		   !ray_cut_traceable(mesh^, ray_cut_always(mesh^), true) {return .Failed}
+	}
+	if record.upload > s.batch.commits || mesh_uploading(r, record.desc.mesh) {return .Pending}
+	return .Ready
 }
 
 batch_publish :: proc(r: ^Renderer, handle: Batch_Handle) {
-	if !batch_ready(r, handle) {return}
+	if batch_status(r, handle) != .Ready {return}
 	index, _ := batch_index(&r.scene, handle)
 	b := &r.scene.batch
 	record := &b.records[index]

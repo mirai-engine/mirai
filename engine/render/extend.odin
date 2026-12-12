@@ -566,6 +566,7 @@ skin_update :: proc(renderer:^Renderer,pose:Pose_Handle,palette:[]matrix[4,4]f32
 }
 
 Batch_Handle :: gpu.Batch_Handle
+Batch_Status :: gpu.Batch_Status
 Batch_Desc :: gpu.Batch_Desc
 Batch_Instance :: gpu.Batch_Instance
 Batch_Flag :: gpu.Batch_Flag
@@ -601,8 +602,10 @@ batch_stage :: proc(renderer:^Renderer,world:core.World_Id,desc:Batch_Desc,insta
 }
 
 // Check every block before publishing any, in one update between frames.
-batch_ready :: proc(renderer:^Renderer,handle:Batch_Handle) -> bool {
-    return renderer!=nil && gpu.batch_ready(renderer,handle)
+// Cancel the replacement with batch_remove if any block failed.
+batch_status :: proc(renderer:^Renderer,handle:Batch_Handle) -> Batch_Status {
+    if renderer==nil {return .Failed}
+    return gpu.batch_status(renderer,handle)
 }
 
 batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle) {
