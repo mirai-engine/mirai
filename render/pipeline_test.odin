@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -290,6 +291,24 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 	testing.expect_value(t, renderer_pipelines_pending(r), 1)
 	r.frame += 1
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+
+	// Without scratch space a feature stays retryable. Only a visible
+	// request fails the frame and reports the reason to a readback.
+	r.later += {.Glass}
+	{
+		context.temp_allocator = mem.nil_allocator()
+		feature_ahead(r, .Glass)
+	}
+	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+	testing.expect_value(t, r.error, "")
+	{
+		context.temp_allocator = mem.nil_allocator()
+		testing.expect(t, !renderer_feature(r, .Glass))
+	}
+	testing.expect(t, .Glass in r.later && .Glass not_in r.features_tried)
+	testing.expect(t, strings.contains(r.error, "out of memory"))
+	r.frame += 1
+	testing.expect_value(t, renderer_pipelines_pending(r), 1)
 }
 
 // How many pipelines compile at once follows the memory as well as the cores:

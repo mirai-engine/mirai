@@ -804,6 +804,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	texture_views_count(r)
 	update_stats(r)
 	if !ok {set_error(r, "the frame was not submitted: %s", rhi.device_error(d))}
+	// A queue with no room drains. A failed request has nothing for a readback to wait for.
+	if r.error != "" && r.pipeline_thread != nil && r.pipeline_thread.unqueued == r.frame {return false}
 	if ok && recorded_ok && renderer_pipelines_pending(r) > 0 {r.pipeline_thread.late_frames += 1}
 	return ok && recorded_ok
 }

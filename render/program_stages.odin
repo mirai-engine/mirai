@@ -321,8 +321,8 @@ program_code_same :: proc(codes: []rhi.Shader_Code, code: ^rhi.Shader_Code) -> ^
 // it: a stage, or a stage with constants (pipeline_of).
 @(private = "file")
 pipeline_desc_of :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> (rhi.Graphics_Pipeline_Desc, bool) {
-	list := new(Pipeline_List, context.temp_allocator)
-	pipelines_list(r, list)
+	list: Pipeline_List
+	pipelines_list(r, &list)
 	v := variant_of(r, target)
 	for item in list.items[:list.count] {
 		if !item.graphics {continue}

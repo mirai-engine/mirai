@@ -1413,8 +1413,8 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 // rays wanted, those of the feature alone or every one not left for later,
 // with those of the stages of the Surface programs when `programs`, of the
 // programs of `only` alone when it is given. One the threads were asked for
-// and have not put in place is not among them. False, with r.error, without
-// memory for them: what is in builds is listed, and nothing else
+// and have not put in place is not among them. False without memory
+// for them: what is in builds is listed, and nothing else
 // (pipeline_unlisted).
 @(private)
 pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build, wanted: bit_set[Pipeline_Rays], programs: bool, feature: Maybe(Render_Feature),
@@ -1429,16 +1429,11 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
 		if _, error := append(builds, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
-			set_error(r, "pipelines: out of memory for their list")
 			return false
 		}
 		if v := variant_of(r, item.target); v != nil {v.state = .Asked}
 	}
-	if programs && !programs_listed(r, list, wanted, builds, only) {
-		set_error(r, "pipelines: out of memory for the list of those of the programs")
-		return false
-	}
-	return true
+	return !programs || programs_listed(r, list, wanted, builds, only)
 }
 
 // Makes the pipelines of r of the rays wanted that it lacks and the device
@@ -1477,6 +1472,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		}
 	}
 	if !pipeline_builds(r, &list, &builds, wanted, programs, feature) {
+		set_error(r, "pipelines: out of memory for their list")
 		#reverse for build in builds {pipeline_unlisted(r, build.target)}
 		return false
 	}
@@ -1675,8 +1671,13 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) ->
 			return false
 		}
 	}
-	list := new(Pipeline_List, context.temp_allocator)
-	pipelines_list(r, list)
+	return feature_ready(r, feature, tracer)
+}
+
+@(private)
+feature_ready :: proc(r: ^Renderer, feature: Render_Feature, tracer: Pipeline_Rays) -> bool {
+	list: Pipeline_List
+	pipelines_list(r, &list)
 	info := rhi.device_info(r.device)
 	for item in list.items[:list.count] {
 		of, optional := pipeline_feature(item.id)
@@ -1705,11 +1706,11 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	// The list leaves out the features left for later.
 	later := feature in r.later
 	r.later -= {feature}
-	list, no_list := new(Pipeline_List, context.temp_allocator)
+	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), context.temp_allocator)
 	only := feature_programs(r, feature)
-	listed := no_list == nil && no_builds == nil && pipeline_builds(r, list, &builds, {.Any, .Hardware if r.hardware_rt else .Software}, true, feature, &only)
-	listed &&= feature != .Decals || resolve_decals_listed(r, list, &builds)
+	listed := no_builds == nil && pipeline_builds(r, &list, &builds, {.Any, .Hardware if r.hardware_rt else .Software}, true, feature, &only)
+	listed &&= feature != .Decals || resolve_decals_listed(r, &list, &builds)
 	asked := 0
 	if listed {
 		for build in builds {
@@ -1721,6 +1722,10 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	// first: whoever lists it again asks for it.
 	#reverse for build in builds[asked:] {pipeline_unlisted(r, build.target)}
 	if !listed {
+		if !early {
+			r.pipeline_thread.unqueued = r.frame + 1
+			set_error(r, "pipelines: out of memory listing %v", feature)
+		}
 		if later {r.later += {feature}}
 		return true
 	}
