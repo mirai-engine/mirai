@@ -498,22 +498,32 @@ draw_shadow :: proc(ctx:^Context,r:Rect,radius:f32,color:Color,spread:int=4,offs
 
 // Anti-aliased line: a solid core with a one pixel fade on each side.
 draw_line :: proc(ctx:^Context,a,b:[2]f32,width:f32,color:Color) {
-    delta:=b-a;length:=math.sqrt(delta.x*delta.x+delta.y*delta.y)
-    if length<0.0001||width<=0 {return}
-    n:=[2]f32{-delta.y,delta.x}/length
+    n:=line_normal(b-a)
+    if n!={} && width>0 {draw_line_strip(ctx,a,b,n,n,width,color)}
+}
+
+@(private)
+line_normal :: proc "contextless" (delta:[2]f32) -> [2]f32 {
+    length:=math.sqrt(delta.x*delta.x+delta.y*delta.y)
+    if length<0.0001 {return {}}
+    return [2]f32{-delta.y,delta.x}/length
+}
+
+@(private)
+draw_line_strip :: proc(ctx:^Context,a,b,na,nb:[2]f32,width:f32,color:Color) {
     px:=ctx.draw.pixel
     core:=max(width*0.5-0.5*px,0);outer:=core+px
     solid:=color
     if width<1 {solid[3]=u8(f32(color[3])*width)}
     clear:=color_alpha(solid,0)
     d:=&ctx.draw
-    reach:=[2]f32{abs(n.x),abs(n.y)}*outer
+    reach:=[2]f32{max(abs(na.x),abs(nb.x)),max(abs(na.y),abs(nb.y))}*outer
     count:=18 if core>0 else 12
     if out:=draw_whole(d,min(a.x,b.x)-reach.x,min(a.y,b.y)-reach.y,max(a.x,b.x)+reach.x,max(a.y,b.y)+reach.y,count);out!=nil {
         full,faded:=draw_tint(d,solid),draw_tint(d,clear)
         // Across the line at each end: the faded edge, the two sides of the core, the other faded edge.
-        a0,a1,a2,a3:=vertex_at(d,a+n*outer,faded),vertex_at(d,a+n*core,full),vertex_at(d,a-n*core,full),vertex_at(d,a-n*outer,faded)
-        b0,b1,b2,b3:=vertex_at(d,b+n*outer,faded),vertex_at(d,b+n*core,full),vertex_at(d,b-n*core,full),vertex_at(d,b-n*outer,faded)
+        a0,a1,a2,a3:=vertex_at(d,a+na*outer,faded),vertex_at(d,a+na*core,full),vertex_at(d,a-na*core,full),vertex_at(d,a-na*outer,faded)
+        b0,b1,b2,b3:=vertex_at(d,b+nb*outer,faded),vertex_at(d,b+nb*core,full),vertex_at(d,b-nb*core,full),vertex_at(d,b-nb*outer,faded)
         v:=out
         if core>0 {
             v[0],v[1],v[2],v[3],v[4],v[5]=a1,b1,b2,a1,b2,a2
@@ -523,32 +533,57 @@ draw_line :: proc(ctx:^Context,a,b:[2]f32,width:f32,color:Color) {
         v[6],v[7],v[8],v[9],v[10],v[11]=a2,b2,b3,a2,b3,a3
         return
     }
-    if core>0 {draw_quad_colors(ctx,{a+n*core,b+n*core,b-n*core,a-n*core},{solid,solid,solid,solid})}
-    draw_quad_colors(ctx,{a+n*outer,b+n*outer,b+n*core,a+n*core},{clear,clear,solid,solid})
-    draw_quad_colors(ctx,{a-n*core,b-n*core,b-n*outer,a-n*outer},{solid,solid,clear,clear})
-}
-draw_polyline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:bool=false) {
-    for i in 0..<len(points)-1 {draw_line(ctx,points[i],points[i+1],width,color)}
-    if closed && len(points)>2 {draw_line(ctx,points[len(points)-1],points[0],width,color)}
+    if core>0 {draw_quad_colors(ctx,{a+na*core,b+nb*core,b-nb*core,a-na*core},{solid,solid,solid,solid})}
+    draw_quad_colors(ctx,{a+na*outer,b+nb*outer,b+nb*core,a+na*core},{clear,clear,solid,solid})
+    draw_quad_colors(ctx,{a-na*core,b-nb*core,b-nb*outer,a-na*outer},{solid,solid,clear,clear})
 }
 
-// A smooth closed outline of many short segments. They share the sides at each point, so their faded
-// edges do not pile up as those of the separate lines of draw_polyline do.
+// The two sides of the stroke meet on the bisector. Limit a miter to twice
+// the radius, even at an almost complete reversal.
+@(private)
+line_join :: proc "contextless" (a,b:[2]f32) -> [2]f32 {
+    sum:=a+b
+    length2:=sum.x*sum.x+sum.y*sum.y
+    if length2<1e-8 {return {}}
+    return sum*(2/(math.sqrt(length2) if length2<1 else length2))
+}
+
+// Segment colors, when given, start at point i and override color up to i+1.
+draw_polyline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:bool=false,
+                      segment_colors:[]Color=nil) {
+    if len(points)<2 || width<=0 {return}
+    loop:=closed && len(points)>2
+    closing:[2]f32
+    if loop {
+        for i:=len(points)-1;i>0 && closing=={};i-=1 {
+            closing=line_normal(points[0]-points[i])
+        }
+    }
+    // Hold one segment until the next distinct point fixes its far end.
+    a,b:=points[0],points[0]
+    start,normal,seam:[2]f32
+    tint:=color
+    for i in 1..<len(points)+int(loop) {
+        c:=points[i] if i<len(points) else points[0]
+        next:=line_normal(c-b)
+        if next=={} {continue}
+        join:[2]f32
+        if normal!={} {
+            join=line_join(normal,next)
+            draw_line_strip(ctx,a,b,start,join if join!={} else normal,width,tint)
+        } else if loop {
+            seam=line_join(closing,next)
+            join=seam
+        }
+        start=join if join!={} else next
+        tint=segment_colors[i-1] if i<=len(segment_colors) else color
+        a,b,normal=b,c,next
+    }
+    if normal!={} {draw_line_strip(ctx,a,b,start,seam if seam!={} else normal,width,tint)}
+}
+
 draw_outline :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color) {
-    if len(points)<3 || width<=0 {return}
-    across :: proc(points:[][2]f32,i:int) -> [2]f32 {
-        along:=points[(i+1)%len(points)]-points[(i+len(points)-1)%len(points)]
-        return [2]f32{-along.y,along.x}/max(math.sqrt(along.x*along.x+along.y*along.y),0.0001)
-    }
-    core:=max(width*0.5-0.5*ctx.draw.pixel,0);outer:=core+ctx.draw.pixel
-    clear:=color_alpha(color,0)
-    for i in 0..<len(points) {
-        j:=(i+1)%len(points)
-        a,b,na,nb:=points[i],points[j],across(points,i),across(points,j)
-        draw_quad_colors(ctx,{a+na*outer,b+nb*outer,b+nb*core,a+na*core},{clear,clear,color,color})
-        draw_quad_colors(ctx,{a+na*core,b+nb*core,b-nb*core,a-na*core},{color,color,color,color})
-        draw_quad_colors(ctx,{a-na*core,b-nb*core,b-nb*outer,a-na*outer},{color,color,clear,clear})
-    }
+    if len(points)>=3 {draw_polyline(ctx,points,width,color,true)}
 }
 
 // Discs, ellipses and rings share the analytic ellipse evaluator.

@@ -20,7 +20,7 @@ font_rasterizes_embedded_inter_into_a_bordered_atlas :: proc(t:^testing.T) {
     testing.expect_value(t,len(font.faces),len(FONT_FACES_EDITOR))
     testing.expect(t,text_width(&font,"WWW",16)>text_width(&font,"iii",16)*2,"Proportional glyph advances")
     face:=font_face(&font,FONT_REGULAR,14)
-    testing.expect_value(t,face.size,i32(14))
+    testing.expect_value(t,face.size,f32(14))
     testing.expect(t,face.glyphs[int('a')].bounds.h<face.glyphs[int('A')].bounds.h,"Lowercase keeps its x-height")
     testing.expect_value(t,text_width(&font,"iii\nWWW",16),text_width(&font,"WWW",16))
     for character in 32..<127 {testing.expectf(t,font.metrics[0].available[character],"Printable ASCII %q is in the atlas",rune(character))}
@@ -34,17 +34,17 @@ font_rasterizes_embedded_inter_into_a_bordered_atlas :: proc(t:^testing.T) {
             if !font.metrics[f.font].available[index] || glyph.bounds.w<=0 {continue}
             x:=int(math.round(glyph.uv.x*f32(font.width)));y:=int(math.round(glyph.uv.y*f32(font.height)))
             width:=int(glyph.bounds.w);height:=int(glyph.bounds.h)
-            testing.expectf(t,x>=0 && y>=0 && x+width*int(glyph.phases)<=font.width && y+height<=font.height,"Glyph %d of size %d stays inside the atlas",index,f.size)
+            testing.expectf(t,x>=0 && y>=0 && x+width*int(glyph.phases)<=font.width && y+height<=font.height,"Glyph %d of size %v stays inside the atlas",index,f.size)
             covered:=0
             for phase in 0..<int(glyph.phases) {
                 for row in 0..<height {for column in 0..<width {
                     coverage:=test_glyph_texel(&font,glyph,phase,column,row)
                     if row==0 || column==0 || row==height-1 || column==width-1 {
-                        testing.expectf(t,coverage==0,"Glyph %d of size %d keeps an empty border at phase %d",index,f.size,phase)
+                        testing.expectf(t,coverage==0,"Glyph %d of size %v keeps an empty border at phase %d",index,f.size,phase)
                     } else if coverage>0 {covered+=1}
                 }}
             }
-            testing.expectf(t,covered>0,"The texture coordinates of glyph %d of size %d address its pixels",index,f.size)
+            testing.expectf(t,covered>0,"The texture coordinates of glyph %d of size %v address its pixels",index,f.size)
         }
     }
 }
@@ -56,7 +56,7 @@ font_sizes_are_em_and_faces_have_the_exact_size_of_the_density :: proc(t:^testin
         testing.expect(t,font_init(&font,nil,nil,density))
         defer font_destroy(&font)
         for face in FONT_FACES_EDITOR {
-            testing.expect_value(t,font_face(&font,int(face.font),f32(face.size)*density).pixel_size,f32(face.size)*density)
+            testing.expect_value(t,font_face(&font,int(face.font),face.size*density).pixel_size,face.size*density)
         }
         // CSS: Inter's line is its ascent of 1984 and descent of 494 units per 2048.
         testing.expect(t,abs(font.metrics[0].ascent-1984.0/2048)<1e-6)
@@ -190,9 +190,9 @@ font_takes_several_fonts_and_sizes :: proc(t:^testing.T) {
     testing.expect(t,font_init(&font,{FONT_INTER,FONT_INTER},{14,32},1))
     defer font_destroy(&font)
     testing.expect_value(t,len(font.faces),4)
-    testing.expect_value(t,font_face(&font,1,30).size,i32(32))
+    testing.expect_value(t,font_face(&font,1,30).size,f32(32))
     testing.expect_value(t,font_face(&font,1,30).font,u8(1))
-    testing.expect_value(t,font_face(&font,0,15).size,i32(14))
+    testing.expect_value(t,font_face(&font,0,15).size,f32(14))
     testing.expect_value(t,text_width(&font,"Play",32,1),text_width(&font,"Play",32,0))
     bad:Font
     testing.expect(t,!font_init(&bad,{{1,2,3,4}},nil,1),"A file that is not a font is refused")
@@ -536,7 +536,7 @@ text_at_a_size_without_its_face_gets_one_between_frames :: proc(t:^testing.T) {
     testing.expect_value(t,len(owner.faces),faces+1)
     face:=font_face(&owner,FONT_REGULAR,26)
     testing.expect(t,face!=nil && face.size==26 && face.pixel_size==26,"the size asked for has its face")
-    for ask in owner.asked {testing.expect_value(t,ask.size,i32(0))}
+    for ask in owner.asked {testing.expect_value(t,ask.size,f32(0))}
     moved:=owner.metrics[FONT_MEDIUM].faces[0]
     testing.expect_value(t,moved,medium+1)
     testing.expect(t,font_update(&owner))
@@ -555,4 +555,47 @@ text_at_a_size_without_its_face_gets_one_between_frames :: proc(t:^testing.T) {
     testing.expect(t,font_faces_add(&owner))
     semibold:=font_face(&owner,FONT_SEMIBOLD,18)
     testing.expect(t,semibold!=nil && semibold.size==18,"18 next to the face of 17 has its own")
+}
+
+@(test)
+fractional_text_uses_the_exact_face_and_its_subpixel_phase :: proc(t:^testing.T) {
+    owner:Font
+    testing.expect(t,font_init(&owner,nil,nil,1.5,on_demand=true))
+    defer font_destroy(&owner)
+    ctx:Context
+    desc:=TEST_FONT
+    desc.font=&owner
+    desc.font_ask=proc(user:rawptr) {font_update((^Font)(user),grow=false)}
+    desc.font_user=&owner
+    testing.expect(t,test_context_init(&ctx,desc))
+    defer context_destroy(&ctx)
+    draw :: proc(ctx:^Context,user:rawptr) {
+        // The pen starts at 15.75 device pixels, the fourth phase.
+        draw_text(ctx,"5",10.5,10,10.5,{255,255,255,255},FONT_MONO)
+    }
+    input:=test_input()
+    test_frame(&ctx,&input,draw)
+    testing.expect(t,font_faces_add(&owner))
+    frame:=test_frame(&ctx,&input,draw)
+    face:=font_face(&owner,FONT_MONO,15.75)
+    testing.expect_value(t,face.size,f32(10.5))
+    testing.expect_value(t,face.pixel_size,f32(15.75))
+    glyph:=face.glyphs[int('5')]
+    testing.expect_value(t,glyph.phases,f32(4))
+    if !testing.expect_value(t,len(frame.vertices),6) {return}
+    testing.expect_value(t,frame.vertices[0].uv.x,glyph.uv.x+3*glyph.uv.w)
+}
+
+@(test)
+queued_fractional_faces_count_toward_the_limit :: proc(t:^testing.T) {
+    sizes:[FONT_FACES_MAX-1]i32
+    for &size,i in sizes {size=i32(i+4)}
+    owner:Font
+    testing.expect(t,font_init(&owner,{FONT_INTER},sizes[:],1,on_demand=true))
+    defer font_destroy(&owner)
+    font_face_ask(&owner,0,10.5)
+    font_face_ask(&owner,0,11.5)
+    testing.expect(t,font_faces_add(&owner))
+    testing.expect_value(t,len(owner.faces),FONT_FACES_MAX)
+    testing.expect_value(t,font_face(&owner,0,10.5).size,f32(10.5))
 }
