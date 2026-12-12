@@ -231,6 +231,8 @@ allocate.
   way they have the whole frame (`assets_load_follow`). The renderer charges mesh copies to its
   shared upload budget. An arrival waiting for upload room lets the next go. Resume at the first
   ready arrival or level the budget missed. Direct `assets_texture`/`assets_mesh` loads whole.
+  The reader joins BC planes for chains starting at or below `TEXTURE_TAIL` so their first
+  upload can share staging with other textures.
 - **Job release (`assets_release.odin`):** `app_assets_take`/`release`/`release_file`/
   `app_release` free prepared data in background (`app_assets_releases_step` in
   `app_frame_begin`). Reserve ownership before lending any source to the renderer. Keep it
