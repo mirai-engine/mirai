@@ -2280,6 +2280,55 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
     testing.expect_value(t,f.problems.count,0)
 }
 
+// A crowd follows one target around a wall with a small budget: the ways read from the search
+// they share are paid by their polygons, so no tick hands out more of them than its budget and
+// the last way it began, and every follower gets its own within the ticks that takes.
+@(test)
+the_ways_read_from_a_shared_search_are_paid_from_the_budget_of_the_tick :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f) {return}
+    defer nav_test_destroy(&f)
+    BUDGET :: 24
+    f.nav_settings.path_iterations=BUDGET
+    nav_test_box(&f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(&f,{0,1,-3},{0.3,1,9})
+    nav_test_settled(t,&f)
+    runner:=core.create(&f.entities)
+    core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
+    walkers:[48]core.Entity
+    for &e,i in walkers {
+        e=bodyless_walker(&f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
+        nav_follow(&f.nav_requests,e,runner,1)
+    }
+    nav_test_settle(&f)
+    served:[48]bool
+    refs:[256]ai.Nav_Ref
+    most,ticks:=0,0
+    for tick in 0..<60*4 {
+        agents_test_step(&f)
+        read,longest,left:=0,0,0
+        for e,i in walkers {
+            p,_:=core.get(&f.paths,e)
+            if p.state==.Waiting {left+=1}
+            if served[i] || p.state!=.Moving {continue}
+            served[i]=true
+            // What it read: the way from its polygon in the search toward the runner, which stands still.
+            for &tree in f.run.trees {
+                if tree.target!=runner || !tree.built {continue}
+                count,_:=ai.nav_toward_path(&tree.query,ai.nav_corridor_first(&agent_route(&f.run,e).corridor),refs[:])
+                read+=count
+                longest=max(longest,count)
+            }
+        }
+        testing.expectf(t,read<BUDGET+longest,"tick %d read ways of %d polygons, the longest of %d, with a budget of %d",tick,read,longest,BUDGET)
+        most=max(most,read)
+        if left>0 {ticks=tick+1}
+    }
+    for done,i in served {testing.expectf(t,done,"walker %d got no way",i)}
+    testing.expectf(t,most>0 && ticks>2,"the ways were read in %d ticks, %d polygons at most in one",ticks,most)
+    testing.expect_value(t,f.problems.count,0)
+}
+
 // A way of more polygons than its corridor holds: the agent plans the rest
 // before the end of the part it holds, and arrives once, at its goal.
 @(test)

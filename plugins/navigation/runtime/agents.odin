@@ -1213,6 +1213,9 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
             count,found:=0,false
             if status==.Found {
                 count,found=ai.nav_toward_path(&tree.query,from,a.refs[:])
+                // The way read is paid by its polygons, as one searched is by those it expands: a
+                // crowd that follows one target takes its ways over the ticks its budget gives.
+                left-=count
                 // A polygon of the way expired (a tile built again on it): the next follower begins it again.
                 if !found {tree.built=false}
             }
