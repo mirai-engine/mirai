@@ -238,8 +238,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   swap atomically via `texture_uploads_install` (same handle/rows). `textures_shrink` copies on
   GPU without disk reads. Section loads and `texture_add_over_frames` enter at `TEXTURE_TAIL`
   first, never showing half mips.
-- Single-layer BC textures may upload in field planes staged within the upload budget and
-  reassembled by compute into scratch; CPU readers and layered textures join planes on load.
+- Single-layer BC chains starting above `TEXTURE_TAIL` may upload in field planes staged within
+  the upload budget and reassembled by compute into scratch. Smaller chains, CPU readers and
+  layered textures join planes on load. Both paths preserve the encoded blocks.
 
 ## Normal maps and specular antialiasing
 

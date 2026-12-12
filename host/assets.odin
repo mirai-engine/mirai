@@ -1220,7 +1220,7 @@ assets_texture_load :: proc(a:^Assets,id:base.Asset_Id,entry:^Assets_Texture,rep
         first,_=assets_texture_first(view,limits,0)
     }
     if view_error=asset.texture_decode(&file,&a.types,&view,first,
-        keep_fields=assets_texture_fields(view,limits));view_error!=.None {
+        keep_fields=assets_texture_fields(view,limits,first));view_error!=.None {
         return .Corrupt,view_error,false
     }
     if a.renderer!=nil {
@@ -1258,8 +1258,11 @@ assets_texture_first :: proc(view:asset.Texture_View,limits:render.Texture_Limit
 }
 
 @(private="file")
-assets_texture_fields :: proc(view:asset.Texture_View,limits:render.Texture_Limits) -> bool {
-    return limits.blocks && view.info.layers==1 && .Cube not_in view.info.flags
+assets_texture_fields :: proc(view:asset.Texture_View,limits:render.Texture_Limits,first:int) -> bool {
+    // Join small chains while reading so their blocks share an upload instead of a dispatch each.
+    mip:=view.mips[first]
+    return limits.blocks && view.info.layers==1 && .Cube not_in view.info.flags &&
+        max(mip.width,mip.height)>render.TEXTURE_TAIL
 }
 
 // The levels of a texture the renderer takes: from `from`, or the first one
@@ -1927,7 +1930,7 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
         }
         if view_error==.None {
             view_error=asset.texture_decode(&prepared.file,types,&view,first,last,
-                keep_fields=limits.renderer && assets_texture_fields(view,limits.texture))
+                keep_fields=limits.renderer && assets_texture_fields(view,limits.texture,first))
         }
         if view_error!=.None {
             prepared.problem,prepared.detail=.Corrupt,view_error
