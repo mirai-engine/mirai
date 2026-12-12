@@ -89,7 +89,9 @@ Protocol and errors: [api.md](api.md).
  "segments": [{"for": 48, "keys": ["W"]}]}
 ```
 
-- `render.inspect_entity`: per-entity visibility/culling/skinning diagnosis without guessing.
+- `render.inspect_entity` reports visibility, culling and skinning for authored and generated
+  meshes. In Play, use `scene.inspect` with `world: "Game"` and `include_runtime: true` to find a
+  terrain piece with a `Generated_Mesh`. Pass its entity handle to inspect the current drawing.
 
 ```json
 // Params:  {"entity": "Player", "world": "Game"}  // world: "Auto"|"Scene"|"Game"

@@ -57,6 +57,7 @@ Scene_Iter :: struct {
     transforms:^core.Table(core.Transform),
     worlds:^core.Table(core.World_Transform),
     meshes:^core.Table(erender.Mesh_Renderer),
+    generated:^core.Table(erender.Generated_Mesh),
     any_hidden:bool,
     ghosts:bool,               // what is hidden or turned off counts as shown (ghosts_shown)
     locals:bool,               // the places come from the locals, as an edit of this frame left them
@@ -69,7 +70,8 @@ scene_items :: proc(s:^Session,w:core.World_Ref,ghosts:=false,locals:=false,far:
     hidden:=core.world_table_of(w,erender.Hidden)
     return {
         s=s,w=w,transforms=core.world_table_of(w,core.Transform),worlds=core.world_table_of(w,core.World_Transform),
-        meshes=core.world_table_of(w,erender.Mesh_Renderer),any_hidden=hidden!=nil && core.count(hidden)>0,ghosts=ghosts,locals=locals,
+        meshes=core.world_table_of(w,erender.Mesh_Renderer),generated=core.world_table_of(w,erender.Generated_Mesh),
+        any_hidden=hidden!=nil && core.count(hidden)>0,ghosts=ghosts,locals=locals,
         far=far || s.viewport==nil,zoom=s.viewport!=nil?indicator_zoom(s.viewport):1,row=-1,
     }
 }
@@ -81,9 +83,8 @@ scene_item_next :: proc(it:^Scene_Iter) -> (item:Scene_Item,ok:bool) {
     e:=it.transforms.entities[it.row]
     item.entity=e
     if row:=it.worlds!=nil && !it.locals?core.row_of(it.worlds,e):-1;row>=0 {item.world=it.worlds.values[row].transform} else {item.world=entity_world(it.w,e)}
-    // A mesh off with its entity is still its own; one turned off by itself is not there.
-    has_mesh:=false
-    if row:=it.meshes!=nil?core.raw_row(core.raw(it.meshes),e):-1;row>=0 && !core.row_off(it.meshes,row) {item.mesh,has_mesh=it.meshes.values[row],true}
+    has_mesh:bool
+    item.mesh,has_mesh=erender.mesh_of(it.meshes,it.generated,e,include_inactive=true)
     if it.any_hidden {item.hidden=entity_hidden(it.w,e)}
     item.hidden||=core.entity_off(core.world_entities(it.w),e)
     shown:=!item.hidden || it.ghosts

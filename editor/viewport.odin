@@ -154,7 +154,7 @@ Viewport :: struct {
     indicators:[dynamic]core.Entity, // the entities without a body, as last found, at any distance
     indicators_key:[2]u64,           // the world and the hierarchy the indicators were found in, and whether ghosts counted
     indicators_seen:[3]core.Seen,    // the meshes, the parents and Disabled then
-    indicators_shapes:[3]core.Shape, // the transforms, Hidden and the ids then
+    indicators_shapes:[4]core.Shape, // the transforms, Hidden, ids and generated meshes then
     indicators_cutoff:f32,           // m from the camera of the farthest disc drawn when more than INDICATOR_CAPACITY were in view; 0: all were
     levels:[dynamic]u8,              // highlight by entity index, as last written
     levels_key:Highlight_Key,
@@ -995,6 +995,7 @@ indicators_sync :: proc(s:^Session,w:core.World_Ref,ghosts:bool) {
     seen,shapes:=&v.indicators_seen,&v.indicators_shapes
     moved:=core.touched(meshes,&seen[0]) | core.touched(parents,&seen[1]) | core.touched(core.world_table_of(w,core.Disabled),&seen[2])
     moved|=core.reshaped(transforms,&shapes[0]) | core.reshaped(hidden,&shapes[1]) | core.reshaped(ids,&shapes[2])
+    moved|=core.reshaped(core.world_table_of(w,erender.Generated_Mesh),&shapes[3])
     key:=[2]u64{u64(uintptr(w.data)),core.world_entities(w).activity_tree<<1|u64(ghosts)}
     if !moved && key==v.indicators_key {return}
     v.indicators_key=key
