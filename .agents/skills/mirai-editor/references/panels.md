@@ -26,24 +26,42 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   In Play the panel minimizes and overlays the game when shown: AI opens only when paused, the
   Profiler stays open if it was at Play start and its rail button works throughout
   (`play_panel_shown`).
-- **Profiler tab** (`editor/profiler_ui.odin`, storage `Live_Profiler`): 120-frame history
-  (press/drag freezes on a frame), six cards, and GPU passes / CPU zones / counters of the frame
-  shown. Live it asks `host.profile_request` each frame it shows and reads
-  `host.profile_live_passes`; Record runs `profile_begin` and shows the capture frozen. Also
-  opened by the toolbar fps readout and View > Profiler (`profiler_panel`).
-  Choose a frame count and toggle memory sampling before recording. Inspect opens the latest
-  completed [capture](../../mirai-agent-api/references/methods.md#profiling), including one made
-  by an agent. Scrub the full recording to move the rail history to the same frame. CPU shows
-  nested zones and workers, GPU shows timed passes and command counts, and Memory tracks world,
-  process and GPU usage. Escape or the cross closes the details and keeps the selected frame.
-  A capture shows its **Reading** in the rail and in the details (`profiler_reading`): its
-  losses, p95/p99, the worst frame, the frames over the budget and their longest block, where
-  the wall time of the frame shown went (work, waits, unknown; workers beside it) and what that
-  frame took its time in, measured or a hypothesis, with its evidence and the next call. It is
-  the [reading](../../mirai-agent-api/references/methods.md#profiling) `profile.summary` and
-  `profile.frames` answer, never a second analysis; frames go by their index in the capture.
-  A live paused frame keeps the notice against the 120-frame window. CPU ends with **Loads**:
-  the last document, Play and section load with the notes of `profile.load`.
+- **Profiler tab** (`editor/profiler_ui.odin`, `editor/profiler_timeline.odin`, storage
+  `Live_Profiler`): 120-frame history (press/drag freezes on a frame, which it outlines), six
+  cards, and GPU passes / CPU zones / counters of the frame shown. Live it asks
+  `host.profile_request` each frame it shows and reads `host.profile_live_passes`; Record runs
+  `profile_begin` and shows the capture frozen. Also opened by the toolbar fps readout and
+  View > Profiler (`profiler_panel`). Choose a frame count and toggle memory sampling before
+  recording.
+  - **One place for every capture.** Captures lists the completed
+    [captures](../../mirai-agent-api/references/methods.md#profiling), Record's and an agent's
+    alike, and freezes the panel on the one chosen (`profiler_capture_choose`); Live leaves
+    it. A capture longer than the history adds a strip of the whole recording under it
+    (`Profiler_Overview`: the slowest frame of each of 120 stretches), where a press moves the
+    history to that frame.
+  - **Capture and frame never mix.** Two sections that fold to their title: **Capture N**
+    (`profiler_capture_reading`: conditions, losses, frames and mean, p95/p99, the worst
+    frame, the frames over the budget and their longest block, GPU mean, notes) and **Frame
+    at index N** (`profiler_frame_reading`: work, each wait by its name with the GPU slot and
+    the frame that held it, the image of the display, the job counters with the step that
+    waited most and the pacing, then unknown, workers beside it and what the frame took its
+    time in, measured or a hypothesis, with its evidence and the next call). They are the
+    [reading](../../mirai-agent-api/references/methods.md#profiling) `profile.summary` and
+    `profile.frames` answer, never a second analysis; frames go by their index in the capture.
+  - **Timeline** (`Profiler_Timeline`): the first section of CPU and GPU for a capture, read
+    once per frame and tab and folding to its title. CPU: the main thread a row a depth, then
+    a row for each worker that ran in the frame and no other, every job cut to the frame with
+    its wait for a counter over it. GPU: the passes where they ran, in the color of their
+    category. The bar under the pointer says its time (a pass, its commands); a press spreads
+    it over the track, and a press on it again or on no bar shows the whole frame.
+  - **Breakdown.** The Frame bar sums to the frame (Game, Render, Editor, Rest, Job wait, GPU
+    wait, Pacing) and the CPU card adds the waits for the GPU and for jobs. The zones of a
+    part go by their own time, so they never sum to more than it. A pass says the commands
+    of the frame shown, all of them under the pointer. Counters has **Capture memory**
+    (`profile_memory`), and Allocations names the zone, the step it ran under and what no
+    zone names (Unscoped). A live paused frame keeps the notice against the 120-frame window.
+    CPU ends with **Loads**: the last document, Play and section load with the notes of
+    `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;
