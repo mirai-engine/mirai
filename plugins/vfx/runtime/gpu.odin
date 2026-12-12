@@ -1056,8 +1056,10 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
         s:=&pool.slots[at]
         id:=s.desc.program.id
         index:=0
-        if material:=erender.material_program(renderer,s.desc.material);material!=0 && s.desc.info.render!=.Mesh && s.desc.info.render!=.Light && !emitter_distorts(&s.desc) {
-            erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
+        if s.desc.material!=0 && s.desc.info.render!=.Mesh && s.desc.info.render!=.Light && !emitter_distorts(&s.desc) {
+            if material:=erender.material_program(renderer,s.desc.material);material!=0 {
+                erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
+            }
         }
         if id!=0 {
             found:bool
