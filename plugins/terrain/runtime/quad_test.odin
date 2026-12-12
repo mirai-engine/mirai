@@ -199,6 +199,18 @@ lod_append :: proc(all:^geom.Mesh_Buffer,m:^geom.Mesh_Buffer) {
     append(&all.materials,..m.materials[:])
 }
 
+@(test)
+a_step_larger_than_a_page_keeps_every_sample_of_a_detailed_tile :: proc(t:^testing.T) {
+    lines:=make([dynamic]int)
+    defer delete(lines)
+    for axis in 0..<2 {
+        lod_lines(4*PAGE,2*PAGE,&lines,tile_bit(1,1),axis)
+        for at in PAGE..=2*PAGE {
+            if !testing.expectf(t,slice.contains(lines[:],at),"missing line %d on axis %d",at,axis) {break}
+        }
+    }
+}
+
 // The last sample belongs to both tiles. It keeps the same painted color
 // and normal on both sides of the join, even between coarse samples.
 @(test)

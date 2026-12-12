@@ -93,9 +93,10 @@ lod_lines :: proc(size,step:int,out:^[dynamic]int,tiles:u64,axis:int) {
             if tiles&tile_bit(x,z)!=0 {dense|=1<<uint(axis==0?x:z)}
         }}
     }
+    stride:=dense!=0?min(step,PAGE):step
     for at:=0;at<size; {
         append(out,at)
-        at+=dense!=0 && dense&(1<<uint(at/PAGE))!=0?1:step
+        at+=dense!=0 && dense&(1<<uint(at/PAGE))!=0?1:stride
     }
     append(out,size)
 }
