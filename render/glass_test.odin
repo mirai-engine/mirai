@@ -762,10 +762,15 @@ glass_seen_from_inside_bends_out_reflects_past_the_critical_angle_absorbs_and_sc
 		scene_given(r, {block, floor}, nil, SUN, sky)
 		inside := Vec3{0, 0, 0}
 		window := look(inside, critical - 0.25)
+		// Both views need the floor's reflected light. The first tracer starts with empty probes.
+		testing.expect(t, fixture_frame(&f, {camera = window}), r.error)
+		warm := r.gi_warm_spread
+		for _ in 0 ..< warm {testing.expect(t, fixture_frame(&f, {camera = window}), r.error)}
+		testing.expect_value(t, r.gi_warm_spread, 0)
 		up := shown(t, &f, window, window.position + window.forward)
 		testing.expectf(t, up.b > 2 * up.g && up.b > 0.05, "%v: within the window the view leaves into the sky: %v", provider, up)
 		mirror := look(inside, critical + 0.1)
-		reflected := shown(t, &f, mirror, mirror.position + mirror.forward, 16)
+		reflected := shown(t, &f, mirror, mirror.position + mirror.forward)
 		testing.expectf(t, reflected.g > 2 * reflected.b && reflected.g > 0.05, "%v: past the critical angle the top reflects the floor inside: %v", provider, reflected)
 		// Just within the window, at 48 degrees, a view leaving the water reflects 0.39 as Fresnel says
 		// (Tessendorf eq. 62), where Schlick's approximation from F0 gives 0.45; well within it, 0.25 rad
