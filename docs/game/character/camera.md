@@ -32,8 +32,10 @@ a point of the weapon, as a flash at its muzzle, goes at
  "min_pitch":-0.4,"max_pitch":1.2,"aim":true}}}]}}
 ```
 
-`Orbit` keeps the camera out of walls with a probe; `offset` is the pivot, over the feet; the
-pitches are radians (the sign is below); `aim` makes it look where the body looks, as a shooter.
+`Orbit` checks the path from the pivot to the shoulder and from there to the camera. Moving
+walls are checked at the same instant as the displayed target, including walls of a vehicle
+carrying it. `offset` places the pivot over the feet. Pitches are in radians (the sign is below).
+`aim` makes the camera look where the body looks.
 
 - Shooter, the body turns with the look: `aim=true`.
 - Free orbit, the body turns toward its movement: `turn=true` (the `look` action of the player who

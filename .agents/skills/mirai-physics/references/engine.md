@@ -248,6 +248,12 @@ predicate, told whether the body moves, drops entities before they take a result
 publishes `core.World_Queries` for physics-agnostic plugins; `collider_debug_draw`/`collider_bounds`
 draw editor wireframes.
 
+`World_Query.sweep_drawn` uses the same sphere cast as the tick. At alpha below one, the first
+cast bounds translation and rotation over `Propagation.moving` once for all views. This expands
+only the dynamic tree search. Each candidate uses the drawn pose of its body with the local
+collider offset. Static bodies and bodies without a world row keep their simulation poses.
+Teleports use the previous pose already moved by `core.Jumps`. At alpha one no bound is needed.
+
 ## Owned bodies
 
 Libraries (`foliage`) create entity-less static bodies via `owned.odin` (`Body_Owner`,

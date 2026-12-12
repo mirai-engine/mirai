@@ -2,6 +2,7 @@ package physics
 
 import "core:math/linalg"
 import "mirai:core"
+import render "mirai:engine/render"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
@@ -9,7 +10,10 @@ import mm "mirai:std/math"
 // feet of a rig) casts against the shapes of its simulation; none until it is ready.
 query_of :: proc(state:^Physics_State) -> (core.World_Query,bool) {
     if state==nil || !state.ready {return {},false}
-    return {user=state,probe=query_probe,support=query_support,solid=query_solid,fluid=query_fluid,fluids=query_fluids},true
+    return {
+        user=state,probe=query_probe,sweep_drawn=query_sweep_drawn,support=query_support,
+        solid=query_solid,fluid=query_fluid,fluids=query_fluids,
+    },true
 }
 
 @(private)
@@ -29,6 +33,67 @@ query_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore
     } else {hit=raycast(state,origin,direction,length,ignore,filter) or_return}
     support:=sim.body_transform(&state.world,hit.body)
     return {hit.point,hit.normal,hit.distance,hit.entity,u64(hit.body),{support.p,support.q,{1,1,1}}},true
+}
+
+@(private)
+Drawn_Bodies :: struct {state:^Physics_State,sample:^core.World_Sample}
+
+@(private)
+drawn_body :: proc(user:rawptr,data:u64) -> (sim.Transform,bool) {
+    view:=cast(^Drawn_Bodies)user
+    e:=core.Entity(data)
+    world,ok:=core.view(view.sample.worlds,e)
+    if !ok || world.previous==world.transform {return {},false}
+    link:=link_find(view.state,e)
+    if link==nil || link.kind==.Compound {return {},false}
+    pose:=render.drawn_transform(world.ptr^,{alpha=view.sample.alpha})
+    return link_body_pose(link,{pose.position,pose.rotation}),true
+}
+
+// Only a rotation needs the body's reach. For a translation look up the
+// body only if it could grow the bound, excluding e.g. the camera itself.
+@(private)
+drawn_padding :: proc(view:^Drawn_Bodies) -> (padding:f32) {
+    s:=view.sample
+    moving:=s.worlds.entities[:core.count(s.worlds)]
+    if s.propagation.ptr!=nil {moving=s.propagation.moving[:]}
+    for e in moving {
+        world,ok:=core.view(s.worlds,e)
+        if !ok {continue}
+        if world.rotation==world.previous.rotation {
+            shift:=(world.previous.position-world.position)*(1-s.alpha)
+            if linalg.length2(shift)<=padding*padding {continue}
+        }
+        body:=twin_body(view.state,e)
+        if body=={} {continue}
+        if pose,found:=drawn_body(view,u64(e));found {
+            padding=max(padding,sim.cast_displacement(&view.state.world,body,pose))
+        }
+    }
+    return
+}
+
+@(private)
+query_sweep_drawn :: proc(
+    user:rawptr,sample:^core.World_Sample,from,to:mm.Vec3,radius:f32,ignore:core.Entity,
+) -> (fraction:f32,hit:bool) {
+    state:=cast(^Physics_State)user
+    length:=linalg.length(to-from)
+    if !(length>=1e-6 && radius>0 && radius<=max(f32)) {return}
+    span,filter:=query_prepare(core.ref(state),to-from,length,ignore,QUERY_FILTER_DEFAULT) or_return
+    view:=Drawn_Bodies{state,sample}
+    poses:sim.Cast_Sample
+    if sample!=nil && sample.worlds!=nil && sample.alpha>=0 && sample.alpha<1 {
+        if !sample.prepared {
+            sample.padding=drawn_padding(&view)
+            sample.prepared=true
+        }
+        if sample.padding>0 {poses={&view,drawn_body,sample.padding}}
+    }
+    found:=sim.shape_cast_closest(
+        &state.world,sim.Sphere{radius},{from,1},span,filter,poses,
+    ) or_return
+    return found.fraction,true
 }
 
 @(private)

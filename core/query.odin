@@ -27,12 +27,26 @@ World_Fluid_Region :: struct {
     rotation:mm.Quat, // box orientation; identity for plane
 }
 
+// Shared by the sphere casts of one frame. The first cast bounds the motion
+// since the tick so all subsequent casts can search the same spatial index.
+World_Sample :: struct {
+    worlds:^Table(World_Transform,.Read),
+    propagation:Ref(Propagation),
+    alpha:f32,
+    padding:f32,
+    prepared:bool,
+}
+
 World_Query :: struct {
     user:rawptr,
     // The first shape a sphere of radius (a ray at 0) meets going from origin
     // along direction for length, skipping the body of ignore. mask: the
     // collision categories that stop it.
     probe:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:Entity,mask:u32) -> (World_Hit,bool),
+    // Fraction of the segment a sphere can travel at the displayed poses.
+    sweep_drawn:proc(
+        user:rawptr,sample:^World_Sample,from,to:mm.Vec3,radius:f32,ignore:Entity,
+    ) -> (f32,bool),
     support:proc(user:rawptr,id:u64) -> (mm.Transform,bool), // where a support is now; false once it is gone
     fluid:proc(user:rawptr,point:mm.Vec3) -> (World_Fluid,bool),
     // Active fluid volumes/planes and dry boxes; returns total count (writing up to len(out)) and a change stamp.

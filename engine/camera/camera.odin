@@ -370,6 +370,7 @@ override_set :: proc(cameras_state:^Cameras,r:Camera_Override) -> bool {
 Follow_View :: struct {
     world:core.World_Read,
     worlds:^core.Table(core.World_Transform,.Read),
+    propagation:core.Ref(core.Propagation),
     parents:^core.Table(core.Parent,.Read),
     moves:^core.Table(input.Move_Input,.Read),
     shown:core.Ref(Cameras),
@@ -413,6 +414,7 @@ camera_follow :: proc(
     }
     player:=input.focused(seat_state,seats)
     query:=core.world_query_read(view.world,view.queries)
+    sample:=core.World_Sample{worlds=view.worlds,propagation=view.propagation,alpha=frame.alpha}
     for row in 0..<core.count(follows) {
         e:=core.entity_at(follows,row)
         follow:=&follows.values[row]
@@ -435,7 +437,9 @@ camera_follow :: proc(
             if core.has(view.verticals,target) {vertical=vertical_between(vertical,placed,frame.alpha)}
             vertical=follow_frame(follow.frame,vertical,placed,frame.alpha)
         }
-        follow_one(e,follow,state,target,transforms,view.worlds,view.parents,view.moves,vertical,query,frame,time.dt,core.edit(cameras,e),held)
+        probe:=Arm_Probe{query,&sample,target}
+        follow_one(e,follow,state,target,transforms,view.worlds,view.parents,view.moves,
+                   vertical,&probe,frame,time.dt,core.edit(cameras,e),held)
     }
 }
 
@@ -534,16 +538,15 @@ pitch_limits :: proc(follow:Camera_Follow) -> (low,high:f32) {
 @(private)
 Arm_Probe :: struct {
     query:core.World_Query,
+    sample:^core.World_Sample,
     ignore:core.Entity,
 }
 
 @(private)
 arm_query :: proc(user:rawptr,from,to:mm.Vec3,radius:f32) -> (fraction:f32,hit:bool) {
     arm:=cast(^Arm_Probe)user
-    length:=linalg.length(to-from)
-    if arm.query.probe==nil || length<1e-6 {return}
-    found:=arm.query.probe(arm.query.user,from,to-from,length,radius,arm.ignore,~u32(0)) or_return
-    return found.distance/length,true
+    if arm.query.sweep_drawn==nil {return}
+    return arm.query.sweep_drawn(arm.query.user,arm.sample,from,to,radius,arm.ignore)
 }
 
 // Its target, or without one the body it hangs from: the nearest entity above
@@ -610,7 +613,8 @@ arm_tune :: proc "contextless" (arm:^Spring_Arm,follow:Camera_Follow) {
 follow_one :: proc(
     e:core.Entity,setup:^Camera_Follow,s:^Camera_Follow_State,target:core.Entity,transforms:^core.Table(core.Transform),
     worlds:^core.Table(core.World_Transform,$A),parents:^core.Table(core.Parent,$B),
-    moves:^core.Table(input.Move_Input,$C),vertical:mm.Quat,query:core.World_Query,frame:core.Frame_Time,tick:f32,
+    moves:^core.Table(input.Move_Input,$C),vertical:mm.Quat,probe:^Arm_Probe,
+    frame:core.Frame_Time,tick:f32,
     camera:^render.Camera=nil,held:=false,
 ) {
     placed,has_target:=core.get(worlds,target)
@@ -677,18 +681,18 @@ follow_one :: proc(
         }
         orbit:=orbit_make(pivot,follow.distance,s.looking.x,s.looking.y)
         world_rotation=vertical*orbit_rotation(orbit)
-        probe:=Arm_Probe{query,target}
-        collide:=follow.probe_radius>0?arm_query:nil
+        collide:=probe!=nil && follow.probe_radius>0?arm_query:nil
         origin:=pivot+mm.quat_rotate(world_rotation,look_offset(follow,s.looking.y))
         if side:=mm.quat_rotate(world_rotation,[3]f32{follow.shoulder.x,follow.shoulder.y,0});follow.shoulder!={} {
             // What stands beside the target brings the shoulder in, as the arm.
             arm_tune(&s.side,follow)
             s.side.length=linalg.length(side)
-            origin=spring_arm_update(&s.side,pivot,side/s.side.length,collide,&probe,dt)
+            origin=spring_arm_update(&s.side,pivot,side/s.side.length,collide,probe,dt)
         }
         arm_tune(&s.arm,follow)
         s.arm.length=follow.distance
-        world_position=spring_arm_update(&s.arm,origin,mm.quat_rotate(vertical,orbit_direction(orbit)),collide,&probe,dt)
+        direction:=mm.quat_rotate(vertical,orbit_direction(orbit))
+        world_position=spring_arm_update(&s.arm,origin,direction,collide,probe,dt)
     case .Eyes:
         if aiming {s.looking={look.look_yaw,clamp(look.look_pitch,low,high)}}
         world_position=position+mm.quat_rotate(vertical,follow.offset)
