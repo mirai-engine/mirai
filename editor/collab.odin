@@ -479,6 +479,8 @@ collab_join :: proc(s:^Session,host,name:string,at:=wire.Address{},transport:=wi
 collab_leave :: proc(s:^Session) {
     st:=collab_state(s)
     if st==nil || st.role==.None {return}
+    // End the guest's game before releasing the session assets it reads.
+    if st.role==.Guest && collab_in_game(s) {play_plugin_stop(s)}
     if st.phase!=.Ended {
         bye:=[1]u8{u8(Collab_Message.Reject)}
         if st.role==.Host {

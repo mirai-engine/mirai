@@ -153,6 +153,9 @@ a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t
     g.plays=true
     g.play={
         joined=proc(s:^Session) -> bool {return true},
+        stop=proc(s:^Session) {
+            if collab_state(s)!=nil {notify(s,"Left the game")}
+        },
         scene_arrived=proc(s:^Session,game:u32,snapshot:^asset.Asset) {
             if game==17 && snapshot!=nil && snapshot.blob.header.id==(base.Asset_Id{4,5}) {
                 notify(s,"Launch scene received")
@@ -165,6 +168,9 @@ a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t
         return string(s.toast[:s.toast_length])=="Launch scene received"
     }) {return}
     testing.expect(t,api_entity(edited_world(&guest.s),id)!=core.NONE,"the edit survives")
+    collab_leave(&guest.s)
+    testing.expect_value(t,string(guest.s.toast[:guest.s.toast_length]),"Left the game")
+    testing.expect(t,collab_state(&guest.s)==nil)
 }
 
 // The file at the path of the assets as the guest's registry holds it.
