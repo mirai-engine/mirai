@@ -42,14 +42,32 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 - **Kept blocks**: a block whose content, description and placement print the same
   (`batch_print`) keeps its batch, so a layer that did not change is not prepared again and one
   layer switching to its far form changes no light around the others.
-- **Cancel**: a next version whose revision, marks, bands, wind zone or looks changed, or whose
-  block the renderer failed (`.Failed`), is let go with `batch_remove` (`cell_next_cancel`) and
-  prepared again; what shows is untouched.
+- **Cancel**: a next version whose revision, marks, bands, wind zone or looks changed is let go
+  with `batch_remove` (`cell_next_cancel`) and prepared again; what shows is untouched.
+- **Refuse** (`cell_next_refuse`): a version is all or nothing. A block `batch_stage` refuses or
+  the renderer loses (`.Failed`), a cell crown that cannot be made or shared, impostors without
+  memory, or any table or scratch without memory cancel the whole version: hidden blocks and the
+  crown leave, and the cell keeps what it showed, its wind zone included (`Cell_Next.zone`), with
+  a `foliage.batch`, `foliage.crown` or `foliage.memory` problem. Room for every batch, impostor
+  and block scratch is reserved when the version starts, so memory refuses it before any block
+  is staged; after that only the renderer and the cell crown can.
+- **Retry**: a refused cell gives its turn away for `Resident_Cell.wait` frames: as many as the
+  version took, doubled per refusal in a row, within `REFUSED_WAIT`..`REFUSED_WAIT_MAX` (8..256
+  frames) and never fewer than it took, so a cell refused forever holds `Build_Work.open` at
+  most half of the frames. A change of what it is prepared from (revision, marks, bands, wind
+  zone, looks) ends the wait. Measured: a block refused at frame 11 of a 200 000 point version
+  frees the turn the same frame, the next cell shows at frame 12, and 300 frames hold 5 tries.
 - **Cost** (dev build, Ryzen 7 9700X, 200 000 points = 300 000 instances + 20 000 impostors in
   one cell): 40 frames of at most 10 ms, where one frame took 313 ms. An instance costs 0.3
   microseconds, 0.9 with the software ray tree of its block. `Foliage_Resident_Stats` counts what
-  was prepared (`instances`, `impostors`, `bytes`), `kept`, `cancelled` and the most `frames` a cell
-  took.
+  was prepared (`instances`, `impostors`, `bytes`), `kept`, `cancelled`, `refused` and the most
+  `frames` a cell took.
+- **Impostors at show**: a version's impostors go to the world buffer whole in the frame it
+  shows (`impostors_set`, one write of the cell's block); part of them would show two versions.
+  They start only in a frame with instances left and cost it 1/`IMPOSTORS_SHOWN_COST` each, so
+  that frame prepares less after them. Limit: one cell's impostors are one frame's work, 6 to 30
+  ns and 32 bytes each (most when the buffer grows): 0.3 ms and 0.6 MiB for 20 000, 1.3 to 5.9
+  ms and 6.1 MiB for 200 000. A buffer that changes capacity is written whole again.
 - `placed_group` groups by layer and keeps the point ids in draw order (8 bytes per kept point
   per version, shared across prefab parts). `object_id` names the entity. `foliage_picked` takes
   the resident, batch handle and index within that block. It returns the visible
@@ -220,7 +238,11 @@ mirai rpc foliage.query '{"entity":"Woods","min":[-10,-5,-10],"max":[30,20,10]}'
   the thinning onset and the tiles a view sees. `blocks_test.odin` builds one cell of 200 000
   points (3 layers, prefabs of 3 and 2 parts, a far form) and logs frames, the longest frame and
   what was prepared and kept: within a frame's instances, shown whole, layers kept, a version let
-  go, far forms and the cell crown over frames.
+  go, far forms and the cell crown over frames. It also refuses a block after 29 were staged
+  (nothing of the version shows, the next cell takes the turn, the next revision shows whole),
+  refuses each memory request of the foliage in turn, heap and frame scratch, over three
+  versions of a cell (`Short_Memory`: every frame shows one version whole and leaks no block,
+  crown or impostor), and measures the impostors of a version at show.
 - `mirai test plugins/foliage/runtime` (GPU with validation): the wind, sway and bender tests of
   `gpu_test.odin` and `bend_test.odin`; micro generation once, drawing through the batch and
   occlusion, and the thinning (kept share, widening, growing, room) read back in

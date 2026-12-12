@@ -201,8 +201,9 @@ Foliage_Resident :: struct {
 // cells shown, the blocks prepared and the instances of them, of every part
 // and crown; the impostors with them, the bytes of both sent to the
 // renderer, the instances of blocks a version kept as they were, the
-// versions let go before they showed, and the most frames one took to show.
-Foliage_Resident_Stats :: struct {builds,cells,batches,instances,impostors,bytes,kept,cancelled,frames:u64}
+// versions let go before they showed, those of them the renderer or the
+// memory refused, and the most frames one took to show.
+Foliage_Resident_Stats :: struct {builds,cells,batches,instances,impostors,bytes,kept,cancelled,refused,frames:u64}
 Resident_Owner :: struct {
     entity:core.Entity,
     source:base.Asset_Id, // of its graph
@@ -249,6 +250,8 @@ Resident_Cell :: struct {
     impostors:u32,     // its block of Impostor_Draw.blocks, plus one; 0: none
     impostors_key:u64, // the print of what that block holds
     next:Cell_Next,
+    refused:u32, // versions of it refused in a row since one showed (cell_next_refuse)
+    wait:u32,    // frames it still gives its turn to the other cells before its next version is prepared again
 }
 // A batch of a cell: a block of the instances of a layer, a part of it (0
 // for a mesh) and a role.
@@ -268,14 +271,17 @@ Resident_Batch :: struct {
 // batches the cell shows that it keeps as they are. Nothing of it shows
 // until every block is ready, and then all of it does in one frame
 // (cell_show); what the cell showed stays until then, and stays if what the
-// version is prepared from changes first (cell_next_cancel).
+// version is prepared from changes first (cell_next_cancel), or if the
+// renderer or the memory refuse any of it (cell_next_refuse).
 Cell_Next :: struct {
     batches:[dynamic]Resident_Batch,
     picks:[dynamic]u64,
     impostors:[dynamic]Impostor_Instance, // of its looks with a far form, in the world
     impostors_key:u64,
     crown:base.Asset_Id,
-    revision:u32,   // of the generated cell it is prepared from
+    zone:i32,       // the zone of wind it sways in, at `at`: those of the cell once it shows
+    at:[3]f32,
+    revision:u32,   // of the generated cell it is prepared from; of the version refused while the cell waits
     marked:u64,     // and the hash of its marks
     preparing:bool, // some of it is prepared
     whole:bool,     // all of it is: it waits for the renderer to hold its blocks
@@ -383,6 +389,7 @@ resident_cell_free :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     delete(cell.batches);delete(cell.near);delete(cell.bands)
     cell.batches,cell.near,cell.bands=nil,nil,nil
     cell.built=false
+    cell.refused,cell.wait=0,0
 }
 
 @(private)
@@ -934,9 +941,16 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         }
     }
     placed:=mm.transform_matrix(transform)
-    if resize(&work.bands,len(owner.types))!=nil {
-        memory_problem(problems,owner.entity,"the cells of this Foliage")
-        owner.pending=true
+    // Room for its cells and their order before any of them changes: without
+    // it they keep what they show, and are matched with the graph again; the
+    // one being prepared gives its turn to the cells of the other Foliage.
+    if resize(&work.bands,len(owner.types))!=nil || reserve(&work.cells,len(gen.cells))!=nil || reserve(&work.builds,max(len(gen.cells),len(owner.cells)))!=nil {
+        memory_problem(problems,owner.entity,"the cells of this Foliage, which keep what they show")
+        for &cell in owner.cells {
+            if !cell.next.whole {cell_next_cancel(resident,&cell)}
+            cell.stale||=all
+        }
+        owner.count,owner.pending=-1,true
         return
     }
     for draw,i in owner.types {work.bands[i]=draw.far?scene.sources_near(sources,placed,draw.reach):{}}
@@ -981,7 +995,9 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         banded||=held.far!=was_far
         _,marked_hash:=marked_cell(marking,held.coord)
         // Where the zones of wind changed, a cell whose zone is another sways in that one.
-        rezoned:=rezone && held.built && wind_zone_at(resident,held.at)!=held.zone
+        rezoned:=rezone && (held.built && wind_zone_at(resident,held.at)!=held.zone || held.next.preparing && wind_zone_at(resident,held.next.at)!=held.next.zone)
+        // What a version refused was prepared from changed: the next one does not wait.
+        if held.wait>0 && (all || banded || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {held.wait=0}
         // What its next version is prepared from changed: that one is let go, and the cell keeps what it shows.
         if held.next.preparing && (banded || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {cell_next_cancel(resident,&held)}
         if all || banded || rezoned || held.stale || !held.built || held.revision!=cell.revision || held.marked!=marked_hash {
@@ -1016,7 +1032,11 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
 // prepared costs the frame 0.3 microseconds, and 0.9 where rays are traced
 // by software, for the tree of its block (an engine built for development,
 // on a Ryzen 7 9700X): about 4 and 11 ms a frame, where a cell of 300 000
-// took one frame of 310 ms.
+// took one frame of 310 ms. The impostors of a version are copied to the
+// buffer of the world in the frame it shows, all of those of its cell, as
+// they cannot show in part: 6 to 30 nanoseconds and 32 bytes each (the most
+// where the buffer grows), 0.4 ms for 20 000 and 1.3 to 5.9 ms and 6.1 MiB
+// for 200 000, in a frame that had instances left.
 INSTANCES_A_FRAME :: 1 << 13
 CELL_COST_MIN :: 128 // instances a cell costs at least: the batches it publishes
 KINDS_A_FRAME :: 1
@@ -1025,16 +1045,28 @@ KINDS_A_FRAME :: 1
 // its crown) prepared whole.
 BLOCK_INSTANCES :: 1 << 12
 POINTS_READ_COST :: 8 // points grouped, or compared with what a block shows, that cost as an instance prepared
+IMPOSTORS_SHOWN_COST :: 8 // impostors of a version that shows, copied to the buffer of the world, that cost as one
 CROWN_VERTICES_COST :: 16 // vertices of the crowns of instances, placed in the crown of their cell, that cost as one
 
 // How much of the transform of a part may be left out before it is a problem.
 PREFAB_ERROR :: f32(0.01)
 
+// Frames a cell waits, at least and at most, before a version of it that was
+// refused is prepared again (cell_next_refuse): 0.13 and 4.3 s at 60 frames
+// a second. A version that took longer than the most waits as long as it took.
+REFUSED_WAIT :: 8
+REFUSED_WAIT_MAX :: 256
+
 // Brings a cell to what its graph places there now: its next version is
 // prepared as far as the instances of the frame go, and shown once the
-// renderer holds every block of it. False while it is not shown.
+// renderer holds every block of it. False while it is not shown: a cell
+// whose version was refused gives its turn to the others while it waits.
 @(private)
 cell_build :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,cell:^pcg.Generated_Cell,marks:[]Marked,marked:u64,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (shown:bool) {
+    if held.wait>0 {
+        held.wait-=1
+        return false
+    }
     if held.next.preparing {held.next.frames+=1}
     if !held.next.whole {cell_prepare(resident,owner,held,cell.placed[:],cell.revision,marks,marked,id,app,problems) or_return}
     return cell_show(resident,owner,held,app,problems)
@@ -1045,7 +1077,10 @@ cell_build :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Reside
 // of its mesh while it is near, the impostors of a look with a far form, and
 // past its mesh its crown; then the crown of the cell. The density band of each look is chosen
 // when it starts, once. A block the cell shows as the version draws it stays
-// as it is. False while some of it is left for the frames that follow.
+// as it is. Room for all it holds is taken when it starts, so that only the
+// renderer, or the crown of the cell, can refuse it once its blocks are
+// prepared; refused, none of it shows (cell_next_refuse). False while some of
+// it is left for the frames that follow.
 @(private)
 cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,placed:[]pcg.Placed,revision:u32,marks:[]Marked,marked:u64,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (whole:bool) {
     work:=&resident.work
@@ -1055,22 +1090,32 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
     if !next.preparing {
         // The instances of another cell are grouped: this one waits for all of that one.
         if work.open {return false}
-        picks:[dynamic]u64
-        if !placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&picks) {
-            delete(picks)
+        next^={revision=revision,marked=marked,preparing=true,frames=1}
+        // Its instances by look, the scratch of a block, its zone of wind, and every batch and impostor of the version.
+        roomy:=placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&next.picks) && reserve(&work.instances,BLOCK_INSTANCES)==nil && reserve(&work.colors,BLOCK_INSTANCES)==nil && (!owner.sways || reserve(&resident.winds,len(resident.winds)+1)==nil)
+        if roomy {
+            batches,impostors:=1,0
+            for draw,i in owner.types {
+                count:=int(work.firsts[i+1]-work.firsts[i])
+                batches+=(count+BLOCK_INSTANCES-1)/BLOCK_INSTANCES*max(draw.count,1)
+                if draw.far && draw.kind>=0 {impostors+=count}
+            }
+            roomy=reserve(&next.batches,batches)==nil && reserve(&next.impostors,impostors)==nil
+        }
+        if !roomy {
             memory_problem(problems,owner.entity,"a cell of this Foliage, which keeps what it showed")
-            return false
+            return cell_next_refuse(resident,held)
         }
         for &band,i in held.bands {band=density_band(int(work.counts[i]),owner.looks[i].expected)}
         // Its zone of wind is the one at the middle of its instances.
+        next.at=held.at
         if len(placed)>0 {
             sum:=[3]f64{}
             for p in placed {at:=mm.transform_point(transform,p.position);sum+={f64(at.x),f64(at.y),f64(at.z)}}
             sum/=f64(len(placed))
-            held.at={f32(sum.x),f32(sum.y),f32(sum.z)}
+            next.at={f32(sum.x),f32(sum.y),f32(sum.z)}
         }
-        held.zone=wind_zone_at(resident,held.at)
-        next^={revision=revision,marked=marked,preparing=true,frames=1,picks=picks}
+        next.zone=wind_zone_at(resident,next.at)
         work.open,work.crowning,work.look,work.at,work.form,work.spent=true,false,0,0,0,0
         cell_cost(resident,len(placed)/POINTS_READ_COST)
     }
@@ -1116,7 +1161,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                     // A dense cell gives way to the far form sooner.
                     if draw.far {desc.fade_distance,desc.cull_distance=desc.fade_distance*scale,desc.cull_distance*scale}
                     // What casts swaying shadows sways with the wind of the zone of the cell.
-                    if desc.sway>0 {desc.wind=wind_zone_take(resident,held.zone,held.at)}
+                    if desc.sway>0 {desc.wind=wind_zone_take(resident,next.zone,next.at)}
                     batch:=Resident_Batch{layer=look.layer,part=u32(k),role=ROLE_MESH,first=work.at,picks=picks,key=batch_print(print,desc,part.placement,transform)}
                     if batch_keep(resident,held,batch,len(block)) {continue}
                     for at in block {
@@ -1127,11 +1172,16 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                         draw.error=max(draw.error,error)
                         append(&work.instances,instance)
                     }
-                    batch_prepare(resident,owner,held,batch,desc,id,app,problems)
+                    batch_prepare(resident,owner,held,batch,desc,id,app,problems) or_return
                 case k==len(parts) && kind!=nil:
-                    for at in block {
+                    first:=len(next.impostors)
+                    if resize(&next.impostors,first+len(block))!=nil {
+                        memory_problem(problems,owner.entity,"the impostors of a cell of this Foliage, which keeps what it showed")
+                        return cell_next_refuse(resident,held)
+                    }
+                    for at,n in block {
                         b:=batch_instance_of(placed[at],transform)
-                        append(&next.impostors,Impostor_Instance{position=b.position,rotation=b.rotation,scale=b.scale,row=row,color=marked_color(marks,placed[at].id)})
+                        next.impostors[first+n]={position=b.position,rotation=b.rotation,scale=b.scale,row=row,color=marked_color(marks,placed[at].id)}
                     }
                     next.impostors_key=batch_print(print~next.impostors_key,{},1,transform)~u64(row)
                     cell_cost(resident,len(block))
@@ -1141,7 +1191,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                     batch:=Resident_Batch{layer=look.layer,role=ROLE_CROWN,first=work.at,picks=picks,key=batch_print(print,crown,1,transform)}
                     if batch_keep(resident,held,batch,len(block)) {continue}
                     for at in block {append(&work.instances,batch_instance_of(placed[at],transform))}
-                    batch_prepare(resident,owner,held,batch,crown,id,app,problems)
+                    batch_prepare(resident,owner,held,batch,crown,id,app,problems) or_return
                 }
             }
         }
@@ -1175,44 +1225,52 @@ batch_keep :: proc(resident:^Foliage_Resident,held:^Resident_Cell,batch:Resident
 }
 
 // Prepares a block of the next version of a cell, of the instances of the
-// work with their colors, hidden until the version shows. One the renderer
-// refuses is a problem, and the version shows without it.
+// work with their colors, hidden until the version shows. False for one the
+// renderer refuses, which is a problem: the version is refused with it.
 @(private)
-batch_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,batch:Resident_Batch,desc:render.Batch_Desc,id:core.World_Id,app:^host.App,problems:^core.Problems) {
+batch_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,batch:Resident_Batch,desc:render.Batch_Desc,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (prepared:bool) {
     work:=&resident.work
     count:=len(work.instances)
-    if count==0 {return}
+    if count==0 {return true}
     cell_cost(resident,count)
     // Colors only for a batch where some instance has a look of its own.
     colors:[]u32
     for color in work.colors {if color!=render.BATCH_COLOR_PLAIN {colors=work.colors[:];break}}
     handle,error:=render.batch_stage(app.renderer,id,desc,work.instances[:],colors)
     if error!="" {
-        if batch.role==ROLE_CELL_CROWN {
-            core.report(problems,owner.entity,"foliage.batch","the crown of foliage cell %v is not traced: %s",held.coord,error)
-        } else {
-            core.report(problems,owner.entity,"foliage.batch","the foliage of cell %v, layer %d, is not drawn: %s",held.coord,batch.layer,error)
-        }
-        return
+        batch_problem(problems,owner,held,batch,error)
+        return cell_next_refuse(resident,held)
     }
     batch:=batch
     batch.handle,batch.hidden=handle,true
     if _,failed:=append(&held.next.batches,batch);failed!=nil {
         render.batch_remove(app.renderer,handle)
-        memory_problem(problems,owner.entity,"a batch of a cell of this Foliage, which is not drawn")
-        return
+        memory_problem(problems,owner.entity,"a batch of a cell of this Foliage, which keeps what it showed")
+        return cell_next_refuse(resident,held)
     }
     resident.stats.batches+=1
     resident.stats.instances+=u64(count)
     resident.stats.bytes+=u64(count*size_of(render.Batch_Instance)+len(colors)*size_of(u32))
+    return true
+}
+
+// A block of the next version of a cell that the renderer does not take.
+@(private)
+batch_problem :: proc(problems:^core.Problems,owner:^Resident_Owner,held:^Resident_Cell,batch:Resident_Batch,error:string) {
+    if batch.role==ROLE_CELL_CROWN {
+        core.report(problems,owner.entity,"foliage.batch","foliage cell %v keeps what it showed and is prepared again later: the crown of what its graph places now is not traced: %s",held.coord,error)
+    } else {
+        core.report(problems,owner.entity,"foliage.batch","foliage cell %v keeps what it showed and is prepared again later: layer %d of what its graph places now is not drawn: %s",held.coord,batch.layer,error)
+    }
 }
 
 // Shows the next version of a cell once the renderer holds every block of
 // it: all of them in this frame, in which the batches the cell showed that
 // the version does not keep go, and its impostors and its crown become those
-// of the version. False while a block is not ready. A block the renderer
-// lost lets the version go, to be prepared again, and the cell keeps what it
-// shows.
+// of the version. False while a block is not ready, or while impostors
+// that changed wait for a frame with instances left. A block the renderer
+// lost, or impostors without memory, refuse the version (cell_next_refuse):
+// the cell keeps what it shows, all of it.
 @(private)
 cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,app:^host.App,problems:^core.Problems) -> (shown:bool) {
     next:=&held.next
@@ -1221,17 +1279,21 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
         switch render.batch_status(app.renderer,b.handle,initial=!held.built) {
         case .Pending: return false
         case .Failed:
-            cell_next_cancel(resident,held)
-            return false
+            batch_problem(problems,owner,held,b,"the renderer lost a block of it (renderer_stats().problem says what it holds)")
+            return cell_next_refuse(resident,held)
         case .Ready:
         }
     }
     if next.impostors_key!=held.impostors_key {
+        // Its impostors go to the buffer of the world whole, as a block is
+        // prepared: in a frame that has instances left, which they cost.
+        if resident.instances_left<=0 {return false}
         if !impostors_set(&resident.impostors,&held.impostors,next.impostors[:]) {
             memory_problem(problems,owner.entity,"the impostors of a cell of this Foliage, which keeps what it showed")
-            return false
+            return cell_next_refuse(resident,held)
         }
         held.impostors_key=next.impostors_key
+        resident.instances_left-=len(next.impostors)/IMPOSTORS_SHOWN_COST
     }
     for &b in next.batches {
         if !b.hidden {continue}
@@ -1248,6 +1310,8 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
     crown_release(resident,held.crown)
     held.crown=next.crown
     held.revision,held.marked,held.built,held.stale=next.revision,next.marked,true,false
+    held.zone,held.at=next.zone,next.at
+    held.refused=0
     resident.stats.cells+=1
     resident.stats.frames=max(resident.stats.frames,next.frames)
     delete(next.picks);delete(next.batches);delete(next.impostors)
@@ -1267,6 +1331,26 @@ cell_next_cancel :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     delete(next.picks);delete(next.batches);delete(next.impostors)
     next^={}
     resident.stats.cancelled+=1
+}
+
+// Refuses the next version of a cell, which the renderer or the memory did
+// not take all of: it is let go whole (cell_next_cancel), the cell keeps
+// what it shows, and it waits before it is prepared again: as many frames as
+// the version took, twice as many each time in a row, between REFUSED_WAIT
+// and REFUSED_WAIT_MAX, and no fewer than it took. The cells after it take
+// their turn meanwhile, so one that is always refused keeps the others
+// waiting for at most half of the frames; what it is prepared from changing
+// ends the wait (owner_publish). Always false.
+@(private)
+cell_next_refuse :: proc(resident:^Foliage_Resident,held:^Resident_Cell) -> bool {
+    next:=&held.next
+    frames,revision,marked:=next.frames,next.revision,next.marked
+    cell_next_cancel(resident,held)
+    next.revision,next.marked=revision,marked
+    held.wait=u32(max(min(frames<<min(held.refused,8),REFUSED_WAIT_MAX),frames,REFUSED_WAIT))
+    held.refused+=1
+    resident.stats.refused+=1
+    return false
 }
 
 // A pick names a point of the version on screen. Its graph may already
@@ -1323,16 +1407,19 @@ crown_key :: proc(placed:[]pcg.Placed,crowns:[]Crown_Triangles) -> u64 {
 // instance whose mesh is the crown of the crowns of its instances that cast
 // shadows (cell_crown_build), made within the instances of each frame and
 // prepared with its blocks. Called with the instances of the cell grouped
-// (cell_prepare). False while some of it is left for the frames that follow.
+// (cell_prepare). A cell whose crowns cover nothing has none. False while
+// some of it is left for the frames that follow, and when it could not be
+// made or prepared, which refuses the version (cell_next_refuse).
 @(private)
 cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,shown:[]pcg.Placed,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (whole:bool) {
     work:=&resident.work
     assets:=app.assets
     if !held.far || assets==nil {return true}
-    if resize(&work.crowns,len(owner.types))!=nil {
-        memory_problem(problems,owner.entity,"the crown of a cell of this Foliage")
-        return true
+    refuse :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,problems:^core.Problems) -> bool {
+        memory_problem(problems,owner.entity,"the crown of a cell of this Foliage, which keeps what it showed")
+        return cell_next_refuse(resident,held)
     }
+    if resize(&work.crowns,len(owner.types))!=nil {return refuse(resident,owner,held,problems)}
     // What rays meet of each of its looks, in the mean color of their instances.
     flags:render.Batch_Flags
     tint:[3]f32
@@ -1355,6 +1442,11 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     if !work.crowning {
         // Each instance that gives the crown, with the index of its look for its layer.
         clear(placed)
+        count:=0
+        for i in 0..<len(owner.types) {
+            if len(work.crowns[i].indices)>0 {count+=int(work.firsts[i+1]-work.firsts[i])}
+        }
+        if reserve(placed,count)!=nil {return refuse(resident,owner,held,problems)}
         for i in 0..<len(owner.types) {
             if len(work.crowns[i].indices)==0 {continue}
             for at in work.order[work.firsts[i]:work.firsts[i+1]] {
@@ -1380,7 +1472,8 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
         for {
             for work.crown_at<len(placed) {
                 if resident.instances_left<=0 {return false}
-                added,vertices:=cell_crown_add(&work.crown,placed[work.crown_at:],work.crowns[:],resident.instances_left*CROWN_VERTICES_COST)
+                added,vertices,fits:=cell_crown_add(&work.crown,placed[work.crown_at:],work.crowns[:],resident.instances_left*CROWN_VERTICES_COST)
+                if !fits {return refuse(resident,owner,held,problems)}
                 work.crown_at+=added
                 cell_cost(resident,vertices/CROWN_VERTICES_COST)
             }
@@ -1390,13 +1483,21 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
         }
         shape:geom.Mesh_Buffer
         geom.mesh_buffer_init(&shape,context.temp_allocator)
+        if !crown_surface_room(&work.crown,&shape) {return refuse(resident,owner,held,problems)}
         if !crown_surface(&work.crown,&shape) {return true}
         made:bool
         crown,made=host.assets_mesh_generate(assets,geom.mesh_buffer_view(&shape),options={no_lods=true,label="foliage crown"})
-        if !made {return true}
-        append(&resident.crowns,Shared_Crown{owner.source,held.coord,work.crown_key,crown,1})
+        if !made {
+            core.report(problems,owner.entity,"foliage.crown","foliage cell %v keeps what it showed and is prepared again later: the assets have no room or no memory for the mesh of its crown, of %d triangles; fewer sections loaded at once avoid it",held.coord,len(shape.indices)/3)
+            return cell_next_refuse(resident,held)
+        }
+        if _,failed:=append(&resident.crowns,Shared_Crown{owner.source,held.coord,work.crown_key,crown,1});failed!=nil {
+            host.assets_mesh_release(assets,crown)
+            return refuse(resident,owner,held,problems)
+        }
     }
     held.next.crown=crown
+    // Assets without a renderer hold no mesh a batch could trace.
     desc,ok:=render.batch_desc(assets,{mesh=crown})
     if !ok {return true}
     desc.flags=flags
@@ -1409,6 +1510,5 @@ cell_crown_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     clear(&work.instances)
     clear(&work.colors)
     append(&work.instances,render.batch_instance(transform.position,transform.rotation,transform.scale))
-    batch_prepare(resident,owner,held,batch,desc,id,app,problems)
-    return true
+    return batch_prepare(resident,owner,held,batch,desc,id,app,problems)
 }
