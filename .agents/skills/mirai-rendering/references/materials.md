@@ -463,6 +463,36 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 - Thumbnails, captures, and impostors wait for pipelines (`renderer_pipelines_pending`,
   `renderer_pipelines_wait`, `host.app_pending`, `renderer_pipelines_made`). Extensions request
   program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`.
+- What is asked ahead comes from what arrived in the renderer scene, which is the entry scene
+  and the sections loaded near the views, never a list of its own: programs when their first
+  row arrives (`programs_ask`), glass left for later when an instance with glass arrives
+  (`feature_ahead`).
+- With a window a frame that asks for a pipeline the device keeps across runs
+  (`rhi.pipeline_desc_kept`) makes it where it asks, in about a millisecond, and draws with it;
+  one the driver has to compile goes to the threads, and the frame goes on without it. That
+  holds for variants, programs, the features left for later (`feature_ask`) and the stages of
+  extensions (`stage_pipeline`, `pass_gbuffer_pipeline`), which before were always a frame
+  that waited for the driver. Demo, RTX 3070, player `--surface`, the pipelines of the start
+  kept and those of the scene not, another GPU load running, before and after:
+
+  | Scene, cold | Worst frame, ms | Resident, ms | Not in place at control |
+  | --- | ---: | ---: | ---: |
+  | `vfx_gallery` (26 pipelines) | 25190 -> 61 | 32362 -> 16100 | no control |
+  | `gallery/main` (glass, 23) | 10247 -> 49 | 20531 -> 22500 | 5 -> 17 |
+  | `decals` (6) | 535 -> 77 | 989 -> 1312 | 3 -> 3 |
+
+  Warm, the same scenes draw 0 to 1 frames without a pipeline (2 to 3 before) and none is
+  missing at the first frame with control. Cold, nothing holds control until the pipelines
+  of the entry view are in place: a game that must not show a stand-in keeps its loading
+  screen while `host.app_pending` has programs or pipelines. Headless they are made where
+  they are asked for, so a test or a capture never draws without one.
+- Each pipeline asked for leaves a record (`pipeline_log.odin`, the last `PIPELINE_RECORDS`):
+  who asked first (`Pipeline_Asker`), into and out of the driver, whether the driver confirmed
+  a kept one (`rhi.pipeline_kept`), what the thread of the frames waited for it, the frames
+  drawn without it and its first use (`pipeline_taken`, watched only until then). Frames
+  write nothing to it once every pipeline was used; `renderer_pipeline_records` and
+  `pipeline_records_summary` read it for a load (`host.load_pipeline_records`,
+  `profile.load` with `variants`).
 
 ### Program limits
 
@@ -471,7 +501,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   - GPU: `material_program_shows_in_what_the_probes_find`,
     `material_program_shows_on_what_the_camera_sees`,
     `material_program_draws_as_its_rows_until_its_pipelines_are_made`,
-    `material_program_pipelines_are_made_before_a_frame_draws_with_them`,
+    `material_program_pipelines_are_made_with_the_renderer`,
     `material_textures_color_the_bounced_light`,
     `material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see`,
     `gpu_a_program_moves_a_skin_after_its_skin_now_and_before`,

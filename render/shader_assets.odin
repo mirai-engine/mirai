@@ -281,7 +281,7 @@ renderer_shader_reload_begin :: proc(r:^Renderer,assets:^Shader_Assets,stop:^boo
     candidate,candidate_error:=new(Renderer,r.allocator)
     if candidate_error!=nil {set_error(r,"shader reload: out of memory for its renderer");return nil}
     candidate^=r^
-    candidate.shader_codes=assets.codes;candidate.pipelines={};candidate.variant_count=0;candidate.program_graphics={};candidate.pipeline_thread=nil
+    candidate.shader_codes=assets.codes;candidate.pipelines={};candidate.variant_count=0;candidate.program_graphics={};candidate.pipeline_thread=nil;candidate.pipeline_log=nil
     candidate.reload_stop=stop
     candidate.frame_layout=frame_layout_of(assets)
     return candidate

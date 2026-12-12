@@ -528,6 +528,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"programs")
     pipelines_install(r)
     if r.scene.programs_arrived {programs_ask(r)}
+    if r.scene.glass_arrived {
+        r.scene.glass_arrived=false
+        feature_ahead(r,.Glass)
+    }
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {

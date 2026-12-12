@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:host"
@@ -16,6 +17,7 @@ Profile_Load_Kind :: enum u8 {All,Scene,Play,Section}
 Api_Profile_Load_Params :: struct {
     kind:Profile_Load_Kind `mirai:"optional,label=Which load; All: the last of each kind there was"`,
     top:int `mirai:"optional,min=1,max=16,clamp,label=Slowest assets and loop functions of each load"`,
+    variants:bool `mirai:"optional,label=List each pipeline asked for since the load began, the route after it included: who asked first, its times in the driver, what the frames waited for it and its first use"`,
 }
 
 Api_Profile_Load_Phase :: struct {
@@ -57,6 +59,13 @@ Api_Profile_Load_Pipelines :: struct {
     driver_ms:f32 `mirai:"label=What the driver took for them, summed over the threads"`,
     late_frames:int `mirai:"label=Frames that drew materials without their pipelines (as their rows) while they compiled"`,
     store:rhi.Pipeline_Store_State `mirai:"label=What the device found of the kept pipelines: Missing on a first start, Other_Device after an update of the driver"`,
+    blocked_ms:f32 `mirai:"label=Wall time the thread of the frames waited for the driver to make pipelines while it loaded: overlapping waits count once"`,
+    waited:int `mirai:"label=Pipelines the thread of the frames waited for"`,
+    late:int `mirai:"label=Pipelines that went in place after a frame needed them: it drew without them meanwhile"`,
+    missing_ms:f32 `mirai:"label=The longest one of late was missing"`,
+    ahead:int `mirai:"label=Pipelines asked ahead of the frames that draw with them"`,
+    ahead_idle:int `mirai:"label=Of ahead, in place and taken by no pass yet"`,
+    missing_at_control:int `mirai:"label=At the first frame with control (control_frame): pipelines its frames had asked for and shaders of programs not in place; their materials drew as their rows"`,
 }
 Api_Profile_Load :: struct {
     id:u64 `mirai:"label=Matches the load in profile.frames"`,
@@ -82,6 +91,7 @@ Api_Profile_Load :: struct {
     functions:[]Api_Profile_Load_Function `mirai:"label=The loop functions that cost the most while it loaded; none for a section"`,
     waits:[]Api_Profile_Load_Wait `mirai:"label=What it waited for before it was resident, the one that ended last first"`,
     pipelines:Api_Profile_Load_Pipelines,
+    variants:Api_Profile_Load_Variants `mirai:"label=With variants: each pipeline asked for since the load began; empty without"`,
     notes:[]string `mirai:"label=How to read it and what to look at first"`,
 }
 Api_Profile_Loads :: struct {
@@ -109,7 +119,10 @@ api_profile_load :: proc(s:^Session,call:^api.Call) {
     for kind in host.Load_Kind {
         if p.kind!=.All && int(p.kind)-1!=int(kind) {continue}
         summary,found:=host.load_summary(s.app,kind,p.top)
-        if found {append(&loads,profile_load_out(s,summary,manual))}
+        if !found {continue}
+        out:=profile_load_out(s,summary,manual)
+        if p.variants {out.variants=profile_load_variants(s,kind,out.resident_ms,summary.state==.Done)}
+        append(&loads,out)
     }
     if len(loads)==0 {
         what:=p.kind==.All?"":fmt.tprintf("%v ",p.kind)
@@ -147,6 +160,10 @@ profile_load_out :: proc(s:^Session,l:host.Load_Summary,manual:bool) -> (out:Api
     out.pipelines={
         made=l.pipelines.made,compiled=l.pipelines.made-l.pipelines.kept,
         driver_ms=f32(host.load_ms(l.pipelines.ns)),late_frames=int(l.pipelines.late),store=l.store,
+        blocked_ms=f32(time.duration_milliseconds(l.pipeline_records.blocked)),waited=l.pipeline_records.waited,
+        late=l.pipeline_records.late,missing_ms=f32(time.duration_milliseconds(l.pipeline_records.without)),
+        ahead=l.pipeline_records.ahead,ahead_idle=l.pipeline_records.ahead_idle,
+        missing_at_control=l.pipelines_missing_at_control,
     }
     out.notes=profile_load_notes(l,manual)
     return
@@ -205,5 +222,6 @@ profile_load_notes :: proc(l:host.Load_Summary,manual:bool) -> []string {
     if len(l.functions)>0 {append(&notes,"functions are the loop functions of the frames while it loaded: the physics, collision and navigation phases are part of physics_step and navigation_build")}
     if l.kind==.Section {append(&notes,"A section counts what its own load did until it joined the world; it also counts in the scene or Play that was loading then")}
     if note:=host.load_pipelines_note(l);note!="" {append(&notes,note)}
+    if note:=host.load_pipeline_waits_note(l);note!="" {append(&notes,fmt.tprintf("%s; profile.load with variants lists each",note))}
     return notes[:]
 }

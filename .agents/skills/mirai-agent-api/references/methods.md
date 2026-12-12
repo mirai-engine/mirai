@@ -236,6 +236,16 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   from load start. It requires a drawn game tick with a focused local drive, live collision
   and ready local sections. Zero means unobserved. An intro can hold control past residency.
   Match `controlled_body` to `play.player` and the load id and frame in `profile.frames`.
+  `pipelines` adds what the frames lost to them: `blocked_ms` (wall time the thread of the
+  frames waited for the driver, overlaps once), `waited`, `late` and `missing_ms` (pipelines
+  that went in place after a frame needed them, and the longest), `ahead` / `ahead_idle`
+  (asked ahead, and of them taken by no pass yet) and `missing_at_control` (pipelines and
+  programs not in place at `control_frame`: 0 means its materials drew as themselves).
+  `variants:true` lists each pipeline asked for since the load began, the route after it
+  included: `asker`, `feature`, `state`, `cache_hit`, `asked_ms`, `needed_ms`, `started_ms`,
+  `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. A headless
+  session waits where a window draws without: compare `blocked_ms` there with `late` and
+  `missing_ms` in a window.
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
   opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,

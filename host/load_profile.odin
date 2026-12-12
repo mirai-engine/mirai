@@ -177,6 +177,7 @@ Load_Record :: struct {
     waits:[Load_Busy]Load_Wait,
     pipelines_from:Load_Pipelines, // as the load opened; zero for the first, which counts the start of the renderer
     pipelines:Load_Pipelines,      // during the load, once it ended
+    pipeline_span:Load_Pipeline_Span, // its pipelines one by one (load_pipelines.odin)
     functions:[LOAD_FUNCTIONS]Load_Function, // once it ended: the costliest first
     function_count:int,
 }
@@ -215,6 +216,7 @@ load_open :: proc(app:^App,kind:Load_Kind,name:string) -> u64 {
         p.startup_ns=0
     } else {
         r.pipelines_from=load_pipelines_now(app)
+        load_pipelines_open(app,r)
     }
     p.current,p.loading=kind,true
     p.control_pending,p.control_frames=false,0
@@ -461,6 +463,7 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     now:=time.duration_nanoseconds(time.tick_since(r.started))
     if control {
         r.control_frame,r.control_ns,r.controlled_body=p.control_frames,now,p.colliding
+        load_pipelines_control(app,r)
         p.control_pending=false
         if !p.loading {return {r.id,p.control_frames,now,{},reported,r.ready,true,p.colliding}}
     }
@@ -513,6 +516,7 @@ load_close :: proc(app:^App,r:^Load_Record,state:Load_State) {
     r.state=state
     r.ended_ns=time.duration_nanoseconds(time.tick_since(r.started))
     r.pipelines=load_pipelines_since(app,r.pipelines_from)
+    load_pipelines_close(app,r)
     if p.loading && &p.records[p.current]==r {
         p.loading=false
         if state!=.Done {p.control_pending=false}
@@ -657,6 +661,9 @@ Load_Summary :: struct {
     waits:[]Load_Wait_Summary,
     pipelines:Load_Pipelines,       // during the load (live while it loads)
     store:rhi.Pipeline_Store_State, // what the device found of the kept pipelines when it was made
+    pipeline_records:render.Pipeline_Records_Summary, // what its pipelines add up to, one by one (load_pipeline_records)
+    pipeline_records_lost:u64,        // of them, those the renderer no longer keeps
+    pipelines_missing_at_control:int, // Load_Pipeline_Span.missing_at_control
 }
 
 load_ms :: proc "contextless" (ns:i64) -> f64 {return f64(ns)/1e6}
@@ -717,6 +724,10 @@ load_summary :: proc(app:^App,kind:Load_Kind,top:int,allocator:=context.allocato
     out.waits=waits[:]
     out.pipelines=r.pipelines if r.state!=.Loading else load_pipelines_since(app,r.pipelines_from)
     if app.device!=nil {out.store=rhi.device_stats(app.device).pipeline_store}
+    records,lost,_:=load_pipeline_records(app,kind,allocator=allocator)
+    out.pipeline_records,out.pipeline_records_lost=render.pipeline_records_summary(records,time.tick_now()),lost
+    out.pipelines_missing_at_control=r.pipeline_span.missing_at_control
+    delete(records,allocator)
     return out,true
 }
 
@@ -772,6 +783,7 @@ load_profile_text :: proc(app:^App,top:int,allocator:=context.allocator) -> stri
             strings.write_byte(&b,'\n')
         }
         if note:=load_pipelines_note(s);note!="" {fmt.sbprintf(&b,"  pipelines: %s\n",note)}
+        if note:=load_pipeline_waits_note(s);note!="" {fmt.sbprintf(&b,"  pipeline waits: %s\n",note)}
     }
     return strings.to_string(b)
 }

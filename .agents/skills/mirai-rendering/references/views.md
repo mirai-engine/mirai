@@ -280,7 +280,7 @@ my_lit_record :: proc(pass: ^erender.Pass, user: rawptr) {
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |
 | Counters | `pass_counters` / `erender.counters` (`EXTENSION_COUNTER_CAPACITY` = 16) | 4x `u32` zeroed per frame; read 2 frames later (`Stats.counters`). |
 | Readbacks | `pass_readback` / `erender.readback` (`EXTENSION_READBACK_CAPACITY`) | Async end-of-frame copy; presentation-only (never `fixed`); `readback_release`. |
-| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing); tracing compute needs `//! variant hw`; graphics program variant needs `//! per surface program`. |
+| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing, or with a window while the pipeline threads compile it); tracing compute needs `//! variant hw`; graphics program variant needs `//! per surface program`. |
 
 ## Extension hooks and constants
 

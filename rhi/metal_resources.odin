@@ -670,6 +670,17 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	return pipeline
 }
 
+// Whether the driver confirmed that a pipeline came from those the device
+// keeps across runs: never here, where Metal keeps its own and confirms none.
+pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {return false}
+
+// Whether the device keeps across runs the pipeline of a description: never
+// here, where Metal keeps its own and says nothing of them.
+pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {return false}
+
+// As on Vulkan: nothing to forget here.
+device_forget_kept :: proc(d: ^Device, forget: bool) {}
+
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
 	p, ok := grow_pool_remove(&d.pipelines, base.Handle(pipeline))

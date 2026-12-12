@@ -443,6 +443,7 @@ Scene_State :: struct {
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
+	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
 	materials_dirty:      bool,                      // the whole table goes to the GPU
 	material_ranges:      [dynamic]Pool_Range,       // else the rows that changed since the last upload
@@ -1032,7 +1033,10 @@ instances_classify :: proc(s: ^Scene_State) {
 			s.instances_dirty = true
 			s.tlas_dirty = true
 		}
-		if a.blended && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.translucent, a.translucent)}
+		if a.blended && flags & INSTANCE_FLAG_HIDDEN == 0 {
+			append(&s.translucent, a.translucent)
+			s.glass_arrived ||= a.translucent.glass
+		}
 	}
 	overlay_count_update(s)
 	tlas_refs_classify(s)
@@ -2396,7 +2400,10 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
 		if a.reflectance && !hidden {append(&s.reflective, Reflective_Instance{index, a.layered, a.transmits, a.subsurface})}
-		if a.blended && !hidden {append(&s.translucent, a.translucent)}
+		if a.blended && !hidden {
+			append(&s.translucent, a.translucent)
+			s.glass_arrived ||= a.translucent.glass
+		}
 		head:=s.meshes[desc.mesh].first_instance
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}

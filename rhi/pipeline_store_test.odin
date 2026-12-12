@@ -159,6 +159,7 @@ pipeline_store_checks_the_chunks_of_a_pipeline_when_it_is_taken :: proc(t: ^test
 		pipeline_store_init(&s, TEST_DEVICE)
 		defer pipeline_store_destroy(&s)
 		testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
+		testing.expect(t, pipeline_store_has(&s, 1) && pipeline_store_has(&s, 2) && !pipeline_store_has(&s, 9), "the index says which pipelines it keeps")
 		for c in s.chunks {testing.expect(t, !c.verified && c.data == nil, "reading the file reads and hashes none of its chunks")}
 		// A blob put with the bytes the changed chunk should hold does not take it.
 		expected := test_blob(2, 64, nil, context.temp_allocator)
@@ -167,6 +168,7 @@ pipeline_store_checks_the_chunks_of_a_pipeline_when_it_is_taken :: proc(t: ^test
 		testing.expect(t, string(blob) == string(expected), "a blob with the id of a changed chunk keeps its own bytes")
 		delete(blob)
 		testing.expect(t, pipeline_store_find(&s, 2) == nil, "the pipeline of the changed chunk is not read")
+		testing.expect(t, !pipeline_store_has(&s, 2) && pipeline_store_has(&s, 7), "and is kept no more")
 		testing.expect_value(t, len(s.entries), 2)
 	}
 	found := test_run(path, {1, 2}, size = 64)

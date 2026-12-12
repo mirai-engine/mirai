@@ -3,7 +3,9 @@ package mirai_render
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:time"
 import "mirai:rhi"
 
 @(private = "file")
@@ -286,4 +288,128 @@ pipeline_compiles_at_once_follow_memory_and_cores :: proc(t: ^testing.T) {
 	testing.expect(t, m.running == 0 && m.costs == 0 && m.measured, "a long one measures the ratio")
 	init := pipeline_memory_init(1 << 20)
 	testing.expect(t, init.cores >= 1 && init.cores <= PIPELINE_THREADS_MAX, "the cores are clamped")
+}
+
+// A record says who asked for a pipeline first, when the driver had it, what
+// the thread of the frames waited for it, when a frame first needed it and
+// the first pass that took it; one made for a feature is used with the
+// feature, and what is watched for its first use stops being watched after
+// PIPELINE_WATCH_FRAMES, or when the owners change.
+@(test)
+pipeline_records_follow_each_pipeline_from_who_asked_to_its_first_use :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	pipeline_log_start(r)
+	defer pipeline_log_destroy(r)
+	log := r.pipeline_log
+	if !testing.expect(t, log != nil) {return}
+	code := rhi.Shader_Code{name = "composite.comp", constants = []string{"unlayered", "unscattered"}}
+	owners: [5]rhi.Pipeline
+	Case :: struct {
+		name:    string,
+		asker:   Pipeline_Asker,
+		feature: Maybe(Render_Feature),
+		making:  bool, // the calling thread makes it: the frames wait for it
+		made:    bool,
+		needed:  bool, // a frame needs it before it is in place
+		state:   Pipeline_Record_State,
+		watched: bool,
+	}
+	cases := []Case{
+		{"a frame without a window makes it and waits", .Frame, nil, true, true, false, .Placed, true},
+		{"asked ahead, a thread makes it and no frame waits", .Ahead, nil, false, true, false, .Placed, true},
+		{"asked ahead and needed before it is in place", .Ahead, nil, false, true, true, .Placed, true},
+		{"of a feature left for later: used with the feature", .Feature, Render_Feature.Glass, true, true, false, .Placed, false},
+		{"refused by the device", .Frame, nil, true, false, false, .Refused, false},
+	}
+	for c, i in cases {
+		r.frame = u64(10 + i)
+		sequence := pipeline_record_ask(log, &owners[i], {}, {shader = &code, constants = {1}, name = "Composite"}, c.asker, c.feature, r.frame, c.making)
+		testing.expectf(t, sequence == u64(i + 1), "%s: sequence %d", c.name, sequence)
+		if !c.making {
+			if c.needed {pipeline_record_needed(log, sequence, r.frame + 2)}
+			pipeline_record_started(log, sequence)
+		}
+		pipeline_record_made(log, sequence, c.made, kept = i == 1, placed = c.making, frame = r.frame)
+		if !c.making {pipeline_record_placed(log, sequence, r.frame + 3)}
+	}
+	testing.expect_value(t, renderer_pipelines_asked(r), u64(len(cases)))
+	testing.expect_value(t, sync.atomic_load(&log.watching), 3)
+	// A pass takes the second: only it is used. The same owner again changes nothing.
+	r.frame = 40
+	pipeline_taken(r, &owners[1])
+	pipeline_taken(r, &owners[1])
+	pipeline_records_feature_used(log, .Glass, 41)
+	out: [8]Pipeline_Record
+	count, lost := renderer_pipeline_records(r, 0, max(u64), out[:])
+	if !testing.expect(t, count == len(cases) && lost == 0) {return}
+	for c, i in cases {
+		record := &out[i]
+		testing.expectf(t, record.state == c.state && record.asker == c.asker, "%s: %v asked by %v", c.name, record.state, record.asker)
+		testing.expectf(t, pipeline_record_name(record) == "composite.comp +unscattered", "%s: named %q", c.name, pipeline_record_name(record))
+		testing.expectf(t, (record.waited != {}) == c.making, "%s: the frames waited: %v", c.name, record.waited != {})
+		testing.expectf(t, (record.needed != {}) == (c.needed || c.asker != .Ahead), "%s: needed %v", c.name, record.needed != {})
+		testing.expectf(t, record.started != {} && record.ended != {} && (record.placed != {}) == c.made, "%s: its times", c.name)
+		testing.expectf(t, record.kept == (i == 1), "%s: kept %v", c.name, record.kept)
+	}
+	testing.expect(t, out[1].used != {} && out[1].used_frame == 40, "the pass that took it is its first use")
+	testing.expect(t, out[0].used == {} && out[2].used == {}, "one no pass took has no first use")
+	testing.expect(t, out[2].needed_frame == 14 && out[2].placed_frame == 15, "the frames it was missing")
+	testing.expect(t, out[3].used_frame == 41 && out[3].featured && out[3].feature == .Glass, "one of a feature is used when the feature is")
+	testing.expect_value(t, sync.atomic_load(&log.watching), 2)
+	// Past the frames it is watched, one no pass took leaves the watch; the other is taken then.
+	r.frame = out[0].placed_frame + PIPELINE_WATCH_FRAMES + 1
+	pipeline_taken(r, &owners[2])
+	testing.expect_value(t, sync.atomic_load(&log.watching), 0)
+	count, _ = renderer_pipeline_records(r, 0, max(u64), out[:])
+	testing.expect(t, out[0].used == {} && out[2].used != {}, "the first was never used, the third was")
+	// A span is what was asked after a count and up to another.
+	count, lost = renderer_pipeline_records(r, 1, 3, out[:])
+	testing.expect(t, count == 2 && lost == 0 && out[0].sequence == 2 && out[1].sequence == 3, "a span of the records")
+	// The owners change: nothing stays watched, and one not in place is dropped.
+	sequence := pipeline_record_ask(log, &owners[0], {name = "translucent"}, {}, .Ahead, nil, r.frame, false)
+	pipeline_record_made(log, sequence, true, false)
+	pipeline_record_dropped(log, sequence)
+	pipeline_records_unwatch(log)
+	count, _ = renderer_pipeline_records(r, u64(len(cases)), max(u64), out[:])
+	testing.expect(t, count == 1 && out[0].state == .Dropped && pipeline_record_name(&out[0]) == "translucent", "a dropped one says so")
+	// The last PIPELINE_RECORDS are kept: a reader is told how many of its span are gone.
+	for _ in 0 ..< PIPELINE_RECORDS {pipeline_record_ask(log, &owners[0], {name = "many"}, {}, .Start, nil, r.frame, true)}
+	many := make([]Pipeline_Record, PIPELINE_RECORDS + 8, context.temp_allocator)
+	count, lost = renderer_pipeline_records(r, 0, max(u64), many)
+	testing.expectf(t, count == PIPELINE_RECORDS && lost == u64(len(cases) + 1), "%d kept and %d gone", count, lost)
+	testing.expect(t, many[0].sequence == u64(len(cases) + 2) && pipeline_record_name(&many[0]) == "many", "the oldest kept is first")
+}
+
+// What the records of a span add up to: the thread of the frames is blocked
+// for the union of its waits, not their sum, and a pipeline a frame needed
+// before it was in place counts by how long it was missing.
+@(test)
+pipeline_records_add_up_to_what_the_frames_waited_and_went_without :: proc(t: ^testing.T) {
+	at :: proc(ms: i64) -> time.Tick {return {_nsec = 1_000_000_000 + ms * 1_000_000}}
+	waited :: proc(from, to: i64, asker := Pipeline_Asker.Feature, kept := false) -> Pipeline_Record {
+		return {asker = asker, state = .Placed, kept = kept, asked = at(from), needed = at(from), started = at(from), waited = at(from), ended = at(to), placed = at(to), used = at(to)}
+	}
+	Case :: struct {name: string, records: []Pipeline_Record, want: Pipeline_Records_Summary}
+	ms :: time.Millisecond
+	cases := []Case{
+		{"nothing asked", {}, {}},
+		{"a batch compiles at once: its waits overlap", {waited(0, 100), waited(50, 150), waited(60, 90)}, {asked = 3, compiled = 3, waited = 3, driver = 230 * ms, blocked = 150 * ms}},
+		{"waits apart add, in any order", {waited(300, 400, .Frame), waited(0, 100, .Frame, true)}, {asked = 2, compiled = 1, waited = 2, driver = 200 * ms, blocked = 200 * ms}},
+		{
+			"a thread makes them: a frame went without one, another was asked ahead and never taken, one is still in the driver",
+			{
+				{asker = .Frame, state = .Placed, asked = at(0), needed = at(0), started = at(10), ended = at(60), placed = at(70), used = at(70)},
+				{asker = .Ahead, state = .Placed, asked = at(0), started = at(0), ended = at(30), placed = at(40)},
+				{asker = .Ahead, state = .Making, asked = at(100), started = at(120)},
+				{asker = .Frame, state = .Refused, asked = at(0), needed = at(0), started = at(0), ended = at(5), waited = at(0)},
+				{asker = .Ahead, state = .Dropped, asked = at(0), needed = at(1)},
+			},
+			{asked = 5, compiled = 2, pending = 1, refused = 1, dropped = 1, ahead = 3, ahead_idle = 1, late = 1, waited = 1, driver = (50 + 30 + 80 + 5) * ms, blocked = 5 * ms, without = 70 * ms},
+		},
+	}
+	for c in cases {
+		got := pipeline_records_summary(c.records, at(200))
+		testing.expectf(t, got == c.want, "%s:\n got %v\nwant %v", c.name, got, c.want)
+	}
 }

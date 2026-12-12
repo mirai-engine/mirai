@@ -818,7 +818,8 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateComputePipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
 	took := time.tick_since(started)
-	if created {pipeline_counted(d, time.duration_nanoseconds(took), feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT})}
+	p.kept = created && feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT}
+	if created {pipeline_counted(d, time.duration_nanoseconds(took), p.kept)}
 	vk_pipeline_cache_close(d, key, cache, feedback, created, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
@@ -921,12 +922,32 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateGraphicsPipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
 	took := time.tick_since(started)
-	if created {pipeline_counted(d, time.duration_nanoseconds(took), feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT})}
+	p.kept = created && feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT}
+	if created {pipeline_counted(d, time.duration_nanoseconds(took), p.kept)}
 	vk_pipeline_cache_close(d, key, cache, feedback, created, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
 	return vk_pipeline_add(d, &p)
 }
+
+// Whether the driver confirmed that a pipeline came from those the device
+// keeps across runs, not from a compile: Device_Stats.pipelines_kept, of one.
+pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {
+	p := grow_pool_get(&d.pipelines, base.Handle(pipeline))
+	return p != nil && p.kept
+}
+
+// Whether the device keeps across runs the pipeline of a description, of
+// compute when it has a shader: the driver makes it in milliseconds, without
+// compiling it, so who asks for it need not go on without it meanwhile.
+pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {
+	if d.kept_forgotten {return false}
+	return pipeline_store_has(&d.pipelines_kept, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics))
+}
+
+// Makes pipeline_desc_kept say no, as with a device that keeps none (a first
+// start), while forget: what a test of the route of a compile provokes.
+device_forget_kept :: proc(d: ^Device, forget: bool) {d.kept_forgotten = forget}
 
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)

@@ -240,17 +240,23 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   (`points.slang`). The renderer starts with the pipelines of every program of its shaders: no
   frame of a game draws a program as its row; one edited since draws as its row until its
   pipeline is ready. There is no setting of when shaders compile. A variant that only spares work
-  is made when a frame first asks for it (`pipeline_of`), on the pipeline threads, while the pass
-  takes the stage without it: none is asked ahead of time for settings or scenes that do not use
-  it. With a window, startup compilation runs off the window thread while the UI pipeline, made
-  first, draws progress, Cancel and the window buttons. Cancel or closing during a driver compile
-  writes the cache and exits.
+  is made when a frame first asks for it (`pipeline_of`): where it is asked for when the device
+  keeps it across runs, else on the pipeline threads while the pass takes the stage without it.
+  None is asked ahead of time for settings or scenes that do not use it. With a window, startup
+  compilation runs off the window thread while the UI pipeline, made first, draws progress, Cancel
+  and the window buttons. Cancel or closing during a driver compile writes the cache and exits.
 - Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion)
   are tagged by stage (`pipeline_feature`). `Renderer_Desc.later` leaves some out of startup, with
   their program stages and variants; Nested is left out whenever the generation has no nested
-  views, and Distortion always until a frame distorts. The first frame or call that needs one
-  waits for `renderer_feature`, which makes them; every pass of a feature asks it first, so none
-  binds a pipeline that was never made, and one the device refuses skips with `r.error`. Previews
+  views, and Distortion always until a frame distorts. `renderer_feature` makes them for the
+  first frame or call that needs one: without a window, or for a call that reads its result back
+  (`now`: thumbnails, the cost of a frame), that frame waits for the driver; with a window
+  those the device keeps across runs are made in that frame and the pipeline threads compile
+  the others (`feature_ask`), the passes of the feature left out until all are in place, so
+  no frame of a window waits for a compile. Glass is asked ahead when instances with
+  glass arrive in the scene (`feature_ahead`), before a view has them; decals when the scene
+  has any. Every pass of a feature asks it first, so none binds a pipeline that was never
+  made, and one the device refuses skips with `r.error`. Previews
   (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the
   first thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass
   and Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says

@@ -158,6 +158,7 @@ program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program
 	} else if table.pipelines[program.id] == 0 && table.codes[program.id] != nil && !early {
 		pipeline_urgent(r, &table.pipelines[program.id])
 	}
+	if table.pipelines[program.id] != 0 && !early {pipeline_taken(r, &table.pipelines[program.id])}
 	return table.pipelines[program.id]
 }
 

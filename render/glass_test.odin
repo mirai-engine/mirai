@@ -265,6 +265,68 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "validation: %s", rhi.device_validation_message(game.device))
 }
 
+// With a window (pipelines_async) no frame waits for the driver to make the
+// glass left for later: the threads make it, asked ahead when its instances
+// arrive in the scene. A frame that has it in view meanwhile draws without
+// it and needs it, which a load waits for; one that has not needs nothing.
+// Once in place it draws as with a renderer that started with all.
+@(test)
+glass_left_for_later_is_made_by_the_threads_with_a_window :: proc(t: ^testing.T) {
+	above := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	away := Camera{position = {0, 5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	given :: proc(f: ^Fixture) {
+		r := f.renderer
+		materials_set(r, {glass_material({1, 0, 0}, 0.6)})
+		sheet := sheet_mesh(r)
+		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
+		pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
+		scene_given(r, {floor, pane}, nil, SUN, {})
+	}
+	whole: Fixture
+	if !fixture_init(t, &whole, 96, 64, glass_settings(), reference = {.Lights}) {return}
+	given(&whole)
+	want := shown(t, &whole, above, {0, 1, 0})
+	fixture_destroy(&whole)
+
+	Case :: struct {
+		name:   string,
+		first:  Camera, // of the frame drawn as the glass arrives
+		needed: bool,   // that frame has the glass in view
+	}
+	for c in ([]Case{{"in view as it arrives", above, true}, {"out of view as it arrives", away, false}}) {
+		game: Fixture
+		if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}, reference = {.Lights}) {return}
+		defer fixture_destroy(&game)
+		r := game.renderer
+		given(&game)
+		before := renderer_pipelines_asked(r)
+		testing.expectf(t, fixture_frame(&game, {camera = c.first}), "%s: %s", c.name, r.error)
+		testing.expectf(t, .Glass not_in r.later && .Glass in r.features_making && .Glass not_in r.features_ready && r.pipelines[.Glass_Layer] == 0, "%s: the frame asked the threads for the glass and waited for none", c.name)
+		records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+		count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+		for &record in records[:count] {
+			testing.expectf(t, record.waited == {}, "%s: the frame waited for %s", c.name, pipeline_record_name(&record))
+			if record.featured && record.feature == .Glass {
+				testing.expectf(t, (record.needed != {}) == c.needed, "%s: %s counts as needed by a frame: %v", c.name, pipeline_record_name(&record), record.needed != {})
+			}
+		}
+		renderer_pipelines_wait(r, all = true)
+		got := shown(t, &game, above, {0, 1, 0})
+		testing.expectf(t, .Glass in r.features_ready && .Glass not_in r.features_making && r.pipelines[.Glass_Layer] != 0 && r.pipelines[.Glass_Filter] != 0, "%s: once in place the glass draws", c.name)
+		testing.expectf(t, abs(got.r - want.r) < 0.01 && abs(got.g - want.g) < 0.01 && abs(got.b - want.b) < 0.01, "%s: as with a renderer that started with all: %v, not %v", c.name, got, want)
+		count, _ = renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+		glass := 0
+		for &record in records[:count] {
+			if !record.featured || record.feature != .Glass {continue}
+			glass += 1
+			testing.expectf(t, record.asker == .Ahead && record.state == .Placed && record.used != {} && (record.needed != {}) == c.needed,
+				"%s: %s was asked by %v, is %v, needed %v, used %v", c.name, pipeline_record_name(&record), record.asker, record.state, record.needed != {}, record.used != {})
+		}
+		testing.expectf(t, glass > 0, "%s: the records say which pipelines the glass asked for", c.name)
+		testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(game.device))
+	}
+}
+
 // The layers of a glass material lie over it as over an opaque base. Seen
 // where it mirrors the sun, a coated, fuzzy or anisotropic pane over nothing
 // sends what a black opaque surface with the same layers does, since glass
