@@ -290,8 +290,8 @@ Terrain_Resident :: struct {
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
     border:Piece_Border,    // of a node, while its pages are looked for
     picking:bool,           // chunks without a collider keep their triangles on the CPU: while the world does not play, for the picking of the editor
-    group:u32,              // the groups pieces_show has gathered so far
-    members:[dynamic]u32,   // of the group it gathers
+    group:u64,              // the groups pieces_show has gathered so far
+    members:[dynamic]Draw_Member,   // of the group it gathers
     grounds_full:bool,      // the entities that collide are taken again from the World (grounds_recover)
     covered:u32,            // the call that last chose what collides (grounds_update): the marks of its Ground_Pieces are of it
     grounds_seen:[2]core.Seen, // Terrain_Collider and Collider_Field as grounds_update left them: written by someone else since, the same
@@ -348,6 +348,7 @@ Terrain_Pending :: struct {
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
     revision:u32,
+    edits:u32,              // data_edits at publication, independent of page arrivals
     built,wanted:Chunk_Key, // what the mesh shows, and what the owners ask for
     distance:f32,           // to the nearest view of its owners, at the last evaluation
     reach:f32,              // its distance over the resident distance of the nearest viewer: resident up to 1
@@ -361,7 +362,7 @@ Resident_Chunk :: struct {
     shape:Piece_Shape,
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
     listed:bool,            // in Resident_Source.staged
-    group:u32,              // Terrain_Resident.group when pieces_show last looked at it
+    group:u64,              // Terrain_Resident.group when pieces_show last looked at it
     waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
 }
 // What a node of a Heightfield collides with, whatever piece shows there

@@ -264,6 +264,7 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
         resident_mesh_release(resident,chunk.mesh)
         chunk.mesh,chunk.maps={},{}
     } else {piece_release(resident,chunk)}
+    chunk.edits=data_edits(entry,index)
     chunk.mesh,chunk.revision,chunk.built,chunk.shown=next.mesh,next.revision,next.built,true
     chunk.maps,chunk.shape,chunk.bare=next.maps,next.shape,next.bare
     // The blocks a node of a Volume read may leave now; one without its levels reads them again.
@@ -308,6 +309,8 @@ edges_alike :: proc "contextless" (q:^Quad,i:int,a,b:Chunk_Key) -> bool {
 // for the calls after; a build no longer wanted is let go.
 @(private)
 pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
+    // A group that is missing a build cannot become ready inside this call.
+    start:=resident.group
     for &source in resident.sources {
         entry:=data_find(data,source.id)
         if entry==nil || len(source.chunks)!=len(entry.dirty) {continue}
@@ -320,12 +323,13 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
                 staged_release(resident,chunk)
                 source_pending(&source,i)
             }
-            if !chunk.next.ready || grouped && !group_gather(resident,owner,entry,&source,i) {continue}
+            if !chunk.next.ready || chunk.group>start {continue}
             if !grouped {
                 piece_show(resident,entry,&source,i)
                 continue
             }
-            for member in resident.members {piece_show(resident,entry,&source,int(member))}
+            if !group_gather(resident,data,{owner,entry,&source,i},start) {continue}
+            for member in resident.members {piece_show(resident,member.entry,member.source,member.index)}
         }
         // What waits stays in the list; what showed, with its group or alone, leaves it.
         kept:=0
@@ -340,37 +344,67 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
     }
 }
 
-// Gathers in resident.members the group that shows with piece i: from it,
-// the pieces shown beside a member whose edges change (or that did not show)
-// and whose edges change too. True when every one of them waits fresh.
+// A stroke may change both banks of a shared edge. Keep the old surface
+// until all touching pieces of the edit are ready, as for a change of level.
 @(private)
-group_gather :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int) -> bool {
+Draw_Member :: struct {
+    owner:^Resident_Owner,
+    entry:^Data_Source,
+    source:^Resident_Source,
+    index:int,
+}
+
+@(private)
+group_gather :: proc(resident:^Terrain_Resident,data:^Terrain_Data,first:Draw_Member,start:u64) -> bool {
     resident.group+=1
     pass:=resident.group
-    q:=&source.quad
-    s:=&entry.source
     clear(&resident.members)
-    source.chunks[i].group=pass
-    if append(&resident.members,u32(i))!=1 {return false}
+    first.source.chunks[first.index].group=pass
+    if append(&resident.members,first)!=1 {return false}
     for k:=0;k<len(resident.members);k+=1 {
-        at:=int(resident.members[k])
-        chunk:=&source.chunks[at]
-        if !staged_fresh(entry,chunk,at) {return false}
-        // One that showed with the same edges changes nothing beside it.
-        if chunk.shown && edges_alike(q,at,chunk.built,chunk.next.built) {continue}
+        m:=resident.members[k]
+        at:=m.index
+        chunk:=&m.source.chunks[at]
+        if !staged_fresh(m.entry,chunk,at) {return false}
+        q:=&m.source.quad
+        edited:=chunk.shown && chunk.visible && chunk.edits!=data_edits(m.entry,at)
+        edges:=!chunk.shown || !edges_alike(q,at,chunk.built,chunk.next.built)
+        if !edges && !edited {continue}
         low,high:=quad_chunks(q,at)
         for z in low.y-1..=high.y {for x in low.x-1..=high.x {
             if z>=low.y && z<high.y && x>=low.x && x<high.x {continue}
-            beside:=chunk_index(s,{i32(x),0,i32(z)})
-            for beside>=0 && !owner.nodes[beside].visible {beside=quad_parent(q,beside)}
+            next:=m
+            p:=[2]int{x,z}
+            counts:=q.counts[0]
+            if x<0 || x>=counts.x || z<0 || z>=counts.y {
+                if !edited {continue}
+                side_index:=x<0?0:x>=counts.x?1:z<0?2:3
+                side:=m.owner.sides[side_index]
+                if side.owner<0 || side.owner>=len(resident.owners) {continue}
+                next.owner=&resident.owners[side.owner]
+                if next.owner.source!=side.source {continue}
+                next.source=resident_source_find(resident,side.source,next.owner.entity)
+                next.entry=data_find(data,side.source)
+                if next.source==nil || next.entry==nil || len(next.source.chunks)!=len(next.entry.dirty) || len(next.owner.nodes)!=len(next.source.chunks) {continue}
+                p-=side_origin(side,side_index,counts,next.source.quad.counts[0])
+            }
+            neighbor:=&next.source.quad
+            beside:=chunk_index(&next.entry.source,{i32(p.x),0,i32(p.y)})
+            for beside>=0 && !next.owner.nodes[beside].visible {beside=quad_parent(neighbor,beside)}
             if beside<0 {continue}
-            // A node over it gives way to it, and one no owner wants is not built again.
-            above_low,above_high:=quad_chunks(q,beside)
-            if above_low.x<=low.x && above_low.y<=low.y && above_high.x>=high.x && above_high.y>=high.y {continue}
-            other:=&source.chunks[beside]
-            if other.group==pass || !other.shown || !other.resident || edges_alike(q,beside,other.built,other.wanted) {continue}
+            other:=&next.source.chunks[beside]
+            if other.group==pass || !other.shown || !other.resident {continue}
+            if next.source==m.source {
+                // A node over it gives way to it.
+                a,b:=quad_chunks(q,beside)
+                if a.x<=low.x && a.y<=low.y && b.x>=high.x && b.y>=high.y {continue}
+            }
+            changed:=edited && other.edits!=data_edits(next.entry,beside)
+            if !changed && (!edges || next.source!=m.source || edges_alike(q,beside,other.built,other.wanted)) {continue}
+            if other.group>start {return false}
             other.group=pass
-            if append(&resident.members,u32(beside))!=1 {return false}
+            next.index=beside
+            if append(&resident.members,next)!=1 {return false}
         }}
     }
     return true

@@ -240,7 +240,9 @@ readers; stale results drop by `Data_Source.change`).
   Heightfield collides with the edit in its tick, see the collision cover, and shows it once
   rebuilt); non-urgent visuals and streamed pieces publish nearest-first within `PUBLISH_VERTICES`
   and `PUBLISH_TIME` without stalling the main thread, showing Heightfield neighbors together
-  (`pieces_show`) without cracks.
+  (`pieces_show`) without cracks. A stroke spanning visible pieces, including a shared edge
+  between terrains, keeps their old surfaces until the touching edits can show together.
+  Page arrivals alone do not group edits.
 - Urgent synchronous builds cover only uncovered Volume ground within `GROUND_REACH` of
   `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
   piece) and the initial Heightfield cut. Background builds cap at `WORK_BACKGROUND_SHARE`.

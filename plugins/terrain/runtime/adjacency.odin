@@ -256,6 +256,17 @@ edge_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_O
     return
 }
 
+// Chunk coordinates of the neighboring origin, in this terrain's grid.
+@(private)
+side_origin :: proc "contextless" (side:Owner_Side,i:int,here,there:[2]int) -> [2]int {
+    switch i {
+    case 0: return {-there.x,side.shift}
+    case 1: return {here.x,side.shift}
+    case 2: return {side.shift,-there.y}
+    }
+    return {side.shift,here.y}
+}
+
 // What the borders of the pieces of a source are built from, for its owner:
 // its chunks and those of the terrains beside it.
 @(private)
@@ -270,13 +281,7 @@ resident_border :: proc(resident:^Terrain_Resident,source:^Resident_Source) -> (
         beside:=resident_source_find(resident,other.source,other.entity)
         if beside==nil || len(beside.deep)==0 {continue}
         counts:=beside.quad.counts[0]
-        shift:[2]int
-        switch i {
-        case 0: shift={-counts.x,side.shift}
-        case 1: shift={b.counts.x,side.shift}
-        case 2: shift={side.shift,-counts.y}
-        case 3: shift={side.shift,b.counts.y}
-        }
+        shift:=side_origin(side,i,b.counts,counts)
         b.sides[i]={counts=counts,deep=beside.deep,shift=shift}
     }
     return
