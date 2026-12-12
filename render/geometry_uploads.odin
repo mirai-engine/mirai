@@ -1,6 +1,7 @@
 package mirai_render
 
 import "mirai:asset"
+import "mirai:rhi"
 
 // Deferred geometry and texture levels share UPLOAD_FRAME_BYTES. A mesh
 // keeps its slot and serial through the native BLAS inputs, if required.
@@ -57,7 +58,8 @@ Geometry_Upload :: struct {
 	geometry: asset.Mesh_Geometry, // whose pages a range of fill .Pages gathers
 	page:     u32, // the next of them
 	active:   bool,
-	done:     bool, // its last range went in a frame: it shows before the next
+	done:     bool, // its last range went in a frame
+	draw:     bool, // all its ranges have a turn before this draw
 }
 
 // What the copy of the CPU of a mesh registered over frames is written from.
@@ -90,15 +92,18 @@ mesh_upload_pending :: proc(r: ^Renderer, request: Mesh_Upload) -> bool {
 }
 
 // Whether a mesh is unavailable for drawing, including a refused native cut.
-mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {return mesh_pending(&r.scene, u32(mesh))}
+mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {
+	return mesh_pending(&r.scene, u32(mesh), drawing = false)
+}
 
 @(private)
-mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
+mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32, drawing := true) -> bool {
 	if s.tlas_off && int(mesh) < len(s.meshes) {
 		m := &s.meshes[mesh]
 		if m.blas_retry != 0 && !ray_cut_traceable(m^, ray_cut_always(m^), true) {return true}
 	}
-	return mesh_transfer(s, mesh) != nil
+	e := mesh_transfer(s, mesh)
+	return e != nil && !(drawing && e.draw)
 }
 
 @(private)
@@ -246,10 +251,11 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 	render_zone(r, "deferred fill")
 	s := &r.scene
 	first := s.uploads.next
-	for i in 0..<GEOMETRY_UPLOADS {
+	// A refinement added during publication may have filled an earlier hole.
+	for i in 0..<2 * GEOMETRY_UPLOADS {
 		slot := (first + i) % GEOMETRY_UPLOADS
 		e := &s.uploads.entries[slot]
-		if !e.active || e.done {continue}
+		if !e.active || e.done || e.draw != (i < GEOMETRY_UPLOADS) {continue}
 		for e.at < e.count {
 			range := e.ranges[e.at]
 			_, element := upload_range_bytes(range)
@@ -376,14 +382,76 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 	return nil
 }
 
+// Reserve a prefix in the same order as geometry_uploads_take. No arrival
+// can displace an older turn. The frame has not prepared any view, pose,
+// shadow or batch yet. The upload still owns the source until submission.
+@(private)
+geometry_uploads_install :: proc(r: ^Renderer) {
+	geometry_uploads_retire(r)
+	s := &r.scene
+	if !geometry_uploads_left(s) {return}
+	room := u64(UPLOAD_FRAME_BYTES)
+	for &level in r.textures.residency.uploads {
+		if level.active && !level.done {room -= textures_upload_budget(s);break}
+	}
+	geometry_first_draw(r, room)
+}
+
+// Bytes after the rows, before any optional cut a view might request.
+@(private)
+first_draw_bytes :: proc(r: ^Renderer, e: ^Geometry_Upload) -> u64 {
+	if e.inputs || e.at != 0 || e.sent != 0 || r.scene.migrating {return 0}
+	m := &r.scene.meshes[e.request.mesh]
+	cut := ray_cut_always(m^)
+	if !r.hardware_rt {
+		return upload_bytes(e) if ray_cut_traceable(m^, cut, false) else 0
+	}
+	if m.blas_retry != 0 || m.rays[cut].table_count == 0 ||
+	   m.stream != nil && m.stream.cut_missing[cut] != 0 {return 0}
+	return upload_bytes(e) + u64(m.rays[cut].table_count) * BLAS_INPUT_BYTES
+}
+
+@(private)
+geometry_first_draw :: proc(r: ^Renderer, budget: u64) {
+	s := &r.scene
+	// A growing table recopies every row, including those already resident.
+	rows := u64(len(s.meshes)) * size_of(Gpu_Mesh)
+	if s.mesh_buffer != 0 && rhi.buffer_size(r.device, s.mesh_buffer) >= rows {
+		rows = 0
+		for range in s.mesh_dirty {rows += u64(range.count) * size_of(Gpu_Mesh)}
+	}
+	room := budget - min(budget, rows)
+	changed := false
+	for i in 0..<GEOMETRY_UPLOADS {
+		e := &s.uploads.entries[(s.uploads.next + i) % GEOMETRY_UPLOADS]
+		if !e.active || e.done {continue}
+		mesh := u32(e.request.mesh)
+		bytes := first_draw_bytes(r, e) if room > 0 else 0
+		if bytes == 0 || bytes > room {
+			room = 0
+			if e.draw {
+				e.draw, s.batch.built = false, false
+				if mesh_hide(s, &s.meshes[mesh]) {changed = true}
+			}
+			continue
+		}
+		room -= bytes
+		if e.draw {continue}
+		mesh_filled(s, mesh)
+		e.draw = true
+		if mesh_shown(r, mesh) {changed = true}
+	}
+	if changed {mesh_visibility_changed(r)}
+}
+
 // Publish completed meshes between frames, before admitting the next batch.
 // A renderer without a loader does this at frame start. After a refusal the
 // source is in the pools, so the caller and the slot can move on independently.
-geometry_uploads_install :: proc(r: ^Renderer) {
+geometry_uploads_retire :: proc(r: ^Renderer, drawing := false) {
 	s := &r.scene
 	changed, shown := s.geometry_dirty, false
 	for &e in s.uploads.entries {
-		if !e.active || !e.done {continue}
+		if !e.active || !e.done || drawing && !e.draw {continue}
 		changed = true
 		mesh := u32(e.request.mesh)
 		m := s.meshes[mesh]
@@ -398,13 +466,13 @@ geometry_uploads_install :: proc(r: ^Renderer) {
 		}
 		if e.inputs {transfer_event(r, .Inputs_Ready, mesh, 0, e.request.serial, e.start)}
 		if !e.refinement {transfer_event(r, .Mesh_Ready, mesh, 0, e.request.serial, e.start)}
-		refinement := e.refinement
+		reveal := !e.refinement && !e.draw
 		e = {}
-		if !refinement && mesh_shown(r, mesh) {shown = true}
+		if reveal && mesh_shown(r, mesh) {shown = true}
 	}
 	if shown {mesh_visibility_changed(r)}
 	// Continuous instance edits or refused optional cuts need not delay the switch.
-	if s.migrating && changed {
+	if !drawing && s.migrating && changed {
 		for &m in s.meshes {
 			if m.vertex_count > 0 && !ray_cut_traceable(m, ray_cut_always(m), true) {return}
 		}

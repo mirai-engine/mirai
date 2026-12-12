@@ -58,6 +58,29 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, m.rays[cut].blas == 0, "and lets it go after RAY_CUT_KEEP frames")
 	testing.expect(t, m.rays[0].blas != 0, "level 0 keeps its BLAS")
+
+	// A view can first request an optional cut after the whole mesh has
+	// reserved its turn. Only the mandatory build belongs to that turn.
+	meshes_clear(r)
+	ahead, made := mesh_ahead_make(g, 1, false, context.allocator)
+	defer mesh_ahead_destroy(&ahead)
+	if !testing.expect(t, made) {return}
+	arrival, upload, accepted := mesh_add_over_frames(r, g, nil, &ahead)
+	if !testing.expect(t, accepted && scene_given(r, {
+		{object_id = 1, mesh = arrival, transform = far, tint = 1},
+	}, nil, {}, {})) {return}
+	report: Transfer_Report
+	r.transfers = &report
+	drawn := renderer_frame(r, {camera = camera})
+	r.transfers = nil
+	if !testing.expect(t, drawn, r.error) {return}
+	m = &r.scene.meshes[arrival]
+	testing.expect(t, !mesh_upload_pending(r, upload) && r.scene.hidden_count == 0)
+	testing.expect_value(t, report.blases, 1)
+	testing.expect_value(t, report.deferred_bytes, u64(mesh_add_bytes(g, 1, &ahead.rays, true) + size_of(Gpu_Mesh)))
+	testing.expect(t, m.rays[0].blas != 0 && m.rays[cut].blas == 0)
+	for _ in 0..<3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	testing.expect(t, m.rays[cut].blas != 0)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

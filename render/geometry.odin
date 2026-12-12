@@ -869,6 +869,8 @@ mesh_slab_axes :: proc(g: asset.Mesh_Geometry, bounds_min, bounds_max: Vec3) -> 
 	return axes
 }
 
+BLAS_INPUT_BYTES :: 3 * (size_of(Vec3) + size_of(u32)) // per decoded triangle
+
 // The triangles of the cuts of a mesh blas_inputs_add would take now.
 @(private)
 blas_inputs_cost :: proc(r: ^Renderer, m: ^Mesh_Record) -> (triangles: int) {
@@ -890,10 +892,11 @@ blas_inputs_cost :: proc(r: ^Renderer, m: ^Mesh_Record) -> (triangles: int) {
 // the frames to decode them as they go (blas_inputs_queue). The words it
 // added; false without memory, with nothing taken.
 @(private)
-blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false, ahead: ^Mesh_Ahead = nil) -> (words: int, ok: bool) {
+blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false, ahead: ^Mesh_Ahead = nil, mandatory := false) -> (words: int, ok: bool) {
 	s := &r.scene
 	vertices, indices := 0, 0
 	for ray, k in m.rays[:m.ray_count] {
+		if mandatory && k != ray_cut_always(m^) {continue}
 		if ray.blas != 0 || ray.table_count == 0 || ray.input_indices > 0 || !ray_cut_wanted(r, m^, k) {continue}
 		vertices += len(ahead.positions) if ahead != nil && k == 0 else int(ray.table_count) * 9
 		indices += int(ray.table_count) * 3
@@ -902,6 +905,7 @@ blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false, ahead: ^M
 	if !pool_reserve(&s.vertices, vertices) || !pool_reserve(&s.indices, indices) {return 0, false}
 	p := record_pooled(s, m^)
 	for &ray, k in m.rays[:m.ray_count] {
+		if mandatory && k != ray_cut_always(m^) {continue}
 		if ray.blas != 0 || ray.table_count == 0 || ray.input_indices > 0 || !ray_cut_wanted(r, m^, k) {continue}
 		prepared := ahead != nil && k == 0
 		// Reservation above covers both takes even when the free lists are empty.

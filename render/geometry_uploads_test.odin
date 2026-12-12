@@ -50,7 +50,7 @@ uploads_held :: proc(s: ^Scene_State) -> [Mesh_Pool]int {
 // ranges go. Whether the queue still had something.
 @(private = "file")
 uploads_frame :: proc(t: ^testing.T, r: ^Renderer, budget: u64, held: [Mesh_Pool]int, sent: ^u64) -> bool {
-	geometry_uploads_install(r)
+	geometry_uploads_retire(r)
 	if !geometry_uploads_left(&r.scene) {return false}
 	copies := make([dynamic]Geometry_Copy, context.temp_allocator)
 	spent, ok := geometry_uploads_take(r, &copies, held, budget)
@@ -160,6 +160,50 @@ geometry_and_textures_share_the_bytes_of_a_frame :: proc(t: ^testing.T) {
 	testing.expect(t, !uploads_frame(t, r, UPLOAD_FRAME_BYTES, held, &sent))
 	testing.expect(t, !mesh_uploading(r, first) && !mesh_upload_pending(r, second_request) && !geometry_uploads_left(s))
 	testing.expect_value(t, textures_upload_budget(s), u64(UPLOAD_FRAME_BYTES))
+}
+
+// A skipped draw can be planned again with a smaller share or a different
+// head after cancellation. Only the actual copy can release the source.
+@(test)
+the_first_draw_reserves_whole_meshes_in_queue_order :: proc(t: ^testing.T) {
+	g, made := uploads_grid(4)
+	if !testing.expect(t, made) {return}
+	for hardware in ([]bool{false, true}) {
+		r := uploads_renderer()
+		defer uploads_free(r)
+		r.hardware_rt = hardware
+		s := &r.scene
+		first, old, one := mesh_add_over_frames(r, g, nil)
+		second, next, two := mesh_add_over_frames(r, g, nil)
+		if !testing.expect(t, one && two && scene_given(r, {
+			{object_id = 1, mesh = first, transform = 1},
+			{object_id = 2, mesh = second, transform = 1},
+		}, nil, {}, {})) {return}
+		s.uploads.next = 1
+		rows := u64(2 * size_of(Gpu_Mesh))
+		bytes := upload_bytes(&s.uploads.entries[1])
+		if hardware {bytes += u64(g.levels[0].triangle_count) * 48}
+		for room in ([]u64{bytes - 1, bytes, bytes - 1, 2 * bytes}) {
+			geometry_first_draw(r, rows + room)
+			testing.expect_value(t, mesh_pending(s, u32(second)), room < bytes)
+			testing.expect_value(t, mesh_pending(s, u32(first)), room < 2 * bytes)
+			testing.expect_value(t, s.hidden_count, 2 - int(room / bytes))
+			testing.expect(t, mesh_upload_pending(r, old) && mesh_upload_pending(r, next))
+			testing.expect(t, mesh_uploading(r, first) && mesh_uploading(r, second))
+		}
+		events: [8]Transfer_Event
+		report := Transfer_Report{events = events[:]}
+		r.transfers = &report
+		testing.expect(t, mesh_remove(r, second) && !mesh_upload_pending(r, next))
+		again, fresh, ok := mesh_add_over_frames(r, g, nil)
+		testing.expect(t, ok && again == second && fresh != next && mesh_uploading(r, again))
+		testing.expect_value(t, events[0].kind, Transfer_Kind.Mesh_Cancelled)
+		testing.expect_value(t, events[0].serial, next.serial)
+		testing.expect_value(t, report.deferred_bytes, u64(0))
+		geometry_first_draw(r, rows + bytes)
+		testing.expect(t, !mesh_pending(s, u32(again)) && mesh_pending(s, u32(first)))
+		r.transfers = nil
+	}
 }
 
 // A mesh removed while its geometry goes leaves the queue; one that takes its
@@ -348,7 +392,7 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 			testing.expect(t, price >= int(upload_bytes(&s.uploads.entries[0])) + build)
 			uploaded: u64
 			uploads_frame(t, r, max(u64), uploads_held(s), &uploaded)
-			geometry_uploads_install(r)
+			geometry_uploads_retire(r)
 			testing.expect(t, mesh_uploading(r, big))
 		} else {
 			big, _ = mesh_add_geometry(r, big_grid, nil)
@@ -423,7 +467,7 @@ meshes_finishing_together_update_visibility_once :: proc(t: ^testing.T) {
 		r.profile = &profile
 	}
 	defer if r.profile != nil {r.profile = nil; base.profile_destroy(&profile)}
-	geometry_uploads_install(r)
+	geometry_uploads_retire(r)
 	testing.expect_value(t, s.hidden_count, 0)
 	for inst, i in s.instances {
 		testing.expect(t, inst.meta.w & INSTANCE_FLAG_COLLAPSED == 0 && s.hw_instances[i].mask_flags != 0)

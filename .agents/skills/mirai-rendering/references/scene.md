@@ -240,10 +240,15 @@ finishes between frames once all mandatory cuts exist. Selecting software cancel
   ranges, their mesh rows, native inputs and fresh levels. Geometry and inputs that fit together
   can go in the same turn. Immediate ranges (including generated meshes), pool moves and retained
   mip copies are separate.
-- **Hidden until complete.** Instances stay `INSTANCE_FLAG_COLLAPSED` (skipped by `scene_move` and
-  outlines). `geometry_uploads_install` reveals them after the final range and a traceable
-  mandatory cut. The host runs it before admitting waiting reads so they can take the slots
-  freed by the previous frame. Batches and poses can then use the geometry.
+- **First draw.** Before programs, poses, shadows, batches and views, `geometry_uploads_install`
+  reserves the first whole meshes in queue order. It leaves half for pending levels and counts
+  dirty mesh rows (the whole table on growth), the actual ranges and the mandatory native cut.
+  Optional cuts first wanted by this draw follow later. Copies and builds precede all passes on
+  the same command list. Only a completed upload with a traceable cut reports `Mesh_Ready`.
+- The rest stay `INSTANCE_FLAG_COLLAPSED` (skipped by moves and outlines). A late shortfall or
+  refused mandatory build also keeps instances, poses and batches out of the draw.
+  `geometry_uploads_retire` reveals completed transfers between frames. The host runs it before
+  admitting waiting reads so they can take the slots freed by the previous frame.
   `Mesh_Upload.serial` guards slot reuse. `mesh_remove` cancels the transfer unless a pose
   still owns the mesh.
 
