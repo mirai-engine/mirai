@@ -83,7 +83,7 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
   per-frame buffer (capped at `max_storage_range`, `MAX_FRAME_OVERSIZED`).
 - Between frames: `buffer_upload`, `texture_upload`, `texture_upload_levels` and
   `immediate_end(wait = false)` submit without waiting for completion. Vulkan waits on reuse of
-  a busy slot. Its 64 slots retain up to 32 MiB of staging in total. Uploads over 512 KiB use
+  a busy slot. Its 32 slots retain up to 32 MiB of staging in total. Uploads over 1 MiB use
   one-shot staging until slot reuse. Other immediates, BLAS builds and readbacks block.
 - Metal acquires <= 1 drawable ahead (no-VSync renders offscreen if busy, `swapchain_texture == 0`).
   Vulkan without `VK_EXT_swapchain_maintenance1` recycles present semaphores via `vkDeviceWaitIdle`
