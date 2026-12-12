@@ -156,6 +156,14 @@ room_take :: proc(resident:^Terrain_Resident,c:^Chunk_Tables,physics:phys.Physic
     return true
 }
 
+// The slots of Physics_Settings colliders of a kind can still take in this
+// call; below 0, those the colliders of the World take past what it has.
+@(private)
+room_left :: proc(resident:^Terrain_Resident,c:^Chunk_Tables,physics:phys.Physics_Settings,kind:phys.Collider_Kind) -> int {
+    room_take(resident,c,physics,kind,0)
+    return min(resident.room.slots[collider_room_slot(kind)],resident.room.shapes)
+}
+
 @(private)
 room_give :: proc(resident:^Terrain_Resident,kind:phys.Collider_Kind,count:=1) {
     room:=&resident.room
@@ -848,6 +856,13 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
     owner.solid=solid
     owner.full=false
     if entry.source.kind==.Heightfield {
+        // While the World plays nothing a view chooses makes an entity or lets one go: its handles
+        // would follow the camera. Its pieces show from the fixed call that reserves their origins.
+        if !resident.picking && !owner.reserved {
+            owner.full=true
+            clear(&owner.changed)
+            return
+        }
         // Process the destinations before finished jobs, in the same origin
         // order whether the whole cut or only its changes are published.
         if full {
@@ -882,7 +897,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
     // Heightfield reserves each wanted origin before its visual jobs arrive.
     piece:=index
     first:=owner.nodes[slot].first
-    wanted:=first!=0
+    wanted:=first!=0 || field && owner.reserved && !resident.picking
     if field {
         for i:=slot;i>=0 && quad_place(s,q,i)==coord;i=quad_parent(q,i) {
             wanted||=owner.nodes[i].cut
@@ -1306,8 +1321,6 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        // The chunks a terrain that streams keeps are those that collide in the World (resident_needed).
-        grounds_recover(&c,resident)
         resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
         resident_cut(resident,data,worlds)
         stream:=settings.resident_distance>0
@@ -1315,10 +1328,32 @@ terrain_update :: proc(
         // scheduling new reads so the next Volume root reuses their sample budget.
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         base.profile_end(zone)
-        // What the simulation stands on, whatever shows there: once a tick, and out of Play in the call that chooses.
+        // What the simulation stands on, whatever shows there: once a tick, from its sources alone, and
+        // out of Play, where nothing simulates, in the call that chooses, from what the editor streams around.
         if frame.phase==.Fixed || !time.playing {
             zone=host.profile_part(app,"terrain colliders")
-            grounds_update(&c,data,resident,worlds,time,frame.phase,physics,problems,terrains)
+            around:[]scene.Source
+            if time.playing {
+                if simulation.ptr!=nil {around=simulation.ptr.items[:clamp(simulation.ptr.count,0,scene.SOURCES_MAX)]}
+            } else if sources.ptr!=nil {
+                around=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]
+            }
+            grounds_recover(&c,resident)
+            grounds_update(&c,data,resident,worlds,around,settings,time,frame.phase,physics,problems,terrains)
+            // What a Heightfield shows is chosen by its views, and the handle of an entity made after
+            // one of its pieces would follow them: while the World plays each terrain makes the entity
+            // of every origin in one fixed call, in the order of its rows and of its chunks, and keeps
+            // them (owner_chunk_show).
+            if time.playing {
+                for row in 0..<core.count(terrains) {
+                    marker:=core.at(terrains,row)
+                    owner:=resident_owner_find(resident,core.entity_at(terrains,row),marker.source)
+                    entry:=data_find(data,marker.source)
+                    if owner==nil || owner.reserved || entry==nil || entry.source.kind!=.Heightfield {continue}
+                    owner.reserved=true
+                    for slot in 0..<owner.quad.first[1] {if owner.chunks[slot]==core.NONE {append(&owner.changed,u32(slot))}}
+                }
+            }
             base.profile_end(zone)
         }
         // A piece that is wanted where nothing shows is built in this call.
