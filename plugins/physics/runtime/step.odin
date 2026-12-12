@@ -410,8 +410,6 @@ sealed_key :: proc(s:^Sync) -> u64 {
 
 // The order of a link that goes, with where it is: after every body, the last link first as a whole sync.
 @(private) SEALED_GONE :: u64(1)<<63
-// Meshes of files that came or went since a sync, past which the next is whole.
-@(private) CHANGED_MESHES :: 16
 
 @(private)
 require_full_sync :: proc(s:^Sync,reason:Full_Sync_Reason) -> bool {
@@ -432,7 +430,6 @@ full_body_scope :: proc "contextless" (app:^host.App,reason:Full_Sync_Reason) ->
     case .Bindings:      return host.profile_part(app,"physics bodies bindings")
     case .Asset_History: return host.profile_part(app,"physics bodies asset history")
     case .Reload:        return host.profile_part(app,"physics bodies reload")
-    case .Mesh_Limit:    return host.profile_part(app,"physics bodies mesh limit")
     case .Scratch:       return host.profile_part(app,"physics bodies scratch")
     }
     return {}
@@ -464,18 +461,20 @@ changed_sync :: proc(s:^Sync) -> bool {
     for c in s.changes {if c.all {return require_full_sync(s,.Rows)}}
     scope:=host.profile_part(s.app,"physics changed sync")
     defer base.profile_end(scope)
-    files:[CHANGED_MESHES]base.Asset_Id
+    // The host already bounds this batch. Sort its exact ids once for membership tests.
+    files:[host.ASSETS_STRUCTURE_LOG]u128=---
     count:=0
     if assets:=s.app.assets;assets!=nil && state.assets_seen!={assets.structure,assets.revision} {
-        // An asset reloaded where it is names no id: a generated mesh that goes, as every other change, does.
+        // A file may have left the registry before its unload reached us.
         changes,complete:=host.assets_structure_changes(assets,state.assets_seen[0])
         if !complete {return require_full_sync(s,.Asset_History)}
         if len(changes)==0 {return require_full_sync(s,.Reload)}
         for change in changes {
             if change.id=={} {return require_full_sync(s,.Reload)}
-            if _,file:=asset.registry_find(&assets.registry,change.id);!file || slice.contains(files[:count],change.id) {continue}
-            if count==len(files) {return require_full_sync(s,.Mesh_Limit)}
-            files[count]=change.id
+            if file,found:=asset.registry_find(&assets.registry,change.id);found {
+                if file.kind!=asset.KIND_MESH {continue}
+            } else if host.assets_mesh_generated(assets,change.id) {continue}
+            files[count]=transmute(u128)change.id
             count+=1
         }
     }
@@ -500,8 +499,13 @@ changed_sync :: proc(s:^Sync) -> bool {
     }
     for e in s.written.gone {changed_add(s,e,true) or_return}
     if count>0 {
-        for row in 0..<core.count(s.statics) {
-            if slice.contains(files[:count],core.at(s.statics,row).mesh) {changed_add(s,core.entity_at(s.statics,row),false) or_return}
+        slice.sort(files[:count])
+        for row in 0..<core.count(s.colliders) {
+            if !uses_mesh(core.at(s.colliders,row).kind) {continue}
+            e:=core.entity_at(s.colliders,row)
+            static,has:=core.get(s.statics,e)
+            if !has || static.mesh=={} {continue}
+            if _,found:=slice.binary_search(files[:count],transmute(u128)static.mesh);found {changed_add(s,e,false) or_return}
         }
     }
     prune:=host.profile_part(s.app,"physics mesh pruning")
@@ -1091,11 +1095,16 @@ shapes_place :: proc(s:^Sync,l:^Link,pose:sim.Transform) -> bool {
     return placed
 }
 
+@(private)
+uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
+    return kind==.Hull || kind==.Mesh || kind==.Heightfield || kind==.Auto
+}
+
 // What a Hull, Mesh or Heightfield collider shows. A mesh without a file is an immutable generated id, also
 // once its asset is freed: other asset changes do not make its shapes again.
 @(private)
 shown_of :: proc(s:^Sync,e:core.Entity,collider:Collider) -> (shown:Shown) {
-    if collider.kind!=.Hull && collider.kind!=.Mesh && collider.kind!=.Heightfield && collider.kind!=.Auto {return}
+    if !uses_mesh(collider.kind) {return}
     if static,has:=core.get(s.statics,e);has {shown.mesh,shown.shape=static.mesh,static.shape}
     if s.app.assets==nil {return}
     record,file:=asset.registry_find(&s.app.assets.registry,shown.mesh)

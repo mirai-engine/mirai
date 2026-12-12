@@ -84,7 +84,7 @@ Physics_State :: struct {
 
 Full_Sync_Reason :: enum {
     Initial, Retry, Hierarchy, Capacity, Settings, Rows, Bindings,
-    Asset_History, Reload, Mesh_Limit, Scratch,
+    Asset_History, Reload, Scratch,
 }
 
 Physics_Stats :: struct {
