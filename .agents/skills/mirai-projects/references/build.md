@@ -27,11 +27,11 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 
 ## Flags and environment
 
-- On Linux, `engine_plan` uses `DT_RPATH` with `$ORIGIN` for engine programs. This lets
-  `mirai-player` and `mirai-author` find engine libraries needed by a project or plugin next
-  to the executable. A default `DT_RUNPATH` covers only direct dependencies. Shipped games
-  and shared libraries keep the default. Tests and standalone tools outside the engine folder
-  run with `program_environment`.
+- On Linux, `platform_flags` selects `DT_RPATH` for engine programs and libraries. This lets
+  `mirai-player` and `mirai-author` find engine libraries needed by a project or plugin in
+  `$ORIGIN` beside the executable. A default `DT_RUNPATH` on the project library would hide
+  that search path. Shipped games keep the default. Tests and standalone tools outside the
+  engine folder run with `program_environment`.
 - All targets/checks/tests apply manifest `defines` (engine libs take only `#config` ones),
   `platform_flags`, `MIRAI_ODIN_FLAGS`, `Desc.flags`, and `platform_environment`. SDL3 resolves from
   `.deps/linux-amd64/sdl3` (Linux), `.deps/macos-arm64/sdl3` or Homebrew (macOS), or compiler
