@@ -475,7 +475,10 @@ changed_sync :: proc(s:^Sync) -> bool {
             if slice.contains(files[:count],core.at(s.statics,row).mesh) {changed_add(s,core.entity_at(s.statics,row),false) or_return}
         }
     }
+    prune:=host.profile_part(s.app,"physics mesh pruning")
     collider_meshes_prune(s.meshes,s.app.assets)
+    base.profile_end(prune)
+    release:=host.profile_part(s.app,"physics order and release")
     slice.sort_by(state.sealed[:],proc(a,b:Sealed_Body) -> bool {return a.order<b.order})
     most,bodies:=0,0
     #reverse for body in state.sealed {
@@ -498,8 +501,11 @@ changed_sync :: proc(s:^Sync) -> bool {
         link_release(s,l)
         links_remove_at(state,link_index(state,l))
     }
+    base.profile_end(release)
     // What went left room for what a whole sync left unmade: it is made in this tick.
     if unmade_room(state) {return require_full_sync(s,.Capacity)}
+    applying:=host.profile_part(s.app,"physics changed bodies")
+    defer base.profile_end(applying)
     // A link for each, and for the body one hangs from: no pointer to one is lost while they sync.
     if !links_room(state,len(state.links.values)+2*bodies,most+1) || resize(&state.visited,cap(state.links.values))!=nil {
         memory_problem(s.problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")
