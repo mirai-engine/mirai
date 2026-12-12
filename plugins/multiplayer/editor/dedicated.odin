@@ -25,7 +25,6 @@ Dedicated_Server :: struct {
 dedicated_command :: proc(s:^editor.Session,scene:string,port:int) -> []string {
     args:=make([dynamic]string,context.temp_allocator)
     append(&args,editor.engine_program_here(s,"mirai-player"),"--attached","--dedicated")
-    if s.store.root!="" {append(&args,"--store",s.store.root)}
     append(&args,"--project",s.project_root,"--scene",scene,"--server",fmt.tprintf("%d",port),"--invite","lan")
     return args[:]
 }

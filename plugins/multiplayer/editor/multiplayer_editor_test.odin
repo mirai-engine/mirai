@@ -80,7 +80,7 @@ a_dedicated_game_gives_each_player_one_tile_and_the_server_none :: proc(t:^testi
     s.store.root="/store"
     command:=dedicated_command(&s,"play.scene",27501)
     testing.expect(t,slice.equal(command[1:],[]string{
-        "--attached","--dedicated","--store","/store","--project","/game","--scene","play.scene",
+        "--attached","--dedicated","--project","/game","--scene","play.scene",
         "--server","27501","--invite","lan",
     }))
     for total in 1..=editor.PLAYER_PROCESSES {

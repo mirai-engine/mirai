@@ -12,6 +12,7 @@ player_processes_run_the_game_of_the_library_of_the_editor :: proc(t:^testing.T)
     gui:Editor_Ui
     processes:Player_Processes
     s:=Session{app=&app,gui=&gui,processes=&processes,project_root="/game"}
+    s.store.root="/store"
     player_processes_reserve(&s,1,2)
     for embedded in ([2]bool{false,true}) {
         processes.embedded=embedded
