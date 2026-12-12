@@ -231,6 +231,7 @@ Device :: struct {
 	staging_once:      [VK_IMMEDIATE_SLOTS]Buffer, // of an upload larger than VK_STAGING_KEPT_BYTES: released once it ended
 	fresh:             [dynamic]Buffer,  // of GPU memory, made between lists: the next list zeroes them (vk_zero_new)
 	immediate_open:    bool,             // between immediate_begin and immediate_end
+	texture_batch:     struct {bytes: u64, count: int}, // levels recorded in the current upload slot
 	accel_arena:       Arena,            // where acceleration structures live
 	accel_blocks:      [dynamic]Buffer,  // the buffer of each block of the arena
 	accel_empty:       [dynamic]int,     // blocks a deletion left empty, which go at the next creation
@@ -366,6 +367,7 @@ vk_waited :: proc(d: ^Device, result: vk.Result, what: string) -> bool {
 @(private)
 vk_idle :: proc(d: ^Device) -> bool {
 	if d.handle == nil || d.failure != .None {return false}
+	if !vk_submit_textures(d) {return false}
 	if !vk_wait_timeline(d, d.timeline_value) {return false}
 	// The submissions are done: what is left is presentation.
 	sync.guard(&d.queue_lock)
@@ -1176,7 +1178,7 @@ vk_defer :: proc(d: ^Device, e: Vk_Deferred) {
 	// covers anything recorded later in this frame. Between frames d.slot
 	// already names the next slot, whose wait does not cover the most recent
 	// submission, so the object waits for the previous slot instead.
-	// An upload sent since the last frame (vk_upload_end) is not covered by
+	// An upload recorded since the last frame is not covered by
 	// the wait of any slot: what goes after it waits for the next frame.
 	if !d.in_frame && vk_uploads_busy(d) {
 		// Full, without frames (a headless load): once the GPU is idle all of them go.
@@ -1305,6 +1307,7 @@ frame_begin :: proc(
 ) -> (cmd: ^Command_List, ok: bool) {
 	if waits != nil {waits^ = {}}
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
+	if !vk_submit_textures(d) {return nil, false}
 	f := &d.frames[d.slot]
 	if !frame_collect(d, d.slot, waits) {return nil, false}
 	// Before the deletions: the copy of this slot stops naming what goes.
@@ -1449,12 +1452,14 @@ frame_number :: proc(d: ^Device) -> u64 {return d.frame_number}
 // recorded: immediate_end of it fails.
 immediate_begin :: proc(d: ^Device) -> ^Command_List {
 	if d.in_frame {set_error(d, "immediate_begin while a frame is being recorded: a load transaction runs between frame_end and frame_begin"); return nil}
+	if d.failure != .None || !vk_submit_textures(d) {return nil}
+	if d.immediate_open {set_error(d, "immediate_begin while recording another list"); return nil}
 	if !vk_immediate_slot(d) {return nil}
 	vk_table_take(d, table_copy(true, 0))
 	d.immediate.cmd = d.immediate_cmds[d.immediate_at]
-	d.dvk.ResetCommandBuffer(d.immediate.cmd, {})
+	if !vk_check(d, d.dvk.ResetCommandBuffer(d.immediate.cmd, {}), "reset immediate list") {return nil}
 	begin := vk.CommandBufferBeginInfo{sType = .COMMAND_BUFFER_BEGIN_INFO, flags = {.ONE_TIME_SUBMIT}}
-	d.dvk.BeginCommandBuffer(d.immediate.cmd, &begin)
+	if !vk_check(d, d.dvk.BeginCommandBuffer(d.immediate.cmd, &begin), "begin immediate list") {return nil}
 	vk_list_reset(&d.immediate)
 	vk_zero_fresh(&d.immediate)
 	d.immediate_open = true
@@ -1462,7 +1467,18 @@ immediate_begin :: proc(d: ^Device) -> ^Command_List {
 }
 
 immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait := true) -> bool {
+	if d.texture_batch.count != 0 {set_error(d, "immediate_end without immediate_begin"); return false}
 	return vk_immediate_end(d, cmd, wait)
+}
+
+// The next list can read the table or reuse this slot. A failed submission
+// must keep both from proceeding with images whose copies never ran.
+@(private)
+vk_submit_textures :: proc(d: ^Device) -> bool {
+	if d.texture_batch.count == 0 {return true}
+	if !d.immediate_open || !vk_immediate_end(d, &d.immediate, false) {return false}
+	d.texture_batch = {}
+	return true
 }
 
 // The queue runs uploads before the frames whose barriers cover them.
@@ -1489,6 +1505,7 @@ vk_immediate_slot :: proc(d: ^Device) -> bool {
 // Whether an upload sent without waiting may still run.
 @(private)
 vk_uploads_busy :: proc(d: ^Device) -> bool {
+	if d.texture_batch.count != 0 {return true}
 	for &busy, at in d.immediate_busy {
 		if busy && d.dvk.GetFenceStatus(d.handle, d.immediate_fences[at]) == .SUCCESS {busy = false}
 	}
@@ -1500,15 +1517,14 @@ vk_uploads_busy :: proc(d: ^Device) -> bool {
 // upload that goes on while the CPU does (immediate_slot).
 @(private)
 vk_immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait: bool) -> bool {
-	if cmd != &d.immediate {
+	if cmd != &d.immediate || !d.immediate_open {
 		if cmd != nil {set_error(d, "immediate_end of a list immediate_begin did not give")}
 		return false
 	}
 	d.immediate_open = false
 	if cmd.in_render_pass {cmd_end_render_pass(cmd)}
 	vk_flush_barriers(cmd)
-	d.dvk.EndCommandBuffer(cmd.cmd)
-	if d.failure != .None {return false}
+	if !vk_check(d, d.dvk.EndCommandBuffer(cmd.cmd), "end immediate list") || d.failure != .None {return false}
 	// On the timeline too, which the waits for the GPU and its watchdog read.
 	d.timeline_value += 1
 	info := vk.CommandBufferSubmitInfo{sType = .COMMAND_BUFFER_SUBMIT_INFO, commandBuffer = cmd.cmd}

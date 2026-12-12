@@ -777,14 +777,8 @@ texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: 
 texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> bool {
 	t := pool_get(&d.textures, base.Handle(texture))
 	if t == nil {return false}
-	if t.desc.depth > 1 {set_error(d, "texture_upload_levels: a 3D texture is written by shaders"); return false}
-	if u32(len(levels)) > t.desc.mip_levels {set_error(d, "texture_upload_levels: %d levels for %d mips", len(levels), t.desc.mip_levels); return false}
-	total: u64
-	for level, mip in levels {
-		size := texture_level_bytes(t.desc, u32(mip))
-		if u64(len(level)) < size {set_error(d, "texture_upload_levels: %d bytes do not cover mip %d", len(level), mip); return false}
-		total = align_up(total, 16) + size
-	}
+	total := texture_upload_size(d, t.desc, levels)
+	if total == 0 {return false}
 	staging := mtl_create_buffer(d, {size = total, memory = .Staging, name = "texture staging"})
 	if staging == 0 {return false}
 	defer mtl_release_buffer_now(d, staging)

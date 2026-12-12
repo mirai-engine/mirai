@@ -85,6 +85,11 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
   `immediate_end(wait = false)` submit without waiting for completion. Vulkan waits on reuse of
   a busy slot. Its 32 slots retain up to 32 MiB of staging in total. Uploads over 1 MiB use
   one-shot staging until slot reuse. Other immediates, BLAS builds and readbacks block.
+- Vulkan packs consecutive `texture_upload_levels` calls into the first 256 KiB of a slot,
+  up to 32 textures. The source can go on return. The table accepts the texture immediately.
+  The batch submits before the next immediate list, frame or idle wait, or on reaching either
+  limit. A rejected chain records nothing. If submission fails, the consumer fails too. A
+  single larger upload uses its own slot. Metal submits each chain with its own staging.
 - Metal acquires <= 1 drawable ahead (no-VSync renders offscreen if busy, `swapchain_texture == 0`).
   Vulkan without `VK_EXT_swapchain_maintenance1` recycles present semaphores via `vkDeviceWaitIdle`
   and recreates lost surfaces via `Surface_Desc.vulkan_create` up to `VK_SURFACE_TRIES`.
