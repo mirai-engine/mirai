@@ -264,7 +264,7 @@ Pipeline_Records_Summary :: struct {
 	dropped:     int,
 	ahead:       int, // asked ahead of the frames
 	ahead_idle:  int, // of ahead: in place and bound by no pass
-	late:        int, // a frame needed it before it was in place and went on without it
+	late:        int, // a frame needed it before it was in place and went on without it; not one refused or dropped, which never is
 	waited:      int, // the thread of the frames waited for it
 	driver:      time.Duration, // started to ended, summed: several run at once
 	blocked:     time.Duration,
@@ -293,8 +293,9 @@ pipeline_records_summary :: proc(records: []Pipeline_Record, now: time.Tick) -> 
 		if record.waited != {} {
 			s.waited += 1
 			append(&waits, Wait{record.waited, record.ended if made else now})
-		} else if record.needed != {} && record.state != .Dropped {
-			// It was missing from when a frame needed it until it was in place.
+		} else if record.needed != {} && record.state != .Dropped && record.state != .Refused {
+			// It was missing from when a frame needed it until it was in place:
+			// one the device refused never is, and counts as refused alone.
 			s.late += 1
 			s.without = max(s.without, time.tick_diff(record.needed, record.placed if record.placed != {} else now))
 		}

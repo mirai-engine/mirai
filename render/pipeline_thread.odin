@@ -13,11 +13,12 @@ import "mirai:std/base"
 // programs (program_stages.odin), made on threads of the renderer: a frame
 // that asks for one the driver has to compile does not wait for it, and
 // draws without it until a later frame finds it made; one the device keeps
-// across runs is made where it is asked for (pipeline_make). Those a frame
-// draws a stand-in without go first, those of the latest frame before those
-// of a view that left them, then those that only spare work and those asked
-// ahead of time (the stages of programs edited since the renderer started,
-// what arrived in the scene), which no frame is short of.
+// across runs is made where it is asked for when the frame would draw a
+// stand-in without it (pipeline_make). Those a frame draws a stand-in without
+// go first, those of the latest frame before those of a view that left them
+// (or of the tracer the rays left), then those that only spare work and those
+// asked ahead of time (the stages of programs edited since the renderer
+// started, what arrived in the scene), which no frame is short of.
 // Without pipelines_async the pipelines of programs are made where they are
 // asked for, and a frame waits for a variant.
 
@@ -35,6 +36,7 @@ Pipeline_Job :: struct {
 	record:   u64,  // its Pipeline_Record, by sequence; 0: none
 	feature:  Render_Feature, // with featured: the feature it is made for (feature_ask)
 	featured: bool,
+	rays:     Pipeline_Rays, // the tracer it is made for (pipeline_rays): a feature waits for none of the tracer the rays are not traced by
 }
 @(private)
 Pipeline_Job_State :: enum u8 {Free, Asked, Making, Made}
@@ -246,24 +248,25 @@ pipeline_thread_destroy :: proc(r: ^Renderer) {
 }
 
 // The pipeline of graphics, or of compute when it has a shader, into owner^:
-// made now without the threads, when `now` or, unless `early`, without
-// pipelines_async or when the device keeps it across runs
-// (rhi.pipeline_desc_kept: the driver takes milliseconds, and the frame that
-// asks draws with it); else asked of the threads, and owner^ stays 0 until the
-// frame that finds it made. owner must stay where it is until then. early:
-// asked ahead of time, before a frame draws with it. spare: the frame that
-// asks draws the same without it, with more work. Neither counts as needed
-// until a frame goes without it (pipeline_asked). False when no job is free:
-// the caller asks again later. asker: who asks, as its record says
-// (pipeline_log.odin); unset, what now and early say. feature: the one it is
-// made for, which waits for it (feature_pending).
+// made now without the threads, when `now` or, unless `early` or `spare`,
+// without pipelines_async or when the device keeps it across runs
+// (rhi.pipeline_desc_kept: the driver takes about a millisecond, and the
+// frame that asks draws with it instead of a stand-in); else asked of the
+// threads, and owner^ stays 0 until the frame that finds it made. owner must
+// stay where it is until then. early: asked ahead of time, before a frame
+// draws with it. spare: the frame that asks draws the same without it, with
+// more work, so with pipelines_async it never stops to make it. Neither
+// counts as needed until a frame goes without it (pipeline_asked). False when
+// no job is free: the caller asks again later. asker: who asks, as its record
+// says (pipeline_log.odin); unset, what now and early say. feature: the one
+// it is made for, which waits for it (feature_pending).
 @(private)
 pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, now := false, early := false, spare := false,
 	asker: Maybe(Pipeline_Asker) = nil, feature: Maybe(Render_Feature) = nil) -> bool {
 	t := r.pipeline_thread
 	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
 	needed := !early && !spare && who != .Start && who != .Tracer
-	if t == nil || now || !early && (!r.pipelines_async || rhi.pipeline_desc_kept(r.device, graphics, compute)) {
+	if t == nil || now || !early && (!r.pipelines_async || !spare && rhi.pipeline_desc_kept(r.device, graphics, compute)) {
 		record := pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = true)
 		owner^ = rhi.pipeline_create_compute(r.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(r.device, graphics)
 		pipeline_record_made(r.pipeline_log, record, owner^, rhi.pipeline_kept(r.device, owner^), placed = true, frame = r.frame)
@@ -276,11 +279,26 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 		job = {owner = owner, graphics = graphics, compute = compute, state = .Asked, needed = r.frame + 1 if needed else 0, cost = pipeline_cost(graphics, compute),
 			record = pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = false)}
 		job.feature, job.featured = feature.?
+		job.rays = pipeline_rays(r, owner)
 		sync.atomic_add(&t.busy, 1)
 		sync.cond_broadcast(&t.asked)
 		return true
 	}
 	return false
+}
+
+// The tracer the pipeline kept in owner is made for: that of its variant, or
+// of the variant of the stage a program is drawn for; Any for one the frames
+// of both run.
+@(private)
+pipeline_rays :: proc(r: ^Renderer, owner: ^rhi.Pipeline) -> Pipeline_Rays {
+	target := owner
+	// One before the table wraps past its size.
+	if at := uintptr(owner) - uintptr(&r.program_graphics); at < size_of(r.program_graphics) {
+		target = r.program_graphics[at / size_of(Program_Graphics)].target
+	}
+	if v := variant_of(r, target); v != nil {return v.rays}
+	return .Any
 }
 
 // Between frames: the pipelines the thread made go where they were asked for.
@@ -365,16 +383,19 @@ pipeline_asked :: proc(r: ^Renderer, owner: ^rhi.Pipeline, needed := false) -> b
 }
 
 // Whether the threads have pipelines of a feature that are not in place
-// (feature_ask). needed: a frame has what the feature draws in view and goes
-// without it.
+// (feature_ask), of the tracer in use or of both: one asked for the tracer
+// the rays left is still made, behind what frames go without, for when it
+// returns, and no frame waits for it. needed: a frame has what the feature
+// draws in view and goes without it.
 @(private)
 feature_pending :: proc(r: ^Renderer, feature: Render_Feature, needed := false) -> (pending: bool) {
 	t := r.pipeline_thread
 	if t == nil || sync.atomic_load(&t.busy) == 0 {return false}
+	other := Pipeline_Rays.Software if r.hardware_rt else .Hardware
 	sync.mutex_lock(&t.mutex)
 	defer sync.mutex_unlock(&t.mutex)
 	for &job in t.jobs {
-		if job.state == .Free || !job.featured || job.feature != feature {continue}
+		if job.state == .Free || !job.featured || job.feature != feature || job.rays == other {continue}
 		pending = true
 		if needed {pipeline_job_need(r, &job)}
 	}
@@ -423,21 +444,26 @@ renderer_pipelines_made :: proc(r: ^Renderer) -> u64 {
 }
 
 // Waits for the pipelines the last frame went without (those of
-// renderer_pipelines_pending; all: every one asked for), or for that of
-// owner, and puts them in place: the next frame draws with them. What reads
-// an image back (a capture) draws again after it when
-// renderer_pipelines_pending said so.
-renderer_pipelines_wait :: proc(r: ^Renderer, owner: ^rhi.Pipeline = nil, all := false) {
+// renderer_pipelines_pending; all: every one asked for), for that of owner,
+// or for those a feature waits for (feature_pending), and puts them in
+// place: the next frame draws with them. What reads an image back (a
+// capture) draws again after it when renderer_pipelines_pending said so.
+renderer_pipelines_wait :: proc(r: ^Renderer, owner: ^rhi.Pipeline = nil, all := false, feature: Maybe(Render_Feature) = nil) {
 	t := r.pipeline_thread if r != nil else nil
 	if t == nil {return}
-	awaited :: proc "contextless" (job: Pipeline_Job, frame: u64, owner: ^rhi.Pipeline, all: bool) -> bool {
-		return (job.state == .Asked || job.state == .Making) && ((all || pipeline_job_needed(job, frame)) if owner == nil else job.owner == owner)
+	Awaited :: struct {frame: u64, owner: ^rhi.Pipeline, all: bool, feature: Maybe(Render_Feature), other: Pipeline_Rays}
+	awaited :: proc "contextless" (job: Pipeline_Job, a: Awaited) -> bool {
+		if job.state != .Asked && job.state != .Making {return false}
+		if a.owner != nil {return job.owner == a.owner}
+		if feature, of := a.feature.?; of {return job.featured && job.feature == feature && job.rays != a.other}
+		return a.all || pipeline_job_needed(job, a.frame)
 	}
+	a := Awaited{r.frame, owner, all, feature, .Software if r.hardware_rt else .Hardware}
 	sync.mutex_lock(&t.mutex)
-	for job in t.jobs {if awaited(job, r.frame, owner, all) {pipeline_record_waited(r.pipeline_log, job.record)}}
+	for job in t.jobs {if awaited(job, a) {pipeline_record_waited(r.pipeline_log, job.record)}}
 	for {
 		waiting := false
-		for job in t.jobs {waiting ||= awaited(job, r.frame, owner, all)}
+		for job in t.jobs {waiting ||= awaited(job, a)}
 		if !waiting {break}
 		sync.cond_wait(&t.made, &t.mutex)
 	}

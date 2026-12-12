@@ -271,14 +271,24 @@ pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
 // the texture feedback only spares work: the threads make it while the frames
 // draw the same image without it, and none of them is short of a pipeline,
 // so a load or a capture finds nothing to wait for. Its record says a frame
-// asked, that none went without it, and when a pass first bound it.
+// asked, that none went without it, and when a pass first bound it. So it is
+// when the device keeps the variant across runs (the first turn leaves it in
+// its store): the frame that asks does not stop to make what it draws the
+// same without.
 @(test)
 a_view_that_turns_to_a_reflective_surface_is_short_of_no_pipeline :: proc(t: ^testing.T) {
+	for kept in ([]bool{false, true}) {reflective_turn(t, kept)}
+}
+
+@(private = "file")
+reflective_turn :: proc(t: ^testing.T, kept: bool) {
 	f: Fixture
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
 	if !fixture_init(t, &f, 64, 48, settings, desc = {pipeline_thread = true}) {return}
 	defer fixture_destroy(&f)
+	defer rhi.device_forget_kept(f.device, false)
+	rhi.device_forget_kept(f.device, !kept)
 	r := f.renderer
 	// A square facing +Y, drawn from both sides: a floor, and over the camera a ceiling that mirrors more than the rows do by default.
 	vertices: [4]Mesh_Vertex
@@ -310,13 +320,13 @@ a_view_that_turns_to_a_reflective_surface_is_short_of_no_pipeline :: proc(t: ^te
 	without, _, _, captured := renderer_capture(r, context.temp_allocator)
 	testing.expect(t, captured, r.error)
 	variant := variant_of(r, quiet)
-	testing.expect(t, variant != nil && variant.state == .Asked && quiet^ == 0, "the turn asked the threads for the variant")
+	testing.expectf(t, variant != nil && variant.state == .Asked && quiet^ == 0, "kept %v: the turn asked the threads for the variant", kept)
 	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
 	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
 	testing.expectf(t, count > 0, "the turn asked for %d pipelines", count)
 	for &record in records[:count] {
 		testing.expectf(t, record.asker == .Frame && record.needed == {} && record.waited == {} && record.used == {},
-			"%s was asked by %v; a frame went without it %v, waited for it %v, bound it %v", pipeline_record_name(&record), record.asker, record.needed != {}, record.waited != {}, record.used != {})
+			"kept %v: %s was asked by %v; a frame went without it %v, waited for it %v, bound it %v", kept, pipeline_record_name(&record), record.asker, record.needed != {}, record.waited != {}, record.used != {})
 	}
 
 	pipeline_threads_hold(r, false)

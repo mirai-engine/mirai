@@ -438,6 +438,14 @@ pipeline_records_add_up_to_what_the_frames_waited_and_went_without :: proc(t: ^t
 			},
 			{asked = 5, compiled = 2, pending = 1, refused = 1, dropped = 1, ahead = 3, ahead_idle = 1, late = 1, waited = 1, driver = (50 + 30 + 80 + 5) * ms, blocked = 5 * ms, without = 70 * ms},
 		},
+		{
+			"one the device refused never goes in place: it is refused, not late, and what a frame went without it ends there; one still asked for is missing until now",
+			{
+				{asker = .Frame, state = .Refused, asked = at(0), needed = at(20), started = at(20), ended = at(25)},
+				{asker = .Frame, state = .Asked, asked = at(100), needed = at(150)},
+			},
+			{asked = 2, pending = 1, refused = 1, late = 1, driver = 5 * ms, without = 50 * ms},
+		},
 	}
 	for c in cases {
 		got := pipeline_records_summary(c.records, at(200))
