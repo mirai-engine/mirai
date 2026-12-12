@@ -1,6 +1,7 @@
 package api
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
@@ -249,6 +250,17 @@ describe_of_a_plugin_without_methods_says_which_plugins_have_them :: proc(t:^tes
     reply=rpc(t,&f,`{"jsonrpc":"2.0","id":1,"method":"engine.describe","params":{"plugin":"terrain"}}`)
     testing.expect_value(t,integer(at(reply,"error","code")),INVALID_PARAMS)
     testing.expect(t,strings.has_prefix(string_of(at(reply,"error","message")),`plugin "terrain" is not active in the project`),string_of(at(reply,"error","message")))
+    // With what its host says of a plugin, one without methods answers that.
+    f.server.plugin_card=proc(s:^Server,plugin:string,allocator:runtime.Allocator) -> []string {
+        if plugin!="terrain" {return nil}
+        lines:=make([]string,1,allocator)
+        lines[0]="terrain: not active"
+        return lines
+    }
+    reply=rpc(t,&f,`{"jsonrpc":"2.0","id":1,"method":"engine.describe","params":{"plugin":"terrain"}}`)
+    testing.expect_value(t,string_of(at(reply,"result","card",0)),"terrain: not active")
+    reply=rpc(t,&f,`{"jsonrpc":"2.0","id":1,"method":"engine.describe","params":{"plugin":"missing"}}`)
+    testing.expect_value(t,integer(at(reply,"error","code")),INVALID_PARAMS)
 }
 
 @(test)

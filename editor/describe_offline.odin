@@ -3,21 +3,25 @@ package editor
 import "core:fmt"
 import "core:io"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "mirai:cook/author"
+import "mirai:cook/build"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import "mirai:host"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // What mirai rpc describe answers when no editor of the project runs: the
 // methods are registered as an editor registers them, over the world of the
 // library of the project as it was built last, with no window, GPU or port,
 // and engine.describe answers as it would there. A search by words finds the
-// methods by what they do and the components, record types, named values,
-// actions and presets whose names or descriptions say the words. The import
+// methods by what they do, the components, record types, named values,
+// actions and presets whose names or descriptions say the words, and the
+// plugins the project does not use that would add a component that does. The import
 // program runs it (describe):
 //
 //   describe --project P --engine E --params <JSON of engine.describe>
@@ -90,7 +94,8 @@ describe_command :: proc(args:[]string,output,errors:io.Writer) -> int {
 // What a search by words finds, a section per kind and a line per thing:
 // the methods by what they do, best first; then the components, record
 // types, named values, actions and presets whose names or descriptions say a
-// word of the query.
+// word of the query, and the plugins that are not active with the components
+// of theirs that do.
 @(private)
 describe_search :: proc(s:^Session,server:^api.Server,query:string) -> string {
     b:=strings.builder_make(context.temp_allocator)
@@ -138,12 +143,25 @@ describe_search :: proc(s:^Session,server:^api.Server,query:string) -> string {
     section(&b,"named values",names[:])
     section(&b,"input actions",actions[:])
     presets:=make([dynamic]string,context.temp_allocator)
+    inactive:=make([dynamic]string,context.temp_allocator)
     if opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator);error.code==.None {
         for recipe in author.recipes_read(project.recipe_folders(&opened,context.temp_allocator),context.temp_allocator) {
             if says(words,recipe.name,recipe.label) {append(&presets,fmt.tprintf("%s: scene.write takes it as preset",recipe.name))}
         }
+        // What the plugins the project does not use would add, from their sources: the world has none of it.
+        parts:=project.PART_NAMES
+        for &plugin,i in opened.plugins {
+            if slice.contains(opened.active,i) {continue}
+            name:=base.text_get(plugin.manifest.name[:])
+            found:=make([dynamic]string,context.temp_allocator)
+            for component in build.components_declared(project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator),context.temp_allocator) {
+                if says(words,component.name,component.description) {append(&found,component.name)}
+            }
+            if len(found)>0 {append(&inactive,fmt.tprintf("%s: %s",name,strings.join(found[:],", ",context.temp_allocator)))} else if says(words,name) {append(&inactive,name)}
+        }
     }
     section(&b,"presets",presets[:])
+    section(&b,"plugins that are not active (mirai rpc describe <plugin> says what one gives and what activates it)",inactive[:])
     if strings.builder_len(b)==0 {fmt.sbprintfln(&b,"nothing says %s: mirai rpc describe without an argument lists the methods, and mirai docs --search the documentation",query)}
     return strings.to_string(b)
 }

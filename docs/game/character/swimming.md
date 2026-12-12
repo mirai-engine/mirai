@@ -54,5 +54,6 @@ buoyancy too. A volume's `current` carries what is in it.
 
 - No `Swim` on the prefab: the character wades and walks on the bottom.
 - A dry box (a `Fluid` of density 0 in a `Box` volume) removes the fluid of lower `priority`
-  inside it, the air of a base under the sea. Two fluids that meet at the same priority are the
-  problem `physics.fluid_overlap`.
+  inside it, the air of a base under the sea; its `fill` (0 to 1) lets that fluid back in from
+  its floor up ([modules](../world/modules.md)). Two fluids that meet at the same priority are
+  the problem `physics.fluid_overlap`.

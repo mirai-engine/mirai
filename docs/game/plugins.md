@@ -16,7 +16,8 @@ use one for a reusable feature with its own data and editor tools, otherwise `ga
   [editor-part.md](plugins/editor-part.md).
 - Bridge between two plugins, tool for making the game, engine range: [recipe 2](#2-manifest-flags).
 - From git or the catalog: `mirai plugin add <url|name>`, `list`, `catalog`, `update`, `remove`.
-  What a plugin offers: its public package and `mirai rpc --project . describe <plugin>`.
+- What a plugin gives, of the engine or of the project, on or off: [recipe
+  3](#3-what-a-plugin-gives).
 - Replicated data: [networking](networking.md). Assets:
   [assets](assets.md).
 
@@ -45,6 +46,26 @@ and scenes by reflection. Check: `mirai generate`, `mirai check plugins/heal/run
 - `"automatic": true`: needs `dependencies`; active when all are, no project names it.
 - `"development": true`: only in the editor and Play; a shipped game using it fails to build.
 - `"engine": {"min": "0.1", "max": "0.1"}`: engine versions it works with; an empty end is open.
+
+## 3. What a plugin gives
+
+No editor needs to be open, and none of it is a list kept by hand: it is read from the manifests,
+the sources of the plugins and the running game.
+
+```
+mirai rpc --project . describe --search water   # what says it, with the plugins that are off
+mirai rpc --project . describe water            # one plugin
+mirai rpc --project . project.set plugins.water=true
+```
+
+- `--search` lists the methods, components and presets the project has that say the words, then
+  the plugins that are off with the components of theirs that do.
+- `describe <plugin>` says whether it is active and why (`project.mirai` names it, another needs
+  it) or the `project.set` that turns it on and what comes with it; the components it gives, with
+  their rows in the open scene; its presets, which `scene.write` takes as `preset`; with an editor
+  open, what its loop functions cost per frame and its problems (`<plugin>.<cause>`).
+- An active plugin whose components have no rows has nothing to do: add one with `scene.write`.
+- After turning it on: `mirai scene check`, then `engine.diagnostics` for its problems.
 
 ## Pitfalls
 

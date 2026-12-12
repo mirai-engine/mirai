@@ -1,6 +1,7 @@
 package ui
 
 import "core:math"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:std/base"
@@ -169,8 +170,20 @@ templates_format_numbers_bools_enums_and_plurals_as_the_language_does :: proc(t:
     }
 }
 
+Test_Drag :: struct {kind:Tree_Event_Kind,name,from:u64}
+
+// A frame of the shop, and the events of a drag it gave after those seen.
+test_shop_drag_frame :: proc(ctx:^Context,input:^Input,s:^Test_Shop,seen:^[dynamic]Test_Drag) {
+    test_frame(ctx,input,test_shop_build,s)
+    for event in s.events[:s.result.count] {
+        #partial switch event.kind {
+        case .Dragged,.Dropped,.Drop_Refused,.Drag_Entered,.Drag_Left: append(seen,Test_Drag{event.kind,event.name,event.from})
+        }
+    }
+}
+
 @(test)
-a_drop_takes_only_what_it_accepts_and_a_named_ghost_follows_the_pointer :: proc(t:^testing.T) {
+the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses :: proc(t:^testing.T) {
     s:Test_Shop
     test_shop_init(t,&s)
     defer test_shop_destroy(&s)
@@ -181,6 +194,8 @@ a_drop_takes_only_what_it_accepts_and_a_named_ghost_follows_the_pointer :: proc(
     tree_node(&s.tree,root,{kind=.Box,name="apple",style=plain,flags={.Draggable},tag="fruit",ghost="carried",layout={width=fixed(30),height=fixed(30)}})
     tree_node(&s.tree,root,{kind=.Box,name="basket",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(30),height=fixed(30)}})
     tree_node(&s.tree,root,{kind=.Box,name="wall",style=plain,flags={.Drop},accepts="stone",layout={width=fixed(30),height=fixed(30)}})
+    shelf:=tree_node(&s.tree,root,{kind=.Box,name="shelf",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(30),height=fixed(30)}})
+    tree_node(&s.tree,shelf,{kind=.Box,name="pear",style=plain,flags={.Draggable},tag="fruit",layout={width=fixed(20),height=fixed(20)}})
     ghost:=tree_node(&s.tree,root,{kind=.Box,name="carried",flags={.Collapsed}})
     tree_node(&s.tree,ghost,{kind=.Text,text="Apple",style=plain})
     testing.expect(t,test_shop_instance(&s))
@@ -188,53 +203,66 @@ a_drop_takes_only_what_it_accepts_and_a_named_ghost_follows_the_pointer :: proc(
     test_shop_context(t,&ctx)
     defer context_destroy(&ctx)
     input:=test_input()
+    by_pointer:=make([dynamic]Test_Drag,context.temp_allocator)
+    by_focus:=make([dynamic]Test_Drag,context.temp_allocator)
     test_frame(&ctx,&input,test_shop_build,&s)
     testing.expect(t,test_paint(&ctx,"Apple")==nil,"The ghost is a node the tree hides")
     apple:=test_rect(t,&ctx,tree_element_id(&ctx,"apple"))
     basket:=test_rect(t,&ctx,tree_element_id(&ctx,"basket"))
     wall:=test_rect(t,&ctx,tree_element_id(&ctx,"wall"))
-    test_point(&input,apple)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    test_press(&input)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    input.pointer.x+=20
-    test_frame(&ctx,&input,test_shop_build,&s)
-    _,dragged:=test_shop_events(&s,.Dragged,"apple")
-    testing.expect_value(t,dragged,1)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    testing.expect(t,test_paint(&ctx,"Apple")!=nil,"The node the ghost names follows the pointer")
-    // Over the basket: it enters, and the basket draws its Over look.
-    test_point(&input,basket)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    _,entered:=test_shop_events(&s,.Drag_Entered,"basket")
-    testing.expect_value(t,entered,1)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    over:=false
-    for &p in ctx.paints[:ctx.paint_count] {if p.fill==red {over=true}}
-    testing.expect(t,over,"A Drop with something it accepts over it is Over")
-    // The wall takes only stones: nothing enters it and nothing is dropped there.
-    test_point(&input,wall)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    _,left:=test_shop_events(&s,.Drag_Left,"basket")
-    _,entered=test_shop_events(&s,.Drag_Entered,"wall")
-    testing.expect(t,left==1 && entered==0)
-    test_release(&input)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    _,dropped:=test_shop_events(&s,.Dropped,"wall")
-    testing.expect_value(t,dropped,0)
-    // Let go over the basket, it is dropped there.
-    test_point(&input,apple)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    test_press(&input)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    input.pointer.x+=20
-    test_frame(&ctx,&input,test_shop_build,&s)
-    test_point(&input,basket)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    test_release(&input)
-    test_frame(&ctx,&input,test_shop_build,&s)
-    event,count:=test_shop_events(&s,.Dropped,"basket")
-    testing.expect(t,count==1 && event.from==base.name_hash("apple"))
+    // Over the basket and on to the wall, which takes only stones; then to the basket, which takes it.
+    for target in ([2]Rect{wall,basket}) {
+        test_point(&input,apple)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        test_press(&input)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        input.pointer.x+=20
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        testing.expect(t,test_paint(&ctx,"Apple")!=nil,"The node the ghost names follows the pointer")
+        test_point(&input,basket)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        over:=false
+        for &p in ctx.paints[:ctx.paint_count] {if p.fill==red {over=true}}
+        testing.expect(t,over,"A Drop with something it accepts over it is Over")
+        test_point(&input,target)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+        test_release(&input)
+        test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    }
+    // The same way by the d-pad: Accept takes it, the focus carries it and Accept lets it go.
+    for steps in ([2]int{2,1}) {
+        focus_set(&ctx,tree_element_id(&ctx,"apple"))
+        input.pad={.Accept}
+        test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+        test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+        testing.expect(t,test_paint(&ctx,"Apple")!=nil,"The node the ghost names follows the focus")
+        for _ in 0..<steps {
+            input.pad={.Right}
+            test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+        }
+        input.pad={.Accept}
+        test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+        testing.expect(t,ctx.drag.id==0,"Accept lets go what the focus carries")
+    }
+    a,k,w:=base.name_hash("apple"),base.name_hash("basket"),base.name_hash("wall")
+    want:=[?]Test_Drag{
+        {.Dragged,a,0},{.Drag_Entered,k,0},{.Drag_Left,k,0},{.Drop_Refused,w,a},
+        {.Dragged,a,0},{.Drag_Entered,k,0},{.Drag_Left,k,0},{.Dropped,k,a},
+    }
+    testing.expect(t,slice.equal(by_pointer[:],want[:]),"the pointer drags to what refuses and to what accepts")
+    testing.expect(t,slice.equal(by_focus[:],want[:]),"the focus gives what the pointer gives")
+    // Accept on a Drop takes what it holds; Cancel lets it go nowhere, and Accept again where it was drops it there.
+    clear(&by_focus)
+    focus_set(&ctx,tree_element_id(&ctx,"shelf"))
+    for pad in ([4]Pad{.Accept,.Cancel,.Accept,.Accept}) {
+        input.pad={pad}
+        test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+    }
+    p,h:=base.name_hash("pear"),base.name_hash("shelf")
+    held:=[?]Test_Drag{{.Dragged,p,0},{.Dragged,p,0},{.Dropped,h,p}}
+    testing.expect(t,slice.equal(by_focus[:],held[:]),"a Drop gives what it holds to the focus and takes it back")
 }
 
 @(test)

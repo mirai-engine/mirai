@@ -86,7 +86,8 @@ Widget :: struct {
 Focus_Link :: struct {from:Id,to:[4]Id}
 // A container the focus that leaves it by a side comes back into by the other.
 Focus_Group :: struct {id:Id,x,y:bool}
-// What the pointer drags: a node of a tree, until it is let go.
+// What is dragged: a node of a tree, by the pointer until it is let go or by
+// the focus until Accept comes.
 Drag :: struct {
     id:Id,       // its element
     name:u64,    // its name in its tree
@@ -97,6 +98,7 @@ Drag :: struct {
     offset:[2]f32, // from its corner to the pointer
     rect:Rect,
     dropped:bool,  // let go this frame: a Drop under the pointer takes it
+    carried:bool,  // the focus carries it, not the pointer: it is where the focus is
 }
 
 FOCUS_LINKS :: 256
@@ -591,9 +593,12 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     draw_reset(&ctx.draw,{0,0,ctx.size.x,ctx.size.y},ctx.scale,ctx.font.density)
 
     // A drag ends when the button that holds it is let go: a Drop under the
-    // pointer takes it in this frame. Escape ends it with nothing taking it.
-    if ctx.drag.id!=0 && .Left not_in input.down {ctx.drag.dropped=true}
-    if ctx.drag.id!=0 && .Escape in input.keys_pressed {ctx.drag={};ctx.escape_used=true}
+    // pointer takes it in this frame. Escape, or Cancel on a gamepad, ends it
+    // with nothing taking it, and so does what the focus carries when its
+    // node is gone.
+    if ctx.drag.id!=0 && !ctx.drag.carried && .Left not_in input.down {ctx.drag.dropped=true}
+    if ctx.drag.id!=0 && (.Escape in input.keys_pressed || .Cancel in input.pad) {ctx.drag={};ctx.escape_used=true}
+    if ctx.drag.carried && (!ctx.navigation || widget_previous(ctx,ctx.drag.id)==nil) {ctx.drag={}}
     input_route(ctx)
     popup_route(ctx)
     navigation_route(ctx)

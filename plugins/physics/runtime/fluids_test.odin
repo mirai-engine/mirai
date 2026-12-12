@@ -50,6 +50,19 @@ fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) 
     physics_test_step(&f,0)
     sample,_,_=fluid_at({&f.state},{10,-1.5,0})
     testing.expect(t,abs(sample.height-(-1))<1e-5 && sample.density==1025)
+    // Or its fill rises: its air ends that share of its height over its floor, and at 1 the sea is whole.
+    core.edit(&f.fluids,room).fill=0.5
+    physics_test_step(&f,0)
+    sample,_,_=fluid_at({&f.state},{10,1.5,0})
+    testing.expect(t,abs(sample.height-2)<1e-5 && sample.density==1025,"half flooded, the sea reaches the middle of the room")
+    core.edit(&f.fluids,room).fill=1
+    physics_test_step(&f,0)
+    testing.expect_value(t,f.state.world.fluid_count,1)
+    testing.expect_value(t,f.problems.count,0)
+    core.edit(&f.fluids,room).fill=0
+    physics_test_step(&f,0)
+    sample,_,_=fluid_at({&f.state},{10,1.5,0})
+    testing.expect(t,f.state.world.fluid_count==2 && sample.density==0,"drained, its air is back")
     // A copy of the world takes its fluids.
     copy:Physics_State
     defer state_destroy(&copy)
@@ -112,9 +125,9 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
         core.add(&f.transforms,e,core.Transform{{f32(i)*100,0,0},1,{1,1,1}})
         if c.made {made+=1} else {refused[i]=e}
     }
-    a,b,over:=core.create(&f.entities),core.create(&f.entities),core.create(&f.entities)
-    for e,i in ([3]core.Entity{a,b,over}) {
-        core.add(&f.fluids,e,Fluid{density=FLUID_DEFAULT.density,priority=i==2?1:0})
+    a,b,over,room,beside:=core.create(&f.entities),core.create(&f.entities),core.create(&f.entities),core.create(&f.entities),core.create(&f.entities)
+    for e,i in ([5]core.Entity{a,b,over,room,beside}) {
+        core.add(&f.fluids,e,Fluid{density=i<3?FLUID_DEFAULT.density:0,priority=i>=2?1:0})
         core.add(&f.volumes,e,volume.box({2,1,2}))
         core.add(&f.transforms,e,core.Transform{{-100+f32(i)*3,0,0},1,{1,1,1}})
     }
@@ -124,7 +137,8 @@ a_fluid_that_cannot_be_made_or_meets_another_of_its_priority_is_a_problem :: pro
     }
     testing.expect(t,core.problem_find(&f.problems,b,"physics.fluid_overlap")!=nil)
     testing.expect(t,core.problem_find(&f.problems,over,"physics.fluid_overlap")==nil,"a higher priority decides where they meet")
-    testing.expect_value(t,f.state.world.fluid_count,i32(made+3))
+    testing.expect(t,core.problem_find(&f.problems,beside,"physics.fluid_overlap")==nil,"two dry boxes that meet are air either way")
+    testing.expect_value(t,f.state.world.fluid_count,i32(made+5))
     // They meet where a column holds both, not where their boxes do: a river that winds around a lake, or
     // that runs into the notch of an L outline whose box it is in.
     Meeting :: struct {name:string,river:[4][3]f32,outline:bool,meets:bool}

@@ -67,14 +67,15 @@ waves_reach :: proc "contextless" (waves:Surface_Waves) -> f32 {
 // at their speed and across and up by its current, whose z is zero; its
 // surface never rises from the first point to the last. With density zero, the
 // air of a box that takes the fluid of lower priority out of where it is: a
-// base under the sea, a room that floods as the floor of its air rises. Where
-// two fluids meet, or two dry boxes, the one of higher priority decides. A
-// fluid ends at its border.
-@(component,replicated,description="Water or another fluid in the Volume of its entity, a Plane (a sea) or a Box (a lake, a pool), or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry box that takes out the fluid of lower priority, as the air of a base under the sea.")
+// base under the sea, a room that floods as the floor of its air rises (fill).
+// Where two fluids meet, or two dry boxes, the one of higher priority decides.
+// A fluid ends at its border.
+@(component,replicated,description="Water or another fluid in the Volume of its entity, a Plane (a sea) or a Box (a lake, a pool), or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry box that takes out the fluid of lower priority, as the air of a base under the sea; its fill is how much of it has flooded.")
 Fluid :: struct {
     density:f32 `mirai:"min=0,unit=kg/m3"`, // 1000 fresh water, 1025 the sea; 0: dry, only in a box
     current:[3]f32 `mirai:"unit=m/s"`,      // in the frame of the entity; of a river, across it (+X to its right) and up, along it the speed of its points
     priority:i32,                           // where fluids or dry boxes meet, the higher decides
+    fill:f32 `mirai:"min=0,max=1"`,         // of a dry box, the share of its height the fluid under it took back from its floor up: 0 dry, 1 flooded whole
 }
 
 FLUID_DEFAULT :: Fluid{density=1000}
@@ -366,6 +367,7 @@ fluids_sync :: proc(
             scale:=linalg.abs(world.scale)
             half:=region.extents*scale
             desc.position.y,desc.depth=world.position.y+half.y,2*half.y
+            if fluid.density<=0 {desc.depth*=1-clamp(fluid.fill,0,1)}
             if region.shape==.Box {
                 for corner,i in ([4][2]f32{{-1,-1},{1,-1},{1,1},{-1,1}}) {laid[i].position={corner.x*half.x,0,corner.y*half.z}}
                 points=laid[:4]
@@ -398,6 +400,14 @@ fluids_sync :: proc(
             }
         }
         l:=core.entity_map_get(&state.fluids,e)
+        if shaped && desc.shape==.Prism && fluid.density<=0 && fluid.fill>=1 {
+            // A dry box flooded whole holds no air: the fluid under it is whole again.
+            if l!=nil && sim.fluid_valid(w,l.fluid) {
+                sim.fluid_destroy(w,l.fluid)
+                l.fluid,l.desc,l.refused,changed={},desc,false,true
+            }
+            continue
+        }
         if l==nil {
             if held:=core.entity_map_held(&state.fluids,e);held!=core.NONE {
                 sim.fluid_destroy(w,core.entity_map_get(&state.fluids,held).fluid)
@@ -445,19 +455,18 @@ volume_wind :: proc(winds:^core.Table(volume.Wind,$A),zones:volume.Where,point:[
     return {blowing.x,blowing.z}
 }
 
-// Fluids that meet fluids, or dry boxes that meet dry boxes, at the same priority (sim.fluids_meet): nothing
-// says which of the two decides where they meet.
+// Fluids that meet fluids at the same priority (sim.fluids_meet): nothing says which of the two decides
+// where they meet. Dry boxes that meet are air either way: the rooms of a base side by side.
 @(private)
 fluids_overlaps_report :: proc(state:^Physics_State,problems:^core.Problems) {
     w:=&state.world
     links:=state.fluids.values
     for &a,i in links {
-        if !sim.fluid_valid(w,a.fluid) {continue}
+        if !sim.fluid_valid(w,a.fluid) || !(a.desc.density>0) {continue}
         for &b in links[i+1:] {
-            if !sim.fluid_valid(w,b.fluid) || (a.desc.density>0)!=(b.desc.density>0) || a.desc.priority!=b.desc.priority {continue}
+            if !sim.fluid_valid(w,b.fluid) || !(b.desc.density>0) || a.desc.priority!=b.desc.priority {continue}
             if !sim.fluids_meet(w,a.fluid,b.fluid) {continue}
-            kind:=a.desc.density>0?"fluid":"dry box"
-            core.report(problems,core.Entity(b.desc.user_data),"physics.fluid_overlap","its Fluid meets another %s (%v) of the same priority, so either may decide where they meet; give the Fluid that decides a higher priority, or move them apart",kind,core.Entity(a.desc.user_data))
+            core.report(problems,core.Entity(b.desc.user_data),"physics.fluid_overlap","its Fluid meets another fluid (%v) of the same priority, so either may decide where they meet; give the Fluid that decides a higher priority, or move them apart",core.Entity(a.desc.user_data))
         }
     }
 }

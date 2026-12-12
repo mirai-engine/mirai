@@ -46,6 +46,33 @@ Commented :: struct {
     }
 }
 
+// What a plugin outside the worlds of a project would add to a scene is read from its sources: the
+// components a scene can hold, with what each says of itself.
+@(test)
+the_components_a_folder_declares_are_read_without_building_it :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"declared")
+    if folder=="" {return}
+    source:=`package modular
+@(component,replicated,description="The root of a part.")
+Module :: struct {}
+@(component, description="Where it \"joins\".")
+Port :: struct {sealed:bool}
+@(component,derived)
+Port_State :: struct {open:bool}
+@(storage)
+Hulls :: struct {seen:u64}
+Plain :: struct {value:f32}
+`
+    testing.expect(t,os.write_entire_file(project.path(folder,"data.odin",allocator=context.temp_allocator),source)==nil)
+    found:=components_declared(folder,context.temp_allocator)
+    if testing.expect_value(t,len(found),2) {
+        testing.expect_value(t,found[0],Declared_Component{"Module","The root of a part."})
+        testing.expect_value(t,found[1],Declared_Component{"Port","Where it \"joins\"."})
+    }
+    // A plugin without a runtime folder declares none.
+    testing.expect_value(t,len(components_declared(project.path(folder,"missing",allocator=context.temp_allocator),context.temp_allocator)),0)
+}
+
 // A tag std/serial does not read is an error of the build that names the
 // field and the tags there are, in any struct of a package the world reads.
 @(test)
