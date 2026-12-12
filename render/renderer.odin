@@ -1619,9 +1619,10 @@ pipeline_ui :: proc "contextless" (id: Pipeline_Id) -> bool {
 // it makes those it lacks, with those of the stages of every Surface program
 // for it: the pipelines of a feature left for later (Renderer_Desc.later).
 // Without pipelines_async, or with `now` (a call that reads its result back
-// at once), that frame waits for the driver. With it the threads make them
-// (feature_ask), and it is false, its passes left out, until all are in
-// place. A transaction that may allocate then; afterwards it only reads.
+// at once), that frame waits for the driver. With it those the device keeps
+// across runs are made in that frame and the threads compile the others
+// (feature_ask): it is false, its passes left out, until all are in place.
+// A transaction that may allocate then; afterwards it only reads.
 renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) -> bool {
 	if r.ui_only {return false}
 	if feature == .Nested && !r.frame_layout.nested {return false}
@@ -1651,11 +1652,13 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) ->
 	return true
 }
 
-// With pipelines_async: asks the threads for the pipelines renderer_feature
-// makes for a feature, which no frame then waits for; one no job is free for
-// is made here. early: ahead of the frames that draw it, behind what frames
-// ask for. True when the threads have some to make: renderer_feature says
-// when they are in place. A transaction that may allocate.
+// With pipelines_async: the pipelines renderer_feature makes for a feature,
+// asked for as a frame asks for any (pipeline_make): those the driver has to
+// compile of the threads, which no frame then waits for; one no job is free
+// for is made here. early: ahead of the frames that draw it, behind what
+// frames ask for, all of the threads. True when the threads have some to
+// make: renderer_feature says when they are in place. A transaction that may
+// allocate.
 @(private)
 feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bool {
 	if !r.pipelines_async || r.pipeline_thread == nil || r.ui_only {return false}

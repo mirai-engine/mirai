@@ -464,12 +464,26 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 - What is asked ahead comes from what arrived in the renderer scene, which is the entry scene
   and the sections loaded near the views, never a list of its own: programs when their first
   row arrives (`programs_ask`), glass left for later when an instance with glass arrives
-  (`feature_ahead`). With a window the stages of extensions (`stage_pipeline`,
-  `pass_gbuffer_pipeline`) and the features left for later are made by the threads too, all of
-  a batch at once: before, each was a frame that waited for the driver (demo, RTX 3070, cold
-  driver, another GPU load running: 38.8 s of frames for the 26 pipelines of `vfx_gallery`,
-  10.8 s for the 16 of glass). Headless they are still made where they are asked for, so a
-  test or a capture never draws without one.
+  (`feature_ahead`).
+- With a window a frame that asks for a pipeline the device keeps across runs
+  (`rhi.pipeline_desc_kept`) makes it where it asks, in about a millisecond, and draws with it;
+  one the driver has to compile goes to the threads, and the frame goes on without it. That
+  holds for variants, programs, the features left for later (`feature_ask`) and the stages of
+  extensions (`stage_pipeline`, `pass_gbuffer_pipeline`), which before were always a frame
+  that waited for the driver. Demo, RTX 3070, player `--surface`, the pipelines of the start
+  kept and those of the scene not, another GPU load running, before and after:
+
+  | Scene, cold | Worst frame, ms | Resident, ms | Not in place at control |
+  | --- | ---: | ---: | ---: |
+  | `vfx_gallery` (26 pipelines) | 25190 -> 61 | 32362 -> 16100 | no control |
+  | `gallery/main` (glass, 23) | 10247 -> 49 | 20531 -> 22500 | 5 -> 17 |
+  | `decals` (6) | 535 -> 77 | 989 -> 1312 | 3 -> 3 |
+
+  Warm, the same scenes draw 0 to 1 frames without a pipeline (2 to 3 before) and none is
+  missing at the first frame with control. Cold, nothing holds control until the pipelines
+  of the entry view are in place: a game that must not show a stand-in keeps its loading
+  screen while `host.app_pending` has programs or pipelines. Headless they are made where
+  they are asked for, so a test or a capture never draws without one.
 - Each pipeline asked for leaves a record (`pipeline_log.odin`, the last `PIPELINE_RECORDS`):
   who asked first (`Pipeline_Asker`), into and out of the driver, whether the driver confirmed
   a kept one (`rhi.pipeline_kept`), what the thread of the frames waited for it, the frames

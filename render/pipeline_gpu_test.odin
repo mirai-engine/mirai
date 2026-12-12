@@ -233,27 +233,37 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 }
 
 // The pipeline of a stage of an extension is made where it is asked for
-// without pipelines_async, and by the threads with it: the frame that asks
-// goes without it, waits for none and asks once, until it is in place.
+// without pipelines_async, and with it when the device keeps it across runs:
+// the frame that asks draws with it. One the driver has to compile is made by
+// the threads: the frame that asks goes without it, waits for none and asks
+// once, until it is in place.
 @(test)
 stage_pipelines_of_extensions_are_made_by_the_threads_with_a_window :: proc(t: ^testing.T) {
-	for async in ([]bool{false, true}) {
+	Case :: struct {
+		name:         string,
+		async, kept:  bool,
+		threads:      bool, // the threads make it
+	}
+	// The first makes it, so the device keeps it for the last.
+	for c in ([]Case{{"without a window", false, false, false}, {"a window, to compile", true, false, true}, {"a window, kept", true, true, false}}) {
 		f: Fixture
-		if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = async}, programs = true) {return}
+		if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = c.async}, programs = true) {return}
 		defer fixture_destroy(&f)
+		defer rhi.device_forget_kept(f.device, false)
+		rhi.device_forget_kept(f.device, !c.kept)
 		r := f.renderer
 		desc := Stage_Pipeline_Desc{stage = .Custom, shader = "reference_lights", name = "reference lights"}
 		before := renderer_pipelines_asked(r)
 		first := stage_pipeline(r, desc)
-		testing.expectf(t, (first == 0) == async && (renderer_pipelines_pending(r) == 1) == async, "async %v: the first ask gave %v with %d pending", async, first, renderer_pipelines_pending(r))
+		testing.expectf(t, (first == 0) == c.threads && (renderer_pipelines_pending(r) == 1) == c.threads, "%s: the first ask gave %v with %d pending", c.name, first, renderer_pipelines_pending(r))
 		stage_pipeline(r, desc)
-		testing.expectf(t, renderer_pipelines_asked(r) - before == 1, "async %v: it was asked for %d times", async, renderer_pipelines_asked(r) - before)
+		testing.expectf(t, renderer_pipelines_asked(r) - before == 1, "%s: it was asked for %d times", c.name, renderer_pipelines_asked(r) - before)
 		record: [1]Pipeline_Record
 		count, _ := renderer_pipeline_records(r, before, before + 1, record[:])
-		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != async, "async %v: its record says a frame asked and whether it waited: %v", async, record[0])
+		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != c.threads, "%s: its record says a frame asked and whether it waited: %v", c.name, record[0])
 		renderer_pipelines_wait(r)
-		testing.expectf(t, stage_pipeline(r, desc) != 0 && renderer_pipelines_pending(r) == 0, "async %v: in place, the extension draws with it: %s", async, r.error)
-		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "async %v: validation: %s", async, rhi.device_validation_message(f.device))
+		testing.expectf(t, stage_pipeline(r, desc) != 0 && renderer_pipelines_pending(r) == 0, "%s: in place, the extension draws with it: %s", c.name, r.error)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(f.device))
 	}
 }
 

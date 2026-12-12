@@ -33,6 +33,9 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture, width, height: u32, settings: M
 	if device == nil {return false}
 	desc := desc
 	desc.device, desc.width, desc.height, desc.settings = device, width, height, settings
+	// With the pipeline thread a test is of the route of a compile: as with a
+	// device that keeps no pipeline, whatever earlier tests left in its store.
+	rhi.device_forget_kept(device, desc.pipeline_thread)
 	assets: Shader_Assets
 	f.reference = reference
 	if programs || reference != {} {

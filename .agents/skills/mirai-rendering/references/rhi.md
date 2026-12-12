@@ -207,7 +207,10 @@ pipe := rhi.pipeline_create_compute(dev, {
   chunks from memory and files into the new file (`serial.file_atomic_*`), then reads them from it
   and frees memory; a merge takes another writer's file by its index. The store locks itself; no
   file I/O happens under the lock. `pipeline_kept` says whether the driver confirmed that a
-  pipeline came from it (`VK_EXT_pipeline_creation_feedback`); Metal confirms none.
+  pipeline came from it (`VK_EXT_pipeline_creation_feedback`), and `pipeline_desc_kept` whether
+  the store has the pipeline of a description before it is made (`pipeline_store_has`, the
+  index alone), which is how the renderer tells a pipeline made in a millisecond from a
+  compile; Metal confirms and keeps none. `device_forget_kept` makes it say no, for tests.
 - One cache per pipeline is measured, not assumed. RTX 3070, NVIDIA on Windows, `demo` start
   scene, 147 pipelines, 300 frames; per-pipeline + this store (A), one device-wide
   `VkPipelineCache` blob merged with `vkMergePipelineCaches` (B), no application cache, only the

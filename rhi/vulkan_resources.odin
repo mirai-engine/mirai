@@ -937,6 +937,18 @@ pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {
 	return p != nil && p.kept
 }
 
+// Whether the device keeps across runs the pipeline of a description, of
+// compute when it has a shader: the driver makes it in milliseconds, without
+// compiling it, so who asks for it need not go on without it meanwhile.
+pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {
+	if d.kept_forgotten {return false}
+	return pipeline_store_has(&d.pipelines_kept, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics))
+}
+
+// Makes pipeline_desc_kept say no, as with a device that keeps none (a first
+// start), while forget: what a test of the route of a compile provokes.
+device_forget_kept :: proc(d: ^Device, forget: bool) {d.kept_forgotten = forget}
+
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
 	p, ok := grow_pool_remove(&d.pipelines, base.Handle(pipeline))

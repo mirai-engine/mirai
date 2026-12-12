@@ -303,6 +303,7 @@ Device :: struct {
 	lose_unreported:   bool, // device_lose without reported
 	lose_provoked:     bool,
 	refuse:            Pipeline_Refusal,
+	kept_forgotten:    bool, // device_forget_kept
 	presenter:         Presenter,
 	watchdog:          Watchdog,
 	present:           Vk_Present,

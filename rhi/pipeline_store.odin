@@ -249,6 +249,15 @@ pipeline_index_take :: proc(s: ^Pipeline_Store, index: Pipeline_Index) -> bool {
 	return true
 }
 
+// Whether the store has a blob of key: the driver makes that pipeline from
+// it, without compiling it.
+pipeline_store_has :: proc(s: ^Pipeline_Store, key: u64) -> bool {
+	sync.lock(&s.lock)
+	defer sync.unlock(&s.lock)
+	_, found := base.hash_map_get(&s.by_key, key)
+	return found
+}
+
 // A copy of the blob of key, in allocator, marked as used by this run; nil
 // without one, without memory, or when a chunk of it read from its file does
 // not match its hash: then the entry is dropped and the pipeline compiles again.

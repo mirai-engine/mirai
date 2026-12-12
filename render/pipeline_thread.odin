@@ -11,9 +11,11 @@ import "mirai:std/base"
 // The variants of the stages a frame asks for (pipeline_of) and, with
 // Renderer_Desc.pipeline_thread, the pipelines of the stages of Surface
 // programs (program_stages.odin), made on threads of the renderer: a frame
-// that asks for one does not wait for the driver, and draws without it until
-// a later frame finds it made. Those a frame needs go before those asked
-// ahead of time (the stages of programs edited since the renderer started).
+// that asks for one the driver has to compile does not wait for it, and
+// draws without it until a later frame finds it made; one the device keeps
+// across runs is made where it is asked for (pipeline_make). Those a frame
+// needs go before those asked ahead of time (the stages of programs edited
+// since the renderer started, what arrived in the scene).
 // Without pipelines_async the pipelines of programs are made where they are
 // asked for, and a frame waits for a variant.
 
@@ -237,7 +239,9 @@ pipeline_thread_destroy :: proc(r: ^Renderer) {
 
 // The pipeline of graphics, or of compute when it has a shader, into owner^:
 // made now without the threads, when `now` or, unless `early`, without
-// pipelines_async; else asked of the threads, and owner^ stays 0 until the
+// pipelines_async or when the device keeps it across runs
+// (rhi.pipeline_desc_kept: the driver takes milliseconds, and the frame that
+// asks draws with it); else asked of the threads, and owner^ stays 0 until the
 // frame that finds it made. owner must stay where it is until then. early:
 // asked ahead of time, behind what frames ask for (pipeline_urgent). False
 // when no job is free: the caller asks again later. asker: who asks, as its
@@ -248,7 +252,7 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 	asker: Maybe(Pipeline_Asker) = nil, feature: Maybe(Render_Feature) = nil) -> bool {
 	t := r.pipeline_thread
 	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
-	if t == nil || now || !r.pipelines_async && !early {
+	if t == nil || now || !early && (!r.pipelines_async || rhi.pipeline_desc_kept(r.device, graphics, compute)) {
 		record := pipeline_record_ask(r.pipeline_log, owner, graphics, compute, who, feature, r.frame, making = true)
 		owner^ = rhi.pipeline_create_compute(r.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(r.device, graphics)
 		pipeline_record_made(r.pipeline_log, record, owner^ != 0, rhi.pipeline_kept(r.device, owner^), placed = true, frame = r.frame)
