@@ -102,6 +102,31 @@ source_region_held :: proc "contextless" (s:^Source,low,high:[3]int) -> bool {
     return !grid_region_absent(&s.field,low,high) && !grid_region_absent(&s.weights,low,high) && !grid_region_absent(&s.holes,low,high) && !grid_region_absent(&s.paint,low,high)
 }
 
+// The samples the pages of the grids of a source over the inclusive region
+// take once those that are in their blocks are read.
+source_region_cost :: proc "contextless" (s:^Source,low,high:[3]int) -> int {
+    cost :: proc "contextless" (g:^Grid($T),low,high:[3]int) -> (count:int) {
+        if !g.paged {return}
+        from,to:=grid_pages(g,low,high)
+        for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
+            if grid_absent(g,grid_page_id(g,{px,py,pz})) {count+=PAGE_VALUES}
+        }}}
+        return
+    }
+    return cost(&s.field,low,high)+cost(&s.weights,low,high)+cost(&s.holes,low,high)+cost(&s.paint,low,high)
+}
+
+// The inclusive region of samples of page index of a grid of a source.
+source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) -> (low,high:[3]int) {
+    switch grid {
+    case .Field:   return grid_page_region(&s.field,index)
+    case .Weights: return grid_page_region(&s.weights,index)
+    case .Holes:   return grid_page_region(&s.holes,index)
+    case .Paint:   return grid_page_region(&s.paint,index)
+    }
+    return
+}
+
 // A page whose values are in its block, into memory: false when the block
 // cannot be read or does not hold valid values, or without memory.
 @(private)

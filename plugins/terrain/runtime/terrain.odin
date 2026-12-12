@@ -293,6 +293,7 @@ Terrain_Resident :: struct {
     group:u32,              // the groups pieces_show has gathered so far
     members:[dynamic]u32,   // of the group it gathers
     grounds_full:bool,      // the entities that collide are taken again from the World (grounds_recover)
+    covered:u32,            // the call that last chose what collides (grounds_update): the marks of its Ground_Pieces are of it
     grounds_seen:[2]core.Seen, // Terrain_Collider and Collider_Field as grounds_update left them: written by someone else since, the same
     ground_heights:[dynamic]f32, // of the coarse ground of a node, while it goes to the assets
     ground_holes:[dynamic]u8,    // and the cells it leaves out
