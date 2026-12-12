@@ -121,7 +121,9 @@ placed_instances_group_by_look_keeping_their_order :: proc(t:^testing.T) {
     placed:=[?]pcg.Placed{point(1,0,{}),point(2,8,{}),point(1,1,{}),point(9,0,{}),point(2,1,{}),point(1,2,{})}
     work:Build_Work
     defer build_work_destroy(&work)
-    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work)) {return}
+    picks:[dynamic]u64
+    defer delete(picks)
+    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work,&picks)) {return}
     trees:=work.order[work.firsts[0]:work.firsts[1]]
     grass:=work.order[work.firsts[1]:work.firsts[2]]
     testing.expect(t,len(trees)==3 && trees[0]==0 && trees[1]==2 && trees[2]==5)
@@ -412,8 +414,21 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
         {2,0,1,u64(2)<<32|3,true},{2,0,0.5,u64(2)<<32,true},{2,1,0.5,u64(2)<<32|1,true},{2,2,0.5,0,false},
         {3,0,1,0,false},{1,-1,1,0,false},
     }
+    work:Build_Work
+    defer build_work_destroy(&work)
+    resident:Foliage_Resident
+    defer foliage_resident_free(&resident)
+    append(&resident.owners,Resident_Owner{entity=1})
+    append(&resident.owners[0].cells,Resident_Cell{})
+    cell:=&resident.owners[0].cells[0]
     for c in cases {
-        id,ok:=layer_instance(looks[:],ids[:],placed[:],c.layer,c.index,c.thin)
+        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],c.thin,&work,&cell.picks)) {return}
+        clear(&cell.batches)
+        for look,i in looks {
+            append(&cell.batches,Resident_Batch{handle=render.Batch_Handle(look.layer),picks={work.firsts[i],work.firsts[i+1]}})
+        }
+        picked,ok:=foliage_picked(&resident,render.Batch_Handle(c.layer),c.index)
+        id:=picked.id
         testing.expectf(t,ok==c.ok && id==c.id,"layer %d, instance %d at %v: %x",c.layer,c.index,c.thin,id)
     }
 }

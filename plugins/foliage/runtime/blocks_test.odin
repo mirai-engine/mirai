@@ -218,7 +218,7 @@ a_cell_past_the_instances_of_a_frame_is_prepared_within_them_and_shown_whole :: 
         info,found:=gpu.batch_info(&f.renderer,int(u32(b.handle))-1)
         testing.expect(t,found && info.count<=BLOCK_INSTANCES && !b.hidden)
         // The last instance of the block is that of its layer in the cell, past the blocks before it.
-        plant,picked:=foliage_picked(&f.resident,&f.generated,b.handle,info.count-1)
+        plant,picked:=foliage_picked(&f.resident,b.handle,info.count-1)
         testing.expect(t,picked && plant.id==u64(b.layer)<<32|u64(int(b.first)+info.count-1),"a pick of a block names its instance")
     }
     log.infof("%d points, %d instances of %d batches and %d impostors, %.1f MiB: %d frames, the longest %.2f ms, at most %d instances a frame",BIG_POINTS,shown,len(cell.batches),stats.impostors,f64(stats.bytes)/(1<<20),f.frames,f.worst_ms,f.worst_staged)
@@ -352,4 +352,53 @@ the_far_forms_of_a_layer_are_prepared_in_blocks_and_the_others_stay :: proc(t:^t
     testing.expect(t,f.frames>BIG_TREES*256*2/CROWN_VERTICES_COST/(2*INSTANCES_A_FRAME),"the crown of the cell is made over frames")
     log.infof("the crown of a cell of %d trees of 128 triangles: %d frames, the longest %.2f ms",BIG_TREES,f.frames,f.worst_ms)
     testing.expect_value(t,f.problems.count,0)
+}
+
+// A pick is relative to the block on screen, even after the graph replaced its points.
+@(test)
+a_pick_follows_the_shown_points_until_their_replacement_shows :: proc(t:^testing.T) {
+    f:=new(Big_Fixture);defer free(f)
+    if !big_init(t,f) {return}
+    defer big_destroy(f)
+    w:Foliage_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    core.add(&w.foliages,e,FOLIAGE_DEFAULT)
+    core.add(&w.graphs,e,pcg.Pcg_Graph{source={9,9}})
+    test_world_settle(&w)
+    owner:=&f.resident.owners[0]
+    owner.entity,f.generated.graphs[0].entity=e,e
+    big_place(f,points=BLOCK_INSTANCES+1)
+    if !testing.expect(t,big_settle(f)>0) {return}
+    held:=&owner.cells[0]
+    handle,kept:=held.batches[0].handle,held.batches[len(held.batches)-1].handle
+    _,past:=foliage_picked(&f.resident,handle,BLOCK_INSTANCES)
+    testing.expect(t,!past,"the next block belongs to another handle")
+    gen:=&f.generated.graphs[0]
+    cell:=&gen.cells[0]
+    old:=cell.placed[0].id
+    cell.placed[0].id=0xfedc_ba98_7654_3210
+    cell.placed[1].position.y+=1
+    cell.placed[BLOCK_INSTANCES].id+=17
+    gen.revision+=1
+    cell.revision+=1
+    for whole in ([?]bool{false,true}) {
+        f.resident.instances_left=whole?10*INSTANCES_A_FRAME:1
+        owner.pending,held.stale=true,true
+        ready:=cell_prepare(&f.resident,owner,held,cell.placed[:],cell.revision,nil,0,f.id,&f.app,f.problems)
+        if !testing.expect(t,ready==whole && held.next.preparing) {return}
+        plant,ok:=foliage_picked(&f.resident,handle,0)
+        testing.expect(t,ok && plant.id==old,"the original plant is still visible")
+        f.resident.epoch,f.resident.structure=render.batches_epoch(&f.renderer),f.assets.structure
+        foliage_render(&f.resident,core.ref(&w.data),{},core.ref(&w.marks),core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),nil,core.ref(&f.sources),{foliage=.High},f.id,&f.app,nil,f.problems)
+        shown,hidden:=big_held(f)
+        testing.expect(t,shown>0 && hidden==0 && !held.next.preparing && !f.resident.work.open,"a missing graph releases all hidden blocks")
+    }
+    if !testing.expect(t,big_settle(f)>0) {return}
+    _,stale:=foliage_picked(&f.resident,handle,0)
+    plant,picked:=foliage_picked(&f.resident,owner.cells[0].batches[0].handle,0)
+    testing.expect(t,!stale && picked && plant.id==cell.placed[0].id)
+    last,found:=foliage_picked(&f.resident,kept,0)
+    testing.expect(t,found && last.id==cell.placed[BLOCK_INSTANCES].id,"a retained block now names the replacement point")
 }

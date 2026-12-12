@@ -50,9 +50,10 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
   microseconds, 0.9 with the software ray tree of its block. `Foliage_Resident_Stats` counts what
   was prepared (`instances`, `impostors`, `bytes`), `kept`, `cancelled` and the most `frames` a cell
   took.
-- Instances group in one pass (`placed_group`); `object_id` = entity. `resident_batch_find` and
-  `foliage_picked` (`layer_instance`) turn a batch pick into the `pcg.Pcg_Instance` it draws, by
-  the first instance of its block (`Resident_Batch.first`).
+- `placed_group` groups by layer and keeps the point ids in draw order (8 bytes per kept point
+  per version, shared across prefab parts). `object_id` names the entity. `foliage_picked` takes
+  the resident, batch handle and index within that block. It returns the visible
+  `pcg.Pcg_Instance` even while the graph prepares a different set of points.
 - **Filler budget**: graphics `detail` (`FOLIAGE_DETAIL`) scales distances and keeps the first
   `span*thin` point indices of each cell of a `filler` layer (`filler_kept`), dropping tail ids.
   Collision never thins.

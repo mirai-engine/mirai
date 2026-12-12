@@ -245,6 +245,7 @@ Resident_Cell :: struct {
     far:bool,           // past CELL_CROWN_REACH times the reach of its meshes: rays meet one crown of the cell
     crown:base.Asset_Id, // that crown, generated; none while its crowns are those of its instances
     batches:[dynamic]Resident_Batch,
+    picks:[dynamic]u64,
     impostors:u32,     // its block of Impostor_Draw.blocks, plus one; 0: none
     impostors_key:u64, // the print of what that block holds
     next:Cell_Next,
@@ -256,6 +257,7 @@ Resident_Batch :: struct {
     part:u32,
     role:Batch_Role,
     first:u32,   // of the instances of its layer the cell draws, in their order, the one its first is
+    picks:[2]u32, // start and end in the cell ids, shared by all parts of the block
     hidden:bool, // prepared and not shown yet (render.batch_stage)
     key:u64,     // the print of what it draws and how (batch_print): a version that draws the same keeps it
     handle:render.Batch_Handle,
@@ -269,6 +271,7 @@ Resident_Batch :: struct {
 // version is prepared from changes first (cell_next_cancel).
 Cell_Next :: struct {
     batches:[dynamic]Resident_Batch,
+    picks:[dynamic]u64,
     impostors:[dynamic]Impostor_Instance, // of its looks with a far form, in the world
     impostors_key:u64,
     crown:base.Asset_Id,
@@ -376,6 +379,7 @@ resident_cell_free :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     cell.crown={}
     impostors_free(&resident.impostors,&cell.impostors)
     cell.impostors_key=0
+    delete(cell.picks);cell.picks=nil
     delete(cell.batches);delete(cell.near);delete(cell.bands)
     cell.batches,cell.near,cell.bands=nil,nil,nil
     cell.built=false
@@ -476,7 +480,7 @@ bytes_of :: proc "contextless" (values:[]$T) -> []u8 {return transmute([]u8)runt
 // placed, without what the detail thins of the filler (filler_kept);
 // work.counts holds how many of each look stand before that. Those of a
 // layer without a look are left out.
-placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work:^Build_Work) -> bool {
+placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work:^Build_Work,picks:^[dynamic]u64) -> bool {
     n:=len(looks)
     if resize(&work.firsts,n+1)!=nil || resize(&work.counts,n)!=nil {return false}
     for &first in work.firsts {first=0}
@@ -488,12 +492,13 @@ placed_group :: proc(looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,thin:f32,work
         if filler_kept(looks[i],p.id,thin) {work.firsts[i+1]+=1}
     }
     for i in 1..=n {work.firsts[i]+=work.firsts[i-1]}
-    if resize(&work.order,int(work.firsts[n]))!=nil || resize(&work.cursor,n)!=nil {return false}
+    if resize(&work.order,int(work.firsts[n]))!=nil || resize(&work.cursor,n)!=nil || resize(picks,len(work.order))!=nil {return false}
     copy(work.cursor[:],work.firsts[:n])
     for p,k in placed {
         i:=look_index(ids,p.layer)
         if i<0 || !filler_kept(looks[i],p.id,thin) {continue}
         work.order[work.cursor[i]]=u32(k)
+        picks^[work.cursor[i]]=p.id
         work.cursor[i]+=1
     }
     return true
@@ -588,12 +593,12 @@ foliage_render :: proc(
         world,placed:=core.get(worlds,e)
         gen:=pcg.generated_graph(generated.ptr,e)
         if entry==nil || !placed || gen==nil || len(entry.source.compiled)!=len(entry.source.layers) {
-            // What its cells are made of is away: the one being prepared gives way to those of the others.
-            if resident.work.open {
-                for &held in resident.owners {
-                    if held.entity!=e {continue}
-                    for &cell in held.cells {if !cell.next.whole {cell_next_cancel(resident,&cell)}}
-                }
+            // A ready version waiting on the GPU still owns its hidden blocks.
+            for &held in resident.owners {
+                if held.entity!=e || !held.pending {continue}
+                for &cell in held.cells {cell_next_cancel(resident,&cell)}
+                held.pending,held.count=false,-1 // match the cells again when the graph returns
+                break
             }
             continue
         }
@@ -1050,7 +1055,9 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
     if !next.preparing {
         // The instances of another cell are grouped: this one waits for all of that one.
         if work.open {return false}
-        if !placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work) {
+        picks:[dynamic]u64
+        if !placed_group(owner.looks[:],owner.ids[:],placed,resident.detail[0],work,&picks) {
+            delete(picks)
             memory_problem(problems,owner.entity,"a cell of this Foliage, which keeps what it showed")
             return false
         }
@@ -1063,7 +1070,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             held.at={f32(sum.x),f32(sum.y),f32(sum.z)}
         }
         held.zone=wind_zone_at(resident,held.at)
-        next^={revision=revision,marked=marked,preparing=true,frames=1}
+        next^={revision=revision,marked=marked,preparing=true,frames=1,picks=picks}
         work.open,work.crowning,work.look,work.at,work.form,work.spent=true,false,0,0,0,0
         cell_cost(resident,len(placed)/POINTS_READ_COST)
     }
@@ -1093,6 +1100,8 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
         row:=owner.slot<<16 | u32(i*DENSITY_BANDS)+u32(held.bands[i])
         for ;int(work.at)<len(order);work.at,work.form=work.at+BLOCK_INSTANCES,0 {
             block:=order[work.at:][:min(BLOCK_INSTANCES,len(order)-int(work.at))]
+            start:=work.firsts[i]+work.at
+            picks:=[2]u32{start,start+u32(len(block))}
             print:=block_print(placed,block,marks)
             for ;work.form<forms;work.form+=1 {
                 if resident.instances_left<=0 {return false}
@@ -1108,7 +1117,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                     if draw.far {desc.fade_distance,desc.cull_distance=desc.fade_distance*scale,desc.cull_distance*scale}
                     // What casts swaying shadows sways with the wind of the zone of the cell.
                     if desc.sway>0 {desc.wind=wind_zone_take(resident,held.zone,held.at)}
-                    batch:=Resident_Batch{layer=look.layer,part=u32(k),role=ROLE_MESH,first=work.at,key=batch_print(print,desc,part.placement,transform)}
+                    batch:=Resident_Batch{layer=look.layer,part=u32(k),role=ROLE_MESH,first=work.at,picks=picks,key=batch_print(print,desc,part.placement,transform)}
                     if batch_keep(resident,held,batch,len(block)) {continue}
                     for at in block {
                         p:=placed[at]
@@ -1129,7 +1138,7 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
                     resident.stats.impostors+=u64(len(block))
                     resident.stats.bytes+=u64(len(block)*size_of(Impostor_Instance))
                 case:
-                    batch:=Resident_Batch{layer=look.layer,role=ROLE_CROWN,first=work.at,key=batch_print(print,crown,1,transform)}
+                    batch:=Resident_Batch{layer=look.layer,role=ROLE_CROWN,first=work.at,picks=picks,key=batch_print(print,crown,1,transform)}
                     if batch_keep(resident,held,batch,len(block)) {continue}
                     for at in block {append(&work.instances,batch_instance_of(placed[at],transform))}
                     batch_prepare(resident,owner,held,batch,crown,id,app,problems)
@@ -1156,7 +1165,9 @@ cell_cost :: proc "contextless" (resident:^Foliage_Resident,instances:int) {
 batch_keep :: proc(resident:^Foliage_Resident,held:^Resident_Cell,batch:Resident_Batch,instances:int) -> bool {
     for b in held.batches {
         if b.layer!=batch.layer || b.part!=batch.part || b.role!=batch.role || b.first!=batch.first || b.key!=batch.key {continue}
-        if _,error:=append(&held.next.batches,b);error!=nil {return false}
+        kept:=b
+        kept.picks=batch.picks
+        if _,error:=append(&held.next.batches,kept);error!=nil {return false}
         resident.stats.kept+=u64(instances)
         return true
     }
@@ -1233,12 +1244,13 @@ cell_show :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Residen
         if !kept {render.batch_remove(app.renderer,b.handle)}
     }
     held.batches,next.batches=next.batches,held.batches
+    held.picks,next.picks=next.picks,held.picks
     crown_release(resident,held.crown)
     held.crown=next.crown
     held.revision,held.marked,held.built,held.stale=next.revision,next.marked,true,false
     resident.stats.cells+=1
     resident.stats.frames=max(resident.stats.frames,next.frames)
-    delete(next.batches);delete(next.impostors)
+    delete(next.picks);delete(next.batches);delete(next.impostors)
     next^={}
     return true
 }
@@ -1252,49 +1264,24 @@ cell_next_cancel :: proc(resident:^Foliage_Resident,cell:^Resident_Cell) {
     if resident.app!=nil {for b in next.batches {if b.hidden {render.batch_remove(resident.app.renderer,b.handle)}}}
     crown_release(resident,next.crown)
     if !next.whole {resident.work.open=false}
-    delete(next.batches);delete(next.impostors)
+    delete(next.picks);delete(next.batches);delete(next.impostors)
     next^={}
     resident.stats.cancelled+=1
 }
 
-// The cell, layer, part and role of a batch of a Foliage of the world, and
-// the first of the instances of its layer in the cell that it draws.
-resident_batch_find :: proc(resident:^Foliage_Resident,handle:render.Batch_Handle) -> (entity:core.Entity,coord:[2]i32,layer,part:u32,role:Batch_Role,first:u32,found:bool) {
-    if resident==nil || handle==0 {return}
+// A pick names a point of the version on screen. Its graph may already
+// have replaced that point. A crown of the whole cell has no point ids.
+foliage_picked :: proc(resident:^Foliage_Resident,handle:render.Batch_Handle,index:int) -> (instance:pcg.Pcg_Instance,ok:bool) {
+    if resident==nil || handle==0 || index<0 {return}
     for &owner in resident.owners {
         for &cell in owner.cells {
-            for b in cell.batches {if b.handle==handle {return owner.entity,cell.coord,b.layer,b.part,b.role,b.first,true}}
+            for b in cell.batches {
+                if b.handle!=handle {continue}
+                ids:=cell.picks[b.picks.x:b.picks.y]
+                if index>=len(ids) {return}
+                return {owner.entity,cell.coord,ids[index]},true
+            }
         }
-    }
-    return
-}
-
-// The instance of its graph that instance `index` of a batch of a layer
-// draws, as a pick names it: what pcg_suppress_request and foliage_promote
-// take. False for a batch of no layer (a cell crown), or one not drawn.
-foliage_picked :: proc(resident:^Foliage_Resident,generated:^pcg.Pcg_Generated,handle:render.Batch_Handle,index:int) -> (instance:pcg.Pcg_Instance,ok:bool) {
-    e,coord,layer,_,role,first:=resident_batch_find(resident,handle) or_return
-    if role==ROLE_CELL_CROWN {return}
-    cell:=pcg.generated_cell(pcg.generated_graph(generated,e),coord)
-    if cell==nil {return}
-    for &owner in resident.owners {
-        if owner.entity!=e {continue}
-        id:=layer_instance(owner.looks[:],owner.ids[:],cell.placed[:],layer,index<0?index:index+int(first),resident.detail[0]) or_return
-        return {e,coord,id},true
-    }
-    return
-}
-
-// The id of instance `index` of the batches of a layer of a cell, which
-// draw its instances in their order but those the detail thins (filler_kept).
-layer_instance :: proc "contextless" (looks:[]Look,ids:[][2]u32,placed:[]pcg.Placed,layer:u32,index:int,thin:f32) -> (id:u64,ok:bool) {
-    i:=look_index(ids,layer)
-    if i<0 || index<0 {return}
-    n:=0
-    for p in placed {
-        if p.layer!=layer || !filler_kept(looks[i],p.id,thin) {continue}
-        if n==index {return p.id,true}
-        n+=1
     }
     return
 }
