@@ -251,7 +251,9 @@ place_pick :: proc(a:^$T,w:Place_World,query:Place_Query) -> (result:Place_Resul
     query:=query
     query.querier,query.request=agent(a),0
     world:=world_of(a)
-    return place_answer(w,core.ref(world.claims),query,world.problems)
+    result=place_answer(w,core.ref(world.claims),query,world.problems)
+    if result.status==.Waiting && w.places.spent>0 {w.places.spent-=1}
+    return
 }
 
 // Takes one of the queries of the tick; false when they are spent.

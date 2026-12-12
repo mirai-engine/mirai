@@ -13,7 +13,7 @@ import "mirai:std/serial"
 // compares against it after the captures of this one are gone.
 
 PROFILE_BASELINE_NAME_BYTES :: 32
-PROFILE_BASELINE_VERSION :: 5 // of the file of a baseline: raised when Profile_Digest changes
+PROFILE_BASELINE_VERSION :: 6 // of the file of a baseline: raised when Profile_Digest changes
 PROFILE_BASELINES :: "baselines" // folder of the baselines in the profiles folder of the project
 
 Profile_Digest_Zone :: struct {name:string,worker:bool,self_ms:f64}

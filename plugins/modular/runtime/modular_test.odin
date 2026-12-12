@@ -171,8 +171,13 @@ modules_join_face_to_face_separate_and_join_again_and_say_why_they_cannot :: pro
     join(&f.asked,other_kind,free)
     modular_test_tick(&f)
     testing.expect(t,core.problem_find(&f.host.problems,other_kind,"modular.kind")!=nil)
+    // Moving an already-joined module via a second free port is refused to preserve its existing links.
+    core.problems_clear(&f.host.problems)
+    join(&f.asked,free,c.side)
+    modular_test_tick(&f)
+    testing.expect(t,core.problem_find(&f.host.problems,free,"modular.joined")!=nil)
     mate,_=core.get(&f.ports,a.side)
-    testing.expect(t,mate.mate==b.side && linalg.length(modular_test_world(&f,c.module).position-{0,0,20})<1e-4,"what was refused moved and linked nothing")
+    testing.expect(t,mate.mate==b.side && linalg.length(modular_test_world(&f,a.module).position)<1e-4 && linalg.length(modular_test_world(&f,c.module).position-{0,0,20})<1e-4,"what was refused moved and linked nothing")
 
     // Separated, nothing moves; the same two join again.
     core.problems_clear(&f.host.problems)

@@ -1509,7 +1509,7 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
         ui.spacer(ctx,-1,3)
         if graph==nil {
             ui.spacer(ctx,-1,PROFILER_GRAPH+4)
-            ui.label(ctx,foot,axis,faint)
+            ui.label(ctx,foot,axis,muted)
         } else if card==.Memory && capture==nil {
             // Under a shorter graph, what the memory of the GPU and of the process is of.
             drawing(g,ui.id(ctx,"profiler_graph",int(card)),ui.GROW,ui.fixed(PROFILER_GRAPH-9),graph,p,{.Passive})

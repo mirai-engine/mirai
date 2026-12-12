@@ -49,6 +49,7 @@ Profile_Conditions :: struct {
     window:[2]int,       // pixels of the drawable
     render:[2]int,       // pixels the scene is rendered at
     preset:string,
+    ray_tracing:string,  // effective ray tracer: Hardware or Software
     resolution:u32,
     vsync:bool,
     frame_limit:u32,
@@ -260,6 +261,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     if app.renderer!=nil {
         stats:=gpu.renderer_stats(app.renderer)
         c.render={int(stats.render_width),int(stats.render_height)}
+        c.ray_tracing=strings.clone("Hardware" if app.renderer.hardware_rt else "Software")
     }
     if g:=graphics_settings(s);g!=nil {
         c.preset=strings.clone(graphics_quality_label(erender.graphics_quality_of(g^)))

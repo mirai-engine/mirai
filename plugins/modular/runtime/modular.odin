@@ -112,6 +112,16 @@ joined :: proc "contextless" (ports:^core.Table(Port,$A),e:core.Entity,port:Port
     return exists && mate.mate==e
 }
 
+// Whether any port under module is already joined to another module.
+@(private)
+module_joined :: proc(ports:^core.Table(Port,$A),modules:^core.Table(Module,.Read),parents:^core.Table(core.Parent,.Read),module:core.Entity) -> bool {
+    for row in 0..<core.count(ports) {
+        e:=core.entity_at(ports,row)
+        if joined(ports,e,core.at(ports,row)) && module_of(modules,parents,e)==module {return true}
+    }
+    return false
+}
+
 @(step="fixed",server)
 modular_join :: proc(
     requests:^Modular_Requests,ports:^core.Table(Port),modules:^core.Table(Module,.Read),
@@ -147,6 +157,8 @@ modular_join :: proc(
             core.report(problems,asked.port,"modular.kind","its Port of kind %d does not mate %v, of kind %d; join ports of the same kind",port.kind,asked.onto,onto.kind)
         case joined(ports,asked.port,port^) || joined(ports,asked.onto,onto^):
             core.report(problems,joined(ports,asked.port,port^)?asked.port:asked.onto,"modular.joined","its Port is joined to %v already; separate it first (modular.separate)",joined(ports,asked.port,port^)?port.mate:onto.mate)
+        case module_joined(ports,modules,placer.parents,module):
+            core.report(problems,asked.port,"modular.joined","its Module %v is already joined at another port; join the free Module onto this one or separate it first",module)
         case:
             at,_:=core.world_of(placer.transforms,placer.parents,module)
             here,_:=core.world_of(placer.transforms,placer.parents,asked.port)

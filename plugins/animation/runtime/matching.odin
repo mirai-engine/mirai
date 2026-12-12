@@ -633,7 +633,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             if !landing && m.phase!=.Landing {
                 if row>=0 && !entering && !ending && !excluded {query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights)}
                 searched=request
-                cutoff:=playing_on-info.bias if !forced && playing_on<max(f32) && noted==nil else max(f32)
+                cutoff:=playing_on-info.bias if !forced && playing_on<max(f32) else max(f32)
                 best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent,max_cost=cutoff)
             }
             m.searches+=1;m.cost=min(cost,playing_on)
@@ -642,7 +642,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
                 noted^={request=searched,row=i32(row),whole=whole,span=info.reselect,recent=m.recent,search=m.searches}
                 switch {
                 case jump: noted.outcome=.Selected
-                case best>=0: noted.outcome=.Continued
+                case best>=0 || !landing && m.phase!=.Landing && !forced && playing_on<max(f32): noted.outcome=.Continued
                 case playing_on<max(f32): noted.outcome=.No_Alternative
                 case !lib.match_serves(db,bit,false): noted.outcome=.Missing_Mode
                 case: noted.outcome=.No_Candidate

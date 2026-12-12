@@ -114,7 +114,7 @@ a_failed_transfer_leaves_both_bags_intact :: proc(t:^testing.T) {
     request(&w.requests,{op=.Consume,owner=b,from=1,amount={TOOL,1}})
     inventory_apply(&w.bags,core.read(&w.tags),data,&w.requests,&w.results,w.time,nil)
     right,_=core.get(&w.bags,b)
-    testing.expect(t,len(w.requests.items)==0 && right.slots[1]=={})
+    testing.expect(t,len(w.requests.items)==0 && right.slots[1]==Amount{TOOL,1} && w.results.lost==1)
 }
 
 @(test)

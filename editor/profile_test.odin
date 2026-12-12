@@ -360,6 +360,10 @@ two_captures_compare_zone_by_zone_and_say_when_they_were_measured_apart :: proc(
     testing.expect(t,!result.comparable,"another preset changes the times by itself")
     testing.expect_value(t,result.differences[0].field,"preset")
     testing.expect(t,len(result.notes)>0)
+
+    before.conditions.ray_tracing,after.conditions.ray_tracing="Hardware","Software"
+    result=compare_of(&before,&after)
+    testing.expect(t,!result.comparable && len(result.differences)==1 && result.differences[0].field=="ray_tracing","another ray tracer changes the times by itself")
 }
 
 // A window paces its frames as the graphics settings say and a headless

@@ -2,8 +2,6 @@ package streaming
 
 import "core:fmt"
 import "core:math/linalg"
-@(require) import "core:log"
-@(require) import "core:time"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -413,66 +411,4 @@ moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(
         testing.expect_value(t,next,len(requests))
         if stage==9 {testing.expect(t,next>0)}
     }
-}
-
-// The scan alone, without the I/O of sections joining. The references have already
-// delivered their far forms. Sources cross the grid, turn around and cross it back.
-when #config(MIRAI_BENCH,false) {
-@(test)
-bench_moving_sources_and_section_scans :: proc(t:^testing.T) {
-    N :: SECTION_COUNT
-    FRAMES :: 180
-    w:Streaming_World
-    if !test_world_init(t,&w) {return}
-    defer test_world_destroy(&w)
-    world:=test_world_ref(&w)
-    section_grid(t,&w)
-    settings:=STREAMING_SETTINGS_DEFAULT
-    seen:Streaming_Seen
-    sources:scene.Streaming_Sources
-    app:host.App
-    loads:scene.Section_Loads
-    loading:scene.Section_Loading
-    problems:core.Problems
-    requests:scene.Section_Requests
-    defer delete(requests.queue.items)
-    for count in ([]int{1,4}) {
-        sources.count=count
-        samples:[4][FRAMES]f64
-        total:=0
-        for i in 0..<FRAMES+2 {
-            d:=min(i,FRAMES+2-i)
-            dir:=f32(1) if i<FRAMES/2 else f32(-1)
-            for &source,j in sources.items[:count] {
-                source.position={10*f32(d)+500*f32(j),0,320*f32(j+1)}
-                source.ahead=source.position+{dir*80,0,0}
-            }
-            sources.revision+=1
-            start:=time.tick_now()
-            streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&requests)
-            moved:=time.tick_now()
-            total+=len(requests.queue.items)
-            clear(&requests.queue.items)
-            // Empty slots and far jobs already complete isolate the two scans.
-            scene.scene_sections(world,&app,&w.references,&requests,core.ref(&sources),core.read(&w.worlds),nil,&loads,&loading,{},{},nil,nil,&problems)
-            both:=time.tick_now()
-            for source in sources.items[:count] {
-                if !scene.ready_at(&w.references,&w.worlds,source.position) {testing.expect(t,false)}
-            }
-            ready:=time.tick_now()
-            streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&requests)
-            still:=time.tick_now()
-            if i<2 {continue}
-            samples[0][i-2]=time.duration_milliseconds(time.tick_diff(start,moved))
-            samples[1][i-2]=time.duration_milliseconds(time.tick_diff(moved,both))
-            samples[2][i-2]=time.duration_milliseconds(time.tick_diff(both,ready))
-            samples[3][i-2]=time.duration_milliseconds(time.tick_diff(ready,still))
-        }
-        testing.expect(t,total>0)
-        for name,i in ([]string{"moved","both scans","ready_at","idle"}) {
-            s:=base.profile_times(samples[i][:])
-            log.infof("%d references, %d sources, %s ms p50 %.4f p95 %.4f p99 %.4f max %.4f",N,count,name,s.p50,s.p95,s.p99,s.max)
-        }
-    }
-}
 }

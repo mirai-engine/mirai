@@ -997,6 +997,7 @@ profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Diffe
     difference_check(&list,"window",a.window,b.window,true)
     difference_check(&list,"render",a.render,b.render,true)
     difference_check(&list,"preset",a.preset,b.preset,true)
+    difference_check(&list,"ray_tracing",a.ray_tracing,b.ray_tracing,true)
     difference_check(&list,"resolution",a.resolution,b.resolution,true)
     difference_check(&list,"vsync",a.vsync,b.vsync,true)
     difference_check(&list,"frame_limit",a.frame_limit,b.frame_limit,true)
