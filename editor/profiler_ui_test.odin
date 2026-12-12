@@ -307,7 +307,11 @@ a_capture_shows_frozen_on_its_slowest_frame :: proc(t:^testing.T) {
     p:=new(Live_Profiler);defer free(p)
     budgets:=PROFILER_BUDGET_MS
     p.budget_ms=budgets[.Fps_60]
-    profiler_capture_show(p,&c,{instances=7})
+    c.frames[1].counted=true
+    c.frames[1].counts.tested[.Static].instances=7
+    c.frames[1].counts.visible[.Static]={instances=3,clusters=30}
+    p.shown.counters.instances=42
+    profiler_capture_show(p,&c)
     testing.expect(t,p.paused && p.capture==3 && profiler_kept(p)==3)
     testing.expect_value(t,p.selected,1)
     shown:=&p.shown
@@ -316,6 +320,8 @@ a_capture_shows_frozen_on_its_slowest_frame :: proc(t:^testing.T) {
     testing.expect_value(t,shown.pacing_ms,f32(2))
     testing.expect_value(t,shown.wait_ms,f32(0.5))
     testing.expect_value(t,shown.counters.instances,u32(7))
+    testing.expect(t,shown.counted && shown.counters.visible_instances==3 && shown.counters.visible_clusters==30)
+    testing.expect(t,shown.counters.render_width==800 && shown.counters.commands.indirect_draws==9)
     testing.expect(t,shown.jobs==1 && shown.worker_ms==2 && shown.thread_ms[0]==2 && p.workers==1)
     a:=profiler_zone_index(p,"a",2,{})
     testing.expect(t,a>=0 && int(p.zones[a].part)==PROFILER_PART_EDITOR,"a zone belongs to the part it ran under")
@@ -334,6 +340,7 @@ a_capture_shows_frozen_on_its_slowest_frame :: proc(t:^testing.T) {
     testing.expect_value(t,p.cause.ms-p.cause.usual_ms,16.0)
     testing.expect_value(t,p.usual.zone_self[a],f32(4))
     profiler_select_capture_frame(p,&c,0)
+    testing.expect(t,!p.shown.counted && p.shown.counters.instances==0 && p.shown.counters.commands.draws==1)
     testing.expect_value(t,p.shown.pass_ms[tonemap],f32(1))
     testing.expect(t,p.passes[shadows].commands.indirect_draws==4 && p.passes[tonemap].commands.draws==1)
     testing.expect(t,p.cause.frame==0 && !p.cause.outlier)
@@ -788,7 +795,7 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
     budgets:=PROFILER_BUDGET_MS
     p.budget_ms=budgets[.Fps_60]
     context.allocator=context.temp_allocator
-    profiler_capture_show(p,&c,{})
+    profiler_capture_show(p,&c)
     near :: proc(a,b:f32) -> bool {return abs(a-b)<1e-3}
     for index in 0..<len(c.frames) {
         profiler_select_capture_frame(p,&c,index)
@@ -1006,7 +1013,7 @@ the_panel_and_the_answers_say_the_same_frame_cause_and_losses :: proc(t:^testing
         c.lost,c.state=k.lost,k.state
         profile_read(&c)
         p.budget_ms=budgets[k.budget]
-        profiler_capture_show(p,&c,{})
+        profiler_capture_show(p,&c)
         summary:=profile_summary(&c,4,p.budget_ms)
         // The frame, and what it took its time in.
         testing.expectf(t,int(p.shown.number)==summary.frame.worst[0] && summary.cause.frame==summary.frame.worst[0],"%s: the panel froze on %d, the summary says %v",k.name,p.shown.number,summary.frame.worst)

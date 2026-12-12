@@ -60,6 +60,7 @@ or console; component/field help lives only in [inspector](inspector.md#descript
     of the frame shown, all of them under the pointer. Counters has **Capture memory**
     (`profile_memory`), and Allocations names the zone, the step it ran under and what no
     zone names (Unscoped). A live paused frame keeps the notice against the 120-frame window.
+    A frozen capture shows only its own readbacks and says when memory was not sampled.
     CPU ends with **Loads**: the last document, Play and section load with the notes of
     `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
