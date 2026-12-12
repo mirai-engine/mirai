@@ -68,7 +68,7 @@ Api_Profile_Stat :: struct {
     name:string,
     mean_ms,p95_ms,max_ms:f32,
 }
-Api_Profile_Bounds :: struct {cpu,gpu,paced:int}
+Api_Profile_Bounds :: struct {cpu,gpu,paced,jobs:int}
 Api_Profile_Frame_Stats :: struct {
     count:int,
     mean_ms:f32 `mirai:"label=Of the time of a frame: from its start to the start of the next"`,
@@ -79,7 +79,7 @@ Api_Profile_Frame_Stats :: struct {
     min_ms:f32,
     fps:f32,
     cpu_ms:f32 `mirai:"label=Mean of the main thread when it was not waiting"`,
-    wait_ms:f32 `mirai:"label=Mean wait for a frame slot of the GPU"`,
+    wait_ms:f32 `mirai:"label=Mean wait for a frame slot or image acquisition"`,
     pacing_ms:f32 `mirai:"label=Mean wait for the frame limit or VSync"`,
     between_ms:f32 `mirai:"label=Mean from the end of a frame to the start of the next"`,
     gpu_ms:f32 `mirai:"label=Mean of the GPU over the frames whose GPU times came back"`,
@@ -110,8 +110,8 @@ Api_Profile_Loss :: struct {
 }
 Api_Profile_Cause :: struct {
     frame:int `mirai:"label=The frame it is the cause of, by index in the capture"`,
-    code:Profile_Cause_Kind `mirai:"label=Zone: code of the main thread; Gpu_Wait: the main thread waited for a frame slot of the GPU; Pacing: it waited for the frame limit or the display; Unknown: time inside no zone"`,
-    zone:string `mirai:"optional,label=Zone: the zone, a loop function or a part of the frame, whose own time is the most over its usual one"`,
+    code:Profile_Cause_Kind `mirai:"label=Zone: code of the main thread; Gpu_Wait: frame slot or image acquisition; Job_Wait: main thread waiting for jobs; Pacing: it waited for the frame limit or the display; Unknown: time inside no zone"`,
+    zone:string `mirai:"optional,label=Zone with the largest self time increase or the step with the longest Job_Wait when known"`,
     owner:Profile_Owner `mirai:"optional,label=Who declares the loop function the zone measures; absent on a zone that measures none"`,
     plugin:string `mirai:"optional,label=Of a Plugin owner"`,
     ms:f32 `mirai:"label=What it took in the frame: of a zone its own time, where the zones inside it count in the innermost alone and the jobs of the other threads in none"`,
@@ -181,7 +181,7 @@ Api_Profile_Summary :: struct {
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
     lost_passes:u64 `mirai:"optional,label=GPU pass details omitted from the recording"`,
-    allocation_sources:[]Profile_Allocation `mirai:"optional,label=First top allocating zones by frame, largest first within a frame. profile.frames gives the breakdown"`,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Largest exclusive allocations across all frames, by bytes. profile.frames gives the full breakdown"`,
     hidden_allocation_sources:int,
     allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
     notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
@@ -527,8 +527,8 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.notes=r.notes
     out.lost_zones=c.lost
     out.lost_passes=c.lost_passes
-    out.allocation_sources=c.sources[:clamp(top,0,len(c.sources))]
-    out.hidden_allocation_sources=len(c.sources)-len(out.allocation_sources)
+    out.allocation_sources=c.largest_sources[:clamp(top,0,len(c.largest_sources))]
+    out.hidden_allocation_sources=c.source_count-len(out.allocation_sources)
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
     if n==0 {return}
@@ -538,7 +538,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
         pacing[i],between[i]=f64(f.pacing_ns)/1e6,f64(f.between_ns)/1e6
     }
     spread:=r.spread
-    out.frame.bound={r.bound[.Cpu],r.bound[.Gpu],r.bound[.Paced]}
+    out.frame.bound={r.bound[.Cpu],r.bound[.Gpu],r.bound[.Paced],r.bound[.Jobs]}
     out.frame.count=n
     out.frame.mean_ms,out.frame.p50_ms,out.frame.p95_ms=profile_ms(spread.mean),profile_ms(spread.p50),profile_ms(spread.p95)
     out.frame.p99_ms,out.frame.max_ms,out.frame.min_ms=profile_ms(spread.p99),profile_ms(spread.max),profile_ms(spread.min)
@@ -668,8 +668,7 @@ profile_split_out :: proc(s:Profile_Split) -> Api_Profile_Split {
 profile_cause_out :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (out:Api_Profile_Cause) {
     out.frame,out.code=cause.frame,cause.kind
     out.ms,out.usual_ms,out.outlier,out.confirmed=profile_ms(cause.ms),profile_ms(cause.usual_ms),cause.outlier,cause.confirmed
-    #partial switch cause.kind {
-    case .Zone:
+    if cause.name>=0 && cause.name<len(c.names) && (cause.kind==.Zone || cause.kind==.Job_Wait) {
         out.zone=c.names[cause.name]
         if cause.name<len(c.owners) {out.owner,out.plugin=c.owners[cause.name].owner,c.owners[cause.name].plugin}
     }

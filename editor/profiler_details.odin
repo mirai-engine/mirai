@@ -188,7 +188,7 @@ profiler_show :: proc(p:^Profiler_Details,c:^Profile_Capture) {
 profiler_frame_text :: proc(p:^Profiler_Details,c:^Profile_Capture) -> string {
     if p.frame>=len(c.frames) {return ""}
     f:=c.frames[p.frame]
-    bounds:=[Profile_Bound]string{.Cpu="CPU",.Gpu="GPU",.Paced="pacing"}
+    bounds:=[Profile_Bound]string{.Cpu="CPU",.Gpu="GPU",.Paced="pacing",.Jobs="jobs"}
     return fmt.tprintf("Index %d  ·  %.2f ms  ·  CPU %.2f ms  ·  waits for %s",
         p.frame,profile_frame_ms(f),profile_frame_cpu_ms(f),bounds[profile_frame_bound(f)])
 }
@@ -235,7 +235,7 @@ frames_draw :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
         color:=ui.tone(ctx,"profile_cpu")
         switch profile_frame_bound(f) {
         case .Gpu:   color=ui.tone(ctx,"profile_gpu")
-        case .Paced: color=ui.tone(ctx,"text_faint")
+        case .Paced,.Jobs: color=ui.tone(ctx,"text_faint")
         case .Cpu:
         }
         x:=rect.x+f32(i)*step

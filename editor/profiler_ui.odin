@@ -796,6 +796,7 @@ profiler_count_text :: proc(count:u64) -> string {
 profiler_bound_text :: proc "contextless" (bound:Profile_Bound) -> string {
     switch bound {
     case .Gpu:   return "GPU-bound"
+    case .Jobs: return "Job wait"
     case .Paced: return "Frame limit"
     case .Cpu:
     }
@@ -825,7 +826,7 @@ profiler_frame_color :: proc(ctx:^ui.Context,p:^Live_Profiler,sample:^Profiler_S
     }
     switch profiler_bound(sample) {
     case .Gpu:   return ui.tone(ctx,"profile_gpu")
-    case .Paced: return ui.tone(ctx,"text_faint")
+    case .Paced,.Jobs: return ui.tone(ctx,"text_faint")
     case .Cpu:
     }
     return ui.tone(ctx,"profile_cpu")
@@ -1407,6 +1408,9 @@ profiler_cause :: proc(s:^Session,c:^Profile_Capture) {
         for &zone,i in p.zones[:p.zone_count] {
             if profiler_zone_name(&zone)==name[:min(len(name),PROFILER_NAME)] {row,owner=i,profiler_owner_text(&zone)}
         }
+    case .Job_Wait:
+        name="Job wait"
+        if cause.name>=0 {owner=c.names[cause.name]}
     case .Gpu_Wait:
         name="GPU slot or display"
     case .Pacing:  name="pacing"

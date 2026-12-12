@@ -970,3 +970,78 @@ a_reading_of_hostile_frames_stays_in_bounds :: proc(t:^testing.T) {
         testing.expectf(t,cause.kind==.None && cause.frame==-1 && evidence=="" && next=="","%d: %v",index,cause)
     }
 }
+
+@(test)
+a_wait_is_never_self_work_even_below_the_frame_bound_threshold :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    app:=new(host.App)
+    app.info=new(core.World_Info)
+    app.info.steps={{name="physics_step",plugin="physics"}}
+    for counter in ([]bool{true,false}) {
+        c:=Profile_Capture{id=7,state=.Done,requested=2}
+        if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+        defer profile_capture_free(&c)
+        frames:=[]host.Profile_Frame{{number=1},{number=2}}
+        zones:=make([dynamic]base.Profile_Zone)
+        for &frame,i in frames {
+            start:=i64(i)*12*MS
+            d:=12*MS
+            if counter && i==1 {
+                z:=zone_at("jobs.wait",frame.number,0,2,start,10*MS)
+                z.own.tag=transmute(u64)host.Profile_Origin{.Simulation,1}
+                append(&zones,z)
+                d+=z.duration
+            }
+            append(&zones,zone_at("physics_step",frame.number,0,1,start,d))
+            if !counter && i==1 {
+                frame.waits={slot_ns=MS,image_ns=3500000,submitted=true}
+                frame.render_wait_ms=rhi.waits_ms(frame.waits)
+                append(&zones,zone_at("frame begin",frame.number,0,1,start+d,4600000),
+                    zone_at("other",frame.number,0,1,start+d+4600000,3*MS))
+                d=20*MS
+            }
+            append(&zones,zone_at("frame",frame.number,0,0,start,d))
+        }
+        {
+            context.allocator=vmem.arena_allocator(&c.arena)
+            profile_build(&c,{frames=frames,zones=zones[:],threads=1,complete=true},app)
+        }
+        out:=profile_frame_out(&c,1,4,0)
+        if counter {
+            testing.expect(t,out.bound==.Jobs && out.cause.code==.Job_Wait && out.cause.ms==10)
+            testing.expect(t,out.cause.zone=="physics_step" && out.cause.plugin=="physics")
+            testing.expect(t,strings.contains(out.cause.evidence,"10.00 ms in physics_step"))
+        } else {
+            testing.expect(t,out.bound==.Cpu && out.cause.code==.Gpu_Wait && out.cause.ms==4.5)
+        }
+        for z in c.zones {
+            if c.names[z.name]=="jobs.wait" {testing.expect_value(t,z.self_ns,i64(0))}
+            if c.names[z.name]=="frame begin" {testing.expect_value(t,z.self_ns,i64(100000))}
+        }
+    }
+}
+
+@(test)
+large_late_simulation_allocations_stay_visible_after_a_busy_first_frame :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    c:=Profile_Capture{id=1,state=.Done,requested=2}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    zones:=make([dynamic]base.Profile_Zone)
+    for i in 0..<13 {
+        z:=zone_at("work",1 if i<12 else 2,0,1,i64(i)*MS,MS)
+        z.own={allocations=1,allocated_bytes=32 if i<12 else 1<<20,
+            tag=transmute(u64)host.Profile_Origin{.Load if i<12 else .Simulation,0}}
+        append(&zones,z)
+    }
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,{frames={{number=1},{number=2}},zones=zones[:],threads=1,complete=true},nil)
+    }
+    summary:=profile_summary(&c,5)
+    if !testing.expect_value(t,len(summary.allocation_sources),5) {return}
+    first:=summary.allocation_sources[0]
+    testing.expect(t,first.frame==1 && first.activity==.Simulation && first.bytes==1<<20)
+    testing.expect(t,summary.hidden_allocation_sources==8 && len(c.frames[0].sources)==12)
+    testing.expect_value(t,c.frames[1].sources[0],first)
+}

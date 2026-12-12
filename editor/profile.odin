@@ -144,7 +144,8 @@ Profile_Capture :: struct {
     threads:int,
     lost:u64,
     lost_passes:u64,
-    sources:[]Profile_Allocation,
+    largest_sources:[]Profile_Allocation, // capture-wide, limited to the API maximum
+    source_count:int,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
@@ -349,7 +350,12 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             continue
         }
         record:=Profile_Zone_Record{name_of(&ids,&names,zone.name),frame,int(zone.thread),int(zone.depth),zone.start-epoch,zone.duration,selfs[i]}
+        if zone.name==jobs.WAIT_ZONE {record.self_ns=0}
         if zone.thread==0 {
+            if zone.name=="frame begin" {
+                waits:=recording.frames[frame].waits
+                record.self_ns=max(record.self_ns-waits.slot_ns-waits.image_ns,0)
+            }
             append(&main,record)
             if zone.depth==1 && zone.name=="pacing" {c.frames[frame].pacing_ns+=zone.duration}
             if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
@@ -376,11 +382,14 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if a.frame!=b.frame {return a.frame<b.frame}
             return a.bytes>b.bytes
         })
-        c.sources=slice.clone(sources[:])
-        for source,i in c.sources {
+        by_frame:=slice.clone(sources[:])
+        for source,i in by_frame {
             f:=&c.frames[source.frame]
-            f.sources=c.sources[i-len(f.sources):i+1]
+            f.sources=by_frame[i-len(f.sources):i+1]
         }
+        c.source_count=len(sources)
+        slice.stable_sort_by(sources[:],proc(a,b:Profile_Allocation) -> bool {return a.bytes>b.bytes})
+        c.largest_sources=slice.clone(sources[:min(len(sources),64)])
     }
     slice.sort_by(main[:],proc(a,b:Profile_Zone_Record) -> bool {
         if a.frame!=b.frame {return a.frame<b.frame}
@@ -581,19 +590,20 @@ profile_settled :: proc(samples:[]Profile_Sample,now:time.Tick) -> bool {
 
 // ---------------------------------------------------------------- analysis
 
-Profile_Bound :: enum u8 {Cpu,Gpu,Paced}
+Profile_Bound :: enum u8 {Cpu,Gpu,Paced,Jobs}
 
 // The milliseconds of a frame as the one who plays sees it: the frame and what ran until the next.
 profile_frame_ms :: proc(f:Profile_Frame_Record) -> f64 {return f64(f.ns+f.between_ns)/1e6}
 
-// What a frame waited for: the pacing of the window (frame limit, vsync) or a
-// frame slot of the GPU, when either took at least a quarter of it.
+// The largest measured wait when it took at least a quarter of the frame.
 profile_frame_bound :: proc(f:Profile_Frame_Record) -> Profile_Bound {
     total:=profile_frame_ms(f)
     if total<=0 {return .Cpu}
-    if f64(f.pacing_ns)/1e6>=total/4 {return .Paced}
-    if f64(f.wait_ms)>=total/4 {return .Gpu}
-    return .Cpu
+    pacing,blocked,gpu:=f64(f.pacing_ns)/1e6,f64(f.job_wait_ns)/1e6,profile_sane(f64(f.wait_ms))
+    if max(pacing,blocked,gpu)<total/4 {return .Cpu}
+    if pacing>=max(blocked,gpu) {return .Paced}
+    if blocked>=gpu {return .Jobs}
+    return .Gpu
 }
 
 // The time of the main thread that was not waiting.

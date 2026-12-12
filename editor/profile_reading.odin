@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:slice"
 import vmem "core:mem/virtual"
 import "mirai:std/base"
 import "core:strings"
@@ -30,7 +31,7 @@ Profile_Split :: struct {
     parallel:f64, // summed over the other threads in their jobs: beside the wall time, no part of it
 }
 
-Profile_Cause_Kind :: enum u8 {None,Zone,Gpu_Wait,Pacing,Unknown}
+Profile_Cause_Kind :: enum u8 {None,Zone,Gpu_Wait,Job_Wait,Pacing,Unknown}
 
 // What a frame took its time in: the zone of the main thread whose own time
 // is the most over its usual one, or what the frame waited for, or the time
@@ -58,7 +59,7 @@ Profile_Reading :: struct {
     split:Profile_Split, // the mean of the frames
     usual_self:[]f64,    // by name: the median over the frames of the own time of its zones of the main thread
     usual_pass:[]f64,    // by pass name: the median over the frames whose GPU times came back
-    usual_wait,usual_pacing,usual_unknown:f64,
+    usual_wait,usual_jobs,usual_pacing,usual_unknown:f64,
     cause:Profile_Cause, // of the worst frame
 }
 
@@ -89,7 +90,9 @@ profile_read :: proc(c:^Profile_Capture) {
     r.usual_pass=make([]f64,len(c.pass_names))
     if n>0 {
         walls,wait,pacing,unknown:=make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator)
+        blocked:=make([]f64,n,context.temp_allocator)
         for f,i in c.frames {
+            blocked[i]=f64(f.job_wait_ns)/1e6
             split:=profile_frame_split(c,i)
             walls[i],unknown[i]=split.wall,split.unknown
             wait[i],pacing[i]=profile_sane(f64(f.wait_ms)),f64(f.pacing_ns)/1e6
@@ -103,14 +106,24 @@ profile_read :: proc(c:^Profile_Capture) {
         r.worst=r.spread.worst
         for wall in walls {if wall>2*r.spread.p50 {r.spikes+=1}}
         r.usual_wait,r.usual_pacing,r.usual_unknown=base.profile_times(wait).p50,base.profile_times(pacing).p50,base.profile_times(unknown).p50
-        // By name and then by frame: each row sorts in place for its median.
-        if names:=len(c.names);names>0 {
-            own:=make([]f64,names*n,context.temp_allocator)
-            for zone in c.zones[:profile_main_zones(c)] {own[zone.name*n+zone.frame]+=f64(zone.self_ns)/1e6}
-            for &usual,name in r.usual_self {
-                row:=own[name*n:][:n]
-                usual=base.profile_times(row).p50
-            }
+        r.usual_jobs=base.profile_times(blocked).p50
+        // The lower median is zero unless more than half the frames have work.
+        // Allocate a dense row only for names that can reach that threshold.
+        zones:=c.zones[:profile_main_zones(c)]
+        rows:=make([]int,len(c.names),context.temp_allocator)
+        for z in zones {if z.self_ns>0 {rows[z.name]+=1}}
+        count:=0
+        for &row in rows {
+            if row<=n/2 {row=-1;continue}
+            row=count*n
+            count+=1
+        }
+        own:=make([]f64,count*n,context.temp_allocator)
+        for z in zones {
+            if at:=rows[z.name];at>=0 {own[at+z.frame]+=f64(z.self_ns)/1e6}
+        }
+        for at,name in rows {
+            if at>=0 {r.usual_self[name]=base.profile_times(own[at:][:n]).p50}
         }
         for values,i in profile_passes_by_name(c) {r.usual_pass[i]=profile_spread(values).p50}
         r.cause=profile_frame_cause(c,r.worst)
@@ -151,6 +164,8 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
     switch profile_frame_bound(f) {
     case .Paced:
         cause.kind,cause.ms,cause.usual_ms=.Pacing,f64(f.pacing_ns)/1e6,r.usual_pacing
+    case .Jobs:
+        cause.kind,cause.ms,cause.usual_ms=.Job_Wait,f64(f.job_wait_ns)/1e6,r.usual_jobs
     case .Gpu:
         cause.kind,cause.ms,cause.usual_ms=.Gpu_Wait,profile_sane(f64(f.wait_ms)),r.usual_wait
     case .Cpu:
@@ -178,6 +193,17 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
         case zone>=0:
             cause.kind,cause.name,cause.ms,cause.usual_ms=.Zone,zone,own[zone],r.usual_self[zone]
         }
+        // A smaller wait can still account for the largest increase in the frame.
+        blocked,slot:=f64(f.job_wait_ns)/1e6,profile_sane(f64(f.wait_ms))
+        if blocked-r.usual_jobs>=PROFILE_CAUSE_MS && blocked-r.usual_jobs>cause.ms-cause.usual_ms {
+            cause.kind,cause.name,cause.ms,cause.usual_ms=.Job_Wait,-1,blocked,r.usual_jobs
+        }
+        if slot-r.usual_wait>=PROFILE_CAUSE_MS && slot-r.usual_wait>cause.ms-cause.usual_ms {
+            cause.kind,cause.name,cause.ms,cause.usual_ms=.Gpu_Wait,-1,slot,r.usual_wait
+        }
+    }
+    if cause.kind==.Job_Wait && len(f.job_waits)>0 && f.job_waits[0].thread==0 {
+        if at,ok:=slice.linear_search(c.names,f.job_waits[0].step);ok {cause.name=at}
     }
     cause.outlier=cause.ms-cause.usual_ms>=PROFILE_CAUSE_MS
     return
@@ -205,6 +231,13 @@ profile_cause_text :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (evidence,
         if cause.outlier {fmt.sbprintf(&b,", %.2f over its usual %.2f",cause.ms-cause.usual_ms,cause.usual_ms)} else {fmt.sbprintf(&b,", as it usually does (%.2f): the frame is no outlier",cause.usual_ms)}
         strings.write_string(&b,". The zones inside it and the jobs of other threads do not count in it")
         next=fmt.tprintf(`profile.zone {{"id":%d,"name":"%s"}} lists the zones inside it and the frames where it took the longest; profile.frames {{"id":%d,"first":%d}} shows the frame zone by zone`,c.id,c.names[cause.name],c.id,cause.frame)
+    case .Job_Wait:
+        fmt.sbprintf(&b,". The main thread waited %.2f ms for jobs (usual %.2f)",cause.ms,cause.usual_ms)
+        if cause.name>=0 {
+            w:=c.frames[cause.frame].job_waits[0]
+            fmt.sbprintf(&b,". The longest wait was %.2f ms in %s",f64(w.ns)/1e6,w.step)
+        } else {strings.write_string(&b,". The waiting step is unknown")}
+        next=fmt.tprintf(`profile.frames {{"id":%d,"first":%d,"count":1}} shows job waits and worker activity`,c.id,cause.frame)
     case .Gpu_Wait:
         f:=&c.frames[cause.frame]
         fmt.sbprintf(&b,". The main thread waited %.2f ms (usual %.2f)",cause.ms,cause.usual_ms)
