@@ -419,7 +419,8 @@ letting_go_of_an_excavated_zone_and_reading_it_again_keeps_its_edits :: proc(t:^
         pipeline_built(&w,&resident,&app,settings)
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Heightfield on disk is read by pages")
-        resident_chunks:=len(w.chunks.values)
+        resident_chunks:=0
+        for node in resident.owners[0].nodes[:64] {if node.resident {resident_chunks+=1}}
         testing.expect(t,resident_chunks>0 && resident_chunks<64,"only the chunks near the viewer are resident")
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE*PAGE,"only the pages they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their pages in jobs")
@@ -853,15 +854,15 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         }
         if !testing.expect(t,under>=0,"the body is over a chunk") {return}
         near,exact,covered:=0,0,0
-        for node,i in owner.nodes[:chunks] {
-            if node.cut && node.collide && node.ground<=GROUND_REACH {
+        for ground,i in source.grounds[:chunks] {
+            if .Near in ground.marks {
                 near+=1
-                testing.expectf(t,source.grounds[i].exact,"%d threads: chunk %d near the body collides without every sample",threads,i)
+                testing.expectf(t,ground.exact,"%d threads: chunk %d near the body collides without every sample",threads,i)
             }
-            if source.grounds[i].exact {exact+=1}
-            if source.grounds[i].entity!=core.NONE {covered+=1}
+            if ground.exact {exact+=1}
+            if ground.entity!=core.NONE {covered+=1}
         }
-        // And the first of the others in the order of their index, in the tick of its turn.
+        // And of the others the nearest to the simulation, in the tick of its turn.
         testing.expectf(t,near>0 && near<chunks/2 && exact==near+1 && covered==chunks,"%d threads: %d chunks near, %d with every sample, %d that collide",threads,near,exact,covered)
         support:=quad_parent(q,under)
         testing.expect(t,owner.nodes[support].visible && source.chunks[support].built.tiles!=0)

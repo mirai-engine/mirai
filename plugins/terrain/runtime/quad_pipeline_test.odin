@@ -239,9 +239,9 @@ past_the_chunk_budget_far_chunks_show_as_nodes_by_distance_not_by_index :: proc(
     testing.expect(t,o.nodes[63].visible,"the nearest chunk shows")
     testing.expect(t,!o.nodes[0].visible,"the farthest shows in a node")
     testing.expect_value(t,len(w.generated.values),visible)
-    // The far ground collides with the triangles its node shows: a long ray from the view stops on it.
+    // What collides does not follow what shows: a long ray from the view stops on the chunk of the far corner.
     hit,ok:=phys.raycast({&w.state},view.position,linalg.normalize([3]f32{-57,0,-57}-view.position),400)
-    testing.expectf(t,ok && piece_depth(&w,hit)>0 && hit.point.x<-30 && hit.point.y>-0.01 && hit.point.y<0.51,"the ray hits the node of the far corner: %v",hit.point)
+    testing.expectf(t,ok && piece_depth(&w,hit)==0 && hit.point.x<-30 && hit.point.y>-0.01 && hit.point.y<0.51,"the ray hits the chunk of the far corner: %v",hit.point)
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.chunks_full")==nil)
     // The view moves to the other corner: the nodes open there.
     view.position={-60,5,-60}
@@ -584,7 +584,10 @@ heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T
     }
 }
 
-// A jump can close a branch before its coarser mesh has ever shown.
+// While it plays a Heightfield holds the entity of every origin from its first
+// fixed call on, whatever its views want: a jump can close a branch before
+// its coarser mesh has ever shown, jobs end when they end, and another camera
+// wants other pieces, and what is made after takes the same handle.
 @(test)
 heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -592,7 +595,9 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
     quad_source(t,root,257,16,id)
     reference:[40]core.Entity
     after:core.Entity
-    for delayed in ([2]bool{false,true}) {
+    for run in 0..<3 {
+        // The second with its jobs held; the third from another camera, which stays over a corner.
+        delayed:=run==1
         assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
         app:=host.App{assets=&assets,allocator=context.allocator}
         w:Terrain_Test_World
@@ -600,13 +605,12 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         terrain:=quad_owner(&w,id)
-        opening:[256]bool
         settings:=Terrain_Settings{resident_distance=30}
         view:=core.VIEW_DEFAULT
         view.size={1280,720}
         for tick in 0..<len(reference) {
             route:=[4][3]f32{{-110,3,-110},{110,3,110},{-110,3,110},{-110,3,-110}}
-            view.position=route[tick/10]
+            view.position=run==2?{110,40,-110}:route[tick/10]
             quad_viewer(&w,view.position)
             if delayed {
                 for slot in w.data.work {if slot.kind==.Build && slot.index>=256 && !slot.urgent && !slot.waits {slot.counter.pending=1}}
@@ -616,28 +620,20 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
             holes,overlaps:=quad_coverage(&resident.owners[0])
             testing.expect(t,holes==0 && overlaps==0)
             owner:=&resident.owners[0]
-            s:=&w.data.entries[0].source
-            expected:=opening
-            for node,i in owner.nodes {
-                if node.cut {expected[chunk_index(s,quad_place(s,&owner.quad,i))]=true}
-            }
-            if tick==0 {opening=expected}
-            count:=0
-            for wanted,i in expected {
-                if wanted {count+=1}
-                testing.expect_value(t,owner.chunks[i]!=core.NONE,wanted)
-            }
-            testing.expect_value(t,len(w.chunks.values),count)
-            testing.expect(t,count<128)
+            for e in owner.chunks[:256] {testing.expect(t,e!=core.NONE)}
+            testing.expect_value(t,len(w.chunks.values),256)
+            shown:=0
+            for node in owner.nodes {if node.visible {shown+=1}}
+            testing.expect(t,shown>0 && shown<128)
             spawn:=core.create(&w.entities)
-            if !delayed {reference[tick]=spawn;continue}
-            testing.expectf(t,spawn==reference[tick],"tick %d: %v instead of %v",tick,spawn,reference[tick])
+            if run==0 {reference[tick]=spawn;continue}
+            testing.expectf(t,spawn==reference[tick],"run %d, tick %d: %v instead of %v",run,tick,spawn,reference[tick])
         }
         core.disable(&w.terrains,terrain)
         test_world_settle(&w.w)
         quad_tick(&w,&resident,&app,settings,view)
         testing.expect_value(t,len(w.chunks.values),0)
         spawn:=core.create(&w.entities)
-        if delayed {testing.expect_value(t,spawn,after)} else {after=spawn}
+        if run>0 {testing.expect_value(t,spawn,after)} else {after=spawn}
     }
 }

@@ -464,7 +464,7 @@ grounds_settled :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident) -> boo
         owner:=resident_owner_find(resident,source.owner,source.id)
         if entry==nil || owner==nil || entry.source.kind!=.Heightfield || !source_samples_held(&entry.source) || len(source.grounds)!=len(owner.nodes) {continue}
         for ground,i in source.grounds[:owner.quad.first[1]] {
-            if node:=owner.nodes[i];node.cut && node.collide && (!ground.exact || ground.revision!=data_edits(entry,i)) {return false}
+            if ground.entity!=core.NONE && (!ground.exact || ground.revision!=data_edits(entry,i)) {return false}
         }
     }
     return true

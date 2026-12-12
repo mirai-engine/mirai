@@ -1,32 +1,45 @@
 package terrain
 
 import "core:math"
+import "core:math/linalg"
+import "core:slice"
 import "mirai:core"
 import "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
+import mm "mirai:std/math"
 
-// What a Heightfield collides with is apart from what it shows. Each node its
-// terrain wants as a piece and that takes a collider (Owner_Node.cut and
-// collide: they cover the terrain once) has an entity of its own with a
-// Collider and the heights a Collider_Field names. A node above the chunks
-// takes the coarse grid over its region, read in the call, so that a node
-// that opens or closes leaves no hole and nothing collides twice. A chunk
-// takes every sample (chunk_ground_build), which costs the reading of its
-// samples and no triangle, and the coarse grid until they come.
+// What a Heightfield collides with is apart from what it shows, and chosen
+// from the World alone: where its simulation sources and its bodies are, the
+// rows that collide already and the tick. No view, no streaming source, no
+// frame and no job decides it, so a world collides the same whoever looks at
+// it and at whatever frame rate.
 //
-// When a chunk takes its samples is chosen in each fixed call from what the
-// World holds, never from when a job ended: those within GROUND_REACH of a
-// body that moves, a character or a simulation source, and those that had
-// them and changed (an edit), in that call, which waits for the jobs that
-// read them; and of the rest the first in the order of its index, one every
-// GROUND_TURN ticks (Time.tick), read ahead with the GROUND_AHEAD first, so
-// that the tick of its turn finds it read. Out of Play nothing simulates:
-// there the first of the rest is taken once it was read, and no call waits. Terrain_Collider says which heights each
-// entity took: a World that is copied or goes back in time collides with the
-// same again (grounds_recover), whatever its resident shows.
+// The nodes that collide cover the terrain once (grounds_cover): every chunk
+// of a terrain that does not stream; of one that does, the chunks within the
+// reach of a simulation source (scene.resident, from the row it has) or
+// within GROUND_REACH of a body, and over the rest the nodes of its quadtree
+// that hold none of them. With Terrain_Settings.collision_distance, of those
+// only what a simulation source has within it, and what a body stands on.
+// Each has an entity of its own with a Collider and the heights a
+// Collider_Field names. A node above the chunks takes the coarse grid over
+// its region, read in the call. A chunk takes every sample
+// (chunk_ground_build), which costs the reading of its samples and no
+// triangle, and the coarse grid until they come.
+//
+// When a chunk takes its samples is chosen in each fixed call too: those
+// within GROUND_REACH of a body that moves, a character or a simulation
+// source, and those that had them and changed (an edit), in that call, which
+// waits for the jobs that read them; and of the rest of every terrain the
+// nearest to a simulation source, one every GROUND_TURN ticks (Time.tick),
+// read ahead with the GROUND_AHEAD after it, so that the tick of its turn
+// finds it read. Out of Play nothing simulates: what the editor streams
+// around stands for the simulation sources, the first of the rest is taken
+// once it was read, and no call waits for it. Terrain_Collider says which
+// heights each entity took: a World that is copied or goes back in time
+// collides with the same again (grounds_recover), whatever its resident shows.
 
 // Fixed ticks between two chunks that take every sample in their turn: time
 // for the jobs that read the next, so that its tick does not wait for them.
@@ -34,117 +47,343 @@ GROUND_TURN :: 4
 // Chunks whose reading runs ahead of their turn.
 GROUND_AHEAD :: 2
 
-// What the terrains collide with, chosen again: once in each fixed call,
-// after what each wants and shows (resident_cut).
+// What a call found of a node (Ground_Piece.marks), while its seen is that call.
+Cover_Mark :: enum u8 {
+    Near,   // a chunk within GROUND_REACH of a body or a simulation source: every sample in this call
+    Chunk,  // a chunk a simulation source or a body keeps as a chunk
+    Within, // a chunk within Terrain_Settings.collision_distance of a simulation source
+    Open,   // a node with one of those under it: its children collide in its place
+    Member, // it collides
+}
+
+// The marks of node i in this call.
 @(private)
-grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+ground_marks :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32) -> ^bit_set[Cover_Mark;u8] {
+    if ground.seen!=pass {ground.seen,ground.marks=pass,{}}
+    return &ground.marks
+}
+
+@(private)
+ground_member :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32) -> bool {return ground.seen==pass && .Member in ground.marks}
+
+// What the terrains collide with, chosen again: once in each fixed call, and
+// out of Play in the call that chooses what shows. sources: those of the
+// simulation; out of Play, what the editor streams around.
+@(private)
+grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     // What this call writes is its own.
     defer {
         core.touched(c.grounds,&resident.grounds_seen[0])
         core.touched(c.fields,&resident.grounds_seen[1])
     }
-    // What no longer collides gives its slot of Physics_Settings back before anything takes one.
-    for &owner in resident.owners {
-        source:=resident_source_find(resident,owner.source,owner.entity)
-        if source==nil || len(source.grounds)!=len(owner.nodes) {continue}
-        for at in owner.visit {if node:=owner.nodes[at];!node.cut || !node.collide {ground_remove(c,resident,source,int(at))}}
-    }
-    for &owner in resident.owners {
+    members:=&resident.splits
+    clear(members)
+    // The terrains in the order of their rows, which a World that is copied keeps.
+    for row in 0..<core.count(terrains) {
+        e:=core.entity_at(terrains,row)
+        marker:=core.at(terrains,row)
+        o:=-1
+        for &owner,k in resident.owners {if owner.entity==e && owner.source==marker.source {o=k;break}}
+        if o<0 || !marker.solid || resident.owners[o].far {continue}
+        owner:=&resident.owners[o]
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if source==nil || entry.source.kind!=.Heightfield || len(source.grounds)!=len(owner.nodes) || len(source.chunks)!=len(owner.nodes) {continue}
-        s,q:=&entry.source,&owner.quad
-        chunks:=q.first[1]
-        grounds_near(resident,s,q,source,worlds,owner.entity,pass)
-        coarse:=coarse_ready(s)
-        edges:[4]Edge_Read
-        edged:=false
-        ahead:=0
-        for at in owner.visit {
-            i:=int(at)
-            node:=&owner.nodes[i]
-            ground:=&source.grounds[i]
-            if !node.cut || !node.collide {continue}
-            version,join:=data_edits(entry,i),ground.wanted
-            stale:=ground.mesh=={} || ground.revision!=version || ground.join!=join
-            if i>=chunks {
-                if stale && coarse {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
-                continue
-            }
-            if ground.exact && !stale {continue}
-            slot:=ground_working(data,owner.entity,source.id,i)
-            // Read before its chunk changed.
-            if slot!=nil && (slot.version!=version || slot.key.join!=join) {
-                ground_let_go(data,resident,slot)
-                slot=nil
-            }
+        if source==nil || entry.source.kind!=.Heightfield || len(source.grounds)!=len(owner.nodes) {continue}
+        grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
+    }
+    // What no longer collides gives its slot of Physics_Settings back before anything takes one.
+    for row in 0..<core.count(c.grounds) {
+        value:=c.grounds.values[row]
+        for &source in resident.sources {
+            if source.owner!=value.owner || int(value.node)>=len(source.grounds) {continue}
+            if ground:=&source.grounds[value.node];ground.entity==c.grounds.entities[row] && !ground_member(ground,pass) {ground_remove(c,resident,&source,int(value.node))}
+            break
+        }
+    }
+    grounds_room(c,data,resident,worlds,sources,settings,physics,problems)
+    // Of the chunks that wait for every sample, the nearest to the simulation.
+    ahead:[1+GROUND_AHEAD]Split
+    waiting:=0
+    at:=Ground_At{}
+    for member in members {
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        i:=int(member.node)
+        ground:=&at.source.grounds[i]
+        if !ground_member(ground,pass) {continue}
+        s:=&at.entry.source
+        ground.wanted=ground_key(resident,data,at.owner,s,at.source,i)
+        stale:=ground.mesh=={} || ground.revision!=data_edits(at.entry,i) || ground.join!=ground.wanted
+        if i<at.owner.quad.first[1] && (stale || !ground.exact) {
             // In this call: under a body, and what had every sample and changed.
-            now:=node.ground<=GROUND_REACH || ground.near==pass || ground.exact
-            if !now {
-                ahead+=1
-                // The first of the rest: in Play in the tick of its turn, read or not; out of it, where
-                // nothing simulates, once it was read.
-                if ahead==1 {now=time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter)}
-            }
-            if !now {
-                // Until every sample comes, the coarse grid: where nothing collided, or what did changed.
-                if stale && coarse {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
-                if ahead>GROUND_AHEAD {continue}
-                // Read ahead, once its pages are in memory: jobs read them meanwhile.
-                if slot==nil && ground_slot(data)!=nil {
-                    if !edged {edges,edged=owner_edges(resident,data,&owner),true}
-                    slot=ground_start(c,data,resident,entry,source,i,false,phase,edges,physics,problems,terrains)
-                }
-                if slot!=nil {slot.asked=pass}
-                continue
-            }
-            if slot==nil {
-                if !edged {edges,edged=owner_edges(resident,data,&owner),true}
-                slot=ground_start(c,data,resident,entry,source,i,true,phase,edges,physics,problems,terrains)
-            }
-            if slot!=nil {
-                slot.due,slot.asked=pass,pass
-            } else if stale && coarse {
-                ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)
+            if .Near in ground.marks || ground.exact {continue}
+            low,high:=node_box(s,&at.owner.quad,s.coarse.ranges,i)
+            waits:=Split{far=ground_distance(&at.place,low,high)*at.place.scale,depth=member.depth,owner=member.owner,node=member.node}
+            for k in 0..<len(ahead) {
+                if k>=waiting {ahead[k]=waits;waiting+=1;break}
+                if split_before(waits,ahead[k]) {waits,ahead[k]=ahead[k],waits}
             }
         }
     }
-    grounds_take(c,data,resident,physics,problems)
+    // What a job reads and no call wants as it read it: let go once it ended.
+    for slot in data.work {
+        if slot.kind!=.Ground || slot.epoch!=data.epoch {continue}
+        wanted:=false
+        if entry:=data_find(data,slot.id);entry!=nil && &entry.source==slot.source {
+            source:=resident_source_find(resident,slot.id,slot.owner)
+            if source!=nil && slot.index<len(source.grounds) {
+                ground:=&source.grounds[slot.index]
+                wanted=ground_member(ground,pass) && slot.version==data_edits(entry,slot.index) && slot.key.join==ground.wanted
+                if wanted && !(.Near in ground.marks || ground.exact) {
+                    wanted=false
+                    for waits in ahead[:waiting] {wanted||=resident.owners[waits.owner].entity==slot.owner && int(waits.node)==slot.index}
+                }
+            }
+        }
+        if wanted {slot.asked=pass} else if !jobs.pending(&slot.counter) {ground_let_go(data,resident,slot)}
+    }
+    // Every sample, in this call, of what the simulation stands on: as many at a time as there are slots.
+    for member in members {
+        i:=int(member.node)
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        ground:=&at.source.grounds[i]
+        if i>=at.owner.quad.first[1] || !ground_member(ground,pass) || !(.Near in ground.marks || ground.exact) {continue}
+        if ground.exact && ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
+        slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
+        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,true,phase,physics,problems,terrains)}
+        if slot!=nil {slot.due,slot.asked=pass,pass}
+    }
+    grounds_take(c,data,resident,physics,problems,terrains)
+    // Of the rest the nearest: in Play in the tick of its turn, read or not; out of it, where nothing
+    // simulates, once it was read. Those after it are read ahead while a slot is free.
+    for waits,k in ahead[:waiting] {
+        ground_at(&at,data,resident,worlds,sources,settings,waits.owner)
+        i:=int(waits.node)
+        slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
+        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter))
+        if slot==nil {slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,phase,physics,problems,terrains)}
+        if slot==nil {continue}
+        slot.asked=pass
+        if now {slot.due=pass}
+    }
+    grounds_take(c,data,resident,physics,problems,terrains)
+    // The coarse grid where nothing collides yet, or what did changed and took no sample in this call:
+    // after them, so that no node takes heights twice in a call (the rows of an entity made in it are
+    // there once it ends: ground_entity_matches would not know it).
+    for member in members {
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        i:=int(member.node)
+        ground:=&at.source.grounds[i]
+        if !ground_member(ground,pass) || !coarse_ready(&at.entry.source) {continue}
+        if ground.mesh!={} && ground.revision==data_edits(at.entry,i) && ground.join==ground.wanted {continue}
+        ground_coarse(c,data,resident,at.owner,at.entry,at.source,i,physics,problems)
+    }
 }
 
-// Marks the chunks of a Heightfield within GROUND_REACH of a body that moves
-// or a character (Terrain_Resident.bodies): only those around each body are
-// looked at.
+// The terrain of a node that collides, as the loops of a call go over them: looked up when it changes.
 @(private)
-grounds_near :: proc(resident:^Terrain_Resident,s:^Source,q:^Quad,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,pass:u32) {
-    if len(resident.bodies)==0 {return}
-    near:=bodies_near(s,worlds,owner)
-    if !near.ok {return}
+Ground_At :: struct {
+    index:int, // of owner among those of the resident, plus one
+    owner:^Resident_Owner,
+    entry:^Data_Source,
+    source:^Resident_Source,
+    place:Ground_Place,
+}
+
+@(private)
+ground_at :: proc(at:^Ground_At,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,owner:u32) {
+    if at.index==int(owner)+1 {return}
+    at.index=int(owner)+1
+    at.owner=&resident.owners[owner]
+    at.entry=data_find(data,at.owner.source)
+    at.source=resident_source_find(resident,at.owner.source,at.owner.entity)
+    at.place=ground_place(&at.entry.source,worlds,at.owner.entity,sources,settings)
+}
+
+// A terrain as the simulation is about it: its sources and where they go, in
+// the space of its source, and how far each keeps its chunks.
+@(private)
+Ground_Place :: struct {
+    near:scene.Sources_Near,
+    inverse:mm.Mat4,
+    scale:f32,   // m of the world in one of its source
+    width:f32,   // of a chunk, in its source
+    stream:bool, // it keeps as chunks only what its sources reach
+    distance:f32, // Terrain_Settings.collision_distance in its source; 0: none
+    ok:bool,
+}
+
+@(private)
+ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),owner:core.Entity,sources:[]scene.Source,settings:Terrain_Settings) -> (place:Ground_Place) {
+    placed:=mm.MAT4_IDENTITY
+    if world,known:=core.get(worlds,owner);known {placed=mm.transform_matrix(world.transform)}
+    place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
+    if !(place.scale>0) {return}
+    place.inverse=linalg.inverse(placed)
+    place.width=s.cell*f32(s.chunk_cells)
+    place.stream=settings.resident_distance>0
+    // Without a resident distance no reach is read: every source is kept for its place.
+    place.near=scene.sources_near_of(sources,placed,place.stream?settings.resident_distance:1)
+    // Without simulation sources all is near (scene.sources_distance).
+    if settings.collision_distance>0 && place.near.count>0 {place.distance=settings.collision_distance/place.scale}
+    place.ok=true
+    return
+}
+
+// How far a box of a source is from the nearest simulation source, in its
+// space; 0 without sources.
+@(private)
+ground_distance :: proc "contextless" (place:^Ground_Place,low,high:[3]f32) -> f32 {
+    if place.near.count==0 {return 0}
+    nearest:=max(f32)
+    for point in place.near.points[:place.near.count] {nearest=min(nearest,scene.box_distance(low,high,point))}
+    return nearest
+}
+
+// A key of what node i reads past its samples: the cells a Volume takes and
+// the terrains beside it, by their edits.
+@(private)
+ground_key :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident_Owner,s:^Source,source:^Resident_Source,i:int) -> u64 {
+    if i>=owner.quad.first[1] {
+        low,high:=quad_region(s,&owner.quad,i)
+        return join_cut_region_key(source.join.cuts[:],low,high)
+    }
+    low,high,_:=chunk_region(s,chunk_coord(s,i))
+    return join_cut_key(s,source.join.cuts[:],i)~edge_key(resident,data,owner,s,low.xz,high.xz,true)
+}
+
+// Chooses the nodes of a Heightfield that collide in this call and adds them
+// to Terrain_Resident.splits in the order of their index, with the row of
+// their terrain as depth: around each simulation source and each body only
+// the chunks it reaches are looked at, and of a terrain that streams only
+// the nodes over them.
+@(private)
+grounds_cover :: proc(resident:^Terrain_Resident,owner:^Resident_Owner,o:u32,rank:i32,entry:^Data_Source,source:^Resident_Source,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,pass:u32) {
+    s,q:=&entry.source,&owner.quad
+    place:=ground_place(s,worlds,owner.entity,sources,settings)
+    if !place.ok {return}
+    chunks:=q.first[1]
+    grounds:=source.grounds
     n:=chunk_counts(s)
     origin:=source_origin(s)
-    reach:=GROUND_REACH*near.width
-    for body in resident.bodies {
-        local:=(near.inverse*[4]f32{body.x,body.y,body.z,1}).xyz
+    near:=GROUND_REACH*place.width
+    // What a point of the simulation reaches: a body only the ground under it.
+    mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,is_source:bool,pass:u32) {
+        far:=near
+        if is_source {far=max(far,place.stream?scene.RESIDENT_KEEP*reach:0,place.distance*LOD_HYSTERESIS)}
+        low:=(p.xz-origin.xz-far)/place.width
+        high:=(p.xz-origin.xz+far)/place.width
         // Not a number, or out of the terrain: no chunk.
-        if !(abs(local.x-origin.x)<f32(n.x+2)*near.width && abs(local.z-origin.z)<f32(n.z+2)*near.width) {continue}
-        from:=[2]int{int(math.floor((local.x-origin.x-reach)/near.width)),int(math.floor((local.z-origin.z-reach)/near.width))}
-        to:=[2]int{int(math.floor((local.x-origin.x+reach)/near.width)),int(math.floor((local.z-origin.z+reach)/near.width))}
-        for z in max(from.y,0)..=min(to.y,n.z-1) {
-            for x in max(from.x,0)..=min(to.x,n.x-1) {
+        if !(low.x<f32(n.x) && low.y<f32(n.z) && high.x>=0 && high.y>=0) {return}
+        for z in int(max(math.floor(low.y),0))..=int(min(math.floor(high.y),f32(n.z-1))) {
+            for x in int(max(math.floor(low.x),0))..=int(min(math.floor(high.x),f32(n.x-1))) {
                 i:=chunk_index(s,{i32(x),0,i32(z)})
-                if i<0 || i>=len(source.grounds) {continue}
-                low,high:=node_box(s,q,s.coarse.ranges,i)
-                if scene.box_distance(low,high,local)<=reach {source.grounds[i].near=pass}
+                if i<0 || i>=len(grounds) {continue}
+                ground:=&grounds[i]
+                a,b:=node_box(s,q,s.coarse.ranges,i)
+                d:=scene.box_distance(a,b,p)
+                was:=ground.entity!=core.NONE
+                marks:=ground_marks(ground,pass)
+                if d<=near {marks^+={.Near,.Chunk,.Within}}
+                if !is_source {continue}
+                if place.stream && scene.resident(d/reach,was) {marks^+={.Chunk}}
+                if d<=place.distance || was && d<=place.distance*LOD_HYSTERESIS {marks^+={.Within}}
             }
         }
     }
+    for body in resident.bodies {
+        mark(s,q,grounds,&place,n,origin,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz,near,0,false,pass)
+    }
+    for point,k in place.near.points[:place.near.count] {mark(s,q,grounds,&place,n,origin,point,near,place.near.reaches[k],true,pass)}
+    members:=&resident.splits
+    first:=len(members)
+    member :: proc(members:^[dynamic]Split,grounds:[]Ground_Piece,place:^Ground_Place,s:^Source,q:^Quad,o:u32,rank:i32,i:int,chunks:int,pass:u32) {
+        ground:=&grounds[i]
+        marks:=ground_marks(ground,pass)
+        if place.distance>0 && .Within not_in marks^ {
+            // A node above the chunks: by its own box.
+            if i<chunks {return}
+            low,high:=node_box(s,q,s.coarse.ranges,i)
+            d:=ground_distance(place,low,high)
+            if !(d<=place.distance || ground.entity!=core.NONE && d<=place.distance*LOD_HYSTERESIS) {return}
+        }
+        if append(members,Split{depth=rank,owner=o,node=u32(i)})==1 {marks^+={.Member}}
+    }
+    if !place.stream {
+        for i in 0..<chunks {member(members,grounds,&place,s,q,o,rank,i,chunks,pass)}
+        return
+    }
+    // The nodes over the chunks the simulation keeps open, and their children in their place.
+    for i in 0..<chunks {
+        if ground:=&grounds[i];ground.seen!=pass || .Chunk not_in ground.marks {continue}
+        for up:=quad_parent(q,i);up>=0;up=quad_parent(q,up) {
+            marks:=ground_marks(&grounds[up],pass)
+            if .Open in marks^ {break}
+            marks^+={.Open}
+        }
+    }
+    stack:=&resident.stack
+    clear(stack)
+    for i in q.first[q.depth]..<quad_total(q) {append(stack,u32(i))}
+    for len(stack)>0 {
+        i:=int(pop(stack))
+        if i>=chunks && grounds[i].seen==pass && .Open in grounds[i].marks {
+            for child in quad_children(q,i) {if child>=0 {append(stack,u32(child))}}
+            continue
+        }
+        member(members,grounds,&place,s,q,o,rank,i,chunks,pass)
+    }
+    slice.sort_by(members[first:],proc(a,b:Split) -> bool {return a.node<b.node})
 }
 
-// The job that reads the ground of chunk i of an owner, if one does.
+// The slots of Physics_Settings the nodes that collide take: when what is
+// left for them is less than they need, the ground the simulation stands on
+// first, then the chunks nearest to a simulation source, then the nodes above
+// them; those without a slot collide with nothing, and their terrain says so
+// when the simulation stands there.
 @(private)
-ground_working :: proc "contextless" (data:^Terrain_Data,owner:core.Entity,id:base.Asset_Id,i:int) -> ^Work_Slot {
-    for slot in data.work {if slot.kind==.Ground && slot.epoch==data.epoch && slot.owner==owner && slot.id==id && slot.index==i {return slot}}
+grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,physics:phys.Physics_Settings,problems:^core.Problems) {
+    members:=resident.splits[:]
+    at:=Ground_At{}
+    need:=0
+    for member in members {
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        if at.source.grounds[member.node].entity==core.NONE {need+=1}
+    }
+    // Another collider of the World may have taken what one of them held.
+    free:=room_left(resident,c,physics,.Heightfield)
+    if need<=free {return}
+    for &member in members {
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        s:=&at.entry.source
+        i:=int(member.node)
+        ground:=&at.source.grounds[i]
+        low,high:=node_box(s,&at.owner.quad,s.coarse.ranges,i)
+        member.near=.Near in ground.marks?0:i<at.owner.quad.first[1]?1:2
+        // One that collides keeps its slot from one a little nearer.
+        member.far=ground_distance(&at.place,low,high)*at.place.scale*(ground.entity!=core.NONE?1:LOD_HYSTERESIS)
+    }
+    slice.sort_by(members,split_before)
+    for member in members[max(len(members)-(need-free),0):] {
+        ground_at(&at,data,resident,worlds,sources,settings,member.owner)
+        i:=int(member.node)
+        ground:=&at.source.grounds[i]
+        ground.marks-={.Member}
+        ground_remove(c,resident,at.source,i)
+        if .Near not_in ground.marks {continue}
+        resident.room.starved=true
+        resident.stats.starved+=1
+        starved_report(problems,at.owner.entity,resident.assets,at.entry.id,quad_place(&at.entry.source,&at.owner.quad,i),.Heightfield,physics)
+    }
+    // Back in the order they take their heights in.
+    for &member in members {member.near,member.far=0,0}
+    slice.sort_by(members,split_before)
+}
+
+// The job that reads the ground of chunk i of an owner as this call wants it, if one does.
+@(private)
+ground_working :: proc "contextless" (data:^Terrain_Data,owner:core.Entity,id:base.Asset_Id,i:int,pass:u32) -> ^Work_Slot {
+    for slot in data.work {if slot.kind==.Ground && slot.epoch==data.epoch && slot.asked==pass && slot.owner==owner && slot.id==id && slot.index==i {return slot}}
     return nil
 }
 
@@ -158,12 +397,16 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
 }
 
 // Asks a job for every sample of chunk i. now: its pages are read in this
-// call when they are not in memory; else jobs start reading them, and it is
-// asked for again. Without a free slot those this call takes are taken
-// first, and then one that reads ahead is let go. nil without its pages.
+// call when they are not in memory, and without a free slot those this call
+// takes are taken first, and then one no call wants is waited for and let
+// go; else jobs start reading its pages, it is asked for again, and it
+// takes a slot only if one is free: what reads ahead for a turn is never let
+// go for it. nil without its pages or a slot.
 @(private)
-ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,i:int,now:bool,phase:core.Phase,edges:[4]Edge_Read,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
+ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,i:int,now:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
     s:=&entry.source
+    slot:=ground_slot(data)
+    if slot==nil && !now {return nil}
     if low,high,paged:=chunk_pages_region(s,i);paged && !source_region_held(s,low,high) {
         if !now {
             pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident.assets,ahead=true)
@@ -171,36 +414,46 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
         if ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains);!ready {return nil}
     }
-    slot:=ground_slot(data)
     if slot==nil {
-        grounds_take(c,data,resident,physics,problems)
+        grounds_take(c,data,resident,physics,problems,terrains)
         slot=ground_slot(data)
     }
     if slot==nil {
         for other in data.work {
-            if other.kind!=.Ground || other.due==resident.pass {continue}
+            if other.kind!=.Ground || other.asked==resident.pass {continue}
             ground_let_go(data,resident,other)
             slot=other
             break
         }
     }
     if slot==nil {return nil}
-    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,edges)
+    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,owner_edges(resident,data,owner))
+    slot.asked=resident.pass
     return slot
 }
 
 // Takes the ground this call asked for, waiting for the jobs that read it:
-// every sample of its chunk goes to its collider. One no call asks for any
-// more is let go once it ended.
+// every sample of its chunk goes to its collider, in the order of the rows
+// of the terrains and of their chunks, whatever slots the jobs took.
 @(private)
-grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,physics:phys.Physics_Settings,problems:^core.Problems) {
+grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
+    due:[GROUND_SLOTS]^Work_Slot
+    count:=0
     for slot in data.work {
-        if slot.kind!=.Ground {continue}
-        if slot.epoch==data.epoch && slot.due!=pass {
-            if slot.asked!=pass && !jobs.pending(&slot.counter) {ground_let_go(data,resident,slot)}
-            continue
+        if slot.kind!=.Ground || slot.epoch==data.epoch && slot.due!=pass {continue}
+        due[count]=slot
+        count+=1
+    }
+    for k in 1..<count {
+        for j:=k;j>0;j-=1 {
+            a,b:=due[j-1],due[j]
+            ra,rb:=core.row_of(terrains,a.owner),core.row_of(terrains,b.owner)
+            if ra<rb || ra==rb && a.index<=b.index {break}
+            due[j-1],due[j]=b,a
         }
+    }
+    for slot in due[:count] {
         work_await(data,data.jobs,&slot.counter)
         defer work_release(slot)
         if data.counts!=nil {work_timing_count(&data.counts.grounds,slot.timing)}
@@ -209,8 +462,8 @@ grounds_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         source:=resident_source_find(resident,slot.id,slot.owner)
         owner:=resident_owner_find(resident,slot.owner,slot.id)
         if source==nil || owner==nil || slot.index>=len(source.grounds) || slot.index>=len(owner.nodes) {continue}
-        node:=&owner.nodes[slot.index]
-        if !slot.ok || !node.cut || !node.collide || data_edits(entry,slot.index)!=slot.version || source.grounds[slot.index].wanted!=slot.key.join {
+        ground:=&source.grounds[slot.index]
+        if !slot.ok || !ground_member(ground,pass) || data_edits(entry,slot.index)!=slot.version || ground.wanted!=slot.key.join {
             if slot.ok {resident.stats.stale+=1}
             continue
         }
@@ -324,7 +577,7 @@ ground_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Residen
         resident.marks+=1
     }
     resident_mesh_release(resident,ground.mesh)
-    ground^={near=ground.near,wanted=ground.wanted}
+    ground^={seen=ground.seen,marks=ground.marks,wanted=ground.wanted}
 }
 
 // What the World holds is what collides: the resident takes the entities of
@@ -357,13 +610,13 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
             continue
         }
         resident_mesh_release(resident,ground.mesh)
-        ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted}
+        ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
     }
     for &source in resident.sources {
         for &ground,i in source.grounds {
             if ground.entity==core.NONE || ground_entity_matches(c,ground.entity,source.owner,i) {continue}
             resident_mesh_release(resident,ground.mesh)
-            ground={wanted=ground.wanted}
+            ground={wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
         }
     }
 }

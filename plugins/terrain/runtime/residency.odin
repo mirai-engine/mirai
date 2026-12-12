@@ -252,7 +252,6 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
                 if source.join.ground!={} && join_band_chunk(s,i,key.lod.level) {key.join=source.join.hash}
                 if s.kind==.Heightfield {
                     low,high,_:=chunk_region(s,coord)
-                    if i<len(source.grounds) {source.grounds[i].wanted=key.join~edge_key(resident,data,&owner,s,low.xz,high.xz,true)}
                     key.join~=edge_key(resident,data,&owner,s,low.xz,high.xz)
                 }
             } else {
@@ -264,7 +263,6 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
                     key.border=piece_border(&border,a,b)
                     low,high:=quad_region(s,q,i)
                     key.join=join_cut_region_key(source.join.cuts[:],low,high)
-                    if i<len(source.grounds) {source.grounds[i].wanted=key.join}
                     key.join~=edge_key(resident,data,&owner,s,low,high)
                 }
             }
@@ -328,8 +326,6 @@ support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
 node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -> bool {
     n:=&owner.nodes[i]
     if n.want || n.open || n.cut || n.visible || n.covering || n.covered || n.can || n.collide || n.resident {return true}
-    // What collides there is let go by the fixed call that looks at it (grounds_update).
-    if i<len(place.grounds) && place.grounds[i].entity!=core.NONE {return true}
     if i>=len(place.chunks) {return false}
     c:=&place.chunks[i]
     return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
@@ -412,7 +408,8 @@ collider_reach :: proc(resident:^Terrain_Resident,settings:Terrain_Settings,c:^C
     done:=[2]bool{true,true}
     for &owner,o in resident.owners {
         place:=&resident.places[o]
-        if place.s==nil || !place.solid {continue}
+        // A Heightfield collides apart from its pieces (collision.odin): none of them takes a slot.
+        if place.s==nil || !place.solid || place.s.kind==.Heightfield {continue}
         done[collider_slot(place.s.kind)]=false
         q:=place.q
         for i in q.first[q.depth]..<quad_total(q) {
@@ -501,12 +498,11 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
             node.collide=false
             // A piece shown in place of what is wanted keeps the collider it was built with until that shows.
             standing:=node.visible && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].built.collision
-            if !known || entry==nil || !marker.solid || owner.far {continue}
-            field:=entry.source.kind==.Heightfield
-            // What a Heightfield collides with follows what it wants, never what stands in for it.
-            if !node.cut && (field || !standing) {continue}
+            // A Heightfield collides apart from its pieces (collision.odin).
+            if !known || entry==nil || !marker.solid || owner.far || entry.source.kind==.Heightfield {continue}
+            if !node.cut && !standing {continue}
             // A piece built empty takes no slot.
-            if !field && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
+            if source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
             if settings.collision_distance>0 && node.distance>settings.collision_distance {continue}
             node.collide=true
             kind:=collider_slot(entry.source.kind)
@@ -683,7 +679,6 @@ Lod_Place :: struct {
     s:^Source,
     q:^Quad,
     chunks:[]Resident_Chunk,
-    grounds:[]Ground_Piece,
     solid:bool, // its chunks take colliders
     views:[LOD_VIEWS][3]f32,
     inverse:mm.Mat4,
@@ -708,7 +703,7 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}
         inverse:=linalg.inverse(placed)
         marker,known:=core.get(terrains,owner.entity)
-        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=source.chunks,grounds=source.grounds,solid=known && marker.solid && !owner.far}
+        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=source.chunks,solid=known && marker.solid && !owner.far}
         place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
         for view,v in views.items[:views.count] {
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
@@ -823,12 +818,7 @@ resident_needed :: proc(resident:^Terrain_Resident,settings:Terrain_Settings,rea
             if i>=chunks {continue}
             node:=&owner.nodes[i]
             switch {
-            case stream:
-                // A solid Heightfield keeps the chunks that collide in the World, whatever its resident held:
-                // a World that goes back in time collides with the same chunks again.
-                was:=node.resident
-                if place.solid && s.kind==.Heightfield && i<len(place.grounds) {was=place.grounds[i].entity!=core.NONE}
-                node.resident=scene.resident(node.reach,was)
+            case stream: node.resident=scene.resident(node.reach,node.resident)
             case s.kind==.Heightfield: node.resident=true
             case: node.resident=place.solid && collider_resident(reach,kind,node.distance,node.resident)
             }

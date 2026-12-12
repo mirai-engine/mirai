@@ -50,8 +50,8 @@ Terrain_Settings :: struct {
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
     samples:u32 `mirai:"advanced"`,
     requests:u32 `mirai:"advanced"`, // edits, layer changes and saves a tick can ask for, and digs it reports; past it they are dropped and reported
-    collision_distance:f32 `mirai:"unit=m"`, // chunks farther from the view have no collider; whatever it is, only the nearest that Physics_Settings has room for collide; 0: no distance
-    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh, collider and pages, and nodes of the quadtree show in their place; 0: every chunk stays
+    collision_distance:f32 `mirai:"unit=m"`, // a Heightfield collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies, a Volume within it of the view; whatever it is, only the nearest that Physics_Settings has room for collide; 0: no distance
+    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh and pages, and nodes of the quadtree show in their place; a Heightfield collides with its chunks around its simulation sources and its bodies, and with nodes over the rest; 0: every chunk stays
     displacement_distance:f32 `mirai:"unit=m"`, // Heightfield chunks at level 0 within it of the view raise the heights of the textures of their layers (Terrain_Layer.displacement); 0: none
     displacement_detail:u32 `mirai:"max=4,advanced"`, // times a cell of a displaced chunk splits in two along each side
 }
@@ -371,9 +371,10 @@ Ground_Piece :: struct {
     mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate)
     revision:u32,       // data_edits of its node when they were read
     join:u64,           // wanted then
-    wanted:u64,         // a key of what it reads past its samples: the cells a Volume takes and the terrains beside it, by their edits
+    wanted:u64,         // a key of what it reads past its samples (ground_key), in the last call it collided
     exact:bool,         // every sample of a chunk; else the coarse grid over its region
-    near:u32,           // the last call (Terrain_Resident.pass) a body stood within GROUND_REACH of it
+    seen:u32,           // the last call (Terrain_Resident.pass) that looked at it: marks are of that call
+    marks:bit_set[Cover_Mark;u8],
 }
 // A build of a piece published to the assets, until it shows with the
 // neighbors whose shared edges change with it.
@@ -425,6 +426,7 @@ Resident_Owner :: struct {
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     pass:u32,
     started:bool, // the first cut has reserved its origins
+    reserved:bool, // every origin of a Heightfield holds its entity: while the World plays, from its first fixed call on
     full:bool, // shows every chunk again, not only the changed ones
 }
 // A node as one terrain sees it. The pieces it wants (cut) cover its source

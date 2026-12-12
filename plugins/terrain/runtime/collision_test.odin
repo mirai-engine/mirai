@@ -384,3 +384,136 @@ a_hole_cut_under_a_sleeping_body_drops_it_in_that_tick_and_wakes_no_other :: pro
 }
 
 @(private="file") mm_position :: [3]f32
+
+// Who looks at a crossing, and how its frames fall between its ticks.
+@(private="file")
+Cover_Look :: struct {
+    name:string,
+    every:int,   // ticks a frame: the view and the streaming sources are only read again then
+    viewport:f32, // the side of the view; 0: none, as on a server
+    at:proc "contextless" (tick:int,body:[3]f32,side:f32) -> [3]f32,
+}
+
+@(private="file")
+cover_looks :: proc() -> [4]Cover_Look {
+    return {
+        // The camera of the player: behind the first body, a frame a tick.
+        {name="follows",every=1,viewport=64,at=proc "contextless" (tick:int,body:[3]f32,side:f32) -> [3]f32 {return body+{0,3,0}}},
+        // One that stays out of the terrain, far from every body.
+        {name="far",every=1,viewport=64,at=proc "contextless" (tick:int,body:[3]f32,side:f32) -> [3]f32 {return {side*4,300,-side*3}}},
+        // A free camera that darts over the terrain, in frames of three ticks.
+        {name="free",every=3,viewport=64,at=proc "contextless" (tick:int,body:[3]f32,side:f32) -> [3]f32 {
+            h:=base.hash_mix(u64(tick/3),0x9e3779b97f4a7c15)
+            return {(f32(h&0xffff)/65535-0.5)*side,20+f32(h>>16&0xff),(f32(h>>24&0xffff)/65535-0.5)*side}
+        }},
+        // No view at all.
+        {name="none",every=5,viewport=0,at=proc "contextless" (tick:int,body:[3]f32,side:f32) -> [3]f32 {return {}}},
+    }
+}
+
+// What a Heightfield collides with in a tick is the same whoever looks at it
+// and however the frames fall between the ticks: the camera of the player, one
+// far from every body, a free one that darts about in frames of three ticks,
+// or none. The state of the simulation, what each node collides with, where
+// rays end, the handles of what collides and of what is made after it are the
+// same in every tick; and every body stands on every sample under it.
+@(test)
+what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its_frames_fall :: proc(t:^testing.T) {
+    cases:=[4]Cover_Case{
+        {name="whole",samples=129,cells=16},
+        {name="whole within a distance",samples=129,cells=16,settings={collision_distance=40}},
+        {name="streamed",samples=257,cells=32,settings={resident_distance=70},streamed=true},
+        {name="streamed within a distance",samples=257,cells=32,settings={resident_distance=70,collision_distance=90},streamed=true},
+    }
+    all:=cover_paths()
+    paths:=[3]Cover_Path{all[0],all[2],all[3]}
+    looks:=cover_looks()
+    for c,k in cases {
+        root:=base.test_folder(t,fmt.tprintf("terrain-looks-%d",k))
+        id:=base.Asset_Id{351,u64(352+k)}
+        cover_source(t,root,c.samples,c.cells,id,cover_height)
+        side:=f32(c.samples-1)
+        for path in paths {
+            Run :: [128][2]u64
+            runs:[len(looks)]Run
+            for look,r in looks {
+                assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+                app:=host.App{assets=&assets,allocator=context.allocator}
+                testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()}))
+                defer jobs.system_destroy(&app.jobs)
+                w:Terrain_Test_World
+                if !terrain_test_world_init(t,&w) {return}
+                defer terrain_test_world_free(&w)
+                defer work_wait(&w.data,nil)
+                resident:Terrain_Resident;defer terrain_resident_free(&resident)
+                // Room for every chunk of the largest case, and its bodies.
+                w.settings={bodies=64,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=256}
+                cover_owner(&w,id)
+                bodies:[2]core.Entity
+                for b in 0..<path.bodies {bodies[b]=cover_body(&w,path.at(0,path.ticks,b)*{side/2,1,side/2})}
+                test_world_settle(&w.w)
+                view:=core.VIEW_DEFAULT
+                view.size={look.viewport,look.viewport}
+                for tick in 0..<path.ticks {
+                    first:[3]f32
+                    for b in 0..<path.bodies {
+                        at:=path.at(tick,path.ticks,b)*{side/2,1,side/2}
+                        x,z:=int(math.round(at.x+side/2)),int(math.round(at.z+side/2))
+                        at.y+=cover_height(x,z)
+                        phys.move_kinematic(&w.requests,bodies[b],at)
+                        core.edit(&w.worlds,bodies[b]).transform.position=at
+                        // What the simulation decides by distance from, read in every tick.
+                        w.simulation.items[b]={at,at,0}
+                        if b==0 {first=at}
+                    }
+                    w.simulation.count=path.bodies
+                    test_world_settle(&w.w)
+                    if tick%look.every==0 {app.stats.frames+=1}
+                    terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,c.settings)
+                    for b in 0..<path.bodies {
+                        at:=path.at(tick,path.ticks,b)*{side/2,1,side/2}
+                        x,z:=int(math.round(at.x+side/2)),int(math.round(at.z+side/2))
+                        hit,ok:=phys.raycast({&w.state},{f32(x)-side/2,900,f32(z)-side/2},{0,-1,0},2000)
+                        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-cover_height(x,z))<0.02,
+                            "%s, %s, %s, tick %d: body %d over sample (%d, %d) at %v stands on %v (depth %d)",c.name,path.name,look.name,tick,b,x,z,cover_height(x,z),hit.point.y,ok?piece_depth(&w,hit):-1)
+                    }
+                    // What collides, and the simulation over it.
+                    h:=phys.state_hash({&w.state})
+                    for j in 0..<9 {for i in 0..<9 {
+                        at:=[3]f32{(f32(i)/8-0.5)*side*0.98,900,(f32(j)/8-0.5)*side*0.98}
+                        hit,ok:=phys.raycast({&w.state},at,{0,-1,0},2000)
+                        h=base.hash_mix(h,ok?u64(transmute(u32)hit.point.y)<<8|u64(piece_depth(&w,hit)+1):0)
+                    }}
+                    for ground in w.grounds.values[:core.count(&w.grounds)] {h=base.hash_mix(base.hash_mix(h,u64(ground.node)),u64(ground.revision)<<1|u64(ground.exact))}
+                    runs[r][tick][0]=h
+                    // The handles of what collides, and of what is made after it.
+                    ids:=u64(core.count(&w.grounds))
+                    for row in 0..<core.count(&w.grounds) {ids=base.hash_mix(ids,u64(w.grounds.entities[row]))}
+                    made:=core.create(&w.entities)
+                    ids=base.hash_mix(ids,u64(made))
+                    core.destroy(&w.entities,made)
+                    runs[r][tick][1]=ids
+                    // The end of a frame: the view and what streams around it are read again.
+                    if (tick+1)%look.every==0 {
+                        view.position=look.at(tick,first,side)
+                        w.streaming.count=0
+                        if look.viewport>0 {w.streaming.items[0]={view.position,view.position+{f32(tick%7)*9,0,f32(tick%5)*-11},0};w.streaming.count=1}
+                        for b in 0..<path.bodies {w.streaming.items[w.streaming.count]=w.simulation.items[b];w.streaming.count+=1}
+                        w.streaming.revision+=1
+                        test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,c.settings,time=core.Time{playing=true,dt=1.0/60,tick=u64(tick)},frame=core.Frame_Time{phase=.Frame,dt=f32(look.every)/60},view=view)
+                        test_world_settle(&w.w)
+                    }
+                }
+                for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s, %s, %s: %s",c.name,path.name,look.name,core.problem_text(&problem))}
+            }
+            for look,r in looks[1:] {
+                for tick in 0..<path.ticks {
+                    if !testing.expectf(t,runs[r+1][tick][0]==runs[0][tick][0],"%s, %s: tick %d collides with other ground when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
+                }
+                for tick in 0..<path.ticks {
+                    if !testing.expectf(t,runs[r+1][tick][1]==runs[0][tick][1],"%s, %s: tick %d gives other handles when the view %s than when it follows",c.name,path.name,tick,look.name) {break}
+                }
+            }
+        }
+    }
+}
