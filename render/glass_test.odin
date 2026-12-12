@@ -381,6 +381,185 @@ glass_left_for_later_is_made_by_the_threads_with_a_window :: proc(t: ^testing.T)
 	}
 }
 
+// A floor and over it a pane of glass, of the Grid program when programmed.
+@(private = "file")
+pane_given :: proc(t: ^testing.T, f: ^Fixture, programmed := false) {
+	r := f.renderer
+	glass := glass_material({1, 0, 0}, 0.6)
+	if grid := program_find(r, "Grid", .Surface); programmed && testing.expect(t, grid != nil, "the tests have the Grid program") {
+		glass.program_id = grid.id
+		glass.custom_params = program_defaults(grid)
+	}
+	materials_set(r, {glass})
+	sheet := sheet_mesh(r)
+	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
+	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
+	testing.expect(t, scene_given(r, {floor, pane}, nil, SUN, {}), r.error)
+}
+
+// The records of the glass asked for after `before`, into records: how many,
+// how many of them the thread of the frames made where it asked (its wait
+// began as it asked; one it only waited for later, as a test does, began
+// after), and how many are of the stage that traces rays, which each tracer
+// has its own of.
+@(private = "file")
+pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (glass, waited, traced: int) {
+	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+	for &record in records[:count] {
+		if !record.featured || record.feature != .Glass {continue}
+		records[glass] = record
+		glass += 1
+		waited += int(record.waited != {} && record.waited == record.asked)
+		traced += int(strings.has_prefix(pipeline_record_name(&record), "glass_light"))
+	}
+	return
+}
+
+// With a window and every job of the threads but a few taken, the glass that
+// arrives is asked of the threads as far as jobs are free: the thread of the
+// frames makes none of it and waits for no compile. What no job was free for
+// is asked for when one is, and the glass draws, as with a renderer that
+// started with all, once every pipeline is in place. What waits for a job,
+// that of the tracer among it, is not refused: a change of other settings
+// keeps the tracer meanwhile.
+@(test)
+glass_asked_for_with_few_jobs_free_blocks_no_frame_and_is_made_when_they_are :: proc(t: ^testing.T) {
+	above := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	whole: Fixture
+	if !fixture_init(t, &whole, 96, 64, glass_settings(), reference = {.Lights}) {return}
+	pane_given(t, &whole, programmed = true)
+	want := shown(t, &whole, above, {0, 1, 0})
+	fixture_destroy(&whole)
+
+	FREE :: 2
+	game: Fixture
+	if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}, reference = {.Lights}) {return}
+	defer fixture_destroy(&game)
+	r := game.renderer
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	pipeline_threads_hold(r, true)
+	pipeline_jobs_take(r, FREE)
+	before := renderer_pipelines_asked(r)
+	pane_given(t, &game, programmed = true)
+	for at in 0 ..< 3 {
+		testing.expect(t, fixture_frame(&game, {camera = above}), r.error)
+		glass, waited, _ := pane_records(r, before, records)
+		testing.expectf(t, glass == FREE && waited == 0, "frame %d: %d pipelines of the glass were asked for with %d jobs free, and the thread of the frames made %d of them", at, glass, FREE, waited)
+		testing.expectf(t, .Glass not_in r.features_ready && r.pipelines[.Glass_Layer] == 0, "frame %d: the glass is not made", at)
+	}
+	_, _, traced := pane_records(r, before, records)
+	hardware, settings := r.hardware_rt, r.settings
+	settings.sun_radius *= 2
+	testing.expectf(t, traced == 0 && renderer_apply_settings(r, settings) && r.hardware_rt == hardware && r.hardware_rt_note == "",
+		"with the pipeline of the tracer waiting for a job (%d asked for), a change of other settings changed the tracer: %s", traced, r.hardware_rt_note)
+	// The jobs of the others end: what was left is asked for, and made.
+	pipeline_jobs_take(r, -1)
+	pipeline_threads_hold(r, false)
+	for _ in 0 ..< 8 {
+		if .Glass in r.features_ready {break}
+		renderer_pipelines_wait(r, all = true)
+		testing.expect(t, fixture_frame(&game, {camera = above}), r.error)
+	}
+	glass, waited, _ := pane_records(r, before, records)
+	testing.expectf(t, .Glass in r.features_ready && glass > FREE && waited == 0, "the glass is made: of its %d pipelines the thread of the frames made %d", glass, waited)
+	for &record in records[:glass] {testing.expectf(t, record.state == .Placed, "%s is %v", pipeline_record_name(&record), record.state)}
+	got := shown(t, &game, above, {0, 1, 0})
+	testing.expectf(t, abs(got.r - want.r) < 0.01 && abs(got.g - want.g) < 0.01 && abs(got.b - want.b) < 0.01, "and draws as with a renderer that started with all: %v, not %v", got, want)
+	testing.expectf(t, renderer_pipelines_pending(r) == 0, "%d pipelines pending", renderer_pipelines_pending(r))
+	testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "validation: %s", rhi.device_validation_message(game.device))
+}
+
+// The tracer of the rays changes once the glass is made, with a window: the
+// change makes what the tracer it goes to lacks of it, and the first frame
+// that draws the glass with that tracer asks for nothing: no pipeline of a
+// program that no row of the scene has is made where the frame would wait.
+@(test)
+glass_made_draws_with_the_other_tracer_and_makes_no_program_of_no_row :: proc(t: ^testing.T) {
+	above := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	game: Fixture
+	if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}, programs = true) {return}
+	defer fixture_destroy(&game)
+	r := game.renderer
+	// Only a device with both tracers changes between them.
+	if !r.hardware_rt || !SOFTWARE_TRACER {return}
+	pane_given(t, &game)
+	for _ in 0 ..< 4 {
+		if .Glass in r.features_ready {break}
+		testing.expect(t, renderer_frame(r, {camera = above}), r.error)
+		renderer_pipelines_wait(r, all = true)
+	}
+	testing.expect(t, renderer_frame(r, {camera = above}), r.error)
+	if !testing.expect(t, .Glass in r.features_ready, "the glass is made, rays traced by hardware") {return}
+	settings := r.settings
+	settings.trace_mode = .Software
+	testing.expect(t, renderer_apply_settings(r, settings) && !r.hardware_rt, r.error)
+	before := renderer_pipelines_asked(r)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = above}), r.error)}
+	testing.expectf(t, .Glass in r.features_ready && renderer_pipelines_pending(r) == 0, "the glass draws, rays traced by software, short of %d pipelines", renderer_pipelines_pending(r))
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+	programs := 0
+	for &record in records[:count] {
+		if !strings.contains(pipeline_record_name(&record), "__") {continue}
+		if programs == 0 {testing.expectf(t, false, "%s, of a program no row has, was made by %v: the frame waited for it %v", pipeline_record_name(&record), record.asker, record.waited != {})}
+		programs += 1
+	}
+	testing.expectf(t, programs == 0, "the frames after the change made %d pipelines of programs no row has", programs)
+	testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "validation: %s", rhi.device_validation_message(game.device))
+}
+
+// The tracer of the rays changes while the threads make the glass, the driver
+// taking its time. A pipeline the threads still make is not one the device
+// refused: a change of other settings keeps the tracer, and a change of
+// tracer waits for no compile. The frames of the tracer it goes to are short
+// of what both tracers draw the glass with and of nothing asked for the one
+// it left, which the threads still make, for when it returns: back to it,
+// the frames are short of that too. Once all is in place the glass draws.
+@(test)
+glass_asked_of_the_threads_follows_a_change_of_tracer :: proc(t: ^testing.T) {
+	above := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	game: Fixture
+	if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}, programs = true) {return}
+	defer fixture_destroy(&game)
+	r := game.renderer
+	if !r.hardware_rt || !SOFTWARE_TRACER {return}
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	pipeline_threads_hold(r, true)
+	defer pipeline_threads_hold(r, false)
+	before := renderer_pipelines_asked(r)
+	pane_given(t, &game)
+	testing.expect(t, renderer_frame(r, {camera = above}), r.error)
+	glass, waited, traced := pane_records(r, before, records)
+	testing.expectf(t, .Glass in r.features_making && glass > traced && traced == 1 && waited == 0, "the threads were asked for %d pipelines of the glass, %d of them of the hardware tracer", glass, traced)
+	// With the pipelines of the hardware tracer taken for refused, a change
+	// of settings would wait for every compile: the test would not end.
+	if !testing.expectf(t, tracer_missing(r, .Hardware) == "", "%s, which the threads still make, counts as one the device did not make", tracer_missing(r, .Hardware)) {return}
+
+	settings := r.settings
+	settings.sun_radius *= 2
+	testing.expect(t, renderer_apply_settings(r, settings) && r.hardware_rt, "a change of other settings keeps the rays traced by hardware")
+	testing.expect_value(t, r.hardware_rt_note, "")
+
+	settings.trace_mode = .Software
+	testing.expect(t, renderer_apply_settings(r, settings) && !r.hardware_rt, r.error)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = above}), r.error)}
+	testing.expectf(t, renderer_pipelines_pending(r) == glass - traced, "rays traced by software, the frames are short of %d pipelines, not of the %d both tracers draw the glass with", renderer_pipelines_pending(r), glass - traced)
+	testing.expect(t, .Glass not_in r.features_ready, "the glass is not made yet")
+
+	settings.trace_mode = .Hardware
+	testing.expect(t, renderer_apply_settings(r, settings) && r.hardware_rt, r.error)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = above}), r.error)}
+	testing.expectf(t, renderer_pipelines_pending(r) == glass, "back to hardware, the frames are short of %d pipelines of the %d of the glass", renderer_pipelines_pending(r), glass)
+	again, _, _ := pane_records(r, before, records)
+	testing.expectf(t, again == glass, "the changes of tracer asked the threads for %d more pipelines of the glass", again - glass)
+
+	pipeline_threads_hold(r, false)
+	renderer_pipelines_wait(r, all = true)
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = above}), r.error)}
+	testing.expectf(t, .Glass in r.features_ready && r.hardware_rt && renderer_pipelines_pending(r) == 0, "in place, the glass draws: %d pending", renderer_pipelines_pending(r))
+	testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "validation: %s", rhi.device_validation_message(game.device))
+}
+
 // The layers of a glass material lie over it as over an opaque base. Seen
 // where it mirrors the sun, a coated, fuzzy or anisotropic pane over nothing
 // sends what a black opaque surface with the same layers does, since glass

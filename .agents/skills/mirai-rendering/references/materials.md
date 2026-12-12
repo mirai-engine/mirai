@@ -473,7 +473,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   (`pipeline_of` `optional`: `quiet`, `unlayered`, `front`; `program_spared`) never counts: the
   frame draws the same image with the stage without it. One whose absence shows
   (`lacking`: the resolve `decals`) does. `renderer_pipelines_wait` waits for those that
-  count; `all` for every job.
+  count; `all` for every job; `feature` for those a feature waits for. While a variant is
+  asked for and not in place, or refused, `pipeline_of` finds the stage the pass takes
+  meanwhile from the variant itself, without listing the stages (0.035 us a call, not 6.2).
 - What is asked ahead comes from what arrived in the renderer scene, which is the entry scene
   and the sections loaded near the views, never a list of its own: programs when their first
   row arrives (`programs_ask`), glass left for later when an instance with glass arrives
@@ -483,13 +485,44 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   (`resolve_decals_listed`), so the first frame with the feature in place asks for nothing it
   would go without.
 - With a window a frame that asks for a pipeline the device keeps across runs
-  (`rhi.pipeline_desc_kept`) makes it where it asks, in about a millisecond, and draws with it;
-  one the driver has to compile goes to the threads, and the frame goes on without it. That
-  holds for variants, programs, the features left for later (`feature_ask`) and the stages of
-  extensions (`stage_pipeline`, `pass_gbuffer_pipeline`). Demo, RTX 3070, player `--surface`,
-  the pipelines of the start kept and those of the scene not, another GPU load running
-  (diagnostic times), 6000 frames; before and after only what the scene draws was asked
-  ahead and only what a frame goes without counted:
+  (`rhi.pipeline_desc_kept`) and would draw a stand-in without it makes it where it asks, in
+  about a millisecond, and draws with it; one the driver has to compile goes to the threads,
+  and the frame goes on without it. That holds for variants, programs, the features left for
+  later (`feature_ask`) and the stages of extensions (`stage_pipeline`,
+  `pass_gbuffer_pipeline`). A variant that only spares work always goes to the threads: the
+  frame draws the same without it, so it does not stop to make one. No frame of a window makes
+  a pipeline the driver compiles: with every job taken (`PIPELINE_JOBS`) a variant, a program
+  or a stage is asked for again by the next frame, and a feature keeps what it listed and no
+  job was free for (`features_short`, `pipeline_unlisted`) until one is.
+- The tracer changes without waiting for the threads. A pipeline they still make is not one
+  the device refused (`tracer_missing`, `create_pipelines`), so a change of other settings
+  keeps the tracer and a change of tracer returns at once. Each job carries the tracer its
+  pipeline is for (`pipeline_rays`): a feature waits for those of the tracer in use and of
+  both, and one asked for the tracer the rays left is still made, behind what frames go
+  without, and goes in its own place for when that tracer returns. The first frame that draws
+  a feature with the other tracer asks only for what that tracer lacks of it.
+- Kept pipelines measured, demo `gallery/main`, RTX 3070, window on Xvfb, 1280x720, both
+  caches warm, 400 frames, another GPU load running (diagnostic times). The driver takes 0.35
+  to 5.6 ms for a kept one, and 0.9 to 68 ms with `--validation`, whose layer checks every
+  shader again: time a start with validation off. Before, a frame also made the kept variants
+  that only spare work:
+
+  | Made in the frame, before -> after | No validation | `--validation` |
+  | --- | ---: | ---: |
+  | First frame (7 -> 1 pipelines) | 8.4 -> 1.2 ms | 98.2 -> 1.5 ms |
+  | The scene arrives (5 -> 1) | 3.8 -> 0.7 ms | 92.6 -> 0.9 ms |
+  | The frame after (5 -> 0) | 9.7 -> 0 ms | 165.3 -> 0 ms |
+  | That frame, whole | 31.3 -> 21.0 ms | 200.0 -> 32.0 ms |
+
+  The 15 spared variants go in place one frame later (up to four with validation); the 8 of
+  the glass, asked ahead, in the next frame as before (13.2 and 17.9 ms summed in the driver,
+  off the frames; up to two frames more with validation, whose frames no longer stop for 150
+  ms). `decals/decals` makes in its first frame the 5 pipelines it would go without (4.1 ms;
+  4.8 ms before, with the 3 that only spare work), with no frame short of one: nothing there
+  to ask further ahead.
+- Demo, RTX 3070, player `--surface`, the pipelines of the start kept and those of the scene
+  not, another GPU load running (diagnostic times), 6000 frames; before and after only what
+  the scene draws was asked ahead and only what a frame goes without counted:
 
   | Scene, cold | Pending at control | Last frame short of a pipeline | Frames short |
   | --- | ---: | ---: | ---: |

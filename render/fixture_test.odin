@@ -92,6 +92,26 @@ pipeline_threads_hold :: proc(r: ^Renderer, hold: bool) {
 	sync.mutex_unlock(&t.mutex)
 }
 
+// Takes every job of the threads but `free` of them, as with the pipelines of
+// others in the driver for as long as the test says, or gives them back
+// (free < 0). Only while none is asked for; what waits for every job
+// (renderer_pipelines_wait, all) would wait for these.
+pipeline_jobs_take :: proc(r: ^Renderer, free: int) {
+	t := r.pipeline_thread
+	sync.mutex_lock(&t.mutex)
+	defer sync.mutex_unlock(&t.mutex)
+	for &job, at in t.jobs {
+		switch {
+		case free >= 0 && at >= free && job.state == .Free:
+			job = {state = .Making}
+			sync.atomic_add(&t.busy, 1)
+		case free < 0 && job.state == .Making && job.owner == nil:
+			job = {}
+			sync.atomic_sub(&t.busy, 1)
+		}
+	}
+}
+
 // The catalog of TEST_GENERATION for a renderer without a device, which the
 // test destroys with it (program_catalog_destroy).
 fixture_catalog :: proc(t: ^testing.T, r: ^Renderer, loc := #caller_location) -> bool {

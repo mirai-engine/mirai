@@ -121,6 +121,32 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
     testing.expect(t,said,"its notes say what the frames waited for and went without, and where each is listed")
 }
 
+// profile.load with variants says how many frames were drawn without each
+// pipeline after one needed it: up to the frame it went in place, up to the
+// last frame drawn for one still asked for, and none for one the frames
+// waited for, one no frame needed, or one that will never be in place (the
+// device refused it, the shaders it was asked from went).
+@(test)
+profile_load_variants_count_the_frames_drawn_without_each_pipeline :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    at :: proc(ms:i64) -> time.Tick {return {_nsec=1_000_000_000+ms*1_000_000}}
+    Case :: struct {name:string,record:gpu.Pipeline_Record,missing:int,driver_ms,waited_ms:f32}
+    cases:=[]Case{
+        {"in place three frames after one needed it",{state=.Placed,asked=at(0),needed=at(10),needed_frame=14,started=at(10),ended=at(40),placed=at(50),placed_frame=17},3,30,0},
+        {"still in the driver: missing up to the last frame drawn",{state=.Making,asked=at(0),needed=at(10),needed_frame=14,started=at(10)},6,190,0},
+        {"asked of a thread that has not taken it",{state=.Asked,asked=at(0),needed=at(10),needed_frame=18},2,0,0},
+        {"asked ahead and needed by no frame yet",{state=.Asked,asker=.Ahead,asked=at(0)},0,0,0},
+        {"the frames waited for it",{state=.Placed,asked=at(0),needed=at(0),needed_frame=14,started=at(0),waited=at(0),ended=at(40),placed=at(40),placed_frame=14},0,40,40},
+        {"refused: it will not be in place, and counts no frame",{state=.Refused,asked=at(0),needed=at(10),needed_frame=14,started=at(10),ended=at(15)},0,5,0},
+        {"dropped with the shaders it was asked from",{state=.Dropped,asked=at(0),needed=at(10),needed_frame=14},0,0,0},
+    }
+    for &c in cases {
+        v:=profile_load_variant(&c.record,at(0),at(200),20)
+        testing.expectf(t,v.missing_frames==c.missing,"%s: %d frames without it, not %d",c.name,v.missing_frames,c.missing)
+        testing.expectf(t,v.driver_ms==c.driver_ms && v.waited_ms==c.waited_ms && v.state==c.record.state,"%s: driver %.0f ms, waited %.0f ms, %v",c.name,v.driver_ms,v.waited_ms,v.state)
+    }
+}
+
 @(test)
 capture_shares_worker_intervals_across_frames_without_nested_work_or_idle_gaps :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator

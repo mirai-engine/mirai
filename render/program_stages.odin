@@ -149,7 +149,8 @@ program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) 
 // of the engine the program was compiled for, of its points and of its
 // vertices. What a program was not compiled for is not asked for: a draw
 // that needs it says so (program_missing). only: of those programs alone.
-// False when builds has no memory.
+// False when builds has no memory: what is in builds is listed, and nothing
+// else (pipeline_unlisted).
 @(private)
 programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
 	info := rhi.device_info(r.device)
@@ -165,7 +166,10 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			entry^ = {target = item.target, program = program.id, code = code}
 			desc := item.desc
 			desc.fragment, desc.name = code, code.name
-			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {return false}
+			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {
+				entry^ = {}
+				return false
+			}
 		}
 		if program.id >= POINTS_PROGRAM_CAPACITY {continue}
 		// The stages of a frame that counts the cost come when one asks for them.
@@ -178,9 +182,9 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			name: [192]u8
 			code := program_shader(r, program_compute_name(name[:], stems[i], program.name, suffixes[i]))
 			if code == nil {continue}
-			table.asked[program.id], table.codes[program.id] = true, code
 			compute := rhi.Compute_Pipeline_Desc{shader = code, name = code.name}
 			if _, error := append(builds, Pipeline_Build{target = &table.pipelines[program.id], compute = compute, cost = pipeline_cost({}, compute)}); error != nil {return false}
+			table.asked[program.id], table.codes[program.id] = true, code
 		}
 	}
 	return true

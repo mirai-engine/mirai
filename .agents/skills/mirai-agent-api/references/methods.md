@@ -246,6 +246,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   included: `asker`, `feature`, `state`, `cache_hit`, `asked_ms`, `needed_ms`, `started_ms`,
   `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. Negative times
   belong to startup before the first scene opened. `used_ms` records the first command list bind.
+  `missing_frames` counts up to the frame it went in place, or to the last frame drawn while it
+  is still `Asked`, `Making` or `Made`; one `Refused` or `Dropped` counts none, and is not among
+  `late` nor in `missing_ms`.
   Section intervals can overlap the scene.
   `asked` includes `lost` records. A headless session waits where a window draws without.
   Compare `blocked_ms` there with `late` and `missing_ms` in a window.
