@@ -54,6 +54,7 @@ Run_History :: struct {
     counted:base.Counted, // the allocator of every keyframe: what they take
     failed:bool,     // a copy found no memory: the ring keeps what it has
     fingerprint:u64, // of the tables of the World as the frame it is at left them
+    reading:bool,    // replaying on a temporary World with its own table versions
     held:bool,       // paused since the last frame: an edit may have changed it
 }
 
@@ -391,11 +392,16 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
 history_load :: proc(s:^Session,r:^Run,key:^History_Slot) -> bool {
     h:=r.history
     w:=run_ref(s,r)
-    if !host.app_world_replace(s.app,r.world,key.world,key.marks) {return false}
-    for n in 0..<h.count {
-        if other:=history_at(h,n);other!=key {core.copy_marks_follow(w,key.marks,other.marks)}
+    if h.reading {
+        // Only a seek on the live World can use or advance its copy marks.
+        if !core.world_copy(s.info,r.world,key.world) {return false}
+    } else {
+        if !host.app_world_replace(s.app,r.world,key.world,key.marks) {return false}
+        for n in 0..<h.count {
+            if other:=history_at(h,n);other!=key {core.copy_marks_follow(w,key.marks,other.marks)}
+        }
+        core.copy_marks_follow(w,key.marks,key.marks)
     }
-    core.copy_marks_follow(w,key.marks,key.marks)
     if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {f.accumulator=key.accumulator}
     h.at=key.frame
     return true
@@ -415,54 +421,36 @@ history_replay :: proc(s:^Session,r:^Run,f:^History_Frame) -> bool {
     return true
 }
 
-// The World of a run and where its history was, kept while its past is
-// looked at on it and put back after.
+// A read starts from a keyframe in a registered World of its own. Replaying on
+// the live World's slot would also replace the resources plugins keep by World_Id.
 History_Saved :: struct {
     world:rawptr,
-    at:u64,
-    edited:bool, // an edit since the frame it is at that the next frame keeps
-    frame:core.Frame_Time,
+    at,fingerprint:u64,
     view_cut:bool,
 }
 
-// Copies the World of a run to look at its past and put it back after with
-// history_restore; false without memory, and then nothing changed.
+@(private)
 history_save :: proc(s:^Session,r:^Run) -> (saved:History_Saved,ok:bool) {
     h:=r.history
-    if h==nil {return}
-    allocator:=s.app.allocator
-    context.allocator=allocator
-    data,error:=mem.alloc(max(s.info.sizes[.World],1),max(s.info.aligns[.World],1),allocator)
-    if error!=nil || data==nil {return}
-    if !core.world_init(s.info,.World,data,allocator) || !core.world_copy(s.info,data,r.world) {
-        core.world_destroy(s.info,.World,data)
-        mem.free(data,allocator)
-        return
-    }
-    w:=run_ref(s,r)
-    saved={world=data,at=h.at,edited=history_fingerprint(w)!=h.fingerprint,view_cut=s.view_cut}
-    if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {saved.frame=f^}
-    // Replay on the copy. Keep the registered World address and its local storages in
-    // place, and save the original buffers including diagnostics omitted by world_copy.
-    core.world_swap(s.info,r.world,data)
+    if h==nil || h.reading {return}
+    data:=host.app_world_create(s.app)
+    if data==nil {return}
+    saved={world=r.world,at=h.at,fingerprint=h.fingerprint,view_cut=s.view_cut}
+    r.world=data
+    h.at,h.reading=0,true
     return saved,true
 }
 
-// Puts back the World history_save kept, without allocating.
+@(private)
 history_restore :: proc(s:^Session,r:^Run,saved:^History_Saved) {
     if saved.world==nil {return}
-    core.world_swap(s.info,r.world,saved.world)
-    core.world_destroy(s.info,.World,saved.world)
-    mem.free(saved.world,s.app.allocator)
-    w:=run_ref(s,r)
-    if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {f^=saved.frame}
+    data:=r.world
+    r.world=saved.world
     h:=r.history
-    h.at=saved.at
-    // The swap gave the tables new versions: what says an edit is still there is kept as it was.
-    h.fingerprint=history_fingerprint(w)
-    if saved.edited {h.fingerprint=~h.fingerprint}
+    h.at,h.fingerprint,h.reading=saved.at,saved.fingerprint,false
     s.view_cut=saved.view_cut
     saved.world=nil
+    host.app_world_free(s.app,data)
 }
 
 // What the history of a run spans: the oldest tick it can go to and the

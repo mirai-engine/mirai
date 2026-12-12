@@ -66,13 +66,19 @@ a_run_goes_to_any_frame_it_played_and_plays_on_from_there :: proc(t:^testing.T) 
         return ""
     }
     original:=&w.transforms.values[0]
+    id:=host.app_world_id(s.app,w)
+    count:=host.app_world_count(s.app)
     for failed in ([2]bool{false,true}) {
         saved,copied:=history_save(s,r)
         if !testing.expect(t,copied) {return}
-        testing.expect(t,r.world==rawptr(w) && &w.transforms.values[0]!=original)
+        reading:=host.app_world_id(s.app,r.world)
+        testing.expect(t,reading!={} && reading!=id && host.app_world_of(s.app,id)==rawptr(w),
+            "looking at history must not replace the running world's per-world resources")
+        testing.expect(t,&w.transforms.values[0]==original && w.time.tick==12)
         next:u64
         problem:=history_rows(s,r,1,12,1,2,visitor,rawptr(w) if failed else nil,&next)
         history_restore(s,r,&saved)
+        testing.expect(t,host.app_world_count(s.app)==count && host.app_world_of(s.app,reading)==nil)
         testing.expect(t,problem=="visitor failed" if failed else problem=="" && next==3)
         testing.expect(t,saved.world==nil && r.world==rawptr(w) && &w.transforms.values[0]==original)
         testing.expect(t,w.time.tick==12 && w.ticks.count==12 && history_x(f,r)==played[12])
