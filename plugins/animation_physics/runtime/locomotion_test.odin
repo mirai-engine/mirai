@@ -181,3 +181,40 @@ a_bodyless_walker_feeds_the_matching_from_its_motion :: proc(t:^testing.T) {
         core.table_settle(&b.tables.characters,&b.entities)
     }
 }
+
+// The mode owns the frame of the request. A passenger can stand, walk, swim with the
+// current and leave it while the probe still sees the deck under the feet.
+@(test)
+matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) {
+    deck:=mm.Vec3{30,2,-6}
+    current:=mm.Vec3{-4,0,1}
+    step:=mm.Vec3{0,0,-2}
+    b:Bridge
+    bridge_init(&b,{mode=locomotion.MODE_WALKING},deck,mm.QUAT_IDENTITY)
+    defer bridge_destroy(&b)
+    core.add(&b.tables.found,b.actor,{standing=true,ground_velocity=deck,fluid_velocity=current})
+    core.table_settle(&b.tables.found,&b.entities)
+    Case :: struct {mode:locomotion.Locomotion_Mode,standing,wet:bool,motion,relative:mm.Vec3}
+    for c in ([6]Case{
+        {locomotion.MODE_WALKING,true,false,deck,{}},
+        {locomotion.MODE_CROUCHING,true,false,deck+step,step},
+        {locomotion.MODE_WALKING,true,true,deck+step,step},
+        {locomotion.MODE_SWIMMING,false,true,current+step,step},
+        {locomotion.MODE_SWIMMING,false,false,step,step},
+        {locomotion.MODE_FALLING,false,false,deck,deck},
+    }) {
+        ground:=core.edit(&b.tables.found,b.actor)
+        ground.standing=c.standing
+        ground.fluid={.In_Fluid} if c.wet else {}
+        state:=core.edit(&b.tables.states,b.actor)
+        state.mode,state.desired=c.mode,step
+        core.edit(&b.tables.motions,b.actor).linear=c.motion
+        bridge_tick(&b)
+        if !testing.expect(t,len(b.requests.match_goals.items)==1 && len(b.requests.locomotion.items)==1) {return}
+        goal:=b.requests.match_goals.items[0]
+        testing.expect_value(t,goal.mode,u16(c.mode))
+        testing.expect_value(t,goal.desired,step)
+        testing.expect_value(t,goal.velocity,c.relative)
+        testing.expect_value(t,b.requests.locomotion.items[0].velocity,across_up(c.relative,mm.QUAT_IDENTITY))
+    }
+}
