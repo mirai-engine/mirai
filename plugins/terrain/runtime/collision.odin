@@ -154,7 +154,12 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
                 if wanted && !(.Near in ground.marks || ground.exact) {reading+=1}
             }
         }
-        if wanted {slot.asked=pass} else if !jobs.pending(&slot.counter) {ground_let_go(data,resident,slot)}
+        if wanted {
+            slot.asked=pass
+        } else if jobs.pending(&slot.counter) {
+            // A stale read still occupies a slot shared with Volume jobs.
+            reading+=1
+        } else {ground_let_go(data,resident,slot)}
     }
     // Every sample, in this call, of what the simulation stands on: as many at a time as there are slots.
     for member in members {

@@ -896,6 +896,25 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
             for ground in source.grounds[:chunks] {if ground.exact {exact+=1}}
             if !testing.expectf(t,exact==near+1+tick/GROUND_TURN,"%d threads, tick %d: %d chunks with every sample, %d near",threads,tick,exact,near) {break}
         }
+        if threads==0 {
+            // Hold stale reads over the tick between turns. They still own slots
+            // that a Volume may need before another call can collect them.
+            stale:=0
+            for slot in w.data.work {
+                if slot.kind!=.Ground {continue}
+                slot.version+=1
+                slot.counter.pending=1
+                stale+=1
+            }
+            pipeline_tick(&w,&resident,&app,settings,view,tick=u64(3*GROUND_TURN+1))
+            held:=0
+            for slot in w.data.work {
+                if slot.kind!=.Ground {continue}
+                slot.counter.pending=0
+                held+=1
+            }
+            testing.expectf(t,stale>0 && held<=1+GROUND_AHEAD,"%d stale reads, %d ground slots held",stale,held)
+        }
         for _ in 0..<256 {
             work_wait(&w.data,nil)
             pipeline_tick(&w,&resident,&app,settings,view)

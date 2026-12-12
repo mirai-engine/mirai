@@ -44,6 +44,7 @@ import phys "plugins:physics/runtime"
 // Jobs of Volumes that build ahead of the call that takes them, at a time:
 // the other slots kept for the ground stay for what a call waits for.
 VOLUME_AHEAD_JOBS :: GROUND_SLOTS/2
+#assert(VOLUME_AHEAD_JOBS+1+GROUND_AHEAD < GROUND_SLOTS) // A due job of either kind can start.
 
 @(private)
 Volume_Move_Kind :: enum u8 {
