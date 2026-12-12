@@ -650,7 +650,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     // from the scene the flight opens to the end of the flight.
     measure_env_set()
     bench_settings_isolate()
-    file,code:=session_open(root,copy,mode,true,180,nil,size)
+    file,code:=session_open(root,copy,mode,true,180,{"--native-resolution"},size)
     workspace.lock_release(&copy_lock)
     if code!=0 {
         session_copy_remove(copy,"bench flight")

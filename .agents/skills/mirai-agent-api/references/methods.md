@@ -274,7 +274,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
     hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang). Optional
-    `preset` applies to the copy and is checked against each capture. `flight.json` keeps resolved
+    The copy draws at Native in memory so Auto cannot shrink the requested view. The requested
+    `preset` is checked against each capture. `flight.json` keeps resolved
     poses, input segments, load data, capture conditions, notes, losses and GPU coverage.
     Frame times include memory sampling. The report shows world, private process and GPU MiB
     at the first and last frame ends, their change and each column's peak across all frames.
