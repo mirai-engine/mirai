@@ -204,10 +204,28 @@ what it perceives; `think` only reads and proposes, and the actions write.
 - A query whose center or one of whose tests measures from an entity that no longer exists finds
   no places (`Empty`), and that of one who was destroyed while waiting is not answered. Of
   several queries of an agent that wait, only the last is answered.
-- `places_run` (`fixed`, `react`, `server`) resolves in arrival order and is the sole writer of
-  `Place_Result`. An action that needs its places now runs its query itself with `place_pick`
-  (`Place_World`): the two share `Behavior_Settings.queries` per tick (`Places.spent`), and a pick
-  past them answers `Waiting`, to ask again at the next tick.
+- `places_run` (`fixed`, `react`, `server`, after `navigation_build`) resolves in arrival order
+  and is the sole writer of `Place_Result`. An action that needs its places now runs its query
+  itself with `place_pick` (`Place_World`): the two share `Behavior_Settings.queries` per tick
+  (`Places.spent`), and a pick past them answers `Waiting`, to ask again at the next tick.
+- **Meshes on demand** (`place_waits`, inferred, no setting): a query needs no `Nav_Agent`, and
+  the meshes it reads build only on [demand](navigation.md#meshes). With no lasting asker of
+  the space of its class (`Agents`, `Authored`, `Sources`, `Bakes`) the query asks:
+  `Places.want`, which `places_run` turns into one `nav.nav_want` a tick (`Asked`, every space,
+  taken by the next build) and `behavior.query` into `nav.builds_want` (`Tools`). An agent
+  already served asks for nothing. The query is `Waiting`, with nothing measured, while a tile
+  or zone it reads builds or waits for a build that comes; a `place_query` then goes behind
+  those that arrived after it, so each waiting one takes one of the tick's queries and holds
+  back none. With a lasting asker the meshes are kept current: only a tile never built under
+  the center or the origins of the `Path` tests is waited for (a late agent, as its path
+  waits), a tile built before is read while it builds again, as agents walk it, and candidates
+  on tiles still to come are off the mesh as before. With none, what is marked may have waited
+  for long (a second query after the 600 ticks of `NAV_WANT_TICKS` and a change): every tile
+  read, also under the candidates (for `Mesh`, within `outer`, at most `PLACE_MESH_TILES` each
+  way), is read once built again, so `Empty` means no place: off the mesh, vetoed or no path.
+  Tiles that wait for their collision to load hold no query, nor do, in a run with a navmesh
+  reach, those past it: there a query waits only while builds run. Without
+  `navigation.ready` (no physics) candidates stay unfiltered as before.
 
 ## Game steps
 
@@ -249,7 +267,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
   replayed without changing the run).
 - Why, on request and never recorded: `behavior.perception` with `subject` says why it sees that
   one or not at this tick (`sight_why`, over the same `sight_reach` its turns use: range, cone or
-  `aware`, team, the entity a ray hits first, no rays); `behavior.query` with `explain` gives every
+  `aware`, team, the entity a ray hits first, no rays); `behavior.query` answers `Waiting` with a
+  `note` while the meshes it reads build (call again), and with `explain` gives every
   candidate with each test's input and response, its fate and the vetoing test, the first that
   scored 0 (`place_run` fills a `Place_Explain` only when given one). What was decided at an
   earlier tick is asked after `play.seek`.
@@ -274,7 +293,10 @@ what it perceives; `think` only reads and proposes, and the actions write.
   the grid whom they would
   among every perceivable, why a subject is seen or not (`sight_why_names_what_hides_a_subject`), a
   tick with nothing to do that goes through no row, places by budget, from the navmesh, from
-  entities, from memory and from offers, rays only where they change the answer, the explanation of
+  entities, from memory and from offers, queries that ask for their meshes and wait for them
+  (`places_meshes_test.odin`: collision only, one that waits holding back no other, no way, a
+  second query after the lapse and a change, a served agent that asks nothing, a reach), rays
+  only where they change the answer, the explanation of
   each candidate (`a_query_explains_each_candidate_and_the_test_that_vetoed_it`), a place target
   that is destroyed, the offers by team, ability, capacity, uses and cooldown, the way in and the
   facing of `offer_act` and the claim of a higher priority before use, and the opt-in influence,

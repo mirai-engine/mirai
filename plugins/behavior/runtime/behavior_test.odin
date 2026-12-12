@@ -1101,20 +1101,20 @@ places_are_answered_in_order_within_the_budget :: proc(t:^testing.T) {
     q.querier=b
     place_query(&world.requests,q)
     problems:core.Problems
-    places_run(&world.requests,&world.results,test_place_world(&world,&places,1),{},&problems)
+    places_run(&world.requests,&world.results,test_place_world(&world,&places,1),{},nil,&problems)
     test_world_settle(&world)
     first,_:=core.get(&world.results,a)
     second,_:=core.get(&world.results,b)
     testing.expect(t,first.status==.Found && first.request==1 && first.count==3 && first.points[0]=={3,0,0} && first.scores[0]>=first.scores[1])
     testing.expect(t,second.status==.Waiting && second.request==2)
-    places_run(&world.requests,&world.results,test_place_world(&world,&places,2),{},&problems)
+    places_run(&world.requests,&world.results,test_place_world(&world,&places,2),{},nil,&problems)
     second,_=core.get(&world.results,b)
     testing.expect(t,second.status==.Found && linalg.distance(second.points[0],mm.Vec3{6,0,0})<1e-4)
     // Of two queries of one querier, the last one is answered and the first does not take its place.
     q.querier=a
     place_query(&world.requests,q)
     place_query(&world.requests,q)
-    places_run(&world.requests,&world.results,test_place_world(&world,&places,3),{},&problems)
+    places_run(&world.requests,&world.results,test_place_world(&world,&places,3),{},nil,&problems)
     first,_=core.get(&world.results,a)
     testing.expect(t,first.status==.Found && first.request==4)
 }
@@ -1145,9 +1145,9 @@ an_action_picks_places_now_within_the_queries_of_the_tick :: proc(t:^testing.T) 
     testing.expect_value(t,place_pick(&act,test_place_world(&world,&places,1),q).status,Place_Status.Waiting)
     q.querier=e
     place_query(&world.requests,q)
-    places_run(&world.requests,&world.results,test_place_world(&world,&places,1),{},&problems)
+    places_run(&world.requests,&world.results,test_place_world(&world,&places,1),{},nil,&problems)
     testing.expect_value(t,len(places.waiting),1)
-    places_run(&world.requests,&world.results,test_place_world(&world,&places,2),{},&problems)
+    places_run(&world.requests,&world.results,test_place_world(&world,&places,2),{},nil,&problems)
     test_world_settle(&world)
     answered,ready:=place_result(&world.results,e,1)
     testing.expect(t,ready && answered.points[0]==picked.points[0] && len(places.waiting)==0)
@@ -1202,7 +1202,7 @@ places_of_a_target_that_is_destroyed_are_none :: proc(t:^testing.T) {
     orphan:=Place_Query{querier=gone,center=.Querier,layout=.Grid,outer=2,spacing=1,keep=1}
     run :: proc(f:^Places_Test) {
         f.tick+=1
-        places_run(&f.requests,&f.results,test_place_world(&f.w,&f.places,f.tick),core.ref(&f.claims),&f.problems)
+        places_run(&f.requests,&f.results,test_place_world(&f.w,&f.places,f.tick),core.ref(&f.claims),nil,&f.problems)
         test_world_settle(&f.w)
     }
     place_query(&f.requests,around)
@@ -1324,7 +1324,7 @@ places_come_from_the_mesh_joined_to_the_center_from_entities_and_from_offers :: 
         if !smart_index_update(&index,core.read(&f.objects)) {return {}}
         place_query(&f.requests,q)
         f.tick+=1
-        places_run(&f.requests,&f.results,test_place_world(&f.w,&f.places,f.tick,&index),core.ref(&f.claims),&f.problems)
+        places_run(&f.requests,&f.results,test_place_world(&f.w,&f.places,f.tick,&index),core.ref(&f.claims),nil,&f.problems)
         test_world_settle(&f.w)
         result,_:=core.get(&f.results,q.querier)
         return result
@@ -1872,7 +1872,7 @@ a_tick_with_nothing_to_do_goes_through_no_row :: proc(t:^testing.T) {
 
     // No request and none waiting: no table is looked at, the results least of all.
     places:Places
-    places_run(&f.requests,nil,{places=&places},{},nil)
+    places_run(&f.requests,nil,{places=&places},{},nil,nil)
 
     // The objects get their state when they come; a tick after, with the tables as they were, none is gone through.
     box:=placed(&f,{})
@@ -2088,7 +2088,7 @@ a_step_can_perceive_take_a_token_query_places_and_patrol_without_a_mind :: proc(
     request:=f.requests.last
     _,ready:=place_result(&f.results,scout,request)
     testing.expect(t,!ready && request!=0)
-    places_run(&f.requests,&f.results,test_place_world(&f.behavior,&places,time.tick),{},&f.problems)
+    places_run(&f.requests,&f.results,test_place_world(&f.behavior,&places,time.tick),{},nil,&f.problems)
     test_world_settle(&f)
     answer,found:=place_result(&f.results,scout,request)
     testing.expect(t,found && answer.status==.Found && answer.count>0)

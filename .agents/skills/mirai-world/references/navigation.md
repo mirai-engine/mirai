@@ -29,7 +29,8 @@ depends on `physics`). Core algorithms live in
     tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
     which a scene is made for agents that come later (a horde it spawns). `Sources`: any
     `Nav_Source`, which says so where nothing else does. `Bakes`: any `Navigation_Bake`. `Asked`:
-    the game, with `nav_want` or `nav_rebuild`. `Tools`: `builds_want`, called by the view
+    the game, with `nav_want` or `nav_rebuild`, and the [place queries](behavior.md#places) of a
+    class none of the former asks for. `Tools`: `builds_want`, called by the view
     modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
     `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
     build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
