@@ -229,11 +229,12 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
     testing.expect_value(t,run.memory.origin,run.frames[1].memory)
     testing.expect_value(t,run.memory.from_origin,Bench_Memory{-39,-60,-480})
     testing.expect(t,strings.contains(flight_markdown(run),"| Return vs settled origin | -39.00 | -60.00 | -480.00 |"))
-    for i in 0..<7 {
+    for i in 0..<8 {
         run.segments[1].status.textures.pending=i==6?1:0
         run.segments[1].status.pending.assets=i==0?1:0
         run.segments[3].status.pending.pipelines=i==1?1:0
         run.chunks[1].problem=i==2?"Stand_Ins":""
+        run.chunks[3].problem=i==7?"Stand_Ins":""
         run.route[1].turn=i==3?[2]f64{1,0}:{}
         run.chunks[1].run=i==4?away:home
         run.segments[1].settle=i==5?90:0

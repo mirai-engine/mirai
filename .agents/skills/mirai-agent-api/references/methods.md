@@ -291,9 +291,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     process and GPU MiB at the first and last frame ends, their change and each column's peak across
     all frames. Finish with a still segment at the opening view. `memory.returned` requires a
     completed route and a matching first drawn camera in the last chunk after a different view was
-    observed. The last still segment before moving supplies `memory.origin_frame` when its last
-    capture is clean and the segment ends with no pending work, including texture levels. A quiet
-    return reports the change since that frame separately from initial loading. Without that pair
+    observed. The last still segment before moving supplies `memory.origin_frame`. Both that segment
+    and the return must end with a clean capture and no pending work, including texture levels.
+    The report then separates the change since that frame from initial loading. Without that pair
     the index is -1. Use `--timings-only` to repeat the same route without sampling memory. Keep
     those timings separate from flights that sampled memory. A rejected chunk makes the flight
     diagnostic only. Check the loss codes in `flight.md` and the details per chunk in `flight.json`.

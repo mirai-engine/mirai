@@ -704,6 +704,7 @@ flight_origin :: proc(run:^Flight_Run,origin:string) -> int {
                s.status.renderer_problem=="" && (s.settle==0 || s.settled>=0)
     }
     if len(run.segments)!=len(run.route) || len(run.segments)<2 || !quiet(run.segments[len(run.segments)-1]) {return -1}
+    if len(run.chunks)==0 || run.chunks[len(run.chunks)-1].problem!="" {return -1}
     last,chunk,first:=-1,0,0
     for s,i in run.segments {
         leg:=run.route[i]
