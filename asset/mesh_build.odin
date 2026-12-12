@@ -679,9 +679,9 @@ mesh_morphs_follow :: proc(g:^Mesh_Geometry,source:Mesh_Source,origins:[]u32,all
 
 // Whether level 0 is closed: welded by place, every edge of a triangle is
 // the edge of one other, which runs it the other way.
-@(private="file")
+@(private)
 mesh_closed :: proc(g:Mesh_Geometry) -> (closed,ok:bool) {
-    if len(g.levels)==0 {return false,true}
+    if len(g.levels)==0 || g.levels[0].cluster_count==0 {return false,true}
     range:=g.levels[0]
     clusters:=g.clusters[range.first_cluster:][:range.cluster_count]
     // On a closed surface each directed edge cancels its reverse in the

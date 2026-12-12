@@ -86,6 +86,8 @@ mesh_build_refuses_what_is_not_a_number :: proc(t:^testing.T) {
 // spans 65280 grid steps and its faces have different local origins.
 @(test)
 mesh_closed_pairs_quantized_edges_across_clusters :: proc(t:^testing.T) {
+    closed,ok:=mesh_closed({levels=[]Mesh_Level{{}}})
+    testing.expect(t,ok && !closed)
     points:=[][3]f32{{0,0,0},{255,0,0},{1,255,0},{1,1,255},{0,0,1},{255,0,1},{1,255,1}}
     Case :: struct {faces:[]u32,closed:bool}
     cases:=[]Case{
