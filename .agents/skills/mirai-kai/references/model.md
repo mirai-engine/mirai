@@ -184,6 +184,12 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   `Workspace.left` ([removed for good](org.md#removed-for-good)).
 - What a workspace leaves out of its snapshots is [what is not versioned](#what-is-not-versioned):
   rules in code and the project's list, asked of each entry in one place (`folder_scan`).
+- `tree_export` writes a private, empty directory with no workspace state. A caller may
+  record an in-memory `Tree_Export`, seal it before exposing the build and lend it to the next
+  export while the first root stays alive. Settled regular files of at least 64 KiB with
+  matching path, object, size, time and inode can share blocks on APFS or Linux volumes with
+  reflinks. Executables, changed files and unsupported volumes read from the store. Remove
+  the directory and call `export_free` once all readers finish.
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
   workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
   editor may hold: it reads that workspace's state without its lock, starts a new change on the

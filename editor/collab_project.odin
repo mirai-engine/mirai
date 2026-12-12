@@ -76,6 +76,7 @@ Collab_Step :: enum u8 {
 Collab_Link :: struct {
     s:^store.Store,
     prepare:^Live_Open,
+    previous:^Live_Open, // borrowed until this job joins, before the window releases the old project
     engine,runs:string,
     org:vcs.Org_Id,
     repo:vcs.Repo_Id,

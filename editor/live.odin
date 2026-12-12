@@ -15,6 +15,7 @@ Live_Change :: struct {path:string,before:store.Hash,data:[]u8}
 // Owned by the window across project lifetimes. Nothing points into the old App.
 Live_Open :: struct {
     root:string,
+    files:vcs.Tree_Export,
     lock:workspace.Lock,
     link:remote.Link,
     host:vcs.Key,
@@ -31,6 +32,7 @@ live_guest :: proc(s:^Session) -> bool {return s.live!=nil}
 live_dispose :: proc(l:^Live_Open) {
     if l==nil {return}
     context.allocator=runtime.heap_allocator()
+    vcs.export_free(&l.files)
     if l.root!="" {live_checkout_release(l.root,&l.lock)}
     free(l)
 }
@@ -53,6 +55,7 @@ live_prepare :: proc(s:^Session,link:remote.Link,who,name:string,at:wire.Address
     job,err:=new(Collab_Link)
     if err!=nil {live_dispose(l);return .Working}
     job.s,job.org,job.repo,job.prepare=&s.store,link.org,link.repo,l
+    job.previous=s.live
     job.engine,job.runs=s.engine_root,engine_folder_here(s)
     job.who_length=copy(job.who[:],who)
     if !collab_link_start(job) {
@@ -111,7 +114,7 @@ live_opened :: proc(s:^Session) {
 @(private)
 live_download :: proc(job:^Collab_Link,se:^remote.Session) {
     l:=job.prepare
-    root,why:=live_checkout(se,job.s,job.org,job.repo,l.revision,job.engine,job.runs,&job.stop,&l.lock)
+    root,why:=live_checkout(se,job)
     l.root=root
     if why!="" {
         collab_link_say(job,.Failed,why)

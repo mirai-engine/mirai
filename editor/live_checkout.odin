@@ -76,11 +76,19 @@ live_checkout_release :: proc(root:string,lock:^workspace.Lock) {
 }
 
 @(private)
-live_checkout :: proc(
-    se:^remote.Session,s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,revision:vcs.Revision,
-    engine,runs:string,stop:^bool,lock:^workspace.Lock,
-) -> (root:string,why:string) {
-    if e:=remote.pull_graph(se,s,org,repo,revision,nil);e!=.None {
+live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:string) {
+    l:=job.prepare
+    s,org,repo,revision:=job.s,job.org,job.repo,l.revision
+    stop,lock:=&job.stop,&l.lock
+    previous:^vcs.Tree_Export
+    held:[1]vcs.Revision
+    have:[]vcs.Revision
+    if job.previous!=nil {
+        previous=&job.previous.files
+        held[0]=job.previous.revision
+        have=held[:]
+    }
+    if e:=remote.pull_graph(se,s,org,repo,revision,have);e!=.None {
         return "",fmt.aprintf("Cannot fetch the host's revision: %s",remote.session_why(se,e))
     }
     change,read:=vcs.change_get(s,revision,context.temp_allocator)
@@ -96,10 +104,11 @@ live_checkout :: proc(
     if dir=="" {return "",strings.clone("Cannot create a private folder for the guest project")}
     defer if root=="" {live_checkout_release(dir,lock)}
     gone:=remote.obliterated(s,org,repo)
-    if err:=vcs.tree_export(s,change.tree,dir,gone,stop);err!=.None {
+    if err:=vcs.tree_export(s,change.tree,dir,gone,stop,previous,&l.files);err!=.None {
         return "",fmt.aprintf("Cannot export the host's revision: %s",vcs.error_text(err))
     }
-    if problem:=live_checkout_build(dir,engine,runs,s.root,stop);problem!="" {return "",problem}
+    if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop);problem!="" {return "",problem}
+    vcs.export_seal(&l.files)
     return dir,""
 }
 

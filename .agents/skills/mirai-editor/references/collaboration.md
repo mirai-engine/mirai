@@ -111,6 +111,9 @@ between the members of the project's Kai org).
   Build succeeds. A failed compilation leaves the published revision unchanged. When the host
   loads changed code, it publishes the new revision and asks guests to reconnect. Their new
   editors fetch the project and receive a fresh snapshot. The previous undo history is lost.
+  During a rebuild the guest tells Kai which revision it already holds. Its active directory
+  stays open while Kai [exports](../../mirai-kai/references/model.md#workspaces) the new
+  revision. The guest releases the previous directory after unloading its libraries.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
 

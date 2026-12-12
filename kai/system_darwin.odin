@@ -21,7 +21,7 @@ flock_exclusive :: proc(fd:uintptr) -> bool {
 
 // Copies the file at from to to, which must not exist, sharing its blocks
 // (APFS clonefile): Unsupported where the volume cannot.
-file_clone :: proc(from,to:string) -> Error {
+file_clone :: proc(from,to:string,executable:bool) -> Error {
     a,e1:=strings.clone_to_cstring(from,context.temp_allocator)
     b,e2:=strings.clone_to_cstring(to,context.temp_allocator)
     if e1!=nil || e2!=nil {return .Out_Of_Memory}
