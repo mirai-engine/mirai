@@ -601,15 +601,17 @@ batch_stage :: proc(renderer:^Renderer,world:core.World_Id,desc:Batch_Desc,insta
     return gpu.batch_stage(renderer,world_key(world),desc,instances,colors,custom)
 }
 
-// Check every block before publishing any, in one update between frames.
-// Cancel the replacement with batch_remove if any block failed.
-batch_status :: proc(renderer:^Renderer,handle:Batch_Handle) -> Batch_Status {
+// A block can be ready in the update that staged it. Check every block
+// before publishing any, in one update between frames. Give both calls
+// initial only when there is no previous version to keep if a native build
+// fails. Cancel the replacement with batch_remove if any block failed.
+batch_status :: proc(renderer:^Renderer,handle:Batch_Handle,initial:=false) -> Batch_Status {
     if renderer==nil {return .Failed}
-    return gpu.batch_status(renderer,handle)
+    return gpu.batch_status(renderer,handle,initial)
 }
 
-batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle) {
-    if renderer!=nil {gpu.batch_publish(renderer,handle)}
+batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle,initial:=false) {
+    if renderer!=nil {gpu.batch_publish(renderer,handle,initial)}
 }
 
 // Gives a batch of the world `world` whose instances the GPU writes in each

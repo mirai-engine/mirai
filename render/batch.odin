@@ -179,7 +179,6 @@ Batch_Record :: struct {
 	generation:             u32,
 	used:                   bool,
 	staged:                 bool,
-	upload:                 u64, // geometry commit required before publication
 	gone:                   bool, // its mesh was removed: nothing is drawn until the next batch_set
 	world:                  u64,
 	desc:                   Batch_Desc,
@@ -221,7 +220,6 @@ Batch_Record :: struct {
 // another world is shown or the origin, materials or meshes change.
 Batch_State :: struct {
 	records:         [dynamic]Batch_Record,
-	commits:         u64,
 	free:            [dynamic]u32,
 	queue:           [dynamic]u32,               // records that came, went or changed since the tables were built
 	drawn:           [dynamic]u32,               // the record of each batch drawn
@@ -477,11 +475,7 @@ batch_tree_build :: proc(r: ^Renderer, record: ^Batch_Record) {
 	append(&s.blas_nodes, ..nodes[:])
 	record.tree_nodes = u32(len(nodes))
 	record.tree = pool_store(&s.blas_nodes, &s.pool_free[.Node], &s.pool_dirty[.Node], node_first)
-	if record.staged {
-		record.upload = s.batch.commits + (1 if r.device != nil else 0)
-	} else {
-		s.geometry_dirty = true
-	}
+	if !record.staged {s.geometry_dirty = true}
 }
 
 // The trees of the batches rays meet, once rays are traced by software.
@@ -552,9 +546,10 @@ batch_stage :: proc(r: ^Renderer, world: u64, desc: Batch_Desc, instances: []Bat
 
 Batch_Status :: enum u8 {Pending, Ready, Failed}
 
-// A refused mandatory cut can wait indefinitely for other geometry to leave.
-// Let the owner discard the replacement and keep the previous version instead.
-batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
+// Like batch_set, the block's dirty ranges go before the draw in the same
+// command list. Only the first version can use a mesh whose mandatory BLAS
+// that list will build. A replacement keeps the old version until it exists.
+batch_status :: proc(r: ^Renderer, handle: Batch_Handle, initial := false) -> Batch_Status {
 	s := &r.scene
 	index, ok := batch_index(s, handle)
 	if !ok {return .Failed}
@@ -568,10 +563,13 @@ batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
 	if r.device != nil {
 		if failure, _ := rhi.device_failure(r.device); failure != .None {return .Failed}
 		mesh := &s.meshes[record.desc.mesh]
-		if r.hardware_rt && mesh.blas_retry > s.released &&
-		   !ray_cut_traceable(mesh^, ray_cut_always(mesh^), true) {return .Failed}
+		cut := ray_cut_always(mesh^)
+		if r.hardware_rt && !ray_cut_traceable(mesh^, cut, true) {
+			if mesh.blas_retry > s.released {return .Failed}
+			if !initial || !native_cut_available(mesh, cut) {return .Pending}
+		}
 	}
-	if record.upload > s.batch.commits || mesh_uploading(r, record.desc.mesh) {return .Pending}
+	if mesh_uploading(r, record.desc.mesh) {return .Pending}
 	if r.device != nil && r.hardware_rt && batch_classes(record.desc.flags, false) != 0 &&
 	   len(s.instances) + s.batch.hw_count + s.batch.reserved_rays > int(s.tlas_capacity) {
 		return .Failed
@@ -579,8 +577,8 @@ batch_status :: proc(r: ^Renderer, handle: Batch_Handle) -> Batch_Status {
 	return .Ready
 }
 
-batch_publish :: proc(r: ^Renderer, handle: Batch_Handle) {
-	if batch_status(r, handle) != .Ready {return}
+batch_publish :: proc(r: ^Renderer, handle: Batch_Handle, initial := false) {
+	if batch_status(r, handle, initial) != .Ready {return}
 	index, _ := batch_index(&r.scene, handle)
 	b := &r.scene.batch
 	record := &b.records[index]
@@ -691,7 +689,6 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 	if !r.hardware_rt {batch_tree_build(r, record)}
 	result := Batch_Handle(u64(record.generation) << 32 | u64(index + 1))
 	if staged {
-		record.upload = b.commits + (1 if r.device != nil else 0)
 		if !batch_prepare(r, record) {
 			batch_remove(r, result)
 			return 0, "batch_stage: no room for the tree, materials or groups of the batch"
