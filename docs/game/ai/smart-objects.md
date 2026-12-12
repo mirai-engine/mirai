@@ -73,8 +73,8 @@ vault :: proc(a:^ai.Act(Act)) -> ai.Status {
 ## Choosing a place (cover, flank)
 
 Bind `behavior.Place_World` to run `place_pick` in an action. It returns `Waiting` when the
-tick's `Behavior_Settings.queries` are spent. Ask again next tick. A fixed step submits
-`place_query` through `^behavior.Place_Requests` and reads the answer from
+tick's `Behavior_Settings.queries` are spent or its navmesh still builds. Ask again next tick.
+A fixed step submits `place_query` through `^behavior.Place_Requests` and reads the answer from
 `^core.Table(behavior.Place_Result,.Read)`. Try layouts and tests with `behavior.query`.
 `Remembered` uses last known positions of enemies of the chosen teams and anonymous noises.
 `arc` limits `Rings` to a span in radians around the center's facing direction.

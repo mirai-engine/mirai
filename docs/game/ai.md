@@ -75,6 +75,6 @@ The agent's navigation class is chosen from its capsule; with none that fits, th
 - `think` only reads and proposes; state changes go in the actions.
 - `behavior.PERCEIVER_DEFAULT` notices every team, its own included; set `notices`.
 - Agents that appear while playing: [at spawn points](core/prefabs.md#at-spawn-points).
-- The navmesh builds while agents, a `Nav_*` component or a bake ask for it: an early `Nav_Path`
-  is `Waiting`. `Failed`: `engine.diagnostics` (`navigation.off_mesh`: start on walkable ground).
+- The navmesh builds while agents, a `Nav_*` component, a bake or a place query ask for it: an
+  early path or query is `Waiting`. `Failed`: `engine.diagnostics` (`navigation.off_mesh`).
 - Why an agent chose in Play: `behavior.inspect`/`history`, `behavior.perception`, `nav.agent`.

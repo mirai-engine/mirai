@@ -152,7 +152,8 @@ Influence_Result :: struct {
 }
 
 Query_Result :: struct {
-    status:string,
+    status:string `mirai:"label=Found, Empty or Waiting: the navigation meshes it reads are still to come, and it was not run"`,
+    note:string `mirai:"optional,label=What a Waiting query waits for"`,
     places:[]Place_Result,
     evals:int `mirai:"label=The rays and path searches it took"`,
     candidates:[]Candidate_Result `mirai:"optional,label=With explain: every candidate laid out"`,
@@ -188,7 +189,7 @@ register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{name="behavior.perception",summary="What a Perceiver remembers: each subject it saw or heard, where, by which senses this tick, how sure it still is, and the seconds since it first and last perceived it. With subject, also why it sees that one or not now: out of range, out of its cone or within aware, a team it does not notice, or the entity that hides it.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Perception_Result),run=perception})
     editor.api_method_register(s,{name="behavior.offers",summary="The offers of a Smart_Object: each use, where its user stands, who may take it, how many at once, how many times and how often, how many times it was used, when it is offered again and who holds it now.",params=type_info_of(Entity_Params),flags={.Read_Only},result=type_info_of(Offers_Result),run=offers})
     editor.api_method_register(s,{name="behavior.influence",summary="The influence maps at a point of the shown world: the influence of each team there (threat or allies, as an agent reads it) and how covered the point is from 'from'.",params=type_info_of(Influence_Params),flags={.Read_Only},result=type_info_of(Influence_Result),run=influence})
-    editor.api_method_register(s,{name="behavior.query",summary="Runs a query of places now, for an agent of the shown world: candidates on rings, a grid or the points of its navigation mesh joined to it (around it, another entity or a point), entities (those given, the Perceivables of some teams, or where it last perceived them) or the offers of a use of smart objects, kept on its navigation mesh and scored by what is asked (nearer, hidden from, seen by or covered from 'from', reachable, low threat, many allies); returns the best with their scores, and with explain every candidate with each test's input and response and the test that vetoed it. What a game asks with behavior.place_query.",params=type_info_of(Query_Params),defaults=&query_defaults,flags={.Read_Only},result=type_info_of(Query_Result),run=query})
+    editor.api_method_register(s,{name="behavior.query",summary="Runs a query of places now, for an agent of the shown world: candidates on rings, a grid or the points of its navigation mesh joined to it (around it, another entity or a point), entities (those given, the Perceivables of some teams, or where it last perceived them) or the offers of a use of smart objects, kept on its navigation mesh and scored by what is asked (nearer, hidden from, seen by or covered from 'from', reachable, low threat, many allies); returns the best with their scores, or Waiting while the navigation meshes it reads build (it asks for them: call again), and with explain every candidate with each test's input and response and the test that vetoed it. What a game asks with behavior.place_query.",params=type_info_of(Query_Params),defaults=&query_defaults,flags={.Read_Only},result=type_info_of(Query_Result),run=query})
 }
 
 // The Minds of the application: a storage of Shared, which the world reflection does not give.
@@ -531,7 +532,11 @@ query :: proc(s:^editor.Session,call:^api.Call) {
     if p.explain {
         if explain=new(behavior.Place_Explain,call.allocator);explain==nil {api.call_fail(call,api.SERVER_ERROR,"no memory to explain the query: ask without explain or free memory");return}
     }
-    evals,memory:=behavior.place_run(&places,q,&result,worlds,perceivers if perceivers!=nil else &empty_perceivers,perceptions if perceptions!=nil else &empty_perceptions,perceivables if perceivables!=nil else &empty_perceivables,paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,influence_of(s,world),explain)
+    builds:^nav.Navigation_Builds
+    if s.app!=nil && world.data!=nil {builds=host.app_world_storage(s.app,world.data,nav.Navigation_Builds)}
+    evals,memory:=behavior.place_run(&places,q,&result,worlds,perceivers if perceivers!=nil else &empty_perceivers,perceptions if perceptions!=nil else &empty_perceptions,perceivables if perceivables!=nil else &empty_perceivables,paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,influence_of(s,world),explain,core.ref(builds))
+    // Nothing that lasts asks for the meshes it read: as a tool that reads them, it does.
+    if places.want {nav.builds_want(builds)}
     if !memory {api.call_fail(call,api.SERVER_ERROR,"no memory for the path search of the query: free memory and ask again");return}
     found:=make([]Place_Result,int(result.count),call.allocator)
     for &place,i in found {
@@ -540,6 +545,10 @@ query :: proc(s:^editor.Session,call:^api.Call) {
     }
     r:=api.call_result(call,Query_Result)
     r^={status=fmt.tprintf("%v",result.status),places=found,evals=evals}
+    if result.status==.Waiting {
+        r.note="the navigation meshes of the querier's class are still to come where the query reads them: call again, or first wait for nav.status to show none of its tiles waiting or building"
+        return
+    }
     if explain==nil {return}
     tests:=q.tests[:q.test_count]
     r.candidates=make([]Candidate_Result,explain.count,call.allocator)
