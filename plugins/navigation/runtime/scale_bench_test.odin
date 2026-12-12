@@ -62,6 +62,7 @@ Scale_Case :: struct {
 Scale_Agent :: struct {
     entity:core.Entity,
     asked:int,      // tick of its request without a path yet; -1: none
+    goal:[3]f32,    // where a follower expects its next path to end
     streak:int,     // ticks it has waited in a row
 }
 
@@ -73,6 +74,9 @@ Scale_Result :: struct {
     worst_zones:[5]i64,                  // ns of each in that tick
     zone_allocations:[5]u64,
     delays:[dynamic]int,                 // ticks from each request to its path
+    superseded:int,     // still pending when the next request replaces it
+    retarget_delay:int,
+    retarget_zones:[5]i64,
     unserved:int,                        // requests without a path at the end
     longest_wait:int,                    // ticks an agent waited in a row, at most
     queue_peak,queue_end:int,            // agents in the queue of the searches
@@ -196,8 +200,9 @@ scale_ask :: proc(f:^Nav_Test,c:Scale_Case,agents:[]Scale_Agent,targets:[]core.E
         case .Follow:
             // The target moved: its followers are asked nothing more, and plan again by themselves.
             if round==0 {nav_follow(&f.nav_requests,agent.entity,targets[cluster],1)}
+            agent.goal=scale_corner(cluster+2+round)
         }
-        if c.ask!=.Follow || round==0 {agent.asked,agent.streak=tick,0}
+        agent.asked,agent.streak=tick,0
     }
 }
 
@@ -328,10 +333,12 @@ scale_run :: proc(t:^testing.T,c:Scale_Case,r:^Scale_Result) -> bool {
             changed=tick
         }
         if tick==SCALE_RETARGET {
+            r.superseded+=r.unserved
             scale_ask(f,c,agents,targets[:],&state,1,tick)
             changed=tick
         }
         if c.reload>0 && tick==c.reload {
+            r.superseded+=r.unserved
             scale_reload(t,f,agents,r)
             // The game asks again what it had asked: the goals are not saved.
             again:=SCALE_SEED+u64(tick)
@@ -360,6 +367,7 @@ scale_run :: proc(t:^testing.T,c:Scale_Case,r:^Scale_Result) -> bool {
             if at>=0 {r.zones[at]+=zone.duration;r.zone_allocations[at]+=zone.allocations;tick_zones[at]+=zone.duration}
         }
         if spent:=r.agents_ns[len(r.agents_ns)-1];spent>r.worst_ns {r.worst_ns,r.worst_zones=spent,tick_zones}
+        if tick==SCALE_RETARGET {r.retarget_zones=tick_zones}
         waiting,asked:=0,0
         for &agent in agents {
             p,_:=core.get(&f.paths,agent.entity)
@@ -369,7 +377,8 @@ scale_run :: proc(t:^testing.T,c:Scale_Case,r:^Scale_Result) -> bool {
                 r.longest_wait=max(r.longest_wait,agent.streak)
             } else {
                 agent.streak=0
-                if agent.asked>=0 {
+                if agent.asked>=0 && (c.ask!=.Follow || p.goal==agent.goal) {
+                    if agent.asked==SCALE_RETARGET {r.retarget_delay=max(r.retarget_delay,tick-agent.asked)}
                     append(&r.delays,tick-agent.asked)
                     agent.asked=-1
                 }
@@ -452,6 +461,8 @@ scale_report :: proc(c:Scale_Case,r:^Scale_Result) {
         c.name,scale_ms(r.worst_ns),scale_ms(r.worst_zones[0]),scale_ms(r.worst_zones[1]),scale_ms(r.worst_zones[2]),scale_ms(r.worst_zones[3]),scale_ms(r.worst_zones[4]))
     log.infof("F4|%s|delay_ticks requests=%d mean=%.1f p95=%d max=%d (%.0f ms)|unserved=%d|longest_wait=%d|queue peak=%d end=%d|waiting peak=%d end=%d",
         c.name,len(r.delays),scale_mean(r.delays[:]),scale_share(r.delays[:],0.95),scale_share(r.delays[:],1),f64(scale_share(r.delays[:],1))*1000/60,r.unserved,r.longest_wait,r.queue_peak,r.queue_end,r.waiting_peak,r.waiting_end)
+    log.infof("F4|%s|retarget max_ticks=%d corridors_ms=%.3f search_ms=%.3f superseded=%d",
+        c.name,r.retarget_delay,scale_ms(r.retarget_zones[0]),scale_ms(r.retarget_zones[1]),r.superseded)
     log.infof("F4|%s|end arrived=%d moving=%d failed=%d|failed_events=%d blocked=%d replans=%d|tiles_built=%d",
         c.name,r.arrived,r.moving,r.failed,r.failed_events,r.blocked,r.replans,r.tiles_built)
     log.infof("F4|%s|memory peak=%.2f MiB agents=%.2f MiB|allocations total=%d stable=%d (%d bytes, %d ticks; corridors %d, search %d, avoid %d, move %d, far %d in all ticks)",
@@ -511,10 +522,12 @@ bench_scale_queue_dispersed :: proc(t:^testing.T) {scale_loaded(t,"queue.dispers
 @(test)
 bench_scale_queue_concentrated :: proc(t:^testing.T) {scale_loaded(t,"queue.concentrated",.Concentrated,.Own_Point,0)}
 
-// Groups that go to one place: by its point, each agent with its own search, or following
-// one target, with the search its followers share. 10 s, for them to crowd where they arrive.
+// Groups that go to one place by its point or by following a target.
+// 10 s, for them to crowd where they arrive.
 @(test)
 bench_scale_group_point :: proc(t:^testing.T) {scale_loaded(t,"group.point",.Concentrated,.Same_Point,600)}
+@(test)
+bench_scale_group_point_dispersed :: proc(t:^testing.T) {scale_loaded(t,"group.point.dispersed",.Dispersed,.Same_Point,600)}
 @(test)
 bench_scale_group_follow :: proc(t:^testing.T) {scale_loaded(t,"group.follow",.Concentrated,.Follow,600)}
 @(test)
@@ -559,15 +572,30 @@ bench_scale_late_baked :: proc(t:^testing.T) {scale_late(t,.Baked)}
 
 // The same with the builds on other threads, paced as frames drawn at 60 and at 30 Hz.
 @(private="file")
-scale_paced :: proc(t:^testing.T,world:Scale_World,count:int) {
+scale_paced :: proc(t:^testing.T,world:Scale_World,count:int,ask:=Scale_Ask.Own_Point) {
+    name:=fmt.tprintf("late.%v.queue.dispersed.%d",world,count)
+    if world==.Loaded {name=fmt.tprintf("loaded.%v.dispersed.%d",ask,count)}
     results:[2]Scale_Result
     for frame_ticks,i in ([2]int{1,2}) {
-        c:=Scale_Case{name=fmt.tprintf("late.%v.queue.dispersed.%d.%dhz",world,count,60/frame_ticks),agents=count,layout=.Dispersed,ask=.Own_Point,world=world,threads=4,frame_ticks=frame_ticks}
+        c:=Scale_Case{name=fmt.tprintf("%s.%dhz",name,60/frame_ticks),agents=count,layout=.Dispersed,ask=ask,world=world,threads=4,frame_ticks=frame_ticks}
         if !scale_run(t,c,&results[i]) {return}
         scale_report(c,&results[i])
     }
-    scale_compare(fmt.tprintf("late.%v.queue.dispersed.%d 60 Hz vs 30 Hz",world,count),&results[0],&results[1])
+    scale_compare(fmt.tprintf("%s 60 Hz vs 30 Hz",name),&results[0],&results[1])
+    if world==.Loaded {
+        testing.expect_value(t,scale_diverge(&results[0],&results[1]),-1)
+        for &r in results {
+            testing.expect_value(t,r.ticks,SCALE_TICKS)
+            testing.expect_value(t,len(r.delays),count*2)
+            testing.expect_value(t,r.failed_events+r.blocked+r.queue_end+r.unserved,0)
+            testing.expect_value(t,r.stable_allocations,0)
+        }
+    }
     scale_result_free(&results[0]);scale_result_free(&results[1])
+}
+@(test)
+bench_scale_paced_groups_1000 :: proc(t:^testing.T) {
+    for ask in Scale_Ask {scale_paced(t,.Loaded,1000,ask)}
 }
 @(test)
 bench_scale_paced_streaming_100 :: proc(t:^testing.T) {scale_paced(t,.Streaming,100)}
