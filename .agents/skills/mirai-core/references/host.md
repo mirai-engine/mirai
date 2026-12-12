@@ -261,6 +261,9 @@ id (never reused; input buffers freeable on return):
 - `assets_heightfield_generate` copies just the collision samples and cell data, with no
   renderer handle. Its bounds include the field origin and scale. Free it with
   `assets_mesh_release` when the last collider lets it go.
+- `assets_collision_generate` copies just triangles (and their disabled edges) for a `Mesh`
+  collider, with no renderer handle either (`assets_mesh_collision_only`); hostile counts,
+  indices and positions are refused.
 - `assets_mesh_regenerate`/`assets_texture_regenerate` give a generated id new content in place
   (same checks as generating; refused leaves it whole; `structure` advances, a texture refreshes
   the material rows); `engine/render.Procedural` keys them by name for game code.

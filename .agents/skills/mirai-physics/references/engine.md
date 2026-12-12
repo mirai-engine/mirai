@@ -60,7 +60,8 @@ follow their entity's transform.
   `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders; its
   heights come from the mesh its entity draws or, when it draws none, from the asset
   `Collider_Field{mesh}` names, so ground collides apart from what shows; a changed
-  `Collider_Field` alone makes the shape again),
+  `Collider_Field` alone makes the shape again; a `Mesh` reads `Collider_Field` the same way,
+  for collision-only triangles of `host.assets_collision_generate`),
   `External` (plugin-supplied shape, e.g. `shapes`), and `Auto` (authored mesh/hulls if stored, else
   triangles when static or cached convex decomposition `asset.mesh_collision_pieces` when moving;
   unreadable -> `physics.collider_mesh_unreadable`).
@@ -99,7 +100,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   state (`state_copy_kept` for history), and XXH3-hashed shared geometry slots (`Collider_Meshes`
   caches per-app mesh data).
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
-  (resimulation waits; bodies wait in reconciliation while load stays busy).
+  (resimulation waits; bodies wait in reconciliation while load stays busy). A collision-only
+  generated mesh is the exception, so that when it collides never depends on the threads: its
+  maker builds the tree ahead on any thread and gives it (`collider_tree_build`,
+  `collider_tree_give`, `Collider_Tree`), or the tick that names it builds it inline.
 - During the opening draw of standalone play, `physics_opening` asks for the same files and
   trees at world scale after transform propagation. The fixed clock can stay stopped while
   they arrive. The first tick still owns body creation and simulation. The control sample

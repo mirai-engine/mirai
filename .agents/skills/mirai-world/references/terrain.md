@@ -61,18 +61,18 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
 
 - **Heightfield:** one vertex per sample, two triangles matching collider diagonal, full-source
   normals; holed cells omit triangles/picking/collision (nodes use masked `LAYERS_HOLED_MATERIAL`).
-- **Volume:** marching tetrahedra with exact vertex welding and `Mesh` collider; far Volume nodes
+- **Volume:** marching tetrahedra with exact vertex welding; far Volume nodes
   extract once at node depth (`VOLUME_NODE_CELLS` window) with full-resolution shared faces so
   neighbors stay crack-free, without building a cluster LOD tree.
 - **LODs & stitching:** Heightfield pieces publish renderer cluster levels (chunk borders locked via
   `Chunk_Mesh.locked`), reading `coarse` at `>= node_lod_min` with `Border_Levels` stitching and
-  shared boundary normals. Urgent/runtime collider rebuilds publish `bare` first and add cluster
-  levels in background.
-- **Collision & picking:** solid terrain uses a collision cover within `Physics_Settings` slots
-  and `Terrain_Settings.collision_distance`. A Volume takes its nearest chunks to the view and
-  reports `terrain.collider_budget` past its slots while rendering continues. Heightfield collider
-  cells pick dominant material for `Collision_Settings.surfaces` friction/restitution. In Edit,
-  all chunks retain CPU triangles for picking; in Play only colliders do. `chunk_build` +
+  shared boundary normals. Urgent builds publish `bare` first and add cluster levels in
+  background.
+- **Collision & picking:** solid terrain collides through a collision cover of its own entities,
+  apart from what it shows, within `Physics_Settings` slots and
+  `Terrain_Settings.collision_distance`; no piece that shows carries a collider. Heightfield
+  collider cells pick dominant material for `Collision_Settings.surfaces` friction/restitution.
+  In Edit, all chunks retain CPU triangles for picking; in Play none does. `chunk_build` +
   immutable `chunk_publish` serve preview and runtime.
 - **Heightfield collision cover (`collision.odin`).** What a Heightfield collides with is apart
   from what it shows and is chosen in each fixed call from the World alone
@@ -119,7 +119,40 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
   - The rows decide: `grounds_recover` reconciles the resident with `Terrain_Collider` rows after
     a World copy, rollback or foreign write (a missing mesh is read again in that call), so a
     World that goes back collides with the same nodes.
-  - Limit: a Volume still collides by its visual cut (the view).
+- **Volume collision cover (`volume_collision.odin`).** A Volume collides as a Heightfield does:
+  apart from what it shows, chosen in each fixed call from the same inputs of the World, with
+  the same nodes wanted (`volume_cover`).
+  - *What each takes:* one entity with `Terrain_Collider`, a `Mesh` `Collider` and a
+    `phys.Collider_Field` naming a collision-only generated asset
+    (`host.assets_collision_generate`: triangles on the CPU, nothing for the renderer). A `Solid`
+    job in the `GROUND_SLOTS` slots extracts them (`volume_ground_build`: a chunk every sample
+    with its disabled edges, a node above them at its level; above chunks a joined band reads
+    the coarse grid of its Heightfield, `Chunk_Join.coarse`) and builds their tree
+    (`phys.collider_tree_build`), which the physics takes ready (`phys.collider_tree_give`): the
+    shape exists in the tick that names the mesh, whatever the threads. A region without
+    surface has no entity (`Ground_Piece.empty`).
+  - *Moves:* a Volume has no coarse grid to stand in at once, so what collides reaches what is
+    wanted by moves that each leave it covered once (`Volume_Move`: `Fill`, `Split`, `Merge`,
+    `Rebuild`). The fixed call makes, waiting for their jobs: holes, with the coarsest node that
+    holds no chunk the simulation stands on (rays have ground from the first tick); splits down
+    to the chunks within `GROUND_REACH` of a body or simulation source (a body that reaches a
+    coarse node stands on chunks in that call); and rebuilds of what collides and an edit
+    changed (a carve drops a sleeping body in its tick). Of the rest the nearest to a
+    simulation source, one every `GROUND_TURN` ticks, built ahead with the `GROUND_AHEAD` after
+    it (its jobs hold at most `VOLUME_AHEAD_JOBS` of the shared slots, taken or not, so a due
+    job of either kind finds one). Out of Play no call waits and each is made once built. A split
+    without `Physics_Settings.meshes` room keeps the coarse node and reports
+    `terrain.collider_budget` under the simulation.
+  - *Copies:* Play adopts the cover of the edited World with its meshes (`resident_adopt`);
+    after a rollback `grounds_recover` keeps the entities and the call builds again the
+    triangles the resident no longer holds, so the World that goes back collides the same.
+  - Cost (dev, 129x33x129 samples, chunks of 16 cells, ~960 triangles each): a chunk extracts
+    in ~4.7 ms and its tree builds in ~1.0 ms on a worker (a node of ~4350 triangles: 10.6 ms +
+    5.4 ms), beside ~3.6 ms for the piece that shows there. The extraction is not shared:
+    neither may wait for the other, and it never runs on the main thread unless a call waits.
+    A body crossing at 40 m/s with 3 threads made 4 of 259 fixed calls wait, for up to 15 jobs
+    and 38.8 ms; the first call of a Volume that does not stream waited 310 ms, 66 jobs of
+    what collides beside its 128 urgent pieces.
   - Cost (dev, 2041^2 samples, 64 chunks of 255 cells): a chunk reads in ~10 ms on a worker and
     holds ~327 KB (heights + cell materials), 20.9 MB when all 64 are exact; the coarse grid
     stands up to 22 m from the samples, which is why near ground is exact at once.
@@ -236,9 +269,8 @@ automatic `terrain_multiplayer` bridge syncs edits over an operation journal per
 
 `chunk_build` runs in `std/jobs` (`work.odin`) reading live COW sources (mutations wait for active
 readers; stale results drop by `Data_Source.change`).
-- Runtime dig/edit colliders of a Volume wait and publish deterministically on the next tick (a
-  Heightfield collides with the edit in its tick, see the collision cover, and shows it once
-  rebuilt); non-urgent visuals and streamed pieces publish nearest-first within `PUBLISH_VERTICES`
+- What a terrain collides with takes an edit in its tick (collision covers) and shows it once
+  rebuilt; non-urgent visuals and streamed pieces publish nearest-first within `PUBLISH_VERTICES`
   and `PUBLISH_TIME` without stalling the main thread, showing Heightfield neighbors together
   (`pieces_show`) without cracks. A stroke spanning visible pieces, including a shared edge
   between terrains, keeps their old surfaces until the touching edits can show together.
@@ -284,7 +316,7 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
   its children can show. The final chunks keep all their samples and cluster levels.
 - **Streaming residency:** with `resident_distance > 0`, chunks and disk pages (`terrain_read`
   `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`; what a
-  Heightfield collides with streams around `scene.Simulation_Sources` instead (collision cover).
+  terrain collides with streams around `scene.Simulation_Sources` instead (collision covers).
   Edited pages spill to in-memory coded blocks on evict and restore on reload.
 - Plugin read API (`core.Ref(Terrain_Data)`): `terrain_source`, `chunk_counts`/`index`/`box`,
   `terrain_height`, `source_height_held`, `terrain_change`.
@@ -303,7 +335,7 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
   `edits_test.odin`, `region_test.odin`, `layers_test.odin`, `holes_test.odin`, `shading_test.odin`,
   `shape_test.odin`, `brush_options_test.odin`, `blocks_test.odin`, `page_code_test.odin`,
   `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`,
-  `collision_test.odin`).
+  `collision_test.odin`, `volume_collision_test.odin`).
 - Benchmarks (`-define:TERRAIN_BENCH=true` / `-define:MIRAI_BENCH=true`): `bench_terrain_levels`,
   `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`, and
   `bench_terrain_open` (`-define:TERRAIN_LANDSCAPE=<file.terrain>`: the calls that open one
