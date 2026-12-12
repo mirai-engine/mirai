@@ -83,7 +83,7 @@ a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing
 }
 
 @(test)
-a_game_step_body_relinks_editor_world_and_a_changed_component_recompiles_it :: proc(t:^testing.T) {
+the_editor_world_relinks_until_a_declaration_it_uses_changes :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
     compiler,found:=compiler_find(root)
@@ -91,24 +91,26 @@ a_game_step_body_relinks_editor_world_and_a_changed_component_recompiles_it :: p
     folder:=base.test_folder(t,"game-relink")
     if folder=="" {return}
     source:="game/game/step.odin"
-    step :: proc(value_type:string,increment:int) -> string {
+    step :: proc(value_type:string,increment,capacity,bonus:int,extra:string) -> string {
         return fmt.tprintf(`package game
 
 import "project:game/support"
 
+CAPACITY :: %d
+BONUS :: %d
 @(component)
-Counter :: struct {{value:%s}}
+Counter :: struct {{value:%s,entries:[CAPACITY]u8}}
 
 @(step="fixed")
 tick :: proc(counter:^Counter) {{
     counter.value+=%s(support.Value(%d))
 }}
-`,value_type,value_type,increment)
+%s`,capacity,bonus,value_type,value_type,increment,extra)
     }
     engine,game:=fixture_write(t,folder,[][2]string{
         {"engine/core/data.odin","package core\n"},
         {"game/project.mirai",`{"name":"Game Relink"}`},
-        {source,step("i32",1)},
+        {source,step("i32",1,2,3,"")},
         {"game/game/support/value.odin","package support\n\nValue :: i32\n"},
         {"game/.mirai/gen/editor/main.odin",`package editor
 
@@ -125,7 +127,7 @@ import "project:game/support"
 frame :: proc() -> support.Value {
     counter:game.Counter
     game.tick(&counter)
-    return support.Value(counter.value)
+    return support.Value(counter.value)+game.BONUS
 }
 `},
     })
@@ -135,10 +137,27 @@ frame :: proc() -> support.Value {
     decl:=engine_paths(engine,.Dev).decl
     if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
     desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true}
-    for value_type,at in ([]string{"i32","i32","i64","i64"}) {
-        if at==1 || at==2 {
-            write_error:=os.write_entire_file(project.path(folder,source),step(value_type,2))
-            if !testing.expect(t,write_error==nil) {return}
+    Case :: struct {
+        value_type:string,
+        increment,capacity,bonus:int,
+        extra:string,
+        relink,unchanged:bool,
+    }
+    for c,at in ([]Case{
+        {"i32",1,2,3,"",false,false},
+        {"i32",2,2,3,"",true,false},
+        {"i32",2,2,3,"UNUSED :: 1\n",true,false},
+        {"i32",2,2,3,"UNUSED :: 2\n",true,false},
+        {"i32",2,2,4,"UNUSED :: 2\n",false,false},
+        {"i32",2,3,4,"UNUSED :: 2\n",false,false},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,false},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,true},
+        {"i64",2,3,4,"when true {UNUSED :: 3}\n",false,false},
+        {"i64",2,3,4,"when true {UNUSED :: 4}\n",false,false},
+    }) {
+        if at>0 && !c.unchanged {
+            text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
+            if !testing.expect(t,os.write_entire_file(project.path(folder,source),text)==nil) {return}
         }
         job:=plugin_job(&p,compiler)
         defer job_destroy(job)
@@ -156,11 +175,11 @@ frame :: proc() -> support.Value {
         result:=job_wait(job)
         if !testing.expectf(t,result.status!=.Failed,"%v: %v %s",
             result.failure,result.diagnostics,result.text) {return}
-        testing.expect_value(t,result.status,.Up_To_Date if at==3 else .Built)
-        testing.expect_value(t,result.plugins_built,0 if at==3 else 1)
+        testing.expect_value(t,result.status,.Up_To_Date if c.unchanged else .Built)
+        testing.expect_value(t,result.plugins_built,0 if c.unchanged else 1)
         testing.expect_value(t,result.plugins_relinked,0)
-        testing.expect_value(t,result.relinked,at==1)
-        if at==1 {
+        testing.expectf(t,result.relinked==c.relink,"step %d: relink = %v",at,result.relinked)
+        if c.relink {
             data,read_error:=os.read_entire_file(job.published,context.temp_allocator)
             testing.expect(t,read_error==nil && strings.contains(string(data),job.plugins[0].file),
                 "the editor library imports the new game library")

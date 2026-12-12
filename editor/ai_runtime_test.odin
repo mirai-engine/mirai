@@ -95,6 +95,19 @@ ai_connections_of_codex_and_claude_belong_to_the_machine_and_stay_lazy :: proc(t
     ai_settings_initialize(&other)
     testing.expect(t,restored.connections[AI_CLAUDE].known_capabilities=={.Resume,.Image,.Rename} && base.text_get(restored.connections[AI_CLAUDE].known_adapter[:])=="/somewhere/claude-agent-acp")
     testing.expect(t,ai_version_older("0.80.0","0.89.1") && !ai_version_older("0.89.1","0.89.1") && !ai_version_older("2.10.0","2.9.9"))
+
+    // A headless connection survives a checkout only on the same listener.
+    st:=new(Api_State);defer free(st)
+    listener:=Api{state=st}
+    s.api,other.api=&listener,&listener
+    s.headless,other.headless=true,true
+    m.connections[AI_CODEX].configured=true
+    testing.expect(t,ai_agents_write(&s))
+    ai_settings_initialize(&other)
+    testing.expect(t,restored.connections[AI_CODEX].configured && !ai_process_running(restored))
+    other.api=nil
+    ai_settings_initialize(&other)
+    testing.expect(t,!restored.connections[AI_CODEX].configured,"a different window reads the unchanged machine settings")
 }
 
 @(test)

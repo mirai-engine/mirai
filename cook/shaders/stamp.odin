@@ -15,7 +15,7 @@ import "mirai:std/serial"
 // compiler and leaves the output alone.
 STAMP_FILE :: "generation.json"
 @(private)
-STAMP_VERSION :: 4
+STAMP_VERSION :: 5
 
 @(private)
 Stamp_File :: struct {path:string,size,time:i64}
@@ -53,6 +53,22 @@ file_state :: proc(path:string) -> (state:Stamp_File) {
     return
 }
 
+// The stamp moves with a project. Engine and external inputs keep their
+// absolute paths. Only project files are resolved under the new checkout.
+@(private)
+stamp_path :: proc(g:^Generation,path:string) -> string {
+    if g.project!="" {
+        if relative,inside:=path_relative(path,g.project);inside {return path_join(".",relative,allocator=context.temp_allocator)}
+    }
+    return path
+}
+
+@(private)
+stamp_resolve :: proc(g:^Generation,path:string) -> string {
+    if strings.has_prefix(path,"./") {return path_join(g.project,path[2:],allocator=context.temp_allocator)}
+    return path
+}
+
 // Identity of what a generation was asked for.
 @(private)
 request_digest :: proc(
@@ -62,7 +78,7 @@ request_digest :: proc(
     hash:Sha256
     sha_begin(&hash)
     zero:=[1]u8{0}
-    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,g.project,g.output,"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
+    for text in ([]string{GENERATOR_CONTRACT,fmt.tprint(abi.SHADER_CATALOG_VERSION),abi_text(),material_schema(),shared_constants(),g.root,"project" if g.project!="" else "",stamp_path(g,g.output),"odin" if odin else "","vulkan" if .Vulkan in g.backends else "","metal" if .Metal in g.backends else ""}) {
         sha_text(&hash,text)
         sha_bytes(&hash,zero[:])
     }
@@ -73,7 +89,7 @@ request_digest :: proc(
     for source in sources {
         sha_text(&hash,source.name)
         sha_bytes(&hash,zero[:])
-        sha_text(&hash,path_clean(source.folder,context.temp_allocator))
+        sha_text(&hash,stamp_path(g,path_clean(source.folder,context.temp_allocator)))
         sha_bytes(&hash,zero[:])
     }
     sha_text(&hash,fmt.tprint(transmute(u8)every))
@@ -103,13 +119,13 @@ stamp_current :: proc(g:^Generation,request:string,allocator:=context.allocator)
         if record.tools[int(tool)].path!=path || !same(record.tools[int(tool)]) {return}
     }
     for file in record.outputs {
-        if !same(file) {return}
+        if !same({stamp_resolve(g,file.path),file.size,file.time}) {return}
     }
     for listing in record.listings {
-        if listing_read(listing.path,listing.recursive,context.temp_allocator).hash!=listing.hash {return}
+        if listing_read(stamp_resolve(g,listing.path),listing.recursive,context.temp_allocator).hash!=listing.hash {return}
     }
     for file in record.files {
-        bytes,found:=source_bytes(file.path,context.temp_allocator)
+        bytes,found:=source_bytes(stamp_resolve(g,file.path),context.temp_allocator)
         if found!=(file.hash!="") || (found && sha_of(bytes,context.temp_allocator)!=file.hash) {return}
     }
     stamp=record.stamp
@@ -130,16 +146,17 @@ stamp_write :: proc(g:^Generation,request,excluded:string,outputs:[]string,stamp
     for path in outputs {
         state:=file_state(path)
         if state.size<0 {return false}
+        state.path=stamp_path(g,path)
         append(&published,state)
     }
     listings:=make([dynamic]Stamp_Listing,context.temp_allocator)
     for _,listing in g.sources.listings {
         if path_inside(listing.directory,excluded) || listing.directory==excluded {continue}
-        append(&listings,Stamp_Listing{listing.directory,listing.recursive,listing.hash})
+        append(&listings,Stamp_Listing{stamp_path(g,listing.directory),listing.recursive,listing.hash})
     }
     files:=make([dynamic]Stamp_Source,context.temp_allocator)
     for path,file in g.sources.files {
-        if !path_inside(path,excluded) {append(&files,Stamp_Source{path,file.hash})}
+        if !path_inside(path,excluded) {append(&files,Stamp_Source{stamp_path(g,path),file.hash})}
     }
     slice.sort_by(listings[:],proc(a,b:Stamp_Listing) -> bool {return a.path<b.path if a.path!=b.path else !a.recursive && b.recursive})
     slice.sort_by(files[:],proc(a,b:Stamp_Source) -> bool {return a.path<b.path})

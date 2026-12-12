@@ -157,7 +157,14 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
     testing.expect(t,viewport.snap_off && !snapping(&viewport,.Rotate) && viewport.snap_rotate)
     shell_test_click(t,&session,shell_id(&g,"snap"))
     testing.expect(t,!viewport.snap_off && snapping(&viewport,.Rotate))
+    players:=Play_Players{players=2}
+    session.play_players=&players
     shell_test_click(t,&session,shell_id(&g,"run_menu"))
+    device:=ui.id(&ctx,"run_device",2)
+    shell_test_click(t,&session,device)
+    list:=ui.id_derive(&ctx,device,"list")
+    shell_test_click(t,&session,ui.id_derive(&ctx,list,"row",int(Play_Device.Gamepad_1)+1))
+    testing.expect(t,players.devices[1]==.Gamepad_1 && ui.popup_is_open(&ctx,shell_id(&g,"run_popup")))
     // Choosing a mode keeps it for the button and runs it.
     shell_test_click(t,&session,shell_id(&g,"run_kind",int(Run_Kind.Simulate)+1))
     asked:=&api_state(&session).commands

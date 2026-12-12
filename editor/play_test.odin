@@ -141,14 +141,18 @@ the_user_and_agents_play_their_own_runs_at_once :: proc(t:^testing.T) {
     user:=run_find(s,0)
     testing.expect(t,s.mode==.Play && shown_world(s).data==user.world && host.app_world_count(app)==4)
     a,b,u:=cast(^Play_Test_World)first.world,cast(^Play_Test_World)second.world,cast(^Play_Test_World)user.world
-    // A step advances only the run that asked for it, with only its input;
-    // the game of the user goes on with the time of the frame.
-    first.input,first.has_input,first.step={keys_down={.W},keys_pressed={.W}},true,true
+    client:=run_create(s,7,1,1)
+    if !testing.expect(t,client!=nil && client.world!=first.world) {return}
+    c:=cast(^Play_Test_World)client.world
+    // A step advances the entire group, with input only on the target run.
+    // The game of the user goes on with the time of the frame.
+    runs_tick_ask(s,7,0,{.W},{},{},{})
     platform.frame_begin(f.p)
     play_input_update(s)
     game_frame(s)
     testing.expect_value(t,a.ticks.count,1)
     testing.expect(t,.W in a.input.keys_down)
+    testing.expect(t,c.ticks.count==1 && .W not_in c.input.keys_down)
     testing.expect_value(t,b.ticks.count,0)
     testing.expect(t,u.ticks.count>0 && .W not_in u.input.keys_down,"the input of a turn does not reach the game of the user")
     played:=u.ticks.count
@@ -157,7 +161,13 @@ the_user_and_agents_play_their_own_runs_at_once :: proc(t:^testing.T) {
     game_frame(s)
     testing.expect(t,a.ticks.count==1 && b.ticks.count==1 && .W not_in b.input.keys_down && u.ticks.count>played)
     testing.expect_value(t,world.ticks.count,0)
-    // A turn that ends takes its run; the others go on.
+    testing.expect_value(t,c.ticks.count,1)
+    runs_tick_ask(s,7,1,{.A},{},{},{})
+    platform.frame_begin(f.p)
+    game_frame(s)
+    testing.expect(t,c.ticks.count==2 && a.ticks.count==2 && b.ticks.count==1)
+    testing.expect(t,.A in c.input.keys_down && .A not_in a.input.keys_down && .A not_in u.input.keys_down)
+    // A turn that ends takes all its runs. The others go on.
     run_stop(s,7)
     testing.expect(t,run_find(s,7)==nil && run_find(s,8)!=nil && run_find(s,0)!=nil && host.app_world_count(app)==3)
     // Stop ends the game of the user and leaves the agent its own.

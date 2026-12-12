@@ -96,9 +96,10 @@ declared_write :: proc(decl,file:string) -> bool {
 // their DECLARED_NAMES under decl, each by its key with the hash of itself
 // and of what it reaches. A declaration of another package that declared has
 // counts with the hash it has there; one it lacks counts as missing, and
-// moves what names it once it is declared.
+// moves what names it once it is declared. False for a missing or unreadable index.
 @(private)
-declared_add :: proc(declared:^Declared,collection,decl:string,packages:[]string) {
+declared_add :: proc(declared:^Declared,collection,decl:string,packages:[]string) -> bool {
+    complete:=true
     nodes:=make([dynamic]Declared_Node,context.temp_allocator)
     ids:=make(map[string]int,context.temp_allocator)
     node :: proc(nodes:^[dynamic]Declared_Node,ids:^map[string]int,key:string) -> int {
@@ -111,11 +112,12 @@ declared_add :: proc(declared:^Declared,collection,decl:string,packages:[]string
     texts:=make([]string,len(packages),context.temp_allocator)
     for path,at in packages {
         data,error:=os.read_entire_file(project.path(decl,path,DECLARED_NAMES,allocator=context.temp_allocator),context.temp_allocator)
-        if error!=nil {continue}
+        if error!=nil {complete=false;continue}
         texts[at]=string(data)
         rest:=texts[at]
         for line in strings.split_lines_iterator(&rest) {
-            name,hash:=declared_line(line) or_continue
+            name,hash,ok:=declared_line(line)
+            if !ok {complete=false;continue}
             id:=node(&nodes,&ids,fmt.tprintf("%s:%s.%s",collection,path,name))
             nodes[id].own=base.hash_combine(nodes[id].own,hash)
         }
@@ -144,6 +146,7 @@ declared_add :: proc(declared:^Declared,collection,decl:string,packages:[]string
     }
     hashes:=declared_reach(nodes[:])
     for n,id in nodes[:own] {declared[n.key]=hashes[id]}
+    return complete
 }
 
 @(private="file")
@@ -285,4 +288,72 @@ declared_key :: proc(declared:Declared,names:map[string]bool) -> u64 {
     hash:u64=1
     for key in keys {hash=base.hash_combine(base.hash_combine(hash,base.name_hash(key)),declared[key])}
     return hash
+}
+
+// Only the generated packages consume the project's declarations directly.
+// Keep the full masked fingerprint if their names cannot be resolved.
+@(private)
+Project_Declarations :: struct {
+    folder:string,
+    hash:u64,
+}
+
+@(private)
+declared_world :: proc(root,folder:string,libraries:[]Plugin_Library,declared:Declared,
+                       parsed:^Parsed,allocator:=context.allocator) -> Project_Declarations {
+    temp:=context.temp_allocator
+    names:=make(map[string]bool,temp)
+    errors:=make([dynamic]string,temp)
+    // The index covers named values. Imports can also change what the compiler
+    // reads. With implicit names, package state or other top-level statements
+    // keep comparing the complete declarations instead.
+    hash:=u64(DECLARE_VERSION)
+    packages:=make(map[string]string,temp)
+    imports:=make([dynamic]^ast.Import_Decl,temp)
+    for &lib in libraries {
+        if !lib.project {continue}
+        for path in lib.packages {
+            source:=project.path(lib.root,path,allocator=temp)
+            pkg,files,ok:=sources_read(source,&errors,temp,parsed=parsed)
+            if !ok {return {}}
+            packages[fmt.tprintf("project:%s",path)]=pkg
+            for file in files {
+                hash=base.hash_combine(hash,base.name_hash(file.pkg_name))
+                for stmt in file.decls {
+                    #partial switch d in stmt.derived {
+                    case ^ast.Package_Decl:
+                    case ^ast.Import_Decl:
+                        append(&imports,d)
+                        text:=file.src[d.pos.offset:d.end.offset]
+                        hash=base.hash_combine(hash,base.name_hash(text))
+                    case ^ast.Value_Decl:
+                        if d.is_using || d.is_mutable {return {}}
+                        for name in d.names {
+                            if id,named:=name.derived.(^ast.Ident);!named || id.name=="_" {return {}}
+                        }
+                    case: return {}
+                    }
+                }
+            }
+        }
+    }
+    for package_name in ([2]string{"editor","editor_world"}) {
+        path:=project.path(generated_root(root,temp),package_name,allocator=temp)
+        _,files,ok:=sources_read(path,&errors,temp)
+        if !ok || len(files)==0 {return {}}
+        for file in files {append(&imports,..file.imports[:])}
+        declared_named(files,nil,&names)
+    }
+    // imports_named assumes the last path component for an implicit alias.
+    for imp in imports {
+        path:=strings.trim(imp.fullpath,"\"`")
+        if imp.is_using || !strings.contains(path,":") {return {}}
+        if !strings.has_prefix(path,"project:") {continue}
+        pkg,known:=packages[path]
+        if !known || imp.name.text=="" && pkg!=os.base(path[len("project:"):]) {return {}}
+    }
+    for name in names {
+        if strings.has_prefix(name,"project:") && name not_in declared {return {}}
+    }
+    return {strings.clone(folder,allocator),base.hash_combine(hash,declared_key(declared,names))}
 }

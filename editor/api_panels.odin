@@ -141,6 +141,7 @@ api_panel_close :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 api_panel_delete :: proc(s:^Session,call:^api.Call) {
+    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_FILES);return}
     p:=api_panel_named(s,call,base.text_get(api.call_params(call,Api_Panel_Params).id[:]))
     if p==nil {return}
     id:=fmt.tprintf("%s",base.text_get(p.id[:]))

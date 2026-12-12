@@ -23,7 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
-WIRE_BANNER :: "KAI0008\n" // the wire an end speaks, in the clear before its handshake
+WIRE_BANNER :: "KAI0009\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -80,6 +80,7 @@ Msg :: enum u8 {
     Session_Close, // org: the session this connection hosts ends
     Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision): the sessions open where this device has a role of its own
     Session_Join,  // org, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
+    Presence,      // org, repo -> count u16 x (key, connections u8): every member with a role of its own in repo but the asker, and how many of its connections watch org now (0: offline); for who has a role of its own there
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -103,8 +104,10 @@ Refusal :: enum u8 {
 }
 
 // Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
-// repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16).
-Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet}
+// repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16). Presence: the key of a
+// member whose first connection began to watch the org or whose last one ended, to the watchers
+// that know it (Presence says who is online now).
+Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet,Presence}
 
 SESSION_CANDIDATES :: 3 // addresses of one end of a live session: its network, as the server saw its UDP, another
 ECHO_TOKEN :: 16

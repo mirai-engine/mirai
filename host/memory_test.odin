@@ -6,6 +6,7 @@ import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:platform"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
@@ -219,4 +220,25 @@ stable_ticks_allocate_nothing_and_unloading_returns_to_the_warm_footprint :: pro
         testing.expect_value(t,len(track.allocation_map),0)
         testing.expect_value(t,track.current_memory_allocated,i64(0))
     }
+}
+
+@(test)
+a_platform_outlives_the_applications_that_borrow_it :: proc(t:^testing.T) {
+    p:^platform.Platform
+    defer platform.destroy(p)
+    desc:=App_Desc{threads=1,fixed_dt=1.0/60,platform_slot=&p}
+    first,error,_:=app_create(desc)
+    if !testing.expectf(t,first!=nil,"first application: %v",error) {return}
+    testing.expect(t,p!=nil && p==first.platform && p.allocator.data!=&first.counter)
+    testing.expect(t,app_frame(first))
+    kept:=p
+    app_destroy(first)
+    bad:=desc
+    bad.window=true
+    failed,why,_:=app_create(bad)
+    testing.expect(t,failed==nil && why==.Platform_Failed)
+    second,next_error,_:=app_create(desc)
+    if !testing.expectf(t,second!=nil,"second application: %v",next_error) {return}
+    defer app_destroy(second)
+    testing.expect(t,second.platform==kept && app_frame(second))
 }

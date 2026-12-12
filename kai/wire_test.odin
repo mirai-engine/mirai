@@ -286,8 +286,8 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     cases:=[]Case{
         {"an older end that dials",false,string(old[:]),.Version},
         {"an older end that answers",true,string(old[:]),.Version},
-        {"an end of the wire before",true,"KAI0007\n",.Version},
-        {"an end of a wire to come",false,"KAI0009\n",.Version},
+        {"an end of the wire before",true,"KAI0008\n",.Version},
+        {"an end of a wire to come",false,"KAI0010\n",.Version},
         {"an end that says half a banner and leaves",true,"KAI0",.Unreachable},
         {"an end that says nothing and leaves",false,"",.Unreachable},
     }
@@ -329,7 +329,7 @@ two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
         other:=End{socket=socket,remote=remote,initiator=round%2==0}
         run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
             c:^Conn
-            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0009\n")
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0010\n")
             if c!=nil {conn_release(c)}
             net.close(x.socket)
         },context)

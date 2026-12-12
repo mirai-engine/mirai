@@ -572,7 +572,7 @@ Event :: struct {
     kind:kai.Event_Kind,
     org:kai.Org_Id,   // what moved is of this org
     repo:kai.Repo_Id, // of Refs and Sessions
-    from:kai.Key,     // of a Note
+    from:kai.Key,     // of a Note, and the member whose presence moved (Presence)
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
     guest:Live_Peer,  // of a Session_Meet (collab.odin)
@@ -659,6 +659,9 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     case .Session_Meet:
         if !live_meet_parse(rest,&event.guest) {return {},session_fail(l,.Corrupt)}
         event.repo=event.guest.repo
+    case .Presence:
+        if len(rest)!=size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
+        copy(event.from[:],rest)
     case .Note:
         if len(rest)<size_of(kai.Key) || len(rest)>size_of(kai.Key)+kai.NOTE_MAX {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)

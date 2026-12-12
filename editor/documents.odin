@@ -116,7 +116,7 @@ document_file_follow :: proc(s:^Session) {
 // number of prefabs: another scene takes the tab of the one open.
 document_open_tab :: proc(s:^Session,path:string) -> Document_Error {
     if s.app.assets==nil {return .No_Assets}
-    if !collab_can_open(s) {return .Rejected}
+    if !collab_can_open(s) {return .Host_Only}
     documents_ensure(s)
     file:=scene_file(s,path)
     if file=="" {return .Bad_Path}
@@ -207,6 +207,7 @@ document_close :: proc(s:^Session,index:int) {
 }
 
 document_close_active :: proc(s:^Session) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     if len(s.documents)<=1 {scene_new(s);return}
     index:=s.active_document
     document_activate(s,index>0?index-1:1)
@@ -364,7 +365,7 @@ documents_build :: proc(s:^Session) {
                             ui.spacer(ctx,5,1)
                         }
                         close:=ui.Node_Style{fill=ctx.hot==close_id?ui.color_alpha(ui.tone(ctx,"text"),65):ui.Color{},radius=12,text={color=text_color}}
-                        if ui.button(ctx,close_id,{icon=.Cross,width=19,height=19,icon_size=10,icon_color=text_color,look=&close}).clicked {
+                        if ui.button(ctx,close_id,{icon=.Cross,width=19,height=19,icon_size=10,icon_color=text_color,look=&close,disabled=tab.asset<0 && !collab_can_open(s)}).clicked {
                             switch {
                             case tab.asset>=0: s.asset_request=tab.asset;s.requests+={.Asset_Close}
                             case:              s.document_request=index;s.requests+={.Document_Close}

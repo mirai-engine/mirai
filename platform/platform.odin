@@ -144,9 +144,9 @@ platform_init :: proc(p:^Platform,desc:Platform_Desc) -> Error {
 // Gives a headless Platform the window desc describes, from the next frame
 // on; its title is the one the Platform has. Injected input and the clipboard
 // go on, the latter now that of the system. On an error it stays headless.
-window_attach :: proc(p:^Platform,window:Window_Desc) -> Error {
+window_attach :: proc(p:^Platform,window:Window_Desc,gamepads:=false) -> Error {
     if !p.headless {return .None}
-    desc:=Platform_Desc{window=window}
+    desc:=Platform_Desc{window=window,gamepads=gamepads}
     desc.window.title=window_title(p)
     if error:=window_open(p,desc);error!=.None {
         window_close(p)

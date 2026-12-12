@@ -38,25 +38,25 @@ Simulation_Provider :: struct {
 // take.
 Play_Provider :: struct {
     // Play was asked from Edit: taken when the plugin starts its game instead,
-    // with why it could not. online and ping come from play.start: -1, what
-    // its menu says.
-    start:proc(s:^Session,online,ping:int) -> (taken:bool,error:string),
-    menu:proc(s:^Session),      // its rows in the menu of the Play button
+    // with why it could not. players, online and ping come from play.start
+    // (players 0, online and ping -1: what the menu says) and hold for this
+    // game only: what the menu keeps does not change.
+    start:proc(s:^Session,players,online,ping:int) -> (taken:bool,error:string),
+    menu:proc(s:^Session),      // its rows in the menu of the Play button; drawing them changes nothing
     active:proc(s:^Session) -> bool, // its game runs: Play and Simulate wait, and Stop ends it
     stop:proc(s:^Session),
     label:proc(s:^Session) -> string, // what the bar says of its game; empty: nothing
     poll:proc(s:^Session),            // between frames
-    play_begin:proc(s:^Session,r:^Run), // the run of the user begins, before its first tick
+    play_begin:proc(s:^Session,r:^Run) -> bool, // the run of the user begins, before its first tick
     play_end:proc(s:^Session),          // the run of the user ended
     pump:proc(w:core.World_Ref,app:^host.App), // a run whose game is paused keeps what it holds open
-    // A turn plays with online players besides the run of owner, which has
-    // players local ones: the runs it adds. Returns why it could not.
-    turn:proc(s:^Session,owner,players,online,ping:int) -> string,
+    // Adds the online players of a turn to its primary run. Returns why it could not.
+    turn:proc(s:^Session,r:^Run,online,ping:int) -> string,
     offer:proc(s:^Session,out:[]u8) -> int, // what a shared session tells its guests of the game it serves; 0: none
     game:proc(s:^Session) -> u32,           // the game it serves now, whose scene guests copy; 0: none
     host_menu:proc(s:^Session,offered:bool), // a guest: its rows in the menu of the host, which offers a game or not
     joined:proc(s:^Session) -> bool,         // a guest: it plays the game the host serves
-    scene_arrived:proc(s:^Session,game:u32), // a guest: the copy of the scene of the game of the host arrived
+    scene_arrived:proc(s:^Session,game:u32,snapshot:^asset.Asset), // borrowed for the call, nil on failure
 }
 
 // What a plugin is told of the runs the API drives tick by tick (play.step, a
@@ -463,10 +463,10 @@ play_plugin_poll :: proc(s:^Session) {
 
 // Play from Edit: the game of the plugin when it takes it. taken is false for a Play alone.
 @(private)
-play_plugin_start :: proc(s:^Session,online,ping:int) -> (taken:bool,error:string) {
+play_plugin_start :: proc(s:^Session,players,online,ping:int) -> (taken:bool,error:string) {
     p:=providers(s)
     if !p.plays || p.play.start==nil {return}
-    taken,error=p.play.start(s,online,ping)
+    taken,error=p.play.start(s,players,online,ping)
     // A new Play of the user, on the network: the last one kept goes.
     if taken {replay_free(s)}
     return

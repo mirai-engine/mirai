@@ -208,6 +208,9 @@ void render(
   `embedded/<digest>.edit|ship.spv|metal.lz`, `peaks.txt`, and `compiling`. Writes are
   atomic (`.json` last), hash-verified on read, and pruned of 30-day-unused entries once daily
   (`pruned`). Per-output `generation.json` uses `<cache>.lock`.
+  Paths under the project in its stamp are relative to that project. Moving the generation
+  and stamp together preserves reuse when requests, tools, listings, sources and outputs
+  still match. Paths outside the project stay absolute.
 - **Declaration-level fingerprint (`cook/shaders/declarations.odin`):** Tool versions/flags,
   binding ABI, `GENERATOR_CONTRACT`, own source, and only reachable declarations from transitive
   includes (`__LINE__`/`__COUNTER__`/raw strings/binary modules take full file; `##` not

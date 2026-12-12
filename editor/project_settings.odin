@@ -63,6 +63,7 @@ settings_project_flush :: proc(s:^Session) {
 // wrong and how to fix it; then nothing is written.
 @(private)
 project_manifest_store :: proc(s:^Session,m:^project.Manifest) -> (message:string,building:bool) {
+    if !collab_can_open(s) {return COLLAB_HOST_SETTINGS,false}
     if !s.has_project {return "There is no project: open a folder with a project.mirai",false}
     if error:=project.manifest_validate(m);error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator),false}
     if icon:=base.text_get(m.icon[:]);icon!="" && !os.is_file(project.path(s.project_root,icon,allocator=context.temp_allocator)) {
@@ -185,6 +186,7 @@ project_plugins_switch :: proc(s:^Session,m:^project.Manifest,on,off:[]string) -
 // The switch of a plugin in the dialog: names it in project.mirai or takes it out, and builds the project.
 @(private)
 settings_plugin_set :: proc(s:^Session,name:project.Name,on:bool) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SETTINGS);return}
     name:=name
     file:=project.path(s.project_root,project.PROJECT_FILE,allocator=context.temp_allocator)
     manifest,error:=project.manifest_read(file)
@@ -305,6 +307,7 @@ api_project_write :: proc(s:^Session,call:^api.Call) {
 // Nothing is written unless all of it is valid.
 @(private)
 api_project_set :: proc(s:^Session,call:^api.Call) {
+    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SETTINGS);return}
     if !s.has_project {
         api.call_fail(call,api.SERVER_ERROR,"There is no project: open a folder with a project.mirai")
         return

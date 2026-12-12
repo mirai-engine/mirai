@@ -17,6 +17,11 @@ servers). On failure it returns the `App_Error` and its cause (temporary allocat
   `core.Simulation_Settings.tick_rate` is captured per created world; `root`, `engine_root`
   (empty in shipped builds), `options` (`project.user_folder` in player, empty in editor),
   `assets_root`, `shaders_root`, `gpu_validation`, `asset_mounts`.
+- **Platform lifetime:** when `App_Desc.platform_slot` points to a caller-owned slot, the first
+  `app_create` fills it using the caller's allocator. Later applications in the same window mode
+  borrow that platform. Destroy each application before opening another, then call
+  `platform.destroy` on the slot's value, including after a failed open. With no slot, the
+  application creates and destroys its own platform.
 - **Plugins:** active plugins' assets are mounted under `plugins/<name>`.
 - **Clocks & control:** `app.seconds` sums frame `dt` (render clock outside Play); `app_seconds`
   is real wall clock (network). `app_exit(app, code)` ends player at frame end (first caller
@@ -173,6 +178,10 @@ if idx, ok := host.launch_flag(&app.launch, "--port"); ok {
 
 `--surface` (`host/player_surface.odin`) renders into a shared texture ring for the parent
 process (editor), reads input from stdin, mutes audio when unfocused, and exits on stdin EOF.
+An attached window with `--gamepad-stdin` takes only its controller from that pipe. Both inject
+the editor's controller samples from launch into local slot 0, including
+UI. A full 64 KiB input buffer pauses the pipe reader until the next frame drains commands.
+Ordinary windowed players read controllers from SDL.
 
 ### Exit and window
 

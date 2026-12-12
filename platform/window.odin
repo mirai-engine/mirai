@@ -650,3 +650,10 @@ surface_source :: proc(p:^Platform) -> Surface_Source {
     }
     return {vulkan_create=vulkan_surface_create,vulkan_user=p,metal_layer=p.window.metal_layer,width=u32(size.x),height=u32(size.y)}
 }
+
+// A window forwarding controllers to other windows must keep receiving their events.
+window_background_gamepads :: proc(p:^Platform,enabled:bool) {
+    if p==nil || !p.window.gamepad_events {return}
+    if enabled {_=sdl.SetHint(sdl.HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1")}
+    else {_=sdl.ResetHint(sdl.HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)}
+}

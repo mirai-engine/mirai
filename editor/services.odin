@@ -13,10 +13,21 @@ import "mirai:editor/api"
 // of the methods opens all the same, listening on no port: the menus, the
 // shortcuts and the buttons of the editor run its methods.
 @(private)
-services_open :: proc(s:^Session,options:Options) -> (api_ok:bool) {
+services_open :: proc(s:^Session,options:Options,owner:^Editor_Window) -> (api_ok:bool) {
     api_ok=true
     manual:=options.headless && options.frames==0
-    if options.no_api {
+    if st:=owner.api;st!=nil {
+        if s.api==nil || !api.server_methods_reset(&st.server) {return false}
+        s.api.state,owner.api=st,nil
+        st.step_frames=0
+        api_registrations(s,st)
+        if st.refused>0 {
+            fmt.eprintfln("mirai: %d methods did not register: %s",st.refused,st.refusal)
+            return false
+        }
+        api_disk_baseline(s)
+        if s.live==nil {api_port_file_refresh(s)}
+    } else if options.no_api {
         if opened,problem:=api_open(s,0,false,listen=false);opened!=.None {
             fmt.eprintfln("mirai: the methods of the editor could not be registered, so its menus and shortcuts run nothing: %s",problem)
             api_ok=false
@@ -55,8 +66,12 @@ services_poll :: proc(s:^Session) {
 }
 
 @(private)
-services_close :: proc(s:^Session) {
+services_close :: proc(s:^Session,owner:^Editor_Window) {
     collab_close(s)
-    api_close(s)
+    if st:=api_state(s);owner!=nil && st!=nil {
+        // The reflected schema may have been rebuilt with this application's allocator.
+        api_schema_free(st)
+        owner.api,s.api.state=st,nil
+    } else {api_close(s)}
     prefabs_free(s)
 }

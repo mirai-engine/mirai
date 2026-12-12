@@ -14,37 +14,38 @@ a server or as a client; the server decides, a client predicts the body it drive
 
 - Run server and clients, make an entity or component travel, server-only rules: below.
 - Events between ends (an announcement, a purchase), arrivals: [messages](networking/messages.md).
-- Seats, bodies of players, who sees what, what a client predicts, predicted spawns, input delay:
-  [players](networking/players.md).
+- Seats, bodies, visibility, prediction and input delay [in detail](networking/players.md).
 - Shots and melee judged where the shooter aimed: [lag](networking/lag-compensation.md).
 - Prefabs and scenes carrying `Replicate` are written by [assets](assets.md).
 
 ## Run it
+
+In Play, set **Players share** to **Network** and pick 1–4 players. **Listen** hosts with P1
+in the editor. **Dedicated** runs a separate windowless server with no seats. All players join
+as clients on the scene frozen at Play. **Ping ms** applies to each client. Closing an extra
+client leaves the others connected. Stop ends the whole game, even during startup.
 
 ```bash
 mirai play <project> --server                           # serves and plays
 mirai play <project> --connect 127.0.0.1 --new-player   # a client; --new-player: own player
 mirai play <project> --connect 127.0.0.1 --latency 60 --loss 2   # --jitter <ms> too
 mirai play <project> --server --invite                  # serves only who brings its code
+mirai play <project> --dedicated --invite lan           # no local player or router mapping
 mirai play <project> --connect <code>                   # the code its server prints
 mirai build server                                      # dedicated build, run with --dedicated
 ```
 
-Two ways in. **By address**: `--server [port]` serves, and anyone who reaches it joins with
-`--connect <address>`. **By invitation**: `--server --invite` serves only who brings its code,
-which it prints and `multiplayer.invite_code` gives the game to show; the code carries the host's
-address on its network and the one its router mapped, so one `--connect <code>` joins from the
-same network and from the internet. Every connection is encrypted either way. `--until-empty` ends
-a server with nobody, `--status <file>` logs. `--server` with `--connect` is refused. Settings,
-read when the session opens, go in `settings.mirai`:
+Anyone who reaches `--server [port]` can join by address. Add `--invite` to require the code
+printed by the server and exposed by `multiplayer.invite_code`. It carries LAN and router
+addresses. Both modes encrypt connections. Use `--until-empty` to exit after everyone leaves
+and `--status <file>` to log. Choose `--server` or `--connect`. Set values in `settings.mirai`
+before opening the session, for example
 `{"Net_Settings": {"max_clients": 8}, "Spawn_Settings": {"prefab": "<Asset_Id>"}}`.
 
 ## Replicate
 
-Put the `multiplayer.Replicate` component (with a `Transform`) on the prefab: every entity made
-from it exists on the server and on the clients that see it. Its pose travels; so does the
-`Move_Input` of a driven body and every component declared `replicated` that it has, also one it
-gains later (a status) or loses.
+Add `multiplayer.Replicate` and `Transform` to the prefab. Clients that see it receive its pose,
+the driven body's `Move_Input` and any `replicated` components, including later gains and losses.
 
 ```odin
 @(component,replicated)                    // replicated="owner" or "others" narrows who gets it

@@ -11,17 +11,17 @@ answered and closes.
 ## The connection
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/8` (`NOISE_PROLOGUE`, raised with each
-  change of the messages). Before the handshake each end sends the eight bytes of its wire
-  (`WIRE_BANNER`), the dialing end with its first message behind them: an end of another wire is
-  told so at once (`Error.Version`, "update Mirai"), and nothing waits on a handshake that cannot
-  end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and that first message
-  go in one send and the other end's banner is read whatever became of it, so two ends of
-  different wires are each told `Version`, never that the line carries nothing
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/9` (`NOISE_PROLOGUE`, raised with each
+  change of the messages, with the banner `KAI0009`). Before the handshake each end sends the eight
+  bytes of its wire (`WIRE_BANNER`), the dialing end with its first message behind them: an end of
+  another wire is told so at once (`Error.Version`, "update Mirai"), and nothing waits on a
+  handshake that cannot end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and
+  that first message go in one send and the other end's banner is read whatever became of it, so two
+  ends of different wires are each told `Version`, never that the line carries nothing
   (`two_ends_of_different_wires_are_each_told_so`). Banners and handshake together have
-  `HANDSHAKE_SECONDS` (10), however an end spaces its bytes. Then:
-  `-> e, e1`; `<- e, ee, ekem1` with the server's key and its signature of the handshake hash;
-  `->` the machine's key and its signature.
+  `HANDSHAKE_SECONDS` (10), however an end spaces its bytes. Then: `-> e, e1`; `<- e, ee, ekem1`
+  with the server's key and its signature of the handshake hash; `->` the machine's key and its
+  signature.
 - The session keys come from both the X25519 and the ML-KEM secret, so a recording of the stream
   stays closed unless both break. Each end proves its Ed25519 device key by signing the hash at
   that point: a man in the middle holds two hashes and no signature of either side over its own.
@@ -98,6 +98,7 @@ answered and closes.
 | `Org_Policy` | org, policy | ok: who writes the cache (`Cache_Policy`), an admin's |
 | `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
+| `Presence` | org, repository | each member with a role of its own there but the asker, and how many of its connections watch the org |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
 
@@ -347,7 +348,8 @@ holds every chunk and stays the authority; members only add links.
   `Event`, with the id of the `Watch`, whenever the refs of a repository it reads move, its
   bookmarks, heads or holds (`Refs` and the repository), the org's members or repositories change
   (`Org`), or a
-  member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
+  member sends it a note (`Note`, who sent it and the bytes), a member it knows goes online or
+  offline (`Presence` and its key), or a member that downloads is
   introduced to it (`Meet`, [members as sources](#members-as-sources)); each names its org.
   `event_wait` waits for the next one up to a time, those that came during a request first; nothing
   comes on a connection
@@ -359,10 +361,24 @@ holds every chunk and stays the authority; members only add links.
   (`editor/kai_watch.odin`) and reads again what an event names on the same connection.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
-  took them. Both must be members of role `Reader` or more: a member of role `None`, who is
-  shown no other member, sends none a note and is sent none. The editor's invitations to a live
-  session ride on notes
+  took them. Each must know the other (`member_knows`, as `Org_Read` shows members): one of role
+  `Reader` or more knows every member, one of role `None` only those it shares a repository with
+  as peers (`org_repo_peer`); between others the note is `Unauthorized`. The editor's invitations
+  to a live session ride on notes
   ([collaboration](../../mirai-editor/references/collaboration.md)).
+- Presence is the server's memory of who watches, never a document: a member is online in an org
+  while at least one connection of its device watches it, however many (two editors of one machine,
+  or a watch opened again while the one before still ends). `Event(.Presence)` with the member's key
+  goes to the watchers that know it when its first watching connection begins and when its last one
+  ends (a `Watch` of another org, the end of the connection, a watcher let go), never for those
+  between. `remote.presence(org, repo)` answers each member with a role of its own in the repository
+  (`org_repo_peer`) but the asker, with how many of its connections watch the org now (0: offline),
+  to who has a role of its own there and no one else; a member removed or a role taken away leaves
+  the list at once, since it is read from the org's document on each request. A client reads it
+  again on each `Presence` or `Org` event and as it watches again after the server was away; with
+  the server away it knows nobody online. Test:
+  `presence_follows_every_connection_of_a_device_and_roles_in_the_repository`
+  (`kai/hub/sessions_test.odin`).
 
 ## Live sessions
 

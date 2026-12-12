@@ -538,6 +538,65 @@ a_plugin_library_compiles_once_those_it_links_against_are_published :: proc(t:^t
     for published in job.plugin_published {testing.expect(t,published)}
 }
 
+@(test)
+the_project_editor_links_the_game_only_when_it_imports_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    repository:=slashes(project.path_absolute(#directory+"../.."),context.temp_allocator)
+    compiler,found:=compiler_find(repository)
+    if !testing.expect(t,found,"no Odin compiler") {return}
+    folder:=base.test_folder(t,"project-editor-links")
+    if folder=="" {return}
+    engine,game:=fixture_write(t,folder,{
+        {"engine/core/data.odin","package core\n"},
+        {"game/project.mirai",`{"name":"Editor Links"}`},
+        {"game/editor/main.odin",`package editor
+import "project:editor/tool"
+show :: proc() -> i32 {return tool.read()}
+`},
+        {"game/editor/main_test.odin","package editor\nimport _ \"project:game/support\"\n"},
+    })
+    p,error:=project.open(game,engine)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    independent:=`package tool
+// import "project:game/support"
+read :: proc() -> i32 {return 0}
+`
+    dependent:=`package tool
+import data "project:game/support"
+read :: proc() -> i32 {return data.answer()}
+`
+    cases:=[]struct{tool:string,answer,built,relinked:int}{
+        {independent,1,2,0},
+        {independent,2,1,0},
+        {dependent,2,1,0},
+        {dependent,3,2,1},
+        {independent,3,1,0},
+        {independent,4,1,0},
+    }
+    for c,i in cases {
+        fixture_write(t,folder,{
+            {"game/game/support/data.odin",fmt.tprintf("package support\nanswer :: proc() -> i32 {{return %d}}\n",c.answer)},
+            {"game/editor/tool/tool.odin",c.tool},
+        })
+        job:=plugin_job(&p,compiler)
+        defer virtual.arena_destroy(&job.arena)
+        job.prefix=fmt.tprintf("editor-links-%d",i)
+        desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev}
+        if !testing.expect_value(t,job_plugins_plan(job,&p,desc),Failure.None) {return}
+        if !testing.expect_value(t,len(job.plugins),2) {return}
+        ready:=IMPORT_LIBRARIES_AHEAD || c.tool==independent || job.plugin_published[0]
+        testing.expect_value(t,job_plugin_ready(job,1),ready)
+        job.project_started=true
+        job_plugins_start(job)
+        for len(job.compiles)>0 {job_advance(job,true)}
+        if !testing.expectf(t,job.result.status==.Running,"%v %s",job.result.diagnostics,job.result.text) {return}
+        testing.expect_value(t,job.result.plugins_built,c.built)
+        testing.expect_value(t,job.result.plugins_relinked,c.relinked)
+        testing.expect(t,plugins_current(&p,compiler,true,.Dev))
+    }
+}
+
 // A plugin library follows the declarations of the packages of the engine it
 // reaches and no other: those its sources import, those they import in turn,
 // and those the declarations of the parts it compiles against import. A body

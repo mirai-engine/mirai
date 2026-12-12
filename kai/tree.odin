@@ -298,7 +298,7 @@ files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:stri
             continue
         }
         if len(w.out)>=FILES_MAX {return .Corrupt}
-        append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size})
+        if _,err:=append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size});err!=nil {return .Out_Of_Memory}
     }
     return .None
 }

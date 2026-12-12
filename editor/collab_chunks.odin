@@ -146,14 +146,16 @@ collab_chunk_take :: proc(s:^Session,st:^Collab_State,from:int,data:[]u8) -> boo
     case .Data:
         flags:=vcs.read_value(&r,u8)
         if r.short {return false}
-        raw:=make([]u8,store.CHUNK_MAX,context.temp_allocator)
-        if _,_,e:=vcs.chunks_take(&s.store,&r,raw);e!=.None {return e!=.Corrupt}
         for &f in st.fetches {
-            if f.id!=u32(id) || f.from!=max(from,0) {continue}
+            if !f.asking || f.id!=u32(id) || f.from!=max(from,0) || !collab_fetch_active(st,&f) {continue}
+            raw:=make([]u8,store.CHUNK_MAX,context.temp_allocator)
+            if _,_,e:=vcs.chunks_take(&s.store,&r,raw);e!=.None {return e!=.Corrupt}
             if flags&COLLAB_CHUNK_LAST!=0 {f.asking=false}
             if flags&COLLAB_CHUNK_LACKED!=0 {f.lacked=true}
+            return true
         }
-        return true
+        // The file may already have been superseded, or the sender revoked.
+        return vcs.chunks_skip(&r)
     }
     return false
 }

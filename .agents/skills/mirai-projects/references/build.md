@@ -123,6 +123,12 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 `*_test.odin` except for test executables) and `#load` files.
 
 - If a source mutates after compile start, no stamp is saved.
+- An editor relink keeps the full fingerprint for currency. For object reuse it follows the
+  project declarations that the generated editor and World name, including dependencies.
+  An unused constant in an existing file can change without recompiling the editor. A new
+  file, altered imports, unresolved names or an incomplete index keep conservative checks.
+- `build_state_copy` in `cook/build/copy.odin` clones or copies build products into a fresh
+  project, rebasing source lists, stamps and linker records. The target owns its objects.
 - One build parses each package once: `Parsed` (passed to `sources_read`) carries the ASTs from
   the generator to the hashes and declarations of the plugin libraries in `job_start`, from
   `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.

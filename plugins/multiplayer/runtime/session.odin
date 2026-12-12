@@ -27,6 +27,8 @@ import wire "mirai:net"
 
 Status :: enum u8 {Offline,Connecting,Connected,Disconnected}
 
+INVITATION_PREFIX :: "mirai: invitation "
+
 Open_Error :: enum u8 {
     None,
     Transport_Failed, // the socket could not be opened, or the address is not one
@@ -120,6 +122,7 @@ Net_Session :: struct {
     opened:bool,
     launched:bool,    // it opened what the player was launched with: it tells the player how it stands
     until_empty:bool, // launched: a server that ends when the last of the connections it had leaves
+    invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
     wanted:Open_Request,
     mode:wire.Mode,
@@ -148,7 +151,6 @@ Net_Session :: struct {
     scratch:[]u8, // one event or one component
     placed:u32,   // the places it asked of core.Pose_Target: each a new number
     taken:u32,    // client: the last place asked before a tick began, which its simulation took
-    address:string,
     port:int,       // server: of the socket
     invite:wire.Invite_Key, // server: of its invitation, none: anyone joins; client: what the code it brings carries
     invite_code:string, // server: the code of the invitation, once the router answered
@@ -310,7 +312,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
                     session_destroy(s)
                     return .Host_Failed,{field="invite",range="a system that gives secure random bytes"}
                 }
-                s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port))
+                if !s.invite_lan {s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port))}
             }
         }
     } else {
@@ -327,11 +329,6 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
         }
         bind:=target.kind==.IP6?wire.address_any6(0):wire.address_ip4(0,0,0,0,0)
         if !wire.udp_open(&s.udp,bind) {return .Transport_Failed,{}}
-        no_address:runtime.Allocator_Error
-        if s.address,no_address=strings.clone(connect,allocator);no_address!=nil {
-            session_destroy(s)
-            return .Out_Of_Memory,{}
-        }
     }
     if !protocol_build(s,w) {
         session_destroy(s)
@@ -550,7 +547,6 @@ session_destroy :: proc(s:^Net_Session) {
     delete(s.parts);delete(s.parts_next);delete(s.incoming)
     s.parts,s.parts_next,s.incoming,s.incoming_over=nil,nil,nil,false
     delete(s.scratch,allocator);s.scratch=nil
-    delete(s.address,allocator);s.address=""
     delete(s.invite_code,allocator);s.invite_code=""
     crypto.zero_explicit(&s.invite,size_of(s.invite))
     if s.mapping_on {wire.mapping_close(&s.mapping)}
@@ -568,16 +564,23 @@ close :: proc(s:^Net_Session) {
     s.status=.Offline
 }
 
+// The invitation contains the shared secret. Only its host prints it.
+@(private)
+server_label :: proc(s:^Net_Session) -> string {
+    return s.invite.secret!=0?"from the invitation":base.text_get(s.wanted.connect[:])
+}
+
 // Why a client is without its server, for a person, in the temporary allocator.
 @(private)
-reason_text :: proc(reason:Disconnect_Reason,address:string,protocol:u64) -> string {
+reason_text :: proc(s:^Net_Session,reason:Disconnect_Reason) -> string {
+    address:=server_label(s)
     #partial switch reason {
     case .Connect_Timeout:
-        if _,refused:=wire.invite_decode(address);refused==.None {
-            return fmt.tprintf("the server of the invitation %s does not answer: the code is not the one its host shows now, or neither of its addresses (on its network and on its router) is reachable from here; ask its host for the current code, or for its address if it serves without --invite",address)
+        if s.invite.secret!=0 {
+            return "the invited server did not answer. Check that it is reachable and ask its host for the current code"
         }
         return fmt.tprintf("the server %s does not answer: nothing serves the game at that address and port, a firewall blocks the port, or it lets in only who brings its invitation; check the address, or join with --connect and the code its host shows",address)
-    case .Denied_Protocol:   return fmt.tprintf("the server %s refused the connection: its libraries do not produce the same network protocol as those of this project (here %016x); build both ends from the same sources",address,protocol)
+    case .Denied_Protocol:   return fmt.tprintf("the server %s refused the connection: its libraries do not produce the same network protocol as those of this project (here %016x); build both ends from the same sources",address,s.protocol.hash)
     case .Denied_Version:    return fmt.tprintf("the server %s refused the connection: it is of another version",address)
     case .Denied_Full:       return fmt.tprintf("the server %s is full",address)
     case .Denied_Security:   return fmt.tprintf("the server %s answered with keys it could not have made: it is not the server it says",address)
@@ -611,7 +614,7 @@ report_update :: proc(s:^Net_Session,app:^host.App) {
         if s.status==.Connected && !told.joined {
             told.joined=true
             app.script_hold=false
-            fmt.printfln("mirai: connected to %s",base.text_get(s.wanted.connect[:]))
+            fmt.printfln("mirai: connected to the server %s",server_label(s))
         }
         if lost && (!told.joined || app.platform==nil || app.platform.headless) {host.app_exit(app,PLAYER_NET)}
         return
@@ -625,7 +628,7 @@ report_update :: proc(s:^Net_Session,app:^host.App) {
         told.served=true
         fmt.printfln("mirai: server on UDP port %d, protocol %016x",s.port,s.protocol.hash)
     }
-    if invited {fmt.printfln("mirai: invitation %s",s.invite_code)}
+    if invited {fmt.printfln(INVITATION_PREFIX+"%s",s.invite_code)}
     if s.joined+s.left!=told.seen {
         told.seen=s.joined+s.left
         fmt.printfln("mirai: %d connections (%d arrived, %d left, %d without notice)",s.connections,s.joined,s.left,s.lost)
@@ -762,7 +765,15 @@ object_index :: #force_inline proc "contextless" (object:Object) -> int {return 
 
 // The network of a world, when it ends.
 session_free :: proc(s:^Net_Session) {
-    if s.opened {session_destroy(s)}
+    if s.opened {
+        session_destroy(s)
+        // The reason stays readable after disconnect until the World ends.
+        delete(s.reason_text,s.allocator)
+        s.reason_text=""
+    } else {
+        // An editor run can stop before its first network frame.
+        crypto.zero_explicit(&s.invite,size_of(s.invite))
+    }
 }
 
 #assert(crypto.HAS_RAND_BYTES)
@@ -789,7 +800,7 @@ player_id :: proc(secret:[2]u64) -> u64 {
 }
 
 // The arguments of the player the network reads: --server [port], --dedicated
-// (a server nobody plays on), --invite, --connect <invitation or
+// (a server nobody plays on), --invite [lan], --connect <invitation or
 // address>, --new-player, --until-empty, --status <file> (every --status-ticks
 // <n> ticks) and a link worse than the real one, --latency <ms>,
 // --jitter <ms> and --loss <percent>. False, after saying why, when one has a
@@ -813,7 +824,10 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
     }
     if at,on:=host.launch_flag(launch,"--invite");on {
         wanted.invite=true
-        if _,given:=host.launch_value(launch,at);given {return fail("--invite takes no value: the server makes the key of its invitation, which lasts while it serves")}
+        if value,given:=host.launch_value(launch,at);given {
+            if value!="lan" || !wanted.server {return fail("Use --server --invite lan to invite without mapping a router port")}
+            s.invite_lan=true
+        }
     }
     if at,on:=host.launch_flag(launch,"--connect");on {
         text,given:=host.launch_value(launch,at)

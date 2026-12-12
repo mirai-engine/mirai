@@ -33,6 +33,7 @@ Document_Error :: enum u8 {
     No_Assets,   // the application has no assets folder
     Not_Found,
     Not_A_Scene, // unreadable, or not a scene
+    Host_Only,
     Rejected,    // the World could not take it
     Write_Failed,
     Out_Of_Memory, // the World could not be copied out to be written
@@ -91,6 +92,7 @@ document_error_text :: proc(error:Document_Error) -> string {
     case .No_Assets:    return "the project has no assets folder"
     case .Not_Found:    return "no such file"
     case .Not_A_Scene:  return "not a scene"
+    case .Host_Only:    return COLLAB_HOST_SCENE
     case .Rejected:     return "the world could not take it"
     case .Write_Failed: return "the file could not be written"
     case .Out_Of_Memory: return "there is not enough memory to copy the scene out of the World; the file was not changed"
@@ -123,6 +125,7 @@ scene_path :: proc(s:^Session,file:string) -> string {
 // inside the assets folder. A Play is stopped first. On failure the World
 // stays as it was only when the file could not be read.
 scene_open :: proc(s:^Session,path:string) -> Document_Error {
+    if !collab_can_open(s) {return .Host_Only}
     a:=s.app.assets
     if a==nil {return .No_Assets}
     file:=scene_file(s,path)
@@ -155,6 +158,7 @@ scene_open :: proc(s:^Session,path:string) -> Document_Error {
 
 // A document without a file: a scene with a sky and a sun, or a prefab with its one root.
 scene_new :: proc(s:^Session,prefab:=false) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     runs_stop(s)
     tools_release(s)
     w:=edited_world(s)
@@ -229,6 +233,7 @@ document_capture :: proc(s:^Session,captured:^asset.Scene,id:base.Asset_Id,alloc
 // Writes the edited World to a file. As the document, it becomes the file
 // of the scene; otherwise it is a copy (what the players of a game read).
 document_write :: proc(s:^Session,file:string,as_document:bool) -> Document_Error {
+    if as_document && !collab_can_open(s) {return .Host_Only}
     tool_preview_cancel(s)
     a:=s.app.assets
     if a==nil {return .No_Assets}
@@ -269,6 +274,7 @@ document_previous_free :: proc(d:^Document) {
 // The document in front keeps its file at path from now on, with an id of
 // its own: the next flush writes it there.
 document_file_give :: proc(s:^Session,path:string) -> Document_Error {
+    if !collab_can_open(s) {return .Host_Only}
     file:=scene_file(s,path)
     if file=="" {return .Bad_Path}
     if !strings.has_suffix(file,SCENE_EXTENSION) {file=strings.concatenate({file,SCENE_EXTENSION},context.temp_allocator)}
@@ -311,6 +317,7 @@ file_open :: proc(s:^Session) {
 
 // Opens a file in its own document tab at the end of the frame.
 file_open_path :: proc(s:^Session,path:string) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     tool_preview_cancel(s)
     s.open_length=copy(s.open_path[:],path)
     s.requests+={.Open}
@@ -350,6 +357,7 @@ confirm_resolve :: proc(s:^Session,go_on:bool) {
 
 @(private)
 dialog_open :: proc(s:^Session) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
     if !platform.dialog_show(s.app.platform,{kind=.Open_File,tag=DIALOG_OPEN,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
@@ -358,6 +366,7 @@ dialog_open :: proc(s:^Session) {
 // front that has none.
 @(private)
 dialog_new :: proc(s:^Session,current:=false) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SCENE);return}
     filters:=[1]platform.Dialog_Filter{{"Scene","scene"}}
     if !platform.dialog_show(s.app.platform,{kind=.Save_File,tag=current?DIALOG_FILE:DIALOG_NEW,filters=filters[:],location=s.assets_root}) {notify(s,"A file dialog is already open")}
 }
@@ -486,7 +495,7 @@ document_opened :: proc(s:^Session) {
     erender.world_light_forget(s.app.renderer,host.app_world_id(s.app,w.data))
     document_source_stamp(s)
     // What Play will play compresses meanwhile.
-    play_animations_load(s,wait=false)
+    play_animations_load(s,w,wait=false)
     ai_reviews_reconcile(s,s.ai)
 }
 

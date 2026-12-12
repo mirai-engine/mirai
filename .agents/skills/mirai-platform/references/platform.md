@@ -67,6 +67,9 @@ Rules:
 - Releasing what was not pressed is not a `released`. The first event that brings the pointer
   inside the window adds no delta. Outside the window and without buttons pressed, `mouse_inside`
   is false and the position is `MOUSE_OUTSIDE`; during a drag it keeps its place.
+- Losing focus releases held keys and mouse buttons. Controllers keep their own state.
+  `input_tick_discard_keyboard_mouse` drops only those accumulated edges and deltas when the
+  editor has focus while controllers keep playing.
 - Gamepad axes without a dead zone, with Y positive downward. When a gamepad disconnects its
   buttons are released. Its family comes from the SDL type (an unknown one is `Xbox`) and decides
   how its prompts are drawn.

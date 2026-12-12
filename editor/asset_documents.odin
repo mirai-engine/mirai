@@ -203,6 +203,7 @@ asset_history_write :: proc(s:^Session,h:^Asset_History,path:string,bytes:[]u8,l
 // file_write into the history of a document, in front or not: what its
 // plugin held unwritten when another came to the front.
 asset_document_write :: proc(s:^Session,d:^Asset_Document,path:string,bytes:[]u8,label:string) -> bool {
+    if !collab_file_local(s,path,false) {return false}
     if len(bytes)>history.EDITS_FILE_BYTES {return file_set(s,path,bytes)}
     return asset_history_write(s,&d.history,path,bytes,label,false)
 }

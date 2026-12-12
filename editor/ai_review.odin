@@ -126,6 +126,7 @@ ai_task_revert :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
     if !ai_task_finished(task) {return "Wait for the agent to finish before reverting"}
     if task.document_closed || task.world!=nil && task.world!=s.edit_world || !ai_task_current(s,task) {return "Open the task's document before reverting"}
     if task.files_changed {return "This task changed files of the project its review could not keep (larger than 1 MB or past its capacity): revert them by hand or restore them from a change in the Kai tab"}
+    if ai_review_guest_files(s,&task.review) {return AI_GUEST_FILES}
     if !task.review.pending {ai_task_finish(s,m,task);return ""}
     if !ai_review_revertible(s,&task.review) {return "The task outgrew its review and the history no longer holds all its steps; use scene history to revert"}
     if s.mode!=.Edit {return "Stop Play before reverting scene changes"}
@@ -154,6 +155,7 @@ ai_task_restore :: proc(s:^Session,m:^Ai,task:^Ai_Task) -> string {
     if line:=ai_transcript_declined(&task.transcript);line>=0 {task.transcript.heights[line]=0}
     if task.document_closed || task.world!=nil && task.world!=s.edit_world || !ai_task_current(s,task) {return "Open the task's document before taking its changes back"}
     if s.mode!=.Edit {return "Stop Play before taking the changes back"}
+    if ai_review_guest_files(s,&task.review) {return AI_GUEST_FILES}
     if !ai_review_revertible(s,&task.review) || !ai_review_apply(s,task,true,nil) {return "The task outgrew its review and the history no longer holds all its steps"}
     task.undone,task.declined,task.review_finished=false,false,false
     ai_transcript_add(&task.transcript,AI_RESTORED_NOTE,.Note)
@@ -639,6 +641,7 @@ ai_review_file_revert :: proc(s:^Session,m:^Ai,task:^Ai_Task,path:string) -> str
 @(private)
 ai_review_file_put_back :: proc(s:^Session,m:^Ai,task:^Ai_Task,path:string) -> string {
     if s.mode!=.Edit {return "Stop Play before reverting the files of a task"}
+    if live_guest(s) {return AI_GUEST_FILES}
     span,found:=ai_review_file_span(&task.review,path)
     if !found {return "The task did not change that file"}
     if !change_file_side(s,path,span.last.after_present,span.last.after,span.first.before_present,span.first.before,"Revert agent file") {
@@ -649,6 +652,20 @@ ai_review_file_put_back :: proc(s:^Session,m:^Ai,task:^Ai_Task,path:string) -> s
     ai_review_file_forget(&task.review,path)
     ai_review_settle(s,m,task)
     return ""
+}
+
+AI_GUEST_FILES :: "A guest changes the files of the project only through the host: what its agents write is proposed when their turn ends"
+
+// Whether a guest of a live session would write files of the project by
+// reverting or restoring a review: a guest's turns hold none (ai_code_propose),
+// so only one from before it joined does.
+@(private)
+ai_review_guest_files :: proc(s:^Session,review:^Ai_Review) -> bool {
+    if !live_guest(s) {return false}
+    for &transaction in review.transactions {
+        if len(transaction.files)>0 {return true}
+    }
+    return false
 }
 
 @(private)

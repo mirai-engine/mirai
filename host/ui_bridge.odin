@@ -277,10 +277,13 @@ ui_input_from_platform :: proc "contextless" (frame:^platform.Input_Frame) -> (i
         if .Left_Control in held || .Right_Control in held {input.modifiers+={.Primary}}
     }
     for character in frame.text[:frame.text_count] {ui.input_text(&input,character)}
-    input.pad=ui_pad_buttons(frame.gamepads[0].pressed)
-    g:=&frame.gamepads[0]
-    input.scroll,input.aim=ui_stick(g.axes[.Right_X],g.axes[.Right_Y]),ui_stick(g.axes[.Left_X],g.axes[.Left_Y])
+    ui_input_gamepad(&input,frame.gamepads[0])
     return
+}
+
+ui_input_gamepad :: proc "contextless" (input:^ui.Input,g:platform.Gamepad_State) {
+    input.pad=ui_pad_buttons(g.pressed)
+    input.scroll,input.aim=ui_stick(g.axes[.Right_X],g.axes[.Right_Y]),ui_stick(g.axes[.Left_X],g.axes[.Left_Y])
 }
 
 UI_STICK_DEAD :: f32(0.2) // of the travel of a stick that the UI ignores

@@ -1,5 +1,6 @@
 package editor
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -124,6 +125,55 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
 @(private="file")
 live_joined :: proc(n:^Live_Net) -> bool {return collab_state(&n.guest.s).phase==.Joined && collab_state(&n.host.s).peers[1].joined}
 
+// A late guest first sees the current edit. The running game still uses its
+// original snapshot, delivered directly to the guest Play provider.
+@(test)
+a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-live-play",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    p:=providers(&host.s)
+    p.plays=true
+    p.play.game=proc(s:^Session) -> u32 {return 17}
+    host.s.document.id={4,5}
+    entity_create(&host.s,{name="At launch",named=true})
+    core.world_settle(edited_world(&host.s))
+    prefab_fixture_step(&host.f)
+    if !testing.expect_value(t,document_write(&host.s,play_copy_file(&host.s,PLAY_SCENE),false),Document_Error.None) {return}
+    host.s.document.id={6,7}
+    later:=entity_create(&host.s,{name="Later",named=true})
+    core.world_settle(edited_world(&host.s))
+    prefab_fixture_step(&host.f)
+    id:=api_entity_id(edited_world(&host.s),later)
+    if !live_until(t,n,"the late guest joins",live_joined) {return}
+    testing.expect(t,api_entity(edited_world(&guest.s),id)!=core.NONE)
+    g:=providers(&guest.s)
+    g.plays=true
+    g.play={
+        joined=proc(s:^Session) -> bool {return true},
+        stop=proc(s:^Session) {
+            if collab_state(s)!=nil {notify(s,"Left the game")}
+        },
+        scene_arrived=proc(s:^Session,game:u32,snapshot:^asset.Asset) {
+            if game==17 && snapshot!=nil && snapshot.blob.header.id==(base.Asset_Id{4,5}) {
+                notify(s,"Launch scene received")
+            }
+        },
+    }
+    if !testing.expect(t,collab_play_scene(&guest.s,17)) {return}
+    if !live_until(t,n,"the host sends its play scene",proc(n:^Live_Net) -> bool {
+        s:=&n.guest.s
+        return string(s.toast[:s.toast_length])=="Launch scene received"
+    }) {return}
+    testing.expect(t,api_entity(edited_world(&guest.s),id)!=core.NONE,"the edit survives")
+    collab_leave(&guest.s)
+    testing.expect_value(t,string(guest.s.toast[:guest.s.toast_length]),"Left the game")
+    testing.expect(t,collab_state(&guest.s)==nil)
+}
+
 // The file at the path of the assets as the guest's registry holds it.
 @(private="file")
 live_guest_file :: proc(n:^Live_Net,path:string) -> []u8 {
@@ -233,10 +283,9 @@ a_reader_edits_nothing_and_a_revoked_guest_is_let_go :: proc(t:^testing.T) {
     testing.expectf(t,gs.phase==.Ended && strings.contains(gs.reason,"taken away"),"the guest is let go: %s",gs.reason)
 }
 
-// A guest's uncommitted edits stay in the change it had, which Kai's undo
-// takes back, while its working copy stands on the host's revision.
+// An aborted preparation has never mounted the host's files or moved the personal change.
 @(test)
-a_guests_local_edits_stay_in_their_change_as_it_stands_on_the_hosts_revision :: proc(t:^testing.T) {
+guest_cancel_keeps_personal_files_and_revision :: proc(t:^testing.T) {
     f:=new(Prefab_Fixture);defer free(f)
     if !prefab_fixture_init(t,f,"collab-live-local") {return}
     k:Kai
@@ -266,32 +315,15 @@ a_guests_local_edits_stay_in_their_change_as_it_stands_on_the_hosts_revision :: 
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("mine\n"))==nil)
     kai_touched(s,file)
 
-    c:=collab_of(s)
-    st:=new(Collab_State)
-    st.role,st.phase=.Guest,.Updating
-    c.state=st
-    message:=collab_switch(s,st,hosted)
-    if st.switching && s.kai.team!=nil {
-        kai_job_end(&s.kai.team.job)
-        kai_poll(s)
-        if !collab_switch_done(s,st) && message=="" {message=st.reason}
-    }
-    switched,kept:=!st.switching,st.kept
-    c.state=nil
-    free(st)
-    if !testing.expectf(t,message=="" && switched,"the switch: %s",message) {return}
-    text,_:=os.read_entire_file(file,context.temp_allocator)
-    testing.expect_value(t,string(text),"host\n")
     working:=vcs.repo_working(&w.repo)
-    now,_:=kai_changed(w,working,context.temp_allocator)
-    testing.expect(t,working!=kept && working!=hosted && len(now)==0,"the working copy is a new change on the host's revision")
-    testing.expect(t,kept!={} && kept!=hosted,"the guest is told the change its edits stay in")
-    files,read:=kai_changed(w,kept,context.temp_allocator)
-    testing.expect(t,read && len(files)==1 && files[0].path=="notes.txt","the change it had keeps its edit")
-
-    _,undo:=kai_undo(s,1,"")
-    testing.expect_value(t,undo,"")
-    text,_=os.read_entire_file(file,context.temp_allocator)
+    c:=collab_of(s)
+    c.pending=new(Collab_Link)
+    c.pending.prepare=new(Live_Open,runtime.heap_allocator())
+    c.pending.prepare.revision=hosted
+    collab_leave(s)
+    testing.expect(t,c.pending==nil && collab_state(s)==nil)
+    testing.expect(t,vcs.repo_working(&w.repo)==working && working!=hosted)
+    text,_:=os.read_entire_file(file,context.temp_allocator)
     testing.expect_value(t,string(text),"mine\n")
 }
 
@@ -384,4 +416,54 @@ a_guests_claim_binds_its_device_key_to_both_session_keys :: proc(t:^testing.T) {
     testing.expect_value(t,collab_authorize(link,other.public,claim[:]).verdict,wire.Verdict.Refuse)
     unknown,_:=wire.dh_key()
     testing.expect_value(t,collab_authorize(link,unknown.public,claim[:]).verdict,wire.Verdict.Pending)
+}
+
+// Identical row sizes do not imply that two projects run the same game.
+@(test)
+live_hello_refuses_different_logic_or_revision :: proc(t:^testing.T) {
+    for mismatch in ([]string{"logic","revision"}) {
+        n:=new(Live_Net);defer free(n)
+        host,guest:=new(Live_End),new(Live_End)
+        defer {free(host);free(guest)}
+        ok:=live_net_init(t,n,host,guest,fmt.tprintf("live-hello-%s",mismatch),.Writer)
+        defer live_net_destroy(n)
+        if !ok {return}
+        gs:=collab_state(&guest.s)
+        if mismatch=="logic" {gs.code[0]=1} else {gs.revision[0]=1}
+        for _ in 0..<2000 {
+            if gs.phase==.Ended {break}
+            live_step(n)
+        }
+        testing.expectf(t,gs.phase==.Ended && strings.contains(gs.reason,"differs"),"%s: %v %s",mismatch,gs.phase,gs.reason)
+    }
+}
+
+@(test)
+only_ready_for_the_last_scene_reopens_guest_writes :: proc(t:^testing.T) {
+    st:=new(Collab_State);defer free(st)
+    st.role,st.phase=.Host,.Joined
+    p:=&st.peers[1]
+    p^={client=7,used=true,role=.Writer,snapshot=2}
+    defer collab_peer_free(p)
+    for sequence in ([]u64{1,2}) {
+        w:serial.Writer
+        collab_begin(&w,.Ready)
+        serial.write_scalar(&w,sequence)
+        collab_receive(nil,st,1,serial.writer_bytes(&w),0)
+        testing.expect_value(t,collab_writes(p),sequence==2)
+    }
+}
+
+@(test)
+presence_between_reliable_fragments_keeps_the_proposal_whole :: proc(t:^testing.T) {
+    st:=new(Collab_State);defer free(st)
+    st.role,st.phase=.Host,.Joined
+    peer:=&st.peers[1]
+    peer^={used=true,joined=true,admitted=true,role=.Writer,connection=1}
+    defer collab_peer_free(peer)
+    // A small datagram of presence must not finish or clear the first fragment.
+    begin:=[]u8{u8(Collab_Message.Proposal),1,0,0,0}
+    collab_command(nil,st,{kind=.Message,connection=1,channel=CONTROL_CHANNEL,data=begin,more=true},0)
+    collab_command(nil,st,{kind=.Message,connection=1,channel=PRESENCE_CHANNEL,data={u8(Collab_Message.Presence)}},0)
+    testing.expect_value(t,string(peer.incoming[:]),string(begin))
 }

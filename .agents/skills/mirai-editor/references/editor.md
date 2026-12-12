@@ -7,6 +7,13 @@ types: it acts through `core.World_Info` over `World` and `Editor_World`.
 
 ## The session
 
+The window in `editor/launch.odin` owns the platform across project replacements. Live collaboration
+checks every document before leaving the local project. It keeps tab paths, cameras and selections
+in memory, closes the application, unloads its project libraries and opens the checkout in the same
+window. The API keeps its listener and the original project's port file, registering the new
+project's methods before serving calls. On leave or a failed open the local tabs reopen from disk
+with fresh histories. Only the first open takes startup requests such as `--join`.
+
 `Session` is an `Editor_World` `@(storage)` linking per-area storages (`session_init` fails if any
 is missing). Outside it (`core.world_storage_of`): `Prefabs` ([prefabs](prefabs.md)), `Collab`
 ([collaboration](collaboration.md)), and `Api` ([API](../../mirai-agent-api/references/api.md)).
@@ -70,10 +77,15 @@ saves camera/selection. Nothing writes to disk during Play
   steps exact ticks while networking continues
   ([tick](../../mirai-networking/references/multiplayer.md#the-tick)). Open, New, Import, and prefab
   ops require `Edit`; API scene edits still write the document.
+- **Gamepads** in the Play menu follow
+  [visible players](../../../../docs/game/character/actions-seats.md#controllers-in-editor-play).
+  `Play_Players.devices` stores choices by tile. `play_gamepads` reserves explicit numbers before
+  automatic ones and passes local sources to `host.app_game_frame` before scripted input.
+  F1 gives back only keyboard and mouse. Detached runs and `play.step` keep their scripted slots.
 - **Agent runs (`Session.runs`, cap `EDITOR_RUNS`):** `play.start` inside an AI turn creates a
   detached offscreen run (`play.status` `detached`; `simulate` and `play.pause` rejected; advances
   only via `play.step` with `Run.ui`/`Run.pointer`; renders via `host.app_capture_world`). Leaving
-  user Play transfers it to an active turn lacking its own. `app.quit` stops Play, not editor;
+  local Play transfers it to an active turn lacking its own. `app.quit` stops Play, not editor;
   unshown run extras are dropped (`extras_mark`/`extras_drop`). All runs end on document change
   (`runs_stop`).
 - **History & recording (`editor/play_history.odin`, non-networked):** `Run_History` records
@@ -129,11 +141,18 @@ Provided by `multiplayer` via `Play_Provider`
   [project libraries](../../mirai-core/references/host.md#project-libraries)), scene copies in
   `.mirai/play/` (`play_copy_file`). Tiles via `app.player_tiles` + `--surface`
   (`gpu.texture_add_shared`) or `--window` fallback
-  ([host](../../mirai-core/references/host.md#the-player)); process-only uses `app.ui_only`. Click
-  focuses stdin forwarding; F1 releases; Esc stops; `player_processes_poll` logs output/exit.
-- **Turn & collab:** `Play_Provider.turn` creates in-process `Run.player >= 1` runs stepped
-  together by `play.step`. Collab shares `Play_Provider.offer`, `host_menu`, and scene copy
-  ([collaboration](collaboration.md#the-hosts-networked-games)).
+  ([host](../../mirai-core/references/host.md#the-player)). The first player runs in the editor.
+  Click forwards keyboard and mouse input. F1 releases them. Esc stops Play even during startup.
+  Each process has a 16 KiB input queue. Short writes resume at the next byte. The editor
+  merges controller edges into the next sample regardless of focus. If input overflows, a
+  focus reset releases held keys and mouse buttons before forwarding more events.
+  `player_processes_poll` logs output and exits.
+- **Runs:** `run_create` sets up input and local seats for every World. A guest loads the host's
+  snapshot in its own editor as the visible run (one local seat, real time).
+  `Play_Provider.turn` adds in-process clients (`Run.player >= 1`) to a turn's primary run.
+  `play.step` advances only that owner's group. Stopping a network game frees its Worlds,
+  including the network sessions, without handing them to another owner or retaining a replay.
+  See [collaboration](collaboration.md#the-hosts-networked-games).
 
 ## Simulate
 
@@ -168,7 +187,8 @@ or Stop reverts.
 
 - Dog mesh (`editor/assets/presence`), yaw-only facing -Z. Fur, dark lenses, and neutral parts keep
   materials; harness, stripe, screen, and stars tint with figure color (stars also emission).
-  `AGENT_COLORS`, `AGENT_LEVEL`, `AI_CONTEXT_LEVEL`; overhead glyph/name. Click/right-click opens
+  `AGENT_COLORS`, `AGENT_LEVEL`, `AI_CONTEXT_LEVEL` color the glyph and outline. People have a
+  solid disc with a dark initial. Agents have outlined icons. Click or right-click opens
   chat or `presence_menu.odin` (Go to, Follow, Join game, Open chat, Watch).
 - Moves via `presence_follow` / `PRESENCE_SNAP`; agents route around colliders via
   `core.World_Query` (`presence_route`); collaborators follow camera. Rebuilds only on

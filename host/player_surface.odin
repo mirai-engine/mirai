@@ -1,12 +1,8 @@
 package host
 
-import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sync"
-import "core:thread"
 import audio "mirai:audio"
 import "mirai:platform"
 import "mirai:rhi"
@@ -24,6 +20,7 @@ import "mirai:rhi"
 //
 //   key <key> <down> <repeat> | text <codepoint> | wheel <dx> <dy>
 //   button <button> <down> <clicks> <x> <y> | motion <x> <y> <dx> <dy>
+//   pad off | pad <family> <down> <pressed> <released> <six axes> (also --gamepad-stdin)
 //   focus <0|1> | size <width> <height>   (pixels)
 //
 // It is heard only while it has the focus.
@@ -42,31 +39,6 @@ Player_Surface :: struct {
     size:[2]i32,         // pixels of the textures
     density:f32,
     relative,announced:bool,
-    reader:^thread.Thread,
-    lock:sync.Mutex,
-    pending:[dynamic]u8, // what stdin brought, not read yet
-    closed:bool,         // stdin ended
-}
-
-@(private)
-surface_open :: proc(app:^App,s:^Player_Surface) -> bool {
-    s.density=app.density
-    error:runtime.Allocator_Error
-    if s.pending,error=make([dynamic]u8,0,4096);error!=nil {return false}
-    if app.mixer!=nil {_=audio.bus_set_mute(app.mixer,audio.BUS_MASTER,true)}
-    if !surface_textures(app,s,app.drawable) {return false}
-    s.reader=thread.create(surface_read)
-    if s.reader==nil {return false}
-    s.reader.data=s
-    thread.start(s.reader)
-    return true
-}
-
-@(private)
-surface_close :: proc(app:^App,s:^Player_Surface) {
-    surface_textures_free(app,s)
-    // The reader stays blocked on stdin until it ends: it goes with the process.
-    delete(s.pending)
 }
 
 @(private)
@@ -96,31 +68,7 @@ surface_textures :: proc(app:^App,s:^Player_Surface,size:[2]i32) -> bool {
 }
 
 @(private)
-surface_read :: proc(t:^thread.Thread) {
-    s:=(^Player_Surface)(t.data)
-    buffer:[4096]u8
-    for {
-        n,error:=os.read(os.stdin,buffer[:])
-        sync.mutex_lock(&s.lock)
-        if n>0 {append(&s.pending,..buffer[:n])}
-        if n<=0 || error!=nil {s.closed=true}
-        sync.mutex_unlock(&s.lock)
-        if n<=0 || error!=nil {return}
-    }
-}
-
-// Before a frame: the events stdin brought go in as those of a window, and
-// the frame draws into the next texture. False once stdin ended.
-@(private)
-surface_frame_begin :: proc(app:^App,s:^Player_Surface) -> bool {
-    sync.mutex_lock(&s.lock)
-    closed:=s.closed
-    end:=len(s.pending)
-    for end>0 && s.pending[end-1]!='\n' {end-=1}
-    text:=strings.clone(string(s.pending[:end]),context.temp_allocator)
-    remove_range(&s.pending,0,end)
-    sync.mutex_unlock(&s.lock)
-    for line in strings.split_lines_iterator(&text) {surface_event(app,s,line)}
+surface_frame_begin :: proc(app:^App,s:^Player_Surface) {
     if !s.announced {
         line:=strings.builder_make(context.temp_allocator)
         fmt.sbprintf(&line,"%ssurface %d %d",SURFACE_PREFIX,s.size.x,s.size.y)
@@ -129,7 +77,6 @@ surface_frame_begin :: proc(app:^App,s:^Player_Surface) -> bool {
         s.announced=true
     }
     app.output=s.textures[s.next]
-    return !closed
 }
 
 // After it: the texture is ready once the GPU is done with it.
@@ -150,9 +97,27 @@ surface_frame_end :: proc(app:^App,s:^Player_Surface) {
 }
 
 @(private)
-surface_event :: proc(app:^App,s:^Player_Surface,line:string) {
-    fields:=strings.fields(line,context.temp_allocator)
+surface_event :: proc(app:^App,s:^Player_Surface,pad:^platform.Gamepad_State,line:string) {
+    parts:[5+len(platform.Gamepad_Axis)]string
+    rest,count:=line,0
+    for word in strings.fields_iterator(&rest) {
+        if count==len(parts) {return}
+        parts[count]=word
+        count+=1
+    }
+    fields:=parts[:count]
     if len(fields)==0 {return}
+    if fields[0]=="pad" {
+        if next,ok:=player_gamepad_read(fields);ok {
+            if next.connected {
+                next.pressed+=pad.pressed
+                next.released+=pad.released
+            }
+            pad^=next
+        }
+        return
+    }
+    if s==nil {return}
     number :: proc(fields:[]string,i:int) -> f32 {
         if i>=len(fields) {return 0}
         value,_:=strconv.parse_f32(fields[i])
@@ -177,6 +142,7 @@ surface_event :: proc(app:^App,s:^Player_Surface,line:string) {
     case "focus":
         focused:=number(fields,1)!=0
         _=platform.input_inject(p,platform.Window_Event{kind=focused?.Focus_Gained:.Focus_Lost})
+        if !focused {_=platform.input_inject(p,platform.Window_Event{kind=.Mouse_Left})}
         // Only the player with the focus is heard: the others would sound at once.
         if app.mixer!=nil {_=audio.bus_set_mute(app.mixer,audio.BUS_MASTER,!focused)}
     case "size":
@@ -184,5 +150,59 @@ surface_event :: proc(app:^App,s:^Player_Surface,line:string) {
         if size.x<=0 || size.y<=0 || size==s.size {return}
         density:=s.density>0?s.density:1
         platform.window_set_size(p,{max(i32(f32(size.x)/density+0.5),1),max(i32(f32(size.y)/density+0.5),1)})
+    }
+}
+
+// One whole sample on change. A tap can begin and end between editor frames.
+player_gamepad_line :: proc(buffer:[]u8,g:platform.Gamepad_State) -> string {
+    if !g.connected {return "pad off\n"}
+    a:=g.axes
+    return fmt.bprintf(buffer,"pad %d %d %d %d %g %g %g %g %g %g\n",
+        int(g.family),transmute(u32)g.down,transmute(u32)g.pressed,transmute(u32)g.released,
+        a[.Left_X],a[.Left_Y],a[.Right_X],a[.Right_Y],a[.Left_Trigger],a[.Right_Trigger])
+}
+
+@(private)
+player_gamepad_read :: proc(fields:[]string) -> (g:platform.Gamepad_State,ok:bool) {
+    if len(fields)==2 && fields[1]=="off" {return {},true}
+    if len(fields)!=5+len(platform.Gamepad_Axis) {return {},false}
+    family:=strconv.parse_int(fields[1],10) or_return
+    if family<0 || family>int(max(platform.Gamepad_Family)) {return {},false}
+    g.connected,g.family=true,platform.Gamepad_Family(family)
+    for buttons,i in ([3]^platform.Gamepad_Buttons{&g.down,&g.pressed,&g.released}) {
+        mask:=strconv.parse_int(fields[2+i],10) or_return
+        if mask<0 || mask>=1<<len(platform.Gamepad_Button) {return {},false}
+        buttons^=transmute(platform.Gamepad_Buttons)u32(mask)
+    }
+    for axis in platform.Gamepad_Axis {
+        value:=strconv.parse_f32(fields[5+int(axis)]) or_return
+        if !(abs(value)<=1) {return {},false}
+        g.axes[axis]=value
+    }
+    return g,true
+}
+
+// The child sees a single local controller. Reconcile with the last frame so
+// a full injection queue delays a release instead of losing it.
+@(private)
+player_gamepad_apply :: proc(p:^platform.Platform,g:^platform.Gamepad_State) {
+    last:=platform.input_frame(p).gamepads[0]
+    if last.connected!=g.connected || g.connected && last.family!=g.family {
+        _=platform.input_inject(p,platform.Gamepad_Device_Event{connected=g.connected,family=g.family})
+    }
+    if !g.connected {return}
+    for button in platform.Gamepad_Button {
+        down:=button in g.down
+        if down==(button in last.down) {
+            if button not_in g.pressed || button not_in g.released {continue}
+            _=platform.input_inject(p,platform.Gamepad_Button_Event{button=button,down=!down})
+        }
+        _=platform.input_inject(p,platform.Gamepad_Button_Event{button=button,down=down})
+    }
+    g.pressed,g.released={},{}
+    for axis in platform.Gamepad_Axis {
+        if last.axes[axis]!=g.axes[axis] {
+            _=platform.input_inject(p,platform.Gamepad_Axis_Event{axis=axis,value=g.axes[axis]})
+        }
     }
 }

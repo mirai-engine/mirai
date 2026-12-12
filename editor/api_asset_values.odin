@@ -80,6 +80,7 @@ asset_target :: proc(s:^Session,call:^api.Call,named,path:string,key:string,kind
         t.file=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
         return t,true
     }
+    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_FILES);return}
     if a==nil || !s.has_project {
         api.call_fail(call,api.SERVER_ERROR,"The editor has no project")
         return
@@ -111,6 +112,7 @@ api_asset_read_problem :: proc(s:^Session,id:base.Asset_Id,kind:string) -> strin
 
 // Why an asset file could not be written, with what can be known of the cause.
 api_asset_write_problem :: proc(s:^Session,path:string) -> string {
+    if !collab_can_open(s) {return "Guests can edit existing project assets with write access. Ask the host to add files."}
     if busy:=import_busy(s);busy!="" {return fmt.tprintf("%s could not be written: %s",path,busy)}
     return fmt.tprintf("%s could not be written: the file or its folder is read-only, or the disk is full",path)
 }

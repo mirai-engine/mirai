@@ -82,7 +82,7 @@ project_decl :: proc(root,mode:string,allocator:=context.allocator) -> string {
 // those of the engine plugins, then those of the project, each with its
 // runtime parts as the plugins are ordered (dependencies first) and then its
 // editor parts; game/ after the runtime parts of the project and editor/ last.
-plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocator) -> []Plugin_Library {
+plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocator,parsed:^Parsed=nil) -> []Plugin_Library {
 	if p.engine_root=="" {return nil}
 	list:=make([dynamic]Plugin_Library,allocator)
 	parts,folders:=project.PART_NAMES,project.FOLDER_NAMES
@@ -112,19 +112,43 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 				add(&list,{name=name,part=part,project=origin==.Project,root=root,path=path,needs=needs[:],project_needs=project_needs[:]},part_packages_listed(p,index,part,&listed),id,mode,folder,allocator)
 			}
 			if origin==.Engine {continue}
-			// game/ and editor/ may use every part before them that their part may.
-			needs,project_needs:=make([dynamic]string,allocator),make([dynamic]string,allocator)
-			for before in list {
-				if before.part==.Editor && part==.Runtime {continue}
-				append(before.project?&project_needs:&needs,..before.packages)
-			}
 			top:=folders[.Game if part==.Runtime else .Editor]
 			packages:=make([dynamic]string,allocator)
 			part_packages(p.root,top,&packages,allocator)
+			if len(packages)==0 {continue}
+			// Only the project's editor can import game/, through any of its packages.
+			needs,project_needs:=make([dynamic]string,allocator),make([dynamic]string,allocator)
+			for before in list {
+				if before.part==.Editor && part==.Runtime {continue}
+				if before.project && before.path==folders[.Game] && !editor_imports_game(p.root,packages[:],parsed) {continue}
+				append(before.project?&project_needs:&needs,..before.packages)
+			}
 			add(&list,{name=top,part=part,project=true,root=p.root,path=top,needs=needs[:],project_needs=project_needs[:]},packages[:],fmt.tprintf("project-%s",top),mode,folder,allocator)
 		}
 	}
 	return list[:]
+}
+
+// A blank import also links a package. Keep the dependency if the parse failed.
+@(private="file")
+editor_imports_game :: proc(root:string,packages:[]string,parsed:^Parsed) -> bool {
+	a:=context.temp_allocator
+	errors:=make([dynamic]string,a)
+	for path in packages {
+		_,files,ok:=sources_read(project.path(root,path,allocator=a),&errors,a,parsed=parsed)
+		if !ok {return true}
+		for file in files {
+			for imp in file.imports {
+				literal:=strings.trim(imp.fullpath,"\"`")
+				if !strings.has_prefix(literal,"project:") {continue}
+				folder,error:=os.clean_path(literal[len("project:"):],a)
+				if error!=nil {return true}
+				if slash:=strings.index_any(folder,"/\\");slash>=0 {folder=folder[:slash]}
+				if project.path_same(folder,project.FOLDER_NAMES[.Game]) {return true}
+			}
+		}
+	}
+	return false
 }
 
 // Where the packages of a part of a plugin are: the folder they are relative
@@ -311,9 +335,9 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 
 // Adds to the index the declarations of a library, as its declarations folder has them.
 @(private)
-plugin_library_declared :: proc(lib:^Plugin_Library,declared:^Declared) {
+plugin_library_declared :: proc(lib:^Plugin_Library,declared:^Declared) -> bool {
 	_,decl:=plugin_folder_of(lib)
-	declared_add(declared,plugin_collection(lib),decl,lib.packages)
+	return declared_add(declared,plugin_collection(lib),decl,lib.packages)
 }
 
 // Where a library keeps the record of its last compile (Link_Record).
@@ -375,7 +399,7 @@ plugin_staged_pdb :: proc(staged,published:string) -> string {
 // without writing anything: a library whose declarations would change after
 // one it depends on is built again counts as standing until then.
 plugins_current :: proc(p:^project.Project,compiler:string,dev:bool,engine:Engine_Mode,parsed:^Parsed=nil) -> bool {
-	libraries:=plugin_libraries(p,dev,context.temp_allocator)
+	libraries:=plugin_libraries(p,dev,context.temp_allocator,parsed)
 	if len(libraries)==0 {return true}
 	flags:=plugin_flags(p,dev,context.temp_allocator)
 	paths:=project_engine(p,engine,context.temp_allocator)

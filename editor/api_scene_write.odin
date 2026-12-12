@@ -431,6 +431,7 @@ api_write_target :: proc(a:^Api_Write) -> (target:author.Scene_Target,ok:bool) {
             a:=(^Api_Write)(user)
             d:=a.s.document
             if d.prefab==prefab {return false,""}
+            if !collab_can_open(a.s) {return false,COLLAB_HOST_SCENE}
             if prefab {
                 roots:=0
                 for e in core.world_table_of(a.w,core.Id).entities {roots+=int(entity_parent(a.w,e)==core.NONE)}

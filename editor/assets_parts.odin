@@ -23,6 +23,7 @@ Api_Detach_Params :: struct {
 // with undo. The owner it had, or a message that
 // says why it could not.
 asset_detach :: proc(s:^Session,id:base.Asset_Id) -> (owner:base.Asset_Id,message:string) {
+    if !collab_can_open(s) {return {},"Only the host can detach parts of an asset"}
     r:=files_registry(s)
     if r==nil {return {},"The editor has no asset folder it can change"}
     file,found:=asset.registry_find(r,id)

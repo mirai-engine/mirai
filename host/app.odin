@@ -45,6 +45,10 @@ App_Desc :: struct {
     shown:bool,                  // without a window, its frames still reach someone: a surface another process shows (the player's --surface)
     gpu:bool,                    // creates the device and the renderer
     window_desc:platform.Window_Desc,
+    // Optional caller-owned slot. The first application creates the platform.
+    // Subsequent applications borrow it until the caller calls platform.destroy.
+    platform_slot:^^platform.Platform,
+    gamepads:bool, // read controllers from this window
     game_window:bool,            // the window is the game's, as the player opens it: what the player chose of it applies (Display_Settings of the render library)
     video_driver:string,
     vsync:bool,
@@ -184,6 +188,7 @@ App :: struct {
     window:platform.Window_Desc,
     game_window:bool, // App_Desc.game_window
     platform:^platform.Platform,
+    borrowed_platform:bool,
     jobs:jobs.Job_System,
     info:^core.World_Info,
     shared:rawptr,   // the Shared of the project: one per application
@@ -274,7 +279,7 @@ App :: struct {
     script_frame_input:core.Input,
     has_script_input:bool,
     script_devices:bool, // script_input holds the pointer, the gamepads and the device: they replace those of the window
-    game_input_blocked:bool, // the pointer is on the editor: the game gets no input this frame
+    game_input_blocked:bool, // only explicitly routed controllers and scripted input reach the game
     game_mouse_off:bool,     // the editor has the mouse (Play paused or released, Simulate, Watch): the game does not capture it
     game_input_excluded:core.Keys,
     cursor:App_Cursor, // what the pointer of the window shows (cursor.odin)
@@ -330,16 +335,30 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
         app_destroy(app)
         return nil,.Out_Of_Memory,"out of memory"
     }
-    platform_desc:=platform.Platform_Desc{
-        headless=!desc.window,window=desc.window_desc,video_driver=desc.video_driver,
-        fixed_dt=desc.fixed_dt,allocator=allocator,
-    }
-    if desc.fixed_dt>0 {platform_desc.pacing=platform.Frame_Pacing{}}
-    else if desc.vsync {platform_desc.pacing=platform.Frame_Pacing{limit=platform.FRAME_PACING_DEFAULT.limit,vsync=true}}
-    platform_error:platform.Error
-    if app.platform,platform_error=platform.create(platform_desc);platform_error!=.None {
-        app_destroy(app)
-        return nil,.Platform_Failed,fmt.tprintf("the platform did not start: %v",platform_error)
+    app.borrowed_platform=desc.platform_slot!=nil
+    if app.borrowed_platform && desc.platform_slot^!=nil {
+        p:=desc.platform_slot^
+        if p.headless==desc.window {
+            app_destroy(app)
+            return nil,.Platform_Failed,"window mode differs from the existing platform"
+        }
+        app.platform=p
+        platform.window_set_title(p,desc.window_desc.title)
+    } else {
+        // The platform of several applications must outlive this allocation counter.
+        platform_desc:=platform.Platform_Desc{
+            headless=!desc.window,window=desc.window_desc,video_driver=desc.video_driver,
+            gamepads=desc.gamepads,fixed_dt=desc.fixed_dt,
+            allocator=app.counter.inner if app.borrowed_platform else allocator,
+        }
+        if desc.fixed_dt>0 {platform_desc.pacing=platform.Frame_Pacing{}}
+        else if desc.vsync {platform_desc.pacing=platform.Frame_Pacing{limit=platform.FRAME_PACING_DEFAULT.limit,vsync=true}}
+        platform_error:platform.Error
+        if app.platform,platform_error=platform.create(platform_desc);platform_error!=.None {
+            app_destroy(app)
+            return nil,.Platform_Failed,fmt.tprintf("the platform did not start: %v",platform_error)
+        }
+        if app.borrowed_platform {desc.platform_slot^=app.platform}
     }
     {
         // Workers inherit the caller's context for their jobs.
@@ -414,7 +433,14 @@ app_destroy :: proc(app:^App) {
     if jobs.worker_count(&app.jobs)>0 {jobs.system_destroy(&app.jobs)}
     load_profile_destroy(app)
     profile_release(app)
-    if app.platform!=nil {platform.destroy(app.platform)}
+    if app.platform!=nil {
+        if app.borrowed_platform {
+            app.platform.frame_context=context
+            app.platform.frame_context.allocator=app.platform.allocator
+            platform.window_set_relative_mouse(app.platform,false)
+            platform.window_set_regions(app.platform,nil)
+        } else {platform.destroy(app.platform)}
+    }
     delete(app.root,app.allocator);delete(app.engine_root,app.allocator);delete(app.options,app.allocator)
     delete(app.animation_cache,app.allocator)
     delete(app.collision_cache,app.allocator)

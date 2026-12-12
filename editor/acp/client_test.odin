@@ -530,6 +530,9 @@ acp_idle_poll_does_not_allocate_and_native_transport_exits_after_eof :: proc(t:^
         }
         testing.expect_value(t,tracking.total_allocation_count,before)
         stop(&c)
+        expires:=c.deadline
+        stop(&c)
+        testing.expect_value(t,c.deadline,expires)
         for c.process.pid!=0 && platform.clock_seconds()<deadline {
             poll(&c,collect,&events)
             platform.sleep_coarse(1_000_000)

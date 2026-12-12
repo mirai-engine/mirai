@@ -751,6 +751,17 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if known && server.watching {break}
         if !testing.expect(t,kai_tick(a,b,started),"the second editor watches the org") {return}
     }
+    // The first editor's watch is told the second went online, and lists it among the repository's members to invite.
+    for {
+        collab_invites_poll(a)
+        inv_a:=&collab_of(a).invites
+        online:=false
+        for m in inv_a.members[:inv_a.member_count] {
+            if m.key==b.kai.team.team.identity.key && m.online {online=true}
+        }
+        if online {break}
+        if !testing.expect(t,kai_tick(a,b,started),"the second editor shows online to the first") {return}
+    }
     testing.expect_value(t,kai_request_start(a,collab_note_params(b.kai.team.team.identity.key,link,.Offer,7),0),"")
     kai_request_wait(a)
     inv:=&collab_of(b).invites
@@ -797,6 +808,10 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if !testing.expectf(t,kai_tick(a,nil,started),"the server shows offline: %v",status.server) {return}
     }
     testing.expectf(t,len(status.locks)==1 && status.locks[0].holder=="bo@laptop" && status.server.why!="","the locks stay as the server said last: %v",status^)
+    presence:[KAI_PRESENCE]remote.Presence
+    n_presence:=kai_watch_presence(&a.kai.team.watch,link,presence[:])
+    testing.expect(t,n_presence>0,"the members stay listed with the server away")
+    for p in presence[:n_presence] {testing.expectf(t,p.connections==0,"with the server away nobody is online: %v",p)}
 }
 
 // The Team view draws what was read, and a frame that changes nothing

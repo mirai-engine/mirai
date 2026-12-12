@@ -3,6 +3,7 @@ package editor
 import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
@@ -129,8 +130,66 @@ a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^tes
     if !testing.expect(t,collab_snapshot_send(&f.s,st,&peer)) || !testing.expect_value(t,len(peer.out),1) {return}
     sent:=peer.out[0]
     testing.expect_value(t,Collab_Message(sent[0]),Collab_Message.Snapshot)
-    testing.expect(t,collab_snapshot_load(&f.s,st,sent[1:]))
+    testing.expect(t,collab_snapshot_load(&f.s,st,sent[9:]))
     testing.expect_value(t,world.entities.alive,64)
+}
+
+// A late join reads the game the host started, even when both documents
+// have since changed. Only the guest's Play World sees the snapshot.
+@(test)
+a_guest_plays_the_host_snapshot_without_replacing_the_document :: proc(t:^testing.T) {
+    f:=new(Play_Test);defer free(f)
+    if !play_test_open(t,f) {return}
+    defer play_test_close(f)
+    s:=&f.s
+    s.project_root=base.test_folder(t,"collab-play")
+    if s.project_root=="" {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=s.project_root,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    f.app.assets=&assets
+    file:=play_copy_file(s,PLAY_SCENE)
+    s.document.id={4,5}
+    if !testing.expect_value(t,document_write(s,file,false),Document_Error.None) {return}
+    s.document.id={7,8}
+    world:=cast(^Play_Test_World)f.data
+    core.edit(&world.transforms,f.original).position.x=22
+    history.selection_set(s.selection,{f.original})
+    cursor:=s.edits.cursor
+    st:=new(Collab_State);defer free(st)
+    st.role,st.phase=.Guest,.Joined
+    p:=providers(s)
+    p.plays=true
+    p.play={
+        game=proc(s:^Session) -> u32 {return 42},
+        joined=proc(s:^Session) -> bool {return true},
+        scene_arrived=proc(s:^Session,game:u32,snapshot:^asset.Asset) {
+            if snapshot==nil {notify(s,"Missing snapshot");return}
+            if game==42 && snapshot.blob.header.id==(base.Asset_Id{4,5}) {play_start(s,players=1,snapshot=snapshot)}
+        },
+    }
+    peer:Collab_Peer
+    defer collab_peer_free(&peer)
+    for game,i in ([4]u32{41,42,42,42}) {
+        if i==2 {testing.expect(t,os.write_entire_file(file,[]u8{1,2,3})==nil)}
+        if i==3 {testing.expect(t,os.remove(file)==nil)}
+        s.toast_length=0
+        collab_play_scene_send(s,&peer,game)
+        if !testing.expect_value(t,len(peer.out),i+1) {return}
+        collab_receive(s,st,0,peer.out[i],0)
+        if i==1 {
+            r:=run_find(s,0)
+            if !testing.expect(t,r!=nil && s.mode==.Play && host.app_world_count(s.app)==2) {return}
+            w:=cast(^Play_Test_World)r.world
+            original:=core.entity_of(&w.entities,1)
+            local,found:=core.get(&w.transforms,original)
+            testing.expect(t,found && local.position.x==1 && w!=world)
+            play_stop(s)
+        } else {testing.expect_value(t,string(s.toast[:s.toast_length]),"Missing snapshot")}
+        testing.expect(t,s.mode==.Edit && !running(s) && host.app_world_count(s.app)==1)
+        testing.expect(t,s.edit_world==f.data && s.document.id==base.Asset_Id{7,8} && s.edits.cursor==cursor)
+        testing.expect(t,history.selection_active(s.selection)==f.original && entity_local(edited_world(s),f.original).position.x==22)
+    }
 }
 
 // Selecting holds nothing: what another editor of the session has selected

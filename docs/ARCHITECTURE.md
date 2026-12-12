@@ -343,7 +343,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/8` messages and chunk messages). It imports `std/*`, `store`,
+  connection over TCP, the `kai/9` messages and chunk messages). It imports `std/*`, `store`,
   `net` (its non-blocking connect alone) and `core:` alone, never `core`, `asset`, `project`,
   `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
   `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only

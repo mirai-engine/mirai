@@ -72,7 +72,7 @@ Requests :: bit_set[Request;u64]
 
 EDITOR_RUNS :: 1+AI_WORKER_CAPACITY*PLAYER_PROCESSES
 
-// A copy of the edited World that a game runs on. The run of the user is the
+// A World that a game runs on. The run of the user is the
 // one the editor shows while it plays; the run of an AI task is not shown and
 // advances one tick for each step it asks for, with only the input it gives.
 Run :: struct {
@@ -153,6 +153,8 @@ Options :: struct {
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
+    live,live_next:^Live_Open,
+    live_return:bool,
     libraries:[dynamic]Reloaded_Project, // loaded by Builds after the first: they stay until the editor ends
     library_generation:int,
     cards:[CARD_CAPACITY]Card,                   // of cards(): those of the editor and of the plugins of the library in use
@@ -315,12 +317,6 @@ run_player :: proc "contextless" (s:^Session,owner,player:int) -> ^Run {
     return nil
 }
 
-// What a new run asks of its world before its first tick: how many players
-// sit at it.
-run_configure :: proc(s:^Session,r:^Run,players:int) {
-    if run:=core.world_storage_of(run_ref(s,r),input.Run_Players);run!=nil {run.count=players}
-}
-
 // The World of a run; none without one.
 run_ref :: proc(s:^Session,r:^Run) -> core.World_Ref {
     if r==nil {return {}}
@@ -345,6 +341,7 @@ running :: proc "contextless" (s:^Session) -> bool {
 runs_stop :: proc(s:^Session) {
     if s.watch.task!=0 {watch_stop(s)}
     play_stop(s,true)
+    if play_plugin_active(s) {play_plugin_stop(s)}
     for &r in s.runs {
         if r.world!=nil {run_free(s,&r)}
     }
@@ -388,42 +385,14 @@ status :: proc(s:^Session) -> (st:Status) {
 // a step: it is the frame that was on screen.
 capture :: proc(s:^Session,path:string) -> bool {return host.app_capture(s.app,path)}
 
-// The main of the editor of a project: open, a frame after another until
-// it ends, close.
-run :: proc(info:^core.World_Info,args:[]string,frame:proc(s:^Session) -> bool) -> int {
-    s,code:=open(info,args)
-    if s==nil {return code}
-    previous:=context.logger
-    context.logger=console_logger(s.console,previous)
-    gpu_failure_notify(s)
-    for !s.quit && frame(s) {}
-    context.logger=previous
-    next:subprocess.Process
-    starts:=s.projects!=nil && s.projects.starts
-    if starts {next=s.projects.started}
-    code=close(s)
-    // The editor it started writes to the same terminal: mirai edit ends with it.
-    if starts {
-        if state,error:=subprocess.wait(&next);error==nil {code=state.exit_code}
-    }
-    return code
-}
-
-// The application, its Worlds and the scene the arguments ask for. nil, with
-// the exit code, when the editor cannot start. Whoever drives the frames
-// (run, a test, a host that steps it) calls advance and then close.
-open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
+// One application in the window. Its project can change only after close.
+open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_Window) -> (s:^Session,code:int) {
     started:=time.tick_now()
-    options,understood:=options_read(args)
-    if !understood {
-        fmt.eprintln(USAGE_TEXT)
-        return nil,EDITOR_USAGE
-    }
-    root:=project.path_absolute(options.project!=""?options.project:".",context.temp_allocator)
+    root:=options.project
     engine:=project.engine_root_find(options.engine,context.temp_allocator)
     assets:=project.path(root,ASSETS_FOLDER,allocator=context.temp_allocator)
     // The headless editor of a session of the project takes the window instead.
-    if !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
+    if owner.platform==nil && !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
         switch session_show(root) {
         case .None:
         case .Shown: return nil,EDITOR_OK
@@ -450,14 +419,14 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
     windowed:=!options.headless
     back:Launcher_Return
-    if options.from_launcher && engine!="" {
+    if owner.platform==nil && options.from_launcher && engine!="" {
         program,_:=os.get_executable_path(context.temp_allocator)
         back={program=program,template=build.template_folder(engine,allocator=context.temp_allocator),args=options_passed(args)}
     }
     app,app_error,cause:=host.app_create({
         info=info,root=root,engine_root=engine,threads=jobs.THREADS_AUTO,
         window=windowed,gpu=!options.no_gpu,gpu_validation=options.validation,
-        window_desc=window,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
+        platform_slot=&owner.platform,window_desc=window,gamepads=true,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
         // Without a window the mixer plays to nowhere, in real time: what play.record mixes is there.
         audio=windowed || !options.no_gpu?.Device:.None,audio_driver=windowed?"":"dummy",
         assets_root=!options.check_api && os.is_dir(assets)?assets:"",assets_cache=project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator),
@@ -485,6 +454,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         host.app_destroy(app)
         return nil,EDITOR_FAILED
     }
+    s.live=owner.live
     // Libraries outlive app_destroy, including the allocation counter inside App.
     s.libraries.allocator=context.allocator
     s.project_root=strings.clone(root)
@@ -510,21 +480,30 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     // build.status of the editor that restarted on a Build says it ended, as the one before would have.
     if options.built {s.build.phase=.Built}
     for arg in options_passed(args) {append(&s.args,strings.clone(arg))}
+    if !options.headless {
+        for arg in s.args {
+            if arg=="--headless" {restart_args_windowed(s);break}
+        }
+    }
     gpu_turn_take(s,options.gpu_turn)
     preferences_open(s,options)
-    events_open(s)
+    if s.live==nil {events_open(s)}
     s.projects.launcher=options.launcher
-    if options.launcher {projects_show(s)} else if has_project && !options.headless {projects_remember(s)}
+    if options.launcher {projects_show(s)} else if has_project && !options.headless && s.live==nil {projects_remember(s)}
 
     if !options.check_api {
         if options.view!="" {view_parse(&s.viewport.orbit,options.view)}
         scene:=options.scene
-        if scene=="" && options.documents=="" && has_project && !options.launcher {scene=project.start_scene(root,context.temp_allocator)}
+        if s.live==nil && owner.tabs==nil && scene=="" && options.documents=="" && has_project && !options.launcher {scene=project.start_scene(root,context.temp_allocator)}
         host.load_startup(app,time.duration_nanoseconds(time.tick_since(started)))
         // The window of a person shows from the first frame, which draws the scene
         // loading: what the start opens is read at the end of that frame.
         deferred:=start_deferred(options)
         switch {
+        case s.live==nil && owner.tabs!=nil:
+            if why:=documents_restore_data(s,owner.tabs);why!="" {notify(s,why);log.error(why)}
+            delete(owner.tabs)
+            owner.tabs=nil
         case options.documents!="" && deferred:
             s.start_documents=strings.clone(options.documents)
         case options.documents!="":
@@ -545,8 +524,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         }
     }
     // A headless editor is driven through its API: one that cannot open it ends.
-    if !services_open(s,options) && options.headless {
-        close(s)
+    if !services_open(s,options,owner) && (options.headless || s.live!=nil) {
+        close(s,owner)
         return nil,EDITOR_API
     }
     if options.check_api {s.quit=true}
@@ -611,6 +590,7 @@ advance :: proc(s:^Session) -> bool {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
+    host.ui_input_gamepad(&app.ui_input,{})
     play_tab_take(s)
     if simulating(s) {
         platform.window_set_relative_mouse(app.platform,false)
@@ -620,7 +600,7 @@ advance :: proc(s:^Session) -> bool {
     if s.play_input_released && !player_processes_captured(s) {platform.window_set_relative_mouse(app.platform,false)}
     // A document in front of the scene covers it: it is not drawn, nor given
     // to the renderer. The launcher has no scene.
-    app.ui_only=player_processes_view(s) || scene_covered(s) || s.projects.launcher
+    app.ui_only=scene_covered(s) || s.projects.launcher
     shown:=shown_world(s).data
     host.app_editor_frame(app,shown,s.editor_world,shown!=s.edit_world)
     if simulating(s) {host.app_views_set(app,nil,nil,0)}
@@ -634,9 +614,9 @@ advance :: proc(s:^Session) -> bool {
 
 // Ends the editor: the capture the arguments asked for, the Worlds and the
 // application. Returns the exit code.
-close :: proc(s:^Session) -> int {
+close :: proc(s:^Session,owner:^Editor_Window=nil) -> int {
     code:=EDITOR_OK
-    if s.capture!="" && !host.app_capture(s.app,s.capture) {
+    if owner==nil && s.capture!="" && !host.app_capture(s.app,s.capture) {
         fmt.eprintfln("mirai: could not write %s",s.capture)
         code=EDITOR_CAPTURE
     }
@@ -644,8 +624,9 @@ close :: proc(s:^Session) -> int {
     runs_stop(s)
     tools_release(s)
     preferences_close(s)
-    services_close(s)
+    services_close(s,owner)
     events_close(s)
+    exiting:=owner==nil && s.live==nil
     app,edit_world,editor_world:=s.app,s.edit_world,s.editor_world
     // World destruction still calls into each loaded generation.
     libraries:=s.libraries
@@ -654,7 +635,7 @@ close :: proc(s:^Session) -> int {
     session_destroy(s)
     host.app_world_free(app,edit_world)
     host.app_editor_free(app,editor_world)
-    host.app_quit_compiling(app,code)
+    if exiting {host.app_quit_compiling(app,code)}
     host.app_destroy(app)
     return code
 }
@@ -670,6 +651,8 @@ game_frame :: proc(s:^Session) {
     app:=s.app
     phases:=host.ALL_PHASES-{.Render}
     shown:=shown_world(s).data
+    sources:host.Gamepad_Sources
+    if s.mode==.Play || s.processes!=nil && s.processes.opened {sources=play_gamepads(s)}
     if r:=run_find(s,0);r!=nil {
         mode:=s.mode==.Watch?s.watch.from:s.mode
         if mode==.Simulate || mode==.Simulation_Paused {app.has_script_input=false;app.script_input={};app.script_frame_input={};r.has_input=false}
@@ -680,7 +663,14 @@ game_frame :: proc(s:^Session) {
             history_before(s,r)
             run_input_give(s,r)
             record:host.Frame_Record
-            host.app_game_frame(app,r.world,phases,record=&record)
+            routes:^host.Gamepad_Sources
+            if s.mode==.Play {
+                routes=&sources
+                pad:platform.Gamepad_State
+                if sources[0]!=0 {pad=platform.input_frame(app.platform).gamepads[sources[0]-1]}
+                host.ui_input_gamepad(&app.ui_input,pad)
+            }
+            host.app_game_frame(app,r.world,phases,record=&record,gamepads=routes)
             history_frame(s,r,&record)
         case .Paused,.Simulation_Paused:
             stepped:=r.step
@@ -834,9 +824,19 @@ requests_run :: proc(s:^Session) {
     requests:=s.requests
     s.requests-={.Play,.Stop,.Resume_Here,.New,.Open,.Restart,.Quit,.Document_Switch,.Document_Close,.Asset_Switch,.Asset_Close,.Quit_Check}
     if .Stop in requests {shown_stop(s)}
-    if .Play in requests && playing(s) {s.play_asked={}}
-    if .Play in requests && !playing(s) && !play_build_first(s,{request=true}) && !play_start(s) {notify(s,"The game could not start")}
+    if .Play in requests {
+        if playing(s) || play_plugin_active(s) {s.play_asked={}}
+        else if !play_build_first(s,{request=true}) {
+            if error:=play_begin(s,0,0,-1,-1);error!="" {notify(s,error)}
+        }
+    }
     if .Resume_Here in requests && play_paused(s) {play_pause(s,false,here=true)}
+    if (.New in requests || .Open in requests) && !collab_can_open(s) {
+        notify(s,COLLAB_HOST_SCENE)
+        requests-={.New,.Open}
+        s.new_length,s.open_length=0,0
+        s.open_shown,s.open_confirmed=false,false
+    }
     if .New in requests {
         runs_stop(s)
         asset_document_activate(s,-1)
@@ -894,7 +894,6 @@ open_run :: proc(s:^Session) {
     }
     s.open_shown=false
     s.open_confirmed=false
-    if replaces && !collab_can_open(s) {collab_leave(s)}
     runs_stop(s)
     asset_document_activate(s,-1)
     if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error)))}
@@ -910,18 +909,19 @@ open_replaces :: proc(s:^Session) -> bool {
 // The open of open_path asks first: others would lose what they do.
 @(private)
 open_asks :: proc(s:^Session) -> bool {
-    return open_replaces(s) && !s.open_confirmed && (scene_switch_interrupts(s) || !collab_can_open(s))
+    return open_replaces(s) && !s.open_confirmed && scene_switch_interrupts(s)
 }
 
-// A run of an owner on a copy of the edited World, with its own clock. The
+// A run with its own clock from the edited World or a host snapshot. The
 // run of the user is shown: the editor plays it and Stop restores the editing
 // view and selection. The run of an agent is not: the editor stays as it is
 // and the run advances only when that agent steps it. True when the owner has
 // its run; the user can only have one at a time.
-play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
+play_start :: proc(s:^Session,simulate:=false,owner:int=0,players:=0,snapshot:^asset.Asset=nil) -> bool {
     asked:=owner==0 && !simulate?s.play_asked:{}
     if owner==0 {s.play_asked={}}
     if run_find(s,owner)!=nil {return owner!=0}
+    if simulate && play_plugin_active(s) {return false}
     load_id:=host.load_open(s.app,.Play,document_path(s.document))
     stopping:=host.load_phase_begin(s.app,.Editor)
     if owner==0 && s.mode==.Watch {watch_stop(s)}
@@ -930,45 +930,50 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
     if owner==0 {asset_document_activate(s,-1)}
     if owner==0 {tools_release(s)}
     host.load_phase_end(s.app,stopping)
-    waiting:=host.load_phase_begin(s.app,.Animations)
-    play_animations_load(s,wait=true)
-    host.load_phase_end(s.app,waiting)
+    seats:=players
+    if owner==0 && seats==0 {seats=s.play_players!=nil?s.play_players.players:PLAY_PLAYERS_DEFAULT.players}
+    if snapshot==nil {play_animations_load(s,edited_world(s),wait=true)}
     copying:=host.load_phase_begin(s.app,.World_Copy)
-    r:=run_create(s,owner,0)
+    r:=run_create(s,owner,0,seats,snapshot)
     entities:=core.world_entities(run_ref(s,r)).alive if r!=nil else 0
     host.load_phase_end(s.app,copying,entities)
     if r==nil {
-        host.load_fail(s.app,.Play,"the document could not be copied: no room for another run, an edit was refused, or no memory")
+        host.load_fail(s.app,.Play,snapshot!=nil?"the host scene could not be opened":"the document could not be copied: no room for another run, an edit was refused, or no memory")
         return false
     }
+    if snapshot!=nil {play_animations_load(s,run_ref(s,r),wait=true)}
     r.load_id=load_id
-    defer host.load_ready(s.app,.Play,entities)
     if owner!=0 {
+        host.load_ready(s.app,.Play,entities)
         log.info("Play of an agent")
         return true
     }
-    // The players of Play share the screen, as many as the selector says,
-    // and a plugin readies the world for its game.
-    run_configure(s,r,s.play_players!=nil?s.play_players.players:PLAY_PLAYERS_DEFAULT.players)
-    // Play starts with the environment that is on, not with the preview of a section.
-    if preview:=core.world_storage_of(host.app_world_ref(s.app,r.world),erender.Environment_Preview);preview!=nil {preview^={}}
     // A body with no spawn point to appear at appears at the camera; player 1 where Play from here asked.
-    if origin:=core.world_storage_of(host.app_world_ref(s.app,r.world),scene.Play_Origin);origin!=nil {origin^=asked.asked?asked:camera_origin(s)}
+    if origin:=core.world_storage_of(run_ref(s,r),scene.Play_Origin);snapshot==nil && origin!=nil {origin^=asked.asked?asked:camera_origin(s)}
     starting:=host.load_phase_begin(s.app,.Plugins)
-    if p:=providers(s);p.plays && p.play.play_begin!=nil {p.play.play_begin(s,r)}
+    p:=providers(s)
+    ready:=!p.plays || p.play.play_begin==nil || p.play.play_begin(s,r)
     host.load_phase_end(s.app,starting)
+    if !ready {
+        host.load_fail(s.app,.Play,"the plugin could not open the game")
+        run_free(s,r)
+        return false
+    }
+    host.load_ready(s.app,.Play,entities)
     play_view_enter(s,simulate)
     s.mode=simulate?.Simulate:.Play
     log.info("Play")
     return true
 }
 
-// The .anim the edited world can play, directly or through its prefabs and other assets, start
+// The .anim the starting world can play, directly or through its prefabs and other assets, start
 // their first load. Play waits for these libraries, including edits still being compressed,
 // before the first tick can use their clips.
-play_animations_load :: proc(s:^Session,wait:bool) {
+play_animations_load :: proc(s:^Session,w:core.World_Ref,wait:bool) {
+    waiting:=host.load_phase_begin(s.app,.Animations)
+    defer host.load_phase_end(s.app,waiting)
     ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    host.world_asset_ids(edited_world(s),&ids)
+    host.world_asset_ids(w,&ids)
     animations:=make([dynamic]base.Asset_Id,context.temp_allocator)
     host.content_animations_start(s.app,ids[:],&animations)
     if wait {_=host.content_animations_pending(s.app,animations[:],wait=true)}
@@ -998,7 +1003,7 @@ play_view_enter :: proc(s:^Session,simulate:bool) {
 // frame it was at: its past can be looked at and played on from there. False
 // without one, or while the editor shows another game.
 play_review :: proc(s:^Session) -> bool {
-    if s.mode!=.Edit || s.replay.world==nil {return false}
+    if s.mode!=.Edit || s.replay.world==nil || play_plugin_active(s) {return false}
     r:^Run
     for &place in s.runs {
         if place.world==nil {r=&place;break}
@@ -1016,18 +1021,24 @@ play_review :: proc(s:^Session) -> bool {
     return true
 }
 
-// A new run of an owner, a copy of the edited World: nil without room or when the document cannot be copied.
-run_create :: proc(s:^Session,owner,player:int) -> ^Run {
+// Every local or online run has its own World. Only the primary run commits
+// edits. Guests and the first dedicated client load the frozen Play scene.
+run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil) -> ^Run {
+    if run_player(s,owner,player)!=nil || snapshot!=nil && s.app.assets==nil {return nil}
     r:^Run
     for &place in s.runs {
         if place.world==nil {r=&place;break}
     }
     if r==nil {return nil}
-    if !history.edits_commit(s.edits,edited_world(s),s.selection) && s.edits.error!=.No_Change {notify(s,history.edits_error_text(s.edits.error));return nil}
-    files_flush(s,true)
-    world:=document_copy(s)
+    if player==0 && (snapshot==nil || s.edits.open || s.edits.commit) {
+        if !history.edits_commit(s.edits,edited_world(s),s.selection) && s.edits.error!=.No_Change {notify(s,history.edits_error_text(s.edits.error));return nil}
+        if snapshot==nil {files_flush(s,true)}
+    }
+    world:=document_copy(s,snapshot)
     if world==nil {return nil}
     ref:=core.world_ref(world,s.info)
+    if seats:=core.world_storage_of(ref,input.Run_Players);seats!=nil {seats.count=players}
+    if preview:=core.world_storage_of(ref,erender.Environment_Preview);preview!=nil {preview^={}}
     if bindings:=core.world_storage_of(ref,input.Input_Map);bindings!=nil && !bindings.built && bindings.declared==0 {
         settings:=core.world_storage_of(ref,input.Input_Settings)
         input.input_map_make(bindings,s.info,settings,host.app_world_storage(s.app,world,core.Problems))
@@ -1037,11 +1048,18 @@ run_create :: proc(s:^Session,owner,player:int) -> ^Run {
     return r
 }
 
-// A World that copies the edited one, which Play and Simulate run: nil without memory.
+// A fresh World from the document or a validated scene snapshot.
 @(private)
-document_copy :: proc(s:^Session) -> rawptr {
+document_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
     world:=host.app_world_create(s.app)
     if world==nil {return nil}
+    if snapshot!=nil {
+        if _,error:=scene.replace(host.app_world_ref(s.app,world),s.app,snapshot,&s.app.assets.types);error!=.None {
+            host.app_world_free(s.app,world)
+            return nil
+        }
+        return world
+    }
     // Physics takes the edits since the last frame as its own, or the copy reads them as written by another.
     simulation_settle(s,edited_world(s))
     if !core.world_copy(s.info,world,s.edit_world) {host.app_world_free(s.app,world);return nil}
@@ -1054,9 +1072,11 @@ document_copy :: proc(s:^Session) -> rawptr {
 play_stop :: proc(s:^Session,force:=false) {
     r:=run_find(s,0)
     if r==nil {return}
-    // The game of a plugin it served ends with it: its players are gone.
+    // A live session belongs to its owner and ends with the World, even
+    // before its first tick has set the network role.
+    networked:=play_plugin_active(s)
     if p:=providers(s);p.plays && p.play.play_end!=nil {p.play.play_end(s)}
-    if !force {
+    if !force && !networked {
         if owner:=play_heir(s);owner!=0 {
             r.owner=owner
             // Watching another, the view returns when the watch ends.
@@ -1068,7 +1088,7 @@ play_stop :: proc(s:^Session,force:=false) {
     if s.mode!=.Watch {tools_release(s)}
     // A Play that kept its past stays, with its World, until the next Play;
     // its voices stop as those of a World that is freed.
-    if (s.mode==.Play || s.mode==.Paused) && r.history!=nil && r.history.count>0 {
+    if !networked && (s.mode==.Play || s.mode==.Paused) && r.history!=nil && r.history.count>0 {
         eaudio.audio_release(host.app_world_storage(s.app,r.world,eaudio.Voices),s.app.mixer)
         replay_free(s)
         run_tell_ended(s,r)
@@ -1149,6 +1169,11 @@ quit_request :: proc(s:^Session) {s.requests+={.Quit_Check}}
 // for the new one alone. False when this one goes on.
 @(private)
 restart :: proc(s:^Session,extra:[]string=nil) -> bool {
+    if s.live!=nil {
+        base.text_set(collab_of(s).failure[:],"The editor needs a restart. Returning to your project")
+        s.live_return=true
+        return false
+    }
     exe:=s.program
     if exe=="" {
         notify(s,"The editor program could not be found")

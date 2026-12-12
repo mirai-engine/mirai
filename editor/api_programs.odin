@@ -239,6 +239,7 @@ program_edited :: proc(call:^api.Call,p:^Api_Program_Params,current:string) -> (
 
 @(private)
 api_program_edit :: proc(s:^Session,call:^api.Call) {
+    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_FILES);return}
     p:=api.call_params(call,Api_Program_Params)
     domain,name,path,sources,found:=program_file(s,call,p)
     if !found {return}
@@ -257,6 +258,7 @@ api_program_edit :: proc(s:^Session,call:^api.Call) {
 // lower case: from the source given, or the template of its domain.
 @(private)
 api_program_create :: proc(s:^Session,call:^api.Call) {
+    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_FILES);return}
     p:=api.call_params(call,Api_Material_Program_Create_Params)
     if !s.has_project {api.call_fail(call,api.SERVER_ERROR,"No project is open: a program is made in the shaders folder of a project; open one");return}
     name:=p.program

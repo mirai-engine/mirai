@@ -170,7 +170,7 @@ app_gpu_destroy :: proc(app:^App) {
 app_window_open :: proc(app:^App,window:platform.Window_Desc) -> App_Error {
     p:=app.platform
     if p==nil || !p.headless {return .None}
-    if platform.window_attach(p,window)!=.None {return .Platform_Failed}
+    if platform.window_attach(p,window,gamepads=true)!=.None {return .Platform_Failed}
     if app.device!=nil {
         source:=platform.surface_source(p)
         surface:=rhi.Surface_Desc{vulkan_create=source.vulkan_create,vulkan_user=source.vulkan_user,metal_layer=source.metal_layer,width=source.width,height=source.height,vsync=true}
@@ -269,7 +269,7 @@ app_frame_begin :: proc(app:^App) -> bool {
 // place of the platform and the clock, with the content it had loaded, and
 // the frame runs the same again.
 // The editor leaves Render out of a world it also runs its own loop on.
-app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil) {
+app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil,gamepads:^Gamepad_Sources=nil) {
     started:=time.tick_now()
     defer app.stats.game_ms=f32(time.duration_milliseconds(time.tick_since(started)))
     zone:=profile_part(app,"game",.Game)
@@ -314,8 +314,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     if input:=shown;input!=nil {
         input.preparing=false
         if replay!=nil {input.input=replay.frame_input} else {
-            input.input=input_from_platform(frame^)
-            if app.game_input_blocked {input.input={mouse_position=input.mouse_position,pressure=1}}
+            input.input=input_from_platform(frame^,app.game_input_blocked,gamepads)
             core.input_join(&input.input,app.script_frame_input)
             if devices {input_devices_take(&input.input,app.script_frame_input)}
             input.keys_down-=app.game_input_excluded
@@ -327,8 +326,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     }
     if replay==nil {app.script_frame_input={}}
     if due>0 && replay==nil {
-        tick_input=input_from_platform(platform.input_tick_take(app.platform))
-        if app.game_input_blocked {tick_input={mouse_position=tick_input.mouse_position,pressure=1}}
+        tick_input=input_from_platform(platform.input_tick_take(app.platform),app.game_input_blocked,gamepads)
         if app.has_script_input {
             core.input_join(&tick_input,app.script_input)
             if devices {input_devices_take(&tick_input,app.script_input)}
@@ -338,7 +336,17 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     input:=core.world_storage_of(ref,core.Input)
     // The input phase sees the input of the first tick of the frame; a frame without ticks keeps what is held, without its edges.
     if input!=nil && replay!=nil {input^=replay.input} else if input!=nil {
-        if due>0 {input^=tick_input} else if app.game_input_blocked {input^={mouse_position=input.mouse_position,pressure=1}} else {input_settle(input)}
+        if due>0 {input^=tick_input} else {
+            if app.game_input_blocked {
+                held,device:=input.gamepads,input.device
+                input^={mouse_position=input.mouse_position,pressure=1}
+                if gamepads!=nil {
+                    input.gamepads=held
+                    if device.gamepad {input.device=device}
+                }
+            }
+            input_settle(input)
+        }
         input.keys_down-=app.game_input_excluded
         input.keys_pressed-=app.game_input_excluded
         input.keys_released-=app.game_input_excluded
@@ -555,6 +563,7 @@ input_settle :: proc "contextless" (input:^core.Input) {
     input.keys_pressed,input.keys_released={},{}
     input.mouse_pressed,input.mouse_released={},{}
     input.mouse_delta,input.wheel={},{}
+    for &pad in input.gamepads {pad.pressed,pad.released={},{}}
 }
 
 // Mixer, draw and pacing.

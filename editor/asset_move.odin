@@ -156,6 +156,8 @@ asset_move :: proc(s:^Session,id:base.Asset_Id,folder,name:string,hits:^[dynamic
     for move in moves {
         asset_history_moved(s,asset.registry_file_path(r,move.from,context.temp_allocator),asset.registry_file_path(r,move.to,context.temp_allocator),false)
         asset_start_scene_moved(s,move.from,move.to,false)
+        collab_file_changed(s,move.from,removed=true)
+        collab_file_changed(s,move.to)
         append(&olds,move.from)
     }
     asset_sources_moved(s,olds[:],hits)
@@ -198,6 +200,13 @@ asset_folder_move :: proc(s:^Session,from,folder,name:string,hits:^[dynamic]Asse
     asset_history_moved(s,full,target,true)
     asset_start_scene_moved(s,source,path,true)
     asset_sources_moved(s,olds[:],hits)
+    if collab_active(s) {
+        for &file in r.files {
+            if !asset_path_inside(file.path,source) {continue}
+            collab_file_changed(s,file.path,removed=true)
+            collab_file_changed(s,strings.concatenate({path,file.path[len(source):]},context.temp_allocator))
+        }
+    }
     host.assets_scan(s.app.assets)
     if c:=s.content;c!=nil {content_place_set(c,path)}
     return
@@ -250,6 +259,9 @@ asset_duplicate :: proc(s:^Session,id:base.Asset_Id,folder:Maybe(string)=nil,nam
         if i==0 {path=target}
     }
     host.assets_scan(s.app.assets)
+    for file in written {
+        if relative,inside:=asset.registry_relative(r,file);inside {collab_file_changed(s,relative)}
+    }
     copy=ids[id]
     if c:=s.content;c!=nil {
         c.reveal=copy
@@ -306,6 +318,11 @@ asset_folder_duplicate :: proc(s:^Session,from:string,folder:Maybe(string)=nil,n
         }
     }
     host.assets_scan(s.app.assets)
+    if collab_active(s) {
+        for file in files {
+            collab_file_changed(s,strings.concatenate({path,file[len(source):]},context.temp_allocator))
+        }
+    }
     if c:=s.content;c!=nil {content_place_set(c,path)}
     return
 }

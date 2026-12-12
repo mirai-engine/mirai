@@ -967,7 +967,7 @@ material_write :: proc(s:^Session,owner:base.Asset_Id,change:Material_Change) ->
         if revert_error!=.None {return false}
         info=reverted
     }
-    desc:=asset.Material_Desc{id=owner,info=info,imported=based?&base_values:nil,parameters=parameters[:],imported_parameters=base_parameters,overlays=overlays,hidden=hidden,source=imported?&source:nil}
+    desc:=asset.Material_Desc{id=owner,owner=record.owner,info=info,imported=based?&base_values:nil,parameters=parameters[:],imported_parameters=base_parameters,overlays=overlays,hidden=hidden,source=imported?&source:nil}
     bytes,bytes_error:=asset.material_bytes(&a.types,desc,context.temp_allocator)
     if bytes_error!=.None || !file_write(s,path,bytes,"Material") {return false}
     if users:=material_users(s,editing_world(s),owner);users>1 {notify(s,fmt.tprintf("%s changed for the %d objects that show it",asset_name(relative),users))}
@@ -995,7 +995,7 @@ material_rebase :: proc(s:^Session,id:base.Asset_Id) {
     view,error:=asset.material_view(&file,&a.types)
     if error!=.None {return}
     parameters:=asset.material_parameters_follow(view,source.imported_parameters,context.temp_allocator)
-    desc:=asset.Material_Desc{id=id,info=asset.material_follow(&a.types,view,source.imported^),imported=source.imported,parameters=parameters,imported_parameters=source.imported_parameters,overlays=view.overlays,hidden=view.hidden,source=source.source}
+    desc:=asset.Material_Desc{id=id,owner=written.blob.header.owner,info=asset.material_follow(&a.types,view,source.imported^),imported=source.imported,parameters=parameters,imported_parameters=source.imported_parameters,overlays=view.overlays,hidden=view.hidden,source=source.source}
     if bytes,bytes_error:=asset.material_bytes(&a.types,desc,context.temp_allocator);bytes_error==.None {file_set(s,path,bytes)}
 }
 

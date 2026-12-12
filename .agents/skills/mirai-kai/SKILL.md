@@ -2,7 +2,7 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/8` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/9` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
   `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve` and its sweep),
@@ -313,6 +313,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_lock_stops_another_publish_on_the_server`,
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`,
+  `presence_follows_every_connection_of_a_device_and_roles_in_the_repository`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
   `a_sweep_frees_what_no_ref_names`,
   `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,

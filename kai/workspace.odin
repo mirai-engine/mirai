@@ -870,12 +870,18 @@ file_put :: proc(s:^store.Store,path:string) -> (address:store.Hash,size:u64,err
     return a,size,store_error(e)
 }
 
+@(private)
+file_permissions :: proc(executable:bool) -> os.Permissions {
+    perm:=os.Permissions_Read_All+{.Write_User}
+    if executable {perm+=os.Permissions_Execute_All}
+    return perm
+}
+
 // Writes bytes at path whole through a temporary file and a rename.
 @(private)
 file_replace :: proc(path:string,bytes:[]u8,executable:bool) -> Error {
     temp:=temp_path(path)
-    perm:=os.Permissions_Read_All+{.Write_User}
-    if executable {perm+=os.Permissions_Execute_All}
+    perm:=file_permissions(executable)
     if os.write_entire_file(temp,bytes,perm)!=nil {
         os.remove(temp)
         return .Io
@@ -897,11 +903,13 @@ temp_path :: proc(path:string) -> string {
 // Writes the object at address to path: in place when nothing is there, else
 // whole through a temporary file and a rename; a folder there goes first. A
 // sibling workspace's file is cloned when its index says it holds the same
-// bytes. path's folder is there. buffer: READ_BYTES.
+// bytes. A nil index is a fresh export: never replace anything, even on a
+// case-insensitive volume. path's folder is there. buffer: READ_BYTES.
 @(private)
 file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,path:string,relative:string,executable:bool,buffer:[]u8) -> Error {
-    temp:=temp_path(path)
-    if sibling_clone(w,sibling,relative,address,executable,temp) {
+    temp:string
+    if sibling!=nil {temp=temp_path(path)}
+    if sibling!=nil && sibling_clone(w,sibling,relative,address,executable,temp) {
         if file_rename(temp,path) {return .None}
         os.remove(temp)
     }
@@ -915,12 +923,12 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
         total=store.object_size(&o)
     }
     defer if address!=empty_address() {store.object_close(&o)}
-    perm:=os.Permissions_Read_All+{.Write_User}
-    if executable {perm+=os.Permissions_Execute_All}
+    perm:=file_permissions(executable)
     file,e:=os.open(path,{.Write,.Create,.Excl},perm)
     if e==nil {
         temp=path
     } else {
+        if sibling==nil {return .Io}
         info,f:=os.lstat(path,context.temp_allocator)
         if f!=nil {return .Io}
         if info.type==.Directory {
@@ -941,6 +949,84 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     if failed==.None && temp!=path && !file_rename(temp,path) {failed=.Io}
     if failed!=.None {os.remove(temp)}
     return failed
+}
+
+// A private export can seed later exports on volumes with copy-on-write.
+// The root is borrowed. The caller keeps the files private until export_seal.
+Tree_Export :: struct {
+    root:string,
+    index:Stat_Index,
+}
+
+export_free :: proc(out:^Tree_Export) {
+    delete(out.index.rows)
+    delete(out.index.pool)
+    out^={}
+}
+
+// Before exposing a private build, keep only settled files eligible for cloning.
+export_seal :: proc(out:^Tree_Export) {
+    now:=time.now()._nsec
+    for &row in out.index.rows {
+        stat_settle(&row,now)
+    }
+}
+
+// Writes a complete, conflict-free tree into an empty private directory.
+// No repository, locks or refs are made. The caller owns the directory even
+// on failure and removes it after use.
+tree_export :: proc(
+    s:^store.Store,tree:store.Hash,root:string,obliterated:[]store.Hash=nil,stop:^bool=nil,
+    previous:^Tree_Export=nil,record:^Tree_Export=nil,allocator:=context.allocator,
+) -> (error:Error) {
+    if record!=nil && (record.root!="" || record==previous) {return .Invalid_Argument}
+    defer if error!=.None && record!=nil {export_free(record)}
+    if s==nil || root=="" || tree=={} {return .Invalid_Argument}
+    info,e:=os.lstat(root,context.temp_allocator)
+    if e!=nil || info.type!=.Directory {return .Invalid_Argument}
+    entries,read:=os.read_all_directory_by_path(root,context.temp_allocator)
+    if read!=nil || len(entries)!=0 {return .Invalid_Argument}
+    files:=make([dynamic]File,context.temp_allocator)
+    tree_files(s,tree,&files,context.temp_allocator) or_return
+    for f in files {
+        if !path_valid(f.path) || structural(f.path) || f.kind==.Conflict {return .Invalid_Argument}
+        rest:=f.path
+        first,_:=strings.split_iterator(&rest,"/")
+        if glob(".kai",first) {return .Invalid_Argument}
+        if hash_listed(obliterated,f.address) {return .Missing}
+    }
+    w:=Workspace{root=root,repo={s=s}}
+    if previous!=nil {w.options.sibling=previous.root}
+    // A tree walks a/x before a-b. The stat index is searched by whole path.
+    if record!=nil && FILE_CLONE_AVAILABLE {
+        slice.sort_by(files[:],proc(a,b:File) -> bool {return a.path<b.path})
+        record.root=root
+        record.index.rows=make([dynamic]Stat_Row,allocator)
+        record.index.pool=make([dynamic]u8,allocator)
+    }
+    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    if made!=nil {return .Out_Of_Memory}
+    for f in files {
+        if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        folder_make(&w,f.path) or_return
+        path,pe:=path_join(root,f.path)
+        if pe!=nil {return .Out_Of_Memory}
+        // Keep executables on the explicit mode path and limit index memory to large files.
+        reusable:=FILE_CLONE_AVAILABLE && f.kind==.File && f.size>=64<<10
+        if !reusable || previous==nil || !sibling_clone(&w,&previous.index,f.path,f.address,false,path) {
+            file_write_object(&w,nil,f.address,path,f.path,f.kind==.Executable,buffer) or_return
+        }
+        if reusable && record!=nil {
+            info,e:=os.lstat(path,context.temp_allocator)
+            if e!=nil || info.type!=.Regular || u64(info.size)!=f.size {return .Io}
+            index:=&record.index
+            row:=Stat_Row{address=f.address,size=f.size,mtime_ns=time.to_unix_nanoseconds(info.modification_time),
+                inode=file_inode(info),path_at=u32(len(index.pool)),path_len=u16(len(f.path)),flags=STAT_RACY}
+            if _,pe:=append(&index.pool,f.path);pe!=nil {return .Out_Of_Memory}
+            if _,re:=append(&index.rows,row);re!=nil {return .Out_Of_Memory}
+        }
+    }
+    return .None
 }
 
 // The stat index the sibling workspace last saved, when it is one of this repository.
@@ -964,7 +1050,8 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     path:=strings.concatenate({w.options.sibling,"/",relative},context.temp_allocator)
     info,e:=os.lstat(path,context.temp_allocator)
     if e!=nil || info.type!=.Regular || u64(max(info.size,0))!=row.size || time.to_unix_nanoseconds(info.modification_time)!=row.mtime_ns || file_inode(info)!=row.inode {return false}
-    return file_clone(path,temp)==.None
+    if (info.mode&os.Permissions_Execute_All!={})!=executable {return false}
+    return base.file_clone(path,temp,file_permissions(executable))
 }
 
 // Finishes a switch a cut stopped midway: true when there was one.
@@ -1342,13 +1429,18 @@ updates_over :: proc(updates:[]Index_Update,rows:[]Index_Update) -> (out:[]Index
     return all[:],.None
 }
 
+@(private)
+stat_settle :: proc(row:^Stat_Row,now:i64) {
+    if now-row.mtime_ns>SETTLED_NANOSECONDS {row.flags&=~STAT_RACY}
+}
+
 // Rows of files a checkout wrote more than SETTLED_NANOSECONDS before now are no
 // longer racy: a later change cannot repeat their time, so a long checkout
 // leaves its files settled and the next snapshot does not read them all again.
 @(private)
 updates_settle :: proc(updates:[]Index_Update,now:i64) {
     for &u in updates {
-        if !u.remove && now-u.row.mtime_ns>SETTLED_NANOSECONDS {u.row.flags&=~STAT_RACY}
+        if !u.remove {stat_settle(&u.row,now)}
     }
 }
 

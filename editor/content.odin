@@ -2501,7 +2501,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
         ui.id_push(ctx,popup)
         defer ui.id_pop(ctx)
         document:=file.kind==asset.KIND_SCENE
-        opens:=document?s.mode==.Edit:s.mode!=.Play && asset_document_opens(s,file.kind)
+        opens:=document?s.mode==.Edit && collab_can_open(s):s.mode!=.Play && asset_document_opens(s,file.kind)
         icon,_:=asset_file_icon(s,file)
         if ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=icon,disabled=!opens}) {
             g.drag,g.placement={},{}
@@ -2558,7 +2558,7 @@ content_menu :: proc(s:^Session,w:core.World_Ref) -> (open:string) {
         if ui.menu_item(ctx,ui.id(ctx,"paste"),command_label(s,"asset_paste"),{icon=command_icon(s,"asset_paste"),shortcut=command_shortcut_text(s,"asset_paste"),disabled=off || len(c.clipboard)==0}) {content_paste(s,content_folder_of(file.path))}
         if ui.menu_item(ctx,ui.id(ctx,"duplicate"),command_label(s,"asset_duplicate"),{icon=command_icon(s,"asset_duplicate"),shortcut=command_shortcut_text(s,"asset_duplicate"),disabled=off}) {content_duplicate(s,id)}
         if ui.submenu(ctx,ui.id(ctx,"move"),"Move to",{icon=ui.icon_user(u8(User_Icon.Folder)),disabled=off}) {content_move_items(s,id,"")}
-        if ui.menu_item(ctx,ui.id(ctx,"delete"),command_label(s,"asset_delete"),{icon=command_icon(s,"asset_delete"),shortcut=command_shortcut_text(s,"asset_delete"),danger=true,disabled=s.mode!=.Edit || watching(s)}) {asset_delete_ask(s,id)}
+        if ui.menu_item(ctx,ui.id(ctx,"delete"),command_label(s,"asset_delete"),{icon=command_icon(s,"asset_delete"),shortcut=command_shortcut_text(s,"asset_delete"),danger=true,disabled=off || s.mode!=.Edit}) {asset_delete_ask(s,id)}
     }
     return
 }

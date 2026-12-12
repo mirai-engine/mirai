@@ -597,6 +597,7 @@ panel_writes :: proc(s:^Session,w:core.World_Ref,b:^Panel_Button) -> (writes:[dy
                 append(&writes,Panel_Write{table=table,entity=e,offset=int(field.offset),bytes=bytes[field.offset:][:field.size]})
             }
         case .Setting:
+            if !collab_can_open(s) {return writes,COLLAB_HOST_SETTINGS}
             storage,missing:=panel_setting(s,&set.place)
             if missing!="" {return writes,fmt.tprintf("%s: %s",at,missing)}
             info:=&s.info.storages[storage]
@@ -806,6 +807,7 @@ panel_variants_check :: proc(p:^Project_Panel) -> string {
 // with its id.
 @(private)
 panel_store :: proc(s:^Session,panels:^Project_Panels,p:Project_Panel) -> (at:int,problem:string) {
+    if !collab_can_open(s) {return -1,COLLAB_HOST_FILES}
     p:=p
     id:=base.text_get(p.id[:])
     text,encoded:=serial.text_encode(panel_file_of(&p),.Pretty,context.temp_allocator,sparse=true)
@@ -822,6 +824,7 @@ panel_store :: proc(s:^Session,panels:^Project_Panels,p:Project_Panel) -> (at:in
 
 @(private)
 panel_delete :: proc(s:^Session,panels:^Project_Panels,at:int) -> bool {
+    if !collab_can_open(s) {return false}
     id:=base.text_get(panels.list[at].id[:])
     path:=panel_file(s,id)
     if os.exists(path) && os.remove(path)!=nil {return false}
@@ -863,7 +866,7 @@ panel_build :: proc(s:^Session,p:^Project_Panel) -> (deleted:bool) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),align_y=.Center,gap=2}) {
             ui.label(ctx,base.text_get(p.title[:]),ui.metric(ctx,"font"),ui.tone(ctx,"text"),width-24,font=ui.FONT_SEMIBOLD)
             ui.spacer(ctx)
-            deleted=ui.button(ctx,ui.id(ctx,"delete"),{icon=ui.icon_user(u8(User_Icon.Trash)),icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22,icon_size=12}).clicked
+            deleted=ui.button(ctx,ui.id(ctx,"delete"),{disabled=!collab_can_open(s),icon=ui.icon_user(u8(User_Icon.Trash)),icon_color=ui.tone(ctx,"text_muted"),variant="ghost",width=22,height=22,icon_size=12}).clicked
         }
         for first:=0;first<p.button_count;first+=2 {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {

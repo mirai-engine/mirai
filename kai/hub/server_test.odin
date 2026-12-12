@@ -1840,8 +1840,9 @@ an_org_tells_its_members_alone :: proc(t:^testing.T) {
     w:remote.Session
     if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),b.identity),kai.Error.None) {return}
     defer remote.session_close(&w)
-    testing.expect_value(t,remote.watch(&w,org),kai.Error.None)
+    // The member of no role watches first: it knows nobody to be told of, and the writer is not told it came online.
     testing.expect_value(t,remote.watch(&n.l,org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&w,org),kai.Error.None)
     hello:=transmute([]u8)string("hello")
     delivered,ne:=remote.note(&a.l,org,b.identity.key,hello)
     testing.expect(t,ne==.None && delivered==1,"a member sends another a note")
@@ -2365,8 +2366,9 @@ watch_delivers_events_only_for_readable_repos :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=art,name="art",access=.Listed,roles=roles_of({n.identity.key,.Reader})}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=vault,name="vault",access=.Listed}),kai.Error.None)
-    testing.expect_value(t,remote.watch(&w.l,org),kai.Error.None)
+    // The member of no role watches first: the writer is not told it came online, and it knows nobody to be told of.
     testing.expect_value(t,remote.watch(&n.l,org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&w.l,org),kai.Error.None)
     moved:=0
     move :: proc(t:^testing.T,a:^Device,org:kai.Org_Id,repo:kai.Repo_Id,moved:^int) {
         moved^+=1

@@ -137,7 +137,7 @@ terrain digs). Library supplies `Journal_Op.body` + region/checksum and applies 
 
 `net_begin` (`input`, `begin`) opens from `Session_Request.open`, else `app.launch` flags
 ([plugin arguments](../../mirai-core/references/host.md#plugin-arguments)): `--server [port]`,
-`--dedicated`, `--invite`, `--connect <invite|addr>`, `--new-player`, `--until-empty`,
+`--dedicated`, `--invite [lan]`, `--connect <invite|addr>`, `--new-player`, `--until-empty`,
 `--status <file>`, `--status-ticks <n>`, `--latency <ms>`, `--jitter <ms>`, `--loss <pct>`. Bad
 flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
 
@@ -148,8 +148,9 @@ flags or `--server`+`--connect` exit `host.PLAYER_USAGE`.
   (ping = `2 * latency`). `--status` logs tick-aligned session + object snapshots (`rtt_ms`,
   `sent`, `received`, `problems=`).
 - **Entry modes:** Direct (`--server`/`--connect <addr>`) or invitation (`--server --invite` ->
-  `invite_code(session)` once port-mapped; `invite_give` injects a key without mapping; zeroed on
-  close). Only servers may `save` (clients return `Unavailable`).
+  `invite_code(session)` once the router answers). `--invite lan` skips router mapping.
+  `invite_give` injects a key without mapping. Keys are zeroed on close. Only servers may
+  `save` (clients return `Unavailable`).
 
 ## Scene change
 
@@ -179,6 +180,12 @@ Replicas in `scene.Scene_Reference` sections replicate only to clients that load
 ([extensions](../../mirai-editor/references/extensions.md#a-plugins-game-and-player-processes),
 [editor](../../mirai-editor/references/editor.md#networked-play)).
 
+- **Play menu:** Network selects Listen (Play serves) or Dedicated. The latter starts a separate
+  `mirai-player --attached --dedicated --server <port> --invite lan` with no tile or local seat.
+  The editor validates the invitation from stdout before starting client 1 on the server's
+  frozen scene. Edits made during startup stay in the document for the next game. The editor
+  maps the port only for a shared session. Stop, a failed launch or server exit ends the group.
+  A slow server can be stopped with Escape. Losing an extra client leaves the game running.
 - **Online players** (`play.start` with `online`, `ping_ms`) or shared hosting write
   `.mirai/play/play.scene`, open a server on the first free port from `Net_Settings.port` with an
   invite key, and launch `mirai-player` per online client over `127.0.0.1` (`--latency` = ping/2)
@@ -187,10 +194,12 @@ Replicas in `scene.Scene_Reference` sections replicate only to clients that load
   corrections of `Net_Session.diagnostics` (`diagnostics.odin`). Those rings are fixed, live in
   the session outside the `World` (no copy carries them, a rollback keeps them) and note without
   allocating: each state that differs (`replica_differs`) and each rollback (`client_rollback`).
-- **Agents & guests:** Agent `play.start` runs in-process client worlds
-  (`NET_PLAY_STEPPED_TIMEOUT` for stepped ticks). Collaborators join via `play.join` over
-  `.mirai/play/host.scene`
-  ([collaboration](../../mirai-editor/references/collaboration.md#the-hosts-networked-games)).
+- **Agents & guests:** Each in-process run opens its own `Session_Request`. Agent servers and
+  loopback clients wait `NET_PLAY_STEPPED_TIMEOUT` between steps. Each extra client uses a
+  fresh identity. A collaborator's `play.join` uses the normal profile and timeouts in the
+  guest editor. It loads the [host
+  snapshot](../../mirai-editor/references/collaboration.md#the-hosts-networked-games) into its own
+  client World without opening a player process.
 
 ## The tick
 

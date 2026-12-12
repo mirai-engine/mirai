@@ -58,7 +58,7 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   build engine` only lists running sessions.
 - **Copies**: `start --copy` takes the project, its caches, its shader generation (so
   `--copy --no-build` loads the package materials) and its builds, each file a clone where the
-  volume shares blocks (APFS `clonefile`, Btrfs/XFS `FICLONE`; `session_file_clone`), else a
+  volume shares blocks (APFS `clonefile`, Btrfs/XFS `FICLONE`; `base.file_clone`), else a
   copy. `bench compare`, `bench flight` and `play audit --copy`, which never write assets, link
   `assets/` to the project's instead (symlink, or junction on Windows; `read_only_assets`), and
   deleting the copy deletes only the link.

@@ -520,17 +520,14 @@ SESSION_COPY_PREFIX :: "session-copy-"
 
 // Whether a path relative to the project, with forward slashes, stays out of
 // a copy: what is not the project's (kai.structural) and the generated folder
-// except its caches, its thumbnails, its shader generation (which a copy opened
-// without a build loads) and what the builds of the project left
-// (build.build_state_kept), so that neither the port file, the record,
-// the locks nor the libraries of the editor that holds the project go with it.
+// except caches and thumbnails. Build products including shader generations
+// go separately (build.build_state_copy).
 session_copy_skips :: proc(relative:string) -> bool {
     first,_,rest:=strings.partition(relative,"/")
     if first!=project.FOLDER_NAMES[.Generated] {return vcs.structural(relative)}
     if rest=="" {return false}
-    if build.build_state_kept(rest) {return false}
     kept,_,_:=strings.partition(rest,"/")
-    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER && kept!=project.SHADERS_BUILT {return true}
+    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER {return true}
     return strings.has_suffix(relative,".lock")
 }
 
@@ -579,7 +576,7 @@ session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock
 // files of the project outside its generated folder that differ in size or
 // time, and it deletes those the project no longer has, so what the copy built
 // against its own engine stays. A file is a clone of the project's where the
-// volume shares blocks (session_file_clone), else a copy. With
+// volume shares blocks (base.file_clone), else a copy. With
 // read_only_assets the assets folder of the copy is a link to the project's
 // (base.folder_link), which session_copy_remove deletes alone, and
 // otherwise a folder of its own, whichever of both it was before. folder is
@@ -627,7 +624,7 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
             if there,error:=os.stat(to,context.temp_allocator);!m.fresh && error==nil && there.size==info.size && there.modification_time==info.modification_time {return ""}
             // A clone is made only where no file is.
             if !m.fresh {_=os.remove(to)}
-            if !session_file_clone(info.fullpath,to) {failed=os.copy_file(to,info.fullpath)}
+            if !base.file_clone(info.fullpath,to,info.mode) {failed=os.copy_file(to,info.fullpath)}
             if failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
         }
         if failed!=nil && failed!=.Exist {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
@@ -635,7 +632,7 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
     },&m)
     if problem!="" {return}
     if fresh {
-        if !build.build_state_rebase(folder,copy) {return fmt.tprintf("could not write the paths of %s as those of the copy in %s",folder,copy)}
+        if !build.build_state_copy(folder,copy) {return fmt.tprintf("could not copy build state from %s to %s",folder,copy)}
         return ""
     }
     return walk(copy,false,read_only_assets,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
