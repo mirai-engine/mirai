@@ -293,10 +293,11 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
 // read. latest is the newest modification among those files. masked_hash, in
 // the same reading: the identity where the sources under masked count with
 // the names of the plugin libraries in their foreign imports masked
-// (link_names_mask), what tells a compile from a link (relink.odin).
+// (link_names_mask). Under against.folder the key of the declarations used
+// by the generated world replaces their text. Neither affects the plain stamp.
 // tests: the build is of tests, which also reads the _test.odin files.
 @(private)
-fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil) -> (hash:u64,latest:time.Time) {
+fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",masked_hash:^u64=nil,tests:=false,project_folder:="",texts:map[string][]byte=nil,against:Project_Declarations={}) -> (hash:u64,latest:time.Time) {
     root:=slashes(root,context.temp_allocator)
     project_root:=slashes(project_folder,context.temp_allocator)
     masked:=slashes(masked,context.temp_allocator)
@@ -304,7 +305,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
     Mix :: struct {plain,masked:u64}
     mix :: proc(m:^Mix,value:u64) {m.plain,m.masked=base.hash_combine(m.plain,value),base.hash_combine(m.masked,value)}
     // changed: when the file was last written, as its folder lists it; zero: asked here.
-    file_mix :: proc(m:^Mix,name,path:string,changed:time.Time,latest:^time.Time,masked:string,texts:map[string][]byte) {
+    file_mix :: proc(m:^Mix,name,path:string,changed:time.Time,latest:^time.Time,masked:string,texts:map[string][]byte,against:Project_Declarations) {
         mix(m,base.name_hash(name))
         changed:=changed
         if changed=={} {changed,_=os.modification_time_by_path(path)}
@@ -325,7 +326,11 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         }
         plain:=base.hash64(data[:kept])
         with_masks:=plain
-        if masked!="" && len(path)>len(masked) && path[len(masked)]=='/' && project.path_same(path[:len(masked)],masked) {
+        folder:=against.folder
+        if folder!="" && len(path)>len(folder) && path[len(folder)]=='/' &&
+           project.path_same(path[:len(folder)],folder) && strings.has_suffix(path,".odin") {
+            with_masks=against.hash
+        } else if masked!="" && len(path)>len(masked) && path[len(masked)]=='/' && project.path_same(path[:len(masked)],masked) {
             // The text of the caller stays as it read it.
             text:=held?slice.clone(data[:kept],context.temp_allocator):data[:kept]
             link_names_mask(text)
@@ -352,7 +357,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
             continue
         }
         // What a source loads with #load.
-        file_mix(&m,root_relative(source,root,project_root),source,{},&latest,masked,texts)
+        file_mix(&m,root_relative(source,root,project_root),source,{},&latest,masked,texts,against)
     }
     listed,_:=slice.map_keys(folders,context.temp_allocator)
     slice.sort(listed)
@@ -363,7 +368,7 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
         if error!=nil {continue}
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {file_mix(&m,entry.name,slashes(entry.fullpath,context.temp_allocator),entry.modification_time,&latest,masked,texts)}
+            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {file_mix(&m,entry.name,slashes(entry.fullpath,context.temp_allocator),entry.modification_time,&latest,masked,texts,against)}
         }
     }
     if masked_hash!=nil {masked_hash^=m.masked}
@@ -491,6 +496,7 @@ Stamp_Desc :: struct {
     started:time.Time,     // when the compiler started
     masked:string,         // with masked_hash: the folder whose sources count masked (fingerprint)
     masked_hash:^u64,      // nil: not wanted
+    against:Project_Declarations,
 }
 
 // Publishes and stamps with what the compiler read. A source saved while it
@@ -502,7 +508,7 @@ publish_and_stamp :: proc(staged,published,retired:string,sources:[]string,stamp
             return false,false
         }
     } else if !publish(staged,published,retired) {return false,false}
-    hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,masked=stamp.masked,masked_hash=stamp.masked_hash,tests=stamp.tests,project_folder=stamp.project)
+    hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,masked=stamp.masked,masked_hash=stamp.masked_hash,tests=stamp.tests,project_folder=stamp.project,against=stamp.against)
     if stamp.sources_staged!="" {_=os.remove(stamp.sources_file)}
     stamped=len(sources)>0 && time.diff(latest,stamp.started)>=0 && (stamp.sources_staged=="" || os.rename(stamp.sources_staged,stamp.sources_file)==nil)
     if stamped {stamped=os.write_entire_file(stamp.file,fmt.tprintf("%x %s",hash,published))==nil}

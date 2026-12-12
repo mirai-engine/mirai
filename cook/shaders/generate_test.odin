@@ -334,6 +334,12 @@ generation_for_a_project_adds_its_programs_and_leaves_the_engine_tables :: proc(
     again:=mini_generate(t,&mini,options)
     testing.expect_value(t,again.error,"")
     testing.expect(t,!again.changed && again.compiled==0,"a generation equal to the published one does not touch its manifest")
+    moved:=path_join(mini.root,"guest",allocator=context.temp_allocator)
+    if !testing.expect(t,os.rename(project,moved)==nil) {return}
+    options.project=moved
+    testing.expect(t,current(options),"a moved project keeps its shader generation")
+    fixture_write(t,moved,"shaders/glow.slang","// changed")
+    testing.expect(t,!current(options),"the stamp checks the sources of the new project")
     options.sources={{name="not a name",folder=plugin}}
     testing.expect(t,mini_generate(t,&mini,options).error!="")
 }

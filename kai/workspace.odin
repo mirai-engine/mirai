@@ -1051,7 +1051,7 @@ sibling_clone :: proc(w:^Workspace,sibling:^Stat_Index,relative:string,address:s
     info,e:=os.lstat(path,context.temp_allocator)
     if e!=nil || info.type!=.Regular || u64(max(info.size,0))!=row.size || time.to_unix_nanoseconds(info.modification_time)!=row.mtime_ns || file_inode(info)!=row.inode {return false}
     if (info.mode&os.Permissions_Execute_All!={})!=executable {return false}
-    return file_clone(path,temp,executable)==.None
+    return base.file_clone(path,temp,file_permissions(executable))
 }
 
 // Finishes a switch a cut stopped midway: true when there was one.

@@ -157,6 +157,7 @@ Job :: struct {
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
     masked:string,               // the declarations of the plugin libraries, which the target reads with their names masked (relink.odin)
+    against:Project_Declarations, // project declarations reached by the generated world
     link_file:string,            // the record of the last compile of the target
     compiled:bool,               // linking the target again failed, and it compiles
     force:bool,
@@ -375,7 +376,7 @@ job_asset_refs_check :: proc(job:^Job) -> bool {
 @(private)
 job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=nil) -> Failure {
     a:=virtual.arena_allocator(&job.arena)
-    job.plugins=plugin_libraries(p,desc.dev,a)
+    job.plugins=plugin_libraries(p,desc.dev,a,parsed)
     job.plugin_queue=make([dynamic]int,a)
     job.plugin_hashes=make([]u64,len(job.plugins),a)
     job.plugin_compile_hashes=make([]u64,len(job.plugins),a)
@@ -398,6 +399,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     engine:=project_engine(p,desc.engine,context.temp_allocator)
     job.engine_decl=strings.clone(engine.decl,a)
     declared:=declared_read(engine.declared,context.temp_allocator)
+    complete:=true
     made:=make([dynamic][2]string,context.temp_allocator)
     for &lib,i in job.plugins {
         job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
@@ -405,7 +407,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         saved,_,stamped:=stamp_read(lib.stamp)
         if !desc.force && stamped && saved==job.plugin_hashes[i] && os.is_file(lib.library) {
             job.plugin_published[i]=true
-            plugin_library_declared(&lib,&declared)
+            if !plugin_library_declared(&lib,&declared) {complete=false}
             continue
         }
         // Its declarations are about to name the library of these sources: until
@@ -416,7 +418,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             return .Generate
         }
         // What compiles against it after it follows the declarations just written.
-        plugin_library_declared(&lib,&declared)
+        if !plugin_library_declared(&lib,&declared) {complete=false}
         // A check reads the declarations just written; it links nothing.
         if desc.action==.Check {
             job.plugin_published[i]=true
@@ -431,6 +433,9 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             job.plugin_relink[i]=recorded && link_record_stands(record,job.plugin_compile_hashes[i])
         }
         append(&job.plugin_queue,i)
+    }
+    if complete && desc.action==.Build {
+        job.against=declared_world(p.root,folders[1],job.plugins,declared,parsed,a)
     }
     if failed:=import_libraries_make(job.compiler,made[:]);failed!="" {
         job.result.text=fmt.aprintf("%s could not be made from its module definition",failed,allocator=a)
@@ -598,7 +603,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
         if saved,built,stamped:=stamp_read(job.stamp_file);stamped {
             if sources,listed:=dependencies_read(job.sources_file,context.temp_allocator);listed {
                 masked:u64
-                current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root)
+                current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
                 present:=current==saved && os.is_file(job.published)
                 // The game built for another folder is the same executable.
                 if current==saved && !present && job.target==.Game && built!="" && !project.path_same(built,job.published) && os.is_file(built) {
@@ -614,8 +619,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
                     job.project_stands=false
                     return job_target_done(job,.Up_To_Date)
                 }
-                // What the library compiles to is what its last compile
-                // left but for the names of the plugin libraries: it links that again.
+                // The objects still match the declarations the generated world uses.
                 if job.target!=.Game && !job.compiled {
                     if record,ok:=link_record_read(job.link_file,virtual.arena_allocator(&job.arena));ok && link_record_stands(record,masked) {
                         a:=virtual.arena_allocator(&job.arena)
@@ -1087,7 +1091,7 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     // The previous one, which a program may have loaded, is removed once it is free (job_files_remove).
     retired:=project.path(job.work,fmt.tprintf("%s.old",job.prefix),allocator=context.temp_allocator)
     masked:u64
-    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job.flags,started=job.started,masked=job.masked,masked_hash=&masked})
+    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job.flags,started=job.started,masked=job.masked,masked_hash=&masked,against=job.against})
     if !published {
         job_fail(job,.Output_Locked)
         return
@@ -1110,8 +1114,7 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
 }
 
 // The record of the last compile of the library of a target (Link_Record):
-// written when its sources or the declarations it reads change beyond the
-// names of plugin libraries, not when it is only linked again.
+// written when its sources or the declarations it uses change, not on relink.
 target_link_file :: proc(root:string,target:Target,allocator:=context.allocator) -> string {
     names:=TARGET_NAMES
     return project.path(project.folder_path(root,.Generated,context.temp_allocator),"build",fmt.tprintf("%s.link",names[target]),allocator=allocator)

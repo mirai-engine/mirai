@@ -79,7 +79,7 @@ exports_clone_only_unchanged_files_and_preserve_the_previous_project :: proc(t:^
     }
     export_seal(&source)
     // With just the tree and no payload, only a clone can supply the unchanged file.
-    if probe:=path_join(folder,"probe");file_clone(path_join(old,"a-b"),probe,false)==.None {
+    if probe:=path_join(folder,"probe");base.file_clone(path_join(old,"a-b"),probe,file_permissions(false)) {
         empty,opened:=store.open(path_join(folder,"metadata"))
         if !testing.expect_value(t,opened,store.Error.None) {return}
         defer store.close(&empty)

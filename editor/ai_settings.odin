@@ -292,6 +292,10 @@ ai_settings_initialize :: proc(s:^Session) {
         if len(disk.subagent.effort)<len(m.subagent.effort) {base.text_set(m.subagent.effort[:],disk.subagent.effort)}
     }
     ai_agents_read(m)
+    if st:=api_state(s);st!=nil && st.agents_set && !machine_kept(s) {
+        m.connections[AI_CODEX].configured=st.agents_connected[0]
+        m.connections[AI_CLAUDE].configured=st.agents_connected[1]
+    }
     ai_agents_refresh(s)
 }
 // Saves what the project keeps of the connections and what the machine keeps of Codex and Claude.

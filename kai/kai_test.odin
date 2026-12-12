@@ -1237,7 +1237,7 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     // Where the file system clones, the sibling's file is taken by its row with no read of its
     // bytes; where it does not, the store writes it.
     probe:=strings.concatenate({sibling_root,"/probe"},context.temp_allocator)
-    cloned:=file_clone(a_path,probe,false)==.None
+    cloned:=base.file_clone(a_path,probe,file_permissions(false))
     os.remove(probe)
     testing.expect_value(t,read(sibling_root,"a.txt"),cloned?"A1":"a1")
     testing.expect_value(t,read(sibling_root,"b.txt"),"b1")

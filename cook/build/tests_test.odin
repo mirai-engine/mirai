@@ -139,7 +139,8 @@ the_code_of_a_project_compiles_into_libraries_without_its_tests :: proc(t:^testi
     for file in files {
         path:=project.path(root,file)
         if !testing.expect(t,base.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil) {return}
-        if !testing.expect(t,os.write_entire_file(path,"package x\n")==nil) {return}
+        text:="package x\nimport _ \"project:game\"\n" if file=="editor/tool.odin" else "package x\n"
+        if !testing.expect(t,os.write_entire_file(path,text)==nil) {return}
     }
     if !testing.expect(t,base.make_directory_all(project.path(engine,"plugins"))==nil) {return}
     p:=project.Project{root=root,engine_root=engine}

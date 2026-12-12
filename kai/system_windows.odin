@@ -79,12 +79,6 @@ lock_release :: proc(lock:^Lock) {
     lock^={}
 }
 
-// ReFS block cloning (FSCTL_DUPLICATE_EXTENTS_TO_FILE) is not used yet: a
-// switch writes the file from the store instead.
-file_clone :: proc(from,to:string,executable:bool) -> Error {
-    return .Unsupported
-}
-
 @(private) FILE_CLONE_AVAILABLE :: false
 
 // What tells a file from another that took its place with the same size and

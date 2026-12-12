@@ -2,7 +2,10 @@ package build
 
 import "core:os"
 import "core:strings"
+import "core:sync"
+import "mirai:cook/shaders"
 import "mirai:project"
+import "mirai:std/base"
 
 // Whether a copy of a project takes a path of its generated folder (relative
 // to it, with forward slashes) as what a build of the project left: the
@@ -12,11 +15,13 @@ import "mirai:project"
 // a build checks its own, the paths of a project counting relative to it
 // (fingerprint), so it keeps what its sources still give and builds the rest.
 // Locks are never taken.
+@(private)
 build_state_kept :: proc(relative:string) -> bool {
     if strings.has_suffix(relative,".lock") || strings.has_suffix(relative,".owner") {return false}
     first,_,_:=strings.partition(relative,"/")
     switch first {
-    case "build","gen","plugins": return true
+    case "build","gen","plugins",project.SHADERS_BUILT: return true
+    case "shader-cache": return relative==first || relative=="shader-cache/"+shaders.STAMP_FILE
     }
     names:=TARGET_NAMES
     for name,target in names {
@@ -25,38 +30,53 @@ build_state_kept :: proc(relative:string) -> bool {
     return false
 }
 
-// Writes the project at source as its copy at copy in the build state
-// build_state_kept took into copy: what each compile read, the stamps and the
-// commands of the links name files by their whole path. False when a file
-// could not be read or written again.
-build_state_rebase :: proc(source,copy:string) -> bool {
+// Copies only the reusable products of a previous local build into a fresh
+// project. Its link records own their object folders, so rebase every record
+// before the new build can read it or remove any superseded objects.
+build_state_copy :: proc(source,copy:string,stop:^bool=nil) -> bool {
     from,to:=slashes(source,context.temp_allocator),slashes(copy,context.temp_allocator)
-    if from==to {return true}
+    if from==to {return false}
+    root:=project.folder_path(source,.Generated,context.temp_allocator)
+    info,err:=os.lstat(root,context.temp_allocator)
+    if err==.Not_Exist {return true}
+    if err!=nil || info.type!=.Directory {return false}
     generated:=project.folder_path(copy,.Generated,context.temp_allocator)
-    for folder in ([]string{"build","plugins"}) {
-        root:=project.path(generated,folder,allocator=context.temp_allocator)
-        if !os.is_dir(root) {continue}
-        walker:=os.walker_create(root)
-        defer os.walker_destroy(&walker)
-        for info in os.walker_walk(&walker) {
-            if info.type!=.Regular || !(strings.has_suffix(info.name,".json") || strings.has_suffix(info.name,".stamp") || strings.has_suffix(info.name,".link")) {continue}
-            data,error:=os.read_entire_file(info.fullpath,context.temp_allocator)
-            if error!=nil {return false}
-            text,changed:=strings.replace_all(string(data),from,to,context.temp_allocator)
-            when ODIN_OS==.Windows {
-                // A record of the compiler names them with escaped backslashes.
-                escaped:=[2]string{}
-                escaped[0],_=strings.replace_all(from,"/",`\\`,context.temp_allocator)
-                escaped[1],_=strings.replace_all(to,"/",`\\`,context.temp_allocator)
-                more:bool
-                text,more=strings.replace_all(text,escaped[0],escaped[1],context.temp_allocator)
-                changed||=more
-            }
-            if changed && os.write_entire_file(info.fullpath,text)!=nil {return false}
+    if e:=os.make_directory_all(generated);e!=nil && e!=.Exist {return false}
+    walker:=os.walker_create(root)
+    defer os.walker_destroy(&walker)
+    for entry in os.walker_walk(&walker) {
+        if stop!=nil && sync.atomic_load(stop) {return false}
+        if entry.fullpath=="" {continue}
+        relative,e:=os.get_relative_path(root,entry.fullpath,context.temp_allocator)
+        if e!=nil {return false}
+        relative=slashes(relative,context.temp_allocator)
+        if !build_state_kept(relative) {
+            if entry.type==.Directory {os.walker_skip_dir(&walker)}
+            continue
         }
-        if _,error:=os.walker_error(&walker);error!=nil {return false}
+        dest:=project.path(generated,relative,allocator=context.temp_allocator)
+        #partial switch entry.type {
+        case .Directory:
+            if error:=os.make_directory_all(dest);error!=nil && error!=.Exist {return false}
+        case .Regular:
+            first,_,_:=strings.partition(relative,"/")
+            if (first=="build" || first=="plugins") && (strings.has_suffix(entry.name,".json") || strings.has_suffix(entry.name,".stamp") || strings.has_suffix(entry.name,".link")) {
+                data,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+                if error!=nil {return false}
+                text,_:=strings.replace_all(string(data),from,to,context.temp_allocator)
+                when ODIN_OS==.Windows {
+                    // A record of the compiler names them with escaped backslashes.
+                    a,_:=strings.replace_all(from,"/",`\\`,context.temp_allocator)
+                    b,_:=strings.replace_all(to,"/",`\\`,context.temp_allocator)
+                    text,_=strings.replace_all(text,a,b,context.temp_allocator)
+                }
+                if os.write_entire_file(dest,text)!=nil {return false}
+            } else if !base.file_clone(entry.fullpath,dest,entry.mode) && os.copy_file(dest,entry.fullpath)!=nil {return false}
+            if os.change_times(dest,entry.access_time,entry.modification_time)!=nil {return false}
+        }
     }
-    return true
+    _,error:=os.walker_error(&walker)
+    return error==nil
 }
 
 // What of a project's generated folder a build and

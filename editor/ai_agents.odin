@@ -84,7 +84,13 @@ ai_agents_read :: proc(m:^Ai) {
 // An editor no person drives keeps them in memory (machine_kept).
 ai_agents_write :: proc(s:^Session) -> bool {
     m:=s.ai
-    if !machine_kept(s) {return true}
+    if !machine_kept(s) {
+        if st:=api_state(s);st!=nil {
+            st.agents_set=true
+            st.agents_connected={m.connections[AI_CODEX].configured,m.connections[AI_CLAUDE].configured}
+        }
+        return true
+    }
     home:=ai_agents_home(m)
     if home=="" || os.make_directory_all(home)!=nil && !os.is_dir(home) {return false}
     entries:[2]Ai_Agent_Disk

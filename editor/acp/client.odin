@@ -274,6 +274,7 @@ permission :: proc(c:^Client,request_id_json,option_id:string,cancelled:=false) 
 
 stop :: proc(c:^Client) {
     if c.process.pid==0 {c.phase=.Stopped;return}
+    if c.phase==.Stopping {return}
     subprocess.stdin_close(&c.process)
     c.phase=.Stopping;c.deadline=platform.clock_seconds()+3
 }

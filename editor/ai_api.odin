@@ -215,10 +215,11 @@ ai_task_result :: proc(s:^Session,task:^Ai_Task,allocator:runtime.Allocator,tran
 ai_method_task :: proc(s:^Session,call:^api.Call) {
     m:=s.ai
     params:=api.call_params(call,Ai_Task_Params)
+    // A fresh headless session has no viewport until its first frame.
+    api_frames(s,1,HEADLESS_DT)
     region:=ui.Rect{params.region[0],params.region[1],params.region[2],params.region[3]}
     if region=={} {region={s.viewport.origin.x,s.viewport.origin.y,s.viewport.size.x,s.viewport.size.y}}
     prompt:=base.text_get(params.prompt[:])
-    api_frames(s,1,HEADLESS_DT)
     ai_initialize(s)
     if params.conversation!=0 && ai_task_find(m,params.conversation)==nil {
         saved:=ai_store.find(&m.store,u64(params.conversation))

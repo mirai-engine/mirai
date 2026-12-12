@@ -88,6 +88,8 @@ Api_State :: struct {
     manual:bool,       // frames advance only when asked to: engine.step, capture, editor.input
     port:int,
     port_file:string, // stays in the project that opened the window
+    agents_set:bool, // a headless window keeps built-in connections across project changes
+    agents_connected:[2]bool,
     library_generation:int,
     plugin:string, // of the provider whose methods are being registered; empty for the editor
     step_frame:Api_Step_Frame,      // a frame of a step in place of one of the editor; for tests without a window

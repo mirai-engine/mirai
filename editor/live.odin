@@ -136,6 +136,8 @@ live_rejoin :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
         collab_end(st,collab_error_text(error))
         return
     }
+    // Give the outgoing adapters their shutdown interval during the build.
+    ai_workers_stop(s,AI_CODEX,all=true)
     collab_end(st,"The host rebuilt the project. Reconnecting...")
 }
 

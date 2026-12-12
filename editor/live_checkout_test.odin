@@ -103,11 +103,43 @@ live_checkout_builds_the_guest_library_in_its_own_directory :: proc(t:^testing.T
     root:=live_checkout_new(parent,&lock)
     if !testing.expect(t,root!="") {return}
     defer live_checkout_release(root,&lock)
-    manifest:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
-    testing.expect_value(t,os.write_entire_file(manifest,`{"name":"Guest"}`),nil)
+    write :: proc(root,value:string) {
+        a:=context.temp_allocator
+        _=os.write_entire_file(project.path(root,project.PROJECT_FILE,allocator=a),`{"name":"Guest"}`)
+        _=os.make_directory(project.path(root,"game",allocator=a))
+        code:=strings.concatenate({"package game\nvalue :: proc() -> int {return ",value,"}\n"},a)
+        _=os.write_entire_file(project.path(root,"game/game.odin",allocator=a),code)
+    }
+    write(root,"1")
     why:=live_checkout_build(root,engine,paths.folder,"",nil)
     defer delete(why)
     if !testing.expect_value(t,why,"") {return}
     testing.expect(t,build.target_stamp_of(root,.Editor,context.temp_allocator)!="")
     testing.expect(t,!os.exists(project.path(root,".mirai/kai",allocator=context.temp_allocator)))
+    // A change of logic relinks the same editor objects under the new root.
+    next_lock:workspace.Lock
+    next:=live_checkout_new(parent,&next_lock)
+    if !testing.expect(t,next!="") {return}
+    defer live_checkout_release(next,&next_lock)
+    for name in ([]string{"chat","build/project.lock","build/project.owner"}) {
+        testing.expect_value(t,os.write_entire_file(project.path(root,".mirai",name,allocator=context.temp_allocator),"private"),nil)
+    }
+    write(next,"2")
+    previous:=Live_Open{root=root}
+    result:=live_checkout_build(next,engine,paths.folder,"",nil,&previous)
+    defer delete(result)
+    if !testing.expect_value(t,result,"") {return}
+    for name in ([]string{"chat","build/project.lock","build/project.owner"}) {
+        testing.expect(t,!os.exists(project.path(next,".mirai",name,allocator=context.temp_allocator)))
+    }
+    objects :: proc(root:string) -> string {
+        record,_:=os.read_entire_file(project.path(root,".mirai/build/editor.link",allocator=context.temp_allocator),context.temp_allocator)
+        _,_,rest:=strings.partition(string(record),"\n")
+        folder,_,_:=strings.partition(rest,"\n")
+        return folder
+    }
+    first:=objects(root)
+    if !testing.expect(t,strings.has_prefix(first,root)) {return}
+    testing.expect(t,os.is_dir(first))
+    testing.expect_value(t,objects(next),strings.concatenate({next,first[len(root):]},context.temp_allocator))
 }

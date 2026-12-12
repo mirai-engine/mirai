@@ -114,6 +114,12 @@ between the members of the project's Kai org).
   During a rebuild the guest tells Kai which revision it already holds. Its active directory
   stays open while Kai [exports](../../mirai-kai/references/model.md#workspaces) the new
   revision. The guest releases the previous directory after unloading its libraries.
+  While reconnecting, guest adapters start shutting down. The fresh project takes only the
+  previous guest's local build products and shader generation through `build_state_copy`.
+  The Build checks the rebased records before reuse. The first join has no previous guest.
+  The personal project, Kai metadata, agent chats and locks stay out of this transfer.
+  A headless window keeps the connection choices for Codex and Claude in its API session.
+  The next turn starts a new process in the new project. Custom commands stay project-local.
 - `collab.status` reports the build revision, source digest and whether this is a temporary
   project. See `live_checkout_test.odin`, `live_window_test.odin` and `collab_live_test.odin`.
 

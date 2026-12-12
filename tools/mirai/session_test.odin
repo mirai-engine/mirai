@@ -188,9 +188,9 @@ a_session_copy_takes_the_project_its_caches_and_its_builds_without_the_files_of_
     kept:=[]string{project.PROJECT_FILE,"assets/scenes/main.scene","game/game.odin","assets/props/art.fbx",
         ".mirai/cache/registry/index",".mirai/thumbs/main.png",".mirai/gen/editor/world.odin",library,
         ".mirai/plugins/lib/libgame-minimal-1.dylib",".mirai/build/o/editor-1/editor.o",
-        ".mirai/shaders/manifest.json",".mirai/shaders/mirai_ddc_0123.frag.metal"}
+        ".mirai/shader-cache/generation.json",".mirai/shaders/manifest.json",".mirai/shaders/mirai_ddc_0123.frag.metal"}
     left:=[]string{".git/HEAD",".mirai/api.json",".mirai/session.json",".mirai/session.lock",
-        ".mirai/session.log",".mirai/editor-live-12-0.dll",".mirai/tmp/probe.scene",".mirai/cache/textures.lock",
+        ".mirai/shader-cache/bindings.lock",".mirai/session.log",".mirai/editor-live-12-0.dll",".mirai/tmp/probe.scene",".mirai/cache/textures.lock",
         ".mirai/build-turn.lock",".mirai/build-turn.lock.owner",".mirai/plugins/minimal/build.lock"}
     for files in ([][]string{kept,left}) {
         for file in files {
@@ -270,25 +270,6 @@ a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc
         testing.expect(t,remove(copy) && !os.exists(copy),"the copy goes")
         testing.expect(t,listing(assets)==before,"the assets of the project stay untouched")
     }
-}
-
-// A file clone is a copy of its contents where the volume shares blocks, and nothing at all where
-// it cannot or where a file is already: the caller then copies it.
-@(test)
-a_file_clone_makes_a_copy_or_nothing :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
-    folder:=base.test_folder(t,"clone")
-    if folder=="" {return}
-    from,to:=project.path(folder,"from.bin"),project.path(folder,"to.bin")
-    testing.expect(t,os.write_entire_file(from,"contents")==nil)
-    if session_file_clone(from,to) {
-        data,_:=os.read_entire_file(to,context.temp_allocator)
-        testing.expect_value(t,string(data),"contents")
-        testing.expect(t,!session_file_clone(from,to),"never over a file")
-    } else {
-        testing.expect(t,!os.exists(to),"nothing where it cannot")
-    }
-    testing.expect(t,!session_file_clone(project.path(folder,"missing.bin"),project.path(folder,"other.bin")))
 }
 
 // A sweep deletes the copies a killed run left behind: those whose editor ended. A copy that a

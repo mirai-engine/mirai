@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:cook/build"
 import "mirai:cook/install"
 import "mirai:cook/workspace"
 import vcs "mirai:kai"
@@ -107,17 +108,21 @@ live_checkout :: proc(se:^remote.Session,job:^Collab_Link) -> (root:string,why:s
     if err:=vcs.tree_export(s,change.tree,dir,gone,stop,previous,&l.files);err!=.None {
         return "",fmt.aprintf("Cannot export the host's revision: %s",vcs.error_text(err))
     }
-    if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop);problem!="" {return "",problem}
+    if problem:=live_checkout_build(dir,job.engine,job.runs,s.root,stop,job.previous);problem!="" {return "",problem}
     vcs.export_seal(&l.files)
     return dir,""
 }
 
 @(private)
-live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool) -> string {
+live_checkout_build :: proc(root,engine,runs,store_root:string,stop:^bool,previous:^Live_Open=nil) -> string {
     // Git can bring links and local paths that a Kai tree cannot contain.
     if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
     if install.sync_needed(root) {
         return strings.clone("The host's project requires Git plugins outside its Kai revision")
+    }
+    if previous!=nil && !build.build_state_copy(previous.root,root,stop) {
+        if stop!=nil && sync.atomic_load(stop) {return strings.clone("Guest build cancelled")}
+        return strings.clone("Cannot copy the previous guest build")
     }
     r:=build_run_spawn(root,engine,runs,store_root,"","",nil,.Build,.Editor,0)
     if r==nil {return strings.clone("Cannot start the guest project's build")}
