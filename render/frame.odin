@@ -347,7 +347,7 @@ resolve_id :: proc "contextless" (p: ^Pass, nested: bool) -> Pipeline_Id {
 @(private)
 resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipeline {
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	return pipeline_of(r, id, applied, optional = applied)
+	return pipeline_of(r, id, applied, lacking = applied)
 }
 
 // The resolve of the materials without a program, then that of each Surface
@@ -362,7 +362,7 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 	s := &r.scene
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
 	target := resolve_target(r, id, decals)
-	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = applied + {VIS_RESOLVE_FRAG_QUIET})
+	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
 	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
 	}

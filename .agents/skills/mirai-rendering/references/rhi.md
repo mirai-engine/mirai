@@ -211,6 +211,8 @@ pipe := rhi.pipeline_create_compute(dev, {
   the store has the pipeline of a description before it is made (`pipeline_store_has`, the
   index alone), which is how the renderer tells a pipeline made in a millisecond from a
   compile; Metal confirms and keeps none. `device_forget_kept` makes it say no, for tests.
+  `pipeline_bound` says when a list first bound a pipeline (`cmd_bind_pipeline` stamps it
+  once): the first use the renderer's records report.
 - One cache per pipeline is measured, not assumed. RTX 3070, NVIDIA on Windows, `demo` start
   scene, 147 pipelines, 300 frames; per-pipeline + this store (A), one device-wide
   `VkPipelineCache` blob merged with `vkMergePipelineCaches` (B), no application cache, only the

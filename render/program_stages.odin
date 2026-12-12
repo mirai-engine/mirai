@@ -98,9 +98,11 @@ program_graphics_entry :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32
 // whose pipeline is target^; target^ until it is made, or while the shaders
 // in use have no stage of that program. now: a draw that is read back at once
 // (a thumbnail) waits for it. early: asked ahead of time, before a draw needs
-// it, which raises it.
+// it. spare: the draw takes another pipeline of the program without it, which
+// shows the same (program_spared). A draw that is neither goes without it,
+// its materials as their rows, which counts (pipeline_asked).
 @(private)
-program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now := false, early := false) -> rhi.Pipeline {
+program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now := false, early := false, spare := false) -> rhi.Pipeline {
 	if program == 0 || program == GPU_NONE {return target^}
 	entry, found := program_graphics_entry(r, target, program)
 	if entry == nil {return target^}
@@ -109,16 +111,14 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 		if desc, ok := pipeline_desc_of(r, target); ok && desc.fragment != nil {
 			if entry.code = program_stage(r, desc.fragment, program); entry.code != nil {
 				desc.fragment, desc.name = entry.code, entry.code.name
-				if !pipeline_make(r, &entry.pipeline, graphics = desc, now = now, early = early) {entry^ = {}}
+				if !pipeline_make(r, &entry.pipeline, graphics = desc, now = now, early = early, spare = spare) {entry^ = {}}
 			}
 		}
-	} else if entry.pipeline == 0 && entry.code != nil && !early {
-		pipeline_urgent(r, &entry.pipeline)
+	} else if entry.pipeline == 0 && entry.code != nil && !early && !spare {
+		pipeline_asked(r, &entry.pipeline, needed = true)
 		if now {renderer_pipelines_wait(r, &entry.pipeline)}
 	}
-	if entry.pipeline == 0 {return target^}
-	if !early {pipeline_taken(r, &entry.pipeline)}
-	return entry.pipeline
+	return entry.pipeline if entry.pipeline != 0 else target^
 }
 
 // Whether the pipeline of a Surface program for the stage whose pipeline is
@@ -140,7 +140,7 @@ program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32)
 program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 	if spared == base {return program_graphics(r, base, program)}
 	if program == 0 || program == GPU_NONE {return spared^}
-	if made := program_graphics(r, spared, program); made != spared^ {return made}
+	if made := program_graphics(r, spared, program, spare = true); made != spared^ {return made}
 	return program_graphics(r, base, program)
 }
 
@@ -148,12 +148,13 @@ program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) 
 // list of the rays wanted a renderer makes, into builds: those of the stages
 // of the engine the program was compiled for, of its points and of its
 // vertices. What a program was not compiled for is not asked for: a draw
-// that needs it says so (program_missing). False when builds has no memory.
+// that needs it says so (program_missing). only: of those programs alone.
+// False when builds has no memory.
 @(private)
-programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build) -> bool {
+programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
 	info := rhi.device_info(r.device)
 	for program in renderer_programs(r) {
-		if program.domain != .Surface {continue}
+		if program.domain != .Surface || only != nil && !program_bit_has(only, program.id) {continue}
 		for item in list.items[:list.count] {
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
@@ -185,9 +186,34 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 	return true
 }
 
+// The stages the materials of a row are drawn with on the camera: count of ids.
+@(private)
+row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
+	switch {
+	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
+	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
+	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
+	}
+	return {.Resolve, .Resolve_Plain, .Resolve_Layers}, 3
+}
+
+// The Surface programs of the rows of the scene that a feature left for later
+// draws: those whose pipelines are asked for with it (feature_ask). The
+// program of a row that comes later is asked for then (programs_ask).
+@(private)
+feature_programs :: proc(r: ^Renderer, feature: Render_Feature) -> (programs: [POINTS_PROGRAM_WORDS]u64) {
+	for row in r.scene.materials {
+		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
+		ids, count := row_stages(row)
+		if of, optional := pipeline_feature(ids[0]); count > 0 && optional && of == feature {program_bit_set(&programs, row.program_id)}
+	}
+	return
+}
+
 // When a program first gets rows in the scene, with pipelines_async: the
 // pipelines its rows are drawn with on the camera and evaluated with on the
-// rays, asked for ahead of time, behind what frames ask for.
+// rays, asked for ahead of time, behind what frames go without. Those of a
+// feature left for later come with it, or now while the threads make it.
 @(private)
 programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
@@ -195,17 +221,11 @@ programs_ask :: proc(r: ^Renderer) {
 	if !r.pipelines_async || r.ui_only {return}
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids := []Pipeline_Id{.Resolve, .Resolve_Plain, .Resolve_Layers}
-		if alpha_blended(row.alpha_mode) {
-			ids = []Pipeline_Id{.Translucent} if row.transmission <= 0 else
-			      []Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Overflow}
-		} else if row.alpha_mode == u32(asset.Alpha_Mode.Decal) {
-			ids = []Pipeline_Id{.Decal, .Decal_Emissive}
-		}
-		for id in ids {
-			if target := pipeline_of(r, id); target^ != 0 {
-				program_graphics(r, target, row.program_id, early = true)
-			}
+		ids, count := row_stages(row)
+		for id in ids[:count] {
+			target := pipeline_of(r, id)
+			feature, optional := pipeline_feature(id)
+			if target^ != 0 || optional && feature in r.features_making {program_graphics(r, target, row.program_id, early = true)}
 		}
 		for program in renderer_programs(r) {
 			if program.id == row.program_id && program.domain == .Surface {points_pipeline(r, program, early = true)}
@@ -336,9 +356,14 @@ program_stage :: proc(r: ^Renderer, stage: ^rhi.Shader_Code, program: u32, repor
 }
 
 // The Surface program of a material of the table; 0 for none.
-pass_material_program :: proc(s: ^Stage_Pass, material: Material_Handle) -> u32 {
-	materials := s.pass.r.scene.materials[:]
+material_program :: proc(r: ^Renderer, material: Material_Handle) -> u32 {
+	materials := r.scene.materials[:]
 	return materials[material].program_id if int(material) < len(materials) else 0
+}
+
+// The same, in a pass.
+pass_material_program :: proc(s: ^Stage_Pass, material: Material_Handle) -> u32 {
+	return material_program(s.pass.r, material)
 }
 
 // The Surface programs of what the clusters of a mesh show with a material

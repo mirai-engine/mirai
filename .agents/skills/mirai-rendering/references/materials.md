@@ -450,7 +450,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   shown. A single mesh has no view in `frame` (billboards only on batches). Each program adds 2
   pipelines at startup (view, shadow) and 2 cost variants on demand.
 
-### Program pipelines
+## Program pipelines
 
 - Startup builds all engine stages, points, vertex and batch raster (view, shadow) pipelines
   for listed programs
@@ -462,39 +462,60 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   (`point_record_given`). Headless sessions/tests build synchronously.
 - Thumbnails, captures, and impostors wait for pipelines (`renderer_pipelines_pending`,
   `renderer_pipelines_wait`, `host.app_pending`, `renderer_pipelines_made`). Extensions request
-  program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`.
+  program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`;
+  the plain stage and the program's are asked together, not one after the other is made.
+- `renderer_pipelines_pending` counts the pipelines the last frame drew a stand-in without
+  (a program as its row, a feature's passes left out, decals not applied). Each job carries the
+  frame that last went without it (`Pipeline_Job.needed`, stamped by `pipeline_asked`,
+  `feature_pending`, `stage_pipeline_found`): one asked ahead counts from the first frame that
+  has it in view, and stops counting when the view leaves what it draws, though the threads go
+  on making it, the latest needed first (`pipeline_job_next`). A variant that only spares work
+  (`pipeline_of` `optional`: `quiet`, `unlayered`, `front`; `program_spared`) never counts: the
+  frame draws the same image with the stage without it. One whose absence shows
+  (`lacking`: the resolve `decals`) does. `renderer_pipelines_wait` waits for those that
+  count; `all` for every job.
 - What is asked ahead comes from what arrived in the renderer scene, which is the entry scene
   and the sections loaded near the views, never a list of its own: programs when their first
   row arrives (`programs_ask`), glass left for later when an instance with glass arrives
-  (`feature_ahead`).
+  (`feature_ahead`). A feature brings the stages of the Surface programs of the rows of the
+  scene it draws (`feature_programs`), not of every program of the shaders, and the decals
+  bring the resolve that applies them for the targets the scene can have
+  (`resolve_decals_listed`), so the first frame with the feature in place asks for nothing it
+  would go without.
 - With a window a frame that asks for a pipeline the device keeps across runs
   (`rhi.pipeline_desc_kept`) makes it where it asks, in about a millisecond, and draws with it;
   one the driver has to compile goes to the threads, and the frame goes on without it. That
   holds for variants, programs, the features left for later (`feature_ask`) and the stages of
-  extensions (`stage_pipeline`, `pass_gbuffer_pipeline`), which before were always a frame
-  that waited for the driver. Demo, RTX 3070, player `--surface`, the pipelines of the start
-  kept and those of the scene not, another GPU load running, before and after:
+  extensions (`stage_pipeline`, `pass_gbuffer_pipeline`). Demo, RTX 3070, player `--surface`,
+  the pipelines of the start kept and those of the scene not, another GPU load running
+  (diagnostic times), 6000 frames; before and after only what the scene draws was asked
+  ahead and only what a frame goes without counted:
 
-  | Scene, cold | Worst frame, ms | Resident, ms | Not in place at control |
+  | Scene, cold | Pending at control | Last frame short of a pipeline | Frames short |
   | --- | ---: | ---: | ---: |
-  | `vfx_gallery` (26 pipelines) | 25190 -> 61 | 32362 -> 16100 | no control |
-  | `gallery/main` (glass, 23) | 10247 -> 49 | 20531 -> 22500 | 5 -> 17 |
-  | `decals` (6) | 535 -> 77 | 989 -> 1312 | 3 -> 3 |
+  | `gallery/main` (glass) | 18 -> 7 | 4199 (22.8 s) -> 2231 (11.9 s) | 4198 -> 2226 |
+  | `gallery/main`, walking and turning away | 18 -> 7 | 3222 (11.8 s) -> 411 (2.9 s) | 3221 -> 406 |
+  | `vfx_gallery` | no control | none by 6000 (22 s) -> 3054 (13.0 s) | 5998 -> 3050 |
+  | `decals` | 4 -> 4 | 492 (2.5 s) -> 192 (1.5 s) | 491 -> 188 |
 
-  Warm, the same scenes draw 0 to 1 frames without a pipeline (2 to 3 before) and none is
-  missing at the first frame with control. Cold, nothing holds control until the pipelines
-  of the entry view are in place: a game that must not show a stand-in keeps its loading
-  screen while `host.app_pending` has programs or pipelines. Headless they are made where
-  they are asked for, so a test or a capture never draws without one.
+  What is left is the driver: `glass_light_hw.comp` alone takes 11.0 s to compile there, and
+  the particle stages 6 to 8 s each, all in the driver at once from frame 4. Turning to a
+  reflective surface asks `resolve +quiet`, which spares work and leaves no frame short.
+  Warm, the same scenes draw 0 to 1 frames without a pipeline and none is missing at the first
+  frame with control. Cold, a game that must not show a stand-in keeps its loading screen
+  while `host.app_pending` has programs or pipelines. Headless they are made where they are
+  asked for, so a test or a capture never draws without one.
 - Each pipeline asked for leaves a record (`pipeline_log.odin`, the last `PIPELINE_RECORDS`):
-  who asked first (`Pipeline_Asker`), into and out of the driver, whether the driver confirmed
-  a kept one (`rhi.pipeline_kept`), what the thread of the frames waited for it, the frames
-  drawn without it and its first use (`pipeline_taken`, watched only until then). Frames
-  write nothing to it once every pipeline was used; `renderer_pipeline_records` and
+  who asked first (`Pipeline_Asker`; `Frame` with no `needed` is a variant that spares work),
+  into and out of the driver, whether the driver confirmed a kept one (`rhi.pipeline_kept`),
+  what the thread of the frames waited for it, when a frame first went without it and its
+  first use: the first bind of a pass, which the device stamps (`rhi.pipeline_bound`) and the
+  record takes when read, so one in place that no pass ran has none. Frames write nothing to
+  the log unless they ask for a pipeline; `renderer_pipeline_records` and
   `pipeline_records_summary` read it for a load (`host.load_pipeline_records`,
   `profile.load` with `variants`).
 
-### Program limits
+## Program limits
 
 - Particle collisions (`mirai_vfx_trace`) read vertex normal + row normal map, not program ones.
 - **Focal tests (`mirai test render ...`):**

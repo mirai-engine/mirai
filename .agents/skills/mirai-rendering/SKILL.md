@@ -241,7 +241,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   frame of a game draws a program as its row; one edited since draws as its row until its
   pipeline is ready. There is no setting of when shaders compile. A variant that only spares work
   is made when a frame first asks for it (`pipeline_of`): where it is asked for when the device
-  keeps it across runs, else on the pipeline threads while the pass takes the stage without it.
+  keeps it across runs, else on the pipeline threads while the pass takes the stage without it;
+  it never counts in `renderer_pipelines_pending`, which is what the last frame drew a stand-in
+  without ([program pipelines](references/materials.md#program-pipelines)).
   None is asked ahead of time for settings or scenes that do not use it. With a window, startup
   compilation runs off the window thread while the UI pipeline, made first, draws progress, Cancel
   and the window buttons. Cancel or closing during a driver compile writes the cache and exits.
@@ -255,12 +257,13 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   the others (`feature_ask`), the passes of the feature left out until all are in place, so
   no frame of a window waits for a compile. Glass is asked ahead when instances with
   glass arrive in the scene (`feature_ahead`), before a view has them; decals when the scene
-  has any. Every pass of a feature asks it first, so none binds a pipeline that was never
-  made, and one the device refuses skips with `r.error`. Previews
-  (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the
-  first thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass
-  and Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says
-  its assets draw.
+  has any, with the resolve that applies them. A feature brings the program stages of the rows
+  of the scene it draws, not of every program. Every pass of a feature asks it first, so none binds
+  a pipeline that was never made, and one the device refuses skips with `r.error`. Previews
+  (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the first
+  thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass and
+  Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says its
+  assets draw.
 - `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
   (`pipeline_ui`) and Blit with the embedded shaders: no ray self-test, DFG, scene
   targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.

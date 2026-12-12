@@ -3,6 +3,7 @@ package rhi
 
 import "core:mem"
 import "core:strings"
+import "core:time"
 import "mirai:std/base"
 import vk "vendor:vulkan"
 
@@ -567,7 +568,7 @@ vk_scissor :: proc(c: ^Command_List, x, y: i32, width, height: u32) {
 
 cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	p := grow_pool_get(&c.device.pipelines, base.Handle(pipeline))
-	if p == nil {set_error(c.device, "bind of an invalid pipeline")}
+	if p == nil {set_error(c.device, "bind of an invalid pipeline")} else if p.bound == {} {p.bound = time.tick_now()}
 	bound := pipeline if p != nil else 0
 	if c.pipeline == bound {return}
 	c.pipeline = bound
