@@ -985,7 +985,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         // Play can start with the rows of the edited World.
         if core.has(c.meshes,e) {core.remove(c.meshes,e)}
         if core.has(c.looks,e) {core.remove(c.looks,e)}
-        core.add(c.generated,e,render.Generated_Mesh{mesh,look})
+        core.add(c.generated,e,render.Generated_Mesh{renderer=mesh,values=look})
     } else {
         if core.has(c.generated,e) {core.remove(c.generated,e)}
         core.add(c.meshes,e,mesh)
