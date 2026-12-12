@@ -289,8 +289,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     includes mean, p95, p99, worst frame, frames over budget and longest block. Read the range
     of paired differences before interpreting a median. Each editor samples memory in a separate
     frame after all pairs so querying the driver stays outside the timings.
-    Incomplete CPU or GPU coverage, rejected captures, mismatches or missing evidence (including
-    a build without `run`, `over_budget` or `longest_block`) cause exit 1. Inspect the warnings in
+    A busy GPU at either endpoint, incomplete CPU or GPU coverage, rejected captures, mismatches
+    or missing evidence (including a build without `run`, `over_budget` or `longest_block`) cause
+    exit 1. Inspect the warnings in
     `bench.md` and raw summaries in `bench.json` under `--out`. No deltas are published.
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing

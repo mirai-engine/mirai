@@ -309,7 +309,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     // What else uses the GPU while the editors draw nothing, before and after.
     own:=[]int{editors[0].process.pid,editors[1].process.pid}
     load:Render_Report
-    workspace.gpu_load(&load.warnings,own,"at the start",true)
+    busy:=workspace.gpu_load(&load.warnings,own,"at the start",true)
     measured:=time.now()
     for &e,i in editors {
         if !bench_prepare(&e,o) {return 1}
@@ -352,7 +352,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
             report.runs[i].memory=sample.memory
         }
     }
-    workspace.gpu_load(&load.warnings,own,"at the end",true)
+    if workspace.gpu_load(&load.warnings,own,"at the end",true) || busy {report.comparable=false}
     for &e in editors {headless_close(&e)}
     workspace.lock_release(&measure)
     if workspace.builds_since(root,measured) {append(&load.warnings,"a build ran at low priority while it measured: the CPU cost may be noisy")}
