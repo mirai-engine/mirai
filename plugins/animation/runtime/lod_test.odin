@@ -507,3 +507,82 @@ hit_zones_follow_their_bones_and_a_ray_meets_the_nearest :: proc(t:^testing.T) {
     }
     lod_problems(t,&f)
 }
+
+@(test)
+a_second_source_returns_a_distant_rig_to_the_current_pose_on_arrival :: proc(t:^testing.T) {
+    a:Lod_Assets;if !lod_assets(t,&a,"lod-return") {return};defer lod_assets_destroy(&a)
+    f,full:Lod_Test
+    if !lod_init(t,&f) || !lod_init(t,&full) {return}
+    defer {lod_destroy(&f);lod_destroy(&full)}
+    rig:=lod_rig(&f,&a,100)
+    lod_rig(&full,&a,100)
+    lod_source(&f,{})
+    f.simulation.count=2
+    held,markers:=0,0
+    last:[4]mm.Transform
+    for tick in 0..<u64(120) {
+        away:=tick>=8 && tick<71
+        at:=mm.Vec3{-100,0,0} if away else {100,0,0}
+        f.simulation.items[1]={position=at,ahead=at}
+        lod_step(&f,&a.app,tick);lod_step(&full,&a.app,tick)
+        state,reference:=state_get(&f.playback,rig),state_get(&full.playback,rig)
+        if !testing.expect(t,state!=nil && reference!=nil) {return}
+        testing.expectf(t,state.time==reference.time && state.motion==reference.motion &&
+            state.body_motion==reference.body_motion && slice.equal(f.events.items[:],full.events.items[:]),
+            "tick %d: clock, motion and events match full cadence",tick)
+        markers+=lod_markers(&f,rig)
+        pose:=playing_pose(state,.Local)
+        if !away {testing.expect(t,!state.lod.skip && !state.lod.plain && state.lod.period==1)}
+        if state.lod.skip {
+            held+=1
+            testing.expect(t,slice.equal(pose,last[:]))
+        } else {
+            testing.expectf(t,slice.equal(pose,playing_pose(reference,.Local)),"pose on tick %d",tick)
+        }
+        copy(last[:],pose)
+    }
+    testing.expect(t,held>40 && markers==4)
+    lod_problems(t,&f)
+}
+
+// A planted foot inside a moving cabin stays on its deck even though its speed in world
+// space is much higher than the speed at which a swinging foot should let go.
+@(test)
+a_planted_foot_follows_the_translation_and_rotation_of_a_fast_support :: proc(t:^testing.T) {
+    a:Lod_Assets;if !lod_assets(t,&a,"lod-cabin") {return};defer lod_assets_destroy(&a)
+    f:Lod_Test;if !lod_init(t,&f) {return};defer lod_destroy(&f)
+    rig:=lod_rig(&f,&a,0,animated=false)
+    binding:Grounding_Binding;defer delete(binding.links)
+    leg:=GROUNDED_LEG_DEFAULT
+    leg.hip,leg.knee,leg.foot=bone_ref("upper"),bone_ref("lower"),bone_ref("foot")
+    leg.pole_offset={0,0,1}
+    config:=FOOT_GROUNDING_DEFAULT
+    config.adjust_body,config.legs=false,{leg}
+    deck:=mm.TRANSFORM_IDENTITY
+    inputs:=Grounding_Inputs{problems=&f.problems,transforms=core.read(&f.transforms)}
+    inputs.ground.user=&deck
+    inputs.ground.probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,
+        ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
+        support:=(^mm.Transform)(user)^
+        return {point={origin.x,support.position.y,origin.z},normal={0,1,0},
+                support=7,support_transform=support},true
+    }
+    inputs.ground.support=proc(user:rawptr,id:u64) -> (mm.Transform,bool) {
+        return (^mm.Transform)(user)^,id==7
+    }
+    for tick in 0..<u64(60) {
+        deck.position={45*LOD_DT*f32(tick),3,0}
+        deck.rotation=mm.quat_axis_angle({0,1,0},.03*f32(tick))
+        root:=core.edit(&f.transforms,rig)
+        root.position=deck.position+mm.quat_rotate(deck.rotation,{2,0,0})
+        root.rotation=deck.rotation
+        lod_step(&f,&a.app,tick)
+        state:=state_get(&f.playback,rig)
+        if !testing.expect(t,grounding_apply(state,&binding,&config,inputs,LOD_DT)) {return}
+        expected:=root.position+mm.Vec3{0,leg.sole_height,0}
+        foot:=playing_pose(state,.World)[3].position
+        testing.expectf(t,binding.record.placements[0].anchor.active &&
+            linalg.length(foot-expected)<.001,"tick %d: foot %v, expected %v",tick,foot,expected)
+    }
+    lod_problems(t,&f)
+}

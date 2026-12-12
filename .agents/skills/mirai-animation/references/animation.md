@@ -89,8 +89,11 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   normal, and `time_to_land`. An animated entity with `core.Motion` and no `Character` or
   `Rigid_Body` walks by its Motion (`motion_goal`). With physics, `animation_physics` feeds it
   automatically (model faces `-Z`, [facing](../../mirai-physics/SKILL.md#library-invariants)) and
-  drives `mantle` warp/root motion. Optional spring `lag`/`lag_half_life` offsets root up to `lag`
-  (never into wall; closes only while moving at `<= MATCH_LAG_CLOSE * clip_speed`).
+  drives `mantle` warp/root motion. Matching and stride warping use velocity relative to the
+  standing contact point when walking or crouching, and to the current when swimming in fluid.
+  A probe below a detached character does not subtract the platform velocity. Optional spring
+  `lag`/`lag_half_life` offsets root up to `lag` (never into wall; closes only while moving at
+  `<= MATCH_LAG_CLOSE * clip_speed`).
 - **Search & transitions.** Every `interval`, picks lowest-cost row scaled within
   `min_rate`..`max_rate` if saving `bias` past `hold`, skipping `reselect` window (or whole loop
   with `keep_loop_phase`). `spans`: `Exclude` forbids search and forces immediate re-search;

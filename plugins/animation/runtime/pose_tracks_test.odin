@@ -179,3 +179,12 @@ pose_sample :: proc(playback:^Playback,state:^Playing,content:^host.Content_Anim
     if !pose_base(playback,state,content,animation,transforms,state.fader,playing_pose(state,.Local),worker) {faults.memory=true;return}
     return pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
 }
+
+@(test)
+a_row_without_content_reads_no_state :: proc(t:^testing.T) {
+    playback:Playback;defer playback_free(&playback)
+    append(&playback.work.rows,Pose_Row{state=-1})
+    batch:=Pose_Batch{playback=&playback}
+    pose_rows(&batch,0,1,0)
+    testing.expect(t,playback.work.rows[0].faults=={})
+}

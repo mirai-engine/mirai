@@ -95,10 +95,26 @@ last takes root motion and warping.
 - Each entity is independent, so the poses do not depend on `job_grain`, on the workers or on
   `parallel`.
 
+## Profiling
+
+Use `profile.zone` on a Play capture. Within `animation_sample`, `animation.clocks` prepares the
+tick, including matching and events. `animation.poses` measures elapsed time including job waits.
+`animation.root` handles pose faults, root motion and warping. In each job range the two phases
+share the existing pose buffers and need no extra barrier.
+
+- `animation.pose.sample` evaluates the base, including the weighted accumulation of its tracks
+  and the previous base when needed. `animation.pose.blend` adds layers and curves, inertia and
+  mirroring. Read both `main` and `workers` for these zones. Worker totals overlap elapsed time.
+- `animation_constraints` solves the main rigs. `animation_place` places attachments and followers
+  including their constraints. Under `animation_skin`, `animation.mesh.prepare` gathers draws and
+  palettes, `animation.mesh.palettes` builds the skin matrices and `animation.mesh.publish` uploads
+  and publishes the results.
+
 ## Verification
 
 - `lod_test.odin`: posing, bone dynamics, clocks, markers and root motion by distance; gameplay-read
   rigs in full; followers on the ticks of their leader; `Previous` equal to `Local` between poses;
+  return to full cadence as a second source approaches, a planted foot on a turning deck,
   bone dynamics that start over back near; identical poses after a rollback; a dedicated server
   posing only what gameplay reads. `matching_test.odin`: searches on the ticks of the cadence, and
   blends from the pose shown after skipped ticks.

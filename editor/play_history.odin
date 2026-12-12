@@ -119,11 +119,13 @@ history_free :: proc(s:^Session,r:^Run) {
 
 @(private)
 history_slot_free :: proc(s:^Session,h:^Run_History,slot:^History_Slot) {
+    // Storage destructors release bare slices through the allocator used for the keyframe.
+    context.allocator=base.counted_allocator(&h.counted)
     if slot.world!=nil {
         core.world_destroy(s.info,.World,slot.world)
-        mem.free(slot.world,base.counted_allocator(&h.counted))
+        mem.free(slot.world)
     }
-    delete(slot.marks,base.counted_allocator(&h.counted))
+    delete(slot.marks)
     slot^={}
 }
 
@@ -440,6 +442,9 @@ history_save :: proc(s:^Session,r:^Run) -> (saved:History_Saved,ok:bool) {
     w:=run_ref(s,r)
     saved={world=data,at=h.at,edited=history_fingerprint(w)!=h.fingerprint,view_cut=s.view_cut}
     if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {saved.frame=f^}
+    // Replay on the copy. Keep the registered World address and its local storages in
+    // place, and save the original buffers including diagnostics omitted by world_copy.
+    core.world_swap(s.info,r.world,data)
     return saved,true
 }
 

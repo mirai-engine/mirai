@@ -1662,15 +1662,13 @@ playback_searched :: proc(playback:^Playback,state:^Playing) -> ^Match_Searched 
     return &playback.searches[row]
 }
 
-// The last search of the matching of a rig, as inspection replays it; none in a copy of the world
-// until it searches again.
-match_searched :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (searched:Match_Searched,ok:bool) {
-    if playback.ptr==nil {return}
-    state:=constraint_playing(playback,entity)
+// The inspected state and its diagnostic record. A copy starts without a search.
+match_inspection :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (state:^Playing,searched:Match_Searched) {
+    state=constraint_playing(playback,entity)
     if state==nil {return}
     row:=mem.ptr_sub(state,&playback.states[0])
-    if row<0 || row>=len(playback.searches) {return}
-    return playback.searches[row],playback.searches[row].search!=0
+    if row>=0 && row<len(playback.searches) {searched=playback.searches[row]}
+    return
 }
 
 // The poses of a state: Local, Sampled and Previous are its local poses, which Playback keeps and a

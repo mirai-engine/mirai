@@ -146,4 +146,25 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     // The past, three points ahead and where it faces at each: seven lines of two vertices.
     testing.expect_value(t,query,14)
     testing.expect_value(t,candidate,14)
+    // The request can turn between searches. The last search still describes the old input.
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={1,0,0}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    moving,ok:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,ok && moving.result.requested.desired==mm.Vec3{1,0,0} &&
+        moving.result.searches==1 && moving.result.outcome==.Selected)
+    // The set has no swimming clip. The walk still plays, even though it lost eligibility.
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=3,desired={0,0,-2}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    details,available:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,available && details.result.outcome==.Missing_Mode &&
+        base.text_get(details.result.requested.mode[:])=="SWIMMING" &&
+        base.text_get(details.result.clip[:])=="Walk")
+    result=authoring_test_execute(a,"instance",fmt.tprintf(`{{"entity":"%s","parts":["Match"]}}`,handle))
+    if !testing.expect_value(t,result.code,0) {return}
+    text=api.json_compact(string(serial_bytes(a)))
+    for needle in ([]string{`"requested":{"mode":"SWIMMING","desired":[0,0,-2]}`,
+        `"outcome":"Missing_Mode"`,`"clip":"Walk","mode":"WALKING"`,`"reason":"Mode"`}) {
+        testing.expectf(t,strings.contains(text,needle),"inspect lacks %s in %s",needle,text)
+    }
+    testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")
 }

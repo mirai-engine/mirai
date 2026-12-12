@@ -241,10 +241,10 @@ Action_State :: struct {
     retry:bool,
 }
 @(storage,free="actions_runtime_free")
-Action_Runtime :: struct {allocator:mem.Allocator,plans:[dynamic]Action_Plan,states:[dynamic]Action_State,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
+Action_Runtime :: struct {plans:[dynamic]Action_Plan,states:[dynamic]Action_State,rows:[dynamic]i32,frame:u64,animations_seen:core.Seen}
 actions_runtime_free :: proc(runtime:^Action_Runtime) {
-    allocator:=runtime.allocator if runtime.allocator.procedure!=nil else context.allocator
-    for &plan in runtime.plans {action_plan_free(&plan,allocator)}
+    // A snapshot owns its cloned profile slices through the plans array (core.array_copy).
+    for &plan in runtime.plans {action_plan_free(&plan,runtime.plans.allocator)}
     for &state in runtime.states {action_state_free(&state)}
     delete(runtime.plans);delete(runtime.states);delete(runtime.rows);runtime^={}
 }
@@ -521,7 +521,7 @@ actions_sources_pending :: proc(state:^Action_State,description:Animation,playba
 // which slot, by priority and cancel policy.
 actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,characters:^Character_Assets,animations:^core.Table(Animation,.Read),playback:^Playback,events:^Animation_Events,app:^host.App,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),time:core.Time,problems:^core.Problems,sources:^Source_Assets=nil) -> bool {
     allocator:=app.allocator
-    context.allocator=allocator;runtime.allocator=allocator;runtime.frame+=1
+    context.allocator=allocator;runtime.frame+=1
     if !actions_discover(runtime,animations,playback,events,app.assets,problems) {return false}
     for &state in runtime.states {
         state.retry=false

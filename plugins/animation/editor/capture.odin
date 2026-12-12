@@ -84,9 +84,9 @@ match_capture_draw :: proc(s:^editor.Session,w:core.World_Ref,lines:^erender.Deb
         if !placed {continue}
         actor.position.y+=MATCH_CAPTURE_LIFT
         if value.lag!={} {erender.debug_line(lines,actor.position,actor.position+value.lag,MATCH_CAPTURE_LAG)}
-        searched,searching:=anim.match_searched(core.ref(playback),state.entity)
-        if !searching {continue}
-        _,db:=match_database(s,w,&state)
+        _,searched:=anim.match_inspection(core.ref(playback),state.entity)
+        if searched.search==0 {continue}
+        _,db:=match_database(s.app,w,&state)
         query,candidate,chosen:=match_trajectories(db,searched)
         facing:=lib.match_yaw(mm.quat_rotate(actor.rotation,mm.FORWARD))
         match_capture_trajectory(lines,actor.position,facing,query,MATCH_CAPTURE_QUERY)

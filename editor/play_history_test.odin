@@ -4,6 +4,7 @@ import "core:testing"
 import "mirai:core"
 import "mirai:host"
 import "mirai:platform"
+import "mirai:std/base"
 import "mirai:ui"
 
 // A tick that moves the entity of the test as its input says: a frame played
@@ -57,6 +58,26 @@ a_run_goes_to_any_frame_it_played_and_plays_on_from_there :: proc(t:^testing.T) 
     testing.expect_value(t,r.history.count,3) // ticks 1, 5 and 9
     oldest,newest,_,_,ok:=history_span(r.history)
     testing.expect(t,ok && oldest==1 && newest==12)
+    // A read may stop after a full page or fail in a visitor. The live World stays
+    // registered throughout, and gets its original rows back in either case.
+    visitor :: proc(s:^Session,world:core.World_Ref,row:bool,data:rawptr) -> string {
+        if world.data!=run_find(s,7).world {return "wrong world"}
+        if data!=nil {return "visitor failed"}
+        return ""
+    }
+    original:=&w.transforms.values[0]
+    for failed in ([2]bool{false,true}) {
+        saved,copied:=history_save(s,r)
+        if !testing.expect(t,copied) {return}
+        testing.expect(t,r.world==rawptr(w) && &w.transforms.values[0]!=original)
+        next:u64
+        problem:=history_rows(s,r,1,12,1,2,visitor,rawptr(w) if failed else nil,&next)
+        history_restore(s,r,&saved)
+        testing.expect(t,problem=="visitor failed" if failed else problem=="" && next==3)
+        testing.expect(t,saved.world==nil && r.world==rawptr(w) && &w.transforms.values[0]==original)
+        testing.expect(t,w.time.tick==12 && w.ticks.count==12 && history_x(f,r)==played[12])
+        testing.expect(t,r.history.at==12 && history_fingerprint(run_ref(s,r))==r.history.fingerprint)
+    }
     // Back to tick 7: the keyframe of tick 5 and two frames played again with their input.
     seek:=history_seek(s,r,history_frame_for(r.history,7))
     testing.expect(t,seek.ok && seek.matches)
@@ -352,4 +373,32 @@ space_plays_and_stops_the_strip_of_the_past_unless_a_text_field_takes_it :: proc
     play_pause(s,false)
     space(f)
     testing.expect(t,!s.history_playback.playing && s.mode==.Play)
+}
+
+@(private)
+History_Keys :: struct {keys:[]u64}
+
+@(private)
+@(test_world)
+History_Keys_World :: struct {using world:Test_World,lookup:History_Keys}
+
+@(test)
+closing_play_frees_the_slices_of_a_keyframe_through_its_allocator :: proc(t:^testing.T) {
+    live:History_Keys_World
+    if !test_world_init(t,&live) {return}
+    defer test_world_destroy(&live)
+    live.lookup.keys=make([]u64,8)
+    s:=Session{info=&live.made_of}
+    h:Run_History
+    base.counted_init(&h.counted,context.allocator)
+    slot:History_Slot
+    {
+        context.allocator=base.counted_allocator(&h.counted)
+        slot.world=new(History_Keys_World)
+        if !testing.expect(t,core.world_init(s.info,.World,slot.world,context.allocator) &&
+            core.world_copy(s.info,slot.world,&live)) {return}
+    }
+    testing.expect(t,base.counted_bytes(&h.counted)>0)
+    history_slot_free(&s,&h,&slot)
+    testing.expect_value(t,base.counted_bytes(&h.counted),i64(0))
 }

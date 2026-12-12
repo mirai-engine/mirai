@@ -98,6 +98,7 @@ history_test_open :: proc(t:^testing.T,f:^History_Test,name:string) -> bool {
     f.viewport={orbit=editor.ORBIT_DEFAULT}
     f.gui={layout={left_open=true,right_open=true,library_tab=.Content,bottom_open=true}}
     f.settings=editor.PLAY_HISTORY_DEFAULT
+    f.settings.on=true
     s:=&f.authoring.session
     s.info,s.edit_world,s.editor_world=&f.info,f.data,&f.tools
     s.edits,s.selection,s.viewport,s.gui,s.document,s.build,s.play_history=&f.edits,&f.selection,&f.viewport,&f.gui,&f.document,&f.build,&f.settings
@@ -206,6 +207,9 @@ history_reads_the_jump_of_matching_at_its_tick_with_its_candidates_and_says_what
         if tick!=jumped_at {continue}
         found=true
         testing.expectf(t,jumped && searched && clip=="Walk","the jump is at tick %d: %v",tick,row)
+        intent,asked:=row["requested"].(json.Object)
+        testing.expect(t,asked && intent["mode"].(json.String)=="WALKING" &&
+            row["outcome"].(json.String)=="Selected")
         // What moves the body, and no trajectory unless asked.
         _,moving:=row["velocity"].(json.Array)
         _,traced:=row["trajectory"]
@@ -266,6 +270,13 @@ history_places_bones_in_the_pose_asked_at_each_row :: proc(t:^testing.T) {
     if !history_test_open(t,f,"history-pose") {return}
     if !testing.expect(t,editor.play_start(&f.authoring.session)) {return}
     history_test_step(t,f,`{"for":12,"keys":["W"]}`)
+    inspect :: proc(t:^testing.T,f:^History_Test) -> string {
+        text,error:=history_test_call(f,"animation.inspect",`{"entity":"Figure","parts":["Match"]}`)
+        testing.expectf(t,error.code==0 && strings.contains(text,`"requested"`) &&
+            strings.contains(text,`"outcome"`) && strings.contains(text,`"candidates"`),"%s %s",text,error.message)
+        return text
+    }
+    before:=inspect(t,f)
     text,error:=history_test_call(f,"animation.history",`{"entity":"Figure","from":4,"names":["@hand_r"],"stage":"Sampled"}`)
     if !testing.expectf(t,error.code==0,"%s %s",error.message,error.data) {return}
     rows:=history_test_rows(t,text)
@@ -276,6 +287,8 @@ history_places_bones_in_the_pose_asked_at_each_row :: proc(t:^testing.T) {
         transforms,_:=pose["transforms"].(json.Array)
         testing.expectf(t,len(transforms)==1,"each row places the hand: %v",row)
     }
+    testing.expect(t,inspect(t,f)==before)
     _,error=history_test_call(f,"animation.history",`{"entity":"Figure","names":["@nose_tip"]}`)
     testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.data,"Missing_Name"),"a bone the skeleton lacks: %s %s",error.message,error.data)
+    testing.expect(t,inspect(t,f)==before)
 }

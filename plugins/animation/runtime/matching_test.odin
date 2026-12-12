@@ -283,7 +283,9 @@ match_fixture :: proc(t:^testing.T,f:^Match_Fixture,memory:u32=MATCH_INFO_DEFAUL
     // As a library keeps them: each clip's marker of its own, of the same name.
     land_again:=[1]lib.Marker{{time=.8,id=2}}
     hit:=[1]lib.Marker{{time=.5,id=3}}
-    descs:=[13]lib.Clip_Desc{
+    flutter_l:=[3]lib.Keyframe{{time=0,value={.1,-.5,.5,0}},{time=.5,value={.1,-.2,.8,0}},{time=1,value={.1,-.5,.5,0}}}
+    flutter_r:=[3]lib.Keyframe{{time=0,value={-.1,-.2,.8,0}},{time=.5,value={-.1,-.5,.5,0}},{time=1,value={-.1,-.2,.8,0}}}
+    descs:=[?]lib.Clip_Desc{
         {name=base.name_hash("idle"),tracks={{target=left,property=.Position,keys=still[:]},{target=right,property=.Position,keys=other[:]}}},
         {name=base.name_hash("walk"),tracks={{target=left,property=.Position,keys=stride_l[:]},{target=right,property=.Position,keys=stride_r[:]}},markers=walk_spans},
         {name=base.name_hash("fall"),tracks={{target=left,property=.Position,keys=tucked[:]},{target=right,property=.Position,keys=other[:]}}},
@@ -297,6 +299,7 @@ match_fixture :: proc(t:^testing.T,f:^Match_Fixture,memory:u32=MATCH_INFO_DEFAUL
         {name=base.name_hash("aim_right"),tracks={{target=head,property=.Position,keys=looks[2][:]}}},
         {name=base.name_hash("stomp"),tracks={{target=left,property=.Position,keys=swung[:]},{target=right,property=.Position,keys=aside[:]}}},
         {name=base.name_hash("plant"),tracks={{target=left,property=.Position,keys=planted[:]},{target=right,property=.Position,keys=other[:]}}},
+        {name=base.name_hash("swim"),tracks={{target=left,property=.Position,keys=flutter_l[:]},{target=right,property=.Position,keys=flutter_r[:]}}},
     }
     f.content.id,f.content.generation={0x3a7c,3},1
     if !lib.library_init(&f.content.lib,{max_keys=128,max_tracks=32,max_clips=2*len(descs),max_markers=8}) {return false}
@@ -405,7 +408,7 @@ match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:
 // The last search of the matching of the rig, as Playback noted it for inspection.
 @(private="file")
 match_test_searched :: proc(f:^Match_Fixture) -> Match_Searched {
-    searched,_:=match_searched(core.ref(&f.playback),f.rig)
+    _,searched:=match_inspection(core.ref(&f.playback),f.rig)
     return searched
 }
 // The events of the actions of the rig in the last tick, without the markers of its locomotion.
@@ -564,7 +567,7 @@ a_whole_body_action_blends_in_from_the_pose_and_stable_ticks_do_not_allocate :: 
             if tick==30 {play(&f.requests,f.rig,"Vault half")}
             stable &&=match_step(&f,dt,GROUND)
         }
-        context=saved;f.app.allocator,f.graphs.allocator,f.actions.allocator=saved.allocator,saved.allocator,saved.allocator
+        context=saved;f.app.allocator,f.graphs.allocator=saved.allocator,saved.allocator
         value,_:=animation_match(core.ref(&f.playback),f.rig)
         testing.expect(t,stable && !value.forced && f.problems.count==0,"actions, their blends and the matching after them do not allocate")
     }
@@ -1298,11 +1301,15 @@ spans_of_a_set_keep_rows_out_of_the_search_and_leave_or_play_into_them :: proc(t
         f:Match_Fixture;defer match_fixture_free(&f)
         spans:=[1]Match_Span{match_test_span("hold",.Exclude)}
         if testing.expect(t,match_fixture(t,&f,walk_spans=whole[:],spans=spans[:])) {
+            // The mode exists, but all its rows are excluded. Idle serves a different mode.
+            f.graphs.contents[0].set.match.clips[0].modes=1<<2
             for _ in 0..<4 {testing.expect(t,match_step(&f,dt,GROUND,velocity={0,0,-1.5},desired={0,0,-1.5}))}
             testing.expect(t,core.problem_find(&f.problems,f.rig,"animation.match_span")!=nil,"a walk excluded whole is reported")
             db:=animation_match_database(core.ref(&f.graphs),&f.content,f.state)
             if testing.expect(t,db!=nil) {
-                noted:=match_searched_candidates(db,match_test_searched(&f))
+                searched:=match_test_searched(&f)
+                testing.expect_value(t,searched.outcome,Match_Outcome.No_Candidate)
+                noted:=match_searched_candidates(db,searched)
                 reason:=lib.Match_Reject.None
                 for item in noted.items[:noted.count] {if lib.match_range_of(db,int(item.row))==1 {reason=item.reason}}
                 testing.expectf(t,reason==.Span,"the walk is left out by its span, not %v",reason)
@@ -1340,8 +1347,15 @@ spans_of_a_set_keep_rows_out_of_the_search_and_leave_or_play_into_them :: proc(t
 a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^testing.T) {
     f:Match_Fixture;defer match_fixture_free(&f)
     if !testing.expect(t,match_fixture(t,&f)) {return}
+    WATER :: u16(3)
+    swim:=&f.graphs.contents[0].set.match.clips[2]
+    base.text_set(swim.clip[:],"swim")
+    swim.modes,swim.speed=1<<WATER,1.5
     dt:=f32(.05)
-    for _ in 0..<6 {set(&f.requests,f.rig,"aim_yaw",.5);testing.expect(t,match_step(&f,dt,GROUND,desired={0,0,-1}))}
+    for _ in 0..<6 {
+        set(&f.requests,f.rig,"aim_yaw",.5)
+        testing.expect(t,match_step(&f,dt,GROUND,{0,0,-1.5},{0,0,-1.5}))
+    }
     play(&f.requests,f.rig,"Kick")
     set(&f.requests,f.rig,"aim_yaw",.5);testing.expect(t,match_step(&f,dt,GROUND,desired={0,0,-1}))
     if !testing.expect(t,f.state.stack!=nil && f.state.stack.slots==3) {return}
@@ -1358,20 +1372,45 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     copied:=&snapshot.states[0]
     testing.expect(t,copied.stack!=nil && copied.stack!=f.state.stack && copied.stack.scratch.curves==nil && copied.stack.scratch.values==nil,"its stack is its own, without the scratch of a tick")
     testing.expect(t,core.value_copy(&actions,&f.actions,type_info_of(Action_Runtime)))
-    TICKS :: 12
-    Tick :: struct {pose:[4]mm.Transform,curves,events:int,motion:Root_Delta,clip:u64,time:f32,weights:[STACK_SLOTS]f32}
+    TICKS :: 60
+    Tick :: struct {
+        pose:[5]mm.Transform,curves,count:int,events:[8]Animation_Event,
+        motion:Root_Delta,body:Body_Motion,clip:u64,time:f32,weights:[STACK_SLOTS]f32,
+    }
     run :: proc(t:^testing.T,f:^Match_Fixture,dt:f32,out:^[TICKS]Tick) {
+        started,interrupted,released,ended:=0,0,0,0
+        travelled:mm.Vec3
         for &tick,i in out {
-            if i==2 {play(&f.requests,f.rig,"Vault")}
-            if i==8 {play(&f.requests,f.rig,"Kick")}
+            if i==20 {play(&f.requests,f.rig,"Vault")}
+            if i==30 {play(&f.requests,f.rig,"Lunge")}
             set(&f.requests,f.rig,"aim_yaw",f32(i)/TICKS)
-            desired:=mm.Vec3{0,0,-1} if i<5 else {1,0,0}
-            testing.expect(t,match_step(f,dt,GROUND,desired=desired,velocity=desired*f32(i)*.1))
-            copy(tick.pose[:],playing_pose(f.state,.Local))
-            tick.curves,tick.events,tick.motion=len(f.state.curves),len(f.events.items),f.state.motion
+            desired:=mm.Vec3{0,0,-1.5} if i<16 else {0,0,1.5}
+            mode:=GROUND if i<14 else WATER
+            if !testing.expect(t,match_step(f,dt,mode,desired,desired)) {return}
+            pose:=playing_pose(f.state,.Local)
+            if !testing.expect(t,len(pose)==len(tick.pose) && len(f.events.items)<=len(tick.events)) {return}
+            copy(tick.pose[:],pose)
+            tick.count=copy(tick.events[:],f.events.items[:])
+            tick.curves,tick.motion,tick.body=len(f.state.curves),f.state.motion,f.state.body_motion
             tick.clip,tick.time=f.state.program.match.clip,f.state.time
             for &layer,k in f.state.stack.layers {tick.weights[k]=layer.weight}
+            started+=match_test_events(f,.Started,"Vault")
+            interrupted+=match_test_events(f,.Interrupted,"Vault")
+            released+=match_test_events(f,.Marker,"Vault","release")
+            ended+=match_test_events(f,.Ended,"Lunge")
+            travelled+=tick.body.translation
+            if i==14 {
+                testing.expectf(t,out[i-1].clip==base.name_hash("walk") && tick.clip==base.name_hash("swim"),
+                    "walk %v, swim %v, outcome %v",out[i-1].clip==base.name_hash("walk"),tick.clip==base.name_hash("swim"),match_test_searched(f).outcome)
+                for foot in 2..=3 {
+                    delta:=linalg.length(tick.pose[foot].position-out[i-1].pose[foot].position)
+                    testing.expectf(t,delta<.2,"foot %d on entering water: %f m",foot,delta)
+                }
+            }
         }
+        testing.expectf(t,started==1 && interrupted==1 && released==1 && ended==1,
+            "start %d, interrupt %d, release %d, end %d",started,interrupted,released,ended)
+        testing.expectf(t,linalg.length(travelled-mm.Vec3{0,0,-1})<1e-3,"root travel: %v",travelled)
     }
     played,replayed:[TICKS]Tick
     run(t,&f,dt,&played)
@@ -1384,8 +1423,8 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     back:=tracking_back.total_allocation_count;mem.tracking_allocator_destroy(&tracking_back)
     actions_runtime_free(&f.actions);testing.expect(t,core.value_copy(&f.actions,&actions,type_info_of(Action_Runtime)))
     f.state=state_get(&f.playback,f.rig)
-    _,noted:=match_searched(core.ref(&f.playback),f.rig)
-    testing.expect(t,!noted,"the last search, diagnostics only, is not rolled back")
+    _,noted:=match_inspection(core.ref(&f.playback),f.rig)
+    testing.expect(t,noted.search==0,"the last search, diagnostics only, is not rolled back")
     run(t,&f,dt,&replayed)
     for tick,i in played {
         testing.expectf(t,tick==replayed[i],"tick %d replays as it played: %v, then %v",i,tick,replayed[i])
