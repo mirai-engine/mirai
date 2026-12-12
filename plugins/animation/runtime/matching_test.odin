@@ -378,11 +378,11 @@ match_fixture_free :: proc(f:^Match_Fixture) {
 // against a wall of that normal, landing in time_to_land seconds. It serves what play, stop and set
 // asked since the last one, as animation_tick does.
 @(private="file")
-match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil) -> bool {
+match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:=mm.Vec3{},wall:=mm.Vec3{},time_to_land:f32=0,content:^host.Content_Animation=nil,reference:=mm.Vec3{}) -> bool {
     content:=content if content!=nil else &f.content
     clear(&f.events.items)
     f.playback.frame+=1
-    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land}}
+    goals:=[1]Match_Goal{{rig=f.rig,mode=mode,velocity=velocity,desired=desired,facing={0,0,-1},wall=wall,acceleration=20,braking=20,time_to_land=time_to_land,reference=reference}}
     copy(playing_pose(f.state,.Local),playing_topology(f.state).rest[:])
     core.edit(&f.animations,f.rig)^=f.animation
     if !actions_prepare(&f.actions,&f.requests,&f.graphs,core.read(&f.animations),&f.playback,&f.events,f.app,core.read(&f.remotes),&f.played,{dt=dt,playing=true},&f.problems) {return false}
@@ -1357,7 +1357,9 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
         testing.expect(t,match_step(&f,dt,GROUND,{0,0,-1.5},{0,0,-1.5}))
     }
     play(&f.requests,f.rig,"Kick")
-    set(&f.requests,f.rig,"aim_yaw",.5);testing.expect(t,match_step(&f,dt,GROUND,desired={0,0,-1}))
+    set(&f.requests,f.rig,"aim_yaw",.5)
+    deck:=mm.Vec3{10,0,0}
+    testing.expect(t,match_step(&f,dt,GROUND,desired={0,0,-1},reference=deck))
     if !testing.expect(t,f.state.stack!=nil && f.state.stack.slots==3) {return}
     // The snapshot a rollback goes back to, measured as it is taken.
     tracking:mem.Tracking_Allocator;mem.tracking_allocator_init(&tracking,context.allocator);defer mem.tracking_allocator_destroy(&tracking)
@@ -1423,6 +1425,8 @@ a_rig_rolled_back_to_a_copy_of_its_world_replays_its_poses_exactly :: proc(t:^te
     back:=tracking_back.total_allocation_count;mem.tracking_allocator_destroy(&tracking_back)
     actions_runtime_free(&f.actions);testing.expect(t,core.value_copy(&f.actions,&actions,type_info_of(Action_Runtime)))
     f.state=state_get(&f.playback,f.rig)
+    kept,matched:=animation_match(core.ref(&f.playback),f.rig)
+    testing.expect(t,matched && kept.reference==deck,"the frame of the last goal survives rollback")
     _,noted:=match_inspection(core.ref(&f.playback),f.rig)
     testing.expect(t,noted.search==0,"the last search, diagnostics only, is not rolled back")
     run(t,&f,dt,&replayed)

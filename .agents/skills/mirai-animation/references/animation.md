@@ -93,7 +93,12 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   automatically (model faces `-Z`, [facing](../../mirai-physics/SKILL.md#library-invariants)) and
   drives `mantle` warp/root motion. Matching and stride warping use velocity relative to the
   standing contact point when walking or crouching, and to the current when swimming in fluid.
-  A probe below a detached character does not subtract the platform velocity. Optional spring
+  A jump keeps the last support velocity as its inertial frame, even beyond probe reach. The
+  takeoff wish is already relative. Later air control gives a world velocity, so the bridge
+  subtracts the inherited motion across the character's up. A fall without a jump uses world
+  motion. A probe below a detached character never chooses its frame. `Match_Goal.reference`
+  records the frame velocity in world axes. `animation_match` returns it through rollback.
+  Optional spring
   `lag`/`lag_half_life` offsets root up to `lag` (never into wall; closes only while moving at
   `<= MATCH_LAG_CLOSE * clip_speed`).
 - **Search & transitions.** Every `interval`, picks lowest-cost row scaled within
@@ -150,7 +155,8 @@ Small clip sets work too: run `skeleton.body.detect` (or `skeleton.body.set`), t
 
 - Direct `.anim` with empty `clip` plays clip 0 (`ANIMATION_DEFAULT`). `library` overrides clips
   of a `.character` by name (absent clip: `Missing_Clip`); ignored on direct `.anim`.
-- **Edit vs Play.** Copying Edit leaves its animation requests behind. The first Play input
+- **Edit vs Play.** Copying Edit leaves its animation requests behind. Starting on the same
+  world drops those queues at the first playing Input or Fixed step. The first playing step
   discards preview clocks, matching history, actions, solver state and aged events. Requests
   and events already sent to the new world stay. Playback starts from components, including
   saved progress. A paused game or a restored Play snapshot keeps its simulation state.

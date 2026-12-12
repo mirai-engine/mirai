@@ -194,20 +194,33 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
     defer bridge_destroy(&b)
     core.add(&b.tables.found,b.actor,{standing=true,ground_velocity=deck,fluid_velocity=current})
     core.table_settle(&b.tables.found,&b.entities)
-    Case :: struct {mode:locomotion.Locomotion_Mode,standing,wet:bool,motion,relative:mm.Vec3}
-    for c in ([6]Case{
-        {locomotion.MODE_WALKING,true,false,deck,{}},
-        {locomotion.MODE_CROUCHING,true,false,deck+step,step},
-        {locomotion.MODE_WALKING,true,true,deck+step,step},
-        {locomotion.MODE_SWIMMING,false,true,current+step,step},
-        {locomotion.MODE_SWIMMING,false,false,step,step},
-        {locomotion.MODE_FALLING,false,false,deck,deck},
+    rise:=mm.Vec3{0,4,0}
+    air:=across_up(deck,mm.QUAT_IDENTITY)+step
+    Case :: struct {
+        mode:locomotion.Locomotion_Mode,
+        standing,wet,jumped:bool,
+        motion,desired,relative:mm.Vec3,
+        stride:bool,
+    }
+    for c in ([?]Case{
+        {locomotion.MODE_WALKING,true,false,false,deck,step,{},true},
+        // The jump carries the speed of the deck even when the probe loses it.
+        {locomotion.MODE_FALLING,false,false,true,deck+rise,step,rise,false},
+        {locomotion.MODE_FALLING,false,false,true,deck+step,air,step,false},
+        {locomotion.MODE_FALLING,true,false,true,deck,air,{},false},
+        {locomotion.MODE_WALKING,true,false,false,deck,step,{},true},
+        {locomotion.MODE_CROUCHING,true,false,false,deck+step,step,step,true},
+        {locomotion.MODE_WALKING,true,true,false,deck+step,step,step,true},
+        {locomotion.MODE_SWIMMING,false,true,false,current+step,step,step,false},
+        {locomotion.MODE_SWIMMING,false,false,false,step,step,step,false},
+        {locomotion.MODE_FALLING,false,false,false,deck,step,deck,false},
     }) {
         ground:=core.edit(&b.tables.found,b.actor)
         ground.standing=c.standing
+        ground.ground_velocity=deck if c.standing else {}
         ground.fluid={.In_Fluid} if c.wet else {}
         state:=core.edit(&b.tables.states,b.actor)
-        state.mode,state.desired=c.mode,step
+        state.mode,state.desired,state.jumped=c.mode,c.desired,c.jumped
         core.edit(&b.tables.motions,b.actor).linear=c.motion
         bridge_tick(&b)
         if !testing.expect(t,len(b.requests.match_goals.items)==1 && len(b.requests.locomotion.items)==1) {return}
@@ -215,6 +228,9 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         testing.expect_value(t,goal.mode,u16(c.mode))
         testing.expect_value(t,goal.desired,step)
         testing.expect_value(t,goal.velocity,c.relative)
+        testing.expect_value(t,b.requests.locomotion.items[0].enabled,c.stride)
         testing.expect_value(t,b.requests.locomotion.items[0].velocity,across_up(c.relative,mm.QUAT_IDENTITY))
+        match:=&b.playback.states[0].program.match
+        match.mode,match.reference=goal.mode,goal.reference
     }
 }
