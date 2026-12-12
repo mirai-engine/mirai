@@ -69,7 +69,7 @@ Sync :: struct {
     character_states:^core.Table(Character_State),
     jumps:^core.Jumps, // nil for whoever steps the simulation by hand
     problems:^core.Problems,
-    changes:[8]core.Changes, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent and Carried since Physics_State.rows_seen
+    changes:[9]core.Changes, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent, Carried and Collider_Field since Physics_State.rows_seen
     written:core.Changes,    // of Transform since the last tick: what another function wrote
     budget:int,   // what the tick may still make or let go
     waiting:bool, // something waits for the next tick
@@ -167,6 +167,7 @@ physics_step :: proc(
         core.changes(rigids,&seen[0]),core.changes(colliders,&seen[1]),core.changes(characters,&seen[2]),
         volumes!=nil?core.changes(volumes,&seen[3]):{},splines!=nil?core.changes(splines,&seen[4]):{},
         core.changes(statics,&seen[5]),core.changes(parents,&seen[6]),carried!=nil?core.changes(carried,&seen[7]):{},
+        fields!=nil?core.changes(fields,&seen[8]):{},
     }
     s.written=core.changes(s.transforms,&transforms_seen)
     // Nothing the bodies are made from was written: they are as they were.
@@ -493,6 +494,7 @@ changed_sync :: proc(s:^Sync) -> bool {
     changed_rows(s,s.statics,s.changes[5],false) or_return
     changed_rows(s,s.parents,s.changes[6],true) or_return
     if s.carried!=nil {changed_rows(s,s.carried,s.changes[7],true) or_return}
+    if s.fields!=nil {changed_rows(s,s.fields,s.changes[8],false) or_return}
     written:=s.written
     for row in core.each_changed(s.transforms,&written) {
         root:=core.entity_at(s.transforms,row)

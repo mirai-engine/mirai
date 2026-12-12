@@ -277,15 +277,15 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
         e=core.commands_create(c.commands)
         core.commands_add(c.commands,e,place)
         core.commands_add(c.commands,e,core.Parent{entity=owner.entity})
+        collider:=phys.COLLIDER_DEFAULT
+        collider.kind=.Heightfield
+        core.add(c.colliders,e,collider)
         if data.phase!=nil {data.phase.colliders+=1}
         resident.marks+=1
     }
     core.add(c.grounds,e,Terrain_Collider{owner.entity,u32(i),data_version(entry,i),exact})
+    // The physics makes its shape again from the heights it names now.
     core.add(c.fields,e,phys.Collider_Field{mesh=mesh})
-    // Written again: the physics makes its shape from the heights it names now.
-    collider:=phys.COLLIDER_DEFAULT
-    collider.kind=.Heightfield
-    core.add(c.colliders,e,collider)
     ground.entity,ground.mesh,ground.exact=e,mesh,exact
     ground.revision,ground.join=data_version(entry,i),source.chunks[i].wanted.join
     return true
