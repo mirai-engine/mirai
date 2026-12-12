@@ -23,7 +23,7 @@ import phys "plugins:physics/runtime"
 // Climb and Ladder along it; Door and the kinds of a game, and every kind an
 // agent leaves to the game, wait for nav_crossing_done. Paths are searched
 // in slices, within Navigation_Settings.path_iterations for all agents a tick;
-// several that follow one target share one search toward it (Follow_Tree).
+// several going to one point or following one target share one search toward it (Follow_Tree).
 // An agent with a Fly takes a class of the air: it flies, heading for the
 // farthest portal of its corridor in sight, and steps aside in three axes.
 // One with a Swim takes a class of the water while it swims, and moves
@@ -237,7 +237,7 @@ Navigation_Agents :: struct {
     widest_still:f32,      // m, and of what never steps aside: the other characters and the obstacles
 }
 
-// The search toward a target that its followers share: those of one class
+// The search toward a point or a target shared by walkers of one class
 // that walk and cross the same. The first follower searches its own way and
 // only leaves its mark; a second one begins the search, from where the target
 // is on the mesh, and from then each follower expands it as far as its own
@@ -247,9 +247,9 @@ Navigation_Agents :: struct {
 @(private)
 Follow_Tree :: struct {
     query:ai.Nav_Query,
-    target:core.Entity, // none: free
+    target:core.Entity, // none: a fixed point
     class:i8,
-    first:core.Entity,  // the only one that asked so far
+    first:core.Entity,  // the first to ask; none: free
     built:bool,
     filter:ai.Nav_Filter,
     goal:mm.Vec3,       // where the target was when the search began
@@ -392,7 +392,7 @@ navigation_agents :: proc(
     if n.ptr!=nil && (a.uid!=n.uid || a.made!=n.made) {
         a.uid,a.made=n.uid,n.made
         a.searching,a.searching_tree=core.NONE,0
-        for &tree in a.trees {tree.target,tree.built=core.NONE,false}
+        for &tree in a.trees {tree.first,tree.built=core.NONE,false}
         a.head,a.waiting_count=0,0
         for &r,i in a.routes.values {
             r.queued,r.named_known=false,false
@@ -455,8 +455,12 @@ navigation_agents :: proc(
     if n.ptr==nil || !n.ready || n.count==0 || !time.playing || time.dt<=0 {return}
     if core.count(paths)==0 && len(fars.entities)==0 {return}
     budget:=int(n.settings.path_iterations) if n.settings.path_iterations>0 else 2048
-    // Each agent, each other character and each obstacle is near some agent at most once.
-    if !agents_scratch_ready(a,core.count(agents)+core.count(characters)+core.count(obstacles),job_system) {
+    // Walkers start in batches. Reserve edits and arrival events for the whole crowd,
+    // including the log of agents that leave Roaming on arrival.
+    count:=core.count(agents)
+    if !agents_scratch_ready(a,count+core.count(characters)+core.count(obstacles),job_system) ||
+       !core.table_edit_reserve(placer.transforms,count) || !core.table_edit_reserve(motions,count) ||
+       reserve(&events.queue.items,count)!=nil || count>0 && !core.raw_room(core.raw(roamings),0) {
         core.report(problems,core.NONE,"navigation.memory","No memory for navigation agent scratch")
         return
     }
@@ -582,14 +586,20 @@ navigation_agents :: proc(
         if !flies && !swims && (p.state==.Waiting || p.state==.Moving || p.state==.Arrived && p.target!=core.NONE) {
             filter=agent_filter(n.ptr,class,agent,walk,can_swim,agent_gravity(physics,e,characters))
         }
+        if a.searching==e && a.searching_tree!=0 {
+            tree:=&a.trees[a.searching_tree-1]
+            if tree.class!=p.class || tree.filter!=filter {agent_cancel_search(a,e)}
+        }
         if p.target!=core.NONE && (p.state==.Moving || p.state==.Arrived || p.state==.Arrived_Partial) {
             r.time+=time.dt
             if to,ok:=core.get(worlds,p.target);ok {
                 reach:=agent_reach(agent,p)
                 slack:=follow_slack(reach)
-                moved:=linalg.length(to.position-p.goal)>slack
+                distance:=linalg.length(to.position-p.goal)
+                moved:=distance>slack
+                // Sliding the end is a local search. A jump across tiles needs a new path.
                 if !p.partial && to.position!=p.goal && !flies && !swims &&
-                   !r.medium && !r.through &&
+                   !r.medium && !r.through && distance<=n.classes[class].mesh.tile_width &&
                    ai.nav_corridor_move_target(&r.corridor,&n.classes[class].mesh,&filter,to.position) &&
                    linalg.length(r.corridor.target.xz-to.position.xz)<=slack {
                     p.goal=to.position
@@ -1064,10 +1074,10 @@ jump_launch :: proc "contextless" (from,to:mm.Vec3,kind:Nav_Link_Kind,gravity:f3
 @(private)
 agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,paths:^core.Table(Nav_Path),agents:^core.Table(Nav_Agent,$A),characters:^core.Table(phys.Character,$B),grounds:^core.Table(phys.Character_State,$C),colliders:^core.Table(phys.Collider,$D),walks:^core.Table(locomotion.Walk,$E),swims:^core.Table(locomotion.Swim,$F),worlds:^core.Table(core.World_Transform,$G),physics:core.Ref(phys.Physics_State),sections:^Nav_Sections,budget:int,dt:f32,events:^Nav_Events,problems:^core.Problems) {
     for &tree,i in a.trees {
-        if tree.target==core.NONE {continue}
+        if tree.first==core.NONE {continue}
         tree.age+=dt
         tree.idle+=dt
-        if tree.idle>NAV_FOLLOW_IDLE && int(a.searching_tree)!=i+1 {tree.target,tree.built=core.NONE,false}
+        if tree.idle>NAV_FOLLOW_IDLE && int(a.searching_tree)!=i+1 {tree.first,tree.built=core.NONE,false}
     }
     left:=budget
     deferred:=0
@@ -1179,10 +1189,10 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
                 core.push(&events.queue,Nav_Event{kind=.Failed,entity=e})
                 continue
             }
-            if p.target!=core.NONE && !r.through && !r.edge {
-                if tree:=follow_tree(a,p,r,e,agent,mesh,&filter,to,end);tree>=0 {
+            if !r.through && !r.edge {
+                if tree:=follow_tree(a,p,e,agent,mesh,&filter,to,end);tree>=0 {
                     // Toward the target as the shared search saw it.
-                    p.goal=a.trees[tree].goal
+                    if p.target!=core.NONE {p.goal=a.trees[tree].goal}
                     a.searching,a.searching_air,a.searching_medium,a.searching_tree=e,false,false,u8(tree+1)
                     continue
                 }
@@ -1202,13 +1212,17 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
             }
             mesh:=&n.classes[p.class].mesh
             from:=ai.nav_corridor_first(&r.corridor)
-            status:=ai.Search_Status.Invalid
-            if ai.nav_ref_valid(mesh,from) {
-                before:=tree.query.search.stats.expanded
-                status=ai.nav_toward_reach(&tree.query,from,left)
-                left-=max(tree.query.search.stats.expanded-before,1)
-                if status==.Running {return}
+            if !ai.nav_ref_valid(mesh,tree.end_ref) || !ai.nav_ref_valid(mesh,from) {
+                // Reproject on the next turn if a tile changed during a sliced search.
+                a.searching,a.searching_tree=core.NONE,0
+                agent_enqueue(a,r,e)
+                deferred+=1
+                continue
             }
+            before:=tree.query.search.stats.expanded
+            status:=ai.nav_toward_reach(&tree.query,from,left)
+            left-=max(tree.query.search.stats.expanded-before,1)
+            if status==.Running {return}
             a.searching,a.searching_tree=core.NONE,0
             count,found:=0,false
             if status==.Found {
@@ -1313,19 +1327,22 @@ edge_toward :: proc "contextless" (c:^Class_Mesh,volume:bool,start,goal,extents:
 // follower of a target, which leaves its mark and searches its own way, and
 // when no search is free.
 @(private)
-follow_tree :: proc(a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,agent:Nav_Agent,mesh:^ai.Nav_Mesh,filter:^ai.Nav_Filter,to:ai.Nav_Ref,end:mm.Vec3) -> int {
+follow_tree :: proc(a:^Navigation_Agents,p:^Nav_Path,e:core.Entity,agent:Nav_Agent,mesh:^ai.Nav_Mesh,filter:^ai.Nav_Filter,to:ai.Nav_Ref,end:mm.Vec3) -> int {
     free:=-1
+    // The point within the polygon affects the costs at its portals.
+    fixed:=p.target==core.NONE
     for &tree,i in a.trees {
-        if tree.target!=p.target || tree.class!=p.class || tree.filter!=filter^ {
+        if tree.first==core.NONE || tree.target!=p.target || tree.class!=p.class ||
+           fixed && (tree.end_ref!=to || tree.end!=end) || tree.filter!=filter^ {
             // The first free one; else one nobody shares yet, or the one unused longest for a whole plan.
-            unused:=tree.target==core.NONE
-            if free>=0 && a.trees[free].target==core.NONE {continue}
+            unused:=tree.first==core.NONE
+            if free>=0 && a.trees[free].first==core.NONE {continue}
             if unused || !tree.built && (free<0 || a.trees[free].built || tree.idle>a.trees[free].idle) || tree.built && tree.idle>=NAV_REPLAN_FOLLOW && (free<0 || a.trees[free].built && tree.idle>a.trees[free].idle) {free=i}
             continue
         }
         tree.idle=0
         if !tree.built && tree.first==e {return -1}
-        moved:=tree.age>=NAV_REPLAN_FOLLOW && linalg.length(p.goal-tree.goal)>follow_slack(agent_reach(agent,p))
+        moved:=!fixed && tree.age>=NAV_REPLAN_FOLLOW && linalg.length(p.goal-tree.goal)>follow_slack(agent_reach(agent,p))
         if !tree.built || moved || !ai.nav_ref_valid(mesh,tree.end_ref) {
             if len(tree.query.points)==0 && !ai.nav_query_init(&tree.query,len(a.query.points)) {return -1}
             if !ai.nav_toward_begin(&tree.query,mesh,to,end,filter) {tree.built=false;return -1}
@@ -1335,7 +1352,7 @@ follow_tree :: proc(a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,
     }
     if free>=0 {
         tree:=&a.trees[free]
-        tree.filter=filter^
+        tree.filter,tree.end_ref,tree.end=filter^,to,end
         tree.target,tree.class,tree.first,tree.built,tree.idle=p.target,p.class,e,false,0
     }
     return -1

@@ -2280,6 +2280,97 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
     testing.expect_value(t,f.problems.count,0)
 }
 
+// Matching points beyond a wall share a search. A different filter and a different
+// point on the same polygon keep their own. All of them get a turn on a small budget.
+@(test)
+walkers_share_a_search_only_to_the_same_point_with_the_same_filter :: proc(t:^testing.T) {
+    f:=new(Nav_Test)
+    defer free(f)
+    if !nav_test_init(t,f) {return}
+    defer nav_test_destroy(f)
+    f.nav_settings.path_iterations=8
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(f,{0,1,-3},{0.3,1,9})
+    nav_test_settled(t,f)
+    walkers:[12]core.Entity
+    goal:=mm.Vec3{12,0,-5}
+    beside:=goal+{0.5,0,0}
+    for &e,i in walkers {
+        e=bodyless_walker(f,{-16+f32(i%4),0,-6+f32(i/4)})
+    }
+    nav_test_settle(f)
+    core.edit(&f.agents,walkers[5]).avoid=1<<3
+    for e,i in walkers {nav_move_to(&f.nav_requests,e,beside if i==7 else goal)}
+    for _ in 0..<60 {
+        agents_test_step(f)
+        if f.run.query.search.stats.searches>0 && f.run.waiting_count==0 && f.run.searching==core.NONE {break}
+    }
+    testing.expect_value(t,f.run.query.search.stats.searches,3)
+    shared:u64
+    for &tree in f.run.trees {shared+=tree.query.search.stats.searches}
+    testing.expect_value(t,shared,1)
+    for e,i in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.state,.Moving)
+        testing.expect_value(t,p.goal,beside if i==7 else goal)
+        r:=agent_route(&f.run,e)
+        testing.expect(t,linalg.distance(r.corridor.target.xz,p.goal.xz)<0.01)
+        testing.expect(t,ai.nav_corridor_last(&r.corridor)==ai.nav_corridor_last(&agent_route(&f.run,walkers[0]).corridor))
+    }
+
+    // The new point is asked while an old search is still in flight.
+    other:=mm.Vec3{11,0,9}
+    for e in walkers {nav_move_to(&f.nav_requests,e,other)}
+    agents_test_step(f)
+    for e in walkers {nav_move_to(&f.nav_requests,e,goal)}
+    for _ in 0..<60 {agents_test_step(f)}
+    for e in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.goal,goal)
+        testing.expect_value(t,p.state,.Moving)
+        testing.expect(t,linalg.distance(agent_route(&f.run,e).corridor.target.xz,goal.xz)<0.01)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// A tile at the destination changes while the shared search spans several ticks.
+@(test)
+a_shared_point_is_projected_again_when_its_tile_expires :: proc(t:^testing.T) {
+    f:=new(Nav_Test)
+    defer free(f)
+    if !nav_test_init(t,f) {return}
+    defer nav_test_destroy(f)
+    f.nav_settings.path_iterations=2
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_settled(t,f)
+    walkers:[4]core.Entity
+    goal:=mm.Vec3{12,0,-5}
+    for &e,i in walkers {
+        e=bodyless_walker(f,{-16,0,-6+f32(i)})
+        nav_move_to(&f.nav_requests,e,goal)
+    }
+    for _ in 0..<60 {
+        agents_test_step(f)
+        if f.run.searching_tree!=0 {break}
+    }
+    if !testing.expect(t,f.run.searching_tree!=0) {return}
+    old:=f.run.trees[f.run.searching_tree-1].end_ref
+    nav_test_box(f,{10,1,-4},{0.5,1,0.5})
+    nav_test_settled(t,f)
+    mesh:=&f.nav.classes[0].mesh
+    testing.expect(t,!ai.nav_ref_valid(mesh,old))
+    for _ in 0..<90 {agents_test_step(f)}
+    for e in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.state,.Moving)
+        r:=agent_route(&f.run,e)
+        testing.expect(t,ai.nav_ref_valid(mesh,ai.nav_corridor_last(&r.corridor)))
+        testing.expect(t,linalg.distance(r.corridor.target.xz,goal.xz)<0.01)
+    }
+    testing.expect_value(t,f.run.waiting_count,0)
+    testing.expect_value(t,f.problems.count,0)
+}
+
 // A crowd follows one target around a wall with a small budget: the ways read from the search
 // they share are paid by their polygons, so no tick hands out more of them than its budget and
 // the last way it began, and every follower gets its own within the ticks that takes.

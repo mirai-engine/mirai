@@ -95,11 +95,20 @@ depends on `physics`). Core algorithms live in
   derived `Nav_Path` (navigation sole writer) and
   `Nav_Events` report status; removing `Nav_Agent` cleans route/path/drive. Volume and coarse
   scratch allocate lazily.
-- **Shared follow**: 2+ matching walkers following one target share a reverse `Follow_Tree` search;
-  target excluded from ORCA; corridor end slides with target until blocked. A way read from it
-  costs its polygons of `path_iterations`, as a search costs those it expands: 1000 followers of
-  a target that jumps get their ways over 24 ticks, not 3, and the worst tick drops from 28 ms
-  to 16 ms (dev build, 1 thread).
+- **Group paths**. Walkers with the same class and filter going to the same projected point
+  (polygon and position) or following the same entity share a reverse `Follow_Tree`. The first
+  searches its own path. A second starts the tree. Four trees fit at once, with individual A*
+  for other goals, section portals, streaming edges and partial paths. The queue stays in arrival
+  order. Each expanded polygon and each polygon read from a shared path costs one iteration of
+  `path_iterations`. The last path started in a tick may finish over budget.
+  - Followers exclude their target from ORCA. The end slides locally with the target. A move
+    farther than one tile width goes straight to replanning at the next allowed turn.
+  - In the dev scale test (one thread, four groups of 250, 2048 iterations per tick), sharing
+    fixed points cuts maximum initial wait from 164 to 24 ticks with the next request at tick
+    240. The four queries add about 2.3 MiB. For followers, charging the paths spreads the
+    initial work over 24 ticks instead of 3. After a 100 m jump at tick 120 the last new path
+    takes 14 ticks instead of 1, with the worst tick down from about 29 to 13 ms including
+    the local slide limit. Waiting agents can keep walking their old corridors.
 - `navigation_agents` (`fixed`, `apply`, `server`): slices A* within `path_iterations`/tick;
   parallel ORCA within `NAV_AGENT_HORIZON` and `avoidance_reach` from sources with navmesh wall
   half-planes (`NAV_AGENT_WALL_HORIZON`) prioritized over neighbors, other `Character`s (players)
