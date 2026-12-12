@@ -66,7 +66,7 @@ Nav_Class_Status :: struct {
     tiles,polygons,links,regions,portals:int `mirai:"optional,label=Of a class of the surface"`,
     connections_refused:u64 `mirai:"optional"`,
     waiting,building,unloaded:int `mirai:"label=Tiles or zones that wait for a build, build, or wait for their collision to load"`,
-    demand:[]string `mirai:"label=Who asks for its meshes: Agents, Sources, Bakes, Asked (the game) or Tools; empty: nothing does and those that wait build when something asks"`,
+    demand:[]string `mirai:"label=Who asks for its meshes: Agents, Authored (a Nav_Bounds, Nav_Area, Nav_Link or Nav_Obstacle), Sources, Bakes, Asked (the game) or Tools; empty: nothing does and those that wait build when something asks"`,
 }
 
 Nav_Build_Result :: struct {

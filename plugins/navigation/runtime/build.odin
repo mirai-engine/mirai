@@ -521,10 +521,12 @@ tile_inside :: proc "contextless" (c:^Class_Mesh,coord:[2]i32,limits:[]mm.Aabb) 
 }
 
 // Who asks for the meshes of a space. Agents: a Nav_Agent that moves in it, on or off (one far,
-// one disabled). Sources: a Nav_Source, which says agents will come. Bakes: a Navigation_Bake,
-// whose file follows the meshes. Asked: the game, with nav_want or nav_rebuild. Tools: the editor,
-// with a view of the meshes or a method that reads or builds them.
-Nav_Demand :: enum u8 {Agents,Sources,Bakes,Asked,Tools}
+// one disabled). Authored: a Nav_Bounds, Nav_Area, Nav_Link or Nav_Obstacle, with which a scene
+// is made for agents that come later (a horde it spawns). Sources: a Nav_Source, which says so
+// where nothing else does. Bakes: a Navigation_Bake, whose file follows the meshes. Asked: the
+// game, with nav_want or nav_rebuild. Tools: the editor, with a view of the meshes or a method
+// that reads or builds them.
+Nav_Demand :: enum u8 {Agents,Authored,Sources,Bakes,Asked,Tools}
 Nav_Demands :: bit_set[Nav_Demand;u8]
 
 // Ticks the game and the tools keep asking past their last request and past the last build.
@@ -544,6 +546,7 @@ demand_update :: proc(
     b:^Navigation_Builds,asked:bool,agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),
     walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
     nav_sources:^core.Table(Nav_Source,.Read),bakes:^core.Table(Navigation_Bake,.Read),
+    bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),
 ) -> (gained:bool) {
     reshaped:=core.reshaped(agents,&b.demand_shapes[0])
     reshaped|=core.reshaped(characters,&b.demand_shapes[1])
@@ -571,6 +574,7 @@ demand_update :: proc(
     if b.tools {b.tools_until=b.ticks+NAV_WANT_TICKS}
     b.tools=false
     everywhere:Nav_Demands
+    if core.count(bounds)+core.count(areas)+core.count(links)+core.count(obstacles)>0 {everywhere+={.Authored}}
     if core.count(nav_sources)>0 {everywhere+={.Sources}}
     if core.count(bakes)>0 {everywhere+={.Bakes}}
     if b.ticks<b.asked_until {
@@ -689,7 +693,7 @@ navigation_build :: proc(
     if published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     residency_gather(b,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
     // A look that found nothing to build saw only the classes asked for then.
-    if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bakes) {b.idle.looked=false}
+    if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bakes,bounds,areas,links,obstacles) {b.idle.looked=false}
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
                                        paths,worlds,&app.jobs,problems)
     if instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}

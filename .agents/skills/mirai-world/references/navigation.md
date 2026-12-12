@@ -26,17 +26,18 @@ depends on `physics`). Core algorithms live in
     a space build only while something asks for its meshes. `Agents`: a `Nav_Agent` that moves in
     it, on or off (far, disabled): surface without a `Character`, with a `Walk`, or with neither
     `Fly` nor `Swim`; air with `Fly`; water with `Swim`; read again only when the rows of those
-    tables change. `Sources`: any `Nav_Source` (agents will come). `Bakes`: any
-    `Navigation_Bake`. `Asked`: the game, with `nav_want` or `nav_rebuild`. `Tools`:
-    `builds_want`, called by the view modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug
-    capture overlay and the `play.step` `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600)
-    past the last request and the last build. With nothing asking, changes still mark tiles (none
-    is lost) but nothing is gathered, hashed or built (120 m bench world, no agents: 76 tiles and
-    15 ms worst tick before, none after); built tiles stay, and whoever asks next builds only
-    what is marked. The first agent of a scene that had none waits for the tiles on its way (62
-    ticks for 100 agents at 4 builds a tick, 5 more than with the tiles near the player begun
-    before); a `Navigation_Bake` or a `Nav_Source` removes the wait. Prefabs still to spawn are
-    not read.
+    tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
+    which a scene is made for agents that come later (a horde it spawns). `Sources`: any
+    `Nav_Source`, which says so where nothing else does. `Bakes`: any `Navigation_Bake`. `Asked`:
+    the game, with `nav_want` or `nav_rebuild`. `Tools`: `builds_want`, called by the view
+    modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
+    `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
+    build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
+    hashed or built (120 m bench world, no agents: 76 tiles and 15 ms worst tick before, none
+    after); built tiles stay, and whoever asks next builds only what is marked. The first agent
+    of a scene with none of those waits for the tiles on its way (62 ticks for 100 agents at 4
+    builds a tick, 5 more than with the tiles near the player begun before). Prefabs still to
+    spawn are not read.
   - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
     jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
     `NAV_TICK_TRIANGLES` of input a tick.

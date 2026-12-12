@@ -8,15 +8,13 @@ import "mirai:std/base"
 import locomotion "plugins:locomotion/runtime"
 import phys "plugins:physics/runtime"
 
-// A floor and a box of the air over it, with no tool asking for their meshes.
+// An entity with a box over the floor, for what marks a place with its Volume.
 @(private="file")
-demand_world :: proc(f:^Nav_Test) {
-    f.unasked=true
-    nav_test_box(f,{0,-0.5,0},{10,0.5,10})
-    air:=core.create(&f.entities)
-    core.add(&f.transforms,air,core.Transform{{0,4,0},1,{1,1,1}})
-    core.add(&f.bounds,air,Nav_Bounds{air=true})
-    core.add(&f.volumes,air,volume.box({6,3,6}))
+demand_place :: proc(f:^Nav_Test,half:f32) -> core.Entity {
+    e:=core.create(&f.entities)
+    core.add(&f.transforms,e,core.Transform{{0,0,0},1,{1,1,1}})
+    core.add(&f.volumes,e,volume.box({half,4,half}))
+    return e
 }
 
 // A character navigation moves, with none of Walk, Fly and Swim yet.
@@ -33,9 +31,8 @@ demand_character :: proc(f:^Nav_Test) -> core.Entity {
 }
 
 @(private="file")
-demand_built :: proc(f:^Nav_Test) -> (surface,air:int) {
+demand_built :: proc(f:^Nav_Test) -> (surface:int) {
     for &tile in f.nav.classes[0].mesh.tiles {if tile.used {surface+=1}}
-    for &zone in f.nav.classes[1].volume.zones {if zone.used {air+=1}}
     return
 }
 
@@ -48,12 +45,13 @@ demand_waits :: proc(f:^Nav_Test,class:int) -> (waiting:int) {
 
 @(private="file")
 Demand_Asker :: enum {
-    None,Walker,Walker_Off,Character,Flier,Flier_Walker,Swimmer,Source,Bake,Want,Rebuild,Tool,
+    None,Walker,Walker_Off,Character,Flier,Flier_Walker,Swimmer,Bounds,Area,Link,Obstacle,Source,Bake,Want,Rebuild,Tool,
 }
 
 // The classes of a space build only while something asks for its meshes: an agent that moves
-// in it, on or off, a Nav_Source, a Navigation_Bake, the game or a tool. With nothing asking,
-// their tiles and zones stay marked and none is built.
+// in it, on or off, what a scene is authored with for agents to come, a Nav_Source, a
+// Navigation_Bake, the game or a tool. With nothing asking, their tiles stay marked and none
+// is built.
 @(test)
 the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
     Case :: struct {
@@ -68,6 +66,10 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         {.Flier,#partial [Nav_Space]Nav_Demands{.Air={.Agents}}},
         {.Flier_Walker,#partial [Nav_Space]Nav_Demands{.Surface={.Agents},.Air={.Agents}}},
         {.Swimmer,#partial [Nav_Space]Nav_Demands{.Water={.Agents}}},
+        {.Bounds,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
+        {.Area,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
+        {.Link,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
+        {.Obstacle,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
         {.Source,#partial [Nav_Space]Nav_Demands{.Surface={.Sources},.Air={.Sources},.Water={.Sources}}},
         {.Bake,#partial [Nav_Space]Nav_Demands{.Surface={.Bakes},.Air={.Bakes},.Water={.Bakes}}},
         {.Want,#partial [Nav_Space]Nav_Demands{.Surface={.Asked},.Air={.Asked},.Water={.Asked}}},
@@ -78,12 +80,13 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         f:Nav_Test
         if !nav_test_init(t,&f) {return}
         defer nav_test_destroy(&f)
-        demand_world(&f)
+        f.unasked=true
+        nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
         // The world is seen and marked before anything asks.
         nav_test_step(&f,4)
-        surface,air:=demand_built(&f)
-        testing.expectf(t,surface==0 && air==0 && f.nav.stats.built==0,"%v: %d tiles and %d zones built with nothing asking",c.asker,surface,air)
-        testing.expectf(t,demand_waits(&f,0)>0 && demand_waits(&f,1)>0,"%v: no marks wait",c.asker)
+        surface:=demand_built(&f)
+        testing.expectf(t,surface==0 && f.nav.stats.built==0,"%v: %d tiles built with nothing asking",c.asker,surface)
+        testing.expectf(t,demand_waits(&f,0)>0,"%v: no marks wait",c.asker)
         switch c.asker {
         case .None:
         case .Walker: bodyless_walker(&f,{0,0,0})
@@ -98,6 +101,10 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
             core.add(&f.flights,e,locomotion.FLY_DEFAULT)
             core.add(&f.walks,e,locomotion.WALK_DEFAULT)
         case .Swimmer: core.add(&f.swims,demand_character(&f),locomotion.SWIM_DEFAULT)
+        case .Bounds: core.add(&f.bounds,demand_place(&f,10),Nav_Bounds{})
+        case .Area: core.add(&f.areas,demand_place(&f,1),NAV_AREA_DEFAULT)
+        case .Link: core.add(&f.links,demand_place(&f,1),NAV_LINK_DEFAULT)
+        case .Obstacle: core.add(&f.obstacles,demand_place(&f,1),Nav_Obstacle{})
         case .Source: core.add(&f.nav_sources,core.create(&f.entities),Nav_Source{})
         case .Bake: core.add(&f.bakes,core.create(&f.entities),Navigation_Bake{})
         case .Want: nav_want(&f.build_requests)
@@ -106,11 +113,9 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         }
         nav_test_step(&f,200)
         testing.expectf(t,f.builds.demand==c.demand,"%v: demand %v, expected %v",c.asker,f.builds.demand,c.demand)
-        surface,air=demand_built(&f)
+        surface=demand_built(&f)
         testing.expectf(t,(surface>0)==(c.demand[.Surface]!={}),"%v: %d tiles of the surface",c.asker,surface)
-        testing.expectf(t,(air>0)==(c.demand[.Air]!={}),"%v: %d zones of the air",c.asker,air)
         testing.expectf(t,(demand_waits(&f,0)==0)==(c.demand[.Surface]!={}),"%v: %d tiles wait",c.asker,demand_waits(&f,0))
-        testing.expectf(t,(demand_waits(&f,1)==0)==(c.demand[.Air]!={}),"%v: %d zones wait",c.asker,demand_waits(&f,1))
     }
 }
 

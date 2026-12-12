@@ -20,10 +20,9 @@ nav_rebuild :: proc(r:^Nav_Build_Requests,box:=mm.Aabb{}) {
     core.push(&r.queue,Nav_Build_Request{box=box})
 }
 
-// Asks for the meshes of every class for the next NAV_WANT_TICKS, for a game that reads them
-// with no Nav_Agent, Nav_Source or Navigation_Bake in the world, which ask by themselves: with
-// nothing asking, the meshes build nothing. Asked again while it reads them, they follow the
-// collision as it changes.
+// Asks for the meshes of every class for the next NAV_WANT_TICKS, for a game that reads them in
+// a world where nothing asks by itself (Nav_Demand): with nothing asking, the meshes build
+// nothing. Asked again while it reads them, they follow the collision as it changes.
 nav_want :: proc(r:^Nav_Build_Requests) {
     core.push(&r.queue,Nav_Build_Request{want=true})
 }
