@@ -103,15 +103,28 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   checks section readiness at the solver position, including a body created on that tick.
 - `physics_prepare` creates `sim.World` and binds `World_Queries`. `physics_step` (`fixed`
   `simulate`):
-  1. Clears events.
+  1. Syncs fluids and reserves event storage.
   2. Reconciles changed tables/assets/epoch/`Collision_Settings` (transform-only changes walk
      touched rows; throttled to `BODIES_PER_TICK` deterministic count, static first; pending target
      -> `physics.request_body`).
-  3. Syncs `Fluid`s (`physics.fluid*`), applies `Body_Requests` and `Joint_Requests`.
+  3. Applies `Body_Requests` and `Joint_Requests` and checks the static tree.
   4. Feeds `Character_Move` to characters.
   5. Steps `sim.World` when `Time.playing` and writes back awake/changed `Transform`, `core.Motion`
      and `Character_State` (Editor loop only syncs `World_Transform`).
   6. Forwards `Physics_Events`.
+- The first reconciliation runs even with all versions at zero. A creation waiting for geometry
+  or budget already has an empty link. The next sync merges those links with newly changed rows
+  in full-scan order. Deferred removals and edits to existing shapes retain the old row stamps
+  and force a full retry. An unnamed asset reload or a gap in the asset log forces a full scan.
+  Named changes use the retained host log. Physics sorts mesh ids once and checks only
+  colliders that can use a mesh. Missing registry entries remain candidates for file removal.
+  `assets_commit` only publishes material rows.
+- In `physics_step`, `physics full sync` contains a `physics bodies …` zone naming the first
+  reason, counted in `Physics_State.full_syncs`. `physics changed sync` includes mesh pruning,
+  ordering and release, and changed bodies. `physics static tree` measures the rebuild check.
+  `physics solver` runs only on positive playing ticks. Child times are included in their parent.
+  `Physics_State.stats` counts entity creations and removals separately from solver insertions
+  (many stationary colliders can share one body).
 - Rejections emit entity problems (`physics.{bodies,shapes,geometry_budget,collider_*,world}`).
   Swapping an identical generated geometry ID preserves shapes and warm-start contacts. Inspect via
   `collider_ready` and `geometry_budget`.

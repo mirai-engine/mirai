@@ -1,5 +1,6 @@
 package physics
 
+import "core:mem"
 import "core:testing"
 import "core:slice"
 import "mirai:core"
@@ -574,4 +575,39 @@ pending_static_links_keep_the_contacts_and_support_of_a_full_scan_each_tick :: p
     testing.expect_value(t,impacts,1)
     testing.expect_value(t,a.state.full_syncs[.Retry],u64(0))
     testing.expect_value(t,a.problems.count,0)
+}
+
+// A zero version sum is a valid first sync. Once sealed, the empty world
+// and the same profiled tick with a body both reuse their storage.
+@(test)
+an_empty_world_seals_at_version_zero_and_reuses_storage_while_profiled :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    p:=&f.app.profiler
+    if !testing.expect(t,base.profile_init(&p.profile,{threads=1,zones_per_thread=64})) {return}
+    defer base.profile_destroy(&p.profile)
+    p.rings_ready,p.requested=true,2
+    physics_test_step(f)
+    testing.expect_value(t,f.state.synced,u64(0))
+    testing.expect_value(t,f.state.full_syncs[.Initial],u64(1))
+    testing.expect(t,f.state.sealed_key!=0)
+    for setup in 0..<2 {
+        if setup==1 {physics_test_box(f,{},{1,1,1},RIGID_BODY_DYNAMIC)}
+        for _ in 0..<4 {physics_test_step(f)}
+        counts:=f.state.full_syncs
+        before:=tracker.total_allocation_count
+        for _ in 0..<32 {
+            base.profile_frame(&p.profile)
+            physics_test_run(f,1.0/60)
+        }
+        testing.expect_value(t,tracker.total_allocation_count,before)
+        testing.expect_value(t,f.state.full_syncs,counts)
+    }
+    testing.expect_value(t,f.problems.count,0)
 }
