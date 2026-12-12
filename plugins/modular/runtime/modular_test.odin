@@ -224,20 +224,20 @@ a_hull_floods_through_its_open_ports_under_the_fluid_drains_once_closed_and_a_sa
     testing.expect(t,modular_test_fill(&f,b.air)==0 && modular_test_breach(&f,b.air)==core.NONE,"a room whose ports are sealed stays dry")
 
     // Joined to the sealed room through its unsealed port, the hull is watertight and drains.
-    core.edit(&f.ports,b.side).sealed=false
+    seal(&f.asked,b.side,false)
     join(&f.asked,b.side,a.side)
     modular_test_tick(&f,90)
     testing.expect_value(t,f.host.problems.count,0)
     testing.expectf(t,modular_test_fill(&f,a.air)==0 && modular_test_breach(&f,a.air)==core.NONE && !under(&f,{0,-0.5,0}),"watertight, it drained: %v",modular_test_fill(&f,a.air))
 
     // A hatch open in the ceiling of the second floods both whole.
-    core.edit(&f.ports,hatch).sealed=false
+    seal(&f.asked,hatch,false)
     modular_test_tick(&f,150)
     testing.expectf(t,modular_test_fill(&f,a.air)==1 && modular_test_fill(&f,b.air)==1 && modular_test_breach(&f,a.air)==hatch,"both flooded through the hatch: %v and %v",modular_test_fill(&f,a.air),modular_test_fill(&f,b.air))
     testing.expect(t,under(&f,{0,0.9,0}) && under(&f,{4,0.9,0}))
 
     // The port between them sealed, the first is a hull of its own again and drains; the second stays flooded.
-    core.edit(&f.ports,a.side).sealed=true
+    seal(&f.asked,a.side,true)
     modular_test_tick(&f,60)
     testing.expectf(t,abs(modular_test_fill(&f,a.air)-0.5)<0.01 && modular_test_fill(&f,b.air)==1,"a second of draining behind the sealed port: %v and %v",modular_test_fill(&f,a.air),modular_test_fill(&f,b.air))
 
@@ -250,7 +250,7 @@ a_hull_floods_through_its_open_ports_under_the_fluid_drains_once_closed_and_a_sa
     saved_a,saved_b:=core.id_of(&f.ids,a.side),core.id_of(&f.ids,b.side)
     saved_air,saved_other,saved_hatch:=core.id_of(&f.ids,a.air),core.id_of(&f.ids,b.air),core.id_of(&f.ids,hatch)
     separate(&f.asked,a.side)
-    core.edit(&f.ports,hatch).sealed=true
+    seal(&f.asked,hatch,true)
     modular_test_tick(&f,200)
     testing.expectf(t,modular_test_fill(&f,a.air)==0 && modular_test_fill(&f,b.air)==0,"separated and the hatch closed, the first drains and the second, whose open port faces that dry room, drains too: %v and %v",modular_test_fill(&f,a.air),modular_test_fill(&f,b.air))
     app:=host.App{info=&f.w.made_of,allocator=context.allocator}
@@ -265,4 +265,11 @@ a_hull_floods_through_its_open_ports_under_the_fluid_drains_once_closed_and_a_sa
     modular_test_tick(&f,90)
     testing.expectf(t,modular_test_fill(&f,air)==0 && modular_test_fill(&f,other_air)==1 && modular_test_breach(&f,other_air)==top,"and it goes on from there: %v and %v",modular_test_fill(&f,air),modular_test_fill(&f,other_air))
     testing.expect(t,!under(&f,{0,-0.5,0}) && under(&f,{4,0.9,0}),"with the physics on the fills it brought back")
+    // Negative flood/drain clamps to zero and asymmetric mates do not reconnect hulls.
+    core.edit(&f.enclosures,air).flood=-2
+    core.edit(&f.enclosures,air).drain=-2
+    core.edit(&f.ports,other_side).mate=core.NONE
+    seal(&f.asked,side,false)
+    modular_test_tick(&f,10)
+    testing.expectf(t,modular_test_fill(&f,air)==0,"negative flood/drain keeps fill in [0,1] and asymmetric mate stays detached: %v",modular_test_fill(&f,air))
 }

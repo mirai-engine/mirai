@@ -386,7 +386,8 @@ tree_drag_ghost :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:
         if built<index || built>index+int(node.subtree) {at,at_copy,at_item=raw_data(b.instance.values),0,-1}
     }
     ghost:=id(ctx,"drag")
-    point,_:=tree_drag_point(ctx)
+    point,placed:=tree_drag_point(ctx)
+    if !placed {return}
     offset:=point-ctx.drag.offset
     box:=Box{id=ghost,float={to=.Surface,offset=offset,layer=LAYER_TOOLTIP+1}}
     if node.ghost==0 {box.layout={width=fixed(ctx.drag.rect.w),height=fixed(ctx.drag.rect.h)};box.layer={enabled=true,opacity=0.8}}
@@ -424,8 +425,8 @@ tree_drop_target :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id
     if .Drop not_in node.flags || ctx.drag.id==0 || !ctx.drag.dropped || ctx.drag.id==node_id || !tree_drag_at(ctx,node_id) {return}
     taken:=node.accepts==0 || node.accepts==ctx.drag.tag
     tree_emit(b,{name=node.name,node=i32(index),kind=.Dropped if taken else .Drop_Refused,item=item,from=ctx.drag.name,from_item=ctx.drag.item,from_owner=ctx.drag.owner})
-    // The innermost target that accepts it takes it: it is built before those that hold it.
-    if taken {ctx.drag.id=0}
+    // The innermost target consumes the release so an ancestor Drop never doubles it.
+    ctx.drag.id=0
 }
 
 // ---------------------------------------------------------------- rich text

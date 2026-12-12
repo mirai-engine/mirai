@@ -29,6 +29,7 @@ A step with `^modular.Modular_Requests`:
 ```odin
 modular.join(requests,door,other_door)   // places the Module of door: the two meet face to face
 modular.separate(requests,door)          // unlinks them; nothing moves
+modular.seal(requests,door,true)         // closes or opens a hatch or bulkhead
 ```
 
 A join moves the whole part with its colliders, so navigation builds again the tiles it touches.

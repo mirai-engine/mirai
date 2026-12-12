@@ -598,7 +598,7 @@ frame_begin :: proc(ctx:^Context,input:Input) {
     // node is gone.
     if ctx.drag.id!=0 && !ctx.drag.carried && .Left not_in input.down {ctx.drag.dropped=true}
     if ctx.drag.id!=0 && (.Escape in input.keys_pressed || .Cancel in input.pad) {ctx.drag={};ctx.escape_used=true}
-    if ctx.drag.carried && (!ctx.navigation || widget_previous(ctx,ctx.drag.id)==nil) {ctx.drag={}}
+    if ctx.drag.carried && (!ctx.navigation || ctx.focus==0 || widget_previous(ctx,ctx.drag.id)==nil) {ctx.drag={}}
     input_route(ctx)
     popup_route(ctx)
     navigation_route(ctx)

@@ -3,6 +3,7 @@ package editor
 import "core:fmt"
 import "core:io"
 import "core:mem"
+import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 import "mirai:cook/author"
@@ -150,14 +151,23 @@ describe_search :: proc(s:^Session,server:^api.Server,query:string) -> string {
         }
         // What the plugins the project does not use would add, from their sources: the world has none of it.
         parts:=project.PART_NAMES
+        parse_arena:virtual.Arena
+        has_arena:=virtual.arena_init_growing(&parse_arena)==nil
+        defer if has_arena {virtual.arena_destroy(&parse_arena)}
+        outer_temp:=context.temp_allocator
         for &plugin,i in opened.plugins {
             if slice.contains(opened.active,i) {continue}
             name:=base.text_get(plugin.manifest.name[:])
-            found:=make([dynamic]string,context.temp_allocator)
-            for component in build.components_declared(project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator),context.temp_allocator) {
-                if says(words,component.name,component.description) {append(&found,component.name)}
+            found:=make([dynamic]string,outer_temp)
+            if has_arena {
+                virtual.arena_free_all(&parse_arena)
+                context.temp_allocator=virtual.arena_allocator(&parse_arena)
             }
-            if len(found)>0 {append(&inactive,fmt.tprintf("%s: %s",name,strings.join(found[:],", ",context.temp_allocator)))} else if says(words,name) {append(&inactive,name)}
+            for component in build.components_declared(project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator),context.temp_allocator) {
+                if says(words,component.name,component.description) {append(&found,strings.clone(component.name,outer_temp))}
+            }
+            context.temp_allocator=outer_temp
+            if len(found)>0 {append(&inactive,fmt.tprintf("%s: %s",name,strings.join(found[:],", ",outer_temp)))} else if says(words,name) {append(&inactive,name)}
         }
     }
     section(&b,"presets",presets[:])

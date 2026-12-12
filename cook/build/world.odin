@@ -660,7 +660,8 @@ components_declared :: proc(folder:string,allocator:=context.allocator) -> []Dec
             if !is_value || len(decl.names)!=1 || len(decl.values)!=1 {continue}
             options:=attributes_read(decl.attributes[:])
             _,derived:=options["derived"]
-            if _,component:=options["component"];!component || derived {continue}
+            _,editor_only:=options["editor"]
+            if _,component:=options["component"];!component || derived || editor_only {continue}
             append(&out,Declared_Component{strings.clone(ident_name(decl.names[0]),allocator),strings.clone(options["description"],allocator)})
         }
     }

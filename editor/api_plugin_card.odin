@@ -83,7 +83,7 @@ api_plugin_card :: proc(server:^api.Server,name:string,allocator:runtime.Allocat
     w:=edited_world(s)
     if !active || s.info==nil {w={}}
     components:=build.components_declared(project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator),context.temp_allocator)
-    if len(components)>0 {append(&lines,"components (component.list gives their fields as scene.write takes them):")}
+    if len(components)>0 {append(&lines,strings.clone("components (component.list gives their fields as scene.write takes them):",allocator))}
     for component in components {
         rows:=""
         if w.data!=nil {

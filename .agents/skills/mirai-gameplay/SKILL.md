@@ -52,8 +52,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   and out through an `inp.Mount`: [vehicles](../../../docs/game/character/vehicles.md) and
   [driving](references/control.md#driving).
 - Parts that join at ports and whose air floods and drains (plugin `modular`: `Module`, `Port`,
-  `Enclosure`, `modular.join`/`separate`; one writer of the links, `modular_join`, and of the
-  `phys.Fluid.fill` of each dry box, `modular_flood`; hulls by union-find over unsealed joined
+  `Enclosure`, `modular.join`/`separate`/`seal`; one writer of `Port`, `modular_join`, while
+  `phys.Fluid` and `Enclosure` are `shared`; hulls by union-find over symmetric unsealed joined
   ports, rebuilt on a change of ports, modules or parents):
   [modules](../../../docs/game/world/modules.md).
 - Declare an input action (`inp.Action`), its default bindings, `Input_Settings` and renaming it:

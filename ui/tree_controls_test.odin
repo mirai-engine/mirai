@@ -263,6 +263,34 @@ the_pointer_and_the_focus_drag_the_same_way_to_what_accepts_and_to_what_refuses 
     p,h:=base.name_hash("pear"),base.name_hash("shelf")
     held:=[?]Test_Drag{{.Dragged,p,0},{.Dragged,p,0},{.Dropped,h,p}}
     testing.expect(t,slice.equal(by_focus[:],held[:]),"a Drop gives what it holds to the focus and takes it back")
+    // Losing focus while carrying cancels the drag cleanly without leaving a ghost at origin.
+    focus_set(&ctx,tree_element_id(&ctx,"apple"))
+    input.pad={.Accept}
+    test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+    testing.expect(t,ctx.drag.carried)
+    ctx.focus=0
+    input.pad={}
+    test_shop_drag_frame(&ctx,&input,&s,&by_focus)
+    testing.expect(t,ctx.drag.id==0 && test_paint(&ctx,"Apple")==nil,"lost focus cancels carried drag")
+    // A rejecting child Drop inside an accepting parent Drop emits only Drop_Refused (no double drop).
+    outer:=tree_node(&s.tree,root,{kind=.Box,name="outer_drop",style=plain,flags={.Drop},accepts="fruit",layout={width=fixed(40),height=fixed(40)}})
+    tree_node(&s.tree,outer,{kind=.Box,name="inner_wall",style=plain,flags={.Drop},accepts="stone",layout={width=fixed(40),height=fixed(40)}})
+    testing.expect(t,test_shop_instance(&s))
+    test_frame(&ctx,&input,test_shop_build,&s)
+    clear(&by_pointer)
+    apple=test_rect(t,&ctx,tree_element_id(&ctx,"apple"))
+    inner:=test_rect(t,&ctx,tree_element_id(&ctx,"inner_wall"))
+    test_point(&input,apple); test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_press(&input); test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    input.pointer.x+=20; test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_point(&input,inner); test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    test_release(&input); test_shop_drag_frame(&ctx,&input,&s,&by_pointer)
+    refused,accepted:=0,0
+    for ev in by_pointer {
+        if ev.kind==.Drop_Refused {refused+=1}
+        if ev.kind==.Dropped {accepted+=1}
+    }
+    testing.expect(t,refused==1 && accepted==0,"inner rejecting Drop consumes the release")
 }
 
 @(test)

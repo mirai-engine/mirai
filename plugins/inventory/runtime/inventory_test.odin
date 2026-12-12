@@ -105,6 +105,16 @@ a_failed_transfer_leaves_both_bags_intact :: proc(t:^testing.T) {
     testing.expect_value(t,apply(&w,data,{op=.Move,owner=b,from=1,at=CELLS,amount={TOOL,1}}),Error.None)
     right,_=core.get(&w.bags,b)
     testing.expect(t,right.slots[1]==Amount{TOOL,1} && right.slots[CELLS]==Amount{TOOL,1})
+    // No-op self-move does not write; out-of-range source is Invalid; full results still drains requests.
+    version:=w.bags.version
+    testing.expect_value(t,apply(&w,data,{op=.Move,owner=b,from=1,at=1,amount={TOOL,1}}),Error.None)
+    testing.expect_value(t,w.bags.version,version)
+    testing.expect_value(t,apply(&w,data,{op=.Move,owner=b,from=CELLS+EQUIPMENT,at=0,amount={TOOL,1}}),Error.Invalid)
+    for len(w.results.items)<cap(w.results.items) {core.events_push(&w.results.events,{})}
+    request(&w.requests,{op=.Consume,owner=b,from=1,amount={TOOL,1}})
+    inventory_apply(&w.bags,core.read(&w.tags),data,&w.requests,&w.results,w.time,nil)
+    right,_=core.get(&w.bags,b)
+    testing.expect(t,len(w.requests.items)==0 && right.slots[1]=={})
 }
 
 @(test)

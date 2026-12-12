@@ -70,7 +70,7 @@ waves_reach :: proc "contextless" (waves:Surface_Waves) -> f32 {
 // base under the sea, a room that floods as the floor of its air rises (fill).
 // Where two fluids meet, or two dry boxes, the one of higher priority decides.
 // A fluid ends at its border.
-@(component,replicated,description="Water or another fluid in the Volume of its entity, a Plane (a sea) or a Box (a lake, a pool), or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry box that takes out the fluid of lower priority, as the air of a base under the sea; its fill is how much of it has flooded.")
+@(component,replicated,shared,description="Water or another fluid in the Volume of its entity, a Plane (a sea) or a Box (a lake, a pool), or along the Spline of its entity (a river): bodies float in it by their density and characters swim in it. With density 0, a dry box that takes out the fluid of lower priority, as the air of a base under the sea; its fill is how much of it has flooded.")
 Fluid :: struct {
     density:f32 `mirai:"min=0,unit=kg/m3"`, // 1000 fresh water, 1025 the sea; 0: dry, only in a box
     current:[3]f32 `mirai:"unit=m/s"`,      // in the frame of the entity; of a river, across it (+X to its right) and up, along it the speed of its points

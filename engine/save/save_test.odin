@@ -645,6 +645,15 @@ a_slot_that_does_not_load_says_why_and_lists_only_when_asked :: proc(t:^testing.
     info=slot_info(&s.state,&f.app,"old")
     testing.expect(t,info.error==.Version && info.version==VERSION-1 && info.size==i64(len(data)) && info.played==0)
     testing.expect_value(t,slot_info(&s.state,&f.app,"broken").error,Error.Corrupt)
+    // An inflated thumbnail size in a valid-version header is caught as Corrupt without OOM.
+    inflated:=slice.clone(data,context.temp_allocator)
+    (cast(^Header)raw_data(inflated)).thumbnail=0xffff_fff0
+    inflated_path,_:=slot_path(&s.state,&f.app,"inflated")
+    testing.expect(t,os.write_entire_file(inflated_path,inflated)==nil)
+    testing.expect_value(t,slot_info(&s.state,&f.app,"inflated").error,Error.Corrupt)
+    _,thumb_err:=slot_thumbnail(&s.state,&f.app,"inflated")
+    testing.expect_value(t,thumb_err,Error.Corrupt)
+    testing.expect(t,os.remove(inflated_path)==nil)
     testing.expect_value(t,slot_info(&s.state,&f.app,"missing").error,Error.Not_Found)
     testing.expect_value(t,slot_info(&s.state,&f.app,"COM1").error,Error.Invalid_Slot)
     _,error:=slot_thumbnail(&s.state,&f.app,"old")

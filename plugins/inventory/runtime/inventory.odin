@@ -67,16 +67,16 @@ inventory_apply :: proc(
     ROOM :: core.QUEUE_FIRST_ROOM
     core.queue_serve(&requests.queue,ROOM,problems,"inventory.requests","inventory requests",
         "the inventory request capacity")
-    if cap(results.items)<2*ROOM && reserve(&results.items,2*ROOM)!=nil {
+    if cap(results.items)<4*ROOM && reserve(&results.items,4*ROOM)!=nil {
         core.report(problems,core.NONE,"inventory.memory","out of memory for inventory results")
         return
     }
-    if len(results.items)+len(requests.items)>cap(results.items) {
-        core.report(problems,core.NONE,"inventory.results","inventory results full, submit fewer requests")
-        return
-    }
+    lost:=false
     for r in core.take(&requests.queue) {
-        core.events_push(&results.events,Result{r,transaction(bags,tags,data,r,time)})
+        if !core.events_push(&results.events,Result{r,transaction(bags,tags,data,r,time)},cap(results.items)) {lost=true}
+    }
+    if lost {
+        core.report(problems,core.NONE,"inventory.results","inventory results full, submit fewer requests")
     }
 }
 
@@ -87,6 +87,7 @@ transaction :: proc(
 ) -> Error {
     bag,found:=core.get(bags,r.owner)
     if !found {return .Missing}
+    original:=bag
     switch r.op {
     case .Cancel:
         if bag.job.recipe=={} {return .No_Job}
@@ -123,7 +124,7 @@ transaction :: proc(
         }
     case: return .Invalid
     }
-    core.edit(bags,r.owner)^=bag
+    if bag!=original {core.edit(bags,r.owner)^=bag}
     return .None
 }
 
@@ -158,6 +159,7 @@ move_place :: proc(
 @(private)
 take :: proc(bag:^Inventory,items:core.Records(Inventory_Item),amount:Amount,from:u8) -> Error {
     if _,known:=core.record_get(items,amount.item);!known {return .Invalid}
+    if from!=AUTO && int(from)>=len(bag.slots) {return .Invalid}
     left:=amount.count
     for &slot,i in bag.slots {
         if from!=AUTO && int(from)!=i || slot.item!=amount.item || slot.count<=0 {continue}

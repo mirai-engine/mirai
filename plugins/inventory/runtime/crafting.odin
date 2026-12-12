@@ -107,8 +107,14 @@ inventory_check :: proc(data:Catalog,check:^Inventory_Check,problems:^core.Probl
     if check.generation==generation {return}
     check.generation=generation
     if p:=validate(data);p.error!=.None {
-        core.report(problems,core.NONE,"inventory.catalog",
-            "inventory %v: check item %q (%v) and recipe %q for a valid source",
-            p.error,core.record_name(data.items,p.item),p.item,core.record_name(data.recipes,p.recipe))
+        if p.recipe=={} {
+            core.report(problems,core.NONE,"inventory.catalog",
+                "inventory %v: check item %q (%v) for a valid source",
+                p.error,core.record_name(data.items,p.item),p.item)
+        } else {
+            core.report(problems,core.NONE,"inventory.catalog",
+                "inventory %v: check item %q (%v) and recipe %q for a valid source",
+                p.error,core.record_name(data.items,p.item),p.item,core.record_name(data.recipes,p.recipe))
+        }
     }
 }
