@@ -221,6 +221,10 @@ to driven ancestor/root/focused player; writing its transform elsewhere triggers
 `Camera_Follow.frame`: offset, orbit and look in the target's vertical (`Vertical`), also its
 heading (`Heading`, behind a hull that turns) or its whole rotation (`Rotation`, a turret).
 
+An Orbit uses `World_Query.sweep_drawn` at the frame's alpha for both legs, pivot to shoulder and
+the resulting shoulder to camera. They ignore only the target body. Other bodies, including
+the one carrying the target, can shorten either leg.
+
 - **Modifiers**: `camera_modifier`/`camera_modifier_release` (`Camera_Modifiers`, by `id`, up to
   `CAMERA_MODIFIERS` a camera) add `fov`, `distance`, `offset`, `shoulder` and `roll` by their
   weights over the mode, each with its own `blend_in`/`blend_out` (asked again mid blend-out it

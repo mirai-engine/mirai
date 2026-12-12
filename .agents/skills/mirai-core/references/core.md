@@ -212,6 +212,11 @@ for row in 0..<core.count(fuses) {
 `World_Query` (no-op if none) for cameras/rigs without importing physics. `support` tracks moving
 ground. Queries only read: `open` and `world_query_read` take `World_Read` (`world_read(ref)`).
 
+`probe` sees the simulation tick. For presentation, `sweep_drawn` returns the first blocking
+fraction along a sphere's path. Share a fresh `World_Sample` across the casts of one frame, with
+its `World_Transform` table, `Propagation` and `alpha`. The first cast caches the motion bound in
+the sample. Discard it when the world or alpha changes.
+
 ## Ground
 
 `core/ground.odin`: single writer (terrain in `terrain_update`) sets `Ground_Queries.open` and

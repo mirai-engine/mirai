@@ -343,7 +343,8 @@ the_eyes_sit_along_the_vertical_of_a_character_on_a_planet :: proc(t:^testing.T)
     test_world_settle(&f.w)
     follow:=Camera_Follow{target=body,mode=.Eyes,offset={0,1.6,0}}
     state:Camera_Follow_State
-    follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),core.read(&f.moves),side,{},core.FRAME_TIME_DEFAULT,1.0/60)
+    follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),
+               core.read(&f.moves),side,nil,core.FRAME_TIME_DEFAULT,1.0/60)
     eyes,_:=core.get(&f.transforms,camera)
     testing.expectf(t,close_vec(eyes.position,{21.6,0,0}),"the eyes are along the up of the character: %v",eyes.position)
     testing.expect(t,close_vec(mm.quat_rotate(eyes.rotation,{0,1,0}),{1,0,0}),"the eyes look level with its ground")
@@ -487,7 +488,9 @@ a_camera_plays_sequence_shakes_over_its_view_until_they_end :: proc(t:^testing.T
 shake_test_look :: proc(f:^Camera_Test,camera,body:core.Entity,dt:f32) -> f32 {
     following,_:=core.get(&f.follows,camera)
     state:=core.staged(&f.states,camera)
-    follow_one(camera,&following,state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),core.read(&f.moves),1,{},{dt=dt,alpha=1},dt,core.edit(&f.cameras,camera))
+    follow_one(camera,&following,state,body,&f.transforms,core.read(&f.worlds),
+               core.read(&f.parents),
+               core.read(&f.moves),1,nil,{dt=dt,alpha=1},dt,core.edit(&f.cameras,camera))
     placed,_:=core.get(&f.transforms,camera)
     ahead:=mm.quat_forward(placed.rotation)
     return math.asin(ahead.y) // how far up it looks
@@ -547,7 +550,9 @@ an_orbit_recenters_only_behind_a_target_that_goes_away :: proc(t:^testing.T) {
             placed.previous={position=position,rotation=1,scale={1,1,1}}
             core.edit(&f.worlds,body)^=placed
             position+=step
-            follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),core.read(&f.moves),mm.QUAT_IDENTITY,{},core.Frame_Time{dt=TICK,alpha=1},TICK)
+            follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),
+                       core.read(&f.parents),core.read(&f.moves),mm.QUAT_IDENTITY,nil,
+                       core.Frame_Time{dt=TICK,alpha=1},TICK)
         }
         switch {
         case !c.turns:
@@ -562,9 +567,12 @@ an_orbit_recenters_only_behind_a_target_that_goes_away :: proc(t:^testing.T) {
 
 // A wall 5 m from where the arm starts, along any direction.
 @(private="file")
-wall_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
-    if length<5 {return {},false}
-    return {point=origin+direction*5,distance=5},true
+wall_probe :: proc(
+    user:rawptr,sample:^core.World_Sample,from,to:mm.Vec3,radius:f32,ignore:core.Entity,
+) -> (f32,bool) {
+    length:=linalg.length(to-from)
+    if length<5 {return 0,false}
+    return 5/length,true
 }
 
 // Modifiers add to the setup of a camera by their weights, each blending in and out on its own: one
@@ -595,7 +603,9 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
         shakes_take(&f.follows,&f.states,&f.shakes,problems)
         modifiers_take(&f.follows,&f.states,&f.modifiers,problems)
         following,_:=core.get(&f.follows,camera)
-        follow_one(camera,&following,state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),core.read(&f.moves),1,query,{dt=dt,alpha=1},dt,lens)
+        probe:=Arm_Probe{query=query,ignore=body}
+        follow_one(camera,&following,state,body,&f.transforms,core.read(&f.worlds),
+                   core.read(&f.parents),core.read(&f.moves),1,&probe,{dt=dt,alpha=1},dt,lens)
         placed,_:=core.get(&f.transforms,camera)
         pivot:=[3]f32{0,following.offset.y,0}
         for p in state.modifiers {if p.weight>0 {pivot.y+=p.modifier.offset.y*p.weight}}
@@ -639,7 +649,7 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
     frame(f,camera,body,0.1,&problems)
 
     // The arm the sprint lengthens to 6 m stops at a wall 5 m away.
-    seen=frame(f,camera,body,0.1,&problems,{probe=wall_probe})
+    seen=frame(f,camera,body,0.1,&problems,{sweep_drawn=wall_probe})
     testing.expectf(t,seen.arm<=5+1e-3,"the probe sees the arm with what the modifiers add: %v",seen)
     seen=frame(f,camera,body,0.1,&problems)
 
@@ -665,4 +675,41 @@ camera_modifiers_add_up_with_their_own_blends :: proc(t:^testing.T) {
     testing.expect(t,core.problem_find(&problems,body,"camera.modifier")!=nil,"one asked of what does not follow is a problem")
     testing.expect(t,core.problem_find(&problems,camera,"camera.modifier")!=nil,"and one with a negative blend")
     testing.expect(t,core.problem_find(&problems,camera,"camera.modifiers_full")!=nil,"and one more than fit")
+}
+
+// The side probe shortens the shoulder. The arm must start there and use the
+// same sample even when the orbit turns between ticks.
+@(test)
+both_orbit_segments_probe_at_the_displayed_pivot :: proc(t:^testing.T) {
+    f:=test_make(t)
+    if f==nil {return}
+    defer test_free(f)
+    camera,body:=core.create(&f.entities),core.create(&f.entities)
+    core.add(&f.transforms,camera,core.TRANSFORM_IDENTITY)
+    test_place(f,body,{3,0,0})
+    test_world_settle(&f.w)
+    core.edit(&f.worlds,body).previous.position={1,0,0}
+    Calls :: struct {starts,ends:[2]mm.Vec3,count:int}
+    sweep :: proc(
+        user:rawptr,sample:^core.World_Sample,from,to:mm.Vec3,radius:f32,ignore:core.Entity,
+    ) -> (f32,bool) {
+        calls:=cast(^Calls)user
+        if sample==nil || sample.alpha!=0.5 || radius!=0.2 || ignore==core.NONE {return 0,false}
+        if calls.count>=2 {return 0,false}
+        calls.starts[calls.count],calls.ends[calls.count]=from,to
+        calls.count+=1
+        return 0.5,true
+    }
+    calls:Calls
+    sample:=core.World_Sample{worlds=core.read(&f.worlds),alpha=0.5}
+    probe:=Arm_Probe{{user=&calls,sweep_drawn=sweep},&sample,body}
+    follow:=Camera_Follow{mode=.Orbit,shoulder={1,0},distance=4,probe_radius=0.2,yaw=math.PI/2}
+    state:Camera_Follow_State
+    follow_one(camera,&follow,&state,body,&f.transforms,core.read(&f.worlds),core.read(&f.parents),
+               core.read(&f.moves),1,&probe,{dt=1.0/120,alpha=sample.alpha},1.0/60)
+    testing.expect_value(t,calls.count,2)
+    testing.expect(t,close_vec(calls.starts[0],{2,0,0}) && close_vec(calls.ends[0],{2,0,-1}))
+    testing.expect(t,close_vec(calls.starts[1],{2,0,-0.5}) && close_vec(calls.ends[1],{6,0,-0.5}))
+    placed,_:=core.get(&f.transforms,camera)
+    testing.expect(t,close_vec(placed.position,{4,0,-0.5}))
 }

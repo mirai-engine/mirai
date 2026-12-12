@@ -395,8 +395,14 @@ shape_aabb :: proc "contextless" (w:^World,shape:^Shape,body:Transform) -> Aabb 
 
 @(private)
 shape_transform_of :: #force_inline proc "contextless" (w:^World,shape:^Shape) -> Transform {
-    body:=&w.bodies[shape.body]
-    xf:=xf_mul({body.position,body.rotation},shape.local)
+    return shape_transform_at(w,shape,body_transform_of(&w.bodies[shape.body]))
+}
+
+@(private)
+shape_transform_at :: #force_inline proc "contextless" (
+    w:^World,shape:^Shape,pose:Transform,
+) -> Transform {
+    xf:=xf_mul(pose,shape.local)
     if .Twin in shape.flags {xf=xf_mul(twin_through(w,shape),xf)}
     return xf
 }
