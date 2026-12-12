@@ -15,7 +15,7 @@ import mm "mirai:std/math"
 PROGRAM_LEAVES :: MATCH_BLEND
 PROGRAM_PLAYERS :: PROGRAM_LEAVES*2
 Program_Leaf :: struct {clip:u64,key:u32,weight,speed:f32,loop,sync:bool,player:u8,start:f32}
-Program_Output :: struct {asset:base.Asset_Id,leaves:[PROGRAM_LEAVES]Program_Leaf,count:u8,normalized,mirror:bool}
+Program_Output :: struct {leaves:[PROGRAM_LEAVES]Program_Leaf,count:u8,normalized,mirror:bool}
 Program_Player :: struct {key:u32,player:lib.Player,seen:u64,from,to:f32,active_last:bool}
 // Pending: a source still loads (host.content_animation_pending); nothing plays until it is ready.
 // Retarget: a source cannot be retargeted onto the rig (Source_Plan.fault says why).
@@ -81,7 +81,6 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         if !swapped {runtime.transition=-1}
     }
     if !ok {return nil,true,false}
-    output.asset=source
     for &leaf in output.leaves[:output.count] {leaf.key+=u32(runtime.epoch)<<16}
     runtime.asset,runtime.revision,runtime.library=animation.asset,revision,source
     runtime.ready=ok

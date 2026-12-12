@@ -186,6 +186,12 @@ motion_take_requests :: proc(runtime:^Motion_Runtime,requests:^Animation_Request
 }
 
 @(private)
+motion_restart :: proc(instance:^Motion_Instance,entity:core.Entity) {
+    clear(&instance.targets)
+    instance^={entity=entity,window=-1,targets=instance.targets,bindings=instance.bindings}
+}
+
+@(private)
 motion_discover :: proc(runtime:^Motion_Runtime,animations:^core.Table(Animation,$A),assets:^host.Assets,problems:^core.Problems) -> bool {
     // Kept only when the entities found have their room: without it they are looked for again.
     seen:=runtime.animations_seen
@@ -207,9 +213,7 @@ motion_discover :: proc(runtime:^Motion_Runtime,animations:^core.Table(Animation
             slot=len(runtime.instances)
             if append(&runtime.instances,Motion_Instance{entity=entity,window=-1})!=1 {memory_problem(problems,core.NONE,"the entities whose .character warps, so none applies");return false}
         } else if runtime.instances[slot].entity!=entity {
-            // A new entity in the slot keeps the memory of its targets.
-            reused:=&runtime.instances[slot];targets,bindings:=reused.targets,reused.bindings
-            clear(&targets);reused^={entity=entity,window=-1};reused.targets=targets;reused.bindings=bindings
+            motion_restart(&runtime.instances[slot],entity)
         }
         runtime.rows[index]=i32(slot+1)
     }

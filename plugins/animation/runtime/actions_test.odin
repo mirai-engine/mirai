@@ -352,6 +352,8 @@ Preview_World :: struct {
     requests:Animation_Requests,
     actions:Action_Runtime,
     playback:Playback,
+    modifiers:Modifier_Runtime,
+    motion:Motion_Runtime,
 }
 
 // What the editor played while the world did not play is its preview: an actor a scrubbed timeline
@@ -375,7 +377,8 @@ the_preview_of_the_editor_does_not_travel_into_a_play :: proc(t:^testing.T) {
     test_character_register(&host_assets,description.asset);defer test_registry_free(&host_assets)
     events:Animation_Events;defer delete(events.items)
     tick :: proc(w:^Preview_World,cache:^Character_Assets,app:^host.App,content:^host.Content_Animation,events:^Animation_Events,playing:bool) -> bool {
-        animation_requests_serve(&w.requests,ANIMATION_SETTINGS_DEFAULT,nil,&w.playback,&w.actions,{playing=playing})
+        animation_requests_serve(&w.requests,ANIMATION_SETTINGS_DEFAULT,nil,&w.playback,&w.actions,{playing=playing},
+            events,&w.modifiers,core.ref(cache),&w.motion)
         if !prepare(&w.actions,&w.requests,cache,&w.descriptions,&w.playback,events,app,nil,played=&w.played,playing=playing) {return false}
         description,_:=core.get(&w.descriptions,w.playback.states[0].entity)
         stack_step(&w.actions,&w.playback.states[0],description,content,&w.playback,events,.1)

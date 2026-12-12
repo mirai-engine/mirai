@@ -195,6 +195,28 @@ modifier_rig_prepare :: proc(rig:^Modifier_Rig,pose:Pose_Profile,id:base.Asset_I
     return true
 }
 
+// Keep the bindings and restart the solvers and controls at their authored values.
+@(private)
+modifiers_start :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets,problems:^core.Problems) {
+    runtime.time,runtime.request_error,runtime.request_error_rig=0,.None,core.NONE
+    if len(runtime.attached)>0 {clear(&runtime.attached);runtime.attach_serial+=1}
+    for &rig in runtime.rigs {
+        lod_restart(&rig)
+        for &binding in rig.grounding {binding.record.gait={}}
+        for &a in rig.attachments {
+            a.following,a.placed_ok,a.blend=false,false,0
+            a.draw_previous,a.draw_current={},{}
+        }
+        mem.zero_slice(rig.overrides[:])
+        if pose:=modifier_pose(&rig,characters);pose!=nil {
+            initial:Modifier_Rig
+            if !modifier_controls_prepare(&rig,&initial,pose^) {
+                memory_problem(problems,rig.entity,"its modifier controls")
+            }
+        }
+    }
+}
+
 modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animation,$A),
     attachments:^core.Table(Bone_Attachment,$B),characters:^Character_Assets,
     skeletons:^Skeleton_Assets,playback:^Playback,loaded:^host.Assets,allocator:mem.Allocator,

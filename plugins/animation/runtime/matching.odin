@@ -462,7 +462,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             core.report(problems,state.entity,"animation.match_span","%s excludes every row of the clip %s with its Exclude spans, so the search never plays it; shorten those spans, or take the clip out of the clips of the set",path,base.text_get(label[:]))
         }
     }
-    // A rig binds its skeleton after its first program: until then it plays the first clip.
+    // Without a skeleton there is no pose to match: play the first clip.
     if db==nil && len(playing_topology(state).parents)>=2 {
         name:[base.ASSET_ID_TEXT]u8;path:=host.assets_name(assets,content.id,&name)
         names:[MATCH_BLEND]string
@@ -687,7 +687,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         m.travel=travel_turn(m.travel_from,m.travel_to,lib.inertial_remaining(m.travel_age,info.blend))
         if m.travel_age<info.blend {m.travel_age+=dt}
     }
-    output^={asset=source,count=1,mirror=db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].mirror}
+    output^={count=1,mirror=db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].mirror}
     output.leaves[0]={clip=m.clip,weight=1,speed=m.rate,loop=m.loop,start=max(start,0)}
     if db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].weights!={0=1} {
         r:=db.ranges[m.range]
