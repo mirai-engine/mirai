@@ -371,7 +371,7 @@ client_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,allo
             s.joined+=1
             append(&s.arrived,Connection_Event{kind=.Connected,connection=command.connection})
         case .Disconnected:
-            client_end(s,w,allocator,command.connection,command.reason,reason_text(command.reason,s.address,s.protocol.hash))
+            client_end(s,w,allocator,command.connection,command.reason,reason_text(s,command.reason))
         case .Object_Created:
             if r:=replica_of(s,command.object);r!=nil && command.retyped {
                 replica_retype(s,w,assets,r,&command)

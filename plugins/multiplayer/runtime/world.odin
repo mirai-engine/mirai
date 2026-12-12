@@ -375,7 +375,7 @@ client_lacks :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,allocat
     if assets!=nil {what=host.assets_name(assets,s.client.scene,&name)}
     core.report(s.problems,core.NONE,"net.scene","the server is in scene %s, which this client could not load (%v): a client needs the assets of its server; run it from the same project",what,error)
     wire.host_disconnect(&s.host,0,.Scene_Missing)
-    client_end(s,w,allocator,0,.Scene_Missing,fmt.tprintf("the server %s is in scene %s, which this client could not load (%s): a client needs the assets of its server; run it from the same project",s.address,what,scene.error_text(error)))
+    client_end(s,w,allocator,0,.Scene_Missing,fmt.tprintf("the server %s is in scene %s, which this client could not load (%s): a client needs the assets of its server; run it from the same project",server_label(s),what,scene.error_text(error)))
 }
 
 // Client: the session ends, with the reason for a person (text, which it

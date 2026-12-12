@@ -37,7 +37,13 @@ a_client_that_cannot_join_is_told_what_to_do :: proc(t:^testing.T) {
     testing.expectf(t,s.ended && strings.contains(s.reason_text,"copy it again"),"%s",s.reason_text)
     Case :: struct {connect,says:string}
     for c in ([]Case{{code,"ask its host for the current code"},{"127.0.0.1:9","the code its host shows"}}) {
-        text:=reason_text(.Connect_Timeout,c.connect,0)
+        s.wanted.connect={}
+        copy(s.wanted.connect[:],c.connect)
+        invitation,_:=wire.invite_decode(c.connect)
+        s.invite=invitation.key
+        text:=reason_text(&s,.Connect_Timeout)
+        testing.expect(t,strings.contains(text,"127.0.0.1:9")==(c.connect!=code))
+        testing.expect(t,!strings.contains(text,code) && !strings.contains(reason_text(&s,.Timeout),code))
         testing.expectf(t,strings.contains(text,c.says),"%s",text)
     }
 }
