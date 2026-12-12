@@ -126,6 +126,22 @@ every_entry_calls_a_method_of_the_api_with_params_it_takes_or_only_changes_what_
 }
 
 @(test)
+escape_stops_a_pending_network_game_before_clearing_selection :: proc(t:^testing.T) {
+    f:=new(Commands_Test);defer free(f)
+    if !commands_test_open(t,f) {return}
+    defer commands_test_close(f)
+    s:=&f.s
+    history.selection_set(s.selection,{f.entity})
+    s.providers={library=s.library_generation+1,plays=true,play={
+        active=proc(s:^Session) -> bool {return true},
+        stop=proc(s:^Session) {s.providers.plays=false},
+    }}
+    escape_run(s,s.gui,s.viewport,s.selection)
+    commands_run(s)
+    testing.expect(t,!play_plugin_active(s) && history.selection_active(s.selection)==f.entity)
+}
+
+@(test)
 a_gesture_runs_its_method_between_frames_with_what_the_person_has_selected :: proc(t:^testing.T) {
     f:=new(Commands_Test);defer free(f)
     if !commands_test_open(t,f) {return}

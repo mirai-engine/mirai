@@ -338,9 +338,12 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     if input!=nil && replay!=nil {input^=replay.input} else if input!=nil {
         if due>0 {input^=tick_input} else {
             if app.game_input_blocked {
-                held:=input.gamepads
+                held,device:=input.gamepads,input.device
                 input^={mouse_position=input.mouse_position,pressure=1}
-                if gamepads!=nil {input.gamepads=held}
+                if gamepads!=nil {
+                    input.gamepads=held
+                    if device.gamepad {input.device=device}
+                }
             }
             input_settle(input)
         }

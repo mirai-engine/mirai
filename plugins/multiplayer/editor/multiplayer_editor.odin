@@ -16,7 +16,8 @@ Api_Network_Result :: struct {
     phase:Net_Play_Phase `mirai:"label=Waiting: the server of Play to listen before its online players start (poll play.network.status); a guest for the scene of the host, or for its router to map the port when it plays from outside its network"`,
     role:Net_Play_Role `mirai:"label=Server: this editor hosts the game; Client: a guest plays the game of the host"`,
     dedicated:bool `mirai:"label=The editor hosts a separate server with no players. Its own run is a client"`,
-    players,online,ping_ms,port:int,
+    players:int `mirai:"label=Local players of the game this editor plays; Idle: of a Play from the menu"`,
+    online,ping_ms,port:int,
     game:u32,
     processes:int `mirai:"label=Visible player processes alive, excluding the dedicated server"`,
     invite:[wire.INVITE_TEXT_BYTES+1]u8 `mirai:"text,label=The code of the invitation of the server: players outside the editor join with it"`,
@@ -90,7 +91,9 @@ api_network_result :: proc(s:^editor.Session,call:^api.Call,player:=0) {
     }
     n:=net_play_of(s)
     if n==nil {return}
-    r.phase,r.role,r.players,r.online,r.ping_ms,r.port,r.game=n.phase,n.role,local_players(s),n.party.online,n.party.ping,n.port,n.serial
+    game:=n.setup
+    if n.phase==.Idle {game,_=net_play_setup(n.party,local_players(s),0,-1,-1,editor.collab_hosting(s))}
+    r.phase,r.role,r.players,r.online,r.ping_ms,r.port,r.game=n.phase,n.role,game.players,game.online,game.ping,n.port,n.serial
     r.processes=editor.player_processes_alive(s)
     r.dedicated=n.server.handle.pid!=0
     if n.phase!=.Idle {

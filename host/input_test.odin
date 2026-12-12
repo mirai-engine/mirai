@@ -227,4 +227,14 @@ the_game_routes_controllers_before_scripts_for_frames_and_ticks :: proc(t:^testi
     platform.frame_begin(p)
     app_game_frame(&app,&w,dt=3*f64(app.tick_dt),gamepads=&sources)
     testing.expect(t,w.frame.gamepads[0].released=={.South} && w.input.gamepads[0].released=={})
+    // Blocked for the keyboard and the mouse, a frame without a tick keeps the
+    // routed controller and the device used last, as the tick left them.
+    app.game_input_blocked=true
+    platform.input_inject(p,platform.Gamepad_Button_Event{gamepad=2,button=.North,down=true})
+    platform.frame_begin(p)
+    app_game_frame(&app,&w,step=true,gamepads=&sources)
+    platform.frame_begin(p)
+    app_game_frame(&app,&w,dt=0,gamepads=&sources)
+    testing.expect(t,w.input.gamepads[0].down=={.North} && w.input.gamepads[0].pressed=={})
+    testing.expect(t,w.input.device.gamepad && w.input.device.slot==0)
 }

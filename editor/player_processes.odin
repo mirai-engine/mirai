@@ -27,14 +27,14 @@ import "mirai:ui"
 
 PLAYER_PROCESSES :: 4 // the players of Play and those of other processes are this many at most
 PLAYER_PROCESS_LINE :: 256
+PLAYER_PROCESS_QUEUE :: 16384 // bytes of input its stdin pipe did not take yet
 PLAY_COPIES_FOLDER :: "play"     // in the generated folder of the project
 PLAY_SCENE :: "play.scene"       // the copy of the scene the game of this editor runs
 
 @(private)
 Player_Process :: struct {
     handle:subprocess.Process,
-    line:[PLAYER_PROCESS_LINE]u8, // output not ended by a newline yet
-    length:int,
+    output:Process_Output,
     // A player the editor shows: the textures it draws, as entries of the table of the renderer.
     images:[host.SURFACE_RING]gpu.Texture_Handle,
     size:[2]i32,  // pixels of its textures
@@ -42,12 +42,15 @@ Player_Process :: struct {
     shown:int,    // the texture of its last frame, plus one; 0: none yet
     relative:bool, // its game asks for the mouse relative
     ready:bool, // the player reads stdin
-    reset:bool, // a full pipe could have lost a release
-    pad:platform.Gamepad_State, // last controller sample sent
+    // Every line of input goes through queue, in order, and only whole lines
+    // enter it: a pipe that takes part of a write never splits or mixes them.
+    queue:[PLAYER_PROCESS_QUEUE]u8,
+    queued:int,
+    reset:bool, // a line did not fit: the rest wait until a focus line releases what is held
+    focused:bool, // what the last focus line said
+    pad:platform.Gamepad_State, // last controller sample queued, without edges
+    taps:[2]platform.Gamepad_Buttons, // pressed and released since then, sent with the next sample
 }
-
-// A process that ended, and its exit code.
-Player_Exit :: struct {index,code:int}
 
 // The local players of Play, as the editor keeps them between sessions.
 @(storage)
@@ -65,7 +68,6 @@ Player_Processes :: struct {
     opened:bool,
     embedded:bool,   // they draw into the viewport; otherwise each has a window
     focus:int,       // the process with the input, plus one; 0: none
-    captured:bool,   // the keyboard and the mouse go to it
     launch:Player_Launch, // the game player.start runs in a window of its own (player_launch.odin)
 }
 
@@ -73,21 +75,18 @@ Player_Processes :: struct {
 // is split into while they start and then.
 player_processes_reserve :: proc(s:^Session,first,count:int) {
     p:=s.processes
-    p.first=clamp(first,0,PLAYER_PROCESSES)
+    p.first=clamp(first,1,PLAYER_PROCESSES)
     p.count=clamp(count,0,PLAYER_PROCESSES-p.first)
 }
 
-// Opens a process of the player per command, on the tiles reserved: each
-// command is what follows the program, without what the editor adds to show
-// it. focus gives the first one the input from the start. Returns why it
-// could not; then none is left open.
-player_processes_open :: proc(s:^Session,commands:[][]string,focus:bool) -> string {
+// Each reserved tile runs the same game with its own display and input.
+player_processes_open :: proc(s:^Session,args:[]string) -> string {
     p:=s.processes
     player:=engine_program_here(s,"mirai-player")
     if !os.is_file(player) {return "The player program is missing"}
     p.embedded=s.app.device!=nil && rhi.device_shares_textures(s.app.device) && s.gui.ctx!=nil
     display,tiled:=platform.display_usable(s.app.platform)
-    for args,k in commands[:min(len(commands),p.count)] {
+    for k in 0..<p.count {
         command:=player_process_command(s,player,args,k,display,tiled)
         process,error:=subprocess.start({command=command,working_dir=s.project_root},pipes=.Merged)
         if error!=nil {
@@ -98,10 +97,6 @@ player_processes_open :: proc(s:^Session,commands:[][]string,focus:bool) -> stri
     }
     p.opened=true
     if p.count>0 && !p.embedded {platform.window_background_gamepads(s.app.platform,true)}
-    if focus && p.embedded {
-        p.focus=1
-        player_send(s,&p.processes[0],"focus 1")
-    }
     return ""
 }
 
@@ -120,7 +115,7 @@ player_process_command :: proc(s:^Session,player:string,args:[]string,k:int,disp
         p.processes[k].asked=pixels
         append(&command,"--surface",fmt.tprintf("%d,%d,%g",pixels.x,pixels.y,s.app.density))
     } else {append(&command,"--gamepad-stdin")}
-    if !p.embedded && tiled && tiles>1 {
+    if !p.embedded && tiled {
         // Several windows share the display as the screen is split.
         r:=player_tile({f32(display.x),f32(display.y),f32(display.z),f32(display.w)},tiles,p.first+k)
         append(&command,"--window",fmt.tprintf("%d,%d,%d,%d",i32(r.x),i32(r.y),i32(r.w),i32(r.h)))
@@ -129,25 +124,24 @@ player_process_command :: proc(s:^Session,player:string,args:[]string,k:int,disp
 }
 
 // What the processes printed, to the console, and those that ended since the last poll.
-player_processes_poll :: proc(s:^Session) -> (exits:[PLAYER_PROCESSES]Player_Exit,count:int) {
+player_processes_poll :: proc(s:^Session) -> (exits:[PLAYER_PROCESSES]int,count:int) {
     p:=s.processes
     if !p.opened {return}
     platform_:=s.app.platform
     for &process,i in p.processes[:p.count] {
         if process.handle.pid==0 {continue}
-        player_drain(s,&process,i)
         state,_:=subprocess.wait(&process.handle,0)
-        if !state.exited {continue}
         player_drain(s,&process,i)
+        if !state.exited {continue}
         subprocess.release(&process.handle)
         player_images_free(s,&process)
         code:=state.exit_code
         if code!=0 {log.warnf("%s ended with code %d",player_name(p,i),code)}
         if p.focus==i+1 {
-            if p.captured {platform.window_set_relative_mouse(platform_,false)}
-            p.focus,p.captured=0,false
+            platform.window_set_relative_mouse(platform_,false)
+            p.focus=0
         }
-        exits[count]={i,code}
+        exits[count]=code
         count+=1
     }
     return
@@ -174,8 +168,8 @@ player_processes_close :: proc(s:^Session) {
         process={}
     }
     if p.opened && p.count>0 && !p.embedded {platform.window_background_gamepads(s.app.platform,false)}
-    if p.captured {platform.window_set_relative_mouse(s.app.platform,false)}
-    p.focus,p.captured,p.embedded,p.opened=0,false,false,false
+    if p.focus!=0 {platform.window_set_relative_mouse(s.app.platform,false)}
+    p.focus,p.embedded,p.opened=0,false,false
     p.first,p.count=0,0
     s.app.player_tile_count=0
 }
@@ -209,25 +203,57 @@ player_pixels :: proc(s:^Session,r:ui.Rect) -> [2]i32 {
     return {max(i32(r.w*density+0.5),1),max(i32(r.h*density+0.5),1)}
 }
 
-// What a process printed, a line at a time, to the console.
-@(private)
-player_drain :: proc(s:^Session,process:^Player_Process,at:int) {
+// The output of a process, a line at a time. A line longer than the buffer
+// comes cut, as a fragment, and the rest of it is dropped.
+Process_Output :: struct {
+    line:[PLAYER_PROCESS_LINE]u8, // not ended by a newline yet
+    length:int,
+    cut:bool, // the line being read did not fit: what follows until its end is dropped
+}
+
+// Reads what a process wrote so far and gives each line to each: whole when
+// a newline ended it and it fit. Once wait saw the process exit, what is left
+// unended comes too, as a fragment. Only whole lines are messages.
+process_output_read :: proc(handle:^subprocess.Process,output:^Process_Output,user:rawptr,each:proc(user:rawptr,line:string,whole:bool)) {
     buffer:[2048]u8
     for {
-        count,open:=subprocess.read(&process.handle,.Stdout,buffer[:])
-        for b in buffer[:count] {
-            if b=='\n' || process.length==len(process.line) {
-                text:=strings.trim_right_space(string(process.line[:process.length]))
-                if strings.has_prefix(text,host.SURFACE_PREFIX) {player_surface_line(s,process,text[len(host.SURFACE_PREFIX):])}
-                else if process.length>0 {log.infof("%s: %s",player_name(s.processes,at),text)}
-                process.length=0
-                if b=='\n' {continue}
-            }
-            process.line[process.length]=b
-            process.length+=1
-        }
+        count,open:=subprocess.read(handle,.Stdout,buffer[:])
+        process_output_lines(output,buffer[:count],user,each)
         if count<len(buffer) || !open {break}
     }
+    if !handle.state.exited {return}
+    if output.length>0 && !output.cut {each(user,strings.trim_right_space(string(output.line[:output.length])),false)}
+    output.length,output.cut=0,false
+}
+
+// The lines of bytes a process wrote, after those before them.
+process_output_lines :: proc(output:^Process_Output,bytes:[]u8,user:rawptr,each:proc(user:rawptr,line:string,whole:bool)) {
+    for b in bytes {
+        switch {
+        case b=='\n':
+            if !output.cut {each(user,strings.trim_right_space(string(output.line[:output.length])),true)}
+            output.length,output.cut=0,false
+        case output.cut:
+        case output.length==len(output.line):
+            each(user,string(output.line[:]),false)
+            output.length,output.cut=0,true
+        case:
+            output.line[output.length]=b
+            output.length+=1
+        }
+    }
+}
+
+// What a process printed, to the console; its lines about its textures, to them.
+@(private)
+player_drain :: proc(s:^Session,process:^Player_Process,at:int) {
+    Drain :: struct {s:^Session,process:^Player_Process,at:int}
+    drain:=Drain{s,process,at}
+    process_output_read(&process.handle,&process.output,&drain,proc(user:rawptr,line:string,whole:bool) {
+        d:=(^Drain)(user)
+        if whole && strings.has_prefix(line,host.SURFACE_PREFIX) {player_surface_line(d.s,d.process,line[len(host.SURFACE_PREFIX):])}
+        else if line!="" {log.infof("%s: %s",player_name(d.s.processes,d.at),line)}
+    })
 }
 
 @(private)
@@ -263,7 +289,7 @@ player_surface_line :: proc(s:^Session,process:^Player_Process,line:string) {
     case "relative":
         process.relative=len(fields)>1 && fields[1]=="1"
         p:=s.processes
-        if p.captured && &p.processes[p.focus-1]==process {platform.window_set_relative_mouse(s.app.platform,process.relative)}
+        if p.focus!=0 && &p.processes[p.focus-1]==process {platform.window_set_relative_mouse(s.app.platform,process.relative)}
     }
 }
 
@@ -282,17 +308,14 @@ player_processes_images :: proc "contextless" (s:^Session) -> bool {
     return p!=nil && p.opened && p.embedded
 }
 
-// They have the whole viewport: the editor shows them instead of the scene.
-player_processes_view :: proc "contextless" (s:^Session) -> bool {return player_processes_images(s) && s.processes.first==0}
-
 // The keyboard and the mouse go to one of them.
-player_processes_captured :: proc "contextless" (s:^Session) -> bool {return player_processes_images(s) && s.processes.captured}
+player_processes_captured :: proc "contextless" (s:^Session) -> bool {return player_processes_images(s) && s.processes.focus!=0}
 
 // The keyboard and the mouse go back to the editor; the players keep playing.
 player_processes_release :: proc(s:^Session) {
     p:=s.processes
-    if p.focus!=0 {player_send(s,&p.processes[p.focus-1],"focus 0")}
-    p.focus,p.captured=0,false
+    if p.focus!=0 {player_focus(&p.processes[p.focus-1],false)}
+    p.focus=0
     platform.window_set_relative_mouse(s.app.platform,false)
 }
 
@@ -302,7 +325,7 @@ player_process_at :: proc(s:^Session,point:[2]f32) -> int {
     p:=s.processes
     region:=player_region(s)
     for k in 0..<p.count {
-        if ui.rect_contains(player_tile(region,player_tile_count(p),p.first+k),point) {return k+1}
+        if p.processes[k].handle.pid!=0 && ui.rect_contains(player_tile(region,player_tile_count(p),p.first+k),point) {return k+1}
     }
     return 0
 }
@@ -313,7 +336,7 @@ player_process_at :: proc(s:^Session,point:[2]f32) -> int {
 player_tiles_update :: proc(s:^Session) {
     p:=s.processes
     s.app.player_tile_count=0
-    if p==nil || p.count==0 || p.first==0 || run_find(s,0)==nil {return}
+    if p==nil || p.count==0 || run_find(s,0)==nil {return}
     region:=player_region(s)
     density:=s.app.density>0?s.app.density:1
     for slot in 0..<min(p.first,len(s.app.player_tiles)) {
@@ -339,14 +362,12 @@ player_processes_view_build :: proc(s:^Session) {
         if process.shown>0 && s.app.renderer!=nil {
             if image:=gpu.ui_image(s.app.renderer,process.images[process.shown-1]);image!=0 {quad=ui.quad_whole(.Image,image&~gpu.UI_MATERIAL_IMAGE_BIT)}
         }
-        focused:=p.focus==k+1 && p.captured
+        focused:=p.focus==k+1
         if ui.box(ctx,{width=ui.fixed(r.w),height=ui.fixed(r.h),float={to=.Surface,offset={r.x,r.y}},image=quad,fill=quad=={}?ui.tone(ctx,"panel"):ui.WHITE,
             stroke=focused?ui.tone(ctx,"accent"):ui.tone(ctx,"border"),stroke_width=focused?2:1,padding={10,10,10,10},align_x=.End,align_y=.End}) {
-            label:=tiles>1?fmt.tprintf("P%d",p.first+k+1):""
-            if process.shown==0 {label=tiles>1?fmt.tprintf("P%d  Connecting...",p.first+k+1):"Connecting..."}
-            if label!="" {
-                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(20),padding={6,0,6,0},align_y=.Center,fill=ui.color_alpha(ui.tone(ctx,"popup"),220),radius=4}) {ui.label(ctx,label,ui.metric(ctx,"font_small"),focused?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted"))}
-            }
+            status:=process.handle.pid==0?"  Disconnected":process.shown==0?"  Connecting...":""
+            label:=fmt.tprintf("P%d%s",p.first+k+1,status)
+            if ui.box(ctx,{width=ui.FIT,height=ui.fixed(20),padding={6,0,6,0},align_y=.Center,fill=ui.color_alpha(ui.tone(ctx,"popup"),220),radius=4}) {ui.label(ctx,label,ui.metric(ctx,"font_small"),focused?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted"))}
         }
     }
 }
@@ -367,35 +388,24 @@ player_processes_input :: proc(s:^Session) {
     tiles:=player_tile_count(p)
     for k in 0..<p.count {
         process:=&p.processes[k]
-        if process.reset {
-            // Terminate a partial line, release held keys and restore the current focus.
-            process.reset=false
-            player_send(s,process,p.captured && p.focus==k+1?"\nfocus 0\nfocus 1":"\nfocus 0")
-        }
+        player_flush(process)
         pixels:=player_pixels(s,player_tile(region,tiles,p.first+k))
-        if process.handle.pid!=0 && pixels!=process.asked {
+        if process.handle.pid!=0 && pixels!=process.asked && player_send(process,fmt.tprintf("size %d %d",pixels.x,pixels.y)) {
             process.asked=pixels
-            player_send(s,process,fmt.tprintf("size %d %d",pixels.x,pixels.y))
         }
     }
-    if !p.captured {
+    if p.focus==0 {
         free:=g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0
         if !(free && .Left in frame.mouse_pressed && frame.mouse_inside) {return}
         point:=frame.mouse_position
         if ui.rect_contains(g.rects.bar,point) {return}
         k:=player_process_at(s,point)
-        if k==0 {
-            // The Play of this editor takes it back: the processes stop hearing.
-            if p.focus!=0 {player_send(s,&p.processes[p.focus-1],"focus 0")}
-            p.focus=0
-            return
-        }
+        if k==0 {return}
         play_release_input(s)
         app.game_input_blocked=true
-        if p.focus!=0 && p.focus!=k {player_send(s,&p.processes[p.focus-1],"focus 0")}
-        p.focus,p.captured=k,true
+        p.focus=k
         focused:=&p.processes[k-1]
-        player_send(s,focused,"focus 1")
+        player_focus(focused,true)
         platform.window_set_relative_mouse(platform_,focused.relative)
         // The click that gives the input does not reach the game, nor the editor.
         app.ui_input.pressed,app.ui_input.down={},{}
@@ -415,37 +425,79 @@ player_processes_input :: proc(s:^Session) {
         switch e in event {
         case platform.Key_Event:
             if e.key==.F1 || e.key==.F5 || e.key==.Escape {continue}
-            player_send(s,process,fmt.tprintf("key %d %d %d",int(e.key),e.down?1:0,e.repeat?1:0))
+            player_send(process,fmt.tprintf("key %d %d %d",int(e.key),e.down?1:0,e.repeat?1:0))
         case platform.Text_Event:
-            player_send(s,process,fmt.tprintf("text %d",int(e.codepoint)))
+            player_send(process,fmt.tprintf("text %d",int(e.codepoint)))
         case platform.Mouse_Button_Event:
-            player_send(s,process,fmt.tprintf("button %d %d %d %g %g",int(e.button),e.down?1:0,e.clicks,e.position.x-tile.x,e.position.y-tile.y))
+            player_send(process,fmt.tprintf("button %d %d %d %g %g",int(e.button),e.down?1:0,e.clicks,e.position.x-tile.x,e.position.y-tile.y))
         case platform.Mouse_Motion_Event:
-            player_send(s,process,fmt.tprintf("motion %g %g %g %g",e.position.x-tile.x,e.position.y-tile.y,e.delta.x,e.delta.y))
+            player_send(process,fmt.tprintf("motion %g %g %g %g",e.position.x-tile.x,e.position.y-tile.y,e.delta.x,e.delta.y))
         case platform.Mouse_Wheel_Event:
-            player_send(s,process,fmt.tprintf("wheel %g %g",e.delta.x,e.delta.y))
+            player_send(process,fmt.tprintf("wheel %g %g",e.delta.x,e.delta.y))
         case platform.Gamepad_Device_Event,platform.Gamepad_Button_Event,platform.Gamepad_Axis_Event,platform.Window_Event,platform.Drop_Event,platform.Pen_Event:
         }
     }
     app.ui_input={size=app.ui_input.size,scale=app.ui_input.scale,safe=app.ui_input.safe,dt=app.ui_input.dt,pointer=app.ui_input.pointer,pointer_absent=true,view=app.ui_input.view}
 }
 
+// The controller of a process, each frame in either layout: a sample when it
+// changed, once what was queued before is gone, so samples never pile up. A
+// tap between samples rides on the next one.
 @(private)
 player_gamepad_send :: proc(process:^Player_Process,pad:platform.Gamepad_State) {
-    if process.pad==pad && pad.pressed=={} && pad.released=={} {return}
+    player_flush(process)
+    process.taps+={pad.pressed,pad.released}
+    held:=pad
+    held.pressed,held.released={},{}
+    if !pad.connected {process.taps={}}
+    if process.queued>0 || process.reset || process.pad==held && process.taps=={} {return}
+    sample:=held
+    sample.pressed,sample.released=process.taps[0],process.taps[1]
     buffer:[256]u8
-    line:=host.player_gamepad_line(buffer[:],pad)
-    if subprocess.write(&process.handle,transmute([]u8)line)==len(line) {
-        process.pad=pad
-        process.pad.pressed,process.pad.released={},{}
+    if player_queue(process,host.player_gamepad_line(buffer[:],sample)) {
+        process.pad,process.taps=held,{}
+        player_flush(process)
     }
 }
 
+// Whether the line was queued; while one did not fit, none is.
 @(private)
-player_send :: proc(s:^Session,process:^Player_Process,line:string) {
+player_send :: proc(process:^Player_Process,line:string) -> bool {
+    if process.handle.pid==0 {return false}
+    if process.reset {player_flush(process)}
+    queued:=!process.reset && player_queue(process,line,"\n")
+    process.reset=!queued
+    player_flush(process)
+    return queued
+}
+
+// Gives a process the keyboard and the mouse or takes them back.
+@(private)
+player_focus :: proc(process:^Player_Process,focused:bool) {
+    process.focused=focused
+    _=player_send(process,focused?"focus 1":"focus 0")
+}
+
+// Queues whole lines, all of parts or nothing.
+@(private)
+player_queue :: proc(process:^Player_Process,parts:..string) -> bool {
+    size:=0
+    for part in parts {size+=len(part)}
+    if size>len(process.queue)-process.queued {return false}
+    for part in parts {process.queued+=copy(process.queue[process.queued:],part)}
+    return true
+}
+
+// What the pipe takes now of the queue, without waiting. After a line that
+// did not fit, focus 0 releases every key and button the lost lines could
+// have held, and focus 1 gives back the focus it had.
+@(private)
+player_flush :: proc(process:^Player_Process) {
     if process.handle.pid==0 {return}
-    bytes:=transmute([]u8)fmt.tprintf("%s\n",line)
-    if subprocess.write(&process.handle,bytes)!=len(bytes) {process.reset=true}
+    if process.reset && player_queue(process,process.focused?"focus 0\nfocus 1\n":"focus 0\n") {process.reset=false}
+    if process.queued==0 {return}
+    sent:=subprocess.write(&process.handle,process.queue[:process.queued])
+    if sent>0 {process.queued=copy(process.queue[:],process.queue[sent:process.queued])}
 }
 
 // A copy of the scene a game of players of other processes runs, in the

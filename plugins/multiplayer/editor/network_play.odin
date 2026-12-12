@@ -54,9 +54,19 @@ Net_Play_Party :: struct {
     ping:int `mirai:"min=0,max=1000"`, // milliseconds of round trip the clients simulate
 }
 
+// What one game on the network plays with: the menu (Net_Play_Party and the
+// local players of Play) with what play.start asked over it, for that game only.
+Net_Play_Setup :: struct {
+    server:Net_Play_Server,
+    players:int, // that share the screen of this editor; a dedicated server: its first client alone
+    online:int,  // a process each
+    ping:int,    // ms
+}
+
 @(storage)
 Net_Play :: struct {
-    party:Net_Play_Party,
+    party:Net_Play_Party, // the menu: only a choice in it writes it
+    setup:Net_Play_Setup, // of the game served, while its phase is not Idle
     phase:Net_Play_Phase,
     role:Net_Play_Role,
     server:Dedicated_Server,
@@ -119,16 +129,44 @@ net_play_serving :: proc(n:^Net_Play) -> bool {return n!=nil && n.phase!=.Idle &
 @(private)
 local_players :: proc(s:^editor.Session) -> int {return s.play_players!=nil?s.play_players.players:editor.PLAY_PLAYERS_DEFAULT.players}
 
-// Explicit API counts select the listen server. The menu can network one player too.
 @(private)
-net_play_start :: proc(s:^editor.Session,online,ping:int) -> (taken:bool,error:string) {
+net_play_start :: proc(s:^editor.Session,players,online,ping:int) -> (taken:bool,error:string) {
     n:=net_play_of(s)
     if n==nil {return}
     if n.phase!=.Idle {return true,"A network game is running; stop it first"}
-    if online>=0 {n.party.online,n.party.server=online,online>0?.Listen:.None}
-    if ping>=0 {n.party.ping=ping}
-    if n.party.server==.None && !editor.collab_hosting(s) {return}
+    setup,refused:=net_play_setup(n.party,local_players(s),players,online,ping,editor.collab_hosting(s))
+    if setup.server==.None {return}
+    if refused!="" {return true,refused}
+    n.setup=setup
     return true,serve(s,n)
+}
+
+// Listen counts local seats and extra clients separately. Dedicated has
+// one seat per client, so an explicit player count replaces the total.
+@(private)
+net_play_setup :: proc(party:Net_Play_Party,menu_players,players,online,ping:int,hosting:bool) -> (setup:Net_Play_Setup,refused:string) {
+    setup={server=party.server,players=players>0?players:menu_players,online=party.online,ping=ping>=0?ping:party.ping}
+    if online>=0 {setup.server,setup.online=online>0?.Listen:.None,online}
+    switch setup.server {
+    case .None:
+        setup.online=0
+        if hosting {setup.server=.Listen}
+    case .Listen:
+    case .Dedicated:
+        setup.online=players>0?players-1:menu_players+party.online-1
+        setup.players=1
+    }
+    if setup.server==.None {return}
+    total:=setup.players+setup.online
+    switch {
+    case setup.players<1 || setup.online<0:
+        refused=fmt.tprintf("A network game needs a player; the Play menu has %d local and %d online",menu_players,party.online)
+    case total>editor.PLAYER_PROCESSES:
+        refused=fmt.tprintf("A network game has %d players at most; asked: %d local and %d online",editor.PLAYER_PROCESSES,setup.players,setup.online)
+    case setup.ping<0 || setup.ping>1000:
+        refused=fmt.tprintf("The ping of a network game is 0 to 1000 ms, not %d",setup.ping)
+    }
+    return
 }
 
 // Starts Play serving the game on the network, with its online players. Returns why it could not.
@@ -137,7 +175,7 @@ serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
     switch {
     case s.mode!=.Edit:               return "A network game starts from Edit"
     case !s.has_project:              return "A network game needs a project"
-    case s.build.phase==.Running:     return "A build is running; wait for it"
+    case s.build.phase==.Running || s.build.reload: return "A build is running; wait for it"
     }
     editor.tools_release(s)
     history.edits_commit(s.edits,editor.edited_world(s),s.selection)
@@ -149,24 +187,23 @@ serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
     port,refused:=net_play_port(s)
     if port==0 {return refused}
     when !crypto.HAS_RAND_BYTES {return "The game could not start: this system gives no secure random bytes to seal the network with"}
-    players:=net_play_players(s,n)
-    n.party.ping=clamp(n.party.ping,0,1000)
+    game:=n.setup
     n.role,n.port,n.serial=.Server,port,u32(platform.clock_ns()>>10)|1
     n.reason={}
-    n.phase=n.party.server==.Dedicated || n.party.online>0?.Waiting:.Running
-    editor.player_processes_reserve(s,players,n.party.online)
-    if n.party.server==.Dedicated {
+    n.phase=game.server==.Dedicated || game.online>0?.Waiting:.Running
+    editor.player_processes_reserve(s,game.players,game.online)
+    if game.server==.Dedicated {
         if error:=dedicated_start(s,n);error!="" {
             net_play_end(s,n,"")
             return error
         }
-    } else if !editor.play_start(s) {
+    } else if !editor.play_start(s,players=game.players) {
         net_play_end(s,n,"")
         return "The game could not start"
     }
     // Guests of the session reach the server through the router, as the session.
     if editor.collab_hosting(s) {n.mapping_on=wire.mapping_start(&n.mapping,u16(n.port))}
-    log.infof("network game: %s server on port %d with %d players",n.party.server==.Dedicated?"dedicated":"listen",n.port,players+n.party.online)
+    log.infof("network game: %s server on port %d with %d players",game.server==.Dedicated?"dedicated":"listen",n.port,game.players+game.online)
     return ""
 }
 
@@ -260,7 +297,7 @@ net_play_scene_arrived :: proc(s:^editor.Session,game:u32,snapshot:^asset.Asset)
         net_play_end(s,n,"The host ended its game")
         return
     }
-    if snapshot==nil || s.mode!=.Edit || s.build.phase==.Running || !editor.play_start(s,players=1,snapshot=snapshot) {
+    if snapshot==nil || s.mode!=.Edit || s.build.phase==.Running || s.build.reload || !editor.play_start(s,players=1,snapshot=snapshot) {
         net_play_end(s,n,"The host's Play scene could not be opened")
         return
     }
@@ -285,7 +322,7 @@ net_play_begin :: proc(s:^editor.Session,r:^editor.Run) -> bool {
     n:=net_play_of(s)
     if n==nil || n.phase==.Idle {return true}
     if n.role==.Client {return client_open(s,r,base.text_get(n.connect[:]),0)}
-    if n.server.handle.pid!=0 {return client_open(s,r,net_play_loopback(n),n.party.ping,new_player=true)}
+    if n.server.handle.pid!=0 {return client_open(s,r,net_play_loopback(n),n.setup.ping,new_player=true)}
     n.invite=serve_invited(s,r,n.port)
     return n.invite!={}
 }
@@ -331,16 +368,10 @@ net_play_poll :: proc(s:^editor.Session) {
         session:=host.app_world_storage(s.app,r.world,multiplayer.Net_Session)
         if session!=nil && session.status==.Connected {launch(s,n)}
     case .Running:
+        // The game goes on without a player of another process; it ends with its server or P1.
         exits,count:=editor.player_processes_poll(s)
-        for exit in exits[:count] {
-            if n.server.handle.pid!=0 {
-                net_play_stop(s)
-                if exit.code!=0 {
-                    net_play_reason(s,n,fmt.tprintf("Player %d exited with code %d",exit.index+2,exit.code))
-                }
-                return
-            }
-            if exit.code==multiplayer.PLAYER_NET {editor.notify(s,"An online player could not join the server")}
+        for code in exits[:count] {
+            if code==multiplayer.PLAYER_NET {editor.notify(s,"An online player could not join the server")}
         }
     }
 }
@@ -354,17 +385,10 @@ net_play_loopback :: proc(n:^Net_Play) -> string {
 @(private)
 launch :: proc(s:^editor.Session,n:^Net_Play) {
     file:=editor.play_copy_file(s,editor.PLAY_SCENE)
-    commands:=make([][]string,s.processes.count,context.temp_allocator)
-    connect:=net_play_loopback(n)
-    for &command in commands {
-        args:=make([dynamic]string,context.temp_allocator)
-        append(&args,"--project",s.project_root,"--scene",file,"--connect",connect)
-        // Each way of a datagram is delayed: the ping is twice the latency.
-        if n.party.ping>0 {append(&args,"--latency",fmt.tprintf("%.1f",f64(n.party.ping)/2))}
-        append(&args,"--players","1","--new-player")
-        command=args[:]
-    }
-    if error:=editor.player_processes_open(s,commands,false);error!="" {
+    args:=make([dynamic]string,context.temp_allocator)
+    append(&args,"--project",s.project_root,"--scene",file,"--connect",net_play_loopback(n),"--players","1","--new-player")
+    if n.setup.ping>0 {append(&args,"--latency",fmt.tprintf("%.1f",f64(n.setup.ping)/2))}
+    if error:=editor.player_processes_open(s,args[:]);error!="" {
         editor.play_stop(s,true)
         net_play_reason(s,n,error)
         return
@@ -375,10 +399,7 @@ launch :: proc(s:^editor.Session,n:^Net_Play) {
 @(private)
 net_play_end :: proc(s:^editor.Session,n:^Net_Play,reason:string) {
     if n.role==.Server {editor.player_processes_close(s)}
-    if n.server.handle.pid!=0 {
-        dedicated_close(&n.server)
-        s.play_asked={}
-    }
+    dedicated_close(&n.server)
     if n.mapping_on {wire.mapping_close(&n.mapping)}
     n.mapping_on=false
     n.phase,n.connect,n.serial,n.port=.Idle,{},0,0
@@ -407,38 +428,24 @@ net_play_label :: proc(s:^editor.Session) -> string {
     case .Running:
         if n.role==.Client {return "Playing on the network"}
         if n.server.handle.pid!=0 {return "Playing on dedicated server"}
-        if n.party.online==0 {return "Serving the session"}
-        return fmt.tprintf("Serving %d online %s",n.party.online,n.party.online==1?"player":"players")
+        if n.setup.online==0 {return "Serving the session"}
+        return fmt.tprintf("Serving %d online %s",n.setup.online,n.setup.online==1?"player":"players")
     }
     return ""
 }
 
-// One client per tile on a dedicated server, including the first in Play.
-@(private)
-net_play_players :: proc(s:^editor.Session,n:^Net_Play) -> int {
-    players:=clamp(local_players(s),1,editor.PLAYER_PROCESSES)
-    n.party.online=n.party.server==.None?0:clamp(n.party.online,0,editor.PLAYER_PROCESSES-players)
-    if n.party.server==.Dedicated {
-        n.party.online+=players-1
-        players=1
-    }
-    if s.play_players!=nil {s.play_players.players=players}
-    return players
-}
-
 // The players of Play and how they share it: the screen of this editor, or
 // the network, where this editor has one and each other is a process that
-// joins its game with the ping it simulates.
+// joins its game with the ping it simulates. Only a choice writes them.
 @(private)
 net_play_menu :: proc(s:^editor.Session) {
     n:=net_play_of(s)
     ctx:=s.gui.ctx
     if n==nil || ctx==nil || s.play_players==nil {return}
-    players:=net_play_players(s,n)
-    total:=players+n.party.online
     network:=n.party.server!=.None
+    total:=local_players(s)+(network?n.party.online:0)
     labels:=[editor.PLAYER_PROCESSES]string{"1","2","3","4"}
-    if chosen:=editor.menu_choices(s,ui.id(ctx,"multiplayer.run_players"),"Players",labels[:],total-1);chosen>=0 {
+    if chosen:=editor.menu_choices(s,ui.id(ctx,"multiplayer.run_players"),"Players",labels[:],clamp(total,1,len(labels))-1);chosen>=0 {
         if network {s.play_players.players,n.party.online=1,chosen} else {s.play_players.players=chosen+1}
     }
     shares:=[2]string{"Split screen","Network"}
@@ -460,7 +467,7 @@ net_play_menu :: proc(s:^editor.Session) {
         ui.label(ctx,"Ping ms",ui.metric(ctx,"font_small"),network?ui.tone(ctx,"text"):ui.tone(ctx,"text_faint"),0)
         if ui.number_field(ctx,ui.id(ctx,"multiplayer.run_ping"),&ping,{width=ui.fixed(98),min=0,max=1000,has_min=true,has_max=true,decimals=0,speed=1,disabled=!network}).changed {n.party.ping=int(ping)}
     }
-    editor.play_devices_menu(s,local_players(s)+n.party.online)
+    editor.play_devices_menu(s,total)
 }
 
 // A guest: join the game the host offers, or leave the one it plays.

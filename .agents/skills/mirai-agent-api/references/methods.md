@@ -413,9 +413,12 @@ Play and Simulate run in-process on world copies
   `data.diagnostics`) and clones the world. Re-calling returns the same run unless the document
   changed. `from` (`Camera`/`Point`) fails in a turn or `simulate`. `online` needs `multiplayer`.
   Outside a turn, `online:-1` uses the Play menu's server and player choices. With Dedicated,
-  `play.network.status` reports `dedicated:true` and `Waiting` until the server invites clients.
+  explicit `players` overrides the total client count. Overrides last for this game only.
+  While joined to a host's game, leave it with `play.stop` before starting a local game.
+  For Dedicated, `play.network.status` reports `dedicated:true` and `Waiting` until the invitation.
   Then `run.role` is `Client` and `processes` counts only the extra visible players. Explicit
-  positive `online` starts a listen server.
+  positive `online` starts a listen server. While idle, `play.network.status` reports the
+  menu's local and online player counts.
 - `play.status`: also when nothing plays, `cursor` is what the pointer of the window shows, which
   no capture has: `shape` (`Hidden` while hidden), `image` (the `.tex` it shows; zero: the
   system's) and `relative`.

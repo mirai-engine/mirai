@@ -175,7 +175,8 @@ if idx, ok := host.launch_flag(&app.launch, "--port"); ok {
 process (editor), reads input from stdin, mutes audio when unfocused, and exits on stdin EOF.
 An attached window with `--gamepad-stdin` takes only its controller from that pipe. Both report
 `mirai-input` when ready and inject the editor's controller samples into local slot 0, including
-UI. Ordinary windowed players read controllers from SDL.
+UI. A full 64 KiB input buffer pauses the pipe reader until the next frame drains commands.
+Ordinary windowed players read controllers from SDL.
 
 ### Exit and window
 

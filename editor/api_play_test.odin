@@ -1441,6 +1441,36 @@ play_start_restarts_on_a_changed_document_and_without_a_game_calls_say_so :: pro
     }
 }
 
+// The players play.start asks for are of that game: however often it is
+// called, the Play menu keeps its own. A guest plays the game of its host,
+// which play.start neither takes for a game of the document nor restarts.
+@(test)
+play_start_keeps_the_play_menu_and_the_game_of_a_guest :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    menu:=Play_Players{players=1,devices={1=.Gamepad_2}}
+    f.s.play_players=&menu
+    for params in ([]string{`{"players":2}`,`{"players":2}`,`{"players":3,"online":0,"ping_ms":90}`}) {
+        error,_:=probe_call(f,"play.stop",`{}`)
+        testing.expect_value(t,error.code,0)
+        for _ in 0..<2 {
+            error,_=probe_call(f,"play.start",params)
+            testing.expect_value(t,error.code,0)
+        }
+        testing.expect(t,run_find(&f.s,0)!=nil && menu==Play_Players{players=1,devices={1=.Gamepad_2}},params)
+    }
+    f.s.providers={library=f.s.library_generation+1,plays=true,play={joined=proc(s:^Session) -> bool {return true}}}
+    guest:=run_find(&f.s,0).world
+    error,_:=probe_call(f,"scene.write",`{"root":"Hero","entities":[{"name":"Renamed"}]}`)
+    testing.expect_value(t,error.code,0)
+    for params in ([]string{`{}`,`{"players":2}`}) {
+        error,_=probe_call(f,"play.start",params)
+        testing.expect(t,error.code!=0 && strings.contains(error.message,"guest"),error.message)
+        testing.expect(t,run_find(&f.s,0).world==guest && f.s.mode==.Play,"the game of the host goes on")
+    }
+}
+
 // A game copies the world: what the API edits is the document, whatever the view shows.
 @(test)
 the_api_edits_the_document_while_a_game_plays :: proc(t:^testing.T) {

@@ -589,7 +589,7 @@ advance :: proc(s:^Session) -> bool {
     if api_idle(s) {return !s.quit}
     // Behind other windows, out of Play and without an agent driving it, the editor runs slow:
     // the transfers of its session go on in their own thread (collab_project.odin).
-    background:=u32(0) if playing(s) || s.processes!=nil && s.processes.opened || api_active(s) else EDITOR_BACKGROUND_FPS
+    background:=u32(0) if playing(s) || api_active(s) else EDITOR_BACKGROUND_FPS
     if app.platform.background!=background {platform.set_background(app.platform,background)}
     if !host.app_frame_begin(app) {
         app.quit=false
@@ -616,7 +616,7 @@ advance :: proc(s:^Session) -> bool {
     if s.play_input_released && !player_processes_captured(s) {platform.window_set_relative_mouse(app.platform,false)}
     // A document in front of the scene covers it: it is not drawn, nor given
     // to the renderer. The launcher has no scene.
-    app.ui_only=player_processes_view(s) || scene_covered(s) || s.projects.launcher
+    app.ui_only=scene_covered(s) || s.projects.launcher
     shown:=shown_world(s).data
     host.app_editor_frame(app,shown,s.editor_world,shown!=s.edit_world)
     if simulating(s) {host.app_views_set(app,nil,nil,0)}
@@ -1032,7 +1032,7 @@ play_review :: proc(s:^Session) -> bool {
 }
 
 // Every local or online run has its own World. Only the primary run commits
-// edits. A guest instead starts from the host's frozen Play scene.
+// edits. Guests and the first dedicated client load the frozen Play scene.
 run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil) -> ^Run {
     if run_player(s,owner,player)!=nil || snapshot!=nil && s.app.assets==nil {return nil}
     r:^Run

@@ -71,10 +71,9 @@ player_launch_poll :: proc(s:^Session) {
         return
     }
     if l.process.handle.pid==0 {return}
-    player_launch_drain(s)
     state,_:=subprocess.wait(&l.process.handle,0)
-    if !state.exited {return}
     player_launch_drain(s)
+    if !state.exited {return}
     subprocess.release(&l.process.handle)
     code:=state.exit_code
     l.ended,l.exit_code=true,code
@@ -132,20 +131,9 @@ player_launch_open :: proc(s:^Session) -> string {
 @(private)
 player_launch_drain :: proc(s:^Session) {
     process:=&s.processes.launch.process
-    buffer:[2048]u8
-    for {
-        count,open:=subprocess.read(&process.handle,.Stdout,buffer[:])
-        for b in buffer[:count] {
-            if b=='\n' || process.length==len(process.line) {
-                if process.length>0 {log.infof("game: %s",strings.trim_right_space(string(process.line[:process.length])))}
-                process.length=0
-                if b=='\n' {continue}
-            }
-            process.line[process.length]=b
-            process.length+=1
-        }
-        if count<len(buffer) || !open {break}
-    }
+    process_output_read(&process.handle,&process.output,nil,proc(user:rawptr,line:string,whole:bool) {
+        if line!="" {log.infof("game: %s",line)}
+    })
 }
 
 // ---------------------------------------------------------------- API

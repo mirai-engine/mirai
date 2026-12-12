@@ -1,6 +1,10 @@
 package host
 
+import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
+import "core:time"
 import "mirai:platform"
 import "mirai:ui"
 
@@ -94,4 +98,58 @@ a_player_takes_one_controller_from_its_editor_with_or_without_a_surface :: proc(
         step(t,&a,&app,s)
         testing.expect(t,f.gamepads[0].released=={})
     }
+}
+
+// More input than pending holds arrives before the first frame reads any: the
+// reader waits for room instead of ending the player, every key and the tap
+// arrive in order, and a line longer than any command is dropped alone.
+@(test)
+an_attached_player_waits_for_room_instead_of_losing_input :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=App{platform=p}
+    surface:Player_Surface
+    a:=new(Player_Attached,context.temp_allocator)
+    a.input=true
+    KEYS :: 4000 // lines before and after the long one
+    Feed :: struct {a:^Player_Attached,stream:[]u8,done:bool}
+    stream:=strings.builder_make(context.temp_allocator)
+    for i in 0..<KEYS {strings.write_string(&stream,i%2==0?"key 0 1 0\n":"key 0 0 0\n")}
+    for _ in 0..<70000 {strings.write_byte(&stream,'x')}
+    strings.write_byte(&stream,'\n')
+    buffer:[256]u8
+    strings.write_string(&stream,player_gamepad_line(buffer[:],{connected=true,pressed={.South},released={.South}}))
+    for i in 0..<KEYS {strings.write_string(&stream,i%2==0?"key 0 1 0\n":"key 0 0 0\n")}
+    feed:=Feed{a=a,stream=stream.buf[:]}
+    testing.expect(t,len(feed.stream)>2*len(a.pending))
+    reader:=thread.create_and_start_with_poly_data(&feed,proc(f:^Feed) {
+        for at:=0;at<len(f.stream);at+=4096 {attached_take(f.a,f.stream[at:min(at+4096,len(f.stream))])}
+        sync.atomic_store(&f.done,true)
+    })
+    defer thread.destroy(reader)
+    keys,downs:=0,0
+    tapped:=false
+    for _ in 0..<100000 {
+        testing.expect(t,attached_frame(a,&app,&surface))
+        platform.frame_begin(p)
+        for event in platform.input_events(p) {
+            if e,ok:=event.(platform.Key_Event);ok {
+                testing.expect(t,e.key==.A && e.down==(keys%2==0))
+                keys+=1
+                if e.down {downs+=1}
+            }
+        }
+        if .South in platform.input_frame(p).gamepads[0].pressed {tapped=true}
+        sync.mutex_lock(&a.lock)
+        empty:=a.count==0
+        sync.mutex_unlock(&a.lock)
+        if sync.atomic_load(&feed.done) && empty {break}
+        time.sleep(10*time.Microsecond)
+    }
+    thread.join(reader)
+    testing.expect_value(t,keys,2*KEYS)
+    testing.expect_value(t,downs,KEYS)
+    testing.expect(t,tapped,"the tap after the long line arrived")
+    testing.expect(t,!a.closed && !a.skipping)
 }

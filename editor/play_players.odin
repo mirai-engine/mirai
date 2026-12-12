@@ -98,8 +98,11 @@ play_devices_menu :: proc(s:^Session,count:int) {
 play_gamepads :: proc(s:^Session) -> (local:host.Gamepad_Sources) {
     players:=s.play_players!=nil?s.play_players^:PLAY_PLAYERS_DEFAULT
     p:=s.processes
-    count:=s.mode==.Play && collab_in_game(s)?1:players.players
-    if p!=nil && p.count>0 {count=player_tile_count(p)}
+    // The seats the game of the user was made with (a guest has one); the menu's before it.
+    count:=players.players
+    if p!=nil && p.count>0 {count=player_tile_count(p)} else if r:=run_find(s,0);r!=nil {
+        if seats:=core.world_storage_read_of(core.world_read(run_ref(s,r)),input.Run_Players);seats.ptr!=nil {count=seats.count}
+    }
     local=play_gamepad_sources(players.devices,count)
     if p!=nil && p.count>0 {
         for &process,i in p.processes[:p.count] {

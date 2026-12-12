@@ -219,6 +219,8 @@ online players. The host freezes the starting scene in `.mirai/play/play.scene`.
    cancelled join cannot start Play.
 4. The client connects to the session address with the game's port or the port mapped by the
    router. Stop, disconnect, failure or the end of the host's game returns the guest to Edit.
+   While joined, a local `play.start` cannot replace or reuse the guest's game. A turn may
+   still start its own run.
 
 ## Where each one plays
 

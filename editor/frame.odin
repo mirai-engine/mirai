@@ -56,7 +56,7 @@ editor_begin :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Sele
     app.scene_shift={f32(view_x0-x0)/f32(x1-x0),0}
     viewport_update(v,{left,bars},{max(ctx.size.x-left-right,1),max(ctx.size.y-bars,1)},ctx.size,frame,input.modifiers)
     // After frame_begin: a press that closed a popup out here reaches the scene.
-    v.hovered=frame.mouse_inside && !ctx.over && ctx.active==0 && ctx.popup.count==0 && !modal && s.mode!=.Play && !camera_previewing(s) && !player_processes_view(s) && g.drag.kind==.None && !scene_covered(s)
+    v.hovered=frame.mouse_inside && !ctx.over && ctx.active==0 && ctx.popup.count==0 && !modal && s.mode!=.Play && !camera_previewing(s) && g.drag.kind==.None && !scene_covered(s)
     drag_update(g,frame)
     events_input(s,frame)
     if !(v.hovered && .Right in frame.mouse_pressed) {editor_shortcuts(s,g,v,frame.keys_pressed,input.modifiers,popups,modal)}
@@ -105,7 +105,7 @@ escape_run :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Select
     case g.placement.active:  g.placement={}
     case panel_shown(s.panels)!=nil: panel_show(s,s.panels,-1,false)
     case v.plugin_tool!=0 && !scene_covered(s) && len(selection.entities)==0: tool_leave(s)
-    case s.mode!=.Edit || player_processes_view(s): command_run(s,"stop")
+    case s.mode!=.Edit || play_plugin_active(s): command_run(s,"stop")
     case:                     command_run(s,"deselect")
     }
 }

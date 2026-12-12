@@ -182,9 +182,10 @@ Replicas in `scene.Scene_Reference` sections replicate only to clients that load
 
 - **Play menu:** Network selects Listen (Play serves) or Dedicated. The latter starts a separate
   `mirai-player --attached --dedicated --server <port> --invite lan` with no tile or local seat.
-  The editor validates its invitation from stdout before starting Play as client 1 and opening
-  the other clients. The editor maps the port only for a shared session. Stop, a failed launch,
-  a missing invitation after 30 seconds or server exit ends the group.
+  The editor validates the invitation from stdout before starting client 1 on the server's
+  frozen scene. Edits made during startup stay in the document for the next game. The editor
+  maps the port only for a shared session. Stop, a failed launch, a missing invitation after
+  30 seconds or server exit ends the group. Losing an extra client leaves the game running.
 - **Online players** (`play.start` with `online`, `ping_ms`) or shared hosting write
   `.mirai/play/play.scene`, open a server on the first free port from `Net_Settings.port` with an
   invite key, and launch `mirai-player` per online client over `127.0.0.1` (`--latency` = ping/2)

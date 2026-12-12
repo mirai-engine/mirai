@@ -275,8 +275,8 @@ Api_Play_Result :: struct {
 
 
 Api_Play_Start_Params :: struct {
-    players:int `mirai:"optional,min=0,max=4,label=Local players sharing the screen; 0: the last chosen (a turn: the scene)"`,
-    online:int `mirai:"optional,min=-1,max=3,label=Players on the network besides them; the run serves the game. A turn gets a run per online player (player 1 and on) that is a client of its run. -1 outside a turn: those the Play menu of the editor has"`,
+    players:int `mirai:"optional,min=0,max=4,label=Local players sharing the screen; 0: those of the Play menu (a turn: the scene). For this game only: the menu keeps its own. With online -1 and a Dedicated server in the menu, all the players of the game, each a client"`,
+    online:int `mirai:"optional,min=-1,max=3,label=Players on the network besides them; the run serves the game (a Listen server), 0: none. A turn gets a run per online player (player 1 and on) that is a client of its run. -1 outside a turn: the server and online players of the Play menu"`,
     ping_ms:int `mirai:"optional,min=-1,max=1000,label=Round trip the online players simulate; -1: that of the Play menu"`,
     simulate:bool `mirai:"optional,label=Simulate the scene instead: the editor camera and no player input; outside a turn and without players or online"`,
     from:Api_Play_From `mirai:"optional,label=Where player 1 gets its first body outside a turn: Scene (the default) at a Spawn_Point or without one at the editor camera; Camera and Point there before any Spawn_Point, standing on what is under it"`,
@@ -1211,6 +1211,11 @@ api_play_result_fill :: proc(s:^Session,result:^Api_Play_Result,r:^Run) {
 @(private)
 api_play_start :: proc(s:^Session,call:^api.Call) {
     owner:=ai_task_of_call(s,call)
+    // The game of a guest is the host's: neither a game of this document nor one to restart.
+    if owner==0 && collab_in_game(s) {
+        api.call_fail(call,api.SERVER_ERROR,"This editor plays the game of the host as a guest: leave it with play.stop first")
+        return
+    }
     running:=run_find(s,owner)
     if running!=nil && running.document==history.edits_scene_state(s.edits) {
         api_play_result(s,call,running)
@@ -1332,15 +1337,15 @@ api_build_first_error :: proc(s:^Session) -> string {
 }
 
 // Starts the run of an owner with its local and online players: "" or what
-// kept it from starting.
+// kept it from starting. players 0, online and ping_ms -1 are those of the
+// Play menu, which the others leave as it is.
 play_begin :: proc(s:^Session,owner,players,online,ping_ms:int) -> string {
     plugin:=providers(s)
     if online>0 && (!plugin.plays || plugin.play.start==nil || plugin.play.turn==nil) {
         return "Online players need a plugin that plays games on the network: add multiplayer to the plugins of project.mirai"
     }
     if owner==0 {
-        if players>0 && s.play_players!=nil {s.play_players.players=players}
-        taken,error:=play_plugin_start(s,online,ping_ms)
+        taken,error:=play_plugin_start(s,players,online,ping_ms)
         if error!="" {return error}
         if taken {return ""}
     }

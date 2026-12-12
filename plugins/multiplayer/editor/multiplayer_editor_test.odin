@@ -11,6 +11,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:editor"
 import "mirai:editor/history"
+import "mirai:editor/kit"
 import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:platform"
@@ -18,6 +19,7 @@ import "mirai:core"
 import "mirai:std/subprocess"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:ui"
 import multiplayer "plugins:multiplayer/runtime"
 
 // The code play.network.status returns is the whole code: it decodes to the invitation of the server.
@@ -87,19 +89,72 @@ a_dedicated_game_gives_each_player_one_tile_and_the_server_none :: proc(t:^testi
         "--attached","--dedicated","--project","/game","--scene","play.scene",
         "--server","27501","--invite","lan",
     }))
+    // Every player of a dedicated game is a client: the first in this editor, a process each other.
     for total in 1..=editor.PLAYER_PROCESSES {
         for first in 1..=total {
-            local.players=first
-            n:=Net_Play{party={server=.Dedicated,online=total-first}}
-            testing.expect_value(t,net_play_players(&s,&n),1)
-            testing.expect(t,local.players==1 && n.party.online==total-1)
-            testing.expect_value(t,net_play_players(&s,&n),1)
-            testing.expect_value(t,n.party.online,total-1)
+            setup,refused:=net_play_setup({server=.Dedicated,online=total-first},first,0,-1,-1,false)
+            testing.expect(t,refused=="" && setup==Net_Play_Setup{server=.Dedicated,players=1,online=total-1})
         }
     }
-    local.players=2
-    listen:=Net_Play{party={server=.Listen,online=2}}
-    testing.expect(t,net_play_players(&s,&listen)==2 && listen.party.online==2)
+}
+
+// play.start sets one game up over the menu: players 0, online and ping -1
+// take the menu's; the menu itself is left as it was.
+@(test)
+play_start_sets_up_one_game_over_the_menu :: proc(t:^testing.T) {
+    split:=Net_Play_Party{online=2,ping=40}
+    listen:=Net_Play_Party{server=.Listen,online=1,ping=40}
+    dedicated:=Net_Play_Party{server=.Dedicated,online=1,ping=40}
+    for c in ([]struct{party:Net_Play_Party,menu,players,online,ping:int,hosting:bool,want:Net_Play_Setup,refused:bool}{
+        {party=split,menu=2,online=-1,ping=-1,want={players=2,ping=40}},
+        {party=split,menu=2,online=-1,ping=-1,hosting=true,want={server=.Listen,players=2,ping=40}},
+        {party=listen,menu=1,online=-1,ping=-1,want={server=.Listen,players=1,online=1,ping=40}},
+        {party=listen,menu=1,players=2,online=-1,ping=80,want={server=.Listen,players=2,online=1,ping=80}},
+        {party=dedicated,menu=1,online=-1,ping=-1,want={server=.Dedicated,players=1,online=1,ping=40}},
+        // players replaces the count of a dedicated menu, all of whose players are clients.
+        {party=dedicated,menu=1,players=2,online=-1,ping=-1,want={server=.Dedicated,players=1,online=1,ping=40}},
+        {party=dedicated,menu=1,players=4,online=-1,ping=-1,want={server=.Dedicated,players=1,online=3,ping=40}},
+        // An explicit online serves a Listen game, or none.
+        {party=dedicated,menu=1,players=2,online=1,ping=-1,want={server=.Listen,players=2,online=1,ping=40}},
+        {party=dedicated,menu=1,online=0,ping=-1,want={players=1,ping=40}},
+        // What would not fit is refused, never cut.
+        {party={server=.Listen,online=3},menu=1,players=2,online=-1,ping=-1,refused=true},
+        {party={server=.Dedicated,online=3},menu=2,online=-1,ping=-1,refused=true},
+        {party={server=.Listen,ping=5000},menu=1,online=-1,ping=-1,refused=true},
+    }) {
+        setup,refused:=net_play_setup(c.party,c.menu,c.players,c.online,c.ping,c.hosting)
+        testing.expectf(t,(refused!="")==c.refused,"%v: %s",c,refused)
+        if !c.refused {testing.expectf(t,setup==c.want,"%v: %v",c,setup)}
+    }
+    // Asked again and again, it adds nothing to the menu.
+    info:=core.World_Info{storages={{place=.Editor,type=Net_Play}}}
+    local:=editor.Play_Players{players=1}
+    n:=Net_Play{party=dedicated}
+    s:=editor.Session{info=&info,editor_world=&n,play_players=&local}
+    for _ in 0..<3 {
+        taken,error:=net_play_start(&s,2,-1,-1)
+        testing.expect(t,taken && error!="" && n.phase==.Idle,error)
+        testing.expect(t,n.party==dedicated && local.players==1)
+        testing.expect_value(t,n.setup,Net_Play_Setup{server=.Dedicated,players=1,online=1,ping=40})
+    }
+    // Drawn, the menu writes nothing either.
+    ctx:ui.Context
+    if !testing.expect(t,ui.context_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    if !testing.expect(t,kit.theme_set(&ctx)) {return}
+    gui:=editor.Editor_Ui{ctx=&ctx}
+    s.gui=&gui
+    for party in ([]Net_Play_Party{split,listen,dedicated}) {
+        for players in 1..=2 {
+            n.party,local.players=party,players
+            for _ in 0..<3 {
+                ui.frame_begin(&ctx,{size={800,600},pointer_absent=true})
+                if ui.box(&ctx,{width=ui.fixed(215),height=ui.FIT,direction=.Column}) {net_play_menu(&s)}
+                ui.frame_end(&ctx)
+            }
+            testing.expect(t,n.party==party && local.players==players)
+        }
+    }
 }
 
 @(test)
@@ -111,17 +166,17 @@ only_the_complete_invitation_of_the_selected_port_opens_the_first_client :: proc
     text:=fmt.tprintf("%s%s\r\n",multiplayer.INVITATION_PREFIX,code)
     for cut in 0..<len(text) {
         n:=Net_Play{port=port}
-        testing.expect(t,dedicated_output(&n,transmute([]u8)text[:cut])=="" && n.invite.secret==0)
-        testing.expect(t,dedicated_output(&n,transmute([]u8)text[cut:])=="")
+        testing.expect(t,dedicated_take(&n,transmute([]u8)text[:cut])=="" && n.invite.secret==0)
+        testing.expect(t,dedicated_take(&n,transmute([]u8)text[cut:])=="")
         testing.expect(t,n.invite.public==key.public && n.invite.secret==key.secret && n.invite.private=={})
     }
     n:=Net_Play{port=port+1}
-    testing.expect(t,dedicated_output(&n,transmute([]u8)text)!="" && n.invite.secret==0)
+    testing.expect(t,dedicated_take(&n,transmute([]u8)text)!="" && n.invite.secret==0)
     n.port=port
     bad:=multiplayer.INVITATION_PREFIX+"invalid\n"
-    testing.expect(t,dedicated_output(&n,transmute([]u8)bad)!="" && n.invite.secret==0)
-    testing.expect(t,dedicated_output(&n,transmute([]u8)text)=="")
-    n.phase,n.role,n.party.ping=.Waiting,.Server,63
+    testing.expect(t,dedicated_take(&n,transmute([]u8)bad)!="" && n.invite.secret==0)
+    testing.expect(t,dedicated_take(&n,transmute([]u8)text)=="")
+    n.phase,n.role,n.setup.ping=.Waiting,.Server,63
     info,described:=test_info(t,Play_World)
     if !described {return}
     defer test_info_destroy(&info)
@@ -177,12 +232,18 @@ stop_timeout_and_server_exit_release_the_dedicated_game :: proc(t:^testing.T) {
                 if !testing.expect(t,state.exited) {return}
             }
             if action=="client" {
+                // Like Listen, the game goes on without a player of another process.
                 n.phase,n.invite.secret=.Running,1
                 processes.opened=true
-                processes.processes[0].handle={pid=child.pid,state={exited=true,exit_code=5}}
+                processes.processes[0].handle={pid=-1,state={exited=true,exit_code=5}}
+                net_play_poll(&s)
+                testing.expect(t,n.phase==.Running && n.reason[0]==0 && n.server.handle.pid==child.pid && processes.processes[0].handle.pid==0)
+                net_play_stop(&s)
+                testing.expect(t,n.reason[0]==0)
+            } else {
+                net_play_poll(&s)
+                testing.expect(t,strings.contains(base.text_get(n.reason[:]),action=="timeout"?"30 seconds":"code 5"))
             }
-            net_play_poll(&s)
-            testing.expect(t,strings.contains(base.text_get(n.reason[:]),action=="timeout"?"30 seconds":"code 5"))
         }
         testing.expect(t,n.phase==.Idle && n.port==0 && n.serial==0 && n.invite=={})
         testing.expect(t,n.server.handle.pid==0 && !subprocess.process_alive(child.pid))

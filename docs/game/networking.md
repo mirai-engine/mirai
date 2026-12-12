@@ -20,10 +20,10 @@ a server or as a client; the server decides, a client predicts the body it drive
 
 ## Run it
 
-In the editor's Play menu, set **Players share** to **Network**, pick 1–4 players, and choose
-the server. **Listen** runs the server in the editor with player 1. **Dedicated** starts a
-separate server with no local seats or window. Every visible player joins as a client, including
-player 1 in the editor. **Ping ms** applies to each client. Stop ends the whole game.
+In Play, set **Players share** to **Network** and pick 1–4 players. **Listen** hosts with P1
+in the editor. **Dedicated** runs a separate windowless server with no seats. All players join
+as clients on the scene frozen at Play. **Ping ms** applies to each client. Closing an extra
+client leaves the others connected. Stop ends the whole game, even during startup.
 
 ```bash
 mirai play <project> --server                           # serves and plays

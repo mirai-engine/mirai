@@ -4,6 +4,8 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "mirai:core"
+import input "mirai:engine/input"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:std/subprocess"
@@ -23,11 +25,15 @@ an_embedded_player_draws_its_image_without_a_tint :: proc(t:^testing.T) {
     app:=host.App{renderer=renderer}
     gui:=Editor_Ui{ctx=&ctx}
     processes:=Player_Processes{embedded=true,opened=true,first=1,count=1}
+    processes.processes[0].handle.pid=1
     processes.processes[0].images[0]=1
     s:=Session{app=&app,gui=&gui,processes=&processes}
     player_surface_line(&s,&processes.processes[0],"frame 0")
     ui.frame_begin(&ctx,{size={1280,800},pointer_absent=true})
     player_processes_view_build(&s)
+    testing.expect_value(t,player_process_at(&s,{960,400}),1)
+    processes.processes[0].handle.pid=0
+    testing.expect_value(t,player_process_at(&s,{960,400}),0)
     frame:=ui.frame_end(&ctx)
     for v in frame.vertices {
         if ui.quad_kind(v.quad)!=.Image {continue}
@@ -73,11 +79,16 @@ each_visible_player_reserves_at_most_one_controller :: proc(t:^testing.T) {
         s:=Session{play_players=&players}
         testing.expect_value(t,play_gamepads(&s),c.want)
     }
-    // A guest joins alone even if its menu still has split screen selected.
-    split:=Play_Players{players=3,devices={1=.Gamepad_1}}
-    guest:=Session{mode=.Play,play_players=&split}
-    guest.providers={library=1,plays=true,play={joined=proc(s:^Session) -> bool {return true}}}
-    testing.expect_value(t,play_gamepads(&guest),host.Gamepad_Sources{1,2,3,4})
+    // The game playing counts its own seats, not the menu's: a guest plays
+    // alone with split screen selected, play.start gives two over a menu of one.
+    info:=core.World_Info{storages={{place=.World,type=input.Run_Players}}}
+    for c in ([]struct{menu,seats:int,want:host.Gamepad_Sources}{{3,1,{1,2,3,4}},{1,2,{2,1,0,0}}}) {
+        menu:=Play_Players{players=c.menu,devices={1=.Gamepad_1}}
+        seats:=input.Run_Players{count=c.seats}
+        playing:=Session{mode=.Play,info=&info,play_players=&menu}
+        playing.runs[0].world=&seats
+        testing.expect_value(t,play_gamepads(&playing),c.want)
+    }
     players:=Play_Players{players=2,devices={0=.Gamepad_1}}
     play_device_set(&players,1,.Gamepad_1)
     testing.expect(t,players.devices[0]==.Automatic && players.devices[1]==.Gamepad_1)
@@ -89,10 +100,10 @@ two_clients_receive_separate_gamepads_regardless_of_keyboard_focus :: proc(t:^te
     if !testing.expect_value(t,error,platform.Error.None) {return}
     defer platform.destroy(p)
     app:=host.App{platform=p}
-    players:=Play_Players{players=1,devices={0=.Gamepad_2,1=.Gamepad_1}}
+    players:=Play_Players{players=1,devices={0=.Keyboard_Mouse,1=.Gamepad_2,2=.Gamepad_1}}
     processes:=Player_Processes{opened=true}
     s:=Session{app=&app,processes=&processes,play_players=&players}
-    player_processes_reserve(&s,0,2)
+    player_processes_reserve(&s,1,2)
     pipes:[2]^os.File
     defer for file,i in pipes {
         if file!=nil {os.close(file);os.close(processes.processes[i].handle.stdin)}
@@ -127,8 +138,8 @@ two_clients_receive_separate_gamepads_regardless_of_keyboard_focus :: proc(t:^te
     expect_line(t,pipes[0],{})
     ready,_:=subprocess.pipe_has_data(pipes[1])
     testing.expect(t,!ready,"unchanged controllers stay quiet")
-    player_processes_reserve(&s,1,1)
-    testing.expect_value(t,play_gamepads(&s),host.Gamepad_Sources{2,0,0,0})
+    play_device_set(&players,0,.Gamepad_3)
+    testing.expect_value(t,play_gamepads(&s),host.Gamepad_Sources{3,0,0,0})
 }
 
 @(test)

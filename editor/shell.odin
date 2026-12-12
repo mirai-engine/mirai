@@ -685,23 +685,21 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
     right_width:=right_dock>0?right_dock:width_of(RIGHT_WIDTH,ctx.size.x)
     bottom_height:=clamp(l.bottom_height>0?l.bottom_height:BOTTOM_HEIGHT,BOTTOM_MIN,max(ctx.size.y*0.6,BOTTOM_MIN))
     g.rects.left,g.rects.right,g.rects.bottom={},{},{}
-    // The clients of a game on the network take the viewport, as a Play does.
-    panels:=!play && !player_processes_view(s)
     // A paused game shows what is selected of it.
-    details:=panels || s.mode==.Paused && !s.play_stepped && !player_processes_view(s)
+    details:=!play || s.mode==.Paused && !s.play_stepped
 
     shown_tab:=library_tab_shown(s)
     // The chat takes the whole area below the bars, and nothing else is drawn on it.
-    expanded:=ai_chat_expanded(s.ai) && shown_tab==.Ai && panels && l.left_open
+    expanded:=ai_chat_expanded(s.ai) && shown_tab==.Ai && !play && l.left_open
     if expanded {
         left_width=ctx.size.x-RAIL_WIDTH
         details=false
     }
-    if (panels || play && !player_processes_view(s)) && !s.viewport.pick.active {
+    if !s.viewport.pick.active {
         rail_build(s,shown_tab,bars)
         g.rects.left={0,bars,RAIL_WIDTH,ctx.size.y-bars}
     }
-    if (panels && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
+    if (!play && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
         height:=max(ctx.size.y-bars,80)
         id:=shell_id(g,"left")
         style:=ui.Panel_Float{width=ui.fixed(left_width),height=ui.fixed(height),padding=ui.padding_all(PANEL_PADDING),gap=8,anchor=.Top_Left,pivot=.Top_Left,offset={RAIL_WIDTH,bars},docked=true,corners={0,LEFT_RADIUS,LEFT_RADIUS,0}}
@@ -753,7 +751,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         if rect,found:=ui.widget_rect(ctx,id);found {g.rects.left=rect}
         if !expanded {left_edge(s,left_width,bars,height)}
     }
-    if panels && l.bottom_open && !expanded {
+    if !play && l.bottom_open && !expanded {
         x0:=RAIL_WIDTH+(l.left_open?left_width:0)+ui.metric(ctx,"margin")
         x1:=ctx.size.x-(right_dock>0?right_dock:0)-ui.metric(ctx,"margin")
         y:=bottom_limit-bottom_height
@@ -811,7 +809,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         if rect,found:=ui.widget_rect(ctx,id);found {g.rects.right=rect} else {g.rects.right={ctx.size.x-DETAILS_MARGIN-right_width,top,right_width,120}}
     }
     if right_dock>0 && !expanded {dock_edge(s,right_width,bars,ctx.size.y-bars)}
-    if panels && !expanded && material_document_shown(s) {material_document_build(s)}
+    if !play && !expanded && material_document_shown(s) {material_document_build(s)}
     if !expanded {
         camera_preview_bar(s)
         play_history_bar(s)
@@ -1023,7 +1021,7 @@ play_profiler_set :: proc(s:^Session,open:bool) {
 profiler_shown :: proc(s:^Session) -> bool {
     g:=s.gui
     if g==nil || !g.layout.left_open || library_tab_shown(s)!=.Profiler || s.viewport!=nil && s.viewport.pick.active {return false}
-    return play_shown(s)?play_panel_shown(s):!player_processes_view(s)
+    return !play_shown(s) || play_panel_shown(s)
 }
 
 // The entry of the Profiler: it shows its tab, or folds the panel that shows it.
@@ -1043,7 +1041,7 @@ profiler_toggle :: proc(s:^Session) {
 // nothing does.
 dock_widths :: proc(s:^Session) -> (left,right:f32) {
     g:=s.gui
-    if g==nil || g.ctx==nil || player_processes_view(s) || s.viewport!=nil && s.viewport.pick.active {return}
+    if g==nil || g.ctx==nil || s.viewport!=nil && s.viewport.pick.active {return}
     l:=&g.layout
     window:=g.ctx.size.x
     density:=s.app!=nil && s.app.density>0?s.app.density:1
@@ -1458,18 +1456,11 @@ play_controls :: proc(s:^Session) {
         if kit.segments(ctx,ui.FIT,30) {command_button(s,"stop",stop)}
         return
     }
-    // Who has the keyboard and the mouse says how to get them back.
-    eject :: proc(s:^Session) {
-        if player_processes_captured(s) || s.mode==.Play && !s.play_input_released {
-            command_button(s,"release_input",{label=fmt.tprintf("%s (%s)",command_label(s,"release_input"),command_shortcut_text(s,"release_input")),variant="field",height=BAR_BUTTON_HEIGHT,size=ui.metric(s.gui.ctx,"font_small")})
-        }
-    }
     providers_:=providers(s)
     plugin:=&providers_.play
     plugin_label :: proc(s:^Session,plugin:^Play_Provider) -> string {return plugin.label!=nil?plugin.label(s):""}
     if s.mode==.Edit && play_plugin_active(s) {
         if label:=plugin_label(s,plugin);ctx.size.x>=900 && label!="" {ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-        eject(s)
         if kit.segments(ctx,ui.FIT,30) {command_button(s,"stop",stop)}
         return
     }
@@ -1513,7 +1504,9 @@ play_controls :: proc(s:^Session) {
         command_button(s,"camera_keep",{label="Keep",variant="accent",height=BAR_BUTTON_HEIGHT})
     }
     if label:=plugin_label(s,plugin);play_plugin_active(s) && ctx.size.x>=900 && label!="" {ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"accent"))}
-    eject(s)
+    if player_processes_captured(s) || s.mode==.Play && !s.play_input_released {
+        command_button(s,"release_input",{label=fmt.tprintf("%s (%s)",command_label(s,"release_input"),command_shortcut_text(s,"release_input")),variant="field",height=BAR_BUTTON_HEIGHT,size=ui.metric(s.gui.ctx,"font_small")})
+    }
     if kit.segments(ctx,ui.FIT,30) {
         // One button: Pause while it plays, Resume while it is paused.
         pause:=play_paused(s)?"resume":"pause"

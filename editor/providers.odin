@@ -38,10 +38,11 @@ Simulation_Provider :: struct {
 // take.
 Play_Provider :: struct {
     // Play was asked from Edit: taken when the plugin starts its game instead,
-    // with why it could not. online and ping come from play.start: -1, what
-    // its menu says.
-    start:proc(s:^Session,online,ping:int) -> (taken:bool,error:string),
-    menu:proc(s:^Session),      // its rows in the menu of the Play button
+    // with why it could not. players, online and ping come from play.start
+    // (players 0, online and ping -1: what the menu says) and hold for this
+    // game only: what the menu keeps does not change.
+    start:proc(s:^Session,players,online,ping:int) -> (taken:bool,error:string),
+    menu:proc(s:^Session),      // its rows in the menu of the Play button; drawing them changes nothing
     active:proc(s:^Session) -> bool, // its game runs: Play and Simulate wait, and Stop ends it
     stop:proc(s:^Session),
     label:proc(s:^Session) -> string, // what the bar says of its game; empty: nothing
@@ -462,10 +463,10 @@ play_plugin_poll :: proc(s:^Session) {
 
 // Play from Edit: the game of the plugin when it takes it. taken is false for a Play alone.
 @(private)
-play_plugin_start :: proc(s:^Session,online,ping:int) -> (taken:bool,error:string) {
+play_plugin_start :: proc(s:^Session,players,online,ping:int) -> (taken:bool,error:string) {
     p:=providers(s)
     if !p.plays || p.play.start==nil {return}
-    taken,error=p.play.start(s,online,ping)
+    taken,error=p.play.start(s,players,online,ping)
     // A new Play of the user, on the network: the last one kept goes.
     if taken {replay_free(s)}
     return

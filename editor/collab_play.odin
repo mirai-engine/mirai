@@ -47,6 +47,13 @@ collab_play_scene :: proc(s:^Session,game:u32) -> bool {
     return true
 }
 
+// The Play scene the game on the network runs as its server read it, checked
+// as the one a guest receives; the edits since do not reach it.
+play_copy_open :: proc(s:^Session,source:^asset.Asset) -> bool {
+    data,error:=os.read_entire_file(play_copy_file(s,PLAY_SCENE),context.temp_allocator)
+    return error==nil && len(data)>0 && collab_snapshot_open(s,source,data)
+}
+
 // An empty reply ends the wait if the game or its file is gone.
 @(private)
 collab_play_scene_send :: proc(s:^Session,peer:^Collab_Peer,game:u32) {

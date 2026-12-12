@@ -134,9 +134,11 @@ Provided by `multiplayer` via `Play_Provider`
   [project libraries](../../mirai-core/references/host.md#project-libraries)), scene copies in
   `.mirai/play/` (`play_copy_file`). Tiles via `app.player_tiles` + `--surface`
   (`gpu.texture_add_shared`) or `--window` fallback
-  ([host](../../mirai-core/references/host.md#the-player)); process-only uses `app.ui_only`. Click
-  focuses keyboard and mouse forwarding. F1 releases them and Esc stops the game.
-  The editor sends each process only its controller over stdin, independently of focus.
+  ([host](../../mirai-core/references/host.md#the-player)). The first player runs in the editor.
+  Click forwards keyboard and mouse input. F1 releases them. Esc stops Play even during startup.
+  Each process has a 16 KiB input queue. Short writes resume at the next byte. The editor
+  merges controller edges into the next sample regardless of focus. If input overflows, a
+  focus reset releases held keys and mouse buttons before forwarding more events.
   `player_processes_poll` logs output and exits.
 - **Runs:** `run_create` sets up input and local seats for every World. A guest loads the host's
   snapshot in its own editor as the visible run (one local seat, real time).
