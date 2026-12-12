@@ -1092,6 +1092,38 @@ the_history_reads_what_a_live_trace_read_and_a_rewound_run_steps_the_same_again 
     }
 }
 
+// The viewport can take the camera between steps. A fixed tick, for instance
+// one that anticipates terrain, sees that view before the next camera update.
+@(test)
+history_repeats_the_view_the_editor_gave_a_tick :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
+    f.s.play_history=&settings
+    r:=run_find(&f.s,0)
+    f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Probe_World)data
+        core.edit_at(&w.transforms,0).position=w.view.position
+        w.view={camera=core.entity_at(&w.transforms,0),position={0,1,2}}
+    }
+    testing.expect(t,probe_steps(f,1))
+    r.history.interval=4
+    f.s.play_camera_held=true
+    for x in 1..=2 {
+        f.viewport.orbit.target.x=f32(x*20)
+        view_write(&f.s,run_ref(&f.s,r))
+        testing.expect(t,probe_steps(f,1))
+        w:=cast(^Probe_World)r.world
+        testing.expect_value(t,core.at(&w.transforms,0).position,orbit_position(f.viewport.orbit))
+    }
+    testing.expect(t,probe_steps(f,3))
+    error,text:=probe_call(f,"play.history",`{"verify":true}`)
+    testing.expect_value(t,error.code,0)
+    testing.expect(t,strings.contains(text,`"diverged": false`),text)
+}
+
 // What a storage of events reported: in the last frame, or in each frame of the history read by
 // playing it again, those that hold an entity when one is named, at most limit; a storage that
 // reports nothing, or none, says which ones do.

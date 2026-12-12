@@ -9,7 +9,7 @@ import "mirai:std/base"
 
 // The past of a run, to go back to any frame it played, look at it and play
 // on from there. Each frame leaves what it gave its World (host.Frame_Record:
-// its time and its input), a few hundred bytes; the World itself is copied
+// its time and its input, plus any view the editor supplied). The World is copied
 // whole only now and then, as keyframes. Going to a frame takes the keyframe
 // before it and plays again the frames between, as the rollback of the
 // network does, with Time.resimulating: the fixed ticks are deterministic from
@@ -55,11 +55,13 @@ Run_History :: struct {
     failed:bool,     // a copy found no memory: the ring keeps what it has
     fingerprint:u64, // of the tables of the World as the frame it is at left them
     reading:bool,    // replaying on a temporary World with its own table versions
+    viewport:Maybe(core.View), // last view the editor wrote between game frames
     held:bool,       // paused since the last frame: an edit may have changed it
 }
 
 History_Frame :: struct {
     record:host.Frame_Record,
+    viewport:Maybe(core.View),
     tick:u64,      // the World after the frame
     seconds:f64,
     hash:u64,      // of the transforms it left
@@ -255,7 +257,8 @@ history_frame :: proc(s:^Session,r:^Run,record:^host.Frame_Record) {
     h.serial+=1
     h.at=h.serial
     h.frame_count+=1
-    history_frame_at(h,h.frame_count-1)^={record=record^,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
+    history_frame_at(h,h.frame_count-1)^={record=record^,viewport=h.viewport,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
+    h.viewport=nil
     h.fingerprint=history_fingerprint(w)
     // A keyframe whose frames after it are gone leads nowhere but to itself.
     oldest:=h.serial+1-u64(h.frame_count)
@@ -381,6 +384,7 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     s.view_cut=true
     h.fingerprint=history_fingerprint(w)
     result.ok=h.at==serial
+    if !h.reading {h.viewport=nil}
     reached:=history_frame_of(h,h.at)
     result.matches=result.ok && (reached==nil || reached.hash==history_hash(w))
     return
@@ -412,8 +416,12 @@ history_load :: proc(s:^Session,r:^Run,key:^History_Slot) -> bool {
 // frame of the editor is the caller's to drop.
 @(private)
 history_replay :: proc(s:^Session,r:^Run,f:^History_Frame) -> bool {
-    t:=core.world_storage_of(run_ref(s,r),core.Time)
+    w:=run_ref(s,r)
+    t:=core.world_storage_of(w,core.Time)
     if t==nil {return false}
+    if viewport,held:=f.viewport.?;held {
+        if view:=core.world_storage_of(w,core.View);view!=nil {view^=viewport}
+    }
     t.resimulating=true
     host.app_game_frame(s.app,r.world,host.ALL_PHASES-{.Render},replay=&f.record)
     t.resimulating=false
