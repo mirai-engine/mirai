@@ -201,6 +201,9 @@ choices ([`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
   (`swapchain_generated_texture`, `swapchain_texture`).
 - Controlled by `Graphics_Settings.frame_generation` (High/Ultra on; disabled by
   `graphics_generates` if VSync or cap drops base FPS below `FRAME_GENERATION_BASE_MIN`).
+  `graphics_effective` says whether the last frame generated one and, when asked for and not,
+  why: the frame limit, VSync on the refresh of the display, an antialiasing that generates
+  none, or no window that shows them.
 
 ## Extension stages
 

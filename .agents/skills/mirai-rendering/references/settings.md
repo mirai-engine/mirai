@@ -13,6 +13,12 @@
   used and `Renderer.hardware_rt_note` why not. Changing it makes the pipelines and builds the
   structures of the other ([tracer in use](gi.md#bvh-and-acceleration-structures)); if the
   software pipelines are not made, `renderer_apply_settings` returns `false` and changes nothing.
+  `Graphics_Settings.ray_tracing` (Auto, Software, Hardware; no preset changes it) sets it, and
+  `graphics_effective` (`engine/render/graphics.odin`) is the one place that says what runs
+  against what is asked for, with the cause: the tracer, the antialiasing and frame generation.
+  The Graphics popup and `graphics.status` read it. Hardware asked of a device without ray
+  queries, or while its native structures build, traces by software; Software on Metal by
+  hardware.
 - A change starts again only what was made with the fields that changed, in every view; the rest,
   histories, exposure and probes, stays, so a slider drag keeps them:
   - the main targets with `resolution` (several window views remake theirs in their next frame;
