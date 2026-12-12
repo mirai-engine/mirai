@@ -184,7 +184,7 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                         w.streaming.count,w.simulation.count=path.bodies,path.bodies
                         w.streaming.revision+=1
                     }
-                    terrain_test_tick(w,resident,app,core.Time{playing=true,dt=1.0/60},view,c.settings)
+                    terrain_test_tick(w,resident,app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,c.settings)
                     for b in 0..<path.bodies {
                         at:=path.at(tick,path.ticks,b)*{side/2,1,side/2}
                         x,z:=int(math.round(at.x+side/2)),int(math.round(at.z+side/2))
@@ -211,7 +211,7 @@ bodies_that_cross_a_heightfield_stand_on_every_sample_whatever_the_threads_and_w
                 }
                 // All it took for what collides goes with the terrain.
                 core.remove(&w.terrains,owner);test_world_settle(&w.w)
-                terrain_test_tick(w,&resident,&app,core.Time{playing=true,dt=1.0/60},view,c.settings)
+                terrain_test_tick(w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(path.ticks)},view,c.settings)
                 testing.expect_value(t,core.count(&w.grounds),0)
                 testing.expectf(t,assets.stats.generated==generated,"%s, %s: %d generated assets stay after the terrain went",c.name,path.name,assets.stats.generated-generated)
             }
@@ -255,7 +255,7 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
         view:=core.VIEW_DEFAULT
         view.position,view.size=at+{6,3,6},{64,64}
         for tick in 0..<len(heights[r]) {
-            terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60},view)
+            terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view)
             if tick==0 {
                 // The coarse grid has no point on the plateau: the ground it would give is 4 m under the cube.
                 entry:=data_find(&w.data,id)
@@ -295,7 +295,8 @@ crossing_a_heightfield_that_settled_allocates_and_reads_nothing :: proc(t:^testi
     view:=core.VIEW_DEFAULT
     view.position,view.size={-60,5,-60},{64,64}
     playing:=core.Time{playing=true,dt=1.0/60}
-    for _ in 0..<160 {
+    for _ in 0..<64*GROUND_TURN+16 {
+        playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
         if grounds_settled(&w,&resident) && !work_busy(&w.data,nil) && len(resident.sources[0].pending)==0 {break}
     }
@@ -306,6 +307,7 @@ crossing_a_heightfield_that_settled_allocates_and_reads_nothing :: proc(t:^testi
         phys.move_kinematic(&w.requests,body,at)
         core.edit(&w.worlds,body).transform.position=at
         test_world_settle(&w.w)
+        playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
     }
     calls,fixed,generated:=counter.requests,resident.stats.fixed,assets.stats.generated
@@ -314,6 +316,7 @@ crossing_a_heightfield_that_settled_allocates_and_reads_nothing :: proc(t:^testi
         phys.move_kinematic(&w.requests,body,at)
         core.edit(&w.worlds,body).transform.position=at
         test_world_settle(&w.w)
+        playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
         if !testing.expectf(t,counter.requests==calls,"tick %d of the crossing allocated %d times",tick,counter.requests-calls) {break}
     }
@@ -362,16 +365,18 @@ a_hole_cut_under_a_sleeping_body_drops_it_in_that_tick_and_wakes_no_other :: pro
     }
     asleep:=false
     for _ in 0..<600 {
+        playing.tick+=1
         terrain_test_tick(&w,&resident,&app,playing,view)
         if asleep=!info(&w,cubes[0]).awake && !info(&w,cubes[1]).awake;asleep {break}
     }
     if !testing.expect(t,asleep,"both cubes sleep on the ground") {return}
     rest:=[2]mm_position{info(&w,cubes[0]).pose.position,info(&w,cubes[1]).pose.position}
     testing.expect_value(t,dig(&w.terrain_requests,{kind=.Hole,center=spots[0]*{1,0,1},radius=1.6},owner),Edit_Error.None)
+    playing.tick+=1
     terrain_test_tick(&w,&resident,&app,playing,view)
     _,ground:=phys.raycast({&w.state},spots[0]+{0,10,0},{0,-1,0},50,ignore=cubes[0])
     testing.expect(t,!ground,"the tick of the edit leaves no ground under the cube")
-    for _ in 0..<30 {terrain_test_tick(&w,&resident,&app,playing,view)}
+    for _ in 0..<30 {playing.tick+=1;terrain_test_tick(&w,&resident,&app,playing,view)}
     fallen,other:=info(&w,cubes[0]),info(&w,cubes[1])
     testing.expectf(t,fallen.pose.position.y<rest[0].y-1,"the cube over the hole fell: from %v to %v",rest[0].y,fallen.pose.position.y)
     testing.expectf(t,!other.awake && other.pose.position==rest[1],"the cube far from the hole sleeps where it was: %v, then %v",rest[1],other.pose.position)

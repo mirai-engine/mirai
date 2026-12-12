@@ -437,10 +437,10 @@ a_brush_reads_the_scale_of_its_terrain_across_and_up :: proc(t:^testing.T) {
     testing.expect(t,abs(real(box.rotation*turned.rotation)-1)<1e-5)
 }
 
-terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
+terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={playing=true},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
     // A tick, and those that take what its jobs built: a rebuilt chunk shows in the tick after it changed,
     // and what no simulation source needs at once comes from jobs over the ticks after.
-    // What collides takes every sample a chunk a tick (collision.odin): those ticks too.
+    // Advance ground turns without moving bodies while reads finish.
     terrain_test_tick(w,resident,app,time,view,settings,locals)
     for k in 0..<8+512 {
         reading:=!grounds_settled(w,resident)
@@ -450,7 +450,7 @@ terrain_test_update :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app
             for chunk in source.chunks {if chunk.resident && !chunk.shown {idle=false}}
         }
         if !reading && (idle || k>=8) {break}
-        terrain_test_tick(w,resident,app,{},view,settings,locals)
+        terrain_test_tick(w,resident,app,{playing=time.playing,tick=time.tick+u64(k)+1},view,settings,locals)
     }
 }
 
@@ -486,7 +486,7 @@ piece_depth :: proc(w:^Terrain_Test_World,hit:phys.Hit) -> int {
 
 terrain_test_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,time:core.Time={},view:=core.View{},settings:=Terrain_Settings{},locals:=core.Ref(camera.Camera_Views){}) {
     if w.settings=={} {w.settings={bodies=64,shapes=64,contacts=64,joints=1,characters=1,hulls=1,meshes=64,heightfields=64}}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,view=view,locals=locals)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,time=time,view=view,locals=locals)
     test_world_settle(&w.w)
     terrain_test_physics(w,app,time)
     test_world_settle(&w.w)
