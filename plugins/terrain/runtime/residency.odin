@@ -61,6 +61,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     // Where the brush is chooses pieces; what its stroke changed does not.
     brush:=Terrain_Focus{source=focus.source,center=focus.center,radius=focus.radius}
     if !pending && !moved && !grounds_moved && stamp==resident.lod_stamp && distances==resident.lod_distances && brush==resident.focus && still {return}
+    if data.phase!=nil {data.phase.chosen+=1}
     resident.lod_simulation_count=copy(resident.lod_simulation[:],simulated)
     for view,v in views.items[:views.count] {resident.lod_views[v]=view.position}
     resident.lod_view_count,resident.lod_stamp,resident.lod_distances,resident.focus=views.count,stamp,distances,brush

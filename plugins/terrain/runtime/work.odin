@@ -1,7 +1,9 @@
 package terrain
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:slice"
+import "core:time"
 import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
@@ -31,6 +33,7 @@ Work_Slot :: struct {
     waits:bool,       // Build: the next call waits for it: a collider an edit changes in a world that plays
     reads:bool,       // its job reads the source: what writes the source waits for it
     background:bool,  // its job runs as a background job (work_slot counts those of builds)
+    system:^jobs.Job_System, // that runs its job; nil: it ran where it was made
     phase:core.Phase, // of the call that made it
     epoch:u32,        // of the data then
     source:^Source,
@@ -52,6 +55,46 @@ Work_Slot :: struct {
     page:[]u8,        // Page: the values it decodes, until they go to the grid (shared_make)
     band:f32,         // Page of a Volume: how far its distances may reach
     allocator:runtime.Allocator,      // of the slot
+    timing:Work_Timing,
+}
+
+// When a job was asked for, began and ended, for what it cost (Terrain_Job_Stats).
+Work_Timing :: struct {asked,began,ended:time.Tick}
+
+@(private)
+work_timing_begin :: #force_inline proc "contextless" (timing:^Work_Timing) {timing.began=time.tick_now()}
+@(private)
+work_timing_end :: #force_inline proc "contextless" (timing:^Work_Timing) {timing.ended=time.tick_now()}
+
+// Counts a job that ended, as a call takes it.
+@(private)
+work_timing_count :: proc "contextless" (stats:^Terrain_Job_Stats,timing:Work_Timing) {
+    ran:=u64(max(time.tick_diff(timing.began,timing.ended),0))
+    stats.count+=1
+    stats.queued_ns+=u64(max(time.tick_diff(timing.asked,timing.began),0))
+    stats.ran_ns+=ran
+    stats.held_ns+=u64(max(time.tick_since(timing.ended),0))
+    stats.longest_ns=max(stats.longest_ns,ran)
+}
+
+// A zone of a job of the terrain on the ring of the worker that runs it, in
+// the profile its job system records its jobs in; base.profile_end ends it.
+@(private)
+work_zone :: #force_inline proc "contextless" (js:^jobs.Job_System,worker:int,name:string) -> base.Profile_Scope {
+    if js==nil {return {}}
+    return base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Acquire),worker,name)
+}
+
+// Waits for the jobs of a counter, and counts it for the call of
+// terrain_update that runs: how long the main thread stood there.
+@(private)
+work_await :: proc(data:^Terrain_Data,js:^jobs.Job_System,counter:^jobs.Counter) {
+    if !jobs.pending(counter) {return}
+    if data.phase==nil {jobs.wait(js,jobs.OWNER,counter);return}
+    start:=time.tick_now()
+    jobs.wait(js,jobs.OWNER,counter)
+    data.phase.waited+=1
+    data.phase.wait_ns+=u64(time.tick_since(start))
 }
 
 // Of every slot, at most this share runs jobs that can wait: the rest stays
@@ -106,8 +149,8 @@ work_free :: proc(data:^Terrain_Data) {
 @(private)
 work_wait :: proc(data:^Terrain_Data,source:^Source) {
     for slot in data.work {
-        if slot.kind==.None || source!=nil && (!slot.reads || slot.source!=source && slot.join.ground!=source && !edges_read(&slot.join,source)) || !jobs.pending(&slot.counter) {continue}
-        jobs.wait(data.jobs,jobs.OWNER,&slot.counter)
+        if slot.kind==.None || source!=nil && (!slot.reads || slot.source!=source && slot.join.ground!=source && !edges_read(&slot.join,source)) {continue}
+        work_await(data,data.jobs,&slot.counter)
     }
 }
 
@@ -151,6 +194,8 @@ work_frame :: #force_inline proc "contextless" (urgent,waits:bool) -> bool {retu
 @(private)
 work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
     slot.background=false
+    slot.system=data.jobs
+    slot.timing.asked=time.tick_now()
     if data.jobs==nil {work_run(slot,jobs.OWNER);return}
     // A patient slot is taken once it ended; the others are waited for by the next call of their phase.
     frame:=work_frame(slot.urgent,slot.waits)
@@ -220,19 +265,34 @@ work_reading :: proc(data:^Terrain_Data,source:^Source,grid:Grid_Kind,index:int)
 
 @(private)
 work_run :: proc(slot:^Work_Slot,worker:int) {
+    work_timing_begin(&slot.timing)
+    defer work_timing_end(&slot.timing)
     switch slot.kind {
     case .None:
     case .Build:
-        if !slot.reads {chunk_render_prepare(&slot.mesh,slot.limits,true);return}
+        if !slot.reads {
+            zone:=work_zone(slot.system,worker,"terrain levels")
+            chunk_render_prepare(&slot.mesh,slot.limits,true)
+            base.profile_end(zone)
+            return
+        }
         s:=slot.source
         q:=quad_of(s)
+        zone:=work_zone(slot.system,worker,slot.index<q.first[1]?"terrain chunk build":"terrain node build")
         if slot.index<q.first[1] {
             slot.ok=chunk_build(s,chunk_coord(s,slot.index),&slot.mesh,slot.key.collision,slot.key.lod,slot.join)
         } else {
             slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join)
         }
-        if slot.ok && !slot.patient {chunk_render_prepare(&slot.mesh,slot.limits)}
+        base.profile_end(zone)
+        if slot.ok && !slot.patient {
+            zone=work_zone(slot.system,worker,"terrain render geometry")
+            chunk_render_prepare(&slot.mesh,slot.limits)
+            base.profile_end(zone)
+        }
     case .Page:
+        zone:=work_zone(slot.system,worker,"terrain page")
+        defer base.profile_end(zone)
         slot.ok=page_load(slot.block,slot.file,&slot.read,slot.page)
         if !slot.ok {break}
         switch slot.grid {
@@ -269,11 +329,12 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
     for {
         if jobs.pending(&slot.counter) {
             if !slot.waits && !slot.urgent {return false}
-            jobs.wait(data.jobs,jobs.OWNER,&slot.counter)
+            work_await(data,data.jobs,&slot.counter)
         }
         if !slot.patient || !slot.reads || !slot.ok {return true}
         // One whose piece changed meanwhile is let go without its levels.
         if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source || data_version(entry,slot.index)!=slot.version {return true}
+        if data.counts!=nil {work_timing_count(&data.counts.builds,slot.timing)}
         slot.reads=false
         work_start(data,slot)
     }

@@ -3,6 +3,7 @@ package terrain
 import "base:runtime"
 import "core:math/linalg"
 import "core:slice"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
@@ -66,6 +67,10 @@ Terrain_Data :: struct {
     // its serial then: the World of a copy shows what it built (resident_sync).
     link:^Resident_Link,
     link_serial:u64,
+    // Where the call of terrain_update that runs counts what it waits for and
+    // takes, and of it the calls of its phase; nil outside it.
+    counts:^Terrain_Resident_Stats,
+    phase:^Terrain_Phase_Stats,
 }
 
 // A source read in a job (data_load_begin): its file, its coarse grid and
@@ -80,6 +85,7 @@ Source_Load :: struct {
     js:^jobs.Job_System,
     ok:bool,
     counter:jobs.Counter,
+    timing:Work_Timing,
 }
 Terrain_Data_Stats :: struct {loads,edits,saves,pages_read,pages_left:u64}
 Data_Source :: struct {
@@ -279,7 +285,47 @@ Terrain_Resident :: struct {
 // stale: results of jobs whose chunk changed while they ran; starved: chunks
 // shown without the collider Physics_Settings had no slot for.
 // visited: the nodes the last evaluation of levels looked at.
-Terrain_Resident_Stats :: struct {built,reused,released,stale,starved,evicted:u64,meshes,visited:u32}
+Terrain_Resident_Stats :: struct {
+    built,reused,released,stale,starved,evicted:u64,meshes,visited:u32,
+    fixed,visual:Terrain_Phase_Stats, // the calls of the fixed phase, which the simulation reads, and of the others
+    builds,levels,pages,loads:Terrain_Job_Stats, // the jobs taken: the builds of pieces, the cluster levels of those shown before them, the pages read, the sources read
+    pending:Terrain_Pending,
+}
+// What the calls of terrain_update of a phase did. Times are of the clock of
+// the main thread and only told: nothing is chosen from them.
+Terrain_Phase_Stats :: struct {
+    calls:u64,
+    chosen:u64,   // calls that chose again what each terrain wants and shows (resident_lod)
+    rounds:u64,   // urgent rounds that took a build
+    urgent:u64,   // builds made and taken by the same call: roots, the ground the simulation needs
+    waited:u64,   // jobs a call stood waiting for: those builds, a collider an edit changes, what reads a source that changes, a source that loads
+    wait_ns:u64,  // how long, blocked or running the job itself: never the sum of what the threads ran
+    pages:u64,    // regions of pages a call read itself, for a build that could not wait
+    taken:u64,    // builds that only show, taken once their jobs ended
+    left:u64,     // of those, the times one stayed for a later call: PUBLISH_VERTICES, PUBLISH_TIME
+    meshes:u64,   // meshes published to the assets
+    vertices,indices:u64, // of them
+    colliders:u64, // colliders given to pieces
+}
+// What the jobs of a kind cost, counted when a call takes them. Each ran on a
+// thread of its own: the times add up over jobs that ran at once, and are the
+// wait of no call (Terrain_Phase_Stats.wait_ns).
+Terrain_Job_Stats :: struct {
+    count:u64,
+    queued_ns:u64,  // from asked for to begun: a thread for it
+    ran_ns:u64,
+    held_ns:u64,    // from ended to taken: the call of its phase, the bound of a call
+    longest_ns:u64, // the longest of them ran
+}
+// The pieces that waited when the last call that started jobs ended, by what
+// for: each waits for one thing.
+Terrain_Pending :: struct {
+    working:u32, // the job that builds it
+    staged:u32,  // built: the pieces beside it that show with it (pieces_show)
+    pages:u32,   // its pages, read in jobs or past Terrain_Settings.samples
+    slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
+    turn:u32,    // a node of a Volume: its turn to read pages
+}
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
     revision:u32,
@@ -539,6 +585,7 @@ data_load_begin :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id) -> ^
         data_load_free(load)
         return nil
     }
+    load.timing.asked=time.tick_now()
     if data.jobs!=nil {jobs.run(data.jobs,jobs.OWNER,.Background,source_load_job,load,&load.counter)} else {source_load_job(load,jobs.OWNER)}
     return load
 }
@@ -553,20 +600,29 @@ data_loading :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Source_Load {
 @(private)
 source_load_job :: proc(load:^Source_Load,worker:int) {
     context.allocator=runtime.heap_allocator()
+    work_timing_begin(&load.timing)
+    defer work_timing_end(&load.timing)
+    zone:=work_zone(load.js,worker,"terrain source read")
     front:asset.Asset
-    if asset.asset_load_front(&front,load.path,context.allocator)!=.None {return}
-    defer asset.asset_close(&front)
-    id,read:=source_read(&load.entry.source,&front,&load.types,context.allocator,load.path,coarse=true)
+    opened:=asset.asset_load_front(&front,load.path,context.allocator)==.None
+    defer if opened {asset.asset_close(&front)}
+    id:base.Asset_Id
+    read:=false
+    if opened {id,read=source_read(&load.entry.source,&front,&load.types,context.allocator,load.path,coarse=true)}
+    base.profile_end(zone)
     if !read || id!=load.id {return}
     load.entry.id,load.entry.stamp,load.entry.change=load.id,load.stamp,1
+    zone=work_zone(load.js,worker,"terrain source pieces")
     load.ok=data_chunks_allocate(&load.entry,context.allocator,load.js,worker)
+    base.profile_end(zone)
 }
 
 // Puts what a load read among the sources, waiting for its job; nil when it
 // could not be read or does not fit. Frees the load.
 @(private)
 data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain)) -> (entry:^Data_Source) {
-    if jobs.pending(&load.counter) {jobs.wait(load.js,jobs.OWNER,&load.counter)}
+    work_await(data,load.js,&load.counter)
+    if data.counts!=nil {work_timing_count(&data.counts.loads,load.timing)}
     for held,i in data.loads {if held==load {ordered_remove(&data.loads,i);break}}
     defer data_load_free(load)
     e:=source_owner(terrains,load.id)
