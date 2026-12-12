@@ -465,7 +465,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`;
   the plain stage and the program's are asked together, not one after the other is made.
 - `renderer_pipelines_pending` counts the pipelines the last frame drew a stand-in without
-  (a program as its row, a feature's passes left out, decals not applied). Each job carries the
+  (a program as its row, a feature's passes left out, decals not applied). When the queue
+  fills, visible requests without a slot count as one more pending pipeline for that frame.
+  The total is then a lower bound. Each job carries the
   frame that last went without it (`Pipeline_Job.needed`, stamped by `pipeline_asked`,
   `feature_pending`, `stage_pipeline_found`): one asked ahead counts from the first frame that
   has it in view, and stops counting when the view leaves what it draws, though the threads go

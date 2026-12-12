@@ -52,6 +52,7 @@ Pipeline_Thread :: struct {
 	busy:   int, // jobs that are not free (atomic): a frame without one takes no lock
 	installed: u64, // times pipelines went in place
 	quit:   bool,
+	unqueued: u64, // like job.needed, for a visible request that found no free job
 	late_frames: u64,  // submitted frames that still had a requested pipeline pending
 	memory: Pipeline_Memory, // which job may start: the threads wait for room (mutex)
 	threads: [PIPELINE_THREADS_MAX]^thread.Thread,
@@ -284,6 +285,7 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 		sync.cond_broadcast(&t.asked)
 		return true
 	}
+	if needed {t.unqueued = r.frame + 1}
 	return false
 }
 
@@ -425,7 +427,10 @@ renderer_pipelines_stop :: proc(r: ^Renderer) -> bool {
 // (the view left what they draw) do not count, though the threads make them.
 renderer_pipelines_pending :: proc(r: ^Renderer) -> (pending: int) {
 	t := r.pipeline_thread if r != nil else nil
-	if t == nil || sync.atomic_load(&t.busy) == 0 {return}
+	if t == nil {return}
+	// Count at least one missing pipeline even when no job could record the request.
+	if t.unqueued != 0 && t.unqueued >= r.frame {pending = 1}
+	if sync.atomic_load(&t.busy) == 0 {return}
 	sync.mutex_lock(&t.mutex)
 	defer sync.mutex_unlock(&t.mutex)
 	for job in t.jobs {if pipeline_job_needed(job, r.frame) {pending += 1}}
@@ -461,10 +466,15 @@ renderer_pipelines_wait :: proc(r: ^Renderer, owner: ^rhi.Pipeline = nil, all :=
 	a := Awaited{r.frame, owner, all, feature, .Software if r.hardware_rt else .Hardware}
 	sync.mutex_lock(&t.mutex)
 	for job in t.jobs {if awaited(job, a) {pipeline_record_waited(r.pipeline_log, job.record)}}
+	// A readback missing an unqueued pipeline needs a slot before it redraws.
+	needs_slot := owner == nil && feature == nil && t.unqueued != 0 && t.unqueued >= r.frame
 	for {
-		waiting := false
-		for job in t.jobs {waiting ||= awaited(job, a)}
-		if !waiting {break}
+		waiting, full := false, needs_slot
+		for &job in t.jobs {
+			waiting ||= awaited(job, a)
+			full &&= job.state != .Free && job.state != .Made
+		}
+		if !waiting && !full {break}
 		sync.cond_wait(&t.made, &t.mutex)
 	}
 	sync.mutex_unlock(&t.mutex)

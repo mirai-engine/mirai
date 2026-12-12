@@ -270,6 +270,26 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 		testing.expectf(t, renderer_pipelines_pending(r) == step.pending, "frame %d, %s: %d pending", at, step.name, renderer_pipelines_pending(r))
 	}
 	testing.expect(t, !pipeline_asked(r, &r.pipelines[.Ui], needed = true), "one the threads were not asked for")
+
+	// Saturated with unrelated work. An optional variant and prefetch leave the
+	// frame complete, but one needed for the image must count even without a job.
+	r.device = new(rhi.Device)
+	defer free(r.device)
+	rhi.device_forget_kept(r.device, true)
+	r.pipelines_async = true
+	for &job in threads.jobs {job = ahead}
+	threads.busy = len(threads.jobs)
+	testing.expect(t, !pipeline_make(r, &owners[0], early = true))
+	testing.expect(t, !pipeline_make(r, &owners[0], spare = true))
+	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+	testing.expect(t, !pipeline_make(r, &owners[0]))
+	r.frame += 1
+	testing.expect_value(t, renderer_pipelines_pending(r), 1)
+	threads.jobs = {}
+	threads.busy = 0
+	testing.expect_value(t, renderer_pipelines_pending(r), 1)
+	r.frame += 1
+	testing.expect_value(t, renderer_pipelines_pending(r), 0)
 }
 
 // How many pipelines compile at once follows the memory as well as the cores:

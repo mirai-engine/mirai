@@ -438,9 +438,18 @@ glass_asked_for_with_few_jobs_free_blocks_no_frame_and_is_made_when_they_are :: 
 	r := game.renderer
 	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
 	pipeline_threads_hold(r, true)
-	pipeline_jobs_take(r, FREE)
+	pipeline_jobs_take(r, 0)
 	before := renderer_pipelines_asked(r)
 	pane_given(t, &game, programmed = true)
+	testing.expect(t, fixture_frame(&game, {camera = above}), r.error)
+	testing.expect(t, .Glass not_in r.features_ready && renderer_pipelines_pending(r) > 0,
+		"a full queue must not report a complete draw while glass is missing")
+	away := above
+	away.forward = {0, 1, 0}
+	testing.expect(t, fixture_frame(&game, {camera = away}), r.error)
+	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+	pipeline_jobs_take(r, -1)
+	pipeline_jobs_take(r, FREE)
 	for at in 0 ..< 3 {
 		testing.expect(t, fixture_frame(&game, {camera = above}), r.error)
 		glass, waited, _ := pane_records(r, before, records)

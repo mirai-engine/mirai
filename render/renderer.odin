@@ -1659,7 +1659,10 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) ->
 			// Those asked for are in place: what no job was free for is made
 			// now, by this call or by the threads once one is.
 			if now {create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)}
-			else if sync.atomic_load(&r.pipeline_thread.busy) == PIPELINE_JOBS || feature_ask(r, feature) {return false}
+			else if sync.atomic_load(&r.pipeline_thread.busy) == PIPELINE_JOBS {
+				r.pipeline_thread.unqueued = r.frame + 1
+				return false
+			} else if feature_ask(r, feature) {return false}
 		}
 		r.features_making -= {feature}
 	} else {
