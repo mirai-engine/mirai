@@ -118,7 +118,10 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
 
 - **Broad phase:** static + moving fattened AABB trees; pair dedup on shorter body contact list;
   parallel batch buffer (`contact_capacity`, deterministic serial fallback on overflow);
-  `world_rebuild_static` rebuilds static tree at 50% dirty (tracked in tree state).
+  `world_rebuild_static` rebuilds the static tree at 50% dirty (tracked in tree state).
+  `world_stats` reports `body_insertions`, `static_insertions` (shape proxies entering that tree)
+  and `static_rebuilds` (successful builds of at least three leaves) since world creation.
+  These measurements stay outside the state hash and snapshots.
 - **Narrow phase:** closed forms, 15-axis box-box SAT, Gauss-map + axis-cache hull SAT
   (`Contact.sat`, `LINEAR_SLOP`), GJK+SAT/EPA (`collide_convex`, `CONVEX_MARGIN` for cylinders),
   rounded core SAT + GJK fallback; `MANIFOLD_MAX_POINTS`; carried manifolds (`Contact.relative`,

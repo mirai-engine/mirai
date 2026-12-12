@@ -9,7 +9,7 @@ import "mirai:std/base"
 
 // The past of a run, to go back to any frame it played, look at it and play
 // on from there. Each frame leaves what it gave its World (host.Frame_Record:
-// its time and its input), a few hundred bytes; the World itself is copied
+// its time and its input, plus any view the editor supplied). The World is copied
 // whole only now and then, as keyframes. Going to a frame takes the keyframe
 // before it and plays again the frames between, as the rollback of the
 // network does, with Time.resimulating: the fixed ticks are deterministic from
@@ -54,11 +54,14 @@ Run_History :: struct {
     counted:base.Counted, // the allocator of every keyframe: what they take
     failed:bool,     // a copy found no memory: the ring keeps what it has
     fingerprint:u64, // of the tables of the World as the frame it is at left them
+    reading:bool,    // replaying on a temporary World with its own table versions
+    viewport:Maybe(core.View), // last view the editor wrote between game frames
     held:bool,       // paused since the last frame: an edit may have changed it
 }
 
 History_Frame :: struct {
     record:host.Frame_Record,
+    viewport:Maybe(core.View),
     tick:u64,      // the World after the frame
     seconds:f64,
     hash:u64,      // of the transforms it left
@@ -119,11 +122,13 @@ history_free :: proc(s:^Session,r:^Run) {
 
 @(private)
 history_slot_free :: proc(s:^Session,h:^Run_History,slot:^History_Slot) {
+    // Storage destructors release bare slices through the allocator used for the keyframe.
+    context.allocator=base.counted_allocator(&h.counted)
     if slot.world!=nil {
         core.world_destroy(s.info,.World,slot.world)
-        mem.free(slot.world,base.counted_allocator(&h.counted))
+        mem.free(slot.world)
     }
-    delete(slot.marks,base.counted_allocator(&h.counted))
+    delete(slot.marks)
     slot^={}
 }
 
@@ -252,7 +257,8 @@ history_frame :: proc(s:^Session,r:^Run,record:^host.Frame_Record) {
     h.serial+=1
     h.at=h.serial
     h.frame_count+=1
-    history_frame_at(h,h.frame_count-1)^={record=record^,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
+    history_frame_at(h,h.frame_count-1)^={record=record^,viewport=h.viewport,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
+    h.viewport=nil
     h.fingerprint=history_fingerprint(w)
     // A keyframe whose frames after it are gone leads nowhere but to itself.
     oldest:=h.serial+1-u64(h.frame_count)
@@ -378,6 +384,7 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     s.view_cut=true
     h.fingerprint=history_fingerprint(w)
     result.ok=h.at==serial
+    if !h.reading {h.viewport=nil}
     reached:=history_frame_of(h,h.at)
     result.matches=result.ok && (reached==nil || reached.hash==history_hash(w))
     return
@@ -389,11 +396,16 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
 history_load :: proc(s:^Session,r:^Run,key:^History_Slot) -> bool {
     h:=r.history
     w:=run_ref(s,r)
-    if !host.app_world_replace(s.app,r.world,key.world,key.marks) {return false}
-    for n in 0..<h.count {
-        if other:=history_at(h,n);other!=key {core.copy_marks_follow(w,key.marks,other.marks)}
+    if h.reading {
+        // Only a seek on the live World can use or advance its copy marks.
+        if !core.world_copy(s.info,r.world,key.world) {return false}
+    } else {
+        if !host.app_world_replace(s.app,r.world,key.world,key.marks) {return false}
+        for n in 0..<h.count {
+            if other:=history_at(h,n);other!=key {core.copy_marks_follow(w,key.marks,other.marks)}
+        }
+        core.copy_marks_follow(w,key.marks,key.marks)
     }
-    core.copy_marks_follow(w,key.marks,key.marks)
     if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {f.accumulator=key.accumulator}
     h.at=key.frame
     return true
@@ -404,8 +416,12 @@ history_load :: proc(s:^Session,r:^Run,key:^History_Slot) -> bool {
 // frame of the editor is the caller's to drop.
 @(private)
 history_replay :: proc(s:^Session,r:^Run,f:^History_Frame) -> bool {
-    t:=core.world_storage_of(run_ref(s,r),core.Time)
+    w:=run_ref(s,r)
+    t:=core.world_storage_of(w,core.Time)
     if t==nil {return false}
+    if viewport,held:=f.viewport.?;held {
+        if view:=core.world_storage_of(w,core.View);view!=nil {view^=viewport}
+    }
     t.resimulating=true
     host.app_game_frame(s.app,r.world,host.ALL_PHASES-{.Render},replay=&f.record)
     t.resimulating=false
@@ -413,51 +429,36 @@ history_replay :: proc(s:^Session,r:^Run,f:^History_Frame) -> bool {
     return true
 }
 
-// The World of a run and where its history was, kept while its past is
-// looked at on it and put back after.
+// A read starts from a keyframe in a registered World of its own. Replaying on
+// the live World's slot would also replace the resources plugins keep by World_Id.
 History_Saved :: struct {
     world:rawptr,
-    at:u64,
-    edited:bool, // an edit since the frame it is at that the next frame keeps
-    frame:core.Frame_Time,
+    at,fingerprint:u64,
     view_cut:bool,
 }
 
-// Copies the World of a run to look at its past and put it back after with
-// history_restore; false without memory, and then nothing changed.
+@(private)
 history_save :: proc(s:^Session,r:^Run) -> (saved:History_Saved,ok:bool) {
     h:=r.history
-    if h==nil {return}
-    allocator:=s.app.allocator
-    context.allocator=allocator
-    data,error:=mem.alloc(max(s.info.sizes[.World],1),max(s.info.aligns[.World],1),allocator)
-    if error!=nil || data==nil {return}
-    if !core.world_init(s.info,.World,data,allocator) || !core.world_copy(s.info,data,r.world) {
-        core.world_destroy(s.info,.World,data)
-        mem.free(data,allocator)
-        return
-    }
-    w:=run_ref(s,r)
-    saved={world=data,at=h.at,edited=history_fingerprint(w)!=h.fingerprint,view_cut=s.view_cut}
-    if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {saved.frame=f^}
+    if h==nil || h.reading {return}
+    data:=host.app_world_create(s.app)
+    if data==nil {return}
+    saved={world=r.world,at=h.at,fingerprint=h.fingerprint,view_cut=s.view_cut}
+    r.world=data
+    h.at,h.reading=0,true
     return saved,true
 }
 
-// Puts back the World history_save kept, without allocating.
+@(private)
 history_restore :: proc(s:^Session,r:^Run,saved:^History_Saved) {
     if saved.world==nil {return}
-    core.world_swap(s.info,r.world,saved.world)
-    core.world_destroy(s.info,.World,saved.world)
-    mem.free(saved.world,s.app.allocator)
-    w:=run_ref(s,r)
-    if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {f^=saved.frame}
+    data:=r.world
+    r.world=saved.world
     h:=r.history
-    h.at=saved.at
-    // The swap gave the tables new versions: what says an edit is still there is kept as it was.
-    h.fingerprint=history_fingerprint(w)
-    if saved.edited {h.fingerprint=~h.fingerprint}
+    h.at,h.fingerprint,h.reading=saved.at,saved.fingerprint,false
     s.view_cut=saved.view_cut
     saved.world=nil
+    host.app_world_free(s.app,data)
 }
 
 // What the history of a run spans: the oldest tick it can go to and the

@@ -1,6 +1,8 @@
 package physics
 
+import "core:mem"
 import "core:testing"
+import "core:slice"
 import "mirai:core"
 import "mirai:host"
 import render "mirai:engine/render"
@@ -488,4 +490,124 @@ an_external_collider_alone_keeps_no_body :: proc(t:^testing.T) {
         for _ in 0..<30 {physics_test_step(f)}
         testing.expectf(t,physics_test_pose(f,e)==pose,"%s: the entity moves from %v to %v",c.name,pose.position,physics_test_pose(f,e).position)
     }
+}
+
+// Two moving interiors separate while static collision arrives over three ticks.
+// The thin wall arrives on the same tick a fast body reaches it.
+@(test)
+pending_static_links_keep_the_contacts_and_support_of_a_full_scan_each_tick :: proc(t:^testing.T) {
+    tests:=new([2]Physics_Test)
+    defer free(tests)
+    a,b:=&tests[0],&tests[1]
+    decks,riders:[2]core.Entity
+    fast,wall,removed,edited:core.Entity
+    if !physics_test_init(t,a) {return}
+    defer physics_test_destroy(a)
+    if !physics_test_init(t,b) {return}
+    defer physics_test_destroy(b)
+    for &f,index in tests {
+        f.whole=index==1
+        f.gravity={0,-9.81,0}
+        f.settings.shapes=3*BODIES_PER_TICK
+        for &deck,i in decks {
+            x:=f32(i*2-1)*5
+            deck=physics_test_box(&f,{x,-0.25,0},{3,0.25,3},RIGID_BODY_KINEMATIC)
+            for side in ([2]f32{-3,3}) {
+                rail:=physics_test_box(&f,{side,1,0},{0.1,1,3})
+                core.add(&f.parents,rail,core.Parent{deck,0})
+            }
+            rider:=core.create(&f.entities)
+            core.add(&f.transforms,rider,core.Transform{{x,0,0},1,{1,1,1}})
+            core.add(&f.colliders,rider,collider_character())
+            core.add(&f.characters,rider,character_default())
+            riders[i]=rider
+        }
+        rigid:=RIGID_BODY_DYNAMIC
+        rigid.bullet,rigid.gravity_scale=true,0
+        fast=physics_test_box(&f,{-1,0,20},{0.1,0.1,0.1},rigid)
+    }
+    impacts:=0
+    for tick in 0..<100 {
+        for &f in tests {
+            if tick==30 {
+                for i in 0..<2*BODIES_PER_TICK+4 {
+                    e:=physics_test_box(&f,{f32(i),-20,0},{0.2,0.2,0.2})
+                    if i==2 {edited=e}
+                    if i==2*BODIES_PER_TICK+3 {removed=e}
+                    if i==BODIES_PER_TICK-1 {wall=physics_test_box(&f,{0,0,20},{0.01,2,2})}
+                }
+            }
+            if tick==31 {
+                core.destroy(&f.entities,removed)
+                core.edit(&f.colliders,edited)^=collider_sphere(0.25)
+                set_velocity(&f.requests,fast,{180,0,0})
+            }
+            if tick>=10 {
+                for deck,i in decks {
+                    x:=f32(i*2-1)*(5+f32(tick-9)/60)
+                    move_kinematic(&f.requests,deck,{x,-0.25,0})
+                }
+            }
+            physics_test_step(&f)
+        }
+        if !testing.expectf(t,sim.world_hash(&a.state.world)==sim.world_hash(&b.state.world),
+            "worlds differ at tick %d",tick) {return}
+        testing.expect(t,slice.equal(a.events.contact_begin.items[:],b.events.contact_begin.items[:]))
+        testing.expect(t,slice.equal(a.events.contact_end.items[:],b.events.contact_end.items[:]))
+        for event in a.events.contact_begin.items {
+            if event.collider_a==wall || event.collider_b==wall {
+                testing.expect(t,tick==31 && event.impulse>0)
+                impacts+=1
+            }
+        }
+        if tick==30 {testing.expect(t,a.state.pending_links && !collider_ready({&a.state},wall))}
+        if tick==31 {testing.expect(t,collider_ready({&a.state},wall))}
+        if tick>=32 {testing.expect(t,!a.state.pending_links && physics_test_pose(a,fast).position.x<0)}
+        if tick>=25 {
+            for rider,i in riders {
+                ch:=sim.character_state(&a.state.world,link_find(&a.state,rider).character)
+                testing.expect(t,.Standing in ch.ground && ch.ground_body==body_of({&a.state},decks[i]))
+                dx:=physics_test_pose(a,rider).position.x-physics_test_pose(a,decks[i]).position.x
+                testing.expectf(t,abs(dx)<0.05,"rider %d drifted %v at tick %d",i,dx,tick)
+            }
+        }
+    }
+    testing.expect_value(t,impacts,1)
+    testing.expect_value(t,a.state.full_syncs[.Retry],u64(0))
+    testing.expect_value(t,a.problems.count,0)
+}
+
+// A zero version sum is a valid first sync. Once sealed, the empty world
+// and the same profiled tick with a body both reuse their storage.
+@(test)
+an_empty_world_seals_at_version_zero_and_reuses_storage_while_profiled :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    context.allocator=mem.tracking_allocator(&tracker)
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    p:=&f.app.profiler
+    if !testing.expect(t,base.profile_init(&p.profile,{threads=1,zones_per_thread=64})) {return}
+    defer base.profile_destroy(&p.profile)
+    p.rings_ready,p.requested=true,2
+    physics_test_step(f)
+    testing.expect_value(t,f.state.synced,u64(0))
+    testing.expect_value(t,f.state.full_syncs[.Initial],u64(1))
+    testing.expect(t,f.state.sealed_key!=0)
+    for setup in 0..<2 {
+        if setup==1 {physics_test_box(f,{},{1,1,1},RIGID_BODY_DYNAMIC)}
+        for _ in 0..<4 {physics_test_step(f)}
+        counts:=f.state.full_syncs
+        before:=tracker.total_allocation_count
+        for _ in 0..<32 {
+            base.profile_frame(&p.profile)
+            physics_test_run(f,1.0/60)
+        }
+        testing.expect_value(t,tracker.total_allocation_count,before)
+        testing.expect_value(t,f.state.full_syncs,counts)
+    }
+    testing.expect_value(t,f.problems.count,0)
 }

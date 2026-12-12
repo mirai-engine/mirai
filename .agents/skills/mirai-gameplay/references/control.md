@@ -161,6 +161,9 @@ point `prefab` -> `Spawn_Settings.prefab` (seats only).
 - Seat bodies are `transient` + `Seat_Body` (auto-destroyed by `spawn_seat_bodies` when seat
   leaves); game spawns (`seat=NONE`) keep `Id`. Auto-spawn runs whenever `Spawn_Settings.prefab`
   or any player point names a prefab (retrying after `SPAWN_RETRY`).
+- During a standalone opening, `spawn_opening` previews the local slots' automatic destinations
+  for streaming. It reads the round-robin without advancing it. Seats with bodies already stream
+  from their own positions. Only the first fixed tick creates the missing players.
 - **Editor Play**: with no player point, spawns at `scene.Play_Origin`; `Play_Origin.asked` places
   player 1's first body there (`Spawning.asked_given`) and emits `Spawned_At_Origin`
   (`spawn_physics` rests collider on ground).

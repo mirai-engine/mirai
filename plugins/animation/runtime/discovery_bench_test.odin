@@ -57,7 +57,7 @@ bench_animation_optional_feature_discovery :: proc(t:^testing.T) {
             }
             best=min(best,time.tick_since(start))
         }
-        context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator;characters.allocator=saved.allocator
+        context=saved;app.allocator=saved.allocator;characters.allocator=saved.allocator
         testing.expect(t,valid && len(actions.states)==feature_count && len(motion.instances)==feature_count && problems.count==0 && len(events.items)==0)
         log.infof("animation feature preparation, %d components / %d configured, changed unrelated row %v: %.2f ns/tick",COUNT,feature_count,case_index==3,f64(time.duration_nanoseconds(best))/REPEATS)
     }

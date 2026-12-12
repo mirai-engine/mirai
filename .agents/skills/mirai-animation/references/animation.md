@@ -24,10 +24,12 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | `Hit_Zone_Set` | Names a `Hit_Zones` row (`assets/hit_zones.records`): up to 16 capsules, spheres or boxes on bones (or `@head`) with an offset, a size and the `scene.Tags` a hit there takes |
 | `Hit_Zone_Pose` | Derived: where those zones are in the world, placed on the finished pose of each tick by `animation_hit_zones` |
 
-- **Rigs.** Entity with skinned `Mesh_Renderer` and no same-skeleton `Pose_Source`; needs no
-  `Animation` for procedural poses. Each rig owns its pose; prefabs create no bone entities. Rig
-  list revision advances only when rig entities or skeletons change (unrelated reloads keep
-  constraints and bone dynamics).
+- **Rigs.** An entity with a skinned `Mesh_Renderer` and no same-skeleton `Pose_Source` owns its
+  pose. Procedural poses need no `Animation`. Prefabs create no bone entities. During fixed
+  preparation, `rigs_update` reads the mesh's skeleton dependency from the asset registry.
+  Clocks, events and poses can start on the first tick while the geometry streams in.
+  Only `animation_skin` needs the geometry to draw the pose. Its arrival leaves rig order,
+  constraints and bone dynamics unchanged.
 - **`.character` set.** Shared per body: locomotion (`Match_Profile`), layer stack, actions +
   sections, aim/additive spaces, warp windows, and modifiers (`Pose_Profile`: IK, Look,
   limits, [grounding](animation-grounding.md), [rigs](animation-rigs.md)). Limbs/pelvis come from
@@ -89,8 +91,11 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   normal, and `time_to_land`. An animated entity with `core.Motion` and no `Character` or
   `Rigid_Body` walks by its Motion (`motion_goal`). With physics, `animation_physics` feeds it
   automatically (model faces `-Z`, [facing](../../mirai-physics/SKILL.md#library-invariants)) and
-  drives `mantle` warp/root motion. Optional spring `lag`/`lag_half_life` offsets root up to `lag`
-  (never into wall; closes only while moving at `<= MATCH_LAG_CLOSE * clip_speed`).
+  drives `mantle` warp/root motion. Matching and stride warping use velocity relative to the
+  standing contact point when walking or crouching, and to the current when swimming in fluid.
+  A probe below a detached character does not subtract the platform velocity. Optional spring
+  `lag`/`lag_half_life` offsets root up to `lag` (never into wall; closes only while moving at
+  `<= MATCH_LAG_CLOSE * clip_speed`).
 - **Search & transitions.** Every `interval`, picks lowest-cost row scaled within
   `min_rate`..`max_rate` if saving `bias` past `hold`, skipping `reselect` window (or whole loop
   with `keep_loop_phase`). `spans`: `Exclude` forbids search and forces immediate re-search;

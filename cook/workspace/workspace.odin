@@ -115,7 +115,7 @@ lock_release :: proc(lock:^Lock) {
 // and its owner file stays.
 lock_hand_over :: proc(lock:^Lock) {
     if !lock.held {return}
-    lock_close(lock.handle)
+    lock_close(lock.handle,hand_over=true)
     delete(lock.owner)
     lock^={}
 }

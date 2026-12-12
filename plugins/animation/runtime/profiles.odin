@@ -75,7 +75,7 @@ Modifier_Runtime :: struct {
     rigs:[dynamic]Modifier_Rig,
     rows:[dynamic]i32,
     curve_full:[dynamic]lib.Pose_Accumulator,
-    inputs:[8]u64,
+    inputs:[7]u64,
     attached:[dynamic]Attach_Asked, // the sockets attach asked for, by entity
     attach_serial:u64,
     time:f64,
@@ -198,12 +198,13 @@ modifier_rig_prepare :: proc(rig:^Modifier_Rig,pose:Pose_Profile,id:base.Asset_I
 modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animation,$A),
     attachments:^core.Table(Bone_Attachment,$B),characters:^Character_Assets,
     skeletons:^Skeleton_Assets,playback:^Playback,loaded:^host.Assets,allocator:mem.Allocator,
-    problems:^core.Problems,meshes:^core.Table(erender.Mesh_Renderer,.Read)=nil) -> bool {
+    problems:^core.Problems) -> bool {
     if loaded==nil {return false}
     context.allocator=allocator
     revision:=assets_stamp(loaded)
-    headers:=[8]u64{core.layout(animations),core.version(animations),revision,
-        core.layout(attachments),core.version(attachments),playback.rigs_stamp,playback.rigs_looked,runtime.attach_serial}
+    headers:=[7]u64{core.layout(animations),core.version(animations),revision,
+        core.layout(attachments),core.version(attachments),playback.rigs_stamp,
+        runtime.attach_serial}
     if runtime.inputs==headers {return true}
     pending:=false
     if runtime.inputs[0]!=headers[0] || runtime.inputs[1]!=headers[1] || runtime.inputs[2]!=headers[2] {
@@ -248,8 +249,9 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
     }
     if runtime.inputs[2]!=headers[2] || runtime.inputs[3]!=headers[3] ||
         runtime.inputs[4]!=headers[4] || runtime.inputs[5]!=headers[5] ||
-        runtime.inputs[6]!=headers[6] || runtime.inputs[7]!=headers[7] {
-        if !modifier_attachments_prepare(runtime,attachments,skeletons,playback,loaded,allocator,problems,meshes) {
+        runtime.inputs[6]!=headers[6] {
+        if !modifier_attachments_prepare(runtime,attachments,skeletons,playback,loaded,
+            allocator,problems) {
             memory_problem(problems,core.NONE,"the bone attachments")
             return false
         }
@@ -295,7 +297,7 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
         return
     }
     playback.prepared=modifier_prepare(runtime,animations,attachments,characters,skeletons,playback,
-        app.assets,app.allocator,problems,meshes)
+        app.assets,app.allocator,problems)
 }
 
 @(step="fixed",loops="game editor",stage="simulate")

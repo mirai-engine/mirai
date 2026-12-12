@@ -43,7 +43,7 @@ Pose_Row :: struct {
     state:i32,   // in Playback.states
     rig:i32,     // in Playback.rigs; -1: an entity without skeleton
     content:i32, // in Playback.work_contents + 1; 0: it plays nothing
-    programmed:bool,
+    programmed,capture:bool,
     animation:Animation,
     dt,sought:f32,
     placed:mm.Transform,
@@ -51,7 +51,7 @@ Pose_Row :: struct {
 }
 
 @(private)
-Pose_Batch :: struct {playback:^Playback,transforms:^core.Table(core.Transform,.Read)}
+Pose_Batch :: struct {playback:^Playback,transforms:^core.Table(core.Transform,.Read),profile:^base.Profile}
 
 @(private)
 track_map_free :: proc(shared:^Track_Map) {
@@ -170,64 +170,61 @@ pose_job_allocator_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,ali
     return nil,.Mode_Not_Implemented
 }
 
-// The pose of one entity from the clocks its row left: it writes only its own state and the
-// scratch of its job.
+// Leave the base in Local, and the previous base of a changing stack in its inertia
+// buffer. Nothing in the worker scratch has to survive until the layers are blended.
 @(private)
-pose_row :: proc(playback:^Playback,row:^Pose_Row,transforms:^core.Table(core.Transform,$A),worker:int) {
-    if row.content==0 {return}
-    state:=&playback.states[row.state]
-    if state.lod.skip {return}
-    content:=&playback.work.contents[row.content-1]
-    row.faults=pose_compose(playback,state,content,row.animation,row.programmed,row.dt+state.waited,core.read(transforms),worker)
-    if row.animation.mirror {
-        if worker<0 || worker>=len(playback.work.jobs) ||
+pose_sample_base :: proc(playback:^Playback,state:^Playing,row:^Pose_Row,content:^host.Content_Animation,
+    transforms:^core.Table(core.Transform,.Read),worker:int) {
+    local:=playing_pose(state,.Local)
+    if stack:=state.stack;stack!=nil {
+        inertia:=&stack.inertia
+        if inertia.frame+1+u64(state.skipped)!=playback.frame {inertia.kept,inertia.state=0,{}}
+        if !row.programmed && stack.slots>0 && stack_blending(stack.blend) && inertia.kept>0 &&
+            row.animation.playing && row.dt>0 && state.skipped==0 {
+            _,_,before,_:=inertia_poses(inertia)
+            if len(before)==len(local) {
+                copy(before,local)
+                row.capture=pose_base(playback,state,content,row.animation,transforms,state.prev_fader,before,worker)
+            }
+        }
+    }
+    if row.programmed {
+        program:=&state.program
+        if !program_pose(playback,state,content,row.animation,&program.output,worker) {
+            row.faults.program=true
+            return
+        }
+        if root:=program.root;program.has_root && root.in_place {
+            if bone,reference,ok:=animation_root_reference(state,root,local,transforms);ok {local[bone]=reference}
+        }
+    } else if len(state.bindings)>0 {
+        row.faults.memory=!pose_base(playback,state,content,row.animation,transforms,state.fader,local,worker)
+    }
+}
+
+@(private)
+pose_blend :: proc(playback:^Playback,state:^Playing,row:^Pose_Row,content:^host.Content_Animation,
+    transforms:^core.Table(core.Transform,.Read),worker:int) {
+    animation,stack:=row.animation,state.stack
+    if row.capture {
+        _,_,before,_:=inertia_poses(&stack.inertia)
+        pose_layers(playback,state,content,animation,before,transforms,worker,previous=true)
+    }
+    if row.programmed || !row.faults.memory && len(state.bindings)>0 {
+        row.faults=pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
+    }
+    if row.programmed {sample_layer_curves(state,content,animation)}
+    else {sample_curves(state,content,animation.weight,animation)}
+    if stack!=nil {
+        stack_inertia_apply(state,row.dt+state.waited if animation.playing else 0,row.capture)
+        stack.inertia.frame=playback.frame
+    }
+    if animation.mirror {
+        if worker>=len(playback.work.jobs) ||
             !playing_mirror(state,playing_pose(state,.Local),playback.work.jobs[worker].pose[:]) {
             row.faults.mirror=true
         }
     }
-}
-
-// The pose and curves of the base and the stack of state, through the inertia of what its slots
-// changed in the tick; dt: seconds since its last pose, the ticks it skipped (Rig_Lod) included.
-@(private)
-pose_compose :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,programmed:bool,dt:f32,transforms:^core.Table(core.Transform,.Read),worker:int) -> (faults:Pose_Faults) {
-    dt:=dt if animation.playing else 0
-    stack:=state.stack
-    // What it showed in a tick that is not the one before (it was not posed since) is not blended
-    // from, nor a blend kept from then.
-    before:[]mm.Transform
-    capture:=false
-    if stack!=nil {
-        inertia:=&stack.inertia
-        if inertia.frame+1+u64(state.skipped)!=playback.frame {inertia.kept,inertia.state=0,{}}
-        // A blend measures how the pose its slots changed to moves: that pose a tick before is the
-        // base then under the layers where their clips were; after skipped ticks it is not known.
-        _,_,before,_=inertia_poses(inertia)
-        capture=stack.slots>0 && stack_blending(stack.blend) && inertia.kept>0 && dt>0 && state.skipped==0 && len(before)==len(playing_pose(state,.Local))
-    }
-    if programmed {
-        runtime:=&state.program
-        if !program_pose(playback,state,content,animation,&runtime.output,worker) {faults.program=true;return}
-        capture=false
-        if root:=runtime.root;runtime.has_root && root.in_place {
-            if bone,reference,ok:=animation_root_reference(state,root,playing_pose(state,.Local),transforms);ok {playing_pose(state,.Local)[bone]=reference}
-        }
-        faults=pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
-        sample_layer_curves(state,content,animation)
-    } else {
-        if capture {
-            copy(before,playing_pose(state,.Local))
-            capture=pose_base(playback,state,content,animation,transforms,state.prev_fader,before,worker)
-            if capture {pose_layers(playback,state,content,animation,before,transforms,worker,previous=true)}
-        }
-        faults=pose_sample(playback,state,content,animation,transforms,worker)
-        sample_curves(state,content,animation.weight,animation)
-    }
-    if stack!=nil {
-        stack_inertia_apply(state,dt,capture)
-        stack.inertia.frame=playback.frame
-    }
-    return
 }
 
 // Whether a slot of the stack changed in the tick and asks a time to blend.
@@ -410,16 +407,35 @@ pose_extrapolate_back :: proc "contextless" (before,now,out:[]mm.Transform,ratio
 @(private)
 pose_rows :: proc(batch:^Pose_Batch,first,last:int,worker:int) {
     context.allocator={pose_job_allocator_proc,nil}
-    for &row in batch.playback.work.rows[first:last] {pose_row(batch.playback,&row,batch.transforms,worker)}
+    playback:=batch.playback
+    ref:=jobs.Worker_Ref{profile=batch.profile,worker=worker}
+    {
+        jobs.worker_zone(ref,"animation.pose.sample")
+        for &row in playback.work.rows[first:last] {
+            if row.content==0 {continue}
+            state:=&playback.states[row.state]
+            if state.lod.skip {continue}
+            pose_sample_base(playback,state,&row,&playback.work.contents[row.content-1],batch.transforms,worker)
+        }
+    }
+    {
+        jobs.worker_zone(ref,"animation.pose.blend")
+        for &row in playback.work.rows[first:last] {
+            if row.content==0 {continue}
+            state:=&playback.states[row.state]
+            if state.lod.skip || row.faults.program {continue}
+            pose_blend(playback,state,&row,&playback.work.contents[row.content-1],batch.transforms,worker)
+        }
+    }
 }
 
 // The poses of the rows of a tick, in jobs when they are more than a range holds: each row is
 // independent, so the result does not depend on how they are split.
 @(private)
-pose_rows_run :: proc(playback:^Playback,transforms:^core.Table(core.Transform,$A),system:^jobs.Job_System,grain:int) {
+pose_rows_run :: proc(playback:^Playback,transforms:^core.Table(core.Transform,$A),system:^jobs.Job_System,grain:int,profile:^base.Profile) {
     count:=len(playback.work.rows)
     if count==0 {return}
-    batch:=Pose_Batch{playback,core.read(transforms)}
+    batch:=Pose_Batch{playback,core.read(transforms),profile}
     // A copy of the world brings its states bound and leaves its work to it: the scratch of the
     // owner is sized here for them, once; a job without room reports it as a fault of memory.
     pose_scratch_prepare(playback,1,0)

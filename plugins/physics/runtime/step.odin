@@ -73,6 +73,8 @@ Sync :: struct {
     written:core.Changes,    // of Transform since the last tick: what another function wrote
     budget:int,   // what the tick may still make or let go
     waiting:bool, // something waits for the next tick
+    reason:Full_Sync_Reason, // when changed_sync returned false
+    retry_all:bool, // a pending change cannot be recovered from the empty links
     resimulating:bool, // the tick ran before: what a job prepares is waited for here (Collider_Meshes)
     unmade:bool,  // a body, a character or a shape found no room
 }
@@ -109,7 +111,9 @@ physics_step :: proc(
     w:=&state.world
     defer sim.static_bounds_update(w)
     lying:=splines!=nil && core.count(splines)>0
+    fluid_scope:=host.profile_part(app,"physics fluids")
     fluids_sync(state,fluids,volumes,transforms,parents,problems,fluid_waves,winds,worlds,splines,lying?core.ground_query(core.world_read(world),ground):{},lying && ground.ptr!=nil?ground.changed.items[:]:nil,sections)
+    base.profile_end(fluid_scope)
     if !events_reserve(events,w.desc.event_capacity) {
         memory_problem(problems,core.NONE,"the events of the physics, so nothing is simulated in this tick")
         core.queue_clear(&requests.queue)
@@ -167,14 +171,16 @@ physics_step :: proc(
     s.written=core.changes(s.transforms,&transforms_seen)
     // Nothing the bodies are made from was written: they are as they were.
     structure:=sync_structure(&s)
-    synced:=sync_seen(&s,structure)==state.synced && !unmade_room(state)
+    synced:=state.sealed_key!=0 && !state.pending_links && sync_seen(&s,structure)==state.synced && !unmade_room(state)
     ran:=!synced
     // What the rows written since reach is all that changed, where they say what that is.
+    syncing:host.Load_Scope
+    if ran {syncing=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)}
     whole:=ran && !changed_sync(&s)
     if ran && !whole {synced=!s.waiting}
     if whole {
-        syncing:=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)
-        defer host.load_phase_end(app,syncing,BODIES_PER_TICK-s.budget)
+        scope:=host.profile_part(app,"physics full sync")
+        defer base.profile_end(scope)
         collider_meshes_prune(meshes,app.assets)
         state.touched_all=true
         #reverse for &link,at in state.links.values {
@@ -182,7 +188,7 @@ physics_step :: proc(
             if link.kind==.Proxy || !core.carried_under(carried,parents,e) && (core.has(rigids,e) || core.has(colliders,e) || core.has(characters,e) || zone_collider(&s,e).kind!=.External) {continue}
             if link.kind!=.None {
                 if s.budget==0 {
-                    s.waiting=true
+                    s.waiting,s.retry_all=true,true
                     continue
                 }
                 s.budget-=1
@@ -193,6 +199,7 @@ physics_step :: proc(
         }
         // Without room for their links the bodies wait for the next tick.
         if synced=links_reserve(&s);synced {
+            creating:=full_body_scope(app,s.reason)
             // What does not move first: a body waits for the ground it would fall through.
             for row in 0..<core.count(colliders) {
                 if e:=core.entity_at(colliders,row);!core.has(rigids,e) && !core.has(characters,e) {entity_sync(&s,e)}
@@ -208,6 +215,7 @@ physics_step :: proc(
             for row in 0..<core.count(rigids) {entity_sync(&s,core.entity_at(rigids,row))}
             for row in 0..<core.count(colliders) {entity_sync(&s,core.entity_at(colliders,row))}
             for row in 0..<core.count(characters) {entity_sync(&s,core.entity_at(characters,row))}
+            base.profile_end(creating)
             synced=!s.waiting
             state.unmade=s.unmade?{w.body_count,w.character_count,w.shape_count}:{}
             // Without them changed_sync and poses_write have no room and every tick looks at all the bodies.
@@ -216,10 +224,13 @@ physics_step :: proc(
             }
         } else {memory_problem(problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")}
     }
-    // What waits has every body looked at in the next tick.
-    if !synced {state.sealed_key=0}
+    if ran {host.load_phase_end(app,syncing,BODIES_PER_TICK-s.budget)}
+    // A creation that waits for its mesh or its turn already has an empty link.
+    // A deferred removal or edit still needs the original row stamps on retry.
+    state.pending_links=s.waiting && !s.retry_all && state.unmade=={}
+    if !synced && !state.pending_links {state.sealed_key=0}
     // What the tick writes itself, the poses of its bodies, is not a change to them.
-    defer if synced {
+    defer if synced || state.pending_links {
         state.synced=sync_seen(&s,sync_structure(&s))
         if ran {state.sealed_key=sealed_key(&s)}
         state.rows_seen=seen
@@ -245,7 +256,9 @@ physics_step :: proc(
     places_apply(&s,core.take(&requests.pending_places))
     if s.playing {joints_sync(&s,joints,joint_states)}
     joint_requests_apply(&s,joints,joint_states,joint_requests)
+    tree_scope:=host.profile_part(app,"physics static tree")
     if !sim.world_rebuild_static(w) {memory_problem(problems,core.NONE,"the rebuild of the tree of the static shapes")}
+    base.profile_end(tree_scope)
     if s.playing {
         for row in 0..<core.count(characters) {
             e:=core.entity_at(characters,row)
@@ -280,7 +293,9 @@ physics_step :: proc(
     parallel:=Parallel{&app.jobs}
     w.desc.parallel_user=&parallel
     if gravities!=nil {gravity_apply(state,gravities,{volumes,worlds,parents,sections,splines},problems)}
+    solver:=host.profile_part(app,"physics solver")
     sim.world_step(w,time.dt)
+    base.profile_end(solver)
     w.desc.parallel_user=nil
     if app!=nil && app.load_profile.control_pending && app.played_count==1 && !s.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
@@ -396,8 +411,30 @@ sealed_key :: proc(s:^Sync) -> u64 {
 
 // The order of a link that goes, with where it is: after every body, the last link first as a whole sync.
 @(private) SEALED_GONE :: u64(1)<<63
-// Meshes of files that came or went since a sync, past which the next is whole.
-@(private) CHANGED_MESHES :: 16
+
+@(private)
+require_full_sync :: proc(s:^Sync,reason:Full_Sync_Reason) -> bool {
+    s.reason=reason
+    s.state.full_syncs[reason]+=1
+    return false
+}
+
+@(private)
+full_body_scope :: proc "contextless" (app:^host.App,reason:Full_Sync_Reason) -> base.Profile_Scope {
+    switch reason {
+    case .Initial:       return host.profile_part(app,"physics bodies initial")
+    case .Retry:         return host.profile_part(app,"physics bodies retry")
+    case .Hierarchy:     return host.profile_part(app,"physics bodies hierarchy")
+    case .Capacity:      return host.profile_part(app,"physics bodies capacity")
+    case .Settings:      return host.profile_part(app,"physics bodies settings")
+    case .Rows:          return host.profile_part(app,"physics bodies row history")
+    case .Bindings:      return host.profile_part(app,"physics bodies bindings")
+    case .Asset_History: return host.profile_part(app,"physics bodies asset history")
+    case .Reload:        return host.profile_part(app,"physics bodies reload")
+    case .Scratch:       return host.profile_part(app,"physics bodies scratch")
+    }
+    return {}
+}
 
 // Syncs only what the rows written since the last sync reach, in the order a
 // whole sync reaches it, after letting go of what has no body any more: an
@@ -409,30 +446,45 @@ sealed_key :: proc(s:^Sync) -> u64 {
 // Mesh_Renderer written. A whole sync leaves every other body as it is, so
 // both give the same simulation. False when the sync has to be whole: the
 // hierarchy has a cycle, an unmade body may have room now (unmade_room), the
-// last sync waited, the settings or what sealed_key reads changed, the
+// last sync deferred a removal or edit, the settings or what sealed_key reads changed, the
 // changes of a table or of the assets were not kept, or what it let go left
 // room for a body a whole sync left unmade; a whole sync goes on from there.
 @(private)
 changed_sync :: proc(s:^Sync) -> bool {
     state:=s.state
     h:=s.hierarchy
-    if h.ptr==nil || len(h.cut)>0 || unmade_room(state) || s.collision_changed || s.written.all || sealed_key(s)!=state.sealed_key {return false}
-    for c in s.changes {if c.all {return false}}
-    files:[CHANGED_MESHES]base.Asset_Id
+    if state.sealed_key==0 {return require_full_sync(s,state.pass==1?.Initial:.Retry)}
+    if h.ptr==nil || len(h.cut)>0 {return require_full_sync(s,.Hierarchy)}
+    if unmade_room(state) {return require_full_sync(s,.Capacity)}
+    if s.collision_changed {return require_full_sync(s,.Settings)}
+    if s.written.all {return require_full_sync(s,.Rows)}
+    if sealed_key(s)!=state.sealed_key {return require_full_sync(s,.Bindings)}
+    for c in s.changes {if c.all {return require_full_sync(s,.Rows)}}
+    scope:=host.profile_part(s.app,"physics changed sync")
+    defer base.profile_end(scope)
+    // The host already bounds this batch. Sort its exact ids once for membership tests.
+    files:[host.ASSETS_STRUCTURE_LOG]u128=---
     count:=0
     if assets:=s.app.assets;assets!=nil && state.assets_seen!={assets.structure,assets.revision} {
-        // An asset reloaded where it is names no id: a generated mesh that goes, as every other change, does.
+        // A file may have left the registry before its unload reached us.
         changes,complete:=host.assets_structure_changes(assets,state.assets_seen[0])
-        if !complete || len(changes)==0 {return false}
+        if !complete {return require_full_sync(s,.Asset_History)}
+        if len(changes)==0 {return require_full_sync(s,.Reload)}
         for change in changes {
-            if change.id=={} {return false}
-            if _,file:=asset.registry_find(&assets.registry,change.id);!file || slice.contains(files[:count],change.id) {continue}
-            if count==len(files) {return false}
-            files[count]=change.id
+            if change.id=={} {return require_full_sync(s,.Reload)}
+            if file,found:=asset.registry_find(&assets.registry,change.id);found {
+                if file.kind!=asset.KIND_MESH {continue}
+            } else if host.assets_mesh_generated(assets,change.id) {continue}
+            files[count]=transmute(u128)change.id
             count+=1
         }
     }
     clear(&state.sealed)
+    if state.pending_links {
+        for &link,i in state.links.values {
+            if link.kind==.None {changed_add(s,state.links.entities[i],false) or_return}
+        }
+    }
     changed_rows(s,s.rigids,s.changes[0],true) or_return
     changed_rows(s,s.colliders,s.changes[1],false) or_return
     changed_rows(s,s.characters,s.changes[2],false) or_return
@@ -448,11 +500,19 @@ changed_sync :: proc(s:^Sync) -> bool {
     }
     for e in s.written.gone {changed_add(s,e,true) or_return}
     if count>0 {
-        for row in 0..<core.count(s.statics) {
-            if slice.contains(files[:count],core.at(s.statics,row).mesh) {changed_add(s,core.entity_at(s.statics,row),false) or_return}
+        slice.sort(files[:count])
+        for row in 0..<core.count(s.colliders) {
+            if !uses_mesh(core.at(s.colliders,row).kind) {continue}
+            e:=core.entity_at(s.colliders,row)
+            static,has:=collider_static(s,e)
+            if !has || static.mesh=={} {continue}
+            if _,found:=slice.binary_search(files[:count],transmute(u128)static.mesh);found {changed_add(s,e,false) or_return}
         }
     }
+    prune:=host.profile_part(s.app,"physics mesh pruning")
     collider_meshes_prune(s.meshes,s.app.assets)
+    base.profile_end(prune)
+    release:=host.profile_part(s.app,"physics order and release")
     slice.sort_by(state.sealed[:],proc(a,b:Sealed_Body) -> bool {return a.order<b.order})
     most,bodies:=0,0
     #reverse for body in state.sealed {
@@ -466,7 +526,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         if l==nil {continue}
         if l.kind!=.None {
             if s.budget==0 {
-                s.waiting=true
+                s.waiting,s.retry_all=true,true
                 continue
             }
             s.budget-=1
@@ -475,18 +535,21 @@ changed_sync :: proc(s:^Sync) -> bool {
         link_release(s,l)
         links_remove_at(state,link_index(state,l))
     }
+    base.profile_end(release)
     // What went left room for what a whole sync left unmade: it is made in this tick.
-    if unmade_room(state) {return false}
+    if unmade_room(state) {return require_full_sync(s,.Capacity)}
+    applying:=host.profile_part(s.app,"physics changed bodies")
+    defer base.profile_end(applying)
     // A link for each, and for the body one hangs from: no pointer to one is lost while they sync.
     if !links_room(state,len(state.links.values)+2*bodies,most+1) || resize(&state.visited,cap(state.links.values))!=nil {
         memory_problem(s.problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")
-        s.waiting=true
+        s.waiting,s.retry_all=true,true
         return true
     }
     for body in state.sealed {
         if body.order<SEALED_GONE {entity_sync(s,body.entity)}
     }
-    if unmade_room(state) {return false}
+    if unmade_room(state) {return require_full_sync(s,.Capacity)}
     w:=&state.world
     if s.unmade {state.unmade={w.body_count,w.character_count,w.shape_count}}
     return true
@@ -510,11 +573,11 @@ changed_add :: proc(s:^Sync,root:core.Entity,under:bool) -> bool {
     for at:=root;at!=core.NONE;at=under?core.subtree_next(s.hierarchy,root,at):core.NONE {
         order,body:=sync_order(s,at)
         if l:=link_find(state,at);l!=nil && l.kind!=.Proxy && (!body || core.carried_under(s.carried,s.parents,at)) {
-            if len(state.sealed)==cap(state.sealed) {return false}
+            if len(state.sealed)==cap(state.sealed) {return require_full_sync(s,.Scratch)}
             append(&state.sealed,Sealed_Body{SEALED_GONE|u64(link_index(state,l)),at})
         }
         if !body {continue}
-        if len(state.sealed)==cap(state.sealed) {return false}
+        if len(state.sealed)==cap(state.sealed) {return require_full_sync(s,.Scratch)}
         append(&state.sealed,Sealed_Body{order,at})
     }
     return true
@@ -544,10 +607,10 @@ sync_order :: proc(s:^Sync,e:core.Entity) -> (order:u64,body:bool) {
     switch {
     case collider>=0 && rigid<0 && character<0:             return u64(collider),true
     case rigid>=0 && core.at(s.rigids,rigid).type==.Static: return 1<<32|u64(rigid),true
-    case rigid>=0:                                          return 2<<32|u64(rigid),true
-    case collider>=0:                                       return 3<<32|u64(collider),true
-    case character>=0:                                      return 4<<32|u64(character),true
-    case zone_collider(s,e).kind!=.External:                return 5<<32|u64(core.row_of(s.volumes,e)),true
+    case rigid>=0:                                          return 3<<32|u64(rigid),true
+    case collider>=0:                                       return 4<<32|u64(collider),true
+    case character>=0:                                      return 5<<32|u64(character),true
+    case zone_collider(s,e).kind!=.External:                return 2<<32|u64(core.row_of(s.volumes,e)),true
     }
     return
 }
@@ -742,6 +805,7 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
         if held,on:=core.get(s.rigids,owner);owner!=core.NONE && on {moving=held.type!=.Static}
         kind,waiting:=auto_kind(s,e,moving)
         if waiting {
+            s.retry_all||=l.kind!=.None
             s.waiting=true
             return
         }
@@ -803,6 +867,7 @@ body_sync :: proc(s:^Sync,e:core.Entity,l:^Link,rigid:Rigid_Body,has_rigid,rigid
     scale:=world.scale
     // Its shape waits for its geometry: the body stays as it is until then.
     if has_collider && collider_geometry_waits(s,e,collider,scale) {
+        s.retry_all||=l.kind!=.None
         s.waiting=true
         return
     }
@@ -983,6 +1048,7 @@ compound_sync :: proc(s:^Sync,e:core.Entity,l:^Link,collider:Collider,owner:core
     relative,sheared:=compound_relative(s,e,owner)
     scale:=relative.scale
     if collider_geometry_waits(s,e,collider,scale) {
+        s.retry_all||=l.kind!=.None
         s.waiting=true
         return
     }
@@ -1040,11 +1106,16 @@ collider_static :: proc(s:^Sync,e:core.Entity) -> (static:render.Mesh_Renderer,h
     return
 }
 
+@(private)
+uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
+    return kind==.Hull || kind==.Mesh || kind==.Heightfield || kind==.Auto
+}
+
 // What a Hull, Mesh or Heightfield collider shows. A mesh without a file is an immutable generated id, also
 // once its asset is freed: other asset changes do not make its shapes again.
 @(private)
 shown_of :: proc(s:^Sync,e:core.Entity,collider:Collider) -> (shown:Shown) {
-    if collider.kind!=.Hull && collider.kind!=.Mesh && collider.kind!=.Heightfield && collider.kind!=.Auto {return}
+    if !uses_mesh(collider.kind) {return}
     if static,has:=collider_static(s,e);has {shown.mesh,shown.shape=static.mesh,static.shape}
     if s.app.assets==nil {return}
     record,file:=asset.registry_find(&s.app.assets.registry,shown.mesh)

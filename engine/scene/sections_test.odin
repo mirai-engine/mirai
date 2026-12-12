@@ -466,6 +466,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         w:=f.world
         scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
         core.world_settle(section_ref(f))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
     }
     loading :: proc(f:^Section_Fixture,cells:[]core.Entity) -> (set:bit_set[0..<10]) {
         for l in f.loads.items {for c,i in cells {if l.job!=nil && l.entity==c {set+={i}}}}
@@ -480,16 +481,37 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         stand(f,x)
     }
     stand(&f,180)
+    w.frame.awaiting_view=true
     frame(&f)
+    testing.expect(t,w.frame.preparing,"the opening draw still lacks the player's section")
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{6,7,8,9})
     held(t,&f,body,true,"held while its cell loads")
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is not ready")
+    hold :: proc(w:^Section_World) -> bool {
+        w.frame.preparing=false
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
+        return w.frame.preparing
+    }
+    testing.expect(t,hold(w),"a held seat still needs another opening draw")
+    core.edit(&w.seats,seat).remote=true
+    testing.expect(t,!hold(w),"remote drivers do not delay the local opening")
+    opening:=Opening_Sources{positions={0={180,0,0}},count=1}
+    for wait in Section_Wait {
+        w.frame.preparing=false
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),core.ref(&opening),{wait=wait},core.read(&w.references),core.read(&w.worlds))
+        testing.expect_value(t,w.frame.preparing,wait==.Hold)
+    }
+    core.edit(&w.seats,seat).remote=false
+    testing.expect(t,hold(w),"a local driver took over the held body")
     pending:=core.edit(&w.references,cells[9])
     pending.failed=pending.scene
     testing.expect(t,ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}))
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0},allow_failed=false))
     pending.failed={}
+    w.frame.preparing=false
     frame(&f)
+    testing.expect(t,!w.frame.preparing,"the other cells do not hold the opening")
+    w.frame.awaiting_view=false
     reference,_:=core.get(&w.references,cells[9])
     testing.expect_value(t,reference.loaded,CELL)
     held(t,&f,body,false,"its cell joined")
@@ -501,6 +523,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{0,2,3,4})
     testing.expect_value(t,len(f.loads.cancelled),1)
     held(t,&f,body,true,"held where it went")
+    testing.expect(t,!w.frame.preparing,"after opening, a teleport holds the body alone")
     // Held, it teleports into the second cell, not loaded either.
     for l in f.loads.items {if l.entity==cells[0] {l.job.counter.pending+=1}}
     teleport(&f,body,20)
@@ -561,9 +584,15 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
             w:=f.world
             scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
             core.world_settle(section_ref(f))
+            scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         }
         testing.expect_value(t,os.remove(fmt.tprintf("%s/%s",f.folder,gone)),nil)
-        for _ in 0..<3 {frame(&f)}
+        w.frame.awaiting_view=true
+        for _ in 0..<3 {
+            w.frame.preparing=false
+            frame(&f)
+        }
+        testing.expect(t,!w.frame.preparing,"a failed section must not freeze the opening")
         reference,_:=core.get(&w.references,e)
         if gone=="inner.scene" {
             testing.expect_value(t,reference.loaded,OUTER)

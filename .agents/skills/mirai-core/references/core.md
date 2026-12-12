@@ -180,7 +180,7 @@ for row in 0..<core.count(fuses) {
 | `Input` | `keep` | Tick input (`*_down`/`pressed`/`released`, mouse, wheel, `window_size`, `device`); queried via `key_down`/`pressed`, `mouse_*`, `axis` ([platform](../../mirai-platform/references/platform.md#input)). |
 | `View` | `keep` | Active camera (`Perspective`/`Orthographic`/`Custom`, `shift`, `clip_plane`, `layers`, `carried`); `view_ray`, `VIEW_DEFAULT`. |
 | `Frame_Time` | `copy=false` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
-| `Frame_Input` | `copy=false` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
+| `Frame_Input` | `shared,copy=false` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
 | `World_Id` | `copy=false` | Unique app world handle (index+gen) for `by_world`/`Shared` lookup (never raw addresses); 0 outside app. |
 | `Jumps` / `Hierarchy` / `Propagation` | derived / `copy=false` | Teleport deltas (`jump`), child tree, propagation scratch. |
 

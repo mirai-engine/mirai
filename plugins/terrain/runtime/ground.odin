@@ -35,11 +35,12 @@ Terrain_Ground :: struct {
 
 ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     if dst==src {return true}
-    if reserve(&dst.views,len(src.views))!=nil {return false}
+    if reserve(&dst.views,len(src.views))!=nil || reserve(&dst.unloaded,len(src.unloaded))!=nil {return false}
     clear(&dst.views)
     append(&dst.views,..src.views[:])
     for &view in dst.views {view.source=nil}
     clear(&dst.unloaded)
+    append(&dst.unloaded,..src.unloaded[:])
     dst.spacing,dst.seen,dst.data,dst.marks=src.spacing,{},0,0
     dst.stroke,dst.copied=src.stroke,true
     return true
@@ -117,8 +118,8 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
     change:=terrain_data_change({data})
     edited:=change!=g.data
     // Another epoch: the sources the views point at went, and every terrain is announced.
-    if change>>32!=g.data>>32 {
-        if !g.copied {clear(&g.views)}
+    if change>>32!=g.data>>32 && !g.copied {
+        clear(&g.views)
         clear(&g.unloaded)
     }
     g.data,g.copied=change,false

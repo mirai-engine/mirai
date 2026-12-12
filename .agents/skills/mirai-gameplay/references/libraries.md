@@ -47,7 +47,9 @@ Singleton `Sky`/`Sun` arrive disabled in sections/prefabs.
   distance (cancels stale reads before joining; cycles -> `Cycle` + `section_path`; `Section_Views`
   overrides editor view only).
 - **Hold & dormant (`scene_holds`, `dormant.odin`):** seats entering an unloaded section get
-  `Section_Held` (kinematic hold unless `Section_Settings.wait == .Free`). Unloading retains
+  `Section_Held` (kinematic hold unless `Section_Settings.wait == .Free`). A local seat held at
+  spawn waits for its section before the first controllable draw. A failed load reports a
+  problem and releases the hold. Later crossings only hold the affected body. Unloading retains
   modified/added entities as `Dormant` (`Disabled`), deleted ones as `Tombstone`, `Roaming` under
   root, and `@(component,far)` entities (terrain/foliage) as `Far_Kept` (or loads them alone via
   `far_load_begin`). Reloading reconciles dormant/tombstone/far state before join.

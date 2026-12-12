@@ -194,7 +194,7 @@ Input :: struct {
 
 // Presentation input for this frame, independent of the fixed tick
 // accumulator. Of the frame, like Frame_Time: never copied with the world.
-@(storage,copy=false)
+@(storage,shared,copy=false)
 Frame_Input :: struct {
     using input:Input,
     view_ready:bool, // the scene has been drawn with the pipelines it needs

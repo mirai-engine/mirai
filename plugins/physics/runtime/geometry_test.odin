@@ -1227,3 +1227,127 @@ the_pieces_of_a_hull_follow_their_mesh_copies_and_budgets :: proc(t:^testing.T) 
     physics_test_step(&f,0)
     testing.expect_value(t,hulls_used(&f),0)
 }
+
+// A material edit, a replacement of the same mesh id without a row write, and
+// more changes than the asset log holds have different invalidation rules.
+@(test)
+a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overflow :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"physics-fixed-reload")
+    if root=="" {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    ID :: base.Asset_Id{0x666c6f6f72,2}
+    save :: proc(t:^testing.T,types:^asset.Types,root:string,y:f32) -> bool {
+        vertices:=[4]asset.Vertex{
+            {position={-1,y,-1}},{position={1,y,-1}},{position={-1,y,1}},{position={1,y,1}},
+        }
+        order:=[6]u32{0,2,1,1,2,3}
+        floor:asset.Mesh_Geometry
+        if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&floor,context.temp_allocator)) {return false}
+        path:=fmt.tprintf("%s/floor.mesh",root)
+        return testing.expect_value(t,asset.mesh_save(path,types,{id=ID,geometry=floor}),asset.Error.None)
+    }
+    if !save(t,&types,root,0) {return}
+    g:=new(Geometry_Test)
+    defer free(g)
+    if !physics_test_init(t,&g.f) {return}
+    defer geometry_test_destroy(g)
+    a:=&g.assets
+    if !testing.expect(t,host.assets_init(a,{root=root,capacity=8})) {return}
+    g.app.assets=a
+    if !testing.expect(t,!host.assets_mesh(a,ID).failed) {return}
+    info:=asset.MATERIAL_DEFAULTS
+    material,made:=host.assets_material_generate(a,info)
+    if !testing.expect(t,made) {return}
+    e:=core.create(&g.entities)
+    core.add(&g.transforms,e,core.Transform{rotation=1,scale={1,1,1}})
+    core.add(&g.statics,e,render.Mesh_Renderer{mesh=ID})
+    core.add(&g.colliders,e,collider_mesh())
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs[.Initial],u64(1))
+    testing.expect_value(t,g.state.world.stats.body_insertions,u64(1))
+    testing.expect_value(t,g.state.world.stats.static_insertions,u64(1))
+    before:=g.state.full_syncs
+    old:=link_find(&g.state,e).shape
+    revision,structure:=a.revision,a.structure
+    info.roughness=0.25
+    testing.expect(t,host.assets_material_set(a,material,info,nil))
+    host.assets_commit(a)
+    testing.expect(t,revision==a.revision && structure==a.structure)
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs,before)
+    testing.expect_value(t,link_find(&g.state,e).shape,old)
+    if !save(t,&types,root,2) {return}
+    testing.expect(t,host.assets_refresh(a,{"floor.mesh"}) && host.assets_reload(a,ID))
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs[.Reload],u64(1))
+    testing.expect_value(t,g.state.world.stats.static_insertions,u64(2))
+    testing.expect(t,!sim.shape_valid(&g.state.world,old))
+    _,derived:=host.assets_material_derive(a,host.assets_material_values(a,0))
+    if !testing.expect(t,derived) {return}
+    for i in 0..=host.ASSETS_STRUCTURE_LOG {
+        info.roughness=f32(i%2)
+        testing.expect(t,host.assets_material_set(a,material,info,nil))
+    }
+    host.assets_commit(a)
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs[.Asset_History],u64(1))
+    testing.expect_value(t,g.state.world.stats.static_insertions,u64(2))
+    hit,found:=raycast({&g.state},{0,5,0},{0,-1,0})
+    testing.expect(t,found && hit.entity==e && abs(hit.point.y-2)<1e-4)
+    testing.expect_value(t,g.problems.count,0)
+}
+
+// The unload order comes from a map. Only the matching mesh colliders need a
+// visit, in collider order, including the one whose file also left the registry.
+@(test)
+a_burst_of_file_changes_visits_only_the_affected_colliders_in_order :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"physics-file-burst")
+    if root=="" {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    vertices:=[3]asset.Vertex{{position={-1,0,-1}},{position={0,0,1}},{position={1,0,-1}}}
+    indices:=[3]u32{0,1,2}
+    floor:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&floor,context.temp_allocator)) {return}
+    ids:[19]base.Asset_Id
+    for &id,i in ids {
+        id={34,u64(i)}
+        path:=fmt.tprintf("%s/%d.mesh",root,i)
+        if !testing.expect_value(t,asset.mesh_save(path,&types,{id=id,geometry=floor}),asset.Error.None) {return}
+    }
+    g:=new(Geometry_Test)
+    defer free(g)
+    if !physics_test_init(t,&g.f) {return}
+    defer geometry_test_destroy(g)
+    a:=&g.assets
+    if !testing.expect(t,host.assets_init(a,{root=root,capacity=32})) {return}
+    g.app.assets=a
+    for id in ids {if !testing.expect(t,!host.assets_mesh(a,id).failed) {return}}
+    floors:[2]core.Entity
+    for &e,i in floors {
+        e=core.create(&g.entities)
+        core.add(&g.transforms,e,core.Transform{position={4*f32(i),0,0},rotation=1,scale={1,1,1}})
+        core.add(&g.colliders,e,collider_mesh())
+    }
+    core.add(&g.statics,floors[1],render.Mesh_Renderer{mesh=ids[0]})
+    core.add(&g.statics,floors[0],render.Mesh_Renderer{mesh=ids[18]})
+    box:=physics_test_box(&g.f,{10,0,0},{1,1,1})
+    core.add(&g.statics,box,render.Mesh_Renderer{mesh=ids[5]})
+    geometry_test_step(g)
+    testing.expect_value(t,g.problems.count,0)
+    before:=g.state.full_syncs
+    kept:=link_find(&g.state,floors[0]).shape
+    gone:=link_find(&g.state,floors[1]).shape
+    if !testing.expect(t,os.remove(fmt.tprintf("%s/0.mesh",root))==nil && host.assets_refresh(a,{"0.mesh"})) {return}
+    testing.expect_value(t,host.assets_collect(a),len(ids))
+    geometry_test_step(g)
+    testing.expect_value(t,g.state.full_syncs,before)
+    testing.expect_value(t,link_find(&g.state,floors[0]).shape,kept)
+    testing.expect(t,!sim.shape_valid(&g.state.world,gone))
+    if testing.expect_value(t,len(g.state.sealed),len(floors)) {
+        for e,i in floors {testing.expect_value(t,g.state.sealed[i].entity,e)}
+    }
+}

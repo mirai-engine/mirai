@@ -39,6 +39,14 @@ Source :: struct {
     distance:f32,          // 0: what each library keeps around the view
 }
 
+// Destinations of local players whose bodies will appear on the first tick.
+// They stream like seats until the actual bodies take over.
+@(storage,copy=false)
+Opening_Sources :: struct {
+    positions:[input.LOCAL_CAPACITY][3]f32,
+    count:int,
+}
+
 @(storage)
 Streaming_Sources :: struct {
     items:[SOURCES_MAX]Source,
@@ -58,7 +66,7 @@ Simulation_Sources :: struct {
 
 @(step="frame",loops="game editor",before="scene_sections")
 scene_sources :: proc(
-    sources:^Streaming_Sources,view:core.View,frame:core.Frame_Time,seats:^core.Table(input.Seat,.Read),
+    sources:^Streaming_Sources,view:core.View,frame:core.Frame_Time,opening:core.Ref(Opening_Sources),seats:^core.Table(input.Seat,.Read),
     marks:^core.Table(Streaming_Source,.Read),worlds:^core.Table(core.World_Transform,.Read),motions:^core.Table(core.Motion,.Read),problems:^core.Problems,
 ) {
     list:[SOURCES_MAX]Source
@@ -70,6 +78,12 @@ scene_sources :: proc(
         count=1
     }
     sources.view,sources.viewed=view.position,view.size.x>0 && view.size.y>0
+    if opening.ptr!=nil {
+        for position in opening.positions[:clamp(opening.count,0,input.LOCAL_CAPACITY)] {
+            list[count]={position,position,0}
+            count+=1
+        }
+    }
     count=sources_gather(&list,count,seats,marks,worlds,motions,problems)
     // What moved less than SOURCE_MOVE is where it was: the residencies look again when something moved.
     if !sources_moved(sources.items[:sources.count],list[:count]) {return}

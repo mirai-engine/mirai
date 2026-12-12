@@ -669,3 +669,34 @@ a_lone_cluster_is_simplified_into_coarser_levels :: proc(t:^testing.T) {
         testing.expectf(t,len(far)==int(root.triangle_count)*3 && len(near)==len(indices),"%s: far it draws %d corners, near %d",c.name,len(far),len(near))
     }
 }
+
+// A chain with only its newest vertex live crosses every word of the
+// frontier. At local index 255 even a point triangle must come before
+// the detached island nearer the center of the meshlet.
+@(test)
+meshlets_follow_the_last_live_vertex_before_a_nearer_island :: proc(t:^testing.T) {
+    positions:[259]Vec3
+    for &p,i in positions {p={f32(i),f32(i%2),0}}
+    for &p in positions[256:] {p={100,0,1}}
+    indices:[130*3]u32
+    for i in 0..<128 {
+        v:=u32(i*2)
+        indices[i*3]=v-1 if i>0 else 0
+        indices[i*3+1]=v
+        indices[i*3+2]=v+1
+    }
+    copy(indices[128*3:],[]u32{255,255,255,256,257,258})
+    out:=make([]Meshlet,meshlets_bound(len(indices),256,1),context.temp_allocator)
+    vertices:[len(indices)]u32
+    triangles:[len(indices)]u8
+    count,err:=meshlets_build(out,vertices[:],triangles[:],indices[:],positions[:],256,1,512)
+    testing.expect_value(t,err,Meshlet_Error.None)
+    if !testing.expect_value(t,count,2) {return}
+    testing.expect_value(t,out[0].vertex_count,u32(256))
+    testing.expect_value(t,out[0].triangle_count,u32(129))
+    for m in out[:count] {
+        for k in m.triangle_offset..<m.triangle_offset+3*m.triangle_count {
+            testing.expect_value(t,vertices[m.vertex_offset+u32(triangles[k])],indices[k])
+        }
+    }
+}

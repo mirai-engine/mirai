@@ -403,6 +403,10 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     view:=core.world_storage_of(w,core.View)
     if view==nil {return}
     if (play_viewed(s) && !s.play_camera_held || s.mode==.Watch || camera_previewing(s)) && view.camera!=core.NONE {return}
+    // A replay has no editor loop between the ticks that read this camera.
+    defer if r:=run_of_world(s,w.data);r!=nil && r.history!=nil && !r.history.reading {
+        r.history.viewport=view^
+    }
     // Given back while paused by play.step, the game ticks no camera until the next step: the view is the one
     // its camera saw at the pause.
     if play_viewed(s) && !s.play_camera_held && s.mode==.Paused && s.paused_view.camera!=core.NONE {

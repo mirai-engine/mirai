@@ -83,7 +83,7 @@ rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Fram
     animation_tick(core.read(&f.animations),&f.transforms,core.read(&f.parents),{},core.read(&f.labels),&f.requests,&f.events,core.read(&f.targets),&f.playback,app,time,frame,&f.cache,&f.problems,&f.characters,&f.actions,&f.motion,&f.sources,core.read(&f.remotes),&f.played,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT)
     if core.count(&f.attachments)>0 {
         modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,app.assets,
-            app.allocator,&f.problems,core.read(&f.meshes))
+            app.allocator,&f.problems)
     }
 }
 
@@ -198,6 +198,8 @@ skeleton_discovery_preserves_logical_rigs_on_unrelated_changes_and_retries_alloc
     core.add(&w.meshes,second,{mesh=mesh_id});core.add(&w.meshes,first,{mesh=mesh_id});rig_test_settle(&w)
     testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),app.assets))
     stamp:=w.playback.rigs_stamp;pointer:=raw_data(w.playback.rigs)
+    testing.expect(t,!host.assets_loaded(&assets,mesh_id) && !host.assets_arriving(&assets,mesh_id),
+        "discovering skeletons does not load geometry")
     testing.expect(t,rig_find(&w.playback,first)>=0 && rig_find(&w.playback,second)>=0 && rig_find(&w.playback,third)<0)
     assets.revision+=1;core.edit(&w.meshes,first).material={0xab,0xcd}
     saved_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
@@ -215,27 +217,49 @@ skeleton_discovery_preserves_logical_rigs_on_unrelated_changes_and_retries_alloc
     testing.expect(t,rig_find(&w.playback,core.entity_make(core.entity_index(first),core.entity_generation(first)+1))<0)
 }
 
-// A mesh that still arrives is a rig that waits, without a skeleton or a pose: until it arrives,
-// what it shows is not known, and animating it as entities without bones poses it wrong.
+// Play and replay see the same rig even when only the replay has the geometry at tick zero.
 @(test)
-a_rig_whose_mesh_arrives_waits_for_its_skeleton :: proc(t:^testing.T) {
+a_rig_plays_from_the_first_tick_while_its_mesh_arrives :: proc(t:^testing.T) {
     directory:=base.test_folder(t,"rig-arriving")
-    skeleton_id,mesh_id,_,saved:=rig_assets(t,directory);if !saved {return}
+    skeleton_id,mesh_id,clips,saved:=rig_assets(t,directory);if !saved {return}
     assets:host.Assets;if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return};defer host.assets_destroy(&assets)
-    w:Rig_Test;if !rig_test_init(t,&w) {return};defer rig_test_destroy(&w)
-    e:=core.create(&w.entities)
-    core.add(&w.meshes,e,{mesh=mesh_id});rig_test_settle(&w)
-    if !testing.expect(t,host.assets_mesh(&assets,mesh_id)!=nil) {return}
-    entry:=&assets.meshes[assets.index[mesh_id].index]
-    entry.arriving=true;assets.structure+=1
-    testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
-    testing.expect(t,rig_find(&w.playback,e)>=0 && animation_rig_waits(core.ref(&w.playback),e),"an arriving mesh is a rig that waits")
-    entry.arriving=false;assets.structure+=1
-    testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
-    row:=rig_find(&w.playback,e)
-    testing.expect(t,row>=0 && w.playback.rigs[row].skeleton==skeleton_id,"once it arrives the rig has its skeleton")
-    testing.expect(t,animation_rig_waits(core.ref(&w.playback),e),"a rig waits until it poses")
-    testing.expect(t,!animation_rig_waits(core.ref(&w.playback),core.create(&w.entities)),"an entity that is no rig does not wait")
+    app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
+    mesh:=host.assets_mesh(&assets,mesh_id)
+    if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
+    ready:=mesh^
+    poses:[4][4]mm.Transform
+    for delay in ([2]int{2,0}) {
+        w:Rig_Test;if !rig_test_init(t,&w) {return};defer rig_test_destroy(&w)
+        e:=core.create(&w.entities)
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+        core.add(&w.meshes,e,{mesh=mesh_id})
+        animation:=ANIMATION_DEFAULT;animation.asset=clips
+        core.add(&w.animations,e,animation)
+        rig_test_settle(&w)
+        if delay>0 {mesh^={arriving=true,handle=host.ASSETS_MESH_NONE}}
+        testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
+        testing.expect(t,animation_rig_waits(core.ref(&w.playback),e),"a rig waits until it poses")
+        testing.expect(t,!animation_rig_waits(core.ref(&w.playback),core.create(&w.entities)))
+        stamp:=w.playback.rigs_stamp
+        play_clip(&w.requests,e,"lift",fade=0,loop=false)
+        for &pose,i in poses {
+            if i==delay {mesh^=ready;assets.structure+=1}
+            rig_test_advance(&w,&app,{tick=u64(i),dt=.25,playing=true})
+            testing.expect_value(t,mesh.arriving,i<delay)
+            testing.expect_value(t,w.playback.rigs_stamp,stamp)
+            time,_,_,playing:=animation_progress(core.ref(&w.playback),e)
+            if !testing.expect(t,playing && time==f32(i+1)*.25) {continue}
+            state:=constraint_playing(core.ref(&w.playback),e)
+            testing.expect(t,state.skeleton==skeleton_id &&
+                !animation_rig_waits(core.ref(&w.playback),e))
+            local:=playing_pose(state,.Local)
+            if delay>0 {copy(pose[:],local)} else {testing.expect(t,slice.equal(pose[:],local))}
+            testing.expect_value(t,len(w.events.items),2 if i==3 else 1)
+        }
+        testing.expect(t,len(w.events.items)==2 && w.events.items[0].kind==.Started &&
+            w.events.items[1].kind==.Ended)
+        testing.expect_value(t,w.problems.count,0)
+    }
 }
 
 @(test)
@@ -727,7 +751,7 @@ layers_play_over_a_region_of_the_body_without_stable_allocations :: proc(t:^test
         previous_allocator:=app.allocator
         if iteration>1 {context.allocator={runtime_failure_allocator,&failure};context.temp_allocator=context.allocator;app.allocator=context.allocator}
         rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator,w.actions.allocator=previous_allocator,previous_allocator,previous_allocator
+        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator=previous_allocator,previous_allocator
         if iteration>1 {testing.expect_value(t,failure.calls,0)}
         if !testing.expect_value(t,len(w.playback.states),1) {return}
         state:=&w.playback.states[0]
@@ -815,8 +839,20 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
         animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
+    // Record the last three batches under the same tag, including the two ticks without
+    // allocators. Every range writes its own worker ring, even when the owner helps.
+    profile:=&app.profiler.profile
+    if !testing.expect(t,base.profile_init(profile,{threads=jobs.worker_count(&app.jobs),zones_per_thread=512})) {return}
+    defer base.profile_destroy(profile)
+    defer jobs.system_profile_set(&app.jobs,nil)
+    outer:=base.profile_begin(profile,jobs.OWNER,"test")
+    base.profile_tag_set(outer,42)
     same,moved:=true,false
     for tick in 0..<10 {
+        if tick==7 {
+            app.profiler.rings_ready,app.profiler.requested=true,1
+            jobs.system_profile_set(&app.jobs,profile)
+        }
         saved:=context
         // The clip of some changes at the fourth tick, so they cross-fade; the last ticks are stable.
         if tick==4 {for &w in worlds {for rig,i in rigs {if i%4==1 {play_clip(&w.requests,rig,names[(i+1)%3],fade=.1)}}}}
@@ -832,6 +868,23 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
                 same&&=other!=nil && slice.equal(playing_pose(other,.Sampled),playing_pose(owner,.Sampled)) && slice.equal(playing_pose(other,.Local),playing_pose(owner,.Local)) && other.motion==owner.motion
             }
         }
+    }
+    base.profile_end(outer)
+    when base.PROFILE_COMPILED {
+        samples,blends:=0,0
+        for thread in 0..<jobs.worker_count(&app.jobs) {
+            zones:[512]base.Profile_Zone
+            count,_,lost:=base.profile_read_since(profile,thread,0,zones[:])
+            testing.expect_value(t,lost,u64(0))
+            for zone in zones[:count] {
+                if zone.name=="animation.pose.sample" {samples+=1}
+                else if zone.name=="animation.pose.blend" {blends+=1}
+                else {continue}
+                testing.expect(t,int(zone.thread)==thread && zone.tag==42)
+            }
+        }
+        testing.expect_value(t,samples,3*(1+RIGS+(RIGS+4)/5))
+        testing.expect_value(t,blends,samples)
     }
     testing.expect(t,same && moved,"a rig posed in a job takes the pose it takes on the owner thread")
     testing.expect(t,len(worlds[0].playback.work.jobs)==1 && len(worlds[1].playback.work.jobs)==jobs.worker_count(&app.jobs) && len(worlds[0].playback.track_maps)==1,"the rigs of one skeleton and content share one map, and only jobs take scratch of their own")

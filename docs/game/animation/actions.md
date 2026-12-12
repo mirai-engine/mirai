@@ -52,3 +52,21 @@ anim.play_clip(requests,e,"lean",layer="Torso",additive=true,weight=.5,fade=.15,
   (`animation.action_clip`).
 - Many actions with many windows in one tick overflow the event queue
   (`animation.events_lost`): play fewer or use fewer windows.
+
+## Inspect locomotion
+
+Pause Play, select the rig and expand **Animation** in Details. **Requested** and **Target m/s**
+show what the body asked for this tick. **Base clip** shows the locomotion clip. **Last search**
+says whether a new pose won or why the clip kept playing. A full-body action can cover that clip.
+On a moving platform or in a current the character matches its speed relative to the surface or
+water. A passenger standing still on a moving deck should show the idle pose.
+
+For the same decision and the reasons for rejected clips in the animation gallery, run
+
+```sh
+mirai rpc --project demo animation.inspect '{"entity":"Mirai","parts":["Match","Actions"]}'
+```
+
+If the mode has no clips, add a clip for it to the set. If all candidates were excluded, check
+`match.search.candidates` for the reason before changing the set. The best candidate can lose to
+staying in the current clip. Read `match.clip` to see which one is playing.

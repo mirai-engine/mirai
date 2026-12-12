@@ -156,7 +156,7 @@ Instance_Match_Search :: struct {
     mode:[32]u8 `mirai:"text"`,
     entry:bool `mirai:"label=It searched the starts of the entry clips of mode"`,
     time_to_land:f32 `mirai:"optional,unit=s,label=It searched the rows that reach their landing marker this many seconds ahead"`,
-    candidates:[]Instance_Match_Candidate `mirai:"label=The best row of each clip it could pick, least cost first (the first is the one it chose), then that of each clip it left out with its reason"`,
+    candidates:[]Instance_Match_Candidate `mirai:"label=The best row of each clip it could pick, least cost first (the first eligible row competes with playing on), then that of each clip it left out with its reason"`,
     trajectory:lib.Match_Trajectory `mirai:"optional,label=With trajectory: what it searched for, raw, x and z in metres of the rig axes (-Z forward) turned to where the body faced: velocity now (m/s), where it was MATCH_PAST seconds before, and where it is and faces at each horizon ahead"`,
     candidate_trajectory:lib.Match_Trajectory `mirai:"optional,label=With trajectory: the same of the row it chose"`,
 }
@@ -169,7 +169,7 @@ Instance_Match_Candidate :: struct {
     rate:f32 `mirai:"label=It plays at to follow the trajectory, or to reach its landing marker"`,
     cost:f32,
     costs:Instance_Match_Costs,
-    reason:lib.Match_Reject `mirai:"label=None: the one it chose; Cost: it cost more; Mode, Entry, Stationary, Reselect, Event (no landing marker ahead), Window (its marker is not reached at a landing rate, or its rows go back in the arc in the air) and Span (spans of the set exclude or block its rows): why it was left out"`,
+    reason:lib.Match_Reject `mirai:"label=None: best challenger; Cost: it cost more; Mode, Entry, Stationary, Reselect, Event (no landing marker ahead), Window (its marker is not reached at a landing rate, or its rows go back in the arc in the air) and Span (spans of the set exclude or block its rows): why it was left out"`,
 }
 Instance_Match_Costs :: struct {foot_position,foot_velocity,hip_velocity,body_velocity,trajectory_position,trajectory_direction,extra,bias:f32}
 Instance_Pose :: struct {
@@ -347,7 +347,7 @@ instance_inspect :: proc(s:^editor.Session,call:^api.Call) {
 // The matching of a rig in a world: what it plays, its state, the library of its clips and the
 // database it searches (nil before its first tick or when it could not be built).
 @(private)
-Match_Open :: struct {result:Preview_Match_Result,state:^anim.Playing,searched:anim.Match_Searched,library:^host.Content_Animation,db:^lib.Match_Database}
+Match_Open :: struct {result:Preview_Match_Result,searched:anim.Match_Searched,library:^host.Content_Animation,db:^lib.Match_Database}
 
 // The matching of a rig; false after failing the call with why it has none.
 @(private)
@@ -356,21 +356,17 @@ match_open :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,entity:
     if !present {authoring_failure(call,"entity","Missing_Component","an Animation component","missing component","The entity has no Animation component");return}
     if anim.animation_character(s.app.assets,value)=={} {authoring_failure(call,"entity","Not_Matching","an Animation.asset that is a .character with locomotion","another asset","The entity plays no motion matching",fix="Make one with animation.character.setup");return}
     matching:bool
-    m.result,matching=preview_match(world,s.app,entity)
+    m,matching=preview_match(world,s.app,entity)
     if !matching {authoring_failure(call,"entity","Not_Running","locomotion the world plays","not sampled or without locomotion clips","Matching runs in Play, Simulation, the preview of the editor or animation.preview, for a .character with locomotion clips");return}
-    playback:=core.world_storage_of(world,anim.Playback)
-    for &playing in playback.states {if playing.entity==entity {m.state=&playing;break}}
-    m.searched,_=anim.match_searched(core.ref(playback),entity)
-    m.library,m.db=match_database(s,world,m.state)
     return m,true
 }
 
 // The library a rig plays and the database its matching searches; nil before its first tick or
 // when it could not be built.
 @(private)
-match_database :: proc(s:^editor.Session,world:core.World_Ref,state:^anim.Playing) -> (library:^host.Content_Animation,db:^lib.Match_Database) {
-    shared:=core.world_ref(s.app.shared,world.info,.Shared)
-    library=anim.animation_playing_content(core.ref(core.world_storage_of(shared,anim.Source_Assets)),s.app,state)
+match_database :: proc(app:^host.App,world:core.World_Ref,state:^anim.Playing) -> (library:^host.Content_Animation,db:^lib.Match_Database) {
+    shared:=core.world_ref(app.shared,world.info,.Shared)
+    library=anim.animation_playing_content(core.ref(core.world_storage_of(shared,anim.Source_Assets)),app,state)
     db=anim.animation_match_database(core.ref(core.world_storage_of(shared,anim.Character_Assets)),library,state)
     return
 }
@@ -389,7 +385,7 @@ match_trajectories :: proc(db:^lib.Match_Database,searched:anim.Match_Searched) 
 // The candidates of the last search of a rig, searched again as it made it: at most limit.
 @(private)
 match_candidates :: proc(call:^api.Call,m:^Match_Open,limit:int) -> []Instance_Match_Candidate {
-    if m.db==nil || m.state==nil {return nil}
+    if m.db==nil {return nil}
     candidates:=make([dynamic]Instance_Match_Candidate,call.allocator)
     noted:=anim.match_searched_candidates(m.db,m.searched)
     for &candidate in noted.items[:clamp(int(noted.count),0,min(limit,lib.MATCH_CANDIDATES))] {
@@ -423,9 +419,7 @@ instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,ent
     searched:=&m.searched
     if searched.search==0 {return}
     mode:=u16(intrinsics.count_trailing_zeros(searched.request.modes))
-    name,named:=anim.locomotion_mode_name(modes,mode)
-    r.search={search=u32(searched.search),entry=searched.request.entry}
-    base.text_set(r.search.mode[:],name if named else fmt.tprintf("%d",mode))
+    r.search={search=searched.search,entry=searched.request.entry,mode=mode_label(modes,mode)}
     if searched.request.event>0 {r.search.time_to_land=searched.request.event}
     r.search.candidates=match_candidates(call,&m,lib.MATCH_CANDIDATES)
     if trajectory {r.search.trajectory,r.search.candidate_trajectory,_=match_trajectories(db,m.searched)}

@@ -307,7 +307,7 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     per-frame transfers, notes, losses and GPU coverage. Lost pipeline records disqualify the run.
     The slowest frames and memory origin use zero-based positions in the full `frames` array.
     A frame's `index` and `cause.frame` belong to its capture and restart at each chunk.
-    Each frame includes the Profiler cause, waits and main-thread zones through depth 5
+    Each frame includes the Profiler cause, waits and up to 256 main-thread zones through depth 16
     taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
     counting nested work twice. Frame times include memory sampling. The report shows world, private
     process and GPU MiB at the first and last frame ends, their change and each column's peak across
@@ -456,7 +456,8 @@ Play and Simulate run in-process on world copies
   `manifest.json` + contact `sheet.png` (`sheet:0` disables). Ends paused.
 - `play.history` & `play.seek`: inspects/rewinds non-networked run (or user's last stopped Play).
   `trace` and `verify` (detects first nondeterministic tick/field) replay without mutating current
-  Play state.
+  Play state. Verification ignores table change and layout cursors (`core.Seen`, `core.Shape`)
+  in storage copies because restoring a world advances its table versions.
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).

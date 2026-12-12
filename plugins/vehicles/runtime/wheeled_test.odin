@@ -280,3 +280,34 @@ wheeled_vehicle_steady_ticks_do_not_allocate :: proc(t:^testing.T) {
     for _ in 0..<30 {wheeled_test_tick(&f)}
     testing.expect_value(t,track.total_allocation_count,0)
 }
+
+@(test)
+a_fast_car_keeps_all_contacts_as_the_next_road_arrives_and_the_last_one_leaves :: proc(t:^testing.T) {
+    f:Wheeled_Test
+    if !wheeled_test_init(t,&f) {return}
+    defer wheeled_test_destroy(&f)
+    // The seam is 24 m ahead. At 42 m/s the next tile arrives 0.24 s before the crossing.
+    first:=wheeled_test_ground(&f,{0,-0.5,0},{8,0.5,24})
+    chassis,wheels:=wheeled_test_car(&f,{0,0.70,0})
+    for _ in 0..<90 {wheeled_test_tick(&f)}
+    phys.set_velocity(&f.requests,chassis,{0,0,-42})
+    crossed,removed:=false,false
+    for tick in 0..<90 {
+        if tick==20 {wheeled_test_ground(&f,{0,-0.5,-64},{8,0.5,40})}
+        wheeled_test_tick(&f)
+        car,_:=core.get(&f.wheeled_states,chassis)
+        if !testing.expectf(t,car.grounded_wheels==4,"tick %d: %d wheels grounded",tick,car.grounded_wheels) {return}
+        front,_:=core.get(&f.wheel_states,wheels[0])
+        rear,_:=core.get(&f.wheel_states,wheels[2])
+        if front.contact_point.z< -24 && rear.contact_point.z> -24 {
+            crossed=true
+            testing.expectf(t,car.forward_speed>35,"speed at seam %v m/s",car.forward_speed)
+        }
+        if !removed && rear.contact_point.z< -26 {
+            core.destroy(&f.entities,first)
+            removed=true
+        }
+    }
+    testing.expect(t,crossed && removed)
+    testing.expect_value(t,f.host.problems.count,0)
+}

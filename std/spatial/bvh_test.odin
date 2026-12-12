@@ -520,3 +520,25 @@ bvh_validate_detects_a_broken_structure :: proc(t:^testing.T) {
     chain[2*DEPTH]={first=u32(2*DEPTH+2)}
     testing.expect(t,!bvh_validate(&deep))
 }
+
+// Four corners leave empty bins between the occupied ones. Both axes cost the
+// same, so x splits first, then z within each pair. The middle axis is flat.
+@(test)
+equal_bvh_costs_keep_axis_and_primitive_order_across_empty_bins :: proc(t:^testing.T) {
+    boxes:[4]Aabb
+    for &box,i in boxes {
+        p:=[3]f32{i&1==0?1:-1,0,i<2?1:-1}
+        box={p,p}
+    }
+    b:Bvh
+    if !testing.expect(t,bvh_build(&b,boxes[:],{max_leaf_size=1})) {return}
+    defer bvh_destroy(&b)
+    testing.expect(t,bvh_validate(&b))
+    testing.expect(t,slice.equal(b.order,[]u32{3,1,2,0}))
+    testing.expect_value(t,b.nodes[0],Bvh_Node{{-1,0,-1},2,{1,0,1},0})
+    testing.expect_value(t,b.nodes[2],Bvh_Node{{-1,0,-1},4,{-1,0,1},0})
+    testing.expect_value(t,b.nodes[3],Bvh_Node{{1,0,-1},6,{1,0,1},0})
+    empty:=[1]Aabb{math.AABB_EMPTY}
+    invalid:Bvh
+    testing.expect(t,!bvh_build(&invalid,empty[:],{}))
+}
