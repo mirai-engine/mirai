@@ -1574,7 +1574,12 @@ editor_input_batch_flies_camera_smoothly_and_deterministically :: proc(t:^testin
     f.info.loops[.Editor][.Frame]=probe_editor_frame
     f.info.loops[.Editor][.Ui]=probe_editor_ui
     // One warm-up frame lays out the top bar and left panel in ctx.previous.
+    platform.input_inject(f.p,platform.Gamepad_Device_Event{connected=true})
+    platform.input_inject(f.p,platform.Gamepad_Button_Event{button=.East,down=true})
+    platform.input_inject(f.p,platform.Gamepad_Axis_Event{axis=.Right_Y,value=1})
     if !testing.expect_value(t,api_frames(&f.s,1,HEADLESS_DT),1) {return}
+    testing.expect(t,.East in platform.input_frame(f.p).gamepads[0].pressed)
+    testing.expect(t,ctx.input.pad=={} && ctx.input.scroll=={},"a controller cannot cancel or scroll the editor UI")
     testing.expect(t,f.gui.rects.bar.h>0 && !platform.input_frame(f.p).mouse_inside)
 
     // 1) Batched RMB + W without mouse_position on a fresh session flies all 10 frames.

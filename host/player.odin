@@ -443,9 +443,11 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     }
     defer delete(taken)
     app.launch={scene=options.scene,players=options.players,arguments=options.arguments[:],taken=taken}
+    shared_surface:Player_Surface
     surface:^Player_Surface
     if surfaced {
-        surface=&Player_Surface{density=app.density}
+        shared_surface.density=app.density
+        surface=&shared_surface
         if !surface_textures(app,surface,app.drawable) {
             surface_textures_free(app,surface)
             fmt.eprintln("mirai: could not create the shared textures")

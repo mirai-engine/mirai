@@ -326,6 +326,10 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     invitation,refused:=wire.invite_decode(code)
     if !testing.expect(t,refused==.None) {return}
     s.has_project=true
+    build.reload=true
+    testing.expect_value(t,join(s,n),"A build is running; wait for it")
+    testing.expect_value(t,n.phase,Net_Play_Phase.Idle)
+    build.reload=false
     st:=new(type_of(tools.collab.state^));defer free(st)
     tools.collab.state=st
     st.role,st.phase,st.virtual,st.invitation=.Guest,.Joined,true,invitation
@@ -336,6 +340,10 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     }
     peer.used,peer.has_pose,peer.serving=true,true,true
     n.role,n.serial,n.phase,n.port,n.invite=.Server,42,.Running,int(invitation.lan.port),invitation.key
+    testing.expect_value(t,net_play_label(s),"Listen server running")
+    st.role=.Host
+    testing.expect_value(t,net_play_label(s),"Serving the session")
+    st.role=.Guest
     peer.offer_size=net_play_offer(s,peer.offer[:])
     net_play_end(s,n,"")
     for end in 0..<5 {
@@ -352,9 +360,11 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
         } else if end==1 {
             net_play_scene_arrived(s,42,nil)
         } else {
+            if !testing.expect(t,history.edits_begin(&edits,&selection,"Pending gesture")) {return}
             net_play_scene_arrived(s,42,&snapshot)
             guest:=editor.run_find(s,0)
             if !testing.expect(t,guest!=nil && s.mode==.Play && n.phase==.Running) {return}
+            testing.expect(t,!edits.open,"entering a snapshot closes the document gesture")
             w:=cast(^Play_World)guest.world
             testing.expect(t,core.entity_of(&w.entities,12)!=core.NONE && w.seats.count==1)
             testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0 && base.text_get(w.request.open.connect[:])==code)

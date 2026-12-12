@@ -169,14 +169,19 @@ net_play_setup :: proc(party:Net_Play_Party,menu_players,players,online,ping:int
     return
 }
 
-// Starts Play serving the game on the network, with its online players. Returns why it could not.
 @(private)
-serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
+network_start_refusal :: proc(s:^editor.Session) -> string {
     switch {
     case s.mode!=.Edit:               return "A network game starts from Edit"
     case !s.has_project:              return "A network game needs a project"
     case s.build.phase==.Running || s.build.reload: return "A build is running; wait for it"
     }
+    return ""
+}
+
+@(private)
+serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
+    if why:=network_start_refusal(s);why!="" {return why}
     editor.tools_release(s)
     history.edits_commit(s.edits,editor.edited_world(s),s.selection)
     // Its players read the files.
@@ -210,12 +215,8 @@ serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
 // A guest joins the game the host serves. Returns why it could not.
 @(private)
 join :: proc(s:^editor.Session,n:^Net_Play) -> string {
-    switch {
-    case n.phase!=.Idle:          return "A network game is running; stop it first"
-    case s.mode!=.Edit:           return "A network game starts from Edit"
-    case !s.has_project:          return "A network game needs a project"
-    case s.build.phase==.Running: return "A build is running; wait for it"
-    }
+    if n.phase!=.Idle {return "A network game is running; stop it first"}
+    if why:=network_start_refusal(s);why!="" {return why}
     _,game,serves,_:=host_game(s)
     if !serves {return "The host does not serve a game"}
     n.role,n.serial=.Client,game
@@ -297,7 +298,8 @@ net_play_scene_arrived :: proc(s:^editor.Session,game:u32,snapshot:^asset.Asset)
         net_play_end(s,n,"The host ended its game")
         return
     }
-    if snapshot==nil || s.mode!=.Edit || s.build.phase==.Running || s.build.reload || !editor.play_start(s,players=1,snapshot=snapshot) {
+    if why:=network_start_refusal(s);why!="" {net_play_end(s,n,why);return}
+    if snapshot==nil || !editor.play_start(s,players=1,snapshot=snapshot) {
         net_play_end(s,n,"The host's Play scene could not be opened")
         return
     }
@@ -428,7 +430,7 @@ net_play_label :: proc(s:^editor.Session) -> string {
     case .Running:
         if n.role==.Client {return "Playing on the network"}
         if n.server.handle.pid!=0 {return "Playing on dedicated server"}
-        if n.setup.online==0 {return "Serving the session"}
+        if n.setup.online==0 {return editor.collab_hosting(s)?"Serving the session":"Listen server running"}
         return fmt.tprintf("Serving %d online %s",n.setup.online,n.setup.online==1?"player":"players")
     }
     return ""

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:strings"
+import "core:time"
 import "mirai:asset"
 import "mirai:editor"
 import wire "mirai:net"
@@ -39,11 +40,12 @@ dedicated_start :: proc(s:^editor.Session,n:^Net_Play) -> string {
     return ""
 }
 
-// The server reads end of file on stdin and its tree ends at once.
+// EOF lets the server notify clients before release forces a stalled child to exit.
 @(private)
 dedicated_close :: proc(server:^Dedicated_Server) {
     if server.handle.pid==0 {return}
     subprocess.stdin_close(&server.handle)
+    _,_=subprocess.wait(&server.handle,100*time.Millisecond)
     subprocess.release(&server.handle)
     server^={}
 }

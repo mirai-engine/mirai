@@ -606,7 +606,7 @@ advance :: proc(s:^Session) -> bool {
     if playing(s) {app.ui_input.safe[1]=max(app.ui_input.safe[1],s.gui.rects.bar.h)}
     game_frame(s)
     app.ui_input=editor_input
-    if s.mode==.Play || s.processes!=nil && s.processes.opened {host.ui_input_gamepad(&app.ui_input,{})}
+    host.ui_input_gamepad(&app.ui_input,{})
     play_tab_take(s)
     if simulating(s) {
         platform.window_set_relative_mouse(app.platform,false)
@@ -1040,9 +1040,9 @@ run_create :: proc(s:^Session,owner,player,players:int,snapshot:^asset.Asset=nil
         if place.world==nil {r=&place;break}
     }
     if r==nil {return nil}
-    if snapshot==nil && player==0 {
+    if player==0 && (snapshot==nil || s.edits.open || s.edits.commit) {
         if !history.edits_commit(s.edits,edited_world(s),s.selection) && s.edits.error!=.No_Change {notify(s,history.edits_error_text(s.edits.error));return nil}
-        files_flush(s,true)
+        if snapshot==nil {files_flush(s,true)}
     }
     world:=document_copy(s,snapshot)
     if world==nil {return nil}
