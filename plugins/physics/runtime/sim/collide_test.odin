@@ -67,6 +67,22 @@ stacked_boxes_touch_on_four_corners :: proc(t:^testing.T) {
 }
 
 @(test)
+translating_a_contact_patch_keeps_its_four_corners :: proc(t:^testing.T) {
+    for z in ([3]f32{-62,2,62}) {
+        points:[6]Local_Point
+        for p,i in ([6]Vec3{{0,0,-1},{-1,0,-1},{1,0,-1},{-1,0,1},{1,0,1},{}}) {
+            points[i].point=p+{0,0,z}
+        }
+        m:=Local_Manifold{normal={0,1,0}}
+        manifold_reduce(&m,points[:],len(points),SPECULATIVE_DISTANCE)
+        testing.expect_value(t,m.count,4)
+        for p in m.points[:m.count] {
+            testing.expect(t,abs(p.point.x)==1 && abs(p.point.z-z)==1)
+        }
+    }
+}
+
+@(test)
 rotated_box_on_a_box_reduces_to_four_points :: proc(t:^testing.T) {
     storage_a,storage_b:Box_Hull
     a:=box_hull(&storage_a,{1,0.5,1})

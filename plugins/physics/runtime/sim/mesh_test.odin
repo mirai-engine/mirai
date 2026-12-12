@@ -490,6 +490,58 @@ heightfield_border_masks_are_copied_and_classify_each_segment_independently :: p
 }
 
 @(test)
+a_flat_heightfield_supports_the_whole_box_at_any_chunk_offset :: proc(t:^testing.T) {
+    // The same world position in different chunks and the same patch translated in the world.
+    for v in ([]struct{x,offset,half:f32}{
+        {-194,62,0.5},{-194,2,0.5},{2,62,0.5},{2,2,0.5},
+        {194,62,1},{-193.75,62.25,0.5},{0,62,0.4},
+    }) {
+        w,kept:World
+        testing.expect(t,test_world(&w,8,16))
+        defer world_destroy(&w)
+        defer world_destroy(&kept)
+        field,ok:=test_heights(&w,129,129,{0.5,1,0.5},proc(column,row:int)->f32 {return 0})
+        testing.expect(t,ok)
+        origin:=v.x-v.offset
+        ground:=test_static_shape(&w,field,{origin,0,origin})
+        h:=v.half
+        box:=test_dynamic_box(&w,{h,h,h},{v.x,h+0.02,v.x},1)
+        began,ended:=0,0
+        for tick in 1..=120 {
+            world_step(&w,1.0/60)
+            events:=world_events(&w)
+            began+=len(events.contact_begin)
+            ended+=len(events.contact_end)
+            if len(events.contact_begin)>0 {
+                contacts:[1]Contact_Info
+                testing.expect_value(t,body_contacts(&w,box,contacts[:]),1)
+                patch:=contacts[0].manifold
+                testing.expect_value(t,patch.count,4)
+                for p in patch.points[:patch.count] {
+                    expect_near(t,abs(p.point.x-v.x),h)
+                    expect_near(t,abs(p.point.z-v.x),h)
+                }
+            }
+            if tick==5 {testing.expect(t,test_keep(&kept,&w))}
+        }
+        testing.expect_value(t,began,1)
+        testing.expect_value(t,ended,0)
+        testing.expectf(t,!body_is_awake(&w,box),"still moving at %v",v)
+        expect_near3(t,body_position(&w,box),{v.x,h,v.x},0.002)
+        settled:=world_hash(&w)
+        testing.expect(t,test_restore(&w,&kept))
+        test_steps(&w,115)
+        testing.expect_value(t,world_hash(&w),settled)
+        body_set_transform(&w,ground,{origin,-5,origin},QUAT_IDENTITY)
+        world_step(&w,1.0/60)
+        testing.expect_value(t,len(world_events(&w).contact_end),1)
+        testing.expect(t,body_is_awake(&w,box) && body_linear_velocity(&w,box).y<0)
+        world_step(&w,1.0/60)
+        testing.expect_value(t,len(world_events(&w).contact_end),0)
+    }
+}
+
+@(test)
 shapes_rest_on_a_heightfield :: proc(t:^testing.T) {
     w:World
     testing.expect(t,test_world(&w))
@@ -503,10 +555,13 @@ shapes_rest_on_a_heightfield :: proc(t:^testing.T) {
     box:=test_body(&w,Box{{0.4,0.4,0.4}},{})
     on_surface:=Vec3{0.2,2.05,0.1}
     body_set_transform(&w,box,on_surface+up*0.41,q_axis_angle({0,0,1},slope))
+    slider:=test_body(&w,Box{{0.5,0.5,0.5}},{},friction=0)
+    body_set_transform(&w,slider,on_surface+up*0.51-{0,0,3},q_axis_angle({0,0,1},slope))
     ball:=test_body(&w,Sphere{0.4},Vec3{0.2,2.05,3.1}+up*0.41,friction=0)
     test_steps(&w,90)
-    // Friction holds the box on the slope; the frictionless ball slides down along it.
+    // Only friction holds a box on the slope.
     expect_near3(t,body_position(&w,box),on_surface+up*0.4,0.03)
+    testing.expect(t,body_is_awake(&w,slider) && body_linear_velocity(&w,slider).x< -2)
     p:=body_position(&w,ball)
     testing.expect(t,p.x< -1)
     expect_near(t,p.y,0.25*(p.x+8)+0.4/cmath.cos(slope),0.02)

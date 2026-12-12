@@ -126,7 +126,9 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
   (`Contact.sat`, `LINEAR_SLOP`), GJK+SAT/EPA (`collide_convex`, `CONVEX_MARGIN` for cylinders),
   rounded core SAT + GJK fallback; `MANIFOLD_MAX_POINTS`; carried manifolds (`Contact.relative`,
   `Stats.carried_contacts`; bypassed for overlaps/one-way/chars/twins/cuts); meshes group into
-  `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`.
+  `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`. Meshes and heightfields reduce
+  a full group of triangle contacts to its support points before adding more. The first support
+  compares relative projections so translating the patch preserves the choice.
 - **Soft-step solver:** per substep: velocity integrate (implicit gyroscopic) -> warm start ->
   biased solve -> position integrate -> unbiased relaxation (2D CoP friction + torsion).
   `contact_hertz` capped at quarter substep freq; restitution applied once at end (no deep-

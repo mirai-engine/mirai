@@ -132,8 +132,8 @@ clip_polygon :: #force_inline proc "contextless" (out,polygon:[]Clip_Vertex,coun
     return n
 }
 
-// Keeps up to four points that preserve the deepest point and the largest contact area. The 0.95 bias gives
-// earlier candidates priority so that similar scores do not alternate between steps.
+// Start at an extreme, favoring depth. Bias distances and areas toward earlier candidates
+// to keep similar scores from alternating between steps.
 @(private)
 manifold_reduce :: proc "contextless" (m:^Local_Manifold,points:[]Local_Point,count:int,speculative:f32) #no_bounds_check {
     count:=count
@@ -153,15 +153,18 @@ manifold_reduce :: proc "contextless" (m:^Local_Manifold,points:[]Local_Point,co
         count^-=1
         return m.points[m.count-1].point
     }
+    // Compare relative projections. On a tied edge start at its end, away from inner seams.
     direction:=perp(normal)
-    best:=-1
-    best_score:=min(f32)
-    for i in 0..<count {
-        score:=-points[i].separation+dot(direction,points[i].point)
-        if BIAS*score>best_score || best<0 {best=i;best_score=score}
+    along:=cross(normal,direction)
+    best:=0
+    for i in 1..<count {
+        d:=points[i].point-points[best].point
+        gain:=dot(direction,d)-(points[i].separation-points[best].separation)
+        if gain>0 || gain==0 && dot(along,d)>0 {best=i}
     }
     a:=take(m,points,&count,best)
-    best=-1;best_score=0
+    best=-1
+    best_score:f32
     for i in 0..<count {
         d:=points[i].point-a
         v:=d-normal*dot(d,normal)
