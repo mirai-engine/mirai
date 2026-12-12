@@ -124,6 +124,45 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
 @(private="file")
 live_joined :: proc(n:^Live_Net) -> bool {return collab_state(&n.guest.s).phase==.Joined && collab_state(&n.host.s).peers[1].joined}
 
+// A late guest first sees the current edit. The running game still uses its
+// original snapshot, and the next game starts from the ordered edit stream.
+@(test)
+a_late_guest_receives_the_running_scene_without_replacing_its_document :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    ok:=live_net_init(t,n,host,guest,"collab-live-play",.Writer)
+    defer live_net_destroy(n)
+    if !ok {return}
+    p:=providers(&host.s)
+    p.plays=true
+    p.play.game=proc(s:^Session) -> u32 {return 17}
+    entity_create(&host.s,{name="At launch",named=true})
+    core.world_settle(edited_world(&host.s))
+    prefab_fixture_step(&host.f)
+    if !testing.expect_value(t,document_write(&host.s,play_copy_file(&host.s,PLAY_SCENE),false),Document_Error.None) {return}
+    later:=entity_create(&host.s,{name="Later",named=true})
+    core.world_settle(edited_world(&host.s))
+    prefab_fixture_step(&host.f)
+    id:=api_entity_id(edited_world(&host.s),later)
+    if !live_until(t,n,"the late guest joins",live_joined) {return}
+    testing.expect(t,api_entity(edited_world(&guest.s),id)!=core.NONE)
+    testing.expect(t,!collab_play_scene(&guest.s,17),"the guest missed the mark")
+    if !live_until(t,n,"the host sends its play scene",proc(n:^Live_Net) -> bool {
+        st:=collab_state(&n.guest.s)
+        return st.play_copied && st.play_serial==17
+    }) {return}
+    testing.expect(t,collab_play_scene(&guest.s,17))
+    file:=play_copy_file(&guest.s,PLAY_HOST_SCENE)
+    testing.expect(t,documents_test_has(&guest.f,file,"At launch") && !documents_test_has(&guest.f,file,"Later"))
+    testing.expect(t,api_entity(edited_world(&guest.s),id)!=core.NONE,"the edit survives")
+    collab_play_mark(&host.s,18)
+    if !live_until(t,n,"the next game starts",proc(n:^Live_Net) -> bool {
+        return collab_state(&n.guest.s).play_serial==18
+    }) {return}
+    testing.expect(t,collab_play_scene(&guest.s,18) && documents_test_has(&guest.f,file,"Later"))
+}
+
 // The file at the path of the assets as the guest's registry holds it.
 @(private="file")
 live_guest_file :: proc(n:^Live_Net,path:string) -> []u8 {
