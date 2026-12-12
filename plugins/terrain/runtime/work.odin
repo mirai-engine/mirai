@@ -387,11 +387,13 @@ work_release :: proc(slot:^Work_Slot) {
     slot.join={}
 }
 
-// Whether a slot is to be taken now: in the next call of the phase that made
-// it, after waiting for its job if it has not ended.
+// A piece stays with the phase that requested it. Its levels read only the
+// finished geometry, so either phase can start that work without waiting.
 @(private)
 work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
-    if slot.kind==.None || slot.kind==.Ground || slot.phase!=phase && !slot.urgent {return false}
+    if slot.kind==.None || slot.kind==.Ground {return false}
+    due:=slot.phase==phase || slot.urgent
+    if !due && (data.jobs==nil || !slot.patient || !slot.reads) {return false}
     // A piece shown in its levels is taken once it ended, and its levels are
     // a job of their own that reads no source: an edit does not wait for them.
     for {
@@ -399,9 +401,9 @@ work_due :: proc(data:^Terrain_Data,slot:^Work_Slot,phase:core.Phase) -> bool {
             if !slot.waits && !slot.urgent {return false}
             work_await(data,data.jobs,&slot.counter)
         }
-        if !slot.patient || !slot.reads || !slot.ok {return true}
+        if !slot.patient || !slot.reads || !slot.ok {return due}
         // One whose piece changed meanwhile is let go without its levels.
-        if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source || data_version(entry,slot.index)!=slot.version {return true}
+        if entry:=data_find(data,slot.id);slot.epoch!=data.epoch || entry==nil || &entry.source!=slot.source || data_version(entry,slot.index)!=slot.version {return due}
         if data.counts!=nil {work_timing_count(&data.counts.builds,slot.timing)}
         slot.reads=false
         work_start(data,slot)

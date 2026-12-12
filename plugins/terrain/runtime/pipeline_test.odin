@@ -110,6 +110,17 @@ an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_sta
         testing.expect(t,now==before,"the tick of the edit keeps what every chunk showed")
         hit,ok:=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y-1)<1e-4,"the ground has the edit in its tick (%d threads): %v",threads,hit.point)
+        // The intervening draw can queue levels on workers without taking the
+        // new mesh out of the fixed phase. With no workers it does no build.
+        work_wait(&w.data,nil)
+        pipeline_tick(&w,&resident,&app,phase=.Frame)
+        queued:=0
+        for slot in w.data.work {
+            if slot.kind==.Build && slot.patient && !slot.reads {queued+=1}
+        }
+        testing.expect_value(t,queued,threads>0?1:0)
+        pipeline_meshes(&resident,now[:])
+        testing.expect_value(t,now,before)
         changed:=0
         for _ in 0..<4 {
             work_wait(&w.data,nil)

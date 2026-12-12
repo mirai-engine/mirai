@@ -242,7 +242,8 @@ readers; stale results drop by `Data_Source.change`).
   and `PUBLISH_TIME` without stalling the main thread, showing Heightfield neighbors together
   (`pieces_show`) without cracks. A stroke spanning visible pieces, including a shared edge
   between terrains, keeps their old surfaces until the touching edits can show together.
-  Page arrivals alone do not group edits.
+  Page arrivals alone do not group edits. Once workers finish reading the source, either phase
+  can queue the cluster levels. The phase that requested a mesh still publishes it.
 - Urgent synchronous builds cover only uncovered Volume ground within `GROUND_REACH` of
   `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
   piece) and the initial Heightfield cut. Background builds cap at `WORK_BACKGROUND_SHARE`.
