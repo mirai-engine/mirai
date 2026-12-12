@@ -22,6 +22,22 @@ depends on `physics`). Core algorithms live in
     `core.Ground_Query.unloaded` or far sections stay `unloaded` (keep existing/baked data). In
     Play, fully covered columns/zones drop (`dropped`) and reload from `Navigation_Bake` `.navmesh`
     in one read when back; editor keeps all tiles.
+  - **Demand** (`Navigation_Builds.demand`, by `Nav_Space`, inferred, no setting): the classes of
+    a space build only while something asks for its meshes. `Agents`: a `Nav_Agent` that moves in
+    it, on or off (far, disabled): surface without a `Character`, with a `Walk`, or with neither
+    `Fly` nor `Swim`; air with `Fly`; water with `Swim`; read again only when the rows of those
+    tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
+    which a scene is made for agents that come later (a horde it spawns). `Sources`: any
+    `Nav_Source`, which says so where nothing else does. `Bakes`: any `Navigation_Bake`. `Asked`:
+    the game, with `nav_want` or `nav_rebuild`. `Tools`: `builds_want`, called by the view
+    modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
+    `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
+    build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
+    hashed or built (120 m bench world, no agents: 76 tiles and 15 ms worst tick before, none
+    after); built tiles stay, and whoever asks next builds only what is marked. The first agent
+    of a scene with none of those waits for the tiles on its way (62 ticks for 100 agents at 4
+    builds a tick, 5 more than with the tiles near the player begun before). Prefabs still to
+    spawn are not read.
   - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
     jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
     `NAV_TICK_TRIANGLES` of input a tick.
@@ -80,7 +96,10 @@ depends on `physics`). Core algorithms live in
   `Nav_Events` report status; removing `Nav_Agent` cleans route/path/drive. Volume and coarse
   scratch allocate lazily.
 - **Shared follow**: 2+ matching walkers following one target share a reverse `Follow_Tree` search;
-  target excluded from ORCA; corridor end slides with target until blocked.
+  target excluded from ORCA; corridor end slides with target until blocked. A way read from it
+  costs its polygons of `path_iterations`, as a search costs those it expands: 1000 followers of
+  a target that jumps get their ways over 24 ticks, not 3, and the worst tick drops from 28 ms
+  to 16 ms (dev build, 1 thread).
 - `navigation_agents` (`fixed`, `apply`, `server`): slices A* within `path_iterations`/tick;
   parallel ORCA within `NAV_AGENT_HORIZON` and `avoidance_reach` from sources with navmesh wall
   half-planes (`NAV_AGENT_WALL_HORIZON`) prioritized over neighbors, other `Character`s (players)
@@ -154,7 +173,9 @@ corruption reports `navigation.bake` and rebuilds whole.
 - Inspection modes: `navigation`, `navigation.<class>`, `navigation.<class>.collision` (within
   `NAV_VIEW_COLLISION_REACH`).
 - API: `nav.status`, `nav.build`, `nav.bake`, `nav.inspect`, `nav.path`, `nav.agent`, `nav.move`.
-  `play.step` `drive` routes through `editor.Route_Provider`.
+  `play.step` `drive` routes through `editor.Route_Provider`. `nav.status` only observes: each
+  class lists its `demand` (empty: its `waiting` tiles build when something asks). `nav.inspect`
+  and `nav.path` ask for the meshes and say how many tiles are still `waiting`.
 
 ```sh
 mirai rpc nav.status --wait-until 'ready == true'
@@ -176,5 +197,16 @@ mirai rpc nav.agent '{"entity":"Guard_1"}'
   bodyless agents (stairs/ramp detail height + `Motion`, stepping around players, crowd scratch
   without memory, jump arc and manual skip).
 - `mirai test std/ai`: coarse graph build and traversal.
+- `demand_test.odin`: who asks by space, late agents over collision changed meanwhile, lapse and
+  return of the game's and the tools' demand, reload.
+- Scale (`scale_bench_test.odin`, 0/100/500/1000 bodyless agents, seed 42, per-tick CPU by zone
+  `navigation.corridors|search|avoid|move|far`, delays, starvation, allocations, per-tick hash
+  across threads and 30/60 Hz): one batch per call, under 60 s each.
+
+```sh
+mirai test plugins/navigation/runtime bench_scale_queue_dispersed --no-gpu --timeout 60 \
+  -define:MIRAI_BENCH=true -define:ODIN_TEST_THREADS=1
+```
+
 - `mirai test plugins/navigation/editor`: far `nav.agent` and `play.step` `drive`.
 - Demo session: `nav.status` settled, `nav.path`, Play `nav.agent`, and `Swarm` air arena.
