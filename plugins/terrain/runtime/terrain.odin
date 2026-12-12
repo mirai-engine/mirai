@@ -271,6 +271,7 @@ Terrain_Resident :: struct {
     stats:Terrain_Resident_Stats,
     lod_views:[LOD_VIEWS][3]f32, // where the views were at the last evaluation of levels
     lod_view_count:int,
+    looked:bool, // at least one view had a viewport at the last evaluation
     lod_stamp:[3]u64, // the revision of the streaming sources, the count of owners, marks
     lod_simulation:[scene.SOURCES_MAX]scene.Source, // the simulation sources at the last evaluation
     lod_simulation_count:int,
@@ -375,7 +376,14 @@ Ground_Piece :: struct {
 Staged_Piece :: struct {mesh:base.Asset_Id,maps:Piece_Maps,shape:Piece_Shape,revision:u32,built:Chunk_Key,ready:bool,shared:bool,bare:bool} // shared: maps are those the piece shows; bare: as Resident_Chunk.bare
 // A piece is built again when its level, its border or its collider changes.
 // border: a hash of the levels of the border of a node (Piece_Border).
-Chunk_Key :: struct {lod:Chunk_Lod,collision:bool,border:u64,join:u64} // join: what it builds from its joins (join_cut_key, Terrain_Join.hash), 0 none
+Chunk_Key :: struct {
+    lod:Chunk_Lod,
+    collision:bool,
+    preview:bool, // temporary coverage until the chunks arrive, without cluster levels
+    border:u64,
+    tiles:u64,    // page-sized tiles of source samples in a Heightfield node
+    join:u64,     // what it builds from its joins (join_cut_key, Terrain_Join.hash), 0 none
+}
 Resident_Source :: struct {
     id:base.Asset_Id,
     owner:core.Entity,       // the terrain whose pieces these are
@@ -423,6 +431,7 @@ Owner_Node :: struct {
     ground:f32,         // from the nearest simulation source, in chunk widths: its collider is built at once within GROUND_REACH
     resident:bool,      // a chunk it needs as a chunk: near its viewers, or with a collider (resident_needed)
     want:bool,          // a node that would open: a chunk under it is resident
+    preview:bool,       // part of the first visible cut while the chunks arrive
     open:bool,          // its children are wanted in its place
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
