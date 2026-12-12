@@ -330,7 +330,7 @@ player_processes_view_build :: proc(s:^Session) {
             if image:=gpu.ui_image(s.app.renderer,process.images[process.shown-1]);image!=0 {quad=ui.quad_whole(.Image,image&~gpu.UI_MATERIAL_IMAGE_BIT)}
         }
         focused:=p.focus==k+1 && p.captured
-        if ui.box(ctx,{width=ui.fixed(r.w),height=ui.fixed(r.h),float={to=.Surface,offset={r.x,r.y}},image=quad,fill=quad=={}?ui.tone(ctx,"panel"):{},
+        if ui.box(ctx,{width=ui.fixed(r.w),height=ui.fixed(r.h),float={to=.Surface,offset={r.x,r.y}},image=quad,fill=quad=={}?ui.tone(ctx,"panel"):ui.WHITE,
             stroke=focused?ui.tone(ctx,"accent"):ui.tone(ctx,"border"),stroke_width=focused?2:1,padding={10,10,10,10},align_x=.End,align_y=.End}) {
             label:=tiles>1?fmt.tprintf("P%d",p.first+k+1):""
             if process.shown==0 {label=tiles>1?fmt.tprintf("P%d  Connecting...",p.first+k+1):"Connecting..."}
