@@ -21,7 +21,7 @@ import "mirai:ui"
 
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
-@(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen}
+@(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen,shapes:[2]core.Shape}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
 @(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
@@ -249,7 +249,7 @@ the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t
     // Storages of the game, by name.
     error,text:=probe_call(f,"scene.inspect",`{"world":"Game","storage":"Probe_*","limit":1}`)
     testing.expect_value(t,error.code,0)
-    testing.expect(t,strings.contains(text,`"storages": {"Probe_Score": {"points": 0, "state": "Waiting", "seen": {"version": 0, "gone": 0}}`),text)
+    testing.expect(t,strings.contains(text,`"storages": {"Probe_Score": {"points": 0, "state": "Waiting", "seen": {"version": 0, "gone": 0}, "shapes": [0, 0]}`),text)
     testing.expect(t,strings.contains(text,`"entities": []`) && strings.contains(text,`"matched": 0`) && strings.contains(text,`"left_out"`),"a storage named answers no entities")
     error,text=probe_call(f,"scene.inspect",`{"world":"Game","storage":"Probe_*","name":"Hero"}`)
     testing.expect_value(t,error.code,0)
@@ -1211,7 +1211,7 @@ verify_says_the_first_tick_and_field_where_playing_the_past_again_differs :: pro
         ran:=(cast(^host.App)app).stats.ticks
         if w.time.tick==6 {w.score.points+=int(ran)}
         // A change cursor, which reads otherwise in a World restored from a copy, is no difference.
-        if w.time.tick==3 {w.score.seen.gone=u64(ran)}
+        if w.time.tick==3 {w.score.seen.gone=u64(ran);w.score.shapes[0]=core.Shape(ran)}
         if w.time.tick==10 {core.edit_at(&w.transforms,0).position.x+=f32(ran)}
     }
     testing.expect(t,probe_steps(f,1))

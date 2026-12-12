@@ -456,7 +456,8 @@ Play and Simulate run in-process on world copies
   `manifest.json` + contact `sheet.png` (`sheet:0` disables). Ends paused.
 - `play.history` & `play.seek`: inspects/rewinds non-networked run (or user's last stopped Play).
   `trace` and `verify` (detects first nondeterministic tick/field) replay without mutating current
-  Play state.
+  Play state. Verification ignores table change and layout cursors (`core.Seen`, `core.Shape`)
+  in storage copies because restoring a world advances its table versions.
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).
