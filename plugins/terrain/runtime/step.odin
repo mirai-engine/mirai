@@ -497,28 +497,32 @@ works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
 // their blocks, as far as there are slots. settled: every page it lacks is
 // being read, or the budget of samples holds no more: nothing changes for
 // the region until a page comes or goes (pages_stamp). False while a page
-// waits for a slot.
+// waits for a slot. ahead: for what a call takes soon whatever waits (the
+// ground of a chunk): its pages take slots kept for what cannot wait
+// (work_slot_ahead), and past the budget they are left for that call to
+// read, unreported.
 @(private)
-pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets) -> (settled:bool) {
+pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets,ahead:=false) -> (settled:bool) {
     s:=&entry.source
     settled=true
-    start :: proc(data:^Terrain_Data,entry:^Data_Source,g:^Grid($T),grid:Grid_Kind,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets,settled:^bool) -> bool {
+    start :: proc(data:^Terrain_Data,entry:^Data_Source,g:^Grid($T),grid:Grid_Kind,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets,settled:^bool,ahead:bool) -> bool {
         if !g.paged {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
             i:=grid_page_id(g,{px,py,pz})
             if !grid_absent(g,i) || work_reading(data,&entry.source,grid,i) {continue}
             if int(data.samples)+PAGE_VALUES>int(data.settings.samples) {
+                if ahead {return false}
                 name:[base.ASSET_ID_TEXT]u8
                 core.report(problems,e,"terrain.budget","the pages of terrain source %s near its viewers need more samples than the %d of Terrain_Settings.samples; raise it, or lower Terrain_Settings.resident_distance",host.assets_name(a,entry.id,&name),data.settings.samples)
                 return false
             }
-            slot:=work_slot(data,false,false)
+            slot:=ahead?work_slot_ahead(data):work_slot(data,false,false)
             if slot==nil || !work_page(data,slot,entry,grid,i,phase) {settled^=false;return false}
         }}}
         return true
     }
-    _=start(data,entry,&s.field,.Field,low,high,phase,problems,e,a,&settled) && start(data,entry,&s.weights,.Weights,low,high,phase,problems,e,a,&settled) && start(data,entry,&s.holes,.Holes,low,high,phase,problems,e,a,&settled) && start(data,entry,&s.paint,.Paint,low,high,phase,problems,e,a,&settled)
+    _=start(data,entry,&s.field,.Field,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.weights,.Weights,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.holes,.Holes,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.paint,.Paint,low,high,phase,problems,e,a,&settled,ahead)
     return
 }
 
@@ -1191,7 +1195,7 @@ terrain_update :: proc(
         // What the simulation stands on, whatever shows there: once a tick, and out of Play in the call that chooses.
         if frame.phase==.Fixed || !time.playing {
             zone=host.profile_part(app,"terrain colliders")
-            grounds_update(&c,data,resident,worlds,frame.phase,physics,problems,terrains)
+            grounds_update(&c,data,resident,worlds,time,frame.phase,physics,problems,terrains)
             base.profile_end(zone)
         }
         // A piece that is wanted where nothing shows is built in this call.
