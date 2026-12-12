@@ -11,6 +11,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:asset"
+import "mirai:audio"
 import "mirai:core"
 import "mirai:platform"
 import "mirai:project"
@@ -52,7 +53,7 @@ Player_Options :: struct {
     window:[4]i32,      // where the window goes, in screen coordinates; zero: centered
     surface:[3]f32,     // pixels and density of the image another process shows (player_surface.odin); zero: none
     arguments:[dynamic]string, // what it does not read itself, for the libraries
-    headless,no_gpu,validation,attached:bool,
+    headless,no_gpu,validation,attached,gamepad_stdin:bool,
     dedicated:bool, // a server nobody plays on; the flag also stays in arguments, for the plugin of the network
     show_window:bool, // a window also for a run that --frames, --input or --capture would have run without one
 }
@@ -82,7 +83,7 @@ PLAYER_MEMORY_TEXT :: "mirai: out of memory to start the game"
 @(private)
 PLAYER_USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--no-gpu] [--dedicated] [--frames <n>] [--capture <png>]
      [--validation] [--input <script>] [--players <n>] [--show-window] [--window <x>,<y>,<width>,<height>]
-     [--surface <width>,<height>,<density>] [--attached] [arguments of the project's plugins]
+     [--surface <width>,<height>,<density>] [--attached] [--gamepad-stdin] [arguments of the project's plugins]
   --scene       start scene, relative to the project's assets folder, or the absolute path of a .scene file
   --headless    no window: draws offscreen with 1/60 s steps; what --frames, --input and --capture imply
   --no-gpu      no window or renderer: only simulates
@@ -100,6 +101,7 @@ PLAYER_USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] 
                 or --capture also give --show-window
   --surface     no window: draws into shared textures shown by the process that opened it,
                 which sends it input through stdin (used by the editor)
+  --gamepad-stdin  take the gamepad of this window only from stdin (used by the editor)
   --attached    exits when its stdin closes: when the process that opened it is gone (used by the editor)`
 
 @(private)
@@ -126,6 +128,7 @@ player_options :: proc(args:[]string) -> (options:Player_Options,ok:bool) {
             append(&options.arguments,args[i])
         case "--validation": options.validation=true
         case "--input":      options.input=value(args,&i) or_return
+        case "--gamepad-stdin": options.gamepad_stdin=true
         case "--attached":    options.attached=true
         case "--players":
             text:=value(args,&i) or_return
@@ -157,6 +160,7 @@ player_options_settle :: proc(options:^Player_Options) -> string {
     if options.dedicated && (options.headless || options.capture!="" || options.validation || options.input!="" || options.players>0 || options.window.z>0 || options.surface[0]>0 || options.show_window) {
         return "--dedicated is a server nobody plays on, without a window, a renderer or local players: it does not go with --headless, --capture, --validation, --input, --players, --window, --show-window or --surface"
     }
+    if options.gamepad_stdin && (!options.attached || options.dedicated) {return "--gamepad-stdin requires an attached player with a local seat"}
     automated:=options.frames>0 || options.input!="" || options.capture!=""
     switch {
     case options.show_window && (options.headless || options.no_gpu || options.surface[0]>0):
@@ -399,7 +403,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         // Only a game in a window of its own that no --frames, --input or --capture drives plays for a person.
         options_kept=windowed && options.frames==0 && options.input=="" && options.capture=="",
         gpu_late_record=project.path(user,PLAYER_GPU_LATE_RECORD,allocator=context.temp_allocator) if user!="" else "",
-        window=windowed,shown=surfaced,gpu=gpu,gpu_validation=options.validation,
+        window=windowed,shown=surfaced,gamepads=windowed && !options.gamepad_stdin,gpu=gpu,gpu_validation=options.validation,
         window_desc=window,vsync=windowed,game_window=options.window.z<=0, // a window an editor places (--window) keeps its place
         fixed_dt=windowed || options.dedicated?0:1.0/60,
         audio=windowed || surfaced?.Device:.None,
@@ -441,31 +445,30 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     app.launch={scene=options.scene,players=options.players,arguments=options.arguments[:],taken=taken}
     surface:^Player_Surface
     if surfaced {
-        surface_error:runtime.Allocator_Error
-        if surface,surface_error=new(Player_Surface);surface_error!=nil {
-            fmt.eprintln(PLAYER_MEMORY_TEXT)
-            return PLAYER_FAILED
-        }
-        if !surface_open(app,surface) {
-            free(surface)
+        surface=&Player_Surface{density=app.density}
+        if !surface_textures(app,surface,app.drawable) {
+            surface_textures_free(app,surface)
             fmt.eprintln("mirai: could not create the shared textures")
             return PLAYER_FAILED
         }
+        if app.mixer!=nil {_=audio.bus_set_mute(app.mixer,audio.BUS_MASTER,true)}
     }
-    defer if surface!=nil {surface_close(app,surface);free(surface)}
+    defer if surface!=nil {surface_textures_free(app,surface)}
     attached:^Player_Attached
-    if options.attached && surface==nil {
+    if options.attached || surfaced {
         attached_error:runtime.Allocator_Error
         if attached,attached_error=new(Player_Attached);attached_error!=nil {
             fmt.eprintln(PLAYER_MEMORY_TEXT)
             return PLAYER_FAILED
         }
-        if !attached_open(attached) {
+        if !attached_open(attached,surfaced || options.gamepad_stdin) {
+            free(attached)
             fmt.eprintln("mirai: could not watch standard input")
             return PLAYER_FAILED
         }
     }
 
+    if surfaced || options.gamepad_stdin {fmt.println(SURFACE_PREFIX+"input")}
     code:=PLAYER_OK
     scripted:=0
     times:[]f64
@@ -491,8 +494,8 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
             app_input_add(app,input,devices=points)
             scripted+=1
         }
-        if surface!=nil && !surface_frame_begin(app,surface) {break}
-        if attached!=nil && attached_gone(attached) {break}
+        if attached!=nil && !attached_frame(attached,app,surface) {break}
+        if surface!=nil {surface_frame_begin(app,surface)}
         adds:=Frame_Script{input,pointer,points}
         if !app_frame(app,phases,played?&adds:nil) {
             code=app.exit_code

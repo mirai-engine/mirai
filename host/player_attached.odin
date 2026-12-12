@@ -1,28 +1,40 @@
 package host
 
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:thread"
+import "mirai:platform"
 
-// A player another process opened and keeps (--attached): it ends when its
-// stdin ends, which the system does when that process is gone, however it
-// went. One with --surface reads its stdin for that already.
+// The reader can stay blocked until the process exits. It owns no reference
+// to the application or its textures. EOF ends every attached player.
 @(private)
 Player_Attached :: struct {
     reader:^thread.Thread,
-    closed:bool, // atomic
+    lock:sync.Mutex,
+    closed:bool,
+    input:bool,
+    pending:[65536]u8,
+    count:int,
+    pad:platform.Gamepad_State,
 }
 
 @(private)
-attached_open :: proc(a:^Player_Attached) -> bool {
+attached_open :: proc(a:^Player_Attached,input:bool) -> bool {
+    a.input=input
     a.reader=thread.create(proc(t:^thread.Thread) {
         a:=(^Player_Attached)(t.data)
-        buffer:[256]u8
+        buffer:[4096]u8
         for {
             n,error:=os.read(os.stdin,buffer[:])
-            if n<=0 || error!=nil {break}
+            sync.mutex_lock(&a.lock)
+            defer sync.mutex_unlock(&a.lock)
+            if n<=0 || error!=nil {a.closed=true;return}
+            if !a.input {continue}
+            // Never drop half a command or a release and leave a control held.
+            if n>len(a.pending)-a.count {a.closed=true;return}
+            a.count+=copy(a.pending[a.count:],buffer[:n])
         }
-        sync.atomic_store(&a.closed,true)
     })
     if a.reader==nil {return false}
     a.reader.data=a
@@ -30,6 +42,22 @@ attached_open :: proc(a:^Player_Attached) -> bool {
     return true
 }
 
-// The reader stays blocked on stdin until it ends: it goes with the process.
 @(private)
-attached_gone :: proc(a:^Player_Attached) -> bool {return sync.atomic_load(&a.closed)}
+attached_frame :: proc(a:^Player_Attached,app:^App,s:^Player_Surface) -> bool {
+    sync.mutex_lock(&a.lock)
+    defer sync.mutex_unlock(&a.lock)
+    if a.closed {return false}
+    if !a.input {return true}
+    end:=a.count
+    for end>0 && a.pending[end-1]!='\n' {end-=1}
+    text:=string(a.pending[:end])
+    // One sample can connect, tap every button and move all axes.
+    PAD_EVENTS :: 1+2*len(platform.Gamepad_Button)+len(platform.Gamepad_Axis)
+    for line in strings.split_lines_iterator(&text) {
+        surface_event(app,s,&a.pad,line)
+        if platform.input_injection_room(app.platform)<=PAD_EVENTS+1 {end-=len(text);break}
+    }
+    player_gamepad_apply(app.platform,&a.pad)
+    if end>0 {a.count=copy(a.pending[:],a.pending[end:a.count])}
+    return true
+}

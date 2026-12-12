@@ -20,10 +20,10 @@ import "mirai:ui"
 // each one plays. Each runs the game of the library this editor loaded, as
 // its Play does, so nothing is built for them. Each draws,
 // without a window, into shared textures the editor shows in its part of the
-// viewport, beside the parts of the local players of Play, and gets the input
-// of the editor while it has the focus (host/player_surface.odin); a device
-// that cannot share textures gets a window per player instead, tiled over the
-// display.
+// viewport, beside the parts of the local players of Play. A device that
+// cannot share textures gets a window per player tiled over the display.
+// The keyboard and mouse follow focus. Each player's controller reaches
+// its process through stdin in either layout (host/player_surface.odin).
 
 PLAYER_PROCESSES :: 4 // the players of Play and those of other processes are this many at most
 PLAYER_PROCESS_LINE :: 256
@@ -42,6 +42,9 @@ Player_Process :: struct {
     asked:[2]i32, // pixels it was told to draw
     shown:int,    // the texture of its last frame, plus one; 0: none yet
     relative:bool, // its game asks for the mouse relative
+    ready:bool, // the player reads stdin
+    reset:bool, // a full pipe could have lost a release
+    pad:platform.Gamepad_State, // last controller sample sent
 }
 
 // A process that ended, and its exit code.
@@ -51,6 +54,7 @@ Player_Exit :: struct {index,code:int}
 @(storage)
 Play_Players :: struct {
     players:int, // that share the screen of this editor
+    devices:[PLAYER_PROCESSES]Play_Device, // in visible tile order
 }
 
 PLAY_PLAYERS_DEFAULT :: Play_Players{players=1}
@@ -70,7 +74,8 @@ Player_Processes :: struct {
 // is split into while they start and then.
 player_processes_reserve :: proc(s:^Session,first,count:int) {
     p:=s.processes
-    p.first,p.count=clamp(first,0,PLAYER_PROCESSES),clamp(count,0,PLAYER_PROCESSES)
+    p.first=clamp(first,0,PLAYER_PROCESSES)
+    p.count=clamp(count,0,PLAYER_PROCESSES-p.first)
 }
 
 // Opens a process of the player per command, on the tiles reserved: each
@@ -93,6 +98,7 @@ player_processes_open :: proc(s:^Session,commands:[][]string,focus:bool) -> stri
         p.processes[k]={handle=process}
     }
     p.opened=true
+    if p.count>0 && !p.embedded {platform.window_background_gamepads(s.app.platform,true)}
     if focus && p.embedded {
         p.focus=1
         player_send(s,&p.processes[0],"focus 1")
@@ -114,7 +120,8 @@ player_process_command :: proc(s:^Session,player:string,args:[]string,k:int,disp
         pixels:=player_pixels(s,player_tile(player_region(s),tiles,p.first+k))
         p.processes[k].asked=pixels
         append(&command,"--surface",fmt.tprintf("%d,%d,%g",pixels.x,pixels.y,s.app.density))
-    } else if tiled && tiles>1 {
+    } else {append(&command,"--gamepad-stdin")}
+    if !p.embedded && tiled && tiles>1 {
         // Several windows share the display as the screen is split.
         r:=player_tile({f32(display.x),f32(display.y),f32(display.z),f32(display.w)},tiles,p.first+k)
         append(&command,"--window",fmt.tprintf("%d,%d,%d,%d",i32(r.x),i32(r.y),i32(r.w),i32(r.h)))
@@ -167,6 +174,7 @@ player_processes_close :: proc(s:^Session) {
         player_images_free(s,&process)
         process={}
     }
+    if p.opened && p.count>0 && !p.embedded {platform.window_background_gamepads(s.app.platform,false)}
     if p.captured {platform.window_set_relative_mouse(s.app.platform,false)}
     p.focus,p.captured,p.embedded,p.opened=0,false,false,false
     p.first,p.count=0,0
@@ -232,6 +240,7 @@ player_surface_line :: proc(s:^Session,process:^Player_Process,line:string) {
     fields:=strings.fields(line,context.temp_allocator)
     if len(fields)==0 {return}
     switch fields[0] {
+    case "input":process.ready=true
     case "surface":
         if len(fields)!=3+host.SURFACE_RING || s.app.renderer==nil {return}
         width,_:=strconv.parse_int(fields[1])
@@ -282,7 +291,9 @@ player_processes_captured :: proc "contextless" (s:^Session) -> bool {return pla
 
 // The keyboard and the mouse go back to the editor; the players keep playing.
 player_processes_release :: proc(s:^Session) {
-    s.processes.captured=false
+    p:=s.processes
+    if p.focus!=0 {player_send(s,&p.processes[p.focus-1],"focus 0")}
+    p.focus,p.captured=0,false
     platform.window_set_relative_mouse(s.app.platform,false)
 }
 
@@ -357,6 +368,11 @@ player_processes_input :: proc(s:^Session) {
     tiles:=player_tile_count(p)
     for k in 0..<p.count {
         process:=&p.processes[k]
+        if process.reset {
+            // Terminate a partial line, release held keys and restore the current focus.
+            process.reset=false
+            player_send(s,process,p.captured && p.focus==k+1?"\nfocus 0\nfocus 1":"\nfocus 0")
+        }
         pixels:=player_pixels(s,player_tile(region,tiles,p.first+k))
         if process.handle.pid!=0 && pixels!=process.asked {
             process.asked=pixels
@@ -376,6 +392,7 @@ player_processes_input :: proc(s:^Session) {
             return
         }
         play_release_input(s)
+        app.game_input_blocked=true
         if p.focus!=0 && p.focus!=k {player_send(s,&p.processes[p.focus-1],"focus 0")}
         p.focus,p.captured=k,true
         focused:=&p.processes[k-1]
@@ -387,7 +404,7 @@ player_processes_input :: proc(s:^Session) {
     }
     process:=&p.processes[p.focus-1]
     tile:=player_tile(region,tiles,p.first+p.focus-1)
-    if .F1 in frame.keys_pressed {
+    if .F1 in frame.keys_pressed || frame.window.focus_lost || frame.events_dropped>0 {
         player_processes_release(s)
         return
     }
@@ -415,10 +432,21 @@ player_processes_input :: proc(s:^Session) {
 }
 
 @(private)
+player_gamepad_send :: proc(process:^Player_Process,pad:platform.Gamepad_State) {
+    if process.pad==pad && pad.pressed=={} && pad.released=={} {return}
+    buffer:[256]u8
+    line:=host.player_gamepad_line(buffer[:],pad)
+    if subprocess.write(&process.handle,transmute([]u8)line)==len(line) {
+        process.pad=pad
+        process.pad.pressed,process.pad.released={},{}
+    }
+}
+
+@(private)
 player_send :: proc(s:^Session,process:^Player_Process,line:string) {
     if process.handle.pid==0 {return}
     bytes:=transmute([]u8)fmt.tprintf("%s\n",line)
-    _=subprocess.write(&process.handle,bytes)
+    if subprocess.write(&process.handle,bytes)!=len(bytes) {process.reset=true}
 }
 
 // A copy of the scene a game of players of other processes runs, in the

@@ -86,6 +86,7 @@ window_translate :: proc(p:^Platform,event:^sdl.Event) {
         }
     case .GAMEPAD_ADDED:
         id:=event.gdevice.which
+        if !w.gamepad_events {return}
         if _,known:=gamepad_slot(w,id);known {return}
         slot,free:=gamepad_slot(w,0)
         if !free {p.stats.gamepads_ignored+=1;return}

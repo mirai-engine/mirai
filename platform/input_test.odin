@@ -283,13 +283,16 @@ gamepad_reports_buttons_axes_and_its_disconnection :: proc(t:^testing.T) {
     testing.expect_value(t,tick.gamepads[1].axes[.Left_X],f32(-0.5))
     tick=input_tick_take(p)
     testing.expect(t,tick.gamepads[1].pressed=={})
-    // Unplugged with a button held: the button is released with it.
+    // Unplugged with a button held: a pending press cannot reach the next device.
+    input_inject(p,Gamepad_Button_Event{gamepad=1,button=.South,down=false})
+    input_inject(p,Gamepad_Button_Event{gamepad=1,button=.South,down=true})
     input_inject(p,Gamepad_Device_Event{gamepad=1,connected=false})
     frame_begin(p)
     testing.expect(t,!g.connected && g.down=={} && g.released==Gamepad_Buttons{.South})
     testing.expect_value(t,g.axes[.Left_X],f32(0))
     tick=input_tick_take(p)
     testing.expect(t,!tick.gamepads[1].connected && tick.gamepads[1].released==Gamepad_Buttons{.South})
+    testing.expect(t,g.pressed=={} && tick.gamepads[1].pressed=={})
     // A device beyond the capacity is ignored.
     input_inject(p,Gamepad_Device_Event{gamepad=GAMEPAD_CAPACITY,connected=true})
     frame_begin(p)
@@ -552,4 +555,24 @@ platform_that_runs_out_of_memory_while_it_is_created_leaves_nothing_behind :: pr
         testing.expect(t,p==nil && error==.Out_Of_Memory)
     }
     testing.expect(t,false,"create never succeeded")
+}
+
+@(test)
+focus_loss_releases_mouse_and_keys_but_preserves_controllers :: proc(t:^testing.T) {
+    p:=test_headless(t)
+    defer destroy(p)
+    input_inject(p,Mouse_Button_Event{button=.Left,down=true})
+    input_inject(p,Key_Event{key=.W,down=true})
+    input_inject(p,Gamepad_Device_Event{connected=true})
+    input_inject(p,Gamepad_Button_Event{button=.East,down=true})
+    frame_begin(p)
+    input_tick_discard_keyboard_mouse(p)
+    input_inject(p,Window_Event{kind=.Focus_Lost})
+    frame_begin(p)
+    f:=input_frame(p)
+    testing.expect(t,f.mouse_down=={} && f.keys_down=={} && f.gamepads[0].down=={.East})
+    tick:=input_tick_take(p)
+    testing.expect(t,tick.keys_released=={.W} && tick.mouse_released=={.Left})
+    testing.expect(t,tick.keys_pressed=={} && tick.gamepads[0].pressed=={.East})
+    testing.expect(t,input_tick_take(p).gamepads[0].pressed=={})
 }

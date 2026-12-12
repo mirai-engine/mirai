@@ -82,9 +82,10 @@ play_input_update :: proc(s:^Session) {
             s.play_capture_click=true
         }
     }
-    app.game_input_blocked=s.play_input_released || s.play_capture_click
-    app.game_mouse_off=s.play_input_released
-    if app.game_input_blocked {_=platform.input_tick_take(app.platform)}
+    outside:=s.processes!=nil && s.processes.first==0 && s.processes.count>0
+    app.game_input_blocked=outside || s.play_input_released || s.play_capture_click
+    app.game_mouse_off=outside || s.play_input_released
+    if app.game_input_blocked {platform.input_tick_discard_keyboard_mouse(app.platform)}
 }
 
 // The Tab of a game that has the keys, in Play with the input on its view, is

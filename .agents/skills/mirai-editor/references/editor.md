@@ -70,6 +70,11 @@ saves camera/selection. Nothing writes to disk during Play
   steps exact ticks while networking continues
   ([tick](../../mirai-networking/references/multiplayer.md#the-tick)). Open, New, Import, and prefab
   ops require `Edit`; API scene edits still write the document.
+- **Gamepads** in the Play menu follow
+  [visible players](../../../../docs/game/character/actions-seats.md#controllers-in-editor-play).
+  `Play_Players.devices` stores choices by tile. `play_gamepads` reserves explicit numbers before
+  automatic ones and passes local sources to `host.app_game_frame` before scripted input.
+  F1 gives back only keyboard and mouse. Detached runs and `play.step` keep their scripted slots.
 - **Agent runs (`Session.runs`, cap `EDITOR_RUNS`):** `play.start` inside an AI turn creates a
   detached offscreen run (`play.status` `detached`; `simulate` and `play.pause` rejected; advances
   only via `play.step` with `Run.ui`/`Run.pointer`; renders via `host.app_capture_world`). Leaving
@@ -130,7 +135,9 @@ Provided by `multiplayer` via `Play_Provider`
   `.mirai/play/` (`play_copy_file`). Tiles via `app.player_tiles` + `--surface`
   (`gpu.texture_add_shared`) or `--window` fallback
   ([host](../../mirai-core/references/host.md#the-player)); process-only uses `app.ui_only`. Click
-  focuses stdin forwarding; F1 releases; Esc stops; `player_processes_poll` logs output/exit.
+  focuses keyboard and mouse forwarding. F1 releases them and Esc stops the game.
+  The editor sends each process only its controller over stdin, independently of focus.
+  `player_processes_poll` logs output and exits.
 - **Turn & collab:** `Play_Provider.turn` creates in-process `Run.player >= 1` runs stepped
   together by `play.step`. Collab shares `Play_Provider.offer`, `host_menu`, and scene copy
   ([collaboration](collaboration.md#the-hosts-networked-games)).

@@ -45,6 +45,7 @@ App_Desc :: struct {
     shown:bool,                  // without a window, its frames still reach someone: a surface another process shows (the player's --surface)
     gpu:bool,                    // creates the device and the renderer
     window_desc:platform.Window_Desc,
+    gamepads:bool, // read controllers from this window
     game_window:bool,            // the window is the game's, as the player opens it: what the player chose of it applies (Display_Settings of the render library)
     video_driver:string,
     vsync:bool,
@@ -274,7 +275,7 @@ App :: struct {
     script_frame_input:core.Input,
     has_script_input:bool,
     script_devices:bool, // script_input holds the pointer, the gamepads and the device: they replace those of the window
-    game_input_blocked:bool, // the pointer is on the editor: the game gets no input this frame
+    game_input_blocked:bool, // only explicitly routed controllers and scripted input reach the game
     game_mouse_off:bool,     // the editor has the mouse (Play paused or released, Simulate, Watch): the game does not capture it
     game_input_excluded:core.Keys,
     cursor:App_Cursor, // what the pointer of the window shows (cursor.odin)
@@ -331,7 +332,7 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
         return nil,.Out_Of_Memory,"out of memory"
     }
     platform_desc:=platform.Platform_Desc{
-        headless=!desc.window,window=desc.window_desc,video_driver=desc.video_driver,
+        headless=!desc.window,window=desc.window_desc,video_driver=desc.video_driver,gamepads=desc.gamepads,
         fixed_dt=desc.fixed_dt,allocator=allocator,
     }
     if desc.fixed_dt>0 {platform_desc.pacing=platform.Frame_Pacing{}}

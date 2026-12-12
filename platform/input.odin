@@ -151,11 +151,19 @@ input_tick_take :: proc(p:^Platform) -> Input_Tick {
         g.connected=f.gamepads[i].connected;g.down=f.gamepads[i].down;g.axes=f.gamepads[i].axes;g.family=f.gamepads[i].family
     }
     result:=t^
-    t.keys_pressed={};t.keys_released={};t.mouse_pressed={};t.mouse_released={}
-    t.mouse_delta={};t.wheel={}
+    input_tick_discard_keyboard_mouse(p)
     for &g in t.gamepads {g.pressed={};g.released={}}
     return result
 }
+
+// Keyboard focus moved away while the controllers still play.
+input_tick_discard_keyboard_mouse :: proc(p:^Platform) {
+    t:=&p.input.tick
+    t.keys_pressed={};t.keys_released={};t.mouse_pressed={};t.mouse_released={}
+    t.mouse_delta={};t.wheel={}
+}
+
+input_injection_room :: proc(p:^Platform) -> int {return len(p.input.pending)-p.input.pending_count}
 
 // Queues a synthetic event for the next frame, where it goes through the same
 // path as the events of the window system. False when the queue is full.
@@ -255,6 +263,7 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
         } else {
             // What was held is let go with the device.
             g.released+=g.down;t.gamepads[e.gamepad].released+=g.down
+            g.pressed={};t.gamepads[e.gamepad].pressed={}
             g.down={};g.axes={};g.connected=false
             if f.device==(Device{gamepad=true,slot=e.gamepad}) {f.device={}}
         }
@@ -281,7 +290,11 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
             if e.pixel_size=={} {w.pixel_size={i32(f32(e.size.x)*w.density+0.5),i32(f32(e.size.y)*w.density+0.5)}}
         case .Close_Requested:w.close_requested=true
         case .Focus_Gained:w.focused=true;w.focus_gained=true
-        case .Focus_Lost:w.focused=false;w.focus_lost=true
+        case .Focus_Lost:
+            w.focused=false;w.focus_lost=true
+            // The releases can land on another window. Controllers keep their own focus.
+            f.keys_released+=f.keys_down;t.keys_released+=f.keys_down;f.keys_down={}
+            f.mouse_released+=f.mouse_down;t.mouse_released+=f.mouse_down;f.mouse_down={}
         // Where the pointer entered is known with its first motion.
         case .Mouse_Entered:
         // Nothing stays lit under a pointer that left; a drag keeps its place.
