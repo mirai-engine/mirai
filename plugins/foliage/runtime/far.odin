@@ -668,20 +668,31 @@ CELL_CROWN_REACH :: f32(4)
 // layer, crowns[p.layer] (there: the index of its look); a layer without them
 // gives none. False when there is nothing to cover.
 cell_crown_build :: proc(placed:[]pcg.Placed,crowns:[]Crown_Triangles,out:^geom.Mesh_Buffer) -> bool {
+    g:=CROWN_GRID_EMPTY
+    cell_crown_add(&g,placed,crowns,max(int))
+    if !crown_voxels(&g) {return false}
+    cell_crown_add(&g,placed,crowns,max(int))
+    return crown_surface(&g,out)
+}
+
+// Adds the crowns of the first of the instances placed to the grid of the
+// crown of their cell, their boxes while it has no voxels and their areas
+// once it does, until they come to `room` vertices: how many instances, and
+// their vertices. One goes whatever the room.
+cell_crown_add :: proc(g:^Crown_Grid,placed:[]pcg.Placed,crowns:[]Crown_Triangles,room:int) -> (added,vertices:int) {
     positions:=make([dynamic][3]f32,context.temp_allocator)
-    indices:=make([dynamic]u32,context.temp_allocator)
     for p in placed {
+        if added>0 && vertices>=room {break}
+        added+=1
         if int(p.layer)>=len(crowns) {continue}
         c:=crowns[p.layer]
         if len(c.indices)==0 {continue}
-        first:=u32(len(positions))
-        for v in c.positions {
-            scaled:=v*p.scale
-            append(&positions,p.position+mm.quat_rotate(p.rotation,scaled))
-        }
-        for index in c.indices {append(&indices,first+index)}
+        clear(&positions)
+        for v in c.positions {append(&positions,p.position+mm.quat_rotate(p.rotation,v*p.scale))}
+        vertices+=len(positions)
+        if g.cell==0 {crown_bounds(g,positions[:],c.indices)} else {crown_area(g,positions[:],c.indices)}
     }
-    return crown_build(positions[:],indices[:],out)
+    return
 }
 
 // The triangles of the crown of a layer, as its far form keeps them.

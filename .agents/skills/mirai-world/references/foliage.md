@@ -26,16 +26,33 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 
 ## Drawing
 
-- `foliage_render` (`late`, `end`) publishes 1 batch/cell/layer/prefab-part via `render.batch_set`,
-  stored in `Foliage_Resident` (`host, by_world`, freed in `foliage_release`). It rebuilds only on
-  generated cell revision, marks, bands, frame, looks, `batches_epoch` or asset change; stable
-  frames publish nothing, and a cell built again sets only the batches whose content changed
-  (one layer switching to its far form changes no light around the others). Builds go nearest
-  first (`Generated_Cell.near`) within `INSTANCES_A_FRAME`. A layer's mesh is resident
-  (`scene.resident`) from `RESIDENT_ADMIT` times its reach, so a cell is built while its mesh is
-  still faded out there.
+- `foliage_render` (`late`, `end`) draws 1 batch/cell/layer/prefab-part/block of at most
+  `BLOCK_INSTANCES`, stored in `Foliage_Resident` (`host, by_world`, freed in `foliage_release`).
+  It rebuilds only on generated cell revision, marks, bands, frame, looks, `batches_epoch` or
+  asset change; stable frames prepare nothing. A layer's mesh is resident (`scene.resident`) from
+  `RESIDENT_ADMIT` times its reach, so a cell is built while its mesh is still faded out there.
+- **Versions**: a cell built again prepares its next version (`Cell_Next`) hidden, with
+  `render.batch_stage`, nearest cell first (`Generated_Cell.near`) within `INSTANCES_A_FRAME`
+  instances a frame of every part and form (mesh parts, impostors, crowns; points read count
+  1/`POINTS_READ_COST`, crown vertices of a cell crown 1/`CROWN_VERTICES_COST`). One cell at a
+  time is partly prepared (`Build_Work.open`, its cursor `look`/`at`/`form`); the whole ones wait
+  for `render.batch_status`. `cell_show` then swaps the cell in one frame (`batch_publish` of
+  every block, impostor block and cell crown with them), so two versions never mix; what the cell
+  showed stays until then.
+- **Kept blocks**: a block whose content, description and placement print the same
+  (`batch_print`) keeps its batch, so a layer that did not change is not prepared again and one
+  layer switching to its far form changes no light around the others.
+- **Cancel**: a next version whose revision, marks, bands, wind zone or looks changed, or whose
+  block the renderer failed (`.Failed`), is let go with `batch_remove` (`cell_next_cancel`) and
+  prepared again; what shows is untouched.
+- **Cost** (dev build, Ryzen 7 9700X, 200 000 points = 300 000 instances + 20 000 impostors in
+  one cell): 40 frames of at most 10 ms, where one frame took 313 ms. An instance costs 0.3
+  microseconds, 0.9 with the software ray tree of its block. `Foliage_Resident_Stats` counts what
+  was prepared (`instances`, `impostors`, `bytes`), `kept`, `cancelled` and the most `frames` a cell
+  took.
 - Instances group in one pass (`placed_group`); `object_id` = entity. `resident_batch_find` and
-  `foliage_picked` (`layer_instance`) turn a batch pick into the `pcg.Pcg_Instance` it draws.
+  `foliage_picked` (`layer_instance`) turn a batch pick into the `pcg.Pcg_Instance` it draws, by
+  the first instance of its block (`Resident_Batch.first`).
 - **Filler budget**: graphics `detail` (`FOLIAGE_DETAIL`) scales distances and keeps the first
   `span*thin` point indices of each cell of a `filler` layer (`filler_kept`), dropping tail ids.
   Collision never thins.
@@ -64,7 +81,9 @@ makes none again; the bake job also finds the light its leaves let through:
   buffer (`Impostor_Draw`) updates only dirty cells; two-phase Hi-Z `Gbuffer` cull
   (`foliage_impostor_cull.comp`). Row of an instance: `slot<<16 | look*DENSITY_BANDS+band`.
 - **Crowns & rays**: far cells replace mesh batches with `crown_build` (`Rays_Only`); past
-  `CELL_CROWN_REACH` × mesh reach, `cell_crown_build` merges a cell into one `Shared_Crown`.
+  `CELL_CROWN_REACH` × mesh reach, a cell merges into one `Shared_Crown`, made over frames with
+  the steps of `crown_build` (`Crown_Grid`, `cell_crown_add`; `cell_crown_build` runs them at
+  once).
 - Unloaded sections (`scene.Far_Kept`) draw only far shapes with no physics.
 
 ## Micro scatter on the GPU
@@ -197,7 +216,10 @@ mirai rpc foliage.query '{"entity":"Woods","min":[-10,-5,-10],"max":[30,20,10]}'
 
 - `mirai test plugins/foliage/runtime --no-gpu`: looks, filler and bands, grouping, physics diffing
   and budget, hull rocks, prefab parts and sway, picks, queries, marks, impostor rows and crowns,
-  the thinning onset and the tiles a view sees.
+  the thinning onset and the tiles a view sees. `blocks_test.odin` builds one cell of 200 000
+  points (3 layers, prefabs of 3 and 2 parts, a far form) and logs frames, the longest frame and
+  what was prepared and kept: within a frame's instances, shown whole, layers kept, a version let
+  go, far forms and the cell crown over frames.
 - `mirai test plugins/foliage/runtime` (GPU with validation): the wind, sway and bender tests of
   `gpu_test.odin` and `bend_test.odin`; micro generation once, drawing through the batch and
   occlusion, and the thinning (kept share, widening, growing, room) read back in

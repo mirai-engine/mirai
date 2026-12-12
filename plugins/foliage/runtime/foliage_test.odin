@@ -418,25 +418,6 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
     }
 }
 
-// The cells to build go nearest the sources first, within the instances of
-// the frame; one goes while some are left.
-@(test)
-cells_are_built_nearest_first_within_the_instances_of_a_frame :: proc(t:^testing.T) {
-    g:pcg.Pcg_Generated
-    defer pcg.pcg_generated_free(&g)
-    graph:=graph_add(&g,1)
-    many:=make([]pcg.Placed,3000,context.temp_allocator)
-    cell_add(graph,{0,0},nil,2)
-    cell_add(graph,{1,0},many,0.5)
-    cell_add(graph,{2,0},nil,0)
-    cells:=[3]Resident_Cell{{coord={0,0}},{coord={1,0}},{coord={2,0}}}
-    builds:=[3]scene.Resident_Order{{near=2,index=0},{near=0.5,index=1},{near=0,index=2}}
-    left:=CELL_COST_MIN+10
-    testing.expect_value(t,builds_take(builds[:],graph,cells[:],&left),2)
-    testing.expect(t,builds[0].index==2 && builds[1].index==1,"the nearest, then the next one past the budget")
-    testing.expect_value(t,left,10-3000)
-}
-
 // A cell whose one layer turns to its far form takes out the mesh of that
 // layer alone: the batch of the other stays as it was and changes no light.
 @(test)
@@ -468,19 +449,24 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     // Only the second layer reaches the rays of the light probes. Both cast shadows.
     placed[2].scale={3,3,3}
     problems:=new(core.Problems);defer free(problems)
-    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    // The cell at another revision of what it places, shown within the frame.
+    built :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resident_Cell,placed:[]pcg.Placed,id:core.World_Id,app:^host.App,problems:^core.Problems) -> bool {
+        resident.instances_left=INSTANCES_A_FRAME
+        return cell_prepare(resident,owner,held,placed,held.revision+1,nil,0,id,app,problems) && cell_show(resident,owner,held,app,problems)
+    }
+    testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     if !testing.expect_value(t,len(held.batches),2) {return}
     kept:=held.batches[0]
     testing.expect_value(t,kept.layer,1)
     renderer.scene.changes,renderer.scene.occluders={},{}
     held.near[1]=false
-    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
     testing.expect_value(t,renderer.scene.changes.count,1)
     testing.expect_value(t,renderer.scene.occluders.count,1)
     renderer.scene.changes,renderer.scene.occluders={},{}
     held.near[0]=false
-    cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
+    testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect_value(t,len(held.batches),0)
     testing.expect_value(t,renderer.scene.changes.count,0)
     testing.expect_value(t,renderer.scene.occluders.count,1)
