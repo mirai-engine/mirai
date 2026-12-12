@@ -3,6 +3,7 @@ package mirai_render
 import "core:math"
 import "core:mem"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:rhi"
@@ -93,6 +94,67 @@ srgb_byte :: proc(linear: f32) -> int {
 	c := clamp(linear, 0, 1)
 	s := c * 12.92 if c <= 0.0031308 else 1.055 * math.pow(c, 1 / 2.4) - 0.055
 	return int(math.round(s * 255))
+}
+
+// With a window the decals left for later come whole: their passes and the
+// resolve that applies what they leave are asked of the threads by the first
+// frame with a decal, at once. Until all are in place the frames draw the
+// surface without the decal, short of those pipelines; the first one after
+// draws it as a renderer that started with all, and neither it nor those
+// after it are short of any.
+@(test)
+decals_left_for_later_come_with_the_resolve_that_applies_them :: proc(t: ^testing.T) {
+	under := Vec3{0.1, 0, 0.1}
+	given :: proc(t: ^testing.T, f: ^Fixture) {
+		r := f.renderer
+		floor := DEFAULT_MATERIAL
+		floor.base_color, floor.roughness = {0.5, 0.5, 0.5}, 0.8
+		materials_set(r, {floor, decal_material({1, 0, 0}, 1, {.Color})})
+		quad := decal_quad(r)
+		ground := Instance_Desc{object_id = 1, mesh = quad, transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
+		top := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({}, {1, 1, 1}), material = 2, tint = 1}
+		testing.expect(t, scene_given(r, {ground, top}, nil, {}, {}), r.error)
+	}
+	whole: Fixture
+	if !fixture_init(t, &whole, 96, 64, decal_settings()) {return}
+	given(t, &whole)
+	want := decal_seen(t, &whole, DECAL_ABOVE, under)
+	fixture_destroy(&whole)
+
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, decal_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	pipeline_threads_hold(r, true)
+	before := renderer_pipelines_asked(r)
+	given(t, &f)
+	bare := decal_seen(t, &f, DECAL_ABOVE, under)
+	testing.expectf(t, .Decals in r.features_making && bare.albedo != want.albedo, "while the threads make the decals the surface shows without one: %v", bare.albedo)
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+	decals, resolves := 0, 0
+	for &record in records[:count] {
+		if !record.featured || record.feature != .Decals {continue}
+		decals += 1
+		resolves += int(strings.contains(pipeline_record_name(&record), "resolve"))
+		testing.expectf(t, record.asker == .Feature && record.needed != {} && record.waited == {}, "%s was asked by %v; a frame went without it %v, waited for it %v", pipeline_record_name(&record), record.asker, record.needed != {}, record.waited != {})
+	}
+	testing.expectf(t, resolves > 0 && decals > resolves, "the first frame with a decal asked for %d pipelines of the decals, %d of them of the resolve that applies them", decals, resolves)
+	testing.expectf(t, renderer_pipelines_pending(r) == decals, "the frames are short of %d pipelines, of the %d of the decals", renderer_pipelines_pending(r), decals)
+
+	pipeline_threads_hold(r, false)
+	renderer_pipelines_wait(r)
+	asked, late := renderer_pipelines_asked(r), renderer_pipelines_late(r)
+	testing.expect(t, fixture_frame(&f, {camera = DECAL_ABOVE}), r.error)
+	testing.expectf(t, .Decals in r.features_ready && renderer_pipelines_pending(r) == 0, "the first frame with all of them in place is short of %d pipelines", renderer_pipelines_pending(r))
+	got := decal_seen(t, &f, DECAL_ABOVE, under)
+	testing.expectf(t, got == want, "and draws the decal as a renderer that started with all: %v, not %v", got, want)
+	testing.expectf(t, renderer_pipelines_pending(r) == 0 && renderer_pipelines_late(r) == late, "the frames after it are short of %d pipelines, %d late", renderer_pipelines_pending(r), renderer_pipelines_late(r) - late)
+	count, _ = renderer_pipeline_records(r, asked, renderer_pipelines_asked(r), records)
+	for &record in records[:count] {
+		testing.expectf(t, record.needed == {} && record.waited == {}, "%s, asked for after the decals were in place, is one a frame went without", pipeline_record_name(&record))
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // A decal changes the surface under it before it is lit, exactly where it

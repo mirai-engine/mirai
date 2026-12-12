@@ -4,6 +4,7 @@ package rhi
 import "core:mem"
 import "core:crypto/sha2"
 import "core:sync"
+import "core:time"
 import "mirai:std/base"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
@@ -673,6 +674,12 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 // Whether the driver confirmed that a pipeline came from those the device
 // keeps across runs: never here, where Metal keeps its own and confirms none.
 pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {return false}
+
+// As on Vulkan: when a list first bound a pipeline.
+pipeline_bound :: proc(d: ^Device, pipeline: Pipeline) -> time.Tick {
+	p := grow_pool_get(&d.pipelines, base.Handle(pipeline))
+	return p.bound if p != nil else {}
+}
 
 // Whether the device keeps across runs the pipeline of a description: never
 // here, where Metal keeps its own and says nothing of them.

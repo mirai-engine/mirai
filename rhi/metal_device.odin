@@ -68,6 +68,7 @@ Mtl_Pipeline :: struct {
 	table:       Shader_Stages, // stages that declare the texture table
 	name:        string,
 	shaders:     [2]base.Handle, // shared functions/libraries while this generation has pipelines
+	bound:       time.Tick, // a list first bound it (pipeline_bound); zero: none has
 }
 
 Mtl_Shader :: struct {

@@ -9,21 +9,20 @@ import "mirai:rhi"
 // What became of each pipeline the renderer was asked for: who asked for it
 // first, when the driver began and ended it, when it went where the frames
 // find it, how long the thread of the frames waited for it, the first frame
-// that needed it while it was not there and the first that took it. Whoever
+// that needed it while it was not there and when a pass first bound it. Whoever
 // explains a load reads the records of its span (renderer_pipelines_asked,
 // renderer_pipeline_records); nothing else reads them. A frame that asks for
-// no pipeline and takes none of those watched writes nothing here. The last
+// no pipeline writes nothing here: the device keeps when each was first bound
+// (rhi.pipeline_bound), and a record takes it when it is read. The last
 // PIPELINE_RECORDS are kept, and a reader is told how many of its span are
 // gone.
 
 PIPELINE_RECORDS :: 1024       // pipelines whose records are kept: the last asked for
 PIPELINE_RECORD_NAME :: 88     // bytes of the name of one, cut past them
-PIPELINE_WATCHED :: 64         // in place and taken by no pass yet, at once: past them the first use of one is not seen
-PIPELINE_WATCH_FRAMES :: 1800  // frames one in place is watched for its first use
 
 // Who asked for a pipeline first.
 Pipeline_Asker :: enum u8 {
-	Frame,    // a pass of a frame that needed it to draw
+	Frame,    // a pass of a frame: to draw, or to spare work with it (needed says which)
 	Ahead,    // ahead of the frames that draw with it: what arrived in the scene will need it (programs_ask)
 	Readback, // a draw read back at once, which waits for it (a thumbnail)
 	Start,    // renderer_init: what the renderer starts with
@@ -52,13 +51,12 @@ Pipeline_Record :: struct {
 	asked_frame:  u64,  // frames the renderer had drawn then (renderer_frames), as the other frames here
 	needed_frame: u64,
 	placed_frame: u64,
-	used_frame:   u64,
 	asked:        time.Tick,
-	needed:       time.Tick, // a frame first needed it: it drew without it, or waited, until placed; zero: none did before it was in place
+	needed:       time.Tick, // a frame first drew a stand-in without it, or waited for it, until placed; zero: none did before it was in place
 	started:      time.Tick, // into the driver
 	ended:        time.Tick, // out of it
 	placed:       time.Tick, // where the frames find it
-	used:         time.Tick, // a pass first took it; zero: none yet, or none in PIPELINE_WATCH_FRAMES
+	used:         time.Tick, // a pass first bound it; zero: none has
 	waited:       time.Tick, // the thread of the frames began to wait for it, until ended; zero: it never did
 }
 
@@ -66,11 +64,8 @@ Pipeline_Record :: struct {
 Pipeline_Log :: struct {
 	mutex:     sync.Mutex,
 	records:   [PIPELINE_RECORDS]Pipeline_Record,
-	owners:    [PIPELINE_RECORDS]^rhi.Pipeline, // where the frames find each
+	pipelines: [PIPELINE_RECORDS]rhi.Pipeline, // that of each, out of the driver, while its first use is the device's to say (record_used)
 	asked:     u64, // records written since the renderer was made
-	watched:   [PIPELINE_WATCHED]u64, // sequences of those in place no pass took yet
-	watching:  int, // atomic, how many of watched: 0 lets a frame take a pipeline without a look here
-	unwatched: u64, // went in place with watched full
 }
 
 @(private)
@@ -121,24 +116,26 @@ record_name :: proc(record: ^Pipeline_Record, graphics: rhi.Graphics_Pipeline_De
 
 pipeline_record_name :: proc(record: ^Pipeline_Record) -> string {return string(record.name[:record.name_length])}
 
-// A pipeline was asked for, to be kept in owner^: its place among the
-// records, 0 without them. making: the calling thread makes it now, and the
-// thread of the frames waits for it, itself or for the batch it is of
-// (create_pipelines). frame: Renderer.frame.
+// A pipeline was asked for: its place among the records, 0 without them.
+// needed: a frame draws a stand-in without it, or waits for it, from now.
+// making: the calling thread makes it now, and the thread of the frames waits
+// for it, itself or for the batch it is of (create_pipelines). frame:
+// Renderer.frame. Every time of a record is read with its lock held, so two
+// threads write them in the order they happened.
 @(private)
-pipeline_record_ask :: proc(log: ^Pipeline_Log, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc, compute: rhi.Compute_Pipeline_Desc,
-	asker: Pipeline_Asker, feature: Maybe(Render_Feature), frame: u64, making: bool) -> u64 {
+pipeline_record_ask :: proc(log: ^Pipeline_Log, graphics: rhi.Graphics_Pipeline_Desc, compute: rhi.Compute_Pipeline_Desc,
+	asker: Pipeline_Asker, feature: Maybe(Render_Feature), frame: u64, needed, making: bool) -> u64 {
 	if log == nil {return 0}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
+	now := time.tick_now()
 	log.asked += 1
 	slot := (log.asked - 1) % PIPELINE_RECORDS
 	record := &log.records[slot]
 	record^ = {sequence = log.asked, asker = asker, asked = now, asked_frame = frame}
 	if of, featured := feature.?; featured {record.feature, record.featured = of, true}
-	log.owners[slot] = owner
+	log.pipelines[slot] = 0
 	record_name(record, graphics, compute)
-	if asker == .Frame || asker == .Readback || asker == .Feature {record.needed, record.needed_frame = now, frame}
+	if needed {record.needed, record.needed_frame = now, frame}
 	if making {record.state, record.started, record.waited = .Making, now, now}
 	return record.sequence
 }
@@ -147,63 +144,48 @@ pipeline_record_ask :: proc(log: ^Pipeline_Log, owner: ^rhi.Pipeline, graphics: 
 @(private)
 pipeline_record_started :: proc(log: ^Pipeline_Log, sequence: u64) {
 	if log == nil || sequence == 0 {return}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
-	if record := record_of(log, sequence); record != nil {record.state, record.started = .Making, now}
+	if record := record_of(log, sequence); record != nil {record.state, record.started = .Making, time.tick_now()}
 }
 
-// The driver ended it: made, or refused. kept: rhi.pipeline_kept. placed: it
-// is in owner^ already (the calling thread made it there); else
-// pipeline_record_placed says when.
+// The driver ended it: pipeline, or 0 for one it refused. kept:
+// rhi.pipeline_kept. placed: it is where the frames find it already (the
+// calling thread made it there); else pipeline_record_placed says when.
 @(private)
-pipeline_record_made :: proc(log: ^Pipeline_Log, sequence: u64, made, kept: bool, placed := false, frame: u64 = 0) {
+pipeline_record_made :: proc(log: ^Pipeline_Log, sequence: u64, pipeline: rhi.Pipeline, kept: bool, placed := false, frame: u64 = 0) {
 	if log == nil || sequence == 0 {return}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
 	record := record_of(log, sequence)
 	if record == nil {return}
-	record.ended, record.kept = now, made && kept
-	record.state = .Made if made else .Refused
-	if placed && made {record_place(log, record, frame, now)}
+	record.ended = time.tick_now()
+	record.kept = pipeline != 0 && kept
+	record.state = .Made if pipeline != 0 else .Refused
+	log.pipelines[(sequence - 1) % PIPELINE_RECORDS] = pipeline
+	if placed && pipeline != 0 {record.state, record.placed, record.placed_frame = .Placed, record.ended, frame}
 }
 
 // It went where the frames find it.
 @(private)
 pipeline_record_placed :: proc(log: ^Pipeline_Log, sequence, frame: u64) {
 	if log == nil || sequence == 0 {return}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
-	if record := record_of(log, sequence); record != nil && record.state == .Made {record_place(log, record, frame, now)}
+	if record := record_of(log, sequence); record != nil && record.state == .Made {record.state, record.placed, record.placed_frame = .Placed, time.tick_now(), frame}
 }
 
-// What a pass asks for by where it is kept is watched for its first use; the
-// pipelines of a batch are those of stages, which a pass takes without asking.
-@(private = "file")
-record_place :: proc(log: ^Pipeline_Log, record: ^Pipeline_Record, frame: u64, now: time.Tick) {
-	record.state, record.placed, record.placed_frame = .Placed, now, frame
-	if record.asker != .Frame && record.asker != .Ahead && record.asker != .Readback || record.featured {return}
-	watching := sync.atomic_load(&log.watching)
-	if watching == PIPELINE_WATCHED {log.unwatched += 1; return}
-	log.watched[watching] = record.sequence
-	sync.atomic_store(&log.watching, watching + 1)
-}
-
-// A frame needs it and it is not in place: the frame draws without it.
+// A frame draws a stand-in without it: it is not in place.
 @(private)
 pipeline_record_needed :: proc(log: ^Pipeline_Log, sequence, frame: u64) {
 	if log == nil || sequence == 0 {return}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
-	if record := record_of(log, sequence); record != nil && record.needed == {} {record.needed, record.needed_frame = now, frame}
+	if record := record_of(log, sequence); record != nil && record.needed == {} {record.needed, record.needed_frame = time.tick_now(), frame}
 }
 
 // The thread of the frames begins to wait for it.
 @(private)
 pipeline_record_waited :: proc(log: ^Pipeline_Log, sequence: u64) {
 	if log == nil || sequence == 0 {return}
-	now := time.tick_now()
 	sync.guard(&log.mutex)
-	if record := record_of(log, sequence); record != nil && record.waited == {} && record.ended == {} {record.waited = now}
+	if record := record_of(log, sequence); record != nil && record.waited == {} && record.ended == {} {record.waited = time.tick_now()}
 }
 
 // It was forgotten before it was in place.
@@ -214,49 +196,23 @@ pipeline_record_dropped :: proc(log: ^Pipeline_Log, sequence: u64) {
 	if record := record_of(log, sequence); record != nil && record.state != .Placed {record.state = .Dropped}
 }
 
-// The owners change (the shaders go): what is watched could be taken for
-// another pipeline kept at the same place.
+// The first use of the record at slot, from the device while it has its
+// pipeline: when a list first bound it. The caller holds the lock.
+@(private = "file")
+record_used :: proc(log: ^Pipeline_Log, device: ^rhi.Device, slot: u64) {
+	record := &log.records[slot]
+	if record.used == {} && log.pipelines[slot] != 0 && device != nil {record.used = rhi.pipeline_bound(device, log.pipelines[slot])}
+}
+
+// Before pipelines go (the shaders change): the records take the first use of
+// each, which the device forgets with it. One that stays is still asked of
+// the device afterwards; the handle of one that went finds nothing there.
 @(private)
-pipeline_records_unwatch :: proc(log: ^Pipeline_Log) {
+pipeline_records_settle :: proc(r: ^Renderer) {
+	log := r.pipeline_log
 	if log == nil {return}
 	sync.guard(&log.mutex)
-	sync.atomic_store(&log.watching, 0)
-}
-
-// A pass takes the pipeline kept in owner^: the first time since it went in
-// place is its first use. Nothing while none is watched.
-@(private)
-pipeline_taken :: #force_inline proc(r: ^Renderer, owner: ^rhi.Pipeline) {
-	if log := r.pipeline_log; log != nil && sync.atomic_load_explicit(&log.watching, .Relaxed) > 0 {pipeline_record_used(log, owner, r.frame)}
-}
-
-@(private)
-pipeline_record_used :: proc(log: ^Pipeline_Log, owner: ^rhi.Pipeline, frame: u64) {
-	now := time.tick_now()
-	sync.guard(&log.mutex)
-	watching := sync.atomic_load(&log.watching)
-	for at := watching - 1; at >= 0; at -= 1 {
-		sequence := log.watched[at]
-		record := record_of(log, sequence)
-		taken := record != nil && log.owners[(sequence - 1) % PIPELINE_RECORDS] == owner
-		if taken {record.used, record.used_frame = now, frame}
-		if taken || record == nil || frame - record.placed_frame > PIPELINE_WATCH_FRAMES {
-			watching -= 1
-			log.watched[at] = log.watched[watching]
-		}
-	}
-	sync.atomic_store(&log.watching, watching)
-}
-
-// A frame or a call takes a feature: the first use of the pipelines made for it.
-@(private)
-pipeline_records_feature_used :: proc(log: ^Pipeline_Log, feature: Render_Feature, frame: u64) {
-	if log == nil {return}
-	now := time.tick_now()
-	sync.guard(&log.mutex)
-	for &record in log.records {
-		if record.sequence != 0 && record.featured && record.feature == feature && record.state == .Placed && record.used == {} {record.used, record.used_frame = now, frame}
-	}
+	for slot in 0 ..< u64(min(log.asked, PIPELINE_RECORDS)) {record_used(log, r.device, slot)}
 }
 
 // How many pipelines the renderer was asked for since it was made: the
@@ -283,6 +239,7 @@ renderer_pipeline_records :: proc(r: ^Renderer, after, until: u64, out: []Pipeli
 	for sequence := after + 1; sequence <= last; sequence += 1 {
 		record := record_of(log, sequence)
 		if record == nil || count == len(out) {lost += 1; continue}
+		record_used(log, r.device, (sequence - 1) % PIPELINE_RECORDS)
 		out[count] = record^
 		count += 1
 	}
@@ -300,7 +257,7 @@ Pipeline_Records_Summary :: struct {
 	refused:     int,
 	dropped:     int,
 	ahead:       int, // asked ahead of the frames
-	ahead_idle:  int, // of ahead: in place and taken by no pass
+	ahead_idle:  int, // of ahead: in place and bound by no pass
 	late:        int, // a frame needed it before it was in place and went on without it
 	waited:      int, // the thread of the frames waited for it
 	driver:      time.Duration, // started to ended, summed: several run at once

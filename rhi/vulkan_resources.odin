@@ -937,6 +937,13 @@ pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {
 	return p != nil && p.kept
 }
 
+// When a list first bound a pipeline, a frame's or an immediate one: its first
+// use, which costs a bind nothing once it has one. Zero: none has, or it is gone.
+pipeline_bound :: proc(d: ^Device, pipeline: Pipeline) -> time.Tick {
+	p := grow_pool_get(&d.pipelines, base.Handle(pipeline))
+	return p.bound if p != nil else {}
+}
+
 // Whether the device keeps across runs the pipeline of a description, of
 // compute when it has a shader: the driver makes it in milliseconds, without
 // compiling it, so who asks for it need not go on without it meanwhile.

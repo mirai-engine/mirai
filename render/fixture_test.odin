@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
 import "core:testing"
 import "mirai:asset"
 import "mirai:rhi"
@@ -78,6 +79,17 @@ fixture_traces :: proc(r: ^Renderer, mode: Trace_Mode) -> bool {
 fixture_frame :: proc(f: ^Fixture, frame: Frame_Desc) -> bool {
 	if f.reference == {} {return renderer_frame(f.renderer, frame)}
 	return reference_frame(f.renderer, frame, f.reference, &f.gi)
+}
+
+// Holds the threads of the pipelines from starting a compile, as with a
+// driver that takes long, or lets them go: what is asked for meanwhile stays
+// asked for. Only while none of them is in the driver.
+pipeline_threads_hold :: proc(r: ^Renderer, hold: bool) {
+	t := r.pipeline_thread
+	sync.mutex_lock(&t.mutex)
+	t.memory.running = t.memory.cores if hold else 0
+	sync.cond_broadcast(&t.asked)
+	sync.mutex_unlock(&t.mutex)
 }
 
 // The catalog of TEST_GENERATION for a renderer without a device, which the

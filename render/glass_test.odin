@@ -2,7 +2,9 @@ package mirai_render
 
 import "core:math"
 import "core:mem"
+import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:render/abi"
 import "mirai:rhi"
 
@@ -267,62 +269,114 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 
 // With a window (pipelines_async) no frame waits for the driver to make the
 // glass left for later: the threads make it, asked ahead when its instances
-// arrive in the scene. A frame that has it in view meanwhile draws without
-// it and needs it, which a load waits for; one that has not needs nothing.
-// Once in place it draws as with a renderer that started with all.
+// arrive in the scene, with the stages of the Surface programs its rows have
+// and of no other. While the driver takes its time, a frame that has it in
+// view draws without it and needs it, which a load waits for; one that has
+// not, and those after the view left it, need nothing. Once in place it draws
+// as with a renderer that started with all, and the record of each pipeline
+// says when a pass first bound it: none while no frame draws glass.
 @(test)
 glass_left_for_later_is_made_by_the_threads_with_a_window :: proc(t: ^testing.T) {
 	above := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	away := Camera{position = {0, 5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-	given :: proc(f: ^Fixture) {
+	given :: proc(t: ^testing.T, f: ^Fixture, programmed: bool) {
 		r := f.renderer
-		materials_set(r, {glass_material({1, 0, 0}, 0.6)})
+		glass := glass_material({1, 0, 0}, 0.6)
+		if grid := program_find(r, "Grid", .Surface); programmed && testing.expect(t, grid != nil, "the tests have the Grid program") {
+			glass.program_id = grid.id
+			glass.custom_params = program_defaults(grid)
+		}
+		materials_set(r, {glass})
 		sheet := sheet_mesh(r)
 		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
 		pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
 		scene_given(r, {floor, pane}, nil, SUN, {})
 	}
-	whole: Fixture
-	if !fixture_init(t, &whole, 96, 64, glass_settings(), reference = {.Lights}) {return}
-	given(&whole)
-	want := shown(t, &whole, above, {0, 1, 0})
-	fixture_destroy(&whole)
+	// The records of the glass asked for since `before`, those a frame went
+	// without and those a pass bound.
+	glass_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (glass, needed, used: int) {
+		count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+		for &record in records[:count] {
+			if !record.featured || record.feature != .Glass {continue}
+			records[glass] = record
+			glass += 1
+			needed += int(record.needed != {})
+			used += int(record.used != {})
+		}
+		return
+	}
+	want: [2]Vec3
+	for programmed in ([]bool{false, true}) {
+		whole: Fixture
+		if !fixture_init(t, &whole, 96, 64, glass_settings(), reference = {.Lights}) {return}
+		given(t, &whole, programmed)
+		want[int(programmed)] = shown(t, &whole, above, {0, 1, 0})
+		fixture_destroy(&whole)
+	}
 
 	Case :: struct {
-		name:   string,
-		first:  Camera, // of the frame drawn as the glass arrives
-		needed: bool,   // that frame has the glass in view
+		name:       string,
+		first:      Camera, // of the frames drawn as the glass arrives
+		then:       Camera, // where the view turns while the driver makes it
+		needed:     bool,   // the first frames have the glass in view
+		programmed: bool,   // the glass is of the Grid program
 	}
-	for c in ([]Case{{"in view as it arrives", above, true}, {"out of view as it arrives", away, false}}) {
+	for c in ([]Case{{"in view as it arrives", above, away, true, false}, {"out of view as it arrives", away, above, false, false}, {"of a program", above, away, true, true}}) {
 		game: Fixture
 		if !fixture_init(t, &game, 96, 64, glass_settings(), desc = {later = {.Previews, .Debug, .Glass, .Decals}, pipeline_thread = true}, reference = {.Lights}) {return}
 		defer fixture_destroy(&game)
 		r := game.renderer
-		given(&game)
+		records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+		pipeline_threads_hold(r, true)
 		before := renderer_pipelines_asked(r)
+		given(t, &game, c.programmed)
 		testing.expectf(t, fixture_frame(&game, {camera = c.first}), "%s: %s", c.name, r.error)
 		testing.expectf(t, .Glass not_in r.later && .Glass in r.features_making && .Glass not_in r.features_ready && r.pipelines[.Glass_Layer] == 0, "%s: the frame asked the threads for the glass and waited for none", c.name)
-		records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
-		count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
-		for &record in records[:count] {
-			testing.expectf(t, record.waited == {}, "%s: the frame waited for %s", c.name, pipeline_record_name(&record))
-			if record.featured && record.feature == .Glass {
-				testing.expectf(t, (record.needed != {}) == c.needed, "%s: %s counts as needed by a frame: %v", c.name, pipeline_record_name(&record), record.needed != {})
-			}
+		glass, needed, _ := glass_records(r, before, records)
+		testing.expectf(t, glass > 0 && needed == (glass if c.needed else 0), "%s: of the %d pipelines the glass asked for, the first frame went without %d", c.name, glass, needed)
+		programs := 0
+		for &record in records[:glass] {
+			name := pipeline_record_name(&record)
+			testing.expectf(t, record.asker == .Ahead && record.waited == {}, "%s: %s was asked by %v and the frame waited for it: %v", c.name, name, record.asker, record.waited != {})
+			if !strings.contains(name, "__") {continue}
+			programs += 1
+			testing.expectf(t, c.programmed && strings.contains(name, "__Grid"), "%s: %s is of a program no row of the scene has", c.name, name)
 		}
+		testing.expectf(t, (programs > 0) == c.programmed, "%s: %d pipelines of programs came with the glass", c.name, programs)
+
+		// The frames as the glass arrives, the view turned, and turned back:
+		// those with it in view go without all of it, the others without nothing.
+		late := renderer_pipelines_late(r)
+		for view, at in ([]Camera{c.first, c.then, c.first}) {
+			seen := c.needed == (at != 1)
+			for _ in 0 ..< 2 {testing.expectf(t, fixture_frame(&game, {camera = view}), "%s: %s", c.name, r.error)}
+			testing.expectf(t, renderer_pipelines_pending(r) == (glass if seen else 0), "%s: view %d has %d pipelines pending of the %d of the glass", c.name, at, renderer_pipelines_pending(r), glass)
+			testing.expectf(t, renderer_pipelines_late(r) - late == (2 if seen else 0), "%s: view %d counted %d late frames of 2", c.name, at, renderer_pipelines_late(r) - late)
+			late = renderer_pipelines_late(r)
+		}
+		_, needed, _ = glass_records(r, before, records)
+		testing.expectf(t, needed == glass, "%s: %d of the %d pipelines of the glass say a frame went without them", c.name, needed, glass)
+
+		// In place and out of view: no pass bound any.
+		pipeline_threads_hold(r, false)
 		renderer_pipelines_wait(r, all = true)
+		for _ in 0 ..< 2 {testing.expectf(t, fixture_frame(&game, {camera = away}), "%s: %s", c.name, r.error)}
+		_, _, used := glass_records(r, before, records)
+		testing.expectf(t, .Glass in r.features_ready || .Glass in r.features_making, "%s: the glass is made", c.name)
+		testing.expectf(t, used == 0 && renderer_pipelines_pending(r) == 0, "%s: %d pipelines of the glass say a pass bound them with no glass in view, %d pending", c.name, used, renderer_pipelines_pending(r))
+
 		got := shown(t, &game, above, {0, 1, 0})
 		testing.expectf(t, .Glass in r.features_ready && .Glass not_in r.features_making && r.pipelines[.Glass_Layer] != 0 && r.pipelines[.Glass_Filter] != 0, "%s: once in place the glass draws", c.name)
-		testing.expectf(t, abs(got.r - want.r) < 0.01 && abs(got.g - want.g) < 0.01 && abs(got.b - want.b) < 0.01, "%s: as with a renderer that started with all: %v, not %v", c.name, got, want)
-		count, _ = renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
-		glass := 0
-		for &record in records[:count] {
-			if !record.featured || record.feature != .Glass {continue}
-			glass += 1
-			testing.expectf(t, record.asker == .Ahead && record.state == .Placed && record.used != {} && (record.needed != {}) == c.needed,
-				"%s: %s was asked by %v, is %v, needed %v, used %v", c.name, pipeline_record_name(&record), record.asker, record.state, record.needed != {}, record.used != {})
+		testing.expectf(t, abs(got.r - want[int(c.programmed)].r) < 0.01 && abs(got.g - want[int(c.programmed)].g) < 0.01 && abs(got.b - want[int(c.programmed)].b) < 0.01, "%s: as with a renderer that started with all: %v, not %v", c.name, got, want[int(c.programmed)])
+		_, _, used = glass_records(r, before, records)
+		testing.expectf(t, used > 0 && used < glass, "%s: %d of the %d pipelines of the glass say a pass bound them", c.name, used, glass)
+		for &record in records[:glass] {
+			name := pipeline_record_name(&record)
+			testing.expectf(t, record.state == .Placed && (record.used == {} || time.tick_diff(record.placed, record.used) >= 0), "%s: %s is %v, bound before it was in place", c.name, name, record.state)
+			// The pane has no layers of its own and nothing inside: what draws it was bound, not what such glass takes.
+			if strings.has_prefix(name, "glass_layer__Grid.frag" if c.programmed else "glass layer +") {testing.expectf(t, record.used != {}, "%s: %s drew the pane and its record has no first use", c.name, name)}
+			if strings.has_prefix(name, "glass_inside") || strings.contains(name, "layers") {testing.expectf(t, record.used == {}, "%s: %s has a first use and no pass ran it", c.name, name)}
 		}
-		testing.expectf(t, glass > 0, "%s: the records say which pipelines the glass asked for", c.name)
 		testing.expectf(t, rhi.device_validation_errors(game.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(game.device))
 	}
 }
