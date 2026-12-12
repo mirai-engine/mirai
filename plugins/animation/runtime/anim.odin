@@ -105,8 +105,9 @@ Animation_Progress :: struct {
 }
 
 // Everything a game asks of the animation of its entities: one storage for every rig.
-@(storage,queue)
+@(storage,queue,copy="animation_requests_copy")
 Animation_Requests :: struct {
+    preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
     plays:core.Queue(Play_Request),
@@ -115,6 +116,13 @@ Animation_Requests :: struct {
     warps:core.Queue(Motion_Target_Request),
     locomotion:core.Queue(Motion_Locomotion),
     attaches:core.Queue(Attach_Request), // attach: the sockets Bone_Attachments are asked to be at
+}
+
+// A preview or Play can enqueue its own requests on the copy before the first Input.
+animation_requests_copy :: proc(dst,src:^Animation_Requests) -> bool {
+    if dst==src {return true}
+    empty:Animation_Requests
+    return core.value_copy(dst,&empty if src.preview else src,type_info_of(Animation_Requests))
 }
 
 // What the animation of an entity tells in a tick. Marker: a playing Animation crossed a marker of
@@ -476,16 +484,35 @@ animation_tick :: proc(
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,e,"animation.asset","Animation.asset names %s, which cannot be played: it is missing, is not an .anim or a .character, or is damaged; asset_errors of engine.diagnostics says which, and importing it again fixes a damaged one",host.assets_name(app.assets,animation.asset,&name))
         }
-        facing:=mm.FORWARD;placed:=mm.TRANSFORM_IDENTITY
-        if state.program.matched {if world,ok:=constraint_world(transforms,parents,nil,e);ok {placed=world;facing=mm.quat_rotate(world.rotation,facing)}}
+        // Matching needs the bones and rest pose even on a rig's first tick.
+        content_id:=content.id if content!=nil else animation.asset
+        generation:=content.generation if content!=nil else 0
+        changed:=state.asset!=content_id || state.generation!=generation
+        if skeletal {
+            state.leader=playback.rigs[row].leader
+            skeleton:=playback.rigs[row].skeleton
+            definition:=skeleton_content(skeleton_assets,app.assets,app.allocator,skeleton)
+            if definition==nil {
+                if skeleton_assets!=nil {asset_problem(problems,e,app.assets,"animation.skeleton","the mesh of its Mesh_Renderer",skeleton,content_error(skeleton_assets.contents[:],skeleton))}
+                continue
+            }
+            if changed || state.skeleton!=definition.id || state.skeleton_revision!=definition.revision || len(state.bindings)==0 || content!=nil && state.tracks==0 {
+                if !skeleton_bind(playback,state,definition,content,transforms) {memory_problem(problems,e,"the pose of its skeleton");continue}
+            }
+        }
         rig_goals:=entity_requests(match_goals,e)
+        facing:=mm.FORWARD;placed:=mm.TRANSFORM_IDENTITY
+        if state.program.matched || len(rig_goals)>0 {
+            if world,ok:=constraint_world(transforms,parents,nil,e);ok {
+                placed=world;facing=mm.quat_rotate(world.rotation,facing)
+            }
+        }
         program,programmed,program_valid:=program_resolve(state,animation,app,characters,dt,events,playback,content,problems,rig_goals,facing)
         if !program_valid {program_problem(problems,e,app.assets,animation,state.program.error);continue}
         if programmed {match_prebuild(state,animation,app,characters,sources,extras)}
         if programmed && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
-        content_id:=program.asset if programmed else content.id if content!=nil else animation.asset
         if !skeletal && content==nil {continue}
         sought:=edit.seek
         if programmed && edit.restart && sought<0 {sought=0}
@@ -494,8 +521,6 @@ animation_tick :: proc(
         previewing:=!time.playing && animation.playing
         if !time.playing && state.previewed && !previewing {sought=0}
         state.previewed=previewing
-        generation:=content.generation if content!=nil else 0
-        changed:=state.asset!=content_id || state.generation!=generation
         if changed {
             // A join can change clip handles. Remap the active clock by source and name.
             mapped:=lib.Clip(0)
@@ -527,18 +552,7 @@ animation_tick :: proc(
             mem.zero_slice(state.program.players[:])
             if !skeletal {state.hierarchy_stamp=0}
         }
-        if skeletal {
-            state.leader=playback.rigs[row].leader
-            skeleton:=playback.rigs[row].skeleton
-            definition:=skeleton_content(skeleton_assets,app.assets,app.allocator,skeleton)
-            if definition==nil {
-                if skeleton_assets!=nil {asset_problem(problems,e,app.assets,"animation.skeleton","the mesh of its Mesh_Renderer",skeleton,content_error(skeleton_assets.contents[:],skeleton))}
-                continue
-            }
-            if changed || state.skeleton!=definition.id || state.skeleton_revision!=definition.revision || len(state.bindings)==0 || content!=nil && state.tracks==0 {
-                if !skeleton_bind(playback,state,definition,content,transforms) {memory_problem(problems,e,"the pose of its skeleton");continue}
-            }
-        } else if state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0 {
+        if !skeletal && (state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0) {
             state.leader=core.NONE
             if !bind(playback,state,content,hierarchy,transforms,names,targets,animations,problems) {
                 core.report(problems,e,"animation.bind","the entities below this animated entity could not be bound: memory ran out; free memory, or animate fewer entities below it")
@@ -1469,29 +1483,56 @@ Animation_Settings :: struct {
 }
 ANIMATION_SETTINGS_DEFAULT :: Animation_Settings{requests=256,match_goals=4096}
 
+// Keep the bindings (including the rest of animated entities) and the room for sampling.
+// A preview pose is neither a starting pose for inertia nor a query for the first search.
+@(private)
+playing_start :: proc(state:^Playing) {
+    stack:=state.stack
+    if stack!=nil {
+        mem.zero_slice(stack.clips[:])
+        mem.zero_slice(stack.layers[:])
+        stack.parameters,stack.suppressions,stack.suppression={},{},NO_SUPPRESSION
+        stack.slots,stack.blend=0,{}
+        inertia:=&stack.inertia
+        inertia^={poses=inertia.poses,history=inertia.history,bones=inertia.bones,curves=inertia.curves}
+    }
+    clear(&state.curves)
+    clear(&state.program.players)
+    state^={
+        entity=state.entity,clip=-1,stack=stack,program={players=state.program.players},
+        asset=state.asset,generation=state.generation,curves=state.curves,
+        bindings=state.bindings,tracks=state.tracks,bound=state.bound,
+        hierarchy_stamp=state.hierarchy_stamp,owned_topology=state.owned_topology,
+        shared_topology=state.shared_topology,skeleton=state.skeleton,
+        skeleton_revision=state.skeleton_revision,mirror_plane=state.mirror_plane,body=state.body,
+        pose_slab=state.pose_slab,pose_count=state.pose_count,follow=state.follow,
+    }
+    if state.skeleton=={} {copy(playing_pose(state,.Local),playing_topology(state).rest[:])}
+}
+
 // The room of the requests of a tick, and what did not fit or was invalid in them. What the editor
 // played while the world did not play is its preview (a scrubbed timeline, the actions it drove):
 // on the first tick that plays, as in the copy Play starts from, the clips start again from their
 // components, no action plays and what the editor asked is dropped, so none of it reaches the game.
 @(step="input fixed",loops="game editor",stage="begin")
-animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time) {
+animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,
+    problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time,
+    events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),
+    motion:^Motion_Runtime) {
     if time.playing && playback.previewed {
-        for &state in playback.states {
-            state.asset={}
-            state.clip_event={}
-            if stack:=state.stack;stack!=nil {
-                mem.zero_slice(stack.clips[:]);stack.suppressions={};stack.suppression=NO_SUPPRESSION
-            }
-            state.restore_time=nil
-            state.started=false
-        }
+        for &state in playback.states {playing_start(&state)}
+        clear(&playback.searches)
         for &state in actions.states {
             state.slots={}
             for &windows in state.windows {clear(&windows)}
         }
-        clear(&requests.timeline.items);clear(&requests.plays.items)
+        // Only the events aged at the end of the editor frame belong to the preview.
+        core.log_drop(&events.log,events.kept)
+        events.kept=0
+        for &instance in motion.instances {motion_restart(&instance,instance.entity)}
+        modifiers_start(modifiers,characters.ptr,problems)
     }
-    playback.previewed=!time.playing
+    playback.previewed,requests.preview=!time.playing,!time.playing
     code,capacity,setting:="animation.requests",int(settings.requests),"Animation_Settings.requests"
     if !program_array_reserve(&playback.work.request_order,max(capacity,int(settings.match_goals))) {
         memory_problem(problems,core.NONE,"the ordering of animation requests")

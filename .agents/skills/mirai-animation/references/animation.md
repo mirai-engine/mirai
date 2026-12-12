@@ -150,8 +150,12 @@ Small clip sets work too: run `skeleton.body.detect` (or `skeleton.body.set`), t
 
 - Direct `.anim` with empty `clip` plays clip 0 (`ANIMATION_DEFAULT`). `library` overrides clips
   of a `.character` by name (absent clip: `Missing_Clip`); ignored on direct `.anim`.
-- **Edit vs Play.** Editor previews/scrubbing stay in derived storages, never in components. First
-  Play tick restarts from component state and drops queued preview requests.
+- **Edit vs Play.** Copying Edit leaves its animation requests behind. The first Play input
+  discards preview clocks, matching history, actions, solver state and aged events. Requests
+  and events already sent to the new world stay. Playback starts from components, including
+  saved progress. A paused game or a restored Play snapshot keeps its simulation state.
+- Bind a ready skeleton before resolving the program so matching can search on the first tick,
+  even when the editor never sampled the rig.
 
 ```odin
 // Drive motion matching (without animation_physics), play actions, set params, query outputs.
@@ -201,8 +205,8 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
   with layers, actions or locomotion, a `play_clip` in a slot, `set`) and kept; a prop or timeline
   playing one clip has none.
 - **Copies carry simulation only.** `playback_copy` (Play, rollback snapshots) copies states,
-  stacks, rigs and track maps; each copy keeps its own `Playback.work`, `Stack_Playing.scratch` and
-  `Playing.scratch` (sized by the next tick, so copying back into a world that played allocates
+  stacks, rigs and track maps. Each copy keeps its own `Playback.work` and `Stack_Playing.scratch`
+  (sized by the next tick, so copying back into a world that played allocates
   nothing) and drops `Playback.searches`, the last search of matching kept only for inspection.
 - Names a tick compares are hashed when bound, never per tick: action, clip, exit marker and
   section names in `Action_Plan`, warp windows in `Motion_Instance`, `Morph_Weights.path` per row
@@ -331,6 +335,9 @@ Run `mirai test plugins/animation/runtime` (CPU; GPU skinning needs validation +
   `an_animation_that_compresses_in_a_job_plays_once_it_is_ready_without_problems`,
   `a_library_that_compresses_in_a_job_keeps_what_plays_until_it_is_ready`.
 - Blending & body (`runtime_test.odin`, `skeleton_test.odin`):
+  `a_play_matches_from_its_first_tick_independently_of_preview`,
+  `first_input_keeps_game_requests_events_and_controls_through_rollback`,
+  `preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops`,
   `direct_clip_weights_preserve_zero_full_and_partial_trs_without_allocations`,
   `body_labels_name_the_parts_and_regions_the_skeleton_keeps`,
   `layers_play_over_a_region_of_the_body_without_stable_allocations`,
