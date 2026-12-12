@@ -270,7 +270,9 @@ id (never reused; input buffers freeable on return):
   (`assets_material_set` path); `assets_material_release` frees the row and compacts
   parameters. Generated meshes, textures and materials are never collected or reloaded.
 - `assets_mesh_release` frees CPU/GPU ranges and advances `revision` and `structure` (call
-  before frame sync; consumers track `assets_structure_changes`). RHI defers native destruction
+  before frame sync). The `assets_structure_changes` log marks releases without collision data
+  as `draw_only` so physics skips them even after the resource has left the index. RHI defers
+  native destruction
   ([contract](../../mirai-rendering/references/rhi.md#rhi-contract)).
 
 ### Failures, unloading and watching

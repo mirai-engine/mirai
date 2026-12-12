@@ -232,6 +232,7 @@ Assets :: struct {
     structure:u64,  // advances when the instances of a scene are no longer what they need: who extracted it does it again
     structure_changes:[ASSETS_STRUCTURE_LOG]Assets_Structure_Change,
     structure_change_count:int,
+    structure_logged:u64, // version of the last contiguous entry
     appearance:u64, // the round of derived rows: assets_appearance_begin opens one
     loads:Load_Budget,
     texture_assets:[dynamic]base.Asset_Id, // by handle - 1 of a texture of the renderer: the asset given it, as last given
@@ -246,30 +247,34 @@ Assets :: struct {
     load_profile:^Load_Profile, // of the application, which counts the assets that load; nil: nobody counts
 }
 
-Assets_Structure_Change :: struct {version:u64,id:base.Asset_Id}
+Assets_Structure_Change :: struct {
+    id:base.Asset_Id,
+    draw_only:bool, // a retired generated resource with no collision data
+}
 // Changes of structure kept for whoever looks at them by id: past them a reader rebuilds
 // everything. Generated meshes that come and go (terrain pieces, far forms, crowns) fill it.
 ASSETS_STRUCTURE_LOG :: 1024
 
 @(private)
-assets_structure_changed :: proc(a:^Assets,id:base.Asset_Id={}) {
+assets_structure_changed :: proc(a:^Assets,id:base.Asset_Id={},draw_only:=false) {
+    if a.structure_logged!=a.structure {a.structure_change_count=0}
     a.structure+=1
+    a.structure_logged=a.structure
     if a.structure_change_count==len(a.structure_changes) {
         copy(a.structure_changes[:],a.structure_changes[1:])
         a.structure_change_count-=1
     }
-    a.structure_changes[a.structure_change_count]={a.structure,id}
+    a.structure_changes[a.structure_change_count]={id,draw_only}
     a.structure_change_count+=1
 }
 
 // A zero id requires a full refresh. A consumer older than the retained log does too.
 assets_structure_changes :: proc(a:^Assets,seen:u64) -> (changes:[]Assets_Structure_Change,ok:bool) {
     if seen==a.structure {return nil,true}
-    for change,i in a.structure_changes[:a.structure_change_count] {
-        if change.version<=seen {continue}
-        return a.structure_changes[i:a.structure_change_count],change.version==seen+1
-    }
-    return nil,false
+    if seen>a.structure || a.structure!=a.structure_logged {return nil,false}
+    count:=a.structure-seen
+    if count>u64(a.structure_change_count) {return nil,false}
+    return a.structure_changes[a.structure_change_count-int(count):a.structure_change_count],true
 }
 
 // Reads the packed index of the folder (asset.REGISTRY_INDEX, which a cook
@@ -1169,6 +1174,7 @@ assets_mesh_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
     entry:=&a.meshes[ref.index]
     if a.renderer!=nil && entry.handle!=ASSETS_MESH_NONE {render.mesh_remove(a.renderer,entry.handle)}
+    draw_only:=len(entry.collision.indices)==0 && len(entry.heightfield.heights)==0 && len(entry.hull_points)==0
     assets_generated_free(entry,a.allocator)
     entry^={handle=ASSETS_MESH_NONE}
     delete_key(&a.index,id)
@@ -1176,7 +1182,7 @@ assets_mesh_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.meshes-=1
     a.stats.generated-=1
     a.revision+=1
-    assets_structure_changed(a,id)
+    assets_structure_changed(a,id,draw_only)
     return true
 }
 
@@ -1554,7 +1560,7 @@ assets_texture_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.textures-=1
     a.stats.generated-=1
     a.revision+=1
-    assets_structure_changed(a,id)
+    assets_structure_changed(a,id,draw_only=true)
     return true
 }
 
@@ -1766,7 +1772,7 @@ assets_material_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.generated-=1
     a.materials_dirty=true
     a.revision+=1
-    assets_structure_changed(a,id)
+    assets_structure_changed(a,id,draw_only=true)
     return true
 }
 

@@ -134,11 +134,23 @@ generated_releases_log_invalidates_only_known_ids_and_falls_back_when_outdated :
     id,created:=assets_mesh_generate(&assets,mesh)
     if !testing.expect(t,created && assets_mesh_release(&assets,id)) {return}
     changes,local:=assets_structure_changes(&assets,first)
-    testing.expect(t,local && len(changes)==1 && changes[0].id==id)
+    testing.expect(t,local && len(changes)==1 && changes[0].id==id && changes[0].draw_only)
+    solid,ok:=assets_mesh_generate(&assets,mesh,options={collision=true})
+    if !testing.expect(t,ok && assets_mesh_release(&assets,solid)) {return}
+    changes,local=assets_structure_changes(&assets,first)
+    testing.expect(t,local && len(changes)==2 && changes[1].id==solid && !changes[1].draw_only)
+    assets.structure+=1
+    assets_structure_changed(&assets,id)
+    _,local=assets_structure_changes(&assets,first)
+    testing.expect(t,!local,"a gap before the newest changes requires a complete refresh")
+    first=assets.structure
     for _ in 0..<ASSETS_STRUCTURE_LOG {
         id,created=assets_mesh_generate(&assets,mesh)
         testing.expect(t,created && assets_mesh_release(&assets,id))
     }
+    changes,local=assets_structure_changes(&assets,first)
+    testing.expect(t,local && len(changes)==ASSETS_STRUCTURE_LOG)
+    assets_structure_changed(&assets,id)
     _,local=assets_structure_changes(&assets,first)
     testing.expect(t,!local,"a stale consumer refreshes after the bounded log was overwritten")
     previous:=assets.structure

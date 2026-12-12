@@ -473,6 +473,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         if len(changes)==0 {return require_full_sync(s,.Reload)}
         for change in changes {
             if change.id=={} {return require_full_sync(s,.Reload)}
+            if change.draw_only {continue}
             if file,found:=asset.registry_find(&assets.registry,change.id);found {
                 if file.kind!=asset.KIND_MESH {continue}
             } else if host.assets_mesh_generated(assets,change.id) {continue}
