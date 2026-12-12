@@ -337,10 +337,14 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     if !testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Uploading) {return}
     r.transfers=nil
     admitted:=false
+    cancelled:=0
     for event in events[:report.count] {
+        if event.kind==.Mesh_Cancelled {cancelled+=1}
         if event.kind==.Queue_Admitted {admitted=event.serial==prepared.mesh_upload.serial}
     }
     testing.expect(t,admitted && events[0].kind==.Queue_Full)
+    testing.expect_value(t,cancelled,len(slots))
+    testing.expect_value(t,report.deferred_bytes,u64(0))
     mesh:=assets_mesh(&a,id)
     if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
     handle:=mesh.handle
@@ -707,7 +711,7 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         if !testing.expect_value(t,result,render.Texture_Levels_Result.Set) {return}
         defer render.texture_remove(r,handle)
         first,last,build_frames:=0,0,0
-        ready,last_mesh:=0,0
+        ready,last_mesh,queued,admitted:=0,0,0,0
         peak,charged,inputs,rows:u64
         builds:=0
         first_ms:f64
@@ -719,6 +723,12 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
             defer r.transfers=nil
             app.stats.frames+=1
             app_textures_stream(app)
+            if frame<=COUNT/render.GEOMETRY_UPLOADS {
+                testing.expect_value(t,len(app.asset_releases.uploading),render.GEOMETRY_UPLOADS)
+                for item in app.asset_releases.uploading {
+                    testing.expect(t,item.opened && render.mesh_upload_pending(r,item.mesh_upload))
+                }
+            }
             if first==0 && assets_loaded(a,ids[0]) {
                 desc.mesh=assets_mesh(a,ids[0]).handle
                 if !testing.expect(t,render.scene_update(r,0,{desc})) {return}
@@ -736,8 +746,18 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
             testing.expectf(t,read && mem.compare(image,match)==0,"%v frame %d, first %d",mode,frame,first)
             for e in report.events[:report.count] {
                 if e.kind==.Inputs_Queued || e.kind==.Inputs {inputs+=e.bytes}
-                if e.kind==.Mesh_Ready {ready+=1;last_mesh=frame}
+                if e.kind==.Mesh_Queued {queued+=1}
+                if e.kind==.Queue_Admitted {admitted+=1}
+                if e.kind==.Mesh_Ready {
+                    testing.expect_value(t,e.frames,u64(0))
+                    ready+=1
+                    last_mesh=frame
+                }
+                testing.expect(t,e.kind!=.Mesh_Cancelled)
             }
+            testing.expect(t,!app_assets_uploading(app))
+            testing.expect(t,report.blases<=render.GEOMETRY_UPLOADS)
+            testing.expect(t,report.deferred_bytes+report.levels_bytes<=render.UPLOAD_FRAME_BYTES)
             peak=max(peak,report.geometry_bytes+report.levels_bytes)
             charged+=report.deferred_bytes
             testing.expectf(t,app_assets_arriving(app)==0 || report.deferred_bytes>0,"%v frame %d left ready arrivals without a transfer",mode,frame)
@@ -753,8 +773,12 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         fmt.printfln("%v: %d meshes, %d expected, %d charged, %d levels, %d native inputs, %d peak, first %d last %d, %d builds over %d frames",
             mode,COUNT,expected,charged,rows,inputs,peak,first,last,builds,build_frames)
         fmt.printfln("first %.3f ms, all meshes frame %d, last %.3f ms with readback",first_ms,last_mesh,time.duration_milliseconds(time.tick_since(start)))
+        testing.expect_value(t,queued,COUNT)
+        testing.expect_value(t,admitted,COUNT-render.GEOMETRY_UPLOADS)
         testing.expect_value(t,ready,COUNT)
-        testing.expect(t,first>0 && first<=2 && last>=4 && last<=12 && rows>0 && peak<=render.UPLOAD_FRAME_BYTES)
+        testing.expect_value(t,first,1)
+        testing.expect_value(t,last_mesh,COUNT/render.GEOMETRY_UPLOADS)
+        testing.expect(t,last>=last_mesh && last<=6 && rows>0 && peak<=render.UPLOAD_FRAME_BYTES)
         testing.expect_value(t,charged,expected+COUNT*size_of(render.Gpu_Mesh))
         testing.expect(t,expected>render.UPLOAD_FRAME_BYTES)
         testing.expect_value(t,inputs,u64(COUNT*TRIANGLES*48) if r.hardware_rt else 0)
@@ -766,6 +790,9 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         testing.expect_value(t,assets_collect(a),COUNT)
         r.scene.pool_bytes_max=4096
         defer r.scene.pool_bytes_max=0
+        refused:=render.Transfer_Report{events=make([]render.Transfer_Event,128,context.temp_allocator)}
+        r.transfers=&refused
+        defer r.transfers=nil
         for id in ids[:render.GEOMETRY_UPLOADS] {
             item:Assets_Prepared
             found:bool
@@ -776,11 +803,24 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
             if !testing.expect(t,item.ok && app_assets_take(app,&item,over_frames=true)) {return}
         }
         testing.expect(t,!render.mesh_upload_room(r) && app_assets_uploading(app))
+        desc.mesh=assets_mesh(a,ids[0]).handle
+        if !testing.expect(t,render.scene_update(r,0,{desc})) {return}
         for _ in 0..<3 {
             testing.expect(t,render.renderer_frame(r,draw),r.error)
             app_assets_releases_step(app)
         }
         testing.expect(t,!app_assets_uploading(app) && render.mesh_upload_room(r))
         testing.expect_value(t,r.scene.refused.blases,render.GEOMETRY_UPLOADS)
+        testing.expect(t,render.mesh_uploading(r,desc.mesh) && r.scene.hidden_count==1)
+        hidden,_,_,captured:=render.renderer_capture(r)
+        defer delete(hidden)
+        testing.expect(t,captured && mem.compare(hidden,blank)==0)
+        cancelled:=0
+        for e in refused.events[:refused.count] {
+            if e.kind==.Mesh_Cancelled {cancelled+=1}
+            testing.expect(t,e.kind!=.Mesh_Ready)
+        }
+        testing.expect_value(t,cancelled,render.GEOMETRY_UPLOADS)
+        testing.expect_value(t,refused.lost,0)
     }
 }

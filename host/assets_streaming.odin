@@ -65,7 +65,7 @@ app_textures_stream :: proc(app:^App) {
     }
     if texture_reads_ready(st) {
         // Otherwise a full queue only releases its slots after the loader has tried them.
-        if app_assets_uploading(app) {render.geometry_uploads_install(r)}
+        if app_assets_uploading(app) {render.geometry_uploads_retire(r)}
         if st.load==0 {st.load=assets_load_open(a)}
         // A scene not resident yet waits for what arrives: it has the frames.
         assets_load_follow(a,st.load,load_under_way(app))

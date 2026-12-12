@@ -216,7 +216,8 @@ allocate.
   `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). A reserved first asset takes its turn even
   during an urgent load. A section gives back priority when the source leaves and releases its
   reservation on cancellation, before background reads finish. With `over_frames=true`,
-  oversized textures (above `TEXTURE_TAIL`) and **all** prepared meshes upload over frames
+  oversized textures (above `TEXTURE_TAIL`) and **all** prepared meshes use the upload queue.
+  A mesh that fits its turn can draw in the frame that takes it. Keep its source through the copy
   ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling), [several
   frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
   `app_assets_uploading`); far meshes publish whole via `assets_mesh_publish` +

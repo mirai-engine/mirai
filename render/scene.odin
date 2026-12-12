@@ -1473,13 +1473,16 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 	render_zone(r, "ray inputs")
 	triangles := 0
 	room := geometry_upload_budget(s)
+	for &e in s.uploads.entries {
+		if e.draw {room -= min(room, first_draw_bytes(r, &e) + size_of(Gpu_Mesh))}
+	}
 	for &m, index in s.meshes {
 		if m.vertex_count == 0 || m.blas_retry > s.released {continue}
 		staged := mesh_transfer(s, u32(index))
-		if staged != nil && !staged.done {
+		if staged != nil && !staged.done && !staged.draw {
 			if frame {
 				if staged.at != 0 || staged.sent != 0 || s.migrating {continue}
-				bytes := upload_bytes(staged) + u64(blas_inputs_cost(r, &m)) * 48 + size_of(Gpu_Mesh)
+				bytes := upload_bytes(staged) + u64(blas_inputs_cost(r, &m)) * BLAS_INPUT_BYTES + size_of(Gpu_Mesh)
 				if bytes > room {continue}
 				room -= bytes
 			}
@@ -1502,7 +1505,10 @@ geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
 			blas_refuse(s, &m, cost)
 			continue
 		}
-		words, ok := blas_inputs_add(r, &m, queued)
+		// A first draw can request new optional cuts after its reservation.
+		mandatory := staged != nil && staged.draw
+		words, ok := blas_inputs_add(r, &m, queued, mandatory = mandatory)
+		if mandatory && ok && words / 12 < cost {left = true}
 		if !ok {
 			// Keep new tables on the CPU until the migration can queue their inputs.
 			if s.migrating && !tables {
@@ -1564,13 +1570,47 @@ meshes_tested_update :: proc(r:^Renderer) {
     s.ray_cuts_stale,s.tlas_dirty=true,true
 }
 
+// A skipped frame can lose its reservation. A refused native cut
+// can also withdraw geometry already included in the scene.
+@(private)
+mesh_hide :: proc(s: ^Scene_State, m: ^Mesh_Record) -> (changed: bool) {
+	for at := m.first_instance; at >= 0; at = s.instance_next[at] {
+		inst := &s.instances[at]
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {
+			if inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
+		} else {
+			s.hidden_count += 1
+		}
+		before := inst^
+		inst.meta.w |= INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED
+		occluder_moved(s, u32(at), before, inst^)
+		s.hw_instances[at].mask_flags = 0
+		instance_touch(s, u32(at))
+		changed = true
+	}
+	return
+}
+
 @(private)
 geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> bool {
 	s := &r.scene
+	// Late changes to unrelated mesh rows may have used the last
+	// bytes. No incomplete upload can participate in this draw.
+	changed, withdrawn := false, false
+	for &e in s.uploads.entries {
+		if !e.draw || e.done {continue}
+		e.draw, withdrawn = false, true
+		if mesh_hide(s, &s.meshes[e.request.mesh]) {changed = true}
+	}
+	if changed {mesh_visibility_changed(r)}
+	if withdrawn {
+		s.batch.built = false
+		batches_build(r)
+	}
 	if !r.hardware_rt && !s.migrating {return true}
 	render_zone(r, "BLAS create")
 	s.refused.blases = 0
-	changed := false
+	changed = false
 	for &m, index in s.meshes {
 		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
 		for &ray in m.rays[:m.ray_count] {
@@ -1604,21 +1644,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 			continue
 		}
 		if !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
-		// An immediate mesh can already have instances and batches in this frame.
-		for at := m.first_instance; at >= 0; at = s.instance_next[at] {
-			inst := &s.instances[at]
-			if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {
-				if inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
-			} else {
-				s.hidden_count += 1
-			}
-			before := inst^
-			inst.meta.w |= INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED
-			occluder_moved(s, u32(at), before, inst^)
-			s.hw_instances[at].mask_flags = 0
-			instance_touch(s, u32(at))
-			changed = true
-		}
+		if mesh_hide(s, &m) {changed = true}
 	}
 	if changed {mesh_visibility_changed(r)}
 	if s.refused.blases > 0 {
@@ -1804,7 +1830,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	s.geometry_dirty = left
 	// What goes over frames alone is of meshes nothing draws yet.
 	if dirty {s.tlas_dirty = true}
-	if cmd == nil {geometry_uploads_install(r)}
+	if sending || cmd == nil {geometry_uploads_retire(r, drawing = cmd != nil)}
 	return true
 }
 

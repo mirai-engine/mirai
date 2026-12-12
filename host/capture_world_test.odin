@@ -104,13 +104,19 @@ opening_waits_for_the_arriving_mesh_and_its_first_glass_pass :: proc(t:^testing.
     for !w.frame.view_ready && time.tick_since(start)<60*time.Second {
         if !testing.expect(t,app_frame_begin(app)) {return}
         app_game_frame(app,app.world)
+        arrived:=false
         if !shown {
             if mesh:=assets_mesh_shown(app.assets,pane);mesh!=nil {
                 if !testing.expect(t,app_assets_uploading(app) && render.mesh_uploading(r,mesh.handle)) {return}
+                arrived=true
                 shown=render.scene_update(r,0,{{object_id=1,mesh=mesh.handle,transform=1,material=1,tint=1}},true)
             }
         }
         app_frame_end(app)
+        if arrived {
+            testing.expect(t,shown && r.scene.hidden_count==0 && len(r.scene.translucent)==1)
+            testing.expect(t,!render.mesh_uploading(r,assets_mesh(app.assets,pane).handle))
+        }
         if !testing.expect(t,app.stats.ticks==0 && (!w.frame.view_ready || shown && app_pending(app)=={})) {return}
     }
     if !testing.expect(t,w.frame.view_ready,app_draw_problem(app)) {return}
