@@ -160,7 +160,6 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
     cause={frame=index,name=-1}
     if index<0 || index>=len(c.frames) {cause.frame=-1;return}
     f:=c.frames[index]
-    cause.confirmed=c.lost==0
     switch profile_frame_bound(f) {
     case .Paced:
         cause.kind,cause.ms,cause.usual_ms=.Pacing,f64(f.pacing_ns)/1e6,r.usual_pacing
@@ -189,7 +188,7 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
         }
         switch {
         case unknown>0:
-            cause.kind,cause.ms,cause.usual_ms,cause.confirmed=.Unknown,unknown,r.usual_unknown,false
+            cause.kind,cause.ms,cause.usual_ms=.Unknown,unknown,r.usual_unknown
         case zone>=0:
             cause.kind,cause.name,cause.ms,cause.usual_ms=.Zone,zone,own[zone],r.usual_self[zone]
         }
@@ -205,6 +204,7 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
     if cause.kind==.Job_Wait && len(f.job_waits)>0 && f.job_waits[0].thread==0 {
         if at,ok:=slice.linear_search(c.names,f.job_waits[0].step);ok {cause.name=at}
     }
+    cause.confirmed=c.lost==0 && cause.kind!=.Unknown && cause.kind!=.None
     cause.outlier=cause.ms-cause.usual_ms>=PROFILE_CAUSE_MS
     return
 }

@@ -217,19 +217,21 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     inherits its submitter. The per-frame totals can also include unknown requests outside
     zones. A capture keeps the originating step and plugin across reloads. The summary ranks
     up to 64 zones by the bytes requested in each, across all frames.
-- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 3 keeps the losses,
-  p99, worst frame, frames over 16.667 ms and their longest block; an older file is refused, so
-  save it again). `profile.compare` takes either `base` or `baseline`. Record the same number of
+- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 4 keeps memory
+  sampling, losses, p99, worst frame, frames over 16.667 ms and their longest block). Older
+  baselines must be recorded again.
+  `profile.compare` takes either `base` or `baseline`. Record the same number of
   frames with the same settings, scene, device, first drawn camera, starting tick and startup
   pipeline store state. The store state describes what the device read at startup. It cannot
   certify a hit for a particular pipeline. Engine and project fingerprints, entity counts and
-  worker counts are informational. Unequal lengths, blocking differences or losses on either
-  side yield `comparable:false`, `verdict:"Invalid"`, `differences` and `losses` without deltas.
+  worker counts are informational. Unequal lengths, different memory sampling, other blocking
+  differences or losses on either side yield `comparable:false`, `verdict:"Invalid"`,
+  `differences` and `losses` without deltas.
   - The verdict checks the mean, longest block and any p99 or maximum above the 60 Hz budget,
     with 3% tolerance on durations. Every change in the number of frames over budget counts.
     Improvements alone give `Saving`, including removing a hitch with a flat mean. Worsening
     alone gives `Regression`. Both give `Mixed` (no saving), neither gives `Unchanged`.
-  - Repeat both runs before relying on one pair. Use identical memory sampling on both sides.
+  - Repeat both runs before relying on one pair.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`). `control_frame` is one-based
   from load start. It requires a drawn game tick with a focused local drive, live collision

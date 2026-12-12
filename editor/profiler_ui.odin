@@ -43,8 +43,8 @@ Profiler_Card :: enum u8 {None,Frame,Cpu,Gpu,Memory,Scene,Workers}
 Profiler_Tab :: enum u8 {Gpu,Cpu,Counters}
 Profiler_Budget :: enum u8 {Fps_60,Fps_120}
 PROFILER_BUDGET_MS :: [Profiler_Budget]f32{.Fps_60=1000.0/60,.Fps_120=1000.0/120}
-PROFILER_BUDGET_NAMES :: [Profiler_Budget]string{.Fps_60="60 fps · 16.6 ms",.Fps_120="120 fps · 8.3 ms"}
-PROFILER_BUDGET_SHORT :: [Profiler_Budget]string{.Fps_60="16.6 ms",.Fps_120="8.3 ms"}
+PROFILER_BUDGET_NAMES :: [Profiler_Budget]string{.Fps_60="60 fps · 16.7 ms",.Fps_120="120 fps · 8.3 ms"}
+PROFILER_BUDGET_SHORT :: [Profiler_Budget]string{.Fps_60="16.7 ms",.Fps_120="8.3 ms"}
 
 // The sections of the breakdown, each in one tab but Allocations, which the
 // zones and the counters both show, and Timeline, which the passes and the
@@ -398,11 +398,15 @@ profiler_tab_set :: proc(s:^Session,tab:Profiler_Tab) {
 
 // The sections the breakdown shows, of those of its tab.
 @(private)
-profiler_sections :: proc(p:^Live_Profiler,tab:Profiler_Tab) -> (shown:Profiler_Sections,hidden:int) {
+profiler_sections :: proc(p:^Live_Profiler,tab:Profiler_Tab,sampled:=true) -> (shown:Profiler_Sections,hidden:int) {
     tabs:=PROFILER_TAB_SECTIONS
     focus:=PROFILER_FOCUS
     shown=tabs[tab]
-    if p.capture==0 {shown-=PROFILER_CAPTURE_SECTIONS}
+    if p.capture==0 {shown-=PROFILER_CAPTURE_SECTIONS} else {
+        if !sampled {shown-={.Gpu_Memory,.Process}}
+        if !p.shown.counted {shown-={.Scene}}
+        if !p.shown.gpu_measured {shown-={.Draw}}
+    }
     if p.focus==.None || focus[p.focus].tab!=tab {return}
     for section in shown-focus[p.focus].sections {hidden+=1}
     if !p.focus_all {shown&=focus[p.focus].sections}
@@ -1244,7 +1248,7 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
             profiler_frame_reading(s,capture)
         } else {profiler_notice(s)}
         profiler_tabs(s,width)
-        shown,hidden:=profiler_sections(p,l.profiler_tab)
+        shown,hidden:=profiler_sections(p,l.profiler_tab,capture==nil || capture.memory)
         profiler_focus_row(s,hidden)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=1,padding={0,0,0,10}}) {
             if .Frame_Bar in shown {profiler_frame_bar(s)}
@@ -1252,12 +1256,10 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
             if .Passes in shown {profiler_gpu_rows(s)}
             if .Main in shown {profiler_zone_rows(s)}
             if .Workers in shown {profiler_worker_rows(s)}
-            if capture==nil || capture.memory {
-                if .Gpu_Memory in shown {profiler_memory_rows(s)}
-                if .Process in shown {profiler_process_rows(s)}
-            }
+            if .Gpu_Memory in shown {profiler_memory_rows(s)}
+            if .Process in shown {profiler_process_rows(s)}
             if .Capture_Memory in shown && capture!=nil {profiler_capture_memory_rows(s,capture)}
-            if .Scene in shown && (capture==nil || p.shown.counted) {profiler_scene_rows(s)}
+            if .Scene in shown {profiler_scene_rows(s)}
             if .Draw in shown {profiler_draw_rows(s)}
             if .Allocations in shown {profiler_allocation_rows(s)}
             if .Loads in shown {profiler_load_rows(s)}
@@ -1626,10 +1628,10 @@ profiler_frame_reading :: proc(s:^Session,c:^Profile_Capture) {
     if !profiler_fold(s,.Frame,fmt.tprintf("Frame %d",p.read_frame),fmt.tprintf("%s ms",profiler_ms_text(f32(split.wall)))) {return}
     warn:=ui.tone(ctx,"profile_warn")
     f:=&c.frames[p.read_frame]
-    profiler_counter(ctx,"Work in zones",profiler_ms_text(f32(split.work)))
-    profiler_counter(ctx,"Waits",profiler_ms_text(f32(split.wait)))
+    profiler_counter(ctx,"Work in zones",fmt.tprintf("%s ms",profiler_ms_text(f32(split.work))))
+    profiler_counter(ctx,"Waits",fmt.tprintf("%s ms",profiler_ms_text(f32(split.wait))))
     for wait in profiler_frame_waits(f) {profiler_counter(ctx,fmt.tprintf("    %s",wait.name),fmt.tprintf("%.3f ms",wait.ms))}
-    profiler_counter(ctx,"Unknown",profiler_ms_text(f32(split.unknown)),warn if split.unknown>=max(split.work,PROFILE_CAUSE_MS) else ui.Color{})
+    profiler_counter(ctx,"Unknown",fmt.tprintf("%s ms",profiler_ms_text(f32(split.unknown))),warn if split.unknown>=max(split.work,PROFILE_CAUSE_MS) else ui.Color{})
     profiler_counter(ctx,"Workers, beside the wall time",fmt.tprintf("%s ms",profiler_ms_text(f32(split.parallel))))
     profiler_cause(s,c)
 }
@@ -1663,7 +1665,7 @@ profiler_frame_waits :: proc(f:^Profile_Frame_Record) -> []Profiler_Wait {
         }
         append(&waits,Profiler_Wait{name,f64(f.job_wait_ns)/1e6})
     }
-    if f.pacing_ns>0 {append(&waits,Profiler_Wait{"Pacing",f64(f.pacing_ns)/1e6})}
+    if f.pacing_ns>=500 {append(&waits,Profiler_Wait{"Pacing",f64(f.pacing_ns)/1e6})}
     return waits[:]
 }
 

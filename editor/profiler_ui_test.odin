@@ -210,6 +210,7 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
     }
     for c in cases {
         p.capture=c.capture
+        p.shown.counted,p.shown.gpu_measured=true,true
         profiler_focus_set(&s,c.card)
         testing.expect_value(t,g.layout.profiler_tab,c.tab)
         shown,hidden:=profiler_sections(p,c.tab)
@@ -225,6 +226,12 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
     testing.expect(t,p.focus==.None && !p.focus_all && g.layout.profiler_tab==.Gpu)
     shown,_=profiler_sections(p,.Gpu)
     testing.expect_value(t,shown,tabs[.Gpu])
+    // Missing readbacks neither present zeroes nor count as hidden sections.
+    p.shown.counted,p.shown.gpu_measured=false,false
+    profiler_focus_set(&s,.Memory)
+    available,hidden:=profiler_sections(p,.Counters,false)
+    testing.expect(t,available=={.Capture_Memory,.Allocations} && hidden==0)
+    profiler_focus_set(&s,.None)
     // Live there is no frame of a capture to draw the timeline of.
     p.capture=0
     shown,_=profiler_sections(p,.Gpu)

@@ -975,6 +975,7 @@ profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Diffe
     x,y:=before.run,after.run
     list:=make([dynamic]Api_Profile_Difference)
     difference_check(&list,"frames",before.frames,after.frames,true)
+    difference_check(&list,"memory",before.memory,after.memory,true)
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
     difference_check(&list,"write_checks",a.write_checks,b.write_checks,true)

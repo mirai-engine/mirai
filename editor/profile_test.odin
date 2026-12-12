@@ -710,6 +710,7 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     if !testing.expect(t,capture_fixture(&c,1,12)) {return}
     defer profile_capture_free(&c)
     context.allocator=context.temp_allocator
+    c.memory=true
     digest:=profile_digest(&c)
     digest.run={engine="abc",project="123",camera={position={9,8,7},fov_deg=30},tick_before=70}
     path,error:=profile_baseline_save(root,"before",digest)
@@ -719,6 +720,14 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     loaded,load_error:=profile_baseline_load(root,"before")
     if !testing.expect_value(t,load_error,"") {return}
     testing.expect_value(t,loaded.run,digest.run)
+    testing.expect(t,loaded.memory && loaded.version==PROFILE_BASELINE_VERSION)
+    plain:=digest
+    plain.memory=false
+    plain.mean_ms*=0.8
+    for compared in ([2]Api_Profile_Compare{profile_compare(&loaded,&plain,8),profile_compare(&plain,&digest,8)}) {
+        testing.expect(t,!compared.comparable && compared.verdict==.Invalid && compared.mean_ms=={})
+        testing.expect(t,len(compared.differences)==1 && compared.differences[0].field=="memory" && compared.differences[0].blocking)
+    }
     result:=profile_compare(&loaded,&digest,8)
     testing.expect(t,result.comparable && result.baseline=="before")
     testing.expect_value(t,result.mean_ms.delta,0)
@@ -781,6 +790,14 @@ a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
         },.Zone,"a",11,3,true,true,"jobs of other threads do not count"},
         {"frames that cost alike",4,proc(c:^Profile_Capture) {c.frames[0].between_ns=0},.Zone,"a",3,3,false,true,"no outlier"},
         {"a wait for the GPU",12,proc(c:^Profile_Capture) {c.frames[1].wait_ms=10},.Gpu_Wait,"",10,0.5,true,true,"No individual GPU pass"},
+        {"a slot wait that grew more than uncovered time",4,proc(c:^Profile_Capture) {
+            c.frames[1].between_ns=3*MS
+            c.frames[1].wait_ms=2.5
+        },.Gpu_Wait,"",2.5,0.5,true,true,"No individual GPU pass"},
+        {"a job wait that grew more than uncovered time",4,proc(c:^Profile_Capture) {
+            c.frames[1].between_ns=3*MS
+            c.frames[1].job_wait_ns=5*MS/2
+        },.Job_Wait,"",2.5,0,true,true,"waiting step is unknown"},
         {"a wait for the display",12,proc(c:^Profile_Capture) {c.frames[1].pacing_ns=8*MS},.Pacing,"",8,2,true,true,"not a cost"},
         {"time no zone covers",12,proc(c:^Profile_Capture) {c.frames[1].between_ns=30*MS},.Unknown,"",31,3,true,false,"Nothing says what ran"},
         {"zones lost",12,proc(c:^Profile_Capture) {c.lost=5},.Zone,"a",11,3,true,false,"A hypothesis: 5 zones were lost"},
