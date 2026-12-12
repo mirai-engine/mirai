@@ -14,9 +14,9 @@ A scene is entities with components: a file of `assets/` written by `mirai rpc` 
 - Ground, hills, paths, trees and grass: [terrain-foliage.md](world/terrain-foliage.md).
   **Use the terrain and foliage plugins for natural ground and vegetation; never build them
   from cubes, planes or hand-made meshes.**
-- Sea, lakes, fog and haze: [water-fog.md](world/water-fog.md).
-- Roads, paths and rivers along a line of points, and meshes bent along a curve:
-  [splines.md](world/splines.md).
+- Sea, lakes, fog and haze: [water-fog.md](world/water-fog.md). Parts that join at ports, a base
+  under the sea, rooms that flood: [modules.md](world/modules.md).
+- Roads, rivers and meshes along a line of points: [splines.md](world/splines.md).
 - A place where something happens (a gravity, a force, water, a trigger, a navigation area), and a
   blast or a gust from code: [regions.md](world/regions.md).
 - Sun, sky, indoor lights: [Light](#light). Brightness of the image: [Exposure](#exposure). Its

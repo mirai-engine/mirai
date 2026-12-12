@@ -2,11 +2,13 @@
 name: mirai-gameplay
 description: Write games with the game libraries of `engine/scene`, `engine/volume`,
   `engine/render`, `engine/input`, `engine/camera`, `engine/audio`, `engine/gui` and `engine/save`,
-  with the plugins `spawn`, `spawn_physics`, `cinematics` and `streaming`. Covers per-zone values
+  with the plugins `spawn`, `spawn_physics`, `cinematics`, `streaming` and `modular`. Covers
+  per-zone values
   (gravity, wind, reverb, view and fog volumes), runtime prefabs, action-based input, player seats,
   driving bodies and cameras, spawn points, saves (slots, autosave, checkpoints), cinematics,
   section streaming, named tags, interaction (focus, use and hold of targets, aim), debug draw,
-  mounts and vehicles (boats, submarines, turrets), the `demo` project,
+  mounts and vehicles (boats, submarines, turrets), modules that join at ports and flood
+  (bases, dry rooms), the `demo` project,
   and the game templates. Use when writing game code against
   those libraries, building a game from a template, or looking for where a game feature lives
   (enemies, NPCs and mining games are in `mirai-world`, attacks and skills in `mirai-abilities`).
@@ -48,6 +50,11 @@ the same attributes and no private paths. Declaration and parameter binding:
 - Boats, submarines and turrets (plugin `vehicles`: `Vehicle`, `Thruster`, `Aim`) and getting in
   and out through an `inp.Mount`: [vehicles](../../../docs/game/character/vehicles.md) and
   [driving](references/control.md#driving).
+- Parts that join at ports and whose air floods and drains (plugin `modular`: `Module`, `Port`,
+  `Enclosure`, `modular.join`/`separate`; one writer of the links, `modular_join`, and of the
+  `phys.Fluid.fill` of each dry box, `modular_flood`; hulls by union-find over unsealed joined
+  ports, rebuilt on a change of ports, modules or parents):
+  [modules](../../../docs/game/world/modules.md).
 - Declare an input action (`inp.Action`), its default bindings, `Input_Settings` and renaming it:
   [actions](references/control.md#actions). Input contexts (menus, vehicles) and chords:
   [contexts](references/control.md#contexts), [chords](references/control.md#chords).
