@@ -285,38 +285,34 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     }
     speed:=max(1+f64(f.dilation),0)
     if clock:=core.world_storage_of(ref,core.Clock);clock!=nil {speed=clock.paused?0:speed*f64(clock.scale)}
+    shown:=core.world_storage_of(ref,core.Frame_Input)
+    // The editor renders its local Play in the editor loop after the game loop.
+    waiting:=shown!=nil && !shown.view_ready && app.renderer!=nil && app.renderer.pipelines_async &&
+        (.Render in phases ? app.info.loops[loop][.Render]!=nil :
+            .Ui in phases && !app.game_input_blocked && app.info.loops[.Editor][.Render]!=nil)
+    if (replay!=nil?replay.frame_input.awaiting_view:waiting) && !step && local_clock(ref) {speed=0}
     lasted:=dt>=0?dt:f64(frame.dt)
     tick:=f64(app.tick_dt)
-    due:int
+    due,dropped:int
     if replay!=nil {
         lasted,f.accumulator,f.lag,due=replay.dt,replay.accumulator,replay.lag,replay.ticks
     } else {
         if step {f.accumulator=tick} else {f.accumulator+=lasted*speed}
         due=int(f.accumulator/tick)
         if due>app.max_ticks {
-            app.stats.ticks_dropped+=u64(due-app.max_ticks)
-            f.accumulator-=f64(due-app.max_ticks)*tick
+            dropped=due-app.max_ticks
+            f.accumulator-=f64(dropped)*tick
             due,f.lag=app.max_ticks,0
         } else if step {f.lag=0} else {due=speed>0?ticks_steady(f,tick,lasted*speed):0}
     }
-    // A paused frame leaves the counts of the frames that ran, so they hold after it.
-    if due>0 || speed>0 {
-        for i:=core.TICK_HISTORY-1;i>0;i-=1 {f.ran[i]=f.ran[i-1]+i32(due)}
-        f.ran[0]=i32(due)
-        f.seen=min(f.seen+1,core.TICK_HISTORY)
-        for &typical,i in f.typical {typical=clamp(typical,f.ran[i]-1,f.ran[i])}
-    }
     if c:=app.content;c!=nil && replay!=nil {c.replay=replay.content}
     defer if c:=app.content;c!=nil {c.replay=nil}
-    if record!=nil {
-        record.dt,record.accumulator,record.lag,record.ticks=lasted,f.accumulator,f.lag,due
-        record.content=content_generation(app)
-    }
+    if record!=nil {record.content=content_generation(app)}
     tick_input:core.Input
     devices:=app.script_devices
     app.script_devices=false
-    shown:=core.world_storage_of(ref,core.Frame_Input)
     if input:=shown;input!=nil {
+        input.preparing=false
         if replay!=nil {input.input=replay.frame_input} else {
             input.input=input_from_platform(frame^)
             if app.game_input_blocked {input.input={mouse_position=input.mouse_position,pressure=1}}
@@ -326,11 +322,7 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
             input.keys_pressed-=app.game_input_excluded
             input.keys_released-=app.game_input_excluded
             input.window_size={f32(frame.window.size.x),f32(frame.window.size.y)}
-            // The editor renders its local Play in the editor loop after the game loop.
-            if !input.view_ready && app.renderer!=nil && app.renderer.pipelines_async {
-                input.awaiting_view=.Render in phases ? app.info.loops[loop][.Render]!=nil :
-                    .Ui in phases && !app.game_input_blocked && app.info.loops[.Editor][.Render]!=nil
-            }
+            input.awaiting_view=waiting
         }
     }
     if replay==nil {app.script_frame_input={}}
@@ -358,6 +350,10 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     // Scene requests can replace the world during Input. Replay and rollback use the
     // decision sampled here, even if the driver has since finished compiling.
     if shown!=nil {
+        // A new root can start waiting during Input, after the clock has advanced.
+        if !waiting && shown.awaiting_view && replay==nil && !step && local_clock(ref) {
+            due,dropped,speed,f.accumulator,f.lag=0,0,0,0,0
+        }
         if input!=nil && replay==nil {input.awaiting_view=shown.awaiting_view}
         if record!=nil {record.frame_input=shown.input}
         if shown.awaiting_view && due==0 && replay==nil {
@@ -365,7 +361,18 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
             app.has_script_input=false
         }
     }
-    if record!=nil && input!=nil {record.input=input^}
+    app.stats.ticks_dropped+=u64(dropped)
+    // A paused frame leaves the counts of the frames that ran, so they hold after it.
+    if due>0 || speed>0 {
+        for i:=core.TICK_HISTORY-1;i>0;i-=1 {f.ran[i]=f.ran[i-1]+i32(due)}
+        f.ran[0]=i32(due)
+        f.seen=min(f.seen+1,core.TICK_HISTORY)
+        for &typical,i in f.typical {typical=clamp(typical,f.ran[i]-1,f.ran[i])}
+    }
+    if record!=nil {
+        record.dt,record.accumulator,record.lag,record.ticks=lasted,f.accumulator,f.lag,due
+        if input!=nil {record.input=input^}
+    }
     for n in 0..<due {
         if input!=nil && n>0 {input_settle(input)}
         t.dt=app.tick_dt
@@ -899,8 +906,13 @@ app_pending :: proc(app:^App) -> (pending:App_Pending) {
     if app.renderer==nil {return}
     pending.programs=len(app.shaders.loads)
     pending.pipelines=render.renderer_pipelines_pending(app.renderer)
-    pending.assets=app_assets_arriving(app)+len(app.asset_releases.uploading)
+    pending.assets=pending_assets(app)
     return
+}
+
+@(private)
+pending_assets :: proc(app:^App) -> int {
+    return app_assets_arriving(app)+len(app.asset_releases.uploading)
 }
 
 // Draws a world the window does not show, with the camera and the UI its
@@ -960,6 +972,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
             // Its frames are frames of the budget the loads share.
             app.stats.frames+=1
             app_textures_stream(app)
+            app_assets_releases_step(app)
         }
         if readback && !alone {run_phase(app,loop,.Ui,{.Ui},world,editor)}
         offscreen_origin(app,ref)
@@ -983,7 +996,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
         app.view_count=0
         if !drawn {break}
         if wait>0 {
-            pending:=render.textures_update(r)+app_assets_arriving(app)
+            pending:=render.textures_update(r)+pending_assets(app)
             count=capture_frames_settle(count,frame,settle,pending,render.renderer_gi_settling(r) || render.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
         }
         // The last frame drew a program as its rows while its pipelines were made: one more with them.

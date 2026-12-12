@@ -207,6 +207,39 @@ mesh_file_version :: proc(app:^host.App,mesh:base.Asset_Id) -> (size,time:i64,ok
     return file.size,file.time,true
 }
 
+// While the local clock is stopped for the opening view, let collision files
+// and trees arrive without advancing the simulation or applying its requests.
+@(step="late",loops="game",stage="end",after="transforms_propagate")
+physics_opening :: proc(
+    input:^core.Frame_Input,network:core.Ref(core.Network),app:^host.App,meshes:^Collider_Meshes,state:^Physics_State,
+    colliders:^core.Table(Collider,.Read),statics:^core.Table(render.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    rigids:^core.Table(Rigid_Body,.Read),parents:^core.Table(core.Parent,.Read),characters:^core.Table(Character,.Read),
+) {
+    if !input.awaiting_view || network.role!=.Standalone || app.assets==nil {return}
+    s:=Sync{app=app,meshes=meshes,colliders=colliders,statics=statics,rigids=rigids,parents=parents,characters=characters}
+    seen:=collider_versions(&s)+core.version(worlds)+core.layout(worlds)+app.assets.structure+app.assets.revision
+    if state.prepared==seen {return}
+    for row in 0..<core.count(colliders) {
+        collider:=core.at(colliders,row)
+        if collider.kind!=.Auto && collider.kind!=.Hull && collider.kind!=.Mesh {continue}
+        e:=core.entity_at(colliders,row)
+        static,has:=core.get(statics,e)
+        if !has || static.mesh=={} || core.has(characters,e) {continue}
+        pose,placed:=core.get(worlds,e)
+        if !placed {continue}
+        if collider.kind==.Auto {
+            rigid,body:=core.get(rigids,e)
+            if !body {rigid,body=core.get(rigids,compound_owner(&s,e))}
+            kind,waiting:=auto_kind(&s,e,body && rigid.type!=.Static)
+            if waiting {s.waiting=true;continue}
+            collider.kind=kind
+        }
+        if collider_geometry_waits(&s,e,collider,pose.scale) {s.waiting=true}
+    }
+    if s.waiting {input.preparing=true} else {state.prepared=seen}
+    host.load_report(app,.Physics,s.waiting)
+}
+
 // Whether a job runs where it is asked for: without job threads, and while the tick resimulates.
 @(private="file")
 jobs_inline :: proc(s:^Sync) -> bool {return s.resimulating || jobs.worker_count(&s.app.jobs)<=1}

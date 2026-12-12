@@ -10,6 +10,7 @@ Input_Test_World :: struct {
     using world:Test_World,
     id:core.World_Id,
     time:core.Time,
+    network:core.Network,
     input:core.Input,
     frame:core.Frame_Input,
     frame_time:core.Frame_Time,
@@ -59,6 +60,31 @@ local_actions_wait_for_a_draw_of_their_world_and_replay_the_decision :: proc(t:^
     app.ui_only=false
     first_view_drawn(&app,true,1)
     testing.expect(t,!w.frame.view_ready)
+    append(&app.asset_releases.uploading,Assets_Prepared{kind=.Mesh,mesh_upload={mesh=1,serial=1}})
+    defer delete(app.asset_releases.uploading)
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"a deferred mesh has not exposed its material yet")
+    clear(&app.asset_releases.uploading)
+    app.assets=new(Assets)
+    defer free(app.assets)
+    app.texture_streaming.arrivals[0].busy=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"an arriving material may require a new pipeline")
+    app.texture_streaming.arrivals[0].busy=false
+    w.frame.preparing=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"collision is still being prepared")
+    for role in core.Network_Role {
+        w.network.role=role
+        ticks:=app.stats.ticks
+        for _ in 0..<12 {app_game_frame(&app,w,dt=f64(app.tick_dt))}
+        testing.expectf(t,app.stats.ticks-ticks==(0 if role==.Standalone else 12),"%v advanced %d ticks",role,app.stats.ticks-ticks)
+    }
+    w.network.role=.Standalone
+    held:Frame_Record
+    dropped:=app.stats.ticks_dropped
+    app_game_frame(&app,w,dt=3,record=&held)
+    testing.expect(t,held.ticks==0 && held.frame_input.awaiting_view && app.stats.ticks_dropped==dropped)
     platform.input_inject(p,platform.Mouse_Motion_Event{delta={100,0}})
     platform.frame_begin(p)
     app_input_add(&app,{mouse_delta={50,0}})
@@ -73,14 +99,24 @@ local_actions_wait_for_a_draw_of_their_world_and_replay_the_decision :: proc(t:^
     app.shaders.state=.Failed
     first_view_drawn(&app,true,0)
     testing.expect(t,w.frame.view_ready,"a failed generation is no longer pending")
+    app_game_frame(&app,w,replay=&held)
+    testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
     platform.frame_begin(p)
     app_input_add(&app,{mouse_delta={1,2}})
-    app_game_frame(&app,w,step=true,record=&playing)
+    app_game_frame(&app,w,dt=f64(app.tick_dt),record=&playing)
+    testing.expect_value(t,playing.ticks,1)
     testing.expect(t,!w.input.awaiting_view && !w.frame.awaiting_view && w.tick_delta=={1,2})
     testing.expect(t,app.first_view=={},"later turns do not poll or block again")
     app_game_frame(&app,w,replay=&waiting)
     testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
-    app_scene_replaced(app_world_ref(&app,w))
+    info.loops[.Game][.Input]=proc(data,_,_,a:rawptr) {
+        app_scene_replaced(app_world_ref(cast(^App)a,data))
+    }
+    before:=w.frame_time
+    app_game_frame(&app,w,dt=3,record=&held)
+    info.loops[.Game][.Input]=nil
+    testing.expect(t,held.ticks==0 && held.frame_input.awaiting_view && held.accumulator==0)
+    testing.expect(t,app.stats.ticks_dropped==dropped && before.ran==w.frame_time.ran)
     app_game_frame(&app,w,replay=&playing)
     testing.expect(t,!w.input.awaiting_view && !w.frame.awaiting_view)
     app_game_frame(&app,w,step=true)

@@ -4,6 +4,13 @@ import "core:sync"
 import "mirai:core"
 import "mirai:platform"
 
+// Network clocks keep running while a local view loads.
+@(private)
+local_clock :: proc(w:core.World_Ref) -> bool {
+    network:=core.world_storage_read_of(core.world_read(w),core.Network)
+    return network.ptr==nil || network.role==.Standalone
+}
+
 // A root replacement, never a section, needs a new view even if it kept the seats.
 app_scene_replaced :: proc(w:core.World_Ref) {
     if input:=core.world_storage_of(w,core.Frame_Input);input!=nil && input.view_ready {
@@ -17,12 +24,14 @@ app_scene_replaced :: proc(w:core.World_Ref) {
 @(private)
 first_view_drawn :: proc(app:^App,drawn:bool,pending:int) {
     if !drawn || app.ui_only || pending!=0 {return}
+    // Until an arriving mesh is drawable, this frame cannot say which pipelines it needs.
+    if pending_assets(app)!=0 {return}
     for load in app.shaders.loads {
         if load.ticket>app.shaders.published && !sync.atomic_load(&load.dropped) {return}
     }
     world:=app_world_of(app,app.first_view)
     if world==nil {return}
-    if input:=core.world_storage_of(app_world_ref(app,world),core.Frame_Input);input!=nil {
+    if input:=core.world_storage_of(app_world_ref(app,world),core.Frame_Input);input!=nil && !input.preparing {
         input.view_ready=true
     }
 }

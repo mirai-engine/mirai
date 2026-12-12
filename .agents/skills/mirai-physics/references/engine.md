@@ -97,6 +97,10 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   caches per-app mesh data).
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
   (resimulation waits; bodies wait in reconciliation while load stays busy).
+- During the opening draw of standalone play, `physics_opening` asks for the same files and
+  trees at world scale after transform propagation. The fixed clock can stay stopped while
+  they arrive. The first tick still owns body creation and simulation. The control sample
+  checks section readiness at the solver position, including a body created on that tick.
 - `physics_prepare` creates `sim.World` and binds `World_Queries`. `physics_step` (`fixed`
   `simulate`):
   1. Clears events.

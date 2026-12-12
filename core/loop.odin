@@ -198,6 +198,7 @@ Input :: struct {
 Frame_Input :: struct {
     using input:Input,
     view_ready:bool, // the scene has been drawn with the pipelines it needs
+    preparing:bool, // a library needs another frame before the first local tick
 }
 
 key_down :: #force_inline proc "contextless" (input:Input,key:Key) -> bool {return key in input.keys_down}

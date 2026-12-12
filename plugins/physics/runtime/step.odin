@@ -283,9 +283,9 @@ physics_step :: proc(
     w.desc.parallel_user=nil
     if app!=nil && app.load_profile.control_pending && app.played_count==1 && !s.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
-        if body!=core.NONE && collision_active(state,body) {
-            at,placed:=core.get(worlds,body)
-            if placed && scene.ready_at(sections,worlds,at.position,allow_failed=false) {app.load_profile.colliding=body}
+        if body!=core.NONE {
+            at,active:=collision_position(state,body)
+            if active && scene.ready_at(sections,worlds,at,allow_failed=false) {app.load_profile.colliding=body}
         }
     }
     strains_apply(w,asked)
@@ -318,23 +318,27 @@ physics_step :: proc(
     if sync_check.ptr!=nil && sync_check.on {simulation_hash.value=sim.world_hash(w)}
 }
 
+// The solver has the current pose even on the tick a seat creates its body,
+// before transforms_propagate gives it a World_Transform.
 @(private)
-collision_active :: proc(state:^Physics_State,body:core.Entity) -> bool {
+collision_position :: proc(state:^Physics_State,body:core.Entity) -> (at:[3]f32,active:bool) {
     l:=link_find(state,body)
-    if l==nil || !link_made(state,l) {return false}
-    if h:=held_of(state,body);h!=nil && held_kinematic(h^) {return false}
+    if l==nil || !link_made(state,l) {return}
+    if h:=held_of(state,body);h!=nil && held_kinematic(h^) {return}
     w:=&state.world
     filter:sim.Filter
     #partial switch l.kind {
     case .Character:
-        if .Ghosted in sim.character_move(w,l.character).flags {return false}
+        if .Ghosted in sim.character_move(w,l.character).flags {return}
+        at=sim.character_position(w,l.character)
         filter=sim.character_desc(w,l.character).filter
     case .Body:
-        if sim.body_type(w,l.body)==.Static || !sim.shape_valid(w,l.shape) {return false}
+        if sim.body_type(w,l.body)==.Static || !sim.shape_valid(w,l.shape) {return}
+        at=sim.body_transform(w,l.body).p
         filter=sim.shape_filter(w,l.shape)
-    case: return false
+    case: return
     }
-    return filter.layers!=0 && filter.block!=0
+    return at,filter.layers!=0 && filter.block!=0
 }
 
 // The vertical of every character, for what reads it outside physics: the
@@ -361,11 +365,16 @@ physics_verticals :: proc(state:core.Ref(Physics_State),characters:^core.Table(C
 @(private)
 sync_seen :: proc(s:^Sync,structure:u64) -> u64 {return structure+core.version(s.transforms)}
 
+@(private)
+collider_versions :: proc(s:^Sync) -> u64 {
+    seen:=core.version(s.rigids)+core.layout(s.rigids)+core.version(s.colliders)+core.layout(s.colliders)+core.version(s.characters)+core.layout(s.characters)
+    return seen+core.version(s.statics)+core.layout(s.statics)+core.version(s.parents)+core.layout(s.parents)
+}
+
 // Those versions but the values of Transform.
 @(private)
 sync_structure :: proc(s:^Sync) -> u64 {
-    seen:=core.version(s.rigids)+core.layout(s.rigids)+core.version(s.colliders)+core.layout(s.colliders)+core.version(s.characters)+core.layout(s.characters)
-    seen+=core.version(s.statics)+core.layout(s.statics)+core.version(s.parents)+core.layout(s.parents)+core.layout(s.transforms)
+    seen:=collider_versions(s)+core.layout(s.transforms)
     if s.volumes!=nil {seen+=core.version(s.volumes)+core.layout(s.volumes)}
     if s.splines!=nil {seen+=core.version(s.splines)+core.layout(s.splines)}
     if s.carried!=nil {seen+=core.layout(s.carried)}

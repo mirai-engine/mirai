@@ -213,6 +213,42 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
     testing.expect_value(t,g.state.stats.shapes_created,shapes)
 }
 
+@(test)
+opening_prepares_the_floor_before_the_first_local_tick :: proc(t:^testing.T) {
+    g:Geometry_Test
+    if !geometry_test_init(t,&g) {return}
+    defer jobs.system_destroy(&g.app.jobs)
+    defer geometry_test_destroy(&g)
+    if !testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2})) {return}
+    mesh,ok:=geometry_test_mesh(&g)
+    if !testing.expect(t,ok) {return}
+    e:=core.create(&g.entities)
+    core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})
+    core.add(&g.colliders,e,collider_auto())
+    core.add(&g.transforms,e,core.Transform{rotation=1,scale={2,1,2}})
+    core.add(&g.worlds,e,core.World_Transform{transform={rotation=1,scale={2,1,2}}})
+    physics_test_settle(&g.f)
+    prepare :: proc(g:^Geometry_Test,role:core.Network_Role,waiting:bool) -> bool {
+        input:core.Frame_Input
+        input.awaiting_view=waiting
+        network:=core.Network{role=role}
+        physics_opening(&input,core.ref(&network),&g.app,&g.meshes,&g.state,core.read(&g.colliders),
+            core.read(&g.statics),core.read(&g.worlds),core.read(&g.rigids),core.read(&g.parents),core.read(&g.characters))
+        return input.preparing
+    }
+    testing.expect(t,!prepare(&g,.Standalone,false) && !prepare(&g,.Client,true) && !prepare(&g,.Server,true))
+    testing.expect_value(t,g.meshes.built,u64(0))
+    testing.expect(t,prepare(&g,.Standalone,true))
+    jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)
+    testing.expect(t,!prepare(&g,.Standalone,true))
+    testing.expect(t,g.state.pass==0 && g.state.stats.shapes_created==0)
+    physics_test_step(&g.f)
+    testing.expect_value(t,g.meshes.built,u64(1))
+    testing.expect_value(t,g.state.stats.shapes_created,u64(1))
+    hit,found:=raycast({&g.state},{1.5,5,0.25},{0,-1,0})
+    testing.expect(t,found && hit.entity==e,"the first tick has collision at the world scale")
+}
+
 // An Auto collider of a mesh file without colliders of its source is its triangles while its body stays
 // still and convex pieces of them while it moves: a file of the cache holds them, decomposed once in a job
 // for every entity that moves with that mesh.
