@@ -274,7 +274,12 @@ holds the preset row). Presets
 Render resolution and Antialiasing stay outside presets (unavailable AA falls back to TAA). Under
 Render resolution a read-only line says what the window's views render, the size they are shown
 at and what scales (`erender.graphics_views`), e.g. `Renders 1280x720, shown at 1920x1080 by TAA`,
-`Renders 1280x720, stretched to 1920x1080` (Off) or `Renders and shows 1920x1080`. Rows auto-bind
+`Renders 1280x720, stretched to 1920x1080` (Off) or `Renders and shows 1920x1080`. Under
+Antialiasing, Ray tracing and Frame generation the same kind of line says what runs when it is
+not the choice, and why (`erender.graphics_effective`, the one source `graphics.status` reads
+too): `TAA: no active plugin offers fsr3`, `Software: the device has no ray queries`,
+`Off: the frame limit of 60 is under the 120 it needs`; Ray tracing on Auto always says the
+tracer it took. Rows auto-bind
 from `graphics=Label` / `choices=...` field tags. Applies instantly and saves to machine
 `settings.mirai` (project overrides win on reload; no undo). API: `graphics.status`, `settings.set`.
 

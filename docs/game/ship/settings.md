@@ -72,5 +72,10 @@ field of `Audio_Volumes` ([audio](../audio.md)); language and interface scale ar
 - `settings.set` with `"layer":"engine"` changes every project on this machine.
 - A fixed `Graphics_Settings` in `settings.mirai` of the project hides the machine's default for
   the GPU; the player's own options still override it. Leave quality to the player.
+- A choice may not be what runs: `graphics.status` says what does and why (`ray_tracing_active`
+  with `ray_tracing_note`, `scaler` with `antialiasing_note`, `generated` with
+  `frame_generation_note`), as the Graphics popup does under each row. `ray_tracing` is `Auto`,
+  `Software` (Vulkan) or `Hardware`; frame generation needs a frame limit and a VSync refresh
+  of 120 or more, or neither.
 - A settings file names no preset: `Graphics_Settings` holds the fields of one, which
   `graphics_preset` of `settings.set` or `render.graphics_preset_apply` write.

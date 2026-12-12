@@ -124,6 +124,7 @@ graphics_build :: proc(s:^Session) {
     label_width=max(label_width,ui.text_width(&ctx.font,"Preset",font_small)+GRAPHICS_LABEL_GAP)
     for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,font_small)+GRAPHICS_LABEL_GAP)}
     views_text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer))
+    effective:=erender.graphics_effective(current^,s.app)
     popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text)
     row_height:=ui.metric(ctx,"row")
     row:=ui.Box{width=ui.GROW,height=ui.fixed(row_height),gap=GRAPHICS_ROW_GAP,align_y=.Center}
@@ -172,12 +173,11 @@ graphics_build :: proc(s:^Session) {
                     }
                     for &each,r in rows[first:last] {
                         graphics_row(s,&each,first+r,row,segment,label_width,choices_room)
-                        if !graphics_row_is_resolution(s,&each) {continue}
                         // Under its choices, what they give now: read only.
-                        if views_text!="" {
+                        if text:=graphics_row_gives(s,&each,current^,views_text,effective);text!="" {
                             if ui.box(ctx,row) {
                                 ui.spacer(ctx,label_width,1)
-                                ui.label(ctx,views_text,font_small,ui.tone(ctx,"text_muted"),width=0,fade=true)
+                                ui.label(ctx,text,font_small,ui.tone(ctx,"text_muted"),width=0,fade=true)
                             }
                         }
                     }
@@ -235,10 +235,22 @@ graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32
     return
 }
 
-// Whether a row is the Render resolution of Graphics_Settings.
+// What the choices of a row of Graphics_Settings give now, where that is more
+// than the choice says: the sizes of the views under the Render resolution,
+// what runs in place of what is asked for and why (erender.graphics_effective),
+// and the tracer Auto took; "" for the other rows.
 @(private="file")
-graphics_row_is_resolution :: proc(s:^Session,row:^Graphics_Row) -> bool {
-    return s.info.storages[row.storage].type==erender.Graphics_Settings && row.offset==offset_of(erender.Graphics_Settings,resolution)
+graphics_row_gives :: proc(s:^Session,row:^Graphics_Row,g:erender.Graphics_Settings,views_text:string,effective:erender.Graphics_Effective) -> string {
+    if s.info.storages[row.storage].type!=erender.Graphics_Settings {return ""}
+    switch row.offset {
+    case offset_of(erender.Graphics_Settings,resolution):       return views_text
+    case offset_of(erender.Graphics_Settings,antialiasing):     return effective.antialiasing_note
+    case offset_of(erender.Graphics_Settings,frame_generation): return effective.frame_generation_note
+    case offset_of(erender.Graphics_Settings,ray_tracing):
+        if effective.ray_tracing_note!="" || g.ray_tracing!=.Auto || s.app.renderer==nil {return effective.ray_tracing_note}
+        return "Hardware" if effective.hardware_rays else "Software"
+    }
+    return ""
 }
 
 // What the views of the window draw and show now, as the Render resolution

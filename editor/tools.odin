@@ -1,5 +1,6 @@
 package editor
 
+import "core:fmt"
 import "core:path/filepath"
 import "mirai:project"
 import "core:strings"
@@ -83,8 +84,13 @@ Graphics_Status :: struct {
     vsync:bool,
     frame_generation:bool `mirai:"label=Asked for: only a technique that offers it (FSR 3.1) generates frames"`,
     generated:bool `mirai:"label=The last frame drew an image shown before its own"`,
+    frame_generation_note:string `mirai:"label=Why none is generated though asked for: the cap of the frames shown or the antialiasing or the window; empty when one is or none is asked for"`,
     resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Auto: a step below those they span; 16384, Native: those they span"`,
     antialiasing:[24]u8 `mirai:"text,label=The technique of the setting: off or taa or one a plugin offers"`,
+    antialiasing_note:string `mirai:"label=Why another technique resolves the image; empty when the one of the setting does"`,
+    ray_tracing:[16]u8 `mirai:"text,label=Asked for: Auto or Software or Hardware"`,
+    ray_tracing_active:[16]u8 `mirai:"text,label=What traces the rays now: Software or Hardware"`,
+    ray_tracing_note:string `mirai:"label=Why rays are not traced by what is asked for, or by software under Auto; empty otherwise"`,
     rendered:[2]u32 `mirai:"label=Device pixels the views of the window draw the scene at now, width and height"`,
     shown:[2]u32 `mirai:"label=Device pixels the views of the window span together, the size their image is shown at"`,
     scaler:[24]u8 `mirai:"text,label=What takes the image from rendered to shown: TAA or the label of a technique a plugin offers; empty with antialiasing off, which stretches it"`,
@@ -214,6 +220,10 @@ api_graphics_fill :: proc(s:^Session,result:^Graphics_Status,g:^erender.Graphics
     base.text_set(result.preset[:],graphics_quality_label(erender.graphics_quality_of(g^)))
     result.frame_limit,result.vsync,result.resolution=g.frame_limit,g.vsync,g.resolution
     result.frame_generation=g.frame_generation
+    effective:=erender.graphics_effective(g^,s.app)
+    result.frame_generation_note,result.antialiasing_note,result.ray_tracing_note=effective.frame_generation_note,effective.antialiasing_note,effective.ray_tracing_note
+    base.text_set(result.ray_tracing[:],fmt.tprint(g.ray_tracing))
+    if s.app.renderer!=nil {base.text_set(result.ray_tracing_active[:],"Hardware" if effective.hardware_rays else "Software")}
     technique:=g.antialiasing
     base.text_set(result.antialiasing[:],base.text_get(technique[:]))
     views:=erender.graphics_views(g^,s.app.renderer)
@@ -231,7 +241,7 @@ api_graphics_fill :: proc(s:^Session,result:^Graphics_Status,g:^erender.Graphics
     result.fps=s.app.stats.fps
     if s.app.renderer!=nil {
         stats:=gpu.renderer_stats(s.app.renderer)
-        result.gpu_ms,result.generated=stats.gpu_ms,stats.generated
+        result.gpu_ms,result.generated=stats.gpu_ms,effective.generated
     }
 }
 

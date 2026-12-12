@@ -1,5 +1,6 @@
 package render
 
+import "core:strings"
 import "core:testing"
 import gpu "mirai:render"
 import "mirai:host"
@@ -26,26 +27,85 @@ graphics_default_is_medium_on_a_gpu_without_hardware_ray_tracing_or_integrated :
     testing.expect(t,!medium.frame_generation && GRAPHICS_SETTINGS_DEFAULT.frame_generation)
 }
 
+// With and without a frame limit, VSync and several refresh rates: whether a
+// technique should generate, and what the effective graphics say of it while
+// no frame is generated.
 @(test)
 frame_generation_waits_for_a_cap_that_leaves_sixty_frames_of_the_game :: proc(t:^testing.T) {
-    cases:=[?]struct{vsync:bool,limit:u32,refresh:f32,generates:bool}{
-        {vsync=true,refresh=60,generates=false},
+    cases:=[?]struct{vsync:bool,limit:u32,refresh:f32,generates:bool,note:string}{
+        {vsync=true,refresh=60,generates=false,note="VSync at 60 Hz"},
         {vsync=true,refresh=144,generates=true},
-        {vsync=true,limit=60,refresh=144,generates=false},
-        {vsync=false,limit=60,refresh=60,generates=false},
+        {vsync=true,limit=60,refresh=144,generates=false,note="frame limit of 60"},
+        {vsync=false,limit=60,refresh=60,generates=false,note="frame limit of 60"},
         {vsync=false,refresh=60,generates=true},
         {vsync=true,limit=240,refresh=119.88,generates=true},
+        {vsync=true,limit=240,refresh=75,generates=false,note="VSync at 75 Hz"},
+        {vsync=false,limit=120,refresh=60,generates=true},
     }
+    r:=new(gpu.Renderer)
+    defer free(r)
+    base.text_set(r.antialiasing_offered[0].name[:],"fsr3")
+    r.antialiasing_offered_count=1
     for c in cases {
         p:platform.Platform
         p.window.refresh_hz=c.refresh
-        app:=host.App{paced=true,platform=&p}
+        app:=host.App{paced=true,platform=&p,renderer=r}
         g:=GRAPHICS_SETTINGS_DEFAULT
         g.vsync,g.frame_limit=c.vsync,c.limit
         testing.expectf(t,graphics_generates(g,&app)==c.generates,"%v",c)
+        // The TAA generates none whatever the cap; a technique that does says the cap, or that none was shown.
+        testing.expectf(t,strings.contains(graphics_effective(g,&app).frame_generation_note,c.note if !c.generates else "antialiasing"),"%v: %q",c,graphics_effective(g,&app).frame_generation_note)
+        base.text_set(g.antialiasing[:],"fsr3")
+        testing.expectf(t,strings.contains(graphics_effective(g,&app).frame_generation_note,c.note if !c.generates else "no window"),"%v: %q",c,graphics_effective(g,&app).frame_generation_note)
+        r.stats.generated=c.generates
+        if c.generates {testing.expect_value(t,graphics_effective(g,&app).frame_generation_note,"")}
+        testing.expect_value(t,graphics_effective(g,&app).generated,c.generates)
+        r.stats.generated=false
         g.frame_generation=false
         testing.expect(t,!graphics_generates(g,&app))
+        testing.expect_value(t,graphics_effective(g,&app).frame_generation_note,"")
     }
+}
+
+// The tracer and the technique that run against those asked for: a note only
+// where they differ, or where Auto took software, with the cause.
+@(test)
+the_effective_graphics_say_the_tracer_and_the_antialiasing_that_run_and_why :: proc(t:^testing.T) {
+    r:=new(gpu.Renderer)
+    defer free(r)
+    app:=host.App{renderer=r}
+    cases:=[?]struct{asked:Ray_Tracing,hardware:bool,renderer_note,note:string}{
+        {.Auto,true,"",""},
+        {.Hardware,true,"",""},
+        {.Software,false,"",""},
+        {.Auto,false,"","Software: the device has no ray queries"},
+        {.Hardware,false,"","Software: the device has no ray queries"},
+        {.Hardware,false,"building native ray structures while tracing by software","Software: building native ray structures while tracing by software"},
+        // A change to software leaves no note of the hardware it left.
+        {.Software,false,"self-test pipeline failed",""},
+        {.Software,true,"","Hardware: Metal traces rays by hardware alone"},
+    }
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.ray_tracing=c.asked
+        r.hardware_rt,r.hardware_rt_note=c.hardware,c.renderer_note
+        e:=graphics_effective(g,&app)
+        testing.expectf(t,e.hardware_rays==c.hardware && e.ray_tracing_note==c.note,"%v: %v %q",c,e.hardware_rays,e.ray_tracing_note)
+        want:=gpu.Trace_Mode.Auto if c.asked==.Auto || c.asked==.Software && !gpu.SOFTWARE_TRACER else gpu.Trace_Mode.Software if c.asked==.Software else gpu.Trace_Mode.Hardware
+        testing.expect_value(t,graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete}).trace_mode,want)
+    }
+    // No preset changes the tracer.
+    g:=GRAPHICS_SETTINGS_DEFAULT
+    g.ray_tracing=.Software
+    graphics_preset_apply(&g,.Low)
+    testing.expect_value(t,g.ray_tracing,Ray_Tracing.Software)
+    testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Low)
+    base.text_set(g.antialiasing[:],"fsr3")
+    testing.expect_value(t,graphics_effective(g,&app).antialiasing_note,"TAA: no active plugin offers fsr3")
+    base.text_set(r.antialiasing_offered[0].name[:],"fsr3")
+    r.antialiasing_offered_count=1
+    testing.expect_value(t,graphics_effective(g,&app).antialiasing_note,"")
+    testing.expect_value(t,graphics_effective(g,&host.App{}),Graphics_Effective{})
 }
 
 @(test)
