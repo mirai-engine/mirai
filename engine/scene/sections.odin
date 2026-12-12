@@ -130,6 +130,7 @@ scene_sections :: proc(
     sources:core.Ref(Streaming_Sources),worlds:^core.Table(core.World_Transform,.Read),ids:^core.Table(core.Id,.Read),
     loads:^Section_Loads,loading:^Section_Loading,root:core.Ref(Scene_Root),views:core.Ref(Section_Views),waits:^Load_Waits,stays:^Section_Stays,problems:^core.Problems,
 ) {
+    es:=core.world_entities(world)
     waited:=core.take(&waits.assets) if waits!=nil else nil
     staying:=core.take(&stays.queue) if stays!=nil else nil
     joined:[SECTION_LOADS]core.Entity
@@ -156,35 +157,30 @@ scene_sections :: proc(
             loads.root=changes
         }
         loads_waits_settle(loads,waited)
-        // The loads that ended join their sections.
-        for &l,i in loads.items {
-            if l.job==nil || !load_step(l.job) {continue}
-            job,e:=l.job,l.entity
-            l={}
-            if !core.alive(core.world_entities(world),e) {
-                load_free(job)
-                continue
+        // The last read may have finished before this frame changed its destination.
+        for slots in ([2][]Section_Load{loads.items[:],loads.far[:]}) {
+            for &l,i in slots {
+                job,e:=l.job,l.entity
+                if job==nil {continue}
+                r,found:=row_of(references,e)
+                if !found || !core.alive(es,e) || r.scene!=job.root || r.loaded!={} ||
+                   (job.far?r.far!=job.root:section_wanted(views.ptr,e,r)==.Unloaded) {
+                    load_cancel(loads,&l)
+                    continue
+                }
+                if !load_step(job) {continue}
+                l={}
+                if job.far {far_load_end(job,world,e);continue}
+                scene:=job.root
+                report,error:=section_load_end(job,world,e)
+                if error!=.None {section_failed(world,app.assets,references,e,scene,error,problems)}
+                else {joined[i]=e}
+                if error==.None && report.missing>0 {
+                    core.report(problems,e,"scene.section","%d scenes this section loads with are not there, and stay empty; put their files back, or take out the references that name them",report.missing)
+                }
             }
-            scene:=job.root
-            report,error:=section_load_end(job,world,e)
-            if error!=.None {section_failed(world,app.assets,references,e,scene,error,problems)}
-            else {joined[i]=e}
-            if error==.None && report.missing>0 {
-                core.report(problems,e,"scene.section","%d scenes this section loads with are not there, and stay empty; put their files back, or take out the references that name them",report.missing)
-            }
-        }
-        for &l in loads.far {
-            if l.job==nil || !load_step(l.job) {continue}
-            job,e:=l.job,l.entity
-            l={}
-            if !core.alive(core.world_entities(world),e) {
-                load_free(job)
-                continue
-            }
-            far_load_end(job,world,e)
         }
     }
-    es:=core.world_entities(world)
     dormants:=core.world_table_of(world,Dormant)
     documents:=assets_documents(app.assets)
     // What a section dropped above it this frame destroyed or left dormant waits.

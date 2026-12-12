@@ -349,6 +349,31 @@ a_scene_that_replaces_the_world_takes_the_sections_loading :: proc(t:^testing.T)
     for l in f.loads.items {testing.expect(t,l.job==nil,"the load of the world that was went")}
 }
 
+// A turn or an edit can arrive after the read ended but before the section joins.
+@(test)
+a_finished_read_does_not_publish_a_section_no_longer_wanted :: proc(t:^testing.T) {
+    for replace in ([]bool{false,true}) {
+        f:Section_Fixture
+        if !section_fixture_open(t,&f,fmt.tprintf("stale-%v",replace)) {return}
+        defer section_fixture_close(&f)
+        section_level_write(t,&f)
+        if _,error:=load(section_ref(&f),&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+        room:=section_entity(&f,1)
+        section_stream(&f.requests,room,.Active)
+        section_frame(&f)
+        job:=f.loads.items[0].job
+        if !testing.expect(t,job!=nil && load_step(job)) {return}
+        if replace {core.edit(&f.world.references,room).scene={}}
+        else {section_stream(&f.requests,room,.Unloaded)}
+        section_frame(&f)
+        reference,_:=core.get(&f.world.references,room)
+        testing.expect_value(t,reference.loaded,base.Asset_Id{})
+        testing.expect_value(t,section_ids(&f,id_in(1,10)),0)
+        testing.expect_value(t,len(f.loads.cancelled),0)
+        testing.expect(t,f.loads.items[0].job==nil)
+    }
+}
+
 // A section no longer wanted while its jobs still run, at any stage, leaves
 // its place in the frame without waiting for them; the section asked again
 // loads in another place meanwhile, and the load that was goes once its jobs
@@ -697,6 +722,17 @@ what_draws_a_far_form_of_its_own_stays_on_while_its_section_is_not_loaded :: pro
     w:=section_ref(&f)
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
     reference_entity:=section_entity(&f,1)
+
+    // The edited reference no longer names the ground this far load read.
+    job,err:=far_load_begin(&f.app,w,reference_entity)
+    if !testing.expect(t,err==.None && job!=nil) {return}
+    f.loads.far[0]={job,reference_entity}
+    core.edit(&f.world.references,reference_entity).scene={}
+    section_stream(&f.requests,reference_entity,.Unloaded)
+    section_frame(&f)
+    testing.expect_value(t,section_ids(&f,id_in(1,2)),0)
+    testing.expect(t,f.loads.far[0].job==nil)
+    core.edit(&f.world.references,reference_entity).scene=SECTION_FIELD
 
     section_stream(&f.requests,reference_entity,.Loaded)
     section_frame(&f)
