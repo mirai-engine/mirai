@@ -6,6 +6,7 @@ import "mirai:core"
 import "mirai:editor"
 import erender "mirai:engine/render"
 import "mirai:host"
+import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
 import sim "plugins:physics/runtime/sim"
 
@@ -96,12 +97,28 @@ Collision_Capture :: struct {provider:editor.Capture_Overlay_Provider}
 COLLISION_CAPTURE_DEFAULT :: Collision_Capture{provider={name="collision",draw=collision_capture_draw}}
 
 @(private)
+Collision_Sample :: struct {worlds:^core.Table(core.World_Transform),frame:core.Frame_Time}
+
+// The collider may be a child of a compound body or offset from its entity.
+@(private)
+collision_capture_place :: proc(user:rawptr,shape_data:u64,world:sim.Transform) -> sim.Transform {
+    sample:=cast(^Collision_Sample)user
+    entity,found:=core.get(sample.worlds,core.Entity(shape_data))
+    if !found {return world}
+    shown:=erender.drawn_transform(entity,sample.frame)
+    turn:=shown.rotation*conj(entity.rotation)
+    return {shown.position+mm.quat_rotate(turn,world.p-entity.position),turn*world.q}
+}
+
+@(private)
 collision_capture_draw :: proc(s:^editor.Session,w:core.World_Ref,lines:^erender.Debug_Lines) {
     state:=core.world_storage_of(w,phys.Physics_State)
     if state==nil || !state.ready {return}
     scratch,error:=make([]sim.Debug_Line,COLLISION_VIEW_LINES,context.temp_allocator)
     if error!=nil {return}
     out:=sim.Debug_Draw{lines=scratch}
+    sample:=Collision_Sample{core.world_table_of(w,core.World_Transform),editor.capture_frame(w)}
+    if sample.worlds!=nil && sample.frame.alpha<1 {out.place,out.user=collision_capture_place,&sample}
     sim.world_debug_draw(&state.world,&out,{.Shapes})
     for line in out.lines[:out.line_count] {erender.debug_line(lines,line.a,line.b,COLLISION_COLORS[line.kind])}
 }

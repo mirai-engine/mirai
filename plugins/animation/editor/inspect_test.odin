@@ -83,6 +83,25 @@ inspectors_read_every_definition_kind_and_the_parts_of_an_instance :: proc(t:^te
     text=api.json_compact(string(serial_bytes(a)))
     for needle in ([]string{`"name":"@hand_r","kind":"Bone"`,`"world":{"position":[10.7,1.45,0]`,`"entity":{"position":[0.7,1.45,0]`,`"name":"baton","kind":"Socket"`,`"entity":{"position":[0,1,0]`}) {testing.expectf(t,strings.contains(text,needle),"pose lacks %s in %s",needle,text)}
     testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")
+
+    // A capture between ticks interpolates both the rig and the bones in its local pose.
+    core.add(&f.world.worlds,f.rig,{previous=mm.TRANSFORM_IDENTITY,
+        transform={position={10,0,0},rotation=1,scale=1}})
+    core.settle(&f.info,&f.world,nil)
+    previous,current:=anim.playing_pose(&state,.Previous),anim.playing_pose(&state,.Local)
+    copy(previous,current)
+    previous[1].position.x=-2
+    current[1].position.x=2
+    f.world.playback.states[0].changed=f.world.playback.frame
+    for alpha in ([3]f32{0,0.25,1}) {
+        f.world.frame.alpha=alpha
+        vertices:[256]erender.Debug_Vertex
+        lines:=erender.debug_lines_make(vertices[:])
+        skeleton_capture_draw(&a.session,core.world_ref(&f.world,&f.info),&lines)
+        if !testing.expect(t,lines.count>=2) {return}
+        center:=(vertices[0].position+vertices[1].position)*0.5
+        testing.expect_value(t,center.x,14*alpha-2)
+    }
 }
 
 @(test)

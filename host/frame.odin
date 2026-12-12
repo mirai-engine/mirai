@@ -934,16 +934,8 @@ pending_assets :: proc(app:^App) -> int {
 // wait above 0: its frames stream the textures of what it sees and it goes on
 // past frames, up to that long, while one is pending, then frames more for
 // them to settle. debug: lines of the caller drawn over every frame, with a
-// size too. Tick captures and debug lines use the last completed tick through
-// the existing view. False: app_draw_problem says why. Between frames.
-app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil,at_tick:=false) -> (pixels:[]u8,width,height:int,ok:bool) {
-    f:^core.Frame_Time
-    alpha,shown:=f32(0),app.time
-    if world!=nil && (at_tick || len(debug)>0) {
-        f=core.world_storage_of(app_world_ref(app,world),core.Frame_Time)
-        if f!=nil {alpha,f.alpha=f.alpha,1}
-    }
-    defer if f!=nil {f.alpha,app.time=alpha,shown}
+// size too. False: app_draw_problem says why. Between frames.
+app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
     return app_offscreen_world(app,world,frames,size,editor,allocator,wait,debug,true)
 }
 
