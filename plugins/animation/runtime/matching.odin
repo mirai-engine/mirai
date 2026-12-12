@@ -170,14 +170,15 @@ Match_Span_Fault :: struct {kind:enum u8 {None,Unknown,Whole},span,clip:i32}
 // wall, the normal of what blocks it, out of that (zero: nothing), which neither its trajectory
 // nor the root of its pose go into; time_to_land, the seconds until a body in the air lands (0:
 // none known), which the landing marker of the .character plays toward. World axes, m/s. The rig faces
-// -Z of its transform.
-Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
+// -Z of its transform. reference is the velocity of the frame both velocities are relative to,
+// kept for the next goal even when the source of that frame is out of reach.
+Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
 
 // Tells the matching of a rig what its body does in this tick.
 match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
     if requests==nil {return}
     valid:=goal.rig!=core.NONE && goal.mode<=31
-    for v in ([4]mm.Vec3{goal.velocity,goal.desired,goal.facing,goal.wall}) {valid&&=finite(v.x) && finite(v.y) && finite(v.z)}
+    for v in ([5]mm.Vec3{goal.velocity,goal.desired,goal.facing,goal.wall,goal.reference}) {valid&&=finite(v.x) && finite(v.y) && finite(v.z)}
     for value in ([4]f32{goal.acceleration,goal.braking,goal.turn_rate,goal.time_to_land}) {valid&&=finite(value) && value>=0}
     if !valid {core.refuse(&requests.match_goals);return}
     core.offer(&requests.match_goals,goal)
@@ -189,7 +190,7 @@ match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
 // axes. landing_modes: bit m for each mode m whose clips play toward the landing marker, which
 // match_goal.time_to_land times.
 // travel: the direction its clip moves in, rig axes (unit; zero for one that stands or that an action plays).
-Animation_Match :: struct {clip:u64,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel:mm.Vec3,landing_modes:u32}
+Animation_Match :: struct {clip:u64,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel,reference:mm.Vec3,landing_modes:u32}
 // Whether a whole-body action covers the pose of a rig.
 @(private)
 match_covered :: proc "contextless" (state:^Playing) -> bool {return stack_slots(state)>0 && state.stack.layers[0].weight>0}
@@ -208,7 +209,7 @@ animation_match :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (valu
     state:=constraint_playing(playback,entity)
     if state==nil || !state.program.matched || !state.program.ready {return}
     m:=state.program.match
-    return {clip=m.clip,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,landing_modes=m.landing_modes},true
+    return {clip=m.clip,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,reference=m.reference,landing_modes=m.landing_modes},true
 }
 
 // What the clip of a rig plays for: matching; one toward its landing marker, at the rate that
@@ -234,6 +235,7 @@ Match_Playing :: struct {
     landing_modes:u32, // event_modes of its database
     recent:lib.Match_Recent, // rows it left
     trail:lib.Match_Trail,   // where the root of the pose went
+    reference:mm.Vec3,       // velocity of the frame of the last goal
     body:mm.Vec3,            // horizontal velocity of the body in the last tick
     lag,lag_velocity:mm.Vec3, // of the root of the pose from the body, world axes
     told:bool,               // body holds a velocity
@@ -436,6 +438,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     runtime:=&state.program;m:=&runtime.match;info:=content.set.match.info
     goal:Match_Goal;has_goal:=len(goals)>0
     if has_goal {goal=goals[len(goals)-1]}
+    m.reference=goal.reference
     mode:=goal.mode if has_goal else m.mode
     db,built,fault,span_fault,turned:=match_database(content,library,state,source,allocator)
     if db!=nil && turned!=nil && turned.count>0 {
