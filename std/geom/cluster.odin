@@ -2,6 +2,7 @@ package geom
 
 import "base:runtime"
 import "core:math"
+import "mirai:std/base"
 
 // Clusters of a triangle mesh and their bounds: a port of the meshlet
 // builder of meshoptimizer 1.3 (meshopt_buildMeshletsFlex in
@@ -126,12 +127,13 @@ meshlet_append :: proc "contextless" (meshlet:^Meshlet,a,b,c:u32,used:[]i16,mesh
 }
 
 @(private="file")
-neighbor_triangle :: proc "contextless" (meshlet:Meshlet,cone:Cone,meshlet_vertices:[]u32,indices:[]u32,adjacency:^Triangle_Adjacency,triangles:[]Cone,live_triangles:[]u32,used:[]i16,expected_radius,cone_weight:f32) -> u32 #no_bounds_check {
+neighbor_triangle :: proc "contextless" (frontier:[]u64,cone:Cone,meshlet_vertices:[]u32,indices:[]u32,adjacency:^Triangle_Adjacency,triangles:[]Cone,live_triangles:[]u32,used:[]i16,expected_radius,cone_weight:f32) -> u32 #no_bounds_check {
     best_triangle:=NONE
     best_priority:=5
     best_score:=max(f32)
-    for i in 0..<meshlet.vertex_count {
-        index:=meshlet_vertices[meshlet.vertex_offset+i]
+    it:=base.bits_iterator(frontier)
+    for i in base.bits_iterate(&it) {
+        index:=meshlet_vertices[i]
         neighbors:=adjacency.data[adjacency.offsets[index]:][:adjacency.counts[index]]
         for triangle in neighbors {
             a,b,c:=indices[triangle*3],indices[triangle*3+1],indices[triangle*3+2]
@@ -429,13 +431,15 @@ meshlets_build :: proc(meshlets:[]Meshlet,meshlet_vertices:[]u32,meshlet_triangl
     meshlet:Meshlet
     meshlet_offset:=0
     cone_acc:Cone
+    // Only vertices with neighbors left, in first-use order to preserve ties.
+    frontier:[MESHLET_MAX_VERTICES/64]u64
     for {
         cone:=meshlet_cone(cone_acc,meshlet.triangle_count)
         best_triangle:u32
         if meshlet_offset==0 && meshlet.triangle_count==0 {
             best_triangle=initial_seed
         } else {
-            best_triangle=neighbor_triangle(meshlet,cone,meshlet_vertices,indices,&adjacency,triangles,live_triangles,used,expected_radius,cone_weight)
+            best_triangle=neighbor_triangle(frontier[:],cone,meshlet_vertices[meshlet.vertex_offset:],indices,&adjacency,triangles,live_triangles,used,expected_radius,cone_weight)
         }
         split:=false
         // Without an adjacent triangle, the nearest one wherever it is.
@@ -461,6 +465,7 @@ meshlets_build :: proc(meshlets:[]Meshlet,meshlet_vertices:[]u32,meshlet_triangl
         if meshlet_append(&meshlet,a,b,c,used,meshlets,meshlet_vertices,meshlet_triangles,meshlet_offset,max_vertices,max_triangles,split) {
             meshlet_offset+=1
             cone_acc={}
+            frontier={}
         }
         // The triangle leaves the lists of its vertices, which updates their live counts.
         for k in 0..<3 {
@@ -470,6 +475,7 @@ meshlets_build :: proc(meshlets:[]Meshlet,meshlet_vertices:[]u32,meshlet_triangl
                 if tri==best_triangle {
                     tri=neighbors[len(neighbors)-1]
                     adjacency.counts[index]-=1
+                    base.bits_assign(frontier[:],int(used[index]),adjacency.counts[index]!=0)
                     break
                 }
             }
