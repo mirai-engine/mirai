@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:testing"
 import "core:time"
 import "mirai:asset"
-import "mirai:core"
 import render "mirai:render"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
@@ -12,13 +11,17 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 
 @(private="file")
-Capture_Seen :: struct {scene:[4]f32,player:[4]i32,ran:bool}
+Capture_Seen :: struct {
+    using clock:Clock_Test_World,
+    scene:[4]f32,player:[4]i32,ran:bool,
+    sample:f32,
+}
 
 @(private="file")
 capture_seen_ui :: proc(world,shared,editor,app:rawptr) {
     seen:=cast(^Capture_Seen)world
     a:=cast(^App)app
-    seen^={app_scene_points(a),app_player_rect(a,0,1),true}
+    seen.scene,seen.player,seen.ran=app_scene_points(a),app_player_rect(a,0,1),true
 }
 
 // A world drawn off the window has the whole image for its UI and its
@@ -33,13 +36,20 @@ a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
         return
     }
     defer app_destroy(app)
-    info:core.World_Info
+    seen:Capture_Seen
+    if !test_world_init(t,&seen.clock) {return}
+    defer test_world_destroy(&seen.clock)
+    info:=test_world_info(&seen.clock)
     info.loops[.Game][.Ui]=capture_seen_ui
-    app.info=&info
+    info.loops[.Game][.Render]=proc(data,_,_,_:rawptr) {
+        w:=cast(^Capture_Seen)data
+        w.sample=w.frame_time.alpha
+    }
+    app.info=info
     defer app.info=nil
     rail:=[4]i32{8,0,app.drawable.x-8,app.drawable.y}
     app.scene,app.scene_shift=rail,{0.1,0}
-    seen:Capture_Seen
+    seen.frame_time.alpha=0.25
     pixels,width,height,ok:=app_capture_world(app,&seen,1)
     defer delete(pixels,app.allocator)
     if !testing.expect(t,ok && seen.ran,app_draw_problem(app)) {return}
@@ -47,6 +57,16 @@ a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
     testing.expect_value(t,seen.scene,[4]f32{})
     testing.expect_value(t,seen.player,[4]i32{0,0,app.drawable.x,app.drawable.y})
     testing.expect(t,app.scene==rail && app.scene_shift==[2]f32{0.1,0},"the window keeps the part of its view")
+    testing.expect_value(t,seen.sample,f32(0.25))
+    lines:[1]render.Debug_Lines
+    for overlay in ([2]bool{false,true}) {
+        debug:=lines[:1] if overlay else nil
+        shot,_,_,drawn:=app_capture_world(app,&seen,2,debug=debug,at_tick=!overlay)
+        delete(shot,app.allocator)
+        testing.expect(t,drawn,app_draw_problem(app))
+        testing.expect_value(t,seen.sample,f32(1))
+        testing.expect_value(t,seen.frame_time.alpha,f32(0.25))
+    }
 
     vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
     indices:=[3]u32{0,2,1}

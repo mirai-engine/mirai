@@ -258,7 +258,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
         api_capture_debug_draw(s,run_ref(s,r),&strip.debug,strip.follow,strip.trail[:],&strip.lines)
         debug=([^]gpu.Debug_Lines)(&strip.lines)[:1]
     }
-    pixels,width,height,drawn:=api_play_pixels(s,r,strip.frames,strip.window,debug=debug)
+    pixels,width,height,drawn:=api_play_pixels(s,r,strip.frames,strip.window,debug=debug,at_tick=true)
     if !drawn {return fmt.tprintf("The game could not be drawn: %s",host.app_draw_problem(s.app))}
     defer delete(pixels,s.app.allocator)
     w:=run_ref(s,r)

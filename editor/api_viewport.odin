@@ -421,7 +421,7 @@ api_pixels_scale :: proc(pixels:[]u8,width,height:int,size:[2]i32,allocator:runt
 // through its camera, with the interfaces of the game and nothing of the editor; with window, the
 // Play of the user as the next frames of the window. wait: as app_capture_world, off the screen.
 @(private)
-api_play_pixels :: proc(s:^Session,r:^Run,frames:int,window:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,drawn:bool) {
+api_play_pixels :: proc(s:^Session,r:^Run,frames:int,window:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil,at_tick:=false) -> (pixels:[]u8,width,height:int,drawn:bool) {
     if r.owner==0 && window {
         before:=s.app.stats.frames_drawn
         api_frames(s,frames,0)
@@ -430,7 +430,7 @@ api_play_pixels :: proc(s:^Session,r:^Run,frames:int,window:=false,wait:=time.Du
     }
     input:=s.app.ui_input
     s.app.ui_input=run_ui_input(r,input)
-    pixels,width,height,drawn=host.app_capture_world(s.app,r.world,frames,allocator=s.app.allocator,wait=wait,debug=debug)
+    pixels,width,height,drawn=host.app_capture_world(s.app,r.world,frames,allocator=s.app.allocator,wait=wait,debug=debug,at_tick=at_tick)
     s.app.ui_input=input
     s.view_cut=true
     return

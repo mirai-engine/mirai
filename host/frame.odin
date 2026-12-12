@@ -369,7 +369,9 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         f.seen=min(f.seen+1,core.TICK_HISTORY)
         for &typical,i in f.typical {typical=clamp(typical,f.ran[i]-1,f.ran[i])}
     }
+    stepped:=replay!=nil?replay.stepped:step
     if record!=nil {
+        record.stepped=stepped
         record.dt,record.accumulator,record.lag,record.ticks=lasted,f.accumulator,f.lag,due
         if input!=nil {record.input=input^}
     }
@@ -381,7 +383,9 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         core.time_advance(t)
         app.stats.ticks+=1
     }
-    f.alpha=f32(clamp((f.accumulator-f.lag)/tick,0,1))
+    // A manual step shows the tick it just ran. UI redraws between steps keep that sample.
+    if stepped {f.alpha=1}
+    else if phases!={.Ui} {f.alpha=f32(clamp((f.accumulator-f.lag)/tick,0,1))}
     for phase in ([4]core.Phase{.Frame,.Late,.Ui,.Render}) {run_phase(app,loop,phase,phases,world,nil)}
     if app.info.events_age!=nil {app.info.events_age(world,due>0)}
 }
@@ -930,8 +934,16 @@ pending_assets :: proc(app:^App) -> int {
 // wait above 0: its frames stream the textures of what it sees and it goes on
 // past frames, up to that long, while one is pending, then frames more for
 // them to settle. debug: lines of the caller drawn over every frame, with a
-// size too. False: app_draw_problem says why. Between frames.
-app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
+// size too. Tick captures and debug lines use the last completed tick through
+// the existing view. False: app_draw_problem says why. Between frames.
+app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil,at_tick:=false) -> (pixels:[]u8,width,height:int,ok:bool) {
+    f:^core.Frame_Time
+    alpha,shown:=f32(0),app.time
+    if world!=nil && (at_tick || len(debug)>0) {
+        f=core.world_storage_of(app_world_ref(app,world),core.Frame_Time)
+        if f!=nil {alpha,f.alpha=f.alpha,1}
+    }
+    defer if f!=nil {f.alpha,app.time=alpha,shown}
     return app_offscreen_world(app,world,frames,size,editor,allocator,wait,debug,true)
 }
 
