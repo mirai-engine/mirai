@@ -62,6 +62,8 @@ its parts; measure, wrap, ellipsis, caret hits and glyphs all take it.
   (`Begin_Layer`/`End_Layer` index `Frame.layers`).
 - Screen containers emit scissor rects; `clip_push`/`clip_pop` clips triangle geometry directly
   (always used in world panels).
+- `draw_polyline` joins the core and faded edges at each distinct point, with a miter limit of
+  two radii. Optional `segment_colors[i]` overrides the stroke from point i to the next point.
 - `draw_*` (`draw.odin`) emits analytic SDF `Shape` quads (rounded rect, ellipse, ring, border,
   shadow), `draw_text_decorated` (shadow/outline/italic/bold/underline/strike), `color2` text
   gradients, and `draw_program` (renderer UI shaders + optional masked image). Overflow drops whole
@@ -84,10 +86,12 @@ overflow). Floats escape parent composition.
 
 ## Font
 
-FreeType R8 atlas per `(font, em_size * density)` (1:1 device pixels; `on_demand` fonts request
-missing faces/glyphs via `font_ask` and grow only in `font_update` between frames; `font.revision`
-signals re-upload). Defaults: embedded Inter 4.1 + italics + JetBrains Mono (`FONT_DEFAULTS`,
-`FONT_FACES_EDITOR`; missing glyphs fall back to `FONT_REGULAR`, then `?`). Uses light auto-hinter,
+FreeType R8 atlas per `(font, em_size * density)` (1:1 device pixels). On demand, `font_face_ask`
+rounds to half a layout unit and `font_faces_add` installs requested faces between frames.
+`font_ask` requests missing glyphs, `font_update` grows the atlas only between frames and
+`font.revision` signals re-upload. Embedded Inter 4.1, its italics and JetBrains Mono are the
+defaults (`FONT_DEFAULTS`, `FONT_FACES_EDITOR`). Missing glyphs fall back to `FONT_REGULAR`, then
+`?`. Uses light auto-hinter,
 subpixel horizontal phases for small sizes, GPOS kerning (`font_kerning.odin`, no ligatures),
 linear-contrast alpha compensation (`ui.frag`), CSS line-box leading (`TEXT_LINE`, `text_leading`),
 and unified `layout_walk` word breaking (`text_edit_lines` for carets).

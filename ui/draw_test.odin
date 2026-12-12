@@ -404,3 +404,48 @@ a_box_or_a_bar_with_a_program_fills_through_it :: proc(t:^testing.T) {
     stroke:=frame.shapes[quad_data(frame.vertices[6].quad)]
     testing.expect(t,stroke.fill=={} && stroke.stroke==[4]f32{1,1,1,1})
 }
+
+@(test)
+polyline_segments_share_bounded_joins_and_skip_repeated_points :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+    defer context_destroy(&ctx)
+    Case :: struct {points:[][2]f32,closed:bool,segments:int}
+    cases:=[]Case{
+        {{{10,20},{50,20},{50,35}},false,2},
+        {{{10,20},{50,20},{10,20.01}},false,2},
+        {{{10,20},{50,20},{10,20}},false,2},
+        {{{10,20},{50,20},{90,20}},false,2},
+        {{{10,20},{10,20},{50,20},{50,20},{50,35},{50,35}},false,2},
+        {{{10,20},{50,20},{50,35},{10,20}},true,3},
+        {{{10,20},{10,20},{10,20}},false,0},
+    }
+    for c in cases {
+        frame_begin(&ctx,test_input())
+        draw_polyline(&ctx,c.points,2,{255,255,255,255},c.closed,{{255,0,0,255}})
+        frame:=frame_end(&ctx)
+        v:=frame.vertices
+        if !testing.expect_value(t,len(v),18*c.segments) {continue}
+        testing.expect_value(t,len(frame.commands),int(c.segments>0))
+        if c.segments==0 || len(frame.commands)==0 {continue}
+        testing.expect_value(t,frame.commands[0].count,u32(len(v)))
+        testing.expect_value(t,v[18].color,[4]f32{1,1,1,1})
+        if c.points[0]!=c.points[1] {testing.expect_value(t,v[0].color,[4]f32{1,0,0,1})}
+        for vertex in v {
+            p:=vertex.position.xy
+            testing.expect(t,p.x>=7 && p.x<=93 && p.y>=17 && p.y<=38)
+        }
+        // Both sides of the core and both outer edges meet at the same points.
+        for i in 0..<c.segments-1+int(c.closed) {
+            if c.points[0]==c.points[2] {continue} // a reversal has two butt caps
+            a,b:=i*18,(i+1)%c.segments*18
+            for pair in ([4][2]int{{1,0},{2,5},{7,6},{14,17}}) {
+                testing.expect_value(t,v[a+pair.x].position,v[b+pair.y].position)
+            }
+        }
+        if !c.closed {
+            testing.expect_value(t,v[0].position.xy,[2]f32{10,20.5})
+            testing.expect(t,abs(v[7].position.x-50)<=3,"A miter extends at most two radii")
+        }
+    }
+}
