@@ -81,7 +81,7 @@ Collider :: struct {
 // The heights a Heightfield collider takes where its entity shows no mesh of
 // them: a generated mesh that is only heights (host.assets_heightfield_generate),
 // named at run time by whoever owns the ground, as the terrain does for what
-// collides apart from what it draws. Whoever writes it touches the Collider.
+// collides apart from what it draws. Writing it alone makes the shape again.
 @(component,derived,description="The heights a Heightfield collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
 Collider_Field :: struct {
     mesh:base.Asset_Id `mirai:"transient,readonly"`,

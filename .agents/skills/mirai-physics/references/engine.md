@@ -57,7 +57,10 @@ follow their entity's transform.
   `collider_character()` with `Character`, and `collider_auto()` on placed meshes only when the
   mesh stores source colliders (`host.assets_mesh_collides`).
 - `kind`: primitives, `Hull` (supports multi-piece `host.assets_collision_hulls`), `Mesh`,
-  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders),
+  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders; its
+  heights come from the mesh its entity draws or, when it draws none, from the asset
+  `Collider_Field{mesh}` names, so ground collides apart from what shows; a changed
+  `Collider_Field` alone makes the shape again),
   `External` (plugin-supplied shape, e.g. `shapes`), and `Auto` (authored mesh/hulls if stored, else
   triangles when static or cached convex decomposition `asset.mesh_collision_pieces` when moving;
   unreadable -> `physics.collider_mesh_unreadable`).
