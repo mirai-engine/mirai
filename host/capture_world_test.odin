@@ -59,14 +59,11 @@ a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
     testing.expect(t,app.scene==rail && app.scene_shift==[2]f32{0.1,0},"the window keeps the part of its view")
     testing.expect_value(t,seen.sample,f32(0.25))
     lines:[1]render.Debug_Lines
-    for overlay in ([2]bool{false,true}) {
-        debug:=lines[:1] if overlay else nil
-        shot,_,_,drawn:=app_capture_world(app,&seen,2,debug=debug,at_tick=!overlay)
-        delete(shot,app.allocator)
-        testing.expect(t,drawn,app_draw_problem(app))
-        testing.expect_value(t,seen.sample,f32(1))
-        testing.expect_value(t,seen.frame_time.alpha,f32(0.25))
-    }
+    shot,_,_,drawn:=app_capture_world(app,&seen,2,debug=lines[:])
+    delete(shot,app.allocator)
+    testing.expect(t,drawn,app_draw_problem(app))
+    testing.expect_value(t,seen.sample,f32(0.25))
+    testing.expect_value(t,seen.frame_time.alpha,f32(0.25))
 
     vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
     indices:=[3]u32{0,2,1}

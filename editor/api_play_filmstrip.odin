@@ -9,6 +9,7 @@ import img "mirai:cook/image"
 import "mirai:core"
 import "mirai:editor/api"
 import input "mirai:engine/input"
+import erender "mirai:engine/render"
 import "mirai:host"
 import gpu "mirai:render"
 import mm "mirai:std/math"
@@ -247,7 +248,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
     if strip.debug.trajectory && ran>=len(strip.trail) && len(strip.trail)<cap(strip.trail) {
         if r:=run_player(s,strip.run.owner,strip.run.player);r!=nil {
             w:=run_ref(s,r)
-            if body:=api_filmstrip_traced(w,strip.follow);body!=core.NONE {append(&strip.trail,api_entity_middle(w,body))}
+            if body:=api_filmstrip_traced(w,strip.follow);body!=core.NONE {append(&strip.trail,api_entity_middle(w,body,capture_frame(w)))}
         }
     }
     if strip.taken>=strip.count || strip.ticks!=nil && ran!=strip.ticks[strip.taken] {return ""}
@@ -258,7 +259,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
         api_capture_debug_draw(s,run_ref(s,r),&strip.debug,strip.follow,strip.trail[:],&strip.lines)
         debug=([^]gpu.Debug_Lines)(&strip.lines)[:1]
     }
-    pixels,width,height,drawn:=api_play_pixels(s,r,strip.frames,strip.window,debug=debug,at_tick=true)
+    pixels,width,height,drawn:=api_play_pixels(s,r,strip.frames,strip.window,debug=debug)
     if !drawn {return fmt.tprintf("The game could not be drawn: %s",host.app_draw_problem(s.app))}
     defer delete(pixels,s.app.allocator)
     w:=run_ref(s,r)
@@ -275,7 +276,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
     case strip.follow!=core.NONE:
         center:=view.xy+view.zw*0.5
         if seen:=core.world_storage_of(w,core.View);seen!=nil && core.alive(core.world_entities(w),strip.follow) {
-            if at,shown:=api_view_project(seen^,view,api_entity_middle(w,strip.follow));shown {
+            if at,shown:=api_view_project(seen^,view,api_entity_middle(w,strip.follow,capture_frame(w)));shown {
                 center,cell.at,cell.seen=at,at/density,true
             }
         }
@@ -325,18 +326,19 @@ api_view_project :: proc(view:core.View,rect:[4]f32,point:[3]f32) -> (at:[2]f32,
 // Where an entity is seen to be, not its origin at the feet of a character:
 // the center of mass of a body, or the middle of what hangs from it. The box
 // of a skinned mesh is that of its bind pose.
-api_entity_middle :: proc(w:core.World_Ref,e:core.Entity) -> [3]f32 {
-    placed:=entity_world(w,e)
+api_entity_middle :: proc(w:core.World_Ref,e:core.Entity,frame:=core.FRAME_TIME_DEFAULT) -> [3]f32 {
+    worlds:=core.world_table_of(w,core.World_Transform)
+    placed:=capture_transform(worlds,e,frame,entity_world(w,e))
     if motions:=core.world_table_of(w,core.Motion);motions!=nil {
         if motion,moves:=core.get(motions,e);moves {return placed.position+mm.quat_rotate(placed.rotation,motion.center)}
     }
     low,high:=placed.position,placed.position
-    transforms,worlds:=core.world_table_of(w,core.Transform),core.world_table_of(w,core.World_Transform)
+    transforms:=core.world_table_of(w,core.Transform)
     if transforms==nil {return placed.position}
     for other in transforms.entities {
         if other==e || !entity_under(w,other,e) {continue}
         at:=entity_world(w,other).position
-        if row:=worlds!=nil?core.row_of(worlds,other):-1;row>=0 {at=worlds.values[row].transform.position}
+        if row:=worlds!=nil?core.row_of(worlds,other):-1;row>=0 {at=erender.drawn_transform(worlds.values[row],frame).position}
         low,high=linalg.min(low,at),linalg.max(high,at)
     }
     return (low+high)*0.5

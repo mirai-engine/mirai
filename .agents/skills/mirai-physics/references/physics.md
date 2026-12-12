@@ -296,7 +296,9 @@ deterministic order.
 `world_debug_draw(&w, &out, flags, region, layers)` writes `Debug_Draw{lines, points}`
 (`Shapes`/`Bounds`/`Contacts`/`Joints`/`Centers`/`Fluids`, zero-alloc, renderer-independent;
 `Debug_Line` with `Debug_Kind`, `Debug_Point`, `lines_dropped`/`points_dropped`). `region` at
-zero draws whole world; rounded shapes draw unrounded. `shape_debug_draw` draws one shape
+zero draws whole world; rounded shapes draw unrounded. `Debug_Draw.place` can place the shapes
+by their user data for a capture between ticks. Contacts and bounds stay in simulation space.
+`shape_debug_draw` draws one shape
 (`false` on stale handle).
 
 ## Known limits
