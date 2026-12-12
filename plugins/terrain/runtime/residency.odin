@@ -52,23 +52,25 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
     grounds_moved:=scene.sources_moved(resident.lod_simulation[:resident.lod_simulation_count],simulated)
     pending:=false
     if once_more {for &source in resident.sources {if len(source.pending)>0 {pending=true;break}}}
+    looked:=false
     still:=views.count==resident.lod_view_count
     for view,v in views.items[:views.count] {
+        looked||=view.size.x>0 && view.size.y>0
         offset:=view.position-resident.lod_views[v]
         still&&=linalg.dot(offset,offset)<LOD_MOVE*LOD_MOVE
     }
     distances:=[2]f32{settings.collision_distance,settings.resident_distance}
     // Where the brush is chooses pieces; what its stroke changed does not.
     brush:=Terrain_Focus{source=focus.source,center=focus.center,radius=focus.radius}
-    if !pending && !moved && !grounds_moved && stamp==resident.lod_stamp && distances==resident.lod_distances && brush==resident.focus && still {return}
+    if !pending && !moved && !grounds_moved && stamp==resident.lod_stamp && distances==resident.lod_distances && brush==resident.focus && still && looked==resident.looked {return}
     if data.phase!=nil {data.phase.chosen+=1}
     resident.lod_simulation_count=copy(resident.lod_simulation[:],simulated)
     for view,v in views.items[:views.count] {resident.lod_views[v]=view.position}
     resident.lod_view_count,resident.lod_stamp,resident.lod_distances,resident.focus=views.count,stamp,distances,brush
     resident.cut=true
     stream:=settings.resident_distance>0
-    looked:=false
-    for view in views.items[:views.count] {looked||=view.size.x>0 && view.size.y>0}
+    entering:=looked && !resident.looked
+    resident.looked=looked
     resident.lod_pass+=1
     pass:=resident.lod_pass
     clear(&resident.splits)
@@ -146,9 +148,10 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             parent:=quad_parent(q,int(i))
             node:=&owner.nodes[i]
             node.cut=!node.open && (parent<0 || owner.nodes[parent].open)
+            node.preview=false
         }
     }
-    resident_colliders(resident,data,terrains,c,settings,physics,looked)
+    resident_colliders(resident,data,terrains,c,settings,physics)
     // How each terrain builds what it wants: which chunks are deep, then each piece.
     for &owner,o in resident.owners {
         place:=&resident.places[o]
@@ -158,13 +161,26 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
+        opening:=s.kind==.Heightfield && looked && !owner.far
+        if opening {opening_cut(&owner,place,views.count,resident.bodies[:],entering)}
         for i in owner.visit {
             node:=&owner.nodes[i]
             chunk:=&source.chunks[i]
             // A streamed terrain keeps its open nodes and its roots too: they stand in
             // for what they cover while it comes (owner_cut), and show when all else goes.
             root:=int(i)>=q.first[q.depth]
-            standing:=root_stands_in(&owner,s,int(i),looked)
+            // The visit is bottom up. The parent still holds the decision to split.
+            if opening && int(i)>=chunks && (!node.covered || node.covering) {
+                parent:=quad_parent(q,int(i))
+                node.preview=!node.preview && (node.visible || parent<0 || owner.nodes[parent].preview)
+            } else {
+                node.preview=false
+                chunk.wanted.tiles=0
+            }
+            standing:=node.open && node.preview
+            chunk.wanted.preview=standing
+            // Play can adopt an editor cut that still shows an earlier stroke.
+            node.preview&&=entering || !node.covered
             chunk.resident=node.cut || standing || stream && (node.open || root)
             // A Heightfield collides apart from what it shows (collision.odin): its pieces are built without it.
             chunk.wanted.collision=s.kind!=.Heightfield && (node.cut || standing || node.visible) && node.collide
@@ -239,6 +255,54 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             if chunk.wanted!=chunk.built || !chunk.shown || chunk.revision!=data_version(entry,i) {source_pending(source,i)}
         }
     }
+}
+
+// While leaves are coming, descend towards the ground around each view
+// and simulation source. Siblings cover the rest until their children show.
+@(private)
+opening_cut :: proc(owner:^Resident_Owner,place:^Lod_Place,count:int,bodies:[][3]f32,entering:bool) {
+    q:=place.q
+    root:=q.first[q.depth]
+    for p in place.views[:count] {support_tiles(owner,place,p)}
+    for p in place.ground.points[:place.ground.count] {support_tiles(owner,place,p)}
+    // At entry a body can already stand on ground before the camera arrives.
+    if entering || !owner.nodes[root].covered {
+        for p in bodies {support_tiles(owner,place,(place.inverse*[4]f32{p.x,p.y,p.z,1}).xyz)}
+    }
+    for at in owner.visit {
+        i:=int(at)
+        if i<q.first[1] {continue}
+        node,chunk:=&owner.nodes[i],&place.chunks[i]
+        // Keep a tile until the leaves show. Crossing back cannot undo its work.
+        if !node.open || node.covered && !node.covering {chunk.wanted.tiles=0}
+        if i<root && (node.preview || chunk.wanted.tiles!=0) {owner.nodes[quad_parent(q,i)].preview=true}
+    }
+}
+
+// Project the support onto the grid once per point. Two coarse cells on
+// every side include the triangles across a tile, piece or chunk corner.
+@(private)
+support_tiles :: proc(owner:^Resident_Owner,place:^Lod_Place,p:[3]f32) {
+    q,s:=place.q,place.s
+    c:=(p.xz-source_origin(s).xz)/s.cell
+    radius :: 2*COARSE
+    nx,nz:=int(s.samples.x)-1,int(s.samples.z)-1
+    if !(c.x>=-radius && c.y>=-radius && c.x<f32(nx+radius) && c.y<f32(nz+radius)) {return}
+    a:=[2]int{max(int(c.x)-radius,0),max(int(c.y)-radius,0)}
+    b:=[2]int{min(int(c.x)+radius,nx-1),min(int(c.y)+radius,nz-1)}
+    span:=2*int(s.chunk_cells)
+    for z in a.y/span..=b.y/span {for x in a.x/span..=b.x/span {
+        i:=quad_index(q,1,{x,z})
+        if i<0 || !owner.nodes[i].open {continue}
+        low,high:=node_box(s,q,s.coarse.ranges,i)
+        if !(scene.box_distance(low,high,p)<=max(f32(radius),f32(s.chunk_cells))*s.cell) {continue}
+        first,last:=a-[2]int{x,z}*span,b-[2]int{x,z}*span
+        for tz in max(first.y,0)/PAGE..=min(last.y,span-1)/PAGE {
+            for tx in max(first.x,0)/PAGE..=min(last.x,span-1)/PAGE {
+                place.chunks[i].wanted.tiles|=tile_bit(tx,tz)
+            }
+        }
+    }}
 }
 
 // Whether node i of an owner holds a state that the next evaluation is to
@@ -401,7 +465,7 @@ owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
 // colliders of everything else, every chunk before any node, and of those,
 // with Terrain_Settings.collision_distance, the ones within it.
 @(private)
-resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),c:^Chunk_Tables,settings:Terrain_Settings,physics:phys.Physics_Settings,looked:bool) {
+resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrains:^core.Table(Terrain,$A),c:^Chunk_Tables,settings:Terrain_Settings,physics:phys.Physics_Settings) {
     defer {for &owner in resident.owners {
         // A piece it shows whose collider comes or goes shows again.
         for i in owner.visit {if node:=&owner.nodes[i];node.visible && node.collide!=node.can {append(&owner.changed,i)}}}
@@ -423,7 +487,7 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
             if !known || entry==nil || !marker.solid || owner.far {continue}
             field:=entry.source.kind==.Heightfield
             // What a Heightfield collides with follows what it wants, never what stands in for it.
-            if !node.cut && (field || !standing && !root_stands_in(&owner,&entry.source,i,looked)) {continue}
+            if !node.cut && (field || !standing) {continue}
             // A piece built empty takes no slot.
             if !field && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
             if settings.collision_distance>0 && node.distance>settings.collision_distance {continue}
@@ -451,8 +515,8 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
 // first frame need: the pieces with a collider within GROUND_REACH of a
 // simulation source (the bodies the seats drive, the marks) or of a body that
 // moves or a character, where no piece shown above them collides meanwhile
-// (piece_stands_over), and where a Heightfield shows
-// nothing, its roots, which the coarse grid of its file builds; the rest
+// (piece_stands_over), and where a Heightfield shows nothing, the first
+// cut around the viewers and the ground they stand on (opening_cut). The rest
 // arrives from jobs over the frames. A Volume, without a coarse grid, builds
 // the pieces it wants where it shows nothing near a viewer. It lets go of
 // what it neither wants nor shows. It looks at the nodes the last evaluation
@@ -469,7 +533,6 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         stream:=resident.lod_distances[1]>0
         owner_cut(&owner,source,stream)
         chunks:=owner.quad.first[1]
-        roots:=owner.quad.first[owner.quad.depth]
         field:=entry.source.kind==.Heightfield
         bodies:=Bodies_Near{}
         if len(resident.bodies)>0 && !field {bodies=bodies_near(&entry.source,worlds,owner.entity)}
@@ -483,10 +546,12 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             // Where a coarser piece still shows with its collider, or empty, the ground is there meanwhile: what replaces it comes from jobs.
             held:=needed && piece_stands_over(&owner,source,i)
             switch {
+            case field:
+                stale:=chunk.wanted.tiles!=0 && (chunk.built.tiles!=chunk.wanted.tiles || chunk.revision!=data_version(entry,i))
+                chunk.urgent=node.preview && chunk.resident && (!chunk.shown || stale)
             case chunk.shown:
             case held:
             case needed: chunk.urgent=true
-            case field: chunk.urgent=i>=roots && chunk.resident && !node.covered
             case node.cut && !node.covered && (!stream || node.reach<=URGENT_REACH): chunk.urgent=true
             }
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
@@ -514,16 +579,6 @@ piece_stands_over :: proc "contextless" (owner:^Resident_Owner,source:^Resident_
         return above.shown && (above.mesh=={} || above.built.collision && owner.nodes[up].collide)
     }
     return false
-}
-
-// Whether node i is a root of a Heightfield that stands in, from the coarse
-// grid of its file, for what it covers while that is built: where a view
-// looks and nothing covers its region. It collides meanwhile, so a body never
-// lacks ground.
-@(private)
-root_stands_in :: proc "contextless" (owner:^Resident_Owner,s:^Source,i:int,looked:bool) -> bool {
-    q:=&owner.quad
-    return looked && s.kind==.Heightfield && i>=q.first[q.depth] && i<quad_total(q) && !owner.nodes[i].cut && !owner.nodes[i].covered
 }
 
 // Marks urgent what has to be built for the region of node i to show: the
@@ -614,6 +669,7 @@ Lod_Place :: struct {
     grounds:[]Ground_Piece,
     solid:bool, // its chunks take colliders
     views:[LOD_VIEWS][3]f32,
+    inverse:mm.Mat4,
     scale:f32,
     near:scene.Sources_Near,
     ground:scene.Sources_Near, // the simulation sources, a chunk width their reach
@@ -635,7 +691,7 @@ lod_places :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Ta
         if world,known:=core.get(worlds,owner.entity);known {placed=mm.transform_matrix(world.transform)}
         inverse:=linalg.inverse(placed)
         marker,known:=core.get(terrains,owner.entity)
-        place:=Lod_Place{s=&entry.source,q=&source.quad,chunks=source.chunks,grounds=source.grounds,solid=known && marker.solid && !owner.far}
+        place:=Lod_Place{inverse=inverse,s=&entry.source,q=&source.quad,chunks=source.chunks,grounds=source.grounds,solid=known && marker.solid && !owner.far}
         place.scale=max(linalg.length(placed[0].xyz),linalg.length(placed[1].xyz),linalg.length(placed[2].xyz))
         for view,v in views.items[:views.count] {
             place.views[v]=(inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz
@@ -701,6 +757,9 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         case: node.covering=node.visible
         }
         if node.visible!=was {append(&owner.changed,u32(i))}
+        if !stream && node.open && node.can && source.chunks[i].wanted.preview {
+            source.chunks[i].resident=false
+        }
     }
     for at in visit {
         i:=int(at)

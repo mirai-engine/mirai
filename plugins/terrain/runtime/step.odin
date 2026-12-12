@@ -189,7 +189,7 @@ chunk_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     // The maps of a piece hold every sample at any level: one built again
     // only for its level keeps those it shows.
     shape:=piece_shape(s,&slot.mesh.maps)
-    shared:=ok && mesh!={} && chunk.shown && chunk.mesh!={} && chunk.revision==slot.version && chunk.built.join==slot.key.join && chunk.shape==shape
+    shared:=ok && mesh!={} && chunk.shown && chunk.mesh!={} && chunk.revision==slot.version && chunk.built.join==slot.key.join && chunk.built.tiles==slot.key.tiles && chunk.shape==shape
     if shared {
         maps=chunk.maps
     } else if ok && mesh!={} {
@@ -208,7 +208,7 @@ chunk_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
         data.phase.vertices+=u64(len(slot.mesh.geometry.positions))
         data.phase.indices+=u64(len(slot.mesh.geometry.indices))
     }
-    chunk.next={mesh,maps,shape,slot.version,slot.key,true,shared,piece_levels(s,&source.quad,index) && !slot.patient}
+    chunk.next={mesh,maps,shape,slot.version,slot.key,true,shared,!slot.key.preview && piece_levels(s,&source.quad,index) && !slot.patient}
     if !chunk.listed {chunk.listed=true;append(&source.staged,u32(index))}
     return true
 }
@@ -560,10 +560,10 @@ pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
     return read,false
 }
 
-// Whether the samples a node of a Heightfield reads along the segments of
-// its border below COARSE_LEVEL are in memory, as pages_ready.
+// A Heightfield node reads source samples inside the detailed tiles and on
+// the segments of its border below COARSE_LEVEL, including the normals.
 @(private)
-node_border_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,index:int,border:^Piece_Border,urgent:bool,phase:core.Phase,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
+node_pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,index:int,border:^Piece_Border,tiles:u64,urgent:bool,phase:core.Phase,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
     s:=&entry.source
     if !source_paged(s) {return true}
     low,high:=quad_region(s,&entry.quad,index)
@@ -571,6 +571,16 @@ node_border_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^D
     // What a segment and its ends read around them: their normals and the slope of the rules of layers.
     halo:=max(1<<COARSE_LEVEL,LAYER_RULE_SAMPLES)+1
     ready:=true
+    if tiles!=0 {
+        for z in 0..<TILE_COLUMNS {for x in 0..<TILE_COLUMNS {
+            if tiles&tile_bit(x,z)==0 {continue}
+            first:=low+[2]int{x,z}*PAGE
+            last:=first+PAGE
+            from:=[3]int{max(first.x-halo,0),0,max(first.y-halo,0)}
+            to:=[3]int{min(min(last.x,high.x)+halo,int(s.samples.x)-1),0,min(min(last.y,high.y)+halo,int(s.samples.z)-1)}
+            if read,_:=pages_ready(data,resident,entry,from,to,urgent,phase,problems,terrains);!read {ready=false}
+        }}
+    }
     for side in 0..<4 {for level,k in border.sides[side] {
         if level>=COARSE_LEVEL && border.corners[side][k]>=COARSE_LEVEL && border.corners[side][k+1]>=COARSE_LEVEL {continue}
         from,to:[2]int
@@ -598,15 +608,18 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
     chunks:=q.first[1]
     write:=0
     stamp:=pages_stamp(data,entry)
-    // The chunks before the nodes above them, each the nearest first (piece_near).
-    Order :: struct {source:^Resident_Source,stream:bool}
-    order:=Order{source,stream}
+    // The first cut precedes background work, then the chunks before nodes.
+    Order :: struct {source:^Resident_Source,stream,field:bool}
+    order:=Order{source,stream,s.kind==.Heightfield}
     context.user_ptr=&order
     slice.sort_by(source.pending[:],proc(a,b:u32) -> bool {
         order:=(^Order)(context.user_ptr)
         chunks:=u32(order.source.quad.first[1])
+        x,y:=&order.source.chunks[a],&order.source.chunks[b]
+        if order.field && x.urgent!=y.urgent {return x.urgent}
+        if x.wanted.preview!=y.wanted.preview {return x.wanted.preview}
         if (a<chunks)!=(b<chunks) {return a<chunks}
-        near,far:=piece_near(&order.source.chunks[a],order.stream),piece_near(&order.source.chunks[b],order.stream)
+        near,far:=piece_near(x,order.stream),piece_near(y,order.stream)
         return near<far || near==far && a<b
     })
     // Validate any Volume node holding the paging turn: if it finished or is no
@@ -637,9 +650,9 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
             if (chunk.shown || chunk.mesh!={}) && !chunk.visible {chunk_evict(resident,source,i)}
         case chunk.shown && chunk.revision==data_version(entry,i) && chunk.built==chunk.wanted && !chunk.bare:
         // Its pages are being read, or the budget holds no more: nothing to look at until a page comes or goes.
-        case !(!chunk.shown && chunk.urgent) && chunk.waits==stamp: keep=true;waiting.pages+=1
+        case !chunk.urgent && chunk.waits==stamp: keep=true;waiting.pages+=1
         case:
-            urgent:=!chunk.shown && chunk.urgent
+            urgent:=chunk.urgent
             border:^Piece_Border
             chunk.waits=0
             room:=urgent || work_room(data)
@@ -687,7 +700,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 levels:=resident_border(resident,source)
                 a,b:=quad_chunks(q,i)
                 piece_border(&levels,a,b,border)
-                if !node_border_ready(data,resident,entry,i,border,urgent,phase,problems,terrains) {keep=true;waiting.pages+=1;break build}
+                if !node_pages_ready(data,resident,entry,i,border,chunk.wanted.tiles,urgent,phase,problems,terrains) {keep=true;waiting.pages+=1;break build}
             }
             // While the world plays the next call waits for a build whose collider an edit
             // changes (of its source or of a join): when it collides does not depend on the
@@ -1181,8 +1194,8 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
         resident_bodies(resident,rigids,characters,worlds)
+        resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
         resident_cut(resident,data,worlds)
         stream:=settings.resident_distance>0
         // Release pages freed by completed Volume nodes or evicted chunks before

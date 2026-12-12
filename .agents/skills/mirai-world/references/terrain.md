@@ -202,6 +202,16 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 (`quad.odin`). `Terrain` is `@(component,far)`: unloaded sections keep far nodes without colliders
 (`scene.Far_Kept`). Traversal opens nearest chunks within `Terrain_Settings.chunks` (root overflow
 -> `terrain.chunks_full`), keeping old coverage until replacements finish.
+- **Opening a Heightfield.** The first visible cut follows views, simulation sources and bodies
+  present at entry down to the nodes directly above the requested chunks. Siblings cover the
+  rest. Each of these nodes can read page-sized tiles at full resolution. The footprint spans
+  two coarse cells on each side of a source and can cross tile and node boundaries. Where the
+  piece budget and streaming reach allow the chunks, the tiles keep their heights, diagonal and
+  holes. Their maps sample the original materials and normals at node spacing. Shared edges still
+  follow `Piece_Border`. The first cut skips cluster levels and takes one job per piece. While
+  it shows, new tiles and chunks load in the background. A point that jumps beyond prepared
+  ground can see the old cut until the jobs finish. Each branch gives way independently once
+  its children can show. The final chunks keep all their samples and cluster levels.
 - **Streaming residency:** with `resident_distance > 0`, chunks and disk pages (`terrain_read`
   `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`. Edited pages
   spill to in-memory coded blocks on evict and restore on reload.

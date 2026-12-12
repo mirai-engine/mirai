@@ -816,9 +816,8 @@ a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_s
 // A body over a Heightfield that opens: the call that finds it takes every
 // sample of the chunks within GROUND_REACH of it for what they collide with,
 // and the coarse grid for the rest, so the ground under the body is the one
-// of its samples from that call on, whatever the threads; to show, it builds
-// the root alone. No piece is built in a call because a body is near: the
-// chunks come from jobs.
+// of its samples from that call on, whatever the threads. The view opens
+// one branch to depth one. The chunks come from jobs.
 @(test)
 a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urgent :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -864,8 +863,10 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         }
         // And the first of the others in the order of their index: one a call, read ahead.
         testing.expectf(t,near>0 && near<chunks/2 && exact==near+1 && covered==chunks,"%d threads: %d chunks near, %d with every sample, %d that collide",threads,near,exact,covered)
-        testing.expect(t,source.chunks[roots].shown && !source.chunks[under].shown,"the root alone shows")
-        testing.expect_value(t,resident.stats.built,1)
+        support:=quad_parent(q,under)
+        testing.expect(t,owner.nodes[support].visible && source.chunks[support].built.tiles!=0)
+        for chunk in source.chunks[:chunks] {testing.expect(t,!chunk.shown)}
+        testing.expect_value(t,resident.stats.built,7) // Four children and the three siblings of their parent.
         testing.expect_value(t,resident.stats.fixed.exact,u64(near+1))
         // Where the body is, the samples: not the coarse grid, which is off there by more.
         probe:=body+{3,0,2}

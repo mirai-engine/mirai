@@ -241,7 +241,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
     slot.reads=true
     slot.waits=waits && key.collision
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
-    slot.patient=piece_levels(&entry.source,&entry.quad,index) && !urgent && !slot.waits
+    slot.patient=!key.preview && piece_levels(&entry.source,&entry.quad,index) && !urgent && !slot.waits
     work_join(data,slot,join,key.join,edges)
     work_start(data,slot)
     return true
@@ -323,7 +323,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         if slot.index<q.first[1] {
             slot.ok=chunk_build(s,chunk_coord(s,slot.index),&slot.mesh,slot.key.collision,slot.key.lod,slot.join)
         } else {
-            slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join)
+            slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join,slot.key.tiles,slot.key.preview)
         }
         base.profile_end(zone)
         if slot.ok && !slot.patient {
