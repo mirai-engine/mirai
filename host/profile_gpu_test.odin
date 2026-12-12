@@ -56,5 +56,19 @@ a_recorded_frame_keeps_the_gpu_passes_of_every_submission :: proc(t: ^testing.T)
 		testing.expectf(t, f64(inside) >= 0.75 * f64(zone.duration), "frame %d: the stages inside render add up to %d of its %d ns", zone.frame, inside, zone.duration)
 	}
 	testing.expect(t, renders >= FRAMES, "every recorded frame has its render zone")
+    // Manual stop at and before the target. No extra frame may be drawn to collect counters.
+    for wanted in ([2]int{1,4}) {
+        if !testing.expect(t, profile_start(app, wanted)) {return}
+        if !testing.expect(t, app_frame_begin(app)) {return}
+        app_frame_end(app)
+        before := rhi.frame_number(app.device)
+        profile_stop(app)
+        stopped := profile_recording(app)
+        testing.expect_value(t, rhi.frame_number(app.device), before)
+        testing.expect_value(t, stopped.complete, wanted == 1)
+        if !testing.expect_value(t, len(stopped.frames), 1) {return}
+        f := stopped.frames[0]
+        testing.expectf(t, profile_gpu_measured(f) && f.counted && f.pass_count>0, "wanted %d: %d submissions, counted %v", wanted, f.gpu_submissions, f.counted)
+    }
 	testing.expectf(t, rhi.device_validation_errors(app.device) == 0, "validation: %s", rhi.device_validation_message(app.device))
 }

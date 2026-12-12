@@ -619,7 +619,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     cmd,began:=rhi.frame_begin(d,!frame.offscreen,&waits)
     base.profile_end(zone)
     if !began {
-        gpu_submission_keep(r,false)
+        gpu_submission_keep(r)
         set_error(r,"the device gave no frame to draw: %s",rhi.device_error(d)!=""?rhi.device_error(d):"the window is being resized or its image is not ready")
         return false
     }
@@ -627,7 +627,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
     read_stats(r,slot)
-    gpu_submission_keep(r,true)
+    gpu_submission_keep(r)
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
@@ -766,6 +766,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         }
         // A renderer of UI alone culls nothing: its counts stay the zeros of the fill.
         if !r.ui_only {cull_stats_fold(r,cmd)}
+        r.submissions.counted_end[slot]=rhi.frame_number(d)+1
         rhi.cmd_copy_buffer(cmd,r.stats_buffer,0,r.stats_readback[slot],0,size_of(Gpu_Cull_Stats))
         rhi.cmd_barrier_buffer(cmd,r.stats_readback[slot],.Host_Read)
         pages_record_end(r,cmd,slot)
@@ -2238,6 +2239,7 @@ Gpu_Submissions :: struct {
 	names:        [RENDER_GPU_TIMINGS][rhi.MAX_TIMESTAMP_NAME_BYTES]u8,
 	timing_count: int,
 	kept_end:     u64, // one past the rhi frame of the last submission seen
+	counted_end: [rhi.MAX_FRAMES_IN_FLIGHT]u64, // one past the submission that wrote each readback
 }
 
 // The submissions whose GPU timings came back since renderer_gpu_clear, in
@@ -2248,8 +2250,29 @@ renderer_gpu_submissions :: proc(r: ^Renderer) -> []Gpu_Submission {return r.sub
 
 renderer_gpu_clear :: proc(r: ^Renderer) {r.submissions.count, r.submissions.timing_count = 0, 0}
 
+// Collect the same readbacks as the next frame would, without updating the renderer
+// or growing cull lists. The timings last until the next collection.
+renderer_gpu_finish :: proc(r: ^Renderer, frame: u64) -> (Gpu_Submission, bool) {
+    timings, ok := rhi.frame_timings_take(r.device, frame)
+    if !ok {return {}, false}
+    return gpu_submission(r, frame, timings), true
+}
+
 @(private)
-gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
+gpu_submission :: proc(r: ^Renderer, frame: u64, timings: []rhi.Gpu_Timing) -> (s: Gpu_Submission) {
+    s.frame, s.timings = frame, timings
+    slot := int(frame % rhi.MAX_FRAMES_IN_FLIGHT)
+    if r.submissions.counted_end[slot] != frame + 1 {return}
+    if ptr := rhi.buffer_mapped(r.device, r.stats_readback[slot]); ptr != nil {
+        c := cast(^Gpu_Cull_Stats)ptr
+        s.counts = {c.tested, c.kinds, c.rastered, c.small, c.culled_instances, c.occluded_instances, c.views_shadow}
+        s.counted = true
+    }
+    return
+}
+
+@(private)
+gpu_submission_keep :: proc(r: ^Renderer) {
 	timings, frame, measured := rhi.frame_timings(r.device)
 	g := &r.submissions
 	// A frame_begin that fails before the device collects leaves the timings of the one before.
@@ -2263,9 +2286,7 @@ gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 		g.timings[k].name = string(g.names[k][:copy(g.names[k][:], timing.name)])
 	}
 	g.timing_count += len(timings)
-	s := &r.stats
-	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.rastered_triangles, s.small_triangles, s.culled_instances, s.occluded_instances, s.shadow}
-	g.list[g.count] = {frame, g.timings[first:g.timing_count], counted, counts if counted else {}}
+	g.list[g.count] = gpu_submission(r, frame, g.timings[first:g.timing_count])
 	g.count += 1
 }
 
