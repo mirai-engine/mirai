@@ -122,7 +122,7 @@ input_frame_end :: proc(ctx:^Context) {
 focus_ring_draw :: proc(ctx:^Context,effect:u16=0) {
     if ctx.focus==0 || !ctx.focus_ring || tone(ctx,"focus")[3]==0 {return}
     for &w in ctx.widgets[:ctx.widget_count] {
-        if w.id!=ctx.focus || .Passive in w.flags || .Disabled in w.flags || w.effect_clip!=effect || w.area.w<=0 || w.area.h<=0 {continue}
+        if w.id!=ctx.focus || w.flags&{.Passive,.Focusable}=={.Passive} || .Disabled in w.flags || w.effect_clip!=effect || w.area.w<=0 || w.area.h<=0 {continue}
         visible:=true
         for index:=w.effect_clip;index!=0;index=ctx.effects[index].parent {e:=&ctx.effects[index];if e.opacity<=0 || e.suppressed {visible=false;break}}
         if !visible {continue}
@@ -311,6 +311,8 @@ navigation_route :: proc(ctx:^Context) {
     if .Up in in_.keys_repeated || .Up in in_.pad {focus_move(ctx,{0,-1})}
     if .Down in in_.keys_repeated || .Down in in_.pad {focus_move(ctx,{0,1})}
     if ctx.focus!=0 && (.Enter in in_.keys_pressed || .Space in in_.keys_pressed || .Accept in in_.pad) {
-        ctx.activate=ctx.focus;ctx.focus_ring=true
+        // What the focus carries is let go where the focus is, as the button that drags lets go.
+        if ctx.drag.carried {ctx.drag.dropped=true} else {ctx.activate=ctx.focus}
+        ctx.focus_ring=true
     }
 }

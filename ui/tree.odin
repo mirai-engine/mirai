@@ -18,8 +18,8 @@ import "mirai:std/serial"
 
 Node_Flag :: enum u8 {
     Localized,   // its text is a key of the texts of the game (Game_Source.texts): it shows what the key says in the language of now
-    Draggable,   // the pointer drags it: Dragged, and Dropped on the node it is let go over
-    Drop,        // takes what is let go over it
+    Draggable,   // the pointer drags it and the focus carries it: Dragged, and Dropped on the node it is let go over
+    Drop,        // takes what is let go over it; where the keys and the gamepad navigate, a stop of the focus
     Focus_First, // takes the focus when its tree takes input and nothing there has it, or when the page of a Switcher that had it gives way to its own
     Wrap_X,      // a container: the focus that leaves it by a side comes back by the other
     Wrap_Y,
@@ -581,7 +581,7 @@ Tree_Event_Kind :: enum u8 {
     Unhovered,
     Focused,   // navigation came to it
     Unfocused,
-    Dragged,   // the pointer started dragging it
+    Dragged,   // the pointer started dragging it, or the focus took it to carry
     Dropped,   // what was dragged was let go over it: from names it, if its tag is what the node accepts
     Finished,  // an animation tree_play started ended: from names it
     Right_Clicked,
@@ -593,6 +593,7 @@ Tree_Event_Kind :: enum u8 {
     Opened,    // a Popup, a Modal or a Context_Menu opened
     Closed,
     Link,      // a <link=name> of a Rich_Text was clicked: from names it
+    Drop_Refused, // what was dragged was let go over it with a tag the node does not accept: from names it
 }
 Tree_Event :: struct {
     name:u64,  // name_hash of the node
@@ -601,9 +602,9 @@ Tree_Event :: struct {
     on:bool,   // Changed: what a checkbox holds now
     item:i32,  // the element of the List the node is in; -1: in none
     value:f64, // Changed: the number written, or the index of the option chosen (of one written Label=Value: its value)
-    from:u64,  // Dropped: the name of the node dragged; Finished: of the animation
+    from:u64,  // Dropped and Drop_Refused: the name of the node dragged; Finished: of the animation
     from_item:i32,
-    from_owner:u64, // Dropped: Context.owner while the tree of the node dragged was built
+    from_owner:u64, // Dropped and Drop_Refused: Context.owner while the tree of the node dragged was built
     text:[TREE_EVENT_TEXT]u8, // Changed and Submitted by a Field: what it holds; Changed by an option of a text field: its value
     rect:Rect, // where the node was laid out in the last frame, in layout units of its surface; zero before
 }
@@ -666,6 +667,7 @@ Tree_Build :: struct {
     turned:bool, // a Switcher left the page with the focus for this one: its Focus_First takes it
     animating:bool,
     ghost:int, // the node built under the pointer for a drag, whatever it shows; -1: none
+    drop:Id,   // the nearest Drop around the node being built; 0: none
     tracks,tracks_end:int, // the rows of the grid tracks of the frame its own start after, and where they end
 }
 
@@ -968,14 +970,19 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     // The rows of the grid tracks of the tree follow those the frame had when it began to build it.
     if box.tracks!=0 {box.tracks=u16(b.tracks+int(box.tracks)) if b.tracks+int(box.tracks)<=b.tracks_end else 0}
     // What wraps the focus, holds a float or takes a drop keeps its rectangle, and so does a Radial.
-    box.track=(b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags
+    // Where the keys and the gamepad navigate, a Drop is a stop of the focus that the pointer goes through.
+    stop:=.Drop in node.flags && ctx.navigation && !b.desc.passive
+    box.track=(b.desc.track || node.kind==.Radial || .Wrap_X in node.flags || .Wrap_Y in node.flags || .Drop in node.flags || tree_holds_float(tree,index,next)) && .Draggable not_in node.flags && !stop
     if disabled {disabled_begin(ctx)}
-    if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)}
+    if .Draggable in node.flags {tree_drag_source(ctx,b,node,index,node_id,item)} else if stop {interact(ctx,node_id,{.Focusable,.Passive})}
+    around:=b.drop
+    if .Drop in node.flags {b.drop=node_id}
     #partial switch node.kind {
     case .Popup,.Context_Menu: tree_build_popup(ctx,b,node,index,next,slot,node_id,values,copy,item,&box)
     case .Modal:               tree_build_modal(ctx,b,node,index,next,node_id,values,copy,item,&box)
     case:                      tree_build_box(ctx,b,node,index,next,slot,node_id,values,copy,item,&box,{width=style.bar,track=style.track,knob=style.knob,held=style.mark,radius=style.radius})
     }
+    b.drop=around
     if disabled {disabled_end(ctx)}
     if .Draggable in node.flags {tree_drag_ghost(ctx,b,node,index,node_id,values,copy,item)}
     tree_drop_target(ctx,b,node,index,node_id,item)

@@ -182,6 +182,7 @@ UI_Event_Kind :: enum u8 {
     Opened,    // a popup, a modal or a context menu
     Closed,
     Link,      // a link of a rich text: from is its name
+    Drop_Refused, // what was dragged was let go over the node with a tag it does not accept: from, from_item and from_entity say what
     Back,      // Escape or East on the screen on top, when it reports it; name is 0
     Menu,      // the player pressed the Menu action and no interface used it; entity and name are 0
 }
@@ -191,6 +192,7 @@ UI_Event_Kind :: enum u8 {
 #assert(int(UI_Event_Kind.Unfocused)==int(ui.Tree_Event_Kind.Unfocused) && int(UI_Event_Kind.Dragged)==int(ui.Tree_Event_Kind.Dragged))
 #assert(int(UI_Event_Kind.Dropped)==int(ui.Tree_Event_Kind.Dropped) && int(UI_Event_Kind.Finished)==int(ui.Tree_Event_Kind.Finished))
 #assert(int(UI_Event_Kind.Right_Clicked)==int(ui.Tree_Event_Kind.Right_Clicked) && int(UI_Event_Kind.Link)==int(ui.Tree_Event_Kind.Link))
+#assert(int(UI_Event_Kind.Drop_Refused)==int(ui.Tree_Event_Kind.Drop_Refused))
 #assert(len(UI_Event_Kind)==len(ui.Tree_Event_Kind)+2)
 
 // What a widget of a UI_Screen or a World_Widget did.
