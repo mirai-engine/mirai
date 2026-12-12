@@ -16,7 +16,7 @@ import phys "plugins:physics/runtime"
 // or of none, within its hearing, or meant for it alone; it remembers each in
 // its Perception, surer the more recently it perceived it, and forgets it
 // `forget` seconds after it last did, or at once when it is destroyed. Each
-// looks only at those around it, found in a grid over the ground made every
+// looks only at those around it, found in a grid of their sight points made every
 // tick (Sight). The rays of a tick are shared by all perceivers within
 // Behavior_Settings.rays, in turns; a perceiver cut short by them goes first
 // in the next tick, from where it stopped, so every subject in sight is
@@ -69,8 +69,8 @@ Perception :: struct {
 // The observations of a perceiver, read-only until the table settles.
 perceived :: proc "contextless" (perceptions:^core.Table(Perception,$A),observer:core.Entity) -> []ai.Observation {
     if perceptions==nil {return nil}
-    row:=core.row_of(perceptions,observer)
-    if row<0 {return nil}
+    row:=behavior_row(perceptions,observer,true)
+    if row<0 || perceptions.off[row] {return nil}
     memory:=&perceptions.values[row].memory
     return memory.items[:clamp(memory.count,0,ai.PERCEPTION_CAPACITY)]
 }
@@ -79,7 +79,7 @@ perception_best :: proc "contextless" (
     perceptions:^core.Table(Perception,$A),observer:core.Entity,from:mm.Vec3,
 ) -> (ai.Observation,bool) {
     if perceptions!=nil {
-        if row:=core.row_of(perceptions,observer);row>=0 {
+        if row:=behavior_row(perceptions,observer,true);row>=0 && !perceptions.off[row] {
             return ai.memory_best(&perceptions.values[row].memory,from)
         }
     }
@@ -156,12 +156,14 @@ Perceiving :: struct {
 SIGHT_CELL :: f32(16) // m across a cell of the grid the Perceivables are looked for in
 SIGHT_KEEP :: f32(1.1) // times its sight and angle within which a perceiver keeps what it saw last
 
-// The Perceivables of a tick by where they stand on the ground, for each
+// The Perceivables of a tick by the point a ray aims at, for each
 // perceiver to find those around it. Not the state of the world.
 @(storage,host,by_world,free="sight_free")
 Sight :: struct {
     grid:spatial.Grid,
     rows:[]u32,
+    bounds:mm.Aabb,
+    whole:bool, // rows still holds the complete gather in table order
 }
 
 sight_free :: proc(s:^Sight) {
@@ -194,11 +196,16 @@ perception_update :: proc(
     if core.reshaped(perceivers,&turns.shapes[0]) | core.reshaped(perceptions,&turns.shapes[1]) {
         for row in 0..<core.count(perceivers) {
             e:=core.entity_at(perceivers,row)
-            if !core.has(perceptions,e) {core.add(perceptions,e,Perception{})}
+            if core.raw_row(core.raw(perceptions),e)<0 && !core.add(perceptions,e,Perception{}) {
+                core.report(problems,e,"behavior.memory","No memory for Perception; free memory")
+            }
         }
         turns.remembering=0
-        for &mine in perceptions.values {
-            if mine.memory.count>0 {turns.remembering+=1}
+        for e,row in perceptions.entities {
+            observer:=core.raw_row(core.raw(perceivers),e)
+            if observer<0 || perceivers.off[observer] {
+                core.remove(perceptions,e)
+            } else if perceptions.values[row].memory.count>0 {turns.remembering+=1}
         }
     }
     heard:=core.take(&noises.queue)
@@ -206,47 +213,94 @@ perception_update :: proc(
     // With nobody to look at or to hear, and nothing remembered, nobody perceives or forgets.
     if len(perceivers.entities)==0 || len(perceivables.entities)==0 && len(heard)==0 && turns.remembering==0 {return}
     for &n in heard {
-        if maker,ok:=core.get(perceivables,n.maker);ok {n.team=maker.team}
+        if maker,ok:=sight_row(perceivables,n.maker,far_of(fars,n.maker));ok {n.team=maker.team}
     }
     count:=core.count(perceivers)
     rays:=sight_rays(settings)
-    far:=nav.nav_far_decide(time) && fars!=nil && len(perceivers.entities)>count
-    // Without rays nobody looks, and all remember as time goes.
-    sighted:=rays>0
-    if far || sighted && count>0 {
-        if sight_prepare(sight,cap(perceivables.entities)) {
-            sight_gather(sight,perceivables,worlds,fars,far)
+    budgeted:=rays>0
+    far_count:=0
+    if nav.nav_far_decide(time) && fars!=nil && len(fars.entities)>0 {
+        far_count=len(perceivers.entities)-count
+    }
+    // Sight is private scratch. A place query and influence still see the whole table.
+    teams:Teams
+    if rays>0 {
+        for p in perceivers.values[:count] {teams|=p.notices}
+    }
+    for row in count..<count+far_count {
+        if !perceivers.off[row] && far_of(fars,perceivers.entities[row]) {teams|=perceivers.values[row].notices}
+    }
+    targets:=len(perceivables.entities) if far_count>0 else core.count(perceivables)
+    looking:=teams!=0 && targets>0
+    if looking {
+        if !sight_prepare(sight,cap(perceivables.entities)) {
+            core.report(problems,core.NONE,"behavior.memory","No memory to look for the %d Perceivables around each perceiver: nobody sees in this tick; free memory",targets)
+            looking=false
         } else {
-            core.report(problems,core.NONE,"behavior.memory","No memory to look for the %d Perceivables around each perceiver: nobody sees in this tick; free memory",len(perceivables.entities))
-            sighted,rays,far=false,0,false
+            sight_gather(sight,perceivables,worlds,fars,targets,teams)
+            looking=sight.grid.item_count>0
         }
     }
-    if far {perceive_far(perceivers,perceptions,perceivables,worlds,fars,sight,heard,events,turns,entities.ptr,time)}
-    if count==0 {return}
-    first:=int(turns.next)%count
-    for k in 0..<count {
-        row:=(first+k)%count
-        e:=core.entity_at(perceivers,row)
+    if !looking && len(heard)==0 && turns.remembering==0 {return}
+    first:=int(turns.next)%max(count,1)
+    // Far observers go first, once after movement, without using the local ray budget.
+    for k in 0..<far_count+count {
+        far:=k<far_count
+        turn:=far || rays>0 || !budgeted
+        if !turn && len(heard)==0 {break}
+        row:=count+k if far else (first+k-far_count)%count
+        e:=perceivers.entities[row]
+        if far && (perceivers.off[row] || !far_of(fars,e)) {continue}
         p:=perceivers.values[row]
-        mine:=core.edit(perceptions,e)
         pose,placed:=core.get(worlds,e)
-        if mine==nil || !placed {continue}
+        if !placed {continue}
+        i:=behavior_row(perceptions,e,far)
+        mine:^Perception
+        if i>=0 {
+            if perceptions.off[i] {continue}
+            mine=&perceptions.values[i]
+        } else if far {
+            // A restored far agent can already be due before the first settle.
+            if !core.add(perceptions,e,Perception{}) {
+                core.report(problems,e,"behavior.memory","No memory for Perception; free memory")
+                continue
+            }
+            mine=core.staged(perceptions,e)
+        } else {continue}
         remembered:=mine.memory.count>0
-        // Only those whose turn came look and forget: the others keep what they could not look at.
-        turn:=rays>0 || !sighted
         eye:=pose.position+mm.Vec3{0,p.eyes,0}
-        forward:=mm.quat_forward(pose.rotation)
-        cut:=false
-        if rays>0 {
+        around:[]u32
+        known:[ai.PERCEPTION_CAPACITY]u32
+        if looking && (far || rays>0) && p.notices!=0 {
+            limit:=targets if far else core.count(perceivables)
+            if far && sight.grid.item_count>len(known) && sight_full(&mine.memory) {
+                // With no replaceable slot, only a known subject can change memory.
+                // Refreshes are independent and emit no events.
+                n:=0
+                for o in mine.memory.items {
+                    subject:=core.Entity(o.subject)
+                    r:=behavior_row(perceivables,subject,true)
+                    if r<0 || perceivables.off[r] || r>=core.count(perceivables) && !far_of(fars,subject) {continue}
+                    known[n]=u32(r)
+                    n+=1
+                }
+                around=known[:n]
+            } else {
+                around=sight_around(sight,eye,p.sight*SIGHT_KEEP,limit)
+            }
+        }
+        // A blocked ray or a rejected team alone changes nothing in the observer.
+        written:=i<0
+        next:=mine.next
+        if far || rays>0 {
             filter:=sight_filter(p.sight_layers)
-            // On from where the rays stopped its last turn, in the order of their table.
-            around:=sight_around(sight,eye,p.sight*SIGHT_KEEP,core.count(perceivables))
+            forward:=mm.quat_forward(pose.rotation)
             start:=0
-            for start<len(around) && around[start]<mine.next {start+=1}
-            mine.next=0
+            if !far {for start<len(around) && around[start]<mine.next {start+=1}}
+            next=0
+            fresh:=0
             for target in around[start:] {
-                if rays<=0 {mine.next,cut=target,true;break}
-                subject:=core.entity_at(perceivables,int(target))
+                subject:=perceivables.entities[target]
                 if subject==e {continue}
                 seen:=perceivables.values[target]
                 if !noticed(p,seen.team) {continue}
@@ -254,30 +308,69 @@ perception_update :: proc(
                 if !ok {continue}
                 point:=at.position+mm.Vec3{0,seen.point,0}
                 if !sees(&mine.memory,subject,p,eye,forward,point) {continue}
-                rays-=1
-                to:=point-eye
-                distance:=linalg.length(to)
-                if distance>1e-4 {
-                    if hit,blocked:=phys.raycast(physics,eye,to/distance,distance,e,filter);blocked && hit.entity!=subject {continue}
+                if !far && rays<=0 {next=target;break}
+                if !far {
+                    rays-=1
+                    to:=point-eye
+                    distance:=linalg.length(to)
+                    if distance>1e-4 {
+                        if hit,blocked:=phys.raycast(physics,eye,to/distance,distance,e,filter);blocked && hit.entity!=subject {continue}
+                    }
                 }
-                if ai.memory_perceive(&mine.memory,u64(subject),at.position,.Sight,1,time.tick)==.New {
+                if !written {
+                    perception_write(perceptions,e,i)
+                    written=true
+                }
+                change:=ai.memory_perceive(&mine.memory,u64(subject),at.position,.Sight,1,time.tick)
+                if change==.New {
                     core.push(&events.queue,Perception_Event{kind=.Noticed,perceiver=e,subject=subject,sense=.Sight,position=at.position})
                 }
+                // Each subject occurs once. No later one can replace a full memory
+                // of fresh sightings. Local observers must still take their ray turns.
+                if far && change!=.None {
+                    fresh+=1
+                    if fresh==ai.PERCEPTION_CAPACITY {break}
+                }
+            }
+            if !far && rays<=0 {
+                if next!=0 {turns.next=u32(row)} else if k+1<far_count+count {turns.next=u32((row+1)%count)}
             }
         }
-        if turn && sighted && rays<=0 {
-            if cut {turns.next=u32(row)} else if k+1<count {turns.next=u32((row+1)%count)}
+        if !written {
+            if next==mine.next && !(remembered && turn) && len(heard)==0 {continue}
+            perception_write(perceptions,e,i)
         }
+        mine.next=next
         hear(&mine.memory,e,p,pose.position,heard,events,time)
         if turn {forget(&mine.memory,e,p,events,entities.ptr,time)}
         remembering_count(turns,remembered,mine.memory.count>0)
     }
 }
 
+@(private)
+sight_full :: proc "contextless" (memory:^ai.Perception_Memory) -> bool {
+    if memory.count!=ai.PERCEPTION_CAPACITY {return false}
+    for o in memory.items {if o.confidence<1 {return false}}
+    return true
+}
+
+@(private)
+perception_write :: proc(table:^core.Table(Perception),e:core.Entity,row:int) {
+    if row<core.count(table) {core.edit_at(table,row)} else {core.raw_touch(core.raw(table),e)}
+}
+
+// A component explicitly turned off stays off even during a far step.
+@(private)
+sight_row :: proc "contextless" (table:^core.Table($T,$A),e:core.Entity,far:bool) -> (T,bool) {
+    if i:=behavior_row(table,e,far);i>=0 && !table.off[i] {return table.values[i],true}
+    return {},false
+}
+
 // The rays of sight of a tick: with none, the perceivers near the players do not look.
 @(private)
 sight_rays :: #force_inline proc "contextless" (settings:core.Ref(Behavior_Settings)) -> int {
-    return int(settings.rays if settings.ptr!=nil else BEHAVIOR_SETTINGS_DEFAULT.rays)
+    if settings.ptr==nil {return int(BEHAVIOR_SETTINGS_DEFAULT.rays)}
+    return int(settings.ptr.rays)
 }
 
 @(private)
@@ -291,35 +384,38 @@ remembering_count :: #force_inline proc "contextless" (turns:^Perceiving,before,
     if before && !after && turns.remembering>0 {turns.remembering-=1}
 }
 
-// Puts the Perceivables that are on, and with `far` those that are far
-// (nav.Nav_Far) too, in the grid by where they stand, each with its row.
+// Only the subjects of a team some observer can see, including those far
+// away on a far decision tick. Index the point at its actual sight height.
 @(private)
-sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^core.Table(core.World_Transform,$B),fars:^core.Table(nav.Nav_Far,$C),far:bool) {
-    on:=core.count(perceivables)
-    rows:=len(perceivables.entities) if far else on
+sight_gather :: proc(s:^Sight,perceivables:^core.Table(Perceivable,$A),worlds:^core.Table(core.World_Transform,$B),fars:^core.Table(nav.Nav_Far,$C),rows:int,teams:Teams) {
     spatial.grid_clear(&s.grid)
+    s.bounds,s.whole=mm.AABB_EMPTY,true
     for row in 0..<rows {
+        subject:=perceivables.values[row]
+        if u32(teams)&(1<<u32(subject.team))==0 {continue}
         e:=perceivables.entities[row]
-        if row>=on && !far_of(fars,e) {continue}
+        if row>=core.count(perceivables) && (perceivables.off[row] || !far_of(fars,e)) {continue}
         at,ok:=core.get(worlds,e)
         if !ok {continue}
-        spatial.grid_insert(&s.grid,sight_box(at.position,0),u64(row))
+        point:=at.position+mm.Vec3{0,subject.point,0}
+        if _,ok:=spatial.grid_insert(&s.grid,{point,point},u64(row));ok {
+            s.rows[s.grid.item_count-1]=u32(row)
+            s.bounds=mm.aabb_add_point(s.bounds,point)
+        }
     }
 }
 
-// The box of the grid around a point on the ground: all its cells are of one height.
-@(private)
-sight_box :: #force_inline proc "contextless" (at:mm.Vec3,reach:f32) -> mm.Aabb {
-    return {{at.x-reach,SIGHT_CELL*0.5,at.z-reach},{at.x+reach,SIGHT_CELL*0.5,at.z+reach}}
-}
-
-// The rows below `limit` of the Perceivables that stand within `reach` of
-// the eye over the ground, and some beyond, in the order of their table:
-// the turns of the rays and what a full memory keeps follow that order.
+// Table order decides both the turns of the rays and what a full memory keeps.
 @(private)
 sight_around :: proc(s:^Sight,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
+    box:=mm.Aabb{eye-abs(reach),eye+abs(reach)}
+    n:=s.grid.item_count
+    if s.whole && n>0 && int(s.rows[n-1])<limit && mm.aabb_contains(box,s.bounds) {
+        return s.rows[:n]
+    }
+    s.whole=false
     count:=0
-    query:=spatial.grid_query(&s.grid,sight_box(eye,abs(reach)))
+    query:=spatial.grid_query(&s.grid,box)
     for {
         _,row,ok:=spatial.grid_query_next(&query)
         if !ok {break}
@@ -339,40 +435,6 @@ sight_around :: proc(s:^Sight,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
 
 far_of :: proc "contextless" (fars:^core.Table(nav.Nav_Far,$A),e:core.Entity) -> bool {
     return fars!=nil && core.raw_row(core.raw(fars),e)>=0
-}
-
-// What the perceivers far from the players perceive, at the ticks their
-// brains decide in: what they notice in their cone and range, on or far
-// itself, as if nothing hid it (the collision there is not loaded), and the
-// noises of the tick; then they forget.
-@(private)
-perceive_far :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(Perception),perceivables:^core.Table(Perceivable,$B),worlds:^core.Table(core.World_Transform,$C),fars:^core.Table(nav.Nav_Far,$D),sight:^Sight,heard:[]Noise,events:^Perception_Events,turns:^Perceiving,entities:^core.Entities,time:core.Time) {
-    for row in core.count(perceivers)..<len(perceivers.entities) {
-        e:=perceivers.entities[row]
-        if !far_of(fars,e) {continue}
-        p:=perceivers.values[row]
-        memory_row:=core.raw_row(core.raw(perceptions),e)
-        pose,placed:=core.get(worlds,e)
-        if memory_row<0 || !placed {continue}
-        mine:=core.edit_at(perceptions,memory_row)
-        remembered:=mine.memory.count>0
-        eye:=pose.position+mm.Vec3{0,p.eyes,0}
-        forward:=mm.quat_forward(pose.rotation)
-        for target in sight_around(sight,eye,p.sight*SIGHT_KEEP,len(perceivables.entities)) {
-            subject:=perceivables.entities[target]
-            if subject==e {continue}
-            seen:=perceivables.values[target]
-            if !noticed(p,seen.team) {continue}
-            at,ok:=core.get(worlds,subject)
-            if !ok || !sees(&mine.memory,subject,p,eye,forward,at.position+mm.Vec3{0,seen.point,0}) {continue}
-            if ai.memory_perceive(&mine.memory,u64(subject),at.position,.Sight,1,time.tick)==.New {
-                core.push(&events.queue,Perception_Event{kind=.Noticed,perceiver=e,subject=subject,sense=.Sight,position=at.position})
-            }
-        }
-        hear(&mine.memory,e,p,pose.position,heard,events,time)
-        forget(&mine.memory,e,p,events,entities,time)
-        remembering_count(turns,remembered,mine.memory.count>0)
-    }
 }
 
 @(private)
@@ -420,9 +482,10 @@ Sight_Why :: struct {
 // request, never from the tick.
 sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(Perception,$B),perceivables:^core.Table(Perceivable,$C),worlds:^core.Table(core.World_Transform,$D),fars:^core.Table(nav.Nav_Far,$E),settings:core.Ref(Behavior_Settings),physics:core.Ref(phys.Physics_State),perceiver,subject:core.Entity) -> (why:Sight_Why) {
     why.reason=.Unseeable
-    p,is_perceiver:=core.get(perceivers,perceiver)
+    far:=far_of(fars,perceiver)
+    p,is_perceiver:=sight_row(perceivers,perceiver,far)
     pose,placed:=core.get(worlds,perceiver)
-    seen,perceivable:=core.get(perceivables,subject)
+    seen,perceivable:=sight_row(perceivables,subject,far && far_of(fars,subject))
     at,there:=core.get(worlds,subject)
     if !is_perceiver || !placed || !perceivable || !there || subject==perceiver {return}
     eye:=pose.position+mm.Vec3{0,p.eyes,0}
@@ -433,11 +496,10 @@ sight_why :: proc(perceivers:^core.Table(Perceiver,$A),perceptions:^core.Table(P
     if why.distance>1e-4 && linalg.length(forward)>1e-6 {
         why.angle=math.acos(clamp(linalg.dot(to/why.distance,linalg.normalize(forward)),-1,1))
     }
-    far:=far_of(fars,perceiver)
     if !far && sight_rays(settings)<=0 {why.reason=.No_Rays;return}
     if !noticed(p,seen.team) {why.reason=.Team;return}
     memory:ai.Perception_Memory
-    if mine,found:=core.get(perceptions,perceiver);found {memory=mine.memory}
+    if mine,found:=sight_row(perceptions,perceiver,far);found {memory=mine.memory}
     why.reason=sight_reach(&memory,subject,p,eye,forward,point)
     if why.reason!=.Seen && why.reason!=.Aware || far || !(why.distance>1e-4) {return}
     filter:=sight_filter(p.sight_layers)
