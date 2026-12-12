@@ -178,6 +178,8 @@ batch_words :: #force_inline proc "contextless" (s: ^Scene_State, record: ^Batch
 Batch_Record :: struct {
 	generation:             u32,
 	used:                   bool,
+	staged:                 bool,
+	upload:                 u64, // geometry commit required before publication
 	gone:                   bool, // its mesh was removed: nothing is drawn until the next batch_set
 	world:                  u64,
 	desc:                   Batch_Desc,
@@ -218,6 +220,7 @@ Batch_Record :: struct {
 // another world is shown or the origin, materials or meshes change.
 Batch_State :: struct {
 	records:         [dynamic]Batch_Record,
+	commits:         u64,
 	free:            [dynamic]u32,
 	queue:           [dynamic]u32,               // records that came, went or changed since the tables were built
 	drawn:           [dynamic]u32,               // the record of each batch drawn
@@ -503,12 +506,44 @@ batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> str
 // holds, nothing changes. On an error, which says what is wrong and how to
 // fix it, nothing changes.
 batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32 = nil, custom: [][4]f32 = nil) -> (Batch_Handle, string) {
+	return batch_write(r, handle, world, desc, instances, colors, custom, false)
+}
+
+// A new block in the same pools as a live batch. Only publication makes a
+// change to the visible scene, including the revision observed by extensions.
+batch_stage :: proc(r: ^Renderer, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32 = nil, custom: [][4]f32 = nil) -> (Batch_Handle, string) {
+	if len(instances) == 0 {return 0, "batch_stage: give at least one instance"}
+	return batch_write(r, 0, world, desc, instances, colors, custom, true)
+}
+
+batch_ready :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
+	index, ok := batch_index(&r.scene, handle)
+	if !ok {return false}
+	b := &r.scene.batch
+	record := &b.records[index]
+	return record.staged && !record.gone && record.upload <= b.commits &&
+	       !mesh_uploading(r, record.desc.mesh)
+}
+
+batch_publish :: proc(r: ^Renderer, handle: Batch_Handle) {
+	if !batch_ready(r, handle) {return}
+	index, _ := batch_index(&r.scene, handle)
+	b := &r.scene.batch
+	record := &b.records[index]
+	record.staged = false
+	batch_changed_near(r, record)
+	batch_queue(b, index)
+	b.revision += 1
+}
+
+@(private)
+batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, custom: [][4]f32, staged: bool) -> (Batch_Handle, string) {
 	s := &r.scene
 	b := &s.batch
 	index := -1
 	if handle != 0 {
 		found, ok := batch_index(s, handle)
-		if !ok {return handle, "batch_set: the handle names no batch of the renderer; pass 0 for a new batch"}
+		if !ok || b.records[found].staged {return handle, "batch_set: the handle names no batch of the renderer; pass 0 for a new batch"}
 		index = found
 	}
 	if problem := batch_desc_problem(s, desc, "batch_set"); problem != "" {return handle, problem}
@@ -597,10 +632,15 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 		record.custom = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
 	}
 	if !r.hardware_rt {batch_tree_build(r, record)}
-	batch_changed_near(r, record)
-	s.geometry_dirty = true
-	batch_queue(b, index)
-	b.revision += 1
+	if staged {
+		record.staged = true
+		record.upload = b.commits + (1 if r.device != nil else 0)
+	} else {
+		batch_changed_near(r, record)
+		s.geometry_dirty = true
+		batch_queue(b, index)
+		b.revision += 1
+	}
 	return Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), ""
 }
 
@@ -651,7 +691,7 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	index := -1
 	if handle != 0 {
 		found, ok := batch_index(s, handle)
-		if !ok {return handle, "batch_reserve: the handle names no batch of the renderer; pass 0 for a new batch"}
+		if !ok || b.records[found].staged {return handle, "batch_reserve: the handle names no batch of the renderer; pass 0 for a new batch"}
 		index = found
 	}
 	if problem := batch_desc_problem(s, desc, "batch_reserve"); problem != "" {return handle, problem}
@@ -746,22 +786,22 @@ batch_remove :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
 	index, ok := batch_index(s, handle)
 	if !ok {return false}
 	record := &s.batch.records[index]
-	batch_changed_near(r, record)
+	staged := record.staged
+	if !staged {batch_changed_near(r, record)}
 	geometry_released(s, u64(batch_pool_words(record) + (record.count if !record.filled else 0) + (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)) * 4)
 	batch_release(s, record)
 	if record.drawn >= 0 {batch_unplace(s, record)}
 	generation := record.generation + 1
 	record^ = {generation = generation, drawn = -1}
 	append(&s.batch.free, u32(index))
-	s.geometry_dirty = true
-	s.batch.revision += 1
+	if !staged {s.geometry_dirty = true;s.batch.revision += 1}
 	return true
 }
 
 // The batches of the renderer, and the instances they hold.
 batch_count :: proc(r: ^Renderer) -> (batches, instances: int) {
 	for record in r.scene.batch.records {
-		if !record.used {continue}
+		if !record.used || record.staged {continue}
 		batches += 1
 		instances += int(record.count)
 	}
@@ -883,7 +923,7 @@ batch_queue :: proc(b: ^Batch_State, index: int) {
 @(private)
 batch_drawable :: proc(r: ^Renderer, record: ^Batch_Record) -> bool {
 	s := &r.scene
-	return record.used && !record.gone && record.world == r.world_key && record.count > 0 &&
+	return record.used && !record.staged && !record.gone && record.world == r.world_key && record.count > 0 &&
 	       int(record.desc.mesh) < len(s.meshes) && s.meshes[record.desc.mesh].vertex_count > 0 && !mesh_pending(s, u32(record.desc.mesh))
 }
 
@@ -1323,7 +1363,7 @@ Batch_Info :: struct {
 // false for a record that holds none.
 batch_info :: proc(r: ^Renderer, index: int) -> (info: Batch_Info, ok: bool) {
 	records := r.scene.batch.records[:]
-	if index < 0 || index >= len(records) || !records[index].used {return}
+	if index < 0 || index >= len(records) || !records[index].used || records[index].staged {return}
 	record := &records[index]
 	return {handle = Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), world = record.world, desc = record.desc, count = int(record.count)}, true
 }
@@ -1354,7 +1394,7 @@ batch_ray :: proc(r: ^Renderer, world: u64, origin, direction: Vec3, max_distanc
 	inverse := Vec3{1 / d.x, 1 / d.y, 1 / d.z}
 	nearest := max_distance
 	for &record, index in s.batch.records {
-		if !record.used || record.gone || record.filled || record.world != world || record.count == 0 || .Rays_Only in record.desc.flags {continue}
+		if !record.used || record.staged || record.gone || record.filled || record.world != world || record.count == 0 || .Rays_Only in record.desc.flags {continue}
 		if int(record.desc.mesh) >= len(s.meshes) || s.meshes[record.desc.mesh].vertex_count == 0 || mesh_pending(s, u32(record.desc.mesh)) {continue}
 		origin := origin_point(origin, record.anchor)
 		if t, crossed := mm.ray_aabb_fast(origin, inverse, {record.bounds_min, record.bounds_max}, nearest); !crossed || t > nearest {continue}

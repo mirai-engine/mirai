@@ -593,6 +593,22 @@ batch_set :: proc(renderer:^Renderer,world:core.World_Id,handle:Batch_Handle,des
     return gpu.batch_set(renderer,handle,world_key(world),desc,instances,colors,custom)
 }
 
+// Prepares a new batch without drawing it or changing light, rays or picking.
+// Give one bounded block per call. batch_remove cancels it.
+batch_stage :: proc(renderer:^Renderer,world:core.World_Id,desc:Batch_Desc,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> (Batch_Handle,string) {
+    if renderer==nil {return 0,"batch_stage: there is no renderer"}
+    return gpu.batch_stage(renderer,world_key(world),desc,instances,colors,custom)
+}
+
+// Check every block before publishing any, in one update between frames.
+batch_ready :: proc(renderer:^Renderer,handle:Batch_Handle) -> bool {
+    return renderer!=nil && gpu.batch_ready(renderer,handle)
+}
+
+batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle) {
+    if renderer!=nil {gpu.batch_publish(renderer,handle)}
+}
+
 // Gives a batch of the world `world` whose instances the GPU writes in each
 // view (the Instances stage, pass_batch_target) its mesh, materials, how it is
 // drawn (no Batch_Flags: no ray nor shadow map meets it), room for capacity
