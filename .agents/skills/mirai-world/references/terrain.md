@@ -13,15 +13,16 @@ depth > 0 = `2^depth` node; no `core.Id`, not saved). Each chunk sits at `chunk_
 entity for edits.
 Children share the source's material slot and inherit owner `Material_Values` color/emission.
 `terrain_update` writes `Terrain_Chunk`, `Collider`, `Terrain_Collider` and `phys.Collider_Field`.
-It emits new chunk `Transform` and `Parent` via `core.Commands`. A Volume or an edited
-Heightfield uses `Mesh_Renderer` and `Material_Values`. A Heightfield in Play publishes both
-together in one derived `Generated_Mesh` row. Inspect it with `include_runtime`.
+It emits new chunk `Transform` and `Parent` via `core.Commands`. Edit uses `Mesh_Renderer`
+and `Material_Values`. Play publishes both together in one derived `Generated_Mesh` row.
+Inspect it with `include_runtime`.
 Reloads follow the registry's `terrain_stamp`. Changing
 `Terrain.source` retires old children. Local edits keep unaffected chunk entities.
 
-In Play a Heightfield reserves up to twice `Terrain_Settings.chunks` children in its first
-fixed call, capped at its leaf count. The opening and current cuts can coexist. A branch opened
-later keeps its covering mesh while split so it can close immediately. The drawing reuses a
+On the first fixed call of Play each terrain reserves up to twice `Terrain_Settings.chunks`
+children, capped at its leaf count. If even the roots exceed the budget they still get one
+slot each and a diagnostic reports the shortfall. The opening and current cuts can coexist.
+A branch opened later keeps its covering mesh so it can close immediately. A drawing reuses a
 child by changing `Generated_Mesh.origin` relative to the child's transform. Unused children
 have their `Terrain_Chunk` row off. A restore reattaches the World's own rows. Neither the
 camera nor job completion chooses the next entity handle.

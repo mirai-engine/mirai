@@ -504,7 +504,7 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         }
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Volume on disk is read by blocks")
-        resident_chunks:=len(w.chunks.values)
+        resident_chunks:=core.count(&w.chunks)
         testing.expect(t,resident_chunks>0 && resident_chunks<32,"only the chunks near the viewer are resident")
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE_VALUES/4,"only the blocks they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their blocks in jobs")
@@ -536,16 +536,16 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         // What is far shows as a node of the octree: one mesh for the surface of its chunks, with the excavation.
         zone:=core.NONE
         for chunk,row in w.chunks.values[:core.count(&w.chunks)] {
-            if chunk.depth>0 && chunk.coord=={0,0,0} && core.has(&w.statics,w.chunks.entities[row]) {zone=w.chunks.entities[row]}
+            if chunk.depth>0 && chunk.coord=={0,0,0} && core.has(&w.generated,w.chunks.entities[row]) {zone=w.chunks.entities[row]}
             testing.expect(t,chunk.depth>0 || chunk.coord.x>=4 || chunk.coord.z>=4,"no chunk of the zone stays")
         }
         if testing.expect(t,zone!=core.NONE,"a node shows the zone the viewer left") {
             // A dig there, far from every viewer, shows on the node.
-            before:=core.at(&w.statics,core.row_of(&w.statics,zone)).mesh
+            before:=core.at(&w.generated,core.row_of(&w.generated,zone)).renderer.mesh
             dig(&w.terrain_requests,{kind=.Carve,center=near+{20,0,20},radius=3,amount=1},owner)
             pipeline_built(&w,&resident,&app,settings)
-            shown,still:=core.get(&w.statics,zone)
-            testing.expect(t,still && shown.mesh!={} && shown.mesh!=before,"the node is built again with what was dug under it")
+            shown,still:=core.get(&w.generated,zone)
+            testing.expect(t,still && shown.renderer.mesh!={} && shown.renderer.mesh!=before,"the node is built again with what was dug under it")
             // Far from every viewer its block may be in the file: it is read to be looked at.
             testing.expect(t,source_region_read(s,{34,14,34},{34,14,34}))
             testing.expect(t,(source_value(s,{34,14,34}) or_else 0)>0)
