@@ -317,7 +317,7 @@ Api_Profile_Compare :: struct {
     base,id:int,
     baseline:string `mirai:"optional,label=The baseline base is, instead of a capture"`,
     comparable:bool `mirai:"label=Matching conditions and no losses in either: what follows compares. false: only differences and losses and notes are given, and no change in time"`,
-    verdict:Profile_Verdict `mirai:"label=Invalid: they do not compare. Saving: the mean frame is shorter and no hitch is worse. Mixed: the mean is shorter and a hitch is worse, which is no saving. Regression: the mean is longer, or a hitch is worse and the mean no shorter. Unchanged: within the noise. A hitch is p99_ms or max_ms over 16.667 ms, or the longest block over it"`,
+    verdict:Profile_Verdict `mirai:"label=Invalid for unequal frame counts, blocking differences or losses. Saving for improvements only, Regression for worsening only, Mixed for both, Unchanged for neither. Checks the mean, frames over 16.667 ms, their longest block and p99 or worst frame above budget"`,
     differences:[]Api_Profile_Difference `mirai:"label=How their conditions differ"`,
     losses:[]Api_Profile_Compare_Loss `mirai:"optional,label=What either lacks or was measured under that keeps them from comparing"`,
     mean_ms:Api_Profile_Delta `mirai:"optional,label=Of the time of a frame"`,
@@ -873,7 +873,7 @@ api_profile_compare :: proc(s:^Session,call:^api.Call) {
 profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare) {
     context.allocator=context.temp_allocator
     out.base,out.id,out.baseline=a.id,b.id,a.baseline
-    out.differences=profile_differences(a.conditions,b.conditions,a.run,b.run)
+    out.differences=profile_differences(a,b)
     apart:=false
     for d in out.differences {if d.blocking {apart=true}}
     losses:=make([dynamic]Api_Profile_Compare_Loss)
@@ -905,15 +905,23 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     }
     // A frame within the budget is no hitch, however much longer than it was.
     hitch_changed :: proc(x,y:f64) -> int {return changed(x,y) if max(x,y)>PROFILE_BUDGET_MS else 0}
-    mean:=changed(a.mean_ms,b.mean_ms)
-    hitch:=max(hitch_changed(a.p99_ms,b.p99_ms),hitch_changed(a.max_ms,b.max_ms),changed(a.block_ms,b.block_ms))
-    switch {
-    case mean<0 && hitch>0: out.verdict=.Mixed
-    case mean<0:            out.verdict=.Saving
-    case mean>0 || hitch>0: out.verdict=.Regression
-    case:                   out.verdict=.Unchanged
+    // Counts are exact over equal-length captures. A flat metric cannot erase an improvement.
+    better,worse:=b.over_budget<a.over_budget,b.over_budget>a.over_budget
+    for change in ([?]int{
+        changed(a.mean_ms,b.mean_ms),changed(a.block_ms,b.block_ms),
+        hitch_changed(a.p99_ms,b.p99_ms),hitch_changed(a.max_ms,b.max_ms),
+    }) {
+        better||=change<0
+        worse||=change>0
     }
-    if out.verdict==.Mixed {append(&notes,"The mean frame is shorter and its hitches are worse (p99_ms, max_ms or longest_block_ms): that is no saving")}
+    switch {
+    case better && worse:
+        out.verdict=.Mixed
+        append(&notes,"Some measures improved and others worsened. Count no saving. Check mean_ms, over_budget, longest_block_ms, p99_ms and max_ms")
+    case better: out.verdict=.Saving
+    case worse:  out.verdict=.Regression
+    case:        out.verdict=.Unchanged
+    }
     if out.verdict!=.Unchanged {append(&notes,"The verdict rests on one capture a side, and two runs of the same code differ too, more on a busy machine: record both again, or let mirai bench compare alternate pairs, before counting on it")}
 
     Key :: struct {name:string,worker:bool}
@@ -963,14 +971,18 @@ difference_check :: proc(list:^[dynamic]Api_Profile_Difference,field:string,x,y:
 
 // How two captures were measured differently. A blocking difference changes
 // the times by itself: the build, the device, the graphics, the scene.
-profile_differences :: proc(a,b:Profile_Conditions,x,y:Profile_Run) -> []Api_Profile_Difference {
+profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Difference {
+    a,b:=before.conditions,after.conditions
+    x,y:=before.run,after.run
     list:=make([dynamic]Api_Profile_Difference)
+    difference_check(&list,"frames",before.frames,after.frames,true)
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
     difference_check(&list,"write_checks",a.write_checks,b.write_checks,true)
     difference_check(&list,"validation",a.validation,b.validation,true)
     difference_check(&list,"backend",a.backend,b.backend,true)
     difference_check(&list,"device",a.device,b.device,true)
+    difference_check(&list,"device_type",a.device_type,b.device_type,true)
     difference_check(&list,"mode",a.mode,b.mode,true)
     difference_check(&list,"headless",a.headless,b.headless,true)
     difference_check(&list,"manual",a.manual,b.manual,true)
@@ -980,6 +992,7 @@ profile_differences :: proc(a,b:Profile_Conditions,x,y:Profile_Run) -> []Api_Pro
     difference_check(&list,"resolution",a.resolution,b.resolution,true)
     difference_check(&list,"vsync",a.vsync,b.vsync,true)
     difference_check(&list,"frame_limit",a.frame_limit,b.frame_limit,true)
+    difference_check(&list,"refresh_hz",a.refresh_hz,b.refresh_hz,true)
     difference_check(&list,"document",a.document,b.document,true)
     difference_check(&list,"entities",a.entities,b.entities,false)
     difference_check(&list,"workers",a.workers,b.workers,false)
@@ -988,6 +1001,7 @@ profile_differences :: proc(a,b:Profile_Conditions,x,y:Profile_Run) -> []Api_Pro
     difference_check(&list,"pipeline_store",x.pipeline_store,y.pipeline_store,true)
     difference_check(&list,"camera",x.camera,y.camera,true)
     difference_check(&list,"tick_before",x.tick_before,y.tick_before,true)
+    difference_check(&list,"resized",x.resized,y.resized,true)
     return list[:]
 }
 

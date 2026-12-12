@@ -114,11 +114,19 @@ bench_lines_keep_what_says_something :: proc(t:^testing.T) {
         summary_of(11,7,9,1.5,2.0,`{"name":"a","thread":"main","self_ms":2},{"name":"job","thread":"workers","self_ms":0.5},{"name":"sometimes","thread":"main","self_ms":3}`),
         summary_of(11.1,7.1,9.2,1.6,2.0,`{"name":"a","thread":"main","self_ms":2.1},{"name":"job","thread":"workers","self_ms":0.5}`),
     }
+    head[0].frame.over_budget,head[0].frame.longest_block.ms=4,43
+    head[1].frame.over_budget,head[1].frame.longest_block.ms=2,21
     lines:=bench_lines(bench_rows(head,base))
     testing.expect_value(t,lines[0].name,"frame p50")
     testing.expect_value(t,lines[1].name,"frame p95")
     frame,_:=line_named(lines,.Frame,"frame p50")
     testing.expect(t,near(frame.delta,-0.95),fmt.tprint(frame))
+    count,_:=line_named(lines,.Counts,"frames over 16.667 ms")
+    block,_:=line_named(lines,.Frame,"longest block over 60 Hz")
+    testing.expect_value(t,count.delta,3)
+    testing.expect_value(t,block.delta,32)
+    _,counts:=line_named(bench_lines(bench_rows(base,base)),.Counts,"frames over 16.667 ms")
+    testing.expect(t,counts,"zero frames over budget is a measurement")
     _,audio:=line_named(lines,.Parts,"audio")
     testing.expect(t,!audio,"a part of a tenth of a microsecond says nothing")
     _,sometimes:=line_named(lines,.Zones,"sometimes")
@@ -140,6 +148,8 @@ bench_markdown_is_a_table_for_the_benchmarks :: proc(t:^testing.T) {
     nan:=math.nan_f64()
     report:=Bench_Report{project="demo",date="2026-10-27 12:00:00 UTC",device="NVIDIA GeForce RTX 4070",scene="scenes/night.scene",size={1440,900},pairs=2,frames=240,warmup=600}
     report.runs={{name="head",commit="abc+changes"},{name="base",commit="def"}}
+    report.comparable=true
+    report.runs[0].memory,report.runs[1].memory={10,200,300},{8,125,250}
     rows:=[]Bench_Row{
         {section=.Frame,name="frame p50",values={{10,10.2},{11,11.1}}},
         {section=.Passes,name="new pass",values={{0.5,0.5},{nan,nan}}},
@@ -153,6 +163,8 @@ bench_markdown_is_a_table_for_the_benchmarks :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(text,"| frame p50 | 11.050 ± 0.050 | 10.100 ± 0.100 | -0.950 | -8.6 % | -1.000 to -0.900 |"),text)
     testing.expect(t,strings.contains(text,"| `new pass` | — | 0.500 ± 0.000 | — | — | — |"),text)
     testing.expect(t,strings.contains(text,"| `job` (workers) |"),text)
+    testing.expect(t,strings.contains(text,"| head | 10.00 | 200.00 | 300.00 |"),text)
+    testing.expect(t,strings.contains(text,"| base | 8.00 | 125.00 | 250.00 |"),text)
     testing.expect(t,strings.contains(text,"Warnings:"),text)
     for line in strings.split_lines(text) {
         if strings.has_prefix(line,"|") {continue}
@@ -183,31 +195,82 @@ bench_rejects_partial_or_uncertified_captures :: proc(t:^testing.T) {
     }
 }
 
-// Conditions that differ between the builds invalidate the report, except the
-// entities, which the change may add, and the threads.
+// Both builds, and every pair within a build, need the same captured view and cache state.
 @(test)
 bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
+    good:=`{"state":"Done","comparable":true,"frames_requested":30,"frames_recorded":30,
+        "conditions":{"optimization":"Minimal","debug":false,"write_checks":false,
+            "validation":false,"device_type":"Discrete","refresh_hz":0,
+            "backend":"Vulkan","device":"GPU","mode":"Edit","manual":true,"headless":true,
+            "window":[1628,804],"render":[1280,720],"preset":"Medium","resolution":0,
+            "vsync":true,"frame_limit":60,"document":"lake.scene","entities":10,"workers":7},
+        "run":{"engine":"abc","project":"xyz","pipeline_store":"Read","tick_before":0,
+            "resized":false,"camera":{"position":[1,2,3],"forward":[0,0,-1],
+            "up":[0,1,0],"fov_deg":70}},
+        "frame":{"count":30,"gpu_frames":30,"mean_ms":10,"p50_ms":10,"p95_ms":11,"p99_ms":12,
+            "max_ms":12,"budget_ms":16.667,"over_budget":0,
+            "longest_block":{"first":-1,"frames":0,"ms":0}}}`
+    head,problem:=bench_summary(good)
+    if !testing.expect_value(t,problem,"") {return}
+    initial:=Bench_Report{comparable=true}
+    first:=bench_conditions(&initial,nil,head,"head pair 1",30)
+    testing.expect_value(t,initial.device,"GPU")
+    testing.expectf(t,initial.comparable && len(initial.warnings)==0,"%v",initial.warnings)
+    Case :: struct {from,to,warning:string,comparable:bool}
+    for c in ([]Case{
+        {"Read","Read","",true},
+        {"abc","def","run.engine",true},
+        {"xyz","qrs","run.project",true},
+        {`"entities":10`,`"entities":12`,"conditions.entities",true},
+        {`"workers":7`,`"workers":4`,"conditions.workers",true},
+        {"Medium","Low","conditions.preset",false},
+        {"Minimal","Speed","conditions.optimization",false},
+        {"lake.scene","river.scene","conditions.document",false},
+        {`"validation":false`,`"validation":true`,"graphics validation",false},
+        {"Read","Missing","run.pipeline_store",false},
+        {"[1,2,3]","[1,2,4]","run.camera",false},
+        {"[1,2,3]","[1,2,3.0]","",true},
+        {"[1,2,3]","[1,2]","incomplete run.camera",false},
+        {`"p99_ms":12,`,"","missing or invalid frame times",false},
+        {`"tick_before":0`,`"tick_before":5`,"run.tick_before",false},
+        {`"tick_before":0,`,"","missing run.tick_before",false},
+        {`"resized":false`,`"resized":true`,"run.resized",false},
+        {`"run":`,`"absent":`,"missing or unreadable run",false},
+        {`"over_budget":0,`,"","over_budget",false},
+        {`"longest_block":`,`"absent":`,"longest_block",false},
+        {"16.667","33.333","budget_ms",false},
+        {`"frames_recorded":30`,`"frames_recorded":29`,"29 of 30",false},
+    }) {
+        text,_:=strings.replace_all(good,c.from,c.to)
+        other,error:=bench_summary(text)
+        if !testing.expect_value(t,error,"") {continue}
+        report:=Bench_Report{comparable=true}
+        bench_conditions(&report,first,other,"head pair 2",30)
+        warnings:=strings.join(report.warnings[:],"\n")
+        testing.expectf(t,report.comparable==c.comparable,"%s: %s",c.from,warnings)
+        if c.comparable {
+            testing.expect_value(t,len(report.warnings),0)
+            if c.warning=="" {testing.expect_value(t,len(report.notes),0);continue}
+            testing.expect(t,strings.contains(strings.join(report.notes[:],"\n"),c.warning))
+            continue
+        }
+        testing.expectf(t,strings.contains(warnings,"head pair 2") &&
+                       strings.contains(warnings,c.warning),"%s: %s",c.warning,warnings)
+    }
+
+    // A complete capture from a build with neither run nor budget facts cannot establish a delta.
+    old,error:=bench_summary(`{"state":"Done","comparable":true,"frames_requested":30,
+        "frames_recorded":30,"frame":{"count":30,"gpu_frames":30,"p50_ms":9}}`)
+    testing.expect_value(t,error,"")
+    old.conditions=head.conditions
     report:=Bench_Report{comparable=true}
-    report.runs={{name="head"},{name="base"}}
-    bench_conditions(&report,{
-        `{"optimization":"Speed","device":"GPU","preset":"Ultra","entities":10,"workers":7,"validation":false}`,
-        `{"optimization":"Minimal","device":"GPU","preset":"High","entities":12,"workers":7,"validation":true}`,
-    })
-    testing.expect_value(t,report.device,"GPU")
-    testing.expect(t,!report.comparable)
-    joined:=strings.join(report.warnings[:],"\n")
-    testing.expect(t,strings.contains(joined,"preset"),joined)
-    testing.expect(t,strings.contains(joined,"optimization"),joined)
-    testing.expect(t,strings.contains(joined,"base measured with the validation"),joined)
-    testing.expect(t,!strings.contains(joined,"entities"),joined)
-    two_dev:=Bench_Report{comparable=true}
-    two_dev.runs={{name="head"},{name="base"}}
-    bench_conditions(&two_dev,{`{"optimization":"Minimal","validation":false}`,`{"optimization":"Minimal","validation":false}`})
-    testing.expect_value(t,len(two_dev.warnings),0)
-    testing.expect(t,two_dev.comparable)
-    bench_conditions(&two_dev,{`{"preset":"High"}`,`{"preset":"Low"}`},"head pair 2")
-    testing.expect(t,!two_dev.comparable && strings.contains(two_dev.warnings[0],"head pair 2"))
+    bench_conditions(&report,first,old,"base pair 1",30)
+    markdown:=bench_markdown(report)
+    for reason in ([]string{"Comparison rejected","over_budget","missing or unreadable run"}) {
+        testing.expect(t,strings.contains(markdown,reason),markdown)
+    }
+    testing.expect(t,!report.comparable && !strings.contains(markdown,"Δ"),markdown)
 }
 
 // A project outside the engine is measured in a copy per engine checkout,

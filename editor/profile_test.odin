@@ -893,12 +893,12 @@ a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testi
     }
 }
 
-// A saving is a shorter mean frame whose hitches are no worse: one that
-// shortens the mean and lengthens them is none.
+// Improvements count only when neither the mean nor any hitch measure gets worse.
 @(test)
 a_comparison_says_a_saving_only_when_no_hitch_is_worse :: proc(t:^testing.T) {
-    digest :: proc(mean,p99,worst,block:f64) -> Profile_Digest {
-        return {frames=120,mean_ms=mean,p95_ms=mean,p99_ms=p99,max_ms=worst,block_ms=block,cpu_ms=mean,gpu_ms=mean}
+    digest :: proc(mean,p99,worst,block:f64,over:=0) -> Profile_Digest {
+        return {frames=1000,mean_ms=mean,p95_ms=mean,p99_ms=p99,max_ms=worst,block_ms=block,
+                cpu_ms=mean,gpu_ms=mean,over_budget=over}
     }
     Case :: struct {name:string,base,id:Profile_Digest,verdict:Profile_Verdict}
     cases:=[]Case{
@@ -907,6 +907,12 @@ a_comparison_says_a_saving_only_when_no_hitch_is_worse :: proc(t:^testing.T) {
         {"shorter with a worse worst frame",digest(10,12,14,0),digest(8,12,40,40),.Mixed},
         {"shorter with a worse worst frame within the budget",digest(10,12,13,0),digest(8,12,16,0),.Saving},
         {"shorter with a longer block",digest(10,18,20,40),digest(8,18,20,90),.Mixed},
+        {"shorter with more isolated hitches",digest(10,12,20,20,1),digest(9.5,12,20,20,5),.Mixed},
+        {"the only hitch is gone",digest(10,12,40,40,1),digest(9.97,12,12,0),.Saving},
+        {"fewer hitches alone",digest(10,12,20,20,5),digest(10,12,20,20,1),.Saving},
+        {"one more over budget",digest(10,20,20,20,99),digest(10,20,20,20,100),.Regression},
+        {"shorter block alone",digest(10,12,20,40,2),digest(10,12,20,20,2),.Saving},
+        {"more but shorter",digest(10,12,40,40,1),digest(10,12,20,20,2),.Mixed},
         {"longer",digest(10,12,14,0),digest(12,12,14,0),.Regression},
         {"alike with a worse p99",digest(10,12,14,0),digest(10,17,14,0),.Regression},
         {"within the noise",digest(10,12,14,0),digest(10.2,12.2,13.8,0),.Unchanged},
@@ -917,6 +923,14 @@ a_comparison_says_a_saving_only_when_no_hitch_is_worse :: proc(t:^testing.T) {
         testing.expectf(t,result.comparable && result.verdict==k.verdict,"%s: %v",k.name,result.verdict)
         notes:=strings.join(result.notes,"\n",context.temp_allocator)
         testing.expectf(t,(k.verdict==.Mixed)==strings.contains(notes,"no saving") && (k.verdict!=.Unchanged)==strings.contains(notes,"one capture a side"),"%s: %v",k.name,result.notes)
+    }
+    a,b:=digest(10,12,20,20,2),digest(9,12,20,20,1)
+    b.frames=a.frames/2
+    for result in ([2]Api_Profile_Compare{profile_compare(&a,&b,4),profile_compare(&b,&a,4)}) {
+        testing.expect(t,!result.comparable && result.verdict==.Invalid)
+        testing.expect(t,result.mean_ms=={} && result.over_budget=={} && result.longest_block_ms=={})
+        testing.expect(t,len(result.differences)==1 && result.differences[0].field=="frames" &&
+                       result.differences[0].blocking)
     }
 }
 
