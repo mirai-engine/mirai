@@ -144,6 +144,8 @@ scene_sections :: proc(
         if r.streamed {reference.streamed=r.state} else {reference.state=r.state}
         reference.failed={}
     }
+    nears:=[SECTION_LOADS]f32{0..<SECTION_LOADS=max(f32)} // of the sections loading: the place a source that stands in another takes
+    holding:[SECTION_LOADS]bool
     if loads!=nil {
         for i:=len(loads.cancelled)-1;i>=0;i-=1 {
             if jobs.pending(&loads.cancelled[i].counter) {continue}
@@ -168,6 +170,15 @@ scene_sections :: proc(
                     load_cancel(loads,&l)
                     continue
                 }
+                if !job.far {
+                    pose,_:=core.get(worlds,e)
+                    nears[i],holding[i]=section_near(sources,r,pose.transform)
+                    job.whole=holding[i]
+                    if job.budget!=0 {
+                        if job.whole {host.assets_load_whole(app.assets,job.budget)}
+                        else {host.assets_load_follow(app.assets,job.budget,false)}
+                    }
+                }
                 if !load_step(job) {continue}
                 l={}
                 if job.far {far_load_end(job,world,e);continue}
@@ -188,32 +199,25 @@ scene_sections :: proc(
         return !core.alive(es,e) || dormants!=nil && core.raw_added(core.raw(dormants),type_info_of(Dormant),e)!=nil
     }
     candidates:=make([dynamic]Section_Candidate,context.temp_allocator)
-    nears:=[SECTION_LOADS]f32{0..<SECTION_LOADS=max(f32)} // of the sections loading: the place a source that stands in another takes
-    holding:[SECTION_LOADS]bool
     for row in 0..<core.count(references) {
         e:=core.entity_at(references,row)
         if waits_drop(es,dormants,e) {continue}
         reference:=core.at(references,row)
         state:=section_wanted(views.ptr,e,reference)
-        slot:=-1
-        if loads!=nil {for l,i in loads.items {if l.job!=nil && l.entity==e {slot=i}}}
         // What joined in this frame hangs from it once the frame settles: it goes, or turns off, in the next.
         stay:=reference.loaded==reference.scene && (slice.contains(staying,e) || slice.contains(joined[:],e))
         switch {
         case state==.Unloaded || reference.rule!=.With_Document && reference.loaded!={} && reference.loaded!=reference.scene:
-            if slot>=0 {load_cancel(loads,&loads.items[slot])}
             if reference.loaded=={} || stay {break}
             section_drop(world,documents,e)
         case reference.loaded=={} && loads!=nil && reference.failed!=reference.scene && reference.scene!={}:
+            pending:=false
+            for l in loads.items {if l.job!=nil && l.entity==e {pending=true;break}}
+            if pending {break}
             pose,_:=core.get(worlds,e)
             near,holds:=section_near(sources,reference,pose.transform)
-            if slot<0 {
-                id,_:=core.get(ids,e)
-                append(&candidates,Section_Candidate{near,holds,id.value,e})
-                break
-            }
-            nears[slot],holding[slot]=near,holds
-            if holds {load_whole(loads.items[slot].job)}
+            id,_:=core.get(ids,e)
+            append(&candidates,Section_Candidate{near,holds,id.value,e})
         }
         reference=core.at(references,row)
         // Loaded and off: what hangs from it under Disabled; on, without it.
@@ -242,7 +246,7 @@ scene_sections :: proc(
         }
         // With libraries to wait for, it joins once what they prepare of it is ready.
         job.gated=waits!=nil
-        if c.holds {load_whole(job)}
+        job.whole=c.holds
         loads.items[free]={job,c.entity}
         nears[free],holding[free]=c.near,c.holds
     }
@@ -291,13 +295,6 @@ section_near :: proc "contextless" (sources:core.Ref(Streaming_Sources),referenc
         }
     }
     return
-}
-
-// A load that a source stands in has the job workers and the frames.
-@(private)
-load_whole :: proc(job:^Load_Job) {
-    job.whole=true
-    if job.budget!=0 {host.assets_load_whole(job.app.assets,job.budget)}
 }
 
 // Whether the sections to load whose boxes hold a point of the world are

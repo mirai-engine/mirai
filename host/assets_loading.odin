@@ -64,19 +64,15 @@ assets_load_follow :: proc(a:^Assets,load:u64,wanted:bool) {
 assets_load_share :: proc(a:^Assets,frame:u64,load:u64) -> (share:Load_Share) {
     b:=&a.loads
     if b.frame!=frame {b.frame,b.seconds,b.bytes,b.served=frame,0,0,0}
-    if b.whole==load && load!=0 {
-        b.served+=1
-        return {max(LOAD_WHOLE_FRAME_SECONDS-b.seconds,0),max(LOAD_FRAME_BYTES-b.bytes,0),false}
-    }
     if b.alone!=0 && b.alone!=load {return}
-    left:=max(b.loads-b.served,1)
+    whole:=b.whole==load && load!=0
+    share.alone=b.alone==load && load!=0
+    if share.alone {b.alone=0}
+    left:=1 if whole || share.alone else max(b.loads-b.served,1)
     b.served+=1
-    share.seconds=max(LOAD_FRAME_SECONDS-b.seconds,0)/f64(left)
+    seconds:=whole?LOAD_WHOLE_FRAME_SECONDS:LOAD_FRAME_SECONDS
+    share.seconds=max(seconds-b.seconds,0)/f64(left)
     share.bytes=max(LOAD_FRAME_BYTES-b.bytes,0)/left
-    if b.alone==load {
-        share={max(LOAD_FRAME_SECONDS-b.seconds,0),max(LOAD_FRAME_BYTES-b.bytes,0),true}
-        b.alone=0
-    }
     return
 }
 

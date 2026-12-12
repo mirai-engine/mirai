@@ -46,6 +46,26 @@ loads_share_each_frame_and_one_that_does_not_fit_gets_the_next_alone :: proc(t:^
     testing.expect_value(t,a.loads.loads,0)
 }
 
+// An oversized first asset needs the reserved turn even while its own
+// section has the larger time budget. Others must still get their turns.
+@(test)
+an_urgent_section_cannot_swallow_a_reserved_turn :: proc(t:^testing.T) {
+    a:Assets
+    urgent,other:=assets_load_open(&a),assets_load_open(&a)
+    assets_load_whole(&a,urgent)
+    defer assets_load_close(&a,urgent)
+    defer assets_load_close(&a,other)
+    for owner,i in ([4]u64{urgent,other,urgent,other}) {
+        frame:=u64(i+1)
+        assets_load_alone(&a,owner)
+        if owner==other {testing.expect_value(t,assets_load_share(&a,frame,urgent),Load_Share{})}
+        turn:=assets_load_share(&a,frame,owner)
+        testing.expect(t,turn.alone && turn.bytes==LOAD_FRAME_BYTES)
+        testing.expect_value(t,a.loads.alone,u64(0))
+        assets_load_spend(&a,0,LOAD_FRAME_BYTES+1)
+    }
+}
+
 // A load with nothing on the screen to keep smooth takes far more of each
 // frame than the part of any other, and gives it back when it closes.
 @(test)

@@ -196,7 +196,6 @@ load_free :: proc(job:^Load_Job) {
         host.app_assets_building(job.app,job.world,false)
         host.app_world_free(job.app,job.world)
     }
-    if job.budget!=0 {host.assets_load_close(job.app.assets,job.budget)}
     // A far form or a warmed prefab has no record: what it took counts in the current load.
     if job.record==0 && job.salt==0 {host.load_job_merge(job.app,&job.tally)}
     heap:=runtime.heap_allocator()
@@ -220,6 +219,11 @@ load_free :: proc(job:^Load_Job) {
 // that runs ends.
 @(private)
 load_stop :: proc(job:^Load_Job) {
+    // A cancelled load can still have workers, but never takes another frame.
+    if job.budget!=0 {
+        host.assets_load_close(job.app.assets,job.budget)
+        job.budget=0
+    }
     intrinsics.atomic_store(&job.stopped,true)
     intrinsics.atomic_store(&job.next,len(job.items))
 }

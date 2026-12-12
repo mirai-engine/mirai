@@ -392,10 +392,15 @@ a_section_cancelled_mid_load_does_not_wait_for_its_jobs :: proc(t:^testing.T) {
         job:=f.loads.items[0].job
         if !testing.expect(t,job!=nil && f.loads.items[0].entity==room,"the room is loading") {return}
         job.phase=stage
+        if stage==.Warming {
+            job.budget=host.assets_load_open(&f.assets)
+            host.assets_load_alone(&f.assets,job.budget)
+        }
         job.counter.pending+=1
         section_stream(&f.requests,room,.Unloaded)
         section_frame(&f)
         for l in f.loads.items {testing.expect(t,l.job==nil,"its place is free")}
+        testing.expect_value(t,f.assets.loads.alone,u64(0))
         testing.expect(t,len(f.loads.cancelled)==1 && f.loads.cancelled[0]==job,"it goes once its jobs end")
         section_stream(&f.requests,room,.Active)
         section_frame(&f)
@@ -490,6 +495,10 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{0,1,2,3})
     testing.expect_value(t,len(f.loads.cancelled),2)
     held(t,&f,body,true,"held by the cell it went to")
+    for l in f.loads.items {
+        if l.entity==cells[0] {testing.expect(t,!l.job.whole,"the cell left behind gives the frame back")}
+        if l.entity==cells[1] {testing.expect(t,l.job.whole,"the current cell has priority")}
+    }
     // Held, it teleports into the last cell, which is loaded.
     for l in f.loads.items {if l.entity==cells[1] {l.job.counter.pending+=1}}
     teleport(&f,body,180)

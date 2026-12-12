@@ -204,10 +204,12 @@ allocate.
   `assets_prepare` (incl. `render.mesh_ahead_make`, `assets_mesh_rigged`,
   `assets_limits(tail=true)`) + `assets_take` (no-op if loaded/changed). Active loads share
   `LOAD_FRAME_SECONDS` and `LOAD_FRAME_BYTES` (`assets_load_share`/`alone`/`whole` with
-  `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). Oversized textures (`over_frames=true`,
-  `TEXTURE_TAIL`) and meshes upload over frames
-  ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling),
-  [several frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
+  `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). A reserved first asset takes its turn even
+  during an urgent load. A section gives back priority when the source leaves and releases its
+  reservation on cancellation, before background reads finish. Oversized textures
+  (`over_frames=true`, `TEXTURE_TAIL`) and meshes upload over frames
+  ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling), [several
+  frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
   `app_assets_uploading`); far meshes publish whole via `assets_mesh_publish` +
   `assets_render_geometry_rays`.
 - **Arrival streaming (`assets_streaming.odin`):** with jobs + renderer (`Assets.arrive`),
