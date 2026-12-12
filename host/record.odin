@@ -18,6 +18,7 @@ Frame_Record :: struct {
     input:core.Input,
     frame_input:core.Input,
     content:u32, // Content.generations when it began: a first load a job made after is pending
+    stepped:bool, // present the completed tick even when the accumulator is empty
 }
 
 // A recording of a world: frame after frame drawn alone through the camera of

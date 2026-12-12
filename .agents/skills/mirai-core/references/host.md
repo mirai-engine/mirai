@@ -85,7 +85,8 @@ app_frame_end     mixer, drawing, pacing
 - **Game loop:** accumulates `dt * (1 + Frame_Time.dilation) * Clock` (0 if paused), capped at
   `max_ticks_per_frame` (overflow counted in `ticks_dropped`), requires `core.Time` and
   `core.Frame_Time`. `ticks_steady` smooths jitter within half a tick (`Frame_Time.lag` keeps
-  `alpha` smooth); `step=true` runs one tick without dilation. Runs `Input` once, `Fixed` per
+  `alpha` smooth). An explicit step runs one tick without dilation and presents its end
+  (`alpha = 1`), also on replay. UI-only redraws keep the sample. Runs `Input` once, `Fixed` per
   tick (`core.time_advance`; transient input edges/deltas clear between ticks), then `Frame`,
   `Late`, `Ui`, `Render`. `app_tick_replay` replays `Fixed` (rollback) without touching
   `Frame_Time` and sets `Problems.resimulating`.

@@ -73,6 +73,8 @@ Protocol and errors: [api.md](api.md).
     `width`/`height` in `0..4096`; `region` `[x,y,w,h]` in pixels (`-32602` if out of bounds);
     `seconds` sets window clock (Edit/Scene only, not Game).
   - `debug`: overlay names drawn over offscreen single captures and filmstrips (not with `ui`).
+    Offscreen filmstrips and debug captures draw the last completed tick through the current
+    camera. The live frame keeps its interpolation and clock.
     The editor draws `bounds` and `trajectory` (filmstrips only); plugins register the rest with
     a `Capture_Overlay_Provider` (`name` + `draw`): `skeleton`, `match` (query vs chosen
     trajectory and root lag of motion matching), `collision`, `contacts`, `joints`, `hitboxes`

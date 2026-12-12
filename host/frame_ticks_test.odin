@@ -68,7 +68,16 @@ a_frame_runs_the_ticks_its_time_completes_up_to_its_limit_and_a_record_runs_them
 
     w.clock.paused=true
     testing.expect_value(t,ticks_test_frame(&app,&w,dt=1),0)
-    testing.expect_value(t,ticks_test_frame(&app,&w,dt=1,step=true),1)
+    before_step:=w
+    stepped:Frame_Record
+    testing.expect_value(t,ticks_test_frame(&app,&w,dt=1,step=true,record=&stepped),1)
+    testing.expect_value(t,w.frame_time.alpha,f32(1))
+    app_game_frame(&app,&w,{.Ui},dt=0)
+    testing.expect_value(t,w.frame_time.alpha,f32(1))
+    w=before_step
+    testing.expect_value(t,ticks_test_frame(&app,&w,replay=&stepped),1)
+    testing.expect_value(t,w.frame_time.alpha,f32(1))
+    testing.expect_value(t,w.frame_time.accumulator,f64(0))
     w.clock=core.Clock{scale=2}
     twice:=ticks_test_frame(&app,&w,dt=tick)+ticks_test_frame(&app,&w,dt=tick)
     testing.expect_value(t,f64(twice)*tick+w.frame_time.accumulator,4*tick)
