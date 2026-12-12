@@ -83,7 +83,7 @@ the_effective_graphics_say_the_tracer_and_the_antialiasing_that_run_and_why :: p
         {.Hardware,false,"building native ray structures while tracing by software","Software: building native ray structures while tracing by software"},
         // A change to software leaves no note of the hardware it left.
         {.Software,false,"self-test pipeline failed",""},
-        {.Software,true,"","Hardware: Metal traces rays by hardware alone"},
+        {.Software,true,"","Hardware: software tracer unavailable" if gpu.SOFTWARE_TRACER else "Hardware: Metal traces rays by hardware alone"},
     }
     for c in cases {
         g:=GRAPHICS_SETTINGS_DEFAULT
@@ -100,6 +100,8 @@ the_effective_graphics_say_the_tracer_and_the_antialiasing_that_run_and_why :: p
     graphics_preset_apply(&g,.Low)
     testing.expect_value(t,g.ray_tracing,Ray_Tracing.Software)
     testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Low)
+    g.antialiasing={}
+    testing.expect_value(t,graphics_effective(g,&app).antialiasing_note,"")
     base.text_set(g.antialiasing[:],"fsr3")
     testing.expect_value(t,graphics_effective(g,&app).antialiasing_note,"TAA: no active plugin offers fsr3")
     base.text_set(r.antialiasing_offered[0].name[:],"fsr3")

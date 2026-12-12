@@ -287,7 +287,7 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
     named:=base.text_get(technique[:])
     offered:=false
     for &d in antialiasing_offered(r) {offered||=base.text_get(d.name[:])==named}
-    if !offered && named!=ANTIALIASING_OFF && named!=ANTIALIASING_TAA {e.antialiasing_note=fmt.tprintf("TAA: no active plugin offers %s",named)}
+    if !offered && named!="" && named!=ANTIALIASING_OFF && named!=ANTIALIASING_TAA {e.antialiasing_note=fmt.tprintf("TAA: no active plugin offers %s",named)}
     needed:=2*FRAME_GENERATION_BASE_MIN
     shown,by_vsync:=graphics_frames_shown(graphics,app)
     switch {
@@ -303,7 +303,13 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
     }
     switch {
     case graphics.ray_tracing==.Software:
-        if e.hardware_rays {e.ray_tracing_note="Hardware: Metal traces rays by hardware alone"}
+        if e.hardware_rays {
+            when !gpu.SOFTWARE_TRACER {
+                e.ray_tracing_note="Hardware: Metal traces rays by hardware alone"
+            } else {
+                e.ray_tracing_note=fmt.tprintf("Hardware: %s",r.error) if r.error!="" else "Hardware: software tracer unavailable"
+            }
+        }
     case e.hardware_rays:
     case r.hardware_rt_note!="":
         e.ray_tracing_note=fmt.tprintf("Software: %s",r.hardware_rt_note)

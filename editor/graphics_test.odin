@@ -236,6 +236,11 @@ the_graphics_popup_fits_all_choices_and_never_overflows_sections :: proc(t:^test
         need:=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,summary,font_small)+1
         testing.expectf(t,pw>=need,"popup width %.1f < summary need %.1f for %q",pw,need,summary)
     }
+    // Effective status notes expand the popup width without overflowing up to GRAPHICS_NOTE_WIDTH_MAX.
+    note:="Off: VSync at 60 Hz is under the 120 frames it needs"
+    pw_note,_:=graphics_popup_width(&ctx,rows,label_width,"",{frame_generation_note=note})
+    need_note:=min(card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,note,font_small)+1,GRAPHICS_NOTE_WIDTH_MAX)
+    testing.expectf(t,pw_note>=need_note,"popup width %.1f < note need %.1f",pw_note,need_note)
 
     // On a narrow surface, the popup clamps and section cards still do not protrude past its right edge.
     for _ in 0..<2 {

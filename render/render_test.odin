@@ -1625,13 +1625,14 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	g := &r.ddgi
 	view, proj, _ := camera_matrices(camera, 96.0 / 64.0)
 	frustum := mm.frustum_from_matrix(proj * view)
+	frame0 := u32(r.light_frame - 1)
 	visible := 0
 	for p, i in probes_read(t, r) {
 		if p.cell.xyz != probe_slot_cell_of(g, u32(i)) {continue}
 		step := g.corners[u32(i) / (g.total / g.cascades)].w
 		center := origin_cell(p.cell.xyz, f64(step), {})
 		extent := Vec3{step, step, step}
-		if mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible += 1}
+		if p.frames.y == frame0 || mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible += 1}
 	}
 	testing.expect_value(t, visible, int(g.budget))
 	for _ in 1 ..< 800 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
@@ -1678,6 +1679,27 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	stale := 0
 	for p, i in probes_read(t, r) {if p.cell.xyz != probe_slot_cell_of(g, u32(i)) {stale += 1}}
 	testing.expectf(t, stale == 0, "every new probe is gathered within %d frames of the volume stopping: %d are not", frames, stale)
+	// After warm-up finishes, jumping to a new view and stopping must still fill
+	// view-overlapping probes before off-view cells.
+	testing.expect_value(t, r.gi_warm_spread, 0)
+	camera.position.x += 200
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error) // moving frame
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error) // first still frame
+	rhi.device_wait_idle(r.device)
+	testing.expect(t, rhi.buffer_read_slice(r.device, g.chosen, 0, chosen))
+	view, proj, _ = camera_matrices(camera, 96.0 / 64.0)
+	frustum = mm.frustum_from_matrix(proj * view)
+	jump_frame := u32(r.light_frame - 1)
+	jumped := probes_read(t, r)
+	visible_after_jump := 0
+	taken_count := int(min(chosen[0], g.budget))
+	for slot in chosen[1:1 + taken_count] {
+		step := g.corners[slot / (g.total / g.cascades)].w
+		center := origin_cell(probe_slot_cell_of(g, slot), f64(step), {})
+		extent := Vec3{step, step, step}
+		if jumped[slot].frames.y == jump_frame || mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible_after_jump += 1}
+	}
+	testing.expectf(t, taken_count == int(g.budget) && visible_after_jump == taken_count, "post-warmup jump still prioritizes visible probes: %d of %d visible", visible_after_jump, taken_count)
 	expect_clean(t, f.device)
 }
 

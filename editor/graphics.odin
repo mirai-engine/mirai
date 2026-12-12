@@ -125,7 +125,7 @@ graphics_build :: proc(s:^Session) {
     for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,font_small)+GRAPHICS_LABEL_GAP)}
     views_text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer))
     effective:=erender.graphics_effective(current^,s.app)
-    popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text)
+    popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text,effective)
     row_height:=ui.metric(ctx,"row")
     row:=ui.Box{width=ui.GROW,height=ui.fixed(row_height),gap=GRAPHICS_ROW_GAP,align_y=.Center}
     segment:=ui.Button{variant="tab",height=row_height-4,size=font_small,center=true}
@@ -217,18 +217,25 @@ graphics_choice_scale :: proc(font:^ui.Font,labels:[]string,size,choices_room:f3
 }
 
 // Width of the Graphics popup and the width left inside each row for its
-// kit.segments well, sized so no choice label or resolution summary overflows.
+// kit.segments well, sized so no choice label, resolution summary or effective
+// status note overflows (capped for long driver error strings).
+GRAPHICS_NOTE_WIDTH_MAX :: f32(520)
+
 @(private)
-graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32,views_text:string) -> (popup_width,choices_room:f32) {
+graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32,views_text:string,effective:=erender.Graphics_Effective{}) -> (popup_width,choices_room:f32) {
     font_small:=ui.metric(ctx,"font_small")
     preset_labels:=GRAPHICS_QUALITY_LABELS
     card_inset:=2*BAND_INSET+SECTION_INDENT
     row_chrome:=card_inset+label_width+2*GRAPHICS_ROW_GAP+REVERT_SIDE
     needed_choices:=graphics_choices_width(&ctx.font,slice.enumerated_array(&preset_labels),font_small)
     for each in rows {needed_choices=max(needed_choices,graphics_choices_width(&ctx.font,each.choices,font_small))}
-    views_width:=f32(0)
-    if views_text!="" {views_width=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,views_text,font_small)+1}
-    desired:=math.ceil(max(GRAPHICS_WIDTH,row_chrome+needed_choices,views_width))
+    note_width:=f32(0)
+    for text in ([4]string{views_text,effective.antialiasing_note,effective.frame_generation_note,effective.ray_tracing_note}) {
+        if text=="" {continue}
+        w:=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,text,font_small)+1
+        note_width=max(note_width,min(w,GRAPHICS_NOTE_WIDTH_MAX) if text!=views_text else w)
+    }
+    desired:=math.ceil(max(GRAPHICS_WIDTH,row_chrome+needed_choices,note_width))
     most:=max(ui.surface_size(ctx).x-2*ui.metric(ctx,"margin"),0)
     popup_width=min(desired,most) if most>0 else desired
     choices_room=max(popup_width-row_chrome,0)
