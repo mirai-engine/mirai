@@ -1,5 +1,7 @@
 package mirai_math
 
+import "base:intrinsics"
+import "core:simd"
 import "core:math"
 import "core:math/linalg"
 
@@ -141,4 +143,27 @@ smooth_damp_vector :: proc "contextless" (current,target:Vec3,velocity:^Vec3,smo
 // smooth_damp for an angle in radians, by the shorter way around.
 smooth_damp_angle :: proc "contextless" (current,target:f32,velocity:^f32,smooth_time,dt:f32,max_speed:f32=0) -> f32 {
     return smooth_damp_scalar(current,current+angle_delta(current,target),velocity,smooth_time,dt,max_speed)
+}
+
+// Extrema after scaling. Empty input or any non-finite product has no range.
+scaled_range :: proc "contextless" (values:[]f32,scale:f32) -> (low,high:f32,ok:bool) {
+    if len(values)==0 {return}
+    lo:simd.f32x4=max(f32)
+    hi:simd.f32x4=min(f32)
+    end:=len(values)&~3
+    for i:=0;i<end;i+=4 {
+        h:=intrinsics.unaligned_load((^simd.f32x4)(&values[i]))*simd.f32x4(scale)
+        if simd.extract_msbs(simd.lanes_le(simd.abs(h),simd.f32x4(max(f32))))!={0,1,2,3} {return}
+        lo=simd.select(simd.lanes_lt(h,lo),h,lo)
+        hi=simd.select(simd.lanes_gt(h,hi),h,hi)
+    }
+    low,high=max(f32),min(f32)
+    for v in simd.to_array(lo) {low=min(low,v)}
+    for v in simd.to_array(hi) {high=max(high,v)}
+    for sample in values[end:] {
+        h:=sample*scale
+        if !(abs(h)<=max(f32)) {return}
+        low,high=min(low,h),max(high,h)
+    }
+    return low,high,true
 }

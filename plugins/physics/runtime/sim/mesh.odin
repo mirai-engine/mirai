@@ -1,7 +1,5 @@
 package mirai_physics
 
-import "base:intrinsics"
-import "core:simd"
 import cmath "core:math"
 import "core:mem"
 import "core:slice"
@@ -266,29 +264,6 @@ heightfield_hold :: proc(field:^Heightfield,allocator:mem.Allocator) -> (held:He
     return field^,true
 }
 
-// Bounds in meters. Finite samples can still overflow at the scale of the body.
-@(private)
-heightfield_range :: proc "contextless" (heights:[]f32,scale:f32) -> (low,high:f32,ok:bool) {
-    lo:simd.f32x4=max(f32)
-    hi:simd.f32x4=min(f32)
-    end:=len(heights)&~3
-    for i:=0;i<end;i+=4 {
-        h:=intrinsics.unaligned_load((^simd.f32x4)(&heights[i]))*simd.f32x4(scale)
-        if simd.extract_msbs(simd.lanes_le(simd.abs(h),simd.f32x4(max(f32))))!={0,1,2,3} {return}
-        lo=simd.select(simd.lanes_lt(h,lo),h,lo)
-        hi=simd.select(simd.lanes_gt(h,hi),h,hi)
-    }
-    low,high=max(f32),min(f32)
-    for v in simd.to_array(lo) {low=min(low,v)}
-    for v in simd.to_array(hi) {high=max(high,v)}
-    for sample in heights[end:] {
-        h:=sample*scale
-        if !finite(h) {return}
-        low,high=min(low,h),max(high,h)
-    }
-    return low,high,true
-}
-
 // Registers a heightfield that shapes can share. `heights` has columns*rows samples, row after row.
 heightfield_create :: proc(w:^World,desc:Heightfield_Desc) -> (Heightfield_Handle,bool) {
     if desc.columns<2 || desc.rows<2 || desc.columns>max(int)/desc.rows || len(desc.heights)!=desc.columns*desc.rows {return {},false}
@@ -323,7 +298,7 @@ heightfield_create :: proc(w:^World,desc:Heightfield_Desc) -> (Heightfield_Handl
         if surfaces_error!=nil || cells_error!=nil {heightfield_free(&field,w.allocator);return {},false}
         copy(field.surfaces,desc.surfaces)
         copy(field.cell_surfaces,desc.cell_surfaces)
-        low,high,valid:=heightfield_range(heights,desc.cell.y)
+        low,high,valid:=math.scaled_range(heights,desc.cell.y)
         if !valid {heightfield_free(&field,w.allocator);return {},false}
         field.aabb={{0,low,0},{extent.x,high,extent.z}}
         slot.field=field

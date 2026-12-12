@@ -62,6 +62,27 @@ generated_collision_and_heightfield_survive_source_changes_and_retire_together :
 }
 
 @(test)
+collision_only_heights_own_their_samples_and_reuse_a_released_mesh_slot :: proc(t:^testing.T) {
+    assets:Assets
+    if !testing.expect(t,assets_init(&assets,{root="assets",capacity=1})) {return}
+    defer assets_destroy(&assets)
+    heights:=[6]f32{1,2,-2,4,5,9}
+    field:=Assets_Heightfield{heights=heights[:],columns=3,rows=2,cell={2,3,4},origin={1,1,1}}
+    id,ok:=assets_heightfield_generate(&assets,field)
+    if !testing.expect(t,ok) {return}
+    heights[2]=0
+    m:=&assets.meshes[assets.index[id].index]
+    testing.expect(t,m.handle==ASSETS_MESH_NONE && m.vertex_count==0 && m.index_count==0)
+    testing.expect_value(t,m.bounds_min,geom.Vec3{1,-5,1})
+    testing.expect_value(t,m.bounds_max,geom.Vec3{5,28,5})
+    held,found:=assets_heightfield(&assets,id)
+    testing.expect(t,found && held.heights[2]==-2)
+    testing.expect(t,assets_mesh_release(&assets,id))
+    next,added:=assets_heightfield_generate(&assets,field)
+    testing.expect(t,added && next!=id && len(assets.meshes)==1 && !assets_mesh_generated(&assets,id))
+}
+
+@(test)
 generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: proc(t:^testing.T) {
     assets:Assets
     if !testing.expect(t,assets_init(&assets,{root="assets",capacity=4})) {return}
@@ -73,6 +94,9 @@ generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: pr
         {heights[:],2,3,{1,1,1},{},nil,nil,nil,nil},
         {heights[:],max(int),2,{1,1,1},{},nil,nil,nil,nil},
         {heights[:],2,2,{1,0,1},{},nil,nil,nil,nil},
+        {{0,0,0,max(f32)},2,2,{1,2,1},{},nil,nil,nil,nil},
+        {{0,0,0,max(f32)},2,2,{1,1,1},{0,max(f32),0},nil,nil,nil,nil},
+        {heights[:],2,2,{max(f32),1,1},{max(f32),0,0},nil,nil,nil,nil},
         {heights[:],2,2,{1,1,1},{transmute(f32)u32(0x7f800000),0,0},nil,nil,nil,nil},
         {heights[:],2,2,{1,1,1},{},{0,0},nil,nil,nil},
         {heights[:],2,2,{1,1,1},{},{0,2,0,0},nil,nil,nil},
@@ -85,6 +109,8 @@ generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: pr
     }
     for &field in cases {
         _,created:=assets_mesh_generate(&assets,mesh,options={heightfield=&field})
+        testing.expect(t,!created)
+        _,created=assets_heightfield_generate(&assets,field)
         testing.expect(t,!created)
     }
     heights[1]=transmute(f32)u32(0x7fc00000)

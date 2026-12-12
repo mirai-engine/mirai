@@ -255,6 +255,9 @@ id (never reused; input buffers freeable on return):
   `hull_sizes` via `assets_collision_hulls`
   ([colliders](../../mirai-physics/references/engine.md#collider-fields))). Query with
   `assets_mesh_generated`, `assets_heightfield`, `assets_mesh_disabled_edges`.
+- `assets_heightfield_generate` copies just the collision samples and cell data, with no
+  renderer handle. Its bounds include the field origin and scale. Free it with
+  `assets_mesh_release` when the last collider lets it go.
 - `assets_mesh_regenerate`/`assets_texture_regenerate` give a generated id new content in place
   (same checks as generating; refused leaves it whole; `structure` advances, a texture refreshes
   the material rows); `engine/render.Procedural` keys them by name for game code.
