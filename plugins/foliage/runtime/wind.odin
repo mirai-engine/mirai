@@ -173,7 +173,7 @@ wind_zones_update :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wi
 // and one of its cells is in that zone.
 wind_zone_used :: proc(zone:i32,owner:^Resident_Owner) -> bool {
     if !owner.sways {return false}
-    for &cell in owner.cells {if (cell.built || cell.next.preparing) && cell.zone==zone {return true}}
+    for &cell in owner.cells {if cell.built && cell.zone==zone || cell.next.preparing && cell.next.zone==zone {return true}}
     return false
 }
 

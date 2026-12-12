@@ -99,10 +99,18 @@ crown_build :: proc(positions:[][3]f32,indices:[]u32,out:^geom.Mesh_Buffer) -> b
     return crown_surface(&g,out)
 }
 
-// The surface of the solid voxels of a grid, written to out. False when no
-// voxel holds enough leaves.
+// Room in out for the surface of a grid, whichever of its voxels are solid.
+// False without memory.
+crown_surface_room :: proc(g:^Crown_Grid,out:^geom.Mesh_Buffer) -> bool {
+    faces:=g.dims.x*g.dims.y*g.dims.z*6
+    return reserve(&out.positions,faces*4)==nil && reserve(&out.normals,faces*4)==nil && reserve(&out.indices,faces*6)==nil
+}
+
+// The surface of the solid voxels of a grid, written to out, whole. False
+// when no voxel holds enough leaves, or without memory for it.
 crown_surface :: proc(g:^Crown_Grid,out:^geom.Mesh_Buffer) -> bool {
     geom.mesh_buffer_clear(out)
+    if !crown_surface_room(g,out) {return false}
     low,cell,dims:=g.low,g.cell,g.dims
     area:=&g.area
     solid :: proc(area:^[CROWN_CELLS*CROWN_CELLS*CROWN_CELLS]f32,dims:[3]int,cell:f32,at:[3]int) -> bool {
