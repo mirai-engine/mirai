@@ -2,6 +2,7 @@ package mirai_net
 
 import "core:testing"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 @(private="file")
 Event_Log :: struct {
@@ -362,4 +363,66 @@ a_full_queue_of_reliable_events_refuses_them_and_keeps_the_connection :: proc(t:
     testing.expect_value(t,host_stats(s.server).connections,1)
     testing.expect_value(t,log.count,sent)
     testing.expect(t,log.in_order)
+}
+
+// Keep the body of a real client datagram across the lifecycle change, then
+// deliver it as the newest packet so the late-datagram filter cannot hide it.
+@(test)
+stale_held_entries_leave_the_next_upload_aligned_and_the_connection_alive :: proc(t:^testing.T) {
+    Change :: enum {Destroy,Reuse,Revoke,Release,Retype}
+    for change in Change {
+        s:=new(Scene);defer free(s)
+        scene_init(s,1,{max_objects=2,lease_ticks=500});defer scene_destroy(s)
+        server,client:=s.server,s.clients[0]
+        old,_:=object_create(server,{type=s.tp.prop,simulation=.Lent})
+        other,_:=object_create(server,{type=s.tp.prop,simulation=.Lent})
+        for object in ([2]Object{old,other}) {authority_grant(server,object,s.on_server[0])}
+        tick:=u32(0)
+        for _ in 0..<10 {scene_tick(s,&tick)}
+        moved:=Test_Transform{position={19,2,3},rotation=quaternion(w=1,x=0,y=0,z=0)}
+        for object in ([2]Object{old,other}) {
+            testing.expect_value(t,object_write(client,object,0,&moved),Error.None)
+        }
+        packet:[PACKET_BYTES]u8
+        for {
+            _,_,waiting:=test_receive_one(server.desc.transport,packet[:])
+            if !waiting {break}
+        }
+        host_publish(client,tick+1)
+        host_update(client,s.w.now)
+        size,from,got:=test_receive_one(server.desc.transport,packet[:])
+        if !testing.expect(t,got) {return}
+        plain,opened:=test_unseal(server,packet[:size],from)
+        if !testing.expect(t,opened) {return}
+        switch change {
+        case .Destroy,.Reuse: object_destroy(server,old)
+        case .Revoke: authority_grant(server,old,0)
+        case .Release: authority_release(client,old)
+        case .Retype:
+            third,ok:=type_compose(&s.tp.protocol,{1})
+            testing.expect(t,ok)
+            testing.expect_value(t,object_retype(server,old,s.tp.actor,{}),Error.None)
+            testing.expect_value(t,object_retype(server,old,third,{}),Error.None)
+        }
+        for _ in 0..<12 {scene_tick(s,&tick)}
+        if change==.Reuse {
+            fresh,err:=object_create(server,{type=s.tp.prop,simulation=.Lent})
+            testing.expect(t,err==.None && fresh!=old)
+            authority_grant(server,fresh,s.on_server[0])
+            for _ in 0..<6 {scene_tick(s,&tick)}
+        }
+        peer:=peer_from(server,s.on_server[0])
+        if !testing.expect(t,peer!=nil) {return}
+        // A loss may already have retried the second entry.
+        r:=&server.back.repl
+        words:=pool_words(&r.states,int(base.handle_index(base.Handle(other))))
+        words[0]=0
+        rd:serial.Bit_Reader
+        serial.bit_reader_init(&rd,packet[DATA_HEADER:plain])
+        testing.expectf(t,peer_receive(server,peer,&rd,peer.recv_counter+1),"%v broke parsing",change)
+        testing.expect(t,peer.state==.Connected && words[0]!=0)
+        for command in host_poll(server) {
+            if command.kind==.Object_Updated {testing.expect_value(t,command.object,other)}
+        }
+    }
 }

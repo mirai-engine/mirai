@@ -1,5 +1,6 @@
 package mirai_net
 
+import "core:encoding/endian"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -34,8 +35,10 @@ event_deliver :: proc(h:^Host,p:^Peer,channel:int,rd:^serial.Bit_Reader) -> Even
             o,alive:=object_from(r,object)
             if !alive || (.Owner_Only in type.flags && r.owner[o]!=handle) {return .Delivered}
         } else {
-            if index>=r.max {return .Bad}
-            if r.live[index]!=1 || u64(object_handle(r,index))!=object {return .Missing}
+            serial.bit_read_align(rd)
+            revision:=u32(serial.bit_read(rd,32))
+            if rd.error || index>=r.max {return .Bad}
+            if r.live[index]!=1 || u64(object_handle(r,index))!=object || p.repl.revision[index]!=revision {return .Missing}
         }
     }
     command:=command_push(h,{kind=.Event,event=Event_Id(id),object=Object(object),connection=handle,tick=tick},nil,type.desc.words)
@@ -136,6 +139,7 @@ event_fanout :: proc(h:^Host,to,object:u64,sent:u8,data:[]u8) {
         if p.state!=.Connected || (to!=0 && u64(peer_handle(h,&p))!=to) || r.server && p.repl.held && !held {continue}
         if r.server && about {
             if p.repl.link[o]==.None || p.repl.link[o]>=.Pending_Destroy {continue}
+            endian.unchecked_put_u32le(data[len(data)-4:],p.repl.revision[o])
             p.repl.flags[o]|=LINK_TICK
             if p.repl.link[o]==.Created {bitset_set(p.repl.work,o)}
         }
