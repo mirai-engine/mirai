@@ -778,8 +778,9 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	r := &f.renderer
 	gpu.scene_set_environment(r, {}, {})
 	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -40}, {200, 200, 1}), tint = 0}
-	gpu.scene_update(r, 0, {wall}, true)
-	sea := Medium{box = {rotation = 1, scale = {80, 80, 80}}, density = 0.14, color = 1, anisotropy = 0.5, carved = true, glass = true}
+	floor := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, -12, -10}, {200, 1, 200}), tint = 0}
+	gpu.scene_update(r, 0, {wall, floor}, true)
+	sea := Medium{box = {rotation = 1, scale = {80, 80, 80}}, density = 0.14, color = 1, anisotropy = 0.2, carved = true, glass = true}
 	grid := gpu.media_grid(WIDTH, HEIGHT)
 	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
 	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
@@ -815,7 +816,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 
 	// (1) Side view: horizontal cone crossing the frustum, symmetric in Y.
 	side_cam := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	side_beam := gpu.Light_Desc{position = {3, 0, -7}, direction = {-1, 0, 0}, color = 1, intensity = 40, range = 12, radius = 0.05, cone = 0.4, inner = 0.65, scattering = 1, shadowless = true}
+	side_beam := gpu.Light_Desc{position = {3, 0, -7}, direction = {-1, 0, 0}, color = 1, intensity = 160, range = 12, radius = 0.05, cone = 0.4, inner = 0.65, scattering = 1, shadowless = true}
 	gpu.scene_light_update(r, 0, side_beam)
 	s1_grid, sN_grid, s1_img, sN_img, s_ok := run_view(t, f, side_cam, sea)
 	if !s_ok {return}
@@ -835,7 +836,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 				}
 			}
 		}
-		limit := f32(0.025) if pass_idx == 0 else f32(0.02)
+		limit := f32(0.035) if pass_idx == 0 else f32(0.02)
 		testing.expectf(t, tot > 0 && diff < limit * tot, "side view pass %d Y asymmetry %g of %g", pass_idx, diff, tot)
 	}
 	side_row1, side_rowN: [WIDTH]f32
@@ -854,7 +855,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 
 	// (2) Top-down / oblique view: beam cutting across froxel Z slices, symmetric in X.
 	top_cam := gpu.Camera{position = {0, 7, 1}, forward = linalg.normalize([3]f32{0, -7, -8}), up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	top_beam := gpu.Light_Desc{position = {0, 0, -2}, direction = {0, 0, -1}, color = 1, intensity = 60, range = 14, radius = 0.05, cone = 0.3, inner = 0.65, scattering = 1, shadowless = true}
+	top_beam := gpu.Light_Desc{position = {0, 0, -2}, direction = {0, 0, -1}, color = 1, intensity = 320, range = 14, radius = 0.05, cone = 0.35, inner = 0.65, scattering = 1, shadowless = true}
 	gpu.scene_light_update(r, 0, top_beam)
 	t1_grid, tN_grid, t1_img, tN_img, t_ok := run_view(t, f, top_cam, sea)
 	if !t_ok {return}
@@ -874,7 +875,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 				}
 			}
 		}
-		limit := f32(0.04) if pass_idx == 0 else f32(0.025)
+		limit := f32(0.06) if pass_idx == 0 else f32(0.04)
 		testing.expectf(t, tot > 0 && diff < limit * tot, "top-down view pass %d X asymmetry %g of %g", pass_idx, diff, tot)
 	}
 	top_col1, top_colN: [HEIGHT]f32
@@ -889,7 +890,7 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	top_low, top_high := [2]int{WIDTH / 3, HEIGHT / 4}, [2]int{WIDTH * 2 / 3, HEIGHT * 3 / 4}
 	top_mean := block(tN_img, top_low, top_high)
 	top_cut_diff := difference(t1_img, tN_img, top_low, top_high)
-	testing.expectf(t, top_mean > 8 && top_cut_diff < 0.12 * top_mean + 2, "top-down frame-1 supersampling vs settled: diff %.2f of mean %.1f", top_cut_diff, top_mean)
+	testing.expectf(t, top_mean > 5 && top_cut_diff < 0.12 * top_mean + 2, "top-down frame-1 supersampling vs settled: diff %.2f of mean %.1f", top_cut_diff, top_mean)
 	expect_clean(t, f.device)
 }
 

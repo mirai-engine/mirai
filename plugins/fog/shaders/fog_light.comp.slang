@@ -379,15 +379,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 center_eye_ray = view_direction(center_uv);
     // Froxel world extent for medium wisps, shadow maps, distance bias and soft fade.
     float2 cell_step = 1.0 / float2(fog.grid.xy);
-    float3 next_2d = position_from_depth(center_uv + cell_step, center_depth);
     float3 next_3d = position_from_depth(center_uv + cell_step, fog_slice_depth(float(id.z) + 1.5));
-    float cell_2d_radius = length(next_2d - center);
     float cell_radius = length(next_3d - center);
     float width = center_depth * length(view_ray(center_uv + cell_step) - view_ray(center_uv));
     float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
     float footprint = max(far - near, width);
     media_across = width;
-    media_set_froxel_filter(cell_radius, cell_2d_radius);
+    media_set_froxel_filter(cell_radius, width);
     float g;
     float4 mean;
     float3 shafts, local_shafts;

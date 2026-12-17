@@ -15,16 +15,16 @@
 // How wide the place of a medium the pass lights is, metres.
 static float media_across = 0.0;
 
-// Froxel-scale distance bias and soft-fade scales (UE6 GetFroxelGridDistanceBiasSqrAndSoftFadeDistance,
-// adapted to metres with a 1 cm floor).
+// Froxel-scale distance bias and soft-fade scales (UE6 GetFroxelGridDistanceBiasSqrAndSoftFadeDistance:
+// DistanceBiasScale = 1.0 over CellRadius with 1 cm floor, light cone edge feather over 0.25 cell width).
 static const float MEDIA_DISTANCE_BIAS_SCALE = 1.4;
 static const float MEDIA_DISTANCE_BIAS_MIN = 0.01;
-static const float MEDIA_SOFT_FADE_SCALE = 1.0;
+static const float MEDIA_SOFT_FADE_SCALE = 0.25;
 
-void media_set_froxel_filter(float cell_radius, float cell_2d_radius) {
+void media_set_froxel_filter(float cell_radius, float cell_width) {
     float bias = max(cell_radius * MEDIA_DISTANCE_BIAS_SCALE, MEDIA_DISTANCE_BIAS_MIN);
     media_distance_bias_sqr = bias * bias;
-    media_soft_fade = cell_2d_radius * MEDIA_SOFT_FADE_SCALE;
+    media_soft_fade = cell_width * MEDIA_SOFT_FADE_SCALE;
 }
 
 // Whether any local light that media scatter reaches the sphere (center, radius),
