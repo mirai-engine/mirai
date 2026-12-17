@@ -22,6 +22,7 @@ cross_flags :: proc(job:^Job) -> [dynamic]string {
     case .Linux_X86_64:
         append(&args,"x86_64-linux-gnu.2.31","-Wl,-rpath,$ORIGIN","-lm","-ldl","-lpthread",
                project.path(deps,"libSDL3.so.0",allocator=a))
+        if job.optimized {append(&args,"-s")}
     case .Windows_X86_64:
         append(&args,
             "x86_64-windows-gnu","-municode","-s","-luser32","-lws2_32","-lshell32",

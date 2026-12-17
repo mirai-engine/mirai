@@ -14,7 +14,7 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 
 // A packaged engine carries its source revision. In a checkout, include local edits too.
-engine_revision :: proc(root:string) -> string {
+engine_revision :: proc(root:string,require_clean:=false) -> string {
     a:=context.temp_allocator
     if project.engine_installed(root) {
         m,e:=project.engine_manifest_read(root)
@@ -29,6 +29,7 @@ engine_revision :: proc(root:string) -> string {
         "*.h","*.c","*.mirai","scripts/setup_game_deps.py"}},a)
     if err!=nil || state.exit_code!=0 {return ""}
     if len(changed)==0 {return commit}
+    if require_clean {return ""}
     h:blake3.Hasher
     blake3.update(&h,transmute([]u8)commit)
     rest:=string(changed)
@@ -125,7 +126,9 @@ game_receipt :: proc(inputs:string,target:kai.Release_Target,optimized:bool,dige
 
 game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimized:bool) -> bool {
     file:=project.path(folder,GAME_RECEIPT,allocator=context.temp_allocator)
-    if inputs=="" || base.make_directory_all(os.dir(file))!=nil {return false}
+    // An unversioned local build must never retain a receipt from a previous build.
+    if inputs=="" {return !os.exists(file) || os.remove(file)==nil}
+    if base.make_directory_all(os.dir(file))!=nil {return false}
     info,e:=release_build(folder,"","","",target==.Windows_X86_64,omit_receipt=true)
     if e!=.None {return false}
     text:=game_receipt(inputs,target,optimized,info.digest)

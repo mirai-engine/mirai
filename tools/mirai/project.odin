@@ -520,7 +520,9 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     inputs:=""
     if target==.Game && !server {
         inputs=build.release_sources(p.root,root)
-        if inputs=="" {fmt.eprintln("Cannot fingerprint the game project");return 1,"",false}
+        if inputs=="" {
+            fmt.eprintln("Cannot verify engine or project inputs. Building locally without a publish receipt.")
+        }
     }
     cooked:=""
     for platform in targets {
@@ -579,7 +581,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             return 1,"",shaders_failed
         }
         if target==.Game && !shipped_report(job,verbose) {return 1,"",shaders_failed}
-        if inputs!="" && !build.game_receipt_write(os.dir(result.output),inputs,platform,mode==.Release) {
+        if target==.Game && !server && !build.game_receipt_write(os.dir(result.output),inputs,platform,mode==.Release) {
             fmt.eprintfln("Cannot record the shipped inputs of %s",result.output)
             return 1,"",false
         }

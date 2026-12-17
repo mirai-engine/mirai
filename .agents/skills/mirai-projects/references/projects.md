@@ -206,7 +206,8 @@ failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
 
 Assembled by `mirai package engine --out <folder>` (CI `.github/workflows/release.yml` on tag
 `v<ENGINE_VERSION>`), marked by `engine.mirai` (`project.ENGINE_FILE`). Compiles projects, never
-itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
+itself. Packaging requires clean engine sources so the manifest can name their Git commit.
+The same release attaches `mirai-kai-<version>-linux-arm64`, the static
 [Kai server](../../mirai-kai/references/server.md#deployment) that the Linux job cross-builds with
 `mirai build kai --target linux_arm64`.
 
@@ -365,7 +366,7 @@ drive-less roots (`/x`, `\x`).
 engine dependency). Wrap timed scripts with `mirai measure -- uv run scripts/<script>.py`.
 
 - `scripts/setup_game_deps.py` prepares the game libraries for a foreign target. The build
-  command supplies the Odin executable and the runtime library sources and definitions.
+  command supplies Odin, the verified Zig compiler, the cache and the runtime library inputs.
 - `scripts/check_docs.py` (tested by `scripts/tests/test_check_docs.py`): validates doc links,
   anchors, frontmatter, 100-char width, headings, tracked source names, Verification test names,
   and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width in place (never code,

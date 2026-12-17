@@ -133,6 +133,7 @@ Job :: struct {
     cache_source:cache.Source,  // Desc.cache_source
     cross:Cross_Game,
     game_backends:shaders.Backends,
+    optimized:bool,
     objects,cooked_assets:string,
     compiler:string,
     flags:[]string,             // what identifies the build besides its sources
@@ -224,6 +225,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.root,job.engine_root=strings.clone(p.root,a),strings.clone(p.engine_root,a)
     names:=TARGET_NAMES
     name:=names[desc.target]
+    job.optimized=!desc.dev
     job.game_backends=desc.game_backends
     job.cooked_assets=strings.clone(desc.cooked_assets,a)
     if desc.cross.folder!="" {
@@ -991,7 +993,8 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
     if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
     else {
         // A single object keeps the link command below the Windows command line limit.
-        append(&flags,"-build-mode:obj","-use-single-module" when ODIN_OS==.Windows else "-use-separate-modules")
+        single:=!dev || ODIN_OS==.Windows
+        append(&flags,"-build-mode:obj",single?"-use-single-module":"-use-separate-modules")
         switch cross.target {
         case .Linux_X86_64: append(&flags,"-target:linux_amd64")
         case .Windows_X86_64: append(&flags,"-target:windows_amd64")
@@ -1172,6 +1175,11 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     }
     if failure!=.None {
         if compile.folder!="" {remove_later({compile.folder})}
+        if job.cross.folder!="" && compile.staged!="" {
+            job.result.text=fmt.aprintf("%s\nPortable link failed for %v. If the game needs "+
+                "additional native libraries or frameworks, build on that OS without --target "+
+                "and publish with --shipped.",job.result.text,job.cross.target,allocator=a)
+        }
         job_fail(job,failure)
         return
     }

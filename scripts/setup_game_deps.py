@@ -1,9 +1,9 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.15"
-# dependencies = ["ziglang==0.14.1"]
+# dependencies = []
 # ///
-"""Prepare the foreign game runtime libraries in this checkout's build cache."""
+"""Prepare the foreign game runtime libraries in the shared workspace cache."""
 
 import concurrent.futures
 import hashlib
@@ -18,12 +18,7 @@ import tarfile
 import urllib.request
 import zipfile
 
-import ziglang
-
 ROOT = Path(__file__).resolve().parents[1]
-CACHE = ROOT / "bin" / "game-deps"
-ZIG = Path(ziglang.__file__).parent
-TOOL = ZIG / ("zig.exe" if os.name == "nt" else "zig")
 SDL = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.2/SDL3-"
 STB = ("stb_image", "stb_image_resize2", "stb_image_write")
 
@@ -119,20 +114,42 @@ TARGETS = {
 }
 
 
+def overlay_tree(source, dest, private):
+    # Only the two directories that receive new import libraries need writable copies.
+    if not private:
+        if os.name != "nt":
+            dest.symlink_to(source, target_is_directory=source.is_dir())
+        elif source.is_dir():
+            shutil.copytree(source, dest, copy_function=link_or_copy)
+        else:
+            link_or_copy(source, dest)
+        return
+    dest.mkdir()
+    for item in source.iterdir():
+        if item.name in private and private[item.name] is None:
+            continue
+        overlay_tree(item, dest / item.name, private.get(item.name))
+
+
+def link_or_copy(source, dest):
+    try:
+        os.link(source, dest)
+    except OSError:
+        shutil.copyfile(source, dest)
+
+
 def runtime(folder, odin, platform, target):
-    # Odin resolves foreign imports relative to its own vendor tree. Keep that tree intact.
     overlay = folder / "odin"
     overlay.mkdir()
-    for name in ("base", "core", "shared", "vendor"):
-        if name == "vendor" or os.name == "nt":
-            shutil.copytree(odin / name, overlay / name)
-        else:
-            (overlay / name).symlink_to(odin / name)
+    for name in ("base", "core", "shared"):
+        overlay_tree(odin / name, overlay / name, {})
+    overlay_tree(odin / "vendor", overlay / "vendor",
+                 {"stb": {"lib": None}, "sdl3": {"SDL3.lib": None}})
     win = platform == "windows_x86_64"
     libs = overlay / "vendor/stb/lib"
     if platform == "darwin_arm64":
         libs /= "darwin"
-    libs.mkdir(exist_ok=True)
+    libs.mkdir(parents=True, exist_ok=True)
     for name in STB:
         obj = folder / (name + ".o")
         cc(target, odin / "vendor/stb/src" / (name + ".c"), obj, [])
@@ -151,7 +168,6 @@ def prepare(platform, compiler, spec):
     odin = Path(subprocess.check_output([compiler, "root"], text=True).strip()).resolve()
     libs = json.loads(spec)
     compiler = shutil.which(compiler) or compiler
-    folder = CACHE / platform
     digest = hashlib.sha256(Path(__file__).read_bytes())
     digest.update(f"{spec}:{odin}:{ZIG}:{Path(compiler).stat().st_mtime_ns}".encode())
     for lib in libs:
@@ -161,14 +177,15 @@ def prepare(platform, compiler, spec):
                 digest.update(path.read_bytes())
     for path in sorted((odin / "vendor/stb/src").glob("*.[ch]")):
         digest.update(path.read_bytes())
+    key = digest.hexdigest()
+    folder = CACHE / key / platform
     stamp = folder / ".ready"
-    if stamp.exists() and stamp.read_text() == digest.hexdigest():
-        return
+    if stamp.exists() and stamp.read_text() == key:
+        return folder
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
     target, prepare_sdl = TARGETS[platform]
-    (folder / ".zig").write_text(TOOL.as_posix(), encoding="utf-8")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = []
         for lib in libs:
@@ -182,17 +199,18 @@ def prepare(platform, compiler, spec):
         runtime(folder, odin, platform, target)
         for job in jobs:
             job.result()
-    stamp.write_text(digest.hexdigest())
+    stamp.write_text(key)
+    return folder
 
 
 def package_runtime(folder, archive):
-    # Exclude the machine-specific compiler path and cache key. Equal inputs share a download.
+    # Exclude the machine-specific cache key. Equal inputs share a download.
     digest = hashlib.sha256()
     # Keep the release filename out of the gzip header too.
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w:gz", mtime=0) as tar:
         for path in sorted(folder.iterdir()):
-            if not path.is_file() or path.name in (".zig", ".ready", "ms.obj.obj"):
+            if not path.is_file() or path.name in (".ready", "ms.obj.obj"):
                 continue
             data = path.read_bytes()
             info = tarfile.TarInfo(path.name)
@@ -207,9 +225,12 @@ def package_runtime(folder, archive):
 
 
 if __name__ == "__main__":
-    platform, compiler, spec, archive = sys.argv[1:]
+    platform, compiler, spec, archive, cache, zig = sys.argv[1:]
+    CACHE, TOOL = Path(cache), Path(zig)
+    ZIG = TOOL.parent
     if platform not in TARGETS:
         sys.exit("Unsupported game platform")
-    prepare(platform, compiler, spec)
+    folder = prepare(platform, compiler, spec)
+    (CACHE / (platform + ".key")).write_text(folder.parent.name)
     if archive:
-        package_runtime(CACHE / platform, archive)
+        package_runtime(folder, archive)

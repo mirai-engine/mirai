@@ -419,8 +419,8 @@ release_publish_prepare :: proc(l:^remote.Session,server:string,m:^kai.Release_M
     // A complete replacement can advance a channel whose previous manifest is obsolete.
     head,e:=remote.release_get(l,m.game_id)
     if e==.Version {
-        if int(m.artifact_count)==len(m.artifacts) {return ""}
-        return "The previous release uses an older manifest. Rebuild with --target all."
+        if p.drop_targets || int(m.artifact_count)==len(m.artifacts) {return ""}
+        return "The previous release uses an older manifest. Rebuild with --target all or explicitly --drop-targets."
     }
     if e==.Missing {
         if m.visibility!=.Public || p.allow_duplicate_name {return ""}

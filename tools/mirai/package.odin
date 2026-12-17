@@ -77,16 +77,15 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     } else when ODIN_OS==.Darwin {
         if sdl=="" {fmt.eprintln("mirai package: the package needs an SDL3 it can carry, which Homebrew's is not: uv run scripts/setup_macos_deps.py");return 1}
     }
-    revision:=build.engine_revision(root)
-    if revision=="" {fmt.eprintln("mirai package: git does not name the commit of this checkout");return 1}
+    revision:=build.engine_revision(root,require_clean=true)
+    if revision=="" {fmt.eprintln("mirai package: a clean Git revision is required for engine sources");return 1}
 
     lock:=build_lock(root,"package engine")
     defer workspace.lock_release(&lock)
     engine_release("",build.engine_paths(root,.Release,context.temp_allocator).folder,"package engine")
     if !ensure_runtime_dependencies(root) {fmt.eprintln("mirai package: the C libraries could not be built; mirai deps shows why");return 1}
-    if code:=engine_report(build.engine_build({engine_root=root,mode=.Release}),root);code!=0 {return code}
+    if code:=engine_report(build.engine_build({engine_root=root,mode=.Release,backends={.Vulkan,.Metal}}),root);code!=0 {return code}
 
-    if !engine_shaders(root,turn_held=true,backends={.Vulkan,.Metal},ship=true) {return 1}
     fmt.printfln("mirai package: writing %s",out)
     from:=build.engine_paths(root,.Release,context.temp_allocator)
     to:=build.engine_paths(out,.Release,context.temp_allocator)
@@ -367,18 +366,19 @@ package_plugins :: proc(out:string) -> bool {
 }
 
 // Separate release assets let the editor fetch only the selected runtimes.
-package_game_tools :: proc(root,out:string) -> bool {
+package_game_tools :: proc(root,out:string) -> (ok:bool) {
     archives:Game_Archives
     dest:=fmt.tprintf("%s.tools",out)
     if os.make_directory(dest)!=nil {
         fmt.eprintfln("Cannot create %s. Choose a fresh package output.",dest)
         return false
     }
+    defer if !ok {os.remove_all(dest)}
     vendor:=join(out,".deps",PACKAGE_ODIN,"vendor")
     for _,target in kai.RELEASE_TARGETS {
         archive:=join(dest,game_asset(target))
-        kit,ok:=cross_prepare(root,target,archive)
-        if !ok {return false}
+        kit,ready:=cross_prepare(root,target,archive)
+        if !ready {return false}
         data,e:=os.read_entire_file(archive,context.temp_allocator)
         if e!=nil || len(data)==0 {return false}
         archives[target]={shaders.sha_of(data,context.temp_allocator),i64(len(data))}

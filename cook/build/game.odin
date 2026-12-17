@@ -115,7 +115,7 @@ game_cooked_copy :: proc(dest,source:string) -> bool {
             }
         }
     }
-    return base.copy_directory_all(dest,source)==nil
+    return base.copy_directory_all(dest,source,skip_identical=true)==nil
 }
 
 // Files are replaced and folders merged: nothing of the destination is removed.

@@ -6,6 +6,24 @@ import "core:testing"
 import "mirai:std/base"
 
 @(test)
+game_cache_reports_only_complete_kits :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"game-kits")
+    if root=="" {return}
+    name:="linux_x86_64"
+    key:="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    folder:=join(root,key,name)
+    marker:=join(root,"linux_x86_64.key")
+    testing.expect(t,base.make_directory_all(folder)==nil)
+    testing.expect(t,os.write_entire_file(marker,key)==nil)
+    testing.expect_value(t,game_kit(root,name),"")
+    testing.expect(t,os.write_entire_file(join(folder,".ready"),"old")==nil)
+    testing.expect_value(t,game_kit(root,name),"")
+    testing.expect(t,os.write_entire_file(join(folder,".ready"),key)==nil)
+    testing.expect_value(t,game_kit(root,name),folder)
+}
+
+@(test)
 macos_app_scaffold_names_the_launcher_and_icon :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"macos-package")

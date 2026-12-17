@@ -199,7 +199,11 @@ selected runtime against SHA-256 on first use. The pinned linker and content-add
 runtimes live in the user's `Mirai/Game tools` folder. The editor's status call only checks
 what is missing. Local archives beside the package also pass through checksum verification.
 A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
-caches the target libraries in `bin/game-deps`. Test on each OS before distribution.
+shares target libraries across worktrees in `.mirai/cache/game-deps`. Installed engines and
+checkouts reuse the same verified Zig download. Test on each OS before distribution.
+Local builds without a verifiable engine revision omit the receipt required for publishing.
+Portable linking covers the engine runtime. For extra native libraries or frameworks, build
+on the target OS without `--target` and pass its output to `release publish --shipped`.
 The macOS binary has an ad hoc signature. Apple notarization is separate.
 
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,

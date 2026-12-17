@@ -62,9 +62,20 @@ game_uv :: proc(root:string) -> string {
 cross_prepare :: proc(root:string,target:kai.Release_Target,archive:="") -> (build.Cross_Game,bool) {
     labels:=kai.RELEASE_TARGETS
     name:=labels[target]
+    cache:=game_cache()
+    zig,_:=game_linker()
+    linker:=game_tool_install(root,cache,zig)
+    if linker=="" {return {},false}
+    executable:=join(linker,zig.required)
     if project.engine_installed(root) {
-        return game_install(root,target)
+        runtime,_:=game_runtime(root,target)
+        folder:=game_tool_install(root,cache,runtime)
+        return {folder,executable,target},folder!=""
     }
+    kits:=workspace.cache_folder(root,"game-deps",context.temp_allocator)
+    lock,locked:=workspace.lock_acquire(join(kits,"prepare.lock"),name)
+    if !locked {fmt.eprintln("Cannot lock the game dependencies cache");return {},false}
+    defer workspace.lock_release(&lock)
     uv:=game_uv(root)
     if uv=="" {return {},false}
     spec,err:=json.marshal([]C_Library{c_library_freetype(),c_library_stb_vorbis()},
@@ -72,11 +83,19 @@ cross_prepare :: proc(root:string,target:kai.Release_Target,archive:="") -> (bui
     if err!=nil {return {},false}
     fmt.printfln("Preparing %s game dependencies",name)
     if run(root,{uv,"run","--script",join(root,"scripts/setup_game_deps.py"),
-                 name,odin_executable(root),string(spec),archive})!=0 {return {},false}
-    folder:=join(root,"bin/game-deps",name)
-    zig,e:=os.read_entire_file(join(folder,".zig"),context.temp_allocator)
-    if e!=nil || !os.is_file(string(zig)) {fmt.eprintln("Missing Zig compiler");return {},false}
-    return {folder,string(zig),target},true
+                 name,odin_executable(root),string(spec),archive,kits,executable})!=0 {return {},false}
+    folder:=game_kit(kits,name)
+    if folder=="" {fmt.eprintln("Missing game runtime");return {},false}
+    return {folder,executable,target},true
+}
+
+game_kit :: proc(kits,name:string) -> string {
+    key,e:=os.read_entire_file(join(kits,fmt.tprintf("%s.key",name)),context.temp_allocator)
+    hash:[32]u8
+    if e!=nil || !kai.hex_parse(string(key),hash[:]) {return ""}
+    folder:=join(kits,string(key),name)
+    stamp,err:=os.read_entire_file(join(folder,".ready"),context.temp_allocator)
+    return folder if err==nil && string(stamp)==string(key) else ""
 }
 
 Game_Archive :: struct {
@@ -153,15 +172,16 @@ game_local_archive :: proc(root:string,p:shaders.Prebuilt) -> string {
 // locally, so the size of its first download depends on the developer's tool cache.
 game_downloads :: proc(root:string) -> (sizes:[4]i64) {
     context.allocator=context.temp_allocator
-    if !project.engine_installed(root) {
-        for name,target in kai.RELEASE_TARGETS {
-            if !os.is_file(join(root,"bin/game-deps",name,".ready")) {sizes[1+int(target)]=-1}
-        }
-        return
-    }
     cache:=game_cache()
     zig,n:=game_linker()
     if !game_tool_ready(cache,zig) && game_local_archive(root,zig)=="" {sizes[0]=n}
+    if !project.engine_installed(root) {
+        kits:=workspace.cache_folder(root,"game-deps",context.temp_allocator)
+        for name,target in kai.RELEASE_TARGETS {
+            if game_kit(kits,name)=="" {sizes[1+int(target)]=-1}
+        }
+        return
+    }
     for _,target in kai.RELEASE_TARGETS {
         p,size:=game_runtime(root,target)
         if p.asset=="" {sizes[1+int(target)]=-1;continue}
@@ -170,27 +190,22 @@ game_downloads :: proc(root:string) -> (sizes:[4]i64) {
     return
 }
 
-game_install :: proc(root:string,target:kai.Release_Target) -> (build.Cross_Game,bool) {
-    cache:=game_cache()
-    zig,_:=game_linker()
-    runtime,_:=game_runtime(root,target)
-    if cache=="" || zig.asset=="" || runtime.asset=="" {
+game_tool_install :: proc(root,cache:string,p:shaders.Prebuilt) -> string {
+    if cache=="" || p.asset=="" {
         fmt.eprintln("Cannot locate the game cache or read game-tools.json. Check the engine installation.")
-        return {},false
+        return ""
     }
-    for p in ([2]shaders.Prebuilt{runtime,zig}) {
-        if game_tool_ready(cache,p) {continue}
-        lock,locked:=workspace.lock_acquire(join(cache,"install.lock"),p.asset)
-        if !locked {fmt.eprintln("Cannot lock the game tools cache");return {},false}
-        defer workspace.lock_release(&lock)
-        if game_tool_ready(cache,p) {continue}
-        file:=game_local_archive(root,p)
-        fmt.printfln("%s %s",file==""?"Downloading":"Installing",p.asset)
-        if msg,ok:=shaders.prebuilt_install(cache,p,file,context.temp_allocator);!ok {
-            fmt.eprintln(msg)
-            return {},false
-        }
+    folder:=shaders.prebuilt_folder(cache,p,context.temp_allocator)
+    if game_tool_ready(cache,p) {return folder}
+    lock,locked:=workspace.lock_acquire(join(cache,"install.lock"),p.asset)
+    if !locked {fmt.eprintln("Cannot lock the game tools cache");return ""}
+    defer workspace.lock_release(&lock)
+    if game_tool_ready(cache,p) {return folder}
+    file:=game_local_archive(root,p)
+    fmt.printfln("%s %s",file==""?"Downloading":"Installing",p.asset)
+    if msg,ok:=shaders.prebuilt_install(cache,p,file,context.temp_allocator);!ok {
+        fmt.eprintln(msg)
+        return ""
     }
-    return {shaders.prebuilt_folder(cache,runtime,context.temp_allocator),
-            join(shaders.prebuilt_folder(cache,zig,context.temp_allocator),zig.required),target},true
+    return folder
 }

@@ -272,6 +272,10 @@ game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
     testing.expect(t,check(dir,id,"rev",.Linux_X86_64,true)!="")
     testing.expect(t,check(dir,id,"other",.Linux_X86_64,false)!="")
     testing.expect(t,check(dir,id,"rev",.Darwin_Arm64,false)!="")
+    testing.expect(t,game_receipt_write(dir,"",.Linux_X86_64,false))
+    testing.expect(t,!os.exists(project.path(dir,GAME_RECEIPT,allocator=a)))
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false))
     testing.expect(t,os.write_entire_file(exe,"other",os.perm(0o755))==nil)
     testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
 }
@@ -288,10 +292,11 @@ release_revision_includes_untracked_engine_sources :: proc(t:^testing.T) {
         state,_,_,e:=subprocess.exec({working_dir=root,command=command},context.allocator)
         if !testing.expect(t,e==nil && state.exit_code==0) {return}
     }
-    clean:=engine_revision(root)
+    clean:=engine_revision(root,require_clean=true)
     testing.expect_value(t,len(clean),40)
     file:=project.path(root,"new source.odin")
     testing.expect(t,os.write_entire_file(file,"one")==nil)
+    testing.expect_value(t,engine_revision(root,require_clean=true),"")
     first:=engine_revision(root)
     testing.expect(t,len(first)==40 && first!=clean)
     testing.expect(t,os.write_entire_file(file,"two")==nil)
