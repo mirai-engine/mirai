@@ -116,24 +116,25 @@ with `destruct`, `multiplayer` and `physics`, carries them from one end to the o
 rollback.
 
 - The server decides damage and removal. The root needs a stable `core.Id` and both ends the same
-  fracture source: a destructible without Id cannot pair its events.
+  fracture source. For a replicated transient prefab, the server assigns the root an ID before
+  the first publish. The client gets it from the creation pose.
 - Fractures are an
   [operation journal](../../mirai-networking/references/multiplayer.md#operation-journal) keyed by
   the root's `Id`: each event of `Destruct_Events.applied` is an operation in the local frame of its
   body with the tick it was applied at (`Fracture_Record.tick`), the last of a root in a tick with
   its `physics.breakable_check`. The impacts of one tick of a destructible replay together
   (`physics.break_impacts`), as the step that recorded them applied them, and its one part is the
-  state without geometry (`physics.breakable_state_write`; empty: as created), a base. Every late
+  state without geometry (`physics.breakable_state_write`), including bond strain. Every late
   fracture asks to go back to its tick.
-- Group entities receive the `Id` from `core.id_new` from a state derived from the root's Id
-  and `group`, the same at each end. If the root has `Replicate`, the bridge gives each group of
+- Group entities derive their `Id` from the root ID and `group`. Both ends use the same value
+  even if the replica arrived first. If the root has `Replicate`, the bridge gives each group of
   `Destruct_Events.grouped` its `Replicate` and the server publishes it as an authoritative body
   with inherited audience and priority; the client marks it with
   `multiplayer.predict_kept(&spawns, e)` and the network binds it to its replica at the end of the
   tick, while destruct keeps it. Debris is local.
-- A destructible without Id cannot pair its events between ends.
 - The journal lives in `Destruct_Net`, one per world like the session.
-- The server offers the state of what is broken to each connection that enters its world
+- A change to `destruct.resync_version` queues a full base for each connected peer. The server
+  also offers the state of damaged or strained roots to each connection that enters its world
   (`Entered`: on arrival and after each scene change, a loaded save between them). A broken client
   takes it in place in the tick it arrives, keeping the groups both have.
 - Only debris expires by itself, locally on each end; the server's `Remove` removes a group.

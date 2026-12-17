@@ -252,7 +252,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     t:=net_type(s,type)
     ids:=core.world_table_of(w,core.Id)
     of_prefab,_:=scene.prefab_instance(w,e)
-    pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
+    pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
     pose.off,pose.absent=components_off(w,e,t)
     // Through rawptr: the host lets go of these locals below, which the escape analysis of Odin cannot tell.
     sources:[wire.MAX_FRAGMENTS]rawptr
@@ -314,7 +314,7 @@ server_visibility :: proc(s:^Net_Session,w:core.World_Ref) {
 // Where the holder of a lent object put it without passing through what is between (Pose.jump) is a jump of
 // this end too, in the tick that places it there: what draws it and the poses lag compensation remembers
 // (rewind_record) cut at it, as at a jump of what the server simulates.
-@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail rewind_record")
+@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail rewind_mark")
 net_held_jumps :: proc(world:core.World_Ref,session:^Net_Session,jumps:^core.Jumps,time:core.Time) {
     server:=&session.server
     if !session.host_ready || session.mode!=.Server || !server.held_jumps || time.resimulating {return}
@@ -605,7 +605,11 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
     if related {
         for &slot in server.objects {
             if slot.object==0 {continue}
-            slot.ancestor=replicated_ancestor(w,hierarchy,objects,slot.entity)
+            ancestor:=replicated_ancestor(w,hierarchy,objects,slot.entity)
+            if slot.ancestor!=ancestor {
+                slot.ancestor=ancestor
+                slot.stamps[0],slot.layouts[0]=0,0
+            }
             if section:=section_of(hierarchy,references,slot.entity);section!=slot.sections[0] {
                 // Out of the section of its scene, whoever has that section loses it there.
                 gone_tell(s,w,slot.sections[0],slot.member)
@@ -658,7 +662,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
         }
         if !slot.told && wire.object_set_groups(h,object,section_groups(s,ids,slot.sections))==.None {slot.told=true}
         if interval:=publish_interval(s,config.update_hz);wire.object_poll_interval(h,object)!=interval {wire.object_set_poll_interval(h,object,interval)}
-        if server_scope(s,slot,config,true) {waiting+=1}
+        if server_scope(s,slot,config,true) {waiting+=1;continue}
         // What a client holds comes from it, and of what each end simulates only the creation travels.
         if slot.holder!=0 || config.simulation==.Each {continue}
         if !slot.said && !wire.object_poll_due(h,object,tick) {continue}
@@ -684,7 +688,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 if placed!=nil {
                     if instance:=(^scene.Prefab_Instance)(core.raw_find(core.raw(placed),type_info_of(scene.Prefab_Instance),e));instance!=nil {prefab=instance.prefab}
                 }
-                pose:=Pose{jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
+                pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
                 written=wire.object_write(h,object,0,&pose)==.None
                 if written {slot.off,slot.absent,slot.disabled,slot.predict=off,absent,disabled,config.predict}
                 if written {s.stats.fragments_published+=1}
@@ -896,7 +900,7 @@ server_create :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,owners:Owners
     hierarchy:=core.ref(core.world_storage_of(w,core.Hierarchy))
     references,worlds:=core.world_table_of(w,scene.Scene_Reference),core.world_table_of(w,core.World_Transform)
     sections:=sections_of(s,&s.server.section_boxes,&s.server.section_holding,worlds,hierarchy,e,section_of(hierarchy,references,e))
-    pose:=Pose{id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,sections),position=local.position,rotation=local.rotation,scale=local.scale,predict=config.predict}
+    pose:=Pose{parent=pose_frame(s,n,e),id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,sections),position=local.position,rotation=local.rotation,scale=local.scale,predict=config.predict}
     pose.off,pose.absent=components_off(w,e,t)
     position:=local.position
     if world,has:=core.get(core.world_table_of(w,core.World_Transform),e);has {position=world.position}

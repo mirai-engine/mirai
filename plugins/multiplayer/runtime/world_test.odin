@@ -68,13 +68,14 @@ Net_Test_Big :: struct {values:[511]u32,count:u32,bytes:[4096]u8}
 @(private="file")
 Net_Test_Said :: struct {level:f32}
 
-// game: the protocol has Net_Test_Big and Net_Test_Said after the messages of the session.
+// game adds an owner request, a large client message and a server broadcast.
 @(private="file")
 pair_init :: proc(t:^testing.T,p:^Pair,server_scene,client_scene:base.Asset_Id,follows:=true,game:=false) -> bool {
     p.info=net_test_info(t,follows=follows) or_return
     if game {
-        messages:=make([]core.Message_Info,len(p.info.messages)+2)
+        messages:=make([]core.Message_Info,len(p.info.messages)+3)
         copy(messages,p.info.messages)
+        messages[len(messages)-3]={name="Net_Test_Late",type=Net_Test_Late,info=type_info_of(Net_Test_Late),from=.Owner,reliable=true}
         messages[len(messages)-2]={name="Net_Test_Big",library="multiplayer",type=Net_Test_Big,info=type_info_of(Net_Test_Big),from=.Client,reliable=true}
         messages[len(messages)-1]={name="Net_Test_Said",library="multiplayer",type=Net_Test_Said,info=type_info_of(Net_Test_Said),from=.Server,reliable=true}
         delete(p.info.messages)
@@ -697,7 +698,11 @@ a_jump_of_what_a_client_holds_cuts_the_poses_the_server_remembers_of_it :: proc(
             pair_frame(p)
             net_held_jumps(refs[0],&p.sessions[0],&jumps[0],server.time)
             for jump in jumps[0].queue.items {raised+=int(jump.entity==thing)}
-            rewind_record(core.ref(&p.sessions[0]),server.time,core.ref(&jumps[0]),core.read(&marked),core.read(&server.transforms),&history,context.allocator,&p.problems[0])
+            rewind_mark(core.ref(&p.sessions[0]),server.time,core.ref(&jumps[0]),core.read(&marked),core.ref(&server.hierarchy),&history,context.allocator,&p.problems[0])
+            local,_:=core.get(&server.transforms,thing)
+            core.add(&server.worlds,thing,core.World_Transform{transform=core.to_math(local)})
+            core.settle(&p.info,server,nil)
+            rewind_record(server.time,core.read(&server.worlds),&history)
             core.queue_clear(&jumps[0].queue)
             if saved,recorded:=rewind_find(&history,thing,server.time.tick);recorded && saved.jumped {
                 cuts+=1
@@ -950,4 +955,152 @@ a_dedicated_server_invites_without_a_local_seat_or_a_router_mapping :: proc(t:^t
                       {},{},core.ref(&world.bindings),core.ref(&world.network),nil,world.time)
     core.settle(&info,world,nil)
     testing.expect(t,world.network.role==.Server && world.seat_state.local_count==0 && core.count(&world.seats)==0)
+}
+
+@(test)
+local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for listen in ([2]bool{false,true}) {
+        info,ok:=net_test_info(t)
+        if !ok {return}
+        defer test_info_destroy(&info)
+        info.messages=[]core.Message_Info{
+            {name="Request",type=Net_Test_Value,info=type_info_of(Net_Test_Value),from=.Client},
+            {name="Owner",type=Net_Test_Said,info=type_info_of(Net_Test_Said),from=.Owner},
+            {name="Broadcast",type=Net_Test_Late,info=type_info_of(Net_Test_Late),from=.Server},
+        }
+        w:Net_Test_World
+        net_test_init(&w,&info)
+        defer core.world_destroy(&info,.World,&w)
+        app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
+        defer {host.app_world_scratch_free(&app);delete(app.worlds)}
+        s:Net_Session
+        defer session_destroy(&s)
+        network:wire.Sim_Network
+        defer if listen {wire.sim_network_destroy(&network)}
+        if listen {
+            if !wire.sim_network_init(&network,{endpoints=2,packets=64}) {testing.expect(t,false);return}
+            if !testing.expect(t,net_test_session(&s,&w,&info,&app,&network,0,.Server)) {return}
+        }
+        body,prop,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+        seat:=core.create(&w.entities)
+        core.add(&w.seats,seat,input.Seat{body=body})
+        net_test_own(&w,other,3)
+        core.settle(&info,&w,nil)
+        input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
+        problems:core.Problems
+        ref:=core.world_ref(&w,&info)
+        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+        testing.expect(t,send(&w.outbox,Net_Test_Value{force=7}))
+        testing.expect(t,!send(&w.outbox,Net_Test_Said{1}))
+        for e in ([4]core.Entity{seat,prop,other,body}) {send(&w.outbox,Net_Test_Said{2},about=e)}
+        send(&w.outbox,Net_Test_Late{3})
+        net_tick_tail(ref,&s,&w.outbox,&w.made,&problems)
+        testing.expect(t,len(w.outbox.bytes)==0 && len(w.outbox.queue.items)==0)
+        testing.expect(t,core.problem_find(&problems,prop,"net.event_owner")!=nil)
+        testing.expect(t,core.problem_find(&problems,other,"net.event_owner")!=nil)
+        w.time.resimulating=true
+        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+        testing.expect(t,!send(&w.outbox,u32(8)) && len(w.messages.blocks)==0)
+        w.time.resimulating=false
+        w.time.tick+=1
+        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+        req:=core.inbox(&w.messages,0,Net_Test_Value).items
+        owns:=core.inbox(&w.messages,1,Net_Test_Said).items
+        testing.expect(t,len(req)==1 && req[0].sender==0 && req[0].value.force==7)
+        testing.expect(t,len(owns)==2 && owns[0].about==seat && owns[1].about==body)
+        testing.expect(t,len(core.inbox(&w.messages,2,Net_Test_Late).items)==0)
+        w.time.tick+=1
+        net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
+        testing.expect(t,len(w.messages.blocks)==0)
+    }
+}
+
+@(test)
+a_remote_owner_sends_the_same_request_through_the_server_inbox :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A,game=true) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    p.shares[1].outbox=&client.outbox
+    for _ in 0..<60 {pair_frame(p)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    seat:=core.entity_at(&server.nets,0)
+    body:=pair_thing(server,&p.info,17,true)
+    core.edit(&server.seats,seat).body=body
+    for _ in 0..<45 {pair_frame(p)}
+    r:=replica_with(&p.sessions[1],17)
+    if !testing.expect(t,r!=nil && r.role==.Predicted) {return}
+    testing.expect(t,!send(&client.outbox,Net_Test_Late{4}))
+    testing.expect(t,send(&client.outbox,Net_Test_Late{7},about=r.entity))
+    received:=0
+    for _ in 0..<40 {
+        pair_frame(p)
+        messages_fill(&p.sessions[0],&server.messages)
+        for m in core.inbox(&server.messages,len(p.info.messages)-3,Net_Test_Late).items {
+            testing.expect(t,m.about==body && m.value.level==7 &&
+                Connection(m.sender)==own_connection(core.ref(&p.sessions[1])))
+            received+=1
+        }
+    }
+    testing.expect_value(t,received,1)
+    for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+}
+
+@(test)
+an_observer_sees_a_pilot_and_walking_passenger_in_their_sampled_frame :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A,follows=false) {return}
+    defer pair_destroy(p)
+    for i in 0..<2 {wire.sim_endpoint_conditions(&p.network,i,{latency=.075,loss=.05})}
+    server,observer:=&p.worlds[0],&p.worlds[1]
+    hull:=pair_thing(server,&p.info,11,true)
+    pilot:=pair_thing(server,&p.info,12,true)
+    walker:=pair_thing(server,&p.info,13,true)
+    core.add(&server.parents,pilot,core.Parent{entity=hull})
+    core.add(&server.parents,walker,core.Parent{entity=hull})
+    core.edit(&server.transforms,pilot).position={0,1,-2}
+    core.add(&server.seats,core.create(&server.entities),input.Seat{body=hull})
+    core.add(&server.seats,core.create(&server.entities),input.Seat{body=walker,slot=1})
+    s:=&p.sessions[1]
+    ref:=core.world_ref(observer,&p.info)
+    for tick in 1..=250 {
+        if tick==150 {core.remove(&server.parents,walker)}
+        if tick==190 {core.add(&server.parents,walker,core.Parent{entity=hull})}
+        core.settle(&p.info,server,nil)
+        core.hierarchy_settle(&server.hierarchy,core.read(&server.parents),&server.entities)
+        x:=20+f32(tick)*0.1
+        core.edit(&server.transforms,hull).position={x,0,0}
+        aboard:=tick<150 || tick>=190
+        core.edit(&server.transforms,walker).position={aboard?0:x,1,f32(tick)*0.02}
+        pair_frame(p)
+        if tick<90 {continue}
+        deck,driver,r:=replica_with(s,11),replica_with(s,12),replica_with(s,13)
+        if !testing.expect(t,deck!=nil && driver!=nil && r!=nil && r.mode==.Interpolated) {return}
+        // Sample halfway between updates, including both sides of each frame change.
+        at:=f64(tick)-8.5
+        client_place(s,ref,at,nil,false)
+        core.settle(&p.info,observer,nil)
+        net_test_targets(observer,&p.shares[1])
+        local,_:=core.get(&observer.transforms,r.entity)
+        parent,_:=core.get(&observer.parents,r.entity)
+        seat,_:=core.get(&observer.parents,driver.entity)
+        if !testing.expect(t,seat.entity==deck.entity) {return}
+        on:=at<150 || at>=190
+        if !testing.expectf(t,(parent.entity==deck.entity)==on && (abs(local.position.x)<0.001)==on,
+            "tick %v, parent %v, position %v",at,parent.entity,local.position) {return}
+        world,ok:=core.world_of(&observer.transforms,&observer.parents,r.entity)
+        if !testing.expectf(t,ok && abs(world.position.x-(20+0.1*f32(at)))<0.15 &&
+            abs(world.position.z-0.02*f32(at))<0.031,"tick %v world %v",at,world.position) {return}
+        if tick==120 {
+            projected,has:=replica_blend(s,r,f64(r.tick)+1.5)
+            testing.expect(t,has && abs(projected.pose.position.z-r.pose.position.z-0.03)<0.002)
+        }
+    }
+    testing.expect(t,wire.clock_state(&s.host).rtt>=0.15)
+    for &problems in p.problems {testing.expect_value(t,problems.count,0)}
 }

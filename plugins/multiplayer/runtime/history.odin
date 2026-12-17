@@ -135,6 +135,9 @@ authoritative_apply :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,baseline:bo
         command,found:=authoritative_command(s,&r,tick,!baseline)
         if !found {continue}
         t:=net_type(s,r.type)
+        pending:=wire.object_references_pending(&s.host,&command)
+        if r.references&~pending!=0 {s.stats.references_resolved+=1}
+        r.references=pending
         components_apply(s,w,r.entity,t,&command,command.mask)
         if command.tick==tick || baseline && replica_known(&s.client,&r,tick) {
             pose:Pose
@@ -154,19 +157,37 @@ references_refresh :: proc(s:^Net_Session,w:core.World_Ref) {
     s.client.bindings=revision
     es:=core.world_entities(w)
     for &r in s.client.replicas[:s.client.replica_high] {
-        if r.object==0 || !core.alive(es,r.entity) {continue}
-        t:=net_type(s,r.type)
-        if t.references==0 {continue}
-        command:=replica_command(s,&r)
-        mask:u64
-        for fragment in 0..<wire.MAX_FRAGMENTS {
-            if t.references&(1<<wire.Fragment_Mask(fragment))!=0 {mask|=wire.type_fragment_mask(&s.protocol,t.type,fragment)}
+        if r.object==0 || r.references==0 || !core.alive(es,r.entity) {continue}
+        if r.mode==.Predicted {
+            // Recheck the saved state on reconciliation. Never patch the live prediction.
+            if r.slot>=0 {
+                record,_:=authority_slot(s,&r,int(r.tick)%s.client.history)
+                record.checked=false
+            }
+            continue
+        }
+        command:wire.Command
+        if r.mode==.Interpolated {
+            if !r.shown_set {continue}
+            for index in 0..<wire.interpolation_count(&s.client.interpolation,int(r.samples)) {
+                state,tick,_:=wire.interpolation_entry(&s.client.interpolation,int(r.samples),index)
+                if tick!=r.shown {continue}
+                sample:=(^Sample)(raw_data(state))
+                command={kind=.Object_Updated,type=r.type,object=r.object,tick=tick,
+                    mask=sample.available,words=sample_words(&s.client,state)}
+                break
+            }
+            if command.words==nil {continue}
+        } else {
+            command=replica_command(s,&r)
         }
         pending:=wire.object_references_pending(&s.host,&command)
-        if pending!=0 {s.stats.references_deferred+=1}
-        if r.references&~pending!=0 {s.stats.references_resolved+=1}
+        resolved:=r.references&~pending&command.mask
         r.references=pending
-        components_apply(s,w,r.entity,t,&command,mask&r.available)
+        if pending!=0 {s.stats.references_deferred+=1}
+        if resolved==0 {continue}
+        s.stats.references_resolved+=1
+        components_apply(s,w,r.entity,net_type(s,r.type),&command,resolved)
     }
     core.world_settle(w)
 }

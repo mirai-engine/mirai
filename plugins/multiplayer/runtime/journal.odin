@@ -832,20 +832,21 @@ journal_connections :: proc(j:^Journal,connections:core.Ref(Net_Connections)) {
 // Server: the parts of a key go to a connection, as its client asks with
 // journal_resync. One answer of a connection and a key waits at a time,
 // which takes in the regions and the bases asked for until it starts.
-journal_offer :: proc(j:^Journal,connection:Connection,key:Journal_Key,base:bool,since:u64=0,low:=[3]i32{0,0,0},high:=[3]i32{-1,-1,-1}) {
+journal_offer :: proc(j:^Journal,connection:Connection,key:Journal_Key,base:bool,since:u64=0,low:=[3]i32{0,0,0},high:=[3]i32{-1,-1,-1}) -> bool {
     for &sv in j.serves {
         if sv.connection!=connection || sv.key!=key || sv.started {continue}
         if base {
             if !sv.base {sv.since=since} else if sv.since!=since {sv.since=0}
             sv.base=true
         }
-        if high.x<low.x {return}
-        if sv.high.x<sv.low.x {sv.low,sv.high=low,high;return}
+        if high.x<low.x {return true}
+        if sv.high.x<sv.low.x {sv.low,sv.high=low,high;return true}
         for axis in 0..<3 {sv.low[axis],sv.high[axis]=min(sv.low[axis],low[axis]),max(sv.high[axis],high[axis])}
-        return
+        return true
     }
-    if !base && high.x<low.x {return}
-    append(&j.serves,Journal_Serve{connection=connection,key=key,low=low,high=high,base=base,since=since})
+    if !base && high.x<low.x {return true}
+    _,err:=append(&j.serves,Journal_Serve{connection=connection,key=key,low=low,high=high,base=base,since=since})
+    return err==nil
 }
 
 // Server, as the iterator of a for: each answer that needs its next part, to
@@ -864,7 +865,10 @@ journal_serves :: proc(j:^Journal,outbox:^Net_Outbox,time:core.Time) -> (sv:^Jou
         if sv.message!=nil {
             if outbox.replaying {return nil,false}
             if _,error:=append(&outbox.parts,Outgoing_Part{to=sv.connection,bytes=sv.message});error!=nil {return nil,false}
-            send(outbox,sv.heard,core.NONE,sv.connection)
+            if !send(outbox,sv.heard,core.NONE,sv.connection) {
+                pop(&outbox.parts)
+                return nil,false
+            }
             sv.message=nil
         }
         entered:=false

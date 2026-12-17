@@ -60,6 +60,7 @@ entity_kinds :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,kinds:^[wire.
 // a scene that replaces it has its own.
 @(private)
 Net_Tables :: struct {
+    parents:^core.Table(core.Parent),
     transforms:^core.Table(core.Transform),
     motions:^core.Table(core.Motion),
     moves:^core.Table(input.Move_Input),
@@ -68,7 +69,7 @@ Net_Tables :: struct {
 
 @(private)
 net_tables :: proc(w:core.World_Ref) -> Net_Tables {
-    return {core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target)}
+    return {core.world_table_of(w,core.Parent),core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target)}
 }
 
 // The velocities of what a simulation moves, as this end has them now.
@@ -96,6 +97,7 @@ components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Ty
         bits:=wire.type_fragment_mask(&s.protocol,t.type,fragment)
         info:=&w.info.tables[t.tables[k]]
         table:=core.world_table_at(w,info)
+        if !posed && mask&bits==0 {continue}
         row:=core.raw_staged(table,info.info,e)
         if pose.absent&(1<<u16(k))!=0 {
             if row!=nil {core.raw_remove(table,e)}
@@ -117,11 +119,35 @@ components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Ty
     }
 }
 
+// An ancestor can govern scope through a non-replicated parent. Only the direct
+// parent defines the frame of the local transform.
+@(private)
+pose_frame :: proc(s:^Net_Session,n:Net_Tables,e:core.Entity) -> core.Entity {
+    parent,found:=core.get(n.parents,e)
+    if !found || wire.object_of_user(&s.host,u64(parent.entity))==0 {return core.NONE}
+    return parent.entity
+}
+
+// Section and prefab parents that have no network object belong to the scene.
+@(private)
+pose_parent :: proc(s:^Net_Session,n:Net_Tables,e,parent:core.Entity) {
+    if n.parents==nil || parent==e {return}
+    old,found:=core.peek(n.parents,e)
+    if old.entity==parent {return}
+    if parent!=core.NONE {
+        old.entity=parent
+        core.add(n.parents,e,old)
+    } else if found && wire.object_of_user(&s.host,u64(old.entity))!=0 {
+        core.remove(n.parents,e)
+    }
+}
+
 // Puts an entity where a state of the network says, with those velocities:
 // whoever owns its Transform takes it at the start of the next tick
 // (core.Pose_Target). rest also puts a body to sleep there.
 @(private)
 pose_apply :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State,follow:bool,rest:=false) {
+    pose_parent(s,n,e,pose.parent)
     components_turn(w,e,t,pose.off)
     s.placed+=1
     replica_write(n,e,{
@@ -134,6 +160,7 @@ pose_apply :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:
 // it touches; one farther than it goes in a tick is put there first.
 @(private)
 pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State,jumped:=false) {
+    pose_parent(s,n,e,pose.parent)
     components_turn(w,e,t,pose.off)
     value:=core.Pose_Target{
         follow=true,position=pose.position,rotation=pose.rotation,scale=pose.scale,
@@ -255,23 +282,81 @@ messages_release :: proc(s:^Net_Session) {
     base.truncate(&s.held_bytes,bytes)
 }
 
+@(private)
+messages_init :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
+    if s.received!=nil {return true}
+    s.info=w.info
+    if s.allocator.procedure==nil {s.allocator=context.allocator}
+    pending,err:=make([]Pending_Messages,len(w.info.messages),s.allocator)
+    if err!=nil {return false}
+    s.received=pending
+    for &entry in pending {entry.blocks.allocator=s.allocator}
+    return true
+}
+
 // A message for the next tick, after those of its type that came before.
 @(private)
 message_push :: proc(s:^Net_Session,event:int,record:[]u8) {
+    copy(message_reserve(s,event,len(record)),record)
+}
+
+@(private)
+message_reserve :: proc(s:^Net_Session,event,stride:int) -> []u8 {
     pending:=&s.received[event]
     if pending.count>=PENDING_EVENTS {
         s.stats.events_dropped+=1
-        core.report(s.problems,core.NONE,"net.events_pending","a message of type %v was dropped: %d of its type wait for the next tick of this world, which runs none (it is paused); resume it, or have the other ends send less while it is paused",s.events[event].type,PENDING_EVENTS)
-        return
+        core.report(s.problems,core.NONE,"net.events_pending","a message of type %v was dropped: %d of its type wait for the next tick of this world, which runs none (it is paused); resume it, or have the other ends send less while it is paused",s.info.messages[event].type,PENDING_EVENTS)
+        return nil
     }
-    used:=pending.count*len(record)
-    if resize(&pending.blocks,(used+len(record)+15)/16)!=nil {
+    used:=pending.count*stride
+    if resize(&pending.blocks,(used+stride+15)/16)!=nil {
         s.stats.events_dropped+=1
-        core.report(s.problems,core.NONE,"net.memory","a message of type %v was dropped: out of memory to keep it until the next tick; free memory",s.events[event].type)
-        return
+        core.report(s.problems,core.NONE,"net.memory","a message of type %v was dropped: out of memory to keep it until the next tick; free memory",s.info.messages[event].type)
+        return nil
     }
-    copy(([^]u8)(raw_data(pending.blocks))[used:][:len(record)],record)
     pending.count+=1
+    return ([^]u8)(raw_data(pending.blocks))[used:][:stride]
+}
+
+// Local requests share the remote inbox limit and ordering. Server broadcasts stay on the wire.
+@(private)
+local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
+    if !s.host_ready {
+        for part in outbox.parts {delete(part.bytes)}
+        clear(&outbox.parts)
+    }
+    kept:=0
+    for item in outbox.queue.items {
+        event:=-1
+        for m,i in w.info.messages {
+            if m.type==item.type {event=i;break}
+        }
+        if event<0 || w.info.messages[event].from==.Server {
+            if s.host_ready {
+                outbox.queue.items[kept]=item
+                kept+=1
+            }
+            continue
+        }
+        m:=w.info.messages[event]
+        if m.from==.Owner && !locally_owned(w,item.about) {
+            core.report(s.problems,item.about,"net.event_owner","%v needs a local seat or its body",m.type)
+            continue
+        }
+        if !messages_init(s,w) {
+            core.report(s.problems,item.about,"net.memory","no memory for local messages")
+            continue
+        }
+        sender,stride:=core.message_layout(m.info.size,m.info.align)
+        record:=message_reserve(s,event,stride)
+        if record==nil {continue}
+        mem.zero_slice(record)
+        copy(record[:m.info.size],outbox.bytes[item.at:])
+        (^core.Entity)(&record[sender+8])^=item.about
+        s.stats.events_received+=1
+    }
+    base.truncate(&outbox.queue.items,kept)
+    if kept==0 {clear(&outbox.bytes)}
 }
 
 @(private)
@@ -319,6 +404,10 @@ events_send :: proc(s:^Net_Session,outbox:^Net_Outbox) {
         }
         if event<0 {
             core.report(s.problems,core.NONE,"net.event","a message of type %v was not sent: it is not a message of the network; declare its structure @(net_message)",item.type)
+            continue
+        }
+        if s.info.messages[event].from==.Owner && item.about==core.NONE {
+            core.report(s.problems,item.about,"net.event_owner","%v needs an entity",item.type)
             continue
         }
         object:Object

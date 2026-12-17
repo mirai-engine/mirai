@@ -27,16 +27,49 @@ DESTRUCT_JOURNAL :: u32(0x64657374)
 
 // One for each World, never copied.
 @(storage,life="world_host",replay_driver)
-Destruct_Net :: struct {journal:multiplayer.Journal}
+Destruct_Net :: struct {
+    journal:multiplayer.Journal,
+    offered:core.Entity_Map(Resync),
+    seen:core.Seen,
+}
 
-destruct_net_free :: proc(n:^Destruct_Net) {multiplayer.journal_free(&n.journal)}
+@(private)
+Resync :: struct {handle:physics.Breakable_Handle,version:u32}
+
+destruct_net_free :: proc(n:^Destruct_Net) {
+    multiplayer.journal_free(&n.journal)
+    core.entity_map_destroy(&n.offered)
+}
+
+// The first published pose names the fracture journal and its replay groups.
+@(step="fixed",stage="react",before="destruct_net_follow destruct_step")
+destruct_net_spawn :: proc(
+    authority:core.Ref(core.Network),commands:core.Commands,objects:^core.Table(multiplayer.Replicate,.Read),
+    configs:^core.Table(destruct.Destructible,.Read),ids:^core.Table(core.Id,.Read),time:core.Time,
+) {
+    if authority.role!=.Server || time.resimulating {return}
+    seed:=time.tick
+    for row in 0..<core.count(configs) {
+        e:=core.entity_at(configs,row)
+        if core.id_of(ids,e)!=0 || !core.has(objects,e) {continue}
+        core.commands_add(commands,e,core.Id{core.id_new(commands.entities,&seed)})
+    }
+}
+
+@(private)
+net_world :: proc(n:^Destruct_Net,root:core.Ref(scene.Scene_Root)) {
+    if multiplayer.journal_world(&n.journal,DESTRUCT_JOURNAL,root) {
+        core.entity_map_clear(&n.offered)
+        n.seen={}
+    }
+}
 
 @(private)
 key_of :: proc(ids:^core.Table(core.Id,$A),e:core.Entity) -> multiplayer.Journal_Key {return {u64(core.id_of(ids,e)),0}}
 
 @(step="fixed",stage="begin")
 destruct_net_receive :: proc(inbox:multiplayer.Journal_Inbox,authority:core.Ref(core.Network),n:^Destruct_Net,time:core.Time,rewinds:^multiplayer.Net_Rewinds,root:core.Ref(scene.Scene_Root),problems:^core.Problems) {
-    multiplayer.journal_world(&n.journal,DESTRUCT_JOURNAL,root)
+    net_world(n,root)
     if authority.role==.Standalone {return}
     multiplayer.journal_receive(&n.journal,inbox,authority.role==.Server,0,time,rewinds,true,0,problems)
 }
@@ -47,7 +80,7 @@ destruct_net_follow :: proc(
     authority:core.Ref(core.Network),n:^Destruct_Net,time:core.Time,requests:^destruct.Destruct_Requests,physics_state:core.Ref(physics.Physics_State),
     destructibles:^core.Table(destruct.Destructible,.Read),states:^core.Table(destruct.Destructible_State,.Read),ids:^core.Table(core.Id,.Read),root:core.Ref(scene.Scene_Root),
 ) {
-    multiplayer.journal_world(&n.journal,DESTRUCT_JOURNAL,root)
+    net_world(n,root)
     if authority.role!=.Client || !physics_state.ready {return}
     for row in 0..<core.count(destructibles) {
         e:=core.entity_at(destructibles,row)
@@ -75,7 +108,7 @@ destruct_net_send :: proc(
     states:^core.Table(destruct.Destructible_State,.Read),ids:^core.Table(core.Id,.Read),objects:^core.Table(multiplayer.Replicate,.Read),entities:core.Ref(core.Entities),root:core.Ref(scene.Scene_Root),problems:^core.Problems,
 ) {
     j:=&n.journal
-    multiplayer.journal_world(j,DESTRUCT_JOURNAL,root)
+    net_world(n,root)
     if authority.role==.Standalone || !physics_state.ready {return}
     if authority.role==.Server {
         items:=events.applied.items
@@ -89,14 +122,27 @@ destruct_net_send :: proc(
             multiplayer.journal_publish(j,outbox,op,time)
         }
         multiplayer.journal_connections(j,connections)
-        if connections.ptr!=nil {
-            for event in connections.items {
-                if event.kind!=.Entered {continue}
-                for row in 0..<core.count(states) {
-                    st:=core.at(states,row)
-                    e:=core.entity_at(states,row)
-                    if (st.sequence!=0 || st.revision!=0) && core.id_of(ids,e)!=0 {multiplayer.journal_offer(j,event.connection,key_of(ids,e),true)}
+        core.entity_map_prune(&n.offered,states,core.changes(states,&n.seen))
+        for row in 0..<core.count(states) {
+            st:=core.at(states,row)
+            e:=core.entity_at(states,row)
+            if core.id_of(ids,e)==0 || !physics.breakable_valid(physics_state,st.handle) {continue}
+            key:=key_of(ids,e)
+            version:=destruct.resync_version(physics_state,st)
+            sent:=core.entity_map_get(&n.offered,e)
+            if version!=0 && (sent==nil || sent.handle!=st.handle || sent.version!=version) {
+                // A queued serve retries packing and backpressure independently of later events.
+                queued:=true
+                for peer in j.entered {
+                    if !multiplayer.journal_offer(j,peer,key,true) {queued=false}
                 }
+                if queued {_,queued=core.entity_map_put(&n.offered,e,Resync{st.handle,version})}
+                if !queued {core.report(problems,e,"destruct.net_memory","could not queue a base, retrying")}
+            }
+            if connections.ptr==nil || len(connections.items)==0 || (version==0 && st.sequence==0 &&
+                physics.breakable_state_version(physics_state,st.handle)==0) {continue}
+            for event in connections.items {
+                if event.kind==.Entered {multiplayer.journal_offer(j,event.connection,key,true)}
             }
         }
         for sv in multiplayer.journal_serves(j,outbox,time) {
@@ -104,17 +150,16 @@ destruct_net_send :: proc(
             e:=core.entity_of(entities.ptr,base.Entity_Id(sv.key[0]))
             st,found:=core.get(states,e)
             if !found || !physics.breakable_valid(physics_state,st.handle) {multiplayer.journal_part(j,sv,nil,true);continue}
-            size:=0
-            buffer:[]u8
-            if physics.breakable_revision(physics_state,st.handle)!=0 || st.sequence!=0 {
-                ok:bool
-                if buffer,ok=multiplayer.journal_buffer(j,physics.breakable_state_size(physics_state,st.handle));!ok {
-                    core.report(problems,e,"destruct.net_memory","out of memory to send the state of this broken Destructible to a client; it is tried again in the next tick: free memory, or lower Physics_Settings.pieces")
-                    continue
-                }
-                size=physics.breakable_state_write(physics_state,st.handle,buffer)
+            size:=physics.breakable_state_size(physics_state,st.handle)
+            if size<=0 || size>multiplayer.JOURNAL_PART_BYTES {
+                core.report(problems,e,"destruct.net_size","fracture base exceeds the journal limit")
+                continue
             }
-            multiplayer.journal_part(j,sv,buffer[:size],true)
+            buffer,ok:=multiplayer.journal_buffer(j,size)
+            if !ok || physics.breakable_state_write(physics_state,st.handle,buffer)!=size ||
+                !multiplayer.journal_part(j,sv,buffer,true) {
+                core.report(problems,e,"destruct.net_memory","could not pack a fracture base, retrying")
+            }
         }
     } else {
         for item in events.replayed.items {

@@ -94,6 +94,7 @@ Net_Link :: struct {
 // server, by a Disabled that is not its section's; its replica is off while
 // it says so.
 Pose :: struct {
+    parent:core.Entity, // frame of the local pose, NONE for the root
     jump:u32, // increments on teleport, even if its tick is never transmitted
     id:base.Entity_Id,
     prefab:base.Asset_Id,
@@ -217,6 +218,8 @@ Outgoing_Part :: struct {
 @(storage,queue,life="transient")
 Net_Outbox :: struct {
     queue:core.Queue(Outgoing),
+    owner_types:[dynamic]typeid,
+    catalogued:bool,
     bytes:[dynamic]u8,
     parts:[dynamic]Outgoing_Part, // in order for each connection, none waiting for another connection's
 
@@ -368,12 +371,22 @@ predict_kept :: proc(spawns:^Net_Spawns,e:core.Entity) {core.push(&spawns.queue,
 
 // Sends a message, a @(net_message): from a server to one connection, or to every one
 // that has the entity it is about (to all when it is about none); from a
-// client, to the server. False in a tick that runs again: it sent the first time.
+// client, to the server. Local requests reach the next fixed tick with sender zero.
+// Owner requests need an entity. Replay never queues a second copy.
 send :: proc(outbox:^Net_Outbox,value:$T,about:=core.NONE,to:Connection=0) -> bool {
     if outbox.replaying {return false}
+    if about==core.NONE {
+        for owner in outbox.owner_types {if owner==T {return false}}
+    }
     value:=value
     at:=len(outbox.bytes)
-    append(&outbox.bytes,..mem.ptr_to_bytes(&value))
-    core.push(&outbox.queue,Outgoing{type=T,about=about,to=to,at=u32(at)})
+    if _,err:=append(&outbox.bytes,..mem.ptr_to_bytes(&value));err!=nil {return false}
+    item:=Outgoing{type=T,about=about,to=to,at=u32(at)}
+    count:=len(outbox.queue.items)
+    core.push(&outbox.queue,item)
+    if len(outbox.queue.items)==count {
+        base.truncate(&outbox.bytes,at)
+        return false
+    }
     return true
 }

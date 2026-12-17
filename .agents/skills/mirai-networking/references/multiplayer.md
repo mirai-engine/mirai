@@ -11,7 +11,7 @@ the loop via `host.app_world_storage(app, world, Net_Session)`). Types and defau
 The generator builds the protocol catalog identically at both ends (verified by handshake hash).
 
 - **Entities (`Replicate`):** First replication captures `Pose` (1 mm pos, 15-bit quat, scale,
-  persistent `Id`, `scene.Prefab_Instance`, [sections](#sections), `off`/`absent`/`disabled`
+  parent, persistent `Id`, `scene.Prefab_Instance`, [sections](#sections), `off`/`absent`/`disabled`
   bits), `Motion_State` (if `core.Motion`), `Move_Input` driver (if `input.Move_Input`), and all
   `@(component,replicated)` components (enabled or disabled).
 - **Dynamic types:** Each distinct set composes a protocol type from creation's fragment list
@@ -312,7 +312,8 @@ fire_projectile :: proc(
 - Client reports `view_behind` per input; server stores `Remote_Input.view` and clamps to estimated
   latency if off by more than `Net_Settings.rewind_tolerance` (`views_corrected`; <0 trusts client
   within `REWIND_SECONDS`).
-- `rewind_record` saves `Transform` (not bones) of `Rewind` entities in `Rewind_History` (ring of
+- `rewind_mark` captures jumps of each marked entity and its ancestors before propagation.
+  `rewind_record` saves the propagated `World_Transform` in `Rewind_History` (ring of
   history + 1, cap `rewind_entities`; overflow/OOM reports `multiplayer.rewind`). Zero cost when no
   `Rewind` entities exist. `rewind_pose` interpolates between ticks unless a jump was marked
   (`core.Jumps`; `net_held_jumps` raises the one the holder of a lent object made) or distance

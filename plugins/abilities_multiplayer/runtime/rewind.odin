@@ -21,6 +21,7 @@ import phys "plugins:physics/runtime"
 // The places of the zones of an entity in a tick.
 Zone_Rewound :: struct {
     entity:core.Entity,
+    jumped:bool,
     placed_bits:u16,
     placed:[anim.HIT_ZONES]anim.Zone_Placed,
 }
@@ -62,7 +63,7 @@ zone_history_make :: proc(history:^Zone_History,slots,entities:int,allocator:run
 // placed ones, under the number of the tick. Nothing runs in a world without zones.
 @(step="fixed",loops="game",stage="end",after="rewind_record",before="net_tick_tail")
 abilities_rewind_record :: proc(
-    session:core.Ref(multiplayer.Net_Session),time:core.Time,marked:^core.Table(multiplayer.Rewind,.Read),
+    session:core.Ref(multiplayer.Net_Session),time:core.Time,
     poses:^core.Table(anim.Hit_Zone_Pose,.Read),rewinds:core.Ref(multiplayer.Rewind_History),
     history:^Zone_History,allocator:runtime.Allocator,problems:^core.Problems,
 ) {
@@ -77,23 +78,14 @@ abilities_rewind_record :: proc(
             return
         }
     }
-    zones_record(history,time.tick,marked,poses,problems)
-}
-
-// Keeps the zones of tick of the entities with Rewind that have placed ones.
-zones_record :: proc(history:^Zone_History,tick:u64,marked:^core.Table(multiplayer.Rewind,$A),poses:^core.Table(anim.Hit_Zone_Pose,$B),problems:^core.Problems) {
-    if len(history.frames)==0 {return}
-    frame:=&history.frames[tick%u64(len(history.frames))]
-    frame.tick,frame.count=tick,0
-    for row in 0..<core.count(poses) {
-        e:=core.entity_at(poses,row)
-        pose:=core.at(poses,row)
-        if pose.placed_bits==0 || !core.has(marked,e) {continue}
-        if frame.count==len(frame.entries) {
-            core.report(problems,e,"abilities.rewind","its hit zones are not remembered for lag compensation: more than %d entities have Rewind; give it to fewer, or raise Net_Settings.rewind_entities",len(frame.entries))
-            continue
-        }
-        frame.entries[frame.count]={e,pose.placed_bits,pose.placed}
+    frame:=&history.frames[time.tick%u64(slots)]
+    frame.tick,frame.count=time.tick,0
+    saved:=&rewinds.frames[time.tick%u64(slots)]
+    if saved.tick!=time.tick {return}
+    for p in saved.poses[:saved.count] {
+        pose:=core.get(poses,p.entity) or_continue
+        if pose.placed_bits==0 {continue}
+        frame.entries[frame.count]={p.entity,p.jumped,pose.placed_bits,pose.placed}
         frame.count+=1
     }
 }
@@ -106,7 +98,7 @@ zones_at :: proc(history:^Zone_History,e:core.Entity,tick:f64) -> (zones:Zone_Re
     zones=zone_find(history,e,whole) or_return
     after,has_after:=zone_find(history,e,whole+1)
     fraction:=f32(tick-f64(whole))
-    if !has_after || fraction<=0 || after.placed_bits!=zones.placed_bits {return zones,true}
+    if !has_after || after.jumped || fraction<=0 || after.placed_bits!=zones.placed_bits {return zones,true}
     for &at,i in zones.placed {
         if zones.placed_bits&(u16(1)<<u16(i))==0 {continue}
         next:=after.placed[i]
