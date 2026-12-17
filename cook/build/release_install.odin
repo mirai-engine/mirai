@@ -178,7 +178,6 @@ release_install :: proc(l:^remote.Session,m:^kai.Release_Manifest,install_root:s
     defer workspace.lock_release(&lock)
     entry:=base.text_get(item.entry[:])
     expected:=blake3.Hash(item.digest)
-    if item.archive_hash!=item.digest {return {},"Manifest archive digest mismatch"}
     info,stat:=os.lstat(dir,a)
     if stat!=.Not_Exist && (stat!=nil || info.type!=.Directory) {
         return {},"Cannot access the installed game directory."

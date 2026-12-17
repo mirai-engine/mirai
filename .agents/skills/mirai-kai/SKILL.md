@@ -90,7 +90,11 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   to skip the check for an intentionally separate game.
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
-  Publishing source to a Kai bookmark is independent of publishing a game.
+  Game publication works without a Kai workspace. When present, Kai must be clean relative to
+  the parent of `@`. Commit locally or discard pending edits first. Publication checks disk
+  before building and verifies content before upload without changing the working copy or
+  publishing source to a bookmark. Local
+  [builds](../mirai-projects/references/build.md#shipped-game) can use pending edits.
 - Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
   requests another page. Install and play checks the publisher and current signed release
   before downloading the native package as a guest. The launcher keeps the cover at
@@ -99,10 +103,15 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   keeps existing versions. Uninstall moves all installed versions to the system trash after
   confirmation. Saves and recovered copies stay in place. Local copies remain removable
   when the catalog is offline or the game is delisted.
-- Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
-- Run `mirai release publish` on each OS in turn with the same game ID and publisher
-  account. For Explore, pass `--visibility public` on each machine. Each publish builds the
-  native target and keeps the other targets from the current head.
+- `mirai release publish` builds Linux x64, Windows x64 and macOS ARM64 on any one of those
+  machines. The editor's Kai tab offers Build All for local files and Publish Game or Update
+  Game for one signed release. The head advances after every upload succeeds.
+  Use `--visibility public` for Explore. Public builds require Release mode.
+- Select one or two platforms with a comma-separated `--target` for a partial update. Every artifact
+  in a v2 manifest signs the same revision of the project, engine and build mode. Omitted platforms
+  can be retained from the current head without downloading them. When revisions differ, rebuild all
+  platforms together. See [deployment](references/server.md#deployment) before upgrading.
+- For prebuilt packages, omit `--target` and keep the complete output of `mirai build game`.
   Use `--shipped DIR` to supply the native build or repeat `--shipped TARGET=DIR` for
   other builds (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). Pass `--drop-targets`
   to remove omitted platforms. One signature covers the combined release.

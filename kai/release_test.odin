@@ -9,7 +9,7 @@ release_signed_payload :: proc(t:^testing.T) {
     signer:=identity_make()
     m:=Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
                         engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={size=1,digest={0=1},archive_hash={0=2},entry={0='x'}}
+    m.artifacts[0]={size=1,digest={0=1},revision={0=2},entry={0='x'}}
     testing.expect_value(t,release_manifest_sign(&m,&signer),Error.None)
     bytes,e:=release_manifest_encode(&m)
     if !testing.expect_value(t,e,Error.None) {return}
@@ -38,5 +38,25 @@ release_signed_payload :: proc(t:^testing.T) {
     base.text_set(m.artifacts[1].entry[:],"../escape")
     testing.expect_value(t,release_manifest_sign(&m,&signer),Error.Corrupt)
     base.text_set(m.artifacts[1].entry[:],"bin/play.exe")
+    m.artifacts[1].revision[0]~=1
+    testing.expect_value(t,release_manifest_sign(&m,&signer),Error.Corrupt)
+    m.artifacts[1].revision=m.artifacts[0].revision
     testing.expect_value(t,release_manifest_sign(&m,&signer),Error.None)
+}
+
+@(test)
+release_history_cannot_supply_an_active_build :: proc(t:^testing.T) {
+    signer:=identity_make()
+    m:=Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
+                        engine_version={0='1'},net_version=1,artifact_count=1}
+    m.artifacts[0]={size=1,digest={0=1},revision={0=1},entry={0='x'}}
+    if !testing.expect_value(t,release_manifest_sign(&m,&signer),Error.None) {return}
+    // Version 1 signed the archive hash again in the space now holding the revision.
+    m.version=1
+    m.signature=sign(&signer,mem.ptr_to_bytes(&m)[:offset_of(Release_Manifest,signature)])
+    testing.expect_value(t,release_history_verify(&m),Error.None)
+    testing.expect_value(t,release_manifest_verify(&m),Error.Version)
+    testing.expect_value(t,release_manifest_sign(&m,&signer),Error.Version)
+    m.artifacts[0].size+=1
+    testing.expect_value(t,release_history_verify(&m),Error.Unauthorized)
 }

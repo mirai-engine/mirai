@@ -189,7 +189,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Private,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,archive_hash=digest}
+    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
     testing.expect_value(t,kai.release_manifest_sign(&m,&a.identity),kai.Error.None)
     testing.expect_value(t,remote.release_publish(&a,&m,{bytes}),kai.Error.None)
     testing.expect_value(t,remote.account_recover(&second,"alice",alice.recovery_codes[1],"Other"),

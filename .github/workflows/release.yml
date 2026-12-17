@@ -75,6 +75,11 @@ jobs:
             test -s Mirai.iconset/icon_512x512@2x.png
             codesign --verify --strict "$app"
           fi
+          test ! -d "unpacked/$name/.mirai/cache/targets"
+          if find "unpacked/$name/.deps/slang" -iname '*slang-llvm*' -o -name 'slang-standard-module-*' | grep .; then
+            echo "::error::the shader compiler package includes unused SDK components"
+            exit 1
+          fi
           "$mirai" doctor || true
           engine_plugins() {
             ls -1 "unpacked/$name/.mirai/cache/plugins" | grep -E '^[[:xdigit:]]+-plugin-' | LC_ALL=C sort
@@ -90,6 +95,21 @@ jobs:
               exit 1
             fi
           done
+          test ! -d "unpacked/$name/.deps/game"
+          test -s "unpacked/$name/.deps/game-tools.json"
+          cp -R "package/$name.tools" "unpacked/$name.tools"
+          "$mirai" new projects/DesktopSmoke --name DesktopSmoke --template empty --no-kai
+          "$mirai" build game projects/DesktopSmoke --target all --out games
+          test -s games/linux_x86_64/DesktopSmoke
+          test -s games/windows_x86_64/DesktopSmoke.exe
+          test -s games/darwin_arm64/DesktopSmoke
+          test ! -e "unpacked/$name/rhi/shaders_gen_test.odin"
+          case "$RUNNER_OS" in
+            Linux)   player=games/linux_x86_64/DesktopSmoke ;;
+            Windows) player=games/windows_x86_64/DesktopSmoke.exe ;;
+            macOS)   player=games/darwin_arm64/DesktopSmoke ;;
+          esac
+          "$player" --frames 3 --no-gpu
 
       # The headless Kai node for a small Linux ARM server, cross-built here:
       # static, with the musl and compiler-rt that mirai build kai pins.
@@ -113,7 +133,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
-          path: ${{ runner.temp }}/package/${{ steps.package.outputs.name }}.*
+          path: |
+            ${{ runner.temp }}/package/${{ steps.package.outputs.name }}.tar.gz
+            ${{ runner.temp }}/package/${{ steps.package.outputs.name }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}-tools
+          path: ${{ runner.temp }}/package/${{ steps.package.outputs.name }}.tools/*.tar.gz
           compression-level: 0
           if-no-files-found: error
 
@@ -140,7 +169,9 @@ jobs:
           2. `bin/mirai setup path` puts `mirai` on the PATH.
           3. `mirai new <folder> --template game` creates a project and `mirai edit <folder>` builds it and opens the editor.
 
-          Building the game code needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS open Mirai.app beside bin/. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
+          In Kai > Game Release, choose platforms and build or publish. The first portable build downloads Zig and the selected mirai-tools archives automatically. The verified tools are cached for this user across editor versions.
+
+          Building native editor libraries needs the system linker: Visual Studio Build Tools with C++ on Windows, clang on Linux, the Xcode Command Line Tools on macOS. `mirai doctor` checks the machine. On macOS open Mirai.app beside bin/. The package is not notarized: `xattr -dr com.apple.quarantine <folder>`.
 
           `mirai-kai-*-linux-arm64` is the headless Kai server alone, a static executable for a Linux ARM64 server behind a TLS reverse proxy: `mirai-kai serve --root <folder> --join <invite>`.
           EOF

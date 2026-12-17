@@ -206,17 +206,24 @@ failure) and compiles into `<engine>/.mirai/engine/<mode>/`.
 
 Assembled by `mirai package engine --out <folder>` (CI `.github/workflows/release.yml` on tag
 `v<ENGINE_VERSION>`), marked by `engine.mirai` (`project.ENGINE_FILE`). Compiles projects, never
-itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
+itself. Packaging requires clean engine sources so the manifest can name their Git commit.
+The same release attaches `mirai-kai-<version>-linux-arm64`, the static
 [Kai server](../../mirai-kai/references/server.md#deployment) that the Linux job cross-builds with
 `mirai build kai --target linux_arm64`.
 
 - **Root lookup (`project.engine_root_find`):** `--engine`, `MIRAI_ROOT`, or nearest ancestor with
   `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
 - **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
-  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3),
-  `builds/` (Final plugin package store), non-test plugin sources and every engine package
-  in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
-  `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3 and
+  game archive checksums), `builds/` (Final plugin package store), non-test plugin sources and every
+  engine package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and
+  Kai), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+- **Compilers:** the launcher builds an Odin project before its UI opens. Projects and plugins
+  with shader sources also need Slang. Ship `slangc`, its compiler library, GLSL module, SPIR-V
+  optimizer and licenses. The LLVM backend and standalone SDK tools are outside this path.
+- **Release assets:** package the three archives in `<folder>.tools/` separately, alongside
+  the editor archive. For offline setup put them and the pinned Zig archive in the sibling
+  `<folder>.tools/` of the unpacked engine. See [shipped game](build.md#shipped-game).
 - **macOS:** Open `Mirai.app` next to `bin/`. The native launcher runs `bin/mirai edit --launcher`.
   A separate copy in Applications looks for `MIRAI_ROOT/bin/mirai`, `~/.local/bin/mirai` or
   `mirai` on PATH. The bundle is ad hoc signed and the package is not notarized.
@@ -358,6 +365,8 @@ drive-less roots (`/x`, `\x`).
 `scripts/*.py` are standalone PEP 723 scripts run via `uv run scripts/<script>.py` (no `.venv`, no
 engine dependency). Wrap timed scripts with `mirai measure -- uv run scripts/<script>.py`.
 
+- `scripts/setup_game_deps.py` prepares the game libraries for a foreign target. The build
+  command supplies Odin, the verified Zig compiler, the cache and the runtime library inputs.
 - `scripts/check_docs.py` (tested by `scripts/tests/test_check_docs.py`): validates doc links,
   anchors, frontmatter, 100-char width, headings, tracked source names, Verification test names,
   and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width in place (never code,

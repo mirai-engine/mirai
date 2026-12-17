@@ -314,6 +314,7 @@ define_name :: proc(define:string) -> string {
 Engine_Desc :: struct {
     engine_root:string,
     compiler:string,  // empty: compiler_find
+    backends:shaders.Backends,
     mode:Engine_Mode,
     defines:[]string, // engine_defines of the project the binaries are for
     force:bool,
@@ -630,7 +631,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     mode:=desc.mode
     // Generated, not versioned: render embeds them and its table names them.
-    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release})
+    done.shaders=shaders.generate({root=root,odin=true,ship=mode==.Release,backends=desc.backends})
     if done.shaders.error!="" {
         result.status,result.failure,result.step,result.text=.Failed,.Shaders,"shaders of the engine",done.shaders.error
         return

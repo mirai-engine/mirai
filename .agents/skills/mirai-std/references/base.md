@@ -17,6 +17,11 @@ holds the common contracts and what cannot be seen from a single function.
   `priority_queue` and `slice/heap` (they compare through a procedure pointer), `bit_array`, `lru`
   and `map` (they grow or allocate per entry).
 
+## Folder copies
+
+`copy_directory_all` merges the source into the destination. Set `skip_identical` to compare
+file contents in bounded chunks and leave identical files untouched.
+
 ## Allocators (`alloc.odin`)
 
 - All operate over a fixed block, expose `runtime.Allocator` and count in `Alloc_Stats`. A request

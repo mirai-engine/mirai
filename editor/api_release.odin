@@ -2,6 +2,9 @@ package editor
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:net"
+import "core:os"
+import sdl "vendor:sdl3"
 import "core:strings"
 import "mirai:editor/api"
 import vcs "mirai:kai"
@@ -11,6 +14,7 @@ import "mirai:std/subprocess"
 Api_Release_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
+    target:string `mirai:"optional,label=Build all or a comma-separated list of desktop targets"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
     additional:[vcs.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
     play_service:string `mirai:"optional,label=Play service host and port"`,
@@ -25,13 +29,17 @@ Api_Release_Result :: struct {
     game_id,release_id,visibility,action,server:string,
     can_play,update_needed:bool,
     releases:[]string,
-    installed_dir,saves_dir,publisher:string,
+    installed_dir,saves_dir,publisher,build_dir:string,
+    download_bytes:[4]i64,
+    published:[3]bool,
 }
 
 release_api_register :: proc(s:^Session,st:^Api_State) {
     for entry in ([]struct{name,summary:string,flags:api.Method_Flags}{
         {"release.status","Returns the local release and whether its inputs changed.",{.Read_Only}},
-        {"release.publish","Builds, signs and publishes the game independently of source.",{.Destructive}},
+        {"release.build","Builds selected desktop games locally. Defaults to all.",{}},
+        {"release.open_folder","Opens the local game builds folder.",{.As_User}},
+        {"release.publish","Builds and publishes all desktop targets by default.",{.Destructive}},
         {"release.play","Verifies and installs a published game, then launches unless no_launch.",{.As_User}},
         {"release.rollback","Moves the game channel to the specified release.",{.Destructive}},
         {"release.list","Lists release IDs and the current channel head.",{.Read_Only}},
@@ -73,22 +81,41 @@ api_release :: proc(s:^Session,call:^api.Call) {
         api.call_fail(call,api.INVALID_PARAMS,"Pass release from release.list")
         return
     }
-    if verb=="publish" || verb=="rollback" {
+    if verb=="open_folder" {
+        dir:=game_build_folder(s.project_root)
+        if !os.is_dir(dir) || !sdl.OpenURL(strings.clone_to_cstring(game_folder_url(dir),context.temp_allocator)) {
+            api.call_fail(call,api.SERVER_ERROR,"Cannot open the game builds folder")
+            return
+        }
+        api.call_result(call,Api_Release_Result).build_dir=strings.clone(dir,call.allocator)
+        return
+    }
+    if verb=="build" || verb=="publish" || verb=="rollback" {
         if !collab_can_configure(s) || kai_job_holds_project(s) || s.settings_project.unsaved ||
            s.app!=nil && !files_flush(s,true) {
-            api.call_fail(call,api.NOT_NOW,"Finish edits and leave Play or Live before publishing")
+            api.call_fail(call,api.NOT_NOW,"Finish edits and leave Play or Live before building or publishing")
             return
         }
     }
     a:=context.temp_allocator
     tool:=project.path(s.engine_root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
     command:=make([dynamic]string,a)
-    append(&command,tool,"release",verb)
-    if verb=="rollback" {append(&command,p.release)}
-    append(&command,"--project",s.project_root)
+    if verb=="build" {
+        if p^!=(Api_Release_Params{target=p.target}) {
+            api.call_fail(call,api.INVALID_PARAMS,"release.build only accepts target")
+            return
+        }
+        append(&command,tool,"build","game",s.project_root)
+        if p.target=="" {append(&command,"--target","all")}
+    } else {
+        append(&command,tool,"release",verb)
+        if verb=="rollback" {append(&command,p.release)}
+        append(&command,"--project",s.project_root)
+    }
     if s.store.root!="" {append(&command,"--store",s.store.root)}
     if p.server!="" {append(&command,"--server",p.server)}
     if p.visibility!="" {append(&command,"--visibility",p.visibility)}
+    if p.target!="" {append(&command,"--target",p.target)}
     if p.shipped!="" {append(&command,"--shipped",p.shipped)}
     names:=vcs.RELEASE_TARGETS
     for dir,target in p.additional {
@@ -132,9 +159,13 @@ release_finish :: proc(s:^Session,v:^Release_View,call:^api.Call) -> bool {
     if call!=nil {a=call.allocator}
     result:Api_Release_Result
     why:=""
+    if v.verb=="build" || v.verb=="publish" {v.checked=false}
     if err!=nil || state.exit_code!=0 {
         why=strings.trim_space(string(v.diagnostics[:v.errors]))
         if why=="" {why=fmt.tprintf("Game release failed (%v, exit %d)",err,state.exit_code)}
+    } else if v.verb=="build" {
+        result.build_dir=project.path(s.project_root,".mirai","ship",allocator=a)
+        result.action="Build"
     } else if v.overflow || json.unmarshal(v.output[:v.used],&result,allocator=a)!=nil {
         why="Invalid response from mirai release. Rebuild the CLI."
     }
@@ -143,7 +174,27 @@ release_finish :: proc(s:^Session,v:^Release_View,call:^api.Call) -> bool {
         return true
     }
     release_view_update(v,result)
+    if v.verb=="status" || v.verb=="build" {
+        v.built=os.is_dir(game_build_folder(s.project_root))
+    }
+    if v.person && v.verb=="build" {notify(s,"Selected builds are ready")}
     if v.person && v.verb=="list" && v.count==0 {notify(s,"No other releases yet")}
     if call!=nil {api.call_result(call,Api_Release_Result)^=result}
     return true
+}
+
+@(private)
+game_build_folder :: proc(root:string) -> string {
+    return project.path(root,".mirai","ship",allocator=context.temp_allocator)
+}
+
+@(private)
+game_folder_url :: proc(path:string) -> string {
+    a:=context.temp_allocator
+    escaped,_:=strings.replace_all(net.percent_encode(path,a),"%2F","/",a)
+    when ODIN_OS==.Windows {
+        escaped,_=strings.replace_all(escaped,"%3A",":",a)
+        if !strings.has_prefix(escaped,"/") {escaped=fmt.tprintf("/%s",escaped)}
+    }
+    return fmt.tprintf("file://%s",escaped)
 }

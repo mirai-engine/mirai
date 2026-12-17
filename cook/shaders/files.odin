@@ -130,7 +130,6 @@ sha_hex :: proc(hash:^Sha256,allocator:=context.allocator) -> string {
     sha2.final(hash,digest[:])
     return hex(digest[:],allocator)
 }
-@(private)
 sha_of :: proc(data:[]u8,allocator:=context.allocator) -> string {
     hash:Sha256
     sha_begin(&hash)

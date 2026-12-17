@@ -83,4 +83,7 @@ installed_engine_supplies_schema_sources :: proc(t:^testing.T) {
         testing.expectf(t,slice.contains(paths,path),"missing source package %s",path)
     }
     testing.expect(t,!slice.contains(paths,"tools"))
+    testing.expect(t,!slice.contains(paths,"scripts/setup_game_deps.py"))
+    testing.expect(t,package_c_source("third_party/freetype/src/base/ftbase.c"))
+    testing.expect(t,package_c_source("third_party/stb_vorbis/shared.c"))
 }

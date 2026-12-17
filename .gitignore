@@ -1,4 +1,5 @@
 bin/
+/*.log
 .deps/
 .worktrees/
 .DS_Store

@@ -16,16 +16,39 @@ make_directory_all :: proc(path:string) -> os.Error {
 // Copies what is in the folder src into dst, which it makes when it is
 // missing. It stands for os.copy_directory_all (docs/ODIN_WORKAROUNDS.md),
 // which on macOS copies src itself into a dst that is already there.
-copy_directory_all :: proc(dst,src:string) -> os.Error {
+copy_directory_all :: proc(dst,src:string,skip_identical:=false) -> os.Error {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     make_directory_all(dst) or_return
     entries:=os.read_all_directory_by_path(src,context.temp_allocator) or_return
     for entry in entries {
         to:=strings.concatenate({dst,"/",entry.name},context.temp_allocator) or_return
-        copied:=copy_directory_all(to,entry.fullpath) if entry.type==.Directory else os.copy_file(to,entry.fullpath)
+        if skip_identical && entry.type==.Regular && identical_file(to,entry.fullpath,entry.size) {continue}
+        copied:=copy_directory_all(to,entry.fullpath,skip_identical) if entry.type==.Directory else os.copy_file(to,entry.fullpath)
         if copied!=nil {return copied}
     }
     return nil
+}
+
+// Equal size and modification time alone do not prove the bytes are the same.
+@(private="file")
+identical_file :: proc(dst,src:string,size:i64) -> bool {
+    info,e:=os.stat(dst,context.temp_allocator)
+    if e!=nil || info.type!=.Regular || info.size!=size {return false}
+    left,le:=os.open(dst)
+    if le!=nil {return false}
+    defer os.close(left)
+    right,re:=os.open(src)
+    if re!=nil {return false}
+    defer os.close(right)
+    a,b:[32<<10]u8
+    for remaining:=size;remaining>0; {
+        n:=int(min(remaining,i64(len(a))))
+        if count,err:=os.read_full(left,a[:n]);err!=nil || count!=n {return false}
+        if count,err:=os.read_full(right,b[:n]);err!=nil || count!=n {return false}
+        if string(a[:n])!=string(b[:n]) {return false}
+        remaining-=i64(n)
+    }
+    return true
 }
 
 Folder_Entry_Kind :: enum u8 {

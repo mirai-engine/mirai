@@ -441,7 +441,6 @@ shader_read :: proc(path:string,allocator:=context.allocator) -> (shader:Shader,
 }
 
 // The code of an entry a generation of these backends has: the rest is not named.
-@(private)
 shader_trim :: proc(entry:Shader,backends:Backends) -> Shader {
     trimmed:=entry
     if .Vulkan not_in backends {trimmed.spv,trimmed.spv_hash="",""}

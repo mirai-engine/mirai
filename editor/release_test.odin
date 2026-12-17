@@ -4,9 +4,11 @@ import "core:fmt"
 import "core:os"
 import "core:testing"
 import "core:time"
+import "mirai:cook/build"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:project"
 import "mirai:std/base"
@@ -40,6 +42,13 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     v:=release_view(&s)
     if !testing.expect(t,v!=nil) {return}
     defer subprocess.release(&v.process)
+    testing.expect(t,api.method_find(&api_state(&s).server,"release.build")!=nil)
+    testing.expect(t,api.method_find(&api_state(&s).server,"release.open_folder")!=nil)
+    testing.expect_value(t,game_folder_url("/game #1/ship"),"file:///game%20%231/ship")
+    v.verb,v.can_play="build",true
+    release_view_update(v,{build_dir="/local"})
+    testing.expect(t,v.can_play && !v.loaded)
+    v.verb,v.can_play="",false
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
@@ -90,14 +99,17 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     status:=request(t,&s,v,"release.status")
     if !testing.expect(t,status.action=="Publish Game" && !v.can_play) {return}
     params:=Api_Release_Params{server=server,shipped=ship}
-    when ODIN_OS==.Darwin {params.additional[.Linux_X86_64]=ship}
-    else {
-        when ODIN_OS==.Windows {
-            unix:=project.path(ship,"Pilot",allocator=a)
-            if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
-        }
-        params.additional[.Darwin_Arm64]=ship
+    foreign_target:=kai.Release_Target.Linux_X86_64 if ODIN_OS==.Darwin else .Darwin_Arm64
+    other:=project.path(root,"other",allocator=a)
+    if !testing.expect(t,base.copy_directory_all(other,ship)==nil) {return}
+    when ODIN_OS==.Windows {
+        unix:=project.path(other,"Pilot",allocator=a)
+        if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
     }
+    params.additional[foreign_target]=other
+    inputs:=build.release_sources(owner,s.engine_root)
+    testing.expect(t,build.game_receipt_write(ship,inputs,build.release_target(),true))
+    testing.expect(t,build.game_receipt_write(other,inputs,foreign_target,true))
     first:=request(t,&s,v,"release.publish",params)
     if !testing.expect(t,v.can_play && !v.changed && !v.public) {return}
     game:=project.path(owner,"game",allocator=a)
@@ -106,6 +118,8 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     changed:=request(t,&s,v,"release.status")
     testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
     testing.expect(t,os.write_entire_file(bin,"v2")==nil)
+    testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,s.engine_root),
+                                               build.release_target(),true))
     second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public",drop_targets=true})
     testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
     listed:=request(t,&s,v,"release.list")
@@ -115,4 +129,26 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     testing.expect(t,played.release_id==first.release_id && base.text_get(v.current[:])==second.release_id)
     back:=request(t,&s,v,"release.rollback",{release=first.release_id})
     testing.expect(t,back.release_id==first.release_id && v.changed && v.can_play && !v.public)
+}
+
+@(test)
+release_download_follows_checked_platforms :: proc(t:^testing.T) {
+    v:=Release_View{download_bytes={50,4,3,2},published={true,false,true}}
+    for c in ([]struct{excluded:[3]bool,name:string,bytes:i64,missing:bool}{
+        {{false,false,false},"all",59,true},
+        {{false,true,false},"linux_x86_64,darwin_arm64",56,false},
+        {{true,false,true},"windows_x86_64",53,true},
+        {{true,true,false},"darwin_arm64",52,false},
+    }) {
+        v.excluded=c.excluded
+        testing.expect_value(t,release_selection(&v),c.name)
+        size,missing:=release_download(&v)
+        testing.expect(t,size==c.bytes && missing==c.missing)
+    }
+    v.download_bytes={0,-1,3,0}
+    cached,_:=release_download(&v)
+    testing.expect_value(t,cached,i64(0))
+    v.excluded={}
+    unknown,_:=release_download(&v)
+    testing.expect_value(t,unknown,i64(-1))
 }

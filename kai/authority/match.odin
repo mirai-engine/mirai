@@ -67,6 +67,7 @@ public_release :: proc(b:Backing,game:kai.Game_Id,id:kai.Release_Id={}) -> (
 ) {
     entry=release_get(b,game,{},id) or_return
     if entry.visibility!=.Public {return {},.Unauthorized}
+    if entry.version!=kai.RELEASE_VERSION {return {},.Missing}
     return
 }
 

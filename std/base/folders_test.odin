@@ -26,6 +26,15 @@ a_folder_is_made_and_filled_by_a_copy_also_when_it_is_already_there :: proc(t:^t
             data,_:=os.read_entire_file(at(target,name),context.temp_allocator)
             testing.expectf(t,string(data)==name,"%s holds %s",target,name)
         }
+        top:=at(target,"top.txt")
+        nested:=at(target,"inner/below.txt")
+        before,_:=os.stat(top,context.temp_allocator)
+        testing.expect(t,os.write_entire_file(nested,"inner/other.txt")==nil)
+        testing.expect(t,copy_directory_all(target,source,skip_identical=true)==nil)
+        after,_:=os.stat(top,context.temp_allocator)
+        testing.expect_value(t,after.modification_time,before.modification_time)
+        repaired,_:=os.read_entire_file(nested,context.temp_allocator)
+        testing.expect_value(t,string(repaired),"inner/below.txt")
         testing.expectf(t,!os.exists(at(target,"source")),"%s holds what is in the source, not the source",target)
     }
 }
