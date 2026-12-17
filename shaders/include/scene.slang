@@ -1912,14 +1912,14 @@ float4 probe_weighted_root(float4 sum, float4 seen_sum, float weight, float seen
     return (sum * (1.0 - open) + seen_sum * open) / total;
 }
 
-float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 lookup, float3 visibility, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
+float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 biased, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
     pending = 0.0;
     float available = 0.0;
     float spacing = probe_spacing(cascade);
     float limit = probe_distance_limit(cascade);
     int3 counts = int3(frame.volume_counts.xyz);
     float3 alpha;
-    int3 base = probe_lookup_base(cascade, lookup, alpha);
+    int3 base = probe_lookup_base(cascade, biased, alpha);
     int3 first = probe_corner_cell(cascade) + base;
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
     int3 first_slot = probe_wrapped(cascade, base, counts);
@@ -1976,7 +1976,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 lo
         float weight = 1.0;
         float facing = (dot(to_probe, normal) + 1.0) * 0.5;
         weight *= facing * facing + 0.2;
-        float3 probe_to_point = visibility - probe_pos;
+        float3 probe_to_point = biased - probe_pos;
         float distance_to_probe = length(probe_to_point);
         float2 moments = distance_atlas.SampleLevel(linear_sampler, probe_atlas_texel(tile, probe_atlas_direction(probe_to_point), frame.volume_atlas.z, dist_size), 0.0).rg * float2(limit, limit * limit);
         float mean = moments.x;
@@ -2039,9 +2039,6 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     uint cascades = first + probe_cascades();
     uint cascade = probe_surrounding(first, position);
     if (cascade == cascades) return -1.0;
-    // Keep the interpolation footprint near the receiver on both grids. Moving it by
-    // coarse cells can bring daylight through a thin wall. ddgi_mark uses this same point.
-    float3 lookup = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(first));
     // The centre moves smoothly with the focus while the grid steps a cell at a time.
     float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / probe_spacing(cascade);
     float edge = min(from_center.x, min(from_center.y, from_center.z));
@@ -2057,11 +2054,12 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     for (uint k = 0u; k < 2u; k++) {
         float4 read[PROBE_READS];
         float waiting;
-        // Distance moments have the resolution of their own grid. Each grid tests the
-        // same point throughout its fade, including when it becomes the finest grid.
+        // Both cage lookup and Chebyshev visibility use this grid's spacing so the
+        // biased receiver always stays inside its own 8-probe cell without flipping
+        // probe_to_point on outer cascades. ddgi_mark marks this same point.
         uint level = cascade + k;
-        float3 visibility = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(level));
-        float a = probe_cascade_read(level, position, normal, lookup, visibility, directions, surface, read, waiting);
+        float3 biased = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(level));
+        float a = probe_cascade_read(level, position, normal, biased, directions, surface, read, waiting);
         if (k == 0u || held == 0.0) {
             held = a;
             pending = waiting;

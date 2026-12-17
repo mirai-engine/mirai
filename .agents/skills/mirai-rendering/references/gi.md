@@ -65,11 +65,10 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
   preferring cells in view for forward blends. After warm-up, new cells outside the view yield
   to woken probes while the volume moves. Significant shifts wake 6 neighbors. Settled
   `PROBE_PASSING` probes back off up to `1 << PROBE_WAIT_MOST` frames.
-- **Relocation & reading (`probe_cascade_read`):** Both grids mark and interpolate at the same
-  point biased by the finest spacing to keep the footprint near the surface. Each grid tests
-  visibility with its own spacing throughout the fade. Both offsets are
-  `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)`.
-  Bounded cell relocation on traced updates,
+- **Relocation & reading (`probe_cascade_read`):** Each grid marks, interpolates, and tests
+  visibility at its own biased point
+  `(0.12 * normal + 0.48 * toward_viewer) * min(spacing, viewer_distance)` so the visibility test
+  stays inside its 8-probe cell on every cascade. Bounded cell relocation on traced updates,
   wrapped cosine, floorless Chebyshev, `probe_light_root`, back-plane rejection. Keep both weighted
   terms explicit in `probe_weighted_root` (subtractive interpolation can zero tiny weights and
   divide by zero in fog). Forward blends (`translucent.frag`) fall back to sky for untraced

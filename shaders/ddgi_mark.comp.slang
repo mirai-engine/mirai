@@ -29,12 +29,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint first = probe_first(pixel.position);
     uint cascade = probe_surrounding(first, pixel.position);
     if (cascade == first + probe_cascades()) return;
-    float3 lookup = probe_lookup_point(pixel.position, n, -pixel.view, pixel.distance, probe_spacing(first));
     // The next cascade blends in near the edge and stands in where this one holds nothing yet.
     uint end = min(first + probe_cascades(), cascade + 2u);
     for (uint c = cascade; c < end; c++) {
+        float3 biased = probe_lookup_point(pixel.position, n, -pixel.view, pixel.distance, probe_spacing(c));
         float3 alpha;
-        int3 base = probe_lookup_base(c, lookup, alpha);
+        int3 base = probe_lookup_base(c, biased, alpha);
         int3 corner = probe_corner_cell(c);
         for (int i = 0; i < 8; i++) {
             int3 cell = corner + base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
