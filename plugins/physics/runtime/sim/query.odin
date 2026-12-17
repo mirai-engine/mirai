@@ -399,7 +399,7 @@ proxy_aabb :: proc "contextless" (proxy:Proxy,xf:Transform) -> Aabb {
     return {box.min-grow,box.max+grow}
 }
 
-@(private) Triangle_Visit :: #type proc(data:rawptr,a,b,c:Vec3,surface:Surface) -> bool
+@(private) Triangle_Visit :: #type proc(data:rawptr,a,b,c:Vec3,surface:Surface,flags:u8) -> bool
 
 // Calls `visit` for the triangles of a mesh or heightfield whose boxes touch `box` swept by `translation`,
 // all in the frame of the shape, until it returns false.
@@ -411,7 +411,8 @@ triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:raw
         for leaf in spatial.bvh_sweep_next(&sweep) {
             for index in leaf {
                 triangle:=mesh.triangles[index]
-                if !visit(data,mesh.vertices[triangle[0]],mesh.vertices[triangle[1]],mesh.vertices[triangle[2]],{}) {return}
+                if !visit(data,mesh.vertices[triangle[0]],mesh.vertices[triangle[1]],
+                          mesh.vertices[triangle[2]],{},mesh.flags[index]) {return}
             }
         }
     } else if shape.type==.Heightfield {
@@ -421,12 +422,12 @@ triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:raw
         if !ok {return}
         for row in row0..=row1 {
             for column in column0..=column1 {
-                triangles,_,open:=heightfield_cell(field,column,row)
+                triangles,flags,open:=heightfield_cell(field,column,row)
                 if !open {continue}
                 surface:=heightfield_surface(field,heightfield_cell_surface(field,column,row))
-                for triangle in triangles {
+                for triangle,i in triangles {
                     if swept.min.y>max(triangle[0].y,triangle[1].y,triangle[2].y) {continue}
-                    if !visit(data,triangle[0],triangle[1],triangle[2],surface) {return}
+                    if !visit(data,triangle[0],triangle[1],triangle[2],surface,flags[i]) {return}
                 }
             }
         }
@@ -436,7 +437,7 @@ triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:raw
 @(private) Cast_Visit :: struct {proxy:Proxy,xf:Transform,translation:Vec3,best:Cast_Output,surface:Surface}
 
 @(private)
-cast_triangle :: proc(data:rawptr,a,b,c:Vec3,surface:Surface) -> bool {
+cast_triangle :: proc(data:rawptr,a,b,c:Vec3,surface:Surface,_:u8) -> bool {
     visit:=(^Cast_Visit)(data)
     // A shape moving away from the front of a triangle does not hit it.
     if dot(cross(b-a,c-a),visit.translation)>=0 {return true}
@@ -538,7 +539,7 @@ shape_cast_all :: proc(w:^World,geometry:Geometry,transform:Transform,translatio
 @(private) Distance_Visit :: struct {proxy:Proxy,xf:Transform,best:Gjk_Output,limit:f32,found:bool}
 
 @(private)
-distance_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface) -> bool {
+distance_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,_:u8) -> bool {
     visit:=(^Distance_Visit)(data)
     points:=[3]Vec3{a,b,c}
     out:=gjk_distance({points[:],0,0},visit.proxy,visit.xf,nil,true)

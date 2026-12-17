@@ -21,6 +21,7 @@ Wheeled_World :: struct {
     anti_roll_bars:core.Table(Anti_Roll_Bar),
     inputs:core.Table(inp.Move_Input),
     remotes:core.Table(core.Remote),
+    scratch:Wheeled_Scratch,
 }
 
 @(private)
@@ -46,8 +47,14 @@ wheeled_test_destroy :: proc(f:^Wheeled_Test) {
 @(private)
 wheeled_test_tick :: proc(f:^Wheeled_Test,dt:f32=1.0/60) {
     test_world_settle(&f.w)
-    view:=Wheeled_View{core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),core.read(&f.remotes)}
-    wheeled_vehicles_simulate(core.read(&f.wheeled),&f.wheeled_states,core.read(&f.wheels),&f.wheel_states,core.read(&f.anti_roll_bars),view,&f.state,&f.requests,{dt=dt,playing=true},&f.host.problems)
+    view:=Wheeled_View{
+        core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),&f.scratch,
+    }
+    wheeled_vehicles_simulate(
+        {core.read(&f.wheeled),core.read(&f.remotes)},&f.wheeled_states,
+        core.read(&f.wheels),&f.wheel_states,core.read(&f.anti_roll_bars),view,
+        &f.state,&f.requests,{dt=dt,playing=true},&f.host.problems,
+    )
     test_world_settle(&f.w)
     phys.test_step(&f.physics,&f.host,dt)
     test_world_settle(&f.w)
@@ -351,7 +358,9 @@ grounded_wheels_follow_their_parent_and_its_rebuilt_body :: proc(t:^testing.T) {
     testing.expect(t,moved.grounded && live && joint.body_b==original_body)
     a,_:=core.get(&f.wheeled_states,first)
     b,_:=core.get(&f.wheeled_states,second)
-    testing.expect(t,a.driven==1 && a.grounded_wheels==3 && b.driven==3 && b.grounded_wheels==5)
+    testing.expect(t,a.grounded_wheels==3 && b.grounded_wheels==5)
+    testing.expect(t,core.entity_map_get(&f.scratch.cars,first).driven==1 &&
+        core.entity_map_get(&f.scratch.cars,second).driven==3)
     testing.expect(t,abs(a.wheelbase-2.6)<1e-5 && abs(b.wheelbase-3.3)<1e-5)
 
     // Recreate the same entity's body between two vehicle updates.
@@ -411,30 +420,44 @@ ownership_handoff_releases_ground_contacts_and_drive_controls :: proc(t:^testing
 }
 
 @(test)
-unchanged_awake_wheels_leave_the_tire_snapshot_chunk_clean :: proc(t:^testing.T) {
-    f:=new(Wheeled_Test)
-    defer free(f)
-    if !wheeled_test_init(t,f,{}) {return}
-    defer wheeled_test_destroy(f)
-    wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
-    chassis,wheels:=wheeled_test_car(f,{0,0.70,0})
-    test_world_settle(&f.w)
-    for we in wheels {core.edit(&f.wheels,we).hertz=0}
-    for _ in 0..<3 {wheeled_test_tick(f)}
-    vs,_:=core.get(&f.wheeled_states,chassis)
-    body,ok:=phys.body_info(core.ref(&f.state),vs.chassis_body)
-    if !testing.expect(t,ok && body.awake && vs.grounded_wheels==4) {return}
-    kept:phys.Physics_State
-    defer phys.physics_state_free(&kept)
-    if !testing.expect(t,phys.physics_state_copy_kept(&kept,&f.state)) {return}
-    stamp:=f.state.world.stamps[.Tire_Joints][0]
-    wheeled_test_tick(f)
-    testing.expect_value(t,f.state.world.stamps[.Tire_Joints][0],stamp)
-    // Changing which wheels receive drive does not change their tuning.
-    core.edit(&f.wheels,wheels[0]).driven=true
-    wheeled_test_tick(f)
-    testing.expect_value(t,f.state.world.stamps[.Tire_Joints][0],stamp)
-    core.edit(&f.wheels,wheels[0]).lateral_friction+=0.25
-    wheeled_test_tick(f)
-    testing.expect(t,f.state.world.stamps[.Tire_Joints][0]!=stamp)
+unchanged_wheels_at_rest_leave_the_tire_snapshot_chunk_clean :: proc(t:^testing.T) {
+    Case :: struct {hertz,gravity:f32,ticks:int}
+    for c in ([]Case{{0,0,3},{WHEEL_DEFAULT.hertz,0,3},{WHEEL_DEFAULT.hertz,-9.81,180}}) {
+        f:=new(Wheeled_Test)
+        defer free(f)
+        if !wheeled_test_init(t,f,{0,c.gravity,0}) {return}
+        defer wheeled_test_destroy(f)
+        wheeled_test_ground(f,{0,-0.5,0},{50,0.5,50})
+        vehicle:=WHEELED_VEHICLE_DEFAULT
+        if c.gravity!=0 {vehicle.roll_hertz=0} // isolate loaded springs from stabilizer torque
+        chassis,wheels:=wheeled_test_car(f,{0,0.70,0},vehicle=vehicle)
+        test_world_settle(&f.w)
+        for we in wheels {
+            wheel:=core.edit(&f.wheels,we)
+            wheel.hertz=c.hertz
+            // In zero gravity the awake chassis has 0.25 m of clearance.
+            if c.gravity==0 && c.hertz>0 {wheel.rest_length=0.24}
+        }
+        for _ in 0..<c.ticks {wheeled_test_tick(f)}
+        vs,_:=core.get(&f.wheeled_states,chassis)
+        body,ok:=phys.body_info(core.ref(&f.state),phys.body_of(core.ref(&f.state),chassis))
+        if !testing.expect(t,ok && body.awake==(c.gravity==0) && vs.grounded_wheels==4) {return}
+        if c.gravity!=0 {
+            ws,_:=core.get(&f.wheel_states,wheels[0])
+            testing.expect(t,ws.normal_force>0)
+        }
+        kept:phys.Physics_State
+        defer phys.physics_state_free(&kept)
+        if !testing.expect(t,phys.physics_state_copy_kept(&kept,&f.state)) {return}
+        stamp:=f.state.world.stamps[.Tire_Joints][0]
+        wheeled_test_tick(f)
+        testing.expect_value(t,f.state.world.stamps[.Tire_Joints][0],stamp)
+        // Changing which wheels receive drive does not change their tuning.
+        core.edit(&f.wheels,wheels[0]).driven=true
+        wheeled_test_tick(f)
+        testing.expect_value(t,f.state.world.stamps[.Tire_Joints][0],stamp)
+        core.edit(&f.wheels,wheels[0]).lateral_friction+=0.25
+        wheeled_test_tick(f)
+        testing.expect(t,f.state.world.stamps[.Tire_Joints][0]!=stamp)
+    }
 }

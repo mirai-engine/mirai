@@ -35,7 +35,7 @@ Move_Flag :: enum u32 {
     Airborne,       // does not stand on ground even where it could: a jump that starts, a flight
     Drive_Vertical, // the drive also controls the vertical velocity
     No_Gravity,
-    Ghosted,
+    Ghosted,        // kinematic, no contacts. With Reach_Drive, follow air.velocity and yaw exactly
     Reach_Drive,    // reach the target within the tick along unobstructed directions
     Float,          // in a fluid, holds the head float_height over the surface, softly and with the adhesion force at most
 }
@@ -318,7 +318,7 @@ character_set_held :: proc(w:^World,h:Character_Handle,held:bool) {
 character_held_update :: proc(w:^World,ch:^Character) {
     type:=Body_Type.Kinematic if ch.held || .Ghosted in ch.move.flags else .Dynamic
     if body_type(w,ch.body)==type {return}
-    body_set_velocity(w,ch.body,{},{})
+    if type==.Kinematic {body_set_velocity(w,ch.body,{},{})}
     body_set_type(w,ch.body,type)
     if type==.Dynamic {character_mass_set(w,ch.body,&ch.desc)}
 }
@@ -669,7 +669,20 @@ characters_update :: proc(w:^World) {
         ch:=&w.characters[i]
         if ch.generation&1==0 {continue}
         body,index:=body_read(w,ch.body)
-        if body==nil || body.type!=.Dynamic {continue}
+        if body==nil {continue}
+        if body.type==.Kinematic {
+            // A held capsule or a passive ghost leaves its pose to its owner.
+            driven:=!ch.held && .Ghosted in ch.move.flags && .Reach_Drive in ch.move.flags
+            velocity:=ch.move.air.velocity if driven else Vec3{}
+            rotation:=character_rotation(ch.state.up_frame,ch.move.yaw) if driven else body.rotation
+            if body.linear_velocity!=velocity || body.rotation!=rotation {
+                stamp(w,body)
+                body.linear_velocity,body.rotation=velocity,rotation
+                body_wake(w,index)
+            }
+            continue
+        }
+        if body.type!=.Dynamic {continue}
         if .Awake not_in body.flags {
             // Asleep, it wakes when its ground may be gone or moves.
             ground,_:=body_read(w,ch.state.ground_body)
