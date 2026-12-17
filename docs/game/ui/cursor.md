@@ -42,8 +42,10 @@ screenshot tool, then click the game view to look around again. The click only r
 In a standalone game F1 also restores mouse look. A game that binds F1 keeps its binding.
 
 The game releases the pointer when the window loses keyboard or mouse focus, is minimized,
-is hidden or becomes fully covered. The game keeps running. If the desktop screenshot tool
-leaves focus on the game, press F1 before using the shortcut.
+is hidden or becomes fully covered, and when Command (the Windows key elsewhere) goes down. So
+Cmd+Tab and Cmd+Shift+3, 4 or 5 get a free pointer even though macOS leaves the game focused
+while their switcher or crosshair is up. The game keeps running. For a screenshot tool that
+starts without Command, press F1 first.
 
 ## In the editor
 

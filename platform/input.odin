@@ -17,6 +17,8 @@ Gamepad_Axis :: si.Gamepad_Axis
 Gamepad_State :: si.Gamepad
 Gamepad_Family :: si.Gamepad_Family
 Device :: si.Device
+// Command on a Mac, the Windows key elsewhere: the desktop's own modifier.
+SUPER_KEYS :: Keys{.Left_Super,.Right_Super}
 
 Key_Event :: struct {key:Key,down:bool,repeat:bool}
 Text_Event :: struct {codepoint:rune}
@@ -236,6 +238,10 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
             f.keys_repeated+={e.key}
             if !e.repeat {f.keys_pressed+={e.key};t.keys_pressed+={e.key}}
             f.keys_down+={e.key}
+            // Desktop shortcuts start with Command (Super). macOS keeps the game active
+            // under the Cmd+Tab switcher and the screenshot tool, so focus never moves
+            // while they need the pointer.
+            if !e.repeat && e.key in SUPER_KEYS {window_interrupt_mouse(p,&f.window)}
         } else if e.key in f.keys_down {
             f.keys_down-={e.key};f.keys_released+={e.key};t.keys_released+={e.key}
         }

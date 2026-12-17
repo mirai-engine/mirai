@@ -41,7 +41,7 @@ returning_focus_does_not_finish_an_interrupted_recapture_click :: proc(t:^testin
         app:=App{platform=p}
         frame:=platform.input_frame(p)
         platform.window_set_relative_mouse(p,true)
-        platform.input_inject(p,platform.Key_Event{key=.Left_Super,down=true})
+        platform.input_inject(p,platform.Key_Event{key=.Left_Control,down=true})
         platform.input_inject(p,platform.Key_Event{key=.Right_Shift,down=true})
         platform.frame_begin(p)
         player_mouse_begin(&app,frame)
@@ -260,4 +260,43 @@ the_cursor_of_the_window_is_the_one_that_holds_the_pointer :: proc(t:^testing.T)
         shown:=app_cursor_shown(&f.app)
         testing.expectf(t,shown.shape==c.want && (shown.image==base.Asset_Id{3,1})==c.image && shown.relative==c.relative,"%s: %v",c.name,shown)
     }
+}
+
+@(test)
+command_frees_the_pointer_and_a_click_recaptures_without_motion :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=App{platform=p}
+    frame:=platform.input_frame(p)
+    platform.window_set_relative_mouse(p,true)
+    // Cmd+Tab and Cmd+Shift+4 leave the game focused: only Command reaches it.
+    platform.input_inject(p,platform.Key_Event{key=.Right_Super,down=true})
+    platform.input_inject(p,platform.Mouse_Motion_Event{delta={40,0}})
+    platform.frame_begin(p)
+    player_mouse_begin(&app,frame)
+    testing.expect(t,app.cursor.mouse==.Desktop && !platform.window_relative_mouse(p))
+    testing.expect(t,app.cursor.discard_mouse)
+    testing.expect(t,!player_mouse_end(&app.cursor,frame,true,false))
+    // The desktop moved the pointer; the click that returns turns nothing.
+    platform.input_inject(p,platform.Key_Event{key=.Right_Super,down=false})
+    platform.input_inject(p,platform.Mouse_Motion_Event{position={300,200}})
+    platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={300,200}})
+    platform.frame_begin(p)
+    app.cursor.discard_mouse=false
+    player_mouse_begin(&app,frame)
+    testing.expect(t,app.cursor.discard_mouse)
+    testing.expect(t,!player_mouse_end(&app.cursor,frame,true,false) && app.cursor.mouse==.Click)
+    platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=false,position={300,200}})
+    platform.frame_begin(p)
+    app.cursor.discard_mouse=false
+    player_mouse_begin(&app,frame)
+    testing.expect(t,app.cursor.discard_mouse)
+    testing.expect(t,player_mouse_end(&app.cursor,frame,true,false))
+    app_mouse_capture(&app,true,false)
+    testing.expect(t,app.cursor.mouse==.Game && platform.window_relative_mouse(p))
+    platform.frame_begin(p)
+    app.cursor.discard_mouse=false
+    player_mouse_begin(&app,frame)
+    testing.expect(t,!app.cursor.discard_mouse && frame.mouse_delta=={})
 }
