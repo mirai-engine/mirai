@@ -64,18 +64,6 @@ kai_action :: proc(ctx:^ui.Context,name,label,variant,why:string,tip:="") -> boo
     return ui.button(ctx,ui.id(ctx,name,0),{label=label,variant=variant,width=-1,center=true,height=ui.metric(ctx,"control"),disabled=why!="",tip=why!=""?why:tip}).clicked
 }
 
-// A field of the team views.
-@(private)
-kai_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,label:string,
-                  hint:="",password:=false,width:=f32(288)) {
-    if ui.box(ctx,{width=ui.grow(0,width),height=ui.FIT,direction=.Column,gap=6,
-       padding={0,4,0,4}}) {
-        ui.label(ctx,label,ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-        ui.text_field(ctx,ui.id(ctx,name),buffer,length,{placeholder=hint,live=true,height=34,
-                      password=password,text={size=ui.metric(ctx,"font")}})
-    }
-}
-
 // A status: a dot in tone and its text, as a pill on the card fill or bare;
 // grow cuts the text where the row ends. tip shows on hover.
 kai_chip :: proc(ctx:^ui.Context,id:ui.Id,text,tone:string,tip:="",grow:=false,bare:=false) {
@@ -233,18 +221,19 @@ kai_profile_build :: proc(s:^Session) {
 // The fields of the profile and Save.
 @(private)
 kai_profile_fields :: proc(s:^Session) {
-    t:=s.kai.team
+    t,ctx:=s.kai.team,s.gui.ctx
     f:=&t.fields
-    ctx:=s.gui.ctx
-    kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
-    kai_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name",hint="Studio PC")
-    name,device:=kai_typed(f.name[:],f.name_length),kai_typed(f.device[:],f.device_length)
-    labels:=[]string{"Save","Cancel"}
-    switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
-    case 0:
-        kai_ask(s,"kai.org",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
-        t.profile_open=false
-    case 1: t.profile_open=false
+    if launcher_form(ctx,LAUNCHER_FIELD_SHORT,4) {
+        launcher_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
+        launcher_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name",hint="Studio PC")
+        name,device:=kai_typed(f.name[:],f.name_length),kai_typed(f.device[:],f.device_length)
+        labels:=[]string{"Save","Cancel"}
+        switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
+        case 0:
+            kai_ask(s,"kai.org",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
+            t.profile_open=false
+        case 1: t.profile_open=false
+        }
     }
 }
 
@@ -285,7 +274,7 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
                 align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
         if busy {
             if ui.button(ctx,ui.id(ctx,"kai_job_cancel"),{label="Cancel",variant="field",height=22,size=size,tip="Stops it: what moved stays, and the next one goes on from there"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
-        } else if ui.icon_button(ctx,ui.id(ctx,"kai_job_cancel"),.Cross,22,"ghost","Dismiss").clicked {
+        } else if launcher_icon_button(ctx,ui.id(ctx,"kai_job_cancel"),.Cross,"Dismiss",size=22).clicked {
             kai_ask(s,"kai.cancel","{{}}")
         }
     }
@@ -344,11 +333,8 @@ kai_progress_build :: proc(ctx:^ui.Context,j:^Kai_Job,width:ui.Size) {
     ratio=clamp(ratio,0,1)
     size:=ui.metric(ctx,"font_small")
     if ui.box(ctx,{width=width,height=ui.FIT,direction=.Column,gap=5}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(4),fill=ui.tone(ctx,"divider"),radius=2}) {
-            if ratio>0 {
-                if ui.box(ctx,{width=ui.percent(ratio),height=ui.GROW,fill=ui.tone(ctx,"accent"),radius=2}) {}
-            }
-        }
+        ui.progress(ctx,{width=ui.GROW,height=ui.fixed(4),value=ratio,radius=2,
+            fill=ui.tone(ctx,"accent"),track=ui.tone(ctx,"divider")})
         text:="Asking the server"
         if r.bytes>0 {
             text=base.bytes_text(r.bytes)
@@ -389,15 +375,11 @@ kai_team_launcher_actions :: proc(s:^Session) {
     cards,ok:=&s.kai.team.screen.(Kai_Team_Cards)
     if !ok {return}
     ctx:=s.gui.ctx
-    if ui.button(ctx,ui.id(ctx,"kai_join_open"),{label="Join team",icon=.Link,
-       variant=cards.open==.Join_Org?"toggle":"field",active=cards.open==.Join_Org,
-       height=36,padding=14}).clicked {
+    if ui.button(ctx,ui.id(ctx,"kai_join_open"),{label="Join team",icon=.Link,variant=cards.open==.Join_Org?"toggle":"field",active=cards.open==.Join_Org,height=36,padding=14}).clicked {
         cards.open=cards.open==.Join_Org?.None:.Join_Org
         if s.projects!=nil {s.projects.scroll={}}
     }
-    if ui.button(ctx,ui.id(ctx,"kai_org_new_open"),{label="New team",icon=.Plus,
-       variant=cards.open==.New_Org?"toggle":"accent",active=cards.open==.New_Org,
-       height=36,padding=14}).clicked {
+    if ui.button(ctx,ui.id(ctx,"kai_org_new_open"),{label="New team",icon=.Plus,variant=cards.open==.New_Org?"toggle":"accent",active=cards.open==.New_Org,height=36,padding=14}).clicked {
         cards.open=cards.open==.New_Org?.None:.New_Org
         if s.projects!=nil {s.projects.scroll={}}
     }
@@ -406,21 +388,14 @@ kai_team_launcher_actions :: proc(s:^Session) {
 // Launcher Team view: the team cards or the detail of one team.
 @(private)
 kai_team_launcher_build :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    v:=&t.view
-    f:=&t.fields
+    ctx,t:=s.gui.ctx,s.kai.team
+    v,f:=&t.view,&t.fields
     if org,ok:=&t.screen.(Kai_Team_Org);ok {
         selected:=-1
-        for o,i in v.orgs {
-            if o.id==org.org {selected=i;break}
-        }
+        for o,i in v.orgs {if o.id==org.org {selected=i; break}}
         if selected>=0 {
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),gap=8,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_org_back"),{label="All teams",
-                   icon=ui.icon_user(u8(User_Icon.Back)),variant="ghost",height=30}).clicked {
-                    kai_team_screen_set(s,Kai_Team_Cards{})
-                }
+                if ui.button(ctx,ui.id(ctx,"kai_org_back"),{label="All teams",icon=ui.icon_user(u8(User_Icon.Back)),variant="ghost",height=30}).clicked {kai_team_screen_set(s,Kai_Team_Cards{})}
             }
             kai_profile_build(s)
             kai_org_build(s,selected,true)
@@ -429,75 +404,54 @@ kai_team_launcher_build :: proc(s:^Session) {
         t.screen=Kai_Team_Cards{} // the org is gone
     }
     cards:=&t.screen.(Kai_Team_Cards)
-
     kai_job_build(s,false)
     if cards.open!=.None && t.team.name=="" {
-        kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
-        kai_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name")
+        launcher_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
+        launcher_field(ctx,"kai_device",f.device[:],&f.device_length,"Device name")
     }
     if cards.open==.New_Org {
-        if ui.box(ctx,{width=ui.grow(0,336),height=ui.FIT,direction=.Column,gap=8}) {
-            kai_field(ctx,"kai_org_name",f.org[:],&f.org_length,"Team name")
+        if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
+            launcher_field(ctx,"kai_org_name",f.org[:],&f.org_length,"Team name")
             if v.default_server!="" && kai_action(ctx,"custom_server","Server options","ghost","") {
                 t.account.custom=!t.account.custom
                 if !t.account.custom {
                     f.server_length=copy(f.server[:],v.default_server)
-                    f.operator,f.operator_length={},0
-                    t.account.refresh=true
+                    f.operator,f.operator_length,t.account.refresh={},0,true
                 }
             }
             if t.account.custom || v.default_server=="" {
-                kai_field(ctx,"kai_org_server",f.server[:],&f.server_length,
-                          "Kai server",hint="host:port#key")
-                kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,
-                          "Operator secret (optional)",password=true)
+                launcher_field(ctx,"kai_org_server",f.server[:],&f.server_length,"Kai server",hint="host:port#key",width=LAUNCHER_FIELD_PATH)
+                launcher_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,"Operator secret (optional)",password=true,width=LAUNCHER_FIELD_PATH)
             }
             org,server,operator:=kai_typed(f.org[:],f.org_length),kai_typed(f.server[:],f.server_length),kai_typed(f.operator[:],f.operator_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create team",variant="accent",
-                   height=32,center=true,disabled=org=="" || server=="",
-                   tip=org==""?"Enter a team name":server==""?"Choose a server":""}).clicked {
+                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create team",variant="accent",height=32,center=true,disabled=org=="" || server=="",tip=org==""?"Enter a team name":server==""?"Choose a server":""}).clicked {
                     if !kai_onboard(s) {return}
                     kai_ask(s,"kai.org",`{{"new":%s,"server":%s,"operator":%s}}`,kai_quote(org),kai_quote(server),kai_quote(operator))
-                    f.operator,f.operator_length={},0
-                    f.org_length=0
-                    cards.open=.None
+                    f.operator,f.operator_length,f.org_length,cards.open={},0,0,.None
                 }
-                if ui.button(ctx,ui.id(ctx,"kai_org_new_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {
-                    f.org_length=0
-                    cards.open=.None
-                }
+                if ui.button(ctx,ui.id(ctx,"kai_org_new_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {f.org_length,cards.open=0,.None}
             }
         }
     } else if cards.open==.Join_Org {
-        if ui.box(ctx,{width=ui.grow(0,336),height=ui.FIT,direction=.Column,gap=8}) {
-            kai_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Invitation code")
+        if launcher_form(ctx,LAUNCHER_FIELD_PATH) {
+            launcher_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Invitation code",width=LAUNCHER_FIELD_PATH)
             invite:=kai_typed(f.invite[:],f.invite_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
-                    // Joined, the view opens its org (kai_request_poll).
                     if kai_onboard(s) {kai_ask(s,"kai.join",`{{"invite":%s}}`,kai_quote(invite))}
                 }
-                if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {
-                    f.invite_length=0
-                    cards.open=.None
-                }
+                if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {f.invite_length,cards.open=0,.None}
             }
         }
     }
-
-    needle:=""
-    if p:=s.projects;p!=nil {needle=strings.trim_space(string(p.search[:p.search_length]))}
+    needle:=strings.trim_space(string(s.projects.search[:s.projects.search_length])) if s.projects!=nil else ""
     cols:=2 if t.width>=440 || t.width<=0 else 1
     shown:=false
     for i:=0;i<len(v.orgs); {
-        row:[2]int
-        count:=0
+        row:[2]int; count:=0
         for i<len(v.orgs) && count<cols {
-            if needle=="" || base.contains_fold(v.orgs[i].name,needle) {
-                row[count]=i
-                count+=1
-            }
+            if needle=="" || base.contains_fold(v.orgs[i].name,needle) {row[count]=i; count+=1}
             i+=1
         }
         if count==0 {break}
@@ -510,12 +464,8 @@ kai_team_launcher_build :: proc(s:^Session) {
     }
     if !shown && cards.open==.None {
         icon:=ui.icon_user(u8(User_Icon.Teams))
-        if len(v.orgs)>0 {projects_empty(ctx,icon,"No matching teams");return}
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(230),direction=.Column,
-           gap=14,align_x=.Center,align_y=.Center}) {
-            ui.icon(ctx,icon,ui.tone(ctx,"text_faint"),36)
-            ui.label(ctx,"Share projects with your team",ui.metric(ctx,"font_heading"),
-                     ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+        if len(v.orgs)>0 {launcher_empty(ctx,icon,"No matching teams"); return}
+        if launcher_empty_box(ctx,icon,"Share projects with your team",height=230,icon_size=36,muted=false) {
             if ui.box(ctx,{width=ui.FIT,height=ui.fixed(36),gap=8}) {kai_team_launcher_actions(s)}
         }
     }
@@ -535,7 +485,7 @@ kai_org_card_build :: proc(s:^Session,i:int) {
     fill:=ui.tone(ctx,"chip") if on else ui.tone(ctx,"raised")
     stroke:=ui.tone(ctx,"accent") if on else ui.tone(ctx,"border")
     if ui.box(ctx,{id=card_id,width=ui.GROW,height=ui.fixed(86),gap=12,padding=ui.padding_all(12),align_y=.Center,fill=fill,stroke=stroke,stroke_width=1,radius=8}) {
-        projects_tile(ctx,o.name,42,false)
+        launcher_tile(ctx,o.name,42)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 ui.label(ctx,o.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
@@ -570,7 +520,11 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
     ui.id_push(ctx,ui.id(ctx,"org",i))
     defer ui.id_pop(ctx)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD+4),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
-        ui.label(ctx,x.title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+        if launcher {
+            ui.label(ctx,o.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+        } else {
+            ui.label(ctx,x.title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+        }
         ui.spacer(ctx)
         pro:=o.plan.plan==u8(authority.Plan.Pro)
         kai_chip(ctx,ui.id(ctx,"kai_plan"),pro?"Pro":"Free",pro?"accent":"text_faint")
@@ -582,10 +536,10 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
     if x.storage!="" {kai_line(ctx,x.storage,x.storage_tone)}
     is_admin:=o.role=="admin"
     ui.spacer(ctx,0,4)
-    kai_head(ctx,"MEMBERS",len(o.members))
+    if launcher {launcher_section_head(ctx,"Members",len(o.members))} else {kai_head(ctx,"MEMBERS",len(o.members))}
     for &m,k in x.members {kai_member_row(s,o,x,&m,k,is_admin)}
     ui.spacer(ctx,0,4)
-    kai_head(ctx,launcher?"PROJECTS":"REPOSITORIES",len(x.repos))
+    if launcher {launcher_section_head(ctx,"Projects",len(x.repos))} else {kai_head(ctx,"REPOSITORIES",len(x.repos))}
     for &r,k in x.repos {
         ui.id_push(ctx,ui.id(ctx,"repo",k))
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
@@ -595,23 +549,24 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
         ui.id_pop(ctx)
     }
     if len(x.repos)==0 {
-        kai_line(ctx,launcher?"No projects published yet.":"Nothing published to this org yet.",
-                 "text_faint")
+        kai_line(ctx,launcher?"No projects published yet.":"Nothing published to this org yet.","text_faint")
     }
     if is_admin {
-        kai_invite_build(s,o,x)
-        kai_token_build(s,o,x)
+        kai_invite_build(s,o,x,launcher)
+        kai_token_build(s,o,x,launcher)
     }
     ui.spacer(ctx,0,6)
     if t.forget==o.id {
-        kai_line(ctx,"Forget this org on this machine? It stays on its server, and an invite joins it again.")
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-            if ui.button(ctx,ui.id(ctx,"kai_forget_confirm"),{label="Forget",variant="danger",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {
-                kai_ask(s,"kai.org",`{{"org":%s,"forget":true}}`,kai_quote(org_hex(o.id)))
-                t.forget={}
-                if launcher {kai_team_screen_set(s,Kai_Team_Cards{})}
+        if launcher_form(ctx,LAUNCHER_FIELD_PATH,6) {
+            kai_line(ctx,"Forget this org on this machine? It stays on its server, and an invite joins it again.")
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
+                if ui.button(ctx,ui.id(ctx,"kai_forget_confirm"),{label="Forget",variant="danger",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {
+                    kai_ask(s,"kai.org",`{{"org":%s,"forget":true}}`,kai_quote(org_hex(o.id)))
+                    t.forget={}
+                    if launcher {kai_team_screen_set(s,Kai_Team_Cards{})}
+                }
+                if ui.button(ctx,ui.id(ctx,"kai_forget_cancel"),{label="Cancel",variant="ghost",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {t.forget={}}
             }
-            if ui.button(ctx,ui.id(ctx,"kai_forget_cancel"),{label="Cancel",variant="ghost",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {t.forget={}}
         }
     } else if ui.button(ctx,ui.id(ctx,"kai_forget"),{label="Forget on this machine",variant="ghost",size=ui.metric(ctx,"font_small"),height=24,tip="The org stays on its server; this machine leaves its list"}).clicked {
         t.forget=o.id
@@ -649,7 +604,8 @@ kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_
             ui.label(ctx,m.rest,size,ui.tone(ctx,"text_faint"))
         }
         if can_remove {
-            if ui.icon_button(ctx,ui.id(ctx,"remove"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Remove member").clicked {
+            if launcher_icon_button(ctx,ui.id(ctx,"remove"),ui.icon_user(u8(User_Icon.Trash)),
+                                    "Remove member",size=24,danger=true).clicked {
                 kai_ask(s,"kai.member",`{{"org":%s,"member":%s,"remove":true}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex))
             }
         } else {
@@ -666,7 +622,8 @@ kai_pending_row :: proc(s:^Session,line:^Kai_Pending_Line,k:int,method:string,o:
     defer ui.id_pop(ctx)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
         kai_row_names(ctx,line.name,line.rest,ui.tone(ctx,"text"))
-        if ui.icon_button(ctx,ui.id(ctx,"drop"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Remove: it no longer works").clicked {
+        if launcher_icon_button(ctx,ui.id(ctx,"drop"),ui.icon_user(u8(User_Icon.Trash)),
+                                "Remove",tip="Remove: it no longer works",size=24,danger=true).clicked {
             kai_ask(s,method,`{{"org":%s,"remove":%s}}`,kai_quote(org_hex(o.id)),kai_quote(line.hex))
         }
     }
@@ -675,63 +632,61 @@ kai_pending_row :: proc(s:^Session,line:^Kai_Pending_Line,k:int,method:string,o:
 // An admin's invites: those nobody used yet, then the role, who it is for and
 // Make invite; the invite made shows once with its clipboard button.
 @(private)
-kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    f:=&t.fields
+kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,launcher:bool) {
+    ctx,f:=s.gui.ctx,&s.kai.team.fields
     ui.spacer(ctx,0,4)
-    kai_head(ctx,"INVITES",len(x.invites))
+    if launcher {launcher_section_head(ctx,"Invites",len(x.invites))} else {kai_head(ctx,"INVITES",len(x.invites))}
     for &line,k in x.invites {kai_pending_row(s,&line,k,"kai.invite",o)}
-    labels:=[]string{"Writer","Reader","Admin"}
-    roles:=[]vcs.Role{.Writer,.Reader,.Admin}
-    active:=0
-    for r,i in roles {if f.role==r {active=i}}
-    if pick:=kai_buttons(s,"kai_invite_role",labels,active=active);pick>=0 {f.role=roles[pick]}
-    kai_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Who it is for (optional)")
-    person:=kai_typed(f.person[:],f.person_length)
-    role:=roles[active]
-    if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
-        // Asked here, not through kai.invite: only the invite this button asked goes to the clipboard.
-        params,message:=kai_invite_params(o.id,role,person,0)
-        params.copy=true
-        if message=="" {message=kai_request_start(s,params,0)}
-        if message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
+    if launcher_form(ctx,LAUNCHER_FIELD_PATH,6) {
+        labels:=[]string{"Writer","Reader","Admin"}
+        roles:=[]vcs.Role{.Writer,.Reader,.Admin}
+        active:=0
+        for r,i in roles {if f.role==r {active=i}}
+        if pick:=kai_buttons(s,"kai_invite_role",labels,active=active);pick>=0 {f.role=roles[pick]}
+        launcher_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Who it is for (optional)")
+        if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
+            // Asked here, not through kai.invite: only the invite this button asked goes to the clipboard.
+            params,message:=kai_invite_params(o.id,roles[active],kai_typed(f.person[:],f.person_length),0)
+            params.copy=true
+            if message=="" {message=kai_request_start(s,params,0)}
+            if message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
+        }
+        kai_secret_build(s,o,false)
     }
-    kai_secret_build(s,o,false)
 }
 
 // An admin's tokens, which a build machine or a tool gives the server with no
 // device: those that hold, then what the next gives, what it is for and how
 // long it holds; the token made shows once.
 @(private)
-kai_token_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    f:=&t.fields
+kai_token_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,launcher:bool) {
+    ctx,f:=s.gui.ctx,&s.kai.team.fields
     ui.spacer(ctx,0,4)
-    kai_head(ctx,"TOKENS",len(x.tokens))
+    if launcher {launcher_section_head(ctx,"Tokens",len(x.tokens))} else {kai_head(ctx,"TOKENS",len(x.tokens))}
     for &line,k in x.tokens {kai_pending_row(s,&line,k,"kai.token",o)}
-    names:=KAI_SCOPE_NAMES
-    some:=false
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        for name,i in names {
-            if ui.button(ctx,ui.id(ctx,"kai_token_scope",i),{label=name,variant="toggle",active=f.token_scopes[i],width=-1,center=true,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small")}).clicked {f.token_scopes[i]=!f.token_scopes[i]}
-            some||=f.token_scopes[i]
+    if launcher_form(ctx,LAUNCHER_FIELD_PATH,6) {
+        names:=KAI_SCOPE_NAMES
+        some:=false
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
+            for name,i in names {
+                if ui.button(ctx,ui.id(ctx,"kai_token_scope",i),{label=name,variant="toggle",active=f.token_scopes[i],width=-1,center=true,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small")}).clicked {f.token_scopes[i]=!f.token_scopes[i]}
+                some||=f.token_scopes[i]
+            }
         }
-    }
-    kai_field(ctx,"kai_token_label",f.token_label[:],&f.token_label_length,"What it is for (optional)")
-    days:=KAI_TOKEN_DAYS
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-        f.token_days=clamp(f.token_days,0,len(days)-1)
-        ui.dropdown(ctx,ui.id(ctx,"kai_token_days"),{list={"7 days","30 days","90 days","365 days"}},&f.token_days,{width=96,height=ui.metric(ctx,"control")})
-        if kai_action(ctx,"kai_token","Make token","accent",some?"":"Pick what the token gives") {
-            scopes:=make([dynamic]string,0,KAI_SCOPES,context.temp_allocator)
-            for name,i in names {if f.token_scopes[i] {append(&scopes,kai_quote(name))}}
-            kai_ask(s,"kai.token",`{{"org":%s,"scopes":[%s],"label":%s,"days":%d}}`,kai_quote(org_hex(o.id)),strings.join(scopes[:],",",context.temp_allocator),kai_quote(kai_typed(f.token_label[:],f.token_label_length)),days[f.token_days])
-            f.token_label_length=0
+        launcher_field(ctx,"kai_token_label",f.token_label[:],&f.token_label_length,"What it is for (optional)")
+        days:=KAI_TOKEN_DAYS
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
+            f.token_days=clamp(f.token_days,0,len(days)-1)
+            ui.dropdown(ctx,ui.id(ctx,"kai_token_days"),{list={"7 days","30 days","90 days","365 days"}},&f.token_days,{width=96,height=ui.metric(ctx,"control")})
+            if kai_action(ctx,"kai_token","Make token","accent",some?"":"Pick what the token gives") {
+                scopes:=make([dynamic]string,0,KAI_SCOPES,context.temp_allocator)
+                for name,i in names {if f.token_scopes[i] {append(&scopes,kai_quote(name))}}
+                kai_ask(s,"kai.token",`{{"org":%s,"scopes":[%s],"label":%s,"days":%d}}`,kai_quote(org_hex(o.id)),strings.join(scopes[:],",",context.temp_allocator),kai_quote(kai_typed(f.token_label[:],f.token_label_length)),days[f.token_days])
+                f.token_label_length=0
+            }
         }
+        kai_secret_build(s,o,true)
     }
-    kai_secret_build(s,o,true)
 }
 
 // The invite or token made last, when it is of org o and of that kind: a
@@ -739,8 +694,7 @@ kai_token_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
 // into a check when it copied.
 @(private)
 kai_secret_build :: proc(s:^Session,o:^ka.Org_View,token:bool) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
+    ctx,t:=s.gui.ctx,s.kai.team
     if t.secret_length==0 || t.secret_org!=o.id || t.secret_token!=token {return}
     control:=ui.metric(ctx,"control")
     left:=KAI_COPIED_SHOW-time.tick_since(t.secret_copied_at)
@@ -748,7 +702,7 @@ kai_secret_build :: proc(s:^Session,o:^ka.Org_View,token:bool) {
     if copied {ui.redraw_at(ctx,ctx.time+time.duration_seconds(left))}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
         ui.text_field(ctx,ui.id(ctx,token?"kai_token_text":"kai_invite_text"),t.secret[:],
-                      &t.secret_length,{read_only=true,height=control,width=ui.grow(0,288)})
+                      &t.secret_length,{read_only=true,height=control,width=ui.grow(0,LAUNCHER_FIELD_PATH)})
         if ui.icon_button(ctx,ui.id(ctx,token?"kai_token_copy":"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy",copied?ui.tone(ctx,"success"):{}).clicked {
             kai_invite_copy(s)
         }

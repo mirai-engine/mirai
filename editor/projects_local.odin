@@ -273,13 +273,13 @@ projects_remove_build :: proc(s:^Session) {
                         ui.tone(ctx,"text_body")))
             }
         }
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=8,align_x=.End,align_y=.Center}) {
-            if ui.button(ctx,shell_id(g,"projects_remove_cancel"),{label="Cancel",variant="field",width=90,height=ui.metric(ctx,"control"),center=true}).clicked {closed=true}
-            if ui.button(ctx,shell_id(g,"projects_remove_confirm"),{label="Remove local copy",variant="danger",height=ui.metric(ctx,"control"),center=true}).clicked {
-                there:=strings.clone(folder,context.temp_allocator)
-                p.removing=nil
-                if message:=projects_remove_local(s,there);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("%s moved to the Trash",filepath.base(there)))}
-            }
+        cancelled,confirmed:=launcher_modal_actions(ctx,shell_id(g,"projects_remove_cancel"),
+                                                    shell_id(g,"projects_remove_confirm"),"Remove local copy")
+        if cancelled {closed=true}
+        if confirmed {
+            there:=strings.clone(folder,context.temp_allocator)
+            p.removing=nil
+            if message:=projects_remove_local(s,there);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("%s moved to the Trash",filepath.base(there)))}
         }
     }
 }

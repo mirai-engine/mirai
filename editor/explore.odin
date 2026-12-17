@@ -206,9 +206,7 @@ projects_explore :: proc(s:^Session,width:f32) {
         if a.catalog_problem!="" {kai_line(ctx,a.catalog_problem,"danger");return}
         if q==nil {return}
         if q.why!="" {kai_line(ctx,q.why,"danger")}
-        else if len(q.games)==0 {
-            projects_empty(ctx,ui.icon_user(u8(User_Icon.Gamepad)),"No games yet")
-        }
+        else if len(q.games)==0 {launcher_empty(ctx,ui.icon_user(u8(User_Icon.Gamepad)),"No games yet")}
         columns:=explore_columns(width)
         for first:=0;first<len(q.games);first+=columns {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
@@ -224,10 +222,12 @@ projects_explore :: proc(s:^Session,width:f32) {
         }
         if q.more_problem!="" {kai_line(ctx,q.more_problem,"danger")}
         if q.next!="" {
-            loading:=busy && a.task.method=="explore.more"
-            if ui.button(ctx,ui.id(ctx,"explore_more"),{label=loading?"Loading...":"Load more",
-               variant="field",width=-1,height=32,center=true,disabled=busy}).clicked {
-                q.more_problem=account_start(t,"explore.more",{server=q.params.server},0)
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_x=.Center}) {
+                loading:=busy && a.task.method=="explore.more"
+                if ui.button(ctx,ui.id(ctx,"explore_more"),{label=loading?"Loading...":"Load more",
+                   variant="field",width=160,height=32,center=true,disabled=busy}).clicked {
+                    q.more_problem=account_start(t,"explore.more",{server=q.params.server},0)
+                }
             }
         }
     }
@@ -294,36 +294,33 @@ explore_card :: proc(s:^Session,row:^Explore_Game,busy:bool) -> bool {
                 image=thumbnail_image_quad(s,row.slot,row.thumbnail)
             }
         }
-        projects_tile(ctx,row.title,100,false,image)
+        launcher_tile(ctx,row.title,100,false,image)
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,padding={0,3,0,3}}) {
-            ui.label(ctx,row.title,ui.metric(ctx,"font_title"),ui.tone(ctx,"text"),
-                     0,fade=true,font=ui.FONT_SEMIBOLD)
-            ui.spacer(ctx,0,3)
-            ui.label(ctx,row.author,ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"),0,fade=true)
+            launcher_identity(ctx,row.title,row.author,title_size=ui.metric(ctx,"font_title"),
+                              subtitle_size=ui.metric(ctx,"font"),gap=3)
             ui.spacer(ctx)
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=4,align_y=.Center}) {
                 play:=false
                 if row.params.release_id!="" && !row.available {
-                    ui.label(ctx,explore_label(row),ui.metric(ctx,"font_small"),
-                             ui.tone(ctx,"text_muted"))
+                    ui.label(ctx,explore_label(row),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
                 } else if row.params.release_id!="" {
                     tip:=explore_tip(row)
                     if ctx.hot==action {
-                        names:=[vcs.Release_Target]string{
-                            .Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS",
-                        }
+                        names:=[vcs.Release_Target]string{.Linux_X86_64="Linux",.Windows_X86_64="Windows",.Darwin_Arm64="macOS"}
                         for target in row.platforms {tip=fmt.tprintf("%s   ·   %s",tip,names[target])}
                     }
-                    icon:ui.Icon=row.installed?.Play:.Import
-                    play=ui.button(ctx,action,{label=explore_label(row),icon=icon,icon_size=14,
-                        height=32,variant=row.installed?"accent":"field",tip=tip,
-                        disabled=busy}).clicked
+                    play=ui.button(ctx,action,{label=explore_label(row),icon=row.installed?.Play:.Import,
+                        icon_size=14,height=32,variant=row.installed?"accent":"field",tip=tip,disabled=busy}).clicked
                 }
                 if row.has_copies {
-                    remove:=ui.id(ctx,row.params.game_id,5)
-                    if ui.icon_button(ctx,remove,ui.icon_user(u8(User_Icon.Trash)),28,"ghost",
-                       "Uninstall game",color=ui.tone(ctx,ctx.hot==remove?"danger":"text_muted"),
-                       disabled=busy).clicked {s.kai.team.account.catalog.removing=row}
+                    popup:=ui.id(ctx,row.params.game_id,6)
+                    launcher_overflow_button(ctx,ui.id(ctx,row.params.game_id,5),popup,"Game options",disabled=busy)
+                    if ui.popup(ctx,popup,{min_width=156,align_right=true}) {
+                        if ui.menu_item(ctx,ui.id(ctx,row.params.game_id,7),"Uninstall game",
+                           {icon=ui.icon_user(u8(User_Icon.Trash)),danger=true,disabled=busy}) {
+                            s.kai.team.account.catalog.removing=row
+                        }
+                    }
                 }
                 return play
             }
@@ -363,8 +360,8 @@ game_transfer_build :: proc(s:^Session,q:^Account_Task) {
             ui.progress(ctx,{width=ui.GROW,height=ui.fixed(4),value=ratio,radius=2,
                 fill=ui.tone(ctx,"accent"),track=ui.tone(ctx,"divider")})
         }
-        if ui.icon_button(ctx,ui.id(ctx,"cancel_game_download"),.Cross,30,"field",
-           "Cancel download",disabled=stage!=.Active).clicked {
+        if launcher_icon_button(ctx,ui.id(ctx,"cancel_game_download"),.Cross,"Cancel download",
+                                variant="field",size=30,disabled=stage!=.Active).clicked {
             build.release_cancel(&q.transfer,&q.cancel)
         }
     }
@@ -478,15 +475,12 @@ explore_uninstall_build :: proc(s:^Session) {
         ui.text(ctx,"All installed versions on this device will move to the Trash. "+
             "Your saved games will stay on this device.",
             ui.prose(ctx,ui.metric(ctx,"font"),ui.tone(ctx,"text_label")))
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_x=.End}) {
-            if ui.button(ctx,ui.id(ctx,"game_keep"),{label="Cancel",variant="field"}).clicked {
-                closed=true
-            }
-            if ui.button(ctx,ui.id(ctx,"game_remove"),{label="Uninstall",variant="danger",
-               disabled=team.account.task!=nil}).clicked {
-                if why:=account_start(team,"explore.uninstall",row.params,0);why!="" {notify(s,why)}
-                closed=true
-            }
+        cancelled,confirmed:=launcher_modal_actions(ctx,ui.id(ctx,"game_keep"),ui.id(ctx,"game_remove"),
+                                                    "Uninstall",disabled=team.account.task!=nil)
+        if cancelled {closed=true}
+        if confirmed {
+            if why:=account_start(team,"explore.uninstall",row.params,0);why!="" {notify(s,why)}
+            closed=true
         }
     }
 }

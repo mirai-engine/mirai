@@ -34,17 +34,13 @@ projects_team_build :: proc(s:^Session,width:f32) {
 // Where pulls go, with Change.
 @(private)
 projects_location_build :: proc(s:^Session) {
-    p:=s.projects
-    ctx:=s.gui.ctx
+    p,ctx:=s.projects,s.gui.ctx
     busy:=projects_opening(p) || p.next
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(52),gap=12,align_y=.Center}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(LAUNCHER_ROW_HEIGHT),gap=12,align_y=.Center}) {
         location:=strings.trim_space(string(p.location[:p.location_length]))
         ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),ui.tone(ctx,"text_muted"),16)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
-            ui.label(ctx,"Team project folder",ui.metric(ctx,"font"))
-            ui.label(ctx,projects_path_shown(p,location),ui.metric(ctx,"font_small"),
-                     ui.tone(ctx,"text_muted"),0,fade=true)
-        }
+        launcher_identity(ctx,"Team project folder",projects_path_shown(p,location),
+                          title_size=ui.metric(ctx,"font"))
         if ui.button(ctx,ui.id(ctx,"projects_location"),{label="Change",variant="field",
            height=30,disabled=busy,tip=location}).clicked {
             if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_LOCATION}) {notify(s,"A file dialog is already open")}
@@ -100,13 +96,9 @@ projects_org_rows :: proc(s:^Session,busy:bool,needle:string) -> (shown:bool) {
                !base.contains_fold(o.name,needle) {continue}
             if !head {
                 head,shown=true,true
-                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),gap=8,align_y=.End,padding={4,0,4,2}}) {
-                    ui.label(ctx,o.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
-                             0,font=ui.FONT_SEMIBOLD,fade=true)
-                    if t.view.servers[oi].state==.Offline {
-                        kai_chip(ctx,ui.id(ctx,"org_server",oi),"Offline","danger",
-                                 tip=t.view.lines[oi].offline,bare=true)
-                    }
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
+                    ui.label(ctx,o.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+                    if t.view.servers[oi].state==.Offline {kai_chip(ctx,ui.id(ctx,"org_server",oi),"Offline","danger",tip=t.view.lines[oi].offline,bare=true)}
                 }
             }
             ui.id_push(ctx,ui.id(ctx,"org_repo",oi*1024+ri))
@@ -171,42 +163,38 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,
 // One team project with its download progress and recovery actions.
 @(private="file")
 projects_repository_row :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,busy:bool) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
+    ctx,t:=s.gui.ctx,s.kai.team
     j:=&t.job
     pulling:=projects_pulling(t,o,x)
-    running:=pulling && kai_job_busy(j)
-    failed:=pulling && !running
+    running,failed:=pulling && kai_job_busy(j),pulling && !kai_job_busy(j)
     fill,stroke:ui.Color
     if pulling {fill,stroke=ui.tone(ctx,"accent_soft"),ui.tone(ctx,"accent")}
+    what:="Not published yet" if x.main_state==.Unpublished else "Team project"
+    tone:="text_muted"
+    if failed {
+        what,tone=projects_transfer_notice(s,j),j.state==.Failed?"danger":"text_muted"
+        if what=="" {what=kai_job_text(j)}
+    }
     size:=ui.metric(ctx,"font_small")
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROJECTS_ROW),gap=12,padding={10,0,10,0},align_y=.Center,fill=fill,stroke=stroke,stroke_width=1,radius=8}) {
-        projects_tile(ctx,x.name,PROJECTS_TILE,false)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
-            ui.label(ctx,x.name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
-                     0,font=ui.FONT_SEMIBOLD,fade=true)
-            what:="Team project"
-            if x.main_state==.Unpublished {what="Not published yet"}
-            tone:="text_muted"
-            if failed {
-                what,tone=projects_transfer_notice(s,j),j.state==.Failed?"danger":"text_muted"
-                if what=="" {what=kai_job_text(j)}
-            }
-            ui.text(ctx,what,{size=size,color=ui.tone(ctx,tone),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
-        }
+    if launcher_tile_row(ctx,x.name,what,PROJECTS_TILE,{height=ui.fixed(PROJECTS_ROW),
+       padding={10,0,10,0},fill=fill,stroke=stroke,stroke_width=1,radius=8},detail_tone=tone) {
         switch {
         case running:
-            kai_progress_build(ctx,j,ui.fixed(240))
+            kai_progress_build(ctx,j,ui.grow(0,220))
             if ui.button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",
                height=28,size=size,tip="Keep the download so you can resume later"}).clicked {
                 kai_ask(s,"kai.cancel","{{}}")
             }
         case failed:
-            if ui.button(ctx,ui.id(ctx,"repository_dismiss"),{label="Dismiss",variant="ghost",height=28,size=size}).clicked {kai_ask(s,"kai.cancel","{{}}")}
+            if launcher_icon_button(ctx,ui.id(ctx,"repository_dismiss"),.Cross,"Dismiss",size=28).clicked {
+                kai_ask(s,"kai.cancel","{{}}")
+            }
             kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),30)
         case:
             if bytes,sized:=x.size.?;sized {
-                if ui.box(ctx,{width=ui.fixed(64),height=ui.FIT,align_x=.End}) {ui.label(ctx,base.bytes_text(bytes),size,ui.tone(ctx,"text_faint"))}
+                if ui.box(ctx,{width=ui.fixed(64),height=ui.FIT,align_x=.End}) {
+                    ui.label(ctx,base.bytes_text(bytes),size,ui.tone(ctx,"text_faint"))
+                }
             }
             kai_repo_pull_button(s,o,x,ui.id(ctx,"repository_pull"),30)
         }

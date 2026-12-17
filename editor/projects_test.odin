@@ -973,7 +973,7 @@ launcher_thumbnail_has_visible_pixels :: proc(t:^testing.T) {
     defer ui.context_destroy(&ctx)
     for _ in 0..<2 {
         ui.frame_begin(&ctx,{size={200,150},pointer_absent=true})
-        projects_tile(&ctx,"Pilot",100,false,{kind=host.UI_QUAD_THUMBNAIL,uv={0,0,1,1}})
+        launcher_tile(&ctx,"Pilot",100,false,{kind=host.UI_QUAD_THUMBNAIL,uv={0,0,1,1}})
         frame:=ui.frame_end(&ctx)
         for vertex in frame.vertices {
             if ui.quad_kind(vertex.quad)==host.UI_QUAD_THUMBNAIL && vertex.color.a>0 {return}
@@ -1099,4 +1099,100 @@ explore_more_keeps_existing_rows_and_retries_the_same_cursor :: proc(t:^testing.
                      len(catalog.games)==101 && catalog.games[100].params.game_id=="new")
     testing.expect(t,catalog.pages==&page && catalog.more_problem=="")
     testing.expect(t,!explore_append_page(&catalog,&page))
+}
+
+@(test)
+launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testing.T) {
+    f:=prefab_open(t,"projects-responsive");if f==nil {return}
+    s:=&f.s
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx,f.gui.begun=&ctx,true
+    k:Kai
+    s.kai=&k
+    defer kai_team_close(s)
+    kai_team_open(s)
+    p:=new(Projects);defer free(p)
+    p.shown,p.launcher=true,true
+    p.row_count=2
+    base.text_set(p.rows[0].name[:],"Hadal")
+    base.text_set(p.rows[0].path[:],"Hadal")
+    base.text_set(p.rows[0].kai[:],"main")
+    p.rows[0].sync=.Behind
+    p.rows[1]=p.rows[0]
+    base.text_set(p.rows[1].path[:],"Other")
+    p.rows[1].sync,p.rows[1].can_publish=.Ahead,true
+    p.template_count=2
+    base.text_set(p.templates[0][:],"empty")
+    base.text_set(p.templates[1][:],"game")
+    s.projects=p
+    defer s.projects=nil
+    s.plugins_git.catalog_asked=true
+    defer plugins_git_free(s)
+    draw :: proc(t:^testing.T,s:^Session,input:ui.Input) {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,input)
+        if ui.box(ctx,{width=ui.fixed(input.size.x),height=ui.fixed(input.size.y)}) {projects_body(s,false)}
+        frame:=ui.frame_end(ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    }
+    inside :: proc(r:ui.Rect,vp:[2]f32) -> bool {
+        return r.w>0 && r.h>0 && r.x>=0 && r.y>=0 && r.x+r.w<=vp.x && r.y+r.h<=vp.y
+    }
+    catalog:=Account_Task{params={server="hub.example:7350#00"}}
+    catalog.games=make([dynamic]Explore_Game,context.temp_allocator)
+    append(&catalog.games,Explore_Game{
+        title="Pilot",author="@alice",available=true,installed=true,has_copies=true,
+        params={game_id="game1",release_id="rel1"},platforms={build.release_target()},
+    })
+    s.kai.team.account.catalog=&catalog
+    defer s.kai.team.account.catalog=nil
+
+    for vp in ([4][2]f32{{640,480},{760,540},{900,600},{1440,900}}) {
+        projects_view_set(s,.Recent)
+        p.search_length=0
+        for _ in 0..<2 {draw(t,s,{size=vp,pointer_absent=true})}
+        for id in ([]ui.Id{
+            ui.id(&ctx,"project_pull",0),ui.id(&ctx,"project_publish",1),
+            ui.id(&ctx,"project_options",0),
+        }) {
+            r,ok:=ui.widget_rect(&ctx,id)
+            testing.expectf(t,ok && inside(r,vp) && r.w==LAUNCHER_ICON_BUTTON && r.h==LAUNCHER_ICON_BUTTON,
+                            "icon action %v at %v",r,vp)
+        }
+        // Type-to-search opens constrained search input; Escape clears it.
+        typed:=ui.Input{size=vp,pointer_absent=true}
+        typed.text_count=copy(typed.text[:],"had")
+        draw(t,s,typed)
+        draw(t,s,{size=vp,pointer_absent=true})
+        sr,sok:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_search"))
+        want_max:=LAUNCHER_SEARCH_COMPACT if vp.x<=760 else LAUNCHER_SEARCH_WIDTH
+        testing.expectf(t,sok && inside(sr,vp) && sr.w<=want_max,"search %v at %v (max %v)",sr,vp,want_max)
+        draw(t,s,{size=vp,pointer_absent=true,keys_pressed={.Escape}})
+        testing.expect(t,p.search_length==0 && ctx.edit.id==0)
+
+        // New Project fields stay constrained even at 1440px.
+        projects_new_start(s)
+        for _ in 0..<2 {draw(t,s,{size=vp,pointer_absent=true})}
+        for name in ([]string{"new_project_name","new_project_location"}) {
+            r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,name))
+            testing.expectf(t,ok && inside(r,vp) && r.w<=LAUNCHER_FIELD_SHORT,"%s %v at %v",name,r,vp)
+        }
+
+        // Settings > Advanced server field stays constrained to LAUNCHER_FIELD_PATH.
+        projects_view_set(s,.Settings)
+        p.advanced=true
+        for _ in 0..<2 {draw(t,s,{size=vp,pointer_absent=true})}
+        srv,srv_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_server"))
+        testing.expectf(t,srv_ok && inside(srv,vp) && srv.w<=LAUNCHER_FIELD_PATH,"server %v at %v",srv,vp)
+
+        // Explore card fits cleanly and uses standard 32x32 overflow icon for uninstall.
+        projects_view_set(s,.Explore)
+        p.explore_pending=false
+        for _ in 0..<2 {draw(t,s,{size=vp,pointer_absent=true})}
+        more,more_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"game1",5))
+        testing.expectf(t,more_ok && inside(more,vp) && more.w==LAUNCHER_ICON_BUTTON && more.h==LAUNCHER_ICON_BUTTON,
+                        "explore overflow %v at %v",more,vp)
+    }
 }

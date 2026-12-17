@@ -356,6 +356,34 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     if a.task!=nil {account_test_wait(a.task);account_poll(s,team)}
     testing.expect(t,a.view.labels.notices.friends==0 &&
                    a.view.friends.friends[0].status==.Accepted)
+
+    // Account device overflow menu and constrained forms at narrow (640px) and wide (1440px) viewports.
+    projects_view_set(s,.Account)
+    a.edit_name=true
+    for vp in ([2][2]f32{{640,480},{1440,900}}) {
+        for _ in 0..<2 {
+            ui.frame_begin(&ctx,{size=vp,pointer_absent=true})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            fr:=ui.frame_end(&ctx)
+            testing.expect(t,!fr.overflow && ctx.stats.layout_errors==0)
+        }
+        disp,disp_ok:=ui.widget_rect(&ctx,ui.id(&ctx,"account_display"))
+        testing.expectf(t,disp_ok && disp.w<=LAUNCHER_FIELD_SHORT && disp.x+disp.w<=vp.x,"display %v at %v",disp,vp)
+        ui.id_push(&ctx,ui.id(&ctx,a.view.me.devices[0].public_key))
+        dev_more,dev_menu:=ui.id(&ctx,"device_options"),ui.id(&ctx,"device_menu")
+        ui.id_pop(&ctx)
+        dm,dm_ok:=ui.widget_rect(&ctx,dev_more)
+        testing.expectf(t,dm_ok && dm.w==LAUNCHER_ICON_BUTTON && dm.h==LAUNCHER_ICON_BUTTON && dm.x+dm.w<=vp.x,"device overflow %v at %v",dm,vp)
+        if vp.x==1440 {
+            ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),down={.Left},pressed={.Left},clicks=1})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            ui.frame_end(&ctx)
+            ui.frame_begin(&ctx,{size=vp,pointer=ui.rect_center(dm),released={.Left}})
+            if ui.box(&ctx,{width=ui.fixed(vp.x),height=ui.fixed(vp.y)}) {projects_body(s,false)}
+            ui.frame_end(&ctx)
+            testing.expect(t,ui.popup_is_open(&ctx,dev_menu),"device overflow menu opens")
+        }
+    }
 }
 
 @(test)
