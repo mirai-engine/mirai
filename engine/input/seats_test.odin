@@ -187,12 +187,12 @@ pending_blocks_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
         input_block(&r,other,seat)
         for len(r.items)<cap(r.items) {focus(&r,0)}
         input_block(&r,owner,seat,action_bit(TEST_JUMP))
-        testing.expect_value(t,r.items[0],Seat_Request{kind=.Block_Add,owner=owner,
+        testing.expect_value(t,r.items[len(r.items)-1],Seat_Request{kind=.Block_Add,owner=owner,
             seat=seat,mask=action_bit(TEST_JUMP)})
         input_unblock(&r,owner)
-        testing.expect_value(t,r.items[0],Seat_Request{kind=.Block_Remove,owner=owner})
-        testing.expect_value(t,r.items[1].owner,other)
-        testing.expect_value(t,r.items[len(r.items)-1].kind,Request_Kind.Focus)
+        testing.expect_value(t,r.items[len(r.items)-1],Seat_Request{kind=.Block_Remove,owner=owner})
+        testing.expect_value(t,r.items[0].owner,other)
+        testing.expect_value(t,r.items[len(r.items)-2].kind,Request_Kind.Focus)
         testing.expect_value(t,r.dropped,0)
         core.queue_clear(&r.queue)
         focus(&r,1)

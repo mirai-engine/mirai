@@ -537,6 +537,17 @@ take_turn :: proc(actions:^input.Remote_Actions,look:input.Action,now,previous:[
     return true
 }
 
+@(private)
+server_actions :: proc(entry:^Remote_Input,packet:^Input_Packet,status:wire.Input_Status,look:input.Action) {
+    entry.actions=status==.Fresh?packet.actions:status==.Repeated?input.remote_repeated(packet.actions):{}
+    if status==.Fresh {entry.late_turn,entry.late=packet.turn,true}
+    // Even a held stick must not repeat a turn covered by the next counter.
+    target:=entry.late?entry.late_turn:entry.turn
+    if take_turn(&entry.actions,look,target,entry.turn) {
+        entry.turn,entry.late=target,false
+    }
+}
+
 // The input each connection sent for the tick about to be simulated.
 @(private)
 server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
@@ -546,11 +557,7 @@ server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
         status:=wire.input_take(&s.host,entry.connection,tick,&packet)
         entry.status=status
         entry.tick=tick
-        entry.actions=status==.Fresh?packet.actions:status==.Repeated?input.remote_repeated(packet.actions):{}
-        if status==.Fresh {entry.late_turn,entry.late=packet.turn,true}
-        if entry.late && take_turn(&entry.actions,s.look_action,entry.late_turn,entry.turn) {
-            entry.turn,entry.late=entry.late_turn,false
-        }
+        server_actions(&entry,&packet,status,s.look_action)
         // A delayed absolute look sampled before a missing turn would also
         // correct that turn, which the relative counter already recovers.
         if status!=.Fresh {entry.looks_kept=0}

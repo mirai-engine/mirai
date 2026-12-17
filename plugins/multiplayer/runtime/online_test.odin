@@ -211,9 +211,17 @@ saw_punch :: proc(u:^wire.Udp,port:u16) -> bool {
     transport:=wire.udp_transport(u)
     buf:[wire.PACKET_BYTES]u8
     batch:=[1]wire.Datagram{{bytes=buf[:]}}
-    transport.wait(transport.data,1)
-    return transport.receive(transport.data,batch[:])==1 && batch[0].address.port==port &&
-           len(batch[0].bytes)==1
+    // Several advertised routes can deliver the same marker locally. A
+    // previous guest's packet may still precede this guest's on the socket.
+    start:=time.tick_now()
+    for {
+        left:=time.Second-time.tick_since(start)
+        if left<=0 {return false}
+        transport.wait(transport.data,time.duration_seconds(left))
+        batch[0].bytes=buf[:]
+        if transport.receive(transport.data,batch[:])==1 && batch[0].address.port==port &&
+           len(batch[0].bytes)==1 && batch[0].bytes[0]==0 {return true}
+    }
 }
 
 @(private="file")

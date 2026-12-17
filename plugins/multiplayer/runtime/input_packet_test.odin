@@ -136,7 +136,8 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
     s.client.taken=make([]Taken,16)
     defer delete(s.client.taken)
     s.client.taken[8]={tick=9,turn={3*1024,0}}
-    s.client.taken[10]={tick=11,delay=2}
+    s.client.taken[9]={tick=10,body=body}
+    s.client.taken[10]={tick=11,body=body,delay=2}
     w.time.tick,w.time.resimulating=10,true
     cases:=[]struct{had:[2]u32,want:[2]f32}{
         {{1024,2048},{2,-2}},{{max(u32)-1023,0},{4,0}},{{3072,0},{}},
@@ -148,4 +149,36 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
         testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,c.want)
         testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
     }
+    // On dismount the body still carries its cursor from before mounting.
+    s.client.taken[9].body=core.create(&w.entities)
+    core.edit(&w.cursors,body).turn={102400,102400}
+    net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
+    net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
+    testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,[2]f32{})
+    testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
+}
+
+@(test)
+a_repeated_stick_does_not_spend_the_next_look_twice :: proc(t:^testing.T) {
+    look:=inp.Action(1)
+    bit:=inp.action_bit(look)
+    entry:Remote_Input
+    packet:=Input_Packet{turn={1024,0}}
+    packet.actions.down=bit|inp.action_bit(NET_TEST_FIRE)
+    packet.actions.axes[0]={look,{1,0}}
+    packet.actions.axis_count=1
+    server_actions(&entry,&packet,.Fresh,look)
+    testing.expect_value(t,entry.actions.axes[0].value.x,f32(1))
+    server_actions(&entry,&packet,.Repeated,look)
+    testing.expect_value(t,entry.actions.down,inp.action_bit(NET_TEST_FIRE))
+    // The later packet covers both the lost tick and its own motion.
+    packet.turn.x=3072
+    server_actions(&entry,&packet,.Fresh,look)
+    testing.expect_value(t,entry.actions.axes[0].value.x,f32(2))
+    entry.late,entry.late_turn=true,{4096,0}
+    server_actions(&entry,&packet,.None,look)
+    testing.expect_value(t,entry.actions.down,bit)
+    testing.expect_value(t,entry.actions.axes[0].value.x,f32(1))
+    server_actions(&entry,&packet,.None,look)
+    testing.expect_value(t,entry.actions.down,inp.Action_Mask(0))
 }

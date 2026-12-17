@@ -230,11 +230,11 @@ pending_contexts_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
     testing.expect_value(t,len(r.items),1)
     for i in 1..<cap(r.items) {input_context_enter(&r,core.entity_make(i+1,1),seat,MAP)}
     input_context_leave(&r,owner)
-    testing.expect_value(t,r.items[0],Context_Request{owner=owner,leave=true})
+    testing.expect_value(t,r.items[len(r.items)-1],Context_Request{owner=owner,leave=true})
     input_context_enter(&r,owner,seat,MAP,modal=true,ignore_held_until_release=true,priority=3)
-    testing.expect_value(t,r.items[0],Context_Request{owner=owner,seat=seat,input_context=MAP,
+    testing.expect_value(t,r.items[len(r.items)-1],Context_Request{owner=owner,seat=seat,input_context=MAP,
         modal=true,ignore_held_until_release=true,priority=3})
-    testing.expect_value(t,r.items[1].owner,seat)
+    testing.expect_value(t,r.items[0].owner,seat)
     testing.expect_value(t,r.changes,u64(301+cap(r.items)))
     testing.expect_value(t,r.dropped,0)
 }

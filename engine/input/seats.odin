@@ -210,16 +210,17 @@ focus :: proc(r:^Seat_Requests,slot:int) {
     core.offer(&r.queue,Seat_Request{kind=.Focus,slot=slot})
 }
 
-// UI frames can repeat while fixed ticks are paused. Keep the owner's latest
-// block or context in its original slot so even a full queue can release it.
+// UI frames can repeat while fixed ticks are paused. Reuse a pending
+// owner's space, preserving the order of the last requests across owners.
 @(private)
 offer_by_owner :: proc(q:^core.Queue($T),request:T) where T==Seat_Request || T==Context_Request {
-    for &pending in q.items {
+    for pending,i in q.items {
         when T==Seat_Request {
             if pending.kind!=.Block_Add && pending.kind!=.Block_Remove {continue}
         }
         if pending.owner!=request.owner {continue}
-        pending=request
+        copy(q.items[i:],q.items[i+1:])
+        q.items[len(q.items)-1]=request
         q.changes+=1
         return
     }
