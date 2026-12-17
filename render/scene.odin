@@ -171,6 +171,10 @@ Translucent :: struct {
 	transmits:       bool, // a glass material of it may transmit diffusely (its own layers or its program's): glass_light lights its back
 	forward_layered: bool, // a forward blended material of it has layers
 	additive:        bool, // a forward blended material of it is Alpha_Mode.Additive (writes reactive)
+	// Every glass (forward) material of it shows only its front faces
+	// (fragment_blended): the raster leaves their back faces out (translucent_cull).
+	glass_front, forward_front: bool,
+	mirrored:        bool, // of the view drawing it: its transform mirrors its mesh, which turns the winding of its faces
 }
 
 // Where the light of the world changed since the GI last looked: spheres
@@ -1173,6 +1177,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
     defaults:=asset.MATERIAL_DEFAULTS
     a.glass = mesh.slot_count > 0
     a.translucent.glass_smooth = true
+    a.translucent.glass_front, a.translucent.forward_front = true, true
     a.translucent.slots = u8(max(mesh.slot_count, 1))
     blended_seen := false
     // A fade leaves out, by a pattern, what rays and the maps of the shadows meet of every row.
@@ -1201,6 +1206,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                 }
                 if values.transmission > 0 {
                     a.translucent.glass = true
+                    a.translucent.glass_front &&= values.thickness > 0
                     if a.translucent.medium == 0 && values.thickness > 0 {a.translucent.medium = row + 1}
                     a.translucent.layered ||= lit != {}
                     a.translucent.transmits ||= .Diffuse_Transmission in lit
@@ -1209,6 +1215,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
                     }
                 } else {
                     a.translucent.forward = true
+                    a.translucent.forward_front &&= values.two_sided == 0
                     a.translucent.forward_layered ||= lit != {}
                     a.translucent.additive ||= m == .Additive
                 }

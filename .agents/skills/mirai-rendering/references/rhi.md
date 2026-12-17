@@ -13,6 +13,9 @@ with zero virtual dispatch. `render` never sees native handles.
   `rhi/arena.odin`), respecting `maxMemoryAllocationCount`; `GPU` avoids BAR and spills to system
   RAM (`device_stats().host_memory`). New buffers read zero (Vulkan `GPU` zero-fills unless whole-
   uploaded); new textures are undefined.
+- **Cull:** `Graphics_Pipeline_Desc.cull` is what a bind sets; `cmd_set_cull` overrides it for the
+  draws after it until another pipeline is bound (Vulkan dynamic `CULL_MODE`, Metal encoder state),
+  so one pipeline serves one-sided and two-sided draws.
 
 ## Device
 

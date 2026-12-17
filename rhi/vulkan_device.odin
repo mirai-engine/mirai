@@ -79,6 +79,7 @@ Vk_Pipeline :: struct {
 	set_layout: vk.DescriptorSetLayout,
 	descriptor_pool: vk.DescriptorPool, // of copies of the texture table it outgrew
 	bind_point: vk.PipelineBindPoint,
+	cull:       vk.CullModeFlags, // of a graphics pipeline: what its bind sets (cmd_set_cull)
 	slots:      [MAX_BINDING_SLOTS]Slot_Info,
 	used_slots: [MAX_BINDING_SLOTS]u8, // the indices of the used slots, ascending
 	used_count: u8,

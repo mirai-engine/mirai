@@ -150,6 +150,7 @@ glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
 		offset := (box.min + box.max) * 0.5 - frame.camera_position.xyz
 		entry.distance = linalg.dot(offset, offset)
 		entry.box = box
+		entry.mirrored = rows_mirrored(inst.world)
 		s.translucent[count], s.translucent[i] = s.translucent[i], s.translucent[count]
 		count += 1
 	}
@@ -279,6 +280,30 @@ translucent_draws_record :: proc(p: ^Pass) -> bool {
 Translucent_Run :: struct {
 	pipeline: rhi.Pipeline,
 	program, first, count: u32,
+	cull: rhi.Cull_Mode,
+}
+
+// The commands of the pass a run records: pipeline, program, cull and draw.
+@(private = "file")
+RUN_COMMANDS :: 4
+
+// Whether a transform of rows (Gpu_Instance.world) mirrors what it places,
+// as instance_mirrored of scene.slang.
+@(private)
+rows_mirrored :: proc "contextless" (rows: [3]Vec4) -> bool {
+	return linalg.dot(rows[0].xyz, linalg.cross(rows[1].xyz, rows[2].xyz)) < 0
+}
+
+// The faces of an entry the raster of a stage of the blends leaves out:
+// the back faces where every material it shows there has no other
+// (fragment_blended), which the faces of an instance that mirrors its mesh
+// turn. glass: a stage of its glass, where the solid the camera may be in
+// (medium, Pass.glass_medium) keeps its back faces to leave by.
+@(private)
+translucent_cull :: proc "contextless" (entry: Translucent, glass: bool, medium: u32 = 0) -> rhi.Cull_Mode {
+	front := entry.glass_front && entry.instance + 1 != medium if glass else entry.forward_front
+	if !front {return .None}
+	return .Front if entry.mirrored else .Back
 }
 
 @(private = "file")
@@ -290,6 +315,7 @@ translucent_run_end :: proc(p: ^Pass, run: ^Translucent_Run, plain: rhi.Transien
 		drawn := [4]u32{run.program, 0, 0, 0}
 		rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
 	}
+	rhi.cmd_set_cull(cmd, run.cull)
 	rhi.cmd_draw_indexed_indirect(cmd, p.r.scene.translucent_draws, u64(run.first) * size_of(rhi.Draw_Indexed_Indirect), run.count)
 	run.count = 0
 }
@@ -308,31 +334,29 @@ translucent_pipeline :: proc(r: ^Renderer, stage: Translucent_Stage, program: u3
 	return program_spared(r, stage.base, stage.target if textures_feedback_turn(r, program) else stage.quiet, program)
 }
 
-// The draws of the blended programs of entry k with that stage.
+// The draws of the blended programs of entry k with that stage, leaving out
+// the faces cull names (translucent_cull).
 @(private = "file")
-translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: Translucent_Stage, k: int, plain: rhi.Transient) -> (flushed: int) {
+translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: Translucent_Stage, k: int, cull: rhi.Cull_Mode, plain: rhi.Transient) -> (flushed: int) {
 	entry := p.translucent[k]
 	if !entry.multi_program {
-		program := entry.program
-		pipeline := translucent_pipeline(p.r, stage, program)
-		if run.count > 0 && (run.pipeline != pipeline || run.program != program || run.first + run.count != u32(k)) {
-			translucent_run_end(p, run, plain)
-			flushed += 3
-		}
-		if run.count == 0 {run^ = {pipeline = pipeline, program = program, first = u32(k)}}
-		run.count += 1
-		return
+		return translucent_run_add(p, run, translucent_pipeline(p.r, stage, entry.program), entry.program, k, cull, plain)
 	}
 	programs, count := instance_blended_programs(&p.r.scene, entry.instance)
 	for program in programs[:count] {
-		pipeline := translucent_pipeline(p.r, stage, program)
-		if run.count > 0 && (run.pipeline != pipeline || run.program != program || run.first + run.count != u32(k)) {
-			translucent_run_end(p, run, plain)
-			flushed += 3
-		}
-		if run.count == 0 {run^ = {pipeline = pipeline, program = program, first = u32(k)}}
-		run.count += 1
+		flushed += translucent_run_add(p, run, translucent_pipeline(p.r, stage, program), program, k, cull, plain)
 	}
+	return
+}
+
+@(private = "file")
+translucent_run_add :: proc(p: ^Pass, run: ^Translucent_Run, pipeline: rhi.Pipeline, program: u32, k: int, cull: rhi.Cull_Mode, plain: rhi.Transient) -> (flushed: int) {
+	if run.count > 0 && (run.pipeline != pipeline || run.program != program || run.cull != cull || run.first + run.count != u32(k)) {
+		translucent_run_end(p, run, plain)
+		flushed = RUN_COMMANDS
+	}
+	if run.count == 0 {run^ = {pipeline = pipeline, program = program, first = u32(k), cull = cull}}
+	run.count += 1
 	return
 }
 
@@ -341,7 +365,7 @@ translucent_entry_draw :: proc(p: ^Pass, run: ^Translucent_Run, stage: Transluce
 glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipeline) {
 	r, cmd := p.r, p.cmd
 	s := &r.scene
-	#assert(3 * asset.MESH_MAX_SLOTS <= rhi.MAX_RENDER_PASS_COMMANDS)
+	#assert(RUN_COMMANDS * asset.MESH_MAX_SLOTS <= rhi.MAX_RENDER_PASS_COMMANDS)
 	plain := rhi.frame_alloc(r.device, 4 * size_of(u32))
 	if plain.ptr == nil {return}
 	(^[4]u32)(plain.ptr)^ = {}
@@ -351,8 +375,8 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 	run: Translucent_Run
 	for entry, k in p.translucent {
 		if !entry.glass {continue}
-		needed := 3 * (int(entry.slots) if entry.multi_program else 1)
-		if commands + needed + 3 > rhi.MAX_RENDER_PASS_COMMANDS {
+		needed := RUN_COMMANDS * (int(entry.slots) if entry.multi_program else 1)
+		if commands + needed + RUN_COMMANDS > rhi.MAX_RENDER_PASS_COMMANDS {
 			translucent_run_end(p, &run, plain)
 			rhi.cmd_end_render_pass(cmd)
 			for &color in pass.colors[:pass.color_count] {color.load = .Load}
@@ -360,7 +384,7 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 			rhi.cmd_begin_render_pass(cmd, pass)
 			commands = 0
 		}
-		commands += translucent_entry_draw(p, &run, {target, target, target}, k, plain)
+		commands += translucent_entry_draw(p, &run, {target, target, target}, k, translucent_cull(entry, true, p.glass_medium), plain)
 	}
 	translucent_run_end(p, &run, plain)
 	rhi.cmd_end_render_pass(cmd)
@@ -404,7 +428,7 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 	rhi.cmd_timestamp(cmd, "translucent")
 	if !translucent_draws_record(p) {return}
 	s := &r.scene
-	#assert((3 * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
+	#assert((RUN_COMMANDS * asset.MESH_MAX_SLOTS + 1) * 3 <= rhi.MAX_RENDER_PASS_COMMANDS)
 	plain := rhi.frame_alloc(r.device, 4 * size_of(u32))
 	if plain.ptr == nil {return}
 	(^[4]u32)(plain.ptr)^ = {}
@@ -476,8 +500,8 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 			if stage.base != nil && (i < 2 ? entry.glass : forward) {draws += 1}
 		}
 		if draws == 0 {continue}
-		needed := (3 * (int(entry.slots) if entry.multi_program else 1) + 1) * draws
-		if commands + needed + 3 > rhi.MAX_RENDER_PASS_COMMANDS {
+		needed := (RUN_COMMANDS * (int(entry.slots) if entry.multi_program else 1) + 1) * draws
+		if commands + needed + RUN_COMMANDS > rhi.MAX_RENDER_PASS_COMMANDS {
 			translucent_run_end(p, &run, plain)
 			rhi.cmd_end_render_pass(cmd)
 			rhi.cmd_begin_render_pass(cmd, &pass)
@@ -488,13 +512,13 @@ translucent_forward :: proc(p: ^Pass, near_layer, far_layer: rhi.Texture, overfl
 			if filter := u32(1 if i < 2 else 0); filter != params.overflow {
 				if run.count > 0 {
 					translucent_run_end(p, &run, plain)
-					commands += 3
+					commands += RUN_COMMANDS
 				}
 				params.overflow = filter
 				rhi.cmd_bind_transient(cmd, SLOT_PARAMS, params_overflow if filter != 0 else params_forward)
 				commands += 1
 			}
-			commands += translucent_entry_draw(p, &run, stage, k, plain)
+			commands += translucent_entry_draw(p, &run, stage, k, translucent_cull(entry, i < 2), plain)
 		}
 	}
 	translucent_run_end(p, &run, plain)
