@@ -40,6 +40,8 @@ Command_List :: struct {
 	pass_height:      u32,
 	pipeline:         Pipeline,
 	pipeline_applied: bool, // pipeline state set on the current encoder
+	cull:             MTL.CullMode, // of cmd_set_cull, in place of the pipeline's while cull_set
+	cull_set:         bool,
 	slots:            [MAX_BINDING_SLOTS]Slot_Binding,
 	dirty:            Mtl_Slots, // slots to apply to the current encoder
 	table:            Shader_Stages, // stages of the current encoder that have the texture table
@@ -67,6 +69,7 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.in_render_pass = false
 	c.pipeline = 0
 	c.pipeline_applied = false
+	c.cull_set = false
 	c.slots = {}
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
@@ -318,6 +321,18 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 	c.in_render_pass = false
 }
 
+// The faces the draws after it leave out, until another pipeline is bound,
+// which sets its own (Graphics_Pipeline_Desc.cull).
+cmd_set_cull :: proc(c: ^Command_List, mode: Cull_Mode) {
+	switch mode {
+	case .None:  c.cull = .None
+	case .Back:  c.cull = .Back
+	case .Front: c.cull = .Front
+	}
+	c.cull_set = true
+	if c.render != nil && c.pipeline_applied {MTL.RenderCommandEncoder_setCullMode(c.render, c.cull)}
+}
+
 // Metal clip space is already Y-up with depth in [0,1]; the viewport maps
 // directly (NDC y = +1 lands on row y).
 cmd_set_viewport :: proc(c: ^Command_List, x, y, width, height: f32) {
@@ -347,6 +362,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	mtl_count(c, .Pipeline_Bind)
 	c.pipeline = pipeline
 	c.pipeline_applied = false
+	c.cull_set = false
 	// Stage masks differ between pipelines; re-apply every slot.
 	c.dirty = ~Mtl_Slots{}
 }
@@ -456,7 +472,7 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 		if !c.pipeline_applied {
 			MTL.RenderCommandEncoder_setRenderPipelineState(c.render, p.render)
 			MTL.RenderCommandEncoder_setDepthStencilState(c.render, p.depth_state)
-			MTL.RenderCommandEncoder_setCullMode(c.render, p.cull)
+			MTL.RenderCommandEncoder_setCullMode(c.render, c.cull if c.cull_set else p.cull)
 			c.pipeline_applied = true
 		}
 	}

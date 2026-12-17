@@ -313,6 +313,75 @@ rhi_raster_uses_y_up_clip_space :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// The cull of the draws after cmd_set_cull is the one it names, whatever the
+// pipeline's, until another pipeline is bound, which brings its own back.
+@(test)
+rhi_cull_set_between_draws_leaves_out_the_faces_it_names :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	SIZE :: 64
+	target := rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}, name = "target"})
+	desc := rhi.Graphics_Pipeline_Desc{
+		vertex = rhi.test_shader("triangle.vert"), fragment = rhi.test_shader("triangle.frag"),
+		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "triangle of no cull",
+	}
+	both := rhi.pipeline_create_graphics(d, desc)
+	desc.cull, desc.name = .Back, "triangle of back cull"
+	back := rhi.pipeline_create_graphics(d, desc)
+	testing.expect(t, both != 0 && back != 0 && target != 0, rhi.device_error(d))
+	Vertex :: struct {position, color: [4]f32}
+	// A triangle in each quarter of the target, counter-clockwise (facing the
+	// view) or clockwise, in the order of the draws below.
+	Quarter :: struct {center: [2]f32, facing: bool}
+	quarters := [5]Quarter{{{-0.5, 0.5}, false}, {{0.5, 0.5}, false}, {{-0.5, -0.5}, true}, {{0.5, -0.5}, true}, {{0.5, -0.5}, false}}
+	vertices: [15]Vertex
+	for q, i in quarters {
+		corners := [3][2]f32{{-0.3, -0.3}, {0.3, -0.3}, {0, 0.3}}
+		if !q.facing {corners[1], corners[2] = corners[2], corners[1]}
+		color := [4]f32{0, 1, 0, 1} if i == 4 else {1, 0, 0, 1}
+		for c, k in corners {vertices[i * 3 + k] = {{q.center.x + c.x, q.center.y + c.y, 0.5, 1}, color}}
+	}
+	buffer := rhi.buffer_create(d, {size = size_of(vertices), usage = {.Storage}, memory = .GPU, name = "vertices"})
+	rhi.buffer_upload_slice(d, buffer, 0, vertices[:])
+	indices: [15]u32
+	for &index, i in indices {index = u32(i)}
+	index_buffer := rhi.buffer_create(d, {size = size_of(indices), usage = {.Index}, memory = .GPU, name = "indices"})
+	rhi.buffer_upload_slice(d, index_buffer, 0, indices[:])
+	cmd, ok := rhi.frame_begin(d)
+	testing.expect(t, ok)
+	if !ok {return}
+	pass := rhi.Render_Pass_Desc{color_count = 1, name = "cull"}
+	pass.colors[0] = {texture = target, load = .Clear, store = .Store, clear = {0, 0, 0, 1}}
+	rhi.cmd_begin_render_pass(cmd, &pass)
+	rhi.cmd_bind_pipeline(cmd, both)
+	rhi.cmd_bind_buffer(cmd, 0, buffer)
+	rhi.cmd_bind_index_buffer(cmd, index_buffer)
+	rhi.cmd_set_cull(cmd, .Back)
+	rhi.cmd_draw_indexed(cmd, 3, 1, 0)  // top left, turned away: left out
+	rhi.cmd_set_cull(cmd, .Front)
+	rhi.cmd_draw_indexed(cmd, 3, 1, 3)  // top right, turned away: drawn
+	rhi.cmd_draw_indexed(cmd, 3, 1, 6)  // bottom left, facing: left out
+	rhi.cmd_bind_pipeline(cmd, back)
+	rhi.cmd_bind_buffer(cmd, 0, buffer)
+	rhi.cmd_draw_indexed(cmd, 3, 1, 9)  // bottom right, facing: drawn by the cull of the pipeline
+	rhi.cmd_draw_indexed(cmd, 3, 1, 12) // green over it, turned away: left out, so it stays red
+	rhi.cmd_end_render_pass(cmd)
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	rhi.device_wait_idle(d)
+	pixels: [SIZE * SIZE * 4]u8
+	testing.expect(t, rhi.texture_read(d, target, pixels[:]), rhi.device_error(d))
+	red :: proc(pixels: []u8, x, y: int) -> bool {i := (y * SIZE + x) * 4; return pixels[i] > 200 && pixels[i + 1] < 50}
+	drawn := [4]bool{red(pixels[:], 16, 16), red(pixels[:], 48, 16), red(pixels[:], 16, 48), red(pixels[:], 48, 48)}
+	testing.expectf(t, drawn == {false, true, false, true}, "drawn in the top left, top right, bottom left and bottom right: %v", drawn)
+	rhi.buffer_destroy(d, buffer)
+	rhi.buffer_destroy(d, index_buffer)
+	rhi.texture_destroy(d, target)
+	rhi.pipeline_destroy(d, both)
+	rhi.pipeline_destroy(d, back)
+	expect_clean(t, d)
+}
+
 // A pass draws into one mip of a texture while it samples another, and into
 // one layer of an array while the others keep what they had.
 @(test)

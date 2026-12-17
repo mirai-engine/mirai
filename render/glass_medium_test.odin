@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:testing"
+import "mirai:rhi"
 import mm "mirai:std/math"
 
 // The surface an extension gives over an eye (frame_solid_top) holds the camera of a pass at that eye in the
@@ -80,4 +81,75 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 		instance, _, _ := medium_at(r, c.at)
 		testing.expect_value(t, instance, c.medium)
 	}
+}
+
+// The raster of the blends leaves out in hardware the back faces fragment_blended
+// would discard: of an instance whose every glass (forward) material shows only
+// its front, turned for one that mirrors its mesh. A thin sheet, a two-sided
+// blend, a slot of either beside one-sided ones and the solid the camera may be
+// in keep both faces.
+@(test)
+glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: proc(t: ^testing.T) {
+	solid := DEFAULT_MATERIAL
+	solid.alpha_mode, solid.transmission, solid.thickness = .Blend, 1, 0.5
+	sheet := solid
+	sheet.thickness = 0
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode = .Blend
+	sided_blend := blend
+	sided_blend.two_sided = true
+	Case :: struct {
+		name:                       string,
+		a, b:                       Material_Desc,
+		glass_front, forward_front: bool,
+	}
+	cases := []Case{
+		{"solid glass", solid, solid, true, true},
+		{"thin sheet", sheet, sheet, false, true},
+		{"solid beside a sheet", solid, sheet, false, true},
+		{"one-sided blend", blend, blend, true, true},
+		{"two-sided blend", sided_blend, sided_blend, true, false},
+		{"one-sided beside a two-sided blend", blend, sided_blend, true, false},
+		{"solid glass beside a one-sided blend", solid, blend, true, true},
+	}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		materials_set(r, {c.a, c.b})
+		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
+		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE).translucent
+		testing.expectf(t, a.glass_front == c.glass_front && a.forward_front == c.forward_front,
+			"%s: glass front %v forward front %v", c.name, a.glass_front, a.forward_front)
+	}
+	Cull_Case :: struct {
+		entry:  Translucent,
+		glass:  bool,
+		medium: u32,
+		cull:   rhi.Cull_Mode,
+	}
+	cull_cases := []Cull_Case{
+		{{instance = 4, glass_front = true}, true, 0, .Back},
+		{{instance = 4, glass_front = true, mirrored = true}, true, 0, .Front},
+		{{instance = 4, glass_front = true}, true, 5, .None},
+		{{instance = 4, glass_front = true, mirrored = true}, true, 5, .None},
+		{{instance = 4, glass_front = true}, true, 3, .Back},
+		{{instance = 4}, true, 0, .None},
+		{{instance = 4, forward_front = true}, false, 0, .Back},
+		{{instance = 4, forward_front = true, mirrored = true}, false, 5, .Front},
+		{{instance = 4, glass_front = true}, false, 0, .None},
+	}
+	for c, i in cull_cases {
+		cull := translucent_cull(c.entry, c.glass, c.medium)
+		testing.expectf(t, cull == c.cull, "case %d: %v, glass %v, medium %d: cull %v, wanted %v", i, c.entry, c.glass, c.medium, cull, c.cull)
+	}
+	mirror := [3]Vec4{{-2, 0, 0, 1}, {0, 1, 0, 0}, {0, 0, 3, 0}}
+	turned := [3]Vec4{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}
+	testing.expect(t, rows_mirrored(mirror) && !rows_mirrored(turned), "a scale of -1 mirrors, a turn does not")
 }

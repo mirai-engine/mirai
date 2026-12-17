@@ -25,7 +25,7 @@ Slot_Binding :: struct {
 }
 
 @(private)
-Pass_Command_Kind :: enum u8 {Pipeline, Slot, Index, Viewport, Scissor, Draw, Draw_Indexed, Draw_Indirect, Draw_Indexed_Indirect, Push_Label, Pop_Label, Timestamp}
+Pass_Command_Kind :: enum u8 {Pipeline, Slot, Index, Viewport, Scissor, Cull, Draw, Draw_Indexed, Draw_Indirect, Draw_Indexed_Indirect, Push_Label, Pop_Label, Timestamp}
 
 @(private)
 Pass_Command :: struct {
@@ -36,6 +36,7 @@ Pass_Command :: struct {
 		pipeline: Pipeline,
 		draw:     struct {buffer: Buffer, offset: u64, values: [4]u32},
 		rect:     [4]f32,
+		cull:     Cull_Mode,
 		name:     string,
 	},
 }
@@ -446,6 +447,8 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		case .Scissor:
 			r := transmute([4]u32)command.rect
 			vk_scissor(c, i32(r.x), i32(r.y), r.z, r.w)
+		case .Cull:
+			vk_cull(c, command.cull)
 		case .Draw:
 			v := command.draw.values
 			if vk_flush_bindings(c, .GRAPHICS) {vk_count(c, .Draw); d.dvk.CmdDraw(c.cmd, v.x, v.y, v.z, v.w)}
@@ -564,6 +567,27 @@ vk_scissor :: proc(c: ^Command_List, x, y: i32, width, height: u32) {
 	c.device.dvk.CmdSetScissor(c.cmd, 0, 1, &scissor)
 }
 
+// The faces the draws after it leave out, until another pipeline is bound,
+// which sets its own (Graphics_Pipeline_Desc.cull).
+cmd_set_cull :: proc(c: ^Command_List, mode: Cull_Mode) {
+	if c.in_render_pass {vk_pass_record(c, {kind = .Cull, cull = mode})} else {vk_cull(c, mode)}
+}
+
+@(private)
+vk_cull :: proc(c: ^Command_List, mode: Cull_Mode) {
+	c.device.dvk.CmdSetCullMode(c.cmd, vk_cull_flags(mode))
+}
+
+@(private)
+vk_cull_flags :: proc(mode: Cull_Mode) -> vk.CullModeFlags {
+	switch mode {
+	case .None:
+	case .Back:  return {.BACK}
+	case .Front: return {.FRONT}
+	}
+	return {}
+}
+
 // ---------------------------------------------------------------- bindings
 
 cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
@@ -583,6 +607,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 @(private)
 vk_pipeline_bind :: proc(c: ^Command_List, p: ^Vk_Pipeline) {
 	c.device.dvk.CmdBindPipeline(c.cmd, p.bind_point, p.handle)
+	if p.bind_point == .GRAPHICS {c.device.dvk.CmdSetCullMode(c.cmd, p.cull)}
 	if p.uses_table {c.device.dvk.CmdBindDescriptorSets(c.cmd, p.bind_point, p.layout, 1, 1, &c.device.table_sets[table_copy(c.immediate, c.device.slot)], 0, nil)}
 }
 

@@ -437,6 +437,7 @@ batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]
 			if !mm.frustum_overlaps_aabb(frustum, {low, high}) {continue}
 			between := (low + high) * 0.5 - eye
 			entry.instance, entry.distance, entry.box = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between), {low, high}
+			entry.mirrored = rows_mirrored(batch_rows(&record.desc, batch_instance_at(s, record, k)))
 			if _, error := append(visible, entry); error != nil {return}
 		}
 	}
