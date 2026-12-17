@@ -49,7 +49,6 @@ static_log_restart :: proc "contextless" (w:^World) {
     log:=&w.static_log
     log.head+=1
     log.floor=log.head
-    w.step.pair_set.dirty=true
 }
 
 // Reads into `out`, oldest first, the world boxes where static collision changed from cursor `since` on, and

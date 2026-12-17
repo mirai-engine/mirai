@@ -1,34 +1,48 @@
 package mirai_physics
 
 import "core:testing"
+import "core:mem"
 import cmath "core:math"
 
 // More new pairs than the pair buffer holds: which ones become contacts must not depend on the workers.
 @(test)
 overflowing_pairs_do_not_depend_on_the_workers :: proc(t:^testing.T) {
     pool:Test_Pool
-    test_pool_init(&pool,4)
+    test_pool_init(&pool,8)
     defer test_pool_destroy(&pool)
     a,b:World
-    testing.expect(t,test_world_threaded(&a,nil,256,2048,8))
-    testing.expect(t,test_world_threaded(&b,&pool,256,2048,8))
+    testing.expect(t,test_world_threaded(&a,nil,256,1024,8))
+    testing.expect(t,test_world_threaded(&b,&pool,256,1024,8))
     defer world_destroy(&a)
     defer world_destroy(&b)
     for w in ([2]^World{&a,&b}) {
         test_ground(w)
-        // A clump of 50 spheres that all overlap, in the first shapes, then loose ones far apart.
+        // The clump alone has 1,225 pairs, plus loose spheres far apart.
         for i in 0..<50 {test_body(w,Sphere{0.5},{f32(i%4)*0.3,0.5+f32(i/16)*0.3,f32(i/4%4)*0.3})}
         for i in 0..<150 {test_body(w,Sphere{0.2},{f32(i%15)*2-14,0.5,f32(i/15)*2+4})}
     }
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,b.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
     for step in 0..<20 {
         world_step(&a,1.0/60)
-        world_step(&b,1.0/60)
-        if step==0 {testing.expectf(t,world_stats(&a).contacts>1000,"the clump made %v contacts",world_stats(&a).contacts)}
-        if world_hash(&a)!=world_hash(&b) {
-            testing.expectf(t,false,"the pairs found by four workers differ at step %v",step)
-            return
+        {
+            backing:=b.allocator
+            b.allocator=mem.tracking_allocator(&tracker)
+            context.allocator=b.allocator
+            world_step(&b,1.0/60)
+            b.allocator=backing
         }
+        if step==0 {
+            testing.expect(t,a.step.pair_replay && b.step.pair_replay)
+            testing.expect_value(t,world_stats(&a).contacts,1024)
+            for key,i in b.step.pairs {
+                if i>0 && !testing.expect(t,key>b.step.pairs[i-1]) {return}
+            }
+        }
+        if !test_same(t,&a,&b,"the pairs found by eight workers differ at step %v",step) {return}
     }
+    testing.expect_value(t,tracker.total_allocation_count,0)
 }
 
 // A steel ball bearing of 1 mm: its inertia is about 1.3e-11 kg m2, and the determinant of the tensor 2e-33.
