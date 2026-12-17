@@ -503,7 +503,7 @@ sends_run :: proc(h:^Host) {
     if count==0 {return}
     repl_send_begin(h,b.sending[:count])
     defer repl_send_end(&b.repl)
-    if h.desc.jobs.system==nil || count<=SEND_PARALLEL {
+    if !b.repl.parallel_bases {
         s:=&b.sends[0]
         for index in b.sending[:count] {
             p:=&b.peers[index]
@@ -841,7 +841,10 @@ back_update :: proc(h:^Host,now:f64) {
     for &peer in b.peers {
         if peer.state==.Free {continue}
         peer_service(h,&peer)
-        if peer.state==.Connected {connections+=1}
+        if peer.state==.Connected {
+            connections+=1
+            if peer.repl.events.used>0 && !b.send_pending && peer.repl.events_ready {events_flush(h,&peer)}
+        }
     }
     if b.send_pending {repl_tick(h)}
     scoped:=time.tick_now()
@@ -865,7 +868,7 @@ back_update :: proc(h:^Host,now:f64) {
             h.shared_applied[i][k]=c.applied
         }
         system:=&peer.channels[CHANNEL_SYSTEM]
-        h.shared_system_free[i]=u32(len(system.queue.data)-system.queue.used)
+        h.shared_system_free[i]=u32(max(0,len(system.queue.data)-system.queue.used-peer.repl.events.used))
         peer.stats.address=peer.address
         h.shared_connection_stats[i]=peer.stats
         h.shared_connection_handles[i]=peer.state==.Connected?peer_handle(h,&peer):0

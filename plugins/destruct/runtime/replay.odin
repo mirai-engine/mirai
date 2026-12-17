@@ -182,7 +182,7 @@ state_apply :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,asked:State_Repl
     capacity:physics.Break_Capacities
     if !physics.breakable_state_apply(c.state,st.handle,asked.data,&capacity) {
         // shortfall_report names the settings. The existing bodies and proxies are intact.
-        if capacity!={} {return false,true}
+        if capacity!={} {return false,c.authority!=.Client}
         core.report(c.problems,e,"destruct.replay_state","a state of this Destructible recorded on another end did not apply, so it is made whole again; if it repeats, the two ends fracture different meshes: give both the same assets")
         remake(c,e,st)
         return false,true

@@ -853,8 +853,8 @@ handshake_deny :: proc(h:^Host,to:Address,salt:u64,reason:Disconnect_Reason) {
 // What both ends must agree on besides the version: the layout of the
 // datagrams, channels and replication protocol.
 @(private)
-host_protocol_hash :: proc(h:^Host,version:u64=TRANSPORT_VERSION) -> u64 {
-    hash:=base.hash_combine(h.desc.protocol!=nil?h.desc.protocol.hash:0,version)
+host_protocol_hash :: proc(h:^Host) -> u64 {
+    hash:=base.hash_combine(h.desc.protocol!=nil?h.desc.protocol.hash:0,TRANSPORT_VERSION)
     for c in h.channels[:USER_CHANNELS] {
         hash=base.hash_combine(base.hash_combine(hash,u64(c.kind)<<32|u64(c.max_message_bytes)),u64(c.kind==.Reliable?c.queue_bytes:0))
     }

@@ -85,9 +85,11 @@ conserve volume within `tolerance * cap_area`.
 
 `mesh_fracture` clips each cell into connected pieces ordered by stable `(site, chunk)` identity
 (fewer sites from `sites_generate` are a prefix of more). `Fracture.connections` lists touching
-pairs and shared area (upper bound on concave chunks). Cost scales with `sites * triangles` (full
-mesh per cell to keep cuts closed). Replicate deterministically by sending entity + plane or
-`Site_Desc` + seed.
+pairs and shared area (upper bound on concave chunks). Each site clips the full mesh. Cells
+outside the 1% hull volume tolerance split along reflex face planes up to six levels deep.
+Cut faces keep their bond identity through further cuts. If the cut cannot close or the depth
+limit is reached, the original cell remains subject to convexity checks by the caller.
+Replicate deterministically by sending entity + plane or `Site_Desc` + seed.
 
 ## Primitives and triangulation
 

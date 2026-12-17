@@ -36,8 +36,8 @@ the breakable's retained body:
   in a background job keyed by mesh/shape/params/scale/slot (`waiting` while pending).
 - Each piece must be a closed convex solid. The builder returns `Invalid` for unsupported
   concavity and `fracture_check` rejects it. Voronoi and authored sources use the same
-  [volume check](destruction.md#construction) before creation. For `Invalid_Mesh`, split an L
-  or hollow shell into convex solids and connect them with bonds.
+  [volume check](destruction.md#construction) before creation. Voronoi splits concave cells
+  along reflex faces and bonds the results. For `Invalid_Mesh`, author closed convex pieces.
 - `destruct_step` (`fixed`, after `physics_step`) creates breakables/proxies/group entities,
   records body poses for interpolation, and emits `Destruct_Events.grouped`. Capacities come from
   `Physics_Settings` (`breakables`, `pieces`, `bonds`, `events`); failures report `destruct.*`
@@ -74,10 +74,8 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   slots and shadows of the destructible. The `Material_Values` of the destructible tint and fade
   every piece, those of a group entity its own pieces; debris fades out over the last
   `DEBRIS_FADE_SECONDS` of its lifetime. Picking names the group entity, or the destructible.
-- A cut slices the bounded physical hull once and caches both halves (`Visual.halves`). Each
-  later cut starts from its bounded half. The cache chooses source corners by face orientation
-  at seams, keeping the interior material on caps. Fine surface detail can be lost at the
-  32-vertex hull limit.
+- A cut slices the full visual mesh once and caches both halves (`Visual.halves`). Later cuts
+  use these halves with their original surface detail and the interior material on caps.
 - Queries (`pieces`, `groups`) receive `destruct.Destruct_View`, a
   [parameter group](../../mirai-core/references/generator.md#parameter-groups) with the physics
   state, the tables of states and groups and the cache; they return the total and write up to the
@@ -103,8 +101,8 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   `destruct_step` even when no event arrived. On change, queue the full BRK v2 state including
   bond strain before advancing the reader's counter. This is a signal for the bridge. It does
   not send a base by itself.
-- A replay that runs out of pool capacity reports `destruct.capacity` and a failed replay.
-  Existing bodies, group entities and proxies remain in place.
+- A replay that runs out of pool capacity reports `destruct.capacity`. A client retries the
+  state on the next tick. Existing bodies, group entities and proxies remain in place.
 
 ## Network
 
@@ -117,7 +115,8 @@ rollback.
 
 - The server decides damage and removal. The root needs a stable `core.Id` and both ends the same
   fracture source. For a replicated transient prefab, the server assigns the root an ID before
-  the first publish. The client gets it from the creation pose.
+  the first publish, including a final pass before `net_tick_tail` for late spawns. The client
+  applies the ID on creation and on later pose updates.
 - Fractures are an
   [operation journal](../../mirai-networking/references/multiplayer.md#operation-journal) keyed by
   the root's `Id`: each event of `Destruct_Events.applied` is an operation in the local frame of its

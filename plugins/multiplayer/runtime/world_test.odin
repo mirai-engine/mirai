@@ -455,7 +455,7 @@ a_message_about_an_entity_is_read_after_the_state_of_its_tick :: proc(t:^testing
     for _ in 0..<120 {pair_frame(p)}
     if !testing.expect(t,p.sessions[1].client.answered) {return}
     said:=len(p.info.messages)-1
-    sent,read:=0,0
+    sent,read,local:=0,0,0
     for frame in 0..<400 {
         // Every fourth frame the level rises with a message; between them, a message with the level it has.
         if frame<200 && frame%2==0 {
@@ -465,6 +465,11 @@ a_message_about_an_entity_is_read_after_the_state_of_its_tick :: proc(t:^testing
         }
         pair_frame(p)
         messages_fill(&p.sessions[1],&client.messages)
+        messages_fill(&p.sessions[0],&server.messages)
+        for item in core.inbox(&server.messages,said,Net_Test_Said).items {
+            testing.expect(t,item.about==thing && item.sender==0)
+            local+=1
+        }
         for item in core.inbox(&client.messages,said,Net_Test_Said).items {
             shown,_:=core.get(&client.values,item.about)
             testing.expectf(t,shown.force>=item.value.level,"the message of level %v is read when the replica shows %v",item.value.level,shown.force)
@@ -472,6 +477,7 @@ a_message_about_an_entity_is_read_after_the_state_of_its_tick :: proc(t:^testing
         }
     }
     testing.expect_value(t,read,sent)
+    testing.expect_value(t,local,sent)
     testing.expect_value(t,p.problems[1].count,0)
 }
 
@@ -995,13 +1001,15 @@ local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testin
         testing.expect(t,!send(&w.outbox,Net_Test_Said{1}))
         for e in ([4]core.Entity{seat,prop,other,body}) {send(&w.outbox,Net_Test_Said{2},about=e)}
         send(&w.outbox,Net_Test_Late{3})
+        send(&w.outbox,Net_Test_Late{4},about=body,to=LOCAL_HOST)
+        send(&w.outbox,Net_Test_Late{5},to=3)
         net_tick_tail(ref,&s,&w.outbox,&w.made,&problems)
         testing.expect(t,len(w.outbox.bytes)==0 && len(w.outbox.queue.items)==0)
         testing.expect(t,core.problem_find(&problems,prop,"net.event_owner")!=nil)
         testing.expect(t,core.problem_find(&problems,other,"net.event_owner")!=nil)
         w.time.resimulating=true
         net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
-        testing.expect(t,!send(&w.outbox,u32(8)) && len(w.messages.blocks)==0)
+        testing.expect(t,!send(&w.outbox,Net_Test_Late{8}) && len(w.messages.blocks)==0)
         w.time.resimulating=false
         w.time.tick+=1
         net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
@@ -1009,7 +1017,9 @@ local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testin
         owns:=core.inbox(&w.messages,1,Net_Test_Said).items
         testing.expect(t,len(req)==1 && req[0].sender==0 && req[0].value.force==7)
         testing.expect(t,len(owns)==2 && owns[0].about==seat && owns[1].about==body)
-        testing.expect(t,len(core.inbox(&w.messages,2,Net_Test_Late).items)==0)
+        notices:=core.inbox(&w.messages,2,Net_Test_Late).items
+        testing.expect(t,len(notices)==2 && notices[0].sender==0 && notices[0].value.level==3 &&
+                       notices[1].about==body && notices[1].value.level==4)
         w.time.tick+=1
         net_tick_head(ref,&app,&s,&w.remote,nil,&w.messages,&problems)
         testing.expect(t,len(w.messages.blocks)==0)
@@ -1103,4 +1113,26 @@ an_observer_sees_a_pilot_and_walking_passenger_in_their_sampled_frame :: proc(t:
     }
     testing.expect(t,wire.clock_state(&s.host).rtt>=0.15)
     for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+}
+
+@(test)
+a_static_replica_receives_an_id_assigned_after_creation :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair);defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A,game=true) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=core.create(&server.entities)
+    core.add(&server.transforms,e,core.TRANSFORM_IDENTITY)
+    core.add(&server.objects,e,net_test_replicate(audience=.Always))
+    core.settle(&p.info,server,nil)
+    for _ in 0..<60 {pair_frame(p)}
+    object:=wire.object_of_user(&p.sessions[0].host,u64(e))
+    r:=replica_of(&p.sessions[1],object)
+    if !testing.expect(t,r!=nil && r.pose.id==0) {return}
+    replica:=r.entity
+    core.add(&server.identities,e,core.Id{771})
+    core.settle(&p.info,server,nil)
+    for _ in 0..<20 {pair_frame(p)}
+    testing.expect(t,r.entity==replica && core.entity_of(&client.entities,771)==replica)
 }

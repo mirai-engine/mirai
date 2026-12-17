@@ -52,7 +52,7 @@ events_reach_the_replicas_of_an_object_once_and_in_order :: proc(t:^testing.T) {
     shooter,_:=object_create(s.server,{type=s.tp.prop,user=900,sources={0=&transform}})
     actor,_:=object_create(s.server,{type=s.tp.prop,user=901,sources={0=&transform},owner=s.on_server[0]})
     hidden,_:=object_create(s.server,{type=s.tp.prop,user=902,sources={0=&transform},filter=.Owner,owner=s.on_server[0]})
-    // Sent in the tick the objects are created: they wait on the client for the replicas.
+    // Sent in the tick the objects are created: they wait for the creation acknowledgements.
     hit:=Test_Hit{damage=1,from=base.Entity(900),point={1,2,3}}
     testing.expect_value(t,event_send(s.server,s.tp.hit,actor,&hit),Error.None)
     hit.damage=2
@@ -425,4 +425,24 @@ stale_held_entries_leave_the_next_upload_aligned_and_the_connection_alive :: pro
             if command.kind==.Object_Updated {testing.expect_value(t,command.object,other)}
         }
     }
+}
+
+@(test)
+reliable_events_wait_for_creation_even_after_five_seconds :: proc(t:^testing.T) {
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=16})
+    defer scene_destroy(s)
+    log:=new(Event_Log);defer free(log)
+    log.s=s
+    root,_:=object_create(s.server,{type=s.tp.prop})
+    child,_:=object_create(s.server,{type=s.tp.prop,parent=root})
+    hit:=Test_Hit{damage=42}
+    event_send(s.server,s.tp.hit,child,&hit)
+    tick:=u32(0)
+    sim_endpoint_conditions(&s.w.sim,1,{loss=1})
+    for _ in 0..<350 {scene_tick(s,&tick,event_visit,log)}
+    testing.expect(t,s.server.back.peers[0].repl.events.used>0)
+    sim_endpoint_conditions(&s.w.sim,1,{})
+    for _ in 0..<150 {scene_tick(s,&tick,event_visit,log)}
+    testing.expect(t,log.count[0]==1 && log.damage[0][0]==42 && log.object[0][0]==child)
 }

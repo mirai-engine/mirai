@@ -55,10 +55,9 @@ Health :: struct {
 Clients need the same prefab assets as the server. Use `core.place(placer,e,position,teleport=true)`
 on the server to snap replicas even if they miss the teleport tick.
 
-**[Walking on a submarine](world/vehicles.md).** Replicate hull and diver separately at the
-same rate. Give the seat the diver so only its owner needs to predict it. Keep the camera on
-that body. Replay hull motion and switch `core.Parent` with the swim mode. See the recipe for
-the airlock order and the limitation on remote interpolation.
+**[Walking on a submarine](world/vehicles.md).** Replicate hull and diver at the same rate.
+Give the seat the diver so only its owner predicts it. Keep the camera on that body.
+Replay hull motion and switch `core.Parent` with swim mode. The recipe covers airlock order.
 
 ## Decide on the server
 
@@ -68,7 +67,8 @@ game_damage :: proc(players:^core.Table(Player,.Read),actions:inp.Input_Of(Actio
 ```
 
 On both ends check `network.role` on `core.Ref(core.Network)` (`.Standalone`, `.Server`, `.Client`)
-or use `core.owned(remotes,e)` with `remotes:^core.Table(core.Remote,.Read)`.
+or use `core.owned(remotes,e)` with `remotes:^core.Table(core.Remote,.Read)`. In standalone
+play and on listen hosts, requests and server broadcasts reach the local inbox next tick.
 
 ## Pitfalls that fail silently
 

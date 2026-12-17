@@ -178,3 +178,22 @@ connections_well_past_eight_take_every_baseline_they_ask_for_within_the_default_
     words:=tp.protocol.types[tp.actor].words+1
     testing.expectf(t,stats.baseline_words_used<CLIENTS*OBJECTS*words/4,"%v words of baselines",stats.baseline_words_used)
 }
+
+@(test)
+a_single_baseline_follows_the_object_that_wins_the_budget :: proc(t:^testing.T) {
+    sizes:Test_Protocol
+    test_protocol_init(&sizes)
+    room:=sizes.protocol.types[sizes.prop].words+1
+    test_protocol_destroy(&sizes)
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=16,baseline_words=room,budget_bytes=1})
+    defer scene_destroy(s)
+    object_create(s.server,{type=s.tp.prop})
+    winner,_:=object_create(s.server,{type=s.tp.prop,priority=100})
+    tick:=u32(0)
+    scene_tick(s,&tick)
+    o:=base.handle_index(base.Handle(winner))
+    pr:=&s.server.back.peers[0].repl
+    testing.expect(t,pr.pending[o]!=0 && s.server.back.repl.baseline_failures==0)
+    testing.expect(t,test_baselines_counted(s.server))
+}

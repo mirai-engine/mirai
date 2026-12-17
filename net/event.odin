@@ -7,43 +7,38 @@ import "mirai:std/serial"
 
 // Events and the requests of delegated authority travel as messages on two
 // channels the library keeps for itself: a reliable one and an unreliable
-// one. An event names its object by handle, so it is independent of the
-// object stream: a reliable event that reaches a client before the replica
-// it is about waits for it, for a few seconds at most.
+// one. The server keeps reliable events for pending links until creation is acknowledged.
 
-@(private) EVENT_HOLD_SECONDS :: 5.0
 @(private) AUTHORITY_MESSAGE_BYTES :: 9 // the kind and the handle of the object
 
-@(private) Event_Fate :: enum u8 {Delivered,Missing,Bad}
-
 @(private)
-event_deliver :: proc(h:^Host,p:^Peer,channel:int,rd:^serial.Bit_Reader) -> Event_Fate {
+event_deliver :: proc(h:^Host,p:^Peer,channel:int,rd:^serial.Bit_Reader) -> bool {
     r:=&h.back.repl
     id:=int(serial.bit_read(rd,16))
     object:=serial.bit_read(rd,64)
     tick:=r.server?r.remote_tick:u32(serial.bit_read(rd,32))
-    if rd.error || id>=len(r.protocol.events) {return .Bad}
+    if rd.error || id>=len(r.protocol.events) {return false}
     type:=&r.protocol.events[id]
-    if (r.server && .From_Client not_in type.flags) || (.Reliable in type.flags)!=(channel==CHANNEL_SYSTEM) {return .Bad}
+    if (r.server && .From_Client not_in type.flags) || (.Reliable in type.flags)!=(channel==CHANNEL_SYSTEM) {return false}
     words:=r.words[:type.desc.words]
     mem.zero_slice(words)
-    if !state_read(rd,&type.desc,type.desc.all,words,nil) {return .Bad}
+    if !state_read(rd,&type.desc,type.desc.all,words,nil) {return false}
     handle:=peer_handle(h,p)
     if object!=0 {
         index:=int(base.handle_index(base.Handle(object)))
         if r.server {
             o,alive:=object_from(r,object)
-            if !alive || (.Owner_Only in type.flags && r.owner[o]!=handle) {return .Delivered}
+            if !alive || (.Owner_Only in type.flags && r.owner[o]!=handle) {return true}
         } else {
             serial.bit_read_align(rd)
             revision:=u32(serial.bit_read(rd,32))
-            if rd.error || index>=r.max {return .Bad}
-            if r.live[index]!=1 || u64(object_handle(r,index))!=object || p.repl.revision[index]!=revision {return .Missing}
+            if rd.error || index>=r.max {return false}
+            if r.live[index]!=1 || u64(object_handle(r,index))!=object || p.repl.revision[index]!=revision {return true}
         }
     }
     command:=command_push(h,{kind=.Event,event=Event_Id(id),object=Object(object),connection=handle,tick=tick},nil,type.desc.words)
     if command!=nil {copy(command.words,words)}
-    return .Delivered
+    return true
 }
 
 // A message of one of the library's channels. False when it cannot be parsed.
@@ -56,19 +51,7 @@ repl_message :: proc(h:^Host,p:^Peer,channel:int,data:[]u8) -> bool {
     handle:=peer_handle(h,p)
     switch kind {
     case u64(System_Message.Event):
-        switch event_deliver(h,p,channel,&rd) {
-        case .Delivered:
-        case .Bad:
-            return false
-        case .Missing:
-            if channel!=CHANNEL_SYSTEM {return true}
-            now:=h.back.now
-            for r.events.used+12+len(data)>len(r.events.data) && r.events.used>0 {event_pop(r,nil)}
-            if 12+len(data)<=len(r.events.data) {
-                ring_write(&r.events,mem.ptr_to_bytes(&now))
-                ring_write_message(&r.events,data)
-            }
-        }
+        return event_deliver(h,p,channel,&rd)
     case u64(System_Message.Authority_Request):
         o,alive:=object_from(r,serial.bit_read(&rd,64))
         if !r.server || channel!=CHANNEL_SYSTEM || rd.error {return false}
@@ -88,32 +71,31 @@ repl_message :: proc(h:^Host,p:^Peer,channel:int,data:[]u8) -> bool {
     return true
 }
 
-// Takes the oldest held event out of the ring, into out when given.
-@(private)
-event_pop :: proc(r:^Repl,out:[]u8) -> (time:f64,size:int) {
-    ring_read(&r.events,mem.ptr_to_bytes(&time))
-    size=ring_peek_size(&r.events)
-    ring_skip(&r.events,4)
-    if out!=nil && size<=len(out) {ring_read(&r.events,out[:size])} else {ring_skip(&r.events,size)}
-    return
-}
-
-// A replica arrived: deliver the events that waited for it and forget the ones that waited too long.
+// The encoded handle and revision identify exactly one lifetime of a replica.
 @(private)
 events_flush :: proc(h:^Host,p:^Peer) {
-    r:=&h.back.repl
-    left:=r.events.used
+    pr:=&p.repl
+    pr.events_ready=false
+    q:=&pr.events
     buffer:[RELIABLE_EVENT_MAX_BYTES+32]u8
-    for left>0 {
-        time,size:=event_pop(r,buffer[:])
-        left-=12+size
-        if size>len(buffer) || h.back.now-time>EVENT_HOLD_SECONDS {continue}
+    for left:=q.used;left>0; {
+        size:=ring_peek_size(q)
+        ring_skip(q,4)
+        data:=buffer[:size]
+        ring_read(q,data)
+        left-=4+size
         rd:serial.Bit_Reader
-        serial.bit_reader_init(&rd,buffer[:size])
-        serial.bit_read(&rd,3)
-        if event_deliver(h,p,CHANNEL_SYSTEM,&rd)==.Missing {
-            ring_write(&r.events,mem.ptr_to_bytes(&time))
-            ring_write_message(&r.events,buffer[:size])
+        serial.bit_reader_init(&rd,data)
+        serial.bit_read(&rd,3+16) // kind and event type
+        o,alive:=object_from(&h.back.repl,serial.bit_read(&rd,64))
+        if !alive || pr.revision[o]!=endian.unchecked_get_u32le(data[len(data)-4:]) {continue}
+        #partial switch pr.link[o] {
+        case .Pending_Create,.Staging,.Creating:
+            ring_write_message(q,data)
+        case .Created:
+            queue:=&p.channels[CHANNEL_SYSTEM].queue
+            if queue.used+4+size>len(queue.data) {p.stats.messages_dropped+=1;continue}
+            channel_queue(h,p,CHANNEL_SYSTEM,data)
         }
     }
 }
@@ -141,6 +123,10 @@ event_fanout :: proc(h:^Host,to,object:u64,sent:u8,data:[]u8) {
             if p.repl.link[o]==.None || p.repl.link[o]>=.Pending_Destroy {continue}
             endian.unchecked_put_u32le(data[len(data)-4:],p.repl.revision[o])
             p.repl.flags[o]|=LINK_TICK
+            if reliable && p.repl.link[o]!=.Created {
+                if !ring_write_message(&p.repl.events,data) {p.stats.messages_dropped+=1}
+                continue
+            }
             if p.repl.link[o]==.Created {bitset_set(p.repl.work,o)}
         }
         channel_queue(h,&p,reliable?CHANNEL_SYSTEM:CHANNEL_EVENTS,data)

@@ -130,6 +130,7 @@ Net_Session :: struct {
     opened:bool,
     interactive:bool,
     launched:bool,    // it opened what the player was launched with: it tells the player how it stands
+    dedicated:bool,
     until_empty:bool, // launched: a server that ends when the last of the connections it had leaves
     invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
@@ -916,7 +917,7 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
     if _,on:=host.launch_flag(launch,"--host-online");on {
         wanted.server,wanted.host_online=true,true
     }
-    if _,on:=host.launch_flag(launch,"--dedicated");on {wanted.server=true}
+    if _,on:=host.launch_flag(launch,"--dedicated");on {wanted.server,s.dedicated=true,true}
     if at,on:=host.launch_flag(launch,"--server");on {
         wanted.server=true
         if text,given:=host.launch_value(launch,at);given {

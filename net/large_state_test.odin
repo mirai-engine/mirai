@@ -208,3 +208,64 @@ an_uncommitted_large_snapshot_can_be_replaced_or_cancelled :: proc(t:^testing.T)
     }
     testing.expect_value(t,count,1)
 }
+
+@(test)
+ready_families_share_a_snapshot_and_overflow_waits_for_its_parent :: proc(t:^testing.T) {
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=256})
+    defer scene_destroy(s)
+    first,_:=object_create(s.server,{type=s.tp.prop})
+    object_create(s.server,{type=s.tp.prop,parent=first})
+    root,_:=object_create(s.server,{type=s.tp.prop})
+    children:[150]Object
+    for &child in children {child,_=object_create(s.server,{type=s.tp.prop,parent=root})}
+    tick:=u32(0)
+    scene_tick(s,&tick)
+    pr:=&s.server.back.peers[0].repl
+    testing.expect(t,pr.bundle.count==CREATE_MEMBERS && pr.link[2]==.Staging)
+    for _ in 0..<40 {scene_tick(s,&tick)}
+    for child in children {testing.expect(t,object_valid(s.clients[0],child))}
+    testing.expect(t,object_valid(s.clients[0],first) && object_valid(s.clients[0],root))
+}
+
+@(test)
+a_family_larger_than_the_reliable_byte_limit_commits_in_order :: proc(t:^testing.T) {
+    schema:serial.Schema
+    serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    proto:Protocol
+    protocol_init(&proto);defer protocol_destroy(&proto)
+    index,_:=serial.schema_add(&schema,Big)
+    type,_:=type_register(&proto,"Big",{{schema=&schema,type=index}})
+    protocol_seal(&proto)
+    w:Test_World;test_world_init(&w,2);defer test_world_destroy(&w)
+    server:=test_host(&w,{mode=.Server,protocol=&proto,replication={max_objects=32}})
+    client:=test_host(&w,{mode=.Client,protocol=&proto,replication={max_objects=32}})
+    on,_:=test_connect(&w,server,client)
+    if !testing.expect(t,on!=0) {return}
+    big:Big
+    for &v,i in big.a {v=u32((i+1)*2654435761)}
+    big.b,big.c,big.d,big.e,big.f,big.g,big.h,big.i,big.j=big.a,big.a,big.a,big.a,big.a,big.a,big.a,big.a,big.a
+    chain:[24]Object
+    parent:Object
+    for &object in chain {
+        object,_=object_create(server,{type=type,sources={0=&big},parent=parent})
+        parent=object
+    }
+    count:=0
+    for tick in u32(1)..=600 {
+        host_publish(server,tick)
+        host_publish(client,tick)
+        test_step(&w)
+        host_poll(server)
+        for &cmd in host_poll(client) {
+            testing.expect(t,cmd.kind!=.Disconnected)
+            if cmd.kind!=.Object_Created {continue}
+            testing.expect(t,count<len(chain) && chain[count]==cmd.object)
+            received:Big
+            testing.expect(t,object_read(client,&cmd,0,&received) && received==big)
+            count+=1
+        }
+        if count==len(chain) {break}
+    }
+    testing.expect(t,count==len(chain) && server.back.peers[0].repl.bundle.id>1)
+}

@@ -31,6 +31,7 @@ Server_Object :: struct {
     sections:[wire.OBJECT_GROUPS]core.Entity, // the references of the sections it is in: first the one it hangs from (NONE: the root), then each other whose box holds it
     placed:[2]u64,         // the stamp and the layout of its World_Transform when its sections were last looked at
     told:bool,             // the host has the groups of its sections
+    id:base.Entity_Id, // last published Pose.id
     member:base.Entity_Id, // its Id, while it is of the scene of the section it hangs from (scene.Section_Member); 0 otherwise
     parent:Object,         // the object of ancestor the host was told
     bindings:u64,
@@ -268,6 +269,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     if wire.object_retype(h,slot.object,type,sources)!=.None {return false}
     for fragment in 0..<count {wire.object_set_source(h,slot.object,fragment,nil)}
     slot.type,slot.off,slot.absent,slot.disabled,slot.moving=type,pose.off,pose.absent,disabled,true
+    slot.id=pose.id
     // What it publishes from now on is compared with what this creation carried.
     slot.stamps,slot.layouts,slot.bindings={},{},0
     s.stats.retyped+=1
@@ -680,7 +682,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
         riding:=carried!=nil && core.raw_row(core.raw(carried),e)>=0
         moved:=!riding && row_changed(core.raw(transforms),e,&slot.stamps[0],&slot.layouts[0])
         // Off, its pose goes once, as it turns off, and what changed meanwhile goes as it turns on.
-        send:=!riding && (disabled!=slot.disabled || !disabled && (moved || off!=slot.off || absent!=slot.absent || config.predict!=slot.predict))
+        send:=!riding && (core.id_of(ids,e)!=slot.id || disabled!=slot.disabled || !disabled && (moved || off!=slot.off || absent!=slot.absent || config.predict!=slot.predict))
         if send || moved {
             written:=true
             if send {
@@ -690,7 +692,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 }
                 pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
                 written=wire.object_write(h,object,0,&pose)==.None
-                if written {slot.off,slot.absent,slot.disabled,slot.predict=off,absent,disabled,config.predict}
+                if written {slot.id,slot.off,slot.absent,slot.disabled,slot.predict=pose.id,off,absent,disabled,config.predict}
                 if written {s.stats.fragments_published+=1}
             }
             position:=local.position
@@ -942,7 +944,7 @@ server_create :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,owners:Owners
     for fragment in 0..<count {wire.object_set_source(h,object,fragment,nil)}
     s.server.objects[object_index(object)]={
         object=object,entity=e,type=type,moving=true,owner=desc.owner,filter=filter_of(config.audience),priority=config.priority,radius=config.radius,ancestor=ancestor,parent=parent,position=position,
-        off=pose.off,absent=pose.absent,sections=sections,told=true,member=member_of(w,e,sections[0]),visibility=desc.visibility,predict=config.predict,
+        id=pose.id,off=pose.off,absent=pose.absent,sections=sections,told=true,member=member_of(w,e,sections[0]),visibility=desc.visibility,predict=config.predict,
     }
     placed:=&s.server.objects[object_index(object)].placed
     row_changed(core.raw(worlds),e,&placed[0],&placed[1])

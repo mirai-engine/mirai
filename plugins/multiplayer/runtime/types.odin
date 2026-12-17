@@ -28,6 +28,7 @@ import wire "mirai:net"
 Simulation :: wire.Simulation
 Role :: wire.Role
 Connection :: wire.Connection
+LOCAL_HOST :: Connection(max(u64)) // server message for this end alone
 Object :: wire.Object
 Disconnect_Reason :: wire.Disconnect_Reason
 Net_Error :: wire.Error
@@ -202,6 +203,7 @@ Outgoing :: struct {
     type:typeid,
     about:core.Entity,
     to:Connection,
+    local_done:bool, // a broadcast can wait for wire capacity across ticks
     at:u32, // of its value in Net_Outbox.bytes
 }
 

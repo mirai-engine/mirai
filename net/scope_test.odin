@@ -340,3 +340,23 @@ new_objects_enter_scope_between_grid_queries_without_aging_unrelated_objects :: 
     testing.expect(t,object_valid(s.clients[0],fresh) && object_valid(s.clients[0],low))
     testing.expect(t,!object_valid(s.clients[0],high) && pr.away[0]==0)
 }
+
+@(test)
+deep_families_follow_the_root_and_motion_only_ages_on_filter_ticks :: proc(t:^testing.T) {
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=32,filter_interval=20,hysteresis=2})
+    defer scene_destroy(s)
+    connection_set_view(s.server,s.on_server[0],{},1)
+    root,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial})
+    leaf:=root
+    for _ in 0..<14 {leaf,_=object_create(s.server,{type=s.tp.prop,parent=leaf})}
+    tick:=u32(19)
+    for _ in 0..<8 {scene_tick(s,&tick)}
+    for tick<45 {
+        object_set_position(s.server,root,{f32(tick),0,0})
+        scene_tick(s,&tick)
+    }
+    testing.expect(t,object_valid(s.clients[0],leaf) && s.server.back.peers[0].repl.away[0]==1)
+    for tick<65 {scene_tick(s,&tick)}
+    testing.expect(t,!object_valid(s.clients[0],leaf))
+}

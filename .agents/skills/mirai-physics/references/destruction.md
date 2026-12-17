@@ -46,10 +46,10 @@ in `breakable.odin`:
   groups and detaches the others as dynamic.
 - `breakable_piece_convex` checks each closed piece against its full convex hull. The absolute
   mesh volume must agree with the hull volume to within 1% of the latter. A piece with no volume
-  or a larger discrepancy rejects the source with `Invalid_Mesh`. Split hollow or concave solids
-  into convex pieces before use.
+  or a larger discrepancy rejects the source with `Invalid_Mesh`. Voronoi attempts to split
+  concavities first. Authored pieces must already be convex.
 - `breakable_piece_hull` builds the bounded collision hull with at most `PIECE_HULL_VERTICES`
-  (32) vertices in temporary storage. The visual cut uses the same builder.
+  (32) vertices in temporary storage.
 - `user_data` is the authoring identity of the breakable; each body has its own, modifiable.
 
 Topology:
@@ -127,9 +127,8 @@ Topology:
   - It needs two slots and two hulls per cut piece; if they are not enough, it does not cut.
   - A half without volume keeps the whole piece on the side of its center. Anchor boxes are
     evaluated on the new hulls.
-- Physics and the visual cache slice the bounded hull by the same plane and bound both resulting
-  halves again. The visual cache maps surface attributes onto the retained corners and uses the
-  interior material for cut faces.
+- Physics cuts the bounded hull. The visual cache uses the same plane on the full visual
+  mesh, preserving surface attributes and using the interior material for cut faces.
 - Halves inherit group and expiration date; the one retained in an already detached body keeps its
   remaining life, and those that detach to a new body take the policy of that group. A cut by itself
   does not remove live volume or expire the retained group.

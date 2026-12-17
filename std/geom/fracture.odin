@@ -67,7 +67,7 @@ Fracture_Options :: struct {
 // meshes and sites give equal pieces.
 Fracture_Piece :: struct {
     site:        u32,
-    chunk:       u32, // the parts of a cell in the order of their first triangle
+    chunk:       u32, // depth-first cut order, then first triangle of each component
     first_vertex:u32,
     vertex_count:u32,
     first_index: u32, // its indices are relative to first_vertex
@@ -76,7 +76,7 @@ Fracture_Piece :: struct {
     center:      Vec3, // center of mass
 }
 
-// Two pieces that touch across the plane between their sites, a<b.
+// Two pieces that touch across a cell boundary or an internal cut, a<b.
 Fracture_Connection :: struct {
     a,b: u32, // indices of pieces
     area:f32, // of the face they share; between parts of cells, the smaller of their faces
@@ -107,7 +107,7 @@ Fracture :: struct {
 }
 
 @(private) Fracture_Order :: struct {distance:f64,site:u32}
-@(private) Fracture_Face :: struct {piece,site:u32,area:f32,lo,hi:Vec3}
+@(private) Fracture_Face :: struct {piece,site,side:u32,area:f32,lo,hi:Vec3}
 
 fracture_init :: proc(f:^Fracture,allocator:=context.allocator) {
     mesh_buffer_init(&f.mesh,allocator)
@@ -210,8 +210,9 @@ fracture_cells :: proc(f:^Fracture,mesh:Mesh,sites:[]Vec3,options:Fracture_Optio
     box_lo,box_hi:=lo-margin,hi+margin
 
     resize(&f.seen,len(sites)) or_return
-    resize(&f.area,len(sites)) or_return
-    resize(&f.bounds,len(sites)) or_return
+    resize(&f.area,len(sites)+(2<<FRACTURE_DEPTH)) or_return
+    resize(&f.bounds,len(f.area)) or_return
+    for i in len(sites)..<len(f.area) {f.area[i]=0;f.bounds[i]={max(f32),-max(f32)}}
     resize(&f.site_pieces,len(sites)) or_return
     for i in 0..<len(sites) {f.seen[i]=NONE;f.area[i]=0;f.bounds[i]={max(f32),-max(f32)};f.site_pieces[i]={}}
     // A cell has at most every other site in its order and among its
@@ -285,7 +286,20 @@ fracture_cells :: proc(f:^Fracture,mesh:Mesh,sites:[]Vec3,options:Fracture_Optio
             }
         }
         if empty || len(source.indices)==0 {continue}
-        fracture_emit(f,source,f.tags[current][:] if current>=0 else nil,u32(i),options.min_volume) or_return
+        tags:=f.tags[current][:] if current>=0 else nil
+        f.site_pieces[i]={u32(len(f.pieces)),0}
+        first:=len(f.faces)
+        v,t:=len(f.mesh.positions),len(f.mesh.indices)
+        ok:=fracture_partition(f,source,tags,u32(i),options.min_volume,cut,1) or_return
+        if !ok {
+            // Preserve the original cell when a bounded split cannot resolve it.
+            fracture_truncate(f,v,t)
+            base.truncate(&f.faces,first)
+            base.truncate(&f.pieces,int(f.site_pieces[i][0]))
+            base.truncate(&f.piece_faces,len(f.pieces))
+            f.site_pieces[i][1]=0
+            fracture_emit(f,source,tags,u32(i),options.min_volume) or_return
+        }
     }
 
     // A face of one piece and a face of a piece of the site across it that
@@ -302,7 +316,14 @@ fracture_cells :: proc(f:^Fracture,mesh:Mesh,sites:[]Vec3,options:Fracture_Optio
         for other in others[0]..<others[0]+others[1] {
             faces:=f.piece_faces[other]
             for back in f.faces[faces[0]:][:faces[1]] {
+                if face.side!=0 && back.side!=(face.side~1) {continue}
                 if back.site!=own || !boxes_touch(face.lo,face.hi,back.lo,back.hi,reach) {continue}
+                // Sharing just an edge or a corner gives no bond.
+                axes:=0
+                for k in 0..<3 {
+                    if min(face.hi[k],back.hi[k])-max(face.lo[k],back.lo[k])>tolerance {axes+=1}
+                }
+                if axes<2 {continue}
                 a,b:=min(face.piece,other),max(face.piece,other)
                 if _,inserted:=key_map_entry(&f.pairs,pair_key(a,b),u32(len(f.connections)));inserted {
                     push(&f.connections,Fracture_Connection{a,b,min(face.area,back.area)})
@@ -316,6 +337,91 @@ fracture_cells :: proc(f:^Fracture,mesh:Mesh,sites:[]Vec3,options:Fracture_Optio
 
 @(private="file") boxes_touch :: proc "contextless" (lo,hi,other_lo,other_hi:Vec3,reach:f32) -> bool {
     return lo.x-reach<=other_hi.x && other_lo.x<=hi.x+reach && lo.y-reach<=other_hi.y && other_lo.y<=hi.y+reach && lo.z-reach<=other_hi.z && other_lo.z<=hi.z+reach
+}
+
+// Six planes suffice to open a rectangular cavity, one for each inner face.
+@(private) FRACTURE_DEPTH :: 6
+
+// Compare with the full hull before simplifying collision geometry.
+fracture_piece_convex :: proc(points:[]Vec3,indices:[]u32) -> bool {
+    if len(points)<4 || len(indices)<12 || !mesh_is_valid({positions=points,indices=indices}) {return false}
+    for p in points {if !finite3(p) {return false}}
+    hull:=points_hull_volume(points)
+    return hull>0 && abs(hull-abs(mesh_volume(points,indices)))<=0.01*hull
+}
+
+@(private="file")
+fracture_truncate :: proc(f:^Fracture,v,t:int) {
+    base.truncate(&f.mesh.positions,v)
+    if len(f.mesh.normals)>0 {base.truncate(&f.mesh.normals,v)}
+    if len(f.mesh.uvs)>0 {base.truncate(&f.mesh.uvs,v)}
+    if len(f.mesh.colors)>0 {base.truncate(&f.mesh.colors,v)}
+    base.truncate(&f.mesh.indices,t)
+    base.truncate(&f.mesh.materials,t/3)
+}
+
+// Across a reflex edge the opposite corner lies in front of the face.
+// Weld by position so UV seams and separately capped faces share edges.
+@(private="file")
+fracture_reflex :: proc(f:^Fracture,m:Mesh,tolerance:f32) -> (plane:DPlane,error:runtime.Allocator_Error) {
+    resize(&f.remap,len(m.positions)) or_return
+    if positions_weld(m.positions,0,f.remap[:])==0 {return}
+    key_map_reset(&f.pairs,len(m.indices)) or_return
+    best:=f64(tolerance)*4
+    for t in 0..<len(m.indices)/3 {
+        tri:=m.indices[3*t:][:3]
+        a,b,c:=dvec(m.positions[tri[0]]),dvec(m.positions[tri[1]]),dvec(m.positions[tri[2]])
+        normal:=dnormalize(dcross(b-a,c-a))
+        for k in 0..<3 {
+            i,j:=f.remap[tri[k]],f.remap[tri[(k+1)%3]]
+            key:=pair_key(min(i,j),max(i,j))
+            opposite,first:=key_map_entry(&f.pairs,key,tri[(k+2)%3])
+            if first {continue}
+            distance:=ddot(normal,dvec(m.positions[opposite^])-a)
+            if distance>best {plane={normal,ddot(normal,a)};best=distance}
+        }
+    }
+    return
+}
+
+@(private="file")
+fracture_partition :: proc(f:^Fracture,m:Mesh,tags:[]u32,site:u32,min_volume:f32,
+                           cut:Slice_Options,path:u32,depth:=0) -> (ok:bool,error:runtime.Allocator_Error) {
+    if !fracture_piece_convex(m.positions,m.indices) {
+        plane:=fracture_reflex(f,m,cut.tolerance) or_return
+        if plane.n!={} {
+            if depth==FRACTURE_DEPTH {return}
+            halves:[2]Mesh_Buffer
+            next:[2][dynamic]u32
+            allocator:=f.pieces.allocator
+            for &half in halves {mesh_buffer_init(&half,allocator)}
+            defer for &half in halves {mesh_buffer_destroy(&half)}
+            defer for side in next {delete(side)}
+            result:=slice_plane(&f.slicer,m,plane,&halves[0],&halves[1],cut,false) or_return
+            if result.open_edges!=0 || result.front.cap_area<=0 || result.back.cap_area<=0 {return}
+            // Save both mappings before the recursive call reuses the slicer.
+            for &side,k in next {
+                side=make([dynamic]u32,allocator)
+                resize(&side,len(f.slicer.sources[k])) or_return
+                for source,t in f.slicer.sources[k] {
+                    side[t]=u32(len(f.site_pieces))+path*2+u32(k) if source==SLICE_CAP else
+                            NONE if len(tags)==0 else tags[source]
+                }
+            }
+            for &half,k in halves {
+                child:=mesh_buffer_view(&half)
+                if !mesh_is_closed(child.positions,child.indices) {return}
+                append(&f.neighbors,u32(len(f.site_pieces))+path*2+u32(k)) or_return
+                defer pop(&f.neighbors)
+                split:=fracture_partition(f,child,next[k][:],site,min_volume,cut,
+                                          path*2+u32(k),depth+1) or_return
+                if !split {return}
+            }
+            return true,nil
+        }
+    }
+    fracture_emit(f,m,tags,site,min_volume) or_return
+    return true,nil
 }
 
 // Appends the cell of `site`, the mesh cut to it, as one piece per
@@ -342,7 +448,6 @@ fracture_emit :: proc(f:^Fracture,source:Mesh,tags:[]u32,site:u32,min_volume:f32
     reserve_more(&f.pieces,int(chunks)) or_return
     reserve_more(&f.piece_faces,int(chunks)) or_return
     if len(tags)>0 {reserve_more(&f.faces,int(chunks)*len(f.neighbors)) or_return}
-    f.site_pieces[site]={u32(len(f.pieces)),0}
     for chunk in 0..<chunks {
         first_vertex,first_index:=len(f.mesh.positions),len(f.mesh.indices)
         if chunks==1 {
@@ -373,12 +478,7 @@ fracture_emit :: proc(f:^Fracture,source:Mesh,tags:[]u32,site:u32,min_volume:f32
         positions,indices:=f.mesh.positions[first_vertex:],f.mesh.indices[first_index:]
         mass:=mesh_mass_properties(positions,indices)
         if !(mass.volume>max(min_volume,0)) {
-            base.truncate(&f.mesh.positions,first_vertex)
-            if has_normals {base.truncate(&f.mesh.normals,first_vertex)}
-            if has_uvs {base.truncate(&f.mesh.uvs,first_vertex)}
-            if has_colors {base.truncate(&f.mesh.colors,first_vertex)}
-            base.truncate(&f.mesh.indices,first_index)
-            base.truncate(&f.mesh.materials,first_index/3)
+            fracture_truncate(f,first_vertex,first_index)
             continue
         }
         piece:=u32(len(f.pieces))
@@ -395,14 +495,22 @@ fracture_emit :: proc(f:^Fracture,source:Mesh,tags:[]u32,site:u32,min_volume:f32
         }
         if len(tags)>0 {
             for neighbor in f.neighbors {
-                if f.area[neighbor]>0 {push(&f.faces,Fracture_Face{piece,neighbor,f32(f.area[neighbor]),f.bounds[neighbor][0],f.bounds[neighbor][1]})}
+                if f.area[neighbor]>0 {
+                    other,side:=neighbor,u32(0)
+                    if int(neighbor)>=len(f.site_pieces) {
+                        // Sibling paths differ in their last bit, even after further cuts.
+                        other,side=site,neighbor-u32(len(f.site_pieces))
+                    }
+                    box:=f.bounds[neighbor]
+                    push(&f.faces,Fracture_Face{piece,other,side,f32(f.area[neighbor]),box[0],box[1]})
+                }
                 f.area[neighbor]=0
                 f.bounds[neighbor]={max(f32),-max(f32)}
             }
         }
         push(&f.piece_faces,[2]u32{first_face,u32(len(f.faces))-first_face})
         push(&f.pieces,Fracture_Piece{
-            site=site,chunk=chunk,
+            site=site,chunk=f.site_pieces[site][1],
             first_vertex=u32(first_vertex),vertex_count=u32(len(positions)),
             first_index=u32(first_index),index_count=u32(len(indices)),
             volume=mass.volume,center=mass.center,

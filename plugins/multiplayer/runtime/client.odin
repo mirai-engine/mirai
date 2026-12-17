@@ -115,6 +115,7 @@ Replica :: struct {
     held_hash:u64,     // of the components last sent for a replica this client holds
     available:u64,
     references:u64,
+    parent_pending:bool, // any cached pose still names an unbound parent
     delay:f32,         // interpolated: ticks it is shown behind the display, for its states come further apart; negative until known
     shown:u32,         // interpolated: the tick of the state of the server whose components its entity has; valid when shown_set
     shown_set:bool,
@@ -369,7 +370,12 @@ replica_state :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
     if t.motion>=0 {wire.object_read(&s.host,command,t.motion,&r.motion,max(u64))}
     r.tick=command.tick
     if command.kind==.Object_Created || command.complete {r.complete=command.tick}
-    if r.mode!=.Interpolated || !r.shown_set {r.references=wire.object_references_pending(&s.host,command)}
+    if r.mode!=.Interpolated || !r.shown_set {
+        r.references=wire.object_references_pending(&s.host,command)
+        r.parent_pending ||= r.references&wire.type_fragment_mask(&s.protocol,r.type,0)!=0
+    } else if r.pose.parent==core.NONE {
+        r.parent_pending ||= wire.object_references_pending(&s.host,command,0)!=0
+    }
 }
 
 // The datagrams received since the last frame, as changes to the world and as events.
@@ -541,6 +547,27 @@ entity_of_id :: proc(s:^Net_Session,w:core.World_Ref,id:base.Entity_Id) -> core.
     return e
 }
 
+@(private)
+replica_identify :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,id:base.Entity_Id) {
+    ids:=core.world_table_of(w,core.Id)
+    if id==0 || ids==nil {return}
+    owner:=core.entity_of(core.world_entities(w),id)
+    if owner==core.NONE {
+        for pending in ids.pending {
+            if pending.entity==e || pending.value<0 || ids.added[pending.value].value!=id {continue}
+            if held,ok:=core.peek(ids,pending.entity);ok && held.value==id {
+                owner=pending.entity
+                break
+            }
+        }
+    }
+    if owner!=core.NONE && owner!=e {
+        core.report(s.problems,e,"net.id_collision","another entity already holds replicated Id %v",id)
+        return
+    }
+    if current,_:=core.peek(ids,e);current.value!=id {core.add(ids,e,core.Id{id})}
+}
+
 // Gives a replica its entity, with everything the server last said of it.
 @(private)
 replica_spawn :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Replica) {
@@ -568,10 +595,7 @@ replica_spawn :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Rep
             core.add(transforms,e,local)
         }
     }
-    if !r.adopted && r.pose.id!=0 && core.entity_of(es,r.pose.id)==core.NONE {
-        ids:=core.world_table_of(w,core.Id)
-        if ids!=nil && !core.has(ids,e) {core.add(ids,e,core.Id{r.pose.id})}
-    }
+    if !r.adopted {replica_identify(s,w,e,r.pose.id)}
     // Its rows wait for the end of the function: what follows writes them where they wait.
     replicate:=REPLICATE_DEFAULT
     replicate.simulation=r.simulation
@@ -783,13 +807,14 @@ rotation_rate :: proc "contextless" (from,to:quaternion128,seconds:f32) -> [3]f3
 replica_update :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,command:^wire.Command) {
     r:=replica_of(s,command.object)
     if r==nil {return}
-    sections:=r.pose.sections
+    sections,id:=r.pose.sections,r.pose.id
     replica_state(s,r,command)
     if r.pose.sections!=sections {replica_place(s,w,assets,r)}
     if r.waits {return}
     replica_sample(s,r,command.mask)
     authoritative_capture(s,r,command)
     if core.alive(core.world_entities(w),r.entity) {
+        if id!=r.pose.id {replica_identify(s,w,r.entity,r.pose.id)}
         // What is shown in the past takes its components when the display reaches this state (replica_show).
         if r.mode!=.Interpolated {components_apply(s,w,r.entity,net_type(s,r.type),command,command.mask)}
         if replica_turns(r) {replica_turn(w,r)}
@@ -819,6 +844,7 @@ replica_retype :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Re
     replica_place(s,w,assets,r)
     if r.waits {return}
     if core.alive(core.world_entities(w),r.entity) {
+        replica_identify(s,w,r.entity,r.pose.id)
         mask:=r.available
         if held {
             mask=0
