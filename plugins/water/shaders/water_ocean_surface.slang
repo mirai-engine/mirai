@@ -78,12 +78,6 @@ float3 atlas_scatter(Mirai_Surface_Context ctx, Parameters p, float3 n, float h)
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
     Mirai_Dual2 grid=mirai_uv0(ctx);
-    if (water_cut_floor(ctx)) {
-        s.base_color=p.tint;
-        s.roughness=p.roughness;
-        s.specular_factor=0.0;
-        return s;
-    }
     float2 rest=ctx.object_position.xz+ctx.uv0;
     float4 a=float4(0),b=float4(0);
     float3 covariance=float3(0.0);

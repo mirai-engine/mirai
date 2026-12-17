@@ -599,7 +599,7 @@ water_render :: proc(
     kept:[CAPACITY]phys.Fluid_Info
     pending:[CAPACITY]Body_Medium
     pending_count:=0
-    occupied:Room_Set
+    occupied:bit_set[0..<CAPACITY]
     for info,i in found[:count] {
         desc:=info.desc
         look,custom:=core.get(waters,info.entity)
@@ -607,9 +607,9 @@ water_render :: proc(
         dry:=desc.density<=0
         // A river's ribbon is made once: its program tilts it by the ripples, of the first water that has them.
         river_ripples:=desc.shape==.Path && desc.waves.ripple_cell>0 && state.ripple_textures
-        // A dry box draws no surface of its own: its row is derived only where its floor is drawn, below. A row
-        // derived and drawn by nothing would be freed by every round of derived rows and derived again, a new
-        // round each frame that the renderer takes for materials changing (the probes trace again).
+        // Dry boxes never draw a surface of their own; glass_layer.frag.slang clips
+        // the water surface against their Solid_Cuts and solid_segment integrates the
+        // wet intervals around them.
         made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,river_ripples?&state.ocean_textures:nil)
         if desc.shape==.Path {
             if river_ripples && !state.rippled {ripples_gather(state,physics,info,time,frame)}
@@ -701,9 +701,8 @@ water_render :: proc(
         if !custom {look=WATER_DEFAULT}
         render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(eye.height-view.position.y,0))
     }
-    enclosing:=core.NONE
-    // Preserve the physical surface as the room dives through it. A ray
-    // from outside can also enter and leave an air pocket through windows.
+    // Pass every water surface's wave top and higher-priority dry cuts so glass
+    // clips the surface per fragment and integrates only wet ray segments.
     for info,i in kept[:state.count] {
         if info.desc.density<=0 {continue}
         cuts:[CAPACITY][3][4]f32
@@ -716,40 +715,20 @@ water_render :: proc(
             count+=1
         }
         follows:=eye_in && eye.normal.y>0 && info.entity==eye_entity
-        if !inside && !follows {continue}
-        surface:=eye.height
+        if !inside && !follows && count==0 {continue}
+        surface:=info.top
         if inside {
             if info.desc.shape!=.Plane && !phys.fluid_holds(physics,info.fluid,view.position) {continue}
             surface=eye_surface(state,kept[:state.count],info.entity,view.position,info.top)
+        } else if follows {
+            surface=eye.height
         }
-        // A second exit at the exact dry boundary would pass or fail the cut
-        // according to rounding of each fragment's interpolated position.
-        if inside || view.position.y<=surface {enclosing=info.entity}
         render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface,cuts[:count])
     }
     for info,i in kept[:state.count] {
-        desc:=info.desc
-        if desc.density>0 {
-            rooms:Room_Set
-            if info.entity!=enclosing {
-                for j in 0..<state.count {if j not_in occupied && dry_crosses(state,j,i) {rooms+={j}}}
-            }
-            lake:=desc.shape==.Plane?nil:&kept[i]
-            sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],rooms,physics,lake)
-        } else if i not_in occupied && !crosses_water(state,i) && floor_in_fluid(physics,desc,enclosing) {
-            // The floor of the air of a dry box in a fluid is a surface of that fluid, seen from over it; where the
-            // box crosses the surface of a water, the sheet of the water goes down to it instead.
-            box:=state.boxes[i]
-            floor:=mm.Transform{box.position-mm.quat_rotate(box.rotation,{0,0.5*box.scale.y,0}),box.rotation,{box.scale.x,1,box.scale.z}}
-            look,custom:=core.get(waters,info.entity)
-            if !custom {look=WATER_DEFAULT}
-            row:=look_of(state,app.assets,info.entity,look,program).row
-            if instance,usable:=render.mesh_instance(app.assets,{shape=.Plane},mm.transform_matrix(floor));usable && row!=0 {
-                instance.material=render.Material_Handle(row)
-                instance.object_id,instance.copy_owner=u64(info.entity),base.name_hash("water floor")
-                render.instance_add(&app.extras,instance)
-            }
-        }
+        if info.desc.density<=0 {continue}
+        lake:=info.desc.shape==.Plane?nil:&kept[i]
+        sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,lake)
     }
     if state.count==0 {return}
     if state.wet {render.frame_pass(app.renderer,.Mask,media_record,state)}
@@ -819,19 +798,6 @@ lens_reach :: proc "contextless" (view:core.View) -> f32 {
     case .Custom:
     }
     return max(f32)
-}
-
-// Whether the floor of a dry box is a surface of a fluid: as the physics finds it, the fluid under the floor
-// and taken out by the box over it.
-@(private)
-floor_in_fluid :: proc(physics:core.Ref(phys.Physics_State),dry:phys.Fluid_Desc,enclosing:core.Entity) -> bool {
-    FLOOR_PROBE :: f32(1e-3) // m under and over the floor where the fluid is looked for
-    floor:=dry.position-{0,dry.depth,0}
-
-    under,water,wet:=phys.fluid_at(physics,floor-{0,FLOOR_PROBE,0})
-    if !wet || water==enclosing || under.density<=0 {return false}
-    over,_,found:=phys.fluid_at(physics,floor+{0,FLOOR_PROBE,0})
-    return found && over.fluid==under.fluid && over.density==0
 }
 
 // The light of what is under the water: what the water takes of it on its way

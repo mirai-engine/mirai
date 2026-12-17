@@ -85,7 +85,7 @@ surface_build :: proc(out:^geom.Mesh_Buffer) {
 @(private)
 Gpu_Sheet :: struct {
     rest,written,count:u32,
-    bodies:u32,     // the plane, then the dry boxes
+    _pad0:u32,
     eye:[2]f32,     // x and z of the camera from the middle of the grid
     cell:f32,
     half_cells:f32,
@@ -93,13 +93,10 @@ Gpu_Sheet :: struct {
     _:[3]u32,
 }
 
-@(private)
-Room_Set :: bit_set[0..<CAPACITY]
-
 // The grid of a plane drawn through a deformable copy of it, which the stage
-// water_sheet writes on the waves of the plane and down to the floors of the
-// dry boxes that cross it: in every frame while it has waves, and only when
-// the grid or the boxes move while it has none.
+// water_sheet writes on the waves of the plane (and ends at a lake's loop):
+// in every frame while it has waves, and only when the grid or loop moves
+// while it has none.
 @(private)
 Sheet :: struct {
     entity:core.Entity,
@@ -108,7 +105,6 @@ Sheet :: struct {
     middle:[3]f32,  // of the grid in the world, on the still surface, when it was last written
     eye:[2]f32,
     body:int,       // of the plane among the bodies of the frame
-    rooms:Room_Set, // dry boxes cut into this sheet
     key:u64,        // of what it was last written from, without waves
     made:u64,       // of the vertex buffer it was last written in
     seen:u64,
@@ -136,18 +132,10 @@ dry_crosses :: proc "contextless" (state:^Water_Gpu,dry,plane:int) -> bool {
     return floor<p.surface.x+reach && top>p.surface.x-reach
 }
 
-// Whether a dry box of the frame crosses the surface of some water.
+// The grid of the plane `body` of the frame around the camera: as it is generated while the plane is still,
+// else through its sheet. That of a lake (a prism of the physics) only through its sheet, which ends at its loop.
 @(private)
-crosses_water :: proc "contextless" (state:^Water_Gpu,dry:int) -> bool {
-    for j in 0..<state.count {if dry_crosses(state,dry,j) {return true}}
-    return false
-}
-
-// The grid of the plane `body` of the frame around the camera: as it is generated while the plane is still
-// and no dry box crosses it, else through its sheet. That of a lake (a prism of the physics) only through
-// its sheet, which ends at its loop.
-@(private)
-sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,rooms:Room_Set,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil) {
+sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil) {
     top:=state.bodies[body].surface.x
     middle:=[3]f32{math.round(view.position.x/SURFACE_STEP)*SURFACE_STEP,top,math.round(view.position.z/SURFACE_STEP)*SURFACE_STEP}
     instance,usable:=render.mesh_instance(assets,{mesh=state.surface},mm.transform_matrix({middle,1,1}))
@@ -161,15 +149,9 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     drawn:=!bounded
     defer if drawn {render.instance_add(extras,instance)}
     moving:=state.waves[body].count>0 || body==ocean_body(state)
-    lowest:=f32(0)
     key:=base.hash64(mem.ptr_to_bytes(&middle))
     if bounded {key=base.hash64(mem.slice_to_bytes(loop),key)}
-    for j in rooms {
-        floor,_:=dry_span(state.boxes[j])
-        lowest=min(lowest,floor-top)
-        key=base.hash64(mem.ptr_to_bytes(&state.bodies[j]),key)
-    }
-    if !moving && !bounded && rooms=={} {return}
+    if !moving && !bounded {return}
     if state.sheet_pipeline==0 {state.sheet_pipeline=render.stage_pipeline(renderer,{stage=.Geometry,shader="water_sheet",name="water sheet"})}
     if state.sheet_pipeline==0 {return}
     at:=-1
@@ -188,13 +170,13 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
         if !created {return}
         sheet^={entity=e,source=instance.mesh,pose=pose,valid=true}
     }
-    sheet.seen,sheet.write,sheet.rooms=state.frame,false,rooms
+    sheet.seen,sheet.write=state.frame,false
     made:=render.vertices_made(renderer)
     if moving || key!=sheet.key || made!=sheet.made || body!=sheet.body {
         rest_min,rest_max,known:=render.mesh_bounds(renderer,sheet.source)
         if !known {return}
         reach:=phys.waves_reach(state.waves[body])
-        bounds_min:=[3]f32{rest_min.x-reach,min(lowest,-reach),rest_min.z-reach}
+        bounds_min:=[3]f32{rest_min.x-reach,-reach,rest_min.z-reach}
         bounds_max:=[3]f32{rest_max.x+reach,reach,rest_max.z+reach}
         if bounded {
             // Within its loop.
@@ -244,14 +226,8 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         written,rest,count,_,known:=render.pass_deformable(pass,sheet.pose)
         if !known {continue}
         relative:=bodies_relative(state,sheet.middle)
-        bodies:[CAPACITY]Gpu_Body
-        bodies[0]=relative[sheet.body]
-        n:=1
-        for j in sheet.rooms {
-            bodies[n]=relative[j]
-            n+=1
-        }
-        params:=Gpu_Sheet{rest=rest,written=written,count=count,bodies=u32(n),eye=sheet.eye,cell=SURFACE_CELL,half_cells=SURFACE_HALF,loop=u32(sheet.loop_count)}
+        plane:=relative[sheet.body]
+        params:=Gpu_Sheet{rest=rest,written=written,count=count,eye=sheet.eye,cell=SURFACE_CELL,half_cells=SURFACE_HALF,loop=u32(sheet.loop_count)}
         // The loop relative to the middle of the grid; one point for a plane, which reads none.
         loop:[phys.FLUID_PATH_POINTS][2]f32
         for p,i in sheet.loop[:sheet.loop_count] {loop[i]=p-sheet.middle.xz}
@@ -263,7 +239,7 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         // The ripples of its plane; another reads none.
         still:f32
         rippled:=sheet.body==state.ripple_body?render.pass_upload(pass,7,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,7,&still,size_of(still))
-        if mapped && rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,n*size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
+        if mapped && rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&plane,size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
             render.pass_dispatch(pass,(count+63)/64)
         }
 

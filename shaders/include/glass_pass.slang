@@ -71,6 +71,12 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     bool empty = opaque && depth_empty(raw);
     if (opaque) to = empty ? frame.camera_forward.w : depth_distance(raw);
     float far = to * stretch;
+    if (!leaving && origin.y > top) {
+        if (eye.y >= 0.0) return color;
+        float enter = (top - origin.y) / eye.y;
+        if (!solid_cut_contains(params.cuts, origin + enter * eye)) return color;
+        start = max(start, enter);
+    }
     if (!leaving && eye.y > 0.0) far = min(far, (top - origin.y) / eye.y);
     if (far <= start) return color;
     uint instance = params.medium - 1u;
@@ -85,7 +91,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
         float path = (cut ? gap.span.x : far) - start;
         if (path > 0.0) {
             float lens = max(start, stretch * frame.camera_position.w);
-            if (!leaving && origin.y + lens * eye.y >= top) break;
+            if (!leaving && eye.y >= 0.0 && origin.y + lens * eye.y >= top) break;
             float sky = 1.0;
             // Sample visibility halfway through the accumulated scattering
             // response, which stays finite as the ray approaches the horizon.

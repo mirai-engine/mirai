@@ -62,6 +62,13 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 		instance, _, air = medium_at(r, origin_point(eye, origin), layers = 2)
 		testing.expect_value(t, instance, u32(0))
 		testing.expect_value(t, air.count, u32(0))
+		// A visible sheet with dry cuts binds its cuts even from the air above it.
+		above := Vec3{3, 620, -4}
+		r.solid_top_count = 0
+		frame_solid_top(r, 7, 9, above, 600, {cabin})
+		instance, _, air = medium_at(r, origin_point(above, origin))
+		testing.expect_value(t, instance, u32(1))
+		testing.expect_value(t, air.count, u32(1))
 	}
 	// A pane tilted 45 degrees has air under it even inside its world bounds.
 	r.origin, r.solid_top_count = {}, 0

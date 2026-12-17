@@ -17,8 +17,8 @@
   `phys.fluid_path` storing current velocity in vertex color and terminating at higher-priority
   water.
 - **Waves**: uploads CPU-evaluated `wave_terms` (f64 phase reduction from pass origin, interpolated
-  physics time) to `water_waves.slang` (`water_sheet` in `Geometry` displaces prisms, wavy planes,
-  and dry-box cuts; fades waves shorter than 4 ring cells). `Water_Surface` (`water_surface.slang`)
+  physics time) to `water_waves.slang` (`water_sheet` in `Geometry` displaces prisms and wavy
+  planes; fades waves shorter than 4 ring cells). `Water_Surface` (`water_surface.slang`)
   perturbs normals with `water.slang` detail trains matching caustics. The pixel footprint along
   each wave band filters its slope. Unresolved slope covariance widens and orients the GGX
   lobe. The same two tile orientations as the caustics vary the analytic surface.
@@ -47,13 +47,12 @@
   shafts via `fog.Sun_Pattern`). Exact Fresnel gates sun/sky transmission (`Medium.top_ior`);
   `Water.atlas` adds unshadowed Atlas scatter (off by default: double-counts volume scatter).
 - **Waterline, eye & dry boxes**: `water_over` (`Blend`) draws the lens waterline when the near
-  plane crosses a surface. `frame_solid_top` tells glass the exact wave height above the eye.
-  Above water, higher-priority dry boxes cut `water_sheet` to the first face below each
-  vertex. Vertical walls snap within 1.5 cells. The cut extends 1 mm behind the walls.
-  Inside a room or the surrounding water, glass clips the ray directly instead of drawing
-  another interface on the same boundary. Glass and fog use each box's interpolated pose.
-  A view through a pane counts the wet segments before and behind it, including the gaps
-  between rooms. The same cuts apply as the ship crosses a wave.
+  plane crosses a surface. `frame_solid_top` passes each water surface's wave height and
+  higher-priority dry cuts (`Solid_Cuts`, extended 1 mm behind fitted walls) to glass and fog using
+  each box's interpolated pose. `glass_layer.frag.slang` discards water fragments inside any dry
+  cut from above or below without deforming `water_sheet` or spawning floor quads; `solid_segment`
+  integrates only the wet ray segments before and behind windows or dry rooms, including open-top
+  glass-bottom hulls viewed from the air.
 - Pass uploads shift bodies relative to `Pass.origin` (`bodies_relative`) and wrap detail/caustics
   world coordinates (`water_detail_place`) for far-origin precision.
 

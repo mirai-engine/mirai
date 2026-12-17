@@ -266,6 +266,54 @@ a_view_from_below_crosses_the_dry_floor_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// From the air above a sea, a tilted dry room cuts the surface per fragment without
+// deforming water_sheet: an opaque floor inside stays dry, while an open bottom
+// still attenuates the seabed below the dry cut.
+@(test)
+a_dry_room_seen_from_above_clips_the_surface_per_fragment :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	camera := gpu.Camera{position = {0, 12, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 60, near = 0.05, far = 40, exposure = gpu.UNIT_EXPOSURE}
+	deck := gpu.Instance_Desc{object_id = 21, mesh = f.cube, tint = {0.85, 0.12, 0.08},
+		transform = mm.transform_matrix({{0, 2.5, 0}, mm.QUAT_IDENTITY, {3, 0.2, 3}})}
+	light := Frame_Light{sky = {1, 1, 1}}
+	dry_ref, ok := water_frame(t, f, light, {deck}, camera = camera)
+	if !ok {return}
+	defer delete(dry_ref)
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+	core.add(&w.volumes, room, volume.box({2.2, 2.2, 2.2}))
+	core.add(&w.transforms, room, core.Transform{{0, 4, 0}, mm.quat_axis_angle({0, 1, 0}, 0.45), {1, 1, 1}})
+	with_deck, ok2 := water_frame(t, f, light, {deck}, camera = camera)
+	if !ok2 {return}
+	defer delete(with_deck)
+	// Calm sea with a dry box needs no deformable sheet pass at all.
+	if testing.expect_value(t, len(f.app.extras.instances), 1) {
+		testing.expect_value(t, f.app.extras.instances[0].pose, gpu.Pose_Handle(0))
+	}
+	dry_px, deck_px := pixel_at(dry_ref, WIDTH / 2, HEIGHT / 2), pixel_at(with_deck, WIDTH / 2, HEIGHT / 2)
+	testing.expectf(t, !differs(dry_px, deck_px), "opaque deck inside dry room stays dry: got %v, want %v", deck_px, dry_px)
+	// Outside the room, the sea is drawn normally over the dark seabed.
+	outside_px := pixel_at(with_deck, 4, HEIGHT / 2)
+	testing.expectf(t, outside_px.b > outside_px.r, "outside dry room shows sea: %v", outside_px)
+	// Without the opaque deck, looking down through the dry room still attenuates the seabed below it.
+	seabed := gpu.Instance_Desc{object_id = 22, mesh = f.cube, tint = {0.9, 0.2, 0.15},
+		transform = mm.transform_matrix({{0, -6, 0}, mm.QUAT_IDENTITY, {20, 0.2, 20}})}
+	open_hull, ok3 := water_frame(t, f, light, {seabed}, camera = camera)
+	if !ok3 {return}
+	defer delete(open_hull)
+	through_px := pixel_at(open_hull, WIDTH / 2, HEIGHT / 2)
+	testing.expectf(t, through_px.b > through_px.r, "seabed under open dry room is attenuated by water below it: %v", through_px)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // A frame without water makes no textures of the ripples and records no pass for them: the water costs
 // nothing where there is none.
 @(test)

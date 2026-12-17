@@ -80,17 +80,6 @@ glass_medium :: proc(p: ^Pass, entry: ^Translucent, box: mm.Aabb, camera: Vec3,
                      visible: bool, smallest: ^f32) {
 	r := p.r
 	lo, hi := box.min, box.max
-	if camera.x < lo.x || camera.z < lo.z || camera.x > hi.x || camera.z > hi.z {return}
-	// A sheet can enclose the sea below it. A closed pane bounds its medium
-	// on every side, including when tilted over the camera.
-	inst := &r.scene.instances[entry.instance]
-	mesh := &r.scene.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-	if mesh.flags & MESH_FLAG_CLOSED != 0 {
-		for row, i in inst.world_inv {
-			at := linalg.dot(row.xyz, camera) + row.w
-			if at < mesh.bounds_min[i] || at > mesh.bounds_max[i] {return}
-		}
-	}
 	surface := hi.y
 	cuts: Solid_Cuts
 	key := r.scene.instance_keys[entry.instance]
@@ -112,9 +101,21 @@ glass_medium :: proc(p: ^Pass, entry: ^Translucent, box: mm.Aabb, camera: Vec3,
 			cuts.count += 1
 		}
 	}
-	if !visible && !matched || (!dry && camera.y > surface + GLASS_MEDIUM_NEAR) {return}
+	cut_view := visible && cuts.count > 0
+	if !cut_view && (camera.x < lo.x || camera.z < lo.z || camera.x > hi.x || camera.z > hi.z) {return}
+	// A sheet can enclose the sea below it. A closed pane bounds its medium
+	// on every side, including when tilted over the camera.
+	inst := &r.scene.instances[entry.instance]
+	mesh := &r.scene.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	if mesh.flags & MESH_FLAG_CLOSED != 0 {
+		for row, i in inst.world_inv {
+			at := linalg.dot(row.xyz, camera) + row.w
+			if at < mesh.bounds_min[i] || at > mesh.bounds_max[i] {return}
+		}
+	}
+	if (!visible && !matched) || (!dry && !cut_view && camera.y > surface + GLASS_MEDIUM_NEAR) {return}
 	size := hi - lo
-	volume := size.x * size.z * (surface - min(lo.y, camera.y))
+	volume := size.x * size.z * max(surface - min(lo.y, camera.y), 0)
 	if volume >= smallest^ {return}
 	smallest^ = volume
 	p.glass_medium, p.glass_medium_row = entry.instance + 1, entry.medium - 1
@@ -381,8 +382,8 @@ glass_layers :: proc(p: ^Pass) {
 		// From the depth of the opaque scene: what it hides fails the test before its fragment runs.
 		rhi.cmd_copy_texture(cmd, t.depth, t.glass_zbuffer)
 		pass.depth = {texture = t.glass_zbuffer, load = .Load, store = .Store}
-		Params :: struct {peeled, medium, pad1, pad2: u32, cuts: Solid_Cuts}
-		params := Params{peeled = u32(k), medium = p.glass_medium, cuts = p.glass_cuts}
+		Params :: struct {peeled, medium, pad1: u32, medium_top: f32, cuts: Solid_Cuts}
+		params := Params{peeled = u32(k), medium = p.glass_medium, medium_top = p.glass_medium_top, cuts = p.glass_cuts}
 		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
