@@ -48,7 +48,7 @@ damage_apply :: proc(reqs: ^Damage_Requests, healths: ^core.Table(Health)) {
 Each `@(net_message)` has one direction. Omit `from` or write `from="server"` to send to clients.
 Use `from="client"` to send to the server, or `from="owner"` for a client sending about an entity
 it owns. Use separate message types for opposite directions. The generator rejects empty,
-repeated and unknown senders. `core.message_direction(info)` returns `.To_Client` or `.To_Server`.
+repeated and unknown senders.
 
 ### Initial values
 
@@ -181,13 +181,8 @@ Placer :: struct {
 
 Use a group when a step needs all its fields.
 
-- `core.Pose_Read` reads local `transforms`, `parents` and world transforms (`worlds`).
-- `core.Sim_Clock` supplies `time`, `clock` and the read-only `paces` table for
-  `core.own_time(sim.time, sim.clock, sim.paces, e)`.
-- `scene.Signal_IO` reads `signals` and the step's `events.items` and writes `requests` for
-  `scene.emit(io.requests, io.signals, e, .On_Started)` or `scene.signal`.
-- In `fixed`, `inp.focused_body(input)` on `inp.Input_Of(Action)` returns the focused local
-  seat's body or `core.NONE`.
+In `fixed`, `inp.focused_body(input)` on `inp.Input_Of(Action)` returns the focused local
+seat's body or `core.NONE`.
 
 Update HUD mirrors from current simulation state in `@(step="late")` or `@(step="frame")`.
 These steps run once per displayed frame, after any replayed ticks. For presentation input

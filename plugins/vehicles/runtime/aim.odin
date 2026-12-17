@@ -59,9 +59,8 @@ parent_rotation :: proc(aims:^core.Table(Aim),locals:^core.Table(core.Transform,
 aims_turn :: proc(aims:^core.Table(Aim),view:Vehicle_View,dt:f32) {
     for row in 0..<core.count(aims) {
         e:=core.entity_at(aims,row)
-        body:=core.ancestor_with(view.parents,view.moves,e)
-        if body==core.NONE || !core.owned(view.remotes,body) {continue}
-        move,_:=core.get(view.moves,body)
+        body:=core.ancestor_with(view.parents,view.moves.table,e)
+        move:=core.get(view.moves,body) or_continue
         aim:=core.at(aims,row)
         look:=core.vertical_of(view.verticals,body)*mm.quat_axis_angle({0,1,0},move.look_yaw)*mm.quat_axis_angle({1,0,0},move.look_pitch)
         toward:=mm.quat_rotate(conj(parent_rotation(aims,view.locals,view.parents,e)),mm.quat_forward(look))

@@ -1187,16 +1187,20 @@ animation_replay_keeps_new_items_and_distinct_ticks_before_a_frame :: proc(t:^te
     e:=core.entity_make(1,1)
     for tick in ([2]u64{4,5}) {
         play_animation(&requests,e,"badge","hit")
+        if tick==4 {play_animation(&requests,e,"badge","hit")}
         gui_playback_filter(&requests,{tick=tick,playing=true})
     }
+    testing.expect_value(t,len(requests.items),3)
     for _ in 0..<2 {
+        play_animation(&requests,e,"badge","hit")
         play_animation(&requests,e,"badge","hit")
         play_animation(&requests,e,"badge","hit",2)
         gui_playback_filter(&requests,{tick=4,playing=true,resimulating=true})
+        testing.expect_value(t,len(requests.items),4)
     }
     focus(&requests,e,"badge")
     gui_playback_filter(&requests,{tick=5,playing=true,resimulating=true})
-    if !testing.expect_value(t,len(requests.items),4) {return}
-    testing.expect(t,requests.items[0].item== -1 && requests.items[1].item== -1 &&
-                     requests.items[2].item==2 && requests.items[3].kind==.Focus)
+    if !testing.expect_value(t,len(requests.items),5) {return}
+    for item in requests.items[:3] {testing.expect(t,item.kind==.Play && item.item== -1)}
+    testing.expect(t,requests.items[3].item==2 && requests.items[4].kind==.Focus)
 }

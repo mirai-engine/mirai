@@ -68,15 +68,15 @@ Interface_Panels :: struct {
 // that goes by.
 @(step="fixed",stage="react")
 interface_demo :: proc(
-    demos:^core.Table(Interface_Demo),screens:^core.Table(gui.UI_Screen),panels:^Interface_Panels,
+    demos:core.Owned(Interface_Demo),screens:core.Owned(gui.UI_Screen),panels:^Interface_Panels,
     names:^core.Table(core.Name,.Read),ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),time:core.Time,
-    remotes:^core.Table(core.Remote,.Read),
     items:core.Records(Item),lines:core.Records(Dialogue_Line),answers:core.Records(Dialogue_Choice),problems:^core.Problems,
 ) {
-    holder,found:=core.sole(demos)
-    if !found || !core.owned(remotes,holder) {return}
-    events:=ui_events
+    holder,found:=core.sole(demos.table)
+    if !found {return}
     demo:=core.edit(demos,holder)
+    if demo==nil {return}
+    events:=ui_events
     hud,menu,inventory:=core.entity_named(names,INTERFACE_HUD),core.entity_named(names,INTERFACE_MENU),core.entity_named(names,INTERFACE_INVENTORY)
     dialogue:=core.entity_named(names,INTERFACE_DIALOGUE)
     dt:=f32(time.dt)
@@ -128,9 +128,8 @@ interface_demo :: proc(
     panels.talking,panels.advance=demo.line!={},false
 
     variant:=styles[clamp(int(demo.style),0,len(styles)-1)]
-    if screen,ok:=core.view(screens,hud);ok && core.owned(remotes,hud) &&
-       base.text_get(screen.variant[:])!=variant {
-        base.text_set(core.edit(screens,hud).variant[:],variant)
+    if screen,ok:=core.get(screens,hud);ok && base.text_get(screen.variant[:])!=variant {
+        if row:=core.edit(screens,hud);row!=nil {base.text_set(row.variant[:],variant)}
     }
 
     // Only the eligibility of answers depends on game rules.

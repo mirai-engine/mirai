@@ -131,14 +131,13 @@ companion_of :: proc(follows:^core.Table(Follow,$A),leader:core.Entity) -> core.
 // until it is near, where this end decides what it does.
 @(step="fixed")
 game_follow :: proc(
-    follows:^core.Table(Follow,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input),walks:^core.Table(locomotion.Walk,.Read),
-    worlds:^core.Table(core.World_Transform,.Read),remotes:^core.Table(core.Remote,.Read),
+    follows:core.Owned(Follow,.Read),seat_state:core.Ref(inp.Seats),moves:^core.Table(inp.Move_Input),
+    walks:^core.Table(locomotion.Walk,.Read),worlds:^core.Table(core.World_Transform,.Read),
 ) {
     followers:=core.rows(follows)
     for e,follow in core.each(&followers) {
         placed,here:=core.get(worlds,e)
         goal,there:=core.get(worlds,follow.leader)
-        if !core.owned(remotes,e) {continue}
         walk,walks_here:=core.get(walks,e)
         if !here || !there || !walks_here {inp.move_release(moves,seat_state,e);continue}
         delta:=goal.position-placed.position

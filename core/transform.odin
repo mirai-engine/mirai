@@ -341,10 +341,3 @@ name_make :: proc(text:string) -> (name:Name) {
     base.text_set(name.text[:],text)
     return
 }
-
-@(params)
-Pose_Read :: struct {
-    transforms:^Table(Transform,.Read),
-    parents:^Table(Parent,.Read),
-    worlds:^Table(World_Transform,.Read),
-}

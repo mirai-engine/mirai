@@ -66,12 +66,6 @@ Message_Info :: struct {
     reliable:bool,
 }
 
-Message_Direction :: enum u8 {To_Client, To_Server}
-
-message_direction :: proc "contextless" (message:Message_Info) -> Message_Direction {
-    return message.from==.Server ? .To_Client : .To_Server
-}
-
 // What the comment on the line of a field of a component says.
 Field_Description :: struct {
     name,text:string,

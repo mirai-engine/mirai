@@ -155,8 +155,9 @@ for row in core.each_changed(sources, &c) {
 
 Camera shakes and GUI animation plays use `core.Tick_Dedupe(256)` in their transient request
 storages. At the end of each fixed tick, `core.tick_filter` checks only newly queued requests.
-It keeps the first occurrence of each tick and request hash in the last 256 accepted plays,
-including new content discovered during replay. GUI focus requests pass through unchanged.
+It remembers the highest count seen in one pass for each of the last 256 distinct tick and
+request hash pairs. Two identical requests in a tick both play. Replaying that tick with three
+plays only the third. GUI focus requests pass through unchanged.
 Multiple ticks can accumulate before a frame takes the queue and resets `played.accepted`.
 A backward tick outside replay clears the history.
 
@@ -260,7 +261,8 @@ room or memory counts in `births.lost`, which `vfx` reports as `vfx.births`. `ev
 ## Transform and hierarchy
 
 - `Transform` (`shared`, local; owners declare `locks`), `World_Transform` (written only by
-  `transforms_propagate`; `scene.propagate` runs it on load; use `world_of` earlier), `Parent`.
+  `transforms_propagate`; `scene.propagate` runs it on load; use `world_of` earlier), `Parent`
+  (`shared` because mounts and streaming both reparent entities).
 
 ### Requested places
 

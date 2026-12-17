@@ -51,8 +51,13 @@ vehicle_test_destroy :: proc(f:^Vehicle_Test) {
 @(private)
 vehicle_test_tick :: proc(f:^Vehicle_Test,dt:f32=1.0/60) {
     test_world_settle(&f.w)
-    view:=Vehicle_View{core.ref(&f.state),core.read(&f.inputs),core.read(&f.transforms),core.read(&f.parents),core.read(&f.verticals),core.read(&f.remotes)}
-    vehicles_simulate(core.read(&f.vehicles),&f.controls,core.read(&f.thrusters),&f.aims,view,&f.requests,{dt=dt,playing=true},&f.host.problems)
+    remotes:=core.read(&f.remotes)
+    view:=Vehicle_View{
+        core.ref(&f.state),{core.read(&f.inputs),remotes},core.read(&f.transforms),
+        core.read(&f.parents),core.read(&f.verticals),
+    }
+    vehicles_simulate({core.read(&f.vehicles),remotes},&f.controls,core.read(&f.thrusters),
+                      &f.aims,view,&f.requests,{dt=dt,playing=true},&f.host.problems)
     test_world_settle(&f.w)
     phys.test_step(&f.physics,&f.host,dt)
     test_world_settle(&f.w)
@@ -152,6 +157,11 @@ an_aim_turns_toward_the_look_within_its_speed_and_limits :: proc(t:^testing.T) {
     core.add(&f.transforms,barrel,core.TRANSFORM_IDENTITY)
     core.add(&f.parents,barrel,core.Parent{entity=ring})
     core.add(&f.aims,barrel,Aim{axis=.Pitch,speed=0.5,min=-0.1,max=0.5})
+    core.add(&f.remotes,base,{})
+    vehicle_test_tick(f)
+    remote,_:=core.get(&f.aims,ring)
+    testing.expect_value(t,remote.angle,f32(0))
+    core.remove(&f.remotes,base)
     vehicle_test_tick(f)
     first,_:=core.get(&f.aims,ring)
     testing.expectf(t,abs(first.angle-1.0/60)<1e-5,"a tick turns it as far as its speed: %v",first.angle)
@@ -211,7 +221,8 @@ a_world_without_vehicles_pays_nothing :: proc(t:^testing.T) {
     core.add(&f.transforms,body,core.TRANSFORM_IDENTITY)
     core.add(&f.inputs,body,inp.Move_Input{move={0,0,-1},frame=.Body})
     for _ in 0..<3 {vehicle_test_tick(f)}
-    vehicles_input(core.read(&f.vehicles),&f.inputs,{state=core.ref(&f.seat_state)},core.read(&f.remotes))
+    vehicles_input({core.read(&f.vehicles),core.read(&f.remotes)},&f.inputs,
+                   {state=core.ref(&f.seat_state)})
     testing.expect_value(t,core.count(&f.controls),0)
     testing.expect_value(t,len(f.requests.queue.items),0)
     move,_:=core.get(&f.inputs,body)

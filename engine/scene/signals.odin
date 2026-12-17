@@ -118,10 +118,3 @@ signals_dispatch :: proc(requests:^Signal_Requests,events:^Signal_Events,
         core.events_push(&events.queue,item,room)
     }
 }
-
-@(params)
-Signal_IO :: struct {
-    signals:^core.Table(Signals,.Read),
-    events:core.Ref(Signal_Events),
-    requests:^Signal_Requests,
-}

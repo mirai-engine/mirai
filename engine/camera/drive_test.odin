@@ -177,6 +177,33 @@ a_seat_drives_toward_the_forward_of_the_camera_it_sees :: proc(t:^testing.T) {
     testing.expect(t,after==before && core.problem_find(&problems,bodies[0],"camera.seat_actions")!=nil)
 }
 
+@(test)
+drive_creates_only_missing_local_moves :: proc(t:^testing.T) {
+    w:=new(Drive_World)
+    defer free(w)
+    if !drive_init(t,w) {return}
+    defer test_world_destroy(w)
+    _,local,_:=drive_body(w,1,nil,false)
+    _,remote,_:=drive_body(w,1,nil,false)
+    _,locked,_:=drive_body(w,1,nil,false)
+    _,off,_:=drive_body(w,1,nil,false)
+    drive_settle(w)
+    core.remove(&w.moves,local)
+    core.remove(&w.moves,remote)
+    core.add(&w.remotes,remote,{})
+    core.disable(&w.moves,off)
+    testing.expect(t,core.owner_set(&w.moves,locked,1))
+    problems:core.Problems
+    drive_run(w,&problems)
+    testing.expect(t,core.staged_has(&w.moves,local) && !core.staged_has(&w.moves,remote))
+    core.enable(&w.moves,off)
+    drive_settle(w)
+    for body in ([2]core.Entity{locked,off}) {
+        move,ok:=core.get(&w.moves,body)
+        testing.expect(t,ok && move==input.Move_Input{look_yaw=0.5})
+    }
+}
+
 // Where the camera each local slot is drawn from looks, in the frame of the
 // vertical of the body of its seat, is the view that seat takes for the next
 // tick: apart from the body for a free orbit, with it for eyes; nothing past

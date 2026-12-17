@@ -726,19 +726,23 @@ shake_replay_starts_only_new_content :: proc(t:^testing.T) {
     nod:=Shake_Sequence{length=1,count=1,scale=1}
     nod.keys[0].value.x=0.1
     camera_shake(&f.shakes,camera,nod)
+    camera_shake(&f.shakes,camera,nod)
     camera_shakes_filter(&f.shakes,time)
+    testing.expect_value(t,len(f.shakes.queue.items),2)
     shakes_take(&f.follows,&f.states,&f.shakes,nil)
     time.resimulating=true
     other:=nod
     other.keys[0].value.x=0.2
     for _ in 0..<2 {
         camera_shake(&f.shakes,camera,nod)
+        camera_shake(&f.shakes,camera,nod)
         camera_shake(&f.shakes,camera,other)
         camera_shakes_filter(&f.shakes,time)
+        testing.expect_value(t,len(f.shakes.queue.items),1)
     }
     shakes_take(&f.follows,&f.states,&f.shakes,nil)
     state:=core.staged(&f.states,camera)
     if !testing.expect(t,state!=nil) {return}
-    testing.expect(t,state.shakes[0].sequence==nod && state.shakes[1].sequence==other &&
-                     state.shakes[2].sequence.length==0)
+    testing.expect(t,state.shakes[0].sequence==nod && state.shakes[1].sequence==nod &&
+                     state.shakes[2].sequence==other && state.shakes[3].sequence.length==0)
 }

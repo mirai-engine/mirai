@@ -2,7 +2,6 @@ package build
 
 import "core:strings"
 import "core:testing"
-import "mirai:core"
 
 // A message and a component for some ends reach the World_Info of both
 // worlds, and a step that receives the inbox of a message reads its messages
@@ -38,11 +37,6 @@ heard :: proc(ticks:core.Inbox(Tick)) {}
         testing.expect(t,strings.contains(text,`.World,false,.Object,true,`))
     }
     testing.expectf(t,strings.contains(output.game_world,`p_core.inbox(&w.`) && strings.contains(output.game_world,`,1,p_game.Tick))`),"%s",output.game_world)
-
-    testing.expect_value(t,core.message_direction({}),core.Message_Direction.To_Client)
-    for sender in ([2]core.Message_From{.Client,.Owner}) {
-        testing.expect_value(t,core.message_direction({from=sender}),core.Message_Direction.To_Server)
-    }
 
     wrong:=`package game
 @(storage,replicated)

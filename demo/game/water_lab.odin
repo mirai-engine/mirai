@@ -23,23 +23,23 @@ Water_Lab_State :: struct {
 
 @(step="fixed",stage="react")
 water_lab :: proc(
-    screens:^core.Table(gui.UI_Screen),names:^core.Table(core.Name,.Read),
-    waves:^core.Table(phys.Fluid_Waves),seas:^core.Table(water.Water),remotes:^core.Table(core.Remote,.Read),
+    screens:core.Owned(gui.UI_Screen),names:^core.Table(core.Name,.Read),
+    waves:core.Owned(phys.Fluid_Waves),seas:core.Owned(water.Water),
     ui_events:core.Ref(gui.UI_Events),actions:inp.Input_Of(Action),interface:^gui.Gui,state:^Water_Lab_State,time:core.Time,
 ) {
     lab:=core.entity_named(names,WATER_LAB)
     screen,found:=core.get(screens,lab)
-    if !found || !core.owned(remotes,lab) {return}
+    if !found {return}
     // A lab placed apart from any sea (its recipe) shows the first one.
-    if !core.has(waves,screen.entity) && core.count(waves)>0 {
-        screen.entity=core.entity_at(waves,0)
-        core.edit(screens,lab).entity=screen.entity
+    if first,ok:=core.first(waves.table);ok && !core.has(waves.table,screen.entity) {
+        row:=core.edit(screens,lab)
+        if row==nil {return}
+        screen.entity,row.entity=first,first
     }
     events:=ui_events
     if inp.pressed(actions,.Water_Lab) {state.open=!state.open}
     if gui.back(events,lab) {state.open=false}
 
-    if !core.owned(remotes,screen.entity) {return}
     if change,ok:=gui.ui_event(events,lab,"spectrum",.Changed);ok {
         if sea:=core.edit(waves,screen.entity);sea!=nil {
             water_lab_spectrum(sea,phys.Wave_Spectrum(int(change.previous)))
