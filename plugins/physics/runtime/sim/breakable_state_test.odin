@@ -628,3 +628,90 @@ a_cut_repeated_or_taken_forward_by_a_state_allocates_nothing :: proc(t:^testing.
         testing.expectf(t,size==len(sliced) && mem.compare(written[:size],sliced)==0,"forward %v leaves what the first cut left",forward)
     }
 }
+
+@(test)
+state_capacity_refusals_leave_every_pool_unchanged :: proc(t:^testing.T) {
+    src:World
+    if !testing.expect(t,test_destruct_world(&src)) {return}
+    defer world_destroy(&src)
+    pair :: proc(w:^World) -> Breakable_Handle {
+        h,_:=test_bonded_cubes(w,{},{{-1,0,0},{1,0,0}},{{0,1,1}})
+        return h
+    }
+    h:=pair(&src)
+    _,cut:=breakable_slice(&src,h,{},{0,1,0})
+    if !testing.expect(t,cut) {return}
+    data:=make([]u8,breakable_state_size(&src,h))
+    defer delete(data)
+    testing.expect_value(t,breakable_state_write(&src,h,data,true),len(data))
+    for limit in Break_Capacity {
+        desc:=world_desc_default()
+        desc.body_capacity,desc.shape_capacity,desc.hull_capacity=4,4,6
+        desc.breakable_capacity,desc.piece_capacity,desc.bond_capacity=1,6,3
+        switch limit {
+        case .Bodies: desc.body_capacity=1
+        case .Shapes: desc.shape_capacity=3
+        case .Pieces: desc.piece_capacity=5
+        case .Bonds: desc.bond_capacity=2
+        case .Hulls: desc.hull_capacity=5
+        }
+        dst:World
+        if !testing.expect(t,world_init(&dst,desc)) {return}
+        defer world_destroy(&dst)
+        target:=pair(&dst)
+        before:=world_hash(&dst)
+        testing.expectf(t,!breakable_state_apply(&dst,target,data),"limit %v",limit)
+        _,refused:=breakable_shortfall(&dst,target)
+        testing.expectf(t,limit in refused,"expected %v, got %v",limit,refused)
+        testing.expect_value(t,world_hash(&dst),before)
+    }
+}
+
+@(test)
+compact_and_large_states_keep_cuts_lifetimes_and_strain :: proc(t:^testing.T) {
+    centers:[64]Vec3
+    for &center,i in centers {center={2*f32(i),0,0}}
+    graph:[440]geom.Fracture_Connection
+    n:=0
+    for gap:=1;n<len(graph);gap+=1 {
+        for i:=0;i+gap<len(centers) && n<len(graph);i+=1 {
+            graph[n]={u32(i),u32(i+gap),1}
+            n+=1
+        }
+    }
+    for count in ([2]int{180,len(graph)}) {
+        src,dst:World
+        if !testing.expect(t,test_destruct_world(&src) && test_destruct_world(&dst)) {return}
+        defer world_destroy(&src)
+        defer world_destroy(&dst)
+        a,_:=test_bonded_cubes(&src,{},centers[:],graph[:count])
+        b,_:=test_bonded_cubes(&dst,{},centers[:],graph[:count])
+        initial:=breakable_state_size(&src,a)
+        testing.expect_value(t,initial,count==180?4644:9844)
+        _,weakened:=breakable_weaken(&src,a,{},300,1.234567)
+        _,cut:=breakable_slice(&src,a,{0.1,0,0},{1,0.1,0})
+        if !testing.expect(t,weakened && cut) {return}
+        test_steps(&src,3)
+        size:=breakable_state_size(&src,a)
+        storage:=make([]u8,size+1)
+        defer delete(storage)
+        data:=storage[1:] // unaligned within a larger stream
+        testing.expect_value(t,breakable_state_write(&src,a,data,true),size)
+        testing.expect_value(t,breakable_state_write(&src,a,data[:size-1],true),0)
+        if !testing.expect(t,breakable_state_apply(&dst,b,data)) {return}
+        testing.expect_value(t,breakable_check(&dst,b),breakable_check(&src,a))
+        copy_data:=make([]u8,size)
+        defer delete(copy_data)
+        testing.expect_value(t,breakable_state_write(&dst,b,copy_data,true),size)
+        testing.expect(t,mem.compare(data,copy_data)==0)
+        d,_:=breakable_read(&dst,b)
+        testing.expect(t,d.piece_count==66 && dst.bonds[d.bond_list].strain>0)
+        poses:[66]Breakable_Pose
+        total:=breakable_poses(&dst,b,poses[:])
+        finite_life:=false
+        for pose in poses[:total] {finite_life||=pose.remaining==d.debris_ticks-3}
+        testing.expect(t,finite_life)
+        data[3]=1
+        testing.expect(t,!breakable_state_apply(&dst,b,data))
+    }
+}

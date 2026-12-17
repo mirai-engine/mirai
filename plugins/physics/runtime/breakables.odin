@@ -27,6 +27,12 @@ Breakable_Pose :: sim.Breakable_Pose
 Body_Pose :: sim.Transform
 
 BREAKABLE_DESC_DEFAULT :: sim.BREAKABLE_DESC_DEFAULT
+breakable_piece_convex :: sim.breakable_piece_convex
+breakable_piece_hull :: sim.breakable_piece_hull
+
+breakable_lost_events :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) -> u32 {
+    return made(physics.ptr)?sim.breakable_lost_events(&physics.world,h):0
+}
 
 @(private) made :: #force_inline proc "contextless" (state:^Physics_State) -> bool {return state!=nil && state.ready}
 
@@ -97,8 +103,14 @@ breakable_state_version :: proc(physics:core.Ref(Physics_State),h:Breakable_Hand
 breakable_state_write :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle,out:[]u8,debris:=false) -> int {
     return made(physics.ptr)?sim.breakable_state_write(&physics.world,h,out,debris):0
 }
-breakable_state_apply :: proc(state:^Physics_State,h:Breakable_Handle,data:[]u8) -> bool {
-    return made(state) && sim.breakable_state_apply(&state.world,h,data)
+breakable_state_apply :: proc(
+    state:^Physics_State,h:Breakable_Handle,data:[]u8,capacity:^Break_Capacities=nil,
+) -> bool {
+    if !made(state) {
+        if capacity!=nil {capacity^={}}
+        return false
+    }
+    return sim.breakable_state_apply(&state.world,h,data,capacity)
 }
 breakable_poses :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle,out:[]Breakable_Pose) -> int {
     return made(physics.ptr)?sim.breakable_poses(&physics.world,h,out):0

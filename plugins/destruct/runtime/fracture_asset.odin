@@ -1,6 +1,7 @@
 package destruct
 
 import "mirai:asset"
+import physics "plugins:physics/runtime"
 import "mirai:std/base"
 import "core:math/linalg"
 import "mirai:std/geom"
@@ -55,7 +56,7 @@ fracture_check :: proc(view:Fracture_View) -> bool {
         }
         local:=view.indices[piece.first_index:][:piece.index_count]
         for index in local {valid=valid && index<piece.vertex_count}
-        if valid {valid=geom.mesh_is_closed(points,local)}
+        if valid {valid=geom.mesh_is_closed(points,local) && physics.breakable_piece_convex(points,local)}
         delete(points)
         if !valid {return false}
     }
