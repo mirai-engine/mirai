@@ -249,7 +249,9 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Glass_Overflow, .Decal, .Decal_Draws, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
-	for id in ([]Pipeline_Id{.Translucent, .Highlight, .Impostor, .Resolve, .Composite}) {
+	rays := Pipeline_Rays.Hardware if r.hardware_rt else .Software
+	testing.expect(t, pipeline_slot(r, .Translucent, rays)^ != 0, "translucency is ready for the active tracer")
+	for id in ([]Pipeline_Id{.Highlight, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
 	for v in r.variants[:r.variant_count] {
@@ -387,8 +389,7 @@ pane_given :: proc(t: ^testing.T, f: ^Fixture, programmed := false) {
 // The records of the glass asked for after `before`, into records: how many,
 // how many of them the thread of the frames made where it asked (its wait
 // began as it asked; one it only waited for later, as a test does, began
-// after), and how many are of the stage that traces rays, which each tracer
-// has its own of.
+// after), and how many trace rays for the glass light or overflow pass.
 @(private = "file")
 pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (glass, waited, traced: int) {
 	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
@@ -397,7 +398,8 @@ pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (
 		records[glass] = record
 		glass += 1
 		waited += int(record.waited != {} && record.waited == record.asked)
-		traced += int(strings.has_prefix(pipeline_record_name(&record), "glass_light"))
+		name := pipeline_record_name(&record)
+		traced += int(strings.has_prefix(name, "glass_light") || name == "translucent")
 	}
 	return
 }
@@ -526,7 +528,7 @@ glass_asked_of_the_threads_follows_a_change_of_tracer :: proc(t: ^testing.T) {
 	pane_given(t, &game)
 	testing.expect(t, renderer_frame(r, {camera = above}), r.error)
 	glass, waited, traced := pane_records(r, before, records)
-	testing.expectf(t, .Glass in r.features_making && glass > traced && traced == 1 && waited == 0, "the threads were asked for %d pipelines of the glass, %d of them of the hardware tracer", glass, traced)
+	testing.expectf(t, .Glass in r.features_making && glass > traced && traced == 2 && waited == 0, "the threads were asked for %d pipelines of the glass, %d of them of the hardware tracer", glass, traced)
 	// With the pipelines of the hardware tracer taken for refused, a change
 	// of settings would wait for every compile: the test would not end.
 	if !testing.expectf(t, tracer_missing(r, .Hardware) == "", "%s, which the threads still make, counts as one the device did not make", tracer_missing(r, .Hardware)) {return}
