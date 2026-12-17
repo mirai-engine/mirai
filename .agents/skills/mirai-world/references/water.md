@@ -48,10 +48,12 @@
   `Water.atlas` adds unshadowed Atlas scatter (off by default: double-counts volume scatter).
 - **Waterline, eye & dry boxes**: `water_over` (`Blend`) draws the lens waterline when the near
   plane crosses a surface. `frame_solid_top` tells glass the exact wave height above the eye.
-  Higher-priority dry boxes cut `water_sheet` down to their floor (extended 1 mm past walls; snaps
-  vertices within 1.5 cells). Glass and fog use the interpolated pose of each box. A view
-  through a pane counts the wet segments before and behind it, including the gaps between
-  rooms. The same cuts apply as the ship crosses a wave.
+  Above water, higher-priority dry boxes cut `water_sheet` to the first face below each
+  vertex. Vertical walls snap within 1.5 cells. The cut extends 1 mm behind the walls.
+  Inside a room or the surrounding water, glass clips the ray directly instead of drawing
+  another interface on the same boundary. Glass and fog use each box's interpolated pose.
+  A view through a pane counts the wet segments before and behind it, including the gaps
+  between rooms. The same cuts apply as the ship crosses a wave.
 - Pass uploads shift bodies relative to `Pass.origin` (`bodies_relative`) and wrap detail/caustics
   world coordinates (`water_detail_place`) for far-origin precision.
 

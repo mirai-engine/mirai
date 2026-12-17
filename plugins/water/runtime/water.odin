@@ -224,7 +224,6 @@ Water_Gpu :: struct {
     pipelines:[4]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens, the focus of the ripples
     bodies:[CAPACITY]Gpu_Body,
     boxes:[CAPACITY]mm.Transform,
-    occupied:[CAPACITY]bool, // the eye is inside this dry volume
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     count:int,
     time:f64,     // s of the simulation the waves of the frame are at
@@ -600,6 +599,7 @@ water_render :: proc(
     kept:[CAPACITY]phys.Fluid_Info
     pending:[CAPACITY]Body_Medium
     pending_count:=0
+    occupied:Room_Set
     for info,i in found[:count] {
         desc:=info.desc
         look,custom:=core.get(waters,info.entity)
@@ -653,7 +653,7 @@ water_render :: proc(
         inverse:=linalg.inverse(to_world)
         body.to_box=mm.mat4_rows(inverse)
         local:=linalg.abs((inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz)
-        state.occupied[state.count]=dry && max(local.x,local.y,local.z)<=0.5
+        if dry && max(local.x,local.y,local.z)<=0.5 {occupied+={state.count}}
         body.surface={top,desc.shape==.Plane?1:0,dry?1:0,f32(desc.priority)}
         body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
         body.absorption={taken.r,taken.g,taken.b,0}
@@ -691,13 +691,52 @@ water_render :: proc(
     state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
     water_media(state,media,pending[:pending_count],view,!settings.shafts_unpatterned)
     state.sun_radius=render.sun_radius(app.renderer)
+    eye,eye_entity,eye_in:=phys.fluid_at(physics,view.position)
+    // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
+    // steps, or the clock of the application without Play), so the surface over the eye is found there.
+    if eye_in && eye.normal.y>0 {eye.height=eye_surface(state,kept[:state.count],eye_entity,view.position,eye.height)}
+    // The eye under the surface of a water: the view exposes for the light that comes down around it.
+    if eye_in && eye.density>0 {
+        look,custom:=core.get(waters,eye_entity)
+        if !custom {look=WATER_DEFAULT}
+        render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(eye.height-view.position.y,0))
+    }
+    enclosing:=core.NONE
+    // Preserve the physical surface as the room dives through it. A ray
+    // from outside can also enter and leave an air pocket through windows.
+    for info,i in kept[:state.count] {
+        if info.desc.density<=0 {continue}
+        cuts:[CAPACITY][3][4]f32
+        count:=0
+        inside:=false
+        for room,j in kept[:state.count] {
+            if room.desc.density>0 || room.desc.priority<=info.desc.priority {continue}
+            inside||=j in occupied
+            cuts[count]=state.bodies[j].to_box
+            count+=1
+        }
+        follows:=eye_in && eye.normal.y>0 && info.entity==eye_entity
+        if !inside && !follows {continue}
+        surface:=eye.height
+        if inside {
+            if info.desc.shape!=.Plane && !phys.fluid_holds(physics,info.fluid,view.position) {continue}
+            surface=eye_surface(state,kept[:state.count],info.entity,view.position,info.top)
+        }
+        // A second exit at the exact dry boundary would pass or fail the cut
+        // according to rounding of each fragment's interpolated position.
+        if inside || view.position.y<=surface {enclosing=info.entity}
+        render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface,cuts[:count])
+    }
     for info,i in kept[:state.count] {
         desc:=info.desc
-        if desc.shape==.Plane {
-            sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i])
-        } else if desc.density>0 {
-            sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,&kept[i])
-        } else if !state.occupied[i] && !crosses_water(state,i) && floor_in_fluid(physics,desc) {
+        if desc.density>0 {
+            rooms:Room_Set
+            if info.entity!=enclosing {
+                for j in 0..<state.count {if j not_in occupied && dry_crosses(state,j,i) {rooms+={j}}}
+            }
+            lake:=desc.shape==.Plane?nil:&kept[i]
+            sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],rooms,physics,lake)
+        } else if i not_in occupied && !crosses_water(state,i) && floor_in_fluid(physics,desc,enclosing) {
             // The floor of the air of a dry box in a fluid is a surface of that fluid, seen from over it; where the
             // box crosses the surface of a water, the sheet of the water goes down to it instead.
             box:=state.boxes[i]
@@ -711,38 +750,6 @@ water_render :: proc(
                 render.instance_add(&app.extras,instance)
             }
         }
-    }
-    eye,eye_entity,eye_in:=phys.fluid_at(physics,view.position)
-    // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
-    // steps, or the clock of the application without Play), so the surface over the eye is found there.
-    if eye_in && eye.normal.y>0 {eye.height=eye_surface(state,kept[:state.count],eye_entity,view.position,eye.height)}
-    // The eye under the surface of a water: the view exposes for the light that comes down around it.
-    if eye_in && eye.density>0 {
-        look,custom:=core.get(waters,eye_entity)
-        if !custom {look=WATER_DEFAULT}
-        render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(eye.height-view.position.y,0))
-    }
-    // Preserve the physical surface as the room dives through it. A ray
-    // from outside can also enter and leave an air pocket through windows.
-    for info,i in kept[:state.count] {
-        if info.desc.density<=0 {continue}
-        cuts:[CAPACITY][3][4]f32
-        count:=0
-        inside:=false
-        for room,j in kept[:state.count] {
-            if room.desc.density>0 || room.desc.priority<=info.desc.priority {continue}
-            inside||=state.occupied[j]
-            cuts[count]=state.bodies[j].to_box
-            count+=1
-        }
-        follows:=eye_in && eye.normal.y>0 && info.entity==eye_entity
-        if !inside && !follows {continue}
-        surface:=eye.height
-        if inside {
-            if info.desc.shape!=.Plane && !phys.fluid_holds(physics,info.fluid,view.position) {continue}
-            surface=eye_surface(state,kept[:state.count],info.entity,view.position,info.top)
-        }
-        render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface,cuts[:count])
     }
     if state.count==0 {return}
     if state.wet {render.frame_pass(app.renderer,.Mask,media_record,state)}
@@ -817,13 +824,14 @@ lens_reach :: proc "contextless" (view:core.View) -> f32 {
 // Whether the floor of a dry box is a surface of a fluid: as the physics finds it, the fluid under the floor
 // and taken out by the box over it.
 @(private)
-floor_in_fluid :: proc(physics:core.Ref(phys.Physics_State),dry:phys.Fluid_Desc) -> bool {
+floor_in_fluid :: proc(physics:core.Ref(phys.Physics_State),dry:phys.Fluid_Desc,enclosing:core.Entity) -> bool {
     FLOOR_PROBE :: f32(1e-3) // m under and over the floor where the fluid is looked for
     floor:=dry.position-{0,dry.depth,0}
 
-    under,_,wet:=phys.fluid_at(physics,floor-{0,FLOOR_PROBE,0})
+    under,water,wet:=phys.fluid_at(physics,floor-{0,FLOOR_PROBE,0})
+    if !wet || water==enclosing || under.density<=0 {return false}
     over,_,found:=phys.fluid_at(physics,floor+{0,FLOOR_PROBE,0})
-    return wet && under.density>0 && found && over.fluid==under.fluid && over.density==0
+    return found && over.fluid==under.fluid && over.density==0
 }
 
 // The light of what is under the water: what the water takes of it on its way

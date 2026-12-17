@@ -224,6 +224,48 @@ a_submerged_room_keeps_only_the_path_to_its_wall_dry :: proc(t: ^testing.T) {
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// A diver sees the cabin through its keel, both moored at the waterline
+// and fully submerged. The ray already stops absorbing at the dry wall.
+// A coincident exit face alternately hides and shows the same panel.
+@(test)
+a_view_from_below_crosses_the_dry_floor_once :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+	core.add(&w.volumes, room, volume.box({2.2, 1.55, 9.54}))
+	core.add(&w.transforms, room, core.Transform{{0, 25.17, -2.8}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	camera := gpu.Camera{position = {4.15, 19.5, -3}, forward = linalg.normalize([3]f32{-1, 1, 0}),
+		up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 25, exposure = gpu.UNIT_EXPOSURE}
+	panel := gpu.Instance_Desc{object_id = 19, mesh = f.cube, tint = {1, 0.03, 0.03},
+		transform = mm.transform_matrix({{0, 24.65, -3}, mm.QUAT_IDENTITY, {4.2, 0.2, 14}})}
+	for level in ([]f32{24, 28}) {
+		core.add(&w.transforms, sea, core.Transform{{0, level, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		pixels, ok := water_frame(t, f, {sky = 1}, {panel}, camera = camera)
+		if !ok {return}
+		defer delete(pixels)
+		if testing.expect_value(t, len(f.app.extras.instances), 1) {
+			testing.expect_value(t, f.app.extras.instances[0].pose, gpu.Pose_Handle(0))
+		}
+		delta := i32(0)
+		for y in HEIGHT / 2 - 10 ..< HEIGHT / 2 + 10 {
+			for x in WIDTH / 2 - 5 ..< WIDTH / 2 + 5 {
+				p := pixel_at(pixels, x, y)
+				for q in ([2][3]i32{pixel_at(pixels, x + 1, y), pixel_at(pixels, x, y + 1)}) {
+					delta = max(delta, abs(p.r - q.r), abs(p.g - q.g), abs(p.b - q.b))
+				}
+			}
+		}
+		testing.expectf(t, delta < 12, "at %v m the same panel jumps %v codes between pixels", level, delta)
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // A frame without water makes no textures of the ripples and records no pass for them: the water costs
 // nothing where there is none.
 @(test)

@@ -93,6 +93,9 @@ Gpu_Sheet :: struct {
     _:[3]u32,
 }
 
+@(private)
+Room_Set :: bit_set[0..<CAPACITY]
+
 // The grid of a plane drawn through a deformable copy of it, which the stage
 // water_sheet writes on the waves of the plane and down to the floors of the
 // dry boxes that cross it: in every frame while it has waves, and only when
@@ -105,6 +108,7 @@ Sheet :: struct {
     middle:[3]f32,  // of the grid in the world, on the still surface, when it was last written
     eye:[2]f32,
     body:int,       // of the plane among the bodies of the frame
+    rooms:Room_Set, // dry boxes cut into this sheet
     key:u64,        // of what it was last written from, without waves
     made:u64,       // of the vertex buffer it was last written in
     seen:u64,
@@ -114,13 +118,12 @@ Sheet :: struct {
     loop_count:int,
 }
 
-// The floor and the top of a dry box of the frame, from its row of height.
+// A pitched room can pierce a wave at either end.
 @(private)
-dry_span :: proc "contextless" (b:Gpu_Body) -> (floor,top:f32) {
-    up:=b.to_box[1]
-    if !(abs(up.y)>0) {return}
-    a,c:=(-0.5-up.w)/up.y,(0.5-up.w)/up.y
-    return min(a,c),max(a,c)
+dry_span :: proc "contextless" (box:mm.Transform) -> (floor,top:f32) {
+    up:=mm.quat_rotate(mm.quat_inverse(box.rotation),{0,1,0})
+    reach:=0.5*linalg.dot(linalg.abs(up),box.scale)
+    return box.position.y-reach,box.position.y+reach
 }
 
 // Whether a dry box of the frame takes out of a water of lower priority some of the surface its waves can be at.
@@ -129,7 +132,7 @@ dry_crosses :: proc "contextless" (state:^Water_Gpu,dry,plane:int) -> bool {
     d,p:=state.bodies[dry],state.bodies[plane]
     if !(d.surface.z>0.5) || p.surface.z>0.5 || !(d.surface.w>p.surface.w) {return false}
     reach:=phys.waves_reach(state.waves[plane])
-    floor,top:=dry_span(d)
+    floor,top:=dry_span(state.boxes[dry])
     return floor<p.surface.x+reach && top>p.surface.x-reach
 }
 
@@ -144,7 +147,7 @@ crosses_water :: proc "contextless" (state:^Water_Gpu,dry:int) -> bool {
 // and no dry box crosses it, else through its sheet. That of a lake (a prism of the physics) only through
 // its sheet, which ends at its loop.
 @(private)
-sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil) {
+sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Renderer,extras:^host.Frame_Extras,view:core.View,body:int,e:core.Entity,material:u32,rooms:Room_Set,physics:core.Ref(phys.Physics_State)={},lake:^phys.Fluid_Info=nil) {
     top:=state.bodies[body].surface.x
     middle:=[3]f32{math.round(view.position.x/SURFACE_STEP)*SURFACE_STEP,top,math.round(view.position.z/SURFACE_STEP)*SURFACE_STEP}
     instance,usable:=render.mesh_instance(assets,{mesh=state.surface},mm.transform_matrix({middle,1,1}))
@@ -159,17 +162,14 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     defer if drawn {render.instance_add(extras,instance)}
     moving:=state.waves[body].count>0 || body==ocean_body(state)
     lowest:=f32(0)
-    cut:=bounded
     key:=base.hash64(mem.ptr_to_bytes(&middle))
     if bounded {key=base.hash64(mem.slice_to_bytes(loop),key)}
-    for j in 0..<state.count {
-        if state.occupied[j] || !dry_crosses(state,j,body) {continue}
-        cut=true
-        floor,_:=dry_span(state.bodies[j])
+    for j in rooms {
+        floor,_:=dry_span(state.boxes[j])
         lowest=min(lowest,floor-top)
         key=base.hash64(mem.ptr_to_bytes(&state.bodies[j]),key)
     }
-    if !moving && !cut {return}
+    if !moving && !bounded && rooms=={} {return}
     if state.sheet_pipeline==0 {state.sheet_pipeline=render.stage_pipeline(renderer,{stage=.Geometry,shader="water_sheet",name="water sheet"})}
     if state.sheet_pipeline==0 {return}
     at:=-1
@@ -188,7 +188,7 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
         if !created {return}
         sheet^={entity=e,source=instance.mesh,pose=pose,valid=true}
     }
-    sheet.seen,sheet.write=state.frame,false
+    sheet.seen,sheet.write,sheet.rooms=state.frame,false,rooms
     made:=render.vertices_made(renderer)
     if moving || key!=sheet.key || made!=sheet.made || body!=sheet.body {
         rest_min,rest_max,known:=render.mesh_bounds(renderer,sheet.source)
@@ -247,8 +247,7 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         bodies:[CAPACITY]Gpu_Body
         bodies[0]=relative[sheet.body]
         n:=1
-        for j in 0..<state.count {
-            if state.occupied[j] || !dry_crosses(state,j,sheet.body) {continue}
+        for j in sheet.rooms {
             bodies[n]=relative[j]
             n+=1
         }

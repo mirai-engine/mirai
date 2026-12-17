@@ -139,6 +139,7 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     state.bodies[1]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
     deep:=mm.Transform{{30,-20,0},1,{6,4,6}}
     state.bodies[2]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(deep))),surface={-18,0,1,1}}
+    state.boxes[1],state.boxes[2]=room,deep
     state.count,state.time=3,123.5
     origin:=[3]f32{-17408,1024,9216}
     got:=bodies_relative(&state,origin)
@@ -147,11 +148,25 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     testing.expect_value(t,got[0].waves[0],[4]f32{terms[0].k.x,terms[0].k.y,terms[0].amplitude,terms[0].across})
     testing.expect_value(t,got[0].phases[0][0],terms[0].phase)
     testing.expect_value(t,got[0].surface.x,f32(2-1024))
-    floor,top:=dry_span(state.bodies[1])
+    floor,top:=dry_span(state.boxes[1])
     testing.expect(t,abs(floor+0.501)<1e-4 && abs(top-3.501)<1e-4)
     testing.expect(t,dry_crosses(&state,1,0) && crosses_water(&state,1))
     testing.expect(t,!dry_crosses(&state,2,0),"a dry box deep under the waves")
     testing.expect(t,!dry_crosses(&state,0,1),"a plane is not a dry box")
+
+    // A long tilted room can pierce the sea even when its centre is deep
+    // below it. Translation along the sea must not change that decision.
+    for angle in ([]f32{mm.PI/6,mm.PI/2,2*mm.PI/3}) {
+        for z in ([]f32{-25,100}) {
+            box:=mm.Transform{{30,-2,z},mm.quat_axis_angle({1,0,0},angle),{4,3,20}}
+            state.boxes[2]=box
+            bounds:=mm.aabb_from_obb({box.position,box.rotation,0.5*box.scale})
+            bottom,rim:=dry_span(state.boxes[2])
+            testing.expectf(t,abs(bottom-bounds.min.y)<1e-4 && abs(rim-bounds.max.y)<1e-4,
+                "angle %v at %v: %v..%v, want %v..%v",angle,z,bottom,rim,bounds.min.y,bounds.max.y)
+            testing.expect(t,dry_crosses(&state,2,0))
+        }
+    }
 }
 
 // Past CAPACITY fluids, a frame draws those nearest the view, nearest first
@@ -242,6 +257,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         state:Water_Gpu
         state.ior=WATER_IOR
         copy(state.bodies[:],c.bodies)
+        state.boxes[1]=room
         state.count=len(c.bodies)
         state.waves[0].waves[0]={direction={1,0},length=20,amplitude=c.waves,speed=5}
         state.waves[0].count=c.waves>0?1:0
