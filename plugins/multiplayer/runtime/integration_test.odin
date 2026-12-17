@@ -260,7 +260,6 @@ net_test_own :: proc(w:^Net_Test_World,e:core.Entity,connection:Connection) -> c
     return seat
 }
 
-@(private)
 net_test_session :: proc(s:^Net_Session,w:rawptr,info:^core.World_Info,app:^host.App,network:^wire.Sim_Network,endpoint:int,mode:wire.Mode,transport:wire.Transport={},settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},resimulate_budget=600}) -> bool {
     s.allocator,s.info=context.allocator,info
     tick_dt:=app.tick_dt>0?app.tick_dt:1.0/60
@@ -450,6 +449,11 @@ predicted_transforms_compare_rotation_scale_and_quantized_components :: proc(t:^
 // replica until the object is bound, and leaves it again when that object ends.
 @(test)
 component_references_resolve_after_binding_and_clear_after_destruction :: proc(t:^testing.T) {
+    for role in ([2]Role{.Predicted,.Shown}) {check_binding(t,role)}
+}
+
+@(private="file")
+check_binding :: proc(t:^testing.T,role:Role) {
     info,described:=net_test_info(t)
     if !described {return}
     defer test_info_destroy(&info)
@@ -477,7 +481,7 @@ component_references_resolve_after_binding_and_clear_after_destruction :: proc(t
     replica:=Replica{object=source_object,entity=source,type=type}
     command:=net_test_command(&s,&world,&replica,1,3,words)
     command.kind=.Object_Created
-    command.role=.Predicted
+    command.role=role
     command.simulation=.Server
     fragment:=net_test_fragment(&s,type,Net_Test_Value)
     for leaf in s.protocol.types[type].leaves {
@@ -489,14 +493,35 @@ component_references_resolve_after_binding_and_clear_after_destruction :: proc(t
     replica_create(&s,core.world_ref(&world,&info),app.assets,&command)
     core.settle(&info,&world,nil)
     testing.expect(t,!core.has(&world.values,source),"it waits for its target off the replica")
+    ref:=core.world_ref(&world,&info)
+    if role==.Shown {
+        r:=replica_of(&s,source_object)
+        replica_show(&s,ref,net_tables(ref),r,1.5)
+        // The state ahead of the display has both a different force and no target.
+        future:=net_test_command(&s,&world,r,3,19,words)
+        replica_update(&s,ref,nil,&future)
+    }
     testing.expect_value(t,wire.object_bind(&s.host,target_object,u64(target)),wire.Error.None)
     references_refresh(&s,core.world_ref(&world,&info))
+    if role==.Predicted {
+        testing.expect(t,!core.has(&world.values,source),"live predictions wait for correction")
+        authoritative_apply(&s,ref,1,false)
+    }
     core.settle(&info,&world,nil)
     resolved,found:=core.get(&world.values,source)
     testing.expect(t,found && resolved.target==target && resolved.force==3)
     testing.expect(t,s.stats.references_resolved>0)
     testing.expect_value(t,wire.object_destroy(&s.host,target_object),wire.Error.None)
+    core.edit(&world.values,source).force=42
     references_refresh(&s,core.world_ref(&world,&info))
+    testing.expect_value(t,core.edit(&world.values,source).force,f32(42))
+    if role==.Shown {
+        replica_show(&s,ref,net_tables(ref),replica_of(&s,source_object),3)
+        next,ok:=core.get(&world.values,source)
+        testing.expect(t,ok && next.force==19 && next.target==core.NONE)
+        return
+    }
+    authoritative_apply(&s,ref,1,false)
     core.settle(&info,&world,nil)
     testing.expect(t,!core.has(&world.values,source),"it leaves with its target")
 }
@@ -1011,6 +1036,7 @@ replicated_joint_waits_for_its_target_and_preserves_authoritative_frames_on_reta
     testing.expect_value(t,world.state.world.joint_count,i32(0))
     testing.expect_value(t,wire.object_bind(&session.host,target_object,u64(target)),wire.Error.None)
     references_refresh(&session,ref)
+    authoritative_apply(&session,ref,1,false)
     core.settle(&info,&world,nil)
     held,has:=core.get(&world.joints,source)
     testing.expect(t,has && held.b==target)
@@ -1049,4 +1075,11 @@ replicated_joint_waits_for_its_target_and_preserves_authoritative_frames_on_reta
     took,_=core.get(&world.joint_states,source)
     testing.expect(t,took.taken && took.b_anchor==state.b_anchor)
     testing.expect_value(t,world.state.world.joint_count,i32(1))
+}
+
+// Poll a simulation endpoint in another plugin's generated test world.
+net_test_poll :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,inputs:^Remote_Inputs) {
+    commands:=wire.host_poll(&s.host)
+    if s.mode==.Server {server_commands(s,w,app.assets,commands,inputs)}
+    else {client_commands(s,w,app.assets,app.allocator,commands)}
 }

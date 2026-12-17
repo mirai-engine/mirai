@@ -1,5 +1,8 @@
 package destruct_multiplayer
 
+import "core:slice"
+import "base:runtime"
+import wire "mirai:net"
 import "core:fmt"
 import "core:mem"
 import "core:testing"
@@ -23,6 +26,22 @@ End_World :: struct {
     using world:Test_World,
     using rows:destruct.Test_Destruct,
     objects:core.Table(multiplayer.Replicate),
+    links:core.Table(multiplayer.Net_Link),
+    remotes:core.Table(core.Remote),
+    targets:core.Table(core.Pose_Target),
+    motions:core.Table(core.Motion),
+    worlds:core.Table(core.World_Transform),
+    disabled:core.Table(core.Disabled),
+    predicted:core.Table(multiplayer.Predicted_Spawn),
+    instances:core.Table(scene.Prefab_Instance),
+    pendings:core.Table(scene.Prefab_Pending),
+    names:core.Table(core.Name),
+    hierarchy:core.Hierarchy,
+    messages:core.Net_Messages,
+    inputs:multiplayer.Remote_Inputs,
+    rewinds:multiplayer.Net_Rewinds,
+    places:core.Pose_Target_Places,
+    time:core.Time,
     spawns:multiplayer.Net_Spawns,
     outbox:multiplayer.Net_Outbox,
     connections:multiplayer.Net_Connections,
@@ -39,20 +58,41 @@ End :: struct {
 }
 
 @(private="file")
-end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role) -> bool {
+end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role,large:=false) -> bool {
     folder:=base.test_folder(t,fmt.tprintf("destruct-net-%s",name))
     if folder=="" {return false}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     b:destruct.Fracture_Builder;destruct.fracture_builder_init(&b);defer destruct.fracture_builder_destroy(&b)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
-    for part in 0..<2 {destruct.fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(part)*1.02-.51,0,0},1,{1,1,1}},anchor=part==0)}
+    width:=large?16:2
+    height:=large?12:1
+    for y in 0..<height {
+        for x in 0..<width {
+            at:=[3]f32{f32(x)*1.02-.51,f32(y)*1.02,0}
+            destruct.fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{at,1,{1,1,1}},anchor=x==0)
+        }
+    }
+    if large {
+        wall:asset.Scene
+        asset.scene_init(&wall,&types,WALL)
+        defer asset.scene_destroy(&wall)
+        asset.scene_entity_add(&wall,1,0,"Wall")
+        wall.doc.kind=asset.KIND_PREFAB
+        config:=destruct.destructible()
+        config.fracture={1,2}
+        asset.scene_set(&wall,1,"Destructible",&config)
+        asset.scene_set(&wall,1,"Mesh_Renderer",&render.Mesh_Renderer{shape=.Cube})
+        if asset.scene_save(&wall,fmt.tprintf("%s/wall.prefab",folder))!=.None {return false}
+    }
     if destruct.fracture_connect_proximity(&b,.03)!=.None {return false}
     if destruct.fracture_save(fmt.tprintf("%s/source.fracture",folder),&types,destruct.fracture_builder_desc(&b,{1,2}))!=.None {return false}
     if !test_world_init(t,&f.w) {return false}
     f.app.assets,f.app.allocator=&f.assets,context.allocator
     if !jobs.system_init(&f.app.jobs,{threads=0}) {return false}
-    if !host.assets_init(&f.assets,{root=folder,capacity=32}) {return false}
-    if !physics.test_state_make(&f.physics,{bodies=16,shapes=32,contacts=64,joints=4,hulls=8,breakables=2,pieces=32,bonds=64}) {return false}
+    if !host.assets_init(&f.assets,{root=folder,capacity=large?512:32}) {return false}
+    settings:=physics.Physics_Settings{bodies=16,shapes=32,contacts=64,joints=4,hulls=8,breakables=2,pieces=32,bonds=64}
+    if large {settings.shapes,settings.hulls,settings.pieces,settings.bonds=256,256,256,512}
+    if !physics.test_state_make(&f.physics,settings) {return false}
     f.authority.role=role
     return true
 }
@@ -76,6 +116,9 @@ end_tick :: proc(f:^End,resimulating:=false) {
     time:=core.Time{dt=1.0/60,playing=true,tick=f.tick,resimulating=resimulating}
     f.outbox.replaying=resimulating // as a correction of the network leaves it
     commands:=core.commands_of(test_world_ref(&f.w))
+    destruct_net_spawn(core.ref(&f.authority),commands,core.read(&f.objects),
+        core.read(&f.configs),core.read(&f.ids),time)
+    test_world_settle(&f.w)
     destruct_net_follow(core.ref(&f.authority),&f.net,time,&f.requests,core.ref(&f.physics),core.read(&f.configs),core.read(&f.states),core.read(&f.ids),core.ref(&f.root))
     // The logs of a tick, as their readers are handed them.
     clear(&f.events.fractured.items);clear(&f.events.applied.items);clear(&f.events.replayed.items);clear(&f.events.grouped.items)
@@ -368,4 +411,143 @@ a_broken_client_that_differs_takes_the_state_of_the_server_in_place :: proc(t:^t
     testing.expect(t,replayed)
     testing.expect_value(t,physics.breakable_check(core.ref(&b.physics),core.at(&b.states,core.row_of(&b.states,client)).handle),physics.breakable_check(core.ref(&a.physics),server_handle))
     testing.expect(t,core.alive(&b.entities,kept) && core.id_of(&b.ids,kept)==id,"the group both have keeps its entity")
+}
+
+@(private="file") WALL :: base.Asset_Id{7,8}
+
+@(private="file")
+wall_bytes :: proc(f:^End,e:core.Entity) -> []u8 {
+    state,found:=core.get(&f.states,e)
+    if !found {return nil}
+    view:=core.ref(&f.physics)
+    size:=physics.breakable_state_size(view,state.handle)
+    data:=make([]u8,size,context.temp_allocator)
+    return data[:physics.breakable_state_write(view,state.handle,data)]
+}
+
+@(test)
+a_lost_strain_reaches_a_moving_prefab_and_a_late_joiner_over_the_network :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    network:wire.Sim_Network
+    if !testing.expect(t,wire.sim_network_init(&network,{endpoints=3,seed=27,packets=1024})) {return}
+    defer wire.sim_network_destroy(&network)
+    ends:=new([3]End)
+    defer free(ends)
+    made:=0
+    defer for &f in ends[:made] {
+        multiplayer.net_session_free(&f.session)
+        host.app_world_scratch_free(&f.app)
+        delete(f.app.worlds)
+        end_destroy(&f)
+    }
+    messages:=[]core.Message_Info{
+        {name="Net_Journal_Op",type=multiplayer.Net_Journal_Op,info=type_info_of(multiplayer.Net_Journal_Op),from=.Server,reliable=true},
+        {name="Net_Journal_Part",type=multiplayer.Net_Journal_Part,info=type_info_of(multiplayer.Net_Journal_Part),from=.Server,reliable=true},
+        {name="Net_Journal_Resync",type=multiplayer.Net_Journal_Resync,info=type_info_of(multiplayer.Net_Journal_Resync),from=.Client,reliable=true},
+    }
+    for &f,i in ends {
+        if !testing.expect(t,end_init(t,&f,fmt.tprintf("wall-%d",i),i==0?.Server:.Client,true)) {return}
+        made+=1
+        if !testing.expect(t,host.assets_scene(&f.assets,WALL)!=nil) {return}
+        f.app.info,f.app.tick_dt=&f.made_of,1.0/60
+        f.made_of.messages=messages
+        f.session.opened=true
+        f.session.problems=&f.problems
+        if !testing.expect(t,multiplayer.net_test_session(&f.session,&f.w,&f.made_of,&f.app,
+            &network,i,i==0?.Server:.Client)) {return}
+        wire.sim_endpoint_conditions(&network,i,{latency=.075,loss=.05})
+    }
+    server:=&ends[0]
+    ref:=test_world_ref(&server.w)
+    parent:=core.create(&server.entities)
+    core.add(&server.transforms,parent,core.TRANSFORM_IDENTITY)
+    core.add(&server.ids,parent,core.Id{42})
+    config:=multiplayer.Replicate{audience=.Always,priority=1}
+    core.add(&server.objects,parent,config)
+    wall:=scene.spawn({core.commands_of(ref),&server.assets,&server.problems},WALL,
+        core.TRANSFORM_IDENTITY,transient=true)
+    test_world_settle(&server.w)
+    if !testing.expect(t,core.has(&server.configs,wall) && core.id_of(&server.ids,wall)==0) {return}
+    core.add(&server.objects,wall,config)
+    core.add(&server.parents,wall,core.Parent{entity=parent})
+    test_world_settle(&server.w)
+    bases:[3]int
+    for tick in 1..=300 {
+        if tick==1 || tick==170 {
+            peer:=&ends[tick==1?1:2]
+            testing.expect_value(t,wire.host_connect(&peer.session.host,wire.address_memory(0)),wire.Error.None)
+        }
+        now:=f64(tick)/60
+        wire.sim_network_advance(&network,now)
+        for &f in ends {wire.host_update(&f.session.host,now)}
+        for &f,i in ends {
+            w:=test_world_ref(&f.w)
+            f.time={tick=u64(tick),dt=1.0/60,playing=true}
+            f.session.now=now
+            multiplayer.net_test_poll(&f.session,w,&f.app,&f.inputs)
+            test_world_settle(&f.w)
+            clear(&f.connections.items)
+            multiplayer.net_tick_head(w,&f.app,&f.session,&f.inputs,&f.connections,&f.messages,&f.problems)
+            test_world_settle(&f.w)
+            core.pose_targets_place(core.read(&f.targets),&f.transforms,&f.places,nil)
+            core.hierarchy_settle(&f.hierarchy,core.read(&f.parents),&f.entities)
+            inbox:=multiplayer.Journal_Inbox{
+                ops=core.inbox(&f.messages,0,multiplayer.Net_Journal_Op),
+                parts=core.inbox(&f.messages,1,multiplayer.Net_Journal_Part),
+                session=core.ref(&f.session),
+                resyncs=core.inbox(&f.messages,2,multiplayer.Net_Journal_Resync),
+            }
+            destruct_net_receive(inbox,core.ref(&f.authority),&f.net,f.time,&f.rewinds,
+                core.ref(&f.root),&f.problems)
+            if i==0 {core.edit(&f.transforms,parent).position.x=f32(tick)/60}
+            if i==0 && tick==240 {
+                id:=core.id_of(&server.ids,wall)
+                for &peer in ends[1:] {
+                    e:=core.entity_of(&peer.entities,id)
+                    testing.expect(t,slice.equal(wall_bytes(&peer,e),wall_bytes(server,wall)))
+                }
+                st,_:=core.get(&f.states,wall)
+                view:=core.ref(&f.physics)
+                pose,_:=physics.body_pose(view,physics.breakable_body(view,st.handle))
+                destruct.slice(&f.requests,wall,pose.p+{7.14,0,0},{1,0,0})
+            }
+            if i==0 && tick==100 {
+                before:=wall_bytes(server,wall)
+                if !testing.expect(t,len(before)>8192 && len(f.net.journal.entered)==1) {return}
+                saved:=f.events.applied.items
+                f.events.applied.items=make([dynamic]destruct.Applied,runtime.nil_allocator())
+                destruct.damage(&f.requests,wall,{2,1,0},4,0.25)
+                end_tick(&f)
+                f.events.applied.items=saved
+                st,_:=core.get(&f.states,wall)
+                testing.expect(t,destruct.resync_version(core.ref(&f.physics),st)>0 && st.revision==0)
+                testing.expect(t,!slice.equal(before,wall_bytes(server,wall)))
+            } else {end_tick(&f)}
+            for replay in f.events.replayed.items {bases[i]+=int(replay.state && replay.done)}
+            multiplayer.net_tick_tail(w,&f.session,&f.outbox,&f.spawns,&f.problems)
+            test_world_settle(&f.w)
+        }
+        for &f in ends {wire.host_update(&f.session.host,now)}
+    }
+    id:=core.id_of(&server.ids,wall)
+    testing.expect(t,id!=0)
+    if !testing.expect_value(t,core.count(&server.groups),1) {return}
+    group:=core.id_of(&server.ids,core.entity_at(&server.groups,0))
+    testing.expect(t,group!=0)
+    for &f,i in ends {
+        for &p in core.problems_list(&f.problems) {
+            if i==0 && core.problem_code(&p)=="destruct.events" {continue}
+            testing.expect(t,false,core.problem_text(&p))
+        }
+        if i==0 {continue}
+        e:=core.entity_of(&f.entities,id)
+        deck:=core.entity_of(&f.entities,42)
+        pose,_:=core.get(&f.transforms,deck)
+        testing.expect(t,deck!=core.NONE && core.parent_of(core.ref(&f.hierarchy),e)==deck && pose.position.x>4)
+        testing.expect_value(t,bases[i],1)
+        piece:=core.entity_of(&f.entities,group)
+        testing.expectf(t,core.has(&f.groups,piece) && core.has(&f.links,piece),
+            "piece %v, groups %v, ids %v, server %v",piece,f.groups.entities,f.ids.values,group)
+        testing.expect(t,slice.equal(wall_bytes(&f,e),wall_bytes(server,wall)))
+    }
 }

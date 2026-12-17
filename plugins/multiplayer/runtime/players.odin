@@ -235,3 +235,13 @@ delayed_seat :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read),st
     if !session.host_ready || session.mode!=.Client {return nil}
     return input.seat_runtime_edit(states,input.local_seat(seats,0))
 }
+
+@(private)
+locally_owned :: proc(w:core.World_Ref,e:core.Entity) -> bool {
+    seats:=core.world_table_of(w,input.Seat)
+    if seats==nil || !core.alive(core.world_entities(w),e) {return false}
+    owners:=owners_of(w)
+    seat:=core.has(seats,e)?e:input.seat_of(owners.state,e)
+    value,found:=core.get(seats,seat)
+    return found && !value.remote && (owners.nets==nil || !core.has(owners.nets,seat))
+}

@@ -321,8 +321,8 @@ a_teleport_between_publications_cuts_samples_velocity_and_render_history :: proc
         if c.placed {
             jumps+=1
             testing.expect(t,core.place(placer,x.moved,{destination,0,0},teleport=true))
-            rewind_record(core.ref(&x.sessions[0]),{tick=u64(skipped)},core.ref(&x.shares[0].jumps),
-                core.read(&marked),core.read(&server.transforms),&history,context.allocator,&x.problems[0])
+            rewind_mark(core.ref(&x.sessions[0]),{tick=u64(skipped)},core.ref(&x.shares[0].jumps),
+                core.read(&marked),core.ref(&server.hierarchy),&history,context.allocator,&x.problems[0])
             saved,recorded:=rewind_find(&history,x.moved,u64(skipped))
             testing.expect(t,recorded && saved.jumped)
             r.smoothing.offset={1,0,0}
@@ -666,21 +666,21 @@ a_reparented_replica_never_blends_across_frames_or_extrapolates_world_motion :: 
     r:=net_test_replica(&s,core.world_ref(&world,&info),e,.Shown,.Lent)
     // Sample 1: parented on deck (local position) with world velocity of the moving vehicle.
     sample:=(^Sample)(raw_data(s.client.sample))
-    sample^={pose={position={0,0.25,0},rotation=1,scale={1,1,1}},motion={linear={11,0,0}},parent=hull}
+    sample^={pose={parent=hull,position={0,0.25,0},rotation=1,scale={1,1,1}},motion={linear={11,0,0}}}
     wire.interpolation_push(&s.client.interpolation,int(r.samples),10,s.client.sample)
     // Extrapolation past a parented sample must not add world linear velocity to local coordinates.
     after,ok_after:=replica_blend(&s,r,12.0)
-    testing.expect(t,ok_after && after.parent==hull)
+    testing.expect(t,ok_after && after.pose.parent==hull)
     testing.expectf(t,linalg.distance(after.pose.position,{0,0.25,0})<1e-5,"parented extrapolation drifted to %v",after.pose.position)
     // Sample 2: unparented in water at tick 12 (world position 60 m away).
-    sample^={pose={position={60,0.25,0},rotation=1,scale={1,1,1}},motion={linear={1,0,0}},parent=core.NONE}
+    sample^={pose={position={60,0.25,0},rotation=1,scale={1,1,1}},motion={linear={1,0,0}}}
     wire.interpolation_push(&s.client.interpolation,int(r.samples),12,s.client.sample)
     // Fractional sampling between tick 10 (parent hull) and tick 12 (world) must stay in tick 10's frame.
     mid,ok_mid:=replica_blend(&s,r,11.0)
-    testing.expect(t,ok_mid && mid.parent==hull)
+    testing.expect(t,ok_mid && mid.pose.parent==hull)
     testing.expectf(t,linalg.distance(mid.pose.position,{0,0.25,0})<1e-5,"reparent blend jumped to %v",mid.pose.position)
     // At tick 12 it enters the world frame cleanly.
     at_world,ok_world:=replica_blend(&s,r,12.0)
-    testing.expect(t,ok_world && at_world.parent==core.NONE)
+    testing.expect(t,ok_world && at_world.pose.parent==core.NONE)
     testing.expectf(t,linalg.distance(at_world.pose.position,{60,0.25,0})<1e-5,"world frame sample at %v",at_world.pose.position)
 }

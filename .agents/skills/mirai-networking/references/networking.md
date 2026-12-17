@@ -251,7 +251,13 @@ type_id, _ := wire.type_compose(&proto, {frag_id})
   exceeds twice the live words or when fragmentation would prevent an allocation.
 - **Client replicas:** `Object_Created`, `Object_Updated`, `Object_Destroyed` (`ended`).
   `object_read` writes changed (or masked) fields. `object_pack` + `object_binding_revision`
-  re-resolve pending references without resend.
+  re-resolve pending references without resend. The multiplayer plugin retries pending leaves
+  at the displayed tick for interpolated replicas. Predicted replicas resolve them when applying
+  authoritative history during correction.
+- **Fractures.** A replicated transient destructible gets an ID before its first publish.
+  The client uses the ID in the creation pose for both the journal and fracture groups.
+  On lost events the server offers each connected peer a full base, including bond strain.
+  Late joiners get the same state even when the strain has yet to break a bond.
 
 ## Events
 
@@ -262,6 +268,10 @@ reliable channel (`RELIABLE_EVENT_MAX_BYTES`); unreliable fits in `EVENT_MAX_BYT
 `LINK_TICK` so the next update guarantees full tick state (`Command.complete`). Early reliable
 events buffer up to 5 s awaiting the matching handle and link revision. A retype or a new
 scope entry cannot consume events for an earlier revision. Read with `event_read`.
+
+On standalone and listen hosts, `multiplayer.send` delivers client and owner requests once at
+the next fixed head with sender zero. Owner messages require `about` to name a local seat or its
+body. The offline tail drains the outbox and discards server broadcasts. Replay skips delivery.
 
 ## Authority
 
@@ -300,6 +310,11 @@ scope entry cannot consume events for an earlier revision. Read with `event_read
   `interpolation_spacing` is the cadence of the states while they come: a gap up to
   `CADENCE_REACH` times it counts at once (a state lost or late), a shorter one by eighths; a
   farther one is rest unless the next is too, and one past `Interpolation_Desc.rest` never counts.
+
+The multiplayer plugin samples `Pose.parent` and its local transform together. When the parent
+changes, the old sample holds until the new tick. Extrapolation inside a moving parent uses the
+local pose difference over time. Server rewind records propagated world poses and placed hit
+zones. A marked jump of the entity or an ancestor cuts interpolation even for short moves.
 
 ## Known limits
 

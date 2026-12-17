@@ -64,6 +64,7 @@ Present :: struct {
 @(private)
 Record :: struct {
     object:Object,
+    parent:core.Entity,
     position:[3]f32,
     rotation:quaternion128,
     scale:[3]f32,
@@ -79,7 +80,7 @@ Record :: struct {
 Sample :: struct {
     pose:Pose,
     motion:Motion_State,
-    parent:core.Entity, // local parent entity of this sample's coordinate frame; NONE: world
+    local_rate:Motion_State, // inferred inside a moving frame, independent of world velocity
     mask:u64,      // the fields that changed with this state
     available:u64, // those known by then
 }
@@ -368,7 +369,7 @@ replica_state :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
     if t.motion>=0 {wire.object_read(&s.host,command,t.motion,&r.motion,max(u64))}
     r.tick=command.tick
     if command.kind==.Object_Created || command.complete {r.complete=command.tick}
-    r.references=wire.object_references_pending(&s.host,command)
+    if r.mode!=.Interpolated || !r.shown_set {r.references=wire.object_references_pending(&s.host,command)}
 }
 
 // The datagrams received since the last frame, as changes to the world and as events.
@@ -486,6 +487,18 @@ replica_adoptable :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica) -> core.En
     home:=r.pose.sections[0]
     if home!=0 && !section_loaded(w,home) {return core.NONE}
     e:=entity_of_id(s,w,r.pose.id)
+    // A temporary copy can still hold the index while its section loads.
+    if home!=0 && e==core.NONE && core.world_entities(w).ids.shared>0 {
+        ids:=core.world_table_of(w,core.Id)
+        links:=core.world_table_of(w,Net_Link)
+        for row in 0..<core.count(ids) {
+            candidate:=core.entity_at(ids,row)
+            if core.at(ids,row).value==r.pose.id && !core.has(links,candidate) {
+                e=candidate
+                break
+            }
+        }
+    }
     if e==core.NONE {return core.NONE}
     section:=section_of(core.ref(core.world_storage_of(w,core.Hierarchy)),core.world_table_of(w,scene.Scene_Reference),e)
     if core.id_of(core.world_table_of(w,core.Id),section)!=home {return core.NONE}
@@ -554,6 +567,10 @@ replica_spawn :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Rep
             e=core.create(es)
             core.add(transforms,e,local)
         }
+    }
+    if !r.adopted && r.pose.id!=0 && core.entity_of(es,r.pose.id)==core.NONE {
+        ids:=core.world_table_of(w,core.Id)
+        if ids!=nil && !core.has(ids,e) {core.add(ids,e,core.Id{r.pose.id})}
     }
     // Its rows wait for the end of the function: what follows writes them where they wait.
     replicate:=REPLICATE_DEFAULT
@@ -717,44 +734,34 @@ replica_components :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica,mode:Mode)
 // changed with it; a second one of a tick joins the first. Without a
 // replicated velocity a state takes the one from the state before: what the
 // replica goes on with when its states run out.
-@(private="file")
-replica_parent :: proc(s:^Net_Session,r:^Replica,t:^Net_Type) -> core.Entity {
-    if t.parent<0 || r.pose.absent&(1<<u16(t.parent))!=0 {return core.NONE}
-    fragment:=t.first+t.parent
-    bits:=wire.type_fragment_mask(&s.protocol,t.type,fragment)
-    if r.available&bits==0 {return core.NONE}
-    command:=wire.Command{kind=.Object_Updated,type=r.type,object=r.object,tick=r.tick,mask=r.available,words=replica_words(s,r)}
-    if t.references!=0 && wire.object_references_pending(&s.host,&command)&bits!=0 {return core.NONE}
-    parent:core.Parent
-    wire.object_read(&s.host,&command,fragment,&parent,max(u64))
-    return parent.entity
-}
-
 @(private)
 replica_sample :: proc(s:^Net_Session,r:^Replica,mask:u64) {
     c:=&s.client
     if r.samples<0 {return}
     t:=net_type(s,r.type)
-    parent:=replica_parent(s,r,t)
     sample:=(^Sample)(raw_data(c.sample))
-    sample^={pose=r.pose,motion=r.motion,parent=parent,mask=mask,available=r.available}
+    sample^={pose=r.pose,motion=r.motion,mask=mask,available=r.available}
     before,tick,kept:=wire.interpolation_newest(&c.interpolation,int(r.samples))
-    if kept && t.motion<0 && i32(r.tick-tick)>0 {
+    if kept && (t.motion<0 || r.pose.parent!=core.NONE) && i32(r.tick-tick)>0 {
         last:=(^Sample)(raw_data(before))
-        // Inferred velocity is in world space: skip across reparenting or inside a parent's frame.
-        if parent==core.NONE && last.parent==core.NONE {
+        if r.pose.parent==last.pose.parent {
             moved:=r.pose.position-last.pose.position
             // Farther than a correction slides, it was put there (a Transform written without core.place): no speed to go on with.
             if linalg.length2(moved)<=wire.SNAP_DISTANCE*wire.SNAP_DISTANCE {
                 seconds:=f32(r.tick-tick)/f32(s.host.desc.tick_rate)
-                sample.motion.linear=moved/seconds
-                sample.motion.angular=rotation_rate(last.pose.rotation,r.pose.rotation,seconds)
+                rate:=Motion_State{moved/seconds,rotation_rate(last.pose.rotation,r.pose.rotation,seconds)}
+                if r.pose.parent!=core.NONE {sample.local_rate=rate} else {sample.motion=rate}
             }
         }
     }
     copy(sample_words(c,c.sample),replica_words(s,r))
     if kept && tick==r.tick {
-        sample.mask|=(^Sample)(raw_data(before)).mask
+        prior:=(^Sample)(raw_data(before))
+        sample.mask|=prior.mask
+        if prior.pose==sample.pose {
+            sample.local_rate=prior.local_rate
+            if t.motion<0 {sample.motion=prior.motion}
+        }
         copy(before,c.sample)
     } else {
         wire.interpolation_push(&c.interpolation,int(r.samples),r.tick,c.sample)
@@ -1025,6 +1032,7 @@ replica_show :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,r:^Replica,tic
     feed(c,r.object);feed(c,at);feed(c,command.mask)
     components_apply(s,w,r.entity,net_type(s,r.type),&command,command.mask)
     driver_apply(s,n,r,&command)
+    r.references=wire.object_references_pending(&s.host,&command)
     r.shown,r.shown_set=at,true
 }
 
@@ -1041,21 +1049,20 @@ replica_blend :: proc(s:^Net_Session,replica:^Replica,tick:f64) -> (out:Sample,o
         return out,true
     case .After:
         mem.copy(&out,raw_data(to),size_of(Sample))
-        // Motion is in world space; a parented pose is local to its parent, which moves in world space itself.
-        if out.parent==core.NONE {
-            rate:=f32(s.host.desc.tick_rate)
-            seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
-            out.pose.position+=out.motion.linear*seconds
-            if turn:=linalg.length(out.motion.angular);turn>0 {
-                out.pose.rotation=linalg.normalize(mm.quat_axis_angle(out.motion.angular/turn,turn*seconds)*out.pose.rotation)
-            }
+        velocity:=out.pose.parent==core.NONE?out.motion:out.local_rate
+        rate:=f32(s.host.desc.tick_rate)
+        seconds:=min(alpha,REPLICA_EXTRAPOLATION*rate)/rate
+        out.pose.position+=velocity.linear*seconds
+        if turn:=linalg.length(velocity.angular);turn>0 {
+            spin:=mm.quat_axis_angle(velocity.angular/turn,turn*seconds)
+            out.pose.rotation=linalg.normalize(spin*out.pose.rotation)
         }
         return out,true
     case .Between:
         mem.copy(&a,raw_data(from),size_of(Sample))
         mem.copy(&out,raw_data(to),size_of(Sample))
         // Never blend poses across a parent change: their positions live in different coordinate frames.
-        if a.parent!=out.parent {return a,true}
+        if a.pose.parent!=out.pose.parent {return a,true}
     }
     out.pose.position=a.pose.position+(out.pose.position-a.pose.position)*alpha
     out.pose.scale=a.pose.scale+(out.pose.scale-a.pose.scale)*alpha
@@ -1204,7 +1211,7 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
         record^={}
         now,has_pose:=replica_now(s,n,&r)
         if !has_pose {continue}
-        record^={object=r.object,position=now.position,rotation=now.rotation,scale=now.scale,linear=now.linear,angular=now.angular,center=motion.center}
+        record^={object=r.object,parent=pose_frame(s,n,r.entity),position=now.position,rotation=now.rotation,scale=now.scale,linear=now.linear,angular=now.angular,center=motion.center}
         record_components(s,w,&r,tick)
     }
 }
@@ -1221,7 +1228,7 @@ client_upload :: proc(s:^Net_Session,w:core.World_Ref) {
         t:=net_type(s,r.type)
         local,has_pose:=core.get(transforms,r.entity)
         if !has_pose {continue}
-        pose:=Pose{jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
+        pose:=Pose{parent=r.pose.parent,jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
         pose.off,pose.absent=components_off(w,r.entity,t)
         motion,_:=motion_read(n,r.entity)
         if pose!=r.pose && wire.object_write(&s.host,r.object,0,&pose)==.None {
@@ -1268,6 +1275,7 @@ record_of :: proc(c:^Client,d:^Net_Settings,x:^Replica,tick:u32) -> (record:^Rec
 // them. The first field off its tolerance, in the order of Correction_Field, and by how much.
 @(private)
 record_differs :: proc(d:^Net_Settings,body:bool,record:^Record,pose:^Pose,motion:^Motion_State) -> (field:Correction_Field,magnitude:f32,differs:bool) {
+    if record.parent!=pose.parent {return .Position,0,true}
     apart:=record.position-pose.position
     if body {apart+=mm.quat_rotate(record.rotation,record.center)-mm.quat_rotate(pose.rotation,record.center)}
     if linalg.length2(apart)>d.position_tolerance*d.position_tolerance {return .Position,linalg.length(apart),true}
@@ -1306,10 +1314,10 @@ replica_now :: proc(s:^Net_Session,n:Net_Tables,x:^Replica) -> (now:Present,ok:b
 }
 
 @(private)
-replica_put :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,x:^Replica,to:^Present) {
+replica_put :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,x:^Replica,to:^Present,parent:core.Entity) {
     local,has_pose:=core.get(n.transforms,x.entity)
     if !has_pose {return}
-    pose:=Pose{position=to.position,rotation=to.rotation,scale=to.scale}
+    pose:=Pose{parent=parent,position=to.position,rotation=to.rotation,scale=to.scale}
     motion:=x.motion
     motion.linear,motion.angular=to.linear,to.angular
     pose_apply(s,w,n,x.entity,net_type(s,x.type),pose,motion,false,to.asleep)
@@ -1332,15 +1340,16 @@ replica_place_now :: proc(s:^Net_Session,w:core.World_Ref,x:^Replica,command:^wi
     if t.motion>=0 {wire.object_read(&s.host,command,t.motion,&motion,max(u64))}
     components_apply(s,w,x.entity,t,command,command.mask)
     ahead:=f32(max(i32(c.newest-command.tick),0))*tick_dt
+    if pose.parent!=core.NONE {ahead=0}
     wanted:=Present{position=pose.position+motion.linear*ahead,rotation=pose.rotation,scale=pose.scale,linear=motion.linear,angular=motion.angular,asleep=t.motion>=0 && resting(&motion)}
     // With what it predicted for that tick, the present keeps what it did since and moves by the error found there.
-    if record,_:=record_of(c,&s.desc,x,command.tick);record!=nil && !x.jumped && !wanted.asleep {
+    if record,_:=record_of(c,&s.desc,x,command.tick);record!=nil && record.parent==pose.parent && !x.jumped && !wanted.asleep {
         off:=motion.linear-record.linear
         wanted.position=now.position+pose.position-record.position+off*ahead
         wanted.rotation=linalg.normalize(pose.rotation*conj(record.rotation)*now.rotation)
         wanted.linear,wanted.angular=now.linear+off,now.angular+motion.angular-record.angular
     }
-    replica_put(s,w,n,x,&wanted)
+    replica_put(s,w,n,x,&wanted,pose.parent)
     core.world_settle(w)
     for index in 0..<c.history {c.records[index*s.desc.predicted_capacity+int(x.slot)].object=0}
     wire.smoothing_correct(&x.smoothing,now.position,wanted.position,now.rotation,wanted.rotation,x.switched?SWITCH_HALF_LIFE:0)

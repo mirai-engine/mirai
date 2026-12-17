@@ -200,7 +200,8 @@ group_identify :: proc(c:^Ctx,owner,e:core.Entity,group:u32) {
     destructible:=core.id_of(c.ids,owner)
     if destructible==0 {return}
     state:=base.hash_combine(u64(destructible),u64(group)+1)
-    id:=core.id_new(c.es,&state)
+    // A replica that arrived first already holds this ID until it adopts the group.
+    id:=base.entity_id_next(&state)
     core.add(c.ids,e,core.Id{id})
     core.push(&c.events.grouped,Grouped{owner=owner,entity=e,id=id})
 }

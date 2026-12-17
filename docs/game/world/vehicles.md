@@ -73,8 +73,7 @@ deck_frame :: proc(
 Call with `next := state.mode==loco.MODE_SWIMMING ? core.NONE : hull`. Change only the
 coordinate frame. Use `core.place` for an actual teleport.
 
-**Observer limitation.** Whole server samples preserve the handover. The network can still
-blend local and world positions when the display time falls between samples across the
-airlock. Extrapolation can also add world velocity to a local pose. For a game that needs
-continuous remote views across the hatch, keep the diver in world space throughout and let
-the moving collider supply support until interpolation handles frame changes.
+Observers receive the parent and local pose together. Between samples that use different
+parents, the observer holds the earlier pose until the new sample is due. While the diver
+walks on deck, extrapolation uses movement relative to the hull. The hull supplies its own
+motion once.
