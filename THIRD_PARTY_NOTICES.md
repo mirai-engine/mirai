@@ -15,8 +15,11 @@ texts of the licenses are at the [end](#license-texts).
 
 ## Libraries
 
-- **SDL3** (zlib; © 1997-2026 Sam Lantinga), <https://libsdl.org>. Game: `SDL3.dll` or
-  `libSDL3.so.0` next to the executable.
+- **SDL3** (zlib, © 1997-2026 Sam Lantinga), <https://libsdl.org>. Games carry `SDL3.dll`,
+  `SDL3.framework` or `libSDL3.so.0` next to the executable when needed.
+- **Zig 0.14.1** compiler runtime (MIT, © Zig contributors), <https://ziglang.org>, and
+  **MinGW-w64** runtime (ZPL 2.1 and individual notices), <https://www.mingw-w64.org>.
+  Windows games built on Linux include the notices in `windows-runtime.txt`.
 - **stb** `stb_image` and `stb_vorbis` 1.22 (MIT or public domain; © 2017 Sean Barrett),
   <https://github.com/nothings/stb>. `stb_vorbis` in `third_party/stb_vorbis`, with the decoders
   of `shared.c` that share a setup. Game.

@@ -358,6 +358,8 @@ drive-less roots (`/x`, `\x`).
 `scripts/*.py` are standalone PEP 723 scripts run via `uv run scripts/<script>.py` (no `.venv`, no
 engine dependency). Wrap timed scripts with `mirai measure -- uv run scripts/<script>.py`.
 
+- `scripts/setup_game_deps.py` prepares the game libraries for a foreign target. The build
+  command supplies the Odin executable and the runtime library sources and definitions.
 - `scripts/check_docs.py` (tested by `scripts/tests/test_check_docs.py`): validates doc links,
   anchors, frontmatter, 100-char width, headings, tracked source names, Verification test names,
   and `CLAUDE.md` `@AGENTS.md`. `--fix` first rewraps prose past the width in place (never code,

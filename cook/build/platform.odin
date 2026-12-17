@@ -97,9 +97,16 @@ platform_environment :: proc(engine_root:string,allocator:=context.allocator) ->
 // libraries first where the loader looks for the libraries it links; nil when
 // it inherits the one of the process as it is.
 @(private)
-child_environment :: proc(engine_root:string,allocator:runtime.Allocator,libraries:[]string=nil) -> []string {
+child_environment :: proc(engine_root:string,allocator:runtime.Allocator,libraries:[]string=nil,odin_root:="") -> []string {
     variables:=make([dynamic]string,allocator)
     append(&variables,..platform_environment(engine_root,allocator))
+    if odin_root!="" {
+        for i:=0;i<len(variables); {
+            if strings.has_prefix(variables[i],"ODIN_ROOT=") {unordered_remove(&variables,i)}
+            else {i+=1}
+        }
+        append(&variables,strings.concatenate({"ODIN_ROOT=",odin_root},allocator))
+    }
     loader :: "PATH" when ODIN_OS==.Windows else "DYLD_LIBRARY_PATH" when ODIN_OS==.Darwin else "LD_LIBRARY_PATH"
     separator :: ";" when ODIN_OS==.Windows else ":"
     for folder in libraries {

@@ -97,7 +97,7 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 // the output (shaders_published), before the whole one replaces it.
 shaders_start :: proc(
     p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
-    allocator:=context.allocator,
+    allocator:=context.allocator,backends:shaders.Backends={},
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
     job.allocator=allocator
@@ -111,7 +111,7 @@ shaders_start :: proc(
         sync.atomic_store(&job.done,true)
         return job
     }
-    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a)
+    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a,backends)
     job.result.output,job.result.features=options.output,features
     if status==.None {
         if os.remove_all(options.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
@@ -154,9 +154,10 @@ shaders_current :: proc(p:^project.Project,previews:[]string={}) -> bool {
 
 // A read-only decision shared by the unlocked currency check and the job that publishes.
 @(private)
-shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator) -> (
+shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator,backends:shaders.Backends={}) -> (
     options:shaders.Options,features:abi.Render_Features,status:Shaders_Status,problem:string,
 ) {
+    options.backends=backends
     options.output=project.shader_generation(p.root,allocator)
     sources,own:=shader_sources(p,allocator)
     layered:bool
@@ -337,7 +338,7 @@ shipped_stage_excluded :: proc(name:string,tools:map[string]bool,program_stage:b
 // extension as, which it leaves out.
 // Nothing without a generation, or with one whose manifest does not read.
 @(private)
-shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator) -> (manifest:[]u8) {
+shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator,backend:=shaders.HOST_BACKEND) -> (manifest:[]u8) {
     built:=project.shader_generation(root,context.temp_allocator)
     text,read_error:=os.read_entire_file(project.path(built,abi.SHADER_MANIFEST,allocator=context.temp_allocator),context.temp_allocator)
     m:abi.Shader_Manifest
@@ -359,26 +360,28 @@ shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Alloca
             }
         }
     }
-    ship :: proc(copies:^[dynamic]Copy,built,folder:string,entry:abi.Shader_Entry,a:runtime.Allocator) {
-        file:=entry.msl if ODIN_OS==.Darwin else entry.spv
+    ship :: proc(copies:^[dynamic]Copy,built,folder:string,entry:abi.Shader_Entry,a:runtime.Allocator,backend:shaders.Backend) {
+        file:=entry.msl if backend==.Metal else entry.spv
         if file=="" {return}
         append(copies,Copy{from=project.path(built,file,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,file,allocator=a)})
     }
     for &entry in m.shaders {
-        if shipped_stage_excluded(entry.name,tools,false) {entry.spv,entry.msl,entry.entry="","",""} else {ship(copies,built,folder,entry,a)}
+        excluded:=shipped_stage_excluded(entry.name,tools,false)
+        entry=shaders.shader_trim(entry,{} if excluded else {backend})
+        if !excluded {ship(copies,built,folder,entry,a,backend)}
     }
     kept:=make([dynamic]abi.Shader_Entry,0,len(m.program_stages),context.temp_allocator)
     for entry in m.program_stages {
         if shipped_stage_excluded(entry.name,tools,true) {continue}
-        append(&kept,entry)
-        ship(copies,built,folder,entry,a)
+        append(&kept,shaders.shader_trim(entry,{backend}))
+        ship(copies,built,folder,entry,a,backend)
     }
     m.program_stages=kept[:]
     kept_ext:=make([dynamic]abi.Shader_Entry,0,len(m.extensions),context.temp_allocator)
     for entry in m.extensions {
         if shipped_stage_excluded(entry.name,tools,false) {continue}
-        append(&kept_ext,entry)
-        ship(copies,built,folder,entry,a)
+        append(&kept_ext,shaders.shader_trim(entry,{backend}))
+        ship(copies,built,folder,entry,a,backend)
     }
     m.extensions=kept_ext[:]
     m.tests=nil

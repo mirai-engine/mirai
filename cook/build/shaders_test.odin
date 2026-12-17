@@ -234,14 +234,27 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
     read:abi.Shader_Manifest
     testing.expect_value(t,serial.text_decode(string(shipped),&read,context.temp_allocator),"")
     if !testing.expect_value(t,len(read.shaders),5) || !testing.expect_value(t,len(read.program_stages),1) || !testing.expect_value(t,len(read.extensions),1) {return}
-    testing.expect_value(t,read.shaders[0].msl,"blit.frag.metal")
-    testing.expect_value(t,read.shaders[1].msl,"thumbnail.vert.metal")
+    for backend in shaders.Backend {
+        selected:=make([dynamic]Copy,context.temp_allocator)
+        encoded:=shaders_copies(&selected,root,"ship",context.temp_allocator,backend)
+        target:abi.Shader_Manifest
+        testing.expect_value(t,serial.text_decode(string(encoded),&target,context.temp_allocator),"")
+        for i in ([]int{0,1,4}) {
+            stage:=target.shaders[i]
+            metal:=fmt.tprintf("%s.metal",stage.name)
+            spirv:=fmt.tprintf("%s.spv",stage.name)
+            testing.expect_value(t,stage.msl,backend==.Metal?metal:"")
+            testing.expect_value(t,stage.spv,backend==.Vulkan?spirv:"")
+        }
+        testing.expect_value(t,len(selected),len(want))
+    }
+    testing.expect_value(t,read.shaders[1].name,"thumbnail.vert")
     testing.expect_value(t,read.shaders[2].name,"thumbnail_values.frag")
     testing.expect_value(t,read.shaders[2].msl,"")
     testing.expect_value(t,read.shaders[2].spv,"")
     testing.expect_value(t,read.shaders[3].name,"custom_pass_cost.comp")
     testing.expect_value(t,read.shaders[3].spv,"")
-    testing.expect_value(t,read.shaders[4].msl,"thumbnail_impostor.frag.metal")
+    testing.expect_value(t,read.shaders[4].name,"thumbnail_impostor.frag")
     testing.expect_value(t,read.program_stages[0].name,"thumbnail__Grass_Tall_impostor.frag")
     testing.expect_value(t,read.extensions[0].name,"lens_final.comp")
     // Editor generation on disk stays intact.

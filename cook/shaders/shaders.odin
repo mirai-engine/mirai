@@ -1227,7 +1227,8 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     // beside one of the same sources, which this leaves current, and names it.
     // Before its own turn: one into another folder of the engine has the same.
     if g.engine_build!="" {
-        engine:=generate_staged({root=options.root,odin=true,workers=options.workers,tools=options.tools},scratch)
+        engine:=generate_staged({root=options.root,odin=true,workers=options.workers,
+            tools=options.tools,backends=g.backends+{HOST_BACKEND}},scratch)
         if engine.error!="" {fail(&result,allocator,"the shaders of the engine: %s",engine.error);return}
         g.identity=engine.engine
     }

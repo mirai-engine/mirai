@@ -99,10 +99,14 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   keeps existing versions. Uninstall moves all installed versions to the system trash after
   confirmation. Saves and recovered copies stay in place. Local copies remain removable
   when the catalog is offline or the game is delisted.
-- Public publishing builds in Release mode. Supplied packages warn that the mode is unverified.
-- Run `mirai release publish` on each OS in turn with the same game ID and publisher
-  account. For Explore, pass `--visibility public` on each machine. Each publish builds the
-  native target and keeps the other targets from the current head.
+- From Linux x64, `mirai release publish --target all` builds all three platforms from the
+  current project. One signed manifest advances the head after every upload succeeds.
+  Use `--visibility public` for Explore. Public builds require Release mode.
+- A single target or the default native publish retains omitted targets only if their build
+  receipts match the project inputs, engine, target and visibility requirements. A different
+  publisher device downloads any retained package it has yet to verify. Rebuild with
+  `--target all` when inputs change or a receipt is missing.
+- For prebuilt packages, omit `--target` and keep the complete output of `mirai build game`.
   Use `--shipped DIR` to supply the native build or repeat `--shipped TARGET=DIR` for
   other builds (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). Pass `--drop-targets`
   to remove omitted platforms. One signature covers the combined release.

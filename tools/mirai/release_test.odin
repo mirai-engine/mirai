@@ -63,6 +63,10 @@ release_local_game :: proc(t:^testing.T) {
                         err==nil && string(unchanged)==text,"%s: %s",text,problem)
     }
     if !testing.expect(t,project.manifest_write(file,&m).code==.None) {return}
+    receipt :: proc(t:^testing.T,owner,dir:string,target:kai.Release_Target) {
+        testing.expect(t,build.game_receipt_write(dir,build.release_sources(owner),target,true))
+    }
+    receipt(t,owner,ship,build.release_target())
     first:=run(t,owner,machine,"publish","--shipped",ship,"--server",server,"--visibility","public")
     if !testing.expect(t,len(first.game_id)==32 && first.can_play) {return}
     testing.expect_value(t,first.game_id,base.text_get(m.game_id[:]))
@@ -88,6 +92,9 @@ release_local_game :: proc(t:^testing.T) {
         other:=m
         other.game_id=project.game_id_new()
         if !testing.expect(t,project.manifest_write(copy_file,&other).code==.None) {return}
+        alternate.game_id=other.game_id
+        if !testing.expect(t,project.manifest_write(alternate_file,&alternate).code==.None) {return}
+        receipt(t,copy_root,copy_ship,build.release_target())
         args:=[]string{"publish","--server",server,"--visibility",c.visibility,"--shipped",copy_ship,c.flag}
         _,_,_,options,ok:=release_parse(args[:c.flag==""?len(args)-1:len(args)])
         if !testing.expect(t,ok) {return}
@@ -133,7 +140,21 @@ release_local_game :: proc(t:^testing.T) {
         testing.expect(t,!ok)
     }
     third:="darwin_arm64" if ODIN_OS!=.Darwin else "linux_x86_64"
-    unix:=other if ODIN_OS==.Windows else ship
+    receipt(t,owner,ship,build.release_target())
+    unix:=project.path(folder,"third",allocator=a)
+    if !testing.expect(t,base.copy_directory_all(unix,ODIN_OS==.Windows?other:ship)==nil) {return}
+    for label,platform in kai.RELEASE_TARGETS {
+        if label==target {receipt(t,owner,other,platform)}
+        if label==third {receipt(t,owner,unix,platform)}
+    }
+    bad_manifest:=m
+    bad_manifest.game_id=project.game_id_new()
+    if !testing.expect(t,project.manifest_write(path,&bad_manifest).code==.None) {return}
+    _,_,_,bad_options,_:=release_parse({"publish","--shipped",extra,"--shipped",ship})
+    _,mismatch:=release_run("",owner,machine,"publish",bad_options)
+    testing.expectf(t,strings.contains(mismatch,"game_id"),"%s",mismatch)
+    testing.expect_value(t,run(t,owner,machine,"list").release_id,first.release_id)
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None) {return}
     third_build:=fmt.tprintf("%s=%s",third,unix)
     second:=run(t,owner,machine,"publish","--shipped",extra,"--shipped",ship,
                 "--shipped",third_build,
@@ -183,6 +204,7 @@ release_local_game :: proc(t:^testing.T) {
         preserved=err==nil && string(old)=="local"
     }
     testing.expect(t,preserved,"A repair preserves local files outside the signed installation")
+    receipt(t,owner,ship,build.release_target())
     s,se:=store.open(machine)
     if !testing.expect_value(t,se,store.Error.None) {return}
     identity,ie:=kai.machine_identity(&s)
@@ -196,6 +218,14 @@ release_local_game :: proc(t:^testing.T) {
     before,be:=remote.release_get(&l,game)
     if !testing.expect(t,be==.None && before.artifact_count==3) {return}
     testing.expect(t,os.remove_all(other)==nil)
+    edit:=project.path(owner,"game","edited.odin",allocator=a)
+    if !testing.expect(t,os.write_entire_file(edit,"package game")==nil) {return}
+    receipt(t,owner,ship,build.release_target())
+    _,stale:=release_run("",owner,machine,"publish",{shipped=ship})
+    testing.expectf(t,strings.contains(stale,"--target all"),"%s",stale)
+    testing.expect_value(t,run(t,owner,machine,"list").release_id,second.release_id)
+    testing.expect(t,os.remove(edit)==nil)
+    receipt(t,owner,ship,build.release_target())
     Update :: struct{visibility:string,drop:bool}
     for c in ([]Update{{"public",false},{"private",false},{"public",true}}) {
         r,problem:=release_run("",owner,machine,"publish",{shipped=ship,visibility=c.visibility,
@@ -275,6 +305,8 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         state:=Release_State{game_id=release_hex(game[:]),server=server,visibility="private"}
         bytes[len(bytes)-1]=u8(i+1)
         if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
+        testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner),
+                                                   target,true))
         if i==1 {
             // Resume an interrupted upload at a non-chunk boundary on a new connection.
             path:=project.path(root,"partial.mrel",allocator=a)
@@ -328,5 +360,29 @@ release_build_mode :: proc(t:^testing.T) {
     for public in ([]bool{true,false}) {
         args,n:=release_build_args("tool","game","out",public)
         testing.expect_value(t,args[n-1],public?"--release":"out")
+    }
+}
+
+@(test)
+release_game_target_selection :: proc(t:^testing.T) {
+    for name,platform in kai.RELEASE_TARGETS {
+        testing.expect(t,game_targets(name)=={platform})
+        testing.expect(t,game_folder("out",game_targets(name),platform)=="out")
+        testing.expect(t,game_folder("out",game_targets("all"),platform)==fmt.tprintf("out/%s",name))
+    }
+    testing.expect(t,game_targets("")=={build.release_target()})
+    testing.expect(t,game_targets("all")=={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64})
+    for args in ([][]string{
+        {"publish","--target","all","--shipped","dir"},
+        {"publish","--shipped","dir","--target","all"},
+        {"publish","--target","all","--target","linux_x86_64"},
+        {"publish","--target","win32"},{"publish","--target"},{"play","--target","all"},
+    }) {
+        _,_,_,_,ok:=release_parse(args)
+        testing.expect(t,!ok)
+    }
+    for public in ([]bool{true,false}) {
+        args,n:=release_build_args("tool","game","out",public,"all")
+        testing.expect(t,args[6]=="--target" && args[7]=="all" && n==(public?9:8))
     }
 }

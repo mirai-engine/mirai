@@ -5,7 +5,9 @@ import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:cook/shaders"
 import "mirai:project"
 import "mirai:render/abi"
 import "mirai:std/base"
@@ -17,7 +19,7 @@ import "mirai:std/base"
 // nobody sees, carries neither the icon nor the shaders. Sources of art and
 // of code stay behind.
 @(private)
-game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocator,server:=false) -> []Copy {
+game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocator,server:=false,cross:=Cross_Game{}) -> []Copy {
     copies:=make([dynamic]Copy,a)
     names:=project.FOLDER_NAMES
     parts:=project.PART_NAMES
@@ -37,7 +39,17 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
             from=capacities,to=project.cache_path(folder,project.CAPACITY_CACHE,allocator=a),
         })
     }
-    if sdl:=sdl_copy(p.engine_root,folder,compiler,a);sdl.from!="" {append(&copies,sdl)}
+    if cross.folder!="" {
+        if cross.windows {
+            notice:="windows-runtime.txt"
+            append(&copies,Copy{from=project.path(cross.folder,notice,allocator=a),
+                               to=project.path(folder,notice,allocator=a)})
+        }
+        name:=cross.windows?"SDL3.dll":"SDL3"
+        dest:=cross.windows?name:"SDL3.framework/Versions/A/SDL3"
+        append(&copies,Copy{from=project.path(cross.folder,name,allocator=a),
+                           to=project.path(folder,dest,allocator=a)})
+    } else if sdl:=sdl_copy(p.engine_root,folder,compiler,a);sdl.from!="" {append(&copies,sdl)}
     return copies[:]
 }
 
@@ -51,14 +63,17 @@ job_ship :: proc(job:^Job) -> Failure {
         p,error:=project.open(job.root,job.engine_root,context.temp_allocator)
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
-        generation:=shaders_run(&p)
+        backend:=shaders.HOST_BACKEND
+        if job.cross.folder!="" {backend=job.cross.windows?.Vulkan:.Metal}
+        generation:=shaders_start(&p,backends=job.game_backends+{backend})
+        shaders_wait(generation)
         defer shaders_destroy(generation)
         if generation.result.status==.Failed {
             job.result.text=strings.clone(generation.result.message,virtual.arena_allocator(&job.arena))
             return .Shaders
         }
         copies:=make([dynamic]Copy,context.temp_allocator)
-        manifest:=shaders_copies(&copies,job.root,folder,context.temp_allocator)
+        manifest:=shaders_copies(&copies,job.root,folder,context.temp_allocator,backend)
         if !copies_run(copies[:]) {return .Copy_Failed}
         if manifest!=nil && os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
@@ -66,6 +81,10 @@ job_ship :: proc(job:^Job) -> Failure {
     if !copies_run(job.copies) {return .Copy_Failed}
     if os.write_entire_file(project.path(folder,project.SETTINGS_FILE,allocator=context.temp_allocator),job.settings)!=nil {return .Copy_Failed}
     if !job.server && os.write_entire_file(project.path(folder,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),features)!=nil {return .Copy_Failed}
+    if job.cooked_assets!="" {
+        dest:=project.folder_path(folder,.Assets,context.temp_allocator)
+        if !game_cooked_copy(dest,job.cooked_assets) {return .Copy_Failed}
+    }
     if job.cook.assets=="" {return .None}
     shared:=job.cache_source
     close:cache.Org_Cache_Close
@@ -78,6 +97,24 @@ job_ship :: proc(job:^Job) -> Failure {
         job.result.cook.org_taken,job.result.cook.org_given=close(shared)
     }
     return job.result.cook.error==.None?.None:.Cook_Failed
+}
+
+// Keep the same set of assets as the first target when a later cook drops a file.
+@(private)
+game_cooked_copy :: proc(dest,source:string) -> bool {
+    if os.is_dir(dest) {
+        old:asset.Registry
+        if !asset.registry_init(&old,dest,"",context.temp_allocator) {return false}
+        defer asset.registry_destroy(&old)
+        if asset.registry_scan(&old)!=.None {return false}
+        for file in old.files {
+            if !os.is_file(project.path(source,file.path,allocator=context.temp_allocator)) &&
+               os.remove(project.path(dest,file.path,allocator=context.temp_allocator))!=nil {
+                return false
+            }
+        }
+    }
+    return base.copy_directory_all(dest,source)==nil
 }
 
 // Files are replaced and folders merged: nothing of the destination is removed.

@@ -4,9 +4,11 @@ import "core:fmt"
 import "core:os"
 import "core:testing"
 import "core:time"
+import "mirai:cook/build"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
+import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:project"
 import "mirai:std/base"
@@ -90,14 +92,17 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     status:=request(t,&s,v,"release.status")
     if !testing.expect(t,status.action=="Publish Game" && !v.can_play) {return}
     params:=Api_Release_Params{server=server,shipped=ship}
-    when ODIN_OS==.Darwin {params.additional[.Linux_X86_64]=ship}
-    else {
-        when ODIN_OS==.Windows {
-            unix:=project.path(ship,"Pilot",allocator=a)
-            if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
-        }
-        params.additional[.Darwin_Arm64]=ship
+    foreign_target:=kai.Release_Target.Linux_X86_64 if ODIN_OS==.Darwin else .Darwin_Arm64
+    other:=project.path(root,"other",allocator=a)
+    if !testing.expect(t,base.copy_directory_all(other,ship)==nil) {return}
+    when ODIN_OS==.Windows {
+        unix:=project.path(other,"Pilot",allocator=a)
+        if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
     }
+    params.additional[foreign_target]=other
+    inputs:=build.release_sources(owner)
+    testing.expect(t,build.game_receipt_write(ship,inputs,build.release_target(),true))
+    testing.expect(t,build.game_receipt_write(other,inputs,foreign_target,true))
     first:=request(t,&s,v,"release.publish",params)
     if !testing.expect(t,v.can_play && !v.changed && !v.public) {return}
     game:=project.path(owner,"game",allocator=a)
@@ -106,6 +111,8 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     changed:=request(t,&s,v,"release.status")
     testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
     testing.expect(t,os.write_entire_file(bin,"v2")==nil)
+    testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner),
+                                               build.release_target(),true))
     second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public",drop_targets=true})
     testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
     listed:=request(t,&s,v,"release.list")

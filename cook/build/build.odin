@@ -10,6 +10,7 @@ import "core:strings"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:cook/shaders"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -70,6 +71,9 @@ Action :: enum u8 {
 Desc :: struct {
     project:^project.Project,    // only read by job_start
     target:Target,
+    cross:Cross_Game,
+    game_backends:shaders.Backends,
+    cooked_assets:string, // Verified assets of the first platform in this build.
     compiler:string,             // empty: compiler_find
     flags:[]string,              // more flags of the compiler, after the ones of platform_flags
     output:string,               // Game: the folder of the shipped game. Empty: <project>/.mirai/game, or <project>/.mirai/server
@@ -127,6 +131,9 @@ Job :: struct {
     store_root:string,          // Desc.store_root, or the machine's
     org_cache:cache.Org_Cache_Open, // Desc.org_cache
     cache_source:cache.Source,  // Desc.cache_source
+    cross:Cross_Game,
+    game_backends:shaders.Backends,
+    objects,cooked_assets:string,
     compiler:string,
     flags:[]string,             // what identifies the build besides its sources
     staged:string,              // what the compiler writes
@@ -217,6 +224,12 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.root,job.engine_root=strings.clone(p.root,a),strings.clone(p.engine_root,a)
     names:=TARGET_NAMES
     name:=names[desc.target]
+    job.game_backends=desc.game_backends
+    job.cooked_assets=strings.clone(desc.cooked_assets,a)
+    if desc.cross.folder!="" {
+        job.cross={strings.clone(desc.cross.folder,a),desc.cross.windows}
+        name=fmt.aprintf("%s_%s",name,os.base(desc.cross.folder),allocator=a)
+    }
     job.work=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"build",allocator=a)
     job.prefix=fmt.aprintf("%s-%x-%d",name,u64(time.to_unix_nanoseconds(time.now())),os.get_pid(),allocator=a)
     job.sources_file=project.path(job.work,fmt.tprintf("%s.sources.json",name),allocator=a)
@@ -270,6 +283,11 @@ job_start :: proc(desc:Desc) -> ^Job {
     when ODIN_OS==.Windows {
         if desc.target==.Game {job.staged=project.path(job.work,job.prefix,os.base(job.published),allocator=a)}
     }
+    if job.cross.folder!="" {
+        job.objects=project.path(job.work,job.prefix,allocator=a)
+        job.staged=project.path(job.objects,job.cross.windows?"game.exe":"game",allocator=a)
+        if job.cross.windows {job.published=strings.concatenate({job.published,".exe"},a)}
+    }
     job.result.output=job.published
 
     if desc.compiler!="" {job.compiler=slashes(desc.compiler,a)}
@@ -285,12 +303,12 @@ job_start :: proc(desc:Desc) -> ^Job {
             job.result.text=settings_error.code==.Text?fmt.aprintf("%s(%d:%d): %s",file,settings_error.line,settings_error.column,settings_error.detail,allocator=a):fmt.aprintf("%s could not be read",file,allocator=a)
             return job_fail(job,.Settings_Invalid)
         }
-        job.copies=game_copies(p,folder,job.compiler,a,desc.server)
+        job.copies=game_copies(p,folder,job.compiler,a,desc.server,job.cross)
         job.development=make([dynamic]string,a)
         for index in p.active {
             if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
         }
-        if assets:=project.folder_path(p.root,.Assets,a);os.is_dir(assets) {
+        if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && os.is_dir(assets) {
             job.cook={
                 assets=assets,output=project.folder_path(folder,.Assets,a),
                 manifest=project.path(p.root,COOK_FILE,allocator=a),settings=job.settings,
@@ -316,7 +334,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         }
     }
 
-    job.flags=target_flags(p,desc.target,desc.flags,a,desc.dev,desc.engine)
+    job.flags=target_flags(p,desc.target,desc.flags,a,desc.dev,desc.engine,job.cross)
     if desc.action==.Test || desc.action==.Program {job.engine_folder=project_engine(p,desc.engine,a).folder}
     job.force=desc.force
     job.compiles=make([dynamic]Compile,a)
@@ -595,7 +613,10 @@ job_link_names :: proc(job:^Job) -> map[string]string {
 job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
     if job.started=={} {job.started=time.now()}
     running:=compile
-    if !compile_start(&running,job.engine_root,command,child_environment(job.engine_root,context.temp_allocator)) {
+    overlay:=""
+    if job.cross.windows {overlay=project.path(job.cross.folder,"odin",allocator=context.temp_allocator)}
+    env:=child_environment(job.engine_root,context.temp_allocator,odin_root=overlay)
+    if !compile_start(&running,job.engine_root,command,env) {
         job_fail(job,.Compiler_Failed)
         return false
     }
@@ -639,7 +660,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
         if saved,built,stamped:=stamp_read(job.stamp_file);stamped {
             sources:[]string
             if sources,listed=dependencies_read(job.sources_file,context.temp_allocator);listed {
-                current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
+                current,_:=fingerprint(job.engine_root,job.compiler,job_build_flags(job),sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
                 present:=game_current(job.published,current) if job.target==.Game else current==saved && os.is_file(job.published)
                 if job.target==.Game && !present && current==saved && built!="" &&
                    !project.path_same(built,job.published) && game_current(built,current) &&
@@ -702,7 +723,12 @@ job_project_start :: proc(job:^Job) -> ^Job {
         keep:=LINK_KEEP_FLAGS
         append(&command,..keep[:])
     }
-    append(&command,fmt.tprintf("-out:%s",compile.staged),"-json-errors","-export-dependencies:json",fmt.tprintf("-export-dependencies-file:%s",job.sources_staged))
+    output:=compile.staged
+    if job.objects!="" {
+        output=project.path(job.objects,"game.o",allocator=context.temp_allocator)
+        compile.staged=""
+    }
+    append(&command,fmt.tprintf("-out:%s",output),"-json-errors","-export-dependencies:json",fmt.tprintf("-export-dependencies-file:%s",job.sources_staged))
     // What is saved from here on is not what this job builds.
     job.started=time.now()
     job_spawn(job,compile,command[:])
@@ -937,7 +963,7 @@ target_output :: proc(p:^project.Project,target:Target,output:string,a:runtime.A
 // What the compiler is given for a target besides where it writes: what
 // identifies the build next to its sources.
 @(private)
-target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.Allocator,dev:=false,engine:=Engine_Mode.Dev) -> []string {
+target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.Allocator,dev:=false,engine:=Engine_Mode.Dev,cross:=Cross_Game{}) -> []string {
     flags:=make([dynamic]string,a)
     append(&flags,"build",generated_folder(p.root,target,a))
     // A library sees the engine through its declarations; the game, whole.
@@ -958,7 +984,12 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
         library_optimization_append(&flags,p,dev)
     }
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
-    platform_flags(p.engine_root,&flags,target==.Game,a)
+    if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
+    else {
+        append(&flags,"-build-mode:obj","-use-separate-modules")
+        if cross.windows {append(&flags,"-target:windows_amd64")}
+        else {append(&flags,"-target:darwin_arm64","-minimum-os-version:13.0")}
+    }
     environment_flags(&flags,a)
     for flag in extra {append(&flags,strings.clone(flag,a))}
     return flags[:]
@@ -1085,7 +1116,9 @@ job_files_remove :: proc(job:^Job) {
     entries,error:=os.read_all_directory_by_path(job.work,context.temp_allocator)
     if error!=nil {return}
     names:=TARGET_NAMES
-    target:=strings.concatenate({names[job.target],"-"},context.temp_allocator)
+    name:=names[job.target]
+    if job.cross.folder!="" {name=fmt.tprintf("%s_%s",name,os.base(job.cross.folder))}
+    target:=strings.concatenate({name,"-"},context.temp_allocator)
     built:=job.result.status==.Built || job.compiled_status==.Built
     for entry in entries {
         if !strings.has_prefix(entry.name,target) {continue}
@@ -1134,6 +1167,10 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
         job_fail(job,failure)
         return
     }
+    if job.objects!="" && compile.staged=="" {
+        if !cross_link(job) {job_fail(job,.Compiler_Failed)}
+        return
+    }
     sources,_:=dependencies_read(compile.relink?job.sources_file:job.sources_staged,context.temp_allocator)
     if job.target==.Game {
         if job.result.engine_time=engine_time_packages(sources,job.root,job.engine_root,job.development[:],a);len(job.result.engine_time)>0 {
@@ -1149,7 +1186,7 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     // The previous one, which a program may have loaded, is removed once it is free (job_files_remove).
     retired:=project.path(job.work,fmt.tprintf("%s.old",job.prefix),allocator=context.temp_allocator)
     masked:u64
-    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job.flags,started=job.started,masked=job.masked,masked_hash=&masked,against=job.against})
+    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job_build_flags(job),started=job.started,masked=job.masked,masked_hash=&masked,against=job.against})
     if !published {
         job_fail(job,.Output_Locked)
         return

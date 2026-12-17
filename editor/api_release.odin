@@ -11,6 +11,7 @@ import "mirai:std/subprocess"
 Api_Release_Params :: struct {
     server:string `mirai:"optional,label=Pinned host:port#key. Defaults to the last server, MIRAI_KAI_SERVER or the official server"`,
     visibility:string `mirai:"optional,label=Publish as public or private. Private on first publish unless requested"`,
+    target:string `mirai:"optional,label=Build all or a single release platform"`,
     shipped:string `mirai:"optional,label=Publish a previously shipped directory instead of building"`,
     additional:[vcs.Release_Target]string `mirai:"optional,label=Extra shipped directories in Linux, Windows and macOS order"`,
     play_service:string `mirai:"optional,label=Play service host and port"`,
@@ -89,6 +90,7 @@ api_release :: proc(s:^Session,call:^api.Call) {
     if s.store.root!="" {append(&command,"--store",s.store.root)}
     if p.server!="" {append(&command,"--server",p.server)}
     if p.visibility!="" {append(&command,"--visibility",p.visibility)}
+    if p.target!="" {append(&command,"--target",p.target)}
     if p.shipped!="" {append(&command,"--shipped",p.shipped)}
     names:=vcs.RELEASE_TARGETS
     for dir,target in p.additional {

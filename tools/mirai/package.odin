@@ -84,6 +84,9 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     if !ensure_runtime_dependencies(root) {fmt.eprintln("mirai package: the C libraries could not be built; mirai deps shows why");return 1}
     if code:=engine_report(build.engine_build({engine_root=root,mode=.Release}),root);code!=0 {return code}
 
+    when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {
+        if !engine_shaders(root,turn_held=true,backends={.Vulkan,.Metal},ship=true) {return 1}
+    }
     fmt.printfln("mirai package: writing %s",out)
     from:=build.engine_paths(root,.Release,context.temp_allocator)
     to:=build.engine_paths(out,.Release,context.temp_allocator)
@@ -135,6 +138,7 @@ package_tracked_paths :: proc() -> []string {
     tracked:=PACKAGE_TRACKED
     paths:=make([dynamic]string,0,len(tracked)+len(build.ENGINE_PACKAGES),context.temp_allocator)
     append(&paths,..tracked[:])
+    when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {append(&paths,"scripts/setup_game_deps.py")}
     for pkg in build.ENGINE_PACKAGES {append(&paths,pkg.path)}
     return paths[:]
 }
@@ -194,10 +198,14 @@ package_sources :: proc(root,out,decl:string) -> bool {
 
 // A file of a C library that its built library replaces: one in a folder of
 // it, or a source of C at its top.
-@(private="file")
+@(private)
 package_c_source :: proc(file:string) -> bool {
     for library in PACKAGE_C_LIBRARIES {
         if len(file)<=len(library) || !strings.has_prefix(file,library) || file[len(library)]!='/' {continue}
+        // A Linux host compiles the two game libraries for Windows and macOS on demand.
+        when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {
+            if library=="third_party/freetype" || library=="third_party/stb_vorbis" {return false}
+        }
         rest:=file[len(library)+1:]
         return strings.contains(rest,"/") || strings.has_suffix(rest,".c") || strings.has_suffix(rest,".h")
     }

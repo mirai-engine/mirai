@@ -244,3 +244,34 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
                        !release_installed(dest,&m,x,false))
     }
 }
+
+@(test)
+game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"receipt")
+    dir:=project.path(root,"ship",allocator=a)
+    if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
+    check :: proc(dir,id,inputs:string,target:kai.Release_Target,public:bool) -> string {
+        a:=context.temp_allocator
+        archive:=project.path(os.dir(dir),"test.mrel",allocator=a)
+        info,e:=release_pack_dir(dir,archive,allocator=a,windows=false,
+                                 play=fmt.tprintf("%s\n\nendpoint\n",id))
+        if e!=.None {return "Could not pack test game"}
+        return game_archive_check(archive,info.digest,info.entry_path,id,inputs,target,public)
+    }
+    m:=project.manifest_default("Pilot")
+    m.game_id=project.game_id_new()
+    id:=base.text_get(m.game_id[:])
+    path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+    exe:=project.path(dir,"Pilot",allocator=a)
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None &&
+       os.write_entire_file(exe,"first",os.perm(0o755))==nil) {return}
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    if !testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false)) {return}
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)=="")
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,true)!="")
+    testing.expect(t,check(dir,id,"other",.Linux_X86_64,false)!="")
+    testing.expect(t,check(dir,id,"rev",.Darwin_Arm64,false)!="")
+    testing.expect(t,os.write_entire_file(exe,"other",os.perm(0o755))==nil)
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+}

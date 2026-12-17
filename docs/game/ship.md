@@ -31,9 +31,15 @@ says how to fix each finding.
 | `mirai build editor .` | the editor's library without opening it |
 | `mirai build game . [--out dir]` | the game at `-o:minimal`, whole: what the built game lacks |
 | `mirai build game . --release [--out dir]` | the game you ship: slow |
+| `mirai build game . --target all` | on Linux x64, build for Linux x64, Windows x64 and macOS ARM64 |
+| `mirai release publish --target all` | build and publish the three platforms together in Kai |
 | `mirai build server . [--out dir]` | a dedicated server folder, run with `--dedicated` |
 | `mirai package engine --out dir` | assembles the engine itself as an installed engine |
 
+- `--target all` creates `linux_x86_64`, `windows_x86_64` and `darwin_arm64` under `.mirai/ship`
+  or your `--out` folder. Use one of these names in place of `all` for a single platform.
+  The first cross-build needs network access, `uv` and LLVM `ld64.lld` for macOS. Test each
+  build on its destination OS. The macOS executable has an ad hoc signature.
 - Every command builds in dev (`-o:minimal`) unless `--release` is given, which compiles the
   project at the `build.optimization` of `project.mirai`. `package engine` is always `--release`.
 - `play` compiles the project and reads assets and shaders from the project: nothing is cooked,

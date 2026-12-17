@@ -108,12 +108,13 @@ release_emit :: proc(s:^Release_Stream,data:[]u8) -> bool {
 }
 
 @(private)
-release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64) -> bool {
+release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64,content:^blake3.Hasher=nil) -> bool {
     buffer:[64<<10]u8
     for remaining:=size;remaining>0; {
         chunk:=buffer[:min(i64(len(buffer)),remaining)]
         n,err:=os.read_full(file,chunk)
         if err!=nil || n!=len(chunk) || !release_emit(s,chunk) {return false}
+        if content!=nil && !blake3.update(content,chunk) {return false}
         remaining-=i64(n)
     }
     return true
@@ -121,7 +122,7 @@ release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64) -> bool {
 
 @(private)
 release_build :: proc(
-    shipped,archive,entry:string,play:string,windows:bool,installed:=false,
+    shipped,archive,entry:string,play:string,windows:bool,installed:=false,omit_receipt:=false,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
     Item :: struct {name:string, record:Release_Record}
     a:=context.temp_allocator
@@ -142,6 +143,7 @@ release_build :: proc(
         if check:=release_path_check(name);check!=.None {return {},check}
         if f.type==.Directory {continue}
         if f.type!=.Regular {return {},.Unsafe_Path}
+        if omit_receipt && name==GAME_RECEIPT {continue}
         executable:=.Execute_User in f.mode
         if windows {executable=strings.equal_fold(filepath.ext(name),".exe")}
         if installed && name=="mirai.play" {
@@ -205,7 +207,8 @@ release_build :: proc(
         stream.output=&out
     }
     defer if out.file!=nil {serial.file_atomic_abort(&out)}
-    if !release_emit(&stream,mem.ptr_to_bytes(&header)) {return {},.IO}
+    // The receipt covers file records only. Adding the receipt and Play changes the header.
+    if !omit_receipt && !release_emit(&stream,mem.ptr_to_bytes(&header)) {return {},.IO}
     for &f in files {
         if !release_emit(&stream,mem.ptr_to_bytes(&f.record)) ||
            !release_emit(&stream,transmute([]u8)f.name) {return {},.IO}
@@ -256,7 +259,7 @@ release_read :: proc(s:^Release_Stream,file:^os.File,buf:[]u8) -> bool {
 
 @(private)
 release_scan :: proc(
-    file:^os.File,digest:blake3.Hash,stage:string,limit:i64,count:int,
+    file:^os.File,digest:blake3.Hash,stage:string,limit:i64,count:int,proof:^Game_Proof=nil,
 ) -> Release_Pack_Error {
     s:Release_Stream
     h:Release_Header
@@ -284,6 +287,28 @@ release_scan :: proc(
         if u64(r.size)>u64(remaining) {return .Limit}
         if s.hash.length>u64(size) || u64(r.size)>u64(size)-s.hash.length {return .Corrupt}
         remaining-=i64(r.size)
+        content:^blake3.Hasher
+        if proof!=nil {
+            if i==int(h.entry) {proof.entry=strings.clone(path,context.temp_allocator)}
+            if path!=GAME_RECEIPT && path!="mirai.play" {
+                content=&proof.hash
+                if !blake3.update(content,mem.ptr_to_bytes(&r)) ||
+                   !blake3.update(content,buf) {return .Limit}
+            }
+            if path==GAME_RECEIPT || path==project.PROJECT_FILE || path=="mirai.play" {
+                if r.size>1<<20 {return .Limit}
+                data,err:=make([]u8,int(r.size),context.temp_allocator)
+                if err!=nil {return .Out_Of_Memory}
+                if !release_read(&s,file,data) {return .Corrupt}
+                if content!=nil && !blake3.update(content,data) {return .Limit}
+                switch path {
+                case GAME_RECEIPT: proof.receipt=string(data)
+                case project.PROJECT_FILE: proof.manifest=string(data)
+                case "mirai.play": proof.play=string(data)
+                }
+                continue
+            }
+        }
         output:serial.Atomic_File
         if stage!="" {
             to,ae:=strings.concatenate({stage,"/",path},context.temp_allocator)
@@ -294,7 +319,7 @@ release_scan :: proc(
             output.file=f
             s.output=&output
         }
-        ok:=release_transfer(&s,file,i64(r.size))
+        ok:=release_transfer(&s,file,i64(r.size),content)
         if output.file!=nil {
             when ODIN_OS!=.Windows {
                 if r.executable==1 && os.fchmod(output.file,os.perm(0o755))!=nil {ok=false}

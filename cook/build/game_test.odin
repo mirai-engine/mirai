@@ -191,6 +191,14 @@ a_game_build_certifies_only_its_own_executable_and_cook :: proc(t:^testing.T) {
                 testing.expect_value(t,result.cook.reused,int(unchanged))
                 testing.expect(t,len(result.cook.files)==1 && result.cook.files[0].id==id)
                 testing.expect(t,os.is_file(project.cache_path(os.dir(job.published),"game.cook")))
+                if i==0 && pass==0 {
+                    replica:=project.path(folder,"replica")
+                    if !testing.expect(t,base.make_directory_all(replica)==nil) {return}
+                    old:=project.path(replica,"stale.mat")
+                    material_write(t,&types,old,{2,u64(version)},{},{})
+                    testing.expect(t,game_cooked_copy(replica,job.cook.output))
+                    testing.expect(t,!os.exists(old) && os.is_file(project.path(replica,"tile.mat")))
+                }
                 state,_,_,run_error:=subprocess.exec({command={job.published}},context.temp_allocator)
                 testing.expectf(t,run_error==nil && state.exit_code==version,"%s ran %d, wanted %d",job.published,state.exit_code,version)
             }

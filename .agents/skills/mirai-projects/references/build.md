@@ -189,6 +189,15 @@ build.shaders_destroy(job) // waits if still running
 
 ## Shipped game
 
+On Linux x64, `mirai build game P --target all` cooks the assets once. It writes one directory
+per platform under `P/.mirai/ship` or `--out`. Select `linux_x86_64`, `windows_x86_64` or
+`darwin_arm64` instead of `all` for one platform. A single target writes directly to `--out`.
+Omit the flag for a native build in the usual directory.
+
+The first foreign build needs network access, `uv` and, for macOS, LLVM `ld64.lld`. Mirai
+prepares Zig, SDL3 and target C libraries in `bin/game-deps`. The macOS binary has an ad hoc
+signature. Test the result on each OS before distribution. Apple notarization is separate.
+
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,
 merged `settings.mirai`, cooked `assets/` (project + `assets/plugins/<name>/`), compiled `shaders/`
 (no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and `render_features`.
@@ -207,8 +216,9 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 - `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts. A shipped player
   reads the bundled scene capacities and writes new marks to the player's data folder so
   installed files keep their signed hashes. The game never reads the receipts and they name
-  nothing outside the folder: output-relative asset paths, sizes, times and hashes. Deleting them
-  before distribution only makes the next build into that folder publish and cook everything again.
+  nothing outside the folder. Keep the entire output for Kai. The builder also writes
+  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and
+  package digest. Publishing rejects missing receipts and changed files.
 
 ## Dedicated server
 
