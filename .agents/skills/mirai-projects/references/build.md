@@ -203,10 +203,12 @@ shares target libraries across worktrees in `.mirai/cache/game-deps`. Installed 
 checkouts reuse the same verified Zig download. Test on each OS before distribution.
 An installed engine uses the packaged commit. A checkout uses HEAD plus local source changes.
 Local builds without a verifiable engine revision omit the receipt required for publishing.
-The project keeps a separate Kai stat index in `.mirai/cache/game-sources.index`. Release checks
-list inputs and reuse settled file digests by path, size, modification time and inode. Changed
-and recent inputs are read again. Deleting the index forces a full read. Package verification
-still checks all shipped bytes before signing.
+Release checks list game inputs and reuse the last Kai snapshot's file addresses when their
+path, size, time and file identity still match. A complete match reuses the game digest keyed
+by the tree, stat index and selected entries. This excludes unrelated files such as editor code.
+`.mirai/cache/game-sources.index` keeps local rows only for uncovered files. Without Kai it
+covers the entire selection. Both paths use the same chunked object addresses. Recent files
+are read again until settled. Package verification checks all shipped bytes before signing.
 Portable linking covers the engine runtime. For extra native libraries or frameworks, build
 on the target OS without `--target` and pass its output to `release publish --shipped`.
 The macOS binary has an ad hoc signature. Apple notarization is separate.

@@ -96,7 +96,7 @@ stat_decode :: proc(bytes:[]u8,index:^Stat_Index) -> Error {
 }
 
 @(private)
-stat_find :: proc(index:^Stat_Index,path:string) -> (row:^Stat_Row,found:bool) {
+stat_find :: proc(index:^Stat_Index,path:string,at:^int=nil) -> (row:^Stat_Row,found:bool) {
     lo,hi:=0,len(index.rows)
     for lo<hi {
         mid:=(lo+hi)/2
@@ -104,7 +104,9 @@ stat_find :: proc(index:^Stat_Index,path:string) -> (row:^Stat_Row,found:bool) {
         switch {
         case p<path: lo=mid+1
         case p>path: hi=mid
-        case: return &index.rows[mid],true
+        case:
+            if at!=nil {at^=mid}
+            return &index.rows[mid],true
         }
     }
     return nil,false
@@ -112,9 +114,9 @@ stat_find :: proc(index:^Stat_Index,path:string) -> (row:^Stat_Row,found:bool) {
 
 // A file modified within the timestamp resolution window must be read again.
 stat_cached :: proc(index:^Stat_Index,path:string,size:u64,mtime_ns:i64,inode:u64,
-                    executable:bool) -> (address:store.Hash,ok:bool) {
-    row,known:=stat_find(index,path)
-    if !known || row.flags&STAT_RACY!=0 || row.size!=size || row.mtime_ns!=mtime_ns ||
+                    executable:bool,at:^int=nil) -> (address:store.Hash,ok:bool) {
+    row,known:=stat_find(index,path,at)
+    if !known || row.flags&(STAT_RACY|STAT_ABSENT)!=0 || row.size!=size || row.mtime_ns!=mtime_ns ||
        row.inode!=inode || (row.flags&STAT_EXECUTABLE!=0)!=executable {return}
     return row.address,true
 }
@@ -472,6 +474,33 @@ index_ref :: proc(id:Workspace_Id,buffer:^[64]u8) -> string {
     return string(buffer[:6+len(hex_text(id[:],buffer[6:]))])
 }
 
+// A read-only view for a process beside the editor. The tree and the index are
+// saved separately. A derived cache must key on both and check the files on disk.
+Snapshot_Index :: struct {
+    tree,record:store.Hash,
+    files:Stat_Index,
+}
+
+workspace_index_of :: proc(s:^store.Store,root:string) -> (snapshot:Snapshot_Index) {
+    if s==nil || root=="" {return}
+    head,ok:=state_head_of(root)
+    if !ok || head.target!={} || head.tree=={} || head.conflicts!=0 {return}
+    r:=Repo{id=head.repo,workspace=head.id}
+    repo_names(&r)
+    snapshot.files.rows=make([dynamic]Stat_Row,context.temp_allocator)
+    snapshot.files.pool=make([dynamic]u8,context.temp_allocator)
+    if !index_read(s,r.namespace,r.workspace,&snapshot.files,&snapshot.record) {return {}}
+    snapshot.tree=head.tree
+    return
+}
+
+// Match a directory listing against the snapshot using the host's file identity rules.
+snapshot_file :: proc(snapshot:^Snapshot_Index,path:string,info:os.File_Info,at:^int) -> (store.Hash,bool) {
+    if info.type!=.Regular {return {},false}
+    f:=found_of(path,info)
+    return stat_cached(&snapshot.files,path,f.size,f.mtime_ns,f.inode,f.executable,at)
+}
+
 // The stat index this workspace last saved.
 @(private)
 index_load :: proc(w:^Workspace) {
@@ -481,10 +510,11 @@ index_load :: proc(w:^Workspace) {
 }
 
 @(private)
-index_read :: proc(s:^store.Store,namespace:string,id:Workspace_Id,index:^Stat_Index) -> bool {
+index_read :: proc(s:^store.Store,namespace:string,id:Workspace_Id,index:^Stat_Index,record:^store.Hash=nil) -> bool {
     buffer:[64]u8
     address,e:=store.ref_get(s,namespace,index_ref(id,&buffer))
     if e!=.None {return false}
+    if record!=nil {record^=address}
     bytes,f:=object_get(s,address,.Stat_Index,context.temp_allocator)
     return f==.None && stat_decode(bytes,index)==.None
 }

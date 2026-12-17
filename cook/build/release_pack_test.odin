@@ -13,6 +13,7 @@ import "core:time"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
+import "mirai:store"
 
 @(test)
 release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
@@ -353,4 +354,66 @@ release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
     testing.expect(t,os.remove(renamed)==nil)
     removed:=release_sources(owner,root,&read)
     testing.expect(t,removed!="" && removed!=moved && read==0)
+}
+
+@(test)
+game_sources_reuse_the_snapshot_without_requiring_it :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"game-snapshot")
+    owner:=project.path(root,"project",allocator=a)
+    assets:=project.path(owner,"assets",allocator=a)
+    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE,allocator=a),`{"commit":"test"}`)==nil)
+    manifest:=project.path(owner,project.PROJECT_FILE,allocator=a)
+    tile:=project.path(assets,"tile.bin",allocator=a)
+    note:=project.path(owner,"notes.txt",allocator=a)
+    old:=time.time_add(time.now(),-time.Hour)
+    bytes:=make([]u8,store.CHUNK_MAX*3+77,a)
+    bytes[len(bytes)-1]=42
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.write_entire_file(tile,bytes)==nil)
+    testing.expect(t,os.write_entire_file(note,"not shipped")==nil)
+    for path in ([]string{manifest,tile,note}) {testing.expect(t,os.change_times(path,old,old)==nil)}
+    read:int
+    local:=release_sources(owner,root,&read)
+    if !testing.expect(t,local!="" && read==2) {return}
+    index:=project.cache_path(owner,GAME_INDEX,allocator=a)
+    testing.expect(t,os.remove(index)==nil)
+    s,e:=store.open(project.path(root,"store",allocator=a))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    w:kai.Workspace
+    err:=kai.workspace_create(&w,owner,&s,kai.identity_make())
+    if !testing.expect_value(t,err,kai.Error.None) {return}
+    defer kai.workspace_close(&w)
+    op:=w.repo.op
+    snapshot:=kai.workspace_index_of(&s,owner)
+    if !testing.expect(t,snapshot.tree==w.state.tree && snapshot.tree!={}) {return}
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect_value(t,read,0)
+    context.allocator=a
+    projected:=game_index_read(index)
+    testing.expect(t,projected.selection!={} && len(projected.local.rows)==0)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect_value(t,read,0)
+
+    // An external edit can race the editor's next snapshot.
+    testing.expect(t,os.write_entire_file(manifest,"two")==nil)
+    edited:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,edited!="" && edited!=local && read==1)
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect(t,os.remove(tile)==nil)
+    removed:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,removed!="" && removed!=local && read==0)
+    testing.expect_value(t,release_sources(owner,root),removed)
+    extra:=project.path(assets,"extra.bin")
+    testing.expect(t,os.write_entire_file(extra,bytes)==nil)
+    testing.expect(t,os.change_times(extra,old,old)==nil)
+    changed:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,changed!="" && changed!=removed && changed!=local && read==1)
+    testing.expect_value(t,len(game_index_read(index).local.rows),1)
+    testing.expect_value(t,release_sources(owner,root),changed)
+    testing.expect(t,w.repo.op==op && kai.workspace_index_of(&s,owner).tree==snapshot.tree)
 }

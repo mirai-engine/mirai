@@ -161,14 +161,30 @@ cmd_release :: proc(root:string,args:[]string) -> int {
     return 0
 }
 
-release_status :: proc(root,owner:string,state:Release_State) -> Release_Result {
+// The editor can own the workspace lock. Neither a snapshot nor a store is
+// required for a local project, and checking its status must not initialize one.
+game_snapshot :: proc(owner,machine:string) -> kai.Snapshot_Index {
+    if _,ok:=kai.workspace_repo_of(owner);!ok {return {}}
+    folder:=machine if machine!="" else store.default_root(context.temp_allocator)
+    if folder=="" || !os.is_file(join(folder,"LAYOUT")) {return {}}
+    s,e:=store.open(folder)
+    if e!=.None {return {}}
+    defer store.close(&s)
+    return kai.workspace_index_of(&s,owner)
+}
+
+release_status :: proc(root,owner:string,state:Release_State,machine:="",s:^store.Store=nil) -> Release_Result {
     r:=Release_Result{game_id=state.game_id,release_id=state.last_release_id,
         server=state.server,visibility=state.visibility,action="Publish Game"}
     r.download_bytes=game_downloads(root)
     r.published=state.published
     if r.release_id=="" {return r}
     r.can_play=state.published[build.release_target()]
-    r.update_needed=state.last_inputs_digest=="" || build.release_sources(owner,root)!=state.last_inputs_digest
+    r.update_needed=state.last_inputs_digest==""
+    if !r.update_needed {
+        snapshot:=kai.workspace_index_of(s,owner) if s!=nil else game_snapshot(owner,machine)
+        r.update_needed=build.release_sources(owner,root,snapshot=snapshot)!=state.last_inputs_digest
+    }
     for src in state.sources {
         if r.update_needed {break}
         if src.folder=="" {continue}
@@ -206,7 +222,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     if state.visibility=="" {state.visibility="private"}
     if state.server=="" {state.server=kai.default_server()}
     if p.server!="" {state.server=p.server}
-    if verb=="status" {return release_status(root,owner,state),""}
+    if verb=="status" {return release_status(root,owner,state,machine),""}
     if (verb=="publish" || verb=="play") &&
        (workspace.TARGET==.Unsupported || workspace.TARGET==.Linux_Arm64) {
         return {},"No release platform for this machine"
@@ -234,7 +250,7 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     if verb=="publish" {
         if p.visibility!="" {state.visibility=p.visibility}
         native:=build.release_target()
-        if e:=release_publish_game(root,owner,scratch,game,identity,p,&state,native);e!="" {
+        if e:=release_publish_game(root,owner,scratch,game,identity,p,&state,native,&s);e!="" {
             return {},e
         }
     } else {
@@ -272,26 +288,33 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
     if !release_save(path,state) {
         return {},"Server updated. Could not save release_state.json. Check permissions and list releases."
     }
-    return release_status(root,owner,state),""
+    return release_status(root,owner,state,s=&s),""
 }
 
-release_build_args :: proc(tool,owner,shipped:string,public:bool,target:="") -> (args:[9]string,n:int) {
-    args={tool,"build","game",owner,"--out",shipped,"--target",target,"--release"}
+release_build_args :: proc(tool,owner,shipped:string,public:bool,target:="",machine:="") -> (args:[11]string,n:int) {
+    args={tool,"build","game",owner,"--out",shipped,"--target",target,"","",""}
     n=target==""?6:8
+    if machine!="" {args[n],args[n+1]="--store",machine;n+=2}
     if public {args[n]="--release";n+=1}
     return
 }
 
 release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
                              p:Release_Options,state:^Release_State,
-                             native:kai.Release_Target) -> string {
+                             native:kai.Release_Target,s:^store.Store=nil) -> string {
     a:=context.temp_allocator
     if os.make_directory_all(scratch)!=nil && !os.is_dir(scratch) {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
     if e!=nil {return "Cannot create a staging folder in .mirai"}
     defer os.remove_all(stage)
     shipped:=p.shipped
-    inputs:=build.release_sources(owner,root)
+    snapshot:kai.Snapshot_Index
+    machine:=""
+    if s!=nil {
+        snapshot=kai.workspace_index_of(s,owner)
+        machine=s.root
+    }
+    inputs:=build.release_sources(owner,root,snapshot=snapshot)
     if inputs=="" {return "Cannot fingerprint the project's game files"}
     public:=state.visibility=="public"
     folders:=p.additional
@@ -303,7 +326,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     if shipped=="" {
         shipped=project.path(stage,"ship",allocator=a)
         tool:=project.path(root,"bin","mirai"+project.EXECUTABLE_SUFFIX,allocator=a)
-        args,n:=release_build_args(tool,owner,shipped,public,selection)
+        args,n:=release_build_args(tool,owner,shipped,public,selection,machine)
         result,out,err,failed:=subprocess.exec({command=args[:n]},a)
         if failed!=nil || result.exit_code!=0 {
             return fmt.tprintf("Game build failed: %v %s %s",failed,string(out),string(err))
@@ -348,7 +371,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         }
         m.artifact_count+=1
     }
-    if build.release_sources(owner,root)!=inputs {return "Game files changed while packing. Retry publish."}
+    if build.release_sources(owner,root,snapshot=snapshot)!=inputs {return "Game files changed while packing. Retry publish."}
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)

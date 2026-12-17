@@ -163,12 +163,17 @@ object_put :: proc(s:^store.Store,kind:Object_Kind,bytes:[]u8,extra:[]u8={}) -> 
     return a,store_error(e)
 }
 
+// Compute the same chunked object address as a snapshot without writing to the store.
+address_writer_init :: proc(w:^store.Object_Writer,allocator:=context.allocator) -> store.Error {
+    discard :: proc(data:rawptr,kind:store.Chunk_Kind,address:store.Hash,bytes:[]u8) -> store.Error {return .None}
+    return store.object_writer_init(w,{procedure=discard},allocator)
+}
+
 // The address object_put gives bytes of kind, without storing them.
 object_address :: proc(kind:Object_Kind,bytes:[]u8) -> (address:store.Hash,error:Error) {
     if len(bytes)>RECORD_MAX {return {},.Too_Large}
     w:store.Object_Writer
-    discard :: proc(data:rawptr,kind:store.Chunk_Kind,address:store.Hash,bytes:[]u8) -> store.Error {return .None}
-    if e:=store.object_writer_init(&w,{procedure=discard},context.temp_allocator);e!=.None {return {},store_error(e)}
+    if e:=address_writer_init(&w,context.temp_allocator);e!=.None {return {},store_error(e)}
     defer store.object_writer_destroy(&w)
     if e:=store.object_write(&w,bytes);e!=.None {return {},store_error(e)}
     meta:=object_meta(kind)

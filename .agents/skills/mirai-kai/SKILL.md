@@ -90,7 +90,9 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   to skip the check for an intentionally separate game.
 - `mirai release status` checks local inputs. The release panel checks on open. Use Refresh
   to detect edits while it stays open. Publish Game signs an immutable build for a game ID.
-  Publishing source to a Kai bookmark is independent of publishing a game.
+  Game publication works without a Kai workspace. A local snapshot accelerates
+  [game input checks](../mirai-projects/references/build.md#shipped-game) without changing
+  the working copy or publishing source to a bookmark.
 - Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
   requests another page. Install and play checks the publisher and current signed release
   before downloading the native package as a guest. The launcher keeps the cover at

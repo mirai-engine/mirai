@@ -2,6 +2,7 @@ package build
 
 import "core:encoding/hex"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -53,38 +54,69 @@ engine_revision :: proc(root:string,require_clean:=false) -> string {
     return string(hex.encode(digest[:20],a))
 }
 
-// A separate stat index keeps raw file digests, not the object addresses of a Kai snapshot.
+// Only files outside a current Kai snapshot need a local stat index.
 @(private)
 GAME_INDEX :: "game-sources.index"
 
 @(private)
-game_index_read :: proc(path:string) -> kai.Stat_Index {
-    data,e:=serial.file_read(path,context.temp_allocator,limit=128<<20)
-    if e!=.None || len(data)<size_of(blake3.Hash) {return {}}
-    bytes:=data[size_of(blake3.Hash):]
-    checksum:=blake3.hash(bytes)
-    if !slice.equal(data[:len(checksum)],checksum[:]) {return {}}
-    index:kai.Stat_Index
-    if kai.stat_decode(bytes,&index)!=.None {return {}}
-    return index
+GAME_INDEX_MAGIC :: [4]u8{'G','S','I','2'}
+
+@(private)
+Game_Index_Header :: struct #packed {
+    magic:[4]u8,
+    selection,inputs:store.Hash,
 }
 
 @(private)
-game_index_write :: proc(path:string,index:^kai.Stat_Index) {
-    data,e:=kai.stat_encode(index,context.temp_allocator)
+Game_Index :: struct {
+    using header:Game_Index_Header,
+    local:kai.Stat_Index,
+}
+
+@(private)
+game_index_read :: proc(path:string) -> (result:Game_Index) {
+    data,e:=serial.file_read(path,context.temp_allocator,limit=128<<20)
+    if e!=.None || len(data)<size_of(blake3.Hash)+size_of(Game_Index_Header) {return}
+    payload:=data[size_of(blake3.Hash):]
+    checksum:=blake3.hash(payload)
+    if !slice.equal(data[:len(checksum)],checksum[:]) {return}
+    copy(mem.ptr_to_bytes(&result.header),payload)
+    if result.magic!=GAME_INDEX_MAGIC || kai.stat_decode(payload[size_of(Game_Index_Header):],&result.local)!=.None {return {}}
+    return
+}
+
+@(private)
+game_index_write :: proc(path:string,index:^Game_Index) {
+    data,e:=kai.stat_encode(&index.local,context.temp_allocator)
     if e!=.None || base.make_directory_all(os.dir(path))!=nil {return}
-    checksum:=blake3.hash(data)
-    f,err:=serial.file_atomic_begin(path)
-    if err!=.None {return}
-    if !serial.file_atomic_write(&f,checksum[:]) || !serial.file_atomic_write(&f,data) {
-        serial.file_atomic_abort(&f)
-        return
+    bytes,err:=make([]u8,size_of(blake3.Hash)+size_of(Game_Index_Header)+len(data),context.temp_allocator)
+    if err!=nil {return}
+    payload:=bytes[size_of(blake3.Hash):]
+    index.magic=GAME_INDEX_MAGIC
+    copy(payload,mem.ptr_to_bytes(&index.header))
+    copy(payload[size_of(Game_Index_Header):],data)
+    checksum:=blake3.hash(payload)
+    copy(bytes,checksum[:])
+    _=serial.file_write_atomic(path,bytes)
+}
+
+@(private)
+game_file_address :: proc(writer:^store.Object_Writer,buf:[]u8,path:string,size:u64) -> (store.Hash,bool) {
+    file,e:=os.open(path)
+    if e!=nil {return {},false}
+    defer os.close(file)
+    for {
+        n,re:=os.read(file,buf[:])
+        if n>0 && store.object_write(writer,buf[:n])!=.None {return {},false}
+        if re==.EOF || n==0 && re==nil {break}
+        if re!=nil {return {},false}
     }
-    _=serial.file_atomic_commit(&f)
+    address,total,problem:=store.object_finish(writer)
+    return address,problem==.None && total==size
 }
 
 // The shipped fingerprint alone cannot detect edits made before the next cook.
-release_sources :: proc(owner,engine_root:string,hashed:^int=nil) -> string {
+release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.Snapshot_Index{}) -> string {
     a:=context.temp_allocator
     context.allocator=a
     if hashed!=nil {hashed^=0}
@@ -92,6 +124,10 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil) -> string {
     if revision=="" {return ""}
     Input :: struct {path,relative:string,row:kai.Stat_Row}
     paths:=make([dynamic]Input,a)
+    current:=snapshot
+    covered:=current.tree!={} && current.record!={}
+    selected,err:=make([]u8,(len(current.files.rows)+7)/8,a)
+    if err!=nil {return ""}
     now:=time.now()._nsec
     walker:=os.walker_create(owner)
     defer os.walker_destroy(&walker)
@@ -116,52 +152,75 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil) -> string {
         }
         path,e:=strings.clone(f.fullpath,a)
         if e!=nil {return ""}
-        relative:=slashes(path[len(owner):],a)
+        relative:=strings.trim_prefix(slashes(path[len(owner):],a),"/")
         row:=kai.Stat_Row{size=u64(f.size),mtime_ns=f.modification_time._nsec,inode=u64(f.inode)}
+        at:int
+        if address,ok:=kai.snapshot_file(&current,relative,f,&at);ok {
+            selected[at/8]|=1<<uint(at%8)
+            row.address=address
+        } else {covered=false}
         if _,err:=append(&paths,Input{path,relative,row});err!=nil {return ""}
     }
     if _,e:=os.walker_error(&walker);e!=nil {return ""}
-    slice.sort_by(paths[:],proc(x,y:Input) -> bool {return x.relative<y.relative})
     cache:=project.cache_path(owner,GAME_INDEX,allocator=a)
     previous:=game_index_read(cache)
-    next:kai.Stat_Index
-    changed:=false
-    h:blake3.Hasher
-    blake3.update(&h,transmute([]u8)revision)
-    for input in paths {
-        key:=strings.trim_prefix(input.relative,"/")
-        row:=input.row
-        // Cache only settled, non-empty files. A newly written file may change in the same tick.
-        stable:=row.size>0 && row.mtime_ns<now-kai.SETTLED_NANOSECONDS && kai.path_valid(key)
-        hash,known:=kai.stat_cached(&previous,key,row.size,row.mtime_ns,row.inode,false)
-        if !stable || !known {
-            if hashed!=nil {hashed^+=1}
-            f,e:=os.open(input.path)
-            if e!=nil {return ""}
-            defer os.close(f)
-            content:blake3.Hasher
-            buf:[65536]u8
-            for {
-                n,re:=os.read(f,buf[:])
-                if n>0 && !blake3.update(&content,buf[:n]) {return ""}
-                if re==.EOF || n==0 && re==nil {break}
-                if re!=nil {return ""}
-            }
-            if content.length!=row.size {return ""}
-            hash=store.Hash(blake3.final(&content))
-            changed=changed || stable
-        }
-        if stable {
-            row.path_at,row.path_len,row.address=u32(len(next.pool)),u16(len(key)),hash
-            if _,e:=append(&next.pool,key);e!=nil {return ""}
-            if _,e:=append(&next.rows,row);e!=nil {return ""}
-        }
-        blake3.update(&h,transmute([]u8)input.relative)
-        blake3.update(&h,hash[:])
+    next:Game_Index
+    // A tree may include editor files. Bind the projection to exactly the rows still on disk.
+    if covered {
+        key:blake3.Hasher
+        blake3.update(&key,current.tree[:])
+        blake3.update(&key,current.record[:])
+        blake3.update(&key,selected)
+        next.selection=store.Hash(blake3.final(&key))
+        if previous.selection==next.selection {return game_revision(revision,previous.inputs)}
     }
-    if changed || len(previous.rows)!=len(next.rows) {game_index_write(cache,&next)}
+    slice.sort_by(paths[:],proc(x,y:Input) -> bool {return x.relative<y.relative})
+    writer:store.Object_Writer
+    buf:[65536]u8
+    started:=false
+    defer if started {store.object_writer_destroy(&writer)}
+    h:blake3.Hasher
+    for input in paths {
+        key,row:=input.relative,input.row
+        if row.address=={} {
+            // Racy files are read again until their timestamp settles.
+            stable:=row.mtime_ns<now-kai.SETTLED_NANOSECONDS && kai.path_valid(key)
+            hash,known:=kai.stat_cached(&previous.local,key,row.size,row.mtime_ns,row.inode,false)
+            if !stable || !known {
+                if !started {
+                    if kai.address_writer_init(&writer,a)!=.None {return ""}
+                    started=true
+                }
+                if hashed!=nil {hashed^+=1}
+                hash,known=game_file_address(&writer,buf[:],input.path,row.size)
+                if !known {return ""}
+            }
+            row.address=hash
+            if stable {
+                row.path_at,row.path_len=u32(len(next.local.pool)),u16(len(key))
+                if _,e:=append(&next.local.pool,key);e!=nil {return ""}
+                if _,e:=append(&next.local.rows,row);e!=nil {return ""}
+            }
+        }
+        blake3.update(&h,transmute([]u8)key)
+        blake3.update(&h,[]u8{0})
+        blake3.update(&h,row.address[:])
+    }
+    next.inputs=store.Hash(blake3.final(&h))
+    if started || previous.selection!=next.selection || len(previous.local.rows)!=len(next.local.rows) {
+        game_index_write(cache,&next)
+    }
+    return game_revision(revision,next.inputs)
+}
+
+@(private)
+game_revision :: proc(engine:string,inputs:store.Hash) -> string {
+    h:blake3.Hasher
+    blake3.update(&h,transmute([]u8)engine)
+    hash:=inputs
+    blake3.update(&h,hash[:])
     digest:=blake3.final(&h)
-    return string(hex.encode(digest[:],a))
+    return string(hex.encode(digest[:],context.temp_allocator))
 }
 
 @(private)

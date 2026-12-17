@@ -518,8 +518,10 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         build.shaders_destroy(generation)
     }
     inputs:=""
+    snapshot:vcs.Snapshot_Index
     if target==.Game && !server {
-        inputs=build.release_sources(p.root,root)
+        snapshot=game_snapshot(p.root,store_root)
+        inputs=build.release_sources(p.root,root,snapshot=snapshot)
         if inputs=="" {
             fmt.eprintln("Cannot verify engine or project inputs. Building locally without a publish receipt.")
         }
@@ -590,7 +592,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         output=strings.clone(result.output)
         rebuilt=result.status==.Built
     }
-    if inputs!="" && inputs!=build.release_sources(p.root,root) {
+    if inputs!="" && inputs!=build.release_sources(p.root,root,snapshot=snapshot) {
         fmt.eprintln("Project changed during build. Rebuild before publishing.")
         return 1,"",false
     }

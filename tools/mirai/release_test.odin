@@ -391,5 +391,8 @@ release_game_target_selection :: proc(t:^testing.T) {
     for public in ([]bool{true,false}) {
         args,n:=release_build_args("tool","game","out",public,"all")
         testing.expect(t,args[6]=="--target" && args[7]=="all" && n==(public?9:8))
+        args,n=release_build_args("tool","game","out",public,"all","custom")
+        testing.expect(t,args[8]=="--store" && args[9]=="custom" && n==(public?11:10))
+        if public {testing.expect_value(t,args[10],"--release")}
     }
 }
