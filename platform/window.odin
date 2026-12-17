@@ -271,7 +271,7 @@ window_open :: proc(p:^Platform,desc:Platform_Desc) -> Error {
     }
     if !desc.window.hidden {
         window_veil(w,true)
-        _=sdl.ShowWindow(w.handle)
+        window_present(w,p.headless)
         w.veil=WINDOW_VEIL_FRAMES
     }
     _=sdl.StartTextInput(w.handle)
@@ -416,9 +416,18 @@ window_refresh_rate_read :: proc(p:^Platform) {
 // Refresh rate of the display the window is on, in Hz; 0 when unknown or headless.
 window_refresh_rate :: proc(p:^Platform) -> f32 {return p.window.refresh_hz}
 
+// Cocoa's ShowWindow makes the window key. RaiseWindow also activates a
+// game launched from another application. Only request this when shown.
+@(private)
+window_present :: proc(w:^Window,attaching:bool) {
+    if !sdl.ShowWindow(w.handle) {return}
+    if (ODIN_OS==.Darwin || attaching) && sdl.GetHintBoolean(sdl.HINT_WINDOW_ACTIVATE_WHEN_SHOWN,true) {
+        _=sdl.RaiseWindow(w.handle)
+    }
+}
 window_show :: proc(p:^Platform) {
     if p.headless {p.input.frame.window.visible=true;return}
-    _=sdl.ShowWindow(p.window.handle)
+    window_present(&p.window,false)
 }
 @(private)
 window_veil_frame :: proc(w:^Window,presented:bool) {

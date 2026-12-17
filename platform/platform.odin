@@ -1,7 +1,6 @@
 package platform
 
 import "base:runtime"
-import sdl "vendor:sdl3"
 
 // The operating system layer: window, input, clock and frame pacing,
 // clipboard and dialogs, file watching, paths and the audio
@@ -153,7 +152,6 @@ window_attach :: proc(p:^Platform,window:Window_Desc,gamepads:=false) -> Error {
         return error
     }
     p.headless=false
-    _=sdl.RaiseWindow(p.window.handle)
     window_refresh(p,&p.input.frame.window)
     if p.live.frame!=nil {window_watch_live(p,true)}
     return .None

@@ -75,6 +75,9 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
   `scripts/setup_linux_deps.py` into `.deps/linux-amd64`.
 - SDL video, events, gamepads and audio are process-global while tests run concurrently, so all SDL
   checks live as private procs inside `windowed_platform_works_through_sdl` (`platform`).
+- On macOS, `mirai test platform window_sdl_test.odin -define:ODIN_TEST_INLINE=true` also opens
+  a hidden Cocoa window on the main thread to test text services and the press-and-hold hint.
+  Switching foreground applications and holding a physical key require a visible game.
 - Platform extras: `platform/dpi_test.odin` (scale/coordinates), Windows-only
   `platform/window_native_test.odin` (hidden window, `WM_NCHITTEST`, veiling), and
   `-define:PLATFORM_TEST_VULKAN=true` with `VK_DRIVER_FILES` (lavapipe avoids GPU) for Vulkan
