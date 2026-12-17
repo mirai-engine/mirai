@@ -25,6 +25,10 @@ kinematic_requests_reach_new_platforms_on_their_first_step :: proc(t:^testing.T)
             core.add(&f.transforms,e,core.Transform{rotation=1,scale={1,1,1}})
         } else {
             e=physics_test_box(f,{},{0.5,0.5,0.5},RIGID_BODY_KINEMATIC)
+            if c.floors==0 {
+                physics_test_settle(f)
+                physics_test_place(f,e,{-1,0,0})
+            }
         }
         move_kinematic(&f.requests,e,{0.25,0,0})
         physics_test_step(f)
@@ -150,14 +154,16 @@ pending_requests_are_bounded_and_follow_the_entity_generation :: proc(t:^testing
             testing.expect_value(t,len(f.state.deferred),2)
             f.state.pass+=1
             requests_resume(&sync)
-            testing.expect(t,core.problem_find(&f.problems,e,"physics.request_expired")!=nil)
+            problem:=core.problem_find(&f.problems,e,"physics.deferred_expired")
+            testing.expect(t,problem!=nil && problem.count==2)
         case .Full:
             sync:=Sync{state=&f.state,problems=&f.problems}
             for _ in 0..<BODIES_PER_TICK {
                 request_defer(&sync,{entity=e,kind=.Impulse})
             }
             testing.expect_value(t,len(f.state.deferred),BODIES_PER_TICK)
-            testing.expect(t,core.problem_find(&f.problems,e,"physics.request_capacity")!=nil)
+            problem:=core.problem_find(&f.problems,e,"physics.deferred_capacity")
+            testing.expect(t,problem!=nil && problem.count==2)
             physics_state_reset(&f.state)
         }
         testing.expect_value(t,len(f.state.deferred),0)
