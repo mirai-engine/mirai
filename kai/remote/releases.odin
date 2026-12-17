@@ -89,6 +89,7 @@ release_get :: proc(l:^Session,game:kai.Game_Id,id:kai.Release_Id={}) -> (
     q:=Release_Query{game,id}
     bytes:=call(l,.Release_Resolve,mem.ptr_to_bytes(&q)) or_return
     m,e:=kai.release_manifest_decode(bytes)
+    if e==.Version {return {},e}
     if e!=.None {return {},session_fail(l,e)}
     if m.game_id!=game || id!={} && id!=m.release_id {return {},session_fail(l,.Corrupt)}
     return m,.None

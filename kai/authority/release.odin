@@ -138,7 +138,7 @@ release_of_bytes :: proc(bytes:[]u8) -> (d:Release_Channel,error:Error) {
         if x.game_id!=d.game_id || x.publisher!=d.publisher || x.pinned_until<0 ||
            !slice.contains(d.authorized_keys,x.signing_key) || release_index(&d,x.release_id)>=0 ||
            x.manifest_hash!=kai.release_manifest_hash(&x.manifest) ||
-           kai.release_manifest_verify(&x.manifest)!=.None {return {},.Corrupt}
+           kai.release_history_verify(&x.manifest)!=.None {return {},.Corrupt}
         d.releases=entries[:i+1]
     }
     if kai.read_value(&r,[32]u8)!=release_checksum(bytes[:len(bytes)-32]) ||
@@ -286,6 +286,7 @@ release_edit :: proc(b:Backing,game:kai.Game_Id,key:kai.Key,edit:Release_Edit) -
             i:=release_index(&d,edit.id)
             if i<0 {return .Missing}
             x:=&d.releases[i]
+            if x.version!=kai.RELEASE_VERSION {return .Invalid_Argument}
             if edit.action==.Pin {
                 if edit.until<=0 {return .Invalid_Argument}
                 if edit.until<=i64(x.pinned_until) {return .None}

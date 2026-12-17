@@ -189,6 +189,34 @@ build.shaders_destroy(job) // waits if still running
 
 ## Shipped game
 
+On each supported desktop, `mirai build game P --target all` cooks assets once. It writes a folder
+per platform under `P/.mirai/ship` or `--out`. Select `linux_x86_64`, `windows_x86_64` or
+`darwin_arm64` instead of `all` for one platform. A single target writes directly to `--out`.
+Omit the flag for a native build in the usual directory.
+
+Use comma-separated target names to select two. The installed engine verifies Zig and each
+selected runtime against SHA-256 on first use. The pinned linker and content-addressed
+runtimes live in the user's `Mirai/Game tools` folder. The editor's status call only checks
+what is missing. Local archives beside the package also pass through checksum verification.
+A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
+shares target libraries across worktrees in `.mirai/cache/game-deps`. Preparing a kit removes
+superseded kits unused for 30 days under the preparation lock. Installed engines and
+checkouts reuse the same verified Zig download. Test on each OS before distribution.
+An installed engine uses the packaged commit. A checkout uses HEAD plus local source changes.
+A checkout without a Git HEAD can build locally without a publish receipt. Input read failures
+stop the build.
+Release checks list game inputs and reuse the last Kai snapshot's file addresses when their
+path, size, time and file identity still match. A complete match reuses the game digest keyed
+by the tree, stat index and selected entries. This excludes unrelated files such as editor code.
+`.mirai/cache/game-sources.index` keeps local rows for uncovered or stale entries. Without Kai
+it covers the entire selection. Both paths use the same chunked object addresses. Recent files
+are read again until settled. Publishing verifies every shipped byte and reads game inputs
+from disk once without trusting cached timestamps. A Kai workspace must match its commit.
+The final workspace check reuses those fresh game addresses and reads the other tracked files.
+Portable linking covers the engine runtime. For extra native libraries or frameworks, build
+on the target OS without `--target` and pass its output to `release publish --shipped`.
+The macOS binary has an ad hoc signature. Apple notarization is separate.
+
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,
 merged `settings.mirai`, cooked `assets/` (project + `assets/plugins/<name>/`), compiled `shaders/`
 (no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and `render_features`.
@@ -207,8 +235,9 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 - `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts. A shipped player
   reads the bundled scene capacities and writes new marks to the player's data folder so
   installed files keep their signed hashes. The game never reads the receipts and they name
-  nothing outside the folder: output-relative asset paths, sizes, times and hashes. Deleting them
-  before distribution only makes the next build into that folder publish and cook everything again.
+  nothing outside the folder. Keep the entire output for Kai. The builder also writes
+  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and
+  package digest. Publishing rejects missing receipts and changed files.
 
 ## Dedicated server
 

@@ -176,6 +176,15 @@ the_code_of_a_project_compiles_into_libraries_without_its_tests :: proc(t:^testi
     }
     testing.expect_value(t,collection(target_flags(&p,.Editor,nil,context.temp_allocator,dev=true)),project_decl(root,"minimal"))
     testing.expect_value(t,collection(target_flags(&p,.Game,nil,context.temp_allocator,dev=true)),root)
+    cross:=Cross_Game{folder=engine,target=.Linux_X86_64}
+    for dev in ([]bool{true,false}) {
+        flags:=target_flags(&p,.Game,nil,context.temp_allocator,dev=dev,cross=cross)
+        single:=!dev || ODIN_OS==.Windows
+        testing.expect_value(t,slice.contains(flags,"-use-single-module"),single)
+        testing.expect_value(t,slice.contains(flags,"-use-separate-modules"),!single)
+        link:=cross_flags(&Job{cross=cross,optimized=!dev})
+        testing.expect_value(t,slice.contains(link[:],"-s"),!dev)
+    }
     job:=Job{root=root,flags=target_flags(&p,.Editor,nil,context.temp_allocator,dev=true)}
     testing.expect_value(t,collection(probe_flags(&job)),root)
 }

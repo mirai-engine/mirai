@@ -15,8 +15,17 @@ texts of the licenses are at the [end](#license-texts).
 
 ## Libraries
 
-- **SDL3** (zlib; © 1997-2026 Sam Lantinga), <https://libsdl.org>. Game: `SDL3.dll` or
-  `libSDL3.so.0` next to the executable.
+- **SDL3** (zlib, © 1997-2026 Sam Lantinga), <https://libsdl.org>. The package and portable
+  games include SDL3 3.4.2 from the SDL Windows distribution or the conda-forge Linux and
+  macOS builds. Games use `SDL3.dll`, `libSDL3.0.dylib` or `libSDL3.so.0`.
+- **GNU libiconv 1.18** (LGPL, © Free Software Foundation), <https://www.gnu.org/software/libiconv/>.
+  The package and portable Linux games include the conda-forge shared library with the license
+  in `libiconv.txt`. The [source](https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz)
+  and [build recipe](https://github.com/conda-forge/libiconv-feedstock) are available online.
+- **Zig 0.14.1** toolchain and compiler runtime (MIT, © Zig contributors), <https://ziglang.org>.
+  Mirai downloads the host toolchain on the first portable build. Portable Windows games
+  include Zig and **MinGW-w64** (ZPL 2.1 and individual notices) runtime notices in
+  `windows-runtime.txt`, <https://www.mingw-w64.org>.
 - **stb** `stb_image` and `stb_vorbis` 1.22 (MIT or public domain; © 2017 Sean Barrett),
   <https://github.com/nothings/stb>. `stb_vorbis` in `third_party/stb_vorbis`, with the decoders
   of `shared.c` that share a setup. Game.

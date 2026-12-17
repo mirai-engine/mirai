@@ -73,7 +73,7 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,archive_hash=digest}
+    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",id_text(m.game_id))
@@ -245,7 +245,7 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     host:=kai.identity_make()
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=1,digest={0=1},archive_hash={0=1}}
+    m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1}}
     testing.expect_value(t,kai.release_manifest_sign(&m,&host),kai.Error.None)
     testing.expect_value(t,authority.release_publish(sv.backing,host.key,&m,{{0=1}}),
                          authority.Error.None)
@@ -377,7 +377,7 @@ public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T
                     digest:store.Hash,index:int,stamp:i64) {
         m:=kai.Release_Manifest{game_id={0=u8(index)},release_id={0=1},created_at=i64le(stamp),
             engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,archive_hash=digest}
+        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
         testing.expect_value(t,kai.release_manifest_sign(&m,owner),kai.Error.None)
         testing.expect_value(t,remote.release_publish(p,&m,{bytes}),kai.Error.None)
     }

@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "mirai:core"
+import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -15,7 +16,9 @@ Release_View :: struct {
     verb:string,
     output,diagnostics:[16384]u8,
     used,errors:int,
-    checked,loaded,can_play,changed,public,published_public:bool,
+    checked,loaded,can_play,changed,public,published_public,built:bool,
+    excluded,published:[3]bool,
+    download_bytes:[4]i64,
     server:[320]u8,
     server_length:int,
     current:[33]u8,
@@ -31,7 +34,7 @@ release_view :: proc(s:^Session) -> ^Release_View {
 
 release_view_update :: proc(v:^Release_View,r:Api_Release_Result) {
     switch v.verb {
-    case "play": return // A pinned install never selects the publishing channel.
+    case "build","play": return // A pinned install never selects the publishing channel.
     case "list":
         v.count,v.index=0,0
         for i:=len(r.releases)-1;i>=0;i-=1 {
@@ -44,6 +47,7 @@ release_view_update :: proc(v:^Release_View,r:Api_Release_Result) {
         return
     }
     v.can_play,v.changed=r.can_play,r.update_needed
+    v.download_bytes,v.published=r.download_bytes,r.published
     if !v.loaded || v.verb!="status" || v.published_public==v.public {
         v.public=r.visibility=="public"
     }
@@ -57,6 +61,29 @@ release_view_update :: proc(v:^Release_View,r:Api_Release_Result) {
 @(step="input",stage="begin")
 release_poll :: proc(s:^Session,v:^Release_View) {
     if v.person && v.process.pid!=0 {release_finish(s,v,nil)}
+}
+
+@(private)
+release_selection :: proc(v:^Release_View) -> string {
+    if v.excluded=={} {return "all"}
+    result:=""
+    for name,target in kai.RELEASE_TARGETS {
+        if v.excluded[target] {continue}
+        result=name if result=="" else fmt.tprintf("%s,%s",result,name)
+    }
+    return result
+}
+
+@(private)
+release_download :: proc(v:^Release_View) -> (bytes:i64,missing:bool) {
+    bytes=v.download_bytes[0]
+    for excluded,i in v.excluded {
+        if excluded {continue}
+        if !v.published[i] {missing=true}
+        if bytes<0 || v.download_bytes[i+1]<0 {bytes=-1}
+        else {bytes+=v.download_bytes[i+1]}
+    }
+    return
 }
 
 release_panel :: proc(s:^Session) {
@@ -73,27 +100,56 @@ release_panel :: proc(s:^Session) {
         ui.label(ctx,"Game Release",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
         ui.spacer(ctx)
         if busy {
-            ui.label(ctx,"Working...",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            state:="Working..."
+            if v.verb=="build" {state="Building..."}
+            if v.verb=="publish" {state="Publishing..."}
+            ui.label(ctx,state,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
         } else if ui.button(ctx,ui.id(ctx,"release_refresh"),{label="Refresh",variant="ghost"}).clicked {
             command_call(s,"release.status","{}")
         }
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=5,align_y=.Center}) {
+        for name,i in ([3]string{"Linux","Windows","macOS"}) {
+            selected:=!v.excluded[i]
+            if ui.checkbox(ctx,ui.id(ctx,name),&selected,busy) {v.excluded[i]=!selected}
+            ui.label(ctx,name,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"))
+        }
+    }
+    none:=v.excluded==[3]bool{true,true,true}
+    disabled:=busy || none || !v.loaded
+    bytes,missing:=release_download(v)
+    if none || bytes!=0 {
+        note:="Choose a platform"
+        if !none {
+            note="Build or publish may download tools"
+            if bytes>0 {note=fmt.tprintf("Build or publish downloads %d MB",(bytes+999999)/1000000)}
+        }
+        ui.label(ctx,note,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
+        if ui.button(ctx,ui.id(ctx,"release_build"),{label=v.excluded=={}?"Build All":"Build",
+            variant="field",tip="Build locally without publishing",disabled=disabled}).clicked {
+            command_call(s,"release.build",fmt.tprintf(`{{"target":"%s"}}`,release_selection(v)))
+        }
+        if v.built && ui.button(ctx,ui.id(ctx,"release_folder"),{label="Open Folder",
+            variant="ghost",disabled=busy}).clicked {command_call(s,"release.open_folder","{}")}
     }
     if !v.loaded {return}
     if !v.can_play {
         ui.text_field(ctx,ui.id(ctx,"release_server"),v.server[:],&v.server_length,
             {placeholder="Server host:port#key",live=true})
     }
-    publish:=!v.can_play || v.changed || v.public!=v.published_public
+    publish:=!v.can_play || missing || v.changed || v.public!=v.published_public
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
         if ui.button(ctx,ui.id(ctx,"release_visibility"),{label=v.public?"Public":"Private",
             variant="field",disabled=busy,tip="Change visibility for the next game release"}).clicked {
             v.public=!v.public
         }
         if publish && ui.button(ctx,ui.id(ctx,"release_publish"),{
-            label=v.can_play?"Update Game":"Publish Game",variant="accent",disabled=busy}).clicked {
+            label=v.can_play?"Update Game":"Publish Game",variant="accent",disabled=disabled}).clicked {
             server:=kai_typed(v.server[:],v.server_length)
-            kai_ask(s,"release.publish",`{{"visibility":"%s","server":%s}}`,
-                v.public?"public":"private",kai_quote(server))
+            kai_ask(s,"release.publish",`{{"visibility":"%s","server":%s,"target":"%s"}}`,
+                v.public?"public":"private",kai_quote(server),release_selection(v))
         }
         if v.can_play && !publish {release_play_button(s,busy,"accent")}
     }

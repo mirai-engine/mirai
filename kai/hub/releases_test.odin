@@ -47,7 +47,7 @@ release_pilot :: proc(t:^testing.T) {
                             net_version=1,visibility=.Public,artifact_count=1}
     base.text_set(m.engine_version[:],"0.2.0")
     a:=&m.artifacts[0]
-    a.size,a.digest,a.archive_hash=i64le(size),digest,digest
+    a.size,a.digest,a.revision=i64le(size),digest,digest
     base.text_set(a.entry[:],"bin/play")
     if !testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None) {return}
     testing.expect_value(t,remote.release_commit(&p,&m),kai.Error.Missing)
@@ -79,7 +79,7 @@ release_pilot :: proc(t:^testing.T) {
     next:=transmute([]u8)string("update")
     a.size=i64le(len(next))
     a.digest=store.address_of_bytes(next)
-    a.archive_hash=a.digest
+    a.revision=a.digest
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     testing.expect_value(t,remote.release_publish(&p,&m,{next}),kai.Error.None)
     _,private:=remote.release_get(&g,m.game_id)
@@ -183,7 +183,7 @@ release_add_windows :: proc(t:^testing.T,sv:^Server,owner:^remote.Session,
     digest:=store.address_of_bytes(windows)
     m.release_id,m.artifact_count={0=9},2
     m.artifacts[1]={target=.Windows_X86_64,entry={0='b'},size=i64le(len(windows)),
-                    digest=digest,archive_hash=digest}
+                    digest=digest,revision=m.artifacts[0].revision}
     testing.expect_value(t,kai.release_manifest_sign(m,&other.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&other,m,{nil,windows}),kai.Error.None) {
         return false
@@ -219,7 +219,7 @@ release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest=digest,archive_hash=digest,size=3}
+    m.artifacts[0]={entry={0='a'},digest=digest,revision=digest,size=3}
     testing.expect_value(t,kai.release_manifest_sign(&m,&p.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     // Beginning an upload with another game's digest cannot claim its sealed bytes.
@@ -227,7 +227,7 @@ release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
     testing.expect(t,begin==.None && !sealed && at==0)
     testing.expect_value(t,remote.release_upload_chunk(&p,at,{1,2,4}),kai.Error.None)
     testing.expect_value(t,remote.release_upload_finish(&p),kai.Error.Invalid_Argument)
-    for field in ([]string{"game","target","entry","digest","archive","size","corrupt","missing"}) {
+    for field in ([]string{"game","target","entry","digest","revision","size","corrupt","missing"}) {
         next:=m
         next.release_id={0=3}
         item:=&next.artifacts[0]
@@ -236,8 +236,8 @@ release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
         case "game": next.game_id={0=2}
         case "target": item.target=.Darwin_Arm64
         case "entry": item.entry[0]='x'
-        case "digest": item.digest,item.archive_hash={0=1},{0=1}
-        case "archive": item.archive_hash={0=1}
+        case "digest": item.digest,item.revision={0=1},{0=1}
+        case "revision": item.revision={0=1}
         case "size": item.size+=1
         case "corrupt": testing.expect(t,os.write_entire_file(path,"bad")==nil)
         case "missing": testing.expect(t,os.remove(path)==nil)

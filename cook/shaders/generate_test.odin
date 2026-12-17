@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import engine_project "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -323,7 +324,13 @@ generation_for_a_project_adds_its_programs_and_leaves_the_engine_tables :: proc(
     options.output=""
     options.odin=true
     options.sources={{name="fx",folder=plugin},{name="absent",folder=path_join(mini.root,"plugins/absent/shaders",allocator=context.temp_allocator)}}
+    // The packaged engine ships neither test bindings nor the sources that define their guard.
+    fixture_write(t,mini.root,engine_project.ENGINE_FILE,"{}")
+    test_table:=path_join(mini.root,"rhi/shaders_gen_test.odin",allocator=context.temp_allocator)
+    testing.expect(t,os.remove(test_table)==nil)
     with_plugin:=mini_generate(t,&mini,options)
+    testing.expect(t,!os.exists(test_table))
+    testing.expect_value(t,with_plugin.engine,engine.engine)
     testing.expect_value(t,with_plugin.error,"")
     testing.expect_value(t,with_plugin.programs,mini_programs()+2)
     testing.expect(t,with_plugin.changed)
@@ -468,25 +475,23 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     testing.expect_value(t,glow.compiled,1)
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/post.frag",host},context.temp_allocator))!=mini_read(&mini,strings.concatenate({"shaders/build/post.frag",host},context.temp_allocator)))
 
-    // Both backends, asked for: every stage is compiled again with the other,
-    // and the code of this system is the same bytes. A stage of the rays traced
-    // by software joins them, for Vulkan alone: the generation of the engine
-    // before that of the project already gave its code on a Vulkan system,
-    // and on a Metal one only its reflection.
+    // The project reuses both engine backends except program-dependent stages.
     shade=mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))
     fixture_write(t,mini.root,"shaders/trace.comp.slang",TRACE)
     options.backends={.Vulkan,.Metal}
     both:=mini_generate(t,&mini,options)
-    traced_by_engine:=1 if HOST_BACKEND==.Vulkan else 0
     testing.expect_value(t,both.error,"")
-    testing.expect_value(t,both.compiled,8+surfaces-traced_by_engine)
-    testing.expect_value(t,both.reused,traced_by_engine)
+    testing.expect(t,!strings.contains(mini_read(&mini,"render/shaders_gen.odin"),"#panic("))
+    testing.expect_value(t,both.compiled,2+surfaces)
+    testing.expect_value(t,both.reused,6)
     testing.expect(t,os.is_file(path_join(output,"shade.frag.metal",allocator=context.temp_allocator)) && os.is_file(path_join(output,"fill.comp.metal",allocator=context.temp_allocator)))
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))==shade,"a backend compiles the same with or without the other")
     metal:=mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag.metal"},context.temp_allocator))
     testing.expect(t,strings.has_suffix(metal,"}\n") && !strings.has_suffix(metal,"\n\n") && !strings.contains(metal," \n") && !strings.contains(metal,"\r"),"Metal sources are stored trimmed, with line feeds")
 
-    // Metal alone, from nothing: the same source the two together gave.
+    // Freeze the engine as installed. Otherwise a Metal host regenerates its tables
+    // for Metal alone and repopulates the empty stage cache before the project runs.
+    fixture_write(t,mini.root,engine_project.ENGINE_FILE,"{}")
     options.backends={.Metal}
     options.output=path_join(mini.root,"metal-only",allocator=context.temp_allocator)
     options.cache=path_join(mini.root,"metal-cache",allocator=context.temp_allocator)
@@ -494,6 +499,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
     testing.expect_value(t,alone.compiled,8+surfaces)
+    testing.expect_value(t,alone.reused,0)
     testing.expect(t,mini_read(&mini,"metal-only/shade.frag.metal")==metal && len(metal)>0,"Metal compiles the same without Vulkan")
     testing.expect(t,!os.exists(path_join(options.output,"shade.frag.spv",allocator=context.temp_allocator)))
     manifest:=mini_read(&mini,"metal-only/manifest.json")

@@ -25,7 +25,7 @@ Prebuilt :: struct {
 // SHA-256 and unpacked with tar. The message is in `allocator`.
 prebuilt_install :: proc(root:string,p:Prebuilt,archive:string="",allocator:=context.allocator) -> (message:string,ok:bool) {
     target:=prebuilt_folder(root,p,context.temp_allocator)
-    if prebuilt_installed(target,p.sha256) {return fmt.aprintf("%s %s already installed in %s",p.name,p.version,target,allocator=allocator),true}
+    if prebuilt_installed(target,p.sha256) && os.is_file(path_join(target,p.required,allocator=context.temp_allocator)) {return fmt.aprintf("%s %s already installed in %s",p.name,p.version,target,allocator=allocator),true}
     source:=archive
     download:string
     if source=="" {
@@ -56,7 +56,6 @@ Prebuilt_Marker :: struct {version,asset,sha256:string}
 @(private)
 PREBUILT_MARKER :: "mirai-package.json"
 
-@(private)
 prebuilt_installed :: proc(target,sha256:string) -> bool {
     data,error:=os.read_entire_file(path_join(target,PREBUILT_MARKER,allocator=context.temp_allocator),context.temp_allocator)
     marker:Prebuilt_Marker

@@ -187,6 +187,12 @@ live:
 
 ## Deployment
 
+Upgrade the Kai hub and clients together for release manifest v2. Back up the store first.
+The server preserves authenticated history. A v1 package lacks a signed build revision and
+cannot be reused, installed or selected for rollback by v2. Republish all three targets with
+the same game ID and publisher account to advance an old channel. Check the game ID in
+`project.mirai` before publishing.
+
 - Build on Linux x86-64 with `mirai build kai` for `bin/mirai-kai`. Both Linux targets link
   embedded SQLite statically. For an org document v3 to v4 cutover follow the
   [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook)

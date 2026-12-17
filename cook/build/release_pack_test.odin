@@ -13,6 +13,7 @@ import "core:time"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
+import "mirai:store"
 
 @(test)
 release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
@@ -227,7 +228,7 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         if !testing.expect_value(t,pe,Release_Pack_Error.None) {return}
         x:=&m.artifacts[0]
         x^={target=target,size=i64le(info.archive_bytes),digest=kai.Release_Digest(info.digest)}
-        x.archive_hash=x.digest
+        x.revision=x.digest
         base.text_set(x.entry[:],entry)
         if !testing.expect_value(t,kai.release_manifest_sign(&m,&publisher),kai.Error.None) {return}
         if !testing.expect_value(t,release_extract_safe(archive,info.digest,dest,1024,2),
@@ -243,4 +244,205 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         testing.expect(t,os.write_entire_file(project.path(dest,PLAY_SOURCE),expected)==nil &&
                        !release_installed(dest,&m,x,false))
     }
+}
+
+@(test)
+game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"receipt")
+    dir:=project.path(root,"ship",allocator=a)
+    if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
+    check :: proc(dir,id,inputs:string,target:kai.Release_Target,public:bool) -> string {
+        a:=context.temp_allocator
+        archive:=project.path(os.dir(dir),"test.mrel",allocator=a)
+        info,e:=release_pack_dir(dir,archive,allocator=a,windows=false,
+                                 play=fmt.tprintf("%s\n\nendpoint\n",id))
+        if e!=.None {return "Could not pack test game"}
+        return game_archive_check(archive,info.digest,info.entry_path,id,inputs,target,public)
+    }
+    m:=project.manifest_default("Pilot")
+    m.game_id=project.game_id_new()
+    id:=base.text_get(m.game_id[:])
+    path:=project.path(dir,project.PROJECT_FILE,allocator=a)
+    exe:=project.path(dir,"Pilot",allocator=a)
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None &&
+       os.write_entire_file(exe,"first",os.perm(0o755))==nil) {return}
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    if !testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false)) {return}
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)=="")
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,true)!="")
+    testing.expect(t,check(dir,id,"other",.Linux_X86_64,false)!="")
+    testing.expect(t,check(dir,id,"rev",.Darwin_Arm64,false)!="")
+    testing.expect(t,game_receipt_write(dir,"",.Linux_X86_64,false))
+    testing.expect(t,!os.exists(project.path(dir,GAME_RECEIPT,allocator=a)))
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+    testing.expect(t,game_receipt_write(dir,"rev",.Linux_X86_64,false))
+    testing.expect(t,os.write_entire_file(exe,"other",os.perm(0o755))==nil)
+    testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+}
+
+@(test)
+release_revision_includes_untracked_engine_sources :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"engine-revision")
+    for command in ([][]string{
+        {"git","init","-q"},
+        {"git","-c","user.name=Mirai","-c","user.email=mirai@test","-c","commit.gpgsign=false",
+         "commit","--allow-empty","-q","-m","base"},
+    }) {
+        state,_,_,e:=subprocess.exec({working_dir=root,command=command},context.allocator)
+        if !testing.expect(t,e==nil && state.exit_code==0) {return}
+    }
+    clean:=engine_revision(root,require_clean=true)
+    testing.expect_value(t,len(clean),40)
+    file:=project.path(root,"new source.odin")
+    testing.expect(t,os.write_entire_file(file,"one")==nil)
+    testing.expect_value(t,engine_revision(root,require_clean=true),"")
+    first:=engine_revision(root)
+    testing.expect(t,len(first)==40 && first!=clean)
+    testing.expect(t,os.write_entire_file(file,"two")==nil)
+    second:=engine_revision(root)
+    testing.expect(t,len(second)==40 && second!=first && second!=clean)
+    testing.expect(t,os.remove(file)==nil)
+    testing.expect_value(t,engine_revision(root),clean)
+}
+
+@(test)
+release_sources_only_allows_a_missing_engine_head_for_local_builds :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"unversioned-engine")
+    state,_,_,e:=subprocess.exec({working_dir=root,command={"git","init","-q"}},context.allocator)
+    if !testing.expect(t,e==nil && state.exit_code==0) {return}
+    owner:=project.path(root,"project")
+    testing.expect(t,base.make_directory_all(owner)==nil)
+    unversioned:bool
+    testing.expect_value(t,release_sources(owner,root,unversioned=&unversioned),"")
+    testing.expect(t,unversioned)
+    testing.expect(t,os.remove_all(owner)==nil)
+    testing.expect_value(t,release_sources(owner,root,unversioned=&unversioned),"")
+    testing.expect(t,!unversioned)
+}
+
+@(test)
+release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"game-inputs")
+    owner:=project.path(root,"game")
+    assets:=project.path(owner,"assets")
+    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE),`{"commit":"test"}`)==nil)
+    old:=time.time_add(time.now(),-time.Hour)
+    manifest:=project.path(owner,project.PROJECT_FILE)
+    tile:=project.path(assets,"tile.mat")
+    for path in ([]string{manifest,tile}) {
+        testing.expect(t,os.write_entire_file(path,"one")==nil)
+        testing.expect(t,os.change_times(path,old,old)==nil)
+    }
+    read:int
+    first:=release_sources(owner,root,&read)
+    if !testing.expect(t,first!="" && read==2) {return}
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,0)
+    index:=project.cache_path(owner,GAME_INDEX)
+    data,e:=os.read_entire_file(index,context.temp_allocator)
+    if !testing.expect(t,e==nil && len(data)>32) {return}
+    data[0]~=1
+    testing.expect(t,os.write_entire_file(index,data)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,2)
+
+    testing.expect(t,os.write_entire_file(tile,"two")==nil)
+    recent:=time.time_add(time.now(),time.Minute)
+    testing.expect(t,os.change_times(tile,recent,recent)==nil)
+    second:=release_sources(owner,root,&read)
+    testing.expect(t,second!="" && second!=first && read==1)
+    testing.expect(t,os.write_entire_file(tile,"one")==nil)
+    testing.expect(t,os.change_times(tile,recent,recent)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,1)
+    testing.expect(t,os.change_times(tile,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,1)
+    renamed:=project.path(assets,"renamed.mat")
+    testing.expect(t,os.rename(tile,renamed)==nil)
+    moved:=release_sources(owner,root,&read)
+    testing.expect(t,moved!="" && moved!=first && read==1)
+    testing.expect(t,os.remove(renamed)==nil)
+    removed:=release_sources(owner,root,&read)
+    testing.expect(t,removed!="" && removed!=moved && read==0)
+}
+
+@(test)
+game_sources_reuse_the_snapshot_without_requiring_it :: proc(t:^testing.T) {
+    a:=context.temp_allocator
+    root:=base.test_folder(t,"game-snapshot")
+    owner:=project.path(root,"project",allocator=a)
+    assets:=project.path(owner,"assets",allocator=a)
+    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE,allocator=a),`{"commit":"test"}`)==nil)
+    manifest:=project.path(owner,project.PROJECT_FILE,allocator=a)
+    tile:=project.path(assets,"tile.bin",allocator=a)
+    note:=project.path(owner,"notes.txt",allocator=a)
+    old:=time.time_add(time.now(),-time.Hour)
+    bytes:=make([]u8,store.CHUNK_MAX*3+77,a)
+    bytes[len(bytes)-1]=42
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.write_entire_file(tile,bytes)==nil)
+    testing.expect(t,os.write_entire_file(note,"not shipped")==nil)
+    for path in ([]string{manifest,tile,note}) {testing.expect(t,os.change_times(path,old,old)==nil)}
+    read:int
+    local:=release_sources(owner,root,&read)
+    if !testing.expect(t,local!="" && read==2) {return}
+    index:=project.cache_path(owner,GAME_INDEX,allocator=a)
+    testing.expect(t,os.remove(index)==nil)
+    s,e:=store.open(project.path(root,"store",allocator=a))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    w:kai.Workspace
+    err:=kai.workspace_create(&w,owner,&s,kai.identity_make())
+    if !testing.expect_value(t,err,kai.Error.None) {return}
+    defer kai.workspace_close(&w)
+    op:=w.repo.op
+    snapshot:=kai.workspace_index_of(&s,owner)
+    if !testing.expect(t,snapshot.tree==w.state.tree && snapshot.tree!={}) {return}
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect_value(t,read,0)
+    context.allocator=a
+    projected:=game_index_read(index)
+    testing.expect(t,projected.selection!={} && len(projected.local.rows)==0)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect_value(t,read,0)
+
+    // A verified mismatch must survive the next build even with an unchanged Kai index.
+    testing.expect(t,os.write_entire_file(manifest,"two")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    checked:kai.Stat_Index
+    verified:=release_sources(owner,root,&read,snapshot,verified=&checked)
+    testing.expect(t,verified!="" && verified!=local && read==2)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),verified)
+    testing.expect_value(t,read,0)
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot,verified=&checked),local)
+    testing.expect_value(t,len(game_index_read(index).local.rows),0)
+
+    // An external edit can race the editor's next snapshot.
+    testing.expect(t,os.write_entire_file(manifest,"two")==nil)
+    edited:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,edited!="" && edited!=local && read==1)
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
+    testing.expect(t,os.remove(tile)==nil)
+    removed:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,removed!="" && removed!=local && read==0)
+    testing.expect_value(t,release_sources(owner,root),removed)
+    extra:=project.path(assets,"extra.bin")
+    testing.expect(t,os.write_entire_file(extra,bytes)==nil)
+    testing.expect(t,os.change_times(extra,old,old)==nil)
+    changed:=release_sources(owner,root,&read,snapshot)
+    testing.expect(t,changed!="" && changed!=removed && changed!=local && read==1)
+    testing.expect_value(t,len(game_index_read(index).local.rows),1)
+    testing.expect_value(t,release_sources(owner,root),changed)
+    testing.expect(t,w.repo.op==op && kai.workspace_index_of(&s,owner).tree==snapshot.tree)
 }
