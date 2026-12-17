@@ -264,6 +264,7 @@ Device :: struct {
 	timing_measured: bool, // the timings are of a committed frame
 	timing_commands: Pass_Commands, // of the frame the timings measured
 	timestamps_wanted: bool,
+	timing_previous_end: f64, // host seconds the command buffer collected before ended on the GPU
 	clock_cpu, clock_gpu: MTL.Timestamp, // sampled together when the device was made: the rate of the GPU clock
 	error_buffer:   [512]u8,
 	error:          string,
@@ -874,8 +875,10 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	d.timing_commands = f.recorded.total if f.submitted else {}
 	f.recorded.count, f.recorded.total, f.encoder_count = 0, {}, 0
 	begun, ended := MTL.CommandBuffer_GPUStartTime(f.cmd), MTL.CommandBuffer_GPUEndTime(f.cmd)
+	previous := d.timing_previous_end
 	if ended > begun && begun > 0 {
 		present_latency(d, f.begun_ns, f.submitted_ns, i64((ended - begun) * 1e9))
+		d.timing_previous_end = ended
 	}
 	cpu, gpu: MTL.Timestamp
 	MTL.Device_sampleTimestamps(d.device, &cpu, &gpu)
@@ -892,6 +895,9 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 			// Its times are seconds of the host clock the CPU timestamps count in.
 			gpu_at :: proc "contextless" (seconds: f64, cpu, gpu: MTL.Timestamp, rate: f64) -> f64 {return f64(gpu) + (seconds * 1e9 - f64(cpu)) / rate}
 			low, high := gpu_at(begun, cpu, gpu, rate) - 1e5 / rate, gpu_at(ended, cpu, gpu, rate) + 1e5 / rate
+			// The first encoders may start while the frame before still runs and wait for it:
+			// that stretch is the other frame's, so a frame's passes never sum past its wall time.
+			floor := u64(max(gpu_at(previous, cpu, gpu, rate), 0)) if previous > 0 else 0
 			written :: proc "contextless" (sample: u64, low, high: f64) -> bool {return sample != 0 && sample != MTL_COUNTER_ERROR && f64(sample) >= low && f64(sample) <= high}
 			ends: [MAX_TIMESTAMPS]u64
 			busy: [MAX_TIMESTAMPS][2]u64
@@ -901,8 +907,8 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 				first, last := samples[2 * k], samples[2 * k + 1]
 				if mark >= intervals || !written(last, low, high) {continue}
 				ends[mark] = max(ends[mark], last)
-				if written(first, low, high) && first <= last {
-					busy[busy_count] = {first, last}
+				if written(first, low, high) && max(first, floor) <= last {
+					busy[busy_count] = {max(first, floor), last}
 					busy_count += 1
 				}
 			}

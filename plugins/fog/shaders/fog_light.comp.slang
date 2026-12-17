@@ -207,7 +207,9 @@ bool fog_before(uint3 id, out float4 before) {
 }
 
 // How many places of a cell are evaluated on history miss (UE6 HistoryMissSuperSampleCount = 4)
-// and for the sun: four antithetic pairs cover eight stratified sub-froxel points across four
+// and for the sun. A local light that moved relights a held cell from its steady place alone:
+// what that cell converges to while still, so a moving lamp looks as a resting one at a quarter
+// of the cost. The sun: four antithetic pairs cover eight stratified sub-froxel points across four
 // turns with zero first-order bias and matched second-order Z variance around the 2-point
 // Gauss-Legendre nodes (0.5 +- 1/(2*sqrt(3)) ~= 0.211, 0.789). Transverse offsets stay within
 // the column whose neighbours fog_tent blends.
@@ -458,7 +460,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (has_local) {
         bool local_changed = scene_moved && media_local_changed(center);
         changed = changed || local_changed;
-        if (!held || local_changed) {
+        if (!held) {
             float3 local_sum = float3(0.0);
             for (uint k = 0u; k < FOG_SUPERSAMPLES; k++) {
                 float2 uv;
