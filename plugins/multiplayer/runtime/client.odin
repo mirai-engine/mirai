@@ -156,7 +156,6 @@ Taken :: struct {
     tick:u32,
     actions:input.Remote_Actions,
     turn:[2]u32,
-    body:core.Entity,
     delay:u8, // the input delay of the tick: it sent them for that many ticks later
 }
 
@@ -1112,7 +1111,7 @@ client_tail :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,outbox:^Net_Outbox)
     if s.status==.Connected {
         // What the devices gave in this tick is the input of the tick its input delay says (net_input_delay).
         taken:=c.taken[int(tick)%len(c.taken)]
-        if taken.tick!=tick+1 {taken={tick+1,{},c.turn,core.NONE,u8(wire.clock_state(h).input_delay)}}
+        if taken.tick!=tick+1 {taken={tick+1,{},c.turn,u8(wire.clock_state(h).input_delay)}}
         delay:=u32(taken.delay)
         packet:=Input_Packet{actions=taken.actions,turn=taken.turn,look_behind=taken.delay}
         look:[2]f32

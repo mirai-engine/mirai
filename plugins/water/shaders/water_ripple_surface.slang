@@ -9,8 +9,9 @@
 // The enclosure supplies the reflecting surface there. The cut only bounds
 // the volume, so no travelling highlights, wakes or foam cross the floor.
 bool water_cut_floor(Mirai_Surface_Context ctx) {
-    return ctx.vertex_color.b >= 0.5 && ctx.world_position.y < ctx.object_position.y - 0.001
-        && all(abs(ctx.vertex_normal.xz) < 0.0001);
+    // The back face reverses both the X tangent and its handedness.
+    return ctx.vertex_color.b >= 0.5 && ctx.tangent.w * ctx.tangent.x > 0.999
+        && ctx.world_position.y < ctx.object_position.y;
 }
 
 static const int WATER_RIPPLE_SIDE = 64; // physics.RIPPLE_CELLS

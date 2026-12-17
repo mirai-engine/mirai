@@ -10,6 +10,7 @@ import wire "mirai:net"
 @(component,life="runtime",replicated="owner")
 Look_Cursor :: struct {
     turn:[2]u32,
+    next:u32 `mirai:"local"`, // next consecutive tick driving this body, rewound with it
 }
 
 // The players of the connections. A server seats each player that connects
@@ -242,7 +243,7 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
         if previous.tick==tick && tick!=0 {
             delay=min(delay,previous.delay+1)
         }
-        c.taken[int(tick)%len(c.taken)]={tick+1,sent,c.turn,body,delay}
+        c.taken[int(tick)%len(c.taken)]={tick+1,sent,c.turn,delay}
     }
     seat.sample=c.delayed
     now:=c.taken[int(tick)%len(c.taken)]
@@ -253,9 +254,9 @@ net_input_delay :: proc(session:^Net_Session,seats:^core.Table(input.Seat,.Read)
         if cursor,has:=core.get(cursors,body);has {
             // Returning from a mount starts with this sample. The old body
             // must never consume motion accumulated while driving the mount.
-            changed:=previous.tick!=tick || previous.body!=body
-            if (changed || take_turn(&actions,session.look_action,taken.turn,cursor.turn)) && cursor.turn!=taken.turn {
-                core.edit(cursors,body).turn=taken.turn
+            changed:=cursor.next!=tick
+            if changed || take_turn(&actions,session.look_action,taken.turn,cursor.turn) {
+                core.edit(cursors,body)^={turn=taken.turn,next=tick+1}
             }
         }
     }

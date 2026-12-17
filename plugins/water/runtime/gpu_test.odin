@@ -900,7 +900,14 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 		pixels, ok := frame(t, f, light, shown, c.settings)
 		if !ok {continue}
 		defer delete(pixels)
-		moved := apart(pixels, base_pixels, low, high)
+		start, end := low, high
+		if c.settings.light_unrippled {
+			// At 26 m from the camera the central 24 pixels span 6 m of
+			// floor. Only that patch receives light through the local drop.
+			centre := [2]int{WIDTH / 2, HEIGHT / 2}
+			start, end = centre - 12, centre + 12
+		}
+		moved := apart(pixels, base_pixels, start, end)
 		testing.expectf(t, moved > 0.3, "%s changes the floor under the water: %v a pixel", c.name, moved)
 		if c.brighter {testing.expectf(t, mean(pixels, low, high) > base + 0.3, "%s: the light enters whole: %v, not over %v", c.name, mean(pixels, low, high), base)}
 	}

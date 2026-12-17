@@ -1031,7 +1031,7 @@ remote_look :: proc(
         if entry==nil {continue}
         if session.look_action<input.ACTION_CAPACITY {
             if old,has:=core.get(cursors,body);!has || old.turn!=entry.turn {
-                core.add(cursors,body,Look_Cursor{entry.turn})
+                core.add(cursors,body,Look_Cursor{turn=entry.turn})
             }
         }
         if move==nil {continue}

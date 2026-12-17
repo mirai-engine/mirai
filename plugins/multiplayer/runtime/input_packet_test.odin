@@ -136,26 +136,25 @@ replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing
     s.client.taken=make([]Taken,16)
     defer delete(s.client.taken)
     s.client.taken[8]={tick=9,turn={3*1024,0}}
-    s.client.taken[9]={tick=10,body=body}
-    s.client.taken[10]={tick=11,body=body,delay=2}
+    s.client.taken[10]={tick=11,delay=2}
     w.time.tick,w.time.resimulating=10,true
     cases:=[]struct{had:[2]u32,want:[2]f32}{
         {{1024,2048},{2,-2}},{{max(u32)-1023,0},{4,0}},{{3072,0},{}},
     }
     for c in cases {
-        core.edit(&w.cursors,body).turn=c.had
+        core.edit(&w.cursors,body)^={turn=c.had,next=10}
         net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
         net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
         testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,c.want)
         testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
     }
     // On dismount the body still carries its cursor from before mounting.
-    s.client.taken[9].body=core.create(&w.entities)
-    core.edit(&w.cursors,body).turn={102400,102400}
+    // Replay moved the dismount tick without changing the recorded device samples.
+    core.edit(&w.cursors,body)^={turn={102400,102400},next=7}
     net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
     net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
     testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,[2]f32{})
-    testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
+    testing.expect_value(t,core.edit(&w.cursors,body)^,Look_Cursor{turn=s.client.taken[8].turn,next=11})
 }
 
 @(test)
