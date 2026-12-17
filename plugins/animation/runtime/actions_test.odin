@@ -130,6 +130,7 @@ action_sets_roundtrip_and_reject_invalid_layers_section_links_and_root_policies 
         {"a layer weight past 1",proc(p:^Action_Profile) {p.layers[0].weight=2},proc(p:^Action_Profile) {p.layers[0].weight=.5}},
         {"a layer weight that is not a number",proc(p:^Action_Profile) {zero:f32;p.layers[0].weight=zero/zero},proc(p:^Action_Profile) {p.layers[0].weight=.5}},
         {"a body that moves without root motion",proc(p:^Action_Profile) {p.actions[0].body_move=.Override},proc(p:^Action_Profile) {p.actions[0].body_move=.None}},
+        {"ghosting without a body move",proc(p:^Action_Profile) {p.actions[0].no_collide=true},proc(p:^Action_Profile) {p.actions[0].no_collide=false}},
         {"a vertical without a body move",proc(p:^Action_Profile) {p.actions[0].body_vertical=true},proc(p:^Action_Profile) {p.actions[0].body_vertical=false}},
     }
     for value in breaks {
@@ -468,6 +469,7 @@ action_root_motion_uses_section_segments_and_its_weight_from_its_start_and_expos
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
     actions:=Action_Runtime{};defer action_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.75
+    profile.actions[0].body_move,profile.actions[0].no_collide=.Override,true
     profile.actions[1].root_motion=.In_Place
     action_test_plan(&actions,Action_Plan{asset={3,4},profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
     actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=0}
@@ -477,20 +479,31 @@ action_root_motion_uses_section_segments_and_its_weight_from_its_start_and_expos
     leading,share:=stack_root(&state,&content,description)
     testing.expect(t,abs(state.motion.translation.x-.175)<1e-5 && state.root.translation && state.root.in_place && leading==0)
     clock:=action_clock(&actions,&state,&content,leading,share);testing.expect(t,clock.active && clock.from==0 && abs(clock.to-.2)<1e-5 && clock.weight==.75)
-    actions.states[0].slots[0].finishing=true;clock=action_clock(&actions,&state,&content,leading,share);testing.expect(t,!clock.active && clock.player.clip!=0);actions.states[0].slots[0].finishing=false
     // A jump from windup to recover keeps the root motion before it.
     stack_step(&actions,&state,description,&content,&playback,&events,.2);leading,share=stack_root(&state,&content,description)
     testing.expect(t,!action_clock(&actions,&state,&content,leading,share).active && abs(state.motion.translation.x-.2*.75)<1e-5)
+    // The last continuous interval still warps, then the fade releases movement.
+    stack_step(&actions,&state,description,&content,&playback,&events,.5)
+    leading,share=stack_root(&state,&content,description)
+    clock=action_clock(&actions,&state,&content,leading,share)
+    testing.expect(t,clock.active && clock.to==1.5 && state.body_motion.no_collide)
+    stack_step(&actions,&state,description,&content,&playback,&events,.01)
+    leading,share=stack_root(&state,&content,description)
+    testing.expect(t,!action_clock(&actions,&state,&content,leading,share).active &&
+        state.body_motion=={})
     // The pose blends over fade_in; the root moves by its clip from the first tick.
     profile.actions[0].fade_in=1
     actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=0};state.stack.layers[0]={}
-    stack_step(&actions,&state,description,&content,&playback,&events,.1);stack_root(&state,&content,description)
+    stack_step(&actions,&state,description,&content,&playback,&events,.1)
+    leading,share=stack_root(&state,&content,description)
     testing.expect(t,abs(state.motion.translation.x-.1*.75)<1e-5 && state.stack.blend.durations[0]==1)
     // A set whose action names another clip binds its plan again, as a new revision of it does.
     base.text_set(profile.actions[0].clip[:],"missing");action_plan_bind(&actions.plans[0],action_test_set(profile))
     problems:core.Problems
     stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.1,&problems,&content,&playback,&events,1)
     testing.expect(t,core.problem_find(&problems,state.entity,"animation.action_clip")!=nil && actions.states[0].slots[0].finishing && state.stack.asked[0].clip==0 && state.stack.asked[0].weight==0)
+    clock=action_clock(&actions,&state,&content,leading,share)
+    testing.expect(t,!clock.active && clock.player.clip!=0)
 }
 
 @(test)
@@ -864,17 +877,27 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
     }
     for c in cases {
         profile:=action_test_profile();defer action_profile_free(&profile)
-        for &action in profile.actions {action.wrap=c.wrap}
+        for &action in profile.actions {
+            action.wrap=c.wrap
+            action.root_motion,action.body_move,action.no_collide=.In_Place,.Override,true
+        }
         profile.actions[1].exit=.5
         f:Action_Test
         if !action_test_init(t,&f,profile,loop=false) {return}
         defer action_test_destroy(&f)
+        f.content.roots=make([]asset.Animation_Root,1)
+        defer delete(f.content.roots)
+        base.text_set(f.content.roots[0].bone[:],"hip")
+        f.content.roots[0].translation=true
         play(&f.requests,f.entity,c.action,c.section)
         if !testing.expect(t,action_test_prepare(&f)) {return}
         ended,sections:=0,0
         for tick in 0..<c.ticks {
             if tick>0 {clear(&f.events.items)}
             stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.3)
+            stack_root(&f.state,&f.content,f.description)
+            held:=tick>0 && c.times[tick]==c.times[tick-1]
+            testing.expect_value(t,f.state.body_motion.no_collide,!held)
             ended+=count(&f.events,.Ended);sections+=count(&f.events,.Section)
             slot:=f.actions.states[0].slots[0]
             if slot.finishing {continue}
@@ -886,6 +909,8 @@ an_action_ends_loops_or_holds_where_it_would_end_by_its_wrap :: proc(t:^testing.
         stop(&f.requests,f.entity,c.action)
         testing.expect(t,action_test_prepare(&f))
         stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,.3)
+        stack_root(&f.state,&f.content,f.description)
+        testing.expect_value(t,f.state.body_motion,Body_Motion{})
         testing.expectf(t,count(&f.events,.Interrupted)+count(&f.events,.Ended)==1,"%v %s: a stop ends it",c.wrap,c.action)
     }
 }

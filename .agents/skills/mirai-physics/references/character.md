@@ -77,6 +77,13 @@ The same `world_step` serves the server, the predicting client and resimulation.
   (`Shape_Flag.Ghost`): no contact, CCD or overlap event and kinematic at rest, while rays and
   overlaps still find it (a bullet hits a climber); the character probes ask `Query_Filter.solid`
   and pass it by. Leaving that mode makes it solid again and lets it find its ground.
+- `locomotion.suspend_tick(requests,e)` holds the ghost in place for one fixed tick. Its owner
+  can move it with `core.place`. Renew each tick while carrying the character. On the first tick
+  without a request, drive and contact resume. Saves omit the request.
+- An unmasked `Layered_Move.no_collide` ghosts the capsule and places its feet by the composed
+  velocity each tick. The kinematic body reports zero velocity. Locomotion keeps its drive across
+  ticks and rollback, drops temporary additive motion and applies `Preserve`, `Clamp` or `Zero`
+  before the next solid drive. End the move in free space.
 - A reach drive can accelerate faster along unobstructed directions. Its impulse into walls
   is limited by traction, and its impulse into dynamics by the character push limit.
 - The three angular axes are locked (it stays upright inside the solver), its rotation is

@@ -51,18 +51,18 @@ Motion_Clock :: struct {player:lib.Player,serial:u64,from,to:f32,root:Root_Motio
 Motion_Window_Span :: struct {window:u8,from,to,end:f32}
 Motion_Error :: enum u8 {None,Invalid,Missing_Profile,Unbound_Bone,Missing_Target,Unsupported_Clock,Capacity,Out_Of_Memory}
 // world: where target is in this tick, once resolved.
-Motion_Target :: struct {name:[32]u8 `mirai:"text"`,target:Spatial_Target,enabled:bool,world:mm.Transform `mirai:"readonly,transient"`,resolved:bool `mirai:"readonly,transient"`}
+Motion_Target :: struct {name:[32]u8 `mirai:"text"`,target:Spatial_Target,enabled,one_tick:bool,world:mm.Transform `mirai:"readonly,transient"`,resolved:bool `mirai:"readonly,transient"`}
 Motion_Target_Request :: struct {rig:core.Entity,target:Motion_Target}
 Motion_Locomotion :: struct {rig:core.Entity,velocity,source_velocity:mm.Vec3,weight:f32,enabled:bool}
 MOTION_LOCOMOTION_DEFAULT :: Motion_Locomotion{weight=1,enabled=true}
 
 // Gives the warp windows of name of the .character of rig a target: their root motion ends there.
-motion_target :: proc(requests:^Animation_Requests,rig:core.Entity,name:string,target:Spatial_Target,enabled:bool=true) {
+motion_target :: proc(requests:^Animation_Requests,rig:core.Entity,name:string,target:Spatial_Target,enabled:bool=true,one_tick:=false) {
     if requests==nil {return}
     valid:=rig!=core.NONE && len(name)>0 && len(name)<32 && spatial_target_valid(target)
     for byte in name {valid&&=byte!=0}
     if !valid {core.refuse(&requests.warps);return}
-    value:=Motion_Target{target=target,enabled=enabled};copy(value.name[:],transmute([]u8)name)
+    value:=Motion_Target{target=target,enabled=enabled,one_tick=one_tick};copy(value.name[:],transmute([]u8)name)
     core.offer(&requests.warps,Motion_Target_Request{rig=rig,target=value})
 }
 motion_locomotion :: proc(requests:^Animation_Requests,value:Motion_Locomotion) {
@@ -214,6 +214,9 @@ motion_bind :: proc(instance:^Motion_Instance,state:^Playing,content:^Character_
 }
 
 motion_take_requests :: proc(runtime:^Motion_Runtime,requests:^Animation_Requests,problems:^core.Problems) {
+    for &entry in runtime.targets {
+        if entry.target.one_tick {entry.target.enabled=false}
+    }
     for request in core.take(&requests.warps) {
         instance:=motion_instance(runtime,request.rig)
         if instance==nil {

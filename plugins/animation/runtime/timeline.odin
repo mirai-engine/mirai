@@ -447,7 +447,7 @@ clip_slot_advance :: proc(playback:^Playback,state:^Playing,content:^host.Conten
     layer.weight+=clamp(selection.weight-layer.weight,-weight_step,weight_step)
     if stack.blend.slots&(u16(1)<<u16(i))!=0 {layer.weight=selection.weight}
     layer.player.clip,layer.player.speed=handle,c.speed
-    layer.root_motion,layer.body,layer.body_vertical=.None,.None,false
+    layer.root_motion,layer.body,layer.body_vertical,layer.no_collide=.None,.None,false,false
     if seek,sought:=c.seek.?;sought {
         layer.player.time=clamp(seek,0,lib.clip_duration(library,handle))
         layer.player.done,layer.player.fresh=false,false
