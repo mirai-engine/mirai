@@ -61,7 +61,8 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
   (`inp.pressed(in, .Use)`, `down`, `released`, `tapped`, `holding`, `value`, `vector`), body
   (`inp.pressed(in, body, .Use)`), or seat (`inp.seat_pressed(in, seat, .Use)`). Presentation:
   `inp.Frame_Input_Of(E)` / `inp.slot_frame_state`. Dynamic `inp.Action`: `inp.action_of`,
-  `inp.action`, `seat_action`, `body_action`.
+  `inp.action`, `seat_action`, `body_action`. In `fixed`, `inp.focused_body(in)` returns the
+  body of the focused local seat or `core.NONE`.
 - **Scale & rates**: `scale` applies after dead zone. In mouse-axis actions (`Look`), non-mouse
   bindings are rates per second; look travels/replays as per-tick delta.
 - **Settings & rebuild**: `inp.Input_Settings` in `settings.mirai`

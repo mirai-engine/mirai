@@ -191,3 +191,23 @@ a_log_gives_each_reader_every_entry_once :: proc(t:^testing.T) {
         testing.expect(t,whole && len(items)==0)
     }
 }
+
+@(test)
+tick_dedupe_keeps_late_discoveries_and_forgets_evicted_events :: proc(t:^testing.T) {
+    history:Tick_Dedupe(3)
+    queue:Queue(u32)
+    defer delete(queue.items)
+    Case :: struct {tick:u64,key:u32,replay,first:bool}
+    for c in ([?]Case{
+        {0,0,false,true},{0,0,false,false},{1,0,false,true},
+        {0,0,true,false},{0,1,true,true},{0,1,true,false},
+        {2,0,false,true},{0,0,true,true},{2,0,true,false},
+        {3,1,false,true},{2,0,false,true},
+    }) {
+        time:=Time{tick=c.tick,resimulating=c.replay}
+        push(&queue,c.key)
+        tick_filter(&queue,&history,time)
+        testing.expectf(t,(len(take(&queue))==1)==c.first,"%v",c)
+        history.accepted=0
+    }
+}

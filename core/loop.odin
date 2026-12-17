@@ -304,3 +304,10 @@ view_project :: proc "contextless" (v:View,point:[3]f32) -> (pixel:[2]f32,depth:
     }
     return {(ndc.x*0.5+0.5)*size.x,(0.5-ndc.y*0.5)*size.y},depth,depth>0
 }
+
+@(params)
+Sim_Clock :: struct {
+    time:Time,
+    clock:Clock,
+    paces:^Table(Own_Pace,.Read),
+}

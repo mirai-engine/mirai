@@ -161,3 +161,36 @@ import "mirai:host"
     testing.expectf(t,errors_have(errors,"the parameter allocator of game_load is ^runtime.Allocator, and the application hands that part out as runtime.Allocator"),"%v",errors)
     testing.expectf(t,errors_have(errors,"the parameter content of game_load is ^host.Content","a part of the application (^host.Assets"),"%v",errors)
 }
+
+@(test)
+owned_binds_the_table_and_a_shared_remote_read :: proc(t:^testing.T) {
+    source:=PARAMS_CORE+`@(component) Remote :: struct {}
+@(step="fixed") core_mark :: proc(marks:^Table(Mark)) {}
+`
+    p,ok:=contracts_project(t,"owned",source,`package game
+import "mirai:core"
+@(params) Data :: struct {marks:core.Owned(core.Mark,.Read)}
+@(step="fixed") move :: proc(spots:core.Owned(core.Spot),args:Data) {}
+`)
+    if !ok {return}
+    output:=world_generate(&p,context.temp_allocator)
+    if !testing.expectf(t,len(output.errors)==0,"%v",output.errors) {return}
+    for text in ([]string{output.game_world,output.editor_world}) {
+        for part in ([]string{
+            "p_core.Owned(p_core.Spot){table=&w.spot,remotes=read_1}",
+            "p_game.Data{marks=p_core.Owned(p_core.Mark,.Read){table=p_core.read(&w.mark),remotes=read_1}}",
+            "read_1:=p_core.read(&w.remote)",
+            "p_core.write_check_begin(p_core.raw(&w.spot),size_of(p_core.Spot))",
+            "p_core.table_settle(&w.spot,&w.entities)",
+        }) {testing.expectf(t,strings.contains(text,part),"missing %s",part)}
+    }
+    errors:=params_errors(t,&p,`package game
+import "mirai:core"
+@(step="fixed") move :: proc(marks:core.Owned(core.Mark)) {}
+@(step="fixed") twice :: proc(a:core.Owned(core.Spot),b:^core.Table(core.Spot)) {}
+@(step="fixed") pointer :: proc(a:^core.Owned(core.Spot)) {}
+`)
+    for part in ([]string{"write Mark in the game loop","twice receives Spot","by pointer"}) {
+        testing.expectf(t,errors_have(errors,part),"%s: %v",part,errors)
+    }
+}

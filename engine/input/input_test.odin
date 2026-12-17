@@ -142,8 +142,8 @@ typed_actions_read_their_own_tick_or_frame_and_share_the_seat_block :: proc(t:^t
     w:Test_Seats
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    seat:=core.create(&w.entities)
-    core.add(&w.seats,seat,Seat{})
+    seat,body:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,seat,Seat{body=body})
     test_world_settle(&w)
     m:Input_Map
     input_map_make(&m,&info,nil,nil)
@@ -151,6 +151,10 @@ typed_actions_read_their_own_tick_or_frame_and_share_the_seat_block :: proc(t:^t
     frame:Frame_Actions
     input:=Input_Of(Test_Action){state=core.ref(&state),runtime=core.ref(&w.runtime),seats=core.read(&w.seats),base=3}
     shown:=Frame_Input_Of(Test_Action){actions=core.ref(&frame),state=input.state,runtime=input.runtime,seats=input.seats,base=3}
+    testing.expect_value(t,focused_body(input),body)
+    state.local_count=0
+    testing.expect_value(t,focused_body(input),core.NONE)
+    state.local_count=1
     testing.expect_value(t,action_of(input,.Jump),JUMP)
     testing.expect_value(t,action_of(shown,.Move),MOVE)
 

@@ -153,6 +153,13 @@ for row in core.each_changed(sources, &c) {
   (`Events`).
 - `Ref(S)` is a read-only storage pointer (writes through it are an unchecked bug).
 
+Camera shakes and GUI animation plays use `core.Tick_Dedupe(256)` in their transient request
+storages. At the end of each fixed tick, `core.tick_filter` checks only newly queued requests.
+It keeps the first occurrence of each tick and request hash in the last 256 accepted plays,
+including new content discovered during replay. GUI focus requests pass through unchanged.
+Multiple ticks can accumulate before a frame takes the queue and resets `played.accepted`.
+A backward tick outside replay clears the history.
+
 ## Waiting
 
 Waits store a target tick (plain data, copied/rolled back/saved); no coroutines or `await`.
@@ -210,6 +217,11 @@ for row in 0..<core.count(fuses) {
   replicas; `save` refuses clients), `Sync_Check`/`Simulation_Hash` (non-table sim hash for sync
   tests). Only [multiplayer](../../mirai-networking/references/multiplayer.md#authority-and-players)
   writes `Network` and `Remote`.
+- Receive `core.Owned(T)` by value to edit local rows, or `core.Owned(T,.Read)` to read them.
+  `core.get(view,e)` and `core.each` over `it := core.rows(view)` skip disabled rows and entities
+  with `Remote`. Locked local rows remain readable. `core.edit(view,e)` returns nil for a locked
+  or invisible row and `core.each_edit(&it)` skips it before requesting a write or stamp.
+  Structural changes and dense indices belong to the underlying table API.
 - `core/motion.odin`: `Motion` (velocities, CoM, step group; written by physics), `Vertical`
   (planet-up frame, `vertical_of`), `Pose_Target` (`placed` teleports, `follow` pushes each
   tick; unowned ones handled by `pose_targets_place` in `fixed`).

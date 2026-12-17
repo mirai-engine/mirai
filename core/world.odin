@@ -48,11 +48,11 @@ Replication :: enum u8 {
     Object, // every end: an entity with it is replicated without saying so, by the server to every connection
 }
 
-// Who sends a message of the network: @(net_message), from="client" or from="owner".
+// A message has exactly one sender class. Owner restricts the entity as well.
 Message_From :: enum u8 {
     Server, // the server, to the clients
-    Client, // also a client, to the server
-    Owner,  // also a client, about an entity it owns
+    Client, // a client to the server
+    Owner,  // a client to the server, about an entity it owns
 }
 
 // A structure the network sends as a message, @(net_message): reliable ones
@@ -64,6 +64,12 @@ Message_Info :: struct {
     info:^runtime.Type_Info,
     from:Message_From,
     reliable:bool,
+}
+
+Message_Direction :: enum u8 {To_Client, To_Server}
+
+message_direction :: proc "contextless" (message:Message_Info) -> Message_Direction {
+    return message.from==.Server ? .To_Client : .To_Server
 }
 
 // What the comment on the line of a field of a component says.

@@ -858,3 +858,58 @@ an_untrusted_level_of_random_bytes_or_values_never_crashes :: proc(t:^testing.T)
     }
     testing.expect(t,loaded>0 && refused>0,"some levels load and some do not")
 }
+
+@(private)
+@(test_world,shared="Mover_Host",steps="react_to_signal signals_dispatch")
+Signal_World :: struct {
+    using world:Test_World,
+    uses:Interaction_Events,
+    id:core.World_Id,
+    transforms:core.Table(core.Transform),
+    parents:core.Table(core.Parent),
+    worlds:core.Table(core.World_Transform),
+    paces:core.Table(core.Own_Pace),
+    names:core.Table(core.Name),
+    remotes:core.Table(core.Remote),
+    time:core.Time,
+    clock:core.Clock,
+    signals:core.Table(Signals),
+    events:Signal_Events,
+    requests:Signal_Requests,
+}
+
+@(step="fixed")
+react_to_signal :: proc(io:Signal_IO,pose:core.Pose_Read,sim:core.Sim_Clock,names:core.Owned(core.Name)) {
+    for event in io.events.items {
+        e:=event.target
+        if !core.has(pose.transforms,e) || core.has(pose.parents,e) || core.has(pose.worlds,e) ||
+           core.own_time(sim.time,sim.clock,sim.paces,e).dt!=0.5 {continue}
+        if name:=core.edit(names,e);name!=nil {
+            name^=core.name_make("seen")
+            emit(io.requests,io.signals,e,.On_Started)
+        }
+    }
+}
+
+@(test)
+step_binds_pose_clock_signals_and_owned_rows :: proc(t:^testing.T) {
+    w:Signal_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    local,other:=core.create(&w.entities),core.create(&w.entities)
+    receiver:=core.create(&w.entities)
+    w.time.dt,w.clock=0.25,core.CLOCK_DEFAULT
+    core.add(&w.remotes,other,{})
+    for e in ([2]core.Entity{local,other}) {
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+        core.add(&w.names,e,{})
+        core.add(&w.paces,e,core.Own_Pace{rate=2})
+        core.add(&w.signals,e,Signals{outputs={0={event=.On_Started,target=receiver,action=.Activate}}})
+        core.push(&w.events.queue,Signal{target=e})
+    }
+    test_world_settle(&w)
+    shared:Mover_Host
+    for _ in 0..<2 {test_world_info(&w).loops[.Game][.Fixed](&w,&shared,nil,nil)}
+    testing.expect(t,core.name_get(&w.names,local)=="seen" && core.name_get(&w.names,other)=="")
+    testing.expect(t,len(w.events.items)==3 && w.events.items[2].target==receiver)
+}

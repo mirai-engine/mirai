@@ -273,9 +273,16 @@ UI_Request :: struct {
     item:i32,           // of a node in lists, the element of the innermost one (UI_Event.item); -1: the first
 }
 
-@(storage,queue)
+@(storage,queue,life="transient")
 UI_Requests :: struct {
     using queue:core.Queue(UI_Request),
+    played:core.Tick_Dedupe(256),
+}
+
+@(step="fixed",stage="end")
+gui_playback_filter :: proc(requests:^UI_Requests,time:core.Time) {
+    core.tick_filter(&requests.queue,&requests.played,time,
+        proc "contextless" (r:^UI_Request) -> bool {return r.kind==.Play})
 }
 
 // Plays the animation anim of the interface of an entity on its node called
@@ -561,6 +568,7 @@ frame_begin :: proc(args:Frame_Begin,preview:bool) {
     for &s in args.gui.surfaces {s.open,s.skipped=false,false}
     clear(&args.gui.plan)
     core.queue_serve(&args.requests.queue,core.QUEUE_FIRST_ROOM,args.problems,"gui.requests","UI requests","the UI request capacity")
+    args.requests.played.accepted=0
     if reserve(&args.gui.requests,core.QUEUE_FIRST_ROOM)==nil {
         append(&args.gui.requests,..core.take(&args.requests.queue))
     } else {

@@ -713,3 +713,32 @@ both_orbit_segments_probe_at_the_displayed_pivot :: proc(t:^testing.T) {
     placed,_:=core.get(&f.transforms,camera)
     testing.expect(t,close_vec(placed.position,{4,0,-0.5}))
 }
+
+@(test)
+shake_replay_starts_only_new_content :: proc(t:^testing.T) {
+    f:=test_make(t)
+    if f==nil {return}
+    defer test_free(f)
+    camera:=core.create(&f.entities)
+    core.add(&f.follows,camera,Camera_Follow{mode=.Eyes})
+    test_world_settle(&f.w)
+    time:=core.Time{playing=true,tick=7}
+    nod:=Shake_Sequence{length=1,count=1,scale=1}
+    nod.keys[0].value.x=0.1
+    camera_shake(&f.shakes,camera,nod)
+    camera_shakes_filter(&f.shakes,time)
+    shakes_take(&f.follows,&f.states,&f.shakes,nil)
+    time.resimulating=true
+    other:=nod
+    other.keys[0].value.x=0.2
+    for _ in 0..<2 {
+        camera_shake(&f.shakes,camera,nod)
+        camera_shake(&f.shakes,camera,other)
+        camera_shakes_filter(&f.shakes,time)
+    }
+    shakes_take(&f.follows,&f.states,&f.shakes,nil)
+    state:=core.staged(&f.states,camera)
+    if !testing.expect(t,state!=nil) {return}
+    testing.expect(t,state.shakes[0].sequence==nod && state.shakes[1].sequence==other &&
+                     state.shakes[2].sequence.length==0)
+}

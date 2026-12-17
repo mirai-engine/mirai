@@ -301,6 +301,13 @@ holding :: proc{input_holding,frame_holding,body_holding}
 value :: proc{input_value,frame_value,body_value}
 vector :: proc{input_vector,frame_vector,body_vector}
 
+// The body driven by the local seat with keyboard focus, or NONE.
+focused_body :: proc(input:Input_Of($E)) -> core.Entity {
+    if input.seats==nil {return core.NONE}
+    seat,ok:=core.get(input.seats,focused(input.state,input.seats))
+    return ok ? seat.body : core.NONE
+}
+
 input_state :: proc(input:Input_Of($E),a:E) -> Action_State {return seat_action(input.runtime,focused(input.state,input.seats),action_of(input,a))}
 frame_state :: proc(input:Frame_Input_Of($E),a:E) -> Action_State {return slot_frame_state(input,input.state.focus,a)}
 body_state :: proc(input:Input_Of($E),body:core.Entity,a:E) -> Action_State {return body_action(input.state,input.runtime,body,action_of(input,a))}
