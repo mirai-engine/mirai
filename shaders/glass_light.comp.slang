@@ -28,5 +28,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint2 ids = layer_ids.Load(int3(p, 0));
     Material m = material_row(ids.x, material_values_of(ids.y));
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
+    // An index-matched boundary only transmits the light composed in glass.comp.
+    if (m.transmission == 1.0 && g.f90 == 0.0 && all(g.f0 == 0.0) && g.layers.bits == 0u) {
+        out_color[p] = float4(finite_or_zero(g.emission * saturate(g.alpha)), 1.0);
+        return;
+    }
     out_color[p] = float4(finite_or_zero(glass_light(g, glass_shading(m, g), 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT)), 1.0);
 }

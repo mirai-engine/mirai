@@ -22,6 +22,7 @@
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> direct : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> albedo : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
+[[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> emission : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 // The pattern of a plane at a point in texels, repeating, between its four nearest.
 float pattern_at(float2 texel, uint plane) {
     float2 at = texel - 0.5;
@@ -105,7 +106,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 around = water_diffuse_through(b, position, under);
     float4 color = image[p];
     float3 lit = direct.Load(int3(p, 0)).rgb;
-    float3 rest = color.rgb - lit;
+    // Emission originates at the submerged surface. Only the outgoing path
+    // through glass attenuates it, never the incoming path from the sky.
+    float3 emitted = min(emission.Load(int3(p, 0)).rgb, max(color.rgb - lit, 0.0));
+    float3 rest = color.rgb - lit - emitted;
     if (sun && b.look.x > 0.0) {
         // The planes of its depth: the light focuses and spreads again as it goes down (§7.2.1).
         float gathered = pattern_deep(crossed, under);
@@ -121,5 +125,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     // The rest of its light came from the probes, the sky through the surface: what the surface lets in of it.
     float sky = water_sky_entering(b.look.z);
-    image[p] = float4(max(lit * through * entering + rest * around * sky + scattered * entering, 0.0), color.a);
+    image[p] = float4(max(emitted + lit * through * entering + rest * around * sky + scattered * entering, 0.0), color.a);
 }

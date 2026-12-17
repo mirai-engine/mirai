@@ -780,6 +780,7 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_surface_read(pass,2,.Linear_Depth)
     render.pass_surface_read(pass,3,.Direct)
     render.pass_surface_read(pass,5,.Albedo)
+    render.pass_surface_read(pass,7,.Emission)
     render.pass_timestamp(pass,"water light")
     render.pass_pipeline(pass,state.pipelines[1])
     if !bodies_bind(pass,state) {return}

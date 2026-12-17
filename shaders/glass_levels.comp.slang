@@ -6,7 +6,7 @@
 // the one before, weighed by that alpha and multiplied by it, so that what
 // stands in front of the layer does not spread into what the layer shows. Odd
 // sizes fold the extra row and column in.
-#include "common.slang"
+#include "scene.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -33,8 +33,17 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 s = p * 2;
     int2 far = int2((params.source_size.x & 1) != 0 && p.x == size.x - 1 ? 2 : 1, (params.source_size.y & 1) != 0 && p.y == size.y - 1 ? 2 : 1);
     float4 sum = float4(0.0);
+    // Downsample the first level in exposure-compressed space. One subpixel
+    // HDR highlight must not light a full square of the rough refraction mip.
+    float coverage = 0.0;
     for (int y = 0; y <= far.y; y++) {
-        for (int x = 0; x <= far.x; x++) sum += fetch(s + int2(x, y));
+        for (int x = 0; x <= far.x; x++) {
+            float4 sample = fetch(s + int2(x, y));
+            coverage += sample.a;
+            float weight = params.first != 0u ? rcp(1.0 + max(luminance(sample.rgb), 0.0) * frame.exposure) : 1.0;
+            sum += sample * weight;
+        }
     }
+    if (params.first != 0u && sum.a > 0.0) sum = float4(sum.rgb * (coverage / sum.a), coverage);
     target[p] = sum / float((far.x + 1) * (far.y + 1));
 }

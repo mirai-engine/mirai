@@ -249,6 +249,7 @@ water_light_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> 
 SLOT_WATER_LIGHT_ALBEDO :: 5 // Texture2D
 SLOT_WATER_LIGHT_RIPPLES :: 6 // StructuredBuffer
 water_light_upload_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_LIGHT_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}
+SLOT_WATER_LIGHT_EMISSION :: 7 // Texture2D
 
 // water_ocean_fft.comp.slang
 water_ocean_fft_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {

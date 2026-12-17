@@ -843,7 +843,8 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	first, first_ok := water_frame(t, f)
 	if !first_ok {return}
 	delete(first)
-	// A sea 12 m deep over a pale floor, with ripples spreading from a drop at its middle.
+	// At 12 m depth the refracted low sun crosses the surface about 12 m
+	// from the floor sample. Centre the view on the light through the drop.
 	desc := phys.Fluid_Desc{shape = .Plane, position = {0, 12, 0}, density = 1000}
 	desc.waves.count, desc.waves.steepness = 2, 0.6
 	desc.waves.waves[0] = {direction = {1, 0}, length = 9, amplitude = 0.15, speed = 3.7, phase = 0.3}
@@ -854,7 +855,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	shown := []gpu.Instance_Desc{{object_id = 10, mesh = f.cube, transform = mm.transform_matrix({{0, 0.05, 0}, mm.QUAT_IDENTITY, {80, 0.1, 80}}), tint = {0.8, 0.8, 0.8}}}
 	light := Frame_Light{sun = {1, 0.35, 0.2}, sky = {0.3, 0.4, 0.5}}
 	frame := proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, shown: []gpu.Instance_Desc, settings: Water_Settings) -> (pixels: []u8, ok: bool) {
-		camera := gpu.Camera{position = {0, 26, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+		camera := gpu.Camera{position = {-11.8, 26, -2.36}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 		view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
 		for _ in 0 ..< 4 {
 			clear(&f.app.extras.instances)

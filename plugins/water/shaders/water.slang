@@ -8,11 +8,12 @@
 // direction of whole turns across WATER_DETAIL_SIZE metres, so what they make
 // repeats across that size, at the speed of waves of its length in deep water.
 static const float WATER_DETAIL_SIZE = 8.0;
-static const int WATER_TRAINS = 8;
+static const int WATER_TRAINS = 11;
 static const float4 WATER_TRAIN[WATER_TRAINS] = {
     // x, y: turns across WATER_DETAIL_SIZE along x and z; z: height, metres
     float4(3.0, 1.0, 0.012, 0.0), float4(-2.0, 3.0, 0.010, 0.0), float4(1.0, -4.0, 0.008, 0.0), float4(5.0, 2.0, 0.006, 0.0),
     float4(-4.0, -5.0, 0.004, 0.0), float4(7.0, -3.0, 0.003, 0.0), float4(-6.0, 7.0, 0.0025, 0.0), float4(2.0, 9.0, 0.002, 0.0),
+    float4(15.0, -6.0, 0.0009, 0.0), float4(-11.0, 23.0, 0.00055, 0.0), float4(31.0, 15.0, 0.00035, 0.0),
 };
 
 // The slope of the small waves at a point of a surface, metres a metre along x and z.

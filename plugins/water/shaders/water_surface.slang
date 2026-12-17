@@ -29,6 +29,12 @@ static const float FLOW_REACH = 8.0; // m/s, water.FLOW_REACH
 static const float FLOW_TURN = 2.0;  // s a copy drifts before it starts again
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
+    if (water_cut_floor(ctx)) {
+        s.base_color=p.tint;
+        s.roughness=p.roughness;
+        s.specular_factor=0.0;
+        return s;
+    }
     float2 place=water_detail_place(ctx.world_position.xz,ctx.origin);
     float2 dx=ctx.position_dx.xz, dy=ctx.position_dy.xz;
     float2 slope;

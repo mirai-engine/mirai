@@ -5,6 +5,14 @@
 // texture of that lowest cell of the world (x and z as i32) and the metres of a cell (f32); 0xffffffff none.
 // water.ripples_record writes both each frame.
 
+// water_sheet lowers the grid to a horizontal floor inside a dry box.
+// The enclosure supplies the reflecting surface there. The cut only bounds
+// the volume, so no travelling highlights, wakes or foam cross the floor.
+bool water_cut_floor(Mirai_Surface_Context ctx) {
+    return ctx.vertex_color.b >= 0.5 && ctx.world_position.y < ctx.object_position.y - 0.001
+        && all(abs(ctx.vertex_normal.xz) < 0.0001);
+}
+
 static const int WATER_RIPPLE_SIDE = 64; // physics.RIPPLE_CELLS
 
 // An i32 of four RGBA8 bytes (water.ripples_record writes the corner so).
