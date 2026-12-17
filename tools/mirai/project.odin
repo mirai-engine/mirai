@@ -521,9 +521,13 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     snapshot:vcs.Snapshot_Index
     if target==.Game && !server {
         snapshot=game_snapshot(p.root,store_root)
-        inputs=build.release_sources(p.root,root,snapshot=snapshot)
-        if inputs=="" {
-            fmt.eprintln("Cannot verify engine or project inputs. Building locally without a publish receipt.")
+        unversioned:bool
+        inputs=build.release_sources(p.root,root,snapshot=snapshot,unversioned=&unversioned)
+        if unversioned {
+            fmt.eprintln("No engine source revision. Building locally without a publish receipt.")
+        } else if inputs=="" {
+            fmt.eprintln("Cannot read project inputs or verify the engine revision.")
+            return 1,"",false
         }
     }
     cooked:=""

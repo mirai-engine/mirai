@@ -17,7 +17,8 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 
 // A packaged engine carries its source revision. In a checkout, include local edits too.
-engine_revision :: proc(root:string,require_clean:=false) -> string {
+engine_revision :: proc(root:string,require_clean:=false,unversioned:^bool=nil) -> string {
+    if unversioned!=nil {unversioned^=false}
     a:=context.temp_allocator
     if project.engine_installed(root) {
         m,e:=project.engine_manifest_read(root)
@@ -25,7 +26,10 @@ engine_revision :: proc(root:string,require_clean:=false) -> string {
         return strings.clone(base.text_get(m.commit[:]),a)
     }
     head,out,_,e:=subprocess.exec({command={"git","-C",root,"rev-parse","HEAD"}},a)
-    if e!=nil || head.exit_code!=0 {return ""}
+    if e!=nil || head.exit_code!=0 {
+        if unversioned!=nil {unversioned^=true}
+        return ""
+    }
     commit:=strings.trim_space(string(out))
     state,changed,_,err:=subprocess.exec({command={"git","-C",root,"--no-optional-locks",
         "status","--porcelain=v1","-z","--no-renames","-uall","--","*.odin","*.slang",
@@ -54,7 +58,7 @@ engine_revision :: proc(root:string,require_clean:=false) -> string {
     return string(hex.encode(digest[:20],a))
 }
 
-// Only files outside a current Kai snapshot need a local stat index.
+// Local entries cover files missing from Kai or found stale by publication.
 @(private)
 GAME_INDEX :: "game-sources.index"
 
@@ -100,28 +104,17 @@ game_index_write :: proc(path:string,index:^Game_Index) {
     _=serial.file_write_atomic(path,bytes)
 }
 
-@(private)
-game_file_address :: proc(writer:^store.Object_Writer,buf:[]u8,path:string,size:u64) -> (store.Hash,bool) {
-    file,e:=os.open(path)
-    if e!=nil {return {},false}
-    defer os.close(file)
-    for {
-        n,re:=os.read(file,buf[:])
-        if n>0 && store.object_write(writer,buf[:n])!=.None {return {},false}
-        if re==.EOF || n==0 && re==nil {break}
-        if re!=nil {return {},false}
-    }
-    address,total,problem:=store.object_finish(writer)
-    return address,problem==.None && total==size
-}
-
 // The shipped fingerprint alone cannot detect edits made before the next cook.
-release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.Snapshot_Index{}) -> string {
+release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.Snapshot_Index{},
+                        verified:^kai.Stat_Index=nil,unversioned:^bool=nil) -> string {
     a:=context.temp_allocator
     context.allocator=a
+    verify:=verified!=nil
+    if verify {verified^={}}
     if hashed!=nil {hashed^=0}
-    revision:=engine_revision(engine_root if engine_root!="" else project.engine_root_find("",a))
-    if revision=="" {return ""}
+    if unversioned!=nil {unversioned^=false}
+    cache:=project.cache_path(owner,GAME_INDEX,allocator=a)
+    previous:=game_index_read(cache)
     Input :: struct {path,relative:string,row:kai.Stat_Row}
     paths:=make([dynamic]Input,a)
     current:=snapshot
@@ -156,14 +149,18 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
         row:=kai.Stat_Row{size=u64(f.size),mtime_ns=f.modification_time._nsec,inode=u64(f.inode)}
         at:int
         if address,ok:=kai.snapshot_file(&current,relative,f,&at);ok {
-            selected[at/8]|=1<<uint(at%8)
-            row.address=address
+            // A full read may have disproved a Kai hit with the same timestamp and inode.
+            local,known:=kai.stat_cached(&previous.local,relative,row.size,row.mtime_ns,row.inode,false)
+            if !verify && known && local!=address {
+                covered=false
+            } else {
+                selected[at/8]|=1<<uint(at%8)
+                row.address=address
+            }
         } else {covered=false}
         if _,err:=append(&paths,Input{path,relative,row});err!=nil {return ""}
     }
     if _,e:=os.walker_error(&walker);e!=nil {return ""}
-    cache:=project.cache_path(owner,GAME_INDEX,allocator=a)
-    previous:=game_index_read(cache)
     next:Game_Index
     // A tree may include editor files. Bind the projection to exactly the rows still on disk.
     if covered {
@@ -172,7 +169,9 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
         blake3.update(&key,current.record[:])
         blake3.update(&key,selected)
         next.selection=store.Hash(blake3.final(&key))
-        if previous.selection==next.selection {return game_revision(revision,previous.inputs)}
+        if !verify && previous.selection==next.selection {
+            return game_revision(engine_root,previous.inputs,unversioned)
+        }
     }
     slice.sort_by(paths[:],proc(x,y:Input) -> bool {return x.relative<y.relative})
     writer:store.Object_Writer
@@ -182,24 +181,24 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
     h:blake3.Hasher
     for input in paths {
         key,row:=input.relative,input.row
-        if row.address=={} {
+        if verify || row.address=={} {
             // Racy files are read again until their timestamp settles.
             stable:=row.mtime_ns<now-kai.SETTLED_NANOSECONDS && kai.path_valid(key)
             hash,known:=kai.stat_cached(&previous.local,key,row.size,row.mtime_ns,row.inode,false)
-            if !stable || !known {
+            if verify || !stable || !known {
                 if !started {
                     if kai.address_writer_init(&writer,a)!=.None {return ""}
                     started=true
                 }
                 if hashed!=nil {hashed^+=1}
-                hash,known=game_file_address(&writer,buf[:],input.path,row.size)
+                hash,known=kai.file_address(&writer,buf[:],input.path,row.size)
                 if !known {return ""}
             }
             row.address=hash
-            if stable {
-                row.path_at,row.path_len=u32(len(next.local.pool)),u16(len(key))
-                if _,e:=append(&next.local.pool,key);e!=nil {return ""}
-                if _,e:=append(&next.local.rows,row);e!=nil {return ""}
+            if hash!=input.row.address {next.selection={}}
+            if stable && hash!=input.row.address && !kai.stat_append(&next.local,key,row) {return ""}
+            if verify && current.tree!={} && kai.path_valid(key) && !kai.stat_append(verified,key,row) {
+                return ""
             }
         }
         blake3.update(&h,transmute([]u8)key)
@@ -210,11 +209,14 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
     if started || previous.selection!=next.selection || len(previous.local.rows)!=len(next.local.rows) {
         game_index_write(cache,&next)
     }
-    return game_revision(revision,next.inputs)
+    return game_revision(engine_root,next.inputs,unversioned)
 }
 
 @(private)
-game_revision :: proc(engine:string,inputs:store.Hash) -> string {
+game_revision :: proc(root:string,inputs:store.Hash,unversioned:^bool) -> string {
+    path:=root if root!="" else project.engine_root_find("",context.temp_allocator)
+    engine:=engine_revision(path,unversioned=unversioned)
+    if engine=="" {return ""}
     h:blake3.Hasher
     blake3.update(&h,transmute([]u8)engine)
     hash:=inputs

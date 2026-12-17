@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
 import "mirai:kai"
@@ -220,6 +221,14 @@ release_local_game :: proc(t:^testing.T) {
     testing.expect(t,os.remove_all(other)==nil)
     edit:=project.path(owner,"game","edited.odin",allocator=a)
     if !testing.expect(t,os.write_entire_file(edit,"package game")==nil) {return}
+    old:=time.time_add(time.now(),-time.Hour)
+    testing.expect(t,os.change_times(edit,old,old)==nil)
+    receipt(t,owner,ship,build.release_target())
+    testing.expect(t,os.write_entire_file(edit,"package demo")==nil)
+    testing.expect(t,os.change_times(edit,old,old)==nil)
+    _,restamped:=release_run("",owner,machine,"publish",{shipped=ship,drop_targets=true})
+    testing.expectf(t,strings.contains(restamped,"Rebuild the game"),"%s",restamped)
+    testing.expect_value(t,run(t,owner,machine,"list").release_id,second.release_id)
     receipt(t,owner,ship,build.release_target())
     _,stale:=release_run("",owner,machine,"publish",{shipped=ship})
     testing.expectf(t,strings.contains(stale,"--target all"),"%s",stale)
@@ -245,6 +254,28 @@ release_local_game :: proc(t:^testing.T) {
     list:=run(t,owner,machine,"list")
     testing.expect(t,list.release_id==first.release_id && len(list.releases)==5)
     testing.expect(t,!ka.project_exists(owner))
+
+    // An editor can keep the workspace open while the release process checks it.
+    editor_store,opened:=store.open(machine)
+    if !testing.expect_value(t,opened,store.Error.None) {return}
+    defer store.close(&editor_store)
+    w:kai.Workspace
+    if !testing.expect_value(t,kai.workspace_create(&w,owner,&editor_store,identity),kai.Error.None) {return}
+    defer kai.workspace_close(&w)
+    options:=Release_Options{shipped=ship,drop_targets=true,allow_duplicate_name=true}
+    _,pending:=release_run("",owner,machine,"publish",options)
+    testing.expectf(t,strings.contains(pending,"Commit or discard"),"%s",pending)
+    _,commit:=kai.workspace_new(&w,{kai.repo_working(&w.repo)})
+    if !testing.expect_value(t,commit,kai.Error.None) {return}
+    op:=w.repo.op
+    published,problem:=release_run("",owner,machine,"publish",options)
+    if !testing.expectf(t,problem=="" && published.release_id!=first.release_id,"%s",problem) {return}
+    note:=project.path(owner,"notes.txt",allocator=a)
+    testing.expect(t,os.write_entire_file(note,"edit outside the game inputs")==nil)
+    _,blocked:=release_run("",owner,machine,"publish",options)
+    testing.expectf(t,strings.contains(blocked,"notes.txt"),"%s",blocked)
+    testing.expect_value(t,run(t,owner,machine,"list").release_id,published.release_id)
+    testing.expect_value(t,w.repo.op,op)
 }
 
 @(test)

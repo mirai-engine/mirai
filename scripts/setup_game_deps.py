@@ -11,10 +11,12 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 import zipfile
 
@@ -164,6 +166,32 @@ def runtime(folder, odin, platform, target):
         ], check=True)
 
 
+def prune_kits(cache):
+    # prepare.lock serializes selection, but other worktrees can still be linking recent kits.
+    cutoff = time.time() - 30 * 86400
+    for platform in TARGETS:
+        try:
+            current = (cache / (platform + ".key")).read_text(encoding="ascii")
+            if not re.fullmatch("[0-9a-f]{64}", current):
+                continue
+            keys = list(cache.iterdir())
+        except (OSError, UnicodeError):
+            continue
+        for key in keys:
+            if key.name == current or not re.fullmatch("[0-9a-f]{64}", key.name):
+                continue
+            folder = key / platform
+            ready = folder / ".ready"
+            try:
+                if key.is_symlink() or key.is_junction() or folder.is_symlink() or folder.is_junction():
+                    continue
+                if ready.stat().st_mtime < cutoff and ready.read_bytes() == key.name.encode():
+                    shutil.rmtree(folder)
+                    key.rmdir()  # Only if no other platform or unrelated file remains.
+            except OSError:
+                continue
+
+
 def prepare(platform, compiler, spec):
     odin = Path(subprocess.check_output([compiler, "root"], text=True).strip()).resolve()
     libs = json.loads(spec)
@@ -181,6 +209,7 @@ def prepare(platform, compiler, spec):
     folder = CACHE / key / platform
     stamp = folder / ".ready"
     if stamp.exists() and stamp.read_text() == key:
+        stamp.touch()
         return folder
     if folder.exists():
         shutil.rmtree(folder)
@@ -234,3 +263,4 @@ if __name__ == "__main__":
     (CACHE / (platform + ".key")).write_text(folder.parent.name)
     if archive:
         package_runtime(folder, archive)
+    prune_kits(CACHE)

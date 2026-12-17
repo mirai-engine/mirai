@@ -60,6 +60,16 @@ stat_path :: proc(index:^Stat_Index,row:Stat_Row) -> string {
     return string(index.pool[row.path_at:][:row.path_len])
 }
 
+// Append a valid path in ascending order to a temporary index.
+stat_append :: proc(index:^Stat_Index,path:string,entry:Stat_Row) -> bool {
+    if !path_valid(path) || u64(len(index.pool))+u64(len(path))>u64(max(u32)) {return false}
+    row:=entry
+    row.path_at,row.path_len=u32(len(index.pool)),u16(len(path))
+    if _,e:=append(&index.pool,path);e!=nil {return false}
+    _,e:=append(&index.rows,row)
+    return e==nil
+}
+
 stat_encode :: proc(index:^Stat_Index,allocator:=context.allocator) -> (bytes:[]u8,error:Error) {
     if len(index.rows)>FILES_MAX {return nil,.Too_Large}
     w:=writer_make(allocator)
@@ -499,6 +509,77 @@ snapshot_file :: proc(snapshot:^Snapshot_Index,path:string,info:os.File_Info,at:
     if info.type!=.Regular {return {},false}
     f:=found_of(path,info)
     return stat_cached(&snapshot.files,path,f.size,f.mtime_ns,f.inode,f.executable,at)
+}
+
+// Stream a file through a reusable address writer without adding it to the store.
+file_address :: proc(writer:^store.Object_Writer,buf:[]u8,path:string,size:u64) -> (store.Hash,bool) {
+    file,e:=os.open(path)
+    if e!=nil {return {},false}
+    defer os.close(file)
+    for {
+        n,re:=os.read(file,buf[:])
+        if n>0 && store.object_write(writer,buf[:n])!=.None {return {},false}
+        if re==.EOF || n==0 && re==nil {break}
+        if re!=nil {return {},false}
+    }
+    address,total,problem:=store.object_finish(writer)
+    return address,problem==.None && total==size
+}
+
+// Compare disk with the parent of @ without taking the editor's lock or recording an operation.
+// For a strict check only reuse addresses read during this verification, never the saved index.
+workspace_pending :: proc(s:^store.Store,root:string,checkouts:[]string,verified:^Stat_Index=nil,
+                           index_out:^Snapshot_Index=nil) -> (pending:string,error:Error) {
+    a:=context.temp_allocator
+    snapshot:=workspace_index_of(s,root)
+    if index_out!=nil {index_out^=snapshot}
+    if snapshot.tree=={} {return "",.Stale}
+    _,working,_,_,ok:=workspace_working_info(s,root)
+    if !ok {return "",.Other_Store}
+    current:=change_get(s,working,a) or_return
+    if current.tree!=snapshot.tree {return "",.Stale}
+    if len(current.parents)!=1 {return "@",.None}
+    parent:=change_get(s,current.parents[0],a) or_return
+    files:=make([dynamic]File,a)
+    tree_files(s,parent.tree,&files,a) or_return
+    w:=Workspace{root=root,index=snapshot.files,options={checkouts=checkouts}}
+    ig,_:=ignore_load(&w) or_return
+    found:=make([dynamic]Found,a)
+    report:Snapshot_Report
+    folder_scan(&w,&ig,"",0,&found,&report) or_return
+    slice.sort_by(found[:],proc(x,y:Found) -> bool {return x.path<y.path})
+    writer:store.Object_Writer
+    buf:[65536]u8
+    started:=false
+    defer if started {store.object_writer_destroy(&writer)}
+    index:=verified if verified!=nil else &w.index
+    for file in files {
+        at:=found_at(found[:],file.path)
+        if at<0 {
+            row,held:=stat_find(&w.index,file.path)
+            if held && row.flags&STAT_ABSENT!=0 && row.address==file.address &&
+               (row.flags&STAT_EXECUTABLE!=0)==(file.kind==.Executable) {continue}
+            return file.path,.None
+        }
+        f:=&found[at]
+        if file.kind==.Conflict || f.size!=file.size || f.executable!=(file.kind==.Executable) {
+            return file.path,.None
+        }
+        // Verified content addresses are independent of the executable bit, checked above.
+        address,known:=stat_cached(index,f.path,f.size,f.mtime_ns,f.inode,verified==nil && f.executable)
+        if !known || address!=file.address {
+            if !started {
+                if e:=address_writer_init(&writer,a);e!=.None {return "",store_error(e)}
+                started=true
+            }
+            address,known=file_address(&writer,buf[:],path_join(root,f.path),f.size)
+            if !known {return "",.Io}
+            if address!=file.address {return file.path,.None}
+        }
+        f.address=address
+    }
+    for f in found {if f.address=={} {return f.path,.None}}
+    return
 }
 
 // The stat index this workspace last saved.

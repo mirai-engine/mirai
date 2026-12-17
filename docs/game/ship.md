@@ -13,6 +13,11 @@ Choose **Build All** or **Build**, then **Open Folder** for the local games. Cho
 **Update Game** retains omitted platforms only if their signed revision matches.
 Select all platforms to replace an older revision. A local build never publishes.
 
+If the project uses Kai, build first so generated shader bindings are up to date. Commit or
+discard pending changes before publishing. A local commit is enough. You can still build with
+changes, and projects without Kai can build and publish.
+Mirai verifies game inputs and every selected package before uploading anything.
+
 Run every command from the project folder. `mirai doctor .` checks the machine and the project and
 says how to fix each finding.
 

@@ -10,6 +10,7 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
+import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:kai"
@@ -299,6 +300,17 @@ release_build_args :: proc(tool,owner,shipped:string,public:bool,target:="",mach
     return
 }
 
+release_check_kai :: proc(s:^store.Store,owner:string,verified:^kai.Stat_Index=nil,
+                          index_out:^kai.Snapshot_Index=nil) -> string {
+    checkouts:ka.Checkouts
+    ka.checkouts_read(&checkouts,owner)
+    path,e:=kai.workspace_pending(s,owner,checkouts.folders[:],verified,index_out)
+    if e!=.None {return fmt.tprintf("Cannot verify the Kai workspace. Check Kai status: %s",kai.error_text(e))}
+    if path=="@" {return "Commit or discard the current Kai change before publishing."}
+    if path!="" {return fmt.tprintf("Commit or discard pending changes in Kai before publishing (%s).",path)}
+    return ""
+}
+
 release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity:kai.Identity,
                              p:Release_Options,state:^Release_State,
                              native:kai.Release_Target,s:^store.Store=nil) -> string {
@@ -310,10 +322,11 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     shipped:=p.shipped
     snapshot:kai.Snapshot_Index
     machine:=""
-    if s!=nil {
-        snapshot=kai.workspace_index_of(s,owner)
-        machine=s.root
+    versioned:=ka.project_exists(owner)
+    if versioned {
+        if why:=release_check_kai(s,owner,index_out=&snapshot);why!="" {return why}
     }
+    if s!=nil {machine=s.root}
     inputs:=build.release_sources(owner,root,snapshot=snapshot)
     if inputs=="" {return "Cannot fingerprint the project's game files"}
     public:=state.visibility=="public"
@@ -371,7 +384,14 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         }
         m.artifact_count+=1
     }
-    if build.release_sources(owner,root,snapshot=snapshot)!=inputs {return "Game files changed while packing. Retry publish."}
+    // Metadata can survive an in-place edit. Verify all sources once before contacting the hub.
+    checked:kai.Stat_Index
+    verified:=build.release_sources(owner,root,snapshot=snapshot,verified=&checked)
+    if verified=="" {return "Cannot read the project's game files or verify the engine revision"}
+    if versioned || ka.project_exists(owner) {
+        if why:=release_check_kai(s,owner,&checked);why!="" {return why}
+    }
+    if verified!=inputs {return "Game files changed. Rebuild the game before publishing."}
     l:remote.Session
     if err:=remote.session_open(&l,state.server,identity);err!=.None {return kai.error_text(err)}
     defer remote.session_close(&l)

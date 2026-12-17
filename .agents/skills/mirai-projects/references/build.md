@@ -199,16 +199,20 @@ selected runtime against SHA-256 on first use. The pinned linker and content-add
 runtimes live in the user's `Mirai/Game tools` folder. The editor's status call only checks
 what is missing. Local archives beside the package also pass through checksum verification.
 A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
-shares target libraries across worktrees in `.mirai/cache/game-deps`. Installed engines and
+shares target libraries across worktrees in `.mirai/cache/game-deps`. Preparing a kit removes
+superseded kits unused for 30 days under the preparation lock. Installed engines and
 checkouts reuse the same verified Zig download. Test on each OS before distribution.
 An installed engine uses the packaged commit. A checkout uses HEAD plus local source changes.
-Local builds without a verifiable engine revision omit the receipt required for publishing.
+A checkout without a Git HEAD can build locally without a publish receipt. Input read failures
+stop the build.
 Release checks list game inputs and reuse the last Kai snapshot's file addresses when their
 path, size, time and file identity still match. A complete match reuses the game digest keyed
 by the tree, stat index and selected entries. This excludes unrelated files such as editor code.
-`.mirai/cache/game-sources.index` keeps local rows only for uncovered files. Without Kai it
-covers the entire selection. Both paths use the same chunked object addresses. Recent files
-are read again until settled. Package verification checks all shipped bytes before signing.
+`.mirai/cache/game-sources.index` keeps local rows for uncovered or stale entries. Without Kai
+it covers the entire selection. Both paths use the same chunked object addresses. Recent files
+are read again until settled. Publishing verifies every shipped byte and reads game inputs
+from disk once without trusting cached timestamps. A Kai workspace must match its commit.
+The final workspace check reuses those fresh game addresses and reads the other tracked files.
 Portable linking covers the engine runtime. For extra native libraries or frameworks, build
 on the target OS without `--target` and pass its output to `release publish --shipped`.
 The macOS binary has an ad hoc signature. Apple notarization is separate.

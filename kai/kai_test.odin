@@ -1699,3 +1699,47 @@ default_server_falls_back_to_official_and_honors_override :: proc(t:^testing.T) 
     _=os.set_env("MIRAI_KAI_SERVER",fmt.tprintf("  %s  ",custom))
     testing.expect_value(t,default_server(context.temp_allocator),custom)
 }
+
+@(test)
+pending_checks_disk_against_the_commit_without_mutating_the_workspace :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"pending")
+    if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"project")
+    write(t,root,"game/a","first")
+    write(t,root,IGNORE_FILE,"ignored.txt")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    check:=proc(t:^testing.T,w:^Workspace,want:string,strict:=false) {
+        op:=w.repo.op
+        verified:Stat_Index
+        path,e:=workspace_pending(w.repo.s,w.root,{"plugins/external"},strict ? &verified : nil)
+        testing.expect_value(t,e,Error.None)
+        testing.expect_value(t,path,want)
+        testing.expect_value(t,w.repo.op,op)
+    }
+    check(t,&w,"@")
+    _,e:=workspace_new(&w,{repo_working(&w.repo)})
+    if !testing.expect_value(t,e,Error.None) {return}
+    write(t,root,"ignored.txt","ignored")
+    write(t,root,"plugins/external/x","external")
+    check(t,&w,"")
+    check(t,&w,"",true)
+    write(t,root,"note.txt","new")
+    check(t,&w,"note.txt")
+    testing.expect(t,os.remove(path_join(root,"note.txt"))==nil)
+    path:=path_join(root,"game/a")
+    info,stat_error:=os.stat(path,context.temp_allocator)
+    if !testing.expect(t,stat_error==nil) {return}
+    write(t,root,"game/a","other")
+    check(t,&w,"game/a")
+    testing.expect(t,os.change_times(path,info.modification_time,info.modification_time)==nil)
+    check(t,&w,"game/a",true)
+    write(t,root,"game/a","edit")
+    _,e=workspace_snapshot(&w)
+    testing.expect_value(t,e,Error.None)
+    check(t,&w,"game/a",true)
+    testing.expect(t,os.remove(path_join(root,"game/a"))==nil)
+    check(t,&w,"game/a")
+}

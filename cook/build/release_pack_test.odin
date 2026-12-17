@@ -308,6 +308,22 @@ release_revision_includes_untracked_engine_sources :: proc(t:^testing.T) {
 }
 
 @(test)
+release_sources_only_allows_a_missing_engine_head_for_local_builds :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"unversioned-engine")
+    state,_,_,e:=subprocess.exec({working_dir=root,command={"git","init","-q"}},context.allocator)
+    if !testing.expect(t,e==nil && state.exit_code==0) {return}
+    owner:=project.path(root,"project")
+    testing.expect(t,base.make_directory_all(owner)==nil)
+    unversioned:bool
+    testing.expect_value(t,release_sources(owner,root,unversioned=&unversioned),"")
+    testing.expect(t,unversioned)
+    testing.expect(t,os.remove_all(owner)==nil)
+    testing.expect_value(t,release_sources(owner,root,unversioned=&unversioned),"")
+    testing.expect(t,!unversioned)
+}
+
+@(test)
 release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"game-inputs")
@@ -396,6 +412,19 @@ game_sources_reuse_the_snapshot_without_requiring_it :: proc(t:^testing.T) {
     testing.expect(t,projected.selection!={} && len(projected.local.rows)==0)
     testing.expect_value(t,release_sources(owner,root,&read,snapshot),local)
     testing.expect_value(t,read,0)
+
+    // A verified mismatch must survive the next build even with an unchanged Kai index.
+    testing.expect(t,os.write_entire_file(manifest,"two")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    checked:kai.Stat_Index
+    verified:=release_sources(owner,root,&read,snapshot,verified=&checked)
+    testing.expect(t,verified!="" && verified!=local && read==2)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot),verified)
+    testing.expect_value(t,read,0)
+    testing.expect(t,os.write_entire_file(manifest,"one")==nil)
+    testing.expect(t,os.change_times(manifest,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read,snapshot,verified=&checked),local)
+    testing.expect_value(t,len(game_index_read(index).local.rows),0)
 
     // An external edit can race the editor's next snapshot.
     testing.expect(t,os.write_entire_file(manifest,"two")==nil)
