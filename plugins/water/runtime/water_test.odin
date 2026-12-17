@@ -296,6 +296,27 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     }
 }
 
+// Surface opacity reduces transmission and tints the surface dark without touching underwater absorption.
+@(test)
+surface_opacity_controls_transmission_and_tint_independently_of_absorption :: proc(t:^testing.T) {
+    atlas:=WATER_DEFAULT
+    scatter:=Water{scatter_color={0.2,0.5,0.8}}
+    for c in ([]struct{name:string,look:Water,transmission:f32,tint:[3]f32}{
+        {"clear default",atlas,1,{1,1,1}},
+        {"murky ocean keeps small transmission",Water{opacity=0.96,atlas_color=atlas.atlas_color,scatter_color=atlas.scatter_color},0.04,atlas.atlas_color*0.35},
+        {"fully opaque clamps to zero transmission",Water{opacity=2,atlas_color=atlas.atlas_color},0,atlas.atlas_color*0.35},
+        {"negative opacity clamps to clear",Water{opacity=-0.5,atlas_color=atlas.atlas_color},1,{1,1,1}},
+        {"fallback to scatter color without atlas",Water{opacity=0.8,scatter_color=scatter.scatter_color},0.2,scatter.scatter_color*0.06},
+    }) {
+        tr,tint:=surface_tint_for(c.look)
+        testing.expectf(t,abs(tr-c.transmission)<1e-6,"%s: transmission %v != %v",c.name,tr,c.transmission)
+        testing.expectf(t,linalg.length(tint-c.tint)<1e-6,"%s: tint %v != %v",c.name,tint,c.tint)
+    }
+    murky:=WATER_DEFAULT
+    murky.opacity=0.96
+    testing.expect_value(t,absorption(murky),absorption(WATER_DEFAULT))
+}
+
 // A surface hides what is under it when its material is opaque and whole:
 // not glass, not blended, without holes.
 @(test)
