@@ -201,7 +201,12 @@ what is missing. Local archives beside the package also pass through checksum ve
 A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
 shares target libraries across worktrees in `.mirai/cache/game-deps`. Installed engines and
 checkouts reuse the same verified Zig download. Test on each OS before distribution.
+An installed engine uses the packaged commit. A checkout uses HEAD plus local source changes.
 Local builds without a verifiable engine revision omit the receipt required for publishing.
+The project keeps a separate Kai stat index in `.mirai/cache/game-sources.index`. Release checks
+list inputs and reuse settled file digests by path, size, modification time and inode. Changed
+and recent inputs are read again. Deleting the index forces a full read. Package verification
+still checks all shipped bytes before signing.
 Portable linking covers the engine runtime. For extra native libraries or frameworks, build
 on the target OS without `--target` and pass its output to `release publish --shipped`.
 The macOS binary has an ad hoc signature. Apple notarization is separate.

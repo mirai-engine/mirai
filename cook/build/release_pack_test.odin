@@ -305,3 +305,52 @@ release_revision_includes_untracked_engine_sources :: proc(t:^testing.T) {
     testing.expect(t,os.remove(file)==nil)
     testing.expect_value(t,engine_revision(root),clean)
 }
+
+@(test)
+release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"game-inputs")
+    owner:=project.path(root,"game")
+    assets:=project.path(owner,"assets")
+    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE),`{"commit":"test"}`)==nil)
+    old:=time.time_add(time.now(),-time.Hour)
+    manifest:=project.path(owner,project.PROJECT_FILE)
+    tile:=project.path(assets,"tile.mat")
+    for path in ([]string{manifest,tile}) {
+        testing.expect(t,os.write_entire_file(path,"one")==nil)
+        testing.expect(t,os.change_times(path,old,old)==nil)
+    }
+    read:int
+    first:=release_sources(owner,root,&read)
+    if !testing.expect(t,first!="" && read==2) {return}
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,0)
+    index:=project.cache_path(owner,GAME_INDEX)
+    data,e:=os.read_entire_file(index,context.temp_allocator)
+    if !testing.expect(t,e==nil && len(data)>32) {return}
+    data[0]~=1
+    testing.expect(t,os.write_entire_file(index,data)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,2)
+
+    testing.expect(t,os.write_entire_file(tile,"two")==nil)
+    recent:=time.time_add(time.now(),time.Minute)
+    testing.expect(t,os.change_times(tile,recent,recent)==nil)
+    second:=release_sources(owner,root,&read)
+    testing.expect(t,second!="" && second!=first && read==1)
+    testing.expect(t,os.write_entire_file(tile,"one")==nil)
+    testing.expect(t,os.change_times(tile,recent,recent)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,1)
+    testing.expect(t,os.change_times(tile,old,old)==nil)
+    testing.expect_value(t,release_sources(owner,root,&read),first)
+    testing.expect_value(t,read,1)
+    renamed:=project.path(assets,"renamed.mat")
+    testing.expect(t,os.rename(tile,renamed)==nil)
+    moved:=release_sources(owner,root,&read)
+    testing.expect(t,moved!="" && moved!=first && read==1)
+    testing.expect(t,os.remove(renamed)==nil)
+    removed:=release_sources(owner,root,&read)
+    testing.expect(t,removed!="" && removed!=moved && read==0)
+}

@@ -110,6 +110,15 @@ stat_find :: proc(index:^Stat_Index,path:string) -> (row:^Stat_Row,found:bool) {
     return nil,false
 }
 
+// A file modified within the timestamp resolution window must be read again.
+stat_cached :: proc(index:^Stat_Index,path:string,size:u64,mtime_ns:i64,inode:u64,
+                    executable:bool) -> (address:store.Hash,ok:bool) {
+    row,known:=stat_find(index,path)
+    if !known || row.flags&STAT_RACY!=0 || row.size!=size || row.mtime_ns!=mtime_ns ||
+       row.inode!=inode || (row.flags&STAT_EXECUTABLE!=0)!=executable {return}
+    return row.address,true
+}
+
 // A conflict a checkout wrote at path: while the file there still has the
 // address written (zero: nothing was written and the path is still empty),
 // a snapshot keeps the conflict; any edit resolves it.
@@ -526,9 +535,8 @@ workspace_snapshot :: proc(w:^Workspace) -> (report:Snapshot_Report,error:Error)
     // Reuse what the index knows; hash the rest, in parallel when a worker is given.
     changed:=make([dynamic]^Found,context.temp_allocator)
     for &f in found {
-        row,known:=stat_find(&w.index,f.path)
-        if known && row.flags&STAT_RACY==0 && row.size==f.size && row.mtime_ns==f.mtime_ns && row.inode==f.inode && (row.flags&STAT_EXECUTABLE!=0)==f.executable {
-            f.address=row.address
+        if address,ok:=stat_cached(&w.index,f.path,f.size,f.mtime_ns,f.inode,f.executable);ok {
+            f.address=address
             continue
         }
         f.hash=true
