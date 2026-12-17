@@ -129,6 +129,7 @@ Repl :: struct {
     base_phase:[]u32, // server, per baseline: the send phase that made it
     prepared:[]u32, // objects whose fresh blocks are pinned through the send phase
     prepared_count:int,
+    parallel_bases:bool,
     send_phase:u32,   // the updates that sent objects
     state_failures,baseline_failures:u64,
     // Per object. live: 0 free, 1 alive, 2 destroyed and waiting for its connections.
@@ -171,7 +172,6 @@ Repl :: struct {
     object_bits,shared_bits:[]u64,
     remote_tick:u32,
     ticks_since_send:int,
-    events:Byte_Ring,   // client: reliable events about replicas that have not arrived yet
     create_buffer:[]u8, // one writer stages each peer before fanout
     deferred:Byte_Ring, // server: events waiting for the next evaluation of scope
 }
@@ -180,6 +180,8 @@ Repl :: struct {
 Peer_Repl :: struct {
     link:[]Link,
     bundle:Create_Bundle,
+    events:Byte_Ring, // server: reliable events awaiting creation on this link
+    events_ready:bool, // a creation ack may release queued events before the next tick
     revision:[]u32, // identifies this link across scope exits and retypes
     flags,active,pending,away:[]u8,
     request:[]u8, // counts the baselines the link asked for: an acknowledgement settles only the one it carries
@@ -250,8 +252,6 @@ back_init :: proc(h:^Host) -> Error {
         r.special=host_make(h,u32,n);r.dying=host_make(h,u32,n)
         r.create_buffer=host_make(h,u8,CREATE_BYTES)
         r.deferred.data=host_make(h,u8,64<<10)
-    } else {
-        r.events.data=host_make(h,u8,16<<10)
     }
     largest,largest_event:=0,0
     largest=protocol.object_words
@@ -278,7 +278,7 @@ back_destroy :: proc(h:^Host) {
     base.hash_map_destroy(&r.grid);delete(r.grid_next,a);delete(r.grid_prev,a);delete(r.grid_cell,a);delete(r.grid_listed,a);delete(r.grid_dirty,a)
     delete(r.scope_dirty,a);delete(r.changed,a);delete(r.child,a);delete(r.next_child,a);delete(r.special_slot,a)
     delete(r.create_buffer,a)
-    delete(r.events.data,a);delete(r.special,a);delete(r.dying,a);delete(r.deferred.data,a)
+    delete(r.special,a);delete(r.dying,a);delete(r.deferred.data,a)
 }
 
 @(private)
@@ -289,6 +289,7 @@ repl_peer_allocate :: proc(h:^Host,p:^Peer) {
     pr.revision=host_make(h,u32,n)
     pr.link=host_make(h,Link,n);pr.flags=host_make(h,u8,n);pr.dirty=host_make(h,u64,n);pr.work=host_make(h,u64,sets)
     if h.desc.mode==.Server {
+        pr.events.data=host_make(h,u8,h.channels[CHANNEL_SYSTEM].queue_bytes)
         pr.active=host_make(h,u8,n);pr.pending=host_make(h,u8,n);pr.away=host_make(h,u8,n);pr.request=host_make(h,u8,n);pr.flight=host_make(h,u16,n)
         pr.since_base=host_make(h,u64,n);pr.since_pending=host_make(h,u64,n)
         pr.base[0]=host_make(h,u32,n);pr.base[1]=host_make(h,u32,n);pr.base_tick=host_make(h,u32,n);pr.accum=host_make(h,f64,n)
@@ -302,6 +303,7 @@ repl_peer_allocate :: proc(h:^Host,p:^Peer) {
 repl_peer_release :: proc(h:^Host,p:^Peer) {
     pr:=&p.repl
     a:=h.allocator
+    delete(pr.events.data,a)
     delete(pr.revision,a)
     delete(pr.link,a);delete(pr.flags,a);delete(pr.dirty,a);delete(pr.work,a);delete(pr.active,a);delete(pr.pending,a);delete(pr.away,a);delete(pr.request,a)
     delete(pr.flight,a);delete(pr.since_base,a);delete(pr.since_pending,a);delete(pr.base[0],a);delete(pr.base[1],a)
@@ -314,6 +316,7 @@ repl_peer_connected :: proc(h:^Host,p:^Peer) {
     if h.desc.protocol==nil {return}
     pr:=&p.repl
     pr.bundle={}
+    pr.events.head,pr.events.used=0,0
     mem.zero_slice(pr.revision)
     mem.zero_slice(pr.link);mem.zero_slice(pr.flags);mem.zero_slice(pr.dirty);mem.zero_slice(pr.work)
     mem.zero_slice(pr.active);mem.zero_slice(pr.pending);mem.zero_slice(pr.away);mem.zero_slice(pr.since_base)
@@ -331,10 +334,10 @@ repl_peer_disconnected :: proc(h:^Host,p:^Peer) {
     if h.desc.protocol==nil {return}
     r:=&h.back.repl
     pr:=&p.repl
+    pr.events.head,pr.events.used=0,0
     if !r.server {
         mem.zero_slice(r.live)
         pool_reset(&r.states);pool_reset(&r.bases)
-        r.events.head,r.events.used=0,0
         return
     }
     handle:=peer_handle(h,p)
@@ -370,8 +373,7 @@ slot_release :: proc(h:^Host,o:int) {
     out.released_count+=1
 }
 
-// Only the network thread changes the pool. A new block holds one reference
-// until the workers finish, even when every packet ran out of space.
+// The first reference belongs to the writing link, or pins the block during parallel sends.
 @(private)
 baseline_prepare :: proc(r:^Repl,o:int) {
     if r.base_free_count==0 {r.baseline_failures+=1;return}
@@ -382,8 +384,6 @@ baseline_prepare :: proc(r:^Repl,o:int) {
     r.base_refs[id]=1
     r.base_phase[id]=r.send_phase
     r.base_count[o]+=1
-    r.prepared[r.prepared_count]=u32(o)
-    r.prepared_count+=1
     r.fresh[o]=u32(id+1)
 }
 // A baseline for a link that may take one to share it, unless due: when the object holds fewer than
@@ -395,6 +395,10 @@ baseline_share :: proc(r:^Repl,o:int,due:bool) -> u32 {
         fresh:=r.fresh[o]
         made:=fresh!=0 && r.base_phase[fresh-1]==r.send_phase
         if int(r.base_count[o])-int(made)>=BASELINES_LOOSE && (fresh==0 || made) {return 0}
+    }
+    if r.fresh[o]==0 && !r.parallel_bases {
+        baseline_prepare(r,o)
+        return r.fresh[o]
     }
     block:=r.fresh[o]
     if block!=0 {intrinsics.atomic_add(&r.base_refs[block-1],1)}
@@ -413,6 +417,11 @@ baseline_release :: proc(r:^Repl,o:int,base:u32) {
     if r.fresh[o]==base {r.fresh[o]=0}
 }
 @(private)
+baseline_cancel :: proc(r:^Repl,o:int,block:u32) {
+    if r.parallel_bases {intrinsics.atomic_sub(&r.base_refs[block-1],1)}
+    else {baseline_release(r,o,block)}
+}
+@(private)
 baselines_drop :: proc(r:^Repl,pr:^Peer_Repl,o:int) {
     for &slots in pr.base {
         baseline_release(r,o,slots[o])
@@ -425,9 +434,13 @@ baselines_drop :: proc(r:^Repl,pr:^Peer_Repl,o:int) {
 repl_send_begin :: proc(h:^Host,peers:[]u32) {
     r:=&h.back.repl
     d:=&h.desc.replication
+    r.parallel_bases=h.desc.jobs.system!=nil && len(peers)>SEND_PARALLEL
     if !h.back.send_pending || !r.server || d.baseline_interval<0 {return}
     r.send_phase+=1
     if r.bases.top>2*r.bases.used {pool_compact(&r.bases)}
+    if !r.parallel_bases {return}
+    // Workers must never move blocks under a reader. When the candidate set
+    // exceeds the pool, reserve in packet priority order on the network thread.
     for index in peers {
         p:=&h.back.peers[index]
         pr:=&p.repl
@@ -439,7 +452,14 @@ repl_send_begin :: proc(h:^Host,peers:[]u32) {
                     if pr.dirty[o]==0 || pr.pending[o]!=0 || r.holder[o]==peer_handle(h,p) {continue}
                     if pr.active[o]!=0 && h.back.tick-pr.base_tick[o]<u32(d.baseline_interval) {continue}
                 } else if pr.link[o]!=.Pending_Create || !create_inline(r,pr,o) {continue}
+                if r.base_free_count==0 || r.bases.used+1+r.protocol.types[r.type[o]].words>len(r.bases.words) {
+                    repl_send_end(r)
+                    r.parallel_bases=false
+                    return
+                }
                 baseline_prepare(r,o)
+                r.prepared[r.prepared_count]=u32(o)
+                r.prepared_count+=1
             }
         }
     }
@@ -900,7 +920,7 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
         serial.bit_write(w,1,2)
         create_write(h,p,w,o,block!=0)
         if fit:=entry_fits(w,limit);fit!=.Wrote {
-            if block!=0 {intrinsics.atomic_sub(&r.base_refs[block-1],1)}
+            if block!=0 {baseline_cancel(r,o,block)}
             w^=mark
             return fit
         }
@@ -944,7 +964,7 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
         if type.large && mask!=0 {
             if sent:=state_fit(type,mask,entry_room(w,limit,64));sent!=mask {
                 if block!=0 {
-                    intrinsics.atomic_sub(&r.base_refs[block-1],1)
+                    baseline_cancel(r,o,block)
                     block=0
                     mask=pr.dirty[o]&owner_mask
                     if holder && flags&LINK_FULL==0 {mask=0}
@@ -970,7 +990,7 @@ entry_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,o:int,seq:u16,limit:int
         mask_write(w,type,mask)
         state_write(w,type,mask,words,active!=0?pool_words(&r.bases,int(pr.base[active-1][o]-1)):nil)
         if fit:=entry_fits(w,limit);fit!=.Wrote {
-            if block!=0 {intrinsics.atomic_sub(&r.base_refs[block-1],1)}
+            if block!=0 {baseline_cancel(r,o,block)}
             w^=mark
             return fit
         }
@@ -1142,11 +1162,14 @@ repl_resolve :: proc(h:^Host,p:^Peer,record:Record,seq:u16,received:bool) {
         } else if pr.flags[o]&LINK_RETYPE!=0 {
             link_retype(h,p,o)
         } else if r.simulation[o]==.Each {
+            pr.link[o]=.Created
+            events_flush(h,p)
             link_clear(h,p,o)
             bitset_set(pr.done,o)
             return
         } else {
             pr.link[o]=.Created
+            pr.events_ready=pr.events.used>0
             pr.flags[o]&~=LINK_REPLACE
             if pr.pending[o]!=0 {
                 pr.active[o],pr.pending[o],pr.base_tick[o]=pr.pending[o],0,h.back.tick
@@ -1251,8 +1274,6 @@ objects_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
             reason:=create_read(h,p,rd,o,false,r.remote_tick)
             if reason==.Protocol_Error {return false}
             if reason!=.None {peer_drop(h,p,reason,true);return true}
-            events_flush(h,p)
-            if p.state!=.Connected {return true}
         case 0:
             if r.live[o]!=1 {return false}
             type:=&r.protocol.types[r.type[o]]

@@ -277,7 +277,8 @@ destructible_problem :: proc(c:^Ctx,e:core.Entity,error:physics.Breakable_Error)
     switch error {
     case .None:
     case .Invalid_Desc: why,fix="a value of the Destructible or of its Collider is not valid","give it a strength and a min_impact_speed of 0 or more, a brittleness from 0 to 1, a positive density, and finite values"
-    case .Invalid_Mesh: why,fix="the pieces of its mesh are not valid","use a closed mesh, or another .fracture asset"
+    case .Invalid_Mesh: why,fix="its mesh has open, degenerate or non-convex pieces",
+        "split complex concavities into closed convex solids and bond them in the .fracture asset"
     case .No_Pieces:    why,fix="its mesh gave no pieces","give it a closed mesh with volume"
     case .Capacity:     why,fix="the simulation has no room for it","raise the breakables, pieces, bonds, hulls, shapes or bodies of Physics_Settings"
     case .Out_Of_Memory: why,fix="there is no memory to cut its mesh","free memory or lower Destructible.pieces"

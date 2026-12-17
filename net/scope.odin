@@ -172,7 +172,7 @@ scope_lacks :: #force_inline proc "contextless" (r:^Repl,pr:^Peer_Repl,o:int) ->
 @(private)
 scope_follows :: proc(r:^Repl,pr:^Peer_Repl,o:int,wanted:[]u64) -> bool {
     at:=o
-    for depth in 0..=8 {
+    for _ in 0..<r.high {
         if r.live[at]!=1 || scope_lacks(r,pr,at) || r.parent[at]==ORPHAN {return false}
         if r.parent[at]==0 {return bitset_test(wanted,at)}
         at=int(r.parent[at]-1)
@@ -181,10 +181,11 @@ scope_follows :: proc(r:^Repl,pr:^Peer_Repl,o:int,wanted:[]u64) -> bool {
 }
 
 @(private)
-scope_lingers :: proc(r:^Repl,pr:^Peer_Repl,d:^Replication_Desc,o:int) -> bool {
+scope_lingers :: proc(r:^Repl,pr:^Peer_Repl,d:^Replication_Desc,o:int,age:bool) -> bool {
     if r.live[o]!=1 || r.filter[o]!=.Spatial || !pr.has_view {return false}
     reach:=(f64(pr.view_radius)+f64(r.radius[o]))*(1+f64(d.leave_margin))
     if scope_distance_squared(r.position[o],pr.position)<=reach*reach {pr.away[o]=0;return true}
+    if !age {return true}
     if int(pr.away[o])+1>=d.hysteresis {return false}
     pr.away[o]+=1
     return true
@@ -212,7 +213,7 @@ scope_incremental :: proc(h:^Host,p:^Peer,changed:[]u32) {
                     case .Spatial:
                         inside=pr.has_view && (pr.everywhere || view_reaches(r,pr,o))
                         if inside {pr.away[o]=0}
-                        else if was {inside=scope_lingers(r,pr,&h.desc.replication,o)}
+                        else if was {inside=scope_lingers(r,pr,&h.desc.replication,o,false)}
                     }
                 }
             }
@@ -280,7 +281,7 @@ scope_update :: proc(h:^Host,p:^Peer) {
         for rest:=word;rest!=0;rest&=rest-1 {pr.away[i*64+bitset_first(rest)]=0}
         for rest:=pr.scope[i]&~word;rest!=0;rest&=rest-1 {
             o:=i*64+bitset_first(rest)
-            if scope_lingers(r,pr,d,o) {word|=1<<uint(o&63)}
+            if scope_lingers(r,pr,d,o,true) {word|=1<<uint(o&63)}
         }
     }
     // An object of groups or of visibility bits the connection lacks is not seen, however near, nor what follows it.
@@ -333,6 +334,7 @@ repl_tick :: proc(h:^Host) {
     }
     for o in r.changed[:r.changed_count] {r.scope_dirty[o]=false}
     r.changed_count=0
+    for &p in b.peers {if p.state==.Connected && p.repl.events.used>0 {events_flush(h,&p)}}
     events_replay(h)
     for index in r.dying[:r.dying_count] {object_end(h,int(index))}
     r.dying_count=0

@@ -551,3 +551,20 @@ a_lost_strain_reaches_a_moving_prefab_and_a_late_joiner_over_the_network :: proc
         testing.expect(t,slice.equal(wall_bytes(&f,e),wall_bytes(server,wall)))
     }
 }
+
+@(test)
+end_stage_assigns_journal_ids_to_late_spawns_before_publication :: proc(t:^testing.T) {
+    f:=new(End);defer free(f)
+    if !testing.expect(t,end_init(t,f,"destruct-end-spawn",.Server)) {return}
+    defer end_destroy(f)
+    e:=core.create(&f.entities)
+    core.add(&f.configs,e,destruct.destructible())
+    core.add(&f.objects,e,multiplayer.REPLICATE_DEFAULT)
+    test_world_settle(&f.w)
+    for replay in ([2]bool{true,false}) {
+        destruct_net_publish_ids(core.ref(&f.authority),core.commands_of(test_world_ref(&f.w)),
+            core.read(&f.objects),core.read(&f.configs),core.read(&f.ids),{tick=1,resimulating=replay})
+        test_world_settle(&f.w)
+        testing.expect(t,(core.id_of(&f.ids,e)==0)==replay)
+    }
+}

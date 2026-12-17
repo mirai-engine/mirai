@@ -318,7 +318,7 @@ message_reserve :: proc(s:^Net_Session,event,stride:int) -> []u8 {
     return ([^]u8)(raw_data(pending.blocks))[used:][:stride]
 }
 
-// Local requests share the remote inbox limit and ordering. Server broadcasts stay on the wire.
+// Local messages share the remote inbox limit and ordering.
 @(private)
 local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
     if !s.host_ready {
@@ -332,11 +332,12 @@ local_messages :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox) {
             if m.type==item.type {event=i;break}
         }
         if event<0 || w.info.messages[event].from==.Server {
-            if s.host_ready {
+            if s.host_ready && item.to!=LOCAL_HOST {
                 outbox.queue.items[kept]=item
+                outbox.queue.items[kept].local_done=true
                 kept+=1
             }
-            continue
+            if event<0 || item.local_done || s.dedicated || item.to!=0 && item.to!=LOCAL_HOST {continue}
         }
         m:=w.info.messages[event]
         if m.from==.Owner && !locally_owned(w,item.about) {

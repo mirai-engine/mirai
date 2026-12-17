@@ -10,6 +10,10 @@ seat.
   `from="owner"` only about an entity it owns. `reliable` delivers once and in order.
 - `multiplayer.send(outbox,value,about?,to?)`: without `to` a server sends to every connection
   that has `about` (or all), a client to the server.
+- In standalone play and on a listen host, local requests and server broadcasts arrive once
+  in the next fixed tick with sender zero. Use `to=multiplayer.LOCAL_HOST` for a local server
+  message only. A remote target receives its own message. Dedicated servers have no local
+  client. Owner requests must name a local seat or its body.
 - A `fixed` function that receives `core.Inbox(T)` reads the messages of type `T` that arrived
   since the tick before, each with its `value`, its `sender` (on a server, the connection) and the
   entity it is `about`.
@@ -30,7 +34,7 @@ round_end :: proc(outbox:^multiplayer.Net_Outbox) {
 
 @(step="fixed")
 results :: proc(overs:core.Inbox(Round_Over)) {
-    for over in overs.items {}   // over.value.winner, on clients
+    for over in overs.items {}   // over.value.winner, including the host
 }
 
 @(step="fixed",server)

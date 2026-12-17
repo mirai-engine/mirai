@@ -150,6 +150,28 @@ authoritative_apply :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,baseline:bo
     core.world_settle(w)
 }
 
+// Each sample retains its own frame, including samples ahead of the display.
+@(private)
+parents_refresh :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica) {
+    command:=replica_command(s,r)
+    pose:Pose
+    wire.object_read(&s.host,&command,0,&pose,max(u64))
+    r.pose.parent=pose.parent
+    r.parent_pending=wire.object_references_pending(&s.host,&command,0)!=0
+    if r.mode==.Here {pose_parent(s,net_tables(w),r.entity,r.pose.parent)}
+    if r.samples<0 {return}
+    c:=&s.client
+    for i in 0..<wire.interpolation_count(&c.interpolation,int(r.samples)) {
+        state,tick,_:=wire.interpolation_entry(&c.interpolation,int(r.samples),i)
+        sample:=(^Sample)(raw_data(state))
+        command.words=sample_words(c,state)
+        wire.object_read(&s.host,&command,0,&pose,max(u64))
+        sample.pose.parent=pose.parent
+        r.parent_pending ||= wire.object_references_pending(&s.host,&command,0)!=0
+        if r.shown_set && tick==r.shown {pose_parent(s,net_tables(w),r.entity,sample.pose.parent)}
+    }
+}
+
 @(private)
 references_refresh :: proc(s:^Net_Session,w:core.World_Ref) {
     revision:=wire.object_binding_revision(&s.host)
@@ -157,7 +179,9 @@ references_refresh :: proc(s:^Net_Session,w:core.World_Ref) {
     s.client.bindings=revision
     es:=core.world_entities(w)
     for &r in s.client.replicas[:s.client.replica_high] {
-        if r.object==0 || r.references==0 || !core.alive(es,r.entity) {continue}
+        if r.object==0 || !core.alive(es,r.entity) {continue}
+        if r.parent_pending {parents_refresh(s,w,&r)}
+        if r.references==0 {continue}
         if r.mode==.Predicted {
             // Recheck the saved state on reconciliation. Never patch the live prediction.
             if r.slot>=0 {

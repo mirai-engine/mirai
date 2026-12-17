@@ -56,6 +56,14 @@ destruct_net_spawn :: proc(
     }
 }
 
+@(step="fixed",stage="end",before="net_tick_tail")
+destruct_net_publish_ids :: proc(
+    authority:core.Ref(core.Network),commands:core.Commands,objects:^core.Table(multiplayer.Replicate,.Read),
+    configs:^core.Table(destruct.Destructible,.Read),ids:^core.Table(core.Id,.Read),time:core.Time,
+) {
+    destruct_net_spawn(authority,commands,objects,configs,ids,time)
+}
+
 @(private)
 net_world :: proc(n:^Destruct_Net,root:core.Ref(scene.Scene_Root)) {
     if multiplayer.journal_world(&n.journal,DESTRUCT_JOURNAL,root) {

@@ -485,7 +485,7 @@ check_binding :: proc(t:^testing.T,role:Role) {
     command.simulation=.Server
     fragment:=net_test_fragment(&s,type,Net_Test_Value)
     for leaf in s.protocol.types[type].leaves {
-        if int(leaf.fragment)==fragment && leaf.kind==.Object {
+        if (int(leaf.fragment)==fragment || leaf.fragment==0) && leaf.kind==.Object {
             words[leaf.word]=u32(u64(target_object))
             words[leaf.word+1]=u32(u64(target_object)>>32)
         }
@@ -508,6 +508,12 @@ check_binding :: proc(t:^testing.T,role:Role) {
         authoritative_apply(&s,ref,1,false)
     }
     core.settle(&info,&world,nil)
+    parent,attached:=core.get(&world.parents,source)
+    testing.expect(t,attached && parent.entity==target)
+    if role==.Shown {
+        sample,ok:=replica_blend(&s,replica_of(&s,source_object),1.5)
+        testing.expect(t,ok && sample.pose.parent==target)
+    }
     resolved,found:=core.get(&world.values,source)
     testing.expect(t,found && resolved.target==target && resolved.force==3)
     testing.expect(t,s.stats.references_resolved>0)
@@ -519,6 +525,15 @@ check_binding :: proc(t:^testing.T,role:Role) {
         replica_show(&s,ref,net_tables(ref),replica_of(&s,source_object),3)
         next,ok:=core.get(&world.values,source)
         testing.expect(t,ok && next.force==19 && next.target==core.NONE)
+        r:=replica_of(&s,source_object)
+        late:=net_test_pack(&s,&world,r,4,{id=77,rotation=1,scale={1,1,1}},{},19,words)
+        replica_update(&s,ref,nil,&late)
+        core.settle(&info,&world,nil)
+        testing.expect(t,core.entity_of(&world.entities,77)==source)
+        collision:=net_test_pack(&s,&world,r,5,{id=2,rotation=1,scale={1,1,1}},{},19,words)
+        replica_update(&s,ref,nil,&collision)
+        core.settle(&info,&world,nil)
+        testing.expect(t,core.entity_of(&world.entities,2)==target && core.id_of(&world.identities,source)==77)
         return
     }
     authoritative_apply(&s,ref,1,false)

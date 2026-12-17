@@ -1177,7 +1177,7 @@ the_entity_of_a_body_whose_pieces_change_stands_at_their_center_of_mass :: proc(
 }
 
 @(test)
-repeated_slices_of_a_dense_mesh_draw_the_bounded_collision_hulls :: proc(t:^testing.T) {
+repeated_slices_preserve_the_dense_visual_surface_and_volume :: proc(t:^testing.T) {
     f:=new(Destruct_Test)
     defer free(f)
     if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-hulls"),hulls=32)) {return}
@@ -1189,39 +1189,36 @@ repeated_slices_of_a_dense_mesh_draw_the_bounded_collision_hulls :: proc(t:^test
     view:=destruct_test_view(f)
     entry:=entry_find(&f.cache,e)
     if !testing.expect(t,entry!=nil && pieces(view,e,nil)==1) {return}
+    source:=geom.fracture_piece_mesh(&entry.prepared.fracture,0)
+    volume:=geom.mesh_volume(source.positions,source.indices)
     for normal,i in ([3][3]f32{{1,0.1,0.2},{0,1,0.1},{0,0,1}}) {
         slice(&f.requests,e,{},normal)
         destruct_test_step(f)
         infos:[32]Piece_Info
         count:=pieces(view,e,infos[:])
         if !testing.expect(t,count>1 && count<=len(infos)) {return}
-        live:=0
+        live,triangles:=0,0
+        total:f32
         for piece in infos[:count] {
             if piece.body=={} {continue}
             live+=1
             visual,_:=visual_find(&f.cache,entry,piece.id)
             if !testing.expect(t,visual!=nil) {return}
             mesh:=visual_mesh(entry,visual)
-            lo,hi:=geom.mesh_bounds(mesh.positions)
-            found,cap:=false,false
-            for material in mesh.materials {cap||=material==entry.slots-1}
-            for body in entry.bodies {
-                if body.body!=piece.body {continue}
-                found=true
-                bounds,ok:=phys.body_bounds(view.physics,body.entity)
-                testing.expectf(t,ok && linalg.length(bounds.min-lo)+linalg.length(bounds.max-hi)<1e-5,
-                    "piece %v: visual %v to %v, collision %v",piece.id,lo,hi,bounds)
-            }
-            testing.expect(t,found && cap)
-            testing.expect(t,abs(geom.mesh_volume(mesh.positions,mesh.indices)-piece.volume)<1e-5)
+            capped:=false
+            for material in mesh.materials {capped ||= material==entry.slots-1}
+            testing.expect(t,capped && geom.mesh_is_closed(mesh.positions,mesh.indices))
+            total+=geom.mesh_volume(mesh.positions,mesh.indices)
+            triangles+=len(mesh.indices)/3
         }
+        testing.expect(t,abs(total-volume)<1e-5 && triangles>len(source.indices)/3)
         testing.expect_value(t,live,2<<uint(i))
     }
     testing.expect_value(t,f.problems.count,0)
 }
 
 @(test)
-closed_concave_pieces_are_refused_by_authoring_and_procedural_setup :: proc(t:^testing.T) {
+authored_pieces_must_be_convex_and_procedural_setup_splits_reflex_faces :: proc(t:^testing.T) {
     f:=new(Destruct_Test)
     defer free(f)
     if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-concavity"))) {return}
@@ -1253,7 +1250,7 @@ closed_concave_pieces_are_refused_by_authoring_and_procedural_setup :: proc(t:^t
         sites:=[1][3]f32{{}}
         desc.mesh,desc.sites=source,sites[:]
         _,problem:=phys.breakable_create(&f.physics,desc)
-        testing.expect_value(t,problem,phys.Breakable_Error.Invalid_Mesh)
+        testing.expect_value(t,problem,hollow?phys.Breakable_Error.Invalid_Mesh:phys.Breakable_Error.None)
     }
 }
 
@@ -1281,4 +1278,12 @@ replay_without_hull_room_keeps_the_previous_breakable :: proc(t:^testing.T) {
     testing.expect(t,core.problem_find(&b.problems,dst,"destruct.capacity")!=nil)
     testing.expect(t,destruct_test_handle(b,dst)==handle && groups_alive(b,dst)==1)
     testing.expect(t,len(b.events.replayed.items)==1 && b.events.replayed.items[0].failed)
+    b.authority.role=.Client
+    destruct_test_step(b);destruct_test_step(b)
+    handle=destruct_test_handle(b,dst)
+    state_replay(&b.requests,dst,data)
+    destruct_test_step(b)
+    if !testing.expect_value(t,len(b.events.replayed.items),1) {return}
+    replay:=b.events.replayed.items[0]
+    testing.expect(t,!replay.done && !replay.failed && destruct_test_handle(b,dst)==handle)
 }

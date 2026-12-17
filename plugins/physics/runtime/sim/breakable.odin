@@ -601,16 +601,7 @@ break_place :: proc(w:^World,d:^Breakable) -> bool {
     return ok
 }
 
-// Compare with the full hull, before bounding the collision mesh. Allow small
-// differences from cap triangulation and welding, in either winding.
-breakable_piece_convex :: proc(points:[]Vec3,indices:[]u32) -> bool {
-    if len(points)<4 || len(indices)<12 || len(indices)%3!=0 {return false}
-    for point in points {if !finite(point) {return false}}
-    for index in indices {if int(index)>=len(points) {return false}}
-    volume:=abs(geom.mesh_volume(points,indices))
-    hull:=geom.points_hull_volume(points)
-    return hull>0 && abs(hull-volume)<=0.01*hull
-}
+breakable_piece_convex :: geom.fracture_piece_convex
 
 // Fractures a mesh into a breakable: one piece per connected part of each Voronoi cell, each with the convex hull of its part
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if

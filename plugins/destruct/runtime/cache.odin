@@ -1,7 +1,6 @@
 package destruct
 
 import "base:intrinsics"
-import "base:runtime"
 import "core:math/linalg"
 import "mirai:asset"
 import "mirai:core"
@@ -35,8 +34,6 @@ Destruct_Cache :: struct {
     bodies:[dynamic]Body_Draw, // the bodies a mirror makes, before they replace those of the entry
     impacts:[dynamic]physics.Break_Event, // replayed impacts of one tick of a destructible, applied together
     slicer:geom.Slicer,
-    bounded:geom.Mesh_Buffer,
-    halves:[2]geom.Mesh_Buffer,
 }
 
 @(private)
@@ -136,8 +133,6 @@ destruct_cache_free :: proc(cache:^Destruct_Cache) {
     core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
     scratch_free(cache)
     geom.slicer_destroy(&cache.slicer)
-    geom.mesh_buffer_destroy(&cache.bounded)
-    for &half in cache.halves {geom.mesh_buffer_destroy(&half)}
     cache^={}
 }
 
@@ -175,8 +170,6 @@ cache_make :: proc(cache:^Destruct_Cache,room:physics.Breakable_Room) -> bool {
     cache.mark=0
     if !cache.ready {
         geom.slicer_init(&cache.slicer)
-        geom.mesh_buffer_init(&cache.bounded)
-        for &half in cache.halves {geom.mesh_buffer_init(&half)}
         cache.ready=true
     }
     return true
@@ -394,69 +387,21 @@ visual_cut :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:
         }
         halves:=entry.visuals[parent].halves
         source:=visual_mesh(entry,&entry.visuals[parent])
-        if entry.visuals[parent].source>=0 {
-            visual_hull(&cache.bounded,source) or_return
-            source=geom.mesh_buffer_view(&cache.bounded)
-        }
-        _,error:=geom.mesh_slice(&cache.slicer,source,plane,&cache.halves[0],&cache.halves[1],
-                                 {cap_material=entry.slots-1})
+        _,error:=geom.mesh_slice(&cache.slicer,source,plane,
+            &entry.visuals[halves[0]].geometry,&entry.visuals[halves[1]].geometry,
+            {cap_material=entry.slots-1})
         cut:=error==.None
-        for half,side in halves {
+        for half in halves {
             v:=&entry.visuals[half]
             if mesh:=visual_mesh_drop(v);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
-            // Its geometry changes: a cut of it made before no longer holds.
             v.piece,v.source,v.plane=-1,-1,{}
-            if !cut || !visual_hull(&v.geometry,geom.mesh_buffer_view(&cache.halves[side])) {
-                geom.mesh_buffer_clear(&v.geometry)
-                cut=false
-            }
+            cut &&= len(v.geometry.indices)>0
         }
         entry.visuals[parent].plane=cut?plane:{}
     }
     at:=entry.visuals[parent].halves[piece.front?0:1]
     if len(entry.visuals[at].geometry.indices)==0 {return false}
     visual_take(cache,assets,entry,at,piece)
-    return true
-}
-
-// The hull retains source vertices. At a seam use the corner whose triangle
-// faces most like the new face, so caps keep their own material and normals.
-@(private)
-visual_hull :: proc(out:^geom.Mesh_Buffer,mesh:geom.Mesh) -> bool {
-    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    hull:=physics.breakable_piece_hull(mesh.positions) or_return
-    count:=3*(len(hull.face_vertices)-2*len(hull.faces))
-    geom.mesh_buffer_clear(out)
-    if reserve(&out.positions,count)!=nil || reserve(&out.indices,count)!=nil ||
-       reserve(&out.normals,count)!=nil || reserve(&out.materials,count/3)!=nil ||
-       len(mesh.uvs)>0 && reserve(&out.uvs,count)!=nil ||
-       len(mesh.colors)>0 && reserve(&out.colors,count)!=nil {return false}
-    for face,i in hull.faces {
-        loop:=hull.face_vertices[face.first_vertex:][:face.vertex_count]
-        normal:=hull.planes[i].normal
-        for k in 1..<len(loop)-1 {
-            for vertex,corner in ([3]u32{loop[0],loop[k],loop[k+1]}) {
-                point:=hull.vertices[vertex]
-                source,material:=hull.sources[vertex],u32(0)
-                best:=min(f32)
-                for index,at in mesh.indices {
-                    if mesh.positions[index]!=point {continue}
-                    tri:=mesh.indices[at-at%3:][:3]
-                    a,b,c:=mesh.positions[tri[0]],mesh.positions[tri[1]],mesh.positions[tri[2]]
-                    score:=linalg.dot(normal,linalg.normalize0(linalg.cross(b-a,c-a)))
-                    if score<=best {continue}
-                    best,source=score,index
-                    if len(mesh.materials)>0 {material=mesh.materials[at/3]}
-                }
-                if corner==0 {append(&out.materials,material)}
-                append(&out.indices,u32(len(out.positions)))
-                append(&out.positions,point)
-                append(&out.normals,len(mesh.normals)>0?mesh.normals[source]:normal)
-                if len(mesh.uvs)>0 {append(&out.uvs,mesh.uvs[source])}
-                if len(mesh.colors)>0 {append(&out.colors,mesh.colors[source])}
-            }
-        }
-    }
     return true
 }
 

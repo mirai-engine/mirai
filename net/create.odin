@@ -120,43 +120,46 @@ bundle_prepare :: proc(h:^Host,p:^Peer) {
     }
     c:=&p.channels[CHANNEL_CREATES]
     if c.queue.used!=0 {return}
-    for word,i in pr.work {
+    w:serial.Bit_Writer
+    serial.bit_writer_init(&w,r.create_buffer[:c.max_message])
+    serial.bit_write(&w,u64(h.back.tick),32)
+    serial.bit_write(&w,0,8) // count, patched after the last complete member
+    families: for word,i in pr.work {
         for rest:=word;rest!=0;rest&=rest-1 {
             root:=i*64+bitset_first(rest)
             if pr.link[root]!=.Pending_Create || !parent_ready(r,pr,root) || create_inline(r,pr,root) {continue}
-            b.members[0],b.count=u32(root),1
-            for at:=0;at<b.count;at+=1 {
-                for child:=r.child[b.members[at]];child!=0;child=r.next_child[child-1] {
-                    if pr.link[child-1]!=.Pending_Create {continue}
-                    if b.count==CREATE_MEMBERS {peer_drop(h,p,.Capacity,true);return}
-                    b.members[b.count]=child-1
-                    b.count+=1
-                }
-            }
-            w:serial.Bit_Writer
-            serial.bit_writer_init(&w,r.create_buffer[:c.max_message])
-            serial.bit_write(&w,u64(h.back.tick),32)
-            serial.bit_write(&w,u64(b.count),8)
-            for o in b.members[:b.count] {
-                start:=w.bits
+            // Only a written prefix enters Staging. Its children can follow after the commit.
+            b.members[b.count]=u32(root)
+            queued:=b.count+1
+            for b.count<queued {
+                o:=b.members[b.count]
+                mark:=w
                 serial.bit_write(&w,u64(o),r.index_bits)
                 create_write(h,p,&w,int(o),false)
-                if w.overflow {peer_drop(h,p,.Capacity,true);return}
-                object_bits_add(r,int(o),u64(w.bits-start))
+                if w.overflow {w=mark;break families}
+                b.count+=1
+                object_bits_add(r,int(o),u64(w.bits-mark.bits))
                 r.type_stats[r.type[o]].creates+=1
                 pr.link[o],pr.dirty[o],pr.accum[o]=.Staging,0,0
                 pr.flags[o]&=LINK_REPLACE
                 bitset_clear(pr.work,int(o))
                 r.watchers[int(o)*r.peer_words+int(p.index)>>6]|=1<<(p.index&63)
+                if b.count==CREATE_MEMBERS {break families}
+                for child:=r.child[o];child!=0 && queued<CREATE_MEMBERS;child=r.next_child[child-1] {
+                    if pr.link[child-1]!=.Pending_Create {continue}
+                    b.members[queued]=child-1
+                    queued+=1
+                }
             }
-            data:=serial.bit_writer_flush(&w)
-            channel_queue(h,p,CHANNEL_CREATES,data)
-            b.id+=1
-            p.stats.objects_sent+=u64(b.count)
-            p.stats.object_bytes_sent+=u64(len(data))
-            return
         }
     }
+    if b.count==0 {return}
+    data:=serial.bit_writer_flush(&w)
+    data[4]=u8(b.count)
+    channel_queue(h,p,CHANNEL_CREATES,data)
+    b.id+=1
+    p.stats.objects_sent+=u64(b.count)
+    p.stats.object_bytes_sent+=u64(len(data))
 }
 
 // The marker is ordered with ordinary updates and destroys. An ack loss
@@ -216,6 +219,5 @@ bundle_commit_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader,root:int) -> bo
     p.stats.objects_received+=u64(count-1)
     p.stats.object_bytes_received+=u64(b.bytes)
     b.count,b.bytes=count,0
-    events_flush(h,p)
     return true
 }
