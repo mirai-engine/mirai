@@ -584,7 +584,7 @@ water_render :: proc(
     for info,i in found[:count] {
         if info.desc.shape!=.Plane || info.desc.density<=0 || info.desc.waves.model!=.Fourier {continue}
         if state.ocean==nil {state.ocean=ocean_of(state,world)}
-        if state.ocean!=nil && ocean_prepare(state.ocean,app.renderer,info.desc.waves.spectrum) {ocean_at=i}
+        if state.ocean!=nil && ocean_prepare(state.ocean,app.renderer,info.desc.waves.spectrum,&app.jobs) {ocean_at=i}
         break
     }
     // Only the owner of the shared textures is part of the material.
@@ -594,7 +594,8 @@ water_render :: proc(
         state.looks_seen,state.look_count=seen,0
     }
     state.time=waves_time(physics,time,frame,app)
-    lens:=false
+    near:=lens_reach(view)+LENS_WIDTH
+    lens,covered:bit_set[0..<CAPACITY]
     materials:[CAPACITY]u32
     kept:[CAPACITY]phys.Fluid_Info
     pending:[CAPACITY]Body_Medium
@@ -653,7 +654,10 @@ water_render :: proc(
         inverse:=linalg.inverse(to_world)
         body.to_box=mm.mat4_rows(inverse)
         local:=linalg.abs((inverse*[4]f32{view.position.x,view.position.y,view.position.z,1}).xyz)
-        if dry && max(local.x,local.y,local.z)<=0.5 {occupied+={state.count}}
+        if dry && max(local.x,local.y,local.z)<=0.5 {
+            occupied+={state.count}
+            if lens_enclosed(local,box.scale,near) {covered+={state.count}}
+        }
         body.surface={top,desc.shape==.Plane?1:0,dry?1:0,f32(desc.priority)}
         body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
         body.absorption={taken.r,taken.g,taken.b,0}
@@ -668,7 +672,7 @@ water_render :: proc(
             body.ripples={1,state.ripple_cell,0,0}
         }
         pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,!dry && look.caustics>0
-        lens||=!dry && abs(view.position.y-top)<=LENS_WIDTH+reach+lens_reach(view)
+        if !dry && abs(view.position.y-top)<=near+reach {lens+={state.count}}
         materials[state.count]=made.row
         kept[state.count]=info
         state.waves[state.count]=desc.waves
@@ -711,6 +715,7 @@ water_render :: proc(
         for room,j in kept[:state.count] {
             if room.desc.density>0 || room.desc.priority<=info.desc.priority {continue}
             inside||=j in occupied
+            if j in covered {lens-={i}}
             cuts[count]=state.bodies[j].to_box
             count+=1
         }
@@ -740,7 +745,7 @@ water_render :: proc(
     }
     if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_pass(app.renderer,.Lit,under_record,state)}
     // Over the glass: the line of a surface the near plane may cross.
-    if state.pipelines[2]!=0 && lens {render.frame_pass(app.renderer,.Blend,over_record,state)}
+    if state.pipelines[2]!=0 && lens!={} {render.frame_pass(app.renderer,.Blend,over_record,state)}
 }
 
 // The medium a fluid or a dry box of the frame gives the fog, in the order of the fluids, and what
@@ -782,6 +787,14 @@ water_hidden :: proc "contextless" (state:^Water_Gpu,body:int,view:core.View) ->
     if !(b.surface.y>0.5) || !(view.position.y-b.surface.x>LENS_WIDTH+phys.waves_reach(state.waves[body])+lens_reach(view)) {return false}
     for dry in 0..<state.count {if dry_crosses(state,dry,body) {return false}}
     return true
+}
+
+// Absolute eye coordinates in the dry box. A ball covering the near plane and
+// the waterline must clear all six faces, including for a tilted cabin.
+@(private)
+lens_enclosed :: proc "contextless" (local,size:[3]f32,reach:f32) -> bool {
+    margin:=(0.5-local)*linalg.abs(size)
+    return min(margin.x,margin.y,margin.z)>reach
 }
 
 // How far from the eye of a view its near plane reaches within the image: where a surface can cross the lens.

@@ -5,9 +5,6 @@
 // show fade out; that of a lake ends at its loop. Dry volumes clip the surface
 // per fragment in glass_layer.frag.slang rather than deforming the grid.
 #include "common.slang"
-// The maps of the cascades of a spectral ocean (water_ocean_resolve.comp); bound only for one.
-[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint2> water_ocean_maps : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-#define WATER_OCEAN_BUFFER
 #include "water_waves.slang"
 // The heights of the ripples of the plane (physics.fluid_ripples), row by row from the lowest cell of their
 // grid (Water_Body.ripples); one value for a plane without them.

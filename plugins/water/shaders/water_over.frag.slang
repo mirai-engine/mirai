@@ -28,12 +28,15 @@ Stage_Output main(float4 pixel_position : SV_Position) {
         float top = plane ? water_surface_at(b, lens.xz) : b.surface.x;
         float3 on_lens = float3(lens.x, top, lens.z);
         bool over_column = plane || all(abs(transform_point(b.to_box, on_lens)) <= 0.5);
-        // The surface across the near plane: a dark line, thinner away from where it is.
-        float line = abs(lens.y - top);
-        if (over_column && line < water.lens) {
-            float a = 0.7 * (1.0 - line / water.lens);
-            if (a > color.a) color = float4(LENS_COLOR, a);
-        }
+        // A fixed centimetre can cover most of the image at a short near
+        // clip. Limit the contact line to a few pixels in projection.
+        float line = lens.y - top;
+        float width = min(water.lens, 1.5 * fwidth(line));
+        if (!over_column || abs(line) >= width) continue;
+        Water_Dry_Boxes boxes;
+        if (dry_takes(dry_priority(boxes, on_lens), b.surface.w)) continue;
+        float a = 0.7 * (1.0 - abs(line) / width);
+        if (a > color.a) color = float4(render_units(LENS_COLOR), a);
     }
     if (!(color.a > 0.0)) discard;
     output.out_color = float4(color.rgb, color.a);

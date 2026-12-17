@@ -3,8 +3,6 @@
 // body, a plane of Gerstner waves or a spectral ocean whose maps are bound as the sheet binds them, at each
 // point, for the test to compare with the physics.
 #include "common.slang"
-[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint2> water_ocean_maps : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-#define WATER_OCEAN_BUFFER
 #include "water_waves.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1

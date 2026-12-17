@@ -2,6 +2,7 @@ package water
 
 import "core:math"
 import "mirai:core"
+import "mirai:std/jobs"
 import render "mirai:engine/render"
 import phys "plugins:physics/runtime"
 
@@ -12,8 +13,7 @@ import phys "plugins:physics/runtime"
 // them to the time of the frame (water_ocean_spectrum.comp), transforms them
 // (water_ocean_fft.comp) and resolves the maps of each cascade
 // (water_ocean_resolve.comp), which it copies into dynamic textures. The
-// sheet of the plane reads the maps from their buffer, the surface program
-// Water_Ocean and the stages of the light from the textures.
+// sheet, foam, surface material and lighting all sample those textures.
 //
 // Foam gathers where the surface folds: where the Jacobian of the whole map
 // x -> x + lambda D, every cascade summed (Tessendorf eq. 45), is under the
@@ -66,6 +66,7 @@ Gpu_Ocean_Foam :: struct {
     decay:f32,
     fresh:u32, // 1: every texel starts without foam
     _:[2]u32,
+    maps_a,maps_b:[4]u32,
 }
 
 // How foam gathers on the ocean: the values of its Water.
@@ -164,7 +165,7 @@ ocean_textures_free :: proc(t:^Ocean_Textures) {
 // The modes of the ocean for a spectrum, made again when it changes, and the textures of its maps and of its
 // foam, made the first time. False when there is no memory for them.
 @(private)
-ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spectrum) -> bool {
+ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spectrum,workers:^jobs.Job_System) -> bool {
     if o.modes==nil {
         made,failed:=make([]Gpu_Ocean_Mode,phys.SPECTRUM_CASCADES*OCEAN_GRID)
         if failed!=nil {return false}
@@ -176,24 +177,38 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
         sums,made_sums:=phys.spectrum_sums_make(&s,context.allocator)
         if !made_sums {return false}
         defer phys.spectrum_sums_free(&sums,context.allocator)
-        o.slopes={}
-        for c in 0..<phys.SPECTRUM_CASCADES {
-            for j in 0..<phys.SPECTRUM_SIZE {
-                for i in 0..<phys.SPECTRUM_SIZE {
-                    n,m:=phys.spectrum_index(i,phys.SPECTRUM_SIZE),phys.spectrum_index(j,phys.SPECTRUM_SIZE)
-                    // The mode n = -SPECTRUM_SIZE/2 has no partner on the grid and stays zero.
-                    if n== -phys.SPECTRUM_SIZE/2 || m== -phys.SPECTRUM_SIZE/2 {
-                        o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={}
-                        continue
+        // Cascades have disjoint rings in the sums and disjoint slices of the grid.
+        Grid :: struct {o:^Water_Ocean,s:^phys.Fluid_Spectrum,sums:^phys.Spectrum_Sums}
+        init :: proc(g:^Grid,first,last,worker:int) {
+            N::phys.SPECTRUM_SIZE
+            for c in first..<last {
+                modes:=g.o.modes[c*OCEAN_GRID:][:OCEAN_GRID]
+                slope:f32
+                for j in 0..<N {
+                    for i in 0..<N {
+                        n,m:=phys.spectrum_index(i,N),phys.spectrum_index(j,N)
+                        at:=j*N+i
+                        if n== -N/2 || m== -N/2 {modes[at]={};continue}
+                        // Each mode holds h0(k) and conj(h0(-k)). Its opposite is already solved.
+                        opposite:=((N-j)%N)*N+(N-i)%N
+                        if at>opposite {
+                            a:=modes[opposite]
+                            modes[at]={h={a.h.z,-a.h.w,a.h.x,-a.h.y},k={-a.k.x,-a.k.y,a.k.z,0}}
+                        } else {
+                            v:=phys.spectrum_mode(g.s,c,n,m,g.sums)
+                            modes[at]={h={v.h0.x,v.h0.y,v.h0_minus.x,v.h0_minus.y},k={v.k.x,v.k.y,v.q,0}}
+                        }
+                        h,k:=modes[at].h,modes[at].k
+                        slope+=(h.x*h.x+h.y*h.y+h.z*h.z+h.w*h.w)*(k.x*k.x+k.y*k.y)
                     }
-                    mode:=phys.spectrum_mode(&s,c,n,m,&sums)
-                    o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={h={mode.h0.x,mode.h0.y,mode.h0_minus.x,mode.h0_minus.y},k={mode.k.x,mode.k.y,mode.q,0}}
-                    k2:=mode.k.x*mode.k.x+mode.k.y*mode.k.y
-                    energy:=mode.h0.x*mode.h0.x+mode.h0.y*mode.h0.y+mode.h0_minus.x*mode.h0_minus.x+mode.h0_minus.y*mode.h0_minus.y
-                    o.slopes[c]+=energy*k2
                 }
+                g.o.slopes[c]=slope
             }
         }
+        grid:=Grid{o,&s,&sums}
+        if jobs.worker_count(workers)>1 {
+            jobs.parallel_for(workers,jobs.OWNER,phys.SPECTRUM_CASCADES,1,init,&grid)
+        } else {init(&grid,0,phys.SPECTRUM_CASCADES,jobs.OWNER)}
         // The modes the physics keeps, to find the surface over the eye at the time of the frame
         // (phys.spectrum_surface_at); without memory for them the eye takes the still surface.
         if !phys.spectrum_modes_kept(&s,&o.kept) || resize(&o.now,len(o.kept))!=nil {clear(&o.kept)}
@@ -324,6 +339,8 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     for c in 0..<phys.SPECTRUM_CASCADES {
         x,z:=f64(low.x)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c]),f64(low.y)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c])
         grid.phase_x[c],grid.phase_z[c]=f32(x-math.floor(x)),f32(z-math.floor(z))
+        grid.maps_a[c]=render.texture_index(t.maps[c*OCEAN_MAPS])
+        grid.maps_b[c]=render.texture_index(t.maps[c*OCEAN_MAPS+1])
     }
     render.pass_timestamp(pass,"water ocean foam")
     render.pass_pipeline(pass,t.pipelines[3])

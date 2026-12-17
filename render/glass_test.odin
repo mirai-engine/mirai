@@ -20,7 +20,7 @@ glass_settings :: proc() -> Settings {
 	return s
 }
 
-// A unit square facing +Y, its tangent along +X; both sides are drawn.
+// A unit square facing +Y, its tangent along +X.
 @(private = "file")
 sheet_mesh :: proc(r: ^Renderer) -> Mesh_Handle {
 	corners := [4]Vec3{{-0.5, 0, -0.5}, {0.5, 0, -0.5}, {0.5, 0, 0.5}, {-0.5, 0, 0.5}}
@@ -1437,5 +1437,42 @@ lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.
 	spot_x := shown(t, &f, camera, face_x, 3)
 	spot_z := read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
 	testing.expectf(t, spot_x.r > 0.2 && spot_x.r > spot_z.r * 4, "edged spotlight in dense cell still lights +X face (%v) over +Z (%v)", spot_x, spot_z)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A single-sided canopy is visible from outside. Its back must not veil the
+// pilot's view, even when the instance is mirrored.
+@(test)
+blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	front := Camera{position = {0, 4, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	back := front
+	back.position, back.forward = -front.position, -front.forward
+	pane := Instance_Desc{object_id = 1, mesh = sheet_mesh(r), material = 1, tint = {1, 1, 1}, emission = {1, 0, 0}}
+	m := DEFAULT_MATERIAL
+	m.alpha_mode, m.opacity = .Blend, 0.5
+	add := m
+	add.alpha_mode = .Additive
+	for material in ([]Material_Desc{m, add, glass_material({1, 1, 1}, 0.5)}) {
+		for both in ([2]bool{false, true}) {
+			desc := material
+			desc.two_sided = both
+			materials_set(r, {desc})
+			for width in ([2]f32{8, -8}) {
+				pane.transform = placed({}, {width, 1, 8})
+				testing.expect(t, scene_given(r, {pane}, nil, {}, {}), r.error)
+				a := shown(t, &f, front, {}).r
+				b := shown(t, &f, back, {}).r
+				// Transmission without thickness is always a two-sided sheet.
+				visible := both || desc.transmission > 0
+				testing.expectf(t, a > 0.01 && (visible ? abs(a - b) < a * 0.05 : b < 0.001),
+				                "%v transmission=%v two-sided=%v width=%v front=%v back=%v",
+				                desc.alpha_mode, desc.transmission, both, width, a, b)
+			}
+		}
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

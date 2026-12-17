@@ -1864,16 +1864,39 @@ Probe_Directions probe_directions(float3 direction) {
 }
 bool probe_wants(Probe_Directions directions, int d) { return (directions.wants & (1u << uint(d))) != 0u; }
 
+// The finest grid surrounding the surface, before moving the lookup off it.
+uint probe_surrounding(uint first, float3 position) {
+    uint end = first + probe_cascades();
+    for (uint c = first; c < end; c++) {
+        float3 rel = (position - frame.volume_cascades[c].xyz) / probe_spacing(c);
+        float3 inside = min(rel, float3(frame.volume_counts.xyz) - 1.0 - rel);
+        if (min(inside.x, min(inside.y, inside.z)) >= 0.5) return c;
+    }
+    return end;
+}
+
+// Both cascades sample the same point. A bias that doubles at each transition
+// can pull a wall's lookup into a patch of daylight as the eye moves away.
+// Keep the offset toward the viewer within the ray that found the surface.
+float3 probe_lookup_point(float3 position, float3 normal, float3 view_dir, float viewer_distance) {
+    float spacing = probe_spacing(0u);
+    return position + normal * (0.12 * spacing) + view_dir * (0.48 * min(viewer_distance, spacing));
+}
+
+int3 probe_lookup_base(uint cascade, float3 point, out float3 alpha) {
+    float3 rel = (point - frame.volume_cascades[cascade].xyz) / probe_spacing(cascade);
+    int3 base = clamp(int3(floor(rel)), int3(0), int3(frame.volume_counts.xyz) - 2);
+    alpha = saturate(rel - float3(base));
+    return base;
+}
+
 // What the probes of a cascade around a point give around each direction it
 // wants (w: the share of it that comes from the sky, blended as it is),
 // where they see it, and its weight: zero where none of them holds
 // light. The weights are those of DDGI (wrapped cosine, Chebyshev visibility,
 // small weights crushed); the irradiance blends as its square root, so that a
-// bright probe does not stain dark neighbors, and the point moves off its
-// surface and towards the eye by a share of the spacing that shrinks as the
-// eye, or the origin of the ray that found the point, comes closer than a
-// cell (`viewer_distance`): moved farther, it would pass the surface the ray
-// left. Where the probes that see the point in the open (its distance within
+// bright probe does not stain dark neighbors.
+// Where the probes that see the point in the open (its distance within
 // their mean, up to PROBE_SEEN_MARGIN spacings) hold enough of the weight of
 // the grid, the others count only as much as they see it: at the edge of a
 // wall thinner than the spacing, a probe moved to its other side looks past
@@ -1892,17 +1915,14 @@ float4 probe_weighted_root(float4 sum, float4 seen_sum, float weight, float seen
     return (sum * (1.0 - open) + seen_sum * open) / total;
 }
 
-float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
+float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 biased, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
     pending = 0.0;
     float available = 0.0;
     float spacing = probe_spacing(cascade);
     float limit = probe_distance_limit(cascade);
-    float toward_eye = lerp(0.0, 0.8, saturate(viewer_distance / spacing));
-    float3 biased = position + (normal * 0.2 + view_dir * toward_eye) * (0.6 * spacing);
     int3 counts = int3(frame.volume_counts.xyz);
-    float3 rel = (biased - frame.volume_cascades[cascade].xyz) / spacing;
-    int3 base = clamp(int3(floor(rel)), int3(0), max(counts - 2, int3(0)));
-    float3 alpha = clamp(rel - float3(base), 0.0, 1.0);
+    float3 alpha;
+    int3 base = probe_lookup_base(cascade, biased, alpha);
     int3 first = probe_corner_cell(cascade) + base;
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
     int3 first_slot = probe_wrapped(cascade, base, counts);
@@ -2020,22 +2040,12 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     float3 counts = float3(frame.volume_counts.xyz);
     uint first = probe_first(position);
     uint cascades = first + probe_cascades();
-    uint cascade = cascades;
-    float edge = 0.0;
-    for (uint c = first; c < cascades; c++) {
-        float spacing = probe_spacing(c);
-        float3 rel = (position - frame.volume_cascades[c].xyz) / spacing;
-        float3 inside = min(rel, counts - 1.0 - rel);
-        if (min(inside.x, min(inside.y, inside.z)) < 0.5) continue;
-        // The blend into the next cascade goes by the centre of the cascades, which
-        // moves on smoothly: by the cascade, which steps a cell at a time, it jumped
-        // at every step. Not by the eye, which the cascades may not centre on.
-        float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / spacing;
-        edge = min(from_center.x, min(from_center.y, from_center.z));
-        cascade = c;
-        break;
-    }
+    uint cascade = probe_surrounding(first, position);
     if (cascade == cascades) return -1.0;
+    float3 biased = probe_lookup_point(position, normal, view_dir, viewer_distance);
+    // The centre moves smoothly with the focus while the grid steps a cell at a time.
+    float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / probe_spacing(cascade);
+    float edge = min(from_center.x, min(from_center.y, from_center.z));
     bool next = cascade + 1u < cascades;
     // Whole by an edge of 1.5 cells: the cascade still holds the point there, as it is up to a
     // cell off the centre. Over as wide a band as leaves the 3 cells below and above the centre
@@ -2048,7 +2058,7 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     for (uint k = 0u; k < 2u; k++) {
         float4 read[PROBE_READS];
         float waiting;
-        float a = probe_cascade_read(cascade + k, position, normal, view_dir, viewer_distance, directions, surface, read, waiting);
+        float a = probe_cascade_read(cascade + k, position, normal, biased, directions, surface, read, waiting);
         if (k == 0u || held == 0.0) {
             held = a;
             pending = waiting;

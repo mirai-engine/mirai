@@ -753,6 +753,14 @@ float3 group_radiance(Light_Node node, Shading s, out float doubt) {
     float3 direction;
     float distance;
     float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
+    // A group can deliver the right irradiance but scatter it at the wrong
+    // angle. Bound the relative slope of the Henyey-Greenstein phase by
+    // 3 |g| / (1 - g²) per radian, over the angular spread of the group.
+    if (s.medium) {
+        float g = abs(s.anisotropy);
+        float angular = node.spread / max(distance, 1e-6);
+        doubt += luminance(irradiance) * angular * (3.0 * g / max(1.0 - g*g, 1e-4));
+    }
     return group_radiance_of(node, s, irradiance, direction, distance);
 }
 // The same from what group_contribution gave the point.

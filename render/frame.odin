@@ -128,6 +128,7 @@ texture_or_dummy :: proc(r: ^Renderer, t: rhi.Texture) -> rhi.Texture {return t 
 bind_scene_geometry :: proc(p: ^Pass) {
 	r, cmd := p.r, p.cmd
 	s := &r.scene
+	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, or_dummy(r, s.mesh_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, or_dummy(r, s.vertex_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, or_dummy(r, s.index_buffer))
@@ -141,7 +142,6 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)
 	rhi.cmd_bind_sampler(cmd, SLOT_LINEAR_SAMPLER, r.linear_sampler)
 	rhi.cmd_bind_sampler(cmd, SLOT_POINT_SAMPLER, r.point_sampler)
-	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, or_dummy(r, s.instance_buffer))
 	bind_scene_geometry(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, or_dummy(r, s.material_buffer))
@@ -657,7 +657,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     residency_refresh(r)
     base.profile_end(zone)
     zone=render_zone_begin(r,"programs")
-    pipelines_install(r)
+    pipelines_install(r,drawing=true)
     if r.scene.programs_arrived {programs_ask(r)}
     if r.scene.glass_arrived {
         r.scene.glass_arrived=false

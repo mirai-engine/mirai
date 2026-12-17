@@ -1603,14 +1603,18 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	view, proj, _ := camera_matrices(camera, 96.0 / 64.0)
 	frustum := mm.frustum_from_matrix(proj * view)
 	frame0 := u32(r.light_frame - 1)
-	visible := 0
+	visible, marked, traced := 0, 0, 0
 	for p, i in probes_read(t, r) {
+		if p.frames.y == frame0 {marked += 1}
 		if p.cell.xyz != probe_slot_cell_of(g, u32(i)) {continue}
+		if p.frames.x != 0 {traced += 1}
 		step := g.corners[u32(i) / (g.total / g.cascades)].w
 		center := origin_cell(p.cell.xyz, f64(step), {})
 		extent := Vec3{step, step, step}
 		if p.frames.y == frame0 || mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible += 1}
 	}
+	testing.expectf(t, marked > 0 && marked < int(g.total), "first frame marked %d of %d probes", marked, g.total)
+	testing.expect(t, traced > 0, "first traces must be distinct from untraced probes")
 	testing.expect_value(t, visible, int(g.budget))
 	for _ in 1 ..< 800 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expect(t, r.gi_warm_spread == 0, "the world is gathered")
@@ -1677,6 +1681,97 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 		if jumped[slot].frames.y == jump_frame || mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible_after_jump += 1}
 	}
 	testing.expectf(t, taken_count == int(g.budget) && visible_after_jump == taken_count, "post-warmup jump still prioritizes visible probes: %d of %d visible", visible_after_jump, taken_count)
+	expect_clean(t, f.device)
+}
+
+// A wall facing the sky, then a dark wall arrives behind the camera.
+// The first light must not persist until every distant cell has been filled.
+@(test)
+render_visible_probes_follow_arriving_geometry_during_warmup :: proc(t: ^testing.T) {
+	BUDGET :: 64
+	settings := test_settings()
+	settings.taa, settings.contact_occlusion = false, false
+	settings.probe_grid, settings.probe_spacing, settings.probe_budget = 16, 1, BUDGET
+	f: Cube_Fixture
+	if !cube_fixture_init(t, &f, 32, 32, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	walls := [2]Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, 2.5}, {80, 80, 0.2}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -0.7}, {80, 80, 0.2}), tint = {0.001, 0.001, 0.001}},
+	}
+	if !testing.expect(t, scene_given(r, walls[:1], nil, {}, {sky = {1, 1, 1}}), r.error) {return}
+	camera := Camera{position = {0.2, 0.2, 0}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 2, near = 0.05, far = 20, exposure = UNIT_EXPOSURE}
+	frame := Frame_Desc{camera = camera, inspection = {mode = .Probes}}
+	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
+	pixels: [32][32][4]f16
+	if !testing.expect(t, golden_read_texture(r.device, r.main.targets.display, slice.to_bytes(pixels[:]))) {return}
+	open := f32(pixels[16][16].b)
+	before := probes_read(t, r)
+	if !testing.expect(t, scene_update(r, 1, walls[1:], true), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, frame), r.error) {return}
+	rhi.device_wait_idle(r.device)
+	chosen: [1 + BUDGET]u32
+	if !testing.expect(t, rhi.buffer_read_slice(r.device, r.ddgi.chosen, 0, chosen[:])) {return}
+	if !testing.expect_value(t, chosen[0], u32(BUDGET)) {return}
+	fresh := 0
+	for slot in chosen[1:] {if before[slot].frames.x == 0 {fresh += 1}}
+	testing.expectf(t, fresh >= BUDGET / 2, "only %d of %d probes filled new cells", fresh, BUDGET)
+	for _ in 0 ..< 5 {if !testing.expect(t, renderer_frame(r, frame), r.error) {return}}
+	if !testing.expect(t, golden_read_texture(r.device, r.main.targets.display, slice.to_bytes(pixels[:]))) {return}
+	closed := f32(pixels[16][16].b)
+	testing.expectf(t, open > 0 && closed < open * 0.5, "blue light before %v, six frames after closure %v", open, closed)
+	expect_clean(t, f.device)
+}
+
+// A wall at z = 2.4 m fills a narrow view. Its lookup stays at z = 1.8 m
+// through the transition from 1 m to 2 m cells, moving closer to the wall
+// only when the eye itself comes within a metre.
+@(test)
+render_probes_mark_and_sample_the_same_point_across_cascades :: proc(t: ^testing.T) {
+	settings := test_settings()
+	settings.taa, settings.contact_occlusion = false, false
+	settings.probe_grid, settings.probe_spacing, settings.probe_rays = 16, 1, 32
+	f: Cube_Fixture
+	if !cube_fixture_init(t, &f, 32, 32, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	wall := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, 2.5}, {4, 4, 0.2}), tint = {1, 1, 1}}
+	if !testing.expect(t, scene_given(r, {wall}, nil, {}, {}), r.error) {return}
+	camera := Camera{position = {0.2, 0.2, 0}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 2, near = 0.05, far = 20, exposure = UNIT_EXPOSURE}
+	g := &r.ddgi
+	for z in ([3]f32{2.2, -3, -3.8}) {
+		camera.position.z = z
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		base := [2]i32{2, 1} if z > 0 else [2]i32{1, 0}
+		marked: [2][2]int
+		for p, i in probes_read(t, r) {
+			if p.frames.y != u32(r.light_frame - 1) {continue}
+			level := u32(i) / (g.total / g.cascades)
+			dz := probe_slot_cell_of(g, u32(i)).z - base[level]
+			if dz == 0 || dz == 1 {marked[level][dz] += 1}
+		}
+		testing.expectf(t, marked == [2][2]int{{4, 4}, {4, 4}}, "eye z %v marked %v", z, marked)
+	}
+	// Color the probes, independent of the tracer. Only the row at z = 0 m is
+	// blue. At the coarse end of the blend it has a tenth of the linear weight.
+	// Doubling the bias would give it four times that and turn the wall blue.
+	desc := rhi.texture_desc(r.device, g.irradiance)
+	atlas := make([][4]f16, desc.width * desc.height, context.temp_allocator)
+	for i in 0 ..< g.total {
+		color := [4]f16{1, 0, 0, 0}
+		if probe_slot_cell_of(g, i).z == 0 {color = {0, 0, 1, 0}}
+		start := ((i / g.per_row) * desc.width + i % g.per_row) * IRRADIANCE_TILE
+		for y in u32(0) ..< IRRADIANCE_TILE {
+			for x in u32(0) ..< IRRADIANCE_TILE {atlas[start + y * desc.width + x] = color}
+		}
+	}
+	if !testing.expect(t, rhi.texture_upload(r.device, g.irradiance, slice.to_bytes(atlas), desc.width * 8)) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera, offscreen = true, inspection = {mode = .Probes}}), r.error) {return}
+	pixels: [32][32][4]f16
+	if !testing.expect(t, golden_read_texture(r.device, r.main.targets.display, slice.to_bytes(pixels[:]))) {return}
+	p := pixels[16][16]
+	testing.expectf(t, p.r > 0 && f32(p.b) < f32(p.r) * 0.08, "coarse wall lookup gave %v", p)
 	expect_clean(t, f.device)
 }
 

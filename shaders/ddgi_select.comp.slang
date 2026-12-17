@@ -1,8 +1,8 @@
 #include "native.slang"
 // Chooses the probes traced this frame, at most params.budget of them, the
 // most urgent first. A probe whose slot holds no light of the cell it stands
-// for and that a pixel reads this frame comes first (in a whole update,
-// followed by the others around the view, then the rest of the new ones),
+// for and that a pixel reads this frame comes first. A whole update shares
+// the rest between visible corrections and filling the other new cells,
 // then probes kept awake by a nearby change or their own moving light. Of what
 // is left of the budget, the new probes no pixel reads take PROBE_WAITING_SHARE
 // at most while the volume moves (once it stops they come first, as those
@@ -35,10 +35,13 @@
 
 // The priority of a probe is one of PROBE_BUCKETS buckets. A probe a change
 // keeps awake falls in one of PROBE_NEAR_LEVELS levels of how near it is to the
-// change (ddgi_touch.comp), two buckets each. New probes use buckets 0..2
-// (marked, visible unread, off-view) while warming up or standing still; while
-// moving, unread new probes wait in PROBE_NEW_UNREAD behind awake probes.
+// change (ddgi_touch.comp), two buckets each. While warming up, the same
+// buckets hold new marked probes (0), visible corrections by age (1..4),
+// new cells in view then outside (5..6), and unseen awake probes (7..10).
+// After warm-up new probes use 0..2 while still; while moving unread new
+// probes wait in PROBE_NEW_UNREAD behind awake ones.
 #define PROBE_NEAR_LEVELS 4u
+#define PROBE_WARM_NEW (1u + PROBE_NEAR_LEVELS)
 #define PROBE_AWAKE_FIRST 3u
 #define PROBE_NEW_UNREAD (PROBE_AWAKE_FIRST + 2u * PROBE_NEAR_LEVELS)
 #define PROBE_WAITING_FIRST (PROBE_NEW_UNREAD + 1u - params.whole)
@@ -78,16 +81,18 @@ struct Params_Block {
 // Groups of the trace (x, y, z), of the passes per probe and of the passes per 32 probes.
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint> dispatch : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 
+bool probe_in_use(uint last) {
+    return last != 0u && params.frame_number - last < PROBE_IN_USE;
+}
+
 uint probe_bucket(uint index) {
     uint cascade;
     int3 cell = probe_slot_cell(index, cascade);
     Probe probe = probes[index];
-    bool in_use = params.frame_number - probe.frames.y < PROBE_IN_USE;
+    bool in_use = probe_in_use(probe.frames.y);
     // What the slot was last read for is of the cell it held before.
     bool new_cell = !all(probe.cell.xyz == cell);
-    // While the volume stands still, and in the updates that gather a world
-    // shown anew, the new ones all come first: those beside them that hold
-    // light, woken as each comes, are traced once after they all came.
+    // Once the volume settles, fill new cells before updating their neighbors.
     if (new_cell || probe.frames.x == 0u) {
         // Forward blends have no depth in ddgi_mark. Fill the probes whose
         // interpolation cells reach the view before the rest of the volume.
@@ -95,19 +100,30 @@ uint probe_bucket(uint index) {
             if (probe.frames.y == params.frame_number) return 0u;
             float3 position = probe_cell_position(cascade, cell);
             float reach = probe_spacing(cascade);
-            return frustum_visible(position - reach, position + reach) ? 1u : 2u;
+            uint first = params.whole != 0u ? PROBE_WARM_NEW : 1u;
+            return frustum_visible(position - reach, position + reach) ? first : first + 1u;
         }
         bool read = new_cell ? probe.frames.y == params.frame_number : in_use;
         return read ? 0u : PROBE_NEW_UNREAD;
     }
-    if (probe.frames.z > probe.frames.x) {
+    bool stale = probe.hits.x < params.seen_everywhere || probe.hits.y < params.lit_everywhere;
+    bool awake = probe.frames.z > probe.frames.x;
+    if (params.whole != 0u && in_use && (awake || stale)) {
+        // Geometry may have arrived after the first trace. A continuously
+        // changing cell gives other visible corrections a turn as they age.
+        uint age = firstbithigh(max(params.frame_number - probe.frames.x, 1u));
+        return PROBE_NEAR_LEVELS - min(age, PROBE_NEAR_LEVELS - 1u);
+    }
+    if (awake) {
         // Awake only because its own light moves: the last of the awake ones.
         uint level = probe.frames.z > params.frame_number ? min(uint(probe.offset.w * float(PROBE_NEAR_LEVELS)), PROBE_NEAR_LEVELS - 1u) : 0u;
-        return PROBE_AWAKE_FIRST + 2u * (PROBE_NEAR_LEVELS - 1u - level) + (in_use ? 0u : 1u);
+        uint rank = PROBE_NEAR_LEVELS - 1u - level;
+        if (params.whole != 0u) return PROBE_WARM_NEW + 2u + rank;
+        return PROBE_AWAKE_FIRST + 2u * rank + (in_use ? 0u : 1u);
     }
     uint waits = uint(probe.cell.w & PROBE_WAITS) / uint(PROBE_WAIT);
     bool passing = (probe.cell.w & PROBE_PASSING) != 0 && params.frame_number - probe.frames.x >= (1u << waits);
-    bool due = passing || probe.hits.x < params.seen_everywhere || probe.hits.y < params.lit_everywhere;
+    bool due = passing || stale;
     if (!due && params.whole == 0u) return NO_BUCKET;
     float waiting = float(params.frame_number - probe.frames.x) * (in_use ? 4.0 : 1.0) / float(probe_level(cascade) + 1u);
     return PROBE_BUCKETS - 1u - min(uint(log2(max(waiting, 1.0))), PROBE_BUCKETS - 1u - PROBE_WAITING_FIRST);
@@ -137,8 +153,16 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint share = params.whole != 0u ? params.budget : max(params.budget / PROBE_WAITING_SHARE, 1u);
         uint left = params.budget;
         uint waiting = share;
+        uint reserve = 0u;
         for (uint b = 0u; b < PROBE_BUCKETS; b++) {
             uint most = b < PROBE_NEW_UNREAD ? left : min(left, b == PROBE_NEW_UNREAD ? share : waiting);
+            // After the new cells pixels read, keep half for the rest of the
+            // new cells, alternating the odd probe even with a budget of one.
+            if (b == 1u && params.whole != 0u) {
+                uint fresh = histogram[PROBE_WARM_NEW] + histogram[PROBE_WARM_NEW + 1u];
+                reserve = min(fresh, (left + (params.frame_number & 1u)) / 2u);
+            }
+            if (b < PROBE_WARM_NEW) most -= reserve;
             uint take = min(histogram[b], most);
             histogram[PROBE_BUCKETS + b] = take;
             left -= take;
@@ -177,7 +201,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
             held = slots[k];
             probes[index].cell.w &= ~PROBE_KEPT;
         }
-        bool used = params.frame_number - probes[index].frames.y < PROBE_IN_USE;
+        bool used = probe_in_use(probes[index].frames.y);
         // One that waits by turns keeps it until a while after its next.
         uint waits = (probes[index].cell.w & PROBE_PASSING) != 0 ? uint(probes[index].cell.w & PROBE_WAITS) / uint(PROBE_WAIT) : 0u;
         uint keep = max(used ? PROBE_SLOT_KEEP_USED : PROBE_SLOT_KEEP, 2u << waits);

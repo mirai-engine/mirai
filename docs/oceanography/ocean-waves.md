@@ -304,9 +304,12 @@ moments and map C stores $s_x^2,s_z^2,s_x s_z$. They use identical mip levels an
 gradients. As in LEAN mapping, the covariance of the slopes inside the footprint is
 
 $$
-C=\sum_c\left(E_c[ss^T]-E_c[s]E_c[s]^T\right).
+C=\sum_c w_c\left(E_c[ss^T]-E_c[s]E_c[s]^T\right).
 $$
 
+For each cascade, $w_c$ is a smoothstep from 0.5 to 2 texels along the longer pixel axis.
+Below one texel, bilinear interpolation of squared slopes measures the spacing between
+samples. Its variance drops to zero on the grid and imprints a checker on the sun's glint.
 The mean slopes tilt the normal. Clamp negative diagonal entries from half-float rounding to
 zero and $|C_{xz}|$ to $\sqrt{C_{xx} C_{zz}}$. The major eigenvector orients the GGX lobe.
 Its mean squared width is $\alpha^2+\mathrm{tr}(C)$, with $\alpha$ the material roughness

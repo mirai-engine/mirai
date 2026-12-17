@@ -12,6 +12,20 @@ import fog "plugins:fog/runtime"
 import phys "plugins:physics/runtime"
 
 @(test)
+a_dry_cabin_only_covers_the_lens_clear_of_every_wall :: proc(t:^testing.T) {
+    // The world-to-box transform has already taken the room's rotation out.
+    for c in ([]struct{local,size:[3]f32,covered:bool}{
+        {{0.375,0.375,0.375},{8,-4,16},true},
+        {{0.375,0,0},{2,4,16},false}, // just touches
+        {{0,0.4375,0},{8,-2,16},false},
+        {{0,0,0.49},{8,4,16},false},
+        {{0,0,0},{8,0.3,16},false},
+    }) {
+        testing.expect_value(t,lens_enclosed(c.local,c.size,0.25),c.covered)
+    }
+}
+
+@(test)
 the_surface_grid_faces_up_and_shares_every_edge_between_its_levels :: proc(t:^testing.T) {
     buffer:geom.Mesh_Buffer
     defer geom.mesh_buffer_destroy(&buffer)

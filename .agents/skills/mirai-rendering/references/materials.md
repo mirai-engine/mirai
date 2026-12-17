@@ -280,6 +280,8 @@ LODs arrive prebuilt from import
 
 - **Shading:** Draws as blend even when `opaque` (`mask`/`additive` ignore transmission); uses
   `shading_layers` and `shading_through`; reflections read probe gloss (sky without GI).
+- Blend and additive materials without transmission respect `two_sided` just like opaque
+  surfaces, including after mirroring an instance.
 - **Sheet vs solid:** `thickness == 0` is a two-sided non-refracting sheet; `thickness > 0`
   refracts without ray tracing (closed mesh = slab; open mesh = `sheet_through` relief refraction)
   with Beer-Lambert `attenuation_color`/`attenuation_distance` and `scatter_color`. Screen

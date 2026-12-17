@@ -71,48 +71,17 @@ Water_Point water_wave_point(Water_Body b, float2 p) {
     return water_wave_point(b, p, weights);
 }
 
-// The maps of a cascade of an ocean at uv, in repeats of its patch: from the world buffer the resolve writes
-// where a stage binds it (WATER_OCEAN_BUFFER, as water_ocean_maps), else from the textures the renderer copies
-// it into (WATER_OCEAN_TEXTURES); elsewhere none.
-#if defined(WATER_OCEAN_BUFFER)
 #include "water_ocean.slang"
-// A level of a map at uv, bilinear and repeating. Value i of the inverse transform is the field at uv = i / N
-// (as physics.spectrum_fields_at reads it); a texel of level l averages 2^l of them, so its centre is
-// 2^l - 1 halves of a step of level 0 further.
-float4 water_ocean_level(uint cascade, uint map, uint level, float2 uv) {
-    uint side = OCEAN_SIZE >> level;
-    float2 at = (uv - floor(uv)) * float(side) - 0.5 + 0.5 / float(1u << level);
-    float2 low = floor(at);
-    float2 f = at - low;
-    int2 i0 = int2(low);
-    uint first = ocean_level_first(cascade, map, level);
-    float4 v[4];
-    for (uint k = 0u; k < 4u; k++) {
-        uint2 i = uint2((i0 + int2(k & 1u, k >> 1u)) & int(side - 1u));
-        v[k] = ocean_unpack(water_ocean_maps[first + i.y * side + i.x]);
-    }
-    return lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
-}
+import texture_table;
 
-// lod: the level, blended between the two around it; past the last, the mean of the map (zero).
-float4 water_ocean_map(Water_Body b, uint cascade, uint map, float2 uv, float lod) {
-    if (!(lod < float(OCEAN_LEVELS - 1u))) return float4(0.0);
-    float level = max(lod, 0.0);
-    uint low = uint(level);
-    float4 v = water_ocean_level(cascade, map, low, uv);
-    float f = level - float(low);
-    return f > 0.0 ? lerp(v, water_ocean_level(cascade, map, low + 1u, uv), f) : v;
-}
-#elif defined(WATER_OCEAN_TEXTURES)
-#include "water_ocean.slang"
+// Value i of the inverse transform is the field at i / N. The same half-texel
+// shift keeps that centre fixed across the levels the sheet blends.
 float4 water_ocean_map(Water_Body b, uint cascade, uint map, float2 uv, float lod) {
     uint index = asuint(b.phases[map][cascade]);
-    return index == 0xffffffffu ? float4(0.0) : mirai_sample_texture_level(index, uv + 0.5 / float(OCEAN_SIZE), 0.0);
+    if (index == 0xffffffffu || !(lod < float(OCEAN_LEVELS - 1u))) return float4(0.0);
+    return material_textures[mirai_nonuniform(index)].SampleLevel(material_sampler,
+        uv + 0.5 / float(OCEAN_SIZE), max(lod, 0.0));
 }
-#else
-#include "water_ocean.slang"
-float4 water_ocean_map(Water_Body b, uint cascade, uint map, float2 uv, float lod) { return float4(0.0); }
-#endif
 
 // Where the water of an ocean that rests at p (x and z of the place of the frame) is, with each cascade
 // scaled by its weight: its maps A and B summed (physics.spectrum_point).

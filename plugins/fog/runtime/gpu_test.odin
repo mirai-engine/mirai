@@ -726,6 +726,46 @@ fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light") -> []
 	return nil
 }
 
+// A horizontal cone seen from the side lights both halves of a uniform
+// medium equally, including the thin penumbra near the lamp.
+@(test)
+a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100}
+	beam := gpu.Light_Desc{position = {3, 0, -7}, direction = {-1, 0, 0},
+		color = 1, intensity = 40, range = 12, radius = 0.05, cone = 0.4, inner = 0.65,
+		scattering = 1, shadowless = true}
+	gpu.scene_light_update(r, 0, beam)
+	sea := Medium{box = {rotation = 1, scale = {60, 60, 60}}, density = 0.14,
+		color = 1, carved = true, glass = true}
+	testing.expect(t, medium_gpu(&f.state, sea))
+	fog_submit(&f.state, &f.app)
+	testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = true}), r.error)
+	cells := fog_grid_read(t, f)
+	grid := gpu.media_grid(WIDTH, HEIGHT)
+	w, h := int(grid.cells.x), int(grid.cells.y)
+	if !testing.expect(t, len(cells) >= w*h*int(grid.cells.z)) {return}
+	total, difference: f32
+	for z in 0 ..< int(grid.cells.z) {
+		for y in 0 ..< h/2 {
+			for x in 0 ..< w {
+				top := cells[(z*h + y)*w + x].g
+				bottom := cells[(z*h + h-1-y)*w + x].g
+				total += top + bottom
+				difference += abs(top - bottom)
+			}
+		}
+	}
+	testing.expectf(t, total > 0 && difference < 0.025*total,
+		"matching sides of a smooth cone differ by %g of %g", difference, total)
+	expect_clean(t, f.device)
+}
+
 // A still fog lit by three lamps, with shadows and without, that scatters
 // forward, where each lamp gives a cell more or less by where the eye looks
 // from: from the frame the lamps turn on, within a few frames each cell takes

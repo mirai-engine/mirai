@@ -81,6 +81,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     float2 rest=ctx.object_position.xz+ctx.uv0;
     float4 a=float4(0),b=float4(0);
     float3 covariance=float3(0.0);
+    float footprint=256.0*sqrt(max(dot(grid.dx,grid.dx),dot(grid.dy,grid.dy)));
     for (uint c=0u;c<4u;c++) {
         if (p.maps_a[c]==NONE || p.maps_b[c]==NONE || p.moments[c]==NONE || !(p.sides[c]>0)) continue;
         float side=p.sides[c];
@@ -91,10 +92,16 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         a+=mirai_sample_texture_grad(p.maps_a[c],uv,dx,dy);
         float4 first=mirai_sample_texture_grad(p.maps_b[c],uv,dx,dy);
         b+=first;
-        // LEAN: use the same anisotropic footprint for all five moments.
-        // The disjoint spectral bands contribute independent variances.
-        float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
-        covariance+=second-float3(first.xy*first.xy,first.x*first.y);
+        // Below a texel, filtering s^2 and subtracting filtered(s)^2 measures
+        // interpolation between taps, not variation within the pixel. That
+        // variance vanishes on every grid line and stripes the sun's reflection.
+        // Bring in LEAN as the pixel starts to cover neighbouring samples.
+        float span=footprint/side;
+        if (span>0.5) {
+            float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
+            covariance+=smoothstep(0.5,2.0,span)*
+                        (second-float3(first.xy*first.xy,first.x*first.y));
+        }
     }
     // Half precision can put a rank-one covariance just outside its domain.
     covariance.xy=max(covariance.xy,0.0);
@@ -103,13 +110,12 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     // Where the map folds so far both tangents meet (a degenerate fold), their cross product is nought and
     // has no direction: the vertex's normal stands in for it, not a NaN the history of the view would keep.
     float3 n=cross(float3(a.w,b.y,1.0+b.w),float3(1.0+b.z,b.x,a.w));
-    float nn=dot(n,n);
-    n=nn>1e-20?n*rsqrt(nn):ctx.vertex_normal;
+    if (!(dot(n,n)>1e-20)) n=ctx.vertex_normal;
     // The ripples the bodies make tilt it by their slope, of the place the water is (a.x, a.z: lambda D), as
     // the physics feels them.
     n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z),n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
-    s.normal=n;
+    s.normal=normalize(n);
     s.base_color=p.tint;
     // Foam where the whole map folds (Tessendorf eq. 45): as much as stands where the surface keeps folding
     // as now (the steady foam of water_ocean_foam.comp), from the Jacobian of this pixel, and where the grid
@@ -141,7 +147,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
             foam=max(foam,near*saturate(kept/max(j,0.25)));
         }
     }
-    s.emission+=atlas_scatter(ctx,p,n,a.y);
+    s.emission+=atlas_scatter(ctx,p,s.normal,a.y);
     // Foam lies over the glass as fibres that scatter white light.
     float covered=saturate(foam*p.foam);
     s.fuzz_weight=covered;

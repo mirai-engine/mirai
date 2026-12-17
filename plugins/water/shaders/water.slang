@@ -73,7 +73,6 @@ float water_patch(float2 xz, int3 origin) {
 
 #ifdef WATER_STAGE
 #include "fog_dry.slang"
-#define WATER_OCEAN_TEXTURES
 #include "water_waves.slang"
 
 // water.Gpu_Params.
@@ -117,13 +116,17 @@ struct Water_Dry_Boxes : IDry_Boxes {
 // priority it is in; -1 in none.
 int water_at(float3 position) {
     int found = -1;
+    Water_Dry_Boxes boxes;
+    float dry = dry_priority(boxes, position);
     for (uint i = 0u; i < water.count; i++) {
         Water_Body b = bodies[i];
-        if (b.surface.z > 0.5 || !water_inside(b, position)) continue;
-        if (found < 0 || b.surface.w > bodies[found].surface.w) found = int(i);
+        // A dry cabin can occupy the whole screen within reach of the waves.
+        // Reject it before inverting the displaced surface for every pixel.
+        if (b.surface.z > 0.5 || dry_takes(dry, b.surface.w)) continue;
+        if (found >= 0 && b.surface.w <= bodies[found].surface.w) continue;
+        if (water_inside(b, position)) found = int(i);
     }
-    Water_Dry_Boxes boxes;
-    return found >= 0 && dry_takes(dry_priority(boxes, position), bodies[found].surface.w) ? -1 : found;
+    return found;
 }
 
 // The direction the light of the sun goes in under a flat surface of an index of refraction.

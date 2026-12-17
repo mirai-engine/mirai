@@ -26,31 +26,18 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(p, uv, depth);
     float3 n = gbuffer_normal(p);
-    float3 counts = float3(frame.volume_counts.xyz);
     uint first = probe_first(pixel.position);
-    uint end = first + probe_cascades();
-    for (uint c = first; c < end; c++) {
-        float spacing = probe_spacing(c);
-        float3 rel = (pixel.position - frame.volume_cascades[c].xyz) / spacing;
-        float3 inside = min(rel, counts - 1.0 - rel);
-        if (min(inside.x, min(inside.y, inside.z)) < 0.5) continue;
-        float3 biased = pixel.position + (n * 0.2 - pixel.view * 0.8) * (0.6 * spacing);
-        int3 base = clamp(int3(floor((biased - frame.volume_cascades[c].xyz) / spacing)), int3(0), int3(frame.volume_counts.xyz) - 2);
+    uint cascade = probe_surrounding(first, pixel.position);
+    float3 biased = probe_lookup_point(pixel.position, n, -pixel.view, pixel.distance);
+    // The next cascade blends in near the edge and stands in where this one holds nothing yet.
+    uint end = min(first + probe_cascades(), cascade + 2u);
+    for (uint c = cascade; c < end; c++) {
+        float3 alpha;
+        int3 base = probe_lookup_base(c, biased, alpha);
         int3 corner = probe_corner_cell(c);
         for (int i = 0; i < 8; i++) {
             int3 cell = corner + base + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
             probes[probe_slot(c, cell)].frames.y = params.frame_number;
         }
-        // The next cascade blends in near the edge and stands in where this one holds nothing yet.
-        if (c + 1u < end) {
-            float spacing_next = probe_spacing(c + 1u);
-            int3 base_next = clamp(int3(floor((pixel.position - frame.volume_cascades[c + 1u].xyz) / spacing_next)), int3(0), int3(frame.volume_counts.xyz) - 2);
-            int3 corner_next = probe_corner_cell(c + 1u);
-            for (int i = 0; i < 8; i++) {
-                int3 cell = corner_next + base_next + int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
-                probes[probe_slot(c + 1u, cell)].frames.y = params.frame_number;
-            }
-        }
-        return;
     }
 }

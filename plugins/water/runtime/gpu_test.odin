@@ -903,13 +903,6 @@ surface_run_record :: proc(pass: ^erender.Pass, user: rawptr) {
 	params := [4]u32{SURFACE_POINTS, 0, 0, 0}
 	erender.pass_pipeline(pass, run.pipeline)
 	if !erender.pass_params(pass, &params, size_of(params)) || !erender.pass_upload(pass, 0, &body, size_of(body)) || !erender.pass_upload(pass, 1, &run.points, size_of(run.points)) {return}
-	if run.body == ocean_body(run.state) {
-		_, _, maps, _, _ := ocean_buffers()
-		if bound, _ := erender.pass_buffer(pass, 6, maps); !bound {return}
-	} else {
-		none := [2]u32{}
-		if !erender.pass_upload(pass, 6, &none, size_of(none)) {return}
-	}
 	if bound, _ := erender.pass_buffer(pass, 2, results); !bound {return}
 	erender.pass_dispatch(pass, 1)
 	run.world = pass.world
@@ -1234,4 +1227,56 @@ the_atlas_term_lights_the_ocean_only_when_asked :: proc(t: ^testing.T) {
 	testing.expectf(t, lit > plain + 1, "the Atlas term adds light to the sea: %v over %v", lit, plain)
 	testing.expectf(t, abs(again - plain) < 0.3, "and its default adds none: %v, %v", again, plain)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// At half a metre a pixel covers a fraction of even the shortest cascade's
+// texel. Changing only the second moments cannot change the reflection there.
+// A distant view of the same patch must still use the mip-filtered moments.
+@(test)
+ocean_glints_only_use_moments_for_unresolved_waves :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	first, first_ok := water_frame(t, f)
+	if !first_ok {return}
+	delete(first)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.waters, sea, WATER_DEFAULT)
+	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {5, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1, seed = 7}
+	s.sigma = phys.spectrum_measure(&s)
+	if !testing.expect(t, phys.test_fluid_create(&w.physics, {shape = .Plane, position = {0, 3, 0}, density = 1025, user_data = u64(sea), waves = {model = .Fourier, spectrum = s}})) {return}
+	light := Frame_Light{sun = {0, 1, 0}, sky = {0.1, 0.15, 0.2}}
+	camera := gpu.Camera{position = {0, 3.5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	start, ready := water_frame(t, f, light, camera = camera)
+	defer delete(start)
+	if !testing.expect(t, ready && f.state.ocean_ready && f.state.look_count == 1) {return}
+	original := f.state.looks[0].row
+	ocean := f.state.ocean^
+	maps := ocean.shared^
+	ocean.shared = &maps
+	for c in 0 ..< phys.SPECTRUM_CASCADES {
+		maps.maps[c * OCEAN_MAPS + 2] = maps.maps[c * OCEAN_MAPS + 1]
+	}
+	changed, made := default_material(&f.assets, WATER_DEFAULT, "", &ocean)
+	if !testing.expect(t, made && changed != original) {return}
+	for distance in ([?]f32{0.5, 12}) {
+		camera.position.y = 3 + distance
+		f.state.looks[0].row = original
+		a, a_ok := water_frame(t, f, light, camera = camera)
+		defer delete(a)
+		f.state.looks[0].row = changed
+		b, b_ok := water_frame(t, f, light, camera = camera)
+		defer delete(b)
+		if !testing.expect(t, a_ok && b_ok && f.state.looks[0].row == changed) {return}
+		delta := 0
+		for y in HEIGHT / 4 ..< 3 * HEIGHT / 4 {
+			for x in WIDTH / 4 ..< 3 * WIDTH / 4 {
+				if differs(pixel_at(a, x, y), pixel_at(b, x, y)) {delta += 1}
+			}
+		}
+		testing.expectf(t, distance < 1 ? delta < 5 : delta > 50, "%d pixels changed at %.1f m", delta, distance)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

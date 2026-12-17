@@ -124,7 +124,9 @@ bool fragment_mask_covers(Raster_Input input, float mip_bias) {
 bool behind_layer(float depth, float layer) { return layer > 0.0 && depth > layer * 1.0001 + 1e-4; }
 
 bool fragment_blended(Raster_Input input, Material m) {
-    return material_blended(m) && (!material_solid(m) || !raster_back(input));
+    // Thin transmission is a sheet. A solid shades only its entry face here.
+    bool back = m.transmission > 0.0 ? !material_solid(m) : m.two_sided != 0u;
+    return material_blended(m) && (back || !raster_back(input));
 }
 
 bool fragment_forward(Raster_Input input, Material m, bool overflow) {

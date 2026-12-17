@@ -9,6 +9,7 @@
 // which the renderer copies into the R8 texture of the grid.
 #include <shared_constants.slang>
 #include "water_ocean.slang"
+import texture_table;
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -29,27 +30,11 @@ struct Foam_Params {
     float decay;   // s
     uint fresh;
     uint2 pad;
+    uint4 maps_a, maps_b;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Foam_Params> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<uint2> maps : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<float> foam : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> foam_bytes : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
-
-// Map m of cascade c at uv, in repeats of its patch: bilinear, repeating.
-float4 map_at(uint c, uint m, float2 uv) {
-    // Value i of the inverse transform is the field at uv = i / N (as physics.spectrum_fields_at reads it).
-    float2 at = (uv - floor(uv)) * float(OCEAN_SIZE);
-    float2 low = floor(at);
-    float2 f = at - low;
-    int2 i0 = int2(low);
-    uint first = (c * OCEAN_MAPS + m) * OCEAN_GRID;
-    float4 v[4];
-    for (uint k = 0u; k < 4u; k++) {
-        uint2 i = uint2((i0 + int2(k & 1u, k >> 1u)) & int(OCEAN_SIZE - 1u));
-        v[k] = ocean_unpack(maps[first + i.y * OCEAN_SIZE + i.x]);
-    }
-    return lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
-}
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -66,8 +51,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         float4 a = float4(0.0), m = float4(0.0);
         for (uint c = 0u; c < OCEAN_CASCADES; c++) {
             float2 uv = float2(params.phase_x[c], params.phase_z[c]) + rest / params.sides[c];
-            a += map_at(c, 0u, uv);
-            m += map_at(c, 1u, uv);
+            // The inverse transform puts sample i at i / N. Centre its texel on it.
+            uv += 0.5 / float(OCEAN_SIZE);
+            a += material_textures[params.maps_a[c]].SampleLevel(material_sampler, uv, 0.0);
+            m += material_textures[params.maps_b[c]].SampleLevel(material_sampler, uv, 0.0);
         }
         float j = ocean_jacobian(a, m);
         uint at = uint(stored.y * FOAM_SIDE + stored.x);

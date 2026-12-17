@@ -210,13 +210,13 @@ bool fog_before(uint3 id, out float4 before) {
 // cross a cell in part, and one place took all of it or nothing.
 #define FOG_SUN_POINTS 4u
 
-// Keep the density on the centre line of the column used for reconstruction.
-// Stagger depth so thin boundaries do not cross a whole slice in one frame.
-// The remaining sun samples still cover the cell for partial shadows.
+// Reconstruct the column from its centre, where reprojection looks it up.
+// Per-column depth jitter samples a different part of a narrow local beam
+// in each neighbour. Only the additional sun samples cover the cell at random.
 float3 fog_cell_point(uint3 id, uint k, out float2 uv, out float along) {
     float2 across = k == 0u ? float2(0.5) : sequence_point(uint2(id.x + id.z * 2039u, id.y), 11u, k);
     uv = (float2(id.xy) + across) / float2(fog.grid.xy);
-    along = sequence_point(uint2(id.y + id.z * 3121u, id.x), 13u, k).x;
+    along = k == 0u ? 0.5 : sequence_point(uint2(id.y + id.z * 3121u, id.x), 13u, k).x;
     float depth = fog_slice_depth(float(id.z) + along);
     // The part of the last visible slice behind a wall must not supply
     // its lighting. Keep the sample within the visible part of that slice.
