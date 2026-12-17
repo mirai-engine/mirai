@@ -465,7 +465,10 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     scene,scene_error:=strings.clone(options.scene,app.allocator)
     if scene_error!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
     defer delete(scene,app.allocator)
-    app.launch={scene=scene,players=options.players,arguments=options.arguments[:],taken=taken}
+    // Windowed players always host locally with at least one seat; dedicated and
+    // headless servers stay at zero unless --players asks for local seats.
+    local_players:=options.players if options.players>0 else (1 if windowed else 0)
+    app.launch={scene=scene,players=local_players,arguments=options.arguments[:],taken=taken}
     shared_surface:Player_Surface
     surface:^Player_Surface
     if surfaced {

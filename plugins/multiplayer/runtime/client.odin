@@ -922,7 +922,7 @@ client_clock :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App) {
     h:=&s.host
     last:=wire.clock_state(h)
     local:=f64(clock.tick)-1+frame.accumulator/f64(app.tick_dt)
-    shift,dilation:=wire.clock_advance(h,s.now,local)
+    shift,dilation:=wire.clock_advance(h,s.now,local,f64(frame.dt))
     frame.dilation=f32(dilation)
     state:=wire.clock_state(h)
     if !state.synced {return}

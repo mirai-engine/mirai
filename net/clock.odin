@@ -38,6 +38,7 @@ Clock :: struct {
     display:f64,       // server tick, with fraction, at which remote objects are shown now
     rtt,jitter:f64,    // seconds
     bias:f64,          // ticks added to the lead to correct what the server reports
+    frame_cushion:f64, // extra lead ticks covering slow client render intervals (0 at >= tick_rate)
     dilation:f64,      // how much faster than real time the client's ticks run
     display_dilation:f64, // how much faster than the client's ticks the display runs
     jumps:u32,         // times the client's tick or the display jumped forward instead of running faster
@@ -67,7 +68,7 @@ clock_init :: proc(c:^Clock,h:^Host) {
 }
 @(private)
 clock_reset :: proc(c:^Clock) {
-    c.synced,c.placed,c.bias,c.dilation,c.display_dilation,c.jumps=false,false,0,0,0,0
+    c.synced,c.placed,c.bias,c.frame_cushion,c.dilation,c.display_dilation,c.jumps=false,false,0,0,0,0,0
 }
 // Ticks of the server per second of real time: none while it is paused.
 @(private)
@@ -76,7 +77,7 @@ clock_pace :: #force_inline proc(c:^Clock) -> f64 {
 }
 @(private)
 clock_target :: #force_inline proc(c:^Clock) -> f64 {
-    return c.server+(c.rtt*0.5+c.jitter*2)*clock_pace(c)+c.lead+c.bias-c.input_delay
+    return c.server+(c.rtt*0.5+c.jitter*2)*clock_pace(c)+c.lead+c.bias+c.frame_cushion-c.input_delay
 }
 @(private)
 clock_display_target :: #force_inline proc(c:^Clock) -> f64 {
@@ -114,7 +115,7 @@ clock_sync :: proc(c:^Clock,sample:Sync_Sample) {
 // too long. dilation is how much faster than real time its ticks should run
 // from now on, within a tenth either way; -1 until the clock heard the
 // server, which runs none.
-clock_advance :: proc(h:^Host,now:f64,local:f64) -> (shift:i64,dilation:f64) {
+clock_advance :: proc(h:^Host,now:f64,local:f64,frame_dt:=f64(0)) -> (shift:i64,dilation:f64) {
     c:=&h.front.clock
     elapsed:=clamp(now-c.now,0,0.25)
     c.now=now
@@ -125,6 +126,12 @@ clock_advance :: proc(h:^Host,now:f64,local:f64) -> (shift:i64,dilation:f64) {
         return 0,-1
     }
     c.server+=elapsed*clock_pace(c)
+    if c.placed && frame_dt>0 {
+        step:=clamp(frame_dt,0,0.25)
+        wanted_cushion:=clamp(step*clock_pace(c)-1,0,8)
+        tau:=wanted_cushion>c.frame_cushion?0.15:2.0
+        c.frame_cushion+=(wanted_cushion-c.frame_cushion)*(1-math.exp(-step/tau))
+    }
     wanted,shown:=clock_target(c),clock_display_target(c)
     c.target+=elapsed*clock_pace(c)
     if !c.placed {c.target=wanted} else {c.target+=(wanted-c.target)*(1-math.exp(-elapsed/CLOCK_SETTLE))}

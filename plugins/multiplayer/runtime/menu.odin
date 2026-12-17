@@ -118,6 +118,7 @@ match_act :: proc(menu:^Match_Menu,launch:^Match_Launch,app:^host.App,s:^Net_Ses
     case .None:
     case .Create:
         if menu.state!=.Offline {return}
+        if app.launch.players==0 {app.launch.players=1}
         w:=launch.build
         w.host_online=true
         match_restart(launch,app,w)

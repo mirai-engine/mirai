@@ -564,3 +564,17 @@ match_actions_follow_session_and_invite_state :: proc(t:^testing.T) {
     act(&menu,&launch,&s,&app,&inputs,.None)
     testing.expect(t,!menu.auto_open)
 }
+
+@(test)
+creating_a_match_from_menu_ensures_a_listen_host_seat :: proc(t:^testing.T) {
+    Case :: struct {initial,expected:int}
+    for row in ([?]Case{{0,1},{2,2}}) {
+        app:=host.App{launch={players=row.initial}}
+        s:Net_Session
+        launch:=Match_Launch{available=true}
+        menu:=Match_Menu{action=.Create}
+        match_menu_step(&app,&menu,&launch,&s,{})
+        testing.expect_value(t,app.launch.players,row.expected)
+        testing.expect(t,launch.pending && launch.next.host_online && app.restart_player)
+    }
+}

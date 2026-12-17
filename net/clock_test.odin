@@ -317,3 +317,30 @@ client_clock_runs_ahead_of_the_server_so_inputs_arrive_in_time :: proc(t:^testin
     for _ in 0..<600 {session_frame(t,x)}
     testing.expect(t,x.fresh>=560)
 }
+
+@(test)
+low_frame_rate_client_adds_render_interval_cushion :: proc(t:^testing.T) {
+    Case :: struct {dt:f64,min_cushion,max_cushion:f64}
+    cases:=[?]Case{
+        {dt=1.0/60,min_cushion=0,max_cushion=0.01},
+        {dt=1.0/20,min_cushion=1.8,max_cushion=2.1},
+    }
+    for row in cases {
+        f:Follower
+        follower_init(&f)
+        defer free(f.h)
+        now:=0.0
+        follower_frame(&f,now,0,0.04,0.002)
+        for _ in 0..<40 {
+            now+=row.dt
+            clock_sync(&f.h.front.clock,{valid=true,server_tick=u32(1000+(now-0.02)*60),rtt=0.04,jitter=0.002,time=now})
+            f.local+=row.dt*60*max(1+f.dilation,0)
+            s,d:=clock_advance(f.h,now,f.local,row.dt)
+            f.local+=f64(s)
+            f.dilation=d
+        }
+        c:=clock_state(f.h)
+        testing.expectf(t,c.frame_cushion>=row.min_cushion && c.frame_cushion<=row.max_cushion,
+                        "dt=%v expected cushion in [%v,%v], got %v",row.dt,row.min_cushion,row.max_cushion,c.frame_cushion)
+    }
+}
