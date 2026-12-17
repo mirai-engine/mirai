@@ -8,6 +8,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "mirai:std/base"
+import vk "vendor:vulkan"
 
 @(private = "file")
 TEST_DEVICE :: Pipeline_Device{vendor = 0x10de, device = 0x2484, driver = 7, uuid = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}}
@@ -39,7 +40,7 @@ test_run :: proc(path: string, keys: []u64, size := 1000, limit := PIPELINE_STOR
 			if string(blob) == string(expected) {append(&found, key)}
 			delete(blob)
 		} else {
-			pipeline_store_put(&s, key, expected)
+			pipeline_store_put(&s, {key}, expected)
 		}
 	}
 	pipeline_store_save(&s, path)
@@ -163,7 +164,7 @@ pipeline_store_checks_the_chunks_of_a_pipeline_when_it_is_taken :: proc(t: ^test
 		for c in s.chunks {testing.expect(t, !c.verified && c.data == nil, "reading the file reads and hashes none of its chunks")}
 		// A blob put with the bytes the changed chunk should hold does not take it.
 		expected := test_blob(2, 64, nil, context.temp_allocator)
-		pipeline_store_put(&s, 7, expected)
+		pipeline_store_put(&s, {7}, expected)
 		blob := pipeline_store_find(&s, 7)
 		testing.expect(t, string(blob) == string(expected), "a blob with the id of a changed chunk keeps its own bytes")
 		delete(blob)
@@ -197,7 +198,7 @@ pipeline_store_is_written_while_threads_put :: proc(t: ^testing.T) {
 			w := (^Worker)(data)
 			for round := u64(0); !sync.atomic_load(&w.stop); round += 1 {
 				key := w.first + round % 40
-				pipeline_store_put(w.s, key, test_blob(key, 9000, nil, context.temp_allocator))
+				pipeline_store_put(w.s, {key}, test_blob(key, 9000, nil, context.temp_allocator))
 				if round == 0 {sync.atomic_add(w.started, 1)}
 				delete(pipeline_store_find(w.s, w.first + (round * 7) % 40))
 				free_all(context.temp_allocator)
@@ -294,20 +295,21 @@ pipeline_store_batches_small_additions_but_checkpoints_expensive_compiles :: pro
 	s.stamp[1], s.save_cost = 240 << 20, time.Millisecond
 	for key in 1 ..= 4 {
 		blob := test_blob(u64(key), 1024, nil, context.temp_allocator)
-		due := pipeline_store_put(&s, u64(key), blob, 4 * time.Second)
+		due := pipeline_store_put(&s, {u64(key)}, blob, 4 * time.Second)
 		testing.expect_value(t, due, key == 4)
 	}
-	// With enough new bytes, the ordinary write cost determines when to save.
+	// Even on a new or small store, batch short compiles before rewriting the file.
 	s.stamp[1], s.unsaved = 40 << 10, 0
 	blob := test_blob(5, 1024, nil, context.temp_allocator)
-	testing.expect(t, pipeline_store_put(&s, 5, blob, 9 * time.Millisecond))
+	testing.expect(t, !pipeline_store_put(&s, {5}, blob, 9 * time.Millisecond))
+	testing.expect(t, pipeline_store_put(&s, {7}, blob, 2 * time.Second))
 	folder := base.test_folder(t, "pipeline-store")
 	if folder == "" {return}
 	path := fmt.tprintf("%s/pipelines.bin", folder)
 	if !testing.expect(t, pipeline_store_save(&s, path)) {return}
 	files := len(s.files)
 	testing.expect(t, pipeline_store_flush(&s, path) && len(s.files) == files, "a completed checkpoint covers the batch")
-	pipeline_store_put(&s, 6, test_blob(6, 512, nil, context.temp_allocator), time.Nanosecond)
+	pipeline_store_put(&s, {6}, test_blob(6, 512, nil, context.temp_allocator), time.Nanosecond)
 	testing.expect(t, pipeline_store_flush(&s, path) && s.owned == 0, "flush even a partial batch on exit")
 }
 
@@ -325,7 +327,7 @@ pipeline_store_is_written_as_its_compiling_adds_up_with_what_others_wrote :: pro
 	defer pipeline_store_destroy(&theirs)
 	pipeline_store_load(&ours, path)
 	pipeline_store_load(&theirs, path)
-	put :: proc(s: ^Pipeline_Store, key: u64, took: time.Duration) -> bool {return pipeline_store_put(s, key, test_blob(key, 600, nil, context.temp_allocator), took)}
+	put :: proc(s: ^Pipeline_Store, key: u64, took: time.Duration) -> bool {return pipeline_store_put(s, {key}, test_blob(key, 600, nil, context.temp_allocator), took)}
 	put(&theirs, 10, time.Millisecond)
 	testing.expect(t, pipeline_store_save(&theirs, path), "another process writes its own")
 	ours.save_cost = time.Second
@@ -475,12 +477,12 @@ pipeline_store_writes_and_merges_without_holding_the_file :: proc(t: ^testing.T)
 	defer pipeline_store_destroy(&theirs)
 	pipeline_store_load(&ours, path)
 	pipeline_store_load(&theirs, path)
-	for key in ([]u64{1, 2, 3}) {pipeline_store_put(&ours, key, test_blob(key, 1000, nil, context.temp_allocator))}
+	for key in ([]u64{1, 2, 3}) {pipeline_store_put(&ours, {key}, test_blob(key, 1000, nil, context.temp_allocator))}
 	testing.expect_value(t, ours.owned, 3 * 1000)
 	testing.expect(t, pipeline_store_save(&ours, path))
 	testing.expect_value(t, ours.owned, 0)
 	for chunk in ours.chunks {testing.expect(t, chunk.refs == 0 || chunk.data == nil && chunk.file != 0, "a written chunk is read from the file")}
-	for key in ([]u64{4, 5, 6, 7}) {pipeline_store_put(&theirs, key, test_blob(key, 1000, nil, context.temp_allocator))}
+	for key in ([]u64{4, 5, 6, 7}) {pipeline_store_put(&theirs, {key}, test_blob(key, 1000, nil, context.temp_allocator))}
 	testing.expect(t, pipeline_store_save(&theirs, path), "the other process writes over the first")
 	// The first uses 3 and 1 again, then writes: what it used comes first, the other's next, while they fit.
 	for key in ([]u64{3, 1}) {
@@ -523,7 +525,7 @@ pipeline_store_rejects_mismatched_size_chunk_aliasing :: proc(t: ^testing.T) {
 	seed: Pipeline_Store
 	pipeline_store_init(&seed, TEST_DEVICE, 1 << 20)
 	defer pipeline_store_destroy(&seed)
-	pipeline_store_put(&seed, 1, large)
+	pipeline_store_put(&seed, {1}, large)
 	testing.expect(t, pipeline_store_save(&seed, path))
 	// Corrupt the chunk id in the file's index so it collides with small's chunk id while keeping size 512.
 	small_id := base.hash128(small)
@@ -536,8 +538,76 @@ pipeline_store_rejects_mismatched_size_chunk_aliasing :: proc(t: ^testing.T) {
 	pipeline_store_init(&s, TEST_DEVICE, 1 << 20)
 	defer pipeline_store_destroy(&s)
 	testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
-	pipeline_store_put(&s, 2, small)
+	pipeline_store_put(&s, {2}, small)
 	got := pipeline_store_find(&s, 2)
 	defer delete(got)
 	testing.expect(t, string(got) == string(small), "small blob reads back intact without aliasing larger corrupt chunk")
+}
+
+@(test)
+pipeline_store_keeps_one_blob_for_concurrent_compiles :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "shared-cache")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	s: Pipeline_Store
+	pipeline_store_init(&s, TEST_DEVICE)
+	defer pipeline_store_destroy(&s)
+	blob := test_blob(1, 128 << 10, nil, context.temp_allocator)
+	other := test_blob(2, 1024, nil, context.temp_allocator)
+	pipeline_store_put(&s, {1, 2, 1, 3}, blob, time.Second)
+	testing.expect(t, s.owned == len(blob) && len(s.entries) == 3 && s.unsaved == time.Second)
+	pipeline_store_put(&s, {2}, other)
+	if !testing.expect(t, pipeline_store_save(&s, path)) {return}
+	testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
+	for key in ([]u64{1, 2, 3}) {
+		got := pipeline_store_find(&s, key, context.temp_allocator)
+		testing.expect(t, slice.equal(got, other if key == 2 else blob))
+	}
+}
+
+when ODIN_OS == .Linux || ODIN_OS == .Windows {
+	@(test)
+	vk_pipeline_cache_exports_once_after_the_last_overlapping_miss :: proc(t: ^testing.T) {
+		Trace :: struct {created, exported, destroyed: int}
+		trace: Trace
+		d := new(Device)
+		defer free(d)
+		d.allocator = context.allocator
+		d.handle = cast(vk.Device)&trace
+		pipeline_store_init(&d.pipelines_kept, TEST_DEVICE)
+		defer pipeline_store_destroy(&d.pipelines_kept)
+		d.dvk.CreatePipelineCache = proc "system" (device: vk.Device, _: ^vk.PipelineCacheCreateInfo,
+			_: ^vk.AllocationCallbacks, out: ^vk.PipelineCache) -> vk.Result {
+			tr := cast(^Trace)device
+			tr.created += 1
+			out^ = vk.PipelineCache(tr.created)
+			return .SUCCESS
+		}
+		d.dvk.GetPipelineCacheData = proc "system" (device: vk.Device, _: vk.PipelineCache,
+			size: ^int, data: rawptr) -> vk.Result {
+			size^ = 1
+			if data != nil {
+				(cast(^Trace)device).exported += 1
+				(cast(^u8)data)^ = 42
+			}
+			return .SUCCESS
+		}
+		d.dvk.DestroyPipelineCache = proc "system" (device: vk.Device, _: vk.PipelineCache,
+			_: ^vk.AllocationCallbacks) {
+			(cast(^Trace)device).destroyed += 1
+		}
+		a, batch := vk_pipeline_cache_open(d, 1)
+		b, other := vk_pipeline_cache_open(d, 2)
+		testing.expect(t, a == b && batch == other && batch != nil)
+		vk_pipeline_cache_close(d, 1, a, batch, true, false, time.Second)
+		testing.expect(t, trace == Trace{1, 0, 0})
+		vk_pipeline_cache_close(d, 2, b, other, false, false, 0)
+		testing.expect(t, trace == Trace{1, 1, 1} && d.cache_batch == nil)
+		testing.expect(t, pipeline_store_has(&d.pipelines_kept, 1))
+		testing.expect(t, !pipeline_store_has(&d.pipelines_kept, 2))
+		warm, hit := vk_pipeline_cache_open(d, 1)
+		testing.expect(t, hit == nil)
+		vk_pipeline_cache_close(d, 1, warm, hit, true, true, 0)
+		testing.expect(t, trace == Trace{2, 1, 2})
+	}
 }

@@ -272,6 +272,8 @@ Device :: struct {
 	table_taken:       []u32, // as long as the table: what a copy takes
 	table_limit:       int,   // the most entries the table grows to on this device
 	table_default:     Texture,
+	cache_lock:        sync.Mutex, // membership of overlapping cold compiles
+	cache_batch:       ^Vk_Pipeline_Batch,
 	pipelines_kept:    Pipeline_Store, // what every renderer of the device compiled; with a path, read when created and written as it grows and when destroyed
 	store_path:        [512]u8,
 	store_path_len:    int,

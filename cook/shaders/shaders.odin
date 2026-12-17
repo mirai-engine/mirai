@@ -56,8 +56,10 @@ SLANG_FLAGS :: []string{
     // initializing it for every ray is work no ray needs.
     "-warnings-disable","40100,41035",
 }
-// The passes of spirv-opt that Slang runs at -O3 (its -O) but three, after
+// The passes of spirv-opt that Slang runs at -O3 (its -O) but four, after
 // which both backends take the SPIR-V as it is:
+//   - merge-return: without the inliner it adds a synthetic switch and exit
+//     blocks to every early-return helper, including ray traversal.
 //   - the inliner: it copies every function into each place that calls it, and
 //     the drivers and the Metal compiler inline again what pays. It made the
 //     largest stages two to three times as large and Slang six times as slow.
@@ -70,7 +72,7 @@ SLANG_FLAGS :: []string{
 @(private)
 SLANG_OPTIMIZATION :: []string{
     "-O0","-Xspirv-opt...",
-    "--wrap-opkill","--eliminate-dead-branches","--merge-return",
+    "--wrap-opkill","--eliminate-dead-branches",
     "--eliminate-dead-functions","--eliminate-dead-code-aggressive","--private-to-local",
     "--eliminate-local-single-block","--eliminate-local-single-store","--eliminate-dead-code-aggressive",
     "--scalar-replacement=0","--convert-local-access-chains","--eliminate-local-single-block",

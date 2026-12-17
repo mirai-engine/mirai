@@ -693,9 +693,10 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
             }
             // own: the include of the Vfx or Sky program, before those of the generation. A stage reads
             // its constants (`//! constant`) as the build gives them.
-            command :: proc(slangc,source,stage,output:string,own,include,root,project,folder:string,sources:[]Source,constants:[]Constant=nil) -> []string {
+            command :: proc(slangc,source,stage,output:string,own,include,root,project,folder:string,sources:[]Source,constants:[]Constant=nil,defines:[]string=nil) -> []string {
                 out:=make([dynamic]string,context.temp_allocator)
                 append(&out,slangc,source,"-entry","main","-matrix-layout-column-major","-O0","-line-directive-mode","none","-warnings-disable","40100,41035",SLANG_DIAGNOSTICS_FLAG,"-stage",stage)
+                for define in defines {append(&out,fmt.tprintf("-D%s",define))}
                 for constant,id in constants {append(&out,fmt.tprintf("-D%s="+CONSTANT_SYMBOL,constant.define,id))}
                 if own!="" {append(&out,"-I",own)}
                 append(&out,"-I",include)
@@ -734,7 +735,17 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
                 stage:=path_name(source)
                 _,kind,_:=stage_of(stage)
                 output:=path_join(temporary,stage,allocator=context.temp_allocator)
-                append(&compiles,Check_Compile{runner=&runner,stage=strings.trim_suffix(stage,".slang"),command=command(slangc,source,kinds[kind],output,own_folder if owned else "",include,options.root,options.project,folder,options.sources,constants(string(sources_file(&files,source).data),context.temp_allocator))})
+                text:=string(sources_file(&files,source).data)
+                defines:[]string
+                if c.domain==.Ui {
+                    for v in variants(text,context.temp_allocator) {
+                        if v.name=="program" {defines=v.defines;break}
+                    }
+                }
+                append(&compiles,Check_Compile{runner=&runner,stage=strings.trim_suffix(stage,".slang"),
+                    command=command(slangc,source,kinds[kind],output,own_folder if owned else "",
+                        include,options.root,options.project,folder,options.sources,
+                        constants(text,context.temp_allocator),defines)})
             }
             // Every compilation at once: each waits on slangc.
             js:jobs.Job_System

@@ -9,8 +9,8 @@ import "core:time"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-// The compiled pipelines of a device kept across runs: one driver blob per
-// pipeline, under a key of what the pipeline compiles. Every process that names
+// The compiled pipelines of a device kept across runs: one key per pipeline,
+// with overlapping compiles sharing a driver blob. Every process that names
 // the same file shares it (the editor and the players of an engine checkout
 // all of its projects), so a write keeps the pipelines used last, those of this
 // run first, while they fit in the limit: pipelines of shaders that changed and
@@ -361,14 +361,15 @@ Pipeline_Cut :: struct {
 	id:     [2]u64,
 }
 
-// Keeps a copy of data, the blob of this run for key. Past the limit the
+// Keeps a copy of data, the blob of this run for keys. Past the limit the
 // pipelines this run used longest ago go first; a blob that does not fit at all
 // is not kept. took: what the driver took to compile it. due: what was added
 // since the file was written took long enough to call for pipeline_store_save,
 // so a process that ends without device_destroy loses little compiling.
 // Cutting and hashing run before the lock: they read only data and the gear.
-pipeline_store_put :: proc(s: ^Pipeline_Store, key: u64, data: []u8, took: time.Duration = 0) -> (due: bool) {
-	if len(data) == 0 || len(data) > s.limit {return}
+// Each key owns its list of chunk indices so replacement and eviction remain independent.
+pipeline_store_put :: proc(s: ^Pipeline_Store, keys: []u64, data: []u8, took: time.Duration = 0) -> (due: bool) {
+	if len(keys) == 0 || len(data) == 0 || len(data) > s.limit {return}
 	cuts := make([dynamic]Pipeline_Cut, s.allocator)
 	defer delete(cuts)
 	for at := 0; at < len(data); {
@@ -378,18 +379,36 @@ pipeline_store_put :: proc(s: ^Pipeline_Store, key: u64, data: []u8, took: time.
 	}
 	sync.guard(&s.lock)
 	if !pipeline_store_check(s, cuts[:], data) {return}
-	if i, found := base.hash_map_get(&s.by_key, key); found {pipeline_store_drop(s, int(i))}
+	for key in keys {
+		if i, found := base.hash_map_get(&s.by_key, key); found {pipeline_store_drop(s, int(i))}
+	}
 	pipeline_store_evict(s, len(data))
-	if !pipeline_map_room(&s.by_key, s.allocator) {return}
+	for key in keys {
+		if base.hash_map_contains(&s.by_key, key) {continue}
+		if !pipeline_store_insert(s, key, data, cuts[:]) {return}
+	}
+	s.unsaved += took
+	// A checkpoint rewrites the whole file, even when a costly compile adds only a few
+	// distinct chunks. Batch those bytes, but bound the compile work lost on a crash.
+	size := min(s.stamp[1], i64(s.limit))
+	cost := max(s.save_cost, time.Duration(size * i64(time.Second) / PIPELINE_STORE_WRITE_RATE))
+	interval := cost * PIPELINE_STORE_SAVE_SHARE
+	if i64(s.owned) * PIPELINE_STORE_SAVE_SHARE < size {interval *= PIPELINE_STORE_SAVE_SHARE}
+	return s.unsaved > max(interval, 2 * time.Second)
+}
+
+@(private = "file")
+pipeline_store_insert :: proc(s: ^Pipeline_Store, key: u64, data: []u8, cuts: []Pipeline_Cut) -> bool {
+	if !pipeline_map_room(&s.by_key, s.allocator) {return false}
 	chunks, error := make([]u32, len(cuts), s.allocator)
-	if error != nil {return}
+	if error != nil {return false}
 	at := 0
 	for cut, n in cuts {
 		index, ok := pipeline_store_chunk(s, data[at:][:cut.length], cut.id)
 		if !ok {
 			for taken in chunks[:n] {pipeline_store_release(s, taken)}
 			delete(chunks, s.allocator)
-			return
+			return false
 		}
 		chunks[n] = index
 		at += cut.length
@@ -398,17 +417,10 @@ pipeline_store_put :: proc(s: ^Pipeline_Store, key: u64, data: []u8, took: time.
 	if _, append_error := append(&s.entries, Pipeline_Entry{key = key, chunks = chunks, size = len(data), used = s.uses}); append_error != nil {
 		for c in chunks {pipeline_store_release(s, c)}
 		delete(chunks, s.allocator)
-		return
+		return false
 	}
 	base.hash_map_set(&s.by_key, key, u32(len(s.entries) - 1))
-	s.unsaved += took
-	// A checkpoint rewrites the whole file, even when a costly compile adds only a few
-	// distinct chunks. Batch those bytes, but bound the compile work lost on a crash.
-	size := min(s.stamp[1], i64(s.limit))
-	cost := max(s.save_cost, time.Duration(size * i64(time.Second) / PIPELINE_STORE_WRITE_RATE))
-	interval := cost * PIPELINE_STORE_SAVE_SHARE
-	if i64(s.owned) * PIPELINE_STORE_SAVE_SHARE < size {interval *= PIPELINE_STORE_SAVE_SHARE}
-	return s.unsaved > interval
+	return true
 }
 
 // Compares the chunks of files the cuts of data would share, not checked

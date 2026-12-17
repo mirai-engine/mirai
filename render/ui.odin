@@ -209,6 +209,40 @@ ui_feedback :: proc(r:^Renderer,vertices:[]Ui_Vertex,shapes:[]Ui_Shape) {
     }
 }
 
+@(private)
+ui_pipeline :: proc "contextless" (material:u32,world:bool) -> Pipeline_Id {
+    if material&UI_MATERIAL_PREVIEW_BIT!=0 {return .Ui_Thumbnail_World if world else .Ui_Thumbnail}
+    if material&0xf0000000==UI_MATERIAL_PROGRAM_BIT {return .Ui_Program_World if world else .Ui_Program}
+    return .Ui_World if world else .Ui
+}
+
+// Preserve blending order across ordinary UI, UI programs and studio spheres.
+// Only the last need another split by the Surface program of each material.
+@(private)
+ui_triangles :: proc(r:^Renderer,cmd:^rhi.Command_List,world:bool,vertices:[]Ui_Vertex,base,first,count:int,bound:^rhi.Pipeline) {
+    end:=first+count
+    for start:=first;start<end; {
+        id:=ui_pipeline(vertices[start].material,world)
+        next:=start+3
+        for next<end && ui_pipeline(vertices[next].material,world)==id {next+=3}
+        target:=&r.pipelines[id]
+        if id==.Ui_Thumbnail || id==.Ui_Thumbnail_World {
+            if renderer_feature(r,.Previews,now=true) && target^!=0 {
+                ui_programs_draw(r,cmd,target,vertices,base,start,next-start,bound)
+            }
+        } else {
+            if target^==0 {
+                if desc,ok:=pipeline_desc_of(r,target);ok {pipeline_make(r,target,desc,now=true)}
+            }
+            if target^!=0 {
+                if target^!=bound^ {rhi.cmd_bind_pipeline(cmd,target^);bound^=target^}
+                rhi.cmd_draw(cmd,u32(next-start),1,u32(base+start))
+            }
+        }
+        start=next
+    }
+}
+
 // Records the screen layers into the pass of the LDR target: points span the
 // target, and scale is its pixels per point.
 @(private)
@@ -238,7 +272,7 @@ ui_layers_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,slot:int,w
             textures_feedback_bind(r,cmd)
             ui_feedback(r,layer.vertices[:count],layer.shapes[:shape_count])
             pipeline=r.pipelines[.Ui]
-            ui_programs_draw(r,cmd,&r.pipelines[.Ui],layer.vertices,base,0,count,&pipeline)
+            ui_triangles(r,cmd,false,layer.vertices,base,0,count,&pipeline)
             bound=false
             continue
         }
@@ -295,7 +329,7 @@ ui_layers_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,s:Ui_Surface,slot:int,w
                 }
                 set_params(cmd,&params)
                 ui_feedback(r,layer.vertices[first:][:vertices],layer.shapes[:shape_count])
-                ui_programs_draw(r,cmd,&r.pipelines[.Ui],layer.vertices,base,first,vertices,&pipeline)
+                ui_triangles(r,cmd,false,layer.vertices,base,first,vertices,&pipeline)
             }
         }
         // Invalid external lists must not leave the frame in an intermediate target.
@@ -350,6 +384,6 @@ world_panels_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,t:^Targets,slot:int,
         }
         set_params(cmd,&params)
         ui_feedback(r,panel.vertices[:count],panel.shapes[:shape_count])
-        ui_programs_draw(r,cmd,&r.pipelines[.Ui_World],panel.vertices,base,0,count,&pipeline)
+        ui_triangles(r,cmd,true,panel.vertices,base,0,count,&pipeline)
     }
 }

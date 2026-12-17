@@ -75,10 +75,9 @@ Pipeline_Thread :: struct {
 // charged by the bytes of its shaders, at the most memory one byte of shader
 // was seen to take in this run: how much less is available than when the
 // first of those running began, over the bytes of the shaders running. Until
-// a compile that ran PIPELINE_CHARGE_MEASURED ended, the largest compile begun
-// is charged at least 1/PIPELINE_CHARGE_FIRST_SHARE of the memory of the
-// machine and smaller ones by their share of its bytes: the largest go a few
-// at a time and the many small ones on every core.
+// a compile that ran PIPELINE_CHARGE_MEASURED ended, allow up to 2 GiB for
+// ordinary stages and proportionally more for large program variants. Keep
+// the quarter-machine ceiling on the initial estimate for small machines.
 @(private)
 Pipeline_Memory :: struct {
 	cores:    int, // compiles at once at most
@@ -92,7 +91,7 @@ Pipeline_Memory :: struct {
 }
 
 @(private)
-PIPELINE_CHARGE_FIRST_SHARE :: 4      // of the memory of the machine, charged to the largest compile before one is measured
+PIPELINE_INITIAL_RATIO :: 4096 // bytes of driver memory per shader byte before sampling
 @(private)
 PIPELINE_MEMORY_RESERVE_SHARE :: 16   // of the memory of the machine, left to everything else
 @(private)
@@ -116,7 +115,9 @@ pipeline_memory_init :: proc(cores: int) -> (m: Pipeline_Memory) {
 @(private)
 pipeline_memory_ratio :: proc(m: Pipeline_Memory, cost: i64) -> f64 {
 	if m.measured {return m.ratio}
-	return max(m.ratio, f64(m.total / PIPELINE_CHARGE_FIRST_SHARE) / f64(max(m.largest, cost, 1)))
+	largest := max(m.largest, cost, 1)
+	estimate := max(i64(2) << 30, largest * PIPELINE_INITIAL_RATIO)
+	return max(m.ratio, f64(min(m.total / 4, estimate)) / f64(largest))
 }
 
 // Whether one more compile, of cost bytes of shaders, may start with

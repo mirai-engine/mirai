@@ -328,7 +328,7 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 // a machine with little available starts one, one with many cores no more
 // than memory holds, and a charge measured in this run replaces the first
 // guess. Compiles are charged by the bytes of their shaders: before one is
-// measured the largest takes a quarter of the machine, so the largest go a
+// measured the largest is capped at a quarter of the machine, so the largest go a
 // few at a time and the smaller ones after them on every core. Those running
 // count with what they may still take.
 @(test)
@@ -339,6 +339,9 @@ pipeline_compiles_at_once_follow_memory_and_cores :: proc(t: ^testing.T) {
 	// largest: the bytes of shaders of the first compile to begin; rest: of each after it.
 	Case :: struct {name: string, memory: Pipeline_Memory, available, largest, rest: i64, at_once: int}
 	cases := []Case{
+		{"32 GB, ordinary stages fill the cores", {cores = 8, total = 32 * GiB}, 18 * GiB, 400 * KiB, 400 * KiB, 8},
+		{"32 GB, limited headroom", {cores = 8, total = 32 * GiB}, 8 * GiB, 400 * KiB, 400 * KiB, 3},
+		{"32 GB, large programs", {cores = 8, total = 32 * GiB}, 18 * GiB, MiB, MiB, 4},
 		{"16 GB, 4 cores, nothing measured: two", {cores = 4, total = 16 * GiB}, 10 * GiB, MiB, MiB, 2},
 		{"8 GB with 2 available on 32 cores: one", {cores = 32, total = 8 * GiB}, 2 * GiB, MiB, MiB, 1},
 		{"little available on many cores: one", {cores = 16, total = 64 * GiB}, 4 * GiB, MiB, MiB, 1},
@@ -503,4 +506,26 @@ pipeline_records_add_up_to_what_the_frames_waited_and_went_without :: proc(t: ^t
 		got := pipeline_records_summary(c.records, at(200))
 		testing.expectf(t, got == c.want, "%s:\n got %v\nwant %v", c.name, got, c.want)
 	}
+}
+
+@(test)
+ui_pipelines_isolate_previews_and_programs :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.later = {.Previews}
+	for c in ([]struct {material: u32, screen, world: Pipeline_Id}{
+		{1, .Ui, .Ui_World},
+		{UI_MATERIAL_THUMBNAIL, .Ui, .Ui_World},
+		{UI_MATERIAL_SHAPE_BIT | 3, .Ui, .Ui_World},
+		{UI_MATERIAL_IMAGE_BIT | 7, .Ui, .Ui_World},
+		{UI_MATERIAL_PROGRAM_BIT | 5, .Ui_Program, .Ui_Program_World},
+		{UI_MATERIAL_PREVIEW_BIT | 4, .Ui_Thumbnail, .Ui_Thumbnail_World},
+	}) {
+		testing.expect_value(t, ui_pipeline(c.material, false), c.screen)
+		testing.expect_value(t, ui_pipeline(c.material, true), c.world)
+		testing.expect_value(t, pipeline_later(r, c.screen), c.screen != .Ui)
+		testing.expect_value(t, pipeline_later(r, c.world), c.world != .Ui_World)
+	}
+	r.ui_only = true
+	testing.expect(t, pipeline_later(r, .Ui_Thumbnail) && !pipeline_later(r, .Ui))
 }
