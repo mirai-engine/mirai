@@ -25,7 +25,7 @@ Fog_Params :: struct {
     reach:f32,
     side:u32,
     glass:u32,
-    pad:u32,
+    history_frame:f32,
     pattern_map:[4]f32,
     pattern_depths:[4]f32,
     pattern_more:[4]f32,
@@ -48,7 +48,7 @@ Fog_Params :: struct {
 #assert(offset_of(Fog_Params,reach)==48)
 #assert(offset_of(Fog_Params,side)==52)
 #assert(offset_of(Fog_Params,glass)==56)
-#assert(offset_of(Fog_Params,pad)==60)
+#assert(offset_of(Fog_Params,history_frame)==60)
 #assert(offset_of(Fog_Params,pattern_map)==64)
 #assert(offset_of(Fog_Params,pattern_depths)==80)
 #assert(offset_of(Fog_Params,pattern_more)==96)

@@ -63,11 +63,16 @@ float light_extent(Light light) {
     return light.size.x + light.size.y;
 }
 
+// Froxel-scale distance bias (m^2) and soft-fade distance (m) for participating media.
+// Zero by default so surfaces and passes without a froxel grid are unaffected.
+static float media_distance_bias_sqr = 0.0;
+static float media_soft_fade = 0.0;
+
 // The irradiance of a rectangle of unit intensity: what of its area the
 // surface sees above its horizon, weighed by the cosines of both (the
 // integral along the edges of the part above the horizon, as in Arvo 1995),
 // over that area. Far away, the cosines over the square of the distance.
-float rect_irradiance(Light light, float3 position, float3 normal) {
+float rect_irradiance(Light light, float3 position, float3 normal, float distance_bias_sqr = 0.0, float soft_fade = 0.0) {
     float3 facing = light.direction_cone.xyz;
     float3 center = light.position_range.xyz - position;
     float behind = dot(center, facing);
@@ -76,7 +81,10 @@ float rect_irradiance(Light light, float3 position, float3 normal) {
     float3 height = cross(facing, light.axis.xyz) * light.size.z;
     float area = 4.0 * light.size.y * light.size.z;
     float distance2 = dot(center, center);
-    if (dot(normal, normal) < 0.5) return -behind * rsqrt(distance2) / max(distance2, area);
+    if (dot(normal, normal) < 0.5) {
+        float fade = soft_fade > 0.0 ? saturate(-behind / soft_fade) : 1.0;
+        return fade * (-behind) * rsqrt(max(distance2, 1e-12)) / (max(distance2, area) + distance_bias_sqr);
+    }
     if (area < 1e-4 * distance2) return saturate(dot(normal, center) * rsqrt(distance2)) * (-behind * rsqrt(distance2)) / distance2;
     float3 corners[4] = {center - width - height, center + width - height, center + width + height, center - width + height};
     return polygon_projected_angle(corners, normal) / area;
@@ -85,13 +93,13 @@ float rect_irradiance(Light light, float3 position, float3 normal) {
 // The irradiance of a capsule of unit intensity: that of its segment, cut
 // where it goes under the horizon (Picott 1992), with the falloff of a point
 // no closer than its radius. A normal of zero, from every side alike.
-float capsule_irradiance(Light light, float3 position, float3 normal) {
+float capsule_irradiance(Light light, float3 position, float3 normal, float distance_bias_sqr = 0.0) {
     float radius = light.size.x;
     float3 center = light.position_range.xyz - position;
     float3 half_segment = light.axis.xyz * light.size.y;
     float3 l0 = center - half_segment;
     float3 l1 = center + half_segment;
-    if (dot(normal, normal) < 0.5) return 2.0 / max(length(l0) * length(l1) + dot(l0, l1), 2.0 * radius * radius);
+    if (dot(normal, normal) < 0.5) return 2.0 / (max(length(l0) * length(l1) + dot(l0, l1), 2.0 * radius * radius) + 2.0 * distance_bias_sqr);
     float above0 = dot(normal, l0);
     float above1 = dot(normal, l1);
     if (above0 < 0.0 && above1 < 0.0) return 0.0;
@@ -190,6 +198,20 @@ float3 rect_diffuse_color(Light light, float3 position) {
     return rect_emission(light, place * saturate(1.0 - 0.25 * (away - abs(apart)) / max(light.size.y, light.size.z)), away + 0.05 * max(light.size.y, light.size.z));
 }
 
+// Smoothly fade a spot light over `soft_fade` metres from its outer cone wall
+// (UE6 GetSpotLightVolumetricSoftFading) so narrow beams do not alias near the lamp.
+float spot_volumetric_soft_fade(Light light, float3 from_light, float soft_fade) {
+    float cos_outer = light.direction_cone.w;
+    if (!(cos_outer > 0.0) || !(soft_fade > 0.0)) return 1.0;
+    float sin_outer = sqrt(max(1.0 - cos_outer * cos_outer, 0.0));
+    float tan_outer = sin_outer / cos_outer;
+    float along = dot(from_light, light.direction_cone.xyz);
+    float aperture = along * tan_outer;
+    float radial = length(from_light - light.direction_cone.xyz * along);
+    float margin = aperture - radial;
+    return margin < soft_fade ? saturate(margin / soft_fade) : 1.0;
+}
+
 // What a light gives a point whose surface has that normal, with nothing in
 // its way, and the direction and distance to its center. A normal of zero
 // takes the light from every side alike. The color of a light that shows an
@@ -197,13 +219,13 @@ float3 rect_diffuse_color(Light light, float3 position) {
 // blurred over `footprint` metres, the width of the place the point stands
 // for (0: as sharp as its texture): every pass that lights with a light takes
 // its color here.
-float3 light_contribution(Light light, float3 position, float3 normal, out float3 direction, out float distance, float footprint = 0.0) {
+float3 light_contribution(Light light, float3 position, float3 normal, out float3 direction, out float distance, float footprint = 0.0, float distance_bias_sqr = 0.0, float soft_fade = 0.0) {
     float3 delta = light.position_range.xyz - position;
     distance = length(delta);
     direction = delta / max(distance, 1e-6);
     if (distance >= light.position_range.w) return float3(0.0);
     if (light_is_rect(light)) {
-        float shape = rect_irradiance(light, position, normal);
+        float shape = rect_irradiance(light, position, normal, distance_bias_sqr, soft_fade);
         if (!(shape > 0.0)) return float3(0.0);
         return light.color_intensity.rgb * rect_diffuse_color(light, position) * (light.color_intensity.w * shape * light_window(distance, light.position_range.w));
     }
@@ -211,12 +233,16 @@ float3 light_contribution(Light light, float3 position, float3 normal, out float
     float3 color = light.color_intensity.rgb;
     if (light.direction_cone.w > -1.5) {
         cone = spot_fade(light.direction_cone.w, light_spot_inner(light), dot(-direction, light.direction_cone.xyz));
+        if (soft_fade > 0.0) cone *= spot_volumetric_soft_fade(light, -delta, soft_fade);
         if (cone <= 0.0) return float3(0.0);
         if (light_projects(light)) color *= spot_texture(light, -direction, distance, footprint);
     }
-    if (light_is_capsule(light)) return color * (light.color_intensity.w * cone * capsule_irradiance(light, position, normal) * light_window(distance, light.position_range.w));
-    float cosine = dot(normal, normal) > 0.5 ? dot(normal, direction) : 1.0;
-    return color * (light.color_intensity.w * cone * sphere_irradiance(cosine, distance, light.size.x) * light_window(distance, light.position_range.w));
+    if (light_is_capsule(light)) return color * (light.color_intensity.w * cone * capsule_irradiance(light, position, normal, distance_bias_sqr) * light_window(distance, light.position_range.w));
+    bool medium_point = dot(normal, normal) <= 0.5;
+    float falloff = medium_point && distance_bias_sqr > 0.0
+        ? 1.0 / (max(distance * distance, light.size.x * light.size.x) + distance_bias_sqr)
+        : sphere_irradiance(medium_point ? 1.0 : dot(normal, direction), distance, light.size.x);
+    return color * (light.color_intensity.w * cone * falloff * light_window(distance, light.position_range.w));
 }
 
 // The unshadowed radiance a light sends from the point towards its viewer:
@@ -234,7 +260,9 @@ float3 light_radiance(Light light, Shading s, out float3 direction, out float di
 // light_radiance in the share of each lobe: what the diffuse responses send
 // and what the specular ones do.
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular, out float3 direction, out float distance) {
-    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s));
+    float bias_sqr = s.medium ? media_distance_bias_sqr : 0.0;
+    float soft_fade = s.medium ? media_soft_fade : 0.0;
+    float3 irradiance = light_contribution(light, s.position, s.normal, direction, distance, shading_footprint(s), bias_sqr, soft_fade);
     light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
 }
 // The same from what light_contribution gave the point: the irradiance, the
@@ -244,7 +272,13 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
     specular = float3(0.0);
     if (!(luminance(irradiance) > 0.0)) return;
     irradiance *= medium_through(s.position, direction, distance);
-    if (s.medium || (s.layers & MATERIAL_LAYER_STYLIZED) != 0u || (!s.glossy && s.layers == 0u)) {
+    if (s.medium) {
+        // A froxel close to a light subtends a wide angle from it: damp anisotropy toward isotropic.
+        float g = media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
+        diffuse = irradiance * media_phase(dot(-s.view, direction), g);
+        return;
+    }
+    if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u || (!s.glossy && s.layers == 0u)) {
         diffuse = irradiance * shading_response(s, direction);
         return;
     }
@@ -1230,6 +1264,64 @@ float3 light_through(float seen, bool mapped, float3 origin, float3 direction, f
     return seen + (1.0 - seen) * (crossed != 0u ? through : float3(0.0));
 }
 #endif
+
+// Whether any light of a tree that gives some of `share` reaches the sphere
+// (center, radius), without tracing shadow rays.
+bool lights_reach_sphere_under(uint root, float3 center, float radius, uint share) {
+    uint depth = 0u;
+    uint at = root;
+    [loop]
+    while (true) {
+        Light_Node node = light_nodes[at];
+        float3 delta = node.center_radius.xyz - center;
+        float reach = node.power_reach.w + radius;
+        if (dot(delta, delta) < reach * reach && node_share(node, share) > 0.0) {
+            if ((node.flags & LIGHT_NODE_LEAF) != 0u) {
+                Light l = lights[node.child];
+                float3 to = l.position_range.xyz - center;
+                float lreach = l.position_range.w + radius;
+                float d2 = dot(to, to);
+                if (d2 < lreach * lreach) {
+                    if (light_is_rect(l)) {
+                        if (dot(to, l.direction_cone.xyz) < radius) return true;
+                    } else if (l.direction_cone.w > -1.5) {
+                        if (d2 <= radius * radius) return true;
+                        float3 from_light = -to;
+                        float along = dot(from_light, l.direction_cone.xyz);
+                        float cos_o = l.direction_cone.w;
+                        float sin_o = sqrt(max(1.0 - cos_o * cos_o, 0.0));
+                        float radial = length(from_light - l.direction_cone.xyz * along);
+                        if ((cos_o < 0.0 || along >= -radius) && along * sin_o - radial * cos_o >= -radius) return true;
+                    } else {
+                        return true;
+                    }
+                }
+            } else if (depth < LIGHT_TREE_DEPTH && light_node_opens(node, at)) {
+                light_pending[depth] = node.child;
+                depth++;
+                at++;
+                continue;
+            }
+        }
+        if (depth == 0u) break;
+        depth--;
+        at = light_pending[depth];
+    }
+    return false;
+}
+
+// Whether any local light that media scatter reaches the sphere (center, radius),
+// without tracing shadow rays.
+bool lights_reach_medium(float3 center, float radius) {
+    if (dynamic_light_count() > 0u) {
+        float3 low, high;
+        dynamic_light_bounds(low, high);
+        if (all(center + radius >= low) && all(center - radius <= high)) return true;
+    }
+    if (frame.light_nodes == 0u) return false;
+    if (lights_reach_sphere_under(0u, center, radius, LIGHT_SHARE_SCATTERED)) return true;
+    return frame.shadowless_lights != 0u && lights_reach_sphere_under(frame.shadowless_lights, center, radius, LIGHT_SHARE_SCATTERED);
+}
 
 // Whether a light that moved since the frame before (light_moved) reaches
 // the point where it is now. The lights extensions write move in every

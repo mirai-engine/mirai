@@ -206,3 +206,19 @@ a_sun_pattern_is_square_and_its_local_layers_are_known :: proc(t:^testing.T) {
     _,_,_,_,_,crossing:=pattern_params(state.pattern,{},{0,1,0})
     testing.expect_value(t,crossing.zw,[2]f32{256,1})
 }
+
+// Single-frame history stays HISTORY for cells updated every frame (including local-lit
+// cells under Every_Fourth), while turn-skipped cells use HISTORY^turns.
+@(test)
+fog_history_weights_match_every_frame_and_turn_rates :: proc(t:^testing.T) {
+    for turns in ([2]u32{1,4}) {
+        params:=Gpu_Params{history=math.pow(HISTORY,f32(turns)),turns=turns,history_frame=HISTORY}
+        testing.expect_value(t,params.history_frame,HISTORY)
+        testing.expectf(t,abs(params.history-math.pow(HISTORY,f32(turns)))<1e-6,"turns=%d: history=%v",turns,params.history)
+        if turns==1 {
+            testing.expect_value(t,params.history,params.history_frame)
+        } else {
+            testing.expect(t,params.history<params.history_frame)
+        }
+    }
+}

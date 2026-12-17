@@ -19,8 +19,8 @@ struct Fog_Params {
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
-    uint glass;     // bit per volume whose surface absorbs the background
-    uint pad;
+    uint glass;          // bit per volume whose surface absorbs the background
+    float history_frame; // the weight of what the frames before found, in a cell lit every frame
     float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
     float4 pattern_depths; // m under the surface of its layers 0 to 3
     float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)

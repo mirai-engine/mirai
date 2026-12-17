@@ -15,6 +15,24 @@
 // How wide the place of a medium the pass lights is, metres.
 static float media_across = 0.0;
 
+// Froxel-scale distance bias and soft-fade scales (UE6 GetFroxelGridDistanceBiasSqrAndSoftFadeDistance,
+// adapted to metres with a 1 cm floor).
+static const float MEDIA_DISTANCE_BIAS_SCALE = 1.4;
+static const float MEDIA_DISTANCE_BIAS_MIN = 0.01;
+static const float MEDIA_SOFT_FADE_SCALE = 1.0;
+
+void media_set_froxel_filter(float cell_radius, float cell_2d_radius) {
+    float bias = max(cell_radius * MEDIA_DISTANCE_BIAS_SCALE, MEDIA_DISTANCE_BIAS_MIN);
+    media_distance_bias_sqr = bias * bias;
+    media_soft_fade = cell_2d_radius * MEDIA_SOFT_FADE_SCALE;
+}
+
+// Whether any local light that media scatter reaches the sphere (center, radius),
+// without tracing shadow rays.
+bool media_local_reaches(float3 center, float radius) {
+    return lights_reach_medium(center, radius);
+}
+
 // The most nodes of the tree of the lights with shadows a point of a medium
 // takes through a shadow ray each (light_cut): past it, groups stand for
 // their lights.

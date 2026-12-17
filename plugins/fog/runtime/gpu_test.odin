@@ -766,6 +766,133 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A spotlight beam seen both from the side and from above has neither cell-noise
+// asymmetry nor slice stair-stepping, and converges cleanly on frame 1 (camera cut)
+// via 4x history-miss supersampling as well as over frames under default turns = 4.
+@(test)
+a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -40}, {200, 200, 1}), tint = 0}
+	gpu.scene_update(r, 0, {wall}, true)
+	sea := Medium{box = {rotation = 1, scale = {80, 80, 80}}, density = 0.14, color = 1, anisotropy = 0.5, carved = true, glass = true}
+	grid := gpu.media_grid(WIDTH, HEIGHT)
+	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
+	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
+		for frame in 0 ..< 24 {
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			if !testing.expect(t, medium_gpu(&f.state, sea)) {return}
+			fog_submit(&f.state, &f.app)
+			if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error) {return}
+			if frame == 0 {
+				f1_grid = fog_grid_read(t, f)
+				f1_img, ok = capture(t, f)
+				if !ok || f1_grid == nil {return}
+			}
+		}
+		settled_grid = fog_grid_read(t, f)
+		settled_img, ok = capture(t, f)
+		ok = ok && settled_grid != nil
+		return
+	}
+	profile_roughness :: proc(values: []f32) -> (peak, rms_d2: f32) {
+		for v in values {peak = max(peak, v)}
+		if !(peak > 0) {return}
+		sum_sq, count: f32
+		for i in 1 ..< len(values) - 1 {
+			if values[i] < 0.15 * peak {continue}
+			d2 := values[i - 1] - 2 * values[i] + values[i + 1]
+			sum_sq += d2 * d2
+			count += 1
+		}
+		if count > 0 {rms_d2 = math.sqrt(sum_sq / count)}
+		return
+	}
+
+	// (1) Side view: horizontal cone crossing the frustum, symmetric in Y.
+	side_cam := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	side_beam := gpu.Light_Desc{position = {3, 0, -7}, direction = {-1, 0, 0}, color = 1, intensity = 40, range = 12, radius = 0.05, cone = 0.4, inner = 0.65, scattering = 1, shadowless = true}
+	gpu.scene_light_update(r, 0, side_beam)
+	s1_grid, sN_grid, s1_img, sN_img, s_ok := run_view(t, f, side_cam, sea)
+	if !s_ok {return}
+	defer delete(s1_img.pixels)
+	defer delete(sN_img.pixels)
+	if !testing.expect(t, len(s1_grid) >= w*h*d && len(sN_grid) >= w*h*d) {return}
+	for pass_idx in 0 ..< 2 {
+		cells := s1_grid if pass_idx == 0 else sN_grid
+		tot, diff: f32
+		for z in 0 ..< d {
+			for y in 0 ..< h / 2 {
+				for x in 0 ..< w {
+					top := cells[(z*h + y)*w + x].g
+					bot := cells[(z*h + h - 1 - y)*w + x].g
+					tot += top + bot
+					diff += abs(top - bot)
+				}
+			}
+		}
+		limit := f32(0.025) if pass_idx == 0 else f32(0.02)
+		testing.expectf(t, tot > 0 && diff < limit * tot, "side view pass %d Y asymmetry %g of %g", pass_idx, diff, tot)
+	}
+	side_row1, side_rowN: [WIDTH]f32
+	for x in 0 ..< WIDTH {
+		side_row1[x] = 0.5 * (luma(s1_img, x, HEIGHT/2 - 1) + luma(s1_img, x, HEIGHT/2))
+		side_rowN[x] = 0.5 * (luma(sN_img, x, HEIGHT/2 - 1) + luma(sN_img, x, HEIGHT/2))
+	}
+	s_peak1, s_d2_1 := profile_roughness(side_row1[:])
+	s_peakN, s_d2_N := profile_roughness(side_rowN[:])
+	testing.expectf(t, s_peakN > 15 && s_d2_N < 0.08 * s_peakN, "side settled beam roughness %.3f vs peak %.1f", s_d2_N, s_peakN)
+	testing.expectf(t, s_peak1 > 15 && s_d2_1 < 0.12 * s_peak1, "side frame-1 beam roughness %.3f vs peak %.1f", s_d2_1, s_peak1)
+	side_low, side_high := [2]int{WIDTH / 4, HEIGHT / 3}, [2]int{WIDTH * 3 / 4, HEIGHT * 2 / 3}
+	side_mean := block(sN_img, side_low, side_high)
+	side_cut_diff := difference(s1_img, sN_img, side_low, side_high)
+	testing.expectf(t, side_mean > 8 && side_cut_diff < 0.12 * side_mean + 2, "side frame-1 supersampling vs settled: diff %.2f of mean %.1f", side_cut_diff, side_mean)
+
+	// (2) Top-down / oblique view: beam cutting across froxel Z slices, symmetric in X.
+	top_cam := gpu.Camera{position = {0, 7, 1}, forward = linalg.normalize([3]f32{0, -7, -8}), up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	top_beam := gpu.Light_Desc{position = {0, 0, -2}, direction = {0, 0, -1}, color = 1, intensity = 60, range = 14, radius = 0.05, cone = 0.3, inner = 0.65, scattering = 1, shadowless = true}
+	gpu.scene_light_update(r, 0, top_beam)
+	t1_grid, tN_grid, t1_img, tN_img, t_ok := run_view(t, f, top_cam, sea)
+	if !t_ok {return}
+	defer delete(t1_img.pixels)
+	defer delete(tN_img.pixels)
+	if !testing.expect(t, len(t1_grid) >= w*h*d && len(tN_grid) >= w*h*d) {return}
+	for pass_idx in 0 ..< 2 {
+		cells := t1_grid if pass_idx == 0 else tN_grid
+		tot, diff: f32
+		for z in 0 ..< d {
+			for y in 0 ..< h {
+				for x in 0 ..< w / 2 {
+					left := cells[(z*h + y)*w + x].g
+					right := cells[(z*h + y)*w + w - 1 - x].g
+					tot += left + right
+					diff += abs(left - right)
+				}
+			}
+		}
+		limit := f32(0.04) if pass_idx == 0 else f32(0.025)
+		testing.expectf(t, tot > 0 && diff < limit * tot, "top-down view pass %d X asymmetry %g of %g", pass_idx, diff, tot)
+	}
+	top_col1, top_colN: [HEIGHT]f32
+	for y in 0 ..< HEIGHT {
+		top_col1[y] = 0.5 * (luma(t1_img, WIDTH/2 - 1, y) + luma(t1_img, WIDTH/2, y))
+		top_colN[y] = 0.5 * (luma(tN_img, WIDTH/2 - 1, y) + luma(tN_img, WIDTH/2, y))
+	}
+	t_peak1, t_d2_1 := profile_roughness(top_col1[:])
+	t_peakN, t_d2_N := profile_roughness(top_colN[:])
+	testing.expectf(t, t_peakN > 15 && t_d2_N < 0.08 * t_peakN, "top-down settled beam roughness %.3f vs peak %.1f", t_d2_N, t_peakN)
+	testing.expectf(t, t_peak1 > 15 && t_d2_1 < 0.12 * t_peak1, "top-down frame-1 beam roughness %.3f vs peak %.1f", t_d2_1, t_peak1)
+	top_low, top_high := [2]int{WIDTH / 3, HEIGHT / 4}, [2]int{WIDTH * 2 / 3, HEIGHT * 3 / 4}
+	top_mean := block(tN_img, top_low, top_high)
+	top_cut_diff := difference(t1_img, tN_img, top_low, top_high)
+	testing.expectf(t, top_mean > 8 && top_cut_diff < 0.12 * top_mean + 2, "top-down frame-1 supersampling vs settled: diff %.2f of mean %.1f", top_cut_diff, top_mean)
+	expect_clean(t, f.device)
+}
+
 // A still fog lit by three lamps, with shadows and without, that scatters
 // forward, where each lamp gives a cell more or less by where the eye looks
 // from: from the frame the lamps turn on, within a few frames each cell takes
