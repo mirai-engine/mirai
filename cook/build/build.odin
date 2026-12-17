@@ -227,7 +227,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.game_backends=desc.game_backends
     job.cooked_assets=strings.clone(desc.cooked_assets,a)
     if desc.cross.folder!="" {
-        job.cross={strings.clone(desc.cross.folder,a),desc.cross.windows}
+        job.cross={strings.clone(desc.cross.folder,a),strings.clone(desc.cross.zig,a),desc.cross.target}
         name=fmt.aprintf("%s_%s",name,os.base(desc.cross.folder),allocator=a)
     }
     job.work=project.path(project.folder_path(p.root,.Generated,context.temp_allocator),"build",allocator=a)
@@ -285,8 +285,9 @@ job_start :: proc(desc:Desc) -> ^Job {
     }
     if job.cross.folder!="" {
         job.objects=project.path(job.work,job.prefix,allocator=a)
-        job.staged=project.path(job.objects,job.cross.windows?"game.exe":"game",allocator=a)
-        if job.cross.windows {job.published=strings.concatenate({job.published,".exe"},a)}
+        job.staged=project.path(job.objects,job.cross.target==.Windows_X86_64?"game.exe":"game",allocator=a)
+        job.published=strings.trim_suffix(job.published,project.EXECUTABLE_SUFFIX)
+        if job.cross.target==.Windows_X86_64 {job.published=strings.concatenate({job.published,".exe"},a)}
     }
     job.result.output=job.published
 
@@ -614,7 +615,10 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
     if job.started=={} {job.started=time.now()}
     running:=compile
     overlay:=""
-    if job.cross.windows {overlay=project.path(job.cross.folder,"odin",allocator=context.temp_allocator)}
+    if job.cross.folder!="" {
+        overlay=os.dir(job.compiler) if project.engine_installed(job.engine_root) else
+            project.path(job.cross.folder,"odin",allocator=context.temp_allocator)
+    }
     env:=child_environment(job.engine_root,context.temp_allocator,odin_root=overlay)
     if !compile_start(&running,job.engine_root,command,env) {
         job_fail(job,.Compiler_Failed)
@@ -986,9 +990,13 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
     if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
     else {
-        append(&flags,"-build-mode:obj","-use-separate-modules")
-        if cross.windows {append(&flags,"-target:windows_amd64")}
-        else {append(&flags,"-target:darwin_arm64","-minimum-os-version:13.0")}
+        // A single object keeps the link command below the Windows command line limit.
+        append(&flags,"-build-mode:obj","-use-single-module" when ODIN_OS==.Windows else "-use-separate-modules")
+        switch cross.target {
+        case .Linux_X86_64: append(&flags,"-target:linux_amd64")
+        case .Windows_X86_64: append(&flags,"-target:windows_amd64")
+        case .Darwin_Arm64: append(&flags,"-target:darwin_arm64","-minimum-os-version:13.0")
+        }
     }
     environment_flags(&flags,a)
     for flag in extra {append(&flags,strings.clone(flag,a))}

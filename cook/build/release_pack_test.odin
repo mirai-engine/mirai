@@ -227,7 +227,7 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         if !testing.expect_value(t,pe,Release_Pack_Error.None) {return}
         x:=&m.artifacts[0]
         x^={target=target,size=i64le(info.archive_bytes),digest=kai.Release_Digest(info.digest)}
-        x.archive_hash=x.digest
+        x.revision=x.digest
         base.text_set(x.entry[:],entry)
         if !testing.expect_value(t,kai.release_manifest_sign(&m,&publisher),kai.Error.None) {return}
         if !testing.expect_value(t,release_extract_safe(archive,info.digest,dest,1024,2),
@@ -274,4 +274,29 @@ game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
     testing.expect(t,check(dir,id,"rev",.Darwin_Arm64,false)!="")
     testing.expect(t,os.write_entire_file(exe,"other",os.perm(0o755))==nil)
     testing.expect(t,check(dir,id,"rev",.Linux_X86_64,false)!="")
+}
+
+@(test)
+release_revision_includes_untracked_engine_sources :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"engine-revision")
+    for command in ([][]string{
+        {"git","init","-q"},
+        {"git","-c","user.name=Mirai","-c","user.email=mirai@test","-c","commit.gpgsign=false",
+         "commit","--allow-empty","-q","-m","base"},
+    }) {
+        state,_,_,e:=subprocess.exec({working_dir=root,command=command},context.allocator)
+        if !testing.expect(t,e==nil && state.exit_code==0) {return}
+    }
+    clean:=engine_revision(root)
+    testing.expect_value(t,len(clean),40)
+    file:=project.path(root,"new source.odin")
+    testing.expect(t,os.write_entire_file(file,"one")==nil)
+    first:=engine_revision(root)
+    testing.expect(t,len(first)==40 && first!=clean)
+    testing.expect(t,os.write_entire_file(file,"two")==nil)
+    second:=engine_revision(root)
+    testing.expect(t,len(second)==40 && second!=first && second!=clean)
+    testing.expect(t,os.remove(file)==nil)
+    testing.expect_value(t,engine_revision(root),clean)
 }

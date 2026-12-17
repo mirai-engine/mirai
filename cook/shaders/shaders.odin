@@ -24,6 +24,7 @@ import "core:sync"
 import "core:time"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
+import "mirai:project"
 import "mirai:rhi"
 import job_system "mirai:std/jobs"
 import "mirai:render/abi"
@@ -1226,11 +1227,10 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     // engine say, and only its own generation writes them: any other is made
     // beside one of the same sources, which this leaves current, and names it.
     // Before its own turn: one into another folder of the engine has the same.
-    if g.engine_build!="" {
+    if g.engine_build!="" && !project.engine_installed(g.root) {
         engine:=generate_staged({root=options.root,odin=true,workers=options.workers,
             tools=options.tools,backends=g.backends+{HOST_BACKEND}},scratch)
         if engine.error!="" {fail(&result,allocator,"the shaders of the engine: %s",engine.error);return}
-        g.identity=engine.engine
     }
     g.progress=options.progress
     g.runner=&g.progress.runner if g.progress!=nil else &g.own_runner
@@ -1336,7 +1336,15 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     staging_cook:=path_join(staging_shaders,textures.GPU_SHADER_FOLDER,allocator=scratch)
     os.make_directory_all(staging_shaders)
     engine_manifest:abi.Shader_Manifest
-    if g.engine_build!="" {engine_manifest=manifest_read(g.engine_build,scratch)}
+    if g.engine_build!="" {
+        // Installed tables are part of the engine. A project may read but never regenerate them.
+        engine_manifest=manifest_read(g.engine_build,scratch)
+        if engine_manifest.engine=="" {
+            fail(&result,allocator,"Missing engine shader manifest in %s",g.engine_build)
+            return
+        }
+        g.identity=engine_manifest.engine
+    }
     engine_shaders:=path_join(g.root,"shaders",allocator=scratch)
     shader_first,shader_count:=jobs_collect(g,&jobs,engine_shaders,g.output,staging_shaders,previous.shaders,scratch,engine_manifest.shaders,.Plain)
     // The stages of the engine compiled for each program, which the renderer finds by name.

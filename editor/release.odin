@@ -15,7 +15,7 @@ Release_View :: struct {
     verb:string,
     output,diagnostics:[16384]u8,
     used,errors:int,
-    checked,loaded,can_play,changed,public,published_public:bool,
+    checked,loaded,can_play,changed,public,published_public,built:bool,
     server:[320]u8,
     server_length:int,
     current:[33]u8,
@@ -31,7 +31,7 @@ release_view :: proc(s:^Session) -> ^Release_View {
 
 release_view_update :: proc(v:^Release_View,r:Api_Release_Result) {
     switch v.verb {
-    case "play": return // A pinned install never selects the publishing channel.
+    case "build","play": return // A pinned install never selects the publishing channel.
     case "list":
         v.count,v.index=0,0
         for i:=len(r.releases)-1;i>=0;i-=1 {
@@ -73,10 +73,22 @@ release_panel :: proc(s:^Session) {
         ui.label(ctx,"Game Release",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
         ui.spacer(ctx)
         if busy {
-            ui.label(ctx,"Working...",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            state:="Working..."
+            if v.verb=="build" {state="Building..."}
+            if v.verb=="publish" {state="Publishing..."}
+            ui.label(ctx,state,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
         } else if ui.button(ctx,ui.id(ctx,"release_refresh"),{label="Refresh",variant="ghost"}).clicked {
             command_call(s,"release.status","{}")
         }
+    }
+    ui.label(ctx,"Linux, Windows and macOS",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=4,align_y=.Center}) {
+        if ui.button(ctx,ui.id(ctx,"release_build"),{label="Build All",variant="field",
+            tip="Build all three platforms locally without publishing",disabled=busy}).clicked {
+            command_call(s,"release.build","{}")
+        }
+        if v.built && ui.button(ctx,ui.id(ctx,"release_folder"),{label="Open Folder",
+            variant="ghost",disabled=busy}).clicked {command_call(s,"release.open_folder","{}")}
     }
     if !v.loaded {return}
     if !v.can_play {

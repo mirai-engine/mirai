@@ -1,6 +1,7 @@
 package authority
 
 import "base:runtime"
+import "core:mem"
 import "core:testing"
 import "mirai:kai"
 
@@ -36,7 +37,7 @@ release_conditional_history :: proc(t:^testing.T) {
     b:=Backing{data=&s,get=get,put=put}
     m:=kai.Release_Manifest{game_id=s.game,release_id=s.first,created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest={0=1},archive_hash={0=2},size=10}
+    m.artifacts[0]={entry={0='a'},digest={0=1},revision={0=2},size=10}
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     proof:=[]kai.Release_Digest{m.artifacts[0].digest}
     testing.expect_value(t,release_publish(b,owner.key,&m,nil),Error.Missing)
@@ -113,6 +114,27 @@ release_conditional_history :: proc(t:^testing.T) {
         _,short:=release_of_bytes(s.doc[:at])
         testing.expect_value(t,short,Error.Corrupt)
     }
+    // An obsolete public head reserves its channel but cannot appear in Explore or be restored.
+    d,de=release_read(b,s.game)
+    if !testing.expect_value(t,de,Error.None) {return}
+    old:=&d.releases[release_index(&d,d.head)]
+    d.visibility,old.visibility=.Public,.Public
+    old.version=1
+    old.artifacts[0].revision=old.artifacts[0].digest
+    old.signature=kai.sign(&owner,mem.ptr_to_bytes(&old.manifest)[:offset_of(kai.Release_Manifest,signature)])
+    old.manifest_hash=kai.release_manifest_hash(&old.manifest)
+    encoded,encoded_error=release_encode(&d)
+    if !testing.expect_value(t,encoded_error,Error.None) {return}
+    s.doc=encoded.data[:]
+    _,obsolete:=public_release(b,s.game)
+    testing.expect_value(t,obsolete,Error.Missing)
+    m.release_id={0=11}
+    m.visibility=.Public
+    testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
+    testing.expect_value(t,release_publish(b,owner.key,&m,proof),Error.None)
+    current,live:=public_release(b,s.game)
+    testing.expect(t,live==.None && current.release_id==m.release_id)
+    testing.expect_value(t,release_rollback(b,s.game,owner.key,old.release_id),Error.Invalid_Argument)
 }
 
 @(test)

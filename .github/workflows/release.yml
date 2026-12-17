@@ -90,6 +90,18 @@ jobs:
               exit 1
             fi
           done
+          "$mirai" new projects/DesktopSmoke --name DesktopSmoke --template empty --no-kai
+          "$mirai" build game projects/DesktopSmoke --target all --out games
+          test -s games/linux_x86_64/DesktopSmoke
+          test -s games/windows_x86_64/DesktopSmoke.exe
+          test -s games/darwin_arm64/DesktopSmoke
+          test ! -e "unpacked/$name/rhi/shaders_gen_test.odin"
+          case "$RUNNER_OS" in
+            Linux)   player=games/linux_x86_64/DesktopSmoke ;;
+            Windows) player=games/windows_x86_64/DesktopSmoke.exe ;;
+            macOS)   player=games/darwin_arm64/DesktopSmoke ;;
+          esac
+          "$player" --frames 3 --no-gpu
 
       # The headless Kai node for a small Linux ARM server, cross-built here:
       # static, with the musl and compiler-rt that mirai build kai pins.

@@ -8,6 +8,7 @@
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ import ziglang
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "bin" / "game-deps"
 ZIG = Path(ziglang.__file__).parent
+TOOL = ZIG / ("zig.exe" if os.name == "nt" else "zig")
 SDL = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.2/SDL3-"
 STB = ("stb_image", "stb_image_resize2", "stb_image_write")
 
@@ -37,7 +39,7 @@ def download(url, digest):
     return path
 
 
-def windows(folder, odin):
+def windows(folder):
     archive = download(
         SDL + "devel-3.4.2-VC.zip",
         "fd4c60400634df13a86b69432b22b32f23bccd6a2f4c6a34b42b471c65eb4fd2",
@@ -49,41 +51,35 @@ def windows(folder, odin):
         "Zig compiler runtime\n" + (ZIG / "LICENSE").read_text()
         + "\nMinGW-w64\n" + (ZIG / "lib/libc/mingw/COPYING").read_text()
     )
-    # Odin checks these libraries relative to its vendor bindings during type checking.
-    overlay = folder / "odin"
-    overlay.mkdir()
-    for name in ("base", "core", "shared"):
-        (overlay / name).symlink_to(odin / name)
-    shutil.copytree(odin / "vendor", overlay / "vendor", symlinks=True)
-    for name in STB:
-        obj = folder / (name + ".o")
-        cc("x86_64-windows-gnu", odin / "vendor/stb/src" / (name + ".c"), obj, [])
-        lib = overlay / "vendor/stb/lib" / (name + ".lib")
-        lib.unlink(missing_ok=True)
-        subprocess.run([ZIG / "zig", "ar", "rcs", lib, obj], check=True)
-    subprocess.run([
-        ZIG / "zig", "build-obj", ZIG / "lib/compiler_rt.zig", "-target",
-        "x86_64-windows-msvc", "-O", "ReleaseFast", "-femit-bin=" + str(folder / "ms.obj"),
-    ], check=True)
 
 
-def darwin(folder, odin):
-    archive = download(
-        SDL + "3.4.2.dmg",
-        "383da24667fcd5216b78ace9adf63b795b980e877911272fb0a615755869d87b",
-    )
-    seven = download(
-        "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz",
-        "2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e",
-    )
-    with tarfile.open(seven) as package:
-        package.extract("7zz", folder, filter="data")
-    subprocess.run([
-        folder / "7zz", "e", "-y", archive,
-        "SDL3/SDL3.xcframework/macos-arm64_x86_64/SDL3.framework/Versions/A/SDL3",
-    ], cwd=folder, check=True, stdout=subprocess.DEVNULL)
-    for name in STB:
-        (folder / (name + ".a")).symlink_to(odin / "vendor/stb/lib/darwin" / (name + ".a"))
+def conda(folder, package, digest, members):
+    archive = download("https://conda.anaconda.org/conda-forge/" + package, digest)
+    with zipfile.ZipFile(archive) as z:
+        for name in z.namelist():
+            if not name.endswith(".tar.zst"):
+                continue
+            with z.open(name) as stream, tarfile.open(fileobj=stream, mode="r|zst") as files:
+                for item in files:
+                    if item.name in members and item.isfile():
+                        (folder / members.pop(item.name)).write_bytes(files.extractfile(item).read())
+    if members:
+        sys.exit(f"Missing files in {package}: {list(members)}")
+
+
+def linux(folder):
+    conda(folder, "linux-64/sdl3-3.4.2-hdeec2a5_0.conda",
+          "64b982664550e01c25f8f09333c0ee54d4764a80fe8636b8aaf881fe6e8a0dbe",
+          {"lib/libSDL3.so.0.4.2": "libSDL3.so.0"})
+    conda(folder, "linux-64/libiconv-1.18-h0cb94f2_3.conda",
+          "f943117edb9cd4d9c61cc972eee5a34291dc55ea7a6e9e38da104995841cbcb6",
+          {"lib/libiconv.so.2.7.0": "libiconv.so.2", "info/licenses/COPYING.LIB": "libiconv.txt"})
+
+
+def darwin(folder):
+    conda(folder, "osx-arm64/sdl3-3.4.2-h6fa9c73_0.conda",
+          "e0589f700a9e9c188ba54c7ba5482885dc2e025f01de30fab098896cd6fda0a3",
+          {"lib/libSDL3.0.dylib": "libSDL3.0.dylib"})
     # Link only the framework APIs used by the runtime. New imports must resolve at link time.
     for name, symbols in FRAMEWORKS.items():
         version = "C" if name in ("AppKit", "Foundation") else "A"
@@ -111,13 +107,49 @@ FRAMEWORKS = {
 
 
 def cc(target, src, obj, flags):
-    subprocess.run([ZIG / "zig", "cc", "-target", target, "-O2", "-c", src, "-o", obj,
+    subprocess.run([TOOL, "cc", "-target", target, "-O2", "-c", src, "-o", obj,
                     *flags], check=True)
+
+
+TARGETS = {
+    "linux_x86_64": ("x86_64-linux-gnu.2.31", linux),
+    "windows_x86_64": ("x86_64-windows-gnu", windows),
+    "darwin_arm64": ("aarch64-macos.13.0", darwin),
+}
+
+
+def runtime(folder, odin, platform, target):
+    # Odin resolves foreign imports relative to its own vendor tree. Keep that tree intact.
+    overlay = folder / "odin"
+    overlay.mkdir()
+    for name in ("base", "core", "shared", "vendor"):
+        if name == "vendor" or os.name == "nt":
+            shutil.copytree(odin / name, overlay / name)
+        else:
+            (overlay / name).symlink_to(odin / name)
+    win = platform == "windows_x86_64"
+    libs = overlay / "vendor/stb/lib"
+    if platform == "darwin_arm64":
+        libs /= "darwin"
+    libs.mkdir(exist_ok=True)
+    for name in STB:
+        obj = folder / (name + ".o")
+        cc(target, odin / "vendor/stb/src" / (name + ".c"), obj, [])
+        lib = libs / (name + (".lib" if win else ".a"))
+        lib.unlink(missing_ok=True)
+        subprocess.run([TOOL, "ar", "rcs", lib, obj], check=True)
+    if win:
+        shutil.copyfile(folder / "SDL3.lib", overlay / "vendor/sdl3/SDL3.lib")
+        subprocess.run([
+            TOOL, "build-obj", ZIG / "lib/compiler_rt.zig", "-target",
+            "x86_64-windows-msvc", "-O", "ReleaseFast", "-femit-bin=" + str(folder / "ms.obj"),
+        ], check=True)
 
 
 def prepare(platform, compiler, spec):
     odin = Path(subprocess.check_output([compiler, "root"], text=True).strip()).resolve()
     libs = json.loads(spec)
+    compiler = shutil.which(compiler) or compiler
     folder = CACHE / platform
     digest = hashlib.sha256(Path(__file__).read_bytes())
     digest.update(f"{spec}:{odin}:{ZIG}:{Path(compiler).stat().st_mtime_ns}".encode())
@@ -126,15 +158,16 @@ def prepare(platform, compiler, spec):
         for path in sorted(root.rglob("*")):
             if path.suffix in (".h", ".c", ".inc"):
                 digest.update(path.read_bytes())
+    for path in sorted((odin / "vendor/stb/src").glob("*.[ch]")):
+        digest.update(path.read_bytes())
     stamp = folder / ".ready"
     if stamp.exists() and stamp.read_text() == digest.hexdigest():
         return
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    (folder / "ziglang").symlink_to(ZIG)
-    win = platform == "windows_x86_64"
-    target = "x86_64-windows-gnu" if win else "aarch64-macos.13.0"
+    target, prepare_sdl = TARGETS[platform]
+    (folder / ".zig").write_text(TOOL.as_posix(), encoding="utf-8")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = []
         for lib in libs:
@@ -144,7 +177,8 @@ def prepare(platform, compiler, spec):
             for source in lib["sources"]:
                 obj = folder / (Path(source).stem + ".o")
                 jobs.append(pool.submit(cc, target, root / source, obj, flags))
-        (windows if win else darwin)(folder, odin)
+        prepare_sdl(folder)
+        runtime(folder, odin, platform, target)
         for job in jobs:
             job.result()
     stamp.write_text(digest.hexdigest())
@@ -152,6 +186,6 @@ def prepare(platform, compiler, spec):
 
 if __name__ == "__main__":
     platform, compiler, spec = sys.argv[1:]
-    if platform not in ("windows_x86_64", "darwin_arm64"):
+    if platform not in TARGETS:
         sys.exit("Unsupported game platform")
     prepare(platform, compiler, spec)

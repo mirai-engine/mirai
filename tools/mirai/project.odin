@@ -474,14 +474,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
         if selection!="all" {out=join(out,selection)}
     }
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection))
+        server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="")
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders,verbose:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed,targets:Game_Targets,portable:bool) -> (code:int,output:string,shaders_failed:bool) {
     log:=os.stderr if library_only else os.stdout
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
@@ -499,6 +499,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if !project.path_same(root,p.root) {engine_writes=build_lock(root,"prepare game build")}
         // ui and audio link FreeType and stb_vorbis, the importer ufbx.
         if !ensure_runtime_dependencies(root) {return 1,"",false}
+        if .Windows_X86_64 in targets || .Linux_X86_64 in targets {backends+={.Vulkan}}
         if .Darwin_Arm64 in targets {backends+={.Metal}}
         if !engine_current {
             if code:=engine_report(build.engine_build({engine_root=root,mode=engine.mode,defines=engine.defines}),root,log);code!=0 {return code,"",false}
@@ -518,13 +519,17 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     inputs:=""
     if target==.Game && !server {
-        inputs=build.release_sources(p.root)
+        inputs=build.release_sources(p.root,root)
         if inputs=="" {fmt.eprintln("Cannot fingerprint the game project");return 1,"",false}
     }
     cooked:=""
     for platform in targets {
-        cross,ready:=cross_prepare(root,platform)
-        if !ready {return 1,"",false}
+        cross:build.Cross_Game
+        if portable {
+            ready:bool
+            cross,ready=cross_prepare(root,platform)
+            if !ready {return 1,"",false}
+        }
         folder:=game_folder(out,targets,platform)
         job:=build.job_start({project=p,target=target,output=folder,server=server,dev=mode==.Dev,
             cross=cross,cooked_assets=cooked,game_backends=backends,
@@ -583,7 +588,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         output=strings.clone(result.output)
         rebuilt=result.status==.Built
     }
-    if inputs!="" && inputs!=build.release_sources(p.root) {
+    if inputs!="" && inputs!=build.release_sources(p.root,root) {
         fmt.eprintln("Project changed during build. Rebuild before publishing.")
         return 1,"",false
     }

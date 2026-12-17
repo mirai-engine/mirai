@@ -8,6 +8,7 @@ import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:kai"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 
@@ -75,8 +76,8 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     } else when ODIN_OS==.Darwin {
         if sdl=="" {fmt.eprintln("mirai package: the package needs an SDL3 it can carry, which Homebrew's is not: uv run scripts/setup_macos_deps.py");return 1}
     }
-    state,head,_,git_error:=subprocess.exec({command={"git","-C",root,"rev-parse","HEAD"}},context.allocator)
-    if git_error!=nil || state.exit_code!=0 {fmt.eprintln("mirai package: git does not name the commit of this checkout");return 1}
+    revision:=build.engine_revision(root)
+    if revision=="" {fmt.eprintln("mirai package: git does not name the commit of this checkout");return 1}
 
     lock:=build_lock(root,"package engine")
     defer workspace.lock_release(&lock)
@@ -84,9 +85,7 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     if !ensure_runtime_dependencies(root) {fmt.eprintln("mirai package: the C libraries could not be built; mirai deps shows why");return 1}
     if code:=engine_report(build.engine_build({engine_root=root,mode=.Release}),root);code!=0 {return code}
 
-    when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {
-        if !engine_shaders(root,turn_held=true,backends={.Vulkan,.Metal},ship=true) {return 1}
-    }
+    if !engine_shaders(root,turn_held=true,backends={.Vulkan,.Metal},ship=true) {return 1}
     fmt.printfln("mirai package: writing %s",out)
     from:=build.engine_paths(root,.Release,context.temp_allocator)
     to:=build.engine_paths(out,.Release,context.temp_allocator)
@@ -94,6 +93,10 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     if !package_binaries(from.folder,to.folder) {fmt.eprintfln("mirai package: could not copy %s",from.folder);return 1}
     odin_version:=package_odin(compiler,join(out,".deps",PACKAGE_ODIN))
     if odin_version=="" {fmt.eprintfln("mirai package: could not copy the compiler of %s",compiler);return 1}
+    if !package_game_tools(root,out) {
+        fmt.eprintln("mirai package: could not prepare the desktop game tools")
+        return 1
+    }
     if !package_slang(slang,join(out,".deps","slang")) {fmt.eprintfln("mirai package: could not copy %s",slang);return 1}
     if !package_spirv(spirv[:],join(out,".deps",PACKAGE_SPIRV)) {fmt.eprintln("mirai package: could not copy the tools of SPIR-V");return 1}
     if sdl!="" && base.copy_directory_all(join(out,".deps",sdl),join(deps,sdl))!=nil {fmt.eprintfln("mirai package: could not copy %s/%s",deps,sdl);return 1}
@@ -111,7 +114,7 @@ cmd_package :: proc(root:string,args:[]string) -> int {
 
     m:project.Engine_Manifest
     base.text_set(m.version[:],project.ENGINE_VERSION)
-    base.text_set(m.commit[:],strings.trim_space(string(head)))
+    base.text_set(m.commit[:],revision)
     base.text_set(m.platform[:],project.ENGINE_PLATFORM)
     base.text_set(m.odin[:],odin_version)
     if version,answered:=shaders.slang_version(slangc,context.temp_allocator);answered {base.text_set(m.slang[:],version)}
@@ -138,7 +141,6 @@ package_tracked_paths :: proc() -> []string {
     tracked:=PACKAGE_TRACKED
     paths:=make([dynamic]string,0,len(tracked)+len(build.ENGINE_PACKAGES),context.temp_allocator)
     append(&paths,..tracked[:])
-    when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {append(&paths,"scripts/setup_game_deps.py")}
     for pkg in build.ENGINE_PACKAGES {append(&paths,pkg.path)}
     return paths[:]
 }
@@ -202,10 +204,6 @@ package_sources :: proc(root,out,decl:string) -> bool {
 package_c_source :: proc(file:string) -> bool {
     for library in PACKAGE_C_LIBRARIES {
         if len(file)<=len(library) || !strings.has_prefix(file,library) || file[len(library)]!='/' {continue}
-        // A Linux host compiles the two game libraries for Windows and macOS on demand.
-        when ODIN_OS==.Linux && ODIN_ARCH==.amd64 {
-            if library=="third_party/freetype" || library=="third_party/stb_vorbis" {return false}
-        }
         rest:=file[len(library)+1:]
         return strings.contains(rest,"/") || strings.has_suffix(rest,".c") || strings.has_suffix(rest,".h")
     }
@@ -336,6 +334,40 @@ package_plugins :: proc(out:string) -> bool {
             return false
         }
         fmt.printfln("mirai package: %d plugin libraries at %v in %.1f s",result.plugins_built,optimization,result.seconds)
+    }
+    return true
+}
+
+// Installed editors use one host linker and three prebuilt runtimes. No Python or network
+// access is needed to build a game from the unpacked engine.
+package_game_tools :: proc(root,out:string) -> bool {
+    dest:=join(out,".deps/game")
+    vendor:=join(out,".deps",PACKAGE_ODIN,"vendor")
+    for name,target in kai.RELEASE_TARGETS {
+        kit,ok:=cross_prepare(root,target)
+        if !ok {return false}
+        if target==.Linux_X86_64 {
+            zig:=join(dest,"zig")
+            from:=os.dir(kit.zig)
+            if !package_copy(kit.zig,join(zig,os.base(kit.zig))) ||
+               !package_copy(join(from,"LICENSE"),join(zig,"LICENSE")) ||
+               base.copy_directory_all(join(zig,"lib"),join(from,"lib"))!=nil {return false}
+        }
+        files,e:=os.read_all_directory_by_path(kit.folder,context.temp_allocator)
+        if e!=nil {return false}
+        for f in files {
+            if f.type!=.Regular || f.name==".zig" || f.name=="ms.obj.obj" {continue}
+            if !package_copy(f.fullpath,join(dest,name,f.name)) {return false}
+        }
+        // The bindings check the presence of these imports before emitting target objects.
+        for stem in ([]string{"stb_image","stb_image_resize2","stb_image_write"}) {
+            sub:="stb/lib" if target!=.Darwin_Arm64 else "stb/lib/darwin"
+            file:=fmt.tprintf("%s%s",stem,target==.Windows_X86_64?".lib":".a")
+            to:=join(vendor,sub,file)
+            if !os.is_file(to) && !package_copy(join(kit.folder,"odin/vendor",sub,file),to) {return false}
+        }
+        if target==.Windows_X86_64 && !os.is_file(join(vendor,"sdl3/SDL3.lib")) &&
+           !package_copy(join(kit.folder,"SDL3.lib"),join(vendor,"sdl3/SDL3.lib")) {return false}
     }
     return true
 }

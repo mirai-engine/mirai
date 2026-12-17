@@ -189,14 +189,15 @@ build.shaders_destroy(job) // waits if still running
 
 ## Shipped game
 
-On Linux x64, `mirai build game P --target all` cooks the assets once. It writes one directory
+On each supported desktop, `mirai build game P --target all` cooks assets once. It writes a folder
 per platform under `P/.mirai/ship` or `--out`. Select `linux_x86_64`, `windows_x86_64` or
 `darwin_arm64` instead of `all` for one platform. A single target writes directly to `--out`.
 Omit the flag for a native build in the usual directory.
 
-The first foreign build needs network access, `uv` and, for macOS, LLVM `ld64.lld`. Mirai
-prepares Zig, SDL3 and target C libraries in `bin/game-deps`. The macOS binary has an ad hoc
-signature. Test the result on each OS before distribution. Apple notarization is separate.
+The engine package includes the host linker and all three prebuilt runtimes in `.deps/game`.
+A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
+caches the target libraries in `bin/game-deps`. Test on each OS before distribution.
+The macOS binary has an ad hoc signature. Apple notarization is separate.
 
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,
 merged `settings.mirai`, cooked `assets/` (project + `assets/plugins/<name>/`), compiled `shaders/`

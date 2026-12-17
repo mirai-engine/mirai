@@ -38,7 +38,7 @@ Public_Game_Detail :: struct {
     artifacts:[]Public_Artifact,
 }
 
-RELEASE_VERSION :: 1
+RELEASE_VERSION :: 2
 RELEASE_CHUNK :: 128<<10 // fits a guest frame including request headers
 RELEASE_BYTES_MAX :: 16<<30
 
@@ -47,7 +47,7 @@ Release_Artifact :: struct #packed {
     digest:store.Hash, // BLAKE3 of the uploaded bytes
     size:i64le,
     entry:[256]u8,
-    archive_hash:store.Hash,
+    revision:store.Hash, // The same game sources, engine revision and build mode across targets.
 }
 
 // The wire image is also the signing payload up to signature. All integers are
@@ -88,9 +88,9 @@ release_text :: proc(bytes:[]u8) -> string {
 }
 
 @(private)
-release_check :: proc(m:^Release_Manifest) -> Error {
+release_check :: proc(m:^Release_Manifest,history:=false) -> Error {
     if m==nil || m.domain!=RELEASE_DOMAIN {return .Corrupt}
-    if m.version!=RELEASE_VERSION {return .Version}
+    if m.version!=RELEASE_VERSION && !(history && m.version==1) {return .Version}
     if m.game_id=={} || m.release_id=={} || m.publisher=={} || m.signing_key=={} ||
        m.created_at<=0 || m.visibility>.Public || m.net_version==0 ||
        m.artifact_count==0 || int(m.artifact_count)>len(m.artifacts) {return .Corrupt}
@@ -102,8 +102,9 @@ release_check :: proc(m:^Release_Manifest) -> Error {
             if a!={} {return .Corrupt}
             continue
         }
+        if m.version==RELEASE_VERSION && a.revision!=m.artifacts[0].revision {return .Corrupt}
         if a.target>.Darwin_Arm64 || i>0 && a.target<=m.artifacts[i-1].target ||
-           a.size<=0 || a.size>RELEASE_BYTES_MAX || a.digest=={} || a.archive_hash=={} ||
+           a.size<=0 || a.size>RELEASE_BYTES_MAX || a.digest=={} || a.revision=={} ||
            !path_valid(release_text(a.entry[:])) {return .Corrupt}
     }
     return .None
@@ -121,7 +122,14 @@ release_manifest_sign :: proc(m:^Release_Manifest,identity:^Identity) -> Error {
 }
 
 release_manifest_verify :: proc(m:^Release_Manifest) -> Error {
-    release_check(m) or_return
+    if m==nil || m.version!=RELEASE_VERSION {return .Version}
+    return release_history_verify(m)
+}
+
+// The authority authenticates immutable history even when the build must be republished.
+// Only the current version may be signed, installed, carried forward or selected for rollback.
+release_history_verify :: proc(m:^Release_Manifest) -> Error {
+    release_check(m,history=true) or_return
     payload:=mem.ptr_to_bytes(m)[:offset_of(Release_Manifest,signature)]
     if !signature_valid(m.signing_key,payload,m.signature) {return .Unauthorized}
     return .None

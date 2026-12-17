@@ -40,15 +40,16 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
         })
     }
     if cross.folder!="" {
-        if cross.windows {
-            notice:="windows-runtime.txt"
-            append(&copies,Copy{from=project.path(cross.folder,notice,allocator=a),
-                               to=project.path(folder,notice,allocator=a)})
+        shipped:[]string
+        switch cross.target {
+        case .Linux_X86_64: shipped={"libSDL3.so.0","libiconv.so.2","libiconv.txt"}
+        case .Windows_X86_64: shipped={"SDL3.dll","windows-runtime.txt"}
+        case .Darwin_Arm64: shipped={"libSDL3.0.dylib"}
         }
-        name:=cross.windows?"SDL3.dll":"SDL3"
-        dest:=cross.windows?name:"SDL3.framework/Versions/A/SDL3"
-        append(&copies,Copy{from=project.path(cross.folder,name,allocator=a),
-                           to=project.path(folder,dest,allocator=a)})
+        for name in shipped {
+            append(&copies,Copy{from=project.path(cross.folder,name,allocator=a),
+                               to=project.path(folder,name,allocator=a)})
+        }
     } else if sdl:=sdl_copy(p.engine_root,folder,compiler,a);sdl.from!="" {append(&copies,sdl)}
     return copies[:]
 }
@@ -64,7 +65,7 @@ job_ship :: proc(job:^Job) -> Failure {
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
         backend:=shaders.HOST_BACKEND
-        if job.cross.folder!="" {backend=job.cross.windows?.Vulkan:.Metal}
+        if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
         generation:=shaders_start(&p,backends=job.game_backends+{backend})
         shaders_wait(generation)
         defer shaders_destroy(generation)

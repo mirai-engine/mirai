@@ -64,7 +64,7 @@ release_local_game :: proc(t:^testing.T) {
     }
     if !testing.expect(t,project.manifest_write(file,&m).code==.None) {return}
     receipt :: proc(t:^testing.T,owner,dir:string,target:kai.Release_Target) {
-        testing.expect(t,build.game_receipt_write(dir,build.release_sources(owner),target,true))
+        testing.expect(t,build.game_receipt_write(dir,build.release_sources(owner,""),target,true))
     }
     receipt(t,owner,ship,build.release_target())
     first:=run(t,owner,machine,"publish","--shipped",ship,"--server",server,"--visibility","public")
@@ -305,7 +305,7 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         state:=Release_State{game_id=release_hex(game[:]),server=server,visibility="private"}
         bytes[len(bytes)-1]=u8(i+1)
         if !testing.expect(t,os.write_entire_file(bin,bytes,os.perm(0o755))==nil) {return}
-        testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner),
+        testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,""),
                                                    target,true))
         if i==1 {
             // Resume an interrupted upload at a non-chunk boundary on a new connection.

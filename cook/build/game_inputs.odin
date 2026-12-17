@@ -11,10 +11,50 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/blake3"
 import "mirai:std/serial"
+import "mirai:std/subprocess"
+
+// A packaged engine carries its source revision. In a checkout, include local edits too.
+engine_revision :: proc(root:string) -> string {
+    a:=context.temp_allocator
+    if project.engine_installed(root) {
+        m,e:=project.engine_manifest_read(root)
+        if e.code!=.None {return ""}
+        return strings.clone(base.text_get(m.commit[:]),a)
+    }
+    head,out,_,e:=subprocess.exec({command={"git","-C",root,"rev-parse","HEAD"}},a)
+    if e!=nil || head.exit_code!=0 {return ""}
+    commit:=strings.trim_space(string(out))
+    state,changed,_,err:=subprocess.exec({command={"git","-C",root,"--no-optional-locks",
+        "status","--porcelain=v1","-z","--no-renames","-uall","--","*.odin","*.slang",
+        "*.h","*.c","*.mirai","scripts/setup_game_deps.py"}},a)
+    if err!=nil || state.exit_code!=0 {return ""}
+    if len(changed)==0 {return commit}
+    h:blake3.Hasher
+    blake3.update(&h,transmute([]u8)commit)
+    rest:=string(changed)
+    for record in strings.split_iterator(&rest,"\x00") {
+        if record=="" {continue}
+        if len(record)<4 || record[2]!=' ' {return ""}
+        path:=record[3:]
+        blake3.update(&h,transmute([]u8)path)
+        blake3.update(&h,[]u8{0})
+        hash:blake3.Hash
+        if record[0]!='D' && record[1]!='D' {
+            contents,re:=os.read_entire_file(project.path(root,path,allocator=a),a)
+            if re!=nil {return ""}
+            hash=blake3.hash(contents)
+        }
+        blake3.update(&h,hash[:])
+    }
+    digest:=blake3.final(&h)
+    return string(hex.encode(digest[:20],a))
+}
 
 // The shipped fingerprint alone cannot detect edits made before the next cook.
-release_sources :: proc(owner:string) -> string {
+release_sources :: proc(owner,engine_root:string) -> string {
     a:=context.temp_allocator
+    revision:=engine_revision(engine_root if engine_root!="" else project.engine_root_find("",a))
+    if revision=="" {return ""}
     paths:=make([dynamic]string,a)
     walker:=os.walker_create(owner)
     defer os.walker_destroy(&walker)
@@ -44,6 +84,7 @@ release_sources :: proc(owner:string) -> string {
     if _,e:=os.walker_error(&walker);e!=nil {return ""}
     slice.sort(paths[:])
     h:blake3.Hasher
+    blake3.update(&h,transmute([]u8)revision)
     for path in paths {
         f,e:=os.open(path)
         if e!=nil {return ""}
@@ -93,7 +134,7 @@ game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimi
 
 // Validate the bytes being signed, including platforms supplied by another machine.
 game_archive_check :: proc(archive:string,digest:blake3.Hash,entry,game_id,inputs:string,
-                           target:kai.Release_Target,public:bool) -> string {
+                           target:kai.Release_Target,public:bool,mode:^bool=nil) -> string {
     file,e:=os.open(archive)
     if e!=nil {return "Cannot read game archive"}
     defer os.close(file)
@@ -116,6 +157,7 @@ game_archive_check :: proc(archive:string,digest:blake3.Hash,entry,game_id,input
     fields:=strings.fields(proof.receipt,context.temp_allocator)
     if len(fields)!=5 {return "Invalid build receipt"}
     optimized:=fields[3]=="true"
+    if mode!=nil {mode^=optimized}
     if public && !optimized {return "Public builds require mirai build game --release"}
     if proof.receipt!=game_receipt(inputs,target,optimized,blake3.final(&proof.hash)) {
         return "Build target, engine version, project inputs or shipped files changed. Rebuild the game"

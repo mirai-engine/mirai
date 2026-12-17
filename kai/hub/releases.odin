@@ -176,7 +176,6 @@ release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.
     (verified:[3]store.Hash,error:authority.Error) {
     for &a,i in m.artifacts[:m.artifact_count] {
         if keys[i]=={} {return {},.Missing}
-        if a.archive_hash!=a.digest {return {},.Corrupt}
         if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size));e!=.None {
             return {},e==.Missing?.Missing:.Corrupt
         }
@@ -208,6 +207,7 @@ release_commit :: proc(se:^Caller,m:^kai.Release_Manifest) -> authority.Error {
             owners[i]=se.key
             continue
         }
+        if head.version!=kai.RELEASE_VERSION {return .Missing}
         for &old,j in head.artifacts[:head.artifact_count] {
             if old!=a {continue}
             if source=={} {
@@ -261,7 +261,7 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         ids:[authority.RELEASES_MAX]kai.Release_Id
         n:=0
         for &x in d.releases {
-            if authority.release_visible(&d,&x,se.key) {ids[n]=x.release_id;n+=1}
+            if x.version==kai.RELEASE_VERSION && authority.release_visible(&d,&x,se.key) {ids[n]=x.release_id;n+=1}
         }
         if n==0 {return settle(se,id,.Unauthorized)}
         w:=kai.writer_make(context.temp_allocator)
@@ -283,6 +283,7 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         return settle(se,id,authority.release_rollback(b,game,se.key,version))
     }
     if kind==.Release_Resolve {return answer(se,id,mem.ptr_to_bytes(&x.manifest))}
+    if x.version!=kai.RELEASE_VERSION {return settle(se,id,.Missing)}
     target:=kai.read_value(r,kai.Release_Target)
     offset:=i64(kai.read_value(r,i64le))
     if !whole(r) || version=={} || offset<0 {return settle(se,id,.Invalid_Argument)}

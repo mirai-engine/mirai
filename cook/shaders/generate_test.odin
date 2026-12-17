@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import engine_project "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -323,7 +324,13 @@ generation_for_a_project_adds_its_programs_and_leaves_the_engine_tables :: proc(
     options.output=""
     options.odin=true
     options.sources={{name="fx",folder=plugin},{name="absent",folder=path_join(mini.root,"plugins/absent/shaders",allocator=context.temp_allocator)}}
+    // The packaged engine ships neither test bindings nor the sources that define their guard.
+    fixture_write(t,mini.root,engine_project.ENGINE_FILE,"{}")
+    test_table:=path_join(mini.root,"rhi/shaders_gen_test.odin",allocator=context.temp_allocator)
+    testing.expect(t,os.remove(test_table)==nil)
     with_plugin:=mini_generate(t,&mini,options)
+    testing.expect(t,!os.exists(test_table))
+    testing.expect_value(t,with_plugin.engine,engine.engine)
     testing.expect_value(t,with_plugin.error,"")
     testing.expect_value(t,with_plugin.programs,mini_programs()+2)
     testing.expect(t,with_plugin.changed)

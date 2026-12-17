@@ -213,9 +213,9 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
 - **Root lookup (`project.engine_root_find`):** `--engine`, `MIRAI_ROOT`, or nearest ancestor with
   `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
 - **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
-  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3),
-  `builds/` (Final plugin package store), non-test plugin sources and every engine package
-  in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
+  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3, Zig and
+  game libraries), `builds/` (Final plugin package store), non-test plugin sources and every engine
+  package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
   `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
 - **macOS:** Open `Mirai.app` next to `bin/`. The native launcher runs `bin/mirai edit --launcher`.
   A separate copy in Applications looks for `MIRAI_ROOT/bin/mirai`, `~/.local/bin/mirai` or

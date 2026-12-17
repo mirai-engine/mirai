@@ -28,7 +28,7 @@ release_refuses_corrupt_download :: proc(t:^testing.T) {
         m:=kai.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
                                 engine_version={0='1'},net_version=1,artifact_count=1}
         digest:=store.address_of_bytes({1,2,3})
-        m.artifacts[0]={size=3,entry={0='a'},digest=digest,archive_hash=digest}
+        m.artifacts[0]={size=3,entry={0='a'},digest=digest,revision=digest}
         testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
         m.signature[0]~=1
         _,signature:=release_download(&l,&m,.Linux_X86_64,3)
@@ -73,7 +73,7 @@ release_cancel_during_second_chunk_keeps_original :: proc(t:^testing.T) {
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
     digest:=store.address_of_bytes(make([]u8,kai.FRAME_FILL+1,context.temp_allocator))
-    m.artifacts[0]={size=kai.FRAME_FILL+1,entry={0='a'},digest=digest,archive_hash=digest}
+    m.artifacts[0]={size=kai.FRAME_FILL+1,entry={0='a'},digest=digest,revision=digest}
     if !testing.expect(t,kai.release_manifest_sign(&m,&owner)==.None) {return}
     root:=base.test_folder(t,"cancel-download")
     path:=fmt.tprintf("%s/out",root)

@@ -42,6 +42,13 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     v:=release_view(&s)
     if !testing.expect(t,v!=nil) {return}
     defer subprocess.release(&v.process)
+    testing.expect(t,api.method_find(&api_state(&s).server,"release.build")!=nil)
+    testing.expect(t,api.method_find(&api_state(&s).server,"release.open_folder")!=nil)
+    testing.expect_value(t,game_folder_url("/game #1/ship"),"file:///game%20%231/ship")
+    v.verb,v.can_play="build",true
+    release_view_update(v,{build_dir="/local"})
+    testing.expect(t,v.can_play && !v.loaded)
+    v.verb,v.can_play="",false
     ctx:ui.Context
     if !testing.expect(t,test_ui_init(&ctx,{})) {return}
     defer ui.context_destroy(&ctx)
@@ -100,7 +107,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
         if !testing.expect(t,os.write_entire_file(unix,"v1")==nil) {return}
     }
     params.additional[foreign_target]=other
-    inputs:=build.release_sources(owner)
+    inputs:=build.release_sources(owner,s.engine_root)
     testing.expect(t,build.game_receipt_write(ship,inputs,build.release_target(),true))
     testing.expect(t,build.game_receipt_write(other,inputs,foreign_target,true))
     first:=request(t,&s,v,"release.publish",params)
@@ -111,7 +118,7 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     changed:=request(t,&s,v,"release.status")
     testing.expect(t,changed.action=="Update Game" && v.changed && v.can_play)
     testing.expect(t,os.write_entire_file(bin,"v2")==nil)
-    testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner),
+    testing.expect(t,build.game_receipt_write(ship,build.release_sources(owner,s.engine_root),
                                                build.release_target(),true))
     second:=request(t,&s,v,"release.publish",{shipped=ship,visibility="public",drop_targets=true})
     testing.expect(t,v.public && !v.changed && second.game_id==first.game_id)
