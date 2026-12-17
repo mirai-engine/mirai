@@ -409,6 +409,7 @@ kai_job_poll :: proc(s:^Session) {
     kai_team_read(s)
     kai_read(s)
     if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
+    if notice:=projects_transfer_notice(s,j);notice!="" {notify(s,notice);return}
     switch j.state {
     case .Done:
         notify(s,string(j.said[:j.said_length]))

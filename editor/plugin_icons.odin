@@ -59,7 +59,7 @@ plugin_icon_quad :: proc(s:^Session,icon:^Plugin_Icon,file:string) -> ui.Quad {
         icon.failed=true
         return {}
     }
-    if !projects_cover(picture,THUMBNAIL_SIZE,&s.thumbnails.image) {return {}}
+    if !textures.image_cover(picture,textures.THUMBNAIL_SIZE,&s.thumbnails.image) {return {}}
     if icon.slot=thumbnail_image_put(s,key,.Small,s.thumbnails.image[:]);icon.slot<0 {return {}}
     icon.key=key
     return thumbnail_image_quad(s,icon.slot,key)

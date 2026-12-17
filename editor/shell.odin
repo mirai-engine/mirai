@@ -202,7 +202,7 @@ User_Icon :: enum u8 {
     Lock,          // a padlock: a file of the org someone holds
     Profiler,      // a pulse: the times of the frames
     Windows,Linux,MacOS,
-    Account,Teams,Compass,Gamepad,More,
+    Account,Teams,Compass,Gamepad,More,Block,
 }
 
 DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
@@ -631,6 +631,9 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         ui.draw_line(ctx,c+{-3*s,-1.5*s},c+{-3*s,1.5*s},1.2,color)
         ui.draw_circle(ctx,c+{2*s,s},s,color)
         ui.draw_circle(ctx,c+{4*s,-s},s,color)
+    case .Block:
+        ui.draw_ring(ctx,c,6.5*s,1.5*s,color)
+        ui.draw_line(ctx,c+{-4.6*s,-4.6*s},c+{4.6*s,4.6*s},1.5*s,color)
     case .More:
         for x in ([3]f32{-5,0,5}) {ui.draw_circle(ctx,c+{x*s,0},1.4*s,color)}
     // Two people, the second behind the first.

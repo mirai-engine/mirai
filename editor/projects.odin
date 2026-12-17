@@ -14,7 +14,6 @@ import "core:time"
 import "core:time/datetime"
 import "core:time/timezone"
 import "core:unicode/utf8"
-import "mirai:asset"
 import "mirai:cook/build"
 import "mirai:cook/install"
 import ka "mirai:cook/kai"
@@ -25,7 +24,6 @@ import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
-import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:ui"
 
@@ -41,8 +39,9 @@ import "mirai:ui"
 PROJECTS_TEMPLATES :: 8
 PROJECTS_WINDOW :: [2]i32{880,560} // points of the launcher, which does not resize, and of the dialog over a project
 PROJECTS_SIDEBAR :: 184
-PROJECTS_ROW :: 56
-PROJECTS_TILE :: 36
+PROJECTS_INSET :: 24
+PROJECTS_ROW :: 72
+PROJECTS_TILE :: 56
 PROJECTS_FADED :: 0.4 // opacity of what cannot be used while a project opens
 PROJECTS_REFRESH_COOLDOWN :: time.Second
 @(private) DIALOG_PROJECT_FOLDER :: u32(0x4d50524f)
@@ -60,7 +59,6 @@ PROJECTS_TILES :: [?][2]ui.Color{
 
 PROJECTS_PLUGINS :: 64
 PROJECTS_LINKS :: 8
-PROJECTS_PLUGINS_WIDTH :: 268
 PROJECTS_ALL_CAPACITY :: 128
 
 // A plugin of the engine or of the template a new project can get: none of
@@ -82,7 +80,7 @@ Projects_Row :: struct {
     can_publish:bool,   // this machine has write permission in its linked org
     main_here:bool,     // when behind: every object of shared main is in the store, so Pull can start
     conflicts:u32,      // files in conflict in its working copy: no Publish until they are resolved
-    opened:[32]u8,      // when an editor last opened it, as the list says it
+    detail:[128]u8,     // last opened and a short location for namesakes
     bytes:i64,          // project content bytes (excluding .mirai and .git)
     has_size:bool,      // bytes is ready (immediately for Kai projects, off-thread otherwise)
     size:[24]u8,        // formatted bytes, as base.bytes_text produces
@@ -150,6 +148,7 @@ Projects :: struct {
     template_count:int,
     template:int,
     kai:bool,       // the new project is a Kai workspace of its own; off: no version control
+    plugins_open,advanced:bool,
     plugins:[PROJECTS_PLUGINS]Projects_Plugin, // of the engine and the template the new project can get
     plugin_count:int,
     picked:[project.MAX_CATALOG]bool,   // plugins of the catalog the new project gets
@@ -161,13 +160,13 @@ Projects :: struct {
     // The project being opened: built on a background thread, then started.
     opening:[project.RECENT_PATH]u8,
     install:^install.Job, // its plugins from git, before the build
-    from_git:bool,        // this opening started with install: the dialog shows its step
     run:^Build_Run,       // the editor build, package refresh and shaders running off the UI thread
     size_task:^Projects_Size_Task, // off-thread folder size scan for non-Kai local projects
     cancelling:bool,      // user asked to cancel; projects_poll cleans up without blocking a frame
     // What the opening said when it failed (projects_error_clear empties all of it).
     error:[1024]u8,
     error_length:int,
+    error_details:bool,
     error_copied:f64,   // ui.Context.time its banner last copied it (error_banner)
     failed_opening:[project.RECENT_PATH]u8, // the project whose opening failed, which the banner retries
     error_plugin:project.Name, // a plugin from git whose file the failure named, to update and retry
@@ -188,11 +187,11 @@ projects_show :: proc(s:^Session) {
     if p.view==.New_Project {p.view=p.back}
     if error:=project.recent_read(s.engine_root,&p.recent);error.code!=.None {notify(s,settings_file_error_text(project.recent_file(s.engine_root,context.temp_allocator),error))}
     kai_team_open(s)
+    home,_:=os.user_home_dir(context.temp_allocator)
+    base.text_set(p.home[:],home)
     projects_rows_read(s)
     if p.location_length==0 {projects_location_default(p)}
     _,p.engine_branch=projects_branch(s.engine_root)
-    home,_:=os.user_home_dir(context.temp_allocator)
-    base.text_set(p.home[:],home)
     p.template_count=0
     for template in build.templates_list(s.engine_root,context.temp_allocator) {
         if p.template_count==PROJECTS_TEMPLATES {break}
@@ -222,6 +221,7 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
     if (p.view==.Team)!=(view==.Team) {p.search_length=0}
     if p.view==.Recent || p.view==.All {p.back=p.view}
     p.view,p.scroll=view,0
+    p.advanced=false
     p.explore_pending=view==.Explore
     if projects_list(p)!=list {projects_rows_read(s)}
     if view==.Team || view==.Explore || view==.Settings || view in ACCOUNT_VIEWS {
@@ -233,11 +233,11 @@ projects_view_set :: proc(s:^Session,view:Projects_View) {
 // Forgets what an opening that failed said, and which project it was.
 projects_error_clear :: proc(p:^Projects) {
     p.error_length,p.failed_opening[0],p.error_plugin=0,0,{}
+    p.error_details=false
 }
 
-// What the screen says of each project and the image of its tile, and how many All projects
-// lists: read once, when it opens or switches between Recent and All projects. No row stays
-// selected.
+// Read the list when it opens or switches between Recent and All projects.
+// Only visible rows take an image slot.
 @(private)
 projects_rows_read :: proc(s:^Session) {
     p:=s.projects
@@ -255,16 +255,13 @@ projects_rows_read :: proc(s:^Session) {
     if s.kai!=nil && s.kai.team==nil && s.store.root!="" {kai_team_open(s)}
     region,has_region:=timezone.region_load("local",context.temp_allocator)
     now:=time.now()
-    images:=s.app!=nil && s.thumbnails!=nil && s.app.renderer!=nil
-    level:=Thumbnail_Level.Large if images && f32(PROJECTS_TILE)*max(s.app.density,1)>THUMBNAIL_SIZE else .Small
-    sides:=THUMBNAIL_SIDES
     tz:=region if has_region else nil
     kept:=0 // recent projects still on disk, the ones All projects lists
     for i in 0..<project.recent_count(&p.recent) {
         if p.row_count>=PROJECTS_ALL_CAPACITY {break}
         entry:=&p.recent.projects[i]
         folder:=base.text_get(entry.path[:])
-        row:=projects_row_fill(s,folder,entry.opened,i,now,tz,images,level,sides)
+        row:=projects_row_fill(s,folder,entry.opened,i,now,tz)
         if !row.missing {kept+=1}
         if all && row.missing {continue}
         p.rows[p.row_count]=row
@@ -274,7 +271,7 @@ projects_rows_read :: proc(s:^Session) {
     p.all_count=kept+len(found)
     if all {
         for folder in found {
-            p.rows[p.row_count]=projects_row_fill(s,folder,0,-1,now,tz,images,level,sides)
+            p.rows[p.row_count]=projects_row_fill(s,folder,0,-1,now,tz)
             p.row_count+=1
         }
         if len(found)>1 {
@@ -289,8 +286,21 @@ projects_rows_read :: proc(s:^Session) {
     pending:=0
     for i in 0..<p.row_count {
         row:=&p.rows[i]
-        if row.missing || row.has_size {continue}
+        if row.missing {continue}
         folder:=base.text_get(row.path[:])
+        for &other in p.rows[:p.row_count] {
+            if &other==row || other.missing || row.name!=other.name {continue}
+            // One folder name distinguishes copies without exposing the full path.
+            short:=filepath.base(folder)
+            if short==filepath.base(base.text_get(other.path[:])) {
+                short=filepath.base(os.dir(folder))
+            }
+            when_opened:=base.text_get(row.detail[:])
+            if when_opened!="" {short=fmt.tprintf("%s   ·   %s",when_opened,short)}
+            base.text_set(row.detail[:],short)
+            break
+        }
+        if row.has_size {continue}
         for c in cached {
             if project.path_same(c.path,folder) {
                 row.bytes,row.has_size=c.bytes,true
@@ -347,7 +357,8 @@ projects_discover :: proc(p:^Projects,engine_root:string,limit:int) -> []string 
 }
 
 @(private="file")
-projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,now:time.Time,region:^datetime.TZ_Region,images:bool,level:Thumbnail_Level,sides:[Thumbnail_Level]int) -> (row:Projects_Row) {
+projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,now:time.Time,
+                          region:^datetime.TZ_Region) -> (row:Projects_Row) {
     base.text_set(row.path[:],folder)
     row.recent_index=recent_index
     name:=folder[strings.last_index_byte(folder,'/')+1:]
@@ -355,10 +366,9 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
     row.missing=error.code!=.None && !os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error.code==.None {
         if declared:=base.text_get(manifest.name[:]);declared!="" {name=declared}
-        if images && projects_thumbnail_read(folder,&manifest,sides[level],&s.thumbnails.file,&s.thumbnails.image) {
+        if manifest.thumbnail[0]!=0 || manifest.start_scene[0]!=0 || manifest.icon[0]!=0 {
             row.thumbnail=thumbnail_key(transmute([]u8)fmt.tprintf("project %s",folder))
-            row.thumbnail_slot=thumbnail_image_put(s,row.thumbnail,level,s.thumbnails.image[:])
-            if row.thumbnail_slot<0 {row.thumbnail=0}
+            row.thumbnail_slot=-1
         }
     }
     base.text_set(row.name[:],name)
@@ -373,7 +383,7 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
             base.text_set(row.size[:],base.bytes_text(row.bytes))
         }
     }
-    base.text_set(row.opened[:],projects_when(opened,now,region))
+    base.text_set(row.detail[:],projects_when(opened,now,region))
     return
 }
 
@@ -480,76 +490,6 @@ projects_folder_bytes :: proc(root:string,stop:^bool=nil) -> (total:i64) {
     return
 }
 
-// The image of side pixels the tile of the project at folder shows, into
-// image: the PNG its manifest names as its thumbnail, else the view an editor
-// of it kept of its start scene in its thumbs folder, else the PNG its
-// manifest names as its window/desktop icon. False for none.
-@(private)
-projects_thumbnail_read :: proc(folder:string,m:^project.Manifest,side:int,file:^Thumbnail_File,image:^[dynamic]u8) -> bool {
-    if thumbnail:=base.text_get(m.thumbnail[:]);thumbnail!="" {
-        if projects_image_read(folder,thumbnail,side,image) {return true}
-    }
-    if projects_scene_thumbnail_read(folder,base.text_get(m.start_scene[:]),side,file,image) {return true}
-    if icon:=base.text_get(m.icon[:]);icon!="" {
-        if projects_image_read(folder,icon,side,image) {return true}
-    }
-    return false
-}
-
-@(private="file")
-projects_image_read :: proc(folder,rel:string,side:int,image:^[dynamic]u8) -> bool {
-    bytes,read_error:=os.read_entire_file(project.path(folder,rel,allocator=context.temp_allocator),context.temp_allocator)
-    if read_error!=nil {return false}
-    picture,error:=textures.image_decode(bytes,context.temp_allocator)
-    if error!=.None || picture.width<=0 || picture.height<=0 {return false}
-    return projects_cover(picture,side,image)
-}
-
-@(private="file")
-projects_scene_thumbnail_read :: proc(folder,scene:string,side:int,file:^Thumbnail_File,image:^[dynamic]u8) -> bool {
-    if scene=="" {return false}
-    head:[asset.HEADER_SIZE]u8
-    bytes,_,error:=serial.file_read_head(project.path(folder,ASSETS_FOLDER,scene,allocator=context.temp_allocator),head[:])
-    if error!=.None {return false}
-    header,header_error:=asset.header_read(bytes)
-    if header_error!=.None || header.kind!=asset.KIND_SCENE {return false}
-    thumbs:=thumbnail_folder_of(folder)
-    if thumbnail_load(thumbs,header.id,side,THUMBNAIL_CAPTURED,file,image) {return true}
-    other:=THUMBNAIL_LARGE if side!=THUMBNAIL_LARGE else THUMBNAIL_SIZE
-    if !thumbnail_load(thumbs,header.id,other,THUMBNAIL_CAPTURED,file,image) {return false}
-    src:=make([]u8,len(image^),context.temp_allocator)
-    copy(src,image[:])
-    return projects_cover({pixels=src,width=other,height=other},side,image)
-}
-
-// The middle square of a picture, averaged to side pixels with its alpha
-// premultiplied; false when image cannot hold them.
-@(private)
-projects_cover :: proc(picture:textures.Image,side:int,image:^[dynamic]u8) -> bool {
-    if resize(image,side*side*4)!=nil {return false}
-    square:=min(picture.width,picture.height)
-    left,top:=(picture.width-square)/2,(picture.height-square)/2
-    span :: proc(at,side,square:int) -> (first,last:int) {return at*square/side,max((at+1)*square/side,at*square/side+1)}
-    for y in 0..<side {
-        y0,y1:=span(y,side,square)
-        for x in 0..<side {
-            x0,x1:=span(x,side,square)
-            sum:[4]u32
-            for py in top+y0..<top+y1 {
-                for px in left+x0..<left+x1 {
-                    pixel:=picture.pixels[(py*picture.width+px)*4:][:4]
-                    alpha:=u32(pixel[3])
-                    for channel in 0..<3 {sum[channel]+=u32(pixel[channel])*alpha/255}
-                    sum[3]+=alpha
-                }
-            }
-            count:=u32((y1-y0)*(x1-x0))
-            for channel in 0..<4 {image[(y*side+x)*4+channel]=u8(sum[channel]/count)}
-        }
-    }
-    return true
-}
-
 // The branch checked out in the repository a folder is in, read from its
 // .git without running git: the project or a folder above it, as the demo
 // inside the engine.
@@ -641,18 +581,19 @@ projects_open :: proc(s:^Session,folder:string,steps:[]install.Step={}) -> strin
     p:=s.projects
     if p==nil {return "The editor has no projects screen"}
     if projects_opening(p) || p.next {return "A project is being opened"}
-    if s.engine_root=="" {return "The root of the engine is unknown: a project cannot be built"}
+    if s.engine_root=="" {return "Mirai can't find its installation. Restart Mirai and try again."}
     absolute:=project.path_absolute(folder,context.temp_allocator)
     if !p.launcher && s.has_project && project.path_same(absolute,s.project_root) {
         projects_hide(s)
         return ""
     }
-    if !os.is_file(project.path(absolute,project.PROJECT_FILE,allocator=context.temp_allocator)) {return fmt.tprintf("%s is not a project: it has no %s",absolute,project.PROJECT_FILE)}
+    if !os.is_file(project.path(absolute,project.PROJECT_FILE,allocator=context.temp_allocator)) {
+        return "Choose the project folder that contains project.mirai."
+    }
     base.text_set(p.opening[:],absolute)
     projects_error_clear(p)
     p.cancelling=false
-    p.from_git=len(steps)>0 || install.sync_needed(absolute)
-    if p.from_git {
+    if len(steps)>0 || install.sync_needed(absolute) {
         all:=make([dynamic]install.Step,context.temp_allocator)
         append(&all,..steps)
         append(&all,install.Step{kind=.Sync})
@@ -683,7 +624,7 @@ projects_build_start :: proc(s:^Session) -> string {
     absolute:=base.text_get(p.opening[:])
     r:=build_run_spawn(absolute,s.engine_root,engine_folder_here(s),s.store.root,"","",nil,.Build,.Editor,0)
     if r==nil {
-        text:="No thread could be started for it"
+        text:="Mirai couldn't start opening this project. Try again."
         projects_error_add(p,text)
         notify(s,text)
         return text
@@ -718,7 +659,7 @@ projects_poll :: proc(s:^Session) {
         if !ok {
             p.error_length=copy(p.error[:],message)
             log.errorf("the plugins of %s: %s",base.text_get(p.opening[:]),message)
-            notify(s,string(p.error[:p.error_length]))
+            notify(s,"Some plugins could not be installed")
         } else if message!="" {
             log.info(message)
         }
@@ -736,7 +677,6 @@ projects_poll :: proc(s:^Session) {
         text:=r.open_error if r.open_error!="" else fmt.tprintf("%s could not be opened",base.text_get(p.opening[:]))
         projects_error_add(p,text)
         projects_open_failed(s)
-        notify(s,text)
         return
     }
     if r.job==nil {return}
@@ -920,25 +860,29 @@ projects_create :: proc(s:^Session) -> string {
 }
 
 // Makes the folder of the project the dialog describes, from its template, and
-// its Kai workspace when Version control (Kai) is checked: the folder, or why not.
+// its Kai workspace when Version control is checked: the folder, or why not.
 @(private)
 projects_make :: proc(s:^Session) -> (folder,message:string) {
     p:=s.projects
     name:=strings.trim_space(string(p.name[:p.name_length]))
     location:=strings.trim_space(string(p.location[:p.location_length]))
     if name=="" {return "","Give the project a name"}
-    if strings.contains_any(name,"/\\:*?\"<>|") {return "","The name is the name of its folder: it cannot have / \\ : * ? \" < > |"}
-    if location=="" {return "","Choose where the project goes"}
+    if strings.contains_any(name,"/\\:*?\"<>|") {
+        return "","Remove these characters from the project name  / \\ : * ? \" < > |"
+    }
+    if location=="" {return "","Choose a project location"}
     if p.template<0 || p.template>=p.template_count {return "","Choose a template"}
-    if p.kai && s.store.root=="" {return "","Version control needs a store, where Kai keeps the changes: start the editor with --store <folder>, or uncheck Version control (Kai)"}
+    if p.kai && s.store.root=="" {
+        return "","Version control is unavailable. Turn it off to create a local project."
+    }
     folder=project.path(location,name,allocator=context.temp_allocator)
     template:=build.template_folder(s.engine_root,base.text_get(p.templates[p.template][:]),context.temp_allocator)
     switch build.project_create(template,folder,name) {
     case .None:
-    case .Template_Missing: return "","The template has no project.mirai"
-    case .Folder_Not_Empty: return "",fmt.tprintf("%s is not an empty folder",folder)
-    case .Copy_Failed:      return "",fmt.tprintf("%s could not be written",folder)
-    case .Manifest_Failed:  return "","The name does not fit in the manifest of the project"
+    case .Template_Missing: return "","This template is incomplete. Choose another template."
+    case .Folder_Not_Empty: return "","That folder is in use. Choose another name or location."
+    case .Copy_Failed:      return "","Can't write to this folder. Choose a different location."
+    case .Manifest_Failed:  return "","Couldn't save project settings. Check the name and location."
     }
     if p.kai {
         // Its files are the first change of a Kai workspace of its own.
@@ -957,9 +901,9 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
 projects_new_start :: proc(s:^Session) {
     p:=s.projects
     projects_view_set(s,.New_Project)
-    p.name_length=copy(p.name[:],"new_project")
+    p.name_length=copy(p.name[:],"Untitled")
     p.template=0
-    p.kai=true
+    p.kai,p.plugins_open=true,false
     p.picked,p.link_count,p.plugins_scroll={},0,0
     for i in 0..<p.template_count {
         if base.text_get(p.templates[i][:])==build.TEMPLATE_DEFAULT {p.template=i}
@@ -991,10 +935,6 @@ projects_dialogs_answer :: proc(s:^Session) {
     if answer.state!=.Accepted {return}
     switch answer.tag {
     case DIALOG_PROJECT_FOLDER:
-        if !os.is_file(project.path(answer.path,project.PROJECT_FILE,allocator=context.temp_allocator)) {
-            notify(s,fmt.tprintf("%s is not a project: it has no %s",answer.path,project.PROJECT_FILE))
-            return
-        }
         if message:=projects_open(s,answer.path);message!="" {notify(s,message)}
     case DIALOG_PROJECT_LOCATION:
         p.location_length=copy(p.location[:],answer.path)
@@ -1002,7 +942,7 @@ projects_dialogs_answer :: proc(s:^Session) {
 }
 
 
-// The launcher: the window, which does not resize, holds only the projects of the machine.
+// The launcher and the editor's project picker share the same navigation and pages.
 projects_build :: proc(s:^Session) {
     p:=s.projects
     g:=s.gui
@@ -1014,8 +954,9 @@ projects_build :: proc(s:^Session) {
     if !s.headless && platform.WINDOW_CONTROLS==.Right {
         if ui.box(ctx,{width=ui.FIT,height=ui.fixed(ui.metric(ctx,"bar_height")),float={to=.Surface,anchor=.Top_Right,pivot=.Top_Right,layer=ui.LAYER_BAR}}) {window_controls(s)}
     }
-    // A project of the list shows its opening in its row; a folder chosen or created, in a dialog.
-    if projects_opening(p) && projects_opening_row(p)<0 {projects_loading_build(s)}
+    if projects_opening(p) && (p.view!=.Recent && p.view!=.All || projects_opening_row(p)<0) {
+        projects_loading_build(s)
+    }
     projects_remove_build(s)
     explore_uninstall_build(s)
     modal_build(s)
@@ -1045,23 +986,36 @@ projects_popup_build :: proc(s:^Session) {
 }
 
 @(private)
+projects_compact :: proc(ctx:^ui.Context) -> bool {return ctx.size.x<760}
+
+@(private)
+projects_sidebar :: proc(ctx:^ui.Context) -> f32 {
+    return projects_compact(ctx)?64:PROJECTS_SIDEBAR
+}
+
+@(private)
 projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon) {
     p:=s.projects
     ctx:=s.gui.ctx
     active:=p.view==view || view==.Recent && (p.view==.All || p.view==.New_Project)
-    it:=ui.button_begin(ctx,ui.id(ctx,id),{label=label,icon=icon,icon_size=17,variant="toggle",
-       width=-1,height=38,active=active,holds=true,disabled=projects_opening(p) || p.next})
+    compact:=projects_compact(ctx)
+    it:=ui.button_begin(ctx,ui.id(ctx,id),{label=compact?"":label,icon=icon,icon_size=18,
+        icon_color=ui.tone(ctx,active?"focus":"text_muted"),size=14,height=40,width=-1,
+        variant="ghost",active=active,holds=!compact,tip=compact?label:"",
+        disabled=projects_opening(p) || p.next})
     if view in ACCOUNT_VIEWS && s.kai!=nil && s.kai.team!=nil && account_signed_in(s.kai.team) {
         notices:=&s.kai.team.account.view.labels.notices
         count:=notices.friends if view==.Friends else notices.devices
         if count>0 {
-            ui.spacer(ctx)
+            if !compact {ui.spacer(ctx)}
             badge:=ui.id(ctx,"pending",int(view))
             if ai_pointer_on(ctx,badge) {
                 ui.tooltip(ctx,view==.Friends?"Friend requests and match invitations":"Device approvals")
             }
-            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(20),
-               padding={6,0,6,0},align_y=.Center,fill=ui.tone(ctx,"accent"),radius=10}) {
+            corner:=ui.Float{}
+            if compact {corner={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={5,-5}}}
+            if ui.box(ctx,{id=badge,track=true,width=ui.FIT,height=ui.fixed(20),float=corner,
+                padding={6,0,6,0},align_y=.Center,fill=ui.tone(ctx,"accent"),radius=10}) {
                 ui.label(ctx,count>99?"99+":projects_count_text(count),ui.metric(ctx,"font_small"),
                          ui.tone(ctx,"on_accent"),font=ui.FONT_SEMIBOLD)
             }
@@ -1077,26 +1031,27 @@ projects_nav :: proc(s:^Session,view:Projects_View,id,label:string,icon:ui.Icon)
 projects_body :: proc(s:^Session,popup:bool) {
     p:=s.projects
     ctx:=s.gui.ctx
-    top:=f32(20) if popup else ui.metric(ctx,"bar_height")+6
+    top:=f32(PROJECTS_INSET) if popup else ui.metric(ctx,"bar_height")
+    compact:=projects_compact(ctx)
     corners:=[4]f32{ui.metric(ctx,"radius_panel"),0,0,ui.metric(ctx,"radius_panel")} if popup else {}
-    if ui.box(ctx,{width=ui.fixed(PROJECTS_SIDEBAR),height=ui.GROW,direction=.Column,
-       padding={12,top,12,16},gap=4,fill=ui.tone(ctx,"bar_top"),corners=corners}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_x=.Center,align_y=.Center}) {
+    if ui.box(ctx,{width=ui.fixed(projects_sidebar(ctx)),height=ui.GROW,direction=.Column,
+       padding={12,top,12,16},gap=4,fill=ui.tone(ctx,"well"),corners=corners}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(40),gap=8,align_x=.Center,align_y=.Center}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Mirai)),MARK_ARM,34)
-            ui.canvas(ctx,ui.id(ctx,"projects_wordmark"),ui.fixed(WORDMARK_SIZE.x*0.42),
-                      ui.fixed(WORDMARK_SIZE.y*0.42),{name=u64(User_Icon.Wordmark)})
+            if !compact {
+                ui.canvas(ctx,ui.id(ctx,"projects_wordmark"),ui.fixed(WORDMARK_SIZE.x*0.42),
+                          ui.fixed(WORDMARK_SIZE.y*0.42),{name=u64(User_Icon.Wordmark)})
+            }
         }
-        ui.spacer(ctx,0,16)
+        ui.spacer(ctx,0,12)
         projects_nav(s,.Recent,"projects_home","Projects",.Grid)
         projects_nav(s,.Team,"projects_team","Teams",ui.icon_user(u8(User_Icon.Teams)))
-        ui.spacer(ctx,0,6)
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
-        ui.spacer(ctx,0,6)
         projects_nav(s,.Explore,"projects_explore","Explore",ui.icon_user(u8(User_Icon.Compass)))
         projects_nav(s,.Friends,"projects_friends","Friends",ui.icon_user(u8(User_Icon.Users)))
         ui.spacer(ctx)
         if popup && !p.launcher {
-            if ui.button(ctx,ui.id(ctx,"projects_return_launcher"),{label="Return to launcher",
+            if ui.button(ctx,ui.id(ctx,"projects_return_launcher"),{
+               label=compact?"":"Return to launcher",tip=compact?"Return to launcher":"",
                icon=ui.icon_user(u8(User_Icon.Back)),variant="ghost",width=-1,height=32,
                disabled=projects_opening(p) || p.next || s.engine_root==""}).clicked {
                 projects_return_to_launcher(s)
@@ -1110,9 +1065,8 @@ projects_body :: proc(s:^Session,popup:bool) {
         a:=&s.kai.team.account
         if a.codes!=nil && a.codes.ticket==0 {account_codes_build(s,a)}
     }
-    // Below the bar that drags the window, where no click reaches a control.
-    head:=ui.metric(ctx,"bar_height") if !popup && !s.headless else 18
-    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=14,padding={20,head,20,20}}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=14,
+       padding={PROJECTS_INSET,top,PROJECTS_INSET,16}}) {
         if p.view==.New_Project {projects_new_build(s)} else {projects_content(s,popup)}
     }
 }
@@ -1120,27 +1074,48 @@ projects_body :: proc(s:^Session,popup:bool) {
 @(private)
 projects_settings :: proc(s:^Session) {
     ctx,p:=s.gui.ctx,s.projects
-    projects_section_head(ctx,"STARTUP")
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=8,align_y=.Center}) {
-        if ui.checkbox(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last) {projects_recent_save(s)}
-        ui.label(ctx,"Open the last project at startup",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
-    }
-    if s.kai!=nil && s.kai.team!=nil {
-        t:=s.kai.team
-        f:=&t.fields
-        projects_section_head(ctx,"CONNECTION")
-        kai_field(ctx,"account_server",f.server[:],&f.server_length,"Kai server",
-                  hint="host:port#key")
-        if t.view.default_server!="" && account_server(t)!=t.view.default_server &&
-           kai_action(ctx,"default_server","Use default server","field","") {
-            f.server_length=copy(f.server[:],t.view.default_server)
-            f.operator,f.operator_length={},0
+    if ui.scroll_area(ctx,ui.id(ctx,"projects_preferences"),&p.scroll,
+       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=12}) {
+        projects_section_head(ctx,"Projects")
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=10,align_y=.Center}) {
+            if ui.checkbox(ctx,ui.id(ctx,"projects_open_last"),&p.recent.open_last) {
+                projects_recent_save(s)
+            }
+            ui.label(ctx,"Open the last project at startup",ui.metric(ctx,"font"))
         }
-        projects_location_build(s)
-    }
-    if branch:=base.text_get(p.engine_branch[:]);branch!="" {
-        projects_section_head(ctx,"ENGINE")
-        kai_line(ctx,fmt.tprintf("Engine on %s",branch))
+        if s.kai!=nil && s.kai.team!=nil {
+            projects_location_build(s)
+            if account_signed_in(s.kai.team) {
+                a:=&s.kai.team.account
+                presence:=a.view.me.presence_opt_in
+                projects_section_head(ctx,"Friends")
+                if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=10,align_y=.Center}) {
+                    if ui.checkbox(ctx,ui.id(ctx,"presence"),&presence,disabled=a.task!=nil) {
+                        kai_ask(s,"account.profile",`{{"presence":%s}}`,kai_quote(presence?"on":"off"))
+                    }
+                    ui.label(ctx,"Show when I'm online",ui.metric(ctx,"font"))
+                }
+            }
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
+        if ui.button(ctx,ui.id(ctx,"projects_advanced"),{label="Advanced",
+           icon=p.advanced?.Chevron_Down:.Chevron_Right,icon_size=13,
+           height=34,padding=1,variant="ghost"}).clicked {p.advanced=!p.advanced}
+        if !p.advanced {return}
+        if s.kai!=nil && s.kai.team!=nil {
+            t:=s.kai.team
+            f:=&t.fields
+            kai_field(ctx,"account_server",f.server[:],&f.server_length,"Kai server",
+                      hint="host:port#key")
+            if t.view.default_server!="" && account_server(t)!=t.view.default_server &&
+               kai_action(ctx,"default_server","Use default server","field","") {
+                f.server_length=copy(f.server[:],t.view.default_server)
+                f.operator,f.operator_length={},0
+            }
+        }
+        if branch:=base.text_get(p.engine_branch[:]);branch!="" {
+            kai_line(ctx,fmt.tprintf("Engine branch  %s",branch))
+        }
     }
 }
 
@@ -1149,15 +1124,33 @@ projects_refresh_cooling :: proc(p:^Projects) -> bool {
     return p.refreshed_at!={} && time.tick_since(p.refreshed_at)<PROJECTS_REFRESH_COOLDOWN
 }
 
-// The row of the list of the project being opened; -1 when it is not in the list.
+@(private)
+projects_find :: proc(p:^Projects,folder:string) -> int {
+    for &row,i in p.rows[:p.row_count] {
+        if project.path_same(base.text_get(row.path[:]),folder) {return i}
+    }
+    return -1
+}
+
+@(private)
+projects_title :: proc(p:^Projects,folder:string) -> string {
+    if i:=projects_find(p,folder);i>=0 {return base.text_get(p.rows[i].name[:])}
+    return filepath.base(folder)
+}
+
+@(private)
+projects_matches :: proc(row:^Projects_Row,needle:string) -> bool {
+    return needle=="" || base.contains_fold(base.text_get(row.name[:]),needle) ||
+           base.contains_fold(base.text_get(row.path[:]),needle)
+}
+
+// A filtered-out row still needs the progress dialog and its Cancel button.
 @(private)
 projects_opening_row :: proc(p:^Projects) -> int {
     if !projects_opening(p) {return -1}
-    opening:=base.text_get(p.opening[:])
-    for i in 0..<p.row_count {
-        if project.path_same(base.text_get(p.rows[i].path[:]),opening) {return i}
-    }
-    return -1
+    i:=projects_find(p,base.text_get(p.opening[:]))
+    needle:=strings.trim_space(string(p.search[:p.search_length]))
+    return i>=0 && projects_matches(&p.rows[i],needle)?i:-1
 }
 
 // What the opening of a project is doing, as its row says it.
@@ -1167,12 +1160,12 @@ projects_doing :: proc(p:^Projects) -> string {
     if p.install!=nil {return "Installing plugins"}
     if p.run!=nil {
         switch build_run_stage(p.run) {
-        case .Preparing: return "Generating the world"
-        case .Building:  return "Building the editor"
-        case .Shaders:   return "Building the shaders"
+        case .Preparing: return "Preparing project"
+        case .Building:  return "Preparing editor"
+        case .Shaders:   return "Preparing graphics"
         }
     }
-    return "Building the editor"
+    return "Opening project"
 }
 
 // A folder under the home of the user, from ~.
@@ -1190,18 +1183,21 @@ projects_path_shown :: proc(p:^Projects,folder:string) -> string {
 @(private)
 projects_tile :: proc(ctx:^ui.Context,name:string,side:f32,missing:bool,image:ui.Quad={}) {
     if image.kind!=.Solid && !missing {
-        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),image=image,fill=ui.WHITE,layer={enabled=true,opacity=1,radius=side*0.22}}) {}
+        if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),image=image,fill=ui.WHITE,
+           layer={enabled=true,opacity=1,radius=min(12,side*0.22)}}) {}
         return
     }
     tiles:=PROJECTS_TILES
     tile:=tiles[hash.fnv32a(transmute([]u8)name)%len(tiles)]
     if missing {tile={ui.tone(ctx,"raised"),ui.tone(ctx,"text_faint")}}
-    if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,align_y=.Center,fill=tile[0],radius=side*0.22}) {
+    if ui.box(ctx,{width=ui.fixed(side),height=ui.fixed(side),align_x=.Center,
+       align_y=.Center,fill=tile[0],radius=min(12,side*0.22)}) {
         if missing || name=="" {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Folder)),tile[1],side*0.45)
         } else {
             _,width:=utf8.decode_rune_in_string(name)
-            ui.label(ctx,strings.to_upper(name[:width],context.temp_allocator),side*0.42,tile[1],font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,strings.to_upper(name[:width],context.temp_allocator),
+                     min(32,side*0.42),tile[1],font=ui.FONT_SEMIBOLD)
         }
     }
 }
@@ -1229,21 +1225,24 @@ projects_content :: proc(s:^Session,popup:bool) {
     titles:=[Projects_View]string{.Recent="Projects",.All="Projects",.Team="Teams",
         .Explore="Explore",.Friends="Friends",.Settings="Settings",
         .Account="Account",.New_Project="New project"}
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(38),gap=8,align_y=.Center}) {
-        ui.label(ctx,titles[p.view],22,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(40),gap=8,align_y=.Center}) {
+        ui.label(ctx,titles[p.view],24,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
         ui.spacer(ctx)
         if list {
             if ui.button(ctx,ui.id(ctx,"projects_folder"),{label="Open folder",
-               icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",height=34,disabled=busy}).clicked {
+               icon=ui.icon_user(u8(User_Icon.Folder)),variant="field",padding=14,
+               height=36,disabled=busy}).clicked {
                 if !platform.dialog_show(s.app.platform,{kind=.Open_Folder,tag=DIALOG_PROJECT_FOLDER}) {
                     notify(s,"A file dialog is already open")
                 }
             }
             if ui.button(ctx,ui.id(ctx,"projects_new"),{label="New project",icon=.Plus,
-               variant="accent",height=34,disabled=busy || p.template_count==0}).clicked {
+               variant="accent",height=36,padding=14,disabled=busy || p.template_count==0}).clicked {
                 projects_new_start(s)
                 return
             }
+        } else if p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.orgs)>0 {
+            kai_team_launcher_actions(s)
         } else if p.view==.Explore {
             loading:=p.explore_pending || s.kai!=nil && s.kai.team!=nil &&
                      s.kai.team.account.task!=nil
@@ -1260,7 +1259,8 @@ projects_content :: proc(s:^Session,popup:bool) {
                     p.scroll={}
                 }
             }
-            if ui.icon_button(ctx,ui.id(ctx,"account_refresh"),.Refresh,30,"ghost",
+            if account_signed_in(s.kai.team) &&
+               ui.icon_button(ctx,ui.id(ctx,"account_refresh"),.Refresh,30,"ghost",
                "Refresh account and invitations",disabled=a.task!=nil).clicked {a.refresh=true}
         }
         if popup && ui.icon_button(ctx,ui.id(ctx,"projects_close"),.Cross,28).clicked {projects_hide(s)}
@@ -1272,23 +1272,63 @@ projects_content :: proc(s:^Session,popup:bool) {
     if p.view in ACCOUNT_VIEWS {account_page(s);return}
     if p.view==.All {kai_team_open(s)}
     teams:=p.view==.Team && s.kai!=nil && s.kai.team!=nil && len(s.kai.team.view.orgs)>0
+    if teams {
+        _,detail:=s.kai.team.screen.(Kai_Team_Org)
+        teams=!detail
+    }
     if list || teams {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_y=.Center}) {
-            if list {
-                if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",variant="toggle",
-                   active=p.view==.Recent,height=30,disabled=busy}).clicked {projects_view_set(s,.Recent)}
-                if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label="All projects",variant="toggle",
-                   detail=projects_count_text(p.all_count+projects_unpulled_count(s)),
-                   active=p.view==.All,height=30,disabled=busy}).clicked {projects_view_set(s,.All)}
-            }
-            ui.spacer(ctx)
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),gap=8,align_y=.Center}) {
             search:=ui.id(ctx,"projects_search")
             named_add(g,search)
-            if ui.box(ctx,{width=ui.fixed(170),height=ui.fixed(30)}) {
-                ui.text_field(ctx,search,p.search[:],&p.search_length,{placeholder="Search",
-                    icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=30,
-                    text={size=ui.metric(ctx,"font")}})
+            compact:=list && projects_content_width(s,popup)<540
+            input:=&ctx.input
+            // Text on the frame that opens a field precedes its first edit.
+            // Seed the query with that whole input, leaving the caret at the end.
+            type_in:=!busy && !typing && ctx.edit_request==0 && ctx.popup.count==0 &&
+                     !ctx.modal_open && g.modal==.None && input.pressed=={} &&
+                     input.modifiers&{.Alt,.Primary}=={} && input.text_count>0
+            if type_in {
+                p.search_length=copy(p.search[:],input.text[:input.text_count])
+                p.selected,p.scroll=0,{}
+                ui.edit_request(ctx,search)
+            } else if !busy && !typing && ctx.popup.count==0 && !ctx.modal_open &&
+                      g.modal==.None && .Primary in input.modifiers && s.app!=nil &&
+                      s.app.platform!=nil && .F in platform.input_frame(s.app.platform).keys_pressed {
+                ui.edit_request(ctx,search)
             }
+            expanded:=ctx.edit.id==search || ctx.edit_request==search || p.search_length>0
+            if list {
+                if ui.box(ctx,{width=ui.FIT,height=ui.GROW,padding=ui.padding_all(3),
+                   gap=3,fill=ui.tone(ctx,"well"),radius=8,align_y=.Center}) {
+                    if ui.button(ctx,ui.id(ctx,"projects_tab_recent"),{label="Recent",
+                       variant=p.view==.Recent?"field":"ghost",height=30,padding=14,
+                       disabled=busy}).clicked {projects_view_set(s,.Recent)}
+                    if ui.button(ctx,ui.id(ctx,"projects_tab_all"),{label=compact?"All":"All projects",
+                       variant=p.view==.All?"field":"ghost",height=30,padding=14,
+                       detail=projects_count_text(p.all_count+projects_unpulled_count(s)),
+                       disabled=busy}).clicked {projects_view_set(s,.All)}
+                }
+                ui.spacer(ctx)
+            }
+            if compact && !expanded {
+                if ui.icon_button(ctx,search,ui.icon_user(u8(User_Icon.Search)),32,"ghost",
+                   "Search projects",disabled=busy).clicked {ui.edit_request(ctx,search)}
+            } else if ui.box(ctx,{width=ui.fixed(compact?156:200),height=ui.fixed(34)}) {
+                result:=ui.text_field(ctx,search,p.search[:],&p.search_length,
+                    {placeholder=teams?"Search teams":compact?"Search":"Search projects",
+                     keep_caret=type_in,
+                     icon=ui.icon_user(u8(User_Icon.Search)),live=true,height=34,
+                     text={size=ui.metric(ctx,"font")}})
+                if result.changed {p.selected,p.scroll=0,{}}
+                if result.cancelled {p.search_length,p.scroll=0,{}}
+            }
+            if expanded && (compact || p.search_length>0) &&
+               ui.icon_button(ctx,ui.id(ctx,"clear_search"),.Cross,30,"ghost",
+                   "Clear search").clicked {
+                p.search_length,p.scroll=0,{}
+                if ctx.edit.id==search {ctx.edit={}}
+            }
+            if teams {ui.spacer(ctx)}
             if ui.icon_button(ctx,ui.id(ctx,"projects_refresh"),.Refresh,30,"ghost",
                "Refresh projects and sync",disabled=busy || projects_refresh_cooling(p)).clicked {
                 p.refreshed_at=time.tick_now()
@@ -1304,19 +1344,19 @@ projects_content :: proc(s:^Session,popup:bool) {
     }
     count:=p.row_count
     if ui.scroll_area(ctx,ui.id(ctx,"projects_list"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {
-        needle:=strings.to_lower(strings.trim_space(string(p.search[:p.search_length])),context.temp_allocator)
+        needle:=strings.trim_space(string(p.search[:p.search_length]))
         opening:=projects_opening_row(p)
         removed:=-1
         shown:=false // the row selected is in the list the search leaves
-        local_head:=false
+        any_result:=false
         for i in 0..<count {
             row:=&p.rows[i]
             folder:=base.text_get(row.path[:])
-            if needle!="" && !strings.contains(strings.to_lower(base.text_get(row.name[:]),context.temp_allocator),needle) && !strings.contains(strings.to_lower(folder,context.temp_allocator),needle) {continue}
-            if p.view==.All && !local_head {
-                local_head=true
-                projects_section_head(ctx,"LOCAL")
+            if !projects_matches(row,needle) {continue}
+            if p.view==.All && !any_result && projects_unpulled_count(s)>0 {
+                projects_section_head(ctx,"On this device")
             }
+            any_result=true
             remove,double:=projects_row(s,i,row,folder,busy,opening==i)
             if remove && row.recent_index>=0 {removed=row.recent_index}
             if double {open=true}
@@ -1328,12 +1368,12 @@ projects_content :: proc(s:^Session,popup:bool) {
             projects_recent_save(s)
             projects_rows_read(s)
         }
-        if p.view==.All {projects_org_rows(s,busy,needle)}
-        if count==0 && (p.view!=.All || projects_unpulled_count(s)==0) {
-            empty:="No projects found on this machine" if p.view==.All else "No recent projects"
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROJECTS_ROW),align_x=.Center,align_y=.Center}) {
-                ui.label(ctx,empty,ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
-            }
+        if p.view==.All {any_result|=projects_org_rows(s,busy,needle)}
+        if !any_result {
+            icon:=ui.icon_user(u8(User_Icon.Folder))
+            empty:=p.view==.All?"No projects yet":"No recent projects"
+            if needle!="" {empty,icon="No matching projects",ui.icon_user(u8(User_Icon.Search))}
+            projects_empty(ctx,icon,empty)
         }
     }
     if !typing && ctx.popup.count==0 && .Enter in ctx.input.keys_pressed {open=true}
@@ -1344,34 +1384,73 @@ projects_content :: proc(s:^Session,popup:bool) {
     projects_row_menu(s)
 }
 
-// A section header in All projects (LOCAL, then one per organization).
 @(private)
-projects_section_head :: proc(ctx:^ui.Context,title:string) {
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_y=.End,padding={4,0,0,4}}) {
-        ui.label(ctx,title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+projects_empty :: proc(ctx:^ui.Context,icon:ui.Icon,title:string) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(190),direction=.Column,
+       gap=14,align_x=.Center,align_y=.Center}) {
+        ui.icon(ctx,icon,ui.tone(ctx,"text_faint"),32)
+        ui.label(ctx,title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text_muted"),
+                 font=ui.FONT_SEMIBOLD)
     }
 }
 
-// Wrapped error banner in the launcher so long compiler/pull errors are never truncated, with
-// the retries of an opening that failed: after updating the git plugin its error names, or after
-// cleaning its build cache.
+@(private)
+projects_section_head :: proc(ctx:^ui.Context,title:string) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),align_y=.Center}) {
+        ui.label(ctx,title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
+                 font=ui.FONT_SEMIBOLD)
+    }
+}
+
+// Keep full diagnostics and recovery actions available after a failed open.
 @(private)
 projects_error_build :: proc(s:^Session) {
     p:=s.projects
     ctx:=s.gui.ctx
-    if p.error_length<=0 {return}
-    if error_banner(ctx,ui.id(ctx,"projects_error"),p.error[:],&p.error_length,&p.error_copied,dismiss=true) {
+    if p.error_length<=0 || projects_opening(p) {return}
+    failed:=base.text_get(p.failed_opening[:])
+    busy:=p.next
+    if failed!="" {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(46),gap=8,align_y=.Center,
+           padding={14,0,8,0},fill=ui.tone(ctx,"danger_surface"),radius=8}) {
+            ui.label(ctx,fmt.tprintf("Couldn't open %s",projects_title(p,failed)),
+                     ui.metric(ctx,"font"),ui.tone(ctx,"danger_soft"),0,fade=true)
+            if ui.button(ctx,ui.id(ctx,"projects_error_details"),{
+               label=p.error_details?"Hide details":"Details",variant="ghost",
+               height=30}).clicked {p.error_details=!p.error_details}
+            if ui.button(ctx,ui.id(ctx,"projects_error_retry"),{label="Retry",
+               variant="field",height=30,disabled=busy}).clicked {
+                projects_retry(s,strings.clone(failed,context.temp_allocator))
+                return
+            }
+            if ui.icon_button(ctx,ui.id(ctx,"projects_error_close"),
+               .Cross,28,"ghost","Dismiss").clicked {
+                projects_error_clear(p)
+                return
+            }
+        }
+        if !p.error_details {return}
+    }
+    if error_banner(ctx,ui.id(ctx,"projects_error"),p.error[:],
+                    &p.error_length,&p.error_copied,dismiss=failed=="") {
         projects_error_clear(p)
         return
     }
-    failed:=base.text_get(p.failed_opening[:])
     if failed=="" || !os.is_file(project.path(failed,project.PROJECT_FILE,allocator=context.temp_allocator)) {return}
-    busy:=projects_opening(p) || p.next
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
         if plugin:=base.text_get(p.error_plugin[:]);plugin!="" {
-            if ui.button(ctx,ui.id(ctx,"projects_error_plugin"),{label=fmt.tprintf("Update %s & retry",plugin),icon=ui.icon_user(u8(User_Icon.Down)),variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Fetches the latest version of this plugin from its repository and retries opening"}).clicked {projects_retry_plugin(s)}
+            if ui.button(ctx,ui.id(ctx,"projects_error_plugin"),{
+               label=fmt.tprintf("Update %s & retry",plugin),icon=ui.icon_user(u8(User_Icon.Down)),
+               variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,
+               tip="Install the latest plugin version and try again"}).clicked {
+                projects_retry_plugin(s)
+            }
         }
-        if ui.button(ctx,ui.id(ctx,"projects_error_clean"),{label="Clean cache & retry",icon=.Refresh,variant="field",height=26,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Removes the generated build, shader and asset caches in .mirai, never its Kai workspace"}).clicked {projects_retry_clean(s)}
+        if ui.button(ctx,ui.id(ctx,"projects_error_clean"),{label="Clean cache & retry",
+           icon=.Refresh,variant="field",height=26,size=ui.metric(ctx,"font_small"),
+           disabled=busy,tip="Rebuild generated files without changing your project"}).clicked {
+            projects_retry_clean(s)
+        }
     }
 }
 
@@ -1388,7 +1467,9 @@ error_banner :: proc(ctx:^ui.Context,id:ui.Id,text:[]u8,length:^int,copied:^f64,
     width:=f32(360)
     if rect,found:=ui.widget_rect(ctx,id);found {width=rect.w}
     style:=ui.Text_Style{size=size,color=ui.tone(ctx,"text_body"),wrap=.Words}
-    height:=ui.text_height(ctx,message,style,max(width-16,1),fit=false)+10
+    // The read-only field scrolls. Leave room for recovery actions on long diagnostics.
+    height:=min(ui.text_height(ctx,message,style,max(width-16,1),fit=false)+10,
+                max(64,min(ctx.size.y,f32(PROJECTS_WINDOW.y))*0.26))
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=2,align_y=.Start,padding={2,3,4,3},fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=6}) {
         ui.text_field(ctx,id,text,length,{read_only=true,multiline=true,bare=true,height=height,text=style})
         shown:=copied^>0 && ctx.time-copied^<ERROR_COPIED_SHOWN
@@ -1412,8 +1493,9 @@ projects_count_text :: proc(count:int) -> string {
 // side of the mark and the padding.
 @(private)
 projects_content_width :: proc(s:^Session,popup:bool) -> f32 {
-    width:=popup?f32(PROJECTS_WINDOW.x):s.gui.ctx.size.x
-    return width-PROJECTS_SIDEBAR-1-40
+    ctx:=s.gui.ctx
+    width:=popup?min(f32(PROJECTS_WINDOW.x),ctx.size.x-2*ui.metric(ctx,"margin")):ctx.size.x
+    return width-projects_sidebar(ctx)-1-2*PROJECTS_INSET
 }
 
 // The row selected when its project can be opened; -1 for none.
@@ -1424,176 +1506,207 @@ projects_chosen :: proc(p:^Projects) -> int {
     return i
 }
 
-// A row of the list: a click selects it, a double click opens it (open).
-// remove: its Remove was clicked.
 @(private)
-projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,opening:bool) -> (remove,open:bool) {
-    ctx:=s.gui.ctx
-    p:=s.projects
+projects_identity :: proc(ctx:^ui.Context,name,detail:string,missing:=false) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
+        ui.label(ctx,name,ui.metric(ctx,"font_heading"),
+                 ui.tone(ctx,missing?"text_muted":"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
+        if detail!="" {
+            ui.label(ctx,detail,ui.metric(ctx,"font_small"),
+                     ui.tone(ctx,missing?"danger_soft":"text_muted"),0,fade=true)
+        }
+    }
+}
+
+// The shared atlas also serves Explore and the content browser. A row must
+// reclaim its cell after scrolling or switching pages evicts it.
+@(private)
+projects_thumbnail :: proc(s:^Session,id:ui.Id,row:^Projects_Row,folder:string) -> ui.Quad {
+    p:=s.thumbnails
+    if row.thumbnail==0 || p==nil || s.app==nil || s.app.renderer==nil {return {}}
+    if !launcher_tile_visible(s.gui.ctx,id) {return {}}
+    if image:=thumbnail_image_quad(s,row.thumbnail_slot,row.thumbnail);image.kind!=.Solid {
+        return image
+    }
+    if p.loaded!=s.frame {p.loaded,p.loads=s.frame,0}
+    if p.loads>=THUMBNAIL_LOADS {editor_ui_wake(s);return {}}
+    p.loads+=1
+    m,err:=project.manifest_read(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator))
+    level:=Thumbnail_Level.Large if PROJECTS_TILE*s.app.density>textures.THUMBNAIL_SIZE else .Small
+    sides:=THUMBNAIL_SIDES
+    if err.code!=.None || !textures.project_thumbnail(folder,&m,sides[level],&p.file,&p.image) {
+        row.thumbnail=0
+        return {}
+    }
+    row.thumbnail_slot=thumbnail_image_put(s,row.thumbnail,level,p.image[:])
+    return thumbnail_image_quad(s,row.thumbnail_slot,row.thumbnail)
+}
+
+@(private)
+launcher_tile_visible :: proc(ctx:^ui.Context,id:ui.Id) -> bool {
+    rect,known:=ui.widget_rect(ctx,id)
+    return !known || rect.y+rect.h>=0 && rect.y<=ctx.size.y
+}
+
+@(private)
+projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,
+                     busy,opening:bool) -> (remove,open:bool) {
+    ctx,p:=s.gui.ctx,s.projects
     id:=ui.id(ctx,"project_row",index)
     usable:=!busy && !row.missing
     it:=ui.interact(ctx,id,ui.Widget_Flags{.Focusable} if !busy else {.Passive})
     if (it.clicked || it.double) && usable {p.selected=index+1}
     if it.right && !busy {projects_menu_open(s,folder)}
     open=it.double && usable
+    selected:=p.selected==index+1
     fill,stroke:ui.Color
-    if opening || p.selected==index+1 {fill,stroke=ui.tone(ctx,"accent_soft"),ui.tone(ctx,"accent")} else if it.hot && usable {fill=ui.tone(ctx,"card")}
-    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(PROJECTS_ROW),gap=12,padding={10,0,10,0},align_y=.Center,fill=fill,stroke=stroke,stroke_width=1,radius=8,layer={enabled=busy && !opening,opacity=PROJECTS_FADED}}) {
+    if opening || selected {
+        fill,stroke=ui.tone(ctx,"field_active"),ui.tone(ctx,"accent")
+    } else if it.hot || ctx.focus==id {
+        fill=ui.tone(ctx,"card")
+    }
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(PROJECTS_ROW),gap=12,
+       padding={8,0,8,0},align_y=.Center,fill=fill,stroke=stroke,stroke_width=1,
+       radius=8,layer={enabled=busy && !opening,opacity=PROJECTS_FADED}}) {
         name:=base.text_get(row.name[:])
-        projects_tile(ctx,name,PROJECTS_TILE,row.missing,thumbnail_image_quad(s,row.thumbnail_slot,row.thumbnail))
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
-            ui.label(ctx,name,ui.metric(ctx,"font"),row.missing?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                ui.label(ctx,projects_path_shown(s.projects,folder),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0,fade=true)
-            }
-        }
+        projects_tile(ctx,name,PROJECTS_TILE,row.missing,projects_thumbnail(s,id,row,folder))
+        projects_identity(ctx,name,row.missing?"Folder not found":base.text_get(row.detail[:]),
+                          row.missing)
         if opening {
             pulse_dot(ctx,MARK_ARM,true)
-            ui.label(ctx,projects_doing(s.projects),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-            if ui.button(ctx,ui.id(ctx,"project_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small"),disabled=p.cancelling}).clicked {projects_cancel_request(s)}
+            ui.label(ctx,projects_doing(p),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            if ui.button(ctx,ui.id(ctx,"project_cancel"),{label="Cancel",variant="field",
+               height=30,disabled=p.cancelling}).clicked {projects_cancel_request(s)}
         } else if kai_job_on_folder(s,folder) {
-            kai_progress_build(ctx,&s.kai.team.job,ui.fixed(240))
-            if ui.button(ctx,ui.id(ctx,"project_job_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small"),tip="Stops it: what moved stays, and the next one goes on from there"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
+            kai_progress_build(ctx,&s.kai.team.job,ui.fixed(210))
+            if ui.button(ctx,ui.id(ctx,"project_job_cancel"),{label="Cancel",variant="field",
+               height=30,tip="Keep the progress so far"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
         } else {
             if row.missing {
-                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=5,padding={8,0,8,0},align_y=.Center,fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=11}) {
-                    ui.label(ctx,"Folder not found",ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"))
-                }
-            } else if on:=base.text_get(row.kai[:]);on!="" {
-                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=5,padding={8,0,9,0},align_y=.Center,fill=ui.tone(ctx,"card"),radius=11}) {
-                    ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),ui.tone(ctx,"text_muted"),12)
-                    ui.label(ctx,on,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-                }
-                chip:=ui.id(ctx,"project_sync",index)
-                switch row.sync {
-                case .Unlinked:
-                case .Behind,.Diverged:
-                    text,tone,tip:=kai_sync_text(row.sync,row.main_here)
-                    kai_chip(ctx,chip,text,tone,tip=tip)
-                    if ui.button(ctx,ui.id(ctx,"project_pull",index),{label="Pull",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
-                        projects_pull(s,folder)
-                    }
-                case .Unpublished,.Ahead:
-                    if row.conflicts>0 {
-                        // A publish with conflicts is refused: they are resolved in the editor first.
-                        kai_chip(ctx,chip,"Conflicts","danger",tip="A publish waits until the files in conflict are resolved in the editor")
-                    } else if row.can_publish {
-                        text,tone,tip:=kai_sync_text(row.sync,row.main_here)
-                        kai_chip(ctx,chip,text,tone,tip=tip)
-                        if ui.button(ctx,ui.id(ctx,"project_publish",index),{label="Publish",variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy}).clicked {
-                            kai_launcher_publish(s,folder)
-                        }
-                    } else {
-                        // A reader keeps its changes here: nothing it may publish.
-                        kai_chip(ctx,chip,"Local changes","text_muted",tip="A reader keeps its changes on this machine")
-                    }
-                case .Synced: kai_chip(ctx,chip,"Synced","success",tip="The working copy is main")
+                if ui.icon_button(ctx,ui.id(ctx,"project_remove",index),.Cross,30,"ghost",
+                   "Remove from list",disabled=busy).clicked {remove=true}
+            } else {
+                projects_sync(s,row,folder,index,busy)
+                if ui.button(ctx,ui.id(ctx,"projects_open",index),{label="Open",
+                   variant=selected?"accent":"field",width=72,height=32,
+                   center=true,disabled=busy}).clicked {
+                    p.selected,open=index+1,true
                 }
             }
-            if row.missing && ui.button(ctx,ui.id(ctx,"project_remove",index),{label="Remove",variant="ghost",height=24,size=ui.metric(ctx,"font_small"),disabled=busy}).clicked {remove=true}
-            if size_text:=base.text_get(row.size[:]);!row.missing && size_text!="" {
-                if ui.box(ctx,{width=ui.fixed(64),height=ui.FIT,align_x=.End}) {
-                    ui.label(ctx,size_text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-                }
-            }
-            if ui.box(ctx,{width=ui.fixed(76),height=ui.FIT,align_x=.End}) {
-                ui.label(ctx,base.text_get(row.opened[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-            }
-            if !row.missing && ui.button(ctx,ui.id(ctx,"projects_open",index),{label="Open",
-               variant="field",height=30,disabled=busy}).clicked {
-                p.selected,open=index+1,true
-            }
-            if ui.icon_button(ctx,ui.id(ctx,"project_options",index),ui.icon_user(u8(User_Icon.More)),
-               26,"ghost","Project options",disabled=busy).clicked {projects_menu_open(s,folder)}
+            if !row.missing &&
+               ui.icon_button(ctx,ui.id(ctx,"project_options",index),ui.icon_user(u8(User_Icon.More)),
+               30,"ghost","Project options",disabled=busy).clicked {projects_menu_open(s,folder)}
         }
     }
     return
 }
 
-// The steps of opening a project the list does not show.
 @(private)
-projects_loading_build :: proc(s:^Session) {
-    p:=s.projects
-    g:=s.gui
-    ctx:=g.ctx
-    folder:=base.text_get(p.opening[:])
-    name:=filepath.base(folder)
-    Step :: enum u8 {Pending,Current,Done}
-    steps:=[5]string{"Installing the plugins from Git","Generating the world","Building the editor","Refreshing assets","Building the shaders"}
-    states:=[5]Step{.Pending,.Pending,.Pending,.Pending,.Pending}
-    if p.install!=nil {
-        states[0]=.Current
-    } else if p.run!=nil {
-        states[0]=.Done
-        active:=int(build_run_stage(p.run))+1
-        for i in 1..<len(states) {
-            states[i]=.Done if i<active else (.Current if i==active else .Pending)
+projects_sync :: proc(s:^Session,row:^Projects_Row,folder:string,index:int,busy:bool) {
+    if row.kai[0]==0 {return}
+    ctx:=s.gui.ctx
+    chip:=ui.id(ctx,"project_sync",index)
+    switch row.sync {
+    case .Unlinked,.Synced:
+    case .Behind,.Diverged:
+        action:=row.sync==.Diverged?"Pull and merge":"Pull changes"
+        if ui.icon_button(ctx,ui.id(ctx,"project_pull",index),ui.icon_user(u8(User_Icon.Down)),
+           32,"ghost",action,disabled=busy).clicked {
+            projects_pull(s,folder)
+        }
+    case .Unpublished,.Ahead:
+        if row.conflicts>0 {
+            kai_chip(ctx,chip,"Conflicts","danger",
+                     tip="Open the project and resolve conflicts before publishing",bare=true)
+        } else if row.can_publish {
+            if ui.icon_button(ctx,ui.id(ctx,"project_publish",index),ui.icon_user(u8(User_Icon.Up)),
+               32,"ghost","Publish",disabled=busy).clicked {
+                kai_launcher_publish(s,folder)
+            }
+        } else {
+            kai_chip(ctx,chip,"Local changes","text_muted",
+                     tip="Only team members with write access can publish",bare=true)
         }
     }
-    if ui.modal(ctx,shell_id(g,"projects_loading"),{width=420,padding=-1}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=12,padding={20,18,20,12},align_y=.Center}) {
-                projects_tile(ctx,name,40,false)
-                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
-                    ui.label(ctx,fmt.tprintf("Opening %s",name),ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-                    ui.label(ctx,projects_path_shown(p,folder),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0,fade=true)
+}
+
+// A project opened outside the list keeps the same status and cancel action.
+@(private)
+projects_loading_build :: proc(s:^Session) {
+    p,g:=s.projects,s.gui
+    ctx:=g.ctx
+    name:=projects_title(p,base.text_get(p.opening[:]))
+    if ui.modal(ctx,shell_id(g,"projects_loading"),{width=420}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=12,align_y=.Center}) {
+            projects_tile(ctx,name,PROJECTS_TILE,false)
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4}) {
+                ui.label(ctx,name,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
+                         0,font=ui.FONT_SEMIBOLD,fade=true)
+                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,align_y=.Center}) {
+                    pulse_dot(ctx,MARK_ARM,true)
+                    ui.label(ctx,projects_doing(p),ui.metric(ctx,"font_small"),
+                             ui.tone(ctx,"text_muted"),0,fade=true)
                 }
             }
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding={20,4,20,16}}) {
-                for step,i in steps {
-                    if i==0 && !p.from_git {continue}
-                    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(30),gap=10,align_y=.Center}) {
-                        if ui.box(ctx,{width=ui.fixed(18),height=ui.fixed(18),align_x=.Center,align_y=.Center,fill=ui.tone(ctx,"accent_soft") if states[i]==.Done else {},radius=9}) {
-                            switch states[i] {
-                            case .Done:    ui.icon(ctx,.Check,MARK_ARM,10)
-                            case .Current: pulse_dot(ctx,MARK_ARM,true)
-                            case .Pending: if ui.box(ctx,{width=ui.fixed(14),height=ui.fixed(14),stroke=ui.tone(ctx,"border"),stroke_width=1.5,radius=7}) {}
-                            }
-                        }
-                        color:=[Step]ui.Color{.Pending=ui.tone(ctx,"text_faint"),.Current=ui.tone(ctx,"text"),.Done=ui.tone(ctx,"text_muted")}
-                        ui.label(ctx,step,ui.metric(ctx,"font"),color[states[i]],font=ui.FONT_SEMIBOLD if states[i]==.Current else 0)
-                    }
-                }
-            }
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={20,12,20,12},align_x=.End,fill=ui.tone(ctx,"panel"),corners={0,0,ui.metric(ctx,"radius_panel"),ui.metric(ctx,"radius_panel")}}) {
-                if ui.button(ctx,shell_id(g,"projects_loading_cancel"),{label="Cancel",variant="field",width=90,height=ui.metric(ctx,"control"),center=true,disabled=p.cancelling}).clicked {projects_cancel_request(s)}
+            if ui.button(ctx,shell_id(g,"projects_loading_cancel"),{label="Cancel",
+               variant="field",height=32,disabled=p.cancelling}).clicked {
+                projects_cancel_request(s)
             }
         }
     }
 }
 
-// The form of a new project in place of the list: its template, name and
-// folder beside the plugins it gets.
 @(private)
 projects_new_build :: proc(s:^Session) {
-    p:=s.projects
-    g:=s.gui
+    p,g:=s.projects,s.gui
     ctx:=g.ctx
     busy:=projects_opening(p) || p.next
-    ui.label(ctx,"New project",22,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
-    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=24}) {
-        if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=10}) {
-            label,size:=ui.tone(ctx,"text"),ui.metric(ctx,"font")
-            ui.label(ctx,"Project name",size,label,font=ui.FONT_SEMIBOLD)
-            ui.text_field(ctx,ui.id(ctx,"new_project_name"),p.name[:],&p.name_length,
-                          {live=true,height=34,text={size=size}})
-            ui.label(ctx,"Template",size,label,font=ui.FONT_SEMIBOLD)
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=6}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(40),gap=8,align_y=.Center}) {
+        if p.plugins_open && ui.icon_button(ctx,ui.id(ctx,"new_project_back"),
+           ui.icon_user(u8(User_Icon.Back)),30,"ghost","Back to new project").clicked {
+            p.plugins_open=false
+        }
+        ui.label(ctx,p.plugins_open?"Plugins":"New project",24,ui.tone(ctx,"text"),
+                 font=ui.FONT_SEMIBOLD)
+    }
+    if p.plugins_open {
+        projects_new_plugins(s)
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(34),align_x=.End}) {
+            if ui.button(ctx,ui.id(ctx,"new_project_plugins_done"),{label="Done",
+               variant="accent",width=90,height=34,center=true}).clicked {p.plugins_open=false}
+        }
+        return
+    }
+    if ui.scroll_area(ctx,ui.id(ctx,"new_project_form"),&p.scroll,
+       {width=ui.GROW,height=ui.GROW,direction=.Column,gap=16}) {
+        size:=ui.metric(ctx,"font")
+        kai_field(ctx,"new_project_name",p.name[:],&p.name_length,"Project name")
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8}) {
+            ui.label(ctx,"Template",size,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=8}) {
                 for i in 0..<p.template_count {
                     name:=base.text_get(p.templates[i][:])
                     title:=strings.to_upper_camel_case(name,context.temp_allocator)
                     if ui.button(ctx,ui.id(ctx,"project_template",i),{label=title,
-                       icon=name=="game"?.Spawn:.Cube,active=p.template==i,variant="toggle",
-                       height=32,disabled=busy}).clicked && p.template!=i {
+                       icon=name=="game"?.Spawn:.Cube,variant=p.template==i?"accent":"field",
+                       height=34,padding=14,disabled=busy}).clicked && p.template!=i {
                         projects_new_template(s,i)
                     }
                 }
             }
-            ui.label(ctx,"Location",size,label,font=ui.FONT_SEMIBOLD)
+        }
+        if ui.box(ctx,{width=ui.grow(0,328),height=ui.FIT,direction=.Column,gap=8}) {
+            ui.label(ctx,"Location",size,ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
             if ui.box(ctx,{width=ui.GROW,height=ui.fixed(34),align_y=.Center,gap=6}) {
-                ui.text_field(ctx,ui.id(ctx,"new_project_location"),p.location[:],&p.location_length,
-                              {live=true,height=34,text={size=size}})
+                id:=ui.id(ctx,"new_project_location")
+                folder:=string(p.location[:p.location_length])
+                if ctx.edit.id==id || ctx.edit_request==id || folder=="" {
+                    ui.text_field(ctx,id,p.location[:],&p.location_length,
+                                  {live=true,height=34,text={size=size}})
+                } else if ui.button(ctx,id,{label=projects_path_shown(p,folder),tip=folder,
+                          variant="field",width=-1,height=34}).clicked {
+                    ui.edit_request(ctx,id)
+                }
                 if ui.icon_button(ctx,ui.id(ctx,"new_project_browse"),ui.icon_user(u8(User_Icon.Folder)),
                    34,"field","Choose project folder").clicked {
                     location:=string(p.location[:p.location_length])
@@ -1601,16 +1714,20 @@ projects_new_build :: proc(s:^Session) {
                        location=os.is_dir(location)?location:""}) {notify(s,"A file dialog is already open")}
                 }
             }
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=8,align_y=.Center}) {
-                ui.checkbox(ctx,ui.id(ctx,"new_project_kai"),&p.kai)
-                ui.label(ctx,"Version control (Kai)",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
-            }
         }
-        projects_new_plugins(s)
+        if ui.box(ctx,{width=ui.grow(0,328),height=ui.fixed(34),gap=8,align_y=.Center}) {
+            ui.checkbox(ctx,ui.id(ctx,"new_project_kai"),&p.kai)
+            ui.label(ctx,"Version control",size,ui.tone(ctx,"text_muted"),0,fade=true)
+            if ui.button(ctx,ui.id(ctx,"new_project_plugins_open"),{label="Choose plugins",
+               icon=ui.icon_user(u8(User_Icon.Plugin)),variant="field",height=32,
+               disabled=busy}).clicked {p.plugins_open=true}
+        }
     }
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(32),gap=8,align_x=.End,align_y=.Center}) {
-        if ui.button(ctx,ui.id(ctx,"new_project_cancel"),{label="Cancel",variant="field",width=90,height=32,center=true}).clicked {projects_view_set(s,p.back)}
-        if ui.button(ctx,ui.id(ctx,"new_project_create"),{label="Create project",variant="accent",width=124,height=32,center=true,disabled=busy}).clicked {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(36),gap=8,align_x=.End,align_y=.Center}) {
+        if ui.button(ctx,ui.id(ctx,"new_project_cancel"),{label="Cancel",variant="ghost",
+           width=90,height=36,center=true}).clicked {projects_view_set(s,p.back)}
+        if ui.button(ctx,ui.id(ctx,"new_project_create"),{label="Create project",variant="accent",
+           width=136,height=36,center=true,disabled=busy}).clicked {
             if message:=projects_create(s);message!="" {notify(s,message)}
         }
     }
@@ -1718,9 +1835,11 @@ projects_new_plugins :: proc(s:^Session) {
     count:=catalog==nil?0:project.catalog_count(catalog)
     popup:=ui.id(ctx,"new_project_add_popup")
     row_box:=ui.Box{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")+4),gap=8,padding={6,0,6,0},align_y=.Center}
-    if ui.box(ctx,{width=ui.fixed(PROJECTS_PLUGINS_WIDTH),height=ui.GROW,direction=.Column,fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,"divider"),stroke_width=1,radius=ui.metric(ctx,"radius_panel")}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,fill=ui.tone(ctx,"well"),
+       stroke=ui.tone(ctx,"divider"),stroke_width=1,radius=ui.metric(ctx,"radius_panel")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=8,padding={14,8,8,8},align_y=.Center}) {
-            ui.label(ctx,"Plugins",ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,"Available plugins",ui.metric(ctx,"font"),ui.tone(ctx,"text"),
+                     font=ui.FONT_SEMIBOLD)
             ui.spacer(ctx)
             add:=ui.id(ctx,"new_project_add_plugin")
             if ui.button(ctx,add,{label="Add plugin",icon=.Plus,variant="field",height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small"),active=ui.popup_is_open(ctx,popup)}).clicked {

@@ -2,6 +2,7 @@ package hub
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
@@ -70,6 +71,16 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     owner,host:=kai.identity_make(),kai.identity_make()
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
     bytes:=transmute([]u8)rig_noise(kai.RELEASE_CHUNK+13)
+    header:=kai.Release_Header{kai.RELEASE_MAGIC,1,2,1}
+    png :: "\x89PNG\r\n\x1a\nauto"
+    art_file:=kai.Release_Record{len(kai.RELEASE_COVER),0,len(png)}
+    at:=copy(bytes,mem.ptr_to_bytes(&header))
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&art_file))
+    at+=copy(bytes[at:],kai.RELEASE_COVER)
+    at+=copy(bytes[at:],png)
+    entry:=kai.Release_Record{1,1,u64le(len(bytes)-at-size_of(kai.Release_Record)-1)}
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&entry))
+    bytes[at]='a'
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
@@ -78,7 +89,9 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",id_text(m.game_id))
     art:=fmt.tprintf("%s/catalog",sv.root)
-    testing.expect(t,os.make_directory_all(art)==nil)
+    for page in ([]string{"/api/v1/games",game}) {
+        testing.expect(t,strings.contains(play_request(t,&sv,page),"iVBORw0KGgphdXRv"))
+    }
     cover:=fmt.tprintf("%s/%s.png",art,id_text(m.game_id))
     testing.expect(t,os.write_entire_file(cover,transmute([]u8)string("\x89PNG\r\n\x1a\n"))==nil)
     catalog:=play_request(t,&sv,"/api/v1/games")

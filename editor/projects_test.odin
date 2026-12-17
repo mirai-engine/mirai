@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/textures"
 import "mirai:asset"
 import "mirai:cook/build"
 import img "mirai:cook/image"
@@ -36,6 +37,25 @@ projects_say_when_each_was_opened :: proc(t:^testing.T) {
     testing.expect_value(t,projects_when(at(2026,3,2,8,0),now,nil),"Mar 2")
     testing.expect_value(t,projects_when(at(2025,12,31,8,0),now,nil),"Dec 31, 2025")
     testing.expect_value(t,projects_when(0,now,nil),"")
+}
+
+@(test)
+launcher_transfer_messages_preserve_offline_and_conflict_warnings :: proc(t:^testing.T) {
+    p:=new(Projects)
+    defer free(p)
+    s:=Session{projects=p}
+    job:=Kai_Job{kind=.Pull_Folder,state=.Done}
+    testing.expect_value(t,projects_transfer_notice(&s,&job),"")
+    p.shown=true
+    job.offline=true
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Offline"))
+    job.conflicts=1
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"resolve conflicts"))
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Offline"))
+    job.kind,job.state,job.reason=.Publish_Folder,.Failed,.Stale
+    testing.expect(t,strings.contains(projects_transfer_notice(&s,&job),"Pull"))
+    job.kind=.Publish
+    testing.expect_value(t,projects_transfer_notice(&s,&job),"")
 }
 
 @(test)
@@ -111,17 +131,17 @@ projects_show_their_thumbnail_or_the_view_of_their_start_scene :: proc(t:^testin
     folder:=base.test_folder(t,"projects")
     if folder=="" {return}
     root:=project.path_absolute(folder,context.temp_allocator)
-    file:Thumbnail_File
+    file:textures.Thumbnail_File
     image:[dynamic]u8
-    defer {thumbnail_file_destroy(&file);delete(image)}
+    defer {textures.thumbnail_file_destroy(&file);delete(image)}
     m:=project.manifest_default("racer")
-    testing.expect(t,!projects_thumbnail_read(root,&m,THUMBNAIL_SIZE,&file,&image))
+    testing.expect(t,!textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image))
     // Desktop/window icon is shown when no thumbnail or captured start scene exists.
     icon_pic:=img.Image{pixels=make([]u8,2*2*4,context.temp_allocator),width=2,height=2}
     for i in 0..<4 {copy(icon_pic.pixels[i*4:][:4],([]u8{20,40,200,255}))}
     testing.expect_value(t,img.image_write(project.path(root,"icon.png",allocator=context.temp_allocator),icon_pic),img.Error.None)
     base.text_set(m.icon[:],"icon.png")
-    if testing.expect(t,projects_thumbnail_read(root,&m,THUMBNAIL_SIZE,&file,&image)) {
+    if testing.expect(t,textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image)) {
         testing.expect_value(t,[4]u8{image[0],image[1],image[2],image[3]},[4]u8{20,40,200,255})
     }
     // The view an editor of the project kept of its start scene takes precedence over the icon,
@@ -135,15 +155,15 @@ projects_show_their_thumbnail_or_the_view_of_their_start_scene :: proc(t:^testin
     testing.expect_value(t,asset.blob_build(&w,asset.KIND_SCENE,0,id,{},{},nil,&scratch),asset.Error.None)
     testing.expect(t,os.write_entire_file(project.path(root,ASSETS_FOLDER,"levels/main.scene",allocator=context.temp_allocator),serial.writer_bytes(&w))==nil)
     // Scene has no captured view yet -> still falls back to desktop icon.
-    if testing.expect(t,projects_thumbnail_read(root,&m,THUMBNAIL_SIZE,&file,&image)) {
+    if testing.expect(t,textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image)) {
         testing.expect_value(t,[4]u8{image[0],image[1],image[2],image[3]},[4]u8{20,40,200,255})
     }
-    large_view:=make([]u8,THUMBNAIL_LARGE*THUMBNAIL_LARGE*4,context.temp_allocator)
-    for i in 0..<THUMBNAIL_LARGE*THUMBNAIL_LARGE {large_view[i*4+1],large_view[i*4+3]=180,255}
-    testing.expect(t,thumbnail_save(thumbnail_folder_of(root),id,THUMBNAIL_LARGE,THUMBNAIL_CAPTURED,large_view,&file))
+    large_view:=make([]u8,textures.THUMBNAIL_LARGE*textures.THUMBNAIL_LARGE*4,context.temp_allocator)
+    for i in 0..<textures.THUMBNAIL_LARGE*textures.THUMBNAIL_LARGE {large_view[i*4+1],large_view[i*4+3]=180,255}
+    testing.expect(t,textures.thumbnail_save(textures.thumbnail_folder_of(root),id,textures.THUMBNAIL_LARGE,textures.THUMBNAIL_CAPTURED,large_view,&file))
     // A thumbnail the manifest names and the project does not have leaves the view.
     base.text_set(m.thumbnail[:],"art/cover.png")
-    if testing.expect(t,projects_thumbnail_read(root,&m,THUMBNAIL_SIZE,&file,&image)) {
+    if testing.expect(t,textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image)) {
         testing.expect_value(t,[4]u8{image[0],image[1],image[2],image[3]},[4]u8{0,180,0,255})
     }
     // The PNG goes first: its middle square, with its alpha premultiplied.
@@ -156,9 +176,9 @@ projects_show_their_thumbnail_or_the_view_of_their_start_scene :: proc(t:^testin
     }
     testing.expect(t,base.make_directory_all(project.path(root,"art",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,img.image_write(project.path(root,"art/cover.png",allocator=context.temp_allocator),picture),img.Error.None)
-    if testing.expect(t,projects_thumbnail_read(root,&m,THUMBNAIL_SIZE,&file,&image)) {
-        testing.expect_value(t,len(image),THUMBNAIL_SIZE*THUMBNAIL_SIZE*4)
-        for at in ([2]int{0,THUMBNAIL_SIZE*THUMBNAIL_SIZE-1}) {
+    if testing.expect(t,textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image)) {
+        testing.expect_value(t,len(image),textures.THUMBNAIL_SIZE*textures.THUMBNAIL_SIZE*4)
+        for at in ([2]int{0,textures.THUMBNAIL_SIZE*textures.THUMBNAIL_SIZE-1}) {
             testing.expect_value(t,[4]u8{image[at*4],image[at*4+1],image[at*4+2],image[at*4+3]},[4]u8{100,50,0,128})
         }
     }
@@ -170,7 +190,8 @@ projects_open_runs_off_the_frame_and_reports_stages_and_cancel :: proc(t:^testin
     run:Build_Run
     p:=Projects{run=&run}
     Case :: struct {stage:Build_Stage,label:string}
-    for c in ([]Case{{.Preparing,"Generating the world"},{.Building,"Building the editor"},{.Shaders,"Building the shaders"}}) {
+    for c in ([]Case{{.Preparing,"Preparing project"},{.Building,"Preparing editor"},
+                     {.Shaders,"Preparing graphics"}}) {
         intrinsics.atomic_store(&run.stage,c.stage)
         testing.expect_value(t,projects_doing(&p),c.label)
     }
@@ -180,6 +201,15 @@ projects_open_runs_off_the_frame_and_reports_stages_and_cancel :: proc(t:^testin
     stub:install.Job
     p.install=&stub
     testing.expect_value(t,projects_doing(&p),"Installing plugins")
+    p.row_count=1
+    base.text_set(p.rows[0].name[:],"Ocean")
+    base.text_set(p.rows[0].path[:],"/workspace/diver")
+    p.opening=p.rows[0].path
+    testing.expect_value(t,projects_title(&p,"/workspace/diver"),"Ocean")
+    p.search_length=copy(p.search[:],"ocean")
+    testing.expect_value(t,projects_opening_row(&p),0)
+    p.search_length=copy(p.search[:],"mountain")
+    testing.expect_value(t,projects_opening_row(&p),-1)
     p={}
 
     // Opening a project with a broken manifest runs on the build thread and reports its error on poll.
@@ -312,6 +342,16 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
     testing.expect(t,p.error_length==0 && base.text_get(p.failed_opening[:])=="" && base.text_get(p.error_plugin[:])=="","the error clears whole")
     testing.expect_value(t,base.text_get(p.rows[2].name[:]),"Beta")
     testing.expect_value(t,base.text_get(p.rows[3].name[:]),"Demo")
+    testing.expect_value(t,base.text_get(p.rows[1].detail[:]),"")
+    make_proj(t,p_beta,"Alpha")
+    projects_rows_read(&s)
+    for &row in p.rows[1:3] {
+        path:=base.text_get(row.path[:])
+        detail:=base.text_get(row.detail[:])
+        testing.expectf(t,detail!="" && !strings.contains_any(detail,"/\\") &&
+            strings.has_suffix(path,detail),"namesake %s has a short location %q",path,detail)
+    }
+    testing.expect(t,p.rows[1].detail!=p.rows[2].detail)
 }
 
 // The New Project dialog has Version control (Kai) checked: the project is a
@@ -366,16 +406,54 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
     defer s.projects=nil
     s.headless=false
     size:=[2]f32{f32(PROJECTS_WINDOW.x),f32(PROJECTS_WINDOW.y)}
-    for _ in 0..<2 {
-        ui.frame_begin(&ctx,{size=size,pointer_absent=true})
-        if ui.box(&ctx,{width=ui.fixed(size.x),height=ui.fixed(size.y)}) {projects_body(s,false)}
-        ui.frame_end(&ctx)
+    draw :: proc(t:^testing.T,s:^Session,input:ui.Input) {
+        ctx:=s.gui.ctx
+        ui.frame_begin(ctx,input)
+        if ui.box(ctx,{width=ui.fixed(input.size.x),height=ui.fixed(input.size.y)}) {
+            projects_body(s,false)
+        }
+        frame:=ui.frame_end(ctx)
+        testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
     }
     bar:=ui.metric(&ctx,"bar_height")
-    for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team","projects_explore","projects_refresh","projects_search","projects_home","projects_new","projects_folder",
-        "projects_account","projects_friends","projects_settings"}) {
-        rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
-        testing.expectf(t,found && rect.y>=bar && rect.x+rect.w<=size.x,"%s at %v is not below the bar of %v",name,rect,bar)
+    p.row_count=2
+    base.text_set(p.rows[0].name[:],"Hadal")
+    base.text_set(p.rows[0].path[:],"Hadal")
+    base.text_set(p.rows[0].kai[:],"Test")
+    p.rows[0].sync=.Behind
+    p.rows[1]=p.rows[0]
+    base.text_set(p.rows[1].path[:],"Other")
+    p.rows[1].sync,p.rows[1].can_publish=.Ahead,true
+    for viewport in ([2][2]f32{{560,460},size}) {
+        for _ in 0..<2 {draw(t,s,{size=viewport,pointer_absent=true})}
+        for name in ([]string{"projects_tab_recent","projects_tab_all","projects_team",
+            "projects_explore","projects_refresh","projects_search","projects_home",
+            "projects_new","projects_folder","projects_account","projects_friends",
+            "projects_settings"}) {
+            rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,name))
+            testing.expectf(t,found && rect.y>=bar && rect.w>0 && rect.x+rect.w<=viewport.x &&
+                rect.y+rect.h<=viewport.y,"%s at %v outside usable area of %v",name,rect,viewport)
+        }
+        search:=ui.id(&ctx,"projects_search")
+        before,_:=ui.widget_rect(&ctx,search)
+        testing.expect(t,before.w==(viewport.x==560?32:200))
+        pull,found:=ui.widget_rect(&ctx,ui.id(&ctx,"project_pull",0))
+        publish,can_publish:=ui.widget_rect(&ctx,ui.id(&ctx,"project_publish",1))
+        testing.expectf(t,found && can_publish && pull.w==32 && publish.w==32,
+                        "team actions at %v take %v and %v",viewport,pull,publish)
+        for letters in ([]string{"ha","dal"}) {
+            input:=ui.Input{size=viewport,pointer_absent=true}
+            input.text_count=copy(input.text[:],letters)
+            draw(t,s,input)
+        }
+        testing.expect_value(t,string(p.search[:p.search_length]),"hadal")
+        after,_:=ui.widget_rect(&ctx,search)
+        tabs,_:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_tab_all"))
+        refresh,_:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_refresh"))
+        testing.expectf(t,after.w<=200 && after.x>tabs.x+tabs.w &&
+            refresh.x+refresh.w<=viewport.x,"search %v between %v and %v",after,tabs,refresh)
+        draw(t,s,{size=viewport,pointer_absent=true,keys_pressed={.Escape}})
+        testing.expect(t,p.search_length==0 && ctx.edit.id==0)
     }
     s.plugins_git.catalog_asked=true
     defer plugins_git_free(s)
@@ -383,14 +461,24 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
     base.text_set(p.templates[0][:],"empty")
     base.text_set(p.templates[1][:],"game")
     projects_new_start(s)
-    ui.frame_begin(&ctx,{size=size,pointer_absent=true})
-    if ui.box(&ctx,{width=ui.fixed(size.x),height=ui.fixed(size.y)}) {projects_body(s,false)}
-    frame:=ui.frame_end(&ctx)
-    testing.expect(t,!frame.overflow && ctx.stats.layout_errors==0)
+    draw(t,s,{size=size,pointer_absent=true})
+    for field in ([]string{"new_project_name","new_project_location"}) {
+        rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,field))
+        testing.expectf(t,found && rect.w<=288 && rect.w>100,"%s at %v",field,rect)
+    }
     for i in 0..<2 {
         rect,found:=ui.widget_rect(&ctx,ui.id(&ctx,"project_template",i))
         testing.expect(t,found && rect.h<=36 && rect.w<140 && rect.y>bar)
     }
+    _,add:=ui.widget_rect(&ctx,ui.id(&ctx,"new_project_add_plugin"))
+    choose,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"new_project_plugins_open"))
+    if !testing.expect(t,ok && !add,"plugin options start out of the way") {return}
+    draw(t,s,{size=size,pointer=ui.rect_center(choose),down={.Left},pressed={.Left}})
+    draw(t,s,{size=size,pointer=ui.rect_center(choose),released={.Left}})
+    draw(t,s,{size=size,pointer_absent=true})
+    _,add=ui.widget_rect(&ctx,ui.id(&ctx,"new_project_add_plugin"))
+    _,done:=ui.widget_rect(&ctx,ui.id(&ctx,"new_project_plugins_done"))
+    testing.expect(t,add && done,"custom plugins can be added before creating a project")
 }
 
 // Linked Kai workspaces show Publish when ahead of shared main, transition to
@@ -733,18 +821,33 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     testing.expect(t,p.rows[0].sync==.Synced,"the row is synced after Pull")
 
     // An opening that failed with a git plugin error offers the matching retries.
-    p.error_length=copy(p.error[:],"The build failed: unreal")
+    p.error_length=copy(p.error[:],strings.repeat("The build failed: unreal\n",38,
+                                                context.temp_allocator))
     base.text_set(p.failed_opening[:],second)
     base.text_set(p.error_plugin[:],"unreal")
     for _ in 0..<2 {frame(t,&ctx,s,{size=size,pointer_absent=true})}
     _,has_plugin:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_plugin"))
     _,has_clean:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_clean"))
-    testing.expect(t,has_plugin && has_clean,"the banner offers Update plugin & retry and Clean cache & retry")
+    details,show:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_details"))
+    _,retry:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_retry"))
+    if !testing.expect(t,show && retry && !has_plugin && !has_clean,
+        "a failed open offers Retry before showing compiler details") {return}
+    frame(t,&ctx,s,{size=size,pointer=ui.rect_center(details),down={.Left},pressed={.Left}})
+    frame(t,&ctx,s,{size=size,pointer=ui.rect_center(details),released={.Left}})
+    frame(t,&ctx,s,{size=size,pointer_absent=true})
+    _,has_plugin=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_plugin"))
+    clean,clean_available:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_clean"))
+    testing.expect(t,has_plugin && clean_available && clean.y+clean.h<=size.y,
+                   "both repairs remain visible after expanding a long build error")
     p.error_plugin={}
     frame(t,&ctx,s,{size=size,pointer_absent=true})
     _,has_plugin=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_plugin"))
     testing.expect(t,!has_plugin,"no plugin error: its button does not show")
-    p.error_length,p.failed_opening[0]=0,0
+    dismiss,close:=ui.widget_rect(&ctx,ui.id(&ctx,"projects_error_close"))
+    if !testing.expect(t,close) {return}
+    frame(t,&ctx,s,{size=size,pointer=ui.rect_center(dismiss),down={.Left},pressed={.Left}})
+    frame(t,&ctx,s,{size=size,pointer=ui.rect_center(dismiss),released={.Left}})
+    testing.expect(t,p.error_length==0 && !p.error_details && p.failed_opening[0]==0)
 
     // Extracting a git plugin from a compiler error matches only declared git sources.
     with_source:=project.manifest_default("Game")
@@ -781,6 +884,8 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
 
 @(test)
 explore_catalog_rows :: proc(t:^testing.T) {
+    testing.expect_value(t,launcher_game_title("bin/Blue_Ocean.exe"),"Blue Ocean")
+    testing.expect_value(t,launcher_game_title("Pilot.app/Contents/MacOS/client"),"Pilot")
     q:Account_Task
     key:="1234567890abcdef1234567890abcdef"
     input:=fmt.tprintf(`{{"key":"%s%s","games":[{{"game_id":"%s","release_id":"%s",
@@ -852,6 +957,8 @@ explore_actions_follow_public_releases_and_local_copies :: proc(t:^testing.T) {
         } else {explore_refresh_game(&q,root,game)}
         if !testing.expect_value(t,len(q.games),1) {return}
         testing.expect_value(t,explore_tip(&q.games[0]),c.tip)
+        testing.expect_value(t,explore_label(&q.games[0]),
+                             c.tip==install?"Install":c.tip==update?"Update":"Play")
         testing.expect_value(t,q.games[0].installed,c.tip=="Play")
         testing.expect_value(t,explore_action(&q.games[0]),
                              c.tip=="Play"?"explore.play":"explore.install")
@@ -889,7 +996,7 @@ explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T
         n:=explore_columns(c.width)
         testing.expect_value(t,n,c.columns)
         for _ in 0..<2 {
-            ui.frame_begin(&ctx,{size={c.width,240},pointer_absent=true})
+            ui.frame_begin(&ctx,{size={c.width,280},pointer_absent=true})
             if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,direction=.Column}) {
                 for count,i in ([2]int{n,1}) {
                     if ui.box(&ctx,{width=ui.GROW,height=ui.FIT,gap=10}) {
@@ -907,6 +1014,10 @@ explore_cards_share_each_row_and_keep_the_last_card_compact :: proc(t:^testing.T
         r,ok:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0"))
         expected:=(c.width-10*f32(n-1))/f32(n)
         testing.expectf(t,ok && abs(r.w-expected)<2,"last card %v, expected width %v",r,expected)
+        button,present:=ui.widget_rect(&ctx,ui.id(&ctx,"id1-0",4))
+        testing.expectf(t,present && button.x>=r.x && button.x+button.w<=r.x+r.w &&
+                        button.y>=r.y && button.y+button.h<=r.y+r.h,
+                        "action %v must fit inside card %v",button,r)
     }
 }
 
@@ -942,7 +1053,12 @@ explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
     testing.expect_value(t,img.image_write(cover,picture),img.Error.None)
     data,err:=os.read_entire_file(cover,a)
     if !testing.expect(t,err==nil) {return}
-    explore_cover(&row,data)
+    packed:=project.path(build.release_install_dir(root,game,latest,a),vcs.RELEASE_COVER,allocator=a)
+    testing.expect(t,base.make_directory_all(os.dir(packed))==nil)
+    testing.expect(t,os.write_entire_file(packed,data)==nil)
+    explore_cached_cover(&row,root)
+    testing.expect(t,row.thumbnail!=0 && slice.equal(row.cover,data))
+    testing.expect(t,os.remove(packed)==nil)
     explore_cached_cover(&row,root)
     offline:Account_Task
     explore_local_games(&offline,root)

@@ -852,7 +852,10 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     // Launcher Team view (launcher=true) shows org cards, New organization and Join; clicking a card enters org detail.
     launcher_frame_run :: proc(ctx:^ui.Context,s:^Session,input:ui.Input) -> ui.Frame {
         ui.frame_begin(ctx,input)
-        if ui.box(ctx,{width=ui.fixed(500),height=ui.fixed(860),direction=.Column,gap=4}) {kai_team_build(s,true)}
+        if ui.box(ctx,{width=ui.fixed(500),height=ui.fixed(860),direction=.Column,gap=4}) {
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(40),gap=8}) {kai_team_launcher_actions(s)}
+            kai_team_build(s,true)
+        }
         return ui.frame_end(ctx)
     }
     team.width=500

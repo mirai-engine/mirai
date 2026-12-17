@@ -6,6 +6,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
+import "mirai:kai"
 import "mirai:project"
 import "mirai:std/blake3"
 import "mirai:std/serial"
@@ -22,22 +23,6 @@ Release_Pack_Error :: enum {
     Bad_Magic, Version_Mismatch, Corrupt, Digest_Mismatch, Limit, Already_Installed,
 }
 
-// MREL v1. Each record is followed by its UTF-8 path and raw file bytes.
-// The signed release manifest carries the digest of the entire stream.
-@(private)
-Release_Header :: struct #packed {
-    magic: [4]u8,
-    version, files, entry: u32le,
-}
-
-@(private)
-Release_Record :: struct #packed {
-    length, executable: u16le,
-    size: u64le,
-}
-
-@(private)
-RELEASE_MAGIC :: [4]u8{'M','R','E','L'}
 @(private)
 RELEASE_PATH_MAX :: 4096
 
@@ -124,7 +109,7 @@ release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64,content:^blake
 release_build :: proc(
     shipped,archive,entry:string,play:string,windows:bool,installed:=false,omit_receipt:=false,
 ) -> (info:Release_Pack_Info,error:Release_Pack_Error) {
-    Item :: struct {name:string, record:Release_Record}
+    Item :: struct {name:string, record:kai.Release_Record}
     a:=context.temp_allocator
     if shipped=="" || strings.contains(shipped,"\x00") {return {},.Unsafe_Path}
     folder,err:=os.lstat(shipped,a)
@@ -156,7 +141,7 @@ release_build :: proc(
         }
         if play!="" && (strings.equal_fold(name,"mirai.play") ||
                         strings.equal_fold(name,PLAY_SOURCE)) {return {},.Unsafe_Path}
-        record:=Release_Record{u16le(len(name)),u16le(executable),u64le(f.size)}
+        record:=kai.Release_Record{u16le(len(name)),u16le(executable),u64le(f.size)}
         if _,ae:=append(&files,Item{name,record});ae!=nil {return {},.Out_Of_Memory}
         if f.size<0 || f.size>max(i64)-info.uncompressed_bytes {return {},.Limit}
         info.uncompressed_bytes+=f.size
@@ -179,7 +164,7 @@ release_build :: proc(
         name:=project.executable_name(&m,buffer[:])
         wanted=strings.concatenate({name,windows?".exe":""},a)
     }
-    header:=Release_Header{RELEASE_MAGIC,1,u32le(len(files)),0}
+    header:=kai.Release_Header{kai.RELEASE_MAGIC,1,u32le(len(files)),0}
     for &f,i in files {
         // A Windows staging directory cannot carry the Unix entry's execute bit.
         when ODIN_OS==.Windows {
@@ -262,9 +247,9 @@ release_scan :: proc(
     file:^os.File,digest:blake3.Hash,stage:string,limit:i64,count:int,proof:^Game_Proof=nil,
 ) -> Release_Pack_Error {
     s:Release_Stream
-    h:Release_Header
+    h:kai.Release_Header
     if !release_read(&s,file,mem.ptr_to_bytes(&h)) {return .Corrupt}
-    if h.magic!=RELEASE_MAGIC {return .Bad_Magic}
+    if h.magic!=kai.RELEASE_MAGIC {return .Bad_Magic}
     if h.version!=1 {return .Version_Mismatch}
     if h.entry>=h.files {return .Invalid_Entry}
     if limit<0 || int(h.files)>count {return .Limit}
@@ -274,7 +259,7 @@ release_scan :: proc(
     names:[2][RELEASE_PATH_MAX]u8
     previous:string
     for i in 0..<int(h.files) {
-        r:Release_Record
+        r:kai.Release_Record
         if !release_read(&s,file,mem.ptr_to_bytes(&r)) || r.executable>1 {return .Corrupt}
         if i==int(h.entry) && r.executable!=1 {return .Invalid_Entry}
         if r.length==0 || r.length>RELEASE_PATH_MAX {return .Unsafe_Path}

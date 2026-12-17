@@ -3,6 +3,7 @@ package build
 import "core:mem"
 import "core:os"
 import "core:testing"
+import "mirai:cook/textures"
 import "mirai:cook/workspace"
 import "mirai:kai"
 import ka "mirai:cook/kai"
@@ -30,11 +31,16 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     bytes:=make([]u8,130001)
     bytes[130000]=42
     testing.expect(t,os.write_entire_file(asset,bytes)==nil)
+    pixels:=make([]u8,kai.COVER_SIDE*kai.COVER_SIDE*4)
+    for &c,i in pixels {c=u8(i%4==3?255:80)}
+    png:[dynamic]u8
+    testing.expect(t,textures.thumbnail_png(pixels,kai.COVER_SIDE,&png))
+    testing.expect(t,game_cover_write(ship,png[:]))
     first,second:=project.path(root,"one"),project.path(root,"two")
     info,e:=release_pack_dir(ship,first)
     if !testing.expect_value(t,e,Release_Pack_Error.None) {return}
     testing.expect_value(t,info.entry_path,name)
-    testing.expect_value(t,info.file_count,3)
+    testing.expect_value(t,info.file_count,4)
     cwd,_:=os.get_working_directory(context.allocator)
     relative,rel_err:=os.get_relative_path(cwd,ship,context.allocator)
     if rel_err!=nil {relative=ship} // The system temp folder can be on a different drive.
@@ -43,13 +49,19 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     a,_:=os.read_entire_file(first,context.allocator)
     b,_:=os.read_entire_file(second,context.allocator)
     testing.expect_value(t,string(a),string(b))
+    extracted:=kai.release_cover(a)
+    testing.expect_value(t,string(extracted),string(png[:]))
+    for n in 0..<size_of(kai.Release_Header)+size_of(kai.Release_Record)+len(kai.RELEASE_COVER)+len(png) {
+        if !testing.expect(t,kai.release_cover(a[:n])==nil) {break}
+    }
+    testing.expect(t,kai.release_cover(a[1:])==nil)
     testing.expect_value(t,info.archive_bytes,i64(len(a)))
     testing.expect(t,info.digest==other.digest && info.digest==blake3.hash(a))
     fingerprint,ok:=release_inputs_fingerprint(ship)
     testing.expect(t,ok && fingerprint==info.digest)
     testing.expect(t,release_verify_archive(first,info.digest)==.None)
     dest:=release_install_dir(root,"pilot","v1")
-    testing.expect(t,release_extract_safe(first,info.digest,dest,info.uncompressed_bytes,3)==.None)
+    testing.expect(t,release_extract_safe(first,info.digest,dest,info.uncompressed_bytes,info.file_count)==.None)
     installed:=project.path(dest,name)
     game,_:=os.read_entire_file(installed,context.allocator)
     testing.expect_value(t,string(game),"game")
@@ -63,7 +75,7 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     testing.expect(t,installed_ok && installed_fp==info.digest)
     data,_:=os.read_entire_file(project.path(dest,".mirai/cache/data"),context.allocator)
     testing.expect(t,mem.compare(data,bytes)==0)
-    testing.expect(t,release_extract_safe(first,info.digest,dest,200000,3)==.Already_Installed)
+    testing.expect(t,release_extract_safe(first,info.digest,dest,200000,info.file_count)==.Already_Installed)
     testing.expect(t,os.write_entire_file(asset,"changed")==nil)
     changed,valid:=release_inputs_fingerprint(ship)
     testing.expect(t,valid && changed!=fingerprint)
@@ -103,9 +115,9 @@ release_hostile_archives_never_create_the_install_parent :: proc(t:^testing.T) {
     root:=base.test_folder(t,"release-hostile")
     archive:=project.path(root,"input")
     dest:=project.path(root,"new/install")
-    h:=Release_Header{RELEASE_MAGIC,1,2,0}
-    first:=Release_Record{1,1,1}
-    last:=Release_Record{0,0,1}
+    h:=kai.Release_Header{kai.RELEASE_MAGIC,1,2,0}
+    first:=kai.Release_Record{1,1,1}
+    last:=kai.Release_Record{0,0,1}
     data:=make([dynamic]u8)
     append(&data,..mem.ptr_to_bytes(&h))
     append(&data,..mem.ptr_to_bytes(&first))

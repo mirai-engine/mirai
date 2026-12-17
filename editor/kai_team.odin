@@ -66,7 +66,7 @@ Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
     storage,storage_tone:string,
-    summary:string, // "3 members · 1 repo"
+    summary:string, // "3 members · 1 project" on the launcher card
     server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
     offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
     admins:int,
@@ -310,7 +310,8 @@ kai_team_read :: proc(s:^Session) {
             x.storage=fmt.aprintf("Storage  %s / %s%s%s",base.bytes_text(used),
                 base.bytes_text(limit),warning!=""?"  ·  ":"",warning,allocator=a)
         }
-        x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",len(o.repos),len(o.repos)==1?"repo":"repos",allocator=a)
+        x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",
+                              len(o.repos),len(o.repos)==1?"project":"projects",allocator=a)
         server:=&v.servers[i]
         switch server.state {
         case .Unknown: x.server=fmt.aprintf("Connecting to %s",o.server,allocator=a)

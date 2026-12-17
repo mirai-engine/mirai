@@ -117,6 +117,12 @@ UI-only window in `--launcher` (`App_Desc.render_ui_only`, skips project shaders
 editor lib/shaders on a cancellable background thread (`--from-launcher` returns on cancel). New
 project copies a template (`build.project_create`) and installs chosen plugins.
 
+Typing on the project list or pressing Ctrl+F opens the bounded search field. Compact windows
+show a magnifier until search is active. Escape clears the query. Projects and Explore share
+the thumbnail atlas. Only visible tiles claim cells and a returning tile reloads on eviction.
+Project art comes from the manifest thumbnail, then the start scene capture, then the icon.
+A missing image leaves an initial. The launcher never runs a project to render its tile.
+
 ## Content browser
 
 `content.odin` lists the project + plugin registry (rebuilt whenever library generation changes).
@@ -140,8 +146,10 @@ project copies a template (`build.project_create`) and installs chosen plugins.
   1 render/load per frame, LRU eviction, keyed by `Thumbnail_Subject` (400k tri budget; plugin types
   via `Thumbnail_Provider`). Cached in the machine store under `THUMBNAIL_NAMESPACE` (shared across
   projects/collab; Slang edits do not invalidate).
-- **Scenes (`preview_scene`):** first-open 512x512 capture or `scene.thumbnail` stored in
-  `.mirai/thumbs/<id>-<side>.thumb`.
+- **Scenes (`preview_scene`)** store a 512x512 capture at both atlas resolutions in
+  `.mirai/thumbs/<id>-<side>.thumb`. First open uses the active camera when available and
+  replaces unreadable captures. Explicit `scene.thumbnail` records the editor view.
+  `cook/textures` owns this format and the shared project art selection.
 
 ## Asset documents
 

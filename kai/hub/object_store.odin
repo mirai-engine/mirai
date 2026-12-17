@@ -105,7 +105,7 @@ local_objects :: proc(sv:^Server) -> Object_Store {
 
 // The same bounded read verifies a staging file, a commit and an offline restore.
 @(private)
-object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="") -> kai.Error {
+object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",cover:^[]u8=nil) -> kai.Error {
     actual:i64
     if staged!="" {
         actual=object_stat(staged) or_return
@@ -123,6 +123,14 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="") -> kai
             object_read(staged,offset,bytes) or_return
         } else {
             s.get(s.data,key,offset,bytes) or_return
+        }
+        if offset==0 && cover!=nil && len(cover^)==0 {
+            if png:=kai.release_cover(bytes);len(png)>0 {
+                if mem,err:=make([]u8,len(png),context.temp_allocator);err==nil {
+                    copy(mem,png)
+                    cover^=mem
+                }
+            }
         }
         blake3.update(&h,bytes)
         offset+=i64(len(bytes))

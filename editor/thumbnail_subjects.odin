@@ -1,8 +1,8 @@
 package editor
 
 import "core:mem"
-import "core:os"
 import "core:slice"
+import "mirai:cook/textures"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
@@ -228,8 +228,6 @@ document_subtree :: proc(view:asset.Scene_View,root:int) -> []bool {
 
 THUMBNAIL_CAPTURE_WAIT :: 2   // frames the editor shows a scene it opened before it takes its view
 THUMBNAIL_CAPTURE_SIDE :: 512 // pixels of the view taken, reduced to the side of each cell
-THUMBNAIL_CAPTURED :: u64(0x63617074757265) // the key of a stored view of a scene
-
 // The preview of a scene: the view the editor took of it (thumbnail_scene_capture),
 // kept in the thumbs folder: the first time it opened it, or when Update scene
 // thumbnail asked for what the viewport shows. Nothing for a scene it never opened.
@@ -248,7 +246,9 @@ thumbnail_scene_key :: proc(id:base.Asset_Id) -> u64 {
 @(private)
 thumbnail_scene_opened :: proc(s:^Session,id:base.Asset_Id) {
     folder:=thumbnail_folder(s)
-    if folder=="" || os.exists(thumbnail_file(folder,id,THUMBNAIL_LARGE)) {return}
+    p:=s.thumbnails
+    if p==nil || folder=="" ||
+       textures.thumbnail_scene(folder,id,textures.THUMBNAIL_LARGE,&p.file,&p.image) {return}
     thumbnail_scene_take(s,id,THUMBNAIL_CAPTURE_WAIT)
 }
 
@@ -300,20 +300,34 @@ scene_thumbnail_update :: proc(s:^Session,id:base.Asset_Id) {
     thumbnail_scene_take(s,id,THUMBNAIL_CAPTURE_WAIT,true)
 }
 
-// Takes the view of the scene opened when its frame came: the World alone
-// through the camera of the viewport, without panels, gizmos, lines or the
-// grid, as capture draws it without the UI. Not when another scene,
-// a Play or a document of an asset is in front by then. Between frames.
+// A first-open thumbnail uses the scene's active camera. Update thumbnail
+// always uses the editor's current view. Neither includes overlays or UI.
 @(private)
 thumbnail_scene_capture :: proc(s:^Session) {
     p:=s.thumbnails
     if p==nil || p.opened=={} || s.frame<p.opened_frame {return}
     id,announce:=p.opened,p.announce
+    if s.document.id==id && !announce && (s.mode!=.Edit || scene_covered(s)) {return}
     p.opened,p.announce={},false
     if s.app.renderer==nil || s.mode!=.Edit || s.document.id!=id || scene_covered(s) {return}
     folder:=thumbnail_folder(s)
     if folder=="" {return}
-    pixels,width,height,ok:=host.app_capture_world(s.app,shown_world(s).data,API_CAPTURE_SETTLE,{THUMBNAIL_CAPTURE_SIDE,THUMBNAIL_CAPTURE_SIDE},s.editor_world,context.temp_allocator)
+    world:=shown_world(s)
+    view:=core.world_storage_of(world,core.View)
+    if view==nil {return}
+    previous:=view^
+    defer view^=previous
+    if !announce {
+        cameras:=core.world_table_of(world,erender.Camera)
+        worlds:=core.world_table_of(world,core.World_Transform)
+        exposure:=core.world_table_of(world,erender.Exposure)
+        if e:=erender.active_camera(cameras,worlds);e!=core.NONE && exposure!=nil {
+            erender.view_of_camera(view,cameras,exposure,worlds,e,
+                {THUMBNAIL_CAPTURE_SIDE,THUMBNAIL_CAPTURE_SIDE},cut=true)
+        }
+    }
+    pixels,width,height,ok:=host.app_capture_world(s.app,world.data,API_CAPTURE_SETTLE,
+        {THUMBNAIL_CAPTURE_SIDE,THUMBNAIL_CAPTURE_SIDE},s.editor_world,context.temp_allocator)
     if !ok || width!=THUMBNAIL_CAPTURE_SIDE || height!=THUMBNAIL_CAPTURE_SIDE {return}
     if thumbnail_scene_store(p,folder,id,pixels) && announce {notify(s,"Scene thumbnail updated")}
 }
@@ -342,7 +356,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
                 out[3]=255
             }
         }
-        if !thumbnail_save(folder,id,side,THUMBNAIL_CAPTURED,p.image[:],&p.file) {continue}
+        if !textures.thumbnail_save(folder,id,side,textures.THUMBNAIL_CAPTURED,p.image[:],&p.file) {continue}
         kept=true
         key:=thumbnail_scene_key(id)
         if level==.Large {key=thumbnail_key(mem.ptr_to_bytes(&key))}
@@ -351,7 +365,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
         for &cell,at in cells {
             if cell.key!=key {continue}
             if !thumbnail_put(p,first+at,p.image[:]) {continue}
-            cell.stored,cell.ready,cell.absent=THUMBNAIL_CAPTURED,true,0
+            cell.stored,cell.ready,cell.absent=textures.THUMBNAIL_CAPTURED,true,0
         }
     }
     return

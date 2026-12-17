@@ -170,7 +170,7 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
         blake3.update(&key,selected)
         next.selection=store.Hash(blake3.final(&key))
         if !verify && previous.selection==next.selection {
-            return game_revision(engine_root,previous.inputs,unversioned)
+            return game_revision(owner,engine_root,previous.inputs,unversioned)
         }
     }
     slice.sort_by(paths[:],proc(x,y:Input) -> bool {return x.relative<y.relative})
@@ -209,16 +209,21 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
     if started || previous.selection!=next.selection || len(previous.local.rows)!=len(next.local.rows) {
         game_index_write(cache,&next)
     }
-    return game_revision(engine_root,next.inputs,unversioned)
+    return game_revision(owner,engine_root,next.inputs,unversioned)
 }
 
 @(private)
-game_revision :: proc(root:string,inputs:store.Hash,unversioned:^bool) -> string {
+game_revision :: proc(owner,root:string,inputs:store.Hash,unversioned:^bool) -> string {
     path:=root if root!="" else project.engine_root_find("",context.temp_allocator)
     engine:=engine_revision(path,unversioned=unversioned)
     if engine=="" {return ""}
     h:blake3.Hasher
     blake3.update(&h,transmute([]u8)engine)
+    m,e:=project.manifest_read(project.path(owner,project.PROJECT_FILE,allocator=context.temp_allocator))
+    if e.code==.None {
+        // A capture or a PNG outside assets/ can change without a source tree change.
+        if cover:=game_cover(owner,&m);len(cover)>0 {blake3.update(&h,cover)}
+    }
     hash:=inputs
     blake3.update(&h,hash[:])
     digest:=blake3.final(&h)

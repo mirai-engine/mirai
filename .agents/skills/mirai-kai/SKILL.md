@@ -98,8 +98,8 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
 - Explore reads the 100 latest public heads once on entry and on Refresh. Only Load more
   requests another page. Install and update check the publisher and current signed release,
   then download and verify the native package as a guest without launching it; Play launches
-  an installed release. The launcher keeps the cover at
-  `<game_id>/thumbnail.png` outside signed releases for offline display.
+  an installed release. The launcher caches catalog artwork at `<game_id>/thumbnail.png`
+  for offline display and can read the cover from the installed game.
   Explore and match downloads show bytes received. Cancel discards the staged download and
   keeps existing versions. Uninstall moves all installed versions to the system trash after
   confirmation. Saves and recovered copies stay in place. Local copies remain removable

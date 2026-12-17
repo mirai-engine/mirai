@@ -21,7 +21,7 @@ Account_View :: struct {
     mode:enum {Create,Pair,Recover},
     display:[vcs.NAME_MAX]u8,
     display_len:int,
-    edit_device,add_friend:bool,
+    edit_device,add_friend,show_blocked,show_key,show_match_details:bool,
     handle,friend:[vcs.HANDLE_MAX+1]u8,
     handle_len,friend_len:int,
     recover:[32]u8,
@@ -37,10 +37,10 @@ Account_View :: struct {
 }
 
 Account_Labels :: struct {
-    title:string,
+    handle:string,
     notices:Account_Notices,
-    friends:[]string,
-    matches:[]Kai_Line,
+    friends,matches:[]string,
+    blocked:int,
 }
 
 Account_Notices :: struct {
@@ -68,23 +68,28 @@ account_labels :: proc(q:^Account_Task) {
     a:=context.temp_allocator
     r:=&q.labels
     r.notices=account_notices(q,time.to_unix_seconds(time.now()))
-    r.title=fmt.tprintf("%s  @%s",q.me.display_name,q.me.handle)
+    r.handle=fmt.tprintf("@%s",q.me.handle)
     friends,fe:=make([]string,len(q.friends.friends),a)
-    matches,me:=make([]Kai_Line,len(q.invites.invites),a)
+    matches,me:=make([]string,len(q.invites.invites),a)
     if fe!=nil || me!=nil {q.error=.Out_Of_Memory;q.me={};return}
+    r.blocked=0
     for f,i in q.friends.friends {
+        if f.status==.Blocked {r.blocked+=1}
         state:=[vcs.Friend_Status]string{.Incoming="Friend request",.Outgoing="Request sent",
-            .Accepted=f.online?"Online":"Friend",.Blocked="Blocked"}
-        friends[i]=fmt.tprintf("%s  @%s · %s",f.display_name,f.handle,state[f.status])
+            .Accepted=f.online?"Online":"",.Blocked="Blocked"}
+        friends[i]=fmt.tprintf("@%s",f.handle)
+        if status:=state[f.status];status!="" {
+            friends[i]=fmt.tprintf("%s · %s",friends[i],status)
+        }
     }
     for x,i in q.invites.invites {
-        who:=x.from_user
+        matches[i]="Match invitation"
         for f in q.friends.friends {
-            if f.user_id==x.from_user {who=fmt.tprintf("@%s",f.handle);break}
+            if f.user_id==x.from_user && f.handle!="" {
+                matches[i]=fmt.tprintf("Match invitation from @%s",f.handle)
+                break
+            }
         }
-        matches[i].name=fmt.tprintf("MATCH FROM %s",who)
-        matches[i].rest=fmt.tprintf("Game %s · match %s · direct peers see your network address",
-                                    x.game_id[:8],x.match_id[:8])
     }
     r.friends,r.matches=friends,matches
 }
@@ -193,9 +198,10 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.view=nil
         a.pair_code,a.pair_expires={},0
         a.approving,a.revoking={},{}
+        a.show_key,a.show_blocked=false,false
         a.refresh=true
     }
-    if !shown || s.projects.view==.Settings {return}
+    if !shown || s.projects.view==.Settings && s.projects.advanced {return}
     if a.pair_expires>time.to_unix_seconds(time.now()) && time.tick_since(a.checked)>5*time.Second {
         a.refresh=true
     }
@@ -237,7 +243,7 @@ account_signed_in :: proc(t:^Kai_Team) -> bool {
 account_page :: proc(s:^Session) {
     ctx:=s.gui.ctx
     if s.kai==nil || s.kai.team==nil || s.kai.team.status==.Closed {
-        kai_line(ctx,"Kai is unavailable. Check the local store.","danger")
+        kai_line(ctx,"Account features are unavailable on this device.","danger")
         return
     }
     t:=s.kai.team
@@ -245,7 +251,7 @@ account_page :: proc(s:^Session) {
     if s.projects.view==.Account && !signed {
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,align_x=.Center,align_y=.Center}) {
             if ui.scroll_area(ctx,ui.id(ctx,"account_form"),&s.projects.scroll,
-               {width=ui.fixed(364),height=ui.FIT,max_height=max(180,min(ctx.size.y,
+               {width=ui.fixed(288),height=ui.FIT,max_height=max(180,min(ctx.size.y,
                 f32(PROJECTS_WINDOW.y))-110),direction=.Column,gap=10}) {
                 account_form(s,t)
             }
@@ -257,14 +263,16 @@ account_page :: proc(s:^Session) {
         if s.projects.view==.Account {account_profile(s,t);return}
         match_preview(s,t)
         if signed {account_friends_build(s,t.account.view,time.to_unix_seconds(time.now()))}
-        else if ui.box(ctx,{width=ui.GROW,height=ui.FIT,align_y=.Center,gap=8}) {
+        else if ui.box(ctx,{width=ui.GROW,height=ui.fixed(230),direction=.Column,gap=14,
+                align_x=.Center,align_y=.Center}) {
+            ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),36)
+            ui.label(ctx,"Sign in to add friends and receive match invitations.",
+                     ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
             if ui.button(ctx,ui.id(ctx,"friends_sign_in"),{label="Sign in",
-               variant="accent",height=34}).clicked {
+               variant="accent",height=36,width=100,center=true}).clicked {
                 t.account.mode=.Pair
                 projects_view_set(s,.Account)
             }
-            ui.label(ctx,"to add friends and receive invitations.",ui.metric(ctx,"font"),
-                     ui.tone(ctx,"text_muted"))
         }
     }
 }
@@ -310,18 +318,15 @@ account_form :: proc(s:^Session,t:^Kai_Team) {
     if f.device_length==0 {a.edit_device=true}
     if a.edit_device {
         kai_field(ctx,"account_device",f.device[:],&f.device_length,"Device name")
-    } else if ui.box(ctx,{width=ui.GROW,height=ui.fixed(34),align_y=.Center,gap=8}) {
-        ui.label(ctx,"Device name",ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
-        ui.text(ctx,kai_typed(f.device[:],f.device_length),{size=ui.metric(ctx,"font"),
-            color=ui.tone(ctx,"text"),align_x=.End,align_y=.Center,ellipsis=true},ui.GROW,ui.GROW)
-        if ui.icon_button(ctx,ui.id(ctx,"device_edit"),.Edit,28,"ghost","Edit device name").clicked {
-            a.edit_device=true
-        }
+    } else if ui.button(ctx,ui.id(ctx,"device_edit"),{label="Customize device name",
+              icon=.Edit,variant="ghost",height=26,padding=1,size=ui.metric(ctx,"font_small")}).clicked {
+        a.edit_device=true
     }
     device:=kai_typed(f.device[:],f.device_length)
     if _,_,ok:=vcs.server_parse(account_server(t));!ok {
         if kai_action(ctx,"account_setup","Set up Kai server in Settings","field","") {
             projects_view_set(s,.Settings)
+            s.projects.advanced=true
         }
     } else if ui.button(ctx,ui.id(ctx,"account_submit",0),{label=action,variant="accent",
                width=-1,height=40,center=true,disabled=a.task!=nil || username=="" ||
@@ -355,8 +360,7 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
     m:=&v.me
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(44),align_y=.Center,gap=12}) {
         projects_tile(ctx,m.display_name,38,false)
-        ui.label(ctx,v.labels.title,ui.metric(ctx,"font_heading"),ui.tone(ctx,"text"),
-                 0,font=ui.FONT_SEMIBOLD,fade=true)
+        projects_identity(ctx,m.display_name,v.labels.handle)
         if ui.icon_button(ctx,ui.id(ctx,"account_edit"),.Edit,30,"ghost","Edit display name").clicked {
             a.display_len=copy(a.display[:],m.display_name)
             a.edit_name=true
@@ -367,16 +371,21 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
         if d.expires_at<=now {continue}
         ui.id_push(ctx,ui.id(ctx,d.request_id))
         defer ui.id_pop(ctx)
-        kai_line(ctx,fmt.tprintf("Pair %s · key %s · expires in %ds",d.device_name,
-                                d.public_key[:12],d.expires_at-now),"text")
+        kai_line(ctx,fmt.tprintf("Pair %s · expires in %ds",d.device_name,d.expires_at-now),"text")
         if string(a.approving[:])!=d.request_id {
             if kai_action(ctx,"review_pair","Review device","field","") {
                 copy(a.approving[:],d.request_id)
                 a.code,a.code_len={},0
+                a.show_key=false
             }
             continue
         }
-        kai_field(ctx,"pair_code",a.code[:],&a.code_len,"Code from the new device")
+        if ui.button(ctx,ui.id(ctx,"pair_key"),{label="Device key",variant="ghost",
+           icon=a.show_key?.Chevron_Down:.Chevron_Right,height=28}).clicked {
+            a.show_key=!a.show_key
+        }
+        if a.show_key {kai_line(ctx,d.public_key)}
+        kai_field(ctx,"pair_code",a.code[:],&a.code_len,"Pairing code",width=140)
         if i:=kai_buttons(s,"pair_decide",{"Approve","Deny"},disabled=a.task!=nil);i>=0 {
             if i==0 && a.code_len!=8 {notify(s,"Enter the eight-digit code");continue}
             kai_ask(s,"account.approve",
@@ -384,6 +393,7 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
                 kai_quote(d.request_id),kai_quote(d.public_key),
                 kai_quote(string(a.code[:a.code_len])),i==1)
             a.approving,a.code,a.code_len={},{},0
+            a.show_key=false
         }
     }
     if st:=api_state(s);st==nil || !st.stepping && st.in_call==0 {
@@ -409,7 +419,7 @@ account_profile :: proc(s:^Session,t:^Kai_Team) {
     }
     active:=0
     for d in m.devices {if d.revoked_at==0 {active+=1}}
-    kai_head(ctx,"DEVICES",active)
+    projects_section_head(ctx,"Devices")
     for d in m.devices {
         ui.id_push(ctx,ui.id(ctx,d.public_key))
         defer ui.id_pop(ctx)
@@ -453,51 +463,93 @@ account_friends_build :: proc(s:^Session,v:^Account_Task,now:i64) {
     if a.add_friend {
         kai_field(ctx,"friend_username",a.friend[:],&a.friend_len,"Username",hint="@username")
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-            for label,i in ([]string{"Send request","Block","Cancel"}) {
-                if ui.button(ctx,ui.id(ctx,"friend_add",i),{label=label,height=30,
-                   variant=i==0?"accent":"ghost",disabled=i!=2 && a.friend_len==0}).clicked {
-                    if i!=2 {
-                        kai_ask(s,i==0?"friends.request":"friends.block",`{{"handle":%s}}`,
-                                kai_quote(kai_typed(a.friend[:],a.friend_len)))
-                    }
-                    a.friend_len,a.add_friend=0,false
-                }
+            disabled:=a.task!=nil || a.friend_len==0
+            send:=ui.button(ctx,ui.id(ctx,"friend_add"),{label="Send request",height=32,
+                            variant="accent",disabled=disabled}).clicked
+            block:=ui.icon_button(ctx,ui.id(ctx,"friend_block"),ui.icon_user(u8(User_Icon.Block)),
+                                  32,"ghost","Block user",disabled=disabled).clicked
+            cancel:=ui.icon_button(ctx,ui.id(ctx,"friend_cancel"),.Cross,32,"ghost","Cancel").clicked
+            if send || block {
+                kai_ask(s,send?"friends.request":"friends.block",`{{"handle":%s}}`,
+                        kai_quote(kai_typed(a.friend[:],a.friend_len)))
             }
+            if send || block || cancel {a.friend_len,a.add_friend=0,false}
         }
     }
     account_invitations(s,v,now)
-    presence:=v.me.presence_opt_in
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
-        if ui.checkbox(ctx,ui.id(ctx,"presence"),&presence) {
-            kai_ask(s,"account.profile",`{{"presence":%s}}`,kai_quote(presence?"on":"off"))
-        }
-        ui.label(ctx,"Show my online status to friends",ui.metric(ctx,"font"),ui.tone(ctx,"text"))
+    if len(v.friends.friends)==v.labels.blocked && v.labels.notices.friends==0 &&
+       a.match==nil && !a.add_friend {
+        projects_empty(ctx,ui.icon_user(u8(User_Icon.Users)),"No friends yet")
     }
-    for pending in ([2]bool{true,false}) {
+    for section in ([3]vcs.Friend_Status{.Incoming,.Accepted,.Blocked}) {
+        if section==.Blocked {
+            if v.labels.blocked==0 {break}
+            if ui.button(ctx,ui.id(ctx,"show_blocked"),{label="Blocked",
+               icon=a.show_blocked?.Chevron_Down:.Chevron_Right,icon_size=13,
+               detail=projects_count_text(v.labels.blocked),padding=1,height=32}).clicked {
+                a.show_blocked=!a.show_blocked
+            }
+            if !a.show_blocked {break}
+        }
         for f,index in v.friends.friends {
-            if (f.status==.Incoming)!=pending {continue}
+            if (f.status==.Outgoing?.Accepted:f.status)!=section {continue}
             ui.id_push(ctx,ui.id(ctx,f.user_id))
             defer ui.id_pop(ctx)
-            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(46),align_y=.Center,gap=8}) {
-                projects_tile(ctx,f.display_name,32,false)
-                ui.label(ctx,v.labels.friends[index],ui.metric(ctx,"font"),ui.tone(ctx,"text"),
-                         0,fade=true)
-                if f.status==.Accepted {match_invite_friend(s,f)}
-                labels:=[]string{"Remove","Block"}
-                if pending {labels={"Accept","Decline","Block"}}
-                if f.status==.Blocked {labels={"Unblock"}}
-                for label,i in labels {
-                    if !ui.button(ctx,ui.id(ctx,"friend_action",i),{label=label,
-                       variant=pending && i==0?"accent":"field",height=28}).clicked {continue}
-                    switch {
-                    case pending && i<2:
-                        kai_ask(s,"friends.respond",`{{"user_id":"%s","accept":%t}}`,f.user_id,i==0)
-                    case f.status==.Blocked || i>0:
-                        kai_ask(s,"friends.block",`{{"user_id":"%s","unblock":%t}}`,f.user_id,f.status==.Blocked)
-                    case: kai_ask(s,"friends.remove",`{{"user_id":"%s"}}`,f.user_id)
-                    }
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(52),align_y=.Center,gap=10}) {
+                projects_tile(ctx,f.display_name,38,false)
+                projects_identity(ctx,f.display_name,v.labels.friends[index])
+                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(32),align_y=.Center,gap=5}) {
+                    friend_actions(s,f)
                 }
             }
+        }
+    }
+}
+
+@(private)
+friend_actions :: proc(s:^Session,f:Api_Friend) {
+    ctx:=s.gui.ctx
+    busy:=s.kai.team.account.task!=nil
+    switch f.status {
+    case .Blocked:
+        if ui.icon_button(ctx,ui.id(ctx,"unblock"),.Revert,32,"ghost","Unblock",
+           disabled=busy).clicked {
+            kai_ask(s,"friends.block",`{{"user_id":"%s","unblock":true}}`,f.user_id)
+        }
+        return
+    case .Accepted: match_invite_friend(s,f)
+    case .Incoming:
+        if ui.icon_button(ctx,ui.id(ctx,"accept"),.Check,32,"accent","Accept friend request",
+           disabled=busy).clicked {
+            kai_ask(s,"friends.respond",`{{"user_id":"%s","accept":true}}`,f.user_id)
+        }
+    case .Outgoing:
+    }
+    if f.status==.Incoming || f.status==.Outgoing {
+        decline:=ui.id(ctx,"decline")
+        tip:=f.status==.Incoming?"Decline friend request":"Cancel friend request"
+        if ui.icon_button(ctx,decline,.Cross,32,"ghost",tip,
+           ui.tone(ctx,ctx.hot==decline?"danger":"text_muted"),disabled=busy).clicked {
+            if f.status==.Incoming {
+                kai_ask(s,"friends.respond",`{{"user_id":"%s","accept":false}}`,f.user_id)
+            } else {kai_ask(s,"friends.remove",`{{"user_id":"%s"}}`,f.user_id)}
+        }
+    }
+    id:=ui.id(ctx,"friend_options")
+    popup:=ui.id(ctx,"friend_menu")
+    if ui.icon_button(ctx,id,ui.icon_user(u8(User_Icon.More)),32,"ghost","More options",
+       ui.tone(ctx,"text_muted"),active=ui.popup_is_open(ctx,popup),disabled=busy).clicked {
+        rect,_:=ui.widget_rect(ctx,id)
+        ui.popup_open(ctx,popup,rect)
+    }
+    if ui.popup(ctx,popup,{min_width=168,align_right=true}) {
+        if f.status==.Accepted && ui.menu_item(ctx,ui.id(ctx,"remove"),"Remove friend",
+           {icon=.Cross,disabled=busy}) {
+            kai_ask(s,"friends.remove",`{{"user_id":"%s"}}`,f.user_id)
+        }
+        if ui.menu_item(ctx,ui.id(ctx,"block"),"Block",
+           {icon=ui.icon_user(u8(User_Icon.Block)),danger=true,disabled=busy}) {
+            kai_ask(s,"friends.block",`{{"user_id":"%s"}}`,f.user_id)
         }
     }
 }
@@ -508,8 +560,7 @@ account_invitations :: proc(s:^Session,v:^Account_Task,now:i64) {
         if x.expires_at<=now {continue}
         ui.id_push(ctx,ui.id(ctx,x.invite_id))
         defer ui.id_pop(ctx)
-        kai_head(ctx,v.labels.matches[index].name,-1)
-        kai_line(ctx,v.labels.matches[index].rest)
+        projects_section_head(ctx,v.labels.matches[index])
         switch kai_buttons(s,"match",{"View match","Copy code","Web page"}) {
         case 0: match_invitation(s,v.params.server,x,true)
         case 1: match_invitation(s,v.params.server,x,false)

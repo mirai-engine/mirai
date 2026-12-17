@@ -270,7 +270,8 @@ Effect_Shown :: struct {
 }
 
 #assert(size_of(Effect_Shown)<=editor.THUMBNAIL_DATA)
-#assert(PREVIEW_THUMBNAIL%editor.THUMBNAIL_SIZE==0 && PREVIEW_THUMBNAIL%editor.THUMBNAIL_LARGE==0)
+#assert(PREVIEW_THUMBNAIL%editor.THUMBNAIL_SIDES[.Small]==0 &&
+        PREVIEW_THUMBNAIL%editor.THUMBNAIL_SIDES[.Large]==0)
 
 // The thumbnail of an effect, or of the default one without a file: its
 // particles once they lived half their life.

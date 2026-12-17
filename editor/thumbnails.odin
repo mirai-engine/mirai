@@ -1,34 +1,29 @@
 package editor
 
-import "base:runtime"
-import "core:c"
-import "core:fmt"
 import "core:hash"
 import "core:math"
 import "core:mem"
 import "core:os"
 import "core:slice"
+import "mirai:cook/textures"
 import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
-import "mirai:project"
 import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:std/geom"
 import mm "mirai:std/math"
-import "mirai:std/serial"
 import "mirai:store"
 import "mirai:ui"
-import stbi "vendor:stb/image"
 
 // Thumbnails of geometry: images with premultiplied alpha that the renderer
 // draws with the materials of the subject, kept as the cells of one atlas the
 // UI shows with host.UI_QUAD_THUMBNAIL. A subject is a shape or a mesh of the
 // project alone, or the geometry of one entity as it shows it. The layout
 // asks for the preview it shows at the size it shows it: a small cell for up
-// to THUMBNAIL_SIZE pixels, a large one beyond, which covers a card of the
+// to textures.THUMBNAIL_SIZE pixels, a large one beyond, which covers a card of the
 // content browser at its largest at a density of 2. One is drawn per frame,
 // and the icon stands in until it is there.
 //
@@ -44,41 +39,22 @@ import stbi "vendor:stb/image"
 
 Thumbnail_Level :: enum u8 {Small,Large}
 
-THUMBNAIL_SIZE :: 64   // pixels of a small cell
-THUMBNAIL_LARGE :: 256 // of a large one
-THUMBNAIL_SIDES :: [Thumbnail_Level]int{.Small=THUMBNAIL_SIZE,.Large=THUMBNAIL_LARGE}
+THUMBNAIL_SIDES :: [Thumbnail_Level]int{.Small=textures.THUMBNAIL_SIZE,.Large=textures.THUMBNAIL_LARGE}
 THUMBNAIL_SAMPLES :: [Thumbnail_Level]int{.Small=3,.Large=2} // per side of a pixel
 // The atlas: a band of small cells over a band of large ones.
 THUMBNAIL_ATLAS :: 2048
 THUMBNAIL_SMALL_ROWS :: 4
 THUMBNAIL_LARGE_ROWS :: 4
-THUMBNAIL_SMALL_CELLS :: THUMBNAIL_ATLAS/THUMBNAIL_SIZE*THUMBNAIL_SMALL_ROWS
-THUMBNAIL_CELLS :: THUMBNAIL_SMALL_CELLS+THUMBNAIL_ATLAS/THUMBNAIL_LARGE*THUMBNAIL_LARGE_ROWS
-THUMBNAIL_HEIGHT :: THUMBNAIL_SMALL_ROWS*THUMBNAIL_SIZE+THUMBNAIL_LARGE_ROWS*THUMBNAIL_LARGE
+THUMBNAIL_SMALL_CELLS :: THUMBNAIL_ATLAS/textures.THUMBNAIL_SIZE*THUMBNAIL_SMALL_ROWS
+THUMBNAIL_CELLS :: THUMBNAIL_SMALL_CELLS+THUMBNAIL_ATLAS/textures.THUMBNAIL_LARGE*THUMBNAIL_LARGE_ROWS
+THUMBNAIL_HEIGHT :: THUMBNAIL_SMALL_ROWS*textures.THUMBNAIL_SIZE+THUMBNAIL_LARGE_ROWS*textures.THUMBNAIL_LARGE
 THUMBNAIL_TRIANGLES :: 400000
 THUMBNAIL_SHAPE_TINT :: [4]f32{0.7,0.7,0.7,1}
 // Advances when the same subject gives another image: the studio, the
 // geometry, the reduction or how a provider draws its image changed.
 THUMBNAIL_RENDERER :: 3
 THUMBNAIL_LOADS :: 8
-THUMBNAIL_FILE_MAGIC :: u32('M')|u32('T')<<8|u32('H')<<16|u32('B')<<24
-THUMBNAIL_FILE_VERSION :: 3
-THUMBNAIL_FILE_HEADER :: 24 // magic, version, key, side and the bytes of the stream of the image after it
 THUMBNAIL_NAMESPACE :: cache.NAMESPACE_PREFIX+"thumbnails" // <key as 16 hexadecimal digits>: the preview, as its file holds it
-
-// A stored preview as its file holds it, and the coders of its image.
-Thumbnail_File :: struct {
-    bytes:[dynamic]u8,
-    decoder:asset.Stream_Decoder,
-    encoder:asset.Stream_Encoder,
-}
-
-thumbnail_file_destroy :: proc(file:^Thumbnail_File) {
-    delete(file.bytes)
-    asset.stream_decoder_destroy(&file.decoder)
-    asset.stream_encoder_destroy(&file.encoder)
-    file^={}
-}
 
 // What a preview is drawn from. Its bytes are its signature.
 Thumbnail_Subject :: struct {
@@ -135,7 +111,7 @@ Thumbnails :: struct {
     pixels:[dynamic]u8,   // the atlas; allocated with the first preview
     readback:[dynamic]u8, // what the renderer drew, before it is reduced
     image:[dynamic]u8,    // the preview being drawn
-    file:Thumbnail_File,  // a preview as the store or the thumbs folder holds it
+    file:textures.Thumbnail_File,  // a preview as the store or the thumbs folder holds it
     loads:int,            // previews looked for there in the frame loaded
     loaded:u64,
     cells:[THUMBNAIL_CELLS]Thumbnail_Cell,
@@ -171,7 +147,7 @@ thumbnails_destroy :: proc(s:^Session) {
         for &target in p.targets {gpu.thumbnail_destroy(p.renderer.device,&target)}
     }
     if p.capture_renderer!=nil {gpu.thumbnail_values_destroy(p.capture_renderer.device,&p.capture)}
-    delete(p.pixels);delete(p.readback);delete(p.image);thumbnail_file_destroy(&p.file)
+    delete(p.pixels);delete(p.readback);delete(p.image);textures.thumbnail_file_destroy(&p.file)
     p^={}
 }
 
@@ -192,11 +168,11 @@ thumbnails_flush :: proc(s:^Session) {
 @(private)
 thumbnail_cell :: proc "contextless" (slot:int) -> (level:Thumbnail_Level,x,y:int) {
     if slot<THUMBNAIL_SMALL_CELLS {
-        columns:=THUMBNAIL_ATLAS/THUMBNAIL_SIZE
-        return .Small,slot%columns*THUMBNAIL_SIZE,slot/columns*THUMBNAIL_SIZE
+        columns:=THUMBNAIL_ATLAS/textures.THUMBNAIL_SIZE
+        return .Small,slot%columns*textures.THUMBNAIL_SIZE,slot/columns*textures.THUMBNAIL_SIZE
     }
-    at,columns:=slot-THUMBNAIL_SMALL_CELLS,THUMBNAIL_ATLAS/THUMBNAIL_LARGE
-    return .Large,at%columns*THUMBNAIL_LARGE,THUMBNAIL_SMALL_ROWS*THUMBNAIL_SIZE+at/columns*THUMBNAIL_LARGE
+    at,columns:=slot-THUMBNAIL_SMALL_CELLS,THUMBNAIL_ATLAS/textures.THUMBNAIL_LARGE
+    return .Large,at%columns*textures.THUMBNAIL_LARGE,THUMBNAIL_SMALL_ROWS*textures.THUMBNAIL_SIZE+at/columns*textures.THUMBNAIL_LARGE
 }
 
 @(private)
@@ -227,7 +203,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     a:=s.app.assets
     // A texture is read on the processor; the others are drawn.
     if key==0 || a==nil || a.renderer==nil && subject.provider!=asset.KIND_TEXTURE {return {}}
-    level:=Thumbnail_Level.Large if points*max(s.app.density,1)>THUMBNAIL_SIZE else .Small
+    level:=Thumbnail_Level.Large if points*max(s.app.density,1)>textures.THUMBNAIL_SIZE else .Small
     key:=key
     if level==.Large {key=thumbnail_key(mem.ptr_to_bytes(&key))}
     frame:=s.frame
@@ -262,7 +238,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     cell:=&p.cells[slot]
     cell.seen=frame
     if cell.signature==signature || s.edits.open {return thumbnail_quad(cell,slot)}
-    kept:=stored!={} && s.store.root!=""
+    kept:=stored!={} && (subject.captured || s.store.root!="")
     if kept && cell.checked!=stored_signature {
         cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),stored_signature
     }
@@ -277,7 +253,9 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     if wanted!=0 && cell.absent!=wanted {
         if p.loads>=THUMBNAIL_LOADS {return thumbnail_quad(cell,slot)}
         p.loads+=1
-        if thumbnail_store_load(&s.store,side,wanted,&p.file,&p.image) {
+        found:=textures.thumbnail_scene(thumbnail_folder(s),stored,side,&p.file,&p.image) if
+               subject.captured else thumbnail_store_load(&s.store,side,wanted,&p.file,&p.image)
+        if found {
             cell.signature,cell.stored,cell.ready=signature,wanted,thumbnail_put(p,slot,p.image[:])
             return thumbnail_quad(cell,slot)
         }
@@ -401,14 +379,7 @@ thumbnail_image_quad :: proc(s:^Session,slot:int,key:u64) -> ui.Quad {
 // The thumbs folder of the project; "" without one.
 @(private)
 thumbnail_folder :: proc(s:^Session) -> string {
-    return thumbnail_folder_of(s.project_root)
-}
-
-// The thumbs folder of the project at root; "" without a root.
-@(private)
-thumbnail_folder_of :: proc(root:string) -> string {
-    if root=="" {return ""}
-    return project.path(project.folder_path(root,.Generated,context.temp_allocator),project.THUMBNAIL_FOLDER,allocator=context.temp_allocator)
+    return textures.thumbnail_folder_of(s.project_root)
 }
 
 // What the stored preview of an asset depends on: the renderer of previews,
@@ -418,7 +389,7 @@ thumbnail_folder_of :: proc(root:string) -> string {
 @(private)
 thumbnail_store_key :: proc(r:^asset.Registry,id:base.Asset_Id,subject:Thumbnail_Subject,level:Thumbnail_Level,programs:u64) -> u64 {
     if _,found:=asset.registry_find(r,id);!found {return 0}
-    if subject.captured {return THUMBNAIL_CAPTURED}
+    if subject.captured {return textures.THUMBNAIL_CAPTURED}
     subject:=subject
     subject.revision=0
     key:=base.hash_combine(base.hash_combine(THUMBNAIL_RENDERER,u64(level)),programs)
@@ -442,12 +413,6 @@ thumbnail_store_key :: proc(r:^asset.Registry,id:base.Asset_Id,subject:Thumbnail
     return key|1
 }
 
-@(private)
-thumbnail_file :: proc(folder:string,id:base.Asset_Id,side:int) -> string {
-    buffer:[base.ASSET_ID_TEXT]u8
-    return fmt.tprintf("%s/%s-%d.thumb",folder,base.asset_id_format(id,buffer[:]),side)
-}
-
 // The views of scenes that no file is any more leave the thumbs folder,
 // as the registry notes them (Registry.removed): deleted, also while the editor
 // was closed, or another asset now. One that changed keeps its file, which its
@@ -464,65 +429,8 @@ thumbnails_forget :: proc(s:^Session) {
 thumbnail_views_forget :: proc(folder:string,ids:[]base.Asset_Id) {
     sides:=THUMBNAIL_SIDES
     for id in ids {
-        for side in sides {os.remove(thumbnail_file(folder,id,side))}
+        for side in sides {os.remove(textures.thumbnail_file(folder,id,side))}
     }
-}
-
-// The stored preview of an asset under key, into image: false when its file
-// is not there, has another key or cannot be read.
-@(private)
-thumbnail_load :: proc(folder:string,id:base.Asset_Id,side:int,key:u64,file:^Thumbnail_File,image:^[dynamic]u8) -> bool {
-    pixels:=side*side*4
-    resize(&file.bytes,THUMBNAIL_FILE_HEADER+asset.pack_bound(pixels))
-    head,size,error:=serial.file_read_head(thumbnail_file(folder,id,side),file.bytes[:])
-    if error!=.None || size!=i64(len(head)) {return false}
-    return thumbnail_decode(head,side,key,file,image)
-}
-
-// The image of the bytes of a preview of side under key; false when they hold another.
-@(private)
-thumbnail_decode :: proc(head:[]u8,side:int,key:u64,file:^Thumbnail_File,image:^[dynamic]u8) -> bool {
-    pixels:=side*side*4
-    if len(head)<THUMBNAIL_FILE_HEADER {return false}
-    r:=serial.reader_init(head)
-    if serial.read_u32(&r)!=THUMBNAIL_FILE_MAGIC || serial.read_u32(&r)!=THUMBNAIL_FILE_VERSION || serial.read_u64(&r)!=key || serial.read_u32(&r)!=u32(side) {return false}
-    packed:=int(serial.read_u32(&r))
-    if r.failed || packed!=len(head)-THUMBNAIL_FILE_HEADER {return false}
-    if file.decoder.allocator.procedure==nil {
-        if asset.stream_decoder_init(&file.decoder)!=.None {return false}
-    }
-    if resize(image,pixels)!=nil {return false}
-    return asset.unpack(&file.decoder,head[THUMBNAIL_FILE_HEADER:],image[:])==.None
-}
-
-// Keeps the preview of an asset under key; false when it cannot be written.
-@(private)
-thumbnail_save :: proc(folder:string,id:base.Asset_Id,side:int,key:u64,image:[]u8,file:^Thumbnail_File) -> bool {
-    bytes:=thumbnail_encode(side,key,image,file)
-    if bytes==nil {return false}
-    if !os.is_dir(folder) && os.make_directory_all(folder)!=nil {return false}
-    return serial.file_write_atomic(thumbnail_file(folder,id,side),bytes)==.None
-}
-
-// The bytes of a preview of side under key, in file.bytes; nil when it cannot be packed.
-@(private)
-thumbnail_encode :: proc(side:int,key:u64,image:[]u8,file:^Thumbnail_File) -> []u8 {
-    if len(image)!=side*side*4 {return nil}
-    if file.encoder.allocator.procedure==nil {
-        if asset.stream_encoder_init(&file.encoder)!=.None {return nil}
-    }
-    resize(&file.bytes,THUMBNAIL_FILE_HEADER+asset.pack_bound(len(image)))
-    packed,error:=asset.pack(&file.encoder,.Fast,.Compressed,image,file.bytes[THUMBNAIL_FILE_HEADER:])
-    if error!=.None {return nil}
-    w:serial.Writer
-    serial.writer_init(&w,allocator=context.temp_allocator)
-    serial.write_u32(&w,THUMBNAIL_FILE_MAGIC)
-    serial.write_u32(&w,THUMBNAIL_FILE_VERSION)
-    serial.write_u64(&w,key)
-    serial.write_u32(&w,u32(side))
-    serial.write_u32(&w,u32(packed))
-    copy(file.bytes[:THUMBNAIL_FILE_HEADER],serial.writer_bytes(&w))
-    return file.bytes[:THUMBNAIL_FILE_HEADER+packed]
 }
 
 // The name of the preview of key in THUMBNAIL_NAMESPACE.
@@ -535,7 +443,7 @@ thumbnail_name :: proc(key:u64,buffer:^[16]u8) -> string {
 
 // The preview of side the store keeps under key, into image: false when it has none.
 @(private)
-thumbnail_store_load :: proc(s:^store.Store,side:int,key:u64,file:^Thumbnail_File,image:^[dynamic]u8) -> bool {
+thumbnail_store_load :: proc(s:^store.Store,side:int,key:u64,file:^textures.Thumbnail_File,image:^[dynamic]u8) -> bool {
     if s==nil || s.root=="" || key==0 {return false}
     buffer:[16]u8
     address,ref_error:=store.ref_get(s,THUMBNAIL_NAMESPACE,thumbnail_name(key,&buffer))
@@ -544,16 +452,16 @@ thumbnail_store_load :: proc(s:^store.Store,side:int,key:u64,file:^Thumbnail_Fil
     if open_error!=.None {return false}
     defer store.object_close(&o)
     size:=int(store.object_size(&o))
-    if size>THUMBNAIL_FILE_HEADER+asset.pack_bound(side*side*4) {return false}
+    if size>textures.THUMBNAIL_FILE_HEADER+asset.pack_bound(side*side*4) {return false}
     resize(&file.bytes,size)
     if store.object_read(&o,0,file.bytes[:])!=.None {return false}
-    return thumbnail_decode(file.bytes[:],side,key,file,image)
+    return textures.thumbnail_decode(file.bytes[:],side,key,file,image)
 }
 
 // Keeps the preview of side in the store under key; false when it cannot.
 @(private)
-thumbnail_store_save :: proc(s:^store.Store,side:int,key:u64,image:[]u8,file:^Thumbnail_File) -> bool {
-    bytes:=thumbnail_encode(side,key,image,file)
+thumbnail_store_save :: proc(s:^store.Store,side:int,key:u64,image:[]u8,file:^textures.Thumbnail_File) -> bool {
+    bytes:=textures.thumbnail_encode(side,key,image,file)
     if bytes==nil || key==0 {return false}
     address,error:=store.put(s,bytes)
     if error!=.None {return false}
@@ -826,26 +734,11 @@ thumbnail_png :: proc(data:rawptr,bytes:[]u8,out:^[dynamic]u8) -> bool {
     case asset.KIND_TEXTURE: subject=texture_subject(header.id)
     case: return false
     }
-    th:Thumbnail_File
-    defer thumbnail_file_destroy(&th)
+    th:textures.Thumbnail_File
+    defer textures.thumbnail_file_destroy(&th)
     image:=make([dynamic]u8,context.temp_allocator)
-    if !thumbnail_store_load(&s.store,THUMBNAIL_LARGE,thumbnail_key_of(s,header.id,subject,.Large),&th,&image) {return false}
-    // PNG holds straight alpha; the preview is premultiplied.
-    for i:=0;i+3<len(image);i+=4 {
-        a:=int(image[i+3])
-        if a==0 || a==255 {continue}
-        for c in 0..<3 {image[i+c]=u8(min(255,(int(image[i+c])*255+a/2)/a))}
-    }
-    Png_Out :: struct {out:^[dynamic]u8,failed:bool}
-    sink:=Png_Out{out=out}
-    write :: proc "c" (user:rawptr,data:rawptr,size:c.int) {
-        context=runtime.default_context()
-        o:=(^Png_Out)(user)
-        if _,e:=append(o.out,..([^]u8)(data)[:size]);e!=nil {o.failed=true}
-    }
-    clear(out)
-    ok:=stbi.write_png_to_func(write,&sink,THUMBNAIL_LARGE,THUMBNAIL_LARGE,4,raw_data(image),THUMBNAIL_LARGE*4)!=0
-    return ok && !sink.failed
+    if !thumbnail_store_load(&s.store,textures.THUMBNAIL_LARGE,thumbnail_key_of(s,header.id,subject,.Large),&th,&image) {return false}
+    return textures.thumbnail_png(image[:],textures.THUMBNAIL_LARGE,out)
 }
 
 // The image of a texture at side*side, premultiplied display colors, from the

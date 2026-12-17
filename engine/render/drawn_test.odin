@@ -68,6 +68,9 @@ draw_placement_corrects_a_camera_and_the_mesh_it_carries :: proc(t:^testing.T) {
     core.table_append(&parents,camera,{entity=parent})
     core.table_append(&parents,mesh,{entity=camera})
     core.table_append(&cameras,camera,CAMERA_DEFAULT)
+    core.table_append(&cameras,mesh,Camera{active=false})
+    core.table_append(&cameras,core.entity_make(4,1),CAMERA_DEFAULT)
+    testing.expect_value(t,active_camera(&cameras,&worlds),camera)
     root:=base;root.position.y=4
     eye:=mm.TRANSFORM_IDENTITY;eye.position.y=1
     core.entity_map_put(&draws.roots,parent,{transform=root})

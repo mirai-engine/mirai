@@ -45,7 +45,8 @@ entry.
 unknown fields error).
 
 - **Project fields:** `version`/`identifier` (`SDL_SetAppMetadata`), `icon` (shipped PNG),
-  `thumbnail` (project list PNG), `start_scene`, `plugins`, `sources` (git-pinned plugins at full
+  `thumbnail` (project and game PNG, defaults to the captured view of `start_scene`, then `icon`),
+  `start_scene`, `plugins`, `sources` (git-pinned plugins at full
   commit; `catalog` tracks catalog commit; managed by `mirai plugin`), `window`, `build`
   (`optimization`/`debug` for `editor`/`play`; shipped game always `-o:speed`; `compression` empty
   = MDC3 or `"none"`). `section=` tags drive settings dialog (`plugins`/`sources` are `hidden`).

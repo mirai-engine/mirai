@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -8,6 +9,7 @@ import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:std/blake3"
+import "mirai:std/serial"
 import "mirai:store"
 
 @(private)
@@ -172,11 +174,11 @@ release_upload :: proc(se:^Caller,kind:kai.Msg,r:^kai.Reader) -> (
 }
 
 @(private)
-release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.Release_Objects) ->
+release_check_objects :: proc(sv:^Server,m:^kai.Release_Manifest,keys:authority.Release_Objects,cover:^[]u8=nil) ->
     (verified:[3]store.Hash,error:authority.Error) {
     for &a,i in m.artifacts[:m.artifact_count] {
         if keys[i]=={} {return {},.Missing}
-        if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size));e!=.None {
+        if e:=object_verify(&sv.objects,{keys[i],a.digest},i64(a.size),cover=cover);e!=.None {
             return {},e==.Missing?.Missing:.Corrupt
         }
         verified[i]=a.digest
@@ -218,9 +220,23 @@ release_commit :: proc(se:^Caller,m:^kai.Release_Manifest) -> authority.Error {
             break
         }
     }
-    verified:=release_check_objects(se.sv,m,owners) or_return
-    return authority.release_publish(b,se.key,m,verified[:m.artifact_count],time.now()._nsec,
-                                     owners,source)
+    cover:[]u8
+    verified:=release_check_objects(se.sv,m,owners,&cover) or_return
+    authority.release_publish(b,se.key,m,verified[:m.artifact_count],time.now()._nsec,
+                              owners,source) or_return
+    if len(cover)>0 {
+        // Cache by release so a rollback never shows the artwork of a later build.
+        path:=release_cover_path(se.sv,m.game_id,m.release_id)
+        if os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)) {
+            _=serial.file_write_atomic(path,cover)
+        }
+    }
+    return .None
+}
+
+@(private)
+release_cover_path :: proc(sv:^Server,game:kai.Game_Id,release:kai.Release_Id) -> string {
+    return fmt.tprintf("%s/catalog/%s/%s.png",sv.root,id_text(game),id_text(release))
 }
 
 @(private)

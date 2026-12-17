@@ -754,6 +754,18 @@ View_Bodies :: struct {
     bodies:[VIEW_SLOTS]core.Entity,
 }
 
+// The last placed, active camera is the scene's initial view when no player
+// or camera director has selected another one.
+active_camera :: proc(cameras:^core.Table(Camera,$A),
+                      worlds:^core.Table(core.World_Transform,$B)) -> core.Entity {
+    if cameras==nil || worlds==nil {return core.NONE}
+    for row:=core.count(cameras)-1;row>=0;row-=1 {
+        e:=core.entity_at(cameras,row)
+        if core.at(cameras,row).active && core.has(worlds,e) {return e}
+    }
+    return core.NONE
+}
+
 // The camera of the game becomes its view.
 @(step="late",loops="game",stage="end")
 camera_view :: proc(
@@ -764,10 +776,7 @@ camera_view :: proc(
     // .ptr spelled out: a field reached through using in a ternary is loaded before its nil check (see ODIN_WORKAROUNDS).
     best:=chosen.ptr!=nil?chosen.ptr.entity:core.NONE
     if !core.has(cameras,best) || !core.has(worlds,best) {
-        best=core.NONE
-        for row in 0..<core.count(cameras) {
-            if core.at(cameras,row).active && core.has(worlds,core.entity_at(cameras,row)) {best=core.entity_at(cameras,row)}
-        }
+        best=active_camera(cameras,worlds)
     }
     if c,found:=core.get(cameras,best);found && !camera_fov_valid(c.fov) {
         core.report(problems,best,"render.camera_fov","Camera.fov is %v, outside 0 to %v radians (175°), and is drawn at 60°: give the vertical field of view in radians (degrees times pi/180), or 0 for 60°",c.fov,CAMERA_FOV_MAX)

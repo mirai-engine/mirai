@@ -66,9 +66,9 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
     if m.visibility!=.Public {return "This build is private."}
     for &item in m.artifacts[:m.artifact_count] {
         if item.target!=build.release_target() {continue}
-        q.match_title=fmt.tprintf("%s   ·   %.1f MB",base.text_get(item.entry[:]),f64(item.size)/1e6)
-        q.match_details=fmt.tprintf("Version %s   ·   Publisher %s",
-                                    p.release_id,ka.hex(m.publisher[:]))
+        name:=launcher_game_title(base.text_get(item.entry[:]))
+        q.match_title=fmt.tprintf("%s   ·   %.1f MB",name,f64(item.size)/1e6)
+        q.match_details=fmt.tprintf("Publisher  %s\nVersion  %s",ka.hex(m.publisher[:]),p.release_id)
         if q.method=="match.inspect" {
             q.match_installed,_=game_installed(build.release_default_root(),p.game_id,p.release_id)
             return ""
@@ -78,7 +78,7 @@ match_worker :: proc(q:^Account_Task,l:^remote.Session) -> string {
         if problem=="" {match_cover(p^)}
         return problem
     }
-    return fmt.tprintf("This version has no build for %v.",build.release_target())
+    return "This version isn't available on this device."
 }
 
 match_start :: proc(s:^Session,method:string,p:Api_Account_Params) {
@@ -89,6 +89,7 @@ match_start :: proc(s:^Session,method:string,p:Api_Account_Params) {
 
 @(private)
 match_dismiss :: proc(a:^Account_View) {
+    a.show_match_details=false
     if a.match==nil {return}
     // A new invitation can replace a preview already drawn in this frame.
     account_task_free(a.reply)
@@ -119,7 +120,7 @@ match_paste :: proc(s:^Session,t:^Kai_Team) {
               ctx.edit.id==0 && ctx.popup.count==0 && a.codes==nil
     if paste.clicked || !busy && shortcut {
         if _,_,ok:=vcs.server_parse(server);!ok {
-            notify(s,"Set up the Kai server in Settings to join a match.")
+            notify(s,"Set up the Kai server in Settings > Advanced to join a match.")
             return
         }
         text,ok:=platform.clipboard_get(s.app.platform)
@@ -146,7 +147,11 @@ match_preview :: proc(s:^Session,t:^Kai_Team) {
             }
         }
         if q.why!="" {kai_line(ctx,q.why,"danger");return}
-        kai_line(ctx,q.match_details)
+        if ui.button(ctx,ui.id(ctx,"match_details"),{label="Publisher & version",
+           variant="ghost",height=28,icon=a.show_match_details?.Chevron_Down:.Chevron_Right}).clicked {
+            a.show_match_details=!a.show_match_details
+        }
+        if a.show_match_details {kai_line(ctx,q.match_details)}
         kai_line(ctx,"Only run games from publishers you trust. Direct peers see your network address.")
         action:=q.match_installed?"Join match":"Install & join"
         if ui.button(ctx,ui.id(ctx,"match_open"),{label=action,variant="accent",
@@ -159,8 +164,8 @@ match_invite_friend :: proc(s:^Session,f:Api_Friend) {
     a:=&t.account
     q:=a.match
     if q==nil || q.why!="" || q.params.server!=account_server(t) {return}
-    if ui.button(s.gui.ctx,ui.id(s.gui.ctx,"send"),{label="Invite to match",
-       variant="field",height=28,disabled=a.task!=nil}).clicked {
+    if ui.icon_button(s.gui.ctx,ui.id(s.gui.ctx,"send"),ui.icon_user(u8(User_Icon.Gamepad)),
+       32,"field","Invite to match",disabled=a.task!=nil).clicked {
         p:=q.params
         code,_:=wire.play_code_decode(p.invite_token)
         p.user_id,p.invite_token=f.user_id,ka.hex(code.token[:])

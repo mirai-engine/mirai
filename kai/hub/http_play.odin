@@ -255,7 +255,7 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
         if e!=.None {return 404}
         return http_json(j,kai.Public_Game_Detail{id_text(game),id_text(x.release_id),id_text(x.publisher),
             publisher_handle(j.sv,x.publisher),"public",base.text_get(x.engine_version[:]),
-            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,game),
+            id_text(j.sv.identity.key),catalog_thumbnail(j.sv,&x),
             u32(x.net_version),http_artifacts(&x)})
     case "play":
         if path!="" {return 404}
@@ -264,15 +264,21 @@ http_dispatch :: proc(j:^Service_Job,q:Http_Request) -> int {
     return 404
 }
 
-// Artwork is curated independently of the immutable executable archives.
+// An operator's curated image takes precedence over the published cover.
 @(private)
-catalog_thumbnail :: proc(sv:^Server,game:kai.Game_Id) -> string {
+catalog_thumbnail :: proc(sv:^Server,x:^authority.Release_Entry) -> string {
+    path:=fmt.tprintf("%s/catalog/%s.png",sv.root,id_text(x.game_id))
+    if text:=catalog_image(path);text!="" {return text}
+    return catalog_image(release_cover_path(sv,x.game_id,x.release_id))
+}
+
+@(private)
+catalog_image :: proc(path:string) -> string {
     a:=context.temp_allocator
-    path:=fmt.tprintf("%s/catalog/%s.png",sv.root,id_text(game))
     info,e:=os.lstat(path,a)
-    if e!=nil || info.type!=.Regular || info.size<=0 || info.size>64<<10 {return ""}
+    if e!=nil || info.type!=.Regular || info.size<=0 || info.size>kai.COVER_LIMIT {return ""}
     bytes,re:=os.read_entire_file(path,a)
-    if re!=nil || len(bytes)>64<<10 || !strings.has_prefix(string(bytes),"\x89PNG\r\n\x1a\n") {
+    if re!=nil || len(bytes)>kai.COVER_LIMIT || !strings.has_prefix(string(bytes),"\x89PNG\r\n\x1a\n") {
         return ""
     }
     encoded,err:=base64.encode(bytes,allocator=a)
@@ -310,7 +316,7 @@ http_catalog :: proc(j:^Service_Job,after:string) -> int {
         items:=http_artifacts(x)
         if items==nil {return 500}
         games[i]={id_text(x.game_id),id_text(x.release_id),id_text(x.publisher),
-                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x.game_id),items}
+                  publisher_handle(j.sv,x.publisher),catalog_thumbnail(j.sv,x),items}
     }
     next:=""
     if n<len(heads) {next=heads[n-1].cursor}

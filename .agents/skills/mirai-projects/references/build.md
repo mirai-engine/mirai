@@ -213,6 +213,9 @@ it covers the entire selection. Both paths use the same chunked object addresses
 are read again until settled. Publishing verifies every shipped byte and reads game inputs
 from disk once without trusting cached timestamps. A Kai workspace must match its commit.
 The final workspace check reuses those fresh game addresses and reads the other tracked files.
+Game builds include the launcher artwork as `.mirai/cache/art.png` when available. The
+128x128 cover is at most 64 KiB and participates in the build receipt. The project thumbnail
+takes priority over the saved start scene and the icon. Servers omit the image.
 Portable linking covers the engine runtime. For extra native libraries or frameworks, build
 on the target OS without `--target` and pass its output to `release publish --shipped`.
 The macOS binary has an ad hoc signature. Apple notarization is separate.
@@ -229,7 +232,9 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
   values scenes give it (`program_uses`, `abi.material_features`); the player starts without the
   others and makes them in the frame that first needs one (a material made at run time). `Decal`
   entities of the `decals` plugin draw no decal material and are not counted: a game whose only
-  decals are those makes the decal pipelines in the first frame that shows one.
+  decals are those makes the decal pipelines in the first frame that shows one. At launch the
+  [player](../../mirai-core/references/host.md#the-player) draws under the loading screen until
+  the runtime providers' requests are in place, including glass for generated water surfaces.
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
   still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
 - `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts. A shipped player

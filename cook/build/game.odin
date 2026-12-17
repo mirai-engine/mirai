@@ -8,7 +8,10 @@ import "core:strings"
 import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:cook/shaders"
+import "mirai:cook/textures"
+import "mirai:kai"
 import "mirai:project"
+import "mirai:std/serial"
 import "mirai:render/abi"
 import "mirai:std/base"
 
@@ -54,6 +57,37 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
     return copies[:]
 }
 
+// The launcher and the shipped game pick the same artwork. Never ship the source
+// image or the editor's preview cache.
+@(private)
+game_cover :: proc(root:string,m:^project.Manifest) -> []u8 {
+    file:textures.Thumbnail_File
+    defer textures.thumbnail_file_destroy(&file)
+    image,png:[dynamic]u8
+    defer delete(image)
+    png=make([dynamic]u8,context.temp_allocator)
+    if !textures.project_thumbnail(root,m,kai.COVER_SIDE,&file,&image) ||
+       !textures.thumbnail_png(image[:],kai.COVER_SIDE,&png) {return nil}
+    if len(png)>kai.COVER_LIMIT {
+        // Very noisy transparency can exceed the catalog budget. Opaque alpha
+        // keeps the color detail and compresses below the limit.
+        for i:=3;i<len(image);i+=4 {image[i]=255}
+        if !textures.thumbnail_png(image[:],kai.COVER_SIDE,&png) || len(png)>kai.COVER_LIMIT {
+            return nil
+        }
+    }
+    return png[:]
+}
+
+@(private)
+game_cover_write :: proc(folder:string,cover:[]u8) -> bool {
+    file:=project.path(folder,kai.RELEASE_COVER,allocator=context.temp_allocator)
+    if len(cover)==0 {return !os.exists(file) || os.remove(file)==nil}
+    if base.make_directory_all(os.dir(file))!=nil {return false}
+    _,err:=serial.file_write_changed(file,cover)
+    return err==.None
+}
+
 // Puts next to the executable of a game what it ships: its files, its
 // settings, and the assets of the project, cooked.
 @(private)
@@ -64,6 +98,7 @@ job_ship :: proc(job:^Job) -> Failure {
         p,error:=project.open(job.root,job.engine_root,context.temp_allocator)
         if error.code!=.None {return .Shaders}
         defer project.close(&p)
+        if !game_cover_write(folder,game_cover(job.root,&p.manifest)) {return .Copy_Failed}
         backend:=shaders.HOST_BACKEND
         if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
         generation:=shaders_start(&p,backends=job.game_backends+{backend})
@@ -79,6 +114,7 @@ job_ship :: proc(job:^Job) -> Failure {
         if manifest!=nil && os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
     }
+    if job.server && !game_cover_write(folder,nil) {return .Copy_Failed}
     if !copies_run(job.copies) {return .Copy_Failed}
     if os.write_entire_file(project.path(folder,project.SETTINGS_FILE,allocator=context.temp_allocator),job.settings)!=nil {return .Copy_Failed}
     if !job.server && os.write_entire_file(project.path(folder,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),features)!=nil {return .Copy_Failed}

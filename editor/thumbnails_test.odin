@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:testing"
 import "core:time"
+import "mirai:cook/textures"
 import "mirai:asset"
 import "mirai:editor/history"
 import "mirai:host"
@@ -56,32 +57,32 @@ stored_thumbnails_last_until_their_asset_or_what_it_needs_changes :: proc(t:^tes
     testing.expect_value(t,thumbnail_store_key(&r,material,subject,.Small,PROGRAMS),key)
     testing.expect(t,thumbnail_store_key(&r,material,subject,.Small,PROGRAMS+1)!=key)
 
-    image:=make([]u8,THUMBNAIL_SIZE*THUMBNAIL_SIZE*4,context.temp_allocator)
+    image:=make([]u8,textures.THUMBNAIL_SIZE*textures.THUMBNAIL_SIZE*4,context.temp_allocator)
     for &value,at in image {value=u8(at%251)}
-    file:Thumbnail_File
+    file:textures.Thumbnail_File
     read:[dynamic]u8
-    defer {thumbnail_file_destroy(&file);delete(read)}
-    testing.expect(t,thumbnail_store_save(&st,THUMBNAIL_SIZE,key,image,&file))
-    testing.expect(t,thumbnail_store_load(&st,THUMBNAIL_SIZE,key,&file,&read) && slice.equal(read[:],image))
-    testing.expect(t,!thumbnail_store_load(&st,THUMBNAIL_LARGE,key,&file,&read))
-    testing.expect(t,!thumbnail_store_load(&st,THUMBNAIL_SIZE,key+2,&file,&read))
+    defer {textures.thumbnail_file_destroy(&file);delete(read)}
+    testing.expect(t,thumbnail_store_save(&st,textures.THUMBNAIL_SIZE,key,image,&file))
+    testing.expect(t,thumbnail_store_load(&st,textures.THUMBNAIL_SIZE,key,&file,&read) && slice.equal(read[:],image))
+    testing.expect(t,!thumbnail_store_load(&st,textures.THUMBNAIL_LARGE,key,&file,&read))
+    testing.expect(t,!thumbnail_store_load(&st,textures.THUMBNAIL_SIZE,key+2,&file,&read))
 
     // Saving what the asset needs gives another key: the stored preview is drawn again.
     time.sleep(10*time.Millisecond)
     texture_write(t,&types,fmt.tprintf("%s/textures/wood.tex",assets),texture,200)
     testing.expect_value(t,asset.registry_refresh(&r,{"textures/wood.tex"}),asset.Error.None)
     saved_texture:=thumbnail_store_key(&r,material,subject,.Small,PROGRAMS)
-    testing.expect(t,saved_texture!=key && !thumbnail_store_load(&st,THUMBNAIL_SIZE,saved_texture,&file,&read))
+    testing.expect(t,saved_texture!=key && !thumbnail_store_load(&st,textures.THUMBNAIL_SIZE,saved_texture,&file,&read))
     testing.expect_value(t,thumbnail_store_key(&r,other,{},.Small,PROGRAMS),thumbnail_store_key(&r,other,subject,.Small,PROGRAMS))
-    testing.expect(t,thumbnail_store_save(&st,THUMBNAIL_SIZE,saved_texture,image,&file))
-    testing.expect(t,thumbnail_store_load(&st,THUMBNAIL_SIZE,saved_texture,&file,&read))
+    testing.expect(t,thumbnail_store_save(&st,textures.THUMBNAIL_SIZE,saved_texture,image,&file))
+    testing.expect(t,thumbnail_store_load(&st,textures.THUMBNAIL_SIZE,saved_texture,&file,&read))
 
     // Writing the asset itself does too.
     time.sleep(10*time.Millisecond)
     material_write(t,&types,fmt.tprintf("%s/wood.mat",assets),material,texture,0.25)
     testing.expect_value(t,asset.registry_refresh(&r,{"wood.mat"}),asset.Error.None)
     saved_material:=thumbnail_store_key(&r,material,subject,.Small,PROGRAMS)
-    testing.expect(t,saved_material!=saved_texture && saved_material!=key && !thumbnail_store_load(&st,THUMBNAIL_SIZE,saved_material,&file,&read))
+    testing.expect(t,saved_material!=saved_texture && saved_material!=key && !thumbnail_store_load(&st,textures.THUMBNAIL_SIZE,saved_material,&file,&read))
 
     // What the registry holds of it until its step is written is another content;
     // dropping it gives back the key of the file.
@@ -96,30 +97,30 @@ stored_thumbnails_last_until_their_asset_or_what_it_needs_changes :: proc(t:^tes
     testing.expect_value(t,thumbnail_store_key(&r,other,subject,.Small,PROGRAMS),other_key)
 
     // The views of scenes an asset that no file is any more had leave the thumbs folder.
-    testing.expect(t,thumbnail_save(folder,other,THUMBNAIL_SIZE,THUMBNAIL_CAPTURED,image,&file))
-    testing.expect(t,thumbnail_save(folder,material,THUMBNAIL_SIZE,THUMBNAIL_CAPTURED,image,&file))
+    testing.expect(t,textures.thumbnail_save(folder,other,textures.THUMBNAIL_SIZE,textures.THUMBNAIL_CAPTURED,image,&file))
+    testing.expect(t,textures.thumbnail_save(folder,material,textures.THUMBNAIL_SIZE,textures.THUMBNAIL_CAPTURED,image,&file))
     testing.expect(t,os.remove(fmt.tprintf("%s/other.mat",assets))==nil)
     testing.expect_value(t,asset.registry_refresh(&r,{"other.mat"}),asset.Error.None)
     testing.expect(t,len(r.removed)==1 && r.removed[0]==other)
     thumbnail_views_forget(folder,r.removed[:])
     clear(&r.removed)
-    testing.expect(t,!os.exists(thumbnail_file(folder,other,THUMBNAIL_SIZE)))
-    testing.expect(t,os.is_file(thumbnail_file(folder,material,THUMBNAIL_SIZE)))
+    testing.expect(t,!os.exists(textures.thumbnail_file(folder,other,textures.THUMBNAIL_SIZE)))
+    testing.expect(t,os.is_file(textures.thumbnail_file(folder,material,textures.THUMBNAIL_SIZE)))
 
     // Bytes cut short are no preview.
-    whole:=thumbnail_encode(THUMBNAIL_SIZE,saved_texture,image,&file)
+    whole:=textures.thumbnail_encode(textures.THUMBNAIL_SIZE,saved_texture,image,&file)
     whole=slice.clone(whole,context.temp_allocator)
-    for cut in ([]int{0,THUMBNAIL_FILE_HEADER-1,THUMBNAIL_FILE_HEADER,len(whole)-1}) {
-        testing.expect(t,!thumbnail_decode(whole[:cut],THUMBNAIL_SIZE,saved_texture,&file,&read))
+    for cut in ([]int{0,textures.THUMBNAIL_FILE_HEADER-1,textures.THUMBNAIL_FILE_HEADER,len(whole)-1}) {
+        testing.expect(t,!textures.thumbnail_decode(whole[:cut],textures.THUMBNAIL_SIZE,saved_texture,&file,&read))
     }
-    testing.expect(t,thumbnail_decode(whole,THUMBNAIL_SIZE,saved_texture,&file,&read))
+    testing.expect(t,textures.thumbnail_decode(whole,textures.THUMBNAIL_SIZE,saved_texture,&file,&read))
     free_all(context.temp_allocator)
 }
 
 @(test)
 a_provider_image_is_drawn_between_frames_after_the_frame_that_asked :: proc(t:^testing.T) {
     p:Thumbnails
-    defer {delete(p.pixels);delete(p.image);thumbnail_file_destroy(&p.file)}
+    defer {delete(p.pixels);delete(p.image);textures.thumbnail_file_destroy(&p.file)}
     assets:host.Assets
     assets.renderer=(^gpu.Renderer)(uintptr(16))
     app:host.App
@@ -183,7 +184,7 @@ a_preview_the_atlas_cannot_hold_leaves_its_cell_empty :: proc(t:^testing.T) {
     p.provider_count,p.providers_library=1,s.library_generation+1
     subject:=Thumbnail_Subject{provider=KIND}
     // Room for the image of a small cell, not for the atlas.
-    buffer:=make([]u8,THUMBNAIL_SIZE*THUMBNAIL_SIZE*4+1024,context.temp_allocator)
+    buffer:=make([]u8,textures.THUMBNAIL_SIZE*textures.THUMBNAIL_SIZE*4+1024,context.temp_allocator)
     arena:mem.Arena
     mem.arena_init(&arena,buffer)
     {
@@ -222,10 +223,10 @@ a_texture_preview_is_made_once_from_its_small_levels_and_then_read :: proc(t:^te
     defer store.close(&st)
     for session in 0..<2 {
         p:=new(Thumbnails);defer free(p)
-        defer {delete(p.pixels);delete(p.image);thumbnail_file_destroy(&p.file)}
+        defer {delete(p.pixels);delete(p.image);textures.thumbnail_file_destroy(&p.file)}
         edits:history.Edits
         s:=Session{app=&app,thumbnails=p,store=st,edits=&edits,frame=10}
-        quad:=preview_texture(&s,texture,THUMBNAIL_SIZE)
+        quad:=preview_texture(&s,texture,textures.THUMBNAIL_SIZE)
         if session==0 {
             testing.expect(t,p.drawn==s.frame+1 && quad.kind!=.Solid,"made from the texture the first time")
         } else {
@@ -235,7 +236,7 @@ a_texture_preview_is_made_once_from_its_small_levels_and_then_read :: proc(t:^te
             for cell in p.cells {if cell.key!=0 {checked=cell.checked}}
             assets.revision+=1
             s.frame+=1
-            again:=preview_texture(&s,texture,THUMBNAIL_SIZE)
+            again:=preview_texture(&s,texture,textures.THUMBNAIL_SIZE)
             for cell in p.cells {if cell.key!=0 {testing.expect_value(t,cell.checked,checked)}}
             testing.expect(t,again.kind!=.Solid)
         }

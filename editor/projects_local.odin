@@ -197,10 +197,7 @@ projects_row_menu :: proc(s:^Session) {
     ctx:=s.gui.ctx
     popup:=projects_menu_id(s)
     if !ui.popup_is_open(ctx,popup) {return}
-    index:=-1
-    for i in 0..<p.row_count {
-        if project.path_same(base.text_get(p.rows[i].path[:]),base.text_get(p.menu[:])) {index=i}
-    }
+    index:=projects_find(p,base.text_get(p.menu[:]))
     if index<0 {
         ui.popup_close(ctx,popup)
         return
@@ -208,13 +205,31 @@ projects_row_menu :: proc(s:^Session) {
     busy:=projects_opening(p) || p.next
     row:=p.rows[index]
     folder:=strings.clone(base.text_get(row.path[:]),context.temp_allocator)
-    if ui.popup(ctx,popup,{min_width=200}) {
+    if ui.popup(ctx,popup,{width=284}) {
         ui.id_push(ctx,popup)
         defer ui.id_pop(ctx)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,padding=ui.padding_all(8),
+           gap=6}) {
+            ui.text(ctx,projects_path_shown(p,folder),
+                    ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_body")))
+            if !row.missing && (row.kai[0]!=0 || row.has_size) {
+                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
+                    small,muted:=ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")
+                    if row.kai[0]!=0 {
+                        ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),muted,14)
+                        ui.label(ctx,base.text_get(p.rows[index].kai[:]),small,muted,0,fade=true)
+                    } else {ui.spacer(ctx)}
+                    if row.has_size {ui.label(ctx,base.text_get(p.rows[index].size[:]),small,muted)}
+                }
+            }
+            if text,tone,tip:=kai_sync_text(row.sync,row.main_here);text!="" {
+                kai_chip(ctx,ui.id(ctx,"project_sync",index),text,tone,tip=tip,bare=true)
+            }
+        }
+        ui.menu_separator(ctx)
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=.Play,disabled=busy}) {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
         }
-        if ka.sync_behind(row.sync) && ui.menu_item(ctx,ui.id(ctx,"pull"),"Pull main",{icon=ui.icon_user(u8(User_Icon.Down)),disabled=busy}) {projects_pull(s,folder)}
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"clean"),"Clean build cache",{icon=.Refresh,disabled=busy}) {
             if message:=projects_cache_clean(s,folder);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("The build cache of %s was removed: its next opening builds it again",base.text_get(row.name[:])))}
         }
@@ -248,12 +263,14 @@ projects_remove_build :: proc(s:^Session) {
             ui.text(ctx,folder,ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text")))
         }
         prose:=ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-        what:="The folder moves to the Trash and leaves this list."
-        if removal.kai {what="Kai snapshotted its working copy into this machine's store. The folder moves to the Trash and leaves this list."}
+        move :: "The project folder will move to the Trash."
+        what:=removal.kai?move+" Kai saved a local copy of your changes.":move
         ui.text(ctx,what,prose)
         if removal.unpublished {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={8,6,8,6},fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=6}) {
-                ui.text(ctx,"Unpublished changes or commits exist. They have been snapshotted to your local store, but deleting this folder removes the working copy from disk. Publish first or confirm removal.",ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_body")))
+                ui.text(ctx,"Some changes are only on this device. Publish them first to share "+
+                        "them with your team.",ui.prose(ctx,ui.metric(ctx,"font_small"),
+                        ui.tone(ctx,"text_body")))
             }
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),gap=8,align_x=.End,align_y=.Center}) {

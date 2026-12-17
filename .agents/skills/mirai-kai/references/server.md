@@ -30,8 +30,10 @@ deployment (`hub.SERVE_USAGE`).
 - `GET /api/v1/games` returns up to 100 public heads ordered by signed creation time and
   game ID, descending. When `next` is nonempty, request `/api/v1/games?after=<next>` for
   the following page. The proxy must pass this 48-character lowercase hex cursor unchanged.
-  Publish a 128 by 128 PNG up to 64 KiB at `<root>/catalog/<game_id>.png`. The catalog and
-  game detail include the image and public handle. The launcher caches installed covers.
+  The catalog and game detail include the image and public handle. On a verified upload
+  the server stores the game's packaged cover under `catalog/<game_id>/<release_id>.png`.
+  An operator can override it with a 128x128 PNG up to 64 KiB at `catalog/<game_id>.png`.
+  The launcher caches installed covers.
 - Uploads are closed by default. Use `--release-allow <key_hex>` for each publisher device
   or `--release-open` to accept uploads from any device. Org creation has its own `--open`.
 

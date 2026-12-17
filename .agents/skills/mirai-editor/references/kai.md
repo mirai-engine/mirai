@@ -61,18 +61,24 @@ repositories (`editor/kai_launcher.odin`), and thin `kai.*` RPC wrappers (`edito
   `api_kai_ask` ([handlers that wait](../../mirai-agent-api/references/api.md#fields-and-waits))
   and fail `-32600` inside batches.
 - **Views:**
-  - Launcher Teams (`kai_team_build(s, true)`): profile, job strip, Join / New organization cards,
+  - Launcher Teams (`kai_team_build(s, true)`): profile, job strip, Join team / New team actions,
     searchable org grid drilling into Members/Repositories/Invites/Tokens/Forget (one-time invite
     and token secrets show with a copy button).
   - Launcher Account handles registration, device approval, recovery and profile edits. The empty
     display name suggests the username and uses it at registration. Friends includes joining by
     code as a guest. Sidebar counts cover incoming requests and live invites in Friends and pending
-    device approvals in Account. Settings holds the server, pull location and startup preference.
+    device approvals in Account. Friends offers actions beside the person and keeps removal
+    and blocking in the row menu. Settings holds presence, project folder and startup options.
+    Advanced contains the Kai server and engine branch. Friends previews show the publisher and
+    version on request, and always show the network privacy warning before joining.
   - In-project Kai -> Team (`kai_team_build(s, false)`): profile, job strip, and only this
     project's linked org.
-  - Projects screen (`editor/kai_launcher.odin`, `editor/projects_local.odin`): sync chips, direct
-    Pull/Publish/Clone jobs per row, right-click menu (Open, Pull main, Clean build cache preserving
-    `.mirai/kai`, Remove local copy to Trash after snapshotting; refuses unsafe/open/engine paths).
+  - Projects screen (`editor/kai_launcher.odin`, `editor/projects_local.odin`) offers Pull,
+    Publish and Download on the relevant rows. Right-click or open the row menu for location,
+    size, branch and sync details, cache cleanup preserving `.mirai/kai`, or removal to the Trash
+    after snapshotting. Removal refuses unsafe, open and engine paths. Failed opens offer Retry.
+    Details reveals diagnostics and targeted repairs. New project keeps plugin selection under
+    Choose plugins.
 - **Locks & cache:** unmergeable edited files auto-lock once (`kai_lock_apart`); changed rows show
   lock ownership/actions; editor builds/imports attach `ka.org_cache_open` when linked to an org.
 

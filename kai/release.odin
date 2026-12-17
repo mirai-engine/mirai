@@ -15,6 +15,45 @@ RELEASE_TARGETS :: [Release_Target]string{
     .Linux_X86_64="linux_x86_64",.Windows_X86_64="windows_x86_64",.Darwin_Arm64="darwin_arm64",
 }
 
+// MREL v1. Each record is followed by its UTF-8 path and raw file bytes.
+// The signed release manifest carries the digest of the entire stream.
+Release_Header :: struct #packed {
+    magic: [4]u8,
+    version, files, entry: u32le,
+}
+
+Release_Record :: struct #packed {
+    length, executable: u16le,
+    size: u64le,
+}
+
+RELEASE_MAGIC :: [4]u8{'M','R','E','L'}
+
+RELEASE_COVER :: ".mirai/cache/art.png"
+COVER_SIDE :: 128
+COVER_LIMIT :: 64<<10
+
+// The cover sorts before the game files. Inspect only the prefix already read by
+// object verification. Never unpack a game or decode an image on the server.
+release_cover :: proc(prefix:[]u8) -> []u8 {
+    r:=Reader{data=prefix}
+    h:=read_value(&r,Release_Header)
+    if h.magic!=RELEASE_MAGIC || h.version!=1 || h.entry>=h.files {return nil}
+    for _ in 0..<h.files {
+        f:=read_value(&r,Release_Record)
+        path:=string(read_bytes(&r,int(f.length)))
+        if r.short || path=="" || path>RELEASE_COVER || u64(f.size)>u64(len(prefix)-r.at) {
+            return nil
+        }
+        bytes:=read_bytes(&r,int(f.size))
+        if path!=RELEASE_COVER {continue}
+        if len(bytes)<8 || len(bytes)>COVER_LIMIT || f.executable!=0 ||
+           string(bytes[:8])!="\x89PNG\r\n\x1a\n" {return nil}
+        return bytes
+    }
+    return nil
+}
+
 // The HTTPS directory names only public heads. Installation uses the signed native manifest.
 CATALOG_PAGE_SIZE :: 100
 Public_Catalog :: struct {key:string,games:[]Public_Game,next:string}
