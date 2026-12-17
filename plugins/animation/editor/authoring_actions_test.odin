@@ -76,7 +76,7 @@ action_authoring_resolves_named_sections_defaults_and_preserves_assets_on_failur
     result=authoring_test_execute(f,"set",fmt.tprintf(`{{"path":"hero.character",%s}}`,bad));testing.expect(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,"layers[0].clip"))
     testing.expect_value(t,authoring_test_revision(f,"hero.character"),revision)
     // A body moves by root motion, and its vertical asks for a move.
-    for c in ([2][2]string{{`"body_move":"Additive"`,"actions[0].body_move"},{`"body_vertical":true`,"actions[0].body_vertical"}}) {
+    for c in ([?][2]string{{`"no_collide":true`,"actions[0].no_collide"},{`"body_move":"Additive"`,"actions[0].body_move"},{`"body_vertical":true`,"actions[0].body_vertical"}}) {
         bad=fmt.tprintf(`"animation":"%s","actions":[{{"name":"attack","clip":"walk",%s}}]`,identity,c[0])
         result=authoring_test_execute(f,"set",fmt.tprintf(`{{"path":"hero.character",%s}}`,bad));testing.expectf(t,result.code==api.INVALID_PARAMS && strings.contains(result.data,c[1]),"%s: %s",c[0],result.data)
         testing.expect_value(t,authoring_test_revision(f,"hero.character"),revision)

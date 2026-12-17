@@ -54,8 +54,8 @@ Action_Body_Move :: enum u8 {
 }
 // The root motion of a tick that the actions of an entity which move its body give it: translation
 // in the space of the entity, by the share of the root each one has, mirrored and warped with the
-// root; move and vertical of the one with the most share.
-Body_Motion :: struct {translation:mm.Vec3,move:Action_Body_Move,vertical:bool}
+// root. The largest contribution decides the movement and collision policy.
+Body_Motion :: struct {translation:mm.Vec3,move:Action_Body_Move,vertical,no_collide:bool}
 
 // A layer of the stack. The parameter of its name (set) is its weight; the axes of its space are
 // parameters too.
@@ -91,6 +91,7 @@ Action_Definition :: struct {
     clock:Action_Clock `mirai:"optional"`,
     body_move:Action_Body_Move `mirai:"optional"`, // with root_motion: its root motion moves the body of its entity
     body_vertical:bool `mirai:"optional"`,         // with body_move: along the up of the body too; otherwise only across it
+    no_collide:bool `mirai:"optional"`, // ghost the capsule during this body move
     entry:Action_Entry `mirai:"optional"`,
     exit:f32 `mirai:"optional,min=0,max=1"`,       // share of its clip at which it ends; one with sections ends with the last
     exit_marker:[64]u8 `mirai:"text,optional"`,    // or the marker of its clip at which it ends
@@ -143,7 +144,7 @@ action_profile_check :: proc(profile:Action_Profile) -> bool {
         layer,found:=action_layer_find(profile,value.layer)
         if !found {return false}
         if value.root_motion!=.None && layer>=0 && (layer_over(profile.layers[layer].over)!={} || profile.layers[layer].mode!=.Override) {return false}
-        if value.body_move!=.None && value.root_motion==.None || value.body_vertical && value.body_move==.None {return false}
+        if value.body_move!=.None && value.root_motion==.None || (value.body_vertical || value.no_collide) && value.body_move==.None {return false}
         for number in ([?]f32{value.fade_in,value.fade_out}) {if !finite(number) || number<0 {return false}}
         for previous in profile.actions[:i] {if previous.name==value.name {return false}}
     }
@@ -597,6 +598,7 @@ action_end :: proc(runtime:^Action_Runtime,state:^Action_State,slot:^Action_Play
     if !(slot.entering && slot.starting) {action_windows(runtime,state,slot,nil,0,slot.time,slot.time,playback,events,problems,leave=true);action_emit(runtime,state,slot,.Interrupted if interrupted else .Ended,slot.time,playback,events,problems)}
     action_windows_size(runtime,state,slot,0)
     slot.finishing=true;slot.cancel_pending=false
+    if interrupted {slot.continuous=false}
 }
 @(private)
 actions_interrupt :: proc(runtime:^Action_Runtime,state:^Action_State,playback:^Playback,events:^Animation_Events,problems:^core.Problems) {
@@ -1058,7 +1060,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
                     playback,events,problems,enter=true)
             }
         }
-        layer.root_motion,layer.body,layer.body_vertical=definition.root_motion,definition.body_move,definition.body_vertical
+        layer.root_motion=definition.root_motion
         if slot.starting && slot.section<0 && !driven {
             // Where its clip starts, by the clip the base plays.
             switch definition.entry {
@@ -1173,6 +1175,9 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         // One that ends in this tick plays its last part at its weight, and hands its layer back in the next.
         current.speed=0
         slot.to=slot.time
+        // A held pose, pause or seek owns no movement after its last advancing sample.
+        layer.body=definition.body_move if event_elapsed>0 && silent<0 else .None
+        layer.body_vertical,layer.no_collide=definition.body_vertical,definition.no_collide
         for &rule,k in profile.span_suppressions {
             if rule.action!=u16(slot.action) {continue}
             name:=plan.span_suppressions[k]
@@ -1204,7 +1209,7 @@ action_hand_back :: proc(stack:^Stack_Playing,i:int,slot:^Action_Playing,fade:f3
     asked.fade=fade
     if asked.clip==0 && asked.space==0 {asked.weight=0}
     if layer.weight>0 && layer.player.clip==slot.player.clip {stack_blend(stack,i,fade)}
-    layer.root_motion,layer.body,layer.body_vertical=.None,.None,false
+    layer.root_motion,layer.body,layer.body_vertical,layer.no_collide=.None,.None,false,false
 }
 // Suppression follows the same play weight and fade times as the action that asks for it.
 @(private)
@@ -1255,7 +1260,7 @@ action_clock :: proc(runtime:^Action_Runtime,state:^Playing,content:^host.Conten
     if active==nil || state.stack==nil || leading<0 || leading>=STACK_SLOTS || !active.slots[leading].active {return}
     slot:=active.slots[leading]
     root:=clip_root(content,slot.player.clip);root.in_place=state.stack.layers[leading].root_motion==.In_Place
-    return {player=slot.player,serial=slot.serial,from=slot.from,to=slot.to,root=root,weight=share,active=slot.continuous && !slot.finishing}
+    return {player=slot.player,serial=slot.serial,from=slot.from,to=slot.to,root=root,weight=share,active=slot.continuous && state.stack.layers[leading].root_motion!=.None}
 }
 // Frees the slots whose action has left its layer.
 actions_finish :: proc(runtime:^Action_Runtime,playback:^Playback,dt:f32) {

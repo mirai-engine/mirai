@@ -50,8 +50,8 @@ anim.motion_target(requests,e,"Reach",anim.spatial_point(spot))  // a warp windo
 anim.play_clip(requests,e,"stride",.2,loop=false)
 ```
 
-- Use `body_move` or [root motion](props.md#root-motion). Collisions can stop the body short.
-- Manual targets persist until replaced or disabled. Distant targets can cause foot sliding.
+- Use `body_move` or [root motion](props.md#root-motion). For ghosted actions set `no_collide=true`.
+- Manual targets persist until replaced or disabled unless you pass `one_tick=true`.
 - Windows follow targets unless `freeze_target=true` holds the first world transform per window.
 
 For a physics mantle, keep the root motion and a span named `mantle` in the clip and add a

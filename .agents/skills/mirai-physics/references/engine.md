@@ -220,13 +220,14 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
   replacing gravity/ground; carries animation root motion, and `turn` of the yaw, which faces the
   body instead of its look while it lasts; bad request -> `locomotion.request`). The body's velocity
   is `core.Motion.linear` (`Character_State` has no copy). Slots keep ascending `priority` and
-  insertion order on ties. The last override masks earlier velocity, turn and finish policies.
+  insertion order on ties. The last override masks earlier velocity, turn,
+  [ghosting](character.md#the-body) and finish policies.
   All layers spend ticks, including masked ones. They count the character's own time unless
   `world_ticks` is set. When contributing layers end together, the highest priority explicit
   finish wins. Ties favor `Zero`, then the lowest `Clamp` speed in own-time m/s. `Preserve`
   leaves any pending finish alone. An active override discards the finish before the next drive.
   A save or rollback keeps the slot order, fractional ticks, and any finish still to apply.
-- **Resuming movement.** Saves keep the mode, suspension, scales, jump and crouch edges, last
+- **Resuming movement.** Saves keep the mode, scales, jump and crouch edges, last
   drive, slide and climb progress. The first drive reads the saved support and water sample
   from `Character_State`. A climb already in progress continues from its saved endpoints and pose
   while physics rebuilds the capsule.
@@ -248,7 +249,8 @@ Seats write `Move_Input` via `camera_drive`; AI/scripts call `input.move_set` (a
 with `world_velocity` and a look; refused while a seat drives the body, whose actions are its
 `Move_Input` then). `set_speed_scale`, `set_jump_scale` and
 `set_acceleration_scale` scale top speed, jump velocity and acceleration without editing `Walk`,
-`Fly` or `Swim`; `set_suspended` freezes drive/gravity/collision for `core.place` animation.
+`Fly` or `Swim`. Use `suspend_tick` each fixed tick to hold the capsule for `core.place` animation.
+While held, own-time layers pause and `world_ticks` layers keep counting down.
 Actions: `move`/`look` (`engine/input`; wrong type -> `camera.seat_actions`),
 `jump`/`sprint`/`crouch` (`locomotion`).
 

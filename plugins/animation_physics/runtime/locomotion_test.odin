@@ -85,7 +85,7 @@ bridge_tick :: proc(b:^Bridge) {
     clear(&b.requests.match_goals.items);clear(&b.requests.locomotion.items)
     animation_locomotion(core.read(&b.tables.states),core.read(&b.tables.found),core.read(&b.tables.animations),core.read(&b.tables.motions),
         core.read(&b.tables.mantles),core.read(&b.tables.transforms),core.read(&b.tables.parents),core.read(&b.tables.verticals),core.read(&b.tables.characters),core.read(&b.tables.rigids),
-        core.read(&b.tables.walks),core.ref(&b.playback),{},&b.requests,core.ref(&b.sets),core.ref(&b.motion),b.app)
+        core.read(&b.tables.walks),core.ref(&b.playback),{},&b.requests,core.ref(&b.sets),b.app)
 }
 
 @(private="file")
@@ -292,13 +292,16 @@ mantle_targets_the_first_sample_and_releases_once_with_or_without_matching :: pr
             core.edit(&b.tables.states,b.actor).mode=locomotion.MODE_WALKING
         }
         bridge_tick(&b)
-        if !testing.expect_value(t,len(b.requests.warps.items),1) {return}
-        off:=b.requests.warps.items[0].target
-        testing.expect(t,!off.enabled && off.target==anim.SPATIAL_TARGET_DEFAULT)
+        testing.expect_value(t,len(b.requests.warps.items),0)
         anim.motion_take_requests(&b.motion,&b.requests,&problems)
         testing.expect(t,problems.count==0)
         testing.expect(t,!anim.motion_target_enabled(core.ref(&b.motion),b.actor,MANTLE_WINDOW))
+        // A game can reuse the same window for another action outside the climb.
+        anim.motion_target(&b.requests,b.actor,MANTLE_WINDOW,anim.spatial_point({4,0,0}))
+        anim.motion_take_requests(&b.motion,&b.requests,&problems)
         bridge_tick(&b)
+        anim.motion_take_requests(&b.motion,&b.requests,&problems)
+        testing.expect(t,anim.motion_target_enabled(core.ref(&b.motion),b.actor,MANTLE_WINDOW))
         testing.expect_value(t,len(b.requests.warps.items),0)
     }
 }

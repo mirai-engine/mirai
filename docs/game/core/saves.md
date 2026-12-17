@@ -35,7 +35,7 @@ game_saves :: proc(actions:inp.Frame_Input_Of(Action),saves:^save.Save_Requests,
 - The clock returns to the saved tick. A slot that does not load whole leaves the world as it was.
 - Active [input contexts](../character/actions-seats.md#input-contexts) return in stack order
   before the first input sample. A driver keeps the vehicle controls under any modal overlay.
-- A character resumes with its velocity, ground and water sample, mode, suspension, slide or
+- A character resumes with its velocity, ground and water sample, mode, slide or
   mantle progress and [layered moves](../character/layered-moves.md). The first animation sample
   resumes [actions](../animation/actions.md) once their character set is ready.
 
