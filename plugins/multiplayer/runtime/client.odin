@@ -472,10 +472,12 @@ replica_place :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Rep
         wire.object_bind(&s.host,r.object,0)
         r.entity,r.adopted,r.mode,r.waits=core.NONE,false,.Here,true
         c.waiting+=1
+        s.stats.objects-=1
     }
     if near {
         r.waits=false
         c.waiting-=1
+        s.stats.objects+=1
         replica_spawn(s,w,assets,r)
         replica_classify(s,w,r)
     }
@@ -849,7 +851,7 @@ replica_destroy :: proc(s:^Net_Session,w:core.World_Ref,object:Object,end:End) {
     } else if core.alive(es,r.entity) {
         replica_unlink(w,r.entity)
     }
-    if r.waits {s.client.waiting-=1}
+    if r.waits {s.client.waiting-=1} else {s.stats.objects-=1}
     slot_release(s,r)
     r^={}
 }
