@@ -459,7 +459,7 @@ locomotion_step :: proc(
         // usual removal of additive motion. The solver takes the change as a launch.
         previous:=motion.linear
         if c.ghost_layer {
-            // Ghosting clears solver velocity. Restore the drive without the temporary additions.
+            // Kinematic motion delivers the entire drive, including temporary additions.
             motion.linear=c.driven*c.pace
             c.added,c.ghost_layer={},false
         }
@@ -513,35 +513,6 @@ locomotion_step :: proc(
         if c.launch.ticks>0 {launch_apply(c,&next.value,motion.linear,mm.quat_rotate(frame,{0,1,0}))}
         next.value.launch+=motion.linear-previous
         character_move_write(moves,e,next)
-    }
-}
-
-// A ghost is kinematic. Place the feet after the drive is composed and before physics takes
-// places. A suspension or a custom ghost claim leaves placement to its owner.
-@(step="fixed",stage="simulate",after="locomotion_step",before="physics_prepare")
-locomotion_ghosts :: proc(
-    states:^core.Table(Locomotion_State,.Read),moves:^core.Table(phys.Character_Move,.Read),
-    locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
-    physics:core.Ref(phys.Physics_State),places:^core.Places,time:core.Time,
-) {
-    if !time.playing || time.dt<=0 {return}
-    incoming:=len(places.queue.items)
-    for row in 0..<core.count(states) {
-        state:=core.view_at(states,row)
-        if !state.ghost_layer {continue}
-        e:=core.entity_at(states,row)
-        move,moving:=core.get(moves,e)
-        pose,placed:=core.world_of(locals,parents,e)
-        if !moving || !placed {continue}
-        capsule,made:=phys.character_capsule(physics,e)
-        frame:=capsule.up_frame if made else mm.QUAT_IDENTITY
-        position:=pose.position
-        #reverse for request in places.queue.items[:incoming] {
-            if request.entity==e {position=request.position;break}
-        }
-        position+=(state.driven+state.added)*(state.pace*time.dt)
-        rotation:=frame*mm.quat_axis_angle({0,1,0},move.value.yaw)
-        core.push(&places.queue,core.Place_Request{entity=e,position=position,rotation=rotation})
     }
 }
 
@@ -869,6 +840,11 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
     }
     loco.driven=move.ground.velocity+ground.ground_velocity if ground.standing && .Airborne not_in move.flags else move.air.velocity
     layers_apply(loco,&move,traction,pace)
+    if loco.ghost_layer && !ground.standing && .Drive_Vertical not_in move.flags {
+        // An airborne horizontal drive leaves the incoming vertical momentum alone.
+        loco.driven+=up*linalg.dot(v-loco.driven,up)
+        move.air.velocity=loco.driven+loco.added
+    }
     return
 }
 
@@ -957,7 +933,7 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
     for i in 0..<count {
         layered:=loco.moves[i]
         if i>=first && layered.no_collide {
-            move.flags+={.Ghosted}
+            move.flags+={.Ghosted,.Reach_Drive}
             loco.ghost_layer=true
         }
         if i>=first do switch layered.mix {
@@ -986,6 +962,7 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
     loco.added=added
     move.ground.velocity+=added
     move.air.velocity+=added
+    if loco.ghost_layer {move.air.velocity=loco.driven+added}
 }
 
 // A move of the time of a character in the time of the world, at its pace:

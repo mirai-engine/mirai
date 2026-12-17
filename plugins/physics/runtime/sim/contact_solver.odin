@@ -178,6 +178,18 @@ manifold_material :: #force_inline proc "contextless" (w:^World,contact:^Contact
     return
 }
 
+// A rolling contact follows the support of the round surface. Rotate its center
+// with the body, leaving the radial offset along the normal. This leaves the
+// normal torque unchanged. Friction still acts at the full contact lever arm.
+@(private)
+contact_radius :: proc "contextless" (shape:^Shape,rotation:Quat,n:Vec3) -> f32 {
+    if shape.type==.Sphere || shape.type==.Capsule {return shape.size.x}
+    if shape.type==.Cylinder && abs(dot(q_rotate(rotation,UP),n))<CYLINDER_FLAT {
+        return shape.size.x
+    }
+    return 0
+}
+
 // Fills the lanes of a block from the manifolds that `refs` names; a lane whose contact is -1 stays empty.
 @(private)
 contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
@@ -258,6 +270,8 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
         lane_set(&c.mass_scale,lane,softness.mass_scale)
         lane_set(&c.impulse_scale,lane,softness.impulse_scale)
         had_toi:=body_had_toi(body_a.flags) || body_had_toi(body_b.flags)
+        offset_a:=normal*contact_radius(shape_a,rotation_a,normal)
+        offset_b:=normal*contact_radius(shape_b,rotation_b,normal)
         center_a,center_b:Vec3
         total_weight:f32
         for i in 0..<int(manifold.count) {
@@ -272,6 +286,8 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
             total_weight+=weight
             sep:=point.separation
             if had_toi && sep>TOI_RIGID_SEPARATION_LIMIT {sep=max(sep,TOI_RIGID_SEPARATION)}
+            ra-=offset_a
+            rb+=offset_b
             wide:=&c.points[i]
             lane_set3(&wide.ra,lane,ra)
             lane_set3(&wide.rb,lane,rb)

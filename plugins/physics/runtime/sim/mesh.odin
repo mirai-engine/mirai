@@ -377,6 +377,21 @@ heightfield_cell :: proc "contextless" (field:^Heightfield,column,row:int) -> (t
 // gave it a contact of its own.
 @(private) Triangle_Collector :: struct {clusters,flat:[1+EXTRA_MANIFOLDS]Triangle_Cluster,count,flat_count:int}
 
+@(private)
+triangle_feature_active :: proc "contextless" (a,b,c,point:Vec3,flags:u8) -> bool {
+    vertices:=[3]Vec3{a,b,c}
+    distances:[3]f32
+    nearest:=max(f32)
+    for e in 0..<3 {
+        distances[e]=length2(point-segment_closest_point(vertices[e],vertices[(e+1)%3],point))
+        nearest=min(nearest,distances[e])
+    }
+    for e in 0..<3 {
+        if distances[e]<=nearest+LINEAR_SLOP*LINEAR_SLOP && flags&(1<<u32(e))!=0 {return true}
+    }
+    return false
+}
+
 // A convex shape B against one triangle in the frame of the mesh. Contacts with the back of the triangle
 // and with inner edges that cannot be hit are dropped: those would catch bodies sliding over a flat surface.
 // `body` is the Convex of a box, hull or cylinder.
@@ -387,6 +402,7 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
     normal:=storage.planes[0].n
     if normal=={} {return}
     m:Local_Manifold=---
+    side_contact,edge_only:=false,false
     #partial switch shape.type {
     case .Sphere:
         closest:=triangle_closest_point(a,b,c,xf.p)
@@ -422,11 +438,15 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
             deepest:=max(f32)
             for point in points[:kept] {deepest=min(deepest,point.separation)}
             if deepest<=separation+0.1*LINEAR_SLOP {
+                side_contact=count==2
                 m.normal=normal
                 manifold_reduce(&m,points[:],kept,speculative)
                 break
             }
         }
+        // Without a supporting face, even a nearly face-aligned GJK normal can
+        // come from an inner seam just outside the footprint.
+        edge_only=true
         // GJK sees the part of the triangle in the box of the cylinder: it holds every point within the
         // speculative distance, and its small size keeps GJK precise.
         polygon:[9]Vec3=---
@@ -441,26 +461,15 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
     if m.count==0 {return}
     facing:=dot(m.normal,normal)
     if facing<=0 {return}
-    if facing<0.99999 {
-        // The contact leans away from the face, so it is with an edge or a corner. If every edge it can
+    if edge_only || facing<0.99999 {
+        // The contact is with an edge or a corner. If every edge it can
         // belong to is one that cannot be hit, the neighbor across it owns the contact; but where the
         // neighbor finds it on the same edge too, as over a ridge too flat to be hit, both would leave
         // it, so it is kept apart on the plane of the face (Triangle_Collector.flat). The feature is
         // where the contact meets the triangle, half the separation under the point: from the point,
         // the two edges of a corner are not equally near, and only the nearest one would count.
         point:=m.points[0].point-m.normal*(0.5*m.points[0].separation)
-        vertices:=[3]Vec3{a,b,c}
-        distances:[3]f32
-        nearest:=max(f32)
-        for e in 0..<3 {
-            distances[e]=length2(point-segment_closest_point(vertices[e],vertices[(e+1)%3],point))
-            nearest=min(nearest,distances[e])
-        }
-        active:=false
-        for e in 0..<3 {
-            if distances[e]<=nearest+LINEAR_SLOP*LINEAR_SLOP && flags&(1<<u32(e))!=0 {active=true}
-        }
-        if !active {
+        if !triangle_feature_active(a,b,c,point,flags) {
             for &p in m.points[:m.count] {
                 on_body:=p.point+m.normal*(0.5*p.separation)
                 separation:=dot(on_body-a,normal)
@@ -473,7 +482,12 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
             return
         }
     }
-    for &p in m.points[:m.count] {p.id~=index*0x9e3779b1}
+    for &p in m.points[:m.count] {
+        // An unclipped cylinder endpoint persists across triangles of the same patch.
+        ENDPOINT :: ID_OWNER_B<<16|ID_OWNER_B
+        if side_contact && p.id&ENDPOINT==ENDPOINT {continue}
+        p.id~=index*0x9e3779b1
+    }
     cluster_add(collector.clusters[:],&collector.count,m.normal,surface,
                 m.points[:m.count],speculative)
 }

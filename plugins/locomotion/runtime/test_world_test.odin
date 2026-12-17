@@ -28,6 +28,7 @@ Loco_World :: struct {
     loco_requests:Locomotion_Requests,
     loco_events:Locomotion_Events,
     places:core.Places,
+    jumps:core.Jumps,
 }
 
 @(private)
@@ -109,15 +110,13 @@ loco_test_tick :: proc(f:^Loco_Test,move:[3]f32,ticks:=1,buttons:=input.Action_M
         }
         loco_test_move(f,dt,clock,resimulating)
         test_world_settle(&f.w)
-        locomotion_ghosts(core.read(&f.loco_states),core.read(&f.moves),core.read(&f.transforms),
-            core.read(&f.parents),core.ref(&f.state),&f.places,{playing=true,dt=dt,resimulating=resimulating})
         phys.physics_places(&f.places,&f.requests,core.ref(&f.state),core.read(&f.rigids),core.read(&f.characters))
         clear(&f.places.queue.items)
         test_world_settle(&f.w)
         // The logs of a tick, as their readers are handed them.
         e:=&f.events
         clear(&e.contact_begin.items);clear(&e.contact_end.items);clear(&e.overlap_begin.items);clear(&e.overlap_end.items);clear(&e.sleep.items);clear(&e.wake.items);clear(&e.joint_break.items)
-        phys.test_step(&f.physics,f.host,dt,resimulating)
+        phys.test_step(&f.physics,f.host,dt,resimulating,jumps=&f.jumps)
         test_world_settle(&f.w)
         clear(&f.loco_events.items)
         locomotion_settle(&f.loco_states,core.read(&f.characters),core.read(&f.walks),

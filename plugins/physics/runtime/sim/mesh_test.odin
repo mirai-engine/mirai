@@ -586,6 +586,7 @@ rolling_over_a_flat_heightfield_does_not_bump :: proc(t:^testing.T) {
         body_set_velocity(&w,body,{6,0,1.5},{})
         body_set_sleep_disabled(&w,body,true)
     }
+    body_set_angular_velocity(&w,ball,{1.5/0.3,0,-6.0/0.3})
     test_steps(&w,30)
     for _ in 0..<240 {
         world_step(&w,1.0/60)
@@ -709,27 +710,39 @@ the_cells_of_a_heightfield_meet_what_touches_them_as_the_rule_of_their_surface_s
 
 @(test)
 characters_and_cylinders_cross_flat_mesh_edges_without_bumps :: proc(t:^testing.T) {
-    w:World
-    testing.expect(t,test_character_world(&w))
-    defer world_destroy(&w)
-    grid,ok:=test_grid_mesh(&w,20,20)
-    testing.expect(t,ok)
-    test_static_shape(&w,grid)
-    ch:=test_character(&w,{-6,0.01,-1.25})
-    slider:=test_shape_body(&w,Cylinder{0.35,0.5},{-6,0.5,1.25})
-    wheel:=test_shape_body(&w,Cylinder{0.5,0.5},{-6,0.5,3.25},q_axis_angle({1,0,0},0.5*PI))
-    test_steps(&w,30)
-    body_set_velocity(&w,wheel,{5,0,0},{0,0,-10})
-    bump:f32
-    for _ in 0..<144 {
+    for mesh in ([2]bool{false,true}) {
+        w:World
+        if !testing.expect(t,test_character_world(&w)) {return}
+        defer world_destroy(&w)
+        if mesh {
+            grid,ok:=test_grid_mesh(&w,20,20)
+            if !testing.expect(t,ok) {return}
+            test_static_shape(&w,grid)
+        } else {
+            test_static_shape(&w,Box{{10,1,10}},{0,-1,0})
+        }
+        ch:=test_character(&w,{-6,0.01,-1.25})
+        slider:=test_body(&w,Cylinder{0.35,0.5},{-6,0.5,1.25},friction=0)
+        radius :: 0.35
+        turn:=q_axis_angle({1,0,0},0.5*PI)
+        wheel:=test_shape_body(&w,Cylinder{radius,0.5},{-6,radius,3.25},turn)
+        test_steps(&w,30)
         body_set_velocity(&w,slider,{5,0,0},{})
-        test_walk(&w,ch,{1,0,0},1)
-        bump=max(bump,abs(character_velocity(&w,ch).y),abs(body_linear_velocity(&w,slider).y))
-        if !testing.expect(t,abs(body_position(&w,wheel).y-0.5)<LINEAR_SLOP) {return}
-        if !testing.expect(t,body_linear_velocity(&w,wheel).y<1e-4) {return}
-        if !testing.expect(t,test_standing(&w,ch)) {return}
+        body_set_velocity(&w,wheel,{5,0,0},{0,0,-5.0/radius})
+        bump:f32
+        for tick in 0..<144 {
+            test_walk(&w,ch,{1,0,0},1)
+            vy:=abs(body_linear_velocity(&w,wheel).y)
+            bump=max(bump,vy,abs(character_velocity(&w,ch).y),
+                     abs(body_linear_velocity(&w,slider).y))
+            height:=body_position(&w,wheel).y
+            if !testing.expectf(t,abs(height-radius)<LINEAR_SLOP && vy<1e-4,
+                "mesh=%v tick=%v height=%v vertical speed=%v",mesh,tick,height,vy) {return}
+            if !testing.expect(t,test_standing(&w,ch)) {return}
+        }
+        testing.expect(t,character_position(&w,ch).x>5)
+        expect_near(t,body_position(&w,slider).x,6,0.01)
+        expect_near(t,body_position(&w,wheel).x,6,0.01)
+        testing.expectf(t,bump<0.05,"peak vertical speed %v",bump)
     }
-    testing.expect(t,character_position(&w,ch).x>5)
-    testing.expect(t,body_position(&w,slider).x>5 && body_position(&w,wheel).x>5)
-    testing.expectf(t,bump<0.05,"peak vertical speed %v",bump)
 }

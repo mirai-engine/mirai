@@ -135,11 +135,13 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
   `Stats.carried_contacts`; bypassed for overlaps/one-way/chars/twins/cuts); meshes group into
   `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`. Meshes and heightfields reduce
   a full group of triangle contacts to its support points before adding more. The first support
-  compares relative projections so translating the patch preserves the choice.
+  compares relative projections so translating the patch preserves the choice. Unclipped
+  cylinder side endpoints keep their feature ids across triangle seams.
 - **Soft-step solver:** per substep: velocity integrate (implicit gyroscopic) -> warm start ->
   biased solve -> position integrate -> unbiased relaxation (2D CoP friction + torsion).
   `contact_hertz` capped at quarter substep freq; restitution applied once at end (no deep-
-  overlap bounce).
+  overlap bounce). For spheres, capsules and rolling cylinder sides, the radius stays along
+  the contact normal during substeps. Friction uses the full lever arm.
 - **Colors and lanes.** Each solver pass visits 12 graph colors (`GRAPH_COLORS`), with static
   contacts assigned from the last color down. Scalar joints and four-wide SIMD joint and
   contact blocks share one body-exclusion graph, so each color needs only one parallel dispatch
@@ -155,7 +157,8 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
 ### Bullets
 
 Fast awake dynamics moving > `CCD_SAFETY` of min extent sweep vs statics (`CCD_CORE` CoM sphere
-if starting touching). `bullet` adds dynamic/bullet passes (`ccd.odin`, <= `CCD_MAX_IMPACTS`):
+if starting touching). Sweeps along a mesh or heightfield face ignore its inactive internal
+edges. `bullet` adds dynamic/bullet passes (`ccd.odin`, <= `CCD_MAX_IMPACTS`):
 
 - Sweeps moved bodies in a scratch tree with relative translation + rotation; accepts impacts by
   time then slot. Static hits bounce and continue (`CCD_RESUME_KEEP`); moving/jointed hits apply

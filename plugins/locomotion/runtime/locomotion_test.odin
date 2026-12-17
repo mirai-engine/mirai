@@ -241,6 +241,8 @@ a_walker_placed_at_rest_stops_and_starts_its_locomotion_over :: proc(t:^testing.
     turned:=mm.quat_axis_angle({0,1,0},1)
     core.place({&f.transforms,core.read(&f.parents),&f.places,nil},f.e,{0,0,0},turned,at_rest=true)
     loco_test_tick(f,{})
+    if !testing.expect_value(t,len(f.jumps.queue.items),1) {return}
+    testing.expect_value(t,f.jumps.queue.items[0].entity,f.e)
     v:=loco_velocity(f)
     testing.expectf(t,abs(v.y)<0.2 && abs(v.x)<0.01 && abs(v.z)<0.01,"it stops where it is put: %v",v)
     state:=loco_state(f)
@@ -1133,6 +1135,23 @@ a_world_tick_move_expires_while_slowed_or_suspended :: proc(t:^testing.T) {
 }
 
 @(test)
+an_additive_ghost_keeps_the_incoming_air_velocity :: proc(t:^testing.T) {
+    f:=new(Loco_Test)
+    defer free(f)
+    if !loco_test_init(t,f,{0,5,0},false) {return}
+    defer loco_test_destroy(f)
+    launch(&f.loco_requests,f.e,{3,4,0},.Override)
+    loco_test_tick(f,{})
+    before:=loco_velocity(f)
+    added:=[3]f32{7,-2,0}
+    add_move(&f.loco_requests,f.e,{velocity=added,ticks=2,no_collide=true})
+    loco_test_tick(f,{},2)
+    testing.expect(t,linalg.length(loco_velocity(f)-before-added)<.001)
+    loco_test_tick(f,{})
+    testing.expect(t,linalg.length(loco_velocity(f)-before-f.gravity/60)<.001)
+}
+
+@(test)
 ghost_layers_cross_a_wall_and_finish_identically_after_rollback :: proc(t:^testing.T) {
     Case :: struct {policy:Finish_Velocity,speed:f32,remove:bool}
     for c in ([]Case{{.Preserve,60,false},{.Zero,0,false},{.Clamp,5,false},{.Clamp,5,true}}) {
@@ -1146,6 +1165,9 @@ ghost_layers_cross_a_wall_and_finish_identically_after_rollback :: proc(t:^testi
         add_move(&f.loco_requests,f.e,{velocity={60,0,0},ticks=4 if c.remove else 2,id=7,
             mix=.Override,no_collide=true,finish_velocity=c.policy,finish_speed=5})
         loco_test_tick(f,{})
+        testing.expect(t,near(loco_position(f).x,1,.001) && near(loco_velocity(f).x,60,.001))
+        testing.expect_value(t,f.state.stats.teleports,u64(0))
+        testing.expect_value(t,len(f.jumps.queue.items),0)
         snapshot:=new(Loco_World)
         defer free(snapshot)
         if !test_world_init(t,snapshot) {return}
@@ -1157,6 +1179,11 @@ ghost_layers_cross_a_wall_and_finish_identically_after_rollback :: proc(t:^testi
             loco_test_tick(f,{},resimulating=replay)
             drive,_:=core.get(&f.moves,f.e)
             testing.expect(t,.Ghosted in drive.value.flags && near(loco_position(f).x,2,.001))
+            testing.expect(t,near(loco_velocity(f).x,60,.001))
+            testing.expect(t,!loco_state(f).placed && !loco_state(f).jumped)
+            testing.expect_value(t,f.state.stats.teleports,u64(0))
+            // net_jumps increments the replicated Pose.jump only for queued jumps.
+            testing.expect_value(t,len(f.jumps.queue.items),0)
             if c.remove {remove_moves(&f.loco_requests,f.e,7)}
             loco_test_tick(f,{},resimulating=replay)
             drive,_=core.get(&f.moves,f.e)
