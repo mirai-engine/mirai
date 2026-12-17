@@ -44,12 +44,17 @@ in `breakable.odin`:
 - `anchors` (local boxes) and `piece_anchors` (a mark per piece) add up. Without anchors the initial
   body is dynamic; with anchors, static, or kinematic with `kinematic`, which keeps the anchored
   groups and detaches the others as dynamic.
-- Each piece hull keeps at most `PIECE_HULL_VERTICES` (32) vertices.
+- `breakable_piece_convex` checks each closed piece against its full convex hull. The absolute
+  mesh volume must agree with the hull volume to within 1% of the latter. A piece with no volume
+  or a larger discrepancy rejects the source with `Invalid_Mesh`. Voronoi attempts to split
+  concavities first. Authored pieces must already be convex.
+- `breakable_piece_hull` builds the bounded collision hull with at most `PIECE_HULL_VERTICES`
+  (32) vertices in temporary storage.
 - `user_data` is the authoring identity of the breakable; each body has its own, modifiable.
 
 Topology:
 
-- Each piece occupies a slot, a hull and a shape; a hull without volume is discarded. Every
+- Each piece occupies a slot, a hull and a shape. Every
   body of a breakable shares the breakable's frame (piece shapes have identity local transforms).
 - Bonds come from shared Voronoi faces or from an explicit graph, even with separated pieces.
 - A failure leaves no live bodies, shapes, pieces or bonds.
@@ -122,8 +127,8 @@ Topology:
   - It needs two slots and two hulls per cut piece; if they are not enough, it does not cut.
   - A half without volume keeps the whole piece on the side of its center. Anchor boxes are
     evaluated on the new hulls.
-- Physics cuts the convex hull; the renderer cuts the geometry with its interior material. In a
-  non-convex piece the two surfaces can differ.
+- Physics cuts the bounded hull. The visual cache uses the same plane on the full visual
+  mesh, preserving surface attributes and using the interior material for cut faces.
 - Halves inherit group and expiration date; the one retained in an already detached body keeps its
   remaining life, and those that detach to a new body take the policy of that group. A cut by itself
   does not remove live volume or expire the retained group.
@@ -140,7 +145,10 @@ frame of the body.
 - `breakable_check` summarizes group and flags of pieces and breakage of bonds, without poses,
   strain or cosmetic expiration.
 - `breakable_shortfall` says, since the last step began, the events that did not fit and the
-  capacities that denied what a breakage or a cut needed.
+  capacities that denied a breakage, cut or state application.
+- `breakable_lost_events` counts applied break events omitted from the solver log over the
+  lifetime of this handle. The counter travels in snapshots. A change requires a full base,
+  even if only strain changed and `breakable_check` stayed the same.
 - `breakable_of(w,body)` gives the breakable a body is of and one of its pieces on it.
 
 Events:
@@ -154,6 +162,12 @@ Events:
 
 State without geometry (`breakable_state_size/write/apply`):
 
+- The packed BRK v2 format uses a 20-byte header, 16 bytes per piece, 20 per cut and 20 per
+  bond. The front and back share one parent and plane. A bond carries the broken bit in the
+  first ordinal and inherits its center from the original endpoints. Strain remains full f32.
+  A 64-piece, 180-bond source takes 4,644 bytes before cuts. Size the buffer with
+  `breakable_state_size`, including for states above 8 KiB. A short write returns zero.
+  Apply requires the exact byte count and rejects other versions.
 - It includes cuts, group, flags and remaining life of each piece, and area, strain and strength
   of bonds. Debris is written as removed, since it is of each
   world, unless `debris` asks for it, as a recording of the same world does.
@@ -166,7 +180,9 @@ State without geometry (`breakable_state_size/write/apply`):
 - `breakable_state_version` changes with every change of what it writes except passing time
   (strain, breakage, cut, removal, expiry, an applied state): a recording writes the state again
   only when it changes.
-- A failure can leave the destination partially changed and requires destroying it.
+- Apply checks piece, bond, body, shape and hull room before changing the destination. A pool
+  refusal returns false with the optional `capacity` output set and leaves the breakable intact.
+  A geometry or allocation failure during cut reconstruction still requires destroying it.
 
 Poses and playback (`breakable_poses/poses_apply/poses_blend`):
 

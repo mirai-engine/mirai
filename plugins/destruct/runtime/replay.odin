@@ -25,11 +25,14 @@ event_note :: proc(c:^Ctx,e:core.Entity,event:physics.Break_Event) {
     }
     inverse:=conj(frame.q)
     st.sequence+=1
-    core.push(&c.events.applied,Applied{e,{
+    if !core.events_push(&c.events.applied,Applied{e,{
         tick=event.tick,piece=place,kind=event.kind,
         point=mm.quat_rotate(inverse,event.point-frame.p),vector=mm.quat_rotate(inverse,event.vector),radius=event.radius,strain=event.strain,
         half_extents=event.half_extents,rotation=inverse*(event.rotation==0?mm.QUAT_IDENTITY:event.rotation),blend=event.blend,
-    }})
+    }}) {
+        st.lost_applied+=1
+        core.report(c.problems,e,"destruct.events","out of memory recording a fracture event")
+    }
 }
 
 // The states, the poses, then the events, other ends or other ticks recorded,
@@ -176,8 +179,10 @@ state_apply :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,asked:State_Repl
         remake(c,e,st)
         return
     }
-    if !physics.breakable_state_apply(c.state,st.handle,asked.data) {
-        // Half applied: whole again, and without this state.
+    capacity:physics.Break_Capacities
+    if !physics.breakable_state_apply(c.state,st.handle,asked.data,&capacity) {
+        // shortfall_report names the settings. The existing bodies and proxies are intact.
+        if capacity!={} {return false,c.authority!=.Client}
         core.report(c.problems,e,"destruct.replay_state","a state of this Destructible recorded on another end did not apply, so it is made whole again; if it repeats, the two ends fracture different meshes: give both the same assets")
         remake(c,e,st)
         return false,true
@@ -195,7 +200,8 @@ group_identify :: proc(c:^Ctx,owner,e:core.Entity,group:u32) {
     destructible:=core.id_of(c.ids,owner)
     if destructible==0 {return}
     state:=base.hash_combine(u64(destructible),u64(group)+1)
-    id:=core.id_new(c.es,&state)
+    // A replica that arrived first already holds this ID until it adopts the group.
+    id:=base.entity_id_next(&state)
     core.add(c.ids,e,core.Id{id})
     core.push(&c.events.grouped,Grouped{owner=owner,entity=e,id=id})
 }

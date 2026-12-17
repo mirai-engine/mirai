@@ -4,6 +4,8 @@ import "base:runtime"
 import "core:mem"
 import "core:testing"
 import "mirai:core"
+import "mirai:host"
+import wire "mirai:net"
 import "mirai:std/base"
 import ab "plugins:abilities/runtime"
 import anim "plugins:animation/runtime"
@@ -15,6 +17,14 @@ import phys "plugins:physics/runtime"
 Rewind_Test_World :: struct {
     using world:Test_World,
     marked:core.Table(multiplayer.Rewind),
+    locals:core.Table(core.Transform),
+    parents:core.Table(core.Parent),
+    worlds:core.Table(core.World_Transform),
+    hierarchy:core.Hierarchy,
+    propagation:core.Propagation,
+    jumps:core.Jumps,
+    inputs:multiplayer.Remote_Inputs,
+    time:core.Time,
     zone_sets:core.Table(anim.Hit_Zone_Set),
     zone_poses:core.Table(anim.Hit_Zone_Pose),
 }
@@ -22,7 +32,7 @@ Rewind_Test_World :: struct {
 @(private="file") ZONE_TABLE :: base.Asset_Id{9,1}
 @(private="file") RATE :: 60
 
-// A player 100 ms behind the server (6 ticks at 60 Hz) saw a target that runs along +X at 10 m/s
+// A player 150 ms behind the server (9 ticks at 60 Hz) saw a target that runs along +X at 10 m/s
 // where it was then: its shot at that place hits its zone, and its shot at where the target is now
 // misses it, through the collider the target has now. Judged now, the other way round.
 @(test)
@@ -35,24 +45,85 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
     defer phys.physics_state_free(&physics)
     history:Zone_History
     defer zone_history_free(&history)
-    if !testing.expect(t,zone_history_make(&history,32,4,context.allocator)) {return}
+    network:wire.Sim_Network
+    if !testing.expect(t,wire.sim_network_init(&network,{endpoints=2,packets=64})) {return}
+    defer wire.sim_network_destroy(&network)
+    session:=multiplayer.Net_Session{opened=true}
+    defer multiplayer.net_session_free(&session)
+    app:=host.App{info=&w.made_of,allocator=context.allocator,tick_dt=1.0/RATE}
+    if !testing.expect(t,multiplayer.net_test_session(&session,&w,&w.made_of,&app,
+        &network,0,.Server)) {return}
+    rewinds:multiplayer.Rewind_History
+    defer multiplayer.rewind_history_free(&rewinds)
     zones:[1]anim.Hit_Zones
     zones[0].zones[0]={shape=.Capsule,size={0.3,0.6,0}}
     rows:=[1]core.Record_Row{{table=ZONE_TABLE,row=1}}
     index:=[1]u32{0}
     set:=core.Record_Set{size=size_of(anim.Hit_Zones),rows=rows[:],index=index[:],values=mem.slice_to_bytes(zones[:])}
     target,shooter:=core.create(&w.entities),core.create(&w.entities)
+    deck:=core.create(&w.entities)
+    core.add(&w.locals,deck,core.TRANSFORM_IDENTITY)
+    core.add(&w.locals,target,core.Transform{{0,0,-10},1,1})
+    core.add(&w.parents,target,core.Parent{entity=deck})
     core.add(&w.marked,target,multiplayer.Rewind{})
     core.add(&w.zone_sets,target,anim.Hit_Zone_Set{zones={ZONE_TABLE,1}})
     core.add(&w.zone_poses,target,anim.Hit_Zone_Pose{placed_bits=1})
     test_world_settle(&w)
+    core.hierarchy_settle(&w.hierarchy,core.read(&w.parents),&w.entities)
     NOW :: u64(100)
     problems:core.Problems
+    client:wire.Host
+    desc:=session.host.desc
+    desc.channels=multiplayer.JOURNAL_CHANNELS
+    desc.mode,desc.transport,desc.seed=.Client,wire.sim_endpoint_transport(&network,1),2
+    if !testing.expect_value(t,wire.host_init(&client,desc),wire.Error.None) {return}
+    defer wire.host_destroy(&client)
+    for i in 0..<2 {wire.sim_endpoint_conditions(&network,i,{latency=0.075})}
+    testing.expect_value(t,wire.host_connect(&client,wire.address_memory(0)),wire.Error.None)
+    // The shooter submits the nine-tick view delay with its input for tick 100.
+    for tick in 1..=int(NOW) {
+        now:=f64(tick)/RATE
+        wire.sim_network_advance(&network,now)
+        wire.host_update(&session.host,now)
+        wire.host_update(&client,now)
+        multiplayer.net_test_poll(&session,test_world_ref(&w),&app,&w.inputs)
+        wire.host_poll(&client)
+        w.time={tick=u64(tick),dt=1.0/RATE}
+        multiplayer.net_tick_head(test_world_ref(&w),&app,&session,&w.inputs,nil,nil,&problems)
+        if tick==94 {
+            packet:=multiplayer.Input_Packet{has_view=true,view_behind=0.150*RATE}
+            testing.expect_value(t,wire.input_submit(&client,u32(NOW),&packet),wire.Error.None)
+        }
+        wire.host_publish(&client,u32(tick+6))
+        wire.host_publish(&session.host,u32(tick))
+        wire.host_update(&client,now)
+        wire.host_update(&session.host,now)
+    }
+    connection:multiplayer.Connection
+    for entry in w.inputs.entries {if entry.connection!=0 {connection=entry.connection}}
+    viewed,known:=multiplayer.rewind_tick(core.ref(&w.inputs),connection,w.time)
+    if !testing.expectf(t,known && viewed==91,"connection %v, viewed %v",connection,viewed) {return}
     at :: proc(tick:u64) -> [3]f32 {return {f32(tick-90)*10.0/RATE,1,-10}}
     for tick in u64(90)..=NOW {
-        core.edit(&w.zone_poses,target).placed[0]={at(tick),1}
-        zones_record(&history,tick,core.read(&w.marked),core.read(&w.zone_poses),&problems)
+        time:=core.Time{tick=tick,dt=1.0/RATE}
+        core.edit(&w.locals,deck).position.x=f32(tick-90)*6/RATE
+        if tick==96 {core.jump(&w.jumps,deck,{{0.1,0,0},1,1})}
+        multiplayer.rewind_mark(core.ref(&session),time,core.ref(&w.jumps),core.read(&w.marked),
+            core.ref(&w.hierarchy),&rewinds,context.allocator,&problems)
+        core.transforms_propagate(core.read(&w.locals),core.ref(&w.hierarchy),&w.worlds,
+            &w.propagation,&w.jumps,{phase=.Fixed})
+        test_world_settle(&w)
+        multiplayer.rewind_record(time,core.read(&w.worlds),&rewinds)
+        world,_:=core.get(&w.worlds,target)
+        offset:=[3]f32{f32(tick-90)*4/RATE,1,0}
+        core.edit(&w.zone_poses,target).placed[0]={world.position+offset,1}
+        abilities_rewind_record(core.ref(&session),time,core.read(&w.zone_poses),
+            core.ref(&rewinds),&history,context.allocator,&problems)
     }
+    position,_,recorded:=multiplayer.rewind_pose(&rewinds,target,95.5)
+    testing.expect(t,recorded && position=={0.5,0,-10})
+    after,marked:=zones_at(&history,target,96)
+    testing.expect(t,marked && after.jumped)
     // Its collider is where it is now.
     collision:=phys.COLLISION_SETTINGS_DEFAULT
     body,_:=phys.owned_body_create(&physics,{1,target,0},at(NOW),1)
@@ -62,12 +133,14 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
         zone_poses=core.read(&w.zone_poses),zones={&set},history=core.ref(&history),
     }
     Case :: struct {aimed_at:u64,judged:f64,hits:bool}
-    for c in ([]Case{{94,94,true},{NOW,94,false},{NOW,f64(NOW),true},{94,f64(NOW),false}}) {
+    for c in ([]Case{{91,viewed,true},{NOW,viewed,false},{NOW,f64(NOW),true},{91,f64(NOW),false}}) {
         shot:=ab.Ability_Shot{user=shooter,aim=shooter,origin={at(c.aimed_at).x,1,0},direction={0,0,-1},range=50}
         hit:=shot_rewind(&rw,&shot,c.judged)
         testing.expectf(t,(hit.entity==target)==c.hits,"aimed at tick %d, judged at %v: %v",c.aimed_at,c.judged,hit)
         if c.hits {testing.expectf(t,hit.zone==0 && abs(hit.point.z+9.7)<1e-3,"%v: at the front of its zone: %v",c,hit)}
     }
+    before,kept:=zones_at(&history,target,95.5)
+    testing.expect(t,kept && abs(before.placed[0].position.x-at(95).x)<1e-5)
     // Between two ticks it is between their places.
     zones_now,found:=zones_at(&history,target,97.5)
     testing.expect(t,found && abs(zones_now.placed[0].position.x-at(97).x-5.0/RATE)<1e-4)
@@ -84,7 +157,7 @@ without_zones_or_pellets_lag_compensation_does_nothing :: proc(t:^testing.T) {
     problems:core.Problems
     saved:=context
     context.allocator,context.temp_allocator=runtime.nil_allocator(),runtime.nil_allocator()
-    abilities_rewind_record({},{tick=5,dt=1.0/RATE},core.read(&w.marked),core.read(&w.zone_poses),{},&history,context.allocator,&problems)
+    abilities_rewind_record({},{tick=5,dt=1.0/RATE},core.read(&w.zone_poses),{},&history,context.allocator,&problems)
     shots:ab.Ability_Shots
     abilities_rewind(&shots,{marked=core.read(&w.marked),history=core.ref(&history)})
     context=saved

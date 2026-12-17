@@ -88,12 +88,14 @@ THRUSTER_DEFAULT :: Thruster{force=4000,top_speed=10}
 // Writes the Move_Input of each vehicle a seat drives here from the actions
 // of its seat, in the axes of the vehicle.
 @(step="fixed",stage="input",after="camera_drive")
-vehicles_input :: proc(vehicles:^core.Table(Vehicle,.Read),moves:^core.Table(inp.Move_Input),actions:inp.Input_Of(Vehicle_Action),remotes:^core.Table(core.Remote,.Read)) {
-    if core.count(vehicles)==0 {return}
-    for row in 0..<core.count(vehicles) {
-        e:=core.entity_at(vehicles,row)
+vehicles_input :: proc(
+    vehicles:core.Owned(Vehicle,.Read),moves:^core.Table(inp.Move_Input),
+    actions:inp.Input_Of(Vehicle_Action),
+) {
+    it:=core.rows(vehicles)
+    for e in core.each(&it) {
         seat:=inp.driver_of(actions.state,e)
-        if seat==core.NONE || !core.owned(remotes,e) {continue}
+        if seat==core.NONE {continue}
         move:=core.edit(moves,e)
         if move==nil || move.frame!=.Body {continue}
         move.move={inp.seat_value(actions,seat,.Steer),inp.seat_value(actions,seat,.Rise),-inp.seat_value(actions,seat,.Throttle)}
@@ -104,30 +106,29 @@ vehicles_input :: proc(vehicles:^core.Table(Vehicle,.Read),moves:^core.Table(inp
 @(params)
 Vehicle_View :: struct {
     physics:core.Ref(phys.Physics_State),
-    moves:^core.Table(inp.Move_Input,.Read),
+    moves:core.Owned(inp.Move_Input,.Read),
     locals:^core.Table(core.Transform,.Read),
     parents:^core.Table(core.Parent,.Read),
     verticals:^core.Table(core.Vertical,.Read),
-    remotes:^core.Table(core.Remote,.Read),
 }
 
 // The controls, the pushes of the thrusters, the turn and the spring of each
 // vehicle, and where each Aim turns, for the step of physics of the tick.
 @(step="fixed",stage="simulate",before="physics_prepare")
 vehicles_simulate :: proc(
-    vehicles:^core.Table(Vehicle,.Read),controls:^core.Table(Vehicle_Controls),thrusters:^core.Table(Thruster,.Read),aims:^core.Table(Aim),
+    vehicles:core.Owned(Vehicle,.Read),controls:^core.Table(Vehicle_Controls),
+    thrusters:^core.Table(Thruster,.Read),aims:^core.Table(Aim),
     view:Vehicle_View,requests:^phys.Body_Requests,time:core.Time,problems:^core.Problems,
 ) {
-    if core.count(vehicles)==0 && core.count(controls)==0 && core.count(aims)==0 {return}
+    if core.count(vehicles.table)==0 && core.count(controls)==0 && core.count(aims)==0 {return}
     for row:=core.count(controls)-1;row>=0;row-=1 {
-        if e:=core.entity_at(controls,row);!core.has(vehicles,e) {core.remove(controls,e)}
+        if e:=core.entity_at(controls,row);!core.has(vehicles.table,e) {core.remove(controls,e)}
     }
     dt:=time.dt
     if dt>0 {
-        for row in 0..<core.count(vehicles) {
-            e:=core.entity_at(vehicles,row)
-            if !core.owned(view.remotes,e) {continue}
-            vehicle_step(e,core.at(vehicles,row),controls,view,requests,dt,problems)
+        it:=core.rows(vehicles)
+        for e,vehicle in core.each(&it) {
+            vehicle_step(e,vehicle.ptr^,controls,view,requests,dt,problems)
         }
         if core.count(thrusters)>0 {thrusters_push(vehicles,controls,thrusters,view,requests)}
     }
@@ -206,9 +207,14 @@ vehicle_step :: proc(e:core.Entity,vehicle:Vehicle,controls:^core.Table(Vehicle_
         }
     }
     if turn=={} || !(linalg.length(turn)<1e6) {return}
-    // The torque that gives it that acceleration: its inertia turned into the world.
-    local:=mm.quat_rotate(conj(body.pose.rotation),turn)
-    phys.apply_torque(requests,e,mm.quat_rotate(body.pose.rotation,body.inertia*local))
+    phys.apply_torque(requests,e,vehicle_torque(body,turn))
+}
+
+// Angular acceleration and torque are in world space. Inertia is local to the body.
+@(private)
+vehicle_torque :: proc "contextless" (body:phys.Body_Info,acceleration:[3]f32) -> [3]f32 {
+    local:=mm.quat_rotate(conj(body.pose.rotation),acceleration)
+    return mm.quat_rotate(body.pose.rotation,body.inertia*local)
 }
 
 // Where a Look vehicle that pitches faces: the yaw of its look and its pitch
@@ -243,12 +249,15 @@ look_turn :: proc "contextless" (forward,angular,wanted:[3]f32,turn_speed:f32) -
 
 // Each thruster pushes the vehicle it hangs from by the control it follows.
 @(private)
-thrusters_push :: proc(vehicles:^core.Table(Vehicle,$A),controls:^core.Table(Vehicle_Controls),thrusters:^core.Table(Thruster,$B),view:Vehicle_View,requests:^phys.Body_Requests) {
+thrusters_push :: proc(
+    vehicles:core.Owned(Vehicle,.Read),controls:^core.Table(Vehicle_Controls),
+    thrusters:^core.Table(Thruster,.Read),view:Vehicle_View,requests:^phys.Body_Requests,
+) {
     for row in 0..<core.count(thrusters) {
         e:=core.entity_at(thrusters,row)
         thruster:=core.at(thrusters,row)
-        hull:=core.ancestor_with(view.parents,vehicles,e)
-        if hull==core.NONE || !core.owned(view.remotes,hull) {continue}
+        hull:=core.ancestor_with(view.parents,vehicles.table,e)
+        if _,local:=core.get(vehicles,hull);!local {continue}
         now,driven:=core.get(controls,hull)
         if !driven {continue}
         amount:f32

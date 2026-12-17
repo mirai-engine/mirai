@@ -27,7 +27,7 @@ package).
 | Component | `@(component)` -> `core.Table(T)` per world. Options: `shared` (multi-writer), `locks="Type ..."` (owns `shared` rows), `replicated` / `="owner"` / `="others"` / `="object"` ([multiplayer](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `single` (at most 1 enabled row at index 0 by turn order; section/prefab/joined rows arrive disabled; `@(storage,scene)` rejected), `far` (stays enabled on section unload: `Terrain`, `Foliage`, [unloaded](../../mirai-gameplay/references/libraries.md#scene-references)), `life="runtime"` (runtime only), `life="save"` (runtime progress in saved games), `description="..."`. Field line comments populate `Table_Info.fields`. |
 | Storage | `@(storage)` holds one value. Options include `shared` (multiple writers), `queue` (many push, owner takes), [lifetimes and hooks](#storage-hooks), and [settings](../../mirai-projects/references/projects.md#project-settings). |
 | Step | `@(step="phases")` (`input`, `fixed`, `frame`, `late`, `ui`, `render`, `release`; `release` game-only; `ui` engine/editor-only). Options: `loops="game editor"`, `stage="..."` (default `intent`), `after="..."`, `before="..."`, `requires="A B"` (each table needs active rows or unseen removals), `server` (skipped on `Client` incl. resimulation; never on queue consumers). |
-| Other | `@(net_message)` (`from="client"\|"owner"`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
+| Other | `@(net_message)` (`from`, `reliable`, [messages](../../mirai-networking/references/multiplayer.md#what-the-game-declares)), `@(draw="name")` and `@(ui="name")` (`proc(^ui.Context, ui.Draw_Node)`, `World_Info.draws`, [gui](../../mirai-gameplay/references/libraries.md#gui)), `@(params)`, `@(names)`/`@(name_bits)`/`@(name)`/`@(name_requires)`/`@(actions)` ([named ids](core.md#named-ids)), `@(record="...")` (`records_gen.odin` only, plain data, [game data](core.md#game-data)). |
 
 ```odin
 @(component, replicated, description = "Health points.")
@@ -44,6 +44,11 @@ damage_apply :: proc(reqs: ^Damage_Requests, healths: ^core.Table(Health)) {
     }
 }
 ```
+
+Each `@(net_message)` has one direction. Omit `from` or write `from="server"` to send to clients.
+Use `from="client"` to send to the server, or `from="owner"` for a client sending about an entity
+it owns. Use separate message types for opposite directions. The generator rejects empty,
+repeated and unknown senders.
 
 ### Initial values
 
@@ -140,6 +145,9 @@ Bound by type in any order:
 
 - Tables: `^core.Table(C)` (write), `^core.Table(C,.Read)` (read; helpers take
   `^core.Table(C,$A)`).
+- [Owned rows](core.md#network) use `core.Owned(C)` or `core.Owned(C,.Read)` by value, including
+  inside `@(params)`. The generator binds the corresponding table access and a shared read of
+  `core.Remote`. The same writer, ordering and settle rules apply as for the table itself.
 - Storages: `^S` (write), `core.Ref(S)` (read ptr), `S` (copy for small storages),
   `core.Stamp(S)` (for `core.touched`).
 - World & entities: `core.Ref(core.Entities)`, `core.Commands`
@@ -170,6 +178,15 @@ Placer :: struct {
 
 - Generic `struct($E:typeid)` binds an `@(actions)` enum (`inp.Input_Of(Walk_Action)`), setting
   its `@(names,actions)` field to `E`'s base offset.
+
+Use a group when a step needs all its fields.
+
+In `fixed`, `inp.focused_body(input)` on `inp.Input_Of(Action)` returns the focused local
+seat's body or `core.NONE`.
+
+Update HUD mirrors from current simulation state in `@(step="late")` or `@(step="frame")`.
+These steps run once per displayed frame, after any replayed ticks. For presentation input
+use `inp.Frame_Input_Of(Action)`.
 
 ## Rules the generator checks
 

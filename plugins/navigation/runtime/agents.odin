@@ -116,7 +116,6 @@ Nav_Route :: struct {
     medium,through,queued:bool,
     passthrough,placed:bool,
     seat:enum u8 {None,Player,Shared},
-    release:enum u8 {None,Collision},
     anchor:mm.Vec3,
     launch:mm.Vec3, // where it began its crossing
     walked:mm.Vec3, // where navigation last saw or put one without a body
@@ -410,7 +409,7 @@ navigation_agents :: proc(
 ) {
     if !agents_begin(a,time,sync_check,problems) {return}
     a.places_read=0
-    if !agents_sync(a,agents,characters,paths,links,moves,seat_state,fars,roamings,disabled,loco,problems) {return}
+    if !agents_sync(a,agents,characters,paths,links,moves,seat_state,fars,roamings,disabled,problems) {return}
     uid:=u64(0)
     if n.ptr!=nil {uid=n.uid if n.uid!=0 else n.kept[0]}
     if n.ptr!=nil && (a.uid!=uid || a.made!=n.made) {
@@ -421,7 +420,7 @@ navigation_agents :: proc(
         for &r,i in a.routes.values {
             r.queued,r.named_known=false,false
             e:=a.routes.entities[i]
-            if p:=core.staged(paths,e);p!=nil {agent_reset(a,p,&r,e,loco)}
+            if p:=core.staged(paths,e);p!=nil {agent_reset(a,p,&r,e)}
         }
     }
     if core.table_touched(agents,&a.agents_seen) {
@@ -438,18 +437,18 @@ navigation_agents :: proc(
         switch asked.kind {
         case .Move_To:
             agent_cancel_search(a,asked.entity)
-            agent_stop_crossing(a,p,r,asked.entity,loco)
+            agent_stop_crossing(a,p,r)
             p.goal,p.target,p.state,p.partial=asked.point,core.NONE,.Waiting,false
             r.stuck=0
         case .Follow:
             agent_cancel_search(a,asked.entity)
-            agent_stop_crossing(a,p,r,asked.entity,loco)
+            agent_stop_crossing(a,p,r)
             p.target,p.distance,p.state,p.partial=asked.target,max(asked.distance,0),.Waiting,false
             r.stuck=0
             if pose,ok:=core.get(worlds,asked.target);ok {p.goal=pose.position}
         case .Stop:
             agent_cancel_search(a,asked.entity)
-            agent_stop_crossing(a,p,r,asked.entity,loco)
+            agent_stop_crossing(a,p,r)
             p.state,p.looking,p.partial=.Idle,false,false
             p.velocity={}
             r.corridor.count=0
@@ -465,7 +464,7 @@ navigation_agents :: proc(
                 core.place(placer,asked.entity,r.to,pose.rotation if placed else 1)
                 r.walked=r.to
             }
-            agent_crossed(n.ptr,a,p,r,asked.entity,events,loco)
+            agent_crossed(n.ptr,a,p,r,asked.entity,events)
         }
     }
     for &r in a.routes.values {r.placed,r.seat=false,.None}
@@ -475,7 +474,7 @@ navigation_agents :: proc(
             r.seat=.Shared if agent.seated else .Player
         }
     }
-    agents_places(a,paths,moves,seat_state,placer.places,loco)
+    agents_places(a,paths,moves,seat_state,placer.places)
     if n.ptr==nil || !n.ready || n.count==0 || !time.playing || time.dt<=0 {return}
     if core.count(paths)==0 && len(fars.entities)==0 {return}
     budget:=int(n.settings.path_iterations) if n.settings.path_iterations>0 else 2048
@@ -516,12 +515,12 @@ navigation_agents :: proc(
             // unless the game takes it across a link.
             if now,ok:=core.world_of(placer.transforms,placer.parents,e);ok {pose.transform=now}
             if linalg.length2(pose.position-r.walked)>1e-6 {
-                if p.state!=.Idle && !(p.state==.Crossing && p.manual) {agent_reset(a,p,r,e,loco)}
+                if p.state!=.Idle && !(p.state==.Crossing && p.manual) {agent_reset(a,p,r,e)}
                 r.walked=pose.position
             }
         }
         if has_character && (!has_collider || collider.kind!=.Capsule) || !placed {
-            agent_stop_crossing(a,p,r,e,loco)
+            agent_stop_crossing(a,p,r)
             if p.state!=.Idle && p.state!=.Failed {agent_fail(p,e,events)}
             if placed {
                 core.report(problems,e,"navigation.agent_character","The Character of a Nav_Agent needs a capsule Collider: give it one, or remove the Character for navigation to move it")
@@ -551,7 +550,7 @@ navigation_agents :: proc(
         if r.named==NAV_CLASS_MISSING {
             class_name:=agent.class
             core.report(problems,e,"navigation.agent_class","Navigation class %q does not exist: choose a class from Navigation_Settings",base.text_get(class_name[:]))
-            agent_stop_crossing(a,p,r,e,loco)
+            agent_stop_crossing(a,p,r)
             if p.state!=.Idle && p.state!=.Failed {agent_fail(p,e,events)}
             continue
         }
@@ -567,7 +566,7 @@ navigation_agents :: proc(
         }
         r.partner=i8(partner)
         if class<0 {
-            agent_stop_crossing(a,p,r,e,loco)
+            agent_stop_crossing(a,p,r)
             if !has_character {
                 core.report(problems,e,"navigation.agent_class","No class of Navigation_Settings walks the surface with the default collision: add one, or name a class of the surface in Nav_Agent.class")
             } else if flies || swims {
@@ -584,7 +583,7 @@ navigation_agents :: proc(
             switch {
             case p.state==.Moving || p.state==.Arrived_Partial: p.state=.Waiting
             case p.state==.Crossing && !r.medium:
-                agent_stop_crossing(a,p,r,e,loco)
+                agent_stop_crossing(a,p,r)
                 p.state=.Waiting
             // In the other space: it plans on from there; a take-off, once where it leads.
             case p.state==.Crossing && r.medium && !(p.kind==LINK_FLY && flies):
@@ -666,13 +665,13 @@ navigation_agents :: proc(
                     agent_medium_crossing(p,r,here,speed if speed>0 else 3,!flies && !swims)
                 }
             } else if p.link_entity!=core.NONE && !core.has(links,p.link_entity) {
-                agent_reset(a,p,r,e,loco)
+                agent_reset(a,p,r,e)
             } else if !p.manual {
                 r.time+=time.dt
                 // One without a body is carried along the link by agents_walk.
                 if has_character {
                     ground,_:=core.get(grounds,e)
-                    agent_crossing(n.ptr,a,p,r,e,pose.position,ground,agent_gravity(physics,e,characters),events,loco)
+                    agent_crossing(n.ptr,a,p,r,e,pose.position,ground,agent_gravity(physics,e,characters),events)
                 }
             }
         }
@@ -733,7 +732,6 @@ agents_zone :: #force_inline proc "contextless" (js:^jobs.Job_System,name:string
 agents_places :: proc(
     a:^Navigation_Agents,paths:^core.Table(Nav_Path),
     moves:^core.Table(input.Move_Input),seat_state:core.Ref(input.Seats),places:^core.Places,
-    loco:^locomotion.Locomotion_Requests,
 ) {
     if places==nil {return}
     for placed in places.queue.items[min(a.places_read,len(places.queue.items)):] {
@@ -741,7 +739,7 @@ agents_places :: proc(
         p:=core.staged(paths,e)
         r:=agent_route(a,e)
         if p==nil || r==nil {continue}
-        agent_reset(a,p,r,e,loco)
+        agent_reset(a,p,r,e)
         if r.steering {input.move_release(moves,seat_state,e);r.steering=false}
         r.placed=true
     }
@@ -754,25 +752,17 @@ agents_sync :: proc(
     characters:^core.Table(phys.Character,.Read),paths:^core.Table(Nav_Path),
     links:^core.Table(Nav_Link,.Read),moves:^core.Table(input.Move_Input),seat_state:core.Ref(input.Seats),
     fars:^core.Table(Nav_Far),roamings:^core.Table(scene.Roaming),disabled:^core.Table(core.Disabled),
-    loco:^locomotion.Locomotion_Requests,problems:^core.Problems,
+    problems:^core.Problems,
 ) -> bool {
     if core.reshaped(agents,&a.shapes[0]) | core.reshaped(paths,&a.shapes[1]) |
        core.reshaped(characters,&a.shapes[3]) {
         #reverse for e,i in a.routes.entities {
             r:=&a.routes.values[i]
-            can_drive:=core.has(characters,e)
-            if can_drive {
-                if r.release==.Collision {locomotion.set_suspended(loco,e,false)}
-                r.release=.None
-            }
             has_agent:=core.raw_row(core.raw(agents),e)>=0
             if core.has(agents,e) || has_agent && core.raw_row(core.raw(fars),e)>=0 {continue}
-            parked:=!can_drive && core.raw_row(core.raw(characters),e)>=0
-            requests:=loco if can_drive else nil
-            if parked && r.passthrough {r.release=.Collision}
             if p:=cast(^Nav_Path)core.raw_edit(core.raw(paths),type_info_of(Nav_Path),e);p!=nil {
-                agent_reset(a,p,r,e,requests)
-            } else {agent_release_link(a,r,e,requests)}
+                agent_reset(a,p,r,e)
+            } else {agent_release_link(a,r)}
             r.queued=false
             if r.steering {input.move_release(moves,seat_state,e);r.steering=false}
             if core.raw_row(core.raw(fars),e)>=0 {
@@ -780,7 +770,7 @@ agents_sync :: proc(
                 core.remove(disabled,e)
             }
             if core.raw_row(core.raw(roamings),e)>=0 {core.remove(roamings,e)}
-            if !parked || r.release==.None {core.entity_map_remove_at(&a.routes,i)}
+            core.entity_map_remove_at(&a.routes,i)
         }
         for e in paths.entities {
             if core.raw_find(core.raw(agents),type_info_of(Nav_Agent),e)==nil {core.remove(paths,e)}
@@ -789,7 +779,7 @@ agents_sync :: proc(
             e:=core.entity_at(agents,row)
             if !core.has(paths,e) {
                 if r:=agent_route(a,e);r!=nil {
-                    agent_release_link(a,r,e,loco)
+                    agent_release_link(a,r)
                     agent_cancel_search(a,e)
                     if r.steering {input.move_release(moves,seat_state,e)}
                     r^={partner=-1,queued=r.queued}
@@ -826,7 +816,7 @@ agents_sync :: proc(
                 return false
             }
             r.bodyless=!core.has(characters,e)
-            if p:=core.edit(paths,e);p!=nil && p.state!=.Idle {agent_reset(a,p,r,e,loco)}
+            if p:=core.edit(paths,e);p!=nil && p.state!=.Idle {agent_reset(a,p,r,e)}
         }
         for e,i in a.routes.entities {a.routes.values[i].bodyless=!core.has(characters,e)}
     }
@@ -843,19 +833,13 @@ agents_sync :: proc(
 }
 
 @(private)
-agent_stop_crossing :: proc(
-    a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,
-    loco:^locomotion.Locomotion_Requests,
-) {
-    agent_release_link(a,r,e,loco)
+agent_stop_crossing :: proc(a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route) {
+    agent_release_link(a,r)
     p.link_entity,p.manual=core.NONE,false
 }
 
 @(private)
-agent_release_link :: proc(
-    a:^Navigation_Agents,r:^Nav_Route,e:core.Entity,loco:^locomotion.Locomotion_Requests,
-) {
-    if loco!=nil && !r.bodyless && r.passthrough {locomotion.set_suspended(loco,e,false)}
+agent_release_link :: proc(a:^Navigation_Agents,r:^Nav_Route) {
     if r.reserved!=core.NONE {
         if used:=core.entity_map_get(&a.reservations,r.reserved);used!=nil {
             used^-=1
@@ -881,9 +865,8 @@ agent_cancel_search :: proc "contextless" (a:^Navigation_Agents,e:core.Entity) {
 @(private)
 agent_reset :: proc(
     a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,
-    loco:^locomotion.Locomotion_Requests,
 ) {
-    agent_stop_crossing(a,p,r,e,loco)
+    agent_stop_crossing(a,p,r)
     agent_cancel_search(a,e)
     r.corridor.count,r.boundary,r.stuck,r.time=0,{},0,0
     r.through,r.medium=false,false
@@ -939,7 +922,7 @@ agent_follow :: proc(n:^Navigation,a:^Navigation_Agents,links:^core.Table(Nav_Li
     }
     if .Link in next.flags && distance<=max(reach,0.25) {
         if p.state==.Waiting {return}
-        if agent_begin_link(a,links,p,r,e,agent,mesh,next,events,loco,problems) {r.launch=position}
+        if agent_begin_link(a,links,p,r,e,agent,mesh,next,events,problems) {r.launch=position}
         return
     }
     // Straight at the next corner: a turn taken wide (Detour's anticipated turns)
@@ -956,7 +939,7 @@ agent_follow :: proc(n:^Navigation,a:^Navigation_Agents,links:^core.Table(Nav_Li
 agent_begin_link :: proc(
     a:^Navigation_Agents,links:^core.Table(Nav_Link,.Read),p:^Nav_Path,r:^Nav_Route,
     e:core.Entity,agent:Nav_Agent,mesh:^ai.Nav_Mesh,next:ai.Nav_Corner,
-    events:^Nav_Events,loco:^locomotion.Locomotion_Requests,problems:^core.Problems,
+    events:^Nav_Events,problems:^core.Problems,
 ) -> bool {
     link:=ai.nav_link_of(mesh,next.ref)
     if link==nil || !link.enabled {agent_replan(p,r);return false}
@@ -983,9 +966,6 @@ agent_begin_link :: proc(
     r.from,r.to,r.time=from,to,0
     p.manual=r.passthrough || u32(agent.manual)&(1<<u32(kind))!=0 ||
              kind!=LINK_JUMP && kind!=LINK_DROP && kind!=LINK_CLIMB && kind!=LINK_LADDER
-    if !r.bodyless {
-        if r.passthrough {locomotion.set_suspended(loco,e,true)}
-    }
     core.push(&events.queue,Nav_Event{
         kind=.Crossing,entity=e,link_entity=owner,link=kind,manual=p.manual,from=from,to=to,
     })
@@ -1056,24 +1036,24 @@ agent_medium_crossing :: proc(p:^Nav_Path,r:^Nav_Route,position:mm.Vec3,speed:f3
 // Ends a crossing of the engine once the body lands at the end of the link,
 // or gives it up when it lasts beyond its arc.
 @(private)
-agent_crossing :: proc(n:^Navigation,a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,position:mm.Vec3,ground:phys.Character_State,gravity:f32,events:^Nav_Events,loco:^locomotion.Locomotion_Requests) {
+agent_crossing :: proc(n:^Navigation,a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,position:mm.Vec3,ground:phys.Character_State,gravity:f32,events:^Nav_Events) {
     near:=linalg.length(mm.Vec3{r.to.x-position.x,0,r.to.z-position.z})
     switch p.kind {
     case LINK_JUMP,LINK_DROP:
         landed:=ground.standing && r.time>0.15 && abs(position.y-r.to.y)<0.75
-        if landed && near<1.5 {agent_crossed(n,a,p,r,e,events,loco);return}
+        if landed && near<1.5 {agent_crossed(n,a,p,r,e,events);return}
         _,_,total:=jump_launch(r.from,r.to,p.kind,gravity)
-        if r.time>total+NAV_CROSS_SLACK {agent_crossed(n,a,p,r,e,events,loco,near<1.5 && abs(position.y-r.to.y)<0.75)}
+        if r.time>total+NAV_CROSS_SLACK {agent_crossed(n,a,p,r,e,events,near<1.5 && abs(position.y-r.to.y)<0.75)}
     case:
-        if linalg.length(r.to-position)<0.2 {agent_crossed(n,a,p,r,e,events,loco);return}
-        if r.time>linalg.length(r.to-r.from)/0.5+NAV_CROSS_SLACK {agent_crossed(n,a,p,r,e,events,loco,false)}
+        if linalg.length(r.to-position)<0.2 {agent_crossed(n,a,p,r,e,events);return}
+        if r.time>linalg.length(r.to-r.from)/0.5+NAV_CROSS_SLACK {agent_crossed(n,a,p,r,e,events,false)}
     }
 }
 
 @(private)
-agent_crossed :: proc(n:^Navigation,a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,events:^Nav_Events,loco:^locomotion.Locomotion_Requests,reached:=true) {
+agent_crossed :: proc(n:^Navigation,a:^Navigation_Agents,p:^Nav_Path,r:^Nav_Route,e:core.Entity,events:^Nav_Events,reached:=true) {
     owner:=p.link_entity
-    agent_stop_crossing(a,p,r,e,loco)
+    agent_stop_crossing(a,p,r)
     if reached {
         if p.class>=0 && int(p.class)<n.count {
             if _,_,_,ok:=ai.nav_corridor_cross(&r.corridor,&n.classes[p.class].mesh);ok {
@@ -1842,7 +1822,7 @@ agents_walk :: proc(
             done:bool
             to,done=agent_carried(p^,r^,speed,agent_gravity(physics,e,characters))
             if done {
-                agent_crossed(n,a,p,r,e,events,nil)
+                agent_crossed(n,a,p,r,e,events)
                 // On the polygon it lands on, at the height of its surface.
                 if y,ok:=ai.nav_poly_height(mesh,ai.nav_corridor_first(&r.corridor),to);ok {to.y=y}
             }
@@ -1913,14 +1893,18 @@ navigation_crossing :: proc(
     sync_check:core.Ref(core.Sync_Check),problems:^core.Problems,
 ) {
     if !agents_begin(a,time,sync_check,problems) {return}
-    agents_places(a,paths,inputs,seat_state,places.ptr,loco)
+    agents_places(a,paths,inputs,seat_state,places.ptr)
     if !time.playing || time.dt<=0 || crossings.ptr==nil || crossings.count==0 {return}
     for row in 0..<core.count(paths) {
         p:=paths.values[row]
-        if p.state!=.Crossing || p.manual {continue}
+        if p.state!=.Crossing {continue}
         e:=core.entity_at(paths,row)
         r:=agent_route(a,e)
         if r==nil || r.medium {continue}
+        if p.manual {
+            if r.passthrough && !r.bodyless {locomotion.suspend_tick(loco,e)}
+            continue
+        }
         move,moved:=core.get(moves,e)
         character,ok:=core.get(characters,e)
         if !moved || !ok {continue}

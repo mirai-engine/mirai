@@ -498,20 +498,10 @@ joint_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds
     for index in first..<last {joint_block_prepare(w,&w.step.joint_singles[index],w.step.joint_single_slots[index:][:1])}
 }
 
-// One pass over the joint blocks of a color, from step.stage_offset.
 @(private)
-joint_blocks_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    st:=&(^World)(data).step
+joint_blocks :: proc(st:^Step,blocks:[]Joint_Block($N)) {
     warm:=st.pass==.Warm_Start
-    for &jb in st.joint_blocks[st.stage_offset+first:st.stage_offset+last] {joint_block_solve(st,&jb,warm)}
-}
-
-// The joints without color may share bodies: one pass over them in order, on this thread.
-@(private)
-joint_singles :: proc(w:^World) #no_bounds_check {
-    st:=&w.step
-    warm:=st.pass==.Warm_Start
-    for &jb in st.joint_singles[:st.joint_single_count] {joint_block_solve(st,&jb,warm)}
+    for &jb in blocks {joint_block_solve(st,&jb,warm)}
 }
 
 @(private)

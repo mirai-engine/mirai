@@ -105,6 +105,7 @@ ANTI_ROLL_BAR_DEFAULT :: Anti_Roll_Bar{stiffness=12000}
 
 @(component,life="runtime",description="Runtime controls and telemetry of a Wheeled_Vehicle.")
 Wheeled_State :: struct {
+    wheelbase:f32 `mirai:"transient,readonly,unit=m"`,
     throttle:f32 `mirai:"transient,readonly"`,        // signed -1..1 (positive forward, negative reverse)
     brake:f32 `mirai:"transient,readonly"`,           // 0..1 service brake
     steer:f32 `mirai:"transient,readonly"`,           // signed -1..1 (positive right)
@@ -118,6 +119,7 @@ Wheeled_State :: struct {
 
 @(component,life="runtime",description="Runtime contact, suspension and force telemetry of a Wheel.")
 Wheel_State :: struct {
+    tuning_stamp:u64 `mirai:"transient"`,
     tire_joint:phys.Tire_Joint_Handle `mirai:"transient"`,
     ground_body:phys.Body_Handle `mirai:"transient"`,
     grounded:bool `mirai:"transient,readonly"`,
@@ -130,7 +132,19 @@ Wheel_State :: struct {
     rolling_force:f32 `mirai:"transient,readonly,unit=N"`,
     contact_point:[3]f32 `mirai:"transient,readonly"`,
     contact_normal:[3]f32 `mirai:"transient,readonly"`,
-    anti_roll_force:f32 `mirai:"transient"`,          // per-tick anti-roll bar normal force bias (N)
+}
+
+Chassis_Step :: struct {
+    using state:Wheeled_State,
+    chassis_body:phys.Body_Handle,
+    driven,braked,handbraked:i32,
+    min_z,max_z:f32,
+}
+
+@(storage,life="transient")
+Wheeled_Scratch :: struct {
+    cars:core.Entity_Map(Chassis_Step),
+    anti_roll:[dynamic]f32, // N by Wheel row
 }
 
 // Speed-sensitive maximum center steering angle (rad) that keeps steady-state lateral acceleration
@@ -165,12 +179,14 @@ wheel_contact_radius :: proc "contextless" (radius,half_width:f32,normal,axle:[3
 
 // Writes Move_Input for each seated Wheeled_Vehicle from VEHICLE_CONTEXT actions.
 @(step="fixed",stage="input",after="camera_drive")
-wheeled_vehicles_input :: proc(wheeled:^core.Table(Wheeled_Vehicle,.Read),moves:^core.Table(inp.Move_Input),actions:inp.Input_Of(Vehicle_Action),remotes:^core.Table(core.Remote,.Read)) {
-    if core.count(wheeled)==0 {return}
-    for row in 0..<core.count(wheeled) {
-        e:=core.entity_at(wheeled,row)
+wheeled_vehicles_input :: proc(
+    wheeled:core.Owned(Wheeled_Vehicle,.Read),moves:^core.Table(inp.Move_Input),
+    actions:inp.Input_Of(Vehicle_Action),
+) {
+    cars:=core.rows(wheeled)
+    for e,_ in core.each(&cars) {
         seat:=inp.driver_of(actions.state,e)
-        if seat==core.NONE || !core.owned(remotes,e) {continue}
+        if seat==core.NONE {continue}
         move:=core.edit(moves,e)
         if move==nil || move.frame!=.Body {continue}
         move.move={inp.seat_value(actions,seat,.Steer),inp.seat_value(actions,seat,.Rise),-inp.seat_value(actions,seat,.Throttle)}
@@ -182,14 +198,14 @@ Wheeled_View :: struct {
     moves:^core.Table(inp.Move_Input,.Read),
     locals:^core.Table(core.Transform,.Read),
     parents:^core.Table(core.Parent,.Read),
-    remotes:^core.Table(core.Remote,.Read),
+    scratch:^Wheeled_Scratch,
 }
 
 // Queries ground contact for each Wheel, updates solver-native Tire_Joints, applies Anti_Roll_Bar
 // biases and queues ground-normal roll stabilization torques before physics_step.
 @(step="fixed",stage="simulate",after="physics_prepare",before="physics_step")
 wheeled_vehicles_simulate :: proc(
-    wheeled:^core.Table(Wheeled_Vehicle,.Read),
+    wheeled:core.Owned(Wheeled_Vehicle,.Read),
     wheeled_states:^core.Table(Wheeled_State),
     wheels:^core.Table(Wheel,.Read),
     wheel_states:^core.Table(Wheel_State),
@@ -200,10 +216,12 @@ wheeled_vehicles_simulate :: proc(
     time:core.Time,
     problems:^core.Problems,
 ) {
-    if core.count(wheeled)==0 && core.count(wheeled_states)==0 && core.count(wheels)==0 && core.count(wheel_states)==0 {return}
+    cars:=&view.scratch.cars
+    core.entity_map_clear(cars)
     // Remove stale derived rows and destroy orphaned tire joints.
     for row:=core.count(wheeled_states)-1;row>=0;row-=1 {
-        if e:=core.entity_at(wheeled_states,row);!core.has(wheeled,e) {core.remove(wheeled_states,e)}
+        e:=core.entity_at(wheeled_states,row)
+        if _,ok:=core.get(wheeled,e);!ok {core.remove(wheeled_states,e)}
     }
     for row:=core.count(wheel_states)-1;row>=0;row-=1 {
         e:=core.entity_at(wheel_states,row)
@@ -220,25 +238,57 @@ wheeled_vehicles_simulate :: proc(
     world_up:=[3]f32{0,1,0}
     if g_len:=linalg.length(gravity);g_len>1e-4 {world_up=-gravity/g_len}
 
-    // Pass 1: update controls, speed-sensitive steering limits and chassis wake state per vehicle.
-    for row in 0..<core.count(wheeled) {
-        e:=core.entity_at(wheeled,row)
-        if !core.owned(view.remotes,e) {continue}
-        vehicle:=core.at(wheeled,row)
+    // Pass 1: only owned, dynamic chassis take part in contact and control.
+    if resize(&view.scratch.anti_roll,core.count(wheels))!=nil {
+        core.report(problems,core.NONE,"vehicles.memory",
+            "out of memory for wheel forces; free memory")
+        return
+    }
+    owned:=core.rows(wheeled)
+    for e,_ in core.each(&owned) {
         body_h:=phys.body_of(phys_ref,e)
         body,ok:=phys.body_info(phys_ref,body_h)
-        if !ok || body.type!=.Dynamic {continue}
-        st:=core.staged(wheeled_states,e)
-        if st==nil {
-            if !core.add(wheeled_states,e,Wheeled_State{roll_up=world_up}) {
-                core.report(problems,e,"vehicles.memory","out of memory for wheeled vehicle state; free memory")
-                continue
-            }
-            st=core.staged(wheeled_states,e)
+        if !ok || body.type!=.Dynamic {
+            if core.has(wheeled_states,e) {core.remove(wheeled_states,e)}
+            continue
         }
+        state,_:=core.get(wheeled_states,e)
+        if _,made:=core.entity_map_put(cars,e,Chassis_Step{
+            state=state,chassis_body=body_h,min_z=max(f32),max_z=-max(f32),
+        });!made {
+            core.report(problems,e,"vehicles.memory","out of memory for chassis; free memory")
+            return
+        }
+    }
+    for row in 0..<core.count(wheels) {
+        we:=core.entity_at(wheels,row)
+        _,vs:=wheel_chassis(view,we)
+        if vs==nil {
+            if ws,ok:=core.get(wheel_states,we);ok {
+                phys.tire_joint_destroy(physics,ws.tire_joint)
+                core.remove(wheel_states,we)
+            }
+            continue
+        }
+        wheel:=core.at(wheels,row)
+        if wheel.driven {vs.driven+=1}
+        if wheel.braked {vs.braked+=1}
+        if wheel.handbraked {vs.handbraked+=1}
+        local,_:=core.get(view.locals,we)
+        vs.min_z=min(vs.min_z,local.position.z)
+        vs.max_z=max(vs.max_z,local.position.z)
+    }
+    for &st,i in cars.values {
+        e:=cars.entities[i]
+        vehicle,_:=core.get(wheeled,e)
+        body,_:=phys.body_info(phys_ref,st.chassis_body)
         fwd:=mm.quat_forward(body.pose.rotation)
         forward_speed:=linalg.dot(body.linear,fwd)
-        wheelbase:=vehicle_wheelbase(e,vehicle,wheels,view.locals,view.parents)
+        st.wheelbase=vehicle.wheelbase
+        if !(st.wheelbase>0) {
+            st.wheelbase=st.min_z<st.max_z?st.max_z-st.min_z:0
+            if st.wheelbase<1e-3 {st.wheelbase=2.5}
+        }
         move,_:=core.get(view.moves,e)
         asked:=move_controls(move,body.pose.rotation)
         req_throttle:f32
@@ -251,13 +301,13 @@ wheeled_vehicles_simulate :: proc(
         req_handbrake:=clamp(asked.rise,0,1)
         closed:f32=1
         if vehicle.smoothing>0 {closed=1-math.exp(-math.LN2*dt/vehicle.smoothing)}
-        next:=st^
+        next:=st.state
         next.throttle+=(req_throttle-next.throttle)*closed
         next.brake+=(req_brake-next.brake)*closed
         next.steer+=(asked.steer-next.steer)*closed
         next.handbrake+=(req_handbrake-next.handbrake)*closed
         next.forward_speed=forward_speed
-        next.steer_limit=wheel_speed_steer_limit(vehicle.max_steer,vehicle.max_lateral_accel,wheelbase,forward_speed)
+        next.steer_limit=wheel_speed_steer_limit(vehicle.max_steer,vehicle.max_lateral_accel,st.wheelbase,forward_speed)
         target_steer:=clamp(asked.steer,-1,1)*next.steer_limit
         if vehicle.steer_rate>0 {
             max_delta:=vehicle.steer_rate*dt
@@ -269,24 +319,20 @@ wheeled_vehicles_simulate :: proc(
         next.grounded_wheels=0
         next.roll_up={}
         if !body.awake && (abs(req_throttle)>1e-3 || abs(asked.steer)>1e-3 || abs(req_handbrake-st.handbrake)>1e-3) {
-            phys.body_wake(physics,body_h)
+            phys.body_wake(physics,st.chassis_body)
         }
-        st^=next
+        st.state=next
     }
 
     // Pass 2: wheel shape-cast queries and Tire_Joint creation / contact updates.
     for row in 0..<core.count(wheels) {
         we:=core.entity_at(wheels,row)
         wheel:=core.at(wheels,row)
-        parent,has_parent:=core.get(view.parents,we)
-        if !has_parent || !core.has(wheeled,parent.entity) || !core.owned(view.remotes,parent.entity) {continue}
-        chassis:=parent.entity
-        vehicle,_:=core.get(wheeled,chassis)
-        vs:=core.staged(wheeled_states,chassis)
+        chassis,vs:=wheel_chassis(view,we)
         if vs==nil {continue}
-        chassis_body:=phys.body_of(phys_ref,chassis)
-        body,ok:=phys.body_info(phys_ref,chassis_body)
-        if !ok || body.type!=.Dynamic {continue}
+        vehicle,_:=core.get(wheeled,chassis)
+        chassis_body:=vs.chassis_body
+        body,_:=phys.body_info(phys_ref,chassis_body)
         local,_:=core.get(view.locals,we)
         mount_pos:=local.position
         mount_rot:=local.rotation==0?mm.QUAT_IDENTITY:local.rotation
@@ -298,9 +344,8 @@ wheeled_vehicles_simulate :: proc(
             }
             ws=core.staged(wheel_states,we)
         }
-        ws.anti_roll_force=0
-        wheelbase:=vehicle_wheelbase(chassis,vehicle,wheels,view.locals,view.parents)
-        steer_angle:=wheel.steered?wheel_ackermann_steer(vs.steer_angle,wheelbase,mount_pos.x):0
+        view.scratch.anti_roll[row]=0
+        steer_angle:=wheel.steered?wheel_ackermann_steer(vs.steer_angle,vs.wheelbase,mount_pos.x):0
         local_wheel_q:=mount_rot*mm.quat_axis_angle({0,1,0},-steer_angle)
         world_wheel_q:=body.pose.rotation*local_wheel_q
         up:=mm.quat_rotate(world_wheel_q,{0,1,0})
@@ -308,21 +353,22 @@ wheeled_vehicles_simulate :: proc(
         wheel_fwd:=mm.quat_forward(world_wheel_q)
         mount_world:=body.pose.position+mm.quat_rotate(body.pose.rotation,mount_pos)
 
-        // Read telemetry from the last solved step if the joint is still live.
-        joint_valid:=phys.tire_joint_valid(phys_ref,ws.tire_joint)
-        if joint_valid {
-            if ts,has_ts:=phys.tire_joint_state(phys_ref,ws.tire_joint);has_ts {
-                ws.normal_force=ts.normal_force
-                ws.lateral_force=ts.lateral_force
-                ws.rolling_force=ts.rolling_force
-                ws.saturated=ts.saturated
-            }
-        } else {
-            ws.tire_joint={}
+        ts,joint_valid:=phys.tire_joint_state(phys_ref,ws.tire_joint)
+        if joint_valid && ts.body_b==chassis_body {
+            ws.normal_force=ts.normal_force
+            ws.lateral_force=ts.lateral_force
+            ws.rolling_force=ts.rolling_force
+            ws.saturated=ts.saturated
+        } else if ws.tire_joint!={} {
+            phys.tire_joint_destroy(physics,ws.tire_joint)
+            ws^={suspension_length=wheel.max_length,spin_angle=ws.spin_angle}
+            joint_valid=false
         }
+        tuning_stamp:=core.stamp(wheels,row)
 
         // Sleep optimization: an asleep chassis with an active tire joint skips redundant casts.
-        if !body.awake && joint_valid && ws.grounded && abs(steer_angle-ws.steer_angle)<1e-4 {
+        if !body.awake && joint_valid && ws.grounded && ws.tuning_stamp==tuning_stamp &&
+           abs(steer_angle-ws.steer_angle)<1e-4 {
             ws.steer_angle=steer_angle
             vs.grounded_wheels+=1
             vs.roll_up+=ws.contact_normal
@@ -338,11 +384,16 @@ wheeled_vehicles_simulate :: proc(
             if !joint_valid {
                 desc:=wheel_tire_desc(wheel,hit.body,chassis_body,phys.body_world_to_local(phys_ref,hit.body,hit.point),hit.normal,mount_pos,local_wheel_q)
                 ws.tire_joint=phys.tire_joint_create(physics,desc)
+                ws.tuning_stamp=tuning_stamp
             } else {
                 _=phys.tire_joint_set_contact(physics,ws.tire_joint,hit.body,hit.point,hit.normal)
                 _=phys.tire_joint_set_frame_b(physics,ws.tire_joint,mount_pos,local_wheel_q)
-                desc:=wheel_tire_desc(wheel,hit.body,chassis_body,{},hit.normal,mount_pos,local_wheel_q)
-                _=phys.tire_joint_set_tuning(physics,ws.tire_joint,desc)
+                if ws.tuning_stamp!=tuning_stamp {
+                    desc:=wheel_tire_desc(wheel,hit.body,chassis_body,{},hit.normal,mount_pos,local_wheel_q)
+                    if phys.tire_joint_set_tuning(physics,ws.tire_joint,desc) {
+                        ws.tuning_stamp=tuning_stamp
+                    }
+                }
             }
             ws.grounded=ws.tire_joint!={}
             ws.ground_body=hit.body
@@ -359,19 +410,8 @@ wheeled_vehicles_simulate :: proc(
                 ws.spin_angle=mm.angle_wrap(ws.spin_angle+roll_speed/max(wheel.radius,0.05)*dt)
             }
         } else {
-            if ws.tire_joint!={} {
-                phys.tire_joint_destroy(physics,ws.tire_joint)
-                ws.tire_joint={}
-            }
-            ws.grounded=false
-            ws.saturated=false
-            ws.ground_body={}
-            ws.suspension_length=wheel.max_length
-            ws.normal_force=0
-            ws.lateral_force=0
-            ws.rolling_force=0
-            ws.contact_point={}
-            ws.contact_normal={}
+            phys.tire_joint_destroy(physics,ws.tire_joint)
+            ws^={suspension_length=wheel.max_length,spin_angle=ws.spin_angle,steer_angle=steer_angle}
         }
     }
 
@@ -379,28 +419,30 @@ wheeled_vehicles_simulate :: proc(
     for row in 0..<core.count(anti_roll_bars) {
         bar:=core.at(anti_roll_bars,row)
         if !(bar.stiffness>0) {continue}
-        left:=core.staged(wheel_states,bar.left_wheel)
-        right:=core.staged(wheel_states,bar.right_wheel)
-        if left==nil || right==nil || !left.grounded || !right.grounded {continue}
+        l,r:=core.row_of(wheels,bar.left_wheel),core.row_of(wheels,bar.right_wheel)
+        if l<0 || r<0 {continue}
+        left,_:=core.peek(wheel_states,bar.left_wheel)
+        right,_:=core.peek(wheel_states,bar.right_wheel)
+        if !left.grounded || !right.grounded {continue}
+        left_parent,_:=core.get(view.parents,bar.left_wheel)
+        right_parent,_:=core.get(view.parents,bar.right_wheel)
+        if left_parent.entity!=right_parent.entity {continue}
         diff:=left.suspension_length-right.suspension_length
         force:=diff*bar.stiffness
-        left.anti_roll_force-=force
-        right.anti_roll_force+=force
+        view.scratch.anti_roll[l]-=force
+        view.scratch.anti_roll[r]+=force
     }
 
     // Pass 4: split drive/brake forces and write controls into each grounded Tire_Joint.
     for row in 0..<core.count(wheels) {
         we:=core.entity_at(wheels,row)
-        ws:=core.staged(wheel_states,we)
-        if ws==nil || !ws.grounded || ws.tire_joint=={} {continue}
-        parent,has_parent:=core.get(view.parents,we)
-        if !has_parent || !core.has(wheeled,parent.entity) {continue}
-        chassis:=parent.entity
-        vehicle,_:=core.get(wheeled,chassis)
-        vs:=core.staged(wheeled_states,chassis)
+        ws,_:=core.peek(wheel_states,we)
+        if !ws.grounded || ws.tire_joint=={} {continue}
+        chassis,vs:=wheel_chassis(view,we)
         if vs==nil {continue}
+        vehicle,_:=core.get(wheeled,chassis)
         wheel:=core.at(wheels,row)
-        driven_n,braked_n,handbraked_n:=vehicle_wheel_counts(chassis,wheels,view.parents)
+        driven_n,braked_n,handbraked_n:=vs.driven,vs.braked,vs.handbraked
         drive_f:f32
         if wheel.driven && driven_n>0 {
             drive_cut:=1-clamp(vs.handbrake,0,1)
@@ -421,23 +463,29 @@ wheeled_vehicles_simulate :: proc(
         if wheel.handbraked && handbraked_n>0 && vs.handbrake>0 {
             brake_f+=(vehicle.handbrake_force/f32(handbraked_n))*vs.handbrake
         }
-        _=phys.tire_joint_set_controls(physics,ws.tire_joint,drive_f,max(brake_f,0),ws.anti_roll_force)
+        _=phys.tire_joint_set_controls(physics,ws.tire_joint,drive_f,max(brake_f,0),
+                                       view.scratch.anti_roll[row])
     }
 
     // Pass 5: ground-normal roll stabilizer torque (roll about forward axis only; pitch remains free).
-    for row in 0..<core.count(wheeled) {
-        e:=core.entity_at(wheeled,row)
-        if !core.owned(view.remotes,e) {continue}
-        vehicle:=core.at(wheeled,row)
-        vs:=core.staged(wheeled_states,e)
-        if vs==nil {continue}
+    for &vs,i in cars.values {
+        e:=cars.entities[i]
+        vehicle,_:=core.get(wheeled,e)
         if vs.grounded_wheels>0 && linalg.length2(vs.roll_up)>1e-6 {
             vs.roll_up=linalg.normalize(vs.roll_up)
         } else {
             vs.roll_up=world_up
         }
+        if before,ok:=core.get(wheeled_states,e);!ok {
+            if !core.add(wheeled_states,e,vs.state) {
+                core.report(problems,e,"vehicles.memory",
+                    "out of memory for wheeled vehicle state; free memory")
+            }
+        } else if before!=vs.state {
+            core.edit(wheeled_states,e)^=vs.state
+        }
         if !(vehicle.roll_hertz>0) || !(vehicle.max_roll_torque>0) || vs.grounded_wheels==0 {continue}
-        body,ok:=phys.body_info(phys_ref,phys.body_of(phys_ref,e))
+        body,ok:=phys.body_info(phys_ref,vs.chassis_body)
         if !ok || body.type!=.Dynamic || !body.awake {continue}
         fwd:=mm.quat_forward(body.pose.rotation)
         up:=mm.quat_rotate(body.pose.rotation,{0,1,0})
@@ -448,9 +496,10 @@ wheeled_vehicles_simulate :: proc(
         roll_rate:=linalg.dot(body.angular,fwd)
         omega:=2*math.PI*vehicle.roll_hertz
         alpha:=omega*omega*roll_err-2*vehicle.roll_damping_ratio*omega*roll_rate
-        inertia_roll:=body.inertia[2][2]
-        torque:=clamp(inertia_roll*alpha,-vehicle.max_roll_torque,vehicle.max_roll_torque)
-        if abs(torque)>1e-4 {phys.apply_torque(requests,e,fwd*torque)}
+        torque:=vehicle_torque(body,fwd*alpha)
+        magnitude:=linalg.length(torque)
+        if magnitude>vehicle.max_roll_torque {torque*=vehicle.max_roll_torque/magnitude}
+        if magnitude>1e-4 {phys.apply_torque(requests,e,torque)}
     }
 }
 
@@ -520,33 +569,7 @@ wheel_tire_desc :: proc "contextless" (
 }
 
 @(private)
-vehicle_wheelbase :: proc(chassis:core.Entity,vehicle:Wheeled_Vehicle,wheels:^core.Table(Wheel,.Read),locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read)) -> f32 {
-    if vehicle.wheelbase>0 {return vehicle.wheelbase}
-    min_z,max_z:f32=max(f32),-max(f32)
-    found:=false
-    for row in 0..<core.count(wheels) {
-        we:=core.entity_at(wheels,row)
-        p,has_p:=core.get(parents,we)
-        if !has_p || p.entity!=chassis {continue}
-        local,_:=core.get(locals,we)
-        min_z=min(min_z,local.position.z)
-        max_z=max(max_z,local.position.z)
-        found=true
-    }
-    if !found || max_z-min_z<1e-3 {return 2.5}
-    return max_z-min_z
-}
-
-@(private)
-vehicle_wheel_counts :: proc(chassis:core.Entity,wheels:^core.Table(Wheel,.Read),parents:^core.Table(core.Parent,.Read)) -> (driven,braked,handbraked:int) {
-    for row in 0..<core.count(wheels) {
-        we:=core.entity_at(wheels,row)
-        p,has_p:=core.get(parents,we)
-        if !has_p || p.entity!=chassis {continue}
-        w:=core.at(wheels,row)
-        if w.driven {driven+=1}
-        if w.braked {braked+=1}
-        if w.handbraked {handbraked+=1}
-    }
-    return
+wheel_chassis :: proc(view:Wheeled_View,wheel:core.Entity) -> (core.Entity,^Chassis_Step) {
+    parent,_:=core.get(view.parents,wheel)
+    return parent.entity,core.entity_map_get(&view.scratch.cars,parent.entity)
 }

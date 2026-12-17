@@ -142,7 +142,11 @@ net_tick_tail :: proc(world:core.World_Ref,session:^Net_Session,outbox:^Net_Outb
     world_follow(session,world)
     made:=core.take(&spawns.queue)
     time:=core.world_storage_of(world,core.Time)
-    if !session.host_ready || time==nil {return}
+    if time==nil {return}
+    if !time.resimulating && (!session.host_ready || session.mode==.Server) {
+        local_messages(session,world,outbox)
+    }
+    if !session.host_ready {return}
     spawns_take(session,world,made,time.tick)
     if session.mode==.Client {spawns_settle(session,world,time)}
     if time.resimulating {return}
@@ -171,7 +175,17 @@ net_frame :: proc(world:core.World_Ref,session:^Net_Session,problems:^core.Probl
 @(private)
 outbox_follow :: proc(w:core.World_Ref) {
     time,outbox:=core.world_storage_of(w,core.Time),core.world_storage_of(w,Net_Outbox)
-    if time!=nil && outbox!=nil {outbox.replaying=time.resimulating}
+    if time==nil || outbox==nil {return}
+    outbox.replaying=time.resimulating
+    if !outbox.catalogued && !time.resimulating {
+        clear(&outbox.owner_types)
+        for m in w.info.messages {
+            if m.from==.Owner {
+                if _,err:=append(&outbox.owner_types,m.type);err!=nil {return}
+            }
+        }
+        outbox.catalogued=true
+    }
 }
 
 STATUS_TICKS :: 60

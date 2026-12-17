@@ -74,9 +74,17 @@ The same `world_step` serves the server, the predicting client and resimulation.
   touching it; what touches it is an obstacle.
 - It has no friction: traction comes from the ground constraint.
 - A ghosted move (a crossing of a link, suspended locomotion) makes its shape a ghost
-  (`Shape_Flag.Ghost`): no contact, CCD or overlap event and kinematic at rest, while rays and
-  overlaps still find it (a bullet hits a climber); the character probes ask `Query_Filter.solid`
+  (`Shape_Flag.Ghost`), kinematic with no contact, CCD or overlap event. Rays and
+  overlaps still find it (a bullet hits a climber). Character probes ask `Query_Filter.solid`
   and pass it by. Leaving that mode makes it solid again and lets it find its ground.
+- `locomotion.suspend_tick(requests,e)` holds the ghost in place for one fixed tick. Its owner
+  can move it with `core.place`. Renew each tick while carrying the character. On the first tick
+  without a request, drive and contact resume. Saves omit the request.
+- A ghost stays still unless its move has `Reach_Drive`. An unmasked `Layered_Move.no_collide`
+  sets both flags. The kinematic capsule follows `air.velocity` and `yaw`, so `core.Motion`
+  reports its velocity without a teleport. Locomotion keeps its drive across
+  ticks and rollback, drops temporary additive motion and applies `Preserve`, `Clamp` or `Zero`
+  before the next solid drive. End the move in free space.
 - A reach drive can accelerate faster along unobstructed directions. Its impulse into walls
   is limited by traction, and its impulse into dynamics by the character push limit.
 - The three angular axes are locked (it stays upright inside the solver), its rotation is

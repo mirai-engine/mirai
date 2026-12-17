@@ -1,6 +1,7 @@
 package destruct
 
 import "mirai:asset"
+import physics "plugins:physics/runtime"
 import "core:math/linalg"
 import "mirai:std/base"
 import "mirai:std/geom"
@@ -25,6 +26,7 @@ fracture_builder_destroy :: proc(b:^Fracture_Builder) {
 
 fracture_piece_add :: proc(b:^Fracture_Builder,mesh:geom.Mesh,pose:=mm.TRANSFORM_IDENTITY,anchor:=false) -> (piece:u32,error:asset.Error) {
     if !geom.mesh_is_valid(mesh) || !geom.mesh_is_closed(mesh.positions,mesh.indices) {return 0,.Invalid}
+    if !physics.breakable_piece_convex(mesh.positions,mesh.indices) {return 0,.Invalid}
     if !asset.finite(pose.position.x,pose.position.y,pose.position.z,pose.scale.x,pose.scale.y,pose.scale.z,pose.rotation.x,pose.rotation.y,pose.rotation.z,pose.rotation.w) ||
        pose.scale.x<=0 || pose.scale.y<=0 || pose.scale.z<=0 {return 0,.Invalid}
     if u64(len(b.vertices))+u64(len(mesh.indices))>u64(max(u32)) || u64(len(b.indices))+u64(len(mesh.indices))>u64(max(u32)) {return 0,.Invalid}

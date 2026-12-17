@@ -95,16 +95,44 @@ continuous_destroy :: proc(c:^Continuous,a:mem.Allocator) {
     c^={}
 }
 
-@(private) Toi_Visit :: struct {proxy:Proxy,sweep,other:Sweep,start:Vec3,best:^f32,keep,core:f32}
+@(private)
+Toi_Visit :: struct {
+    proxy:Proxy,
+    sweep,other:Sweep,
+    start,end:Transform,
+    best:^f32,
+    keep,core:f32,
+}
 
 @(private)
-toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface) -> bool {
+toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     visit:=(^Toi_Visit)(data)
     // One-sided, as the contacts of meshes: a bullet that starts behind a face goes through it.
-    if dot(cross(b-a,c-a),visit.start-a)<0 {return true}
+    face:=cross(b-a,c-a)
+    if dot(face,visit.start.p-a)<0 {return true}
     points:=[3]Vec3{a,b,c}
-    out:=continuous_toi(visit.proxy,{points[:],0,0},visit.sweep,visit.other,visit.best^,visit.keep,visit.core)
-    if out.state==.Hit && out.fraction<visit.best^ {visit.best^=out.fraction}
+    triangle:=Proxy{points[:],0,0}
+    out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
+                        visit.best^,visit.keep,visit.core)
+    if out.state!=.Hit || out.fraction>=visit.best^ {return true}
+    // While traveling along a face, a sweep can enter the clearance of the
+    // next triangle's inactive edge. Keep real crossings of the plane.
+    if flags!=0b111 {
+        normal:=normalize(face)
+        gap :: proc "contextless" (proxy:Proxy,xf:Transform,a,n:Vec3) -> f32 {
+            _,support:=proxy_support_point(proxy,q_inv_rotate(xf.q,-n))
+            return dot(xf_point(xf,support)-a,n)-proxy.radius
+        }
+        if gap(visit.proxy,visit.start,a,normal)<=GJK_LINEAR_SLOP &&
+           gap(visit.proxy,visit.end,a,normal)>=-GJK_LINEAR_SLOP {
+            at:=xf_inv_mul(sweep_transform(visit.other,out.fraction),
+                           sweep_transform(visit.sweep,out.fraction))
+            hit:=gjk_distance(triangle,visit.proxy,at)
+            if dot(hit.normal,normal)<0.99999 &&
+               !triangle_feature_active(a,b,c,hit.point_a,flags) {return true}
+        }
+    }
+    visit.best^=out.fraction
     return true
 }
 
@@ -248,7 +276,8 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                         radius:=body.max_extent
                         if other_sweep.q1!=other_sweep.q2 {radius+=2*other_body.max_extent}
                         local_box:=math.aabb_expand(math.aabb_merge({local_start.p,local_start.p},{local_end.p,local_end.p}),radius)
-                        visit:=Toi_Visit{proxy,sweep,other_sweep,local_start.p,&local,keep,core}
+                        visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
+                                         &local,keep,core}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {
@@ -612,7 +641,6 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     island_link(w,contact.body_a,contact.body_b)
     spare:=len(st.wide)-1
     for lane in 0..<WIDE {st.refs[spare*WIDE+lane]={contact=-1}}
-    st.stage_offset=spare
     st.use_bias=false
     for m in 0..<int(contact.manifold_count) {
         st.refs[spare*WIDE]={index,i32(m),0}
@@ -632,8 +660,8 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
         twist,rolling:=lane_get(&block.twist_impulse,0),lane_get3(&block.rolling_impulse,0)
         lane_set(&block.friction_impulse[0],0,0);lane_set(&block.friction_impulse[1],0,0)
         lane_set(&block.twist_impulse,0,0);lane_set3(&block.rolling_impulse,0,{})
-        contacts_solve_task(w,0,1,0)
-        contacts_restitution_task(w,0,1,0)
+        contact_block_solve(st,block,w.desc.contact_speed)
+        contact_block_restitution(st,block,w.desc.restitution_threshold)
         for &point,i in block.points[:block.count] {lane_set(&point.normal_impulse,0,lane_get(&point.normal_impulse,0)+applied[i])}
         for k in 0..<2 {lane_set(&block.friction_impulse[k],0,lane_get(&block.friction_impulse[k],0)+friction[k])}
         lane_set(&block.twist_impulse,0,lane_get(&block.twist_impulse,0)+twist)

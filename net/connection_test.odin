@@ -200,6 +200,15 @@ connections_are_denied_for_version_protocol_and_capacity :: proc(t:^testing.T) {
         testing.expect(t,false,"no answer");return
     }
     expect_denied(t,&w,old,.Denied_Version)
+    old.desc.version=server.desc.version
+    old.protocol_hash=base.hash_combine(0,15)
+    for c in old.channels[:USER_CHANNELS] {
+        key:=u64(c.kind)<<32|u64(c.max_message_bytes)
+        old.protocol_hash=base.hash_combine(base.hash_combine(old.protocol_hash,key),
+                                            u64(c.kind==.Reliable?c.queue_bytes:0))
+    }
+    testing.expect(t,old.protocol_hash!=server.protocol_hash && TRANSPORT_VERSION==16)
+    expect_denied(t,&w,old,.Denied_Protocol)
     expect_denied(t,&w,other,.Denied_Protocol)
     _,connected:=test_connect(&w,server,first)
     testing.expect(t,connected!=0)

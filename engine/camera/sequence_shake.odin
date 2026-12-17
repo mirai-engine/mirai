@@ -37,9 +37,15 @@ Shake_Request :: struct {
     sequence:Shake_Sequence,
 }
 
-@(storage,queue)
+@(storage,queue,life="transient")
 Camera_Shakes :: struct {
     queue:core.Queue(Shake_Request),
+    played:core.Tick_Dedupe(256),
+}
+
+@(step="fixed",stage="end")
+camera_shakes_filter :: proc(shakes:^Camera_Shakes,time:core.Time) {
+    core.tick_filter(&shakes.queue,&shakes.played,time)
 }
 
 // Asks camera to play sequence over its view. A camera that already plays CAMERA_SHAKES of them
@@ -77,6 +83,7 @@ shake_sequence_at :: proc "contextless" (s:^Shake_Sequence,time:f32) -> (turn:mm
 @(private)
 shakes_take :: proc(follows:^core.Table(Camera_Follow),states:^core.Table(Camera_Follow_State),shakes:^Camera_Shakes,problems:^core.Problems) {
     if shakes==nil {return}
+    shakes.played.accepted=0
     for asked in core.take(&shakes.queue) {
         if !core.staged_has(follows,asked.camera) {
             core.report(problems,asked.camera,"camera.shake","a camera shake was asked of an entity without a Camera_Follow; ask it of the camera that follows")

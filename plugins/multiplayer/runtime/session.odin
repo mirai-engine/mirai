@@ -77,7 +77,6 @@ Net_Type :: struct {
     type:wire.Type_Id,
     motion:int, // fragment of Motion_State; -1: no simulation moves it
     driver:int, // fragment of Driver_State; -1: it has no Move_Input
-    parent:int, // component index (0..<count) of core.Parent; -1: none
     first:int,  // fragment of the first component
     tables:[COMPONENTS]int, // by component: index in the tables of the world info
     count:int,
@@ -131,6 +130,7 @@ Net_Session :: struct {
     opened:bool,
     interactive:bool,
     launched:bool,    // it opened what the player was launched with: it tells the player how it stands
+    dedicated:bool,
     until_empty:bool, // launched: a server that ends when the last of the connections it had leaves
     invite_lan:bool,  // --invite lan leaves port mapping to the editor hosting the shared session
     status_path:string, // launched: a file it appends its state to
@@ -496,7 +496,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     s.fragments=fragments
     for &info,table in w.info.tables {
         s.fragments[table]=wire.FRAGMENT_NONE
-        if info.replicated==.None || info.place!=.World {continue}
+        if info.replicated==.None || info.place!=.World || info.type==core.Parent {continue}
         type,ok:=serial.schema_add_type_info(&s.schema,info.info)
         if !ok {return protocol_refuse(s,"%s does not fit the protocol: %s",info.name,s.schema.error)}
         condition:=info.replicated==.Owner?wire.Fragment_Condition.Owner:info.replicated==.Others?.Not_Owner:.All
@@ -508,10 +508,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     events,events_error:=make([]Net_Event,len(w.info.messages),allocator)
     if events_error!=nil {return false}
     s.events=events
-    received,received_error:=make([]Pending_Messages,len(w.info.messages),allocator)
-    if received_error!=nil {return false}
-    s.received=received
-    for &pending in s.received {pending.blocks.allocator=allocator}
+    if !messages_init(s,w) {return false}
     s.held.allocator,s.held_bytes.allocator=allocator,allocator
     s.own={-1,-1,-1,-1,-1}
     for message,index in w.info.messages {
@@ -558,7 +555,7 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
 net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
     t:=&s.types[type]
     if t.known {return t}
-    t^={known=true,fits=true,type=type,motion=-1,driver=-1,parent=-1,first=-1}
+    t^={known=true,fits=true,type=type,motion=-1,driver=-1,first=-1}
     for kind,fragment in wire.type_kinds(&s.protocol,type) {
         switch kind {
         case FRAGMENT_POSE:
@@ -569,7 +566,6 @@ net_type :: proc(s:^Net_Session,type:wire.Type_Id) -> ^Net_Type {
             if t.count==COMPONENTS {t.fits=false;continue}
             for owner,table in s.fragments {
                 if owner!=kind {continue}
-                if s.info!=nil && s.info.tables[table].type==typeid_of(core.Parent) {t.parent=t.count}
                 t.tables[t.count]=table
                 t.count+=1
                 break
@@ -926,7 +922,7 @@ launch_read :: proc(s:^Net_Session,app:^host.App) -> bool {
     if _,on:=host.launch_flag(launch,"--host-online");on {
         wanted.server,wanted.host_online=true,true
     }
-    if _,on:=host.launch_flag(launch,"--dedicated");on {wanted.server=true}
+    if _,on:=host.launch_flag(launch,"--dedicated");on {wanted.server,s.dedicated=true,true}
     if at,on:=host.launch_flag(launch,"--server");on {
         wanted.server=true
         if text,given:=host.launch_value(launch,at);given {

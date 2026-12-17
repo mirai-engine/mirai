@@ -8,6 +8,7 @@ import "mirai:host"
 import render "mirai:engine/render"
 import "mirai:std/base"
 import "mirai:std/geom"
+import "mirai:std/jobs"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
@@ -492,6 +493,62 @@ an_external_collider_alone_keeps_no_body :: proc(t:^testing.T) {
         for _ in 0..<30 {physics_test_step(f)}
         testing.expectf(t,physics_test_pose(f,e)==pose,"%s: the entity moves from %v to %v",c.name,pose.position,physics_test_pose(f,e).position)
     }
+}
+
+@(test)
+spawn_tick_platform_targets_survive_a_full_removal_budget_unless_placed_at_rest :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    f.settings.shapes=BODIES_PER_TICK+2
+    floors:[BODIES_PER_TICK]core.Entity
+    for &e,i in floors {e=physics_test_box(f,{f32(i)*3,-5,0},{1,0.1,1})}
+    physics_test_step(f)
+    for e in floors {core.disable(&f.colliders,e)}
+    moving:=physics_test_box(f,{},{0.5,0.5,0.5},RIGID_BODY_KINEMATIC)
+    reset:=physics_test_box(f,{3,0,0},{0.5,0.5,0.5},RIGID_BODY_KINEMATIC)
+    physics_test_settle(f)
+    move_kinematic(&f.requests,reset,{3,0.25,0})
+    move_kinematic(&f.requests,moving,{0,0.25,0})
+    physics_test_place(f,reset,{4,0,0},at_rest=true)
+    physics_test_step(f)
+    testing.expect_value(t,len(f.state.deferred),1)
+    testing.expect_value(t,physics_test_pose(f,moving).position,[3]f32{})
+    testing.expect_value(t,physics_test_pose(f,reset).position,[3]f32{4,0,0})
+    physics_test_step(f)
+    testing.expect_value(t,len(f.state.deferred),0)
+    testing.expect(t,abs(physics_test_pose(f,moving).position.y-0.25)<1e-5)
+    testing.expect_value(t,physics_test_pose(f,reset).position,[3]f32{4,0,0})
+    testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+a_platform_moves_from_its_spawn_place_when_its_mesh_job_finishes :: proc(t:^testing.T) {
+    g:=new(Geometry_Test)
+    defer free(g)
+    if !geometry_test_init(t,g) {return}
+    defer jobs.system_destroy(&g.app.jobs)
+    defer geometry_test_destroy(g)
+    if !testing.expect(t,jobs.system_init(&g.app.jobs,{threads=2})) {return}
+    mesh,ok:=geometry_test_mesh(g)
+    if !testing.expect(t,ok) {return}
+    e:=core.create(&g.entities)
+    core.add(&g.transforms,e,core.Transform{rotation=1,scale={1,1,1}})
+    core.add(&g.statics,e,render.Mesh_Renderer{mesh=mesh})
+    core.add(&g.colliders,e,collider_mesh())
+    core.add(&g.rigids,e,RIGID_BODY_KINEMATIC)
+    physics_test_settle(&g.f)
+    physics_test_place(&g.f,e,{4,0,0})
+    move_kinematic(&g.requests,e,{4,0.25,0})
+    physics_test_step(&g.f)
+    testing.expect_value(t,len(g.state.deferred),1)
+    testing.expect_value(t,physics_test_pose(&g.f,e).position,[3]f32{4,0,0})
+    for jobs.pending(&g.meshes.counter) {jobs.wait(&g.app.jobs,jobs.OWNER,&g.meshes.counter)}
+    physics_test_step(&g.f)
+    testing.expect_value(t,len(g.state.deferred),0)
+    testing.expect(t,abs(physics_test_pose(&g.f,e).position.y-0.25)<1e-5)
+    testing.expect_value(t,g.problems.count,0)
 }
 
 // Two moving interiors separate while static collision arrives over three ticks.

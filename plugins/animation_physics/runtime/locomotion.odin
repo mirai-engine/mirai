@@ -31,7 +31,7 @@ animation_locomotion :: proc(
     rigids:^core.Table(phys.Rigid_Body,.Read),walks:^core.Table(locomotion.Walk,.Read),
     playback:core.Ref(anim.Playback),physics:core.Ref(phys.Physics_State),
     requests:^anim.Animation_Requests,sets:core.Ref(anim.Character_Assets),
-    motion:core.Ref(anim.Motion_Runtime),app:^host.App,
+    app:^host.App,
 ) {
     if app==nil || app.assets==nil {return}
     for row in 0..<core.count(states) {
@@ -45,9 +45,8 @@ animation_locomotion :: proc(
         // The first mantle sample can precede settle and the first matching search.
         if climb,has:=core.peek(mantles,entity);has && positioned &&
             character.mode==locomotion.MODE_MANTLING && anim.motion_has_window(set,MANTLE_WINDOW) {
-            anim.motion_target(requests,entity,MANTLE_WINDOW,mantle_target(climb,placed.rotation))
-        } else if anim.motion_target_enabled(motion,entity,MANTLE_WINDOW) {
-            anim.motion_target(requests,entity,MANTLE_WINDOW,anim.SPATIAL_TARGET_DEFAULT,false)
+            anim.motion_target(requests,entity,MANTLE_WINDOW,mantle_target(climb,placed.rotation),
+                one_tick=true)
         }
         if set==nil || len(set.set.match.clips)==0 && len(set.set.chooser)==0 {continue}
         going,_:=core.get(motions,entity)

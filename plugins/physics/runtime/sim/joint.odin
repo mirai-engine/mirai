@@ -574,12 +574,10 @@ joint_solve :: proc "contextless" (st:^Step,js:^Joint_Solver,warm,use_bias:bool)
     if js.mb>0 {st.bodies[js.b].v,st.bodies[js.b].w=v.vb,v.wb}
 }
 
-// One pass over the joints of a color solved one at a time, from step.stage_offset.
 @(private)
-joints_scalar_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    st:=&(^World)(data).step
+joints_scalar :: proc(st:^Step,order:[]i32) #no_bounds_check {
     warm:=st.pass==.Warm_Start
-    for i in st.joint_order[st.stage_offset+first:st.stage_offset+last] {joint_solve(st,&st.joint_data[i],warm,!warm && st.use_bias)}
+    for i in order {joint_solve(st,&st.joint_data[i],warm,!warm && st.use_bias)}
 }
 
 // Force in newtons and torque in newton meters that the joint applied in the last step.

@@ -319,9 +319,64 @@ row_of :: #force_inline proc "contextless" (t:^Table($T,$A),e:Entity) -> int {
     return row
 }
 
+// A step borrows both tables by value. The view has no row-index operations.
+Owned :: struct($T:typeid,$A:=Access.Write) {
+    table:^Table(T,A),
+    remotes:^Table(Remote,.Read),
+}
+
+@(private)
+owned_get :: proc "contextless" (v:Owned($T,$A),e:Entity) -> (value:T,ok:bool) {
+    if v.table==nil || v.remotes==nil || !owned(v.remotes,e) {return}
+    return get(v.table,e)
+}
+
+@(private)
+owned_edit :: proc(v:Owned($T),e:Entity) -> ^T {
+    if v.table==nil || v.remotes==nil || !owned(v.remotes,e) {return nil}
+    return free(v.table,e)
+}
+
+Owned_Rows :: struct($T:typeid,$A:Access) {source:Owned(T,A),next:int}
+
+@(private)
+owned_rows :: proc "contextless" (v:Owned($T,$A)) -> Owned_Rows(T,A) {return {v,0}}
+
+@(private)
+owned_next :: #force_inline proc "contextless" (it:^Owned_Rows($T,$A),$write:bool) -> (Entity,int) {
+    if it==nil || it.source.table==nil || it.source.remotes==nil {return NONE,-1}
+    v:=it.source
+    for uint(it.next)<uint(count(v.table)) {
+        row:=it.next
+        it.next+=1
+        e:=entity_at(v.table,row)
+        if !owned(v.remotes,e) {continue}
+        when write {if owner(v.table,e)!=0 {continue}}
+        return e,row
+    }
+    return NONE,-1
+}
+
+@(private)
+owned_each :: proc "contextless" (it:^Owned_Rows($T,$A)) -> (e:Entity,value:Ref(T),ok:bool) {
+    entity,row:=owned_next(it,false)
+    if row<0 {return}
+    return entity,view_at(it.source.table,row),true
+}
+
+@(private)
+owned_each_edit :: proc(it:^Owned_Rows($T,.Write)) -> (e:Entity,value:^T,ok:bool) {
+    entity,row:=owned_next(it,true)
+    if row<0 {return}
+    return entity,edit_at(it.source.table,row),true
+}
+
 // The value of the component of an entity; false without one on. Looking is
 // not writing: whoever writes asks for the row with edit.
-get :: #force_inline proc "contextless" (t:^Table($T,$A),e:Entity) -> (value:T,ok:bool) {
+get :: proc{table_get,owned_get}
+
+@(private)
+table_get :: #force_inline proc "contextless" (t:^Table($T,$A),e:Entity) -> (value:T,ok:bool) {
     if row:=row_of(t,e);row>=0 {return t.values[row],true}
     return
 }
@@ -342,7 +397,10 @@ view_at :: #force_inline proc "contextless" (t:^Table($T,$A),row:int) -> Ref(T) 
 // The row of an entity to write; nil without one on. It is written, stamped
 // for its readers, only if its bytes differ when the table settles after the
 // function: what may leave the row as it was asks for it all the same.
-edit :: #force_inline proc(t:^Table($T),e:Entity) -> ^T {
+edit :: proc{table_edit,owned_edit}
+
+@(private)
+table_edit :: #force_inline proc(t:^Table($T),e:Entity) -> ^T {
     row:=row_of(t,e)
     return row<0?nil:edit_at(t,row)
 }
@@ -427,7 +485,10 @@ entity_at :: #force_inline proc "contextless" (t:^Table($T,$A),row:int) -> Entit
 // A local cursor over enabled rows. As with join, row is the current index.
 Rows :: struct($T:typeid,$A:Access) {table:^Table(T,A),row:int}
 
-rows :: #force_inline proc "contextless" (t:^Table($T,$A)) -> Rows(T,A) {return {t,-1}}
+rows :: proc{table_rows,owned_rows}
+
+@(private)
+table_rows :: #force_inline proc "contextless" (t:^Table($T,$A)) -> Rows(T,A) {return {t,-1}}
 
 @(private)
 rows_next :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> bool {
@@ -437,12 +498,18 @@ rows_next :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> bool {
 }
 
 // Both borrows last until settle. Only each_edit asks for a write, as edit_at does.
-each :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> (e:Entity,value:Ref(T),ok:bool) {
+each :: proc{table_each,owned_each}
+
+@(private)
+table_each :: #force_inline proc "contextless" (it:^Rows($T,$A)) -> (e:Entity,value:Ref(T),ok:bool) {
     if !rows_next(it) {return}
     return entity_at(it.table,it.row),view_at(it.table,it.row),true
 }
 
-each_edit :: #force_inline proc(it:^Rows($T,.Write)) -> (e:Entity,value:^T,ok:bool) {
+each_edit :: proc{table_each_edit,owned_each_edit}
+
+@(private)
+table_each_edit :: #force_inline proc(it:^Rows($T,.Write)) -> (e:Entity,value:^T,ok:bool) {
     if !rows_next(it) {return}
     return entity_at(it.table,it.row),edit_at(it.table,it.row),true
 }

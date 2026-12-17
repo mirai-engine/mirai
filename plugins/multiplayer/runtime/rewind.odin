@@ -69,11 +69,11 @@ rewind_make :: proc(history:^Rewind_History,slots,entities:int,allocator:runtime
     return true
 }
 
-// At the end of a tick, with what the server publishes: the Transform of
-// every entity with Rewind, under the number of the tick.
-@(step="fixed",loops="game",stage="end",before="transforms_propagate net_tick_tail")
-rewind_record :: proc(session:core.Ref(Net_Session),time:core.Time,jumps:core.Ref(core.Jumps),marked:^core.Table(Rewind,.Read),transforms:^core.Table(core.Transform,.Read),history:^Rewind_History,allocator:runtime.Allocator,problems:^core.Problems) {
+// Propagation consumes Jumps. Mark affected subtrees before it runs.
+@(step="fixed",loops="game",stage="end",before="transforms_propagate rewind_record")
+rewind_mark :: proc(session:core.Ref(Net_Session),time:core.Time,jumps:core.Ref(core.Jumps),marked:^core.Table(Rewind,.Read),hierarchy:core.Ref(core.Hierarchy),history:^Rewind_History,allocator:runtime.Allocator,problems:^core.Problems) {
     if session.ptr==nil || !session.host_ready || session.mode!=.Server || time.resimulating {return}
+    if core.count(marked)==0 && history.frames==nil {return}
     if slots:=session_history(session)+1;len(history.frames)!=slots && !rewind_make(history,slots,session.desc.rewind_entities,allocator) {
         core.report(problems,core.NONE,"multiplayer.rewind","the poses of %d ticks for lag compensation were not made (out of memory); free memory, or lower Net_Settings.replication.history_seconds or rewind_entities",slots-1)
         return
@@ -82,19 +82,36 @@ rewind_record :: proc(session:core.Ref(Net_Session),time:core.Time,jumps:core.Re
     frame.tick,frame.count=time.tick,0
     for row in 0..<core.count(marked) {
         e:=core.entity_at(marked,row)
-        placed,has:=core.get(transforms,e)
-        if !has {continue}
         if frame.count==len(frame.poses) {
             core.report(problems,e,"multiplayer.rewind","its pose is not remembered for lag compensation: more than %d entities have Rewind; give it to fewer, or raise Net_Settings.rewind_entities",len(frame.poses))
             continue
         }
         jumped:=false
         for jump in jumps.queue.items {
-            if jump.entity==e {jumped=true;break}
+            for at:=e;at!=core.NONE;at=core.parent_of(hierarchy,at) {
+                if jump.entity==at {jumped=true;break}
+                if hierarchy.ptr==nil {break}
+            }
+            if jumped {break}
         }
-        frame.poses[frame.count]={e,placed.position,placed.rotation,jumped}
+        frame.poses[frame.count]={entity=e,jumped=jumped}
         frame.count+=1
     }
+}
+
+@(step="fixed",loops="game",stage="end",after="transforms_propagate",before="net_tick_tail")
+rewind_record :: proc(time:core.Time,worlds:^core.Table(core.World_Transform,.Read),
+    history:^Rewind_History) {
+    if time.resimulating || len(history.frames)==0 {return}
+    frame:=&history.frames[time.tick%u64(len(history.frames))]
+    if frame.tick!=time.tick {return}
+    kept:=0
+    for pose in frame.poses[:frame.count] {
+        world:=core.get(worlds,pose.entity) or_continue
+        frame.poses[kept]={pose.entity,world.position,world.rotation,pose.jumped}
+        kept+=1
+    }
+    frame.count=kept
 }
 
 // Server: the tick, with fraction, that the client of a connection showed the

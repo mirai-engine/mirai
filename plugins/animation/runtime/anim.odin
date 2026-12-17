@@ -185,7 +185,7 @@ Layer_Playing :: struct {
     carried:Root_Delta,             // the root motion its current clip moved in this tick before a jump to from
     root_motion:Root_Motion_Policy, // of the action it plays
     body:Action_Body_Move,          // as root_motion
-    body_vertical:bool,
+    body_vertical,no_collide:bool,
 }
 Stack_Parameter :: struct {name:u64,value:f32,used:bool} // used by a layer, axis or chooser this tick
 // What the slots of the stack changed in a tick: an action started, ended or was interrupted, or a
@@ -1199,10 +1199,13 @@ stack_root :: proc(state:^Playing,content:^host.Content_Animation,animation:Anim
         state.motion.rotation=mm.quat_slerp(state.motion.rotation,delta.rotation,weight)
         state.root_enabled=true
         // The body takes the part of that blend the actions that move it give.
-        state.body_motion.translation*=1-weight;moving*=1-weight
+        state.body_motion.translation*=1-weight;moving*=1-weight;strongest*=1-weight
         if layer.body!=.None {
             state.body_motion.translation+=delta.translation*weight;moving+=weight
-            if weight>=strongest {state.body_motion.move,state.body_motion.vertical,strongest=layer.body,layer.body_vertical,weight}
+            if weight>=strongest {
+                state.body_motion.move,state.body_motion.vertical=layer.body,layer.body_vertical
+                state.body_motion.no_collide,strongest=layer.no_collide,weight
+            }
         }
         if weight>=.5 && weight>share {leading,share=i,weight}
     }

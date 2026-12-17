@@ -16,6 +16,8 @@ import "mirai:core"
 Ping :: struct {value:u32}
 @(net_message)
 Tick :: struct {value:u32}
+@(net_message,from="owner")
+Move :: struct {value:u32}
 @(component,replicated="owner")
 Secret :: struct {value:f32}
 @(component,replicated="object")
@@ -29,6 +31,7 @@ heard :: proc(ticks:core.Inbox(Tick)) {}
     if !testing.expect_value(t,len(output.errors),0) {return}
     for text in ([]string{output.game_world,output.editor_world}) {
         testing.expectf(t,strings.contains(text,`{"Ping","game",`) && strings.contains(text,`.Client,true}`),"%s",text)
+        testing.expect(t,strings.contains(text,`{"Move","game",`) && strings.contains(text,`.Owner,false}`))
         testing.expect(t,strings.contains(text,`{"Tick","game",`) && strings.contains(text,`.Server,false}`))
         testing.expect(t,strings.contains(text,`.World,false,.Owner,true,nil,"",nil,false,false,`))
         testing.expect(t,strings.contains(text,`.World,false,.Object,true,`))
@@ -42,6 +45,10 @@ Score :: struct {value:u32}
 Both :: struct {value:u32}
 @(net_message,from="anyone")
 Shout :: struct {value:u32}
+@(net_message,from="")
+Blank :: struct {value:u32}
+@(net_message,from="client",from="server")
+Ambiguous :: struct {value:u32}
 @(component,replicated="all")
 Loud :: struct {value:u32}
 `
@@ -50,6 +57,8 @@ Loud :: struct {value:u32}
         "Score is a storage and says replicated",
         "Both is a @(net_message) and a component or storage",
         `Shout has from="anyone"`,
+        `Blank has from=""`,
+        "Ambiguous repeats from",
         `Loud has replicated="all"`,
     }
     for text in expected {testing.expectf(t,errors_have(errors,text),"no error says %q: %v",text,errors)}

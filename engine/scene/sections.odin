@@ -353,7 +353,7 @@ scene_holds :: proc(
 @(step="late",loops="game")
 scene_opening :: proc(
     frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
-    marks:^core.Table(Section_Held,.Read),remotes:^core.Table(core.Remote,.Read),
+    marks:core.Owned(Section_Held,.Read),
     opening:core.Ref(Opening_Sources),settings:Section_Settings,
     references:^core.Table(Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),
 ) {
@@ -363,10 +363,11 @@ scene_opening :: proc(
             if !ready_at(references,worlds,position) {frame.preparing=true;return}
         }
     }
-    if core.count(marks)==0 {return}
+    if core.count(marks.table)==0 {return}
     for row in 0..<core.count(seats) {
         seat:=core.at(seats,row)
-        if input.seat_local(seat) && core.has(marks,seat.body) && core.owned(remotes,seat.body) {
+        if !input.seat_local(seat) {continue}
+        if _,held:=core.get(marks,seat.body);held {
             frame.preparing=true
             return
         }

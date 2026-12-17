@@ -19,3 +19,10 @@ finishes wins. On a tie, `.Zero` wins, then the lowest `.Clamp` speed. `.Preserv
 The finish applies to the velocity left after removing the last tick's additive contribution.
 If an override drives the next tick, it takes over without any finish from the previous move.
 Saving during a move keeps its place in that order and its remaining ticks.
+
+Set `no_collide=true` to move through obstacles. Only unmasked layers can ghost the capsule.
+Finish in clear space. The next solid drive uses the same finish policy as an ordinary dash.
+
+To carry a character yourself, call `locomotion.suspend_tick(requests,e)` each fixed tick and
+use `core.place` to position it. Drive and collision resume when you stop asking. During the
+hold, own-time moves pause and world ticks still count.

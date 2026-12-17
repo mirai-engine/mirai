@@ -70,7 +70,7 @@ MAX_CONNECTIONS :: 1024
 @(private) CHECKSUM_BYTES :: 4
 @(private) ACCEPT_BYTES :: 10   // object capacity, ticks of history and the slot of the connection: the payload of a Response
 @(private) RESPONSE_BYTES :: 1+8+KEY_BYTES+ACCEPT_BYTES+TAG_BYTES+CHECKSUM_BYTES
-TRANSPORT_VERSION :: 15 // of the layout of the handshake and of the datagrams after it: raised when it changes
+TRANSPORT_VERSION :: 16 // of the layout of the handshake and of the datagrams after it: raised when it changes
 
 Connection_Stats :: struct {
     rtt,rtt_variance,jitter:f32, // seconds
@@ -131,7 +131,7 @@ Attempt :: struct {
     initiate:[PACKET_BYTES]u8,
     initiate_size:int,     // 0: not written yet
 }
-@(private) Record_Kind :: enum u8 {Chunk,Create,Update,Destroy,Input}
+@(private) Record_Kind :: enum u8 {Chunk,Bundle,Create,Update,Destroy,Input}
 @(private) Record :: struct {kind:Record_Kind,flags:u8,aux:u16,object:u32,mask:u64}
 @(private) Sent :: struct {time:f64,known:u64,first:u32,count,bytes:u16} // known: what its acknowledgement settles
 // Bit i: the datagram i+1 before the newest received or acknowledged arrived.
@@ -304,7 +304,7 @@ peer_allocate :: proc(h:^Host,p:^Peer) {
     p.index=u32(mem.ptr_sub(p,&h.back.peers[0]))
     p.records=host_make(h,Record,h.records)
     for desc,i in h.channels {
-        if i<h.channel_count || (i>=USER_CHANNELS && h.desc.protocol!=nil) {channel_allocate(h,&p.channels[i],desc)}
+        if i<h.channel_count || (i>=USER_CHANNELS && h.desc.protocol!=nil) {channel_allocate(h,&p.channels[i],desc,i)}
     }
     if h.desc.protocol!=nil {repl_peer_allocate(h,p)}
 }
@@ -810,7 +810,7 @@ initiate_seal :: proc(h:^Host,p:^Peer) -> bool {
     out[0]=u8(a.identity?Packet_Type.Initiate_Identity:Packet_Type.Initiate)
     endian.unchecked_put_u64le(out[1:],p.salt)
     endian.unchecked_put_u32le(out[9:],h.desc.version)
-    endian.unchecked_put_u64le(out[13:],host_protocol_hash(h))
+    endian.unchecked_put_u64le(out[13:],h.protocol_hash)
     endian.unchecked_put_u64le(out[21:],a.stamp)
     endian.unchecked_put_u64le(out[29:],a.cookie)
     at:=INITIATE_HEADER+KEY_BYTES
@@ -1146,7 +1146,7 @@ initiate_receive :: proc(h:^Host,bytes:[]u8,from:Address) {
         if size>CLAIM_BYTES || 2+size>len(payload) {b.stats.packets_invalid+=1;return}
         claim,payload=payload[2:][:size],payload[2+size:]
     }
-    if hash!=host_protocol_hash(h) {handshake_deny(h,from,salt,.Denied_Protocol);return}
+    if hash!=h.protocol_hash {handshake_deny(h,from,salt,.Denied_Protocol);return}
     // A confirmed connection from the address gives way only to one that is confirmed in turn.
     replaced:=p
     if identity && p!=nil && p.state==.Connected {replaced=nil}

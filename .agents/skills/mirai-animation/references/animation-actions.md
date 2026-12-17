@@ -89,10 +89,15 @@ slot plays; `layers_advance`, `pose_layers` and curves read only that):
   (`In_Place` blends reference root so partial weight keeps underlying motion).
 - **Action `body_move`:** `animation_body_motion` extracts the combined share of `body_move`
   layers (mirrored and warped) and `animation_physics` submits it as a 1-tick layered move on the
-  `Character` (own time; horizontal unless `body_vertical`).
+  `Character`. Velocity uses own time and drops the vertical unless `body_vertical` is set.
+  Set `no_collide=true` with `body_move` to move the ghosted capsule through obstacles. The
+  largest contributing action determines the mix, vertical and collision policy. Each sample
+  expires after one world tick, even in slow motion. A continuous final interval still warps.
+  A pause, held endpoint, seek or cancellation fade supplies no further body movement.
 - **Whole-clip `Root_Motion_Body`:** `animation_physics.Root_Motion_Body` converts full
-  `animation_root_delta` into a layered move + yaw `turn` (above `ROOT_TURN_MIN`); `body_move`
-  actions take precedence while active.
+  `animation_root_delta` into a layered move + yaw `turn` (above `ROOT_TURN_MIN`). The bridge picks
+  one source per tick, first an action with `body_move`, then the vertical override of a mantle,
+  then the whole clip with `Root_Motion_Body`.
 - `action_clock` supplies the `Motion_Clock` of any action carrying >= 50% of root weight to
   warping; discontinuous section jumps or fading cancellations suspend warping for that step.
 
@@ -113,10 +118,11 @@ Root-motion warp windows (`Motion_Profile`) and pose adaptation (`Pose_Warp_Prof
   never invert pelvis. Fades out below `MOTION_WARP_FADE_SPEED` and springs turn/stride changes so
   starts/stops stay smooth.
 - **Requests & order:** `animation_physics` supplies the `mantle` window target automatically from
-  `Mantle_State.to` while in `MODE_MANTLING` (clearing on exit). `motion_target` and
-  `motion_locomotion` (`Animation_Requests`) persist until replaced/disabled; bone/socket targets
-  read the previous tick's pose (missing targets stop warping without sticking).
-  `motion_apply_root` skews delta before `physics_step` proportionally to remaining movement on
+  `Mantle_State.to` for one sample at a time while climbing. Any action can use a named
+  `motion_target` in any mode. Pass `one_tick=true` to renew it per sample. Otherwise it and
+  `motion_locomotion` persist until replaced or disabled. Bone and socket targets read the
+  previous tick's pose. A missing target stops warping.
+  `motion_apply_root` skews the delta for the next drive in proportion to remaining movement on
   warped axes (falling back to time when stationary) across multiple windows in time order,
   weighted by leading `Motion_Clock` contribution.
 - **Limits:** windows advance forward only (seek, pause, zero dt leave delta unwarped; reverse or

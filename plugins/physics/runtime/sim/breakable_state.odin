@@ -1,6 +1,5 @@
 package mirai_physics
 
-import "core:mem"
 import "mirai:std/geom"
 import math "mirai:std/math"
 
@@ -19,10 +18,47 @@ Breakable_Pose :: struct {
     remaining:u32,       // steps until its pieces expire; max: never, or as they are
 }
 
-@(private) Break_State_Header :: struct {pieces,connections,original,revision:u32}
-@(private) Break_State_Piece :: struct {remaining:u64,parent:i32,group:u32,flags:Piece_Flags,front:u32,normal:Vec3,offset:f32}
-@(private) Break_State_Bond :: struct {a,b:i32,flags:Bond_Flags,area,strain:f32,center:Vec3,strength:f32}
-#assert(size_of(Break_State_Header)==16 && size_of(Break_State_Piece)==40 && size_of(Break_State_Bond)==36)
+// Packed records can start at any byte in a journal. A cut creates two consecutive
+// pieces, front first. Its plane and parent are shared. Bond centers are inherited
+// unchanged from the two original pieces, even through repeated cuts.
+@(private) BREAK_STATE_FORMAT :: u32(0x024b5242) // BRK, version 2
+@(private) BOND_BROKEN :: u32(1<<31) // piece ordinals fit in a nonnegative i32
+@(private) Break_State_Header :: struct #packed {format,pieces,connections,original,revision:u32}
+@(private) Break_State_Piece :: struct #packed {remaining:u64,group:u32,flags:Piece_Flags}
+@(private) Break_State_Cut :: struct #packed {parent:i32,normal:Vec3,offset:f32}
+@(private) Break_State_Bond :: struct #packed {a,b:u32,area,strain,strength:f32}
+#assert(size_of(Break_State_Header)==20 && size_of(Break_State_Piece)==16)
+#assert(size_of(Break_State_Cut)==20 && size_of(Break_State_Bond)==20)
+
+@(private)
+state_bytes :: proc(header:Break_State_Header) -> int {
+    return size_of(Break_State_Header)+int(header.pieces)*size_of(Break_State_Piece)+
+        (int(header.pieces)-int(header.original))/2*size_of(Break_State_Cut)+
+        int(header.connections)*size_of(Break_State_Bond)
+}
+
+@(private)
+state_records :: proc(data:[]u8,h:Break_State_Header) -> (
+    pieces:[]Break_State_Piece,cuts:[]Break_State_Cut,bonds:[]Break_State_Bond,
+) {
+    at:=size_of(Break_State_Header)
+    pieces=([^]Break_State_Piece)(raw_data(data[at:]))[:h.pieces]
+    at+=len(pieces)*size_of(Break_State_Piece)
+    cuts=([^]Break_State_Cut)(raw_data(data[at:]))[:(h.pieces-h.original)/2]
+    at+=len(cuts)*size_of(Break_State_Cut)
+    bonds=([^]Break_State_Bond)(raw_data(data[at:]))[:h.connections]
+    return
+}
+
+@(private)
+state_header :: proc(w:^World,d:^Breakable) -> (header:Break_State_Header) {
+    header={BREAK_STATE_FORMAT,u32(d.piece_count),u32(d.bond_count),0,d.revision}
+    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
+        if w.piece_origins[slot].parent>=0 {break}
+        header.original+=1
+    }
+    return
+}
 
 // Counts every group that left, every cut and every piece removed: whoever mirrors the pieces of the
 // breakable looks at them again when it changes. Zero while it is as created.
@@ -100,7 +136,7 @@ breakable_check :: proc(w:^World,h:Breakable_Handle) -> u32 {
 breakable_state_size :: proc(w:^World,h:Breakable_Handle) -> int {
     d,_:=breakable_read(w,h)
     if d==nil {return 0}
-    return size_of(Break_State_Header)+int(d.piece_count)*size_of(Break_State_Piece)+int(d.bond_count)*size_of(Break_State_Bond)
+    return state_bytes(state_header(w,d))
 }
 
 // Changes when what breakable_state_write writes changes, the passing of time aside: what a recording of
@@ -116,29 +152,34 @@ breakable_state_version :: proc(w:^World,h:Breakable_Handle) -> u32 {
 // too small.
 breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false) -> int {
     d,_:=breakable_read(w,h)
-    size:=breakable_state_size(w,h)
-    if d==nil || len(out)<size {return 0}
+    if d==nil {return 0}
+    header:=state_header(w,d)
+    size:=state_bytes(header)
+    if len(out)<size {return 0}
+    (^Break_State_Header)(raw_data(out))^=header
+    pieces,cuts,bonds:=state_records(out,header)
     ordinals:=piece_ordinals(w,d)
-    header:=Break_State_Header{pieces=u32(d.piece_count),connections=u32(d.bond_count),revision=d.revision}
-    at:=size_of(Break_State_Header)
     for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
         piece:=&w.pieces[slot]
         origin:=w.piece_origins[slot]
+        at:=ordinals[slot]
         remaining:=piece.expire==max(u64)?max(u64):piece.expire>w.tick?piece.expire-w.tick:0
-        record:=Break_State_Piece{remaining=remaining,parent=-1,group=piece.group,flags=piece.flags,front=u32(origin.front),normal=origin.plane,offset=origin.offset}
-        if origin.parent>=0 {record.parent=ordinals[origin.parent]} else {header.original+=1}
-        if !shape_valid(w,piece.shape) || .Debris in piece.flags && !debris {record.flags+={.Gone}}
-        mem.copy(&out[at],&record,size_of(Break_State_Piece))
-        at+=size_of(Break_State_Piece)
+        flags:=piece.flags
+        if !shape_valid(w,piece.shape) || .Debris in flags && !debris {flags+={.Gone}}
+        pieces[at]={remaining,piece.group,flags}
+        if origin.parent>=0 && origin.front {
+            cuts[(at-i32(header.original))/2]={ordinals[origin.parent],origin.plane,origin.offset}
+        }
     }
+    at:=0
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        record:=Break_State_Bond{a=ordinals[c.a],b=ordinals[c.b],flags=c.flags,area=c.area,strain=c.strain,center=c.center,strength=c.strength}
-        mem.copy(&out[at],&record,size_of(Break_State_Bond))
-        at+=size_of(Break_State_Bond)
+        a:=u32(ordinals[c.a])
+        if .Broken in c.flags {a|=BOND_BROKEN}
+        bonds[at]={a,u32(ordinals[c.b]),c.area,c.strain,c.strength}
+        at+=1
     }
-    mem.copy(&out[0],&header,size_of(Break_State_Header))
-    return at
+    return size
 }
 
 // Makes a breakable made from the same description as another one what breakable_state_write described
@@ -147,62 +188,71 @@ breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false
 // group it lacks starts in the frame of the breakable, at rest: whoever wrote the state says where its
 // bodies are (breakable_poses_apply). Only repeating a cut allocates, and not even that when the hull
 // slots it builds over hold hulls of the same size, as going back and forth through a cut finds them, and
-// the scratch of the cuts is as large as it needs. False when the state is not of such
-// a breakable or a capacity runs out; the breakable may then be half changed and is only good for
-// breakable_destroy.
-breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
-    d,index:=breakable_get(w,h)
+// the scratch of the cuts is as large as it needs. Pool capacity failures leave the
+// destination unchanged. A geometry failure while rebuilding a cut requires destruction.
+breakable_state_apply :: proc(
+    w:^World,h:Breakable_Handle,state:[]u8,capacity:^Break_Capacities=nil,
+) -> bool {
+    if capacity!=nil {capacity^={}}
+    d,index:=breakable_read(w,h)
     if d==nil || len(state)<size_of(Break_State_Header) {return false}
-    header:Break_State_Header
-    mem.copy(&header,raw_data(state),size_of(Break_State_Header))
+    header:=(^Break_State_Header)(raw_data(state))^
     pieces,original,connections:=int(header.pieces),int(header.original),int(header.connections)
+    if header.format!=BREAK_STATE_FORMAT || original!=int(state_header(w,d).original) ||
+       pieces<original || (pieces-original)%2!=0 || len(state)!=state_bytes(header) {return false}
     s:=&w.breaking
-    slots:=s.source // the slot of the piece at each place of the list
-    count,made:=0,0
-    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
-        slots[count]=slot
-        made+=int(w.piece_origins[slot].parent<0)
-        count+=1
+    refused:Break_Capacities
+    defer if refused!={} {
+        w.stats.breakable_capacity_exhausted+=1
+        s.refused[index]+=refused
+        if capacity!=nil {capacity^=refused}
     }
-    if original!=made || pieces<original || (pieces-original)%2!=0 || pieces>len(w.pieces) {return false}
-    if len(state)<size_of(Break_State_Header)+pieces*size_of(Break_State_Piece)+connections*size_of(Break_State_Bond) {return false}
-    piece_record :: proc(state:[]u8,at:int) -> (record:Break_State_Piece) {
-        mem.copy(&record,&state[size_of(Break_State_Header)+at*size_of(Break_State_Piece)],size_of(Break_State_Piece))
-        return
+    count:=int(d.piece_count)
+    if int(w.piece_count)-count+pieces>len(w.pieces) {refused+={.Pieces}}
+    if int(w.bond_count-d.bond_count)+connections>len(w.bonds) {refused+={.Bonds}}
+    if refused!={} {return false}
+    records,cuts,bonds:=state_records(state,header)
+    for bond in bonds {
+        if bond.a&~BOND_BROKEN>=header.pieces || bond.b>=header.pieces ||
+           !finite(bond.area,bond.strain,bond.strength) ||
+           bond.area<0 || bond.strain<0 || bond.strength<0 {return false}
     }
-    bond_record :: proc(state:[]u8,pieces,at:int) -> (record:Break_State_Bond) {
-        mem.copy(&record,&state[size_of(Break_State_Header)+pieces*size_of(Break_State_Piece)+at*size_of(Break_State_Bond)],size_of(Break_State_Bond))
-        return
-    }
-    for at in 0..<connections {
-        record:=bond_record(state,pieces,at)
-        if record.flags-{.Broken}!={} || record.a<0 || int(record.a)>=pieces || record.b<0 || int(record.b)>=pieces ||
-           !finite(record.area,record.strain,record.strength,record.center.x,record.center.y,record.center.z) ||
-           record.area<0 || record.strain<0 || record.strength<0 {return false}
-    }
-    for at in 0..<pieces {
-        record:=piece_record(state,at)
+    slots,roots:=s.source,s.group
+    live,attached:=0,0
+    for record in records {
         if record.flags-{.Anchor,.Debris,.Gone}!={} {return false}
-        if at<original || (at-original)%2!=0 {continue}
-        back:=piece_record(state,at+1)
-        if record.parent<0 || int(record.parent)>=at || back.parent!=record.parent || record.front==0 || back.front!=0 ||
-           !finite(record.offset,record.normal.x,record.normal.y,record.normal.z) {return false}
+        live+=int(.Gone not_in record.flags)
     }
-    // The cuts it shares with the state, from the first, stay.
-    same_cut :: proc(w:^World,slots:[]i32,slot:i32,record:Break_State_Piece) -> bool {
-        origin:=w.piece_origins[slot]
-        return origin.parent==slots[record.parent] && origin.front==(record.front!=0) && origin.plane==record.normal && origin.offset==record.offset
+    at:=0
+    for slot:=d.piece_list;slot>=0;slot=w.pieces[slot].next {
+        slots[at]=slot
+        roots[at]=slot
+        attached+=int(shape_valid(w,w.pieces[slot].shape))
+        at+=1
     }
     keep:=original
-    for at:=original;at<min(pieces,count);at+=2 {
-        if !same_cut(w,slots,slots[at],piece_record(state,at)) || !same_cut(w,slots,slots[at+1],piece_record(state,at+1)) {break}
-        keep=at+2
+    for cut,k in cuts {
+        first:=original+2*k
+        if cut.parent<0 || int(cut.parent)>=first || .Gone not_in records[cut.parent].flags ||
+           !finite(cut.offset,cut.normal.x,cut.normal.y,cut.normal.z) {return false}
+        roots[first],roots[first+1]=roots[cut.parent],roots[cut.parent]
+        if keep!=first || first>=count {continue}
+        origin:=w.piece_origins[slots[first]]
+        if origin.parent==slots[cut.parent] && origin.plane==cut.normal && origin.offset==cut.offset {
+            keep+=2
+        }
     }
-    if int(w.piece_count)-(count-keep)+(pieces-keep)>len(w.pieces) || int(w.bond_count)-int(d.bond_count)+connections>len(w.bonds) ||
-       pieces>count && !piece_hulls_available(w,pieces-count) {
-        w.stats.breakable_capacity_exhausted+=1
-        return false
+    // Released slots are reused first, in list order. A hull referenced by
+    // another shape cannot be rebuilt even after its own piece detaches.
+    extra:=0
+    for slot in slots[keep:min(count,pieces)] {
+        piece:=w.pieces[slot]
+        hull,_:=hull_slot(w,w.piece_hulls[slot])
+        if hull==nil || int(hull.refs)>int(shape_valid(w,piece.shape)) {extra+=1}
     }
+    if !piece_hulls_available(w,max(0,pieces-count),extra) {refused+={.Hulls}}
+    stats:=world_stats(w)
+    if stats.shapes-attached+live>w.desc.shape_capacity {refused+={.Shapes}}
     // The bodies it has, by group, and each group of the state once with the body it keeps: the one of
     // that group, of the same kind.
     break_bodies(w,d)
@@ -217,10 +267,9 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         if !known {ids[have],bodies[have]=group,body;have+=1}
     }
     wanted,to:=s.parent,s.from
-    groups,kept:=0,0
+    groups:=0
     mark:=break_mark(s)
-    for at in 0..<pieces {
-        record:=piece_record(state,at)
+    for record in records {
         if .Gone in record.flags || record.group==0 {continue}
         known:=false
         for group in wanted[:groups] {known||=group==i32(record.group)}
@@ -230,15 +279,12 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
             if id!=record.group || body_is_debris(w,bodies[k])!=(.Debris in record.flags) || s.marks[body_slot(bodies[k])]==mark {continue}
             to[groups]=bodies[k]
             s.marks[body_slot(bodies[k])]=mark
-            kept+=1
         }
         groups+=1
     }
-    if world_stats(w).bodies-(have-kept)+(groups-kept)>w.desc.body_capacity {
-        w.stats.breakable_capacity_exhausted+=1
-        s.refused[index]+={.Bodies}
-        return false
-    }
+    if stats.bodies-have+groups>w.desc.body_capacity {refused+={.Bodies}}
+    if refused!={} {return false}
+    breakable_stamp(w,index)
     defer break_settle(w)
     // The bodies of the groups it keeps no more go first, with their shapes, and so do the cuts it undoes.
     for body in bodies[:have] {
@@ -253,7 +299,7 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         w.pieces[d.piece_tail].next=-1
     }
     for at:=keep;at<pieces;at+=2 {
-        front:=piece_record(state,at)
+        front:=cuts[(at-original)/2]
         parent:=slots[front.parent]
         if hull_get(w,w.pieces[parent].hull)==nil {return false}
         halves:=piece_cut(w,index,parent,front.normal,front.offset) or_return
@@ -263,16 +309,16 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
             slots[at+k]=half
         }
     }
-    // What is gone leaves, and every other piece goes to the body of its group.
+    // Release every obsolete shape before break_place can attach an earlier piece
+    // that needs its slot. A group keeps its body if the state has one of its kind.
     xf:=body_transform(w,d.body)
-    for at in 0..<pieces {
-        record:=piece_record(state,at)
+    for record,at in records {
         slot:=slots[at]
         piece:=&w.pieces[slot]
         piece.group,piece.flags=record.group,record.flags
         piece.expire=record.remaining==max(u64)?max(u64):w.tick+min(record.remaining,max(u64)-w.tick)
         s.body[slot]={}
-        if .Gone in record.flags {continue}
+        if .Gone in record.flags {piece_detach(w,slot);continue}
         if hull_get(w,piece.hull)==nil {return false}
         s.body[slot]=d.body
         for group,k in wanted[:groups] {
@@ -297,9 +343,13 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         slot=next
     }
     d.bond_list,d.bond_tail,d.bond_count=-1,-1,0
-    for at in 0..<connections {
-        record:=bond_record(state,pieces,at)
-        bond_append(w,d,{a=slots[record.a],b=slots[record.b],flags=record.flags,area=record.area,strain=record.strain,center=record.center,strength=record.strength})
+    for bond in bonds {
+        a,b:=bond.a&~BOND_BROKEN,bond.b
+        flags:Bond_Flags
+        if bond.a&BOND_BROKEN!=0 {flags+={.Broken}}
+        center:=0.5*(w.pieces[roots[a]].center+w.pieces[roots[b]].center)
+        bond_append(w,d,{a=slots[a],b=slots[b],flags=flags,area=bond.area,strain=bond.strain,
+                         center=center,strength=bond.strength})
     }
     d.revision=header.revision
     d.version+=1

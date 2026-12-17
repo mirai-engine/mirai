@@ -65,7 +65,10 @@ path and allowed range).
   (`publish_stalls`); low command buffer reserve pauses socket reads (`receive_stalls`).
 - **Parallel sends:** with `Host_Desc.jobs` (on `host_update`, not `worker_start`), >
   `SEND_PARALLEL` connections pack into per-worker `Send_Scratch` and emit datagrams in connection
-  order; shared baselines lock `baseline_share` and outbox-full peers finish serially afterward.
+  order. The network thread prepares and pins shared baselines before fanout. Workers only
+  adjust reference counts atomically. If the pool cannot hold all candidates, the network
+  thread packs in priority order and immediately releases reservations for entries that do
+  not fit. Peers with full outboxes finish serially afterward.
 - **Tick order:** `host_poll` -> simulate -> `host_publish(tick)` -> `host_update(now)` (no
   worker).
 
@@ -89,6 +92,9 @@ wire.host_update(&host, wire.host_time(&host))
 ```
 
 ## Connections
+
+Transport v16 combines the sealed schema hash with the transport version and game channel
+descriptors. A mismatched transport or schema gets `Denied_Protocol`.
 
 - **Handshake (`net/secure.odin`):** Noise `NKpsk0` (`Noise_NKpsk0_25519_ChaChaPoly_SHA256`),
   2 datagrams with 0-RTT data on invite:
@@ -148,8 +154,9 @@ wire.host_update(&host, wire.host_time(&host))
 ## Channels
 
 Game channels (`Host_Desc.channels`, matching at both ends) use `message_send` and `Message`.
-Datagram priority: library channels -> unreliable/sequenced -> reliable game channels round-robin
-(leaving half a datagram while objects wait).
+Four bits identify six game channels and three library channels. System messages and events
+go first, followed by unreliable and sequenced game messages, reliable creation chunks and
+round-robin reliable game channels. New chunks leave room for pending object entries.
 
 - **`Unreliable` / `Sequenced`:** Single send; `Sequenced` overwrites unsent queued message.
 - **`Reliable`:** Byte stream sliced into chunks up to `chunk_longest` (fits beside max
@@ -190,9 +197,9 @@ handshake hash; reserves `TYPE_CAPACITY` types and `TYPE_LEAVES` leaves).
 - **Re-typing (`object_retype`):** Changes a live object's fragment list with full state, drops
   baselines, bumps epoch, and delivers `Object_Created` with `Command.retyped=true` keeping client
   bindings.
-- **Large states (`Object_Type.large`):** States exceeding `MAX_STATE_BYTES` split across mask bits
-  (`state_fit`, max 1 datagram/update, no baseline per partial). `event_register`/`input_register`
-  use the same descriptors.
+- **Large states** (`Object_Type.large`) exceed `MAX_STATE_BYTES` at maximum encoding size.
+  Creates and retypes carry the complete initial state. Subsequent updates split at mask bits
+  with `state_fit`. Partial updates never establish a baseline.
 
 ```odin
 proto: wire.Protocol
@@ -210,18 +217,30 @@ type_id, _ := wire.type_compose(&proto, {frag_id})
   staggers object turns across ticks (`object_poll_due`). `object_set_dormant` pauses reads;
   `object_destroy` recycles slots via `Command_Buffer.released` only after all peers release;
   `object_set_radius` skips grid rebuild.
-- **Links & deltas:** Per-(conn, object) link goes `Pending_Create -> Creating -> Created ->
-  Pending_Destroy -> Destroying` (no updates before create ack). `entry_write` commits link state
+- **Atomic creation.** Independent small objects use the ordinary unreliable object stream.
+  Each bundle packs ready families breadth-first, parents before their children. Bundles and
+  large creates or retypes enter `Staging` on the dedicated reliable `CHANNEL_CREATES` stream.
+  Once all chunks are acknowledged, the server sends a numbered commit in the object stream.
+  The client applies the snapshot in parent order in one poll.
+  Lost commit acknowledgements cause a repeat of the marker. A destroy, scope exit, retype or
+  role change can invalidate a staged snapshot before commit. Obsolete chunks drain without
+  publishing a replica. A commit already in flight resolves before the next transition.
+- **Links and deltas.** Links move from `Pending_Create` through optional `Staging` to `Creating`
+  and `Created`, then `Pending_Destroy` and `Destroying`. Updates wait for the creation ack.
+  `entry_write` commits link state
   only after verifying the entry fits (restoring the writer otherwise). Updates delta against
   active baseline; every `baseline_interval` ticks (<0 disables) requests a new shared refcounted
   baseline (taken read-only from canonical state, tagged with link request count to ignore stale
   acks; owner changes invalidate link baselines). Lost packets re-dirty fields and discard
   requested baselines.
-- **Scope (`filter_interval` staggered):** `Always`, `Owner`, `None`, or `Spatial` (persistent
-  `base.Hash_Map` grid around `connection_set_view`, with `leave_margin` + `hysteresis`).
+- **Scope.** New objects and changes to filters, positions, owners, groups, parents, visibility
+  or radius immediately reevaluate affected subtrees. Other checks stay staggered by
+  `filter_interval`. Filters are `Always`, `Owner`, `None` or `Spatial`. The persistent spatial
+  grid packs X, Y and Z into 21, 21 and 22 bits. Exact distance checks resolve cell aliases.
+  Only full filter evaluations age `hysteresis`. Motion can reset it inside `leave_margin`.
   - *Visibility bits:* `Object_Desc.visibility` / `object_set_visibility` vs
     `connection_set_visibility` (inherited by children).
-  - *Parent:* Child follows parent scope and spawns after it.
+  - Children inherit the root filter and must pass every ancestor’s group and visibility gates.
   - *Groups:* Up to `OBJECT_GROUPS` IDs in `1..Replication_Desc.groups` (`object_set_groups` vs
     `connection_set_group`/`connection_clear_groups`); single link across overlapping groups,
     immediate exit without hysteresis.
@@ -230,10 +249,18 @@ type_id, _ := wire.type_compose(&proto, {frag_id})
 - **Priority & memory:** `f64` priority accumulators (2x owner, distance-attenuated) pack top
   `max_updates` up to `min(budget_bytes, tokens)` (`budget_starved` on overflow). Compacting block
   pools hold `state_words` and `baseline_words` (pool exhaustion: `baseline_failures` on server,
-  `Capacity` disconnect on client).
+  `Capacity` disconnect on client). The server compacts baselines when the high-water mark
+  exceeds twice the live words or when fragmentation would prevent an allocation.
 - **Client replicas:** `Object_Created`, `Object_Updated`, `Object_Destroyed` (`ended`).
   `object_read` writes changed (or masked) fields. `object_pack` + `object_binding_revision`
-  re-resolve pending references without resend.
+  re-resolve pending references without resend. The multiplayer plugin retries pending leaves
+  at the displayed tick for interpolated replicas. Predicted replicas resolve them when applying
+  authoritative history during correction.
+- **Fractures.** A replicated transient destructible gets an ID before its first publish.
+  The client uses the replicated ID for the journal and fracture groups. Late IDs also apply
+  to existing replicas. A conflicting ID reports `net.id_collision` and keeps its owner.
+  On lost events the server offers each connected peer a full base, including bond strain.
+  Late joiners get the same state even when the strain has yet to break a bond.
 
 ## Events
 
@@ -241,8 +268,15 @@ type_id, _ := wire.type_compose(&proto, {frag_id})
 or all if object 0) or client (`From_Client`; `Owner_Only` verifies owner). `Reliable` uses system
 reliable channel (`RELIABLE_EVENT_MAX_BYTES`); unreliable fits in `EVENT_MAX_BYTES`; both capped at
 `MAX_STATE_WORDS`. Only `Held` reaches held connections. Server events carry send tick and set
-`LINK_TICK` so the next update guarantees full tick state (`Command.complete`). Early reliable
-events buffer up to 5 s awaiting replica creation. Read with `event_read`.
+`LINK_TICK` so the next update guarantees full tick state (`Command.complete`). The server keeps
+targeted reliable events in the peer's system queue budget until creation is acknowledged.
+Destroyed objects, disconnected peers and superseded link revisions lose their queued events.
+Read with `event_read`.
+
+On standalone and listen hosts, `multiplayer.send` delivers client and owner requests once at
+the next fixed head with sender zero. Owner messages require `about` to name a local seat or its
+body. Server broadcasts also reach the local inbox. Use `LOCAL_HOST` to address only that
+inbox. Dedicated servers have no local client. Replay skips delivery.
 
 ## Authority
 
@@ -251,7 +285,9 @@ events buffer up to 5 s awaiting replica creation. Read with `event_read`.
   `auto_authority`); server calls `authority_grant` (0 reclaims). Holder receives `Role.Held` and
   uploads state (`Object_Updated` with sender conn on server, replicated to non-holders). Holder
   changes bump epoch; `lease_ticks` silence, `authority_release`, or disconnect returns authority
-  (`Authority_Changed`).
+  (`Authority_Changed`). Each upload carries its slot generation, authority epoch and payload
+  bit count. The server skips stale entries without interpreting their former schema, then
+  processes the rest of the datagram.
 - **`Each`:** Replicates creation + initial state once to in-scope clients; may destroy same tick.
 
 ## Time and inputs
@@ -280,14 +316,23 @@ events buffer up to 5 s awaiting replica creation. Read with `event_read`.
   `CADENCE_REACH` times it counts at once (a state lost or late), a shorter one by eighths; a
   farther one is rest unless the next is too, and one past `Interpolation_Desc.rest` never counts.
 
+The multiplayer plugin samples `Pose.parent` and its local transform together. A late binding
+resolves the parent in each buffered sample using its original words. When the parent
+changes, the old sample holds until the new tick. Extrapolation inside a moving parent uses the
+local pose difference over time. Server rewind records propagated world poses and placed hit
+zones. A marked jump of the entity or an ancestor cuts interpolation even for short moves.
+
 ## Known limits
 
 - Route RTT increases look like queues until the minimum window expires; shallow buffers drop
   packets until losses pass `CC_OVERRUN_SHARE`.
 - Late datagrams with any skipped payload are not acked, triggering redundant reliable resends
   (safely deduplicated) and dropping their stale state/unreliable data.
-- `Object_Type.large` updates assemble across multiple datagrams, exposing partial field arrival.
+- Each peer stages one snapshot at a time. Its commit waits one round trip for chunk acks.
+  At 128 members or 65,532 encoded bytes the snapshot ends. Remaining descendants stay
+  `Pending_Create` until their parent commits and can then follow in later sends.
+- Large updates after creation can expose partial field arrival across datagrams.
 - `object_read` writes zero for unbound entity references; direct `net` users must re-read on
   binding changes.
 - Delegated authority has no explicit reject message (observed via role); holder state travels
-  whole without baselines.
+  without baselines and may span multiple datagrams.

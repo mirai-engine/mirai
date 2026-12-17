@@ -172,7 +172,7 @@ Host_Stats :: struct {
 @(private) BATCH :: 32          // datagrams a host hands the transport, or asks of it, in one call
 @(private) RECEIVE_LIMIT :: 1024 // datagrams read in one update before it sends what they ask
 @(private) USER_CHANNELS :: 6
-@(private) MAX_CHANNELS :: 8
+@(private) MAX_CHANNELS :: 9
 
 @(private)
 Op_Kind :: enum u8 {
@@ -224,6 +224,7 @@ Host :: struct {
     allocator:runtime.Allocator,
     channels:[MAX_CHANNELS]Channel_Desc,
     channel_count:int,
+    protocol_hash:u64,
     start:time.Tick,
     failed:bool,
     refused:Refusal, // why host_init returned Invalid
@@ -356,9 +357,11 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     h.channel_count=len(desc.channels)
     if d.protocol!=nil {
         if !d.protocol.sealed {return refuse(h,"protocol","sealed by protocol_seal")}
-        h.channels[CHANNEL_SYSTEM]={kind=.Reliable,queue_bytes=64<<10,max_message_bytes=RELIABLE_EVENT_MAX_BYTES+16}
-        h.channels[CHANNEL_EVENTS]={kind=.Unreliable,queue_bytes=16<<10,max_message_bytes=EVENT_MAX_BYTES+16}
+        h.channels[CHANNEL_CREATES]={kind=.Reliable,queue_bytes=CREATE_BYTES,max_message_bytes=CREATE_BYTES-4}
+        h.channels[CHANNEL_SYSTEM]={kind=.Reliable,queue_bytes=64<<10,max_message_bytes=RELIABLE_EVENT_MAX_BYTES+24}
+        h.channels[CHANNEL_EVENTS]={kind=.Unreliable,queue_bytes=16<<10,max_message_bytes=EVENT_MAX_BYTES+24}
     }
+    h.protocol_hash=host_protocol_hash(h)
     h.start=time.tick_now()
 
     when !crypto.HAS_RAND_BYTES {return refuse(h,"security","a system that gives secure random bytes: every connection is sealed")}
@@ -402,13 +405,13 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     if !base.hash_map_init(&b.by_address,d.max_connections,h.allocator) {h.failed=true}
     // What one datagram can turn into, so a full command buffer stops the reading before it and not halfway.
     b.reserve_bytes=PACKET_BYTES*2
-    b.reserve_count=PACKET_BYTES*8/15
+    b.reserve_count=PACKET_BYTES*8/16
     if d.replication.records<=0 {d.replication.records=d.protocol!=nil?4096:0}
     // Every chunk in flight takes a record: the reliable channels bring room of their own.
     h.records=d.replication.records
     for i in 0..<MAX_CHANNELS {
         if h.channels[i].kind!=.Reliable || h.channels[i].queue_bytes<=0 {continue}
-        b.reserve_bytes+=PIECE_BYTES
+        if i!=CHANNEL_CREATES {b.reserve_bytes+=PIECE_BYTES}
         h.records+=channel_chunks(h.channels[i].queue_bytes)
     }
     if d.protocol!=nil && !h.failed {
@@ -489,7 +492,7 @@ sends_destroy :: proc(h:^Host) {
 // Sends what each connection has in this update. Beyond SEND_PARALLEL of them, on the workers of
 // Host_Desc.jobs: each writes connections into its outbox; then, in the order of the connections, their
 // datagrams go to the transport and those that stopped or waited go on alone. What the connections share
-// is read only meanwhile, but for the baselines (baseline_share) and counters that add at once.
+// is read only meanwhile except for atomic counters, including baseline references.
 @(private)
 sends_run :: proc(h:^Host) {
     b:=&h.back
@@ -498,8 +501,9 @@ sends_run :: proc(h:^Host) {
         if peer.state==.Connected && peer_wants_send(h,&peer) {b.sending[count]=u32(i);count+=1}
     }
     if count==0 {return}
-    repl_send_begin(h)
-    if h.desc.jobs.system==nil || count<=SEND_PARALLEL {
+    repl_send_begin(h,b.sending[:count])
+    defer repl_send_end(&b.repl)
+    if !b.repl.parallel_bases {
         s:=&b.sends[0]
         for index in b.sending[:count] {
             p:=&b.peers[index]
@@ -837,7 +841,10 @@ back_update :: proc(h:^Host,now:f64) {
     for &peer in b.peers {
         if peer.state==.Free {continue}
         peer_service(h,&peer)
-        if peer.state==.Connected {connections+=1}
+        if peer.state==.Connected {
+            connections+=1
+            if peer.repl.events.used>0 && !b.send_pending && peer.repl.events_ready {events_flush(h,&peer)}
+        }
     }
     if b.send_pending {repl_tick(h)}
     scoped:=time.tick_now()
@@ -861,7 +868,7 @@ back_update :: proc(h:^Host,now:f64) {
             h.shared_applied[i][k]=c.applied
         }
         system:=&peer.channels[CHANNEL_SYSTEM]
-        h.shared_system_free[i]=u32(len(system.queue.data)-system.queue.used)
+        h.shared_system_free[i]=u32(max(0,len(system.queue.data)-system.queue.used-peer.repl.events.used))
         peer.stats.address=peer.address
         h.shared_connection_stats[i]=peer.stats
         h.shared_connection_handles[i]=peer.state==.Connected?peer_handle(h,&peer):0

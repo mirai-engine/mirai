@@ -48,7 +48,6 @@ Step :: struct {
     dt,inv_dt,h,inv_h:f32,
     contact_softness,static_softness,joint_softness:Softness,
     use_bias:bool,
-    stage_offset:int,
     awake:[]i32,
     awake_count:int,
     bodies:[]Solver_Body,
@@ -78,7 +77,10 @@ Step :: struct {
     woken:[]i32,
     woken_count:int,
     pairs:[]u64,
-    pair_count:int, // taken by the workers with atomics; past len(pairs) when they did not fit
+    pair_workers:[]Pair_Gather,
+    pair_offsets:[]int, // subtree counts, then prefix offsets if a worker runs out of room
+    pair_replay:bool,
+    self_count:int,
     active:[]i32,
     active_count:int,
     any_restitution:i32, // non-zero when any prepared contact has restitution > 0
@@ -152,6 +154,8 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     if !pair_set_init(&st.pair_set,d.contact_capacity,a) {ok=false}
     st.woken=alloc(i32,d.body_capacity,a,&ok)
     st.pairs=alloc(u64,d.contact_capacity,a,&ok)
+    st.pair_workers=alloc(Pair_Gather,d.worker_count,a,&ok)
+    st.pair_offsets=alloc(int,d.shape_capacity+CROSS_SEED_CAPACITY+1,a,&ok)
     st.active=alloc(i32,d.contact_capacity,a,&ok)
     blocks:=(manifolds+WIDE-1)/WIDE+GRAPH_COLORS+2
     st.refs=alloc(Constraint_Ref,blocks*WIDE,a,&ok)
@@ -184,6 +188,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
+    delete(st.pair_workers,a);delete(st.pair_offsets,a)
     delete(st.pairs,a);delete(st.active,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
@@ -286,28 +291,42 @@ profile_lap :: #force_inline proc(slot:^f32,mark:^time.Tick) {
 
 @(private) Solve_Pass :: enum u8 {Warm_Start,Solve,Restitution}
 
-// Runs one solver pass: the constraints that found no color first, on this thread, then color by color.
-// Constraints of one color share no body that they move, so they can be solved in any order.
+@(private)
+Solve_Color :: struct {
+    w:^World,
+    scalar:[]i32,
+    joints:[]Joint_Block(WIDE),
+    contacts:[]Contact_Block(WIDE),
+}
+
+// The three ranges share a color, so no two entries write the same dynamic body.
+@(private)
+solve_color_task :: proc(data:rawptr,first,last,worker:int) {
+    c:=(^Solve_Color)(data)
+    a,b:=len(c.scalar),len(c.scalar)+len(c.joints)
+    if first<a {joints_scalar(&c.w.step,c.scalar[first:min(last,a)])}
+    if first<b && last>a {joint_blocks(&c.w.step,c.joints[max(first-a,0):min(last,b)-a])}
+    if last>b {contacts_pass(c.w,c.contacts[max(first-b,0):last-b])}
+}
+
 @(private)
 solve_stage :: proc(w:^World,pass:Solve_Pass) {
     st:=&w.step
     st.pass=pass
-    joints:=pass!=.Restitution
-    if joints {
-        st.stage_offset=st.joint_color_start[OVERFLOW_COLOR]
-        if count:=st.joint_color_start[OVERFLOW_COLOR+1]-st.stage_offset;count>0 {joints_scalar_task(w,0,count,0)}
-        joint_singles(w)
+    // Constraints without a color may share bodies. Solve them serially in order.
+    if pass!=.Restitution {
+        joints_scalar(st,st.joint_order[st.joint_color_start[OVERFLOW_COLOR]:st.joint_count])
+        joint_blocks(st,st.joint_singles[:st.joint_single_count])
     }
-    contacts_singles(w)
+    contacts_pass(w,st.singles[:st.single_count])
+    c:=Solve_Color{w=w}
     for color in 0..<GRAPH_COLORS {
-        if joints {
-            st.stage_offset=st.joint_color_start[color]
-            world_parallel(w,st.joint_color_start[color+1]-st.stage_offset,8,w,joints_scalar_task)
-            st.stage_offset=st.joint_block_start[color]
-            world_parallel(w,st.joint_block_start[color+1]-st.stage_offset,4,w,joint_blocks_task)
+        if pass!=.Restitution {
+            c.scalar=st.joint_order[st.joint_color_start[color]:st.joint_color_start[color+1]]
+            c.joints=st.joint_blocks[st.joint_block_start[color]:st.joint_block_start[color+1]]
         }
-        st.stage_offset=st.wide_start[color]
-        world_parallel(w,st.wide_start[color+1]-st.stage_offset,8,w,contacts_pass_task)
+        c.contacts=st.wide[st.wide_start[color]:st.wide_start[color+1]]
+        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts),8,&c,solve_color_task)
     }
 }
 

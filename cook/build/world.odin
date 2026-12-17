@@ -140,7 +140,7 @@ APP_PARTS :: [?]App_Part{
 }
 
 @(private="file")
-PARAM_FORMS :: "^core.Table(T), ^core.Table(T,.Read), ^S, core.Ref(S), S, core.Stamp(S), core.Inbox(M) of a @(net_message), core.Ref(core.Entities), core.Commands, core.World_Ref, core.World_Read, a part of the application (^host.Assets, ^host.Frame_Extras, ^render.Renderer, ^audio.Mixer, ^jobs.Job_System, runtime.Allocator, ^core.Texts) or ^host.App"
+PARAM_FORMS :: "^core.Table(T), ^core.Table(T,.Read), core.Owned(T), core.Owned(T,.Read), ^S, core.Ref(S), S, core.Stamp(S), core.Inbox(M) of a @(net_message), core.Ref(core.Entities), core.Commands, core.World_Ref, core.World_Read, a part of the application (^host.Assets, ^host.Frame_Extras, ^render.Renderer, ^audio.Mixer, ^jobs.Job_System, runtime.Allocator, ^core.Texts) or ^host.App"
 
 @(private="file")
 Param :: struct {
@@ -173,6 +173,7 @@ Bundle :: struct {
     valid:bool,
     visiting,settled:bool,
     generic:bool,      // struct($E:typeid): received for an @(actions) enum, B(E)
+    owned:^Type, // the component of a built-in Owned view
     base_field:string, // of a generic one: the field of the @(names,actions) type, which takes the base of E
 }
 
@@ -1303,8 +1304,11 @@ message_read :: proc(g:^Generator,pkg:^Package,name:string,options:map[string]st
         return
     }
     m:=Message{name=name,pkg=pkg}
-    switch options["from"] or_else "" {
-    case "","server": m.from=.Server
+    switch options["from"] or_else "server" {
+    case "<repeated>":
+        append(&g.errors,fmt.aprintf("%s: %s repeats from: choose exactly one sender per @(net_message)",pkg.folder,name))
+        return
+    case "server":    m.from=.Server
     case "client":    m.from=.Client
     case "owner":     m.from=.Owner
     case:
@@ -1371,7 +1375,7 @@ bundle_settle :: proc(g:^Generator,b:^Bundle) {
                 actions=g.action_by_key[type_key(g,b.file,b.pkg,call.args[0])]
             }
             if pointer || inner.pkg.editor && !b.pkg.editor || inner.generic!=(actions!=nil) ||
-               applied && !inner.generic {
+               applied && !inner.generic && inner.owned==nil {
                 append(&g.errors,fmt.aprintf("%s: %s cannot receive %s as a nested @(params): receive it by value from a library in the same loop and supply its @(actions) enum if it is generic",b.where_,b.name,expr_text(b.file,field.type)))
                 b.valid=false
                 continue
@@ -1419,7 +1423,27 @@ bundle_settle :: proc(g:^Generator,b:^Bundle) {
 bundle_of :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr) -> ^Bundle {
     e:=expr
     if p,is_pointer:=e.derived.(^ast.Pointer_Type);is_pointer {e=p.elem}
-    if call,is_call:=e.derived.(^ast.Call_Expr);is_call {e=call.expr}
+    if call,is_call:=e.derived.(^ast.Call_Expr);is_call {
+        e=call.expr
+        // Expand Owned exactly like a two-field @(params), including when nested.
+        if type_key(g,file,pkg,e)=="mirai:core.Owned" {
+            if len(call.args)!=1 && len(call.args)!=2 {return nil}
+            kind:=Param_Kind.Table_Write
+            if len(call.args)==2 {
+                access,ok:=call.args[1].derived.(^ast.Implicit_Selector_Expr)
+                if !ok || access.field.name!="Read" {return nil}
+                kind=.Table_Read
+            }
+            t:=g.by_key[type_key(g,file,pkg,call.args[0])]
+            remote:=g.by_key["mirai:core.Remote"]
+            if t==nil || t.kind!=.Component || remote==nil || remote.kind!=.Component {return nil}
+            b:=new(Bundle)
+            b^={name="Owned",pkg=remote.pkg,owned=t,settled=true,valid=true}
+            append(&b.fields,Param{kind=kind,type=t,name="table",bundle=b},
+                             Param{kind=.Table_Read,type=remote,name="remotes",bundle=b})
+            return b
+        }
+    }
     return g.bundles[type_key(g,file,pkg,e)] or_else nil
 }
 
@@ -1666,7 +1690,7 @@ params_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,where_,name:string,
                     append(&g.errors,fmt.aprintf("%s: %s receives %s: %s is received for the @(actions) enum whose actions it reads, %s(Action), and that is not one",where_,name,expr_text(file,field.type),b.name,b.name))
                     continue
                 }
-            } else if is_call {
+            } else if is_call && b.owned==nil {
                 append(&g.errors,fmt.aprintf("%s: %s receives %s: %s has no type parameter; receive it as %s",where_,name,expr_text(file,field.type),b.name,b.name))
                 continue
             }
@@ -1712,7 +1736,7 @@ param_read :: proc(g:^Generator,file:^ast.File,pkg:^Package,expr:^ast.Expr) -> (
         e=p.elem
     }
     if call,is_call:=e.derived.(^ast.Call_Expr);is_call && len(call.args)==2 {
-        // ^core.Table(T,.Read): the one wrapper with an access.
+        // ^core.Table(T,.Read). Owned was expanded by bundle_of.
         access,is_access:=call.args[1].derived.(^ast.Implicit_Selector_Expr)
         inner,found:=g.by_key[type_key(g,file,pkg,call.args[0])]
         if !is_access || access.field.name!="Read" || type_key(g,file,pkg,call.expr)!="mirai:core.Table" || !found || inner.kind!=.Component {return}
@@ -2766,6 +2790,9 @@ param_read_only :: proc(param:Param) -> bool {
 @(private="file")
 bundle_open :: proc(args:^strings.Builder,bundle:^Bundle,actions:^Action_Enum) {
     strings.write_string(args,ref(bundle.pkg,bundle.name))
+    if bundle.owned!=nil {
+        fmt.sbprintf(args,"(%s%s)",type_text(bundle.owned),bundle.fields[0].kind==.Table_Read?",.Read":"")
+    }
     if actions!=nil {fmt.sbprintf(args,"(%s.%s)",actions.pkg.alias,actions.name)}
     strings.write_string(args,"{")
 }
@@ -4043,7 +4070,7 @@ attributes_read :: proc(attributes:[]^ast.Attribute) -> map[string]string {
                 options[v.name]=""
             case ^ast.Field_Value:
                 name:=ident_name(v.field)
-                if name=="life" {
+                if name=="life" || name=="from" {
                     if name in options {options[name]="<repeated>";continue}
                     options[name]=""
                     if lit,ok:=v.value.derived.(^ast.Basic_Lit);ok && lit.tok.kind==.String {

@@ -41,7 +41,7 @@ MAX_FRAGMENTS :: 16 // of an object type
 TYPE_CAPACITY :: 128
 TYPE_LEAVES :: 1<<15 // of all the types composed after sealing
 MAX_STATE_WORDS :: 2048
-MAX_STATE_BYTES :: 880 // on the wire: a larger state goes in parts, each field of it within this
+MAX_STATE_BYTES :: 880 // larger states use reliable creates and may split updates by mask bit
 EVENT_MAX_BYTES :: 880 // an unreliable event on the wire, within a datagram
 RELIABLE_EVENT_MAX_BYTES :: 4*MAX_STATE_WORDS // a reliable event on the wire: its channel streams it in chunks
 
@@ -113,7 +113,7 @@ Object_Type :: struct {
     reference_fragments:Fragment_Mask,
     max_bits:int,       // largest size on the wire
     bit_max_bits:[64]u32, // of the fields behind each change bit
-    large:bool,         // max_bits exceeds MAX_STATE_BYTES: sent in parts of whole change bits
+    large:bool,         // encoded state exceeds MAX_STATE_BYTES
     owned:bool,         // its leaves are its own allocation: composed before sealing
 }
 @(private)

@@ -178,6 +178,18 @@ manifold_material :: #force_inline proc "contextless" (w:^World,contact:^Contact
     return
 }
 
+// A rolling contact follows the support of the round surface. Rotate its center
+// with the body, leaving the radial offset along the normal. This leaves the
+// normal torque unchanged. Friction still acts at the full contact lever arm.
+@(private)
+contact_radius :: proc "contextless" (shape:^Shape,rotation:Quat,n:Vec3) -> f32 {
+    if shape.type==.Sphere || shape.type==.Capsule {return shape.size.x}
+    if shape.type==.Cylinder && abs(dot(q_rotate(rotation,UP),n))<CYLINDER_FLAT {
+        return shape.size.x
+    }
+    return 0
+}
+
 // Fills the lanes of a block from the manifolds that `refs` names; a lane whose contact is -1 stays empty.
 @(private)
 contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
@@ -258,6 +270,8 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
         lane_set(&c.mass_scale,lane,softness.mass_scale)
         lane_set(&c.impulse_scale,lane,softness.impulse_scale)
         had_toi:=body_had_toi(body_a.flags) || body_had_toi(body_b.flags)
+        offset_a:=normal*contact_radius(shape_a,rotation_a,normal)
+        offset_b:=normal*contact_radius(shape_b,rotation_b,normal)
         center_a,center_b:Vec3
         total_weight:f32
         for i in 0..<int(manifold.count) {
@@ -272,6 +286,8 @@ contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Re
             total_weight+=weight
             sep:=point.separation
             if had_toi && sep>TOI_RIGID_SEPARATION_LIMIT {sep=max(sep,TOI_RIGID_SEPARATION)}
+            ra-=offset_a
+            rb+=offset_b
             wide:=&c.points[i]
             lane_set3(&wide.ra,lane,ra)
             lane_set3(&wide.rb,lane,rb)
@@ -530,31 +546,14 @@ contacts_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bou
     if has_restitution {sync.atomic_store(&w.step.any_restitution,1)}
 }
 
-// One pass over the blocks of a color, from step.stage_offset.
 @(private)
-contacts_pass_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    w:=(^World)(data)
+contacts_pass :: proc(w:^World,blocks:[]Contact_Block($N)) {
     st:=&w.step
-    blocks:=st.wide[st.stage_offset+first:st.stage_offset+last]
     switch st.pass {
     case .Warm_Start: for &c in blocks {contact_block_warm_start(st,&c)}
     case .Solve: for &c in blocks {contact_block_solve(st,&c,w.desc.contact_speed)}
     case .Restitution: for &c in blocks {contact_block_restitution(st,&c,w.desc.restitution_threshold)}
     }
-}
-
-@(private)
-contacts_solve_task :: proc(data:rawptr,first,last,worker:int) {
-    w:=(^World)(data)
-    w.step.pass=.Solve
-    contacts_pass_task(data,first,last,worker)
-}
-
-@(private)
-contacts_restitution_task :: proc(data:rawptr,first,last,worker:int) {
-    w:=(^World)(data)
-    w.step.pass=.Restitution
-    contacts_pass_task(data,first,last,worker)
 }
 
 @(private)
@@ -567,16 +566,4 @@ contacts_store_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check 
 contacts_singles_store_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     for index in first..<last {contact_block_store(w,&w.step.singles[index],w.step.ref_scratch[index:][:1])}
-}
-
-// The manifolds that found no color may share bodies: one pass over them in order, on this thread.
-@(private)
-contacts_singles :: proc(w:^World) #no_bounds_check {
-    st:=&w.step
-    singles:=st.singles[:st.single_count]
-    switch st.pass {
-    case .Warm_Start: for &c in singles {contact_block_warm_start(st,&c)}
-    case .Solve: for &c in singles {contact_block_solve(st,&c,w.desc.contact_speed)}
-    case .Restitution: for &c in singles {contact_block_restitution(st,&c,w.desc.restitution_threshold)}
-    }
 }

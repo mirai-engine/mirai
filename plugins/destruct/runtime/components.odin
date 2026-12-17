@@ -68,6 +68,7 @@ Destructible_State :: struct {
     handle:phys.Breakable_Handle `mirai:"transient,readonly,hidden"`,
     revision:u32 `mirai:"transient,readonly,hidden"`,         // of the simulation destructible that the groups mirror
     detached:u32 `mirai:"transient,readonly"`,                // pieces that left the body of the entity
+    lost_applied:u32 `mirai:"transient,readonly,hidden"`,
     sequence:u32 `mirai:"transient,readonly,hidden"`,         // fracture events applied to it since it was made; a state that broke it counts as one
     passive:bool `mirai:"transient,readonly,hidden"`,           // made on a client: only what the server says damages it
     broken:bool `mirai:"transient,readonly"`,                 // drawn piece by piece instead of by its own mesh

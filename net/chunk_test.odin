@@ -25,7 +25,7 @@ crafted_read :: proc(h:^Host,p:^Peer,c:Crafted) -> bool {
     serial.bit_write(&w,0,8)
     if c.inputs {serial.bit_write(&w,0,4)}
     serial.bit_write_bool(&w,true)
-    serial.bit_write(&w,u64(c.channel),3)
+    serial.bit_write(&w,u64(c.channel),4)
     serial.bit_write(&w,u64(c.seq),16)
     serial.bit_write(&w,u64(c.length),11)
     serial.bit_write(&w,u64(c.place),p.channels[c.channel].place_bits)
@@ -104,7 +104,8 @@ hostile_chunks_are_refused_and_a_chunk_across_the_end_of_the_queue_arrives :: pr
         on,_:=test_connect(&pw,ps,pc)
         pp:=peer_from(ps,on)
         if !testing.expect(t,pp!=nil) {return}
-        size:=u32le(RELIABLE_EVENT_MAX_BYTES+17)
+        testing.expect(t,!crafted_read(ps,pp,{channel=CHANNEL_CREATES,length=4,bytes=bytes[:4],inputs=true}))
+        size:=u32le(pp.channels[CHANNEL_SYSTEM].max_message+1)
         testing.expect(t,!crafted_read(ps,pp,{channel=CHANNEL_SYSTEM,seq=0,length=4,place=0,bytes=([^]u8)(&size)[:4],inputs=true}),"a library message past its size is refused")
     }
 

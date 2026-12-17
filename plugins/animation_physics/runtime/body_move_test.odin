@@ -12,7 +12,6 @@ import phys "plugins:physics/runtime"
 
 @(private) @(test_world) Body_Move_World :: struct {
     using world:Test_World,
-    characters:core.Table(phys.Character),
     states:core.Table(locomotion.Locomotion_State),
     worlds:core.Table(core.World_Transform),
     paces:core.Table(core.Own_Pace),
@@ -24,9 +23,18 @@ import phys "plugins:physics/runtime"
     moves:locomotion.Locomotion_Requests,
 }
 
+@(private)
+body_move_tick :: proc(w:^Body_Move_World) {
+    clear(&w.moves.queue.items)
+    animation_root_motion(core.read(&w.bodies),core.read(&w.states),core.read(&w.worlds),
+        core.read(&w.verticals),core.read(&w.paces),core.ref(&w.playback),&w.moves,
+        {playing=true,dt=.1},core.CLOCK_DEFAULT)
+}
+
 // The root motion the actions of a Character give its body is one tick of a layered move of their
 // mix: in the world from where the body stands, in the body's own time and across its up unless the
-// action keeps the vertical. A climbing Character, or one no such action moves, gets none.
+// action keeps the vertical. Its warped sample takes priority even when a mantle and a whole
+// clip also have root motion.
 @(test)
 the_root_motion_of_an_action_that_moves_its_body_moves_its_character_for_one_tick :: proc(t:^testing.T) {
     w:Body_Move_World
@@ -36,20 +44,52 @@ the_root_motion_of_an_action_that_moves_its_body_moves_its_character_for_one_tic
     yaw:=mm.quat_axis_angle({0,1,0},math.PI/2) // its -Z, its front, is -X of the world
     resize(&w.playback.rows,core.entity_index(still)+1)
     for e,i in ([3]core.Entity{walker,climber,still}) {
-        core.add(&w.characters,e,phys.Character{})
         core.add(&w.states,e,locomotion.Locomotion_State{mode=locomotion.MODE_MANTLING if e==climber else locomotion.MODE_WALKING})
         core.add(&w.worlds,e,core.World_Transform{transform={rotation=yaw,scale={2,2,2}}})
         state:=anim.Playing{entity=e}
         if e!=still {state.body_motion={translation={0,.1,-.05},move=.Additive}}
+        if e==climber {
+            core.add(&w.bodies,e,ROOT_MOTION_BODY_DEFAULT)
+            state.root_enabled=true
+            state.motion={translation={3,0,0},rotation=1}
+            state.body_motion={translation={0,.1,-.05},move=.Override,vertical=true,no_collide=true}
+        }
         append(&w.playback.states,state);w.playback.rows[core.entity_index(e)]=i32(i+1)
     }
     core.add(&w.paces,walker,core.Own_Pace{rate=.5})
     test_world_settle(&w)
-    animation_body_move(core.read(&w.characters),core.read(&w.states),core.read(&w.worlds),{},core.read(&w.paces),core.ref(&w.playback),&w.moves,{playing=true,dt=.1},core.CLOCK_DEFAULT)
-    if !testing.expect_value(t,len(w.moves.queue.items),1) {return}
+    body_move_tick(&w)
+    if !testing.expect_value(t,len(w.moves.queue.items),2) {return}
+    ghost:=w.moves.queue.items[1]
+    testing.expect(t,ghost.entity==climber && ghost.move.id==BODY_ROOT_MOVE && ghost.move.no_collide &&
+        ghost.move.world_ticks && ghost.move.ticks==1 && ghost.move.mix==.Override &&
+        linalg.length(ghost.move.velocity-mm.Vec3{-1,2,0})<1e-4)
     // .05 forward (-Z) at twice its size in .05 s of its own time; its .1 up is dropped.
     asked:=w.moves.queue.items[0]
     testing.expectf(t,asked.entity==walker && asked.kind==.Add_Move && asked.move.mix==.Additive && asked.move.ticks==1 && asked.move.id==BODY_ROOT_MOVE && linalg.length(asked.move.velocity-mm.Vec3{-2,0,0})<1e-4,"%v",asked)
+    testing.expect(t,asked.move.world_ticks && !asked.move.no_collide)
+    // The identical sample also works outside the mantle mode, including a replay.
+    core.edit(&w.states,climber).mode=locomotion.MODE_FALLING
+    snapshot:Body_Move_World
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    if !testing.expect(t,test_world_copy(&snapshot,&w)) {return}
+    body_move_tick(&w)
+    testing.expect_value(t,w.moves.queue.items[1],ghost)
+    w.playback.states[1].body_motion={}
+    body_move_tick(&w)
+    testing.expect(t,len(w.moves.queue.items)==2 && w.moves.queue.items[1].move.id==ROOT_MOTION_MOVE)
+    if !testing.expect(t,test_world_copy(&w,&snapshot)) {return}
+    body_move_tick(&w)
+    testing.expect(t,len(w.moves.queue.items)==2 && w.moves.queue.items[1]==ghost)
+    core.edit(&w.states,climber).mode=locomotion.MODE_MANTLING
+    w.playback.states[1].body_motion={}
+    body_move_tick(&w)
+    testing.expect(t,len(w.moves.queue.items)==2 && w.moves.queue.items[1].move.id==MANTLE_ROOT_MOVE &&
+        !w.moves.queue.items[1].move.no_collide)
+    w.playback.frame+=1
+    body_move_tick(&w)
+    testing.expect_value(t,len(w.moves.queue.items),0)
     placed:=core.World_Transform{transform={rotation=yaw,scale={1,1,1}}}
     cases:=[?]struct {body:anim.Body_Motion,up:mm.Quat,velocity:mm.Vec3,mix:locomotion.Move_Mix}{
         {{translation={0,.1,-.1},move=.Override,vertical=true},mm.QUAT_IDENTITY,{-1,1,0},.Override},
@@ -84,14 +124,19 @@ the_root_motion_of_an_animation_walks_and_turns_a_character_with_a_root_motion_b
         append(&w.playback.states,state);w.playback.rows[core.entity_index(e)]=i32(i+1)
     }
     test_world_settle(&w)
-    animation_root_motion(core.read(&w.bodies),core.read(&w.states),core.read(&w.worlds),core.read(&w.verticals),core.read(&w.paces),core.ref(&w.playback),&w.moves,{playing=true,dt=.1},core.CLOCK_DEFAULT)
-    if !testing.expect_value(t,len(w.moves.queue.items),2) {return}
-    walked,climbed:=w.moves.queue.items[0],w.moves.queue.items[1]
+    body_move_tick(&w)
+    if !testing.expect_value(t,len(w.moves.queue.items),3) {return}
+    testing.expect(t,w.moves.queue.items[1].entity==acting && w.moves.queue.items[1].move.id==BODY_ROOT_MOVE)
+    walked,climbed:=w.moves.queue.items[0],w.moves.queue.items[2]
     testing.expectf(t,walked.entity==walker && walked.move.mix==.Additive && walked.move.ticks==1 && walked.move.id==ROOT_MOTION_MOVE && linalg.length(walked.move.velocity-mm.Vec3{-1,0,0})<1e-4 && abs(walked.move.turn-.5)<1e-4,"%v",walked)
     testing.expectf(t,climbed.entity==climber && climbed.move.mix==.Override && climbed.move.id==MANTLE_ROOT_MOVE && linalg.length(climbed.move.velocity-mm.Vec3{-1,.5,0})<1e-4,"%v",climbed)
     // Override and vertical keep the rise; a root that does not turn leaves the look to turn the body.
-    move:=root_layered_move({translation={0,.05,-.1},rotation=1},{move=.Override,vertical=true},{transform={rotation=1,scale={1,1,1}}},mm.QUAT_IDENTITY,.1)
-    testing.expectf(t,move.mix==.Override && move.turn==0 && linalg.length(move.velocity-mm.Vec3{0,.5,-1})<1e-4,"%v",move)
+    core.edit(&w.bodies,walker)^={move=.Override,vertical=true}
+    w.playback.states[0].motion.rotation=1
+    body_move_tick(&w)
+    move:=w.moves.queue.items[0].move
+    testing.expect(t,move.mix==.Override && move.turn==0 &&
+        linalg.length(move.velocity-mm.Vec3{-1,.5,0})<1e-4)
 }
 
 // The grounding of the rig of a Character weighs 1 while it stands and 0 in the air, every tick and

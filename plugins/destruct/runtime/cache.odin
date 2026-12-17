@@ -34,7 +34,6 @@ Destruct_Cache :: struct {
     bodies:[dynamic]Body_Draw, // the bodies a mirror makes, before they replace those of the entry
     impacts:[dynamic]physics.Break_Event, // replayed impacts of one tick of a destructible, applied together
     slicer:geom.Slicer,
-    halves:[2]geom.Mesh_Buffer,
 }
 
 @(private)
@@ -134,7 +133,6 @@ destruct_cache_free :: proc(cache:^Destruct_Cache) {
     core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
     scratch_free(cache)
     geom.slicer_destroy(&cache.slicer)
-    for &half in cache.halves {geom.mesh_buffer_destroy(&half)}
     cache^={}
 }
 
@@ -172,7 +170,6 @@ cache_make :: proc(cache:^Destruct_Cache,room:physics.Breakable_Room) -> bool {
     cache.mark=0
     if !cache.ready {
         geom.slicer_init(&cache.slicer)
-        for &half in cache.halves {geom.mesh_buffer_init(&half)}
         cache.ready=true
     }
     return true
@@ -389,40 +386,22 @@ visual_cut :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:
             entry.visuals[parent].halves[side]=half
         }
         halves:=entry.visuals[parent].halves
-        _,error:=geom.mesh_slice(&cache.slicer,visual_mesh(entry,&entry.visuals[parent]),plane,&cache.halves[0],&cache.halves[1],{cap_material=entry.slots-1})
+        source:=visual_mesh(entry,&entry.visuals[parent])
+        _,error:=geom.mesh_slice(&cache.slicer,source,plane,
+            &entry.visuals[halves[0]].geometry,&entry.visuals[halves[1]].geometry,
+            {cap_material=entry.slots-1})
         cut:=error==.None
-        for half,side in halves {
+        for half in halves {
             v:=&entry.visuals[half]
             if mesh:=visual_mesh_drop(v);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
-            // Its geometry changes: a cut of it made before no longer holds.
             v.piece,v.source,v.plane=-1,-1,{}
-            if !cut || !geometry_copy(&v.geometry,&cache.halves[side]) {
-                geom.mesh_buffer_clear(&v.geometry)
-                cut=false
-            }
+            cut &&= len(v.geometry.indices)>0
         }
         entry.visuals[parent].plane=cut?plane:{}
     }
     at:=entry.visuals[parent].halves[piece.front?0:1]
     if len(entry.visuals[at].geometry.indices)==0 {return false}
     visual_take(cache,assets,entry,at,piece)
-    return true
-}
-
-// Copies a mesh, all or nothing.
-@(private)
-geometry_copy :: proc(g:^geom.Mesh_Buffer,from:^geom.Mesh_Buffer) -> bool {
-    geom.mesh_buffer_clear(g)
-    _,no_positions:=append(&g.positions,..from.positions[:])
-    _,no_normals:=append(&g.normals,..from.normals[:])
-    _,no_uvs:=append(&g.uvs,..from.uvs[:])
-    _,no_colors:=append(&g.colors,..from.colors[:])
-    _,no_indices:=append(&g.indices,..from.indices[:])
-    _,no_materials:=append(&g.materials,..from.materials[:])
-    if no_positions!=nil || no_normals!=nil || no_uvs!=nil || no_colors!=nil || no_indices!=nil || no_materials!=nil {
-        geom.mesh_buffer_clear(g)
-        return false
-    }
     return true
 }
 

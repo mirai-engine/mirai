@@ -301,3 +301,44 @@ fracture_pieces_are_closed_and_add_up_to_the_mesh :: proc(t:^testing.T) {
         for r,i in reached {testing.expectf(t,r,"round %d (%v): piece %d is not connected",round,shape,i)}
     }
 }
+
+@(test)
+reflex_faces_split_solid_and_hollow_cells_into_bonded_convex_pieces :: proc(t:^testing.T) {
+    f:Fracture
+    fracture_init(&f)
+    defer fracture_destroy(&f)
+    for hollow in ([2]bool{false,true}) {
+        b:Mesh_Buffer
+        mesh_buffer_init(&b)
+        defer mesh_buffer_destroy(&b)
+        if hollow {
+            cube_build(&b,{4,4,4})
+            n:=u32(len(b.positions))
+            for i in 0..<int(n) {append(&b.positions,b.positions[i]*0.5)}
+            for i:=len(b.indices)-1;i>=0;i-=1 {append(&b.indices,n+b.indices[i])}
+            clear(&b.uvs);clear(&b.normals)
+        } else {
+            testing.expect(t,extrude_build(&b,{{0,0},{2,0},{2,1},{1,1},{1,2},{0,2}},1))
+        }
+        mesh:=mesh_buffer_view(&b)
+        sites:=[]Vec3{{0,0,0}}
+        testing.expect_value(t,mesh_fracture(&f,mesh,sites,{interior_material=7}),Fracture_Error.None)
+        expect_fracture(t,&f,mesh,sites,"reflex")
+        testing.expect_value(t,len(f.pieces),hollow?6:2)
+        testing.expect_value(t,len(f.connections),hollow?12:1)
+        for _,i in f.pieces {
+            part:=fracture_piece_mesh(&f,i)
+            testing.expect(t,fracture_piece_convex(part.positions,part.indices))
+        }
+        if !hollow {
+            layers:=[]Vec3{{0,0,-0.25},{0,0,0.25}}
+            testing.expect_value(t,mesh_fracture(&f,mesh,layers),Fracture_Error.None)
+            expect_fracture(t,&f,mesh,layers,"layered L")
+            testing.expect_value(t,len(f.pieces),4)
+            testing.expect_value(t,len(f.connections),4)
+            area:f32
+            for bond in f.connections {area+=bond.area}
+            testing.expect(t,abs(area-4)<1e-5)
+        }
+    }
+}

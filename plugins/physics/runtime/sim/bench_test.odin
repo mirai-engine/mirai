@@ -107,27 +107,38 @@ test_world_threaded :: proc(w:^World,pool:^Test_Pool,bodies,contacts,joints:int)
 
 @(test)
 worker_threads_give_the_same_result_as_one_thread :: proc(t:^testing.T) {
-    pool:Test_Pool
-    test_pool_init(&pool,4)
-    defer test_pool_destroy(&pool)
-    a,b:World
-    testing.expect(t,test_world_threaded(&a,nil,512,4096,64))
-    testing.expect(t,test_world_threaded(&b,&pool,512,4096,64))
-    defer world_destroy(&a)
-    defer world_destroy(&b)
-    for w in ([2]^World{&a,&b}) {
-        test_scene(w)
-        for i in 0..<200 {test_body(w,Box{{0.3,0.3,0.3}},{f32(i%10)*0.7-3,5+f32(i/10)*0.7,f32(i%7)*0.7+3})}
-        for i in 0..<60 {test_body(w,Sphere{0.3},{f32(i%6)*0.7-2,4+f32(i/6)*0.7,-4})}
+    for workers in ([2]int{4,8}) {
+        pool:Test_Pool
+        test_pool_init(&pool,workers)
+        defer test_pool_destroy(&pool)
+        a,b:World
+        testing.expect(t,test_world_threaded(&a,nil,512,4096,64))
+        testing.expect(t,test_world_threaded(&b,&pool,512,4096,64))
+        defer world_destroy(&a)
+        defer world_destroy(&b)
+        for w in ([2]^World{&a,&b}) {
+            test_scene(w)
+            for i in 0..<200 {test_body(w,Box{{0.3,0.3,0.3}},{f32(i%10)*0.7-3,5+f32(i/10)*0.7,f32(i%7)*0.7+3})}
+            for i in 0..<60 {test_body(w,Sphere{0.3},{f32(i%6)*0.7-2,4+f32(i/6)*0.7,-4})}
+            // Scalar joints, joint blocks and floor contacts in the last color.
+            anchor:=test_anchor(w,{0,5,12})
+            for i in 0..<22 {
+                p:=Vec3{f32(i)-11,4,12}
+                body:=test_body(w,Sphere{0.25},p)
+                desc:=test_joint(w,.Spherical,anchor,body,p+{0,1,0})
+                if i<5 {desc.angular[0].motion=.Locked}
+                testing.expect(t,joint_create(w,desc)!={})
+            }
+        }
+        for step in 0..<150 {
+            test_scene_edit(&a,step)
+            test_scene_edit(&b,step)
+            world_step(&a,1.0/60)
+            world_step(&b,1.0/60)
+            if !test_same(t,&a,&b,"%v workers changed the result at step %v",workers,step) {return}
+        }
+        testing.expect(t,world_stats(&b).active_contacts>200)
     }
-    for step in 0..<150 {
-        test_scene_edit(&a,step)
-        test_scene_edit(&b,step)
-        world_step(&a,1.0/60)
-        world_step(&b,1.0/60)
-        if !test_same(t,&a,&b,"threads changed the result at step %v",step) {return}
-    }
-    testing.expect(t,world_stats(&b).active_contacts>200)
 }
 
 PHYSICS_BENCH :: #config(PHYSICS_BENCH,false)

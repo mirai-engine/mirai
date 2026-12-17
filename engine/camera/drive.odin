@@ -53,22 +53,26 @@ camera_drive :: proc(
     view:Drive_View,remotes:^core.Table(core.Remote,.Read),problems:^core.Problems,app:^host.App,
 ) {
     axes:=input.input_map_has(bindings.ptr,input.action_of(move_actions,.Move),.Axis2) && input.input_map_has(bindings.ptr,input.action_of(look_actions,.Look),.Axis2)
+    local_moves:=core.Owned(input.Move_Input){moves,remotes}
     for row in 0..<core.count(view.sight.seats) {
         seat:=core.entity_at(view.sight.seats,row)
         source:=core.at(view.sight.seats,row)
         body:=source.body
-        if body==core.NONE || !core.owned(remotes,body) {continue}
-        if !axes {
-            core.report(problems,body,"camera.seat_actions","a seat drives this body, and its actions move and look have another kind than Axis2 in the input map; give them that kind in Project Settings > Input (Input_Settings)")
-            continue
-        }
+        if body==core.NONE {continue}
         vertical:=core.vertical_of(view.verticals,body)
-        move:=core.edit(moves,body)
+        move:=axes?core.edit(local_moves,body):nil
         if move==nil {
+            // A failed edit can also mean a remote, locked or disabled row.
+            if !core.owned(remotes,body) || core.owner(moves,body)!=0 {continue}
+            if !axes {
+                core.report(problems,body,"camera.seat_actions","a seat drives this body, and its actions move and look have another kind than Axis2 in the input map; give them that kind in Project Settings > Input (Input_Settings)")
+                continue
+            }
+            if core.raw_row(core.raw(moves),body)>=0 {continue}
             // It starts looking where it faces: by its Transform, since a body spawned in this tick has no World_Transform yet.
             first:input.Move_Input
             if placed,ok:=core.world_of(view.locals,view.parents,body);ok {first.look_yaw=yaw_in(vertical,placed.rotation)}
-            core.add(moves,body,first)
+            if !core.add(moves,body,first) {continue}
             move=core.staged(moves,body)
             if move==nil {continue}
         }
@@ -79,7 +83,7 @@ camera_drive :: proc(
         held,stays:=look_held(view.sight.shown,seat)
         if stays {wish={}}
         if app!=nil && app.load_profile.control_pending && app.played_count==1 && !stays && input.seat_local(source) &&
-           seat==input.focused(view.sight.seat_state,view.sight.seats) &&
+           body==input.focused_body(move_actions) &&
            input.seat_can_receive(bindings.ptr,move_actions.runtime,seat,input.action_of(move_actions,.Move)) {
             app.load_profile.driven=body
         }

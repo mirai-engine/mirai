@@ -44,6 +44,7 @@ played_fixture :: proc(t:^testing.T,f:^Played_Fixture,name:string,clock:Action_C
     base.text_set(definition.name[:],"Climb")
     base.text_set(definition.clip[:],"walk")
     definition.root_motion=.Extract
+    definition.body_move,definition.no_collide=.Override,true
     definition.fade_in,definition.fade_out=0,0
     chooser:=CHOOSER_ROW_DEFAULT
     chooser.target,chooser.tags=.Clip,1
@@ -105,6 +106,7 @@ fixed_runner_replays_an_action_chooser_and_warp_without_touching_skin :: proc(t:
     defer test_world_destroy(&snapshot)
     if !testing.expect(t,w.time.tick==0 && test_world_copy(&snapshot,w)) {return}
     hashes:[30]u64
+    samples:[30]Body_Motion
     poses:[30][2][4]mm.Transform
     for &hash,i in hashes {
         played_tick(w,&f.app)
@@ -114,6 +116,10 @@ fixed_runner_replays_an_action_chooser_and_warp_without_touching_skin :: proc(t:
                 state.finished==w.playback.frame && state.placed==w.playback.frame) {return}
             copy(poses[i][j][:],state.world)
         }
+        body,moving:=animation_body_motion(core.ref(&w.playback),f.rig)
+        testing.expect(t,moving && body.no_collide && body.move==.Override &&
+            body.translation==w.playback.states[0].motion.translation && body.translation.x>w.time.dt)
+        samples[i]=body
         hash=core.world_state_hash(w,info)
     }
     problems:=core.by_world_get(&f.shared.problems,w.id)
@@ -136,6 +142,8 @@ fixed_runner_replays_an_action_chooser_and_warp_without_touching_skin :: proc(t:
             testing.expect(t,state.program.match.prebuilt=={} && state.program.match.chooser_row==0)
             for bone,k in state.world {testing.expect_value(t,bone,poses[i][j][k])}
         }
+        body,moving:=animation_body_motion(core.ref(&w.playback),f.rig)
+        testing.expect(t,moving && body==samples[i])
         if !testing.expectf(t,core.world_state_hash(w,info)==hash,"world diverged at tick %d",i) {return}
     }
     testing.expect(t,problems.count==0)

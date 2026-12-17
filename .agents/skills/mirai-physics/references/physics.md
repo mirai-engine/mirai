@@ -120,8 +120,11 @@ constraints -> colors & islands -> prep -> substeps -> restitution -> impulse st
 poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> hits (read by
 [destruction](destruction.md) after step).
 
-- **Broad phase:** static + moving fattened AABB trees; pair dedup on shorter body contact list;
-  parallel batch buffer (`contact_capacity`, deterministic serial fallback on overflow);
+- **Broad phase.** Workers traverse moving and static fat AABB trees, skip existing contacts
+  via `pair_set` and gather new pair keys into per-worker slices of one preallocated buffer.
+  Slices compact in place. If any slice overflows, prefix sums of subtree counts assign
+  disjoint ranges for a parallel retry, truncated at `contact_capacity` in tree order.
+  Sorting keys before contact creation makes the result independent of worker scheduling.
   `world_rebuild_static` rebuilds the static tree at 50% dirty (tracked in tree state).
   `world_stats` reports `body_insertions`, `static_insertions` (shape proxies entering that tree)
   and `static_rebuilds` (successful builds of at least three leaves) since world creation.
@@ -132,14 +135,19 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
   `Stats.carried_contacts`; bypassed for overlaps/one-way/chars/twins/cuts); meshes group into
   `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`. Meshes and heightfields reduce
   a full group of triangle contacts to its support points before adding more. The first support
-  compares relative projections so translating the patch preserves the choice.
+  compares relative projections so translating the patch preserves the choice. Unclipped
+  cylinder side endpoints keep their feature ids across triangle seams.
 - **Soft-step solver:** per substep: velocity integrate (implicit gyroscopic) -> warm start ->
   biased solve -> position integrate -> unbiased relaxation (2D CoP friction + torsion).
   `contact_hertz` capped at quarter substep freq; restitution applied once at end (no deep-
-  overlap bounce).
-- **Colors & lanes:** `GRAPH_COLORS` (statics last, uncolored serial first); 4-wide `core:simd`
-  `Contact_Block(N)`/`Joint_Block(N)` (general joints run scalar `joint_solve` before color
-  lanes). Step walks awake-body and moved-shape lists (snapshot state), never whole pools.
+  overlap bounce). For spheres, capsules and rolling cylinder sides, the radius stays along
+  the contact normal during substeps. Friction uses the full lever arm.
+- **Colors and lanes.** Each solver pass visits 12 graph colors (`GRAPH_COLORS`), with static
+  contacts assigned from the last color down. Scalar joints and four-wide SIMD joint and
+  contact blocks share one body-exclusion graph, so each color needs only one parallel dispatch
+  and barrier. Uncolored constraints run first on the calling thread in order, scalar joints
+  then single-lane joints then contacts. Restitution processes contacts only.
+  The step walks awake-body and moved-shape lists (snapshot state), never whole pools.
 - **Islands & sleep (`island.odin`):** persistent snapshot state; join on touching contact/joint
   (kinematic = own island, static/char = none); `Island.removed` triggers splits before sleep;
   sleep speed includes half step displacement speed; sleeps after `TIME_TO_SLEEP`; `body_rest`
@@ -149,7 +157,8 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
 ### Bullets
 
 Fast awake dynamics moving > `CCD_SAFETY` of min extent sweep vs statics (`CCD_CORE` CoM sphere
-if starting touching). `bullet` adds dynamic/bullet passes (`ccd.odin`, <= `CCD_MAX_IMPACTS`):
+if starting touching). Sweeps along a mesh or heightfield face ignore its inactive internal
+edges. `bullet` adds dynamic/bullet passes (`ccd.odin`, <= `CCD_MAX_IMPACTS`):
 
 - Sweeps moved bodies in a scratch tree with relative translation + rotation; accepts impacts by
   time then slot. Static hits bounce and continue (`CCD_RESUME_KEEP`); moving/jointed hits apply
@@ -224,10 +233,22 @@ jdesc := phys.Joint_Desc{
 joint := phys.joint_create(&w, jdesc)
 ```
 
+### Tires and wheeled vehicles
+
+A `Tire_Joint` connects ground (A) to a chassis (B). It solves suspension and soft bottom-out
+once per substep. Hard stops and coupled lateral and rolling friction also run in relaxation.
+The physics facade in `tire_joints.odin` exposes contact, tuning, controls and solved forces.
+
+In the vehicles plugin, put `Wheeled_Vehicle` on a dynamic chassis and `Wheel` on each child
+at its suspension mount (+Y up, +X axle, -Z forward). The owner casts for ground before the
+physics step. Ground changes retain impulses. A new chassis body needs a new joint, and losing
+ownership releases the joints.
+
 ## GJK
 
 `gjk.odin`: distance, linear cast, EPA penetration and TOI on `Proxy{points, radius, disc}`
 (continuous disc support in local XZ). Built via `shape_proxy`/`query_proxy`.
+`gjk_distance` can reuse a `Simplex_Cache` for pairs without discs.
 
 ## Snapshot and determinism
 
@@ -238,7 +259,8 @@ joint := phys.joint_create(&w, jdesc)
 - `world_state_copy(&dst, &src)` + `world_kept_init` (trimmed snapshot world, never stepped)
   copy only modified 64-slot chunks (`*_get` stamps, `*_read` read-only) within the same lineage
   (idle step copies 0 bytes). Restore keeps piece hulls and zeros newer slots so generations
-  repeat.
+  repeat. The shape-pair index (`pair_set`) stays outside snapshots. A body-only restore
+  preserves it. Copying any `.Contacts` chunk marks it dirty for rebuild on next use.
 - Fails unchanged on capacity/tree mismatch, uninitialized world, missing shared geometry, or
   rebuilt hull revision (`hull_rebuild`/`hull_set_mass`). Outside state: shared geometry,
   events, manifold geometry, and [static change log](#static-collision) (restarted on write).
@@ -287,8 +309,8 @@ on shared static body):
 ## Parallelism
 
 `World_Desc.parallel_for`, `worker_count`, `parallel_user` (in `context.user_ptr`); `nil` runs
-serially inline. Overflowed pairs, uncolored constraints and shared side effects run serially in
-deterministic order.
+serially inline. Each concurrent range needs a unique worker index below `worker_count`.
+The callback must join all ranges before returning.
 
 ## `std/spatial`
 
@@ -309,10 +331,9 @@ by their user data for a capture between ticks. Contacts and bounds stay in simu
 
 ## Known limits
 
-- Soft contacts yield under uneven tall loads; no GJK simplex cache or box-box axis cache (disc
-  proxy starts cold, normal-only TOI).
+- Soft contacts yield under uneven tall loads.
 - Cylinder edge contacts round by `CONVEX_MARGIN` and cost more in dense triangle/pile scenes.
-- No vehicles, wheel joints, deformables, cloth or simulated fluids (analytic [fluids](#fluids)
-  only). Meshes/heightfields do not collide with each other and add no mass.
+- No deformables, cloth or simulated fluids (analytic [fluids](#fluids) only).
+  Meshes/heightfields do not collide with each other and add no mass.
 - Debug draw omits [twin](#twins-and-cuts) copies (contact points stay in body frame); twin-twin
   contacts solve in shape A's body frame.

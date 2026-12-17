@@ -750,3 +750,47 @@ each_borrows_enabled_rows_without_allocating :: proc(t:^testing.T) {
         for row in 0..<n {testing.expect_value(t,stamp(&names,row)>before,row==0)}
     }
 }
+
+@(test)
+owned_views_filter_before_writing_or_stamping :: proc(t:^testing.T) {
+    #assert(size_of(Owned(Name))==2*size_of(rawptr))
+    es:Entities;entities_init(&es);defer entities_destroy(&es)
+    names:Table(Name);table_init(&names,"Name");defer table_destroy(&names)
+    tags:Table(Remote);table_init(&tags,"Remote");defer table_destroy(&tags)
+    other,locked,local:=create(&es),create(&es),create(&es)
+    add(&tags,other,{})
+    table_settle(&tags,&es)
+    add(&names,other,name_make("other"))
+    add(&names,locked,name_make("locked"))
+    rw:=Owned(Name){&names,read(&tags)}
+    ro:=Owned(Name,.Read){read(&names),read(&tags)}
+    add(&names,local,name_make("local"))
+    table_settle(&names,&es)
+    resize(&names.owners,len(es.generation))
+    names.owners[entity_index(locked)]={generation=entity_generation(locked),id=1}
+    version:=names.version
+    _,visible:=get(ro,other)
+    testing.expect(t,!visible)
+    for e in ([2]Entity{other,locked}) {
+        testing.expect(t,edit(rw,e)==nil)
+    }
+    testing.expect(t,len(names.pending)==0 && names.version==version && len(names.edits)==0)
+    seen:=0
+    it:=rows(ro)
+    for e,v in each(&it) {
+        value,ok:=get(rw,e)
+        testing.expect(t,ok && e!=other && v.ptr^==value)
+        seen+=1
+    }
+    testing.expect(t,seen==2 && names.version==version)
+    writes:=rows(rw)
+    for e,v in each_edit(&writes) {
+        testing.expect_value(t,e,local)
+        v^=name_make("written")
+    }
+    testing.expect(t,len(names.edits)==1 && names.stamps[0]<=version && names.stamps[1]<=version)
+    table_settle(&names,&es)
+    testing.expect_value(t,name_get(&names,local),"written")
+    testing.expect(t,edit(rw,local)!=nil)
+    table_settle(&names,&es)
+}

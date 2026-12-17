@@ -55,6 +55,7 @@ Layered_Move :: struct {
     priority:i16,                       // higher drives last, newest last on a tie
     finish_speed:f32 `mirai:"min=0,unit=m/s"`, // Clamp, in the character's own time
     id:u32,                             // meaning given by the game
+    no_collide:bool,                    // the active layer moves the capsule through obstacles
     world_ticks:bool,                   // count fixed ticks even when the character has its own pace
 }
 
@@ -124,11 +125,12 @@ Locomotion_State :: struct {
     finish_speed:f32 `mirai:"readonly,hidden,unit=m/s"`,
     overridden:bool `mirai:"readonly,hidden"`, // an Override layered move drove its last tick
     launch:Layered_Move `mirai:"readonly,hidden"`, // launch asked for its next tick when its ticks are 1
-    claimed:bool `mirai:"transient,local,hidden"`,         // its custom mode was claimed this tick: only inside locomotion_prepare
+    claimed:bool `mirai:"transient,local,hidden"`,         // its custom mode was claimed this tick: expires on the next prepare
     speed_scale:f32 `mirai:"readonly"`,
     jump_scale:f32 `mirai:"readonly"`,
     acceleration_scale:f32 `mirai:"readonly"`,
-    suspended:bool `mirai:"readonly"`,
+    suspended:bool `mirai:"transient,local,readonly"`, // suspend_tick requested this tick
+    ghost_layer:bool `mirai:"readonly,hidden"`, // driven and added moved the kinematic capsule
     placed,placed_at_rest:bool `mirai:"transient,local,hidden"`,
     placed_turn:mm.Quat `mirai:"transient,local,hidden"`, // how the place of this tick turns the velocity it reads; 0: it does not
     crouched:bool `mirai:"readonly,hidden"`,    // it asks for the crouch_height of its Walk
@@ -153,7 +155,7 @@ Locomotion_Request_Kind :: enum u8 {
     Set_Speed_Scale,
     Set_Jump_Scale,
     Set_Acceleration_Scale,
-    Set_Suspended,
+    Suspend_Tick,
     Set_Gravity_Scale, // times the gravity_scale of its Character until asked again: low gravity while charging a dash
     Launch,            // the velocity and mix of its move, on the next tick
 }
@@ -165,7 +167,6 @@ Locomotion_Request :: struct {
     mode:Locomotion_Mode,
     claim:phys.Character_Move,
     gravity_scale,speed_scale,jump_scale,acceleration_scale:f32,
-    suspended:bool,
 }
 
 GRAVITY_SCALE_MAX :: f32(1000)
@@ -232,8 +233,9 @@ set_acceleration_scale :: proc(requests:^Locomotion_Requests,e:core.Entity,scale
 launch :: proc(requests:^Locomotion_Requests,e:core.Entity,velocity:[3]f32,mix:=Move_Mix.Additive) {
     core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Launch,move={velocity=velocity,mix=mix}})
 }
-set_suspended :: proc(requests:^Locomotion_Requests,e:core.Entity,suspended:bool) {
-    core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Set_Suspended,suspended=suspended})
+// Holds the capsule ghosted for this tick only. Its owner can place it while suspended.
+suspend_tick :: proc(requests:^Locomotion_Requests,e:core.Entity) {
+    core.push(&requests.queue,Locomotion_Request{entity=e,kind=.Suspend_Tick})
 }
 
 @(step="fixed",stage="simulate",before="locomotion_step")
@@ -250,6 +252,12 @@ locomotion_prepare :: proc(
             if mode,ok:=initial_mode(walks,flights,swims,e);ok {
                 core.add(states,e,Locomotion_State{mode=mode,speed_scale=1,jump_scale=1,acceleration_scale=1})
             }
+        }
+    }
+    for row in 0..<core.count(states) {
+        if c:=core.view_at(states,row);c.suspended || c.claimed {
+            edit:=core.edit_at(states,row)
+            edit.suspended,edit.claimed=false,false
         }
     }
     for asked in core.take(&requests.queue) {
@@ -271,7 +279,7 @@ locomotion_prepare :: proc(
                 continue
             }
             start=asked.mode
-        case .Add_Move,.Remove_Moves,.Set_Speed_Scale,.Set_Jump_Scale,.Set_Acceleration_Scale,.Set_Suspended,.Set_Gravity_Scale,.Launch:
+        case .Add_Move,.Remove_Moves,.Set_Speed_Scale,.Set_Jump_Scale,.Set_Acceleration_Scale,.Suspend_Tick,.Set_Gravity_Scale,.Launch:
         }
         c:^Locomotion_State
         if phys.character_owner(characters,colliders,asked.entity) {
@@ -328,11 +336,9 @@ locomotion_prepare :: proc(
                 continue
             }
             c.acceleration_scale=asked.acceleration_scale
-        case .Set_Suspended:
-            if c.suspended!=asked.suspended {
-                c.suspended=asked.suspended
-                c.jumped,c.coyote,c.jump_rise,c.added,c.driven=false,0,0,{},{}
-            }
+        case .Suspend_Tick:
+            c.suspended,c.ghost_layer=true,false
+            c.jumped,c.coyote,c.jump_rise,c.added,c.driven=false,0,0,{},{}
         case .Set_Gravity_Scale:
             if !(abs(asked.gravity_scale)<=GRAVITY_SCALE_MAX) {
                 core.report(problems,asked.entity,"locomotion.request","a gravity scale of %v was asked; ask for a finite one of at most %v either way",asked.gravity_scale,GRAVITY_SCALE_MAX)
@@ -364,7 +370,7 @@ locomotion_prepare :: proc(
         if unclaimed {
             edit:=core.edit_at(states,row)
             edit.mode,edit.jumped,edit.coyote=start,false,0
-        } else if c.claimed {core.edit_at(states,row).claimed=false}
+        }
     }
 }
 
@@ -443,23 +449,28 @@ locomotion_step :: proc(
         given:=move_facing(asked,c.yaw,frame)
         if c.suspended {
             c.launch={}
+            // World-tick samples expire even while the owner holds the capsule.
+            layers_apply(c,&next.value,0,0)
             next.value.flags={.Ghosted}
             character_move_write(moves,e,next)
             continue
         }
         // Finish the velocity left after the last full tick, collisions and the
         // usual removal of additive motion. The solver takes the change as a launch.
-        finish:[3]f32
+        previous:=motion.linear
+        if c.ghost_layer {
+            // Kinematic motion delivers the entire drive, including temporary additions.
+            motion.linear=c.driven*c.pace
+            c.added,c.ghost_layer={},false
+        }
         if c.finish_velocity!=.Preserve && !layered_override(c^) {
-            previous:=motion.linear
             if c.finish_velocity==.Zero {motion.linear={}}
             else {
                 last:=c.pace if c.pace>0 else 1
-                motion.linear-=additive_delivered(previous,c.added*last,c.driven*last)
+                motion.linear-=additive_delivered(motion.linear,c.added*last,c.driven*last)
                 limit:=c.finish_speed*last
                 if speed:=linalg.length(motion.linear);speed>limit {motion.linear*=limit/speed}
             }
-            finish=motion.linear-previous
             c.added={}
         }
         c.finish_velocity,c.finish_speed,c.finish_priority=.Preserve,0,0
@@ -500,7 +511,7 @@ locomotion_step :: proc(
         c.acceleration*=pace*pace
         c.braking*=pace*pace
         if c.launch.ticks>0 {launch_apply(c,&next.value,motion.linear,mm.quat_rotate(frame,{0,1,0}))}
-        next.value.launch+=finish
+        next.value.launch+=motion.linear-previous
         character_move_write(moves,e,next)
     }
 }
@@ -829,6 +840,11 @@ locomotion_move :: proc(loco:^Locomotion_State,body:phys.Character,walking:Maybe
     }
     loco.driven=move.ground.velocity+ground.ground_velocity if ground.standing && .Airborne not_in move.flags else move.air.velocity
     layers_apply(loco,&move,traction,pace)
+    if loco.ghost_layer && !ground.standing && .Drive_Vertical not_in move.flags {
+        // An airborne horizontal drive leaves the incoming vertical momentum alone.
+        loco.driven+=up*linalg.dot(v-loco.driven,up)
+        move.air.velocity=loco.driven+loco.added
+    }
     return
 }
 
@@ -912,10 +928,14 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
     loco.layer_time+=pace
     spent:=u32(loco.layer_time)
     loco.layer_time-=f32(spent)
-    first:=layers_first(loco)
     count:=min(loco.move_count,LAYERED_MOVE_CAPACITY)
+    first:=count if loco.suspended else layers_first(loco)
     for i in 0..<count {
         layered:=loco.moves[i]
+        if i>=first && layered.no_collide {
+            move.flags+={.Ghosted,.Reach_Drive}
+            loco.ghost_layer=true
+        }
         if i>=first do switch layered.mix {
         case .Additive:
             added+=layered.velocity
@@ -942,6 +962,7 @@ layers_apply :: proc(loco:^Locomotion_State,move:^phys.Character_Drive,traction:
     loco.added=added
     move.ground.velocity+=added
     move.air.velocity+=added
+    if loco.ghost_layer {move.air.velocity=loco.driven+added}
 }
 
 // A move of the time of a character in the time of the world, at its pace:

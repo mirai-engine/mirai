@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:strings"
 import "core:testing"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import "mirai:std/base"
 import "mirai:std/spatial"
 import mm "mirai:std/math"
@@ -70,6 +71,38 @@ a_place_at_rest_stops_the_body :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(sim.body_linear_velocity(&f.state.world,body)-c.velocity)<1e-4,"case %v goes at %v",i,sim.body_linear_velocity(&f.state.world,body))
         testing.expectf(t,linalg.length(sim.body_angular_velocity(&f.state.world,body)-c.spin)<1e-4,"case %v spins at %v",i,sim.body_angular_velocity(&f.state.world,body))
         testing.expect(t,linalg.length(physics_test_pose(f,box).position-[3]f32{f32(i),2,0})<1e-4)
+    }
+}
+
+@(test)
+a_place_at_rest_cancels_launch_requests_while_waiting_and_on_the_first_ready_step :: proc(t:^testing.T) {
+    for reset in 0..=2 {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        f.settings.shapes=2*BODIES_PER_TICK+1
+        for i in 0..<2*BODIES_PER_TICK {physics_test_box(f,{f32(i)*3,-5,0},{1,0.1,1})}
+        box:=physics_test_box(f,{},{0.5,0.5,0.5},RIGID_BODY_DYNAMIC)
+        core.add(&f.instances,box,scene.Prefab_Instance{})
+        physics_test_settle(f)
+        set_velocity(&f.requests,box,{5,0,0},{0,0,2})
+        apply_impulse(&f.requests,box,{2,0,0})
+        apply_force(&f.requests,box,{120,0,0})
+        apply_torque(&f.requests,box,{0,10,0})
+        target:=[3]f32{4,2,1}
+        for tick in 0..=2 {
+            if tick==reset {physics_test_place(f,box,target,at_rest=true)}
+            physics_test_step(f)
+            testing.expect_value(t,len(f.state.deferred),tick<reset?4:0)
+            if tick>=reset {testing.expect_value(t,physics_test_pose(f,box).position,target)}
+        }
+        l:=link_find(&f.state,box)
+        if !testing.expect(t,l!=nil && l.kind==.Body) {return}
+        testing.expect_value(t,sim.body_position(&f.state.world,l.body),target)
+        testing.expect_value(t,sim.body_linear_velocity(&f.state.world,l.body),[3]f32{})
+        testing.expect_value(t,sim.body_angular_velocity(&f.state.world,l.body),[3]f32{})
+        testing.expect_value(t,f.problems.count,0)
     }
 }
 
@@ -139,9 +172,12 @@ values_that_are_not_finite_leave_a_body_where_it_was_with_a_problem :: proc(t:^t
     physics_test_step(f)
     testing.expect(t,core.problem_find(&f.problems,e,"physics.transform")!=nil)
     testing.expect_value(t,sim.body_position(&f.state.world,l.body),was)
-    physics_test_place(f,e,{0,math.inf_f32(1),0})
+    set_velocity(&f.requests,e,{1,0,0})
+    physics_test_place(f,e,{0,math.inf_f32(1),0},at_rest=true)
     apply_impulse(&f.requests,e,{math.nan_f32(),0,0})
     physics_test_step(f)
+    testing.expect(t,core.problem_find(&f.problems,e,"physics.place")!=nil)
+    testing.expect(t,sim.body_linear_velocity(&f.state.world,l.body).x>0)
     testing.expect(t,core.problem_find(&f.problems,e,"physics.request_value")!=nil)
     testing.expect(t,sim.finite(sim.body_position(&f.state.world,l.body),sim.body_linear_velocity(&f.state.world,l.body)))
     for &tree in f.state.world.trees {testing.expect(t,spatial.dynamic_tree_validate(&tree))}

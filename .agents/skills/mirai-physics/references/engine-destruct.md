@@ -34,6 +34,10 @@ the breakable's retained body:
 - `.fracture` supplies geometry/anchors/bonds (mismatching `source_mesh` is rejected); piece meshes
   take `render.slot_material` from `Mesh_Renderer`/`Material_Slots` plus `interior`. Voronoi builds
   in a background job keyed by mesh/shape/params/scale/slot (`waiting` while pending).
+- Each piece must be a closed convex solid. The builder returns `Invalid` for unsupported
+  concavity and `fracture_check` rejects it. Voronoi and authored sources use the same
+  [volume check](destruction.md#construction) before creation. Voronoi splits concave cells
+  along reflex faces and bonds the results. For `Invalid_Mesh`, author closed convex pieces.
 - `destruct_step` (`fixed`, after `physics_step`) creates breakables/proxies/group entities,
   records body poses for interpolation, and emits `Destruct_Events.grouped`. Capacities come from
   `Physics_Settings` (`breakables`, `pieces`, `bonds`, `events`); failures report `destruct.*`
@@ -70,8 +74,8 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   slots and shadows of the destructible. The `Material_Values` of the destructible tint and fade
   every piece, those of a group entity its own pieces; debris fades out over the last
   `DEBRIS_FADE_SECONDS` of its lifetime. Picking names the group entity, or the destructible.
-- A cut slices the geometry of its piece once and keeps both halves (`Visual.halves`): the other
-  half finds its geometry made.
+- A cut slices the full visual mesh once and caches both halves (`Visual.halves`). Later cuts
+  use these halves with their original surface detail and the interior material on caps.
 - Queries (`pieces`, `groups`) receive `destruct.Destruct_View`, a
   [parameter group](../../mirai-core/references/generator.md#parameter-groups) with the physics
   state, the tables of states and groups and the cache; they return the total and write up to the
@@ -92,6 +96,13 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   through a sink that respects `core.Time.resimulating`.
 - `Destruct_Events.applied` lists each fracture applied in the tick with its entity: it is what a
   game that counts hits reads, without crossing `Destructible` with `Destructible_Group`.
+- `resync_version(physics,state)` combines the solver's cumulative event loss with
+  `Destructible_State.lost_applied` for failed log appends. Compare it per handle after
+  `destruct_step` even when no event arrived. On change, queue the full BRK v2 state including
+  bond strain before advancing the reader's counter. This is a signal for the bridge. It does
+  not send a base by itself.
+- A replay that runs out of pool capacity reports `destruct.capacity`. A client retries the
+  state on the next tick. Existing bodies, group entities and proxies remain in place.
 
 ## Network
 
@@ -103,24 +114,26 @@ with `destruct`, `multiplayer` and `physics`, carries them from one end to the o
 rollback.
 
 - The server decides damage and removal. The root needs a stable `core.Id` and both ends the same
-  fracture source: a destructible without Id cannot pair its events.
+  fracture source. For a replicated transient prefab, the server assigns the root an ID before
+  the first publish, including a final pass before `net_tick_tail` for late spawns. The client
+  applies the ID on creation and on later pose updates.
 - Fractures are an
   [operation journal](../../mirai-networking/references/multiplayer.md#operation-journal) keyed by
   the root's `Id`: each event of `Destruct_Events.applied` is an operation in the local frame of its
   body with the tick it was applied at (`Fracture_Record.tick`), the last of a root in a tick with
   its `physics.breakable_check`. The impacts of one tick of a destructible replay together
   (`physics.break_impacts`), as the step that recorded them applied them, and its one part is the
-  state without geometry (`physics.breakable_state_write`; empty: as created), a base. Every late
+  state without geometry (`physics.breakable_state_write`), including bond strain. Every late
   fracture asks to go back to its tick.
-- Group entities receive the `Id` from `core.id_new` from a state derived from the root's Id
-  and `group`, the same at each end. If the root has `Replicate`, the bridge gives each group of
+- Group entities derive their `Id` from the root ID and `group`. Both ends use the same value
+  even if the replica arrived first. If the root has `Replicate`, the bridge gives each group of
   `Destruct_Events.grouped` its `Replicate` and the server publishes it as an authoritative body
   with inherited audience and priority; the client marks it with
   `multiplayer.predict_kept(&spawns, e)` and the network binds it to its replica at the end of the
   tick, while destruct keeps it. Debris is local.
-- A destructible without Id cannot pair its events between ends.
 - The journal lives in `Destruct_Net`, one per world like the session.
-- The server offers the state of what is broken to each connection that enters its world
+- A change to `destruct.resync_version` queues a full base for each connected peer. The server
+  also offers the state of damaged or strained roots to each connection that enters its world
   (`Entered`: on arrival and after each scene change, a loaded save between them). A broken client
   takes it in place in the tick it arrives, keeping the groups both have.
 - Only debris expires by itself, locally on each end; the server's `Remove` removes a group.
