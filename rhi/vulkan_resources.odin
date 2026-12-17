@@ -515,7 +515,8 @@ vk_table_grow :: proc(d: ^Device, capacity: int) -> bool {
 	}
 	for &image, index in images {
 		shown := d.table_textures[index] if index < len(d.table_textures) && d.table_textures[index] != 0 else d.table_default
-		image = {imageView = pool_get(&d.textures, base.Handle(shown)).view, imageLayout = .SHADER_READ_ONLY_OPTIMAL}
+		tex := pool_get(&d.textures, base.Handle(shown))
+		image = {imageView = tex.view, imageLayout = vk_table_layout(tex)}
 	}
 	writes: [TEXTURE_TABLE_COPIES]vk.WriteDescriptorSet
 	for &write, copy in writes {
@@ -532,6 +533,11 @@ vk_table_grow :: proc(d: ^Device, capacity: int) -> bool {
 	return true
 }
 
+@(private = "file")
+vk_table_layout :: proc "contextless" (t: ^Vk_Texture) -> vk.ImageLayout {
+	return .GENERAL if .Storage in t.desc.usage else .SHADER_READ_ONLY_OPTIMAL
+}
+
 // Puts a texture in an entry of the table; texture 0 gives the entry back to
 // the white default. A transaction between frames that waits for nothing:
 // each copy of the table takes it when its next list begins. The texture
@@ -545,8 +551,8 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	}
 	shown := texture if texture != 0 else d.table_default
 	t := pool_get(&d.textures, base.Handle(shown))
-	if t == nil || !table_usage(t.desc.usage) || t.levels[0].layout != .SHADER_READ_ONLY_OPTIMAL {
-		set_error(d, "texture table entry %d needs an uploaded texture with the Sampled usage alone", index)
+	if t == nil || !table_usage(t.desc.usage) || t.levels[0].layout != vk_table_layout(t) {
+		set_error(d, "texture table entry %d needs an uploaded texture with table-compatible usage", index)
 		return false
 	}
 	if t.desc.layers > 1 || t.desc.cube || t.desc.depth > 1 {
@@ -574,7 +580,8 @@ vk_table_take :: proc(d: ^Device, copy: int) {
 		for i in 0 ..< n {
 			index := entries[first + i]
 			shown := d.table_textures[index] if d.table_textures[index] != 0 else d.table_default
-			images[i] = {imageView = pool_get(&d.textures, base.Handle(shown)).view, imageLayout = .SHADER_READ_ONLY_OPTIMAL}
+			tex := pool_get(&d.textures, base.Handle(shown))
+			images[i] = {imageView = tex.view, imageLayout = vk_table_layout(tex)}
 			writes[i] = {
 				sType = .WRITE_DESCRIPTOR_SET, dstSet = d.table_sets[copy], dstBinding = TEXTURE_TABLE_SLOT, dstArrayElement = index,
 				descriptorCount = 1, descriptorType = .SAMPLED_IMAGE, pImageInfo = &images[i],
@@ -1071,8 +1078,8 @@ texture_read :: proc(d: ^Device, texture: Texture, out: []u8) -> bool {
 	if cmd == nil {return false}
 	cmd_copy_texture_to_buffer(cmd, texture, staging, 0)
 	cmd_barrier_buffer(cmd, staging, .Host_Read)
-	// A texture with the Sampled usage alone may be in the table, which every frame reads.
-	if t.desc.usage == {.Sampled} {cmd_barrier_texture(cmd, texture, .Shader_Read)}
+	// A texture in the table may be read by every frame; restore its readable layout.
+	if table_usage(t.desc.usage) {cmd_barrier_texture(cmd, texture, .Shader_Read)}
 	if !immediate_end(d, cmd) {return false}
 	mem.copy(raw_data(out), buffer_mapped(d, staging), int(size))
 	return true
