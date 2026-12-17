@@ -115,7 +115,7 @@ water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {
 		core.queue_clear(&f.media.queue)
 		test_world_settle(&f.world)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.05, 0.05, 0.05}})
@@ -622,7 +622,7 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.5, 0.5, 0.5}})
@@ -643,6 +643,35 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
+// Texels of the levels 1 to 8 of a map of the ocean, and one for alignment.
+@(private = "file")
+OCEAN_CHAIN :: (OCEAN_GRID - 1) / 3 + 1
+
+// Every level of every map of the ocean, read back from their textures: every level 0, then the levels 1 to 8
+// of each map ([cascade][map][level][row][column]), RGBA16F texels as two words each.
+@(private = "file")
+ocean_map_words :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> (words: []u32, ok: bool) {
+	words = make([]u32, 2 * OCEAN_TEXTURES * (OCEAN_GRID + OCEAN_CHAIN), context.temp_allocator)
+	for handle, i in f.state.ocean.shared.maps {
+		chain := f.renderer.textures.textures[handle - 1]
+		if !testing.expect_value(t, rhi.texture_desc(f.device, chain).mip_levels, u32(OCEAN_LEVELS)) {return}
+		first := OCEAN_TEXTURES * OCEAN_GRID + i * OCEAN_CHAIN
+		for level in 0 ..< OCEAN_LEVELS {
+			side := u32(phys.SPECTRUM_SIZE) >> uint(level)
+			at := i * OCEAN_GRID if level == 0 else first
+			if level > 0 {first += int(side * side)}
+			small := rhi.texture_create(f.device, {width = side, height = side, format = .RGBA16_Float, usage = {.Sampled}, name = "ocean level"})
+			if !testing.expect(t, small != 0) {return}
+			defer rhi.texture_destroy(f.device, small)
+			cmd := rhi.immediate_begin(f.device)
+			rhi.cmd_copy_texture(cmd, chain, small, u32(level), 0)
+			if !testing.expect(t, rhi.immediate_end(f.device, cmd), rhi.device_error(f.device)) {return}
+			if !testing.expect(t, rhi.texture_read(f.device, small, mem.slice_to_bytes(words[2 * at:][:2 * side * side])), rhi.device_error(f.device)) {return}
+		}
+	}
+	return words, true
+}
+
 // The maps of the spectral ocean on the GPU are the sums of the modes of the physics: at texels of each cascade,
 // A and B (the eight fields of Tessendorf eq. 36, 37 and 44 with lambda) equal the discrete Fourier sum of the
 // modes phys.spectrum_mode makes, to the precision of the halves the maps keep.
@@ -658,36 +687,14 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {11, 4}, amplitude = 1.6e-8, align = 2, cutoff = 0.02, repeat = 200, choppiness = 0.8, seed = 7}
 	s.sigma = phys.spectrum_measure(&s)
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
-	Read :: struct {world: u64, asked: bool}
-	read: Read
-	readback := erender.Buffer_Desc{name = "test ocean maps", size = u64(OCEAN_TEXTURES * (OCEAN_GRID + OCEAN_CHAIN) * size_of([2]u32))}
-	record :: proc(pass: ^erender.Pass, user: rawptr) {
-		r := cast(^Read)user
-		_, _, maps, _, _ := ocean_buffers()
-		r.world = pass.world
-		r.asked = erender.pass_readback(pass, maps, 0, {name = "test ocean maps", size = maps.size})
-	}
 	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
-	for _ in 0 ..< 4 {
-		clear(&f.app.extras.instances)
-		core.queue_clear(&f.media.queue)
-		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
-		erender.frame_pass(&f.renderer, .Geometry, record, &read)
-		host.assets_commit(&f.assets)
-		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
-		append(&instances, ..f.app.extras.instances[:])
-		testing.expect(t, gpu.scene_update(&f.renderer, 0, instances[:], true), f.renderer.error)
-		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
-	}
+	if !ocean_frames(t, f, camera, 4) {return}
 	rhi.device_wait_idle(f.device)
-	testing.expect(t, f.state.ocean_ready && read.asked)
+	testing.expect(t, f.state.ocean_ready && f.state.ocean.drawn)
 	// A program that does not compile draws as the default material, white, without another sign.
 	testing.expect(t, gpu.program_named(&f.renderer, OCEAN_PROGRAM) != nil, "the program Water_Ocean compiles")
-	data, _, ok := gpu.readback(&f.renderer, read.world, readback.name)
-	if !testing.expect(t, ok && len(data) == int(readback.size)) {return}
-	words := ([^]u32)(raw_data(data))[:len(data) / 4]
+	words, ok := ocean_map_words(t, f)
+	if !ok {return}
 	half :: proc(bits: u32) -> f64 {return f64(transmute(f16)u16(bits))}
 	turn := f.state.ocean.time / f64(s.repeat)
 	turn -= math.floor(turn)
@@ -747,22 +754,6 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 		for j in 1 ..< level {first += (N >> uint(j)) * (N >> uint(j))}
 		return first
 	}
-	// Read a nonzero mip through the material texture, independently of
-	// the storage buffer the mesh reads.
-	level :: 3
-	side :: N >> level
-	handle := f.state.ocean.shared.maps[OCEAN_MAPS + 2]
-	chain := f.renderer.textures.textures[handle - 1]
-	if !testing.expect_value(t, rhi.texture_desc(f.device, chain).mip_levels, u32(OCEAN_LEVELS)) {return}
-	small := rhi.texture_create(f.device, {width = side, height = side, format = .RGBA16_Float, usage = {.Sampled}, name = "ocean mip"})
-	if !testing.expect(t, small != 0) {return}
-	defer rhi.texture_destroy(f.device, small)
-	cmd := rhi.immediate_begin(f.device)
-	rhi.cmd_copy_texture(cmd, chain, small, level, 0)
-	if !testing.expect(t, rhi.immediate_end(f.device, cmd), rhi.device_error(f.device)) {return}
-	pixels := make([]u8, side * side * 8, context.temp_allocator)
-	if !testing.expect(t, rhi.texture_read(f.device, small, pixels), rhi.device_error(f.device)) {return}
-	testing.expect(t, mem.compare(pixels, data[level_first(1, 2, level) * 8:][:len(pixels)]) == 0, "the ocean material reads the filtered moments")
 	for c in 0 ..< phys.SPECTRUM_CASCADES {
 		for m in 0 ..< OCEAN_MAPS {
 			for level in 1 ..< OCEAN_LEVELS {
@@ -803,12 +794,12 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
 	Read :: struct {world: u64, asked: bool}
 	read: Read
-	_, _, maps, grid, _ := ocean_buffers()
+	_, _, grid := ocean_buffers()
 	record :: proc(pass: ^erender.Pass, user: rawptr) {
 		r := cast(^Read)user
-		_, _, maps, grid, _ := ocean_buffers()
+		_, _, grid := ocean_buffers()
 		r.world = pass.world
-		r.asked = erender.pass_readback(pass, maps, 0, {name = "test ocean maps", size = maps.size}) && erender.pass_readback(pass, grid, 0, {name = "test ocean foam", size = grid.size})
+		r.asked = erender.pass_readback(pass, grid, 0, {name = "test ocean foam", size = grid.size})
 	}
 	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
@@ -817,7 +808,7 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 		erender.frame_pass(&f.renderer, .Geometry, record, &read)
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
@@ -826,9 +817,9 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
 	}
 	rhi.device_wait_idle(f.device)
-	data, _, read_ok := gpu.readback(&f.renderer, read.world, "test ocean maps")
-	if !testing.expect(t, read.asked && read_ok && len(data) == int(maps.size)) {return}
-	words := ([^]u32)(raw_data(data))[:len(data) / 4]
+	if !testing.expect(t, read.asked) {return}
+	words, words_ok := ocean_map_words(t, f)
+	if !words_ok {return}
 	half :: proc(bits: u32) -> f32 {return f32(transmute(f16)u16(bits))}
 	sides := phys.SPECTRUM_SIDES
 	combined = max(f32)
@@ -924,7 +915,7 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_surface_test", name = "water surface test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 		erender.frame_pass(&f.renderer, .Geometry, surface_run_record, run)
@@ -1121,7 +1112,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, ..shown)
@@ -1200,7 +1191,7 @@ the_atlas_term_lights_the_ocean_only_when_asked :: proc(t: ^testing.T) {
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 			host.assets_commit(&f.assets)
 			sun := gpu.Sun_Desc{direction = linalg.normalize([3]f32{0.2, 0.3, -1}), color = {1, 1, 1}, illuminance = 3, enabled = true, scattering = 1}
 			gpu.scene_set_environment(&f.renderer, sun, {sky = {0.1, 0.15, 0.2}})
@@ -1279,4 +1270,160 @@ ocean_glints_only_use_moments_for_unresolved_waves :: proc(t: ^testing.T) {
 		testing.expectf(t, distance < 1 ? delta < 5 : delta > 50, "%d pixels changed at %.1f m", delta, distance)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The passes of the spectral ocean, as their timestamps name them.
+@(private = "file")
+OCEAN_PASSES :: [?]string{"water ocean", "water fft", "water resolve", "water mips", "water copy", "water ocean foam", "water sheet"}
+
+// The view of the water of a camera of a test.
+@(private = "file")
+view_of :: proc(camera: gpu.Camera) -> core.View {
+	return {position = camera.position, rotation = mm.quat_between({0, 0, -1}, linalg.normalize(camera.forward)), fov = camera.fov_y * mm.PI / 180, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
+}
+
+// Frames of the water of the world seen by a camera, the clock a 30th of a second further each; with timings,
+// the GPU ms of each pass of the ocean summed over them.
+@(private = "file")
+ocean_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: int, timings: ^[len(OCEAN_PASSES)]f64 = nil) -> bool {
+	view := view_of(camera)
+	if timings != nil {rhi.timestamps_want(f.device, true)}
+	defer if timings != nil {rhi.timestamps_want(f.device, false)}
+	for _ in 0 ..< frames {
+		f.app.seconds += 1.0 / 30
+		clear(&f.app.extras.instances)
+		core.queue_clear(&f.media.queue)
+		phys.test_step(&f.world.physics, &f.host, 0)
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
+		host.assets_commit(&f.assets)
+		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
+		append(&instances, ..f.app.extras.instances[:])
+		if !testing.expect(t, gpu.scene_update(&f.renderer, 0, instances[:], true), f.renderer.error) {return false}
+		if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error) {return false}
+		if timings == nil {continue}
+		for timing in gpu.renderer_stats(&f.renderer).timings {
+			for name, i in OCEAN_PASSES {if timing.name == name {timings[i] += f64(timing.ms)}}
+		}
+	}
+	return true
+}
+
+// The GPU time of each pass of the spectral ocean over 60 frames, seen across its surface, looking up at the
+// sky from over it and looking down from deep under it: printed to compare changes by.
+@(test)
+the_passes_of_the_ocean_are_timed :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	first, first_ok := water_frame(t, f)
+	if !first_ok {return}
+	delete(first)
+	s := phys.Fluid_Spectrum{kind = .Phillips, wind = {15, 0}, amplitude = 1e-7, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1.6, seed = 3}
+	s.sigma = phys.spectrum_measure(&s)
+	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = s}})) {return}
+	FRAMES :: 60
+	for c in ([]struct {name: string, camera: gpu.Camera}{
+		{"across", {position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}},
+		{"sky", {position = {0, 40, 0}, forward = {0, 1, -0.2}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}},
+		{"deep", {position = {0, -60, 0}, forward = {0, -1, -0.3}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}},
+	}) {
+		if !ocean_frames(t, f, c.camera, 8) {return}
+		timings: [len(OCEAN_PASSES)]f64
+		if !ocean_frames(t, f, c.camera, FRAMES, &timings) {return}
+		total: f64
+		line := fmt.tprintf("ocean %s:", c.name)
+		for name, i in OCEAN_PASSES {
+			total += timings[i] / FRAMES
+			line = fmt.tprintf("%s %s %.3f", line, name, timings[i] / FRAMES)
+		}
+		fmt.printfln("%s; total %.3f ms", line, total)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// The most foam the grid of the ocean keeps and how many of its texels keep some, read back after a frame seen
+// by a camera: it comes back when the slot of that frame comes again, in frames seen by one away from the
+// surface, which write none of it.
+@(private = "file")
+ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camera) -> (most: f32, foamy: int, ok: bool) {
+	Read :: struct {world: u64, asked: bool}
+	read: Read
+	record :: proc(pass: ^erender.Pass, user: rawptr) {
+		r := cast(^Read)user
+		_, _, grid := ocean_buffers()
+		r.world = pass.world
+		r.asked = erender.pass_readback(pass, grid, 0, {name = "test ocean foam", size = grid.size})
+	}
+	view := view_of(camera)
+	f.app.seconds += 1.0 / 30
+	clear(&f.app.extras.instances)
+	core.queue_clear(&f.media.queue)
+	phys.test_step(&f.world.physics, &f.host, 0)
+	water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
+	erender.frame_pass(&f.renderer, .Geometry, record, &read)
+	host.assets_commit(&f.assets)
+	instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
+	append(&instances, ..f.app.extras.instances[:])
+	if !testing.expect(t, gpu.scene_update(&f.renderer, 0, instances[:], true), f.renderer.error) {return}
+	if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error) || !ocean_frames(t, f, away, rhi.MAX_FRAMES_IN_FLIGHT) {return}
+	rhi.device_wait_idle(f.device)
+	data, _, read_ok := gpu.readback(&f.renderer, read.world, "test ocean foam")
+	if !testing.expect(t, read.asked && read_ok && len(data) == OCEAN_FOAM_SIDE * OCEAN_FOAM_SIDE * 4) {return}
+	for v in ([^]f32)(raw_data(data))[:OCEAN_FOAM_SIDE * OCEAN_FOAM_SIDE] {
+		most = max(most, v)
+		if v > 0 {foamy += 1}
+	}
+	return most, foamy, true
+}
+
+// The ocean writes for a frame only what its views read. Seen across, its maps, all their levels, its foam
+// and its sheet; from deep under it looking down, level 0 of its maps alone, which the light under the water
+// reads; looking up at the sky from over it, nothing of it. Seen again it keeps none of the foam of before:
+// only the crests folding then foam, not the trails of the crests that folded before.
+@(test)
+the_ocean_writes_only_what_its_views_read :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	first, first_ok := water_frame(t, f)
+	if !first_ok {return}
+	delete(first)
+	storm := phys.Fluid_Spectrum{kind = .Phillips, wind = {15, 0}, amplitude = 1e-7, align = 2, cutoff = 0.02, repeat = 200, choppiness = 1.6, seed = 3}
+	storm.sigma = phys.spectrum_measure(&storm)
+	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, {shape = .Plane, density = 1025, waves = {model = .Fourier, spectrum = storm}})) {return}
+	across := gpu.Camera{position = {0, 6, 0}, forward = {0, -0.3, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}
+	sky := gpu.Camera{position = {0, 40, 0}, forward = {0, 1, -0.2}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}
+	deep := gpu.Camera{position = {0, -60, 0}, forward = {0, -1, -0.3}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 2000, exposure = gpu.UNIT_EXPOSURE}
+	written :: proc(timings: [len(OCEAN_PASSES)]f64) -> (passes: bit_set[0 ..< len(OCEAN_PASSES)]) {
+		for ms, i in timings {if ms > 0 {passes += {i}}}
+		return
+	}
+	// 0 water ocean, 1 fft, 2 resolve, 3 mips, 4 copy, 5 foam, 6 sheet: no frame copies anything.
+	for c in ([]struct {name: string, camera: gpu.Camera, drawn, read: bool, passes: bit_set[0 ..< len(OCEAN_PASSES)]}{
+		{"across", across, true, true, {0, 1, 2, 3, 5, 6}},
+		{"deep", deep, false, true, {0, 1, 2}},
+		{"sky", sky, false, false, {}},
+	}) {
+		if !ocean_frames(t, f, c.camera, 6) {return}
+		timings: [len(OCEAN_PASSES)]f64
+		if !ocean_frames(t, f, c.camera, 6, &timings) {return}
+		o := f.state.ocean
+		if !testing.expect(t, o != nil && f.state.ocean_ready, c.name) {return}
+		testing.expectf(t, o.drawn == c.drawn && o.read == c.read, "%s: drawn %v and read %v", c.name, o.drawn, o.read)
+		testing.expectf(t, written(timings) == c.passes, "%s: the passes timed are %v, not %v", c.name, written(timings), c.passes)
+	}
+	// Across for a while, the trails of the folds stay foamy; away and back, only the crests folding then.
+	if !ocean_frames(t, f, across, 60) {return}
+	most, trails, ok := ocean_foam_after(t, f, across, sky)
+	if !ok {return}
+	testing.expectf(t, most > 0.2, "the storm seen across keeps foam: %v", most)
+	if !ocean_frames(t, f, sky, 2) {return}
+	testing.expect(t, !f.state.ocean.placed, "away, the grid of foam is let go")
+	_, folding, folding_ok := ocean_foam_after(t, f, across, sky)
+	if !folding_ok {return}
+	fmt.printfln("foamy texels: %d kept across, %d seen again", trails, folding)
+	testing.expectf(t, folding > 0 && 2 * folding < trails, "seen again %d texels keep foam, of the %d the trails kept", folding, trails)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

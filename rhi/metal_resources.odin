@@ -382,7 +382,7 @@ sampler_destroy :: proc(d: ^Device, sampler: Sampler) {
 // Puts a texture in an entry of the table; texture 0 gives the entry back to
 // the white default. A transaction between frames that waits for nothing:
 // each copy of the table takes it when its next list begins. The texture
-// must have the Sampled usage alone and be uploaded already.
+// must be uploaded already and have the Sampled usage (table_usage).
 texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	if d.in_frame {set_error(d, "texture_table_set while a frame is being recorded: the table changes between frame_end and frame_begin"); return false}
 	if int(index) >= len(d.table_textures) {
@@ -391,7 +391,7 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 		if !mtl_table_grow(d, grown) {return false}
 	}
 	t := pool_get(&d.textures, base.Handle(texture if texture != 0 else d.table_default))
-	if t == nil || t.swapchain || t.desc.usage != {.Sampled} {
+	if t == nil || t.swapchain || !table_usage(t.desc.usage) {
 		set_error(d, "texture table entry %d needs an uploaded texture with the Sampled usage alone", index)
 		return false
 	}

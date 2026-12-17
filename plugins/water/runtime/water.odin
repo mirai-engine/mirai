@@ -4,6 +4,7 @@ import "core:math"
 import "core:math/linalg"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:engine/volume"
 import "mirai:host"
@@ -535,7 +536,7 @@ medium_change :: proc(r:^render.Renderer,before,after:Gpu_Body,from,to:mm.Transf
 water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
     settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
-    places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:core.Ref(input.Seats),
 ) {
     previous,was_wet:=state.count,state.wet
     state.count,state.wet,state.caustic,state.ior,state.caustic_body,state.ripple_body,state.rippled=0,false,false,WATER_IOR,-1,-1,false
@@ -694,6 +695,16 @@ water_render :: proc(
     }
     state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
     water_media(state,media,pending[:pending_count],view,!settings.shafts_unpatterned)
+    // The views of several players at this machine are not the view of the frame: each may hold the surface.
+    views:=seats.ptr!=nil && seats.local_count>1
+    if ocean_body(state)>=0 {
+        o:=state.ocean
+        body:=state.bodies[o.slot-1]
+        o.drawn=views || band_seen(view,body.surface.x,body.absorption.w)
+        // Over the band, the view sees under it only through it: the light under the water reads the maps of
+        // what it sees there.
+        o.read=o.drawn || state.wet && view.position.y<=body.surface.x+body.absorption.w
+    }
     state.sun_radius=render.sun_radius(app.renderer)
     eye,eye_entity,eye_in:=phys.fluid_at(physics,view.position)
     // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
@@ -733,7 +744,8 @@ water_render :: proc(
     for info,i in kept[:state.count] {
         if info.desc.density<=0 {continue}
         lake:=info.desc.shape==.Plane?nil:&kept[i]
-        sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,lake)
+        seen:=views || band_seen(view,info.top,phys.waves_reach(info.desc.waves))
+        sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,lake,seen)
     }
     if state.count==0 {return}
     if state.wet {render.frame_pass(app.renderer,.Mask,media_record,state)}
@@ -795,6 +807,24 @@ water_hidden :: proc "contextless" (state:^Water_Gpu,body:int,view:core.View) ->
 lens_enclosed :: proc "contextless" (local,size:[3]f32,reach:f32) -> bool {
     margin:=(0.5-local)*linalg.abs(size)
     return min(margin.x,margin.y,margin.z)>reach
+}
+
+// Whether a view may hold some of the band the waves of a surface reach, from top - reach to top + reach:
+// false only where every ray of its image, all in a cone around where it looks, ends before the band.
+@(private)
+band_seen :: proc "contextless" (view:core.View,top,reach:f32) -> bool {
+    below,above:=top-reach-view.position.y,view.position.y-top-reach // > 0: the band is that far over, under the eye
+    if view.projection!=.Perspective || below<=0 && above<=0 {return true}
+    aspect:=view.size.y>0?view.size.x/view.size.y:1
+    across:=[2]f32{aspect*(1+abs(view.shift.x)),1+abs(view.shift.y)}
+    half:=math.atan(math.tan(0.5*view.fov)*math.sqrt(across.x*across.x+across.y*across.y))
+    pitch:=math.asin(clamp(mm.quat_forward(view.rotation).y,-1,1))
+    // Of the rays of the cone, the one that climbs or falls fastest toward the band, and how far it goes.
+    toward:=below>0?pitch+half:half-pitch
+    if !(toward>0) {return false}
+    rise:=math.sin(min(toward,0.5*math.PI))
+    if !(view.far>0) {return true}
+    return max(below,above)<=rise*view.far/max(math.cos(half),1e-3)
 }
 
 // How far from the eye of a view its near plane reaches within the image: where a surface can cross the lens.

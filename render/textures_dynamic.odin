@@ -99,14 +99,20 @@ texture_dynamic_error :: proc(r: ^Renderer, problem: Texture_Dynamic_Problem, na
 }
 
 // A dynamic texture, with the supplied pixels in level zero (tightly packed
-// rows from the top) and zeros elsewhere. srgb only for RGBA8.
-texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil, levels: u32 = 1, caller := #caller_location) -> (Texture_Handle, bool) {
+// rows from the top) and zeros elsewhere. srgb only for RGBA8. With storage,
+// the dispatches of extensions also write its levels (pass_texture_bind): R8,
+// RGBA8 without srgb, or RGBA16F.
+texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil, levels: u32 = 1, storage := false, caller := #caller_location) -> (Texture_Handle, bool) {
 	if problem := texture_dynamic_check(width, height, rhi.device_info(r.device).max_texture_size, format, srgb, pixels); problem != .None {
 		texture_dynamic_error(r, problem, name, bytes = len(pixels))
 		return 0, false
 	}
 	gpu_format := texture_dynamic_format(format, srgb)
-	_, handle := written_texture(r, width, height, levels, gpu_format, name, pixels, caller)
+	if storage && !custom_format_valid(gpu_format) {
+		set_error(r, "dynamic texture %s: compute shaders write R8, RGBA8 without srgb or RGBA16F; make it one of those or drop storage", name)
+		return 0, false
+	}
+	_, handle := written_texture(r, width, height, levels, gpu_format, name, pixels, caller, storage)
 	if handle == 0 {return 0, false}
 	r.textures.dynamic_format[handle - 1] = gpu_format
 	return handle, true
