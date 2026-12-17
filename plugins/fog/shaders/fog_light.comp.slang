@@ -207,26 +207,29 @@ bool fog_before(uint3 id, out float4 before) {
 }
 
 // How many places of a cell are evaluated on history miss (UE6 HistoryMissSuperSampleCount = 4)
-// and for the sun: four antithetic pairs cover all eight 1/16 depth strata across four frames
-// with zero first-order bias and zero cross-axis correlation over the 8-point cycle. Transverse
-// offsets stay within the column whose neighbours fog_tent blends; depth spans the full slice.
+// and for the sun: four antithetic pairs cover eight stratified sub-froxel points across four
+// turns with zero first-order bias and matched second-order Z variance around the 2-point
+// Gauss-Legendre nodes (0.5 +- 1/(2*sqrt(3)) ~= 0.211, 0.789). Transverse offsets stay within
+// the column whose neighbours fog_tent blends.
 #define FOG_SUPERSAMPLES 4u
 #define FOG_SUN_POINTS 4u
 static const float3 FOG_JITTER_PAIRS[4][2] = {
-    { float3(0.5 - 5.0 * 0.35 / 16.0, 0.5 - 3.0 * 0.35 / 16.0, 1.0 / 16.0),
-      float3(0.5 + 5.0 * 0.35 / 16.0, 0.5 + 3.0 * 0.35 / 16.0, 15.0 / 16.0) },
-    { float3(0.5 - 3.0 * 0.35 / 16.0, 0.5 + 5.0 * 0.35 / 16.0, 7.0 / 16.0),
-      float3(0.5 + 3.0 * 0.35 / 16.0, 0.5 - 5.0 * 0.35 / 16.0, 9.0 / 16.0) },
-    { float3(0.5 - 7.0 * 0.35 / 16.0, 0.5 + 1.0 * 0.35 / 16.0, 13.0 / 16.0),
-      float3(0.5 + 7.0 * 0.35 / 16.0, 0.5 - 1.0 * 0.35 / 16.0, 3.0 / 16.0) },
-    { float3(0.5 + 1.0 * 0.35 / 16.0, 0.5 + 7.0 * 0.35 / 16.0, 5.0 / 16.0),
-      float3(0.5 - 1.0 * 0.35 / 16.0, 0.5 - 7.0 * 0.35 / 16.0, 11.0 / 16.0) },
+    { float3(0.5 - 0.092, 0.5 - 0.038, 0.18),
+      float3(0.5 + 0.092, 0.5 + 0.038, 0.82) },
+    { float3(0.5 - 0.038, 0.5 + 0.092, 0.24),
+      float3(0.5 + 0.038, 0.5 - 0.092, 0.76) },
+    { float3(0.5 - 0.092, 0.5 + 0.038, 0.20),
+      float3(0.5 + 0.092, 0.5 - 0.038, 0.80) },
+    { float3(0.5 + 0.038, 0.5 + 0.092, 0.22),
+      float3(0.5 - 0.038, 0.5 - 0.092, 0.78) },
 };
 
-// The k-th 3D sub-froxel offset for this frame (0..3): pairs (0,1) and (2,3) stay
-// matched under XOR 1 so 4x history-miss supersampling always spans balanced strata.
+// The k-th 3D sub-froxel offset for this cell's turn (0..3): dividing frame_index by
+// fog.turns prevents phase-lock between turn groups and the 4-pair cycle so every group
+// visits all eight strata equally. Pairs (0,1) and (2,3) stay matched under XOR 1 so
+// 4x history-miss supersampling always spans balanced strata.
 float3 fog_jitter_offset(uint k) {
-    uint base = frame.frame_index & 3u;
+    uint base = (frame.frame_index / max(fog.turns, 1u)) & 3u;
     uint pair = k < 2u ? base : (base ^ 1u);
     return FOG_JITTER_PAIRS[pair][k & 1u];
 }
@@ -326,9 +329,15 @@ float4 fog_far_sun(uint3 id, inout bool changed) {
 // without taking it: what reaches its places from the sun, and of a cell of
 // the grid from the local lights.
 bool fog_cell_changed(uint3 id, bool past, float3 center) {
-    if (all(frame.moved.xyz == 0u) && dynamic_light_count() == 0u) return false;
+    if (all(frame.moved.xyz == 0u)) return false;
     bool sun = fog_sun_lights();
-    if (!past && media_local_changed(center)) return true;
+    if (!past) {
+        if (media_local_changed(center)) return true;
+        for (uint k = 0u; k < 2u; k++) {
+            float2 uv;
+            if (media_local_changed(fog_cell_sample(id, fog_jitter_offset(k), uv))) return true;
+        }
+    }
     for (uint k = 0u; k < FOG_SUN_POINTS; k++) {
         float3 at;
         if (past) {
@@ -406,24 +415,27 @@ void main(uint3 id : SV_DispatchThreadID) {
     bool held = fog_before(id, before) && before.a >= 0.99;
     float3 local = mean.rgb + local_shafts;
     bool local_lit = any(local > 0.0) && media_local_reaches(center, 0.5 * cell_radius);
-    bool every_frame = fog.turns == 1u || local_lit;
-    if (held && !every_frame && !fog_turn(id) && !fog_cell_changed(id, false, center)) {
+    bool on_turn = fog.turns == 1u || fog_turn(id);
+    if (held && !on_turn && !fog_cell_changed(id, false, center)) {
         light_now[id] = before;
         return;
     }
     bool has_sun = frame.sun_direction.w > 0.5 && any(scattered > 0.0);
-    // Local-lit cells evaluate an antithetic pair per steady frame and 4x supersample
-    // on history miss or light/occluder change; sun always evaluates 4 stratified points.
+    // Steady local-lit cells evaluate an antithetic pair on their turn (canceling first-order
+    // flicker) and 4x supersample immediately on history miss or light/occluder change;
+    // sun evaluates FOG_SUN_POINTS stratified points.
     uint local_samples = local_lit ? (held ? 2u : FOG_SUPERSAMPLES) : 0u;
-    uint total_samples = has_sun ? FOG_SUPERSAMPLES : local_samples;
-    bool changed = !local_lit && media_local_changed(center);
+    uint sun_samples = has_sun ? FOG_SUN_POINTS : 0u;
+    uint total_samples = max(sun_samples, local_samples);
+    bool scene_moved = any(frame.moved.xyz != 0u);
+    bool changed = !local_lit && scene_moved && media_local_changed(center);
     float3 sun_sum = float3(0.0);
     float3 local_sum = float3(0.0);
     for (uint k = 0u; k < total_samples; k++) {
         float2 uv;
         float3 at = fog_cell_sample(id, fog_jitter_offset(k), uv);
         float3 eye_ray = view_direction(uv);
-        if (has_sun) {
+        if (k < sun_samples) {
             bool moved = false;
             float3 toward;
             float taken_at = fog.dry != 0u ? fog_dry_at(at) : DRY_NONE;
@@ -433,18 +445,18 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         if (k < local_samples) {
             local_sum += media_local_light(at, eye_ray, g, changed);
-            if (k + 1u == local_samples && changed && local_samples < FOG_SUPERSAMPLES) {
+            if (k + 1u == local_samples && changed && scene_moved && local_samples < FOG_SUPERSAMPLES) {
                 local_samples = FOG_SUPERSAMPLES;
                 total_samples = max(total_samples, local_samples);
             }
         }
     }
     float3 light = render_units(glow);
-    if (has_sun) light += (sun_sum / float(FOG_SUPERSAMPLES)) * scattered;
+    if (sun_samples > 0u) light += (sun_sum / float(sun_samples)) * scattered;
     if (any(mean.rgb > 0.0)) light += mean.rgb * media_ambient(center, -center_eye_ray) * fog_shade_sky(center, taken);
     if (local_samples > 0u) light += (local_sum / float(local_samples)) * local;
     float4 now = float4(light / amount, 1.0);
-    float keep = every_frame ? fog.history_frame : fog.history;
+    float keep = fog.turns == 1u ? fog.history_frame : fog.history;
     if (!changed && held) now = lerp(now, before, keep);
     light_now[id] = float4(finite_or_zero(now.rgb), saturate(now.a));
 }

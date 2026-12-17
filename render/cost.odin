@@ -177,8 +177,10 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 	spared :: proc(r: ^Renderer, id: Pipeline_Id, layered: bool, common: rhi.Shader_Constants) -> Translucent_Stage {
 		fewer := common
 		if !layered {fewer += {TRANSLUCENT_FRAG_UNLAYERED}}
-		quiet := fewer + {TRANSLUCENT_FRAG_QUIET}
-		return {pipeline_of(r, id), pipeline_of(r, id, fewer, optional = fewer), pipeline_of(r, id, quiet, optional = quiet)}
+		// Translucent programs are large enough that a separate +quiet variant doubles
+		// cold driver compile time for negligible runtime savings over the base path.
+		target := pipeline_of(r, id, fewer, optional = fewer)
+		return {pipeline_of(r, id), target, target}
 	}
 	if overflow {
 		filter := &r.pipelines[.Glass_Filter]
