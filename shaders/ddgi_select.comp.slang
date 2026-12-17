@@ -35,11 +35,11 @@
 
 // The priority of a probe is one of PROBE_BUCKETS buckets. A probe a change
 // keeps awake falls in one of PROBE_NEAR_LEVELS levels of how near it is to the
-// change (ddgi_touch.comp), two buckets each. While warming up, the same
+// change (ddgi_touch.comp), two buckets each. While warming up or scrolling, the same
 // buckets hold new marked probes (0), visible corrections by age (1..4),
 // new cells in view then outside (5..6), and unseen awake probes (7..10).
-// After warm-up new probes use 0..2 while still; while moving unread new
-// probes wait in PROBE_NEW_UNREAD behind awake ones.
+// After warm-up new probes use 0..2 while still. While scrolling, buckets
+// 5..6 stay empty after warm-up and unread new probes wait behind awake ones.
 #define PROBE_NEAR_LEVELS 4u
 #define PROBE_WARM_NEW (1u + PROBE_NEAR_LEVELS)
 #define PROBE_AWAKE_FIRST 3u
@@ -108,7 +108,8 @@ uint probe_bucket(uint index) {
     }
     bool stale = probe.hits.x < params.seen_everywhere || probe.hits.y < params.lit_everywhere;
     bool awake = probe.frames.z > probe.frames.x;
-    if (params.whole != 0u && in_use && (awake || stale)) {
+    bool prioritize_visible = params.whole != 0u || params.moving != 0u;
+    if (prioritize_visible && in_use && (awake || stale)) {
         // Geometry may have arrived after the first trace. A continuously
         // changing cell gives other visible corrections a turn as they age.
         uint age = firstbithigh(max(params.frame_number - probe.frames.x, 1u));
@@ -118,7 +119,7 @@ uint probe_bucket(uint index) {
         // Awake only because its own light moves: the last of the awake ones.
         uint level = probe.frames.z > params.frame_number ? min(uint(probe.offset.w * float(PROBE_NEAR_LEVELS)), PROBE_NEAR_LEVELS - 1u) : 0u;
         uint rank = PROBE_NEAR_LEVELS - 1u - level;
-        if (params.whole != 0u) return PROBE_WARM_NEW + 2u + rank;
+        if (prioritize_visible) return PROBE_WARM_NEW + 2u + rank;
         return PROBE_AWAKE_FIRST + 2u * rank + (in_use ? 0u : 1u);
     }
     uint waits = uint(probe.cell.w & PROBE_WAITS) / uint(PROBE_WAIT);
@@ -154,13 +155,22 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint left = params.budget;
         uint waiting = share;
         uint reserve = 0u;
+        // A continuous scroll can fill bucket zero every frame. Leave up to an
+        // eighth for visible corrections at least two frames old, even on tiny budgets.
+        uint corrections = 0u;
+        if (params.moving != 0u) {
+            uint aged = 0u;
+            for (uint i = 1u; i < PROBE_NEAR_LEVELS; i++) aged += histogram[i];
+            corrections = min(aged, (left + params.frame_number % PROBE_WAITING_SHARE) / PROBE_WAITING_SHARE);
+        }
         for (uint b = 0u; b < PROBE_BUCKETS; b++) {
             uint most = b < PROBE_NEW_UNREAD ? left : min(left, b == PROBE_NEW_UNREAD ? share : waiting);
+            if (b == 0u) most -= corrections;
             // After the new cells pixels read, keep half for the rest of the
             // new cells, alternating the odd probe even with a budget of one.
             if (b == 1u && params.whole != 0u) {
                 uint fresh = histogram[PROBE_WARM_NEW] + histogram[PROBE_WARM_NEW + 1u];
-                reserve = min(fresh, (left + (params.frame_number & 1u)) / 2u);
+                reserve = min(min(fresh, left - corrections), (left + (params.frame_number & 1u)) / 2u);
             }
             if (b < PROBE_WARM_NEW) most -= reserve;
             uint take = min(histogram[b], most);

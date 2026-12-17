@@ -196,6 +196,108 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
+// A red corridor in a blue sky. Walk through the entire 5.5..6 m blend and
+// past the grid handoff in both directions, watching the same patch of hull.
+@(test)
+gi_thin_corridor_keeps_its_light_while_crossing_cascades :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.taa, settings.contact_occlusion = false, false
+	settings.probe_grid, settings.probe_cascades, settings.probe_spacing = 16, 2, 1
+	settings.probe_budget, settings.probe_rays = PROBE_WARM_BUDGET, 64
+	f: Fixture
+	if !fixture_init(t, &f, 32, 32, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cube, added := gi_cube(r)
+	if !testing.expect(t, added) {return}
+	walls := gi_room_walls({-1.5, -1.5, -9}, {1.5, 1.5, 2.4}, 0.06)
+	instances: [6]Instance_Desc
+	for wall, i in walls {
+		instances[i] = {object_id = u64(i + 1), mesh = cube, transform = wall,
+		                tint = {0.1, 0.1, 0.1}, emission = {1, 0, 0}}
+	}
+	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {sky = {0, 0, 10}}), r.error) {return}
+	camera := Camera{position = {0, 0, -2.6}, forward = {0, 0, 1}, up = {0, 1, 0},
+	                 fov_y = 14, near = 0.05, far = 30, exposure = UNIT_EXPOSURE}
+	frame := Frame_Desc{camera = camera, inspection = {mode = .Probes}}
+	for _ in 0 ..< GI_WARM_UPDATES {
+		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	}
+	testing.expect_value(t, r.gi_warm_spread, 0)
+	first, last: f32
+	for step in 0 ..= 80 {
+		distance := 7 - f32(abs(step - 40)) * 0.05
+		frame.camera.position.z = 2.4 - distance
+		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+		pixels: [32][32][4]f16
+		if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display,
+		                                        slice.to_bytes(pixels[:]))) {return}
+		red, blue: f32
+		for y in 14 ..< 18 {for x in 14 ..< 18 {
+			red += f32(pixels[y][x].r) / 16
+			blue += f32(pixels[y][x].b) / 16
+		}}
+		if step == 0 {first, last = red, red}
+		testing.expectf(t, first > 0.2 && red > 0.85 * first && abs(red - last) < 0.05 * first &&
+		                blue < 0.02 * first, "step %d at %v m, first %v, last %v, red %v, blue %v",
+		                step, distance, first, last, red, blue)
+		last = red
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
+// The wall is 0.7 cells ahead of four sky-lit probes. At the centre of the
+// square, their distance to the biased receiver is sqrt(0.5 + 0.1^2) cells.
+// With a fixed 0.6 m bias it exceeds 0.81 cells on both grids. Pin the
+// distance moments to the wall's normal depth to reproduce an undershoot
+// independently of ray sampling. A nearer blocker must still extinguish it.
+@(test)
+gi_outer_cascades_keep_an_open_wall_lit :: proc(t: ^testing.T) {
+	for spacing in ([2]f32{2, 4}) {
+		settings := DEFAULT_SETTINGS
+		settings.taa, settings.contact_occlusion = false, false
+		settings.probe_grid, settings.probe_cascades, settings.probe_spacing = 16, 3, 1
+		settings.probe_budget, settings.probe_rays = 2048, 64
+		f: Fixture
+		if !fixture_init(t, &f, 32, 32, settings) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		cube, added := gi_cube(r)
+		if !testing.expect(t, added) {return}
+		z := 0.7 * spacing
+		wall := Instance_Desc{object_id = 1, mesh = cube, tint = {1, 1, 1},
+		                      transform = gi_span({-40, -40, z}, {40, 40, z + 0.1})}
+		if !testing.expect(t, scene_given(r, {wall}, nil, {}, {sky = {1, 1, 1}}), r.error) {return}
+		camera := Camera{position = {0.5 * spacing, 0.5 * spacing, z - 5 * spacing},
+		                 forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 1, near = 0.05,
+		                 far = 40, exposure = UNIT_EXPOSURE}
+		frame := Frame_Desc{camera = camera, inspection = {mode = .Probes}}
+		for _ in 0 ..< 8 {
+			if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+		}
+		frame.offscreen = true
+		atlas := r.ddgi.distance
+		desc := rhi.texture_desc(f.device, atlas)
+		moments := make([][2]f16, desc.width * desc.height)
+		defer delete(moments)
+		light: [3]f32
+		for depth, i in ([3]f32{1.5, 0.7, 0.4}) {
+			mean := depth / 1.5
+			for &m in moments {m = {f16(mean), f16(mean * mean)}}
+			if !testing.expect(t, rhi.texture_upload(f.device, atlas, slice.to_bytes(moments),
+			                                        desc.width * 4)) {return}
+			if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+			pixels: [32][32][4]f16
+			if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display,
+			                                        slice.to_bytes(pixels[:]))) {return}
+			light[i] = f32(pixels[16][16].r)
+		}
+		testing.expectf(t, light[0] > 0 && light[1] > 0.95 * light[0] && light[2] < 0.01 * light[0],
+		                "%v m cells, open, wall and blocked light %v", spacing, light)
+		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+	}
+}
+
 // The mean of the indirect light of the view in nits, over what it sees, the
 // frame `frames` frames after the last one drawn.
 @(private = "file")

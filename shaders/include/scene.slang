@@ -1875,12 +1875,9 @@ uint probe_surrounding(uint first, float3 position) {
     return end;
 }
 
-// Both cascades sample the same point. A bias that doubles at each transition
-// can pull a wall's lookup into a patch of daylight as the eye moves away.
-// Keep the offset toward the viewer within the ray that found the surface.
-float3 probe_lookup_point(float3 position, float3 normal, float3 view_dir, float viewer_distance) {
-    float spacing = probe_spacing(0u);
-    return position + normal * (0.12 * spacing) + view_dir * (0.48 * min(viewer_distance, spacing));
+// Clamp both components on short rays, including bounces in narrow gaps.
+float3 probe_lookup_point(float3 position, float3 normal, float3 view_dir, float viewer_distance, float spacing) {
+    return position + (0.12 * normal + 0.48 * view_dir) * min(viewer_distance, spacing);
 }
 
 int3 probe_lookup_base(uint cascade, float3 point, out float3 alpha) {
@@ -1915,14 +1912,14 @@ float4 probe_weighted_root(float4 sum, float4 seen_sum, float weight, float seen
     return (sum * (1.0 - open) + seen_sum * open) / total;
 }
 
-float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 biased, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
+float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 lookup, float3 visibility, Probe_Directions directions, bool surface, out float4 light[PROBE_READS], out float pending) {
     pending = 0.0;
     float available = 0.0;
     float spacing = probe_spacing(cascade);
     float limit = probe_distance_limit(cascade);
     int3 counts = int3(frame.volume_counts.xyz);
     float3 alpha;
-    int3 base = probe_lookup_base(cascade, biased, alpha);
+    int3 base = probe_lookup_base(cascade, lookup, alpha);
     int3 first = probe_corner_cell(cascade) + base;
     // The slots of the 8 probes step from that of the first, as probe_slot wraps them.
     int3 first_slot = probe_wrapped(cascade, base, counts);
@@ -1979,7 +1976,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float weight = 1.0;
         float facing = (dot(to_probe, normal) + 1.0) * 0.5;
         weight *= facing * facing + 0.2;
-        float3 probe_to_point = biased - probe_pos;
+        float3 probe_to_point = visibility - probe_pos;
         float distance_to_probe = length(probe_to_point);
         float2 moments = distance_atlas.SampleLevel(linear_sampler, probe_atlas_texel(tile, probe_atlas_direction(probe_to_point), frame.volume_atlas.z, dist_size), 0.0).rg * float2(limit, limit * limit);
         float mean = moments.x;
@@ -2042,7 +2039,9 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     uint cascades = first + probe_cascades();
     uint cascade = probe_surrounding(first, position);
     if (cascade == cascades) return -1.0;
-    float3 biased = probe_lookup_point(position, normal, view_dir, viewer_distance);
+    // Keep the interpolation footprint near the receiver on both grids. Moving it by
+    // coarse cells can bring daylight through a thin wall. ddgi_mark uses this same point.
+    float3 lookup = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(first));
     // The centre moves smoothly with the focus while the grid steps a cell at a time.
     float3 from_center = (counts - 1.0) * 0.5 - abs(position - probe_center(first)) / probe_spacing(cascade);
     float edge = min(from_center.x, min(from_center.y, from_center.z));
@@ -2058,7 +2057,11 @@ float probe_volume_read(float3 position, float3 normal, float3 view_dir, float v
     for (uint k = 0u; k < 2u; k++) {
         float4 read[PROBE_READS];
         float waiting;
-        float a = probe_cascade_read(cascade + k, position, normal, biased, directions, surface, read, waiting);
+        // Distance moments have the resolution of their own grid. Each grid tests the
+        // same point throughout its fade, including when it becomes the finest grid.
+        uint level = cascade + k;
+        float3 visibility = probe_lookup_point(position, normal, view_dir, viewer_distance, probe_spacing(level));
+        float a = probe_cascade_read(level, position, normal, lookup, visibility, directions, surface, read, waiting);
         if (k == 0u || held == 0.0) {
             held = a;
             pending = waiting;

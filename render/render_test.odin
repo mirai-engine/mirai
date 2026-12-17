@@ -1684,6 +1684,58 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// Keep one traced corner awake under a full budget of new marked cells.
+// The camera scrolls a cell while the narrow view still marks the same wall.
+@(test)
+render_scrolling_probes_leave_room_for_visible_corrections :: proc(t: ^testing.T) {
+	BUDGET :: 8
+	settings := test_settings()
+	settings.taa, settings.contact_occlusion = false, false
+	settings.probe_grid, settings.probe_spacing, settings.probe_budget = 16, 1, BUDGET
+	f: Cube_Fixture
+	if !cube_fixture_init(t, &f, 32, 32, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	wall := Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, 2.5}, {4, 4, 0.2}),
+	                      tint = {1, 1, 1}}
+	if !testing.expect(t, scene_given(r, {wall}, nil, {}, {sky = {1, 1, 1}}), r.error) {return}
+	camera := Camera{position = {0.2, 0.2, 0}, forward = {0, 0, 1}, up = {0, 1, 0},
+	                 fov_y = 2, near = 0.05, far = 20, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 4 {
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	}
+	r.gi_warm_spread = 0
+	frame := u32(r.light_frame)
+	probes := probes_read(t, r)
+	correction := -1
+	for &p, i in probes {
+		if p.frames.y != frame - 1 {continue}
+		if correction < 0 && p.frames.x != 0 {
+			correction = i
+			p.frames.x, p.frames.z = frame - 2, frame + 1
+		} else {
+			p.frames.x = 0
+		}
+	}
+	if !testing.expect(t, correction >= 0) {return}
+	if !testing.expect(t, rhi.buffer_upload(r.device, r.ddgi.probes, 0, slice_bytes(probes))) {return}
+	camera.position.z -= 1
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	after := probes_read(t, r)
+	chosen: [1 + BUDGET]u32
+	if !testing.expect(t, rhi.buffer_read_slice(r.device, r.ddgi.chosen, 0, chosen[:])) {return}
+	if !testing.expect_value(t, chosen[0], u32(BUDGET)) {return}
+	fresh, corrected := 0, 0
+	for slot in chosen[1:] {
+		if after[slot].frames.y != frame {continue}
+		if int(slot) == correction {corrected += 1}
+		if probes[slot].frames.x == 0 {fresh += 1}
+	}
+	testing.expect_value(t, fresh, BUDGET - 1)
+	testing.expect_value(t, corrected, 1)
+	expect_clean(t, f.device)
+}
+
 // A wall facing the sky, then a dark wall arrives behind the camera.
 // The first light must not persist until every distant cell has been filled.
 @(test)
