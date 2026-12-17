@@ -76,6 +76,10 @@ jobs:
             codesign --verify --strict "$app"
           fi
           test ! -d "unpacked/$name/.mirai/cache/targets"
+          if find "unpacked/$name/.deps/slang" -iname '*slang-llvm*' -o -name 'slang-standard-module-*' | grep .; then
+            echo "::error::the shader compiler package includes unused SDK components"
+            exit 1
+          fi
           "$mirai" doctor || true
           engine_plugins() {
             ls -1 "unpacked/$name/.mirai/cache/plugins" | grep -E '^[[:xdigit:]]+-plugin-' | LC_ALL=C sort

@@ -217,6 +217,9 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
   game archive checksums), `builds/` (Final plugin package store), non-test plugin sources and every
   engine package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and
   Kai), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+- **Compilers:** the launcher builds an Odin project before its UI opens. Projects and plugins
+  with shader sources also need Slang. Ship `slangc`, its compiler library, GLSL module, SPIR-V
+  optimizer and licenses. The LLVM backend and standalone SDK tools are outside this path.
 - **Release assets:** package the three archives in `<folder>.tools/` separately, alongside
   the editor archive. For offline setup put them and the pinned Zig archive in the sibling
   `<folder>.tools/` of the unpacked engine. See [shipped game](build.md#shipped-game).

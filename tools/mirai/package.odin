@@ -274,36 +274,40 @@ package_odin :: proc(compiler,to:string) -> string {
     return strings.clone(fields[len(fields)-1])
 }
 
-// Slang as mirai setup slang installed it: its programs, its libraries and its notices.
+// Mirai emits SPIR-V for both backends. slangc and the compiler workers need the
+// compiler, its GLSL module and the dynamically loaded SPIR-V optimizer.
 @(private)
 package_slang :: proc(from,to:string) -> bool {
-    entries,error:=os.read_all_directory_by_path(from,context.temp_allocator)
-    if error!=nil || os.make_directory_all(to)!=nil && !os.is_dir(to) {return false}
-    for entry in entries {
-        target:=join(to,entry.name)
-        if entry.type!=.Directory {
-            if os.copy_file(target,entry.fullpath)!=nil {return false}
-        } else if entry.name=="lib" && ODIN_OS!=.Windows {
-            // Keep the unversioned aliases of shared libraries instead of copying each binary.
-            libs,err:=os.read_all_directory_by_path(entry.fullpath,context.temp_allocator)
-            if err!=nil || base.make_directory_all(target)!=nil {return false}
-            for lib in libs {
-                dest:=join(target,lib.name)
-                #partial switch lib.type {
-                case .Symlink:
-                    name,e:=os.read_link(lib.fullpath,context.temp_allocator)
-                    if e!=nil || os.base(name)!=name || os.symlink(name,dest)!=nil {return false}
-                case .Directory:
-                    if base.copy_directory_all(dest,lib.fullpath)!=nil {return false}
-                case:
-                    if !package_copy(lib.fullpath,dest) {return false}
-                }
-            }
-        } else if entry.name=="bin" || entry.name=="lib" || strings.has_prefix(strings.to_lower(entry.name,context.temp_allocator),"licenses") || entry.name=="third-party-notices" {
-            if base.copy_directory_all(target,entry.fullpath)!=nil {return false}
-        }
+    exe:=join("bin","slangc"+project.EXECUTABLE_SUFFIX)
+    if !package_copy(join(from,exe),join(to,exe)) {return false}
+    for file in ([]string{"LICENSE","README.md"}) {
+        if !package_copy(join(from,file),join(to,file)) {return false}
     }
-    return true
+    for dir in ([]string{"LICENSES","third-party-notices"}) {
+        if base.copy_directory_all(join(to,dir),join(from,dir))!=nil {return false}
+    }
+    when ODIN_OS==.Windows {
+        for file in ([]string{"slang.dll","slang-compiler.dll","slang-glslang.dll","slang-glsl-module.dll"}) {
+            if !package_copy(join(from,"bin",file),join(to,"bin",file)) {return false}
+        }
+        return true
+    } else {
+        entry:="libslang.dylib" when ODIN_OS==.Darwin else "libslang.so"
+        libs,err:=os.read_all_directory_by_path(join(from,"lib"),context.temp_allocator)
+        if err!=nil || base.make_directory_all(join(to,"lib"))!=nil {return false}
+        optimizer,module:=false,false
+        for lib in libs {
+            if strings.has_prefix(lib.name,"libslang-glslang-") {optimizer=true}
+            else if strings.has_prefix(lib.name,"libslang-glsl-module-") {module=true}
+            else if lib.name!=entry && !strings.has_prefix(lib.name,"libslang-compiler.") {continue}
+            dest:=join(to,"lib",lib.name)
+            if lib.type==.Symlink {
+                name,e:=os.read_link(lib.fullpath,context.temp_allocator)
+                if e!=nil || os.base(name)!=name || os.symlink(name,dest)!=nil {return false}
+            } else if !package_copy(lib.fullpath,dest) {return false}
+        }
+        return optimizer && module && os.is_file(join(to,"lib",entry))
+    }
 }
 
 // The tools of SPIR-V side by side, each with the libraries of SPIR-V of its
