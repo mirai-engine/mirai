@@ -76,7 +76,9 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
   change re-arms newly pressed buttons; losing keyboard fires `released`; axes keep moving).
   `inp.input_block(r, owner, seat, mask)` / `input_unblock(r, owner)` (`seat=NONE` = all local;
   1 block/owner; applied in `input_drive` to `Seat_State.blocked`). A blocked look frees the mouse
-  (`gui.mouse_wanted`), so a menu need not release the body.
+  (`gui.mouse_wanted`), so a menu need not release the body. Pending block and context requests
+  each keep one slot per owner. The latest request replaces the previous one in place, even
+  while the clock is paused. Other seat requests keep their order.
 
 ### Contexts
 

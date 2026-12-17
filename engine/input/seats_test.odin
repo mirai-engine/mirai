@@ -172,6 +172,36 @@ focus_and_driving_wait_for_held_buttons :: proc(t:^testing.T) {
 }
 
 @(test)
+pending_blocks_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
+    seat:=core.entity_make(2,1)
+    for owner in ([]core.Entity{core.NONE,core.entity_make(1,1)}) {
+        r:Seat_Requests
+        defer delete(r.items)
+        for _ in 0..<300 {
+            input_block(&r,owner,core.NONE)
+            input_unblock(&r,owner)
+        }
+        testing.expect_value(t,len(r.items),1)
+        testing.expect_value(t,r.changes,u64(600))
+        other:=core.entity_make(1,2)
+        input_block(&r,other,seat)
+        for len(r.items)<cap(r.items) {focus(&r,0)}
+        input_block(&r,owner,seat,action_bit(TEST_JUMP))
+        testing.expect_value(t,r.items[0],Seat_Request{kind=.Block_Add,owner=owner,
+            seat=seat,mask=action_bit(TEST_JUMP)})
+        input_unblock(&r,owner)
+        testing.expect_value(t,r.items[0],Seat_Request{kind=.Block_Remove,owner=owner})
+        testing.expect_value(t,r.items[1].owner,other)
+        testing.expect_value(t,r.items[len(r.items)-1].kind,Request_Kind.Focus)
+        testing.expect_value(t,r.dropped,0)
+        core.queue_clear(&r.queue)
+        focus(&r,1)
+        input_unblock(&r,owner)
+        testing.expect(t,len(r.items)==2 && r.items[0].kind==.Focus)
+    }
+}
+
+@(test)
 a_block_of_no_seat_takes_every_local_seat :: proc(t:^testing.T) {
     w:Test_Seats
     if !test_world_init(t,&w) {return}

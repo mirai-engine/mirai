@@ -517,6 +517,11 @@ a_modal_on_top_blocks_the_seats_it_covers_until_it_leaves :: proc(t:^testing.T) 
     testing.expect_value(t,len(requests.items),2)
     testing.expect(t,requests.items[0].kind==.Block_Remove && requests.items[1].kind==.Block_Remove)
     testing.expect(t,!gui.instances[0].blocking)
+    // Reopening before the next tick cancels the pending release of the applied block.
+    gui.instances[0].modal,gui.instances[0].taking=true,true
+    modal_apply(&gui,{&state},&w.seats,&requests,{&contexts},&context_requests)
+    testing.expect(t,len(requests.items)==2 && requests.items[0].kind==.Block_Remove &&
+        requests.items[1].kind==.Block_Add && requests.items[1].owner==menu)
 }
 
 // What a Modal takes from the seats it covers, its own buttons still get:
@@ -589,6 +594,9 @@ a_screen_with_an_input_context_puts_the_seats_it_covers_in_it :: proc(t:^testing
     gui.instances[0].modal,gui.instances[0].taking=false,false
     testing.expect(t,!modal_apply(&gui,{&state},&w.seats,&requests,{&contexts},&context_requests))
     testing.expect(t,len(context_requests.items)==1 && context_requests.items[0].leave && !gui.instances[0].entered)
+    gui.instances[0].modal,gui.instances[0].taking=true,true
+    modal_apply(&gui,{&state},&w.seats,&requests,{&contexts},&context_requests)
+    testing.expect(t,len(context_requests.items)==1 && !context_requests.items[0].leave)
 }
 
 @(test)

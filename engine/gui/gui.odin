@@ -725,9 +725,14 @@ fps_overlay :: proc(graphics:render.Graphics_Settings,gui:^Gui,app:^host.App) {
 gui_frame_end :: proc(
     gui:^Gui,app:^host.App,cursor:UI_Cursor,seat_state:core.Ref(inp.Seats),seats:^core.Table(inp.Seat,.Read),seat_requests:^inp.Seat_Requests,
     contexts:core.Ref(inp.Input_Contexts),context_requests:^inp.Context_Requests,problems:^core.Problems,
+    screens:^core.Table(UI_Screen,.Read),
 ) {
+    if gui==nil {return}
     shape:=frame_end(gui,app,seat_state,seats,seat_requests,contexts,context_requests,problems,false)
-    if gui!=nil && !app.game_input_blocked && !app.game_mouse_off {host.app_cursor_game(app,shape,cursor.hidden,cursor.images,problems)}
+    modal_restore(gui,screens,seat_state,seat_requests,contexts,context_requests)
+    if !app.game_input_blocked && !app.game_mouse_off {
+        host.app_cursor_game(app,shape,cursor.hidden,cursor.images,problems)
+    }
 }
 
 // The preview's frame: its layers and panels, and nothing of the window's

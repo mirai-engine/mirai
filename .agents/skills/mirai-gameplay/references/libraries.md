@@ -192,7 +192,8 @@ Game `.ui` runtime over per-world `Gui` (`life="world_host",shared`, game loop o
   (missing -> `gui.draw`).
 - **`UI_Screen`:** ordered overlays; `Modal` blocks seat actions, frees cursor, or enters
   `input_context`. When every root hides, the screen releases input and pause immediately while
-  exit animations finish.
+  exit animations finish. After a rollback or load, a closed modal releases any restored
+  full block or matching modal context owned by its screen entity.
 - **`World_Widget`:** `preview` renders in Edit; `Mesh` renders into `Material_Live`
   (`material_screen`) while visible and raycasts mesh UVs (`render.mesh_ray`, honoring
   `depth_test`); `Interactive` takes focus when aimed.

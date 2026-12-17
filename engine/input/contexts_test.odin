@@ -207,14 +207,36 @@ seats_enter_and_leave_contexts_by_owner :: proc(t:^testing.T) {
     testing.expect(t,stack(&w.runtime,second).count==0 && !in_context(&state,map_screen))
     testing.expect_value(t,problems.count,0)
 
-    input_context_enter(&w.context_requests,inventory,core.NONE,CONTEXT_BASE)
-    input_context_enter(&w.context_requests,inventory,core.NONE,Input_Context(CONTEXT_CAPACITY))
-    input_context_enter(&w.context_requests,inventory,map_screen,MENU)
-    input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&state,&w.context_requests,&problems)
-    for code in ([]string{"input.context_base","input.context_value","input.context_seat"}) {
-        testing.expectf(t,core.problem_find(&problems,inventory,code)!=nil,"%s is a problem",code)
+    for c in ([]struct{seat:core.Entity,ctx:Input_Context,code:string}{
+        {core.NONE,CONTEXT_BASE,"input.context_base"},
+        {core.NONE,Input_Context(CONTEXT_CAPACITY),"input.context_value"},
+        {map_screen,MENU,"input.context_seat"},
+    }) {
+        input_context_enter(&w.context_requests,inventory,c.seat,c.ctx)
+        input_contexts(core.ref(&w.entities),core.read(&w.seats),&w.runtime,&state,
+            &w.context_requests,&problems)
+        testing.expectf(t,core.problem_find(&problems,inventory,c.code)!=nil,
+            "%s is a problem",c.code)
     }
     testing.expect(t,!in_context(&state,inventory))
+}
+
+@(test)
+pending_contexts_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
+    r:Context_Requests
+    defer delete(r.items)
+    owner,seat:=core.entity_make(1,1),core.entity_make(2,1)
+    for _ in 0..<300 {input_context_enter(&r,owner,core.NONE,MENU)}
+    testing.expect_value(t,len(r.items),1)
+    for i in 1..<cap(r.items) {input_context_enter(&r,core.entity_make(i+1,1),seat,MAP)}
+    input_context_leave(&r,owner)
+    testing.expect_value(t,r.items[0],Context_Request{owner=owner,leave=true})
+    input_context_enter(&r,owner,seat,MAP,modal=true,ignore_held_until_release=true,priority=3)
+    testing.expect_value(t,r.items[0],Context_Request{owner=owner,seat=seat,input_context=MAP,
+        modal=true,ignore_held_until_release=true,priority=3})
+    testing.expect_value(t,r.items[1].owner,seat)
+    testing.expect_value(t,r.changes,u64(301+cap(r.items)))
+    testing.expect_value(t,r.dropped,0)
 }
 
 // Input_Settings puts an action in a context and gives a binding a chord,

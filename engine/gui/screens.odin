@@ -848,12 +848,45 @@ modal_apply :: proc(
                 if seat==core.NONE {continue}
             }
             // Asked again until input applies it, and after a load or a rollback took it away.
-            if block && !inp.blocking(seat_state,instance.entity) {inp.input_block(requests,instance.entity,seat)}
-            if enter && !inp.in_context(contexts.ptr,instance.entity) {inp.input_context_enter(context_requests,instance.entity,seat,instance.input_context,instance.modal)}
+            if block && (!instance.blocking || !inp.blocking(seat_state,instance.entity)) {
+                inp.input_block(requests,instance.entity,seat)
+            }
+            if enter && (!instance.entered || !inp.in_context(contexts.ptr,instance.entity)) {
+                inp.input_context_enter(context_requests,instance.entity,seat,
+                    instance.input_context,instance.modal)
+            }
         }
         if instance.blocking && !block {inp.input_unblock(requests,instance.entity)}
         if instance.entered && !enter {inp.input_context_leave(context_requests,instance.entity)}
         instance.blocking,instance.entered=block,enter
     }
     return
+}
+
+// A rollback or load can restore a modal's input after its UI instance was swept.
+// Only release input matching a screen that is no longer on top.
+@(private)
+modal_restore :: proc(
+    gui:^Gui,screens:^core.Table(UI_Screen,.Read),state:core.Ref(inp.Seats),
+    requests:^inp.Seat_Requests,contexts:core.Ref(inp.Input_Contexts),changes:^inp.Context_Requests,
+) {
+    if core.count(screens)==0 {return}
+    closed :: proc(gui:^Gui,screens:^core.Table(UI_Screen,.Read),owner:core.Entity,
+                   layer:inp.Input_Context) -> bool {
+        screen,ok:=core.view(screens,owner)
+        if !ok || screen.input!=.Modal || screen.input_context!=layer {return false}
+        instance:=instance_find(gui,owner,0)
+        return instance==nil || !instance.modal
+    }
+    for &block in state.blocks {
+        if block.active && block.mask==inp.ALL_ACTIONS &&
+           closed(gui,screens,block.owner,inp.CONTEXT_BASE) {
+            inp.input_unblock(requests,block.owner)
+        }
+    }
+    for &entry in contexts.entries {
+        if entry.active && entry.modal && closed(gui,screens,entry.owner,entry.input_context) {
+            inp.input_context_leave(changes,entry.owner)
+        }
+    }
 }

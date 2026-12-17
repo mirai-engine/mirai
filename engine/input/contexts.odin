@@ -112,11 +112,11 @@ Context_Requests :: struct {
 // An owner has one context: entering another replaces it.
 input_context_enter :: proc(r:^Context_Requests,owner,seat:core.Entity,input_context:Input_Context,
     modal:=false,ignore_held_until_release:=false,priority:i16=0) {
-    core.offer(&r.queue,Context_Request{owner=owner,seat=seat,input_context=input_context,
+    offer_by_owner(&r.queue,Context_Request{owner=owner,seat=seat,input_context=input_context,
         modal=modal,ignore_held_until_release=ignore_held_until_release,priority=priority})
 }
 input_context_leave :: proc(r:^Context_Requests,owner:core.Entity) {
-    core.offer(&r.queue,Context_Request{owner=owner,leave=true})
+    offer_by_owner(&r.queue,Context_Request{owner=owner,leave=true})
 }
 
 // Whether an owner has seats in a context now.

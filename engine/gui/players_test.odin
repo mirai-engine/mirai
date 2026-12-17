@@ -81,7 +81,8 @@ players_frame :: proc(f:^Players_Fixture) {
 
 @(private="file")
 players_frame_end :: proc(f:^Players_Fixture) {
-    frame_end(&f.gui,&f.app,core.ref(&f.state),core.read(&f.w.seats),&f.seat_requests,core.ref(&f.contexts),&f.context_requests,&f.problems,false)
+    gui_frame_end(&f.gui,&f.app,{},core.ref(&f.state),core.read(&f.w.seats),&f.seat_requests,
+        core.ref(&f.contexts),&f.context_requests,&f.problems,core.read(&f.w.screens))
 }
 
 // The texts a context drew in the frame it is building.
@@ -204,7 +205,9 @@ a_screen_on_the_body_of_a_player_shows_in_the_part_of_that_player :: proc(t:^tes
         f.app.cursor={}
         f.app.game_input_blocked,f.app.game_mouse_off=c.blocked,c.mouse_off
         players_frame(f)
-        gui_frame_end(&f.gui,&f.app,{hidden=true},core.ref(&f.state),core.read(&f.w.seats),&f.seat_requests,core.ref(&f.contexts),&f.context_requests,&f.problems)
+        gui_frame_end(&f.gui,&f.app,{hidden=true},core.ref(&f.state),core.read(&f.w.seats),
+            &f.seat_requests,core.ref(&f.contexts),&f.context_requests,&f.problems,
+            core.read(&w.screens))
         testing.expectf(t,f.app.cursor.game_hidden==c.want,"blocked %v, mouse off %v: the game hides the cursor %v",c.blocked,c.mouse_off,f.app.cursor.game_hidden)
     }
     f.app.game_input_blocked,f.app.game_mouse_off=false,false
@@ -385,5 +388,127 @@ paused_clicks_do_not_send_signals_on_resume :: proc(t:^testing.T) {
     for replay in ([2]bool{false,true}) {
         gui_events_deliver(&events,&gui,{tick=1,resimulating=replay},&signals)
         testing.expect(t,len(signals.items)==0 && gui.delivered_count==0)
+    }
+}
+
+@(test)
+closing_a_pause_screen_returns_the_mouse_and_gameplay_on_the_next_tick :: proc(t:^testing.T) {
+    hud :: `{"version":1,"id":"000000000000004d0000000000000001","nodes":[
+        {"kind":"Box","width":"grow","height":"grow","bind_visible":"Player_Test_Hud.coins",
+         "children":[{"kind":"Button","name":"resume","width":"grow","height":"grow",
+                      "set":{"Player_Test_Hud.coins":0}}]}]}`
+    LOOK :: inp.Action(0)
+    ESCAPE :: inp.Action(1)
+    MENU :: inp.Input_Context(1)
+    f:=new(Players_Fixture)
+    defer free(f)
+    defer players_destroy(f)
+    if !players_init(t,f,hud) {return}
+    w:=&f.w
+    seat,body,screen:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,seat,inp.Seat{body=body})
+    core.add(&w.screens,screen,UI_Screen{asset=HUD_ID,input=.Modal,pause=true})
+    core.add(&w.huds,screen,Player_Test_Hud{})
+    test_world_settle(w)
+    inp.input_map_action(&f.bindings,LOOK,.Axis2)
+    inp.input_map_bind(&f.bindings,LOOK,inp.binding_mouse_delta())
+    inp.input_map_action(&f.bindings,ESCAPE,.Button)
+    f.bindings.actions[ESCAPE]=menu_action_defaults()[.Menu]
+    inp.input_map_compile(&f.bindings)
+    runtime:inp.Seat_States
+    defer core.value_free(&runtime,type_info_of(inp.Seat_States))
+    defer core.value_free(&f.state,type_info_of(inp.Seats))
+    clock:=core.CLOCK_DEFAULT
+    requests:core.Clock_Requests
+    defer delete(requests.queue.items)
+    events:UI_Events
+    defer delete(events.items)
+    tick :: proc(f:^Players_Fixture,runtime:^inp.Seat_States,network:^core.Network) {
+        w:=&f.w
+        es:=core.ref(&w.entities)
+        run:=inp.Run_Players{count=1}
+        inp.input_contexts(es,core.read(&w.seats),runtime,&f.contexts,&f.context_requests,
+            &f.problems)
+        inp.input_seats({entities=&w.entities},&f.app,&w.seats,&f.state,&run,runtime,
+            {mouse_delta={3,0}},{},core.ref(&f.bindings),core.ref(network),nil,{dt=1.0/60})
+        inp.input_drive(es,&w.moves,&w.seats,&f.state,runtime,&f.seat_requests,
+            core.ref(network),nil,nil,nil,{},&f.problems)
+    }
+    frame :: proc(f:^Players_Fixture,clock:^core.Clock,r:^core.Clock_Requests,n:^core.Network,
+                  runtime:^inp.Seat_States,escape:=false) {
+        input:core.Frame_Input
+        if escape {input.keys_down,input.keys_pressed={.Escape},{.Escape}}
+        seats:=core.read(&f.w.seats)
+        inp.input_frame_actions_update(core.ref(&f.bindings),&f.actions,input,
+            core.ref(&f.state),seats,core.ref(runtime),{dt=1.0/60})
+        players_frame(f)
+        players_frame_end(f)
+        gui_window_apply(&f.gui,&f.app,{actions=core.ref(&f.actions),base=ESCAPE},{base=LOOK},
+            seats,core.ref(&f.state),core.ref(runtime),core.ref(&f.bindings),
+            core.ref(clock),r,core.ref(n))
+        core.clock_requests(r,clock,core.ref(n),&f.problems)
+    }
+    Case :: struct {role:core.Network_Role,ctx:inp.Input_Context,frames:int,click:bool}
+    for c in ([]Case{
+        {.Standalone,inp.CONTEXT_BASE,1,false}, {.Standalone,inp.CONTEXT_BASE,320,true},
+        {.Standalone,MENU,320,false}, {.Client,MENU,320,true}, {.Server,inp.CONTEXT_BASE,320,false},
+    }) {
+        network:=core.Network{role=c.role}
+        tick(f,&runtime,&network)
+        core.edit(&w.screens,screen).input_context=c.ctx
+        core.edit(&w.huds,screen).coins=1
+        test_world_settle(w)
+        pointer:=&f.app.ui_input
+        pointer.pointer_absent=!c.click
+        pointer.pointer={400,200}
+        for i in 0..<c.frames {
+            if i>0 && !clock.paused {tick(f,&runtime,&network)}
+            frame(f,&clock,&requests,&network,&runtime,!c.click && i==c.frames-1)
+        }
+        testing.expect_value(t,clock.paused,c.role==.Standalone)
+        testing.expect(t,f.gui.modal_up && f.gui.pausing)
+        saved_blocks,saved_contexts:=f.state.blocks,f.contexts
+        if c.click {
+            pointer.down,pointer.pressed={.Left},{.Left}
+            frame(f,&clock,&requests,&network,&runtime)
+            pointer.down,pointer.pressed,pointer.released={},{},{.Left}
+            frame(f,&clock,&requests,&network,&runtime)
+            pointer.released={}
+        }
+        gui_events_frame(&events,&f.gui,core.ref(&clock))
+        if menu_pressed(core.ref(&events)) {core.edit(&w.huds,screen).coins=0}
+        clear(&events.items)
+        test_world_settle(w)
+        frame(f,&clock,&requests,&network,&runtime)
+        testing.expect(t,!clock.paused && !f.gui.pausing && !f.gui.modal_up)
+        testing.expect_value(t,f.seat_requests.dropped,0)
+        testing.expect_value(t,f.context_requests.dropped,0)
+        tick(f,&runtime,&network)
+        frame(f,&clock,&requests,&network,&runtime)
+        source:=inp.seat_runtime(core.ref(&runtime),seat)
+        testing.expect(t,source.blocked==0 && source.contexts.count==0)
+        testing.expect(t,!inp.in_context(&f.contexts,screen))
+        testing.expect(t,mouse_wanted(core.read(&w.seats),&f.state,core.ref(&runtime),
+            &f.bindings,LOOK,f.gui.modal_up))
+        testing.expect_value(t,inp.seat_action(core.ref(&runtime),seat,LOOK).vector,[2]f32{3,0})
+        testing.expect_value(t,f.problems.count,0)
+
+        // A correction restores the tick's input state, but the UI stays closed.
+        if c.role!=.Standalone {
+            f.state.blocks,f.contexts=saved_blocks,saved_contexts
+            tick(f,&runtime,&network)
+            testing.expect(t,source.blocked!=0 || source.contexts.count!=0)
+            inp.input_block(&f.seat_requests,body,core.NONE)
+            inp.input_context_enter(&f.context_requests,body,core.NONE,MENU,modal=true)
+            tick(f,&runtime,&network)
+            frame(f,&clock,&requests,&network,&runtime)
+            tick(f,&runtime,&network)
+            testing.expect(t,inp.blocking(core.ref(&f.state),body))
+            testing.expect(t,inp.in_context(&f.contexts,body))
+            inp.input_unblock(&f.seat_requests,body)
+            inp.input_context_leave(&f.context_requests,body)
+            tick(f,&runtime,&network)
+            testing.expect(t,source.blocked==0 && source.contexts.count==0)
+        }
     }
 }

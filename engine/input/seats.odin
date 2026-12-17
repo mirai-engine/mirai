@@ -209,11 +209,28 @@ release :: proc(r:^Seat_Requests,seat:core.Entity) {
 focus :: proc(r:^Seat_Requests,slot:int) {
     core.offer(&r.queue,Seat_Request{kind=.Focus,slot=slot})
 }
+
+// UI frames can repeat while fixed ticks are paused. Keep the owner's latest
+// block or context in its original slot so even a full queue can release it.
+@(private)
+offer_by_owner :: proc(q:^core.Queue($T),request:T) where T==Seat_Request || T==Context_Request {
+    for &pending in q.items {
+        when T==Seat_Request {
+            if pending.kind!=.Block_Add && pending.kind!=.Block_Remove {continue}
+        }
+        if pending.owner!=request.owner {continue}
+        pending=request
+        q.changes+=1
+        return
+    }
+    core.offer(q,request)
+}
+
 input_block :: proc(r:^Seat_Requests,owner,seat:core.Entity,mask:=ALL_ACTIONS) {
-    core.offer(&r.queue,Seat_Request{kind=.Block_Add,owner=owner,seat=seat,mask=mask})
+    offer_by_owner(&r.queue,Seat_Request{kind=.Block_Add,owner=owner,seat=seat,mask=mask})
 }
 input_unblock :: proc(r:^Seat_Requests,owner:core.Entity) {
-    core.offer(&r.queue,Seat_Request{kind=.Block_Remove,owner=owner})
+    offer_by_owner(&r.queue,Seat_Request{kind=.Block_Remove,owner=owner})
 }
 
 // The body a seat drives; none without one.
