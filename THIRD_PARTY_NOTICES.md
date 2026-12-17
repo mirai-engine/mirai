@@ -23,7 +23,7 @@ texts of the licenses are at the [end](#license-texts).
   in `libiconv.txt`. The [source](https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz)
   and [build recipe](https://github.com/conda-forge/libiconv-feedstock) are available online.
 - **Zig 0.14.1** toolchain and compiler runtime (MIT, © Zig contributors), <https://ziglang.org>.
-  The package includes the host toolchain under `.deps/game/zig`. Portable Windows games
+  Mirai downloads the host toolchain on the first portable build. Portable Windows games
   include Zig and **MinGW-w64** (ZPL 2.1 and individual notices) runtime notices in
   `windows-runtime.txt`, <https://www.mingw-w64.org>.
 - **stb** `stb_image` and `stb_vorbis` 1.22 (MIT or public domain; © 2017 Sean Barrett),

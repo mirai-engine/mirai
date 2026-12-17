@@ -24,7 +24,7 @@ import "mirai:store"
 NEW_USAGE :: "new <folder> [--name N] [--template T] [--store S] [--no-kai] | new --list"
 BUILD_USAGE :: "build tools|kai [--target linux_arm64] [--debug]"
 BUILD_ENGINE_USAGE :: "build engine [--release] [--force]"
-BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|linux_x86_64|windows_x86_64|darwin_arm64] [--release] [--out folder] [--store folder] [--verbose]"
+BUILD_PROJECT_USAGE :: "build <editor|game|server> [project] [--target all|TARGET[,TARGET]] [--release] [--out folder] [--store folder] [--verbose]"+"\n    "+GAME_TARGET_USAGE
 GENERATE_USAGE :: "generate [project]"
 MIGRATE_USAGE :: "migrate <project>"
 EDIT_USAGE :: "edit [project] [--release] [--store folder] [editor arguments]"
@@ -471,7 +471,7 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     if !engine_current {engine_release(p.root,paths.folder,"build")}
     if selection!="" && out=="" {
         out=join(p.root,".mirai","ship")
-        if selection!="all" {out=join(out,selection)}
+        if !strings.contains(selection,",") && selection!="all" {out=join(out,selection)}
     }
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
         server,store_root,library_only,shaders,verbose,launch,&parsed,game_targets(selection),selection!="")

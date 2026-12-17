@@ -130,3 +130,25 @@ release_actions_keep_published_build_separate :: proc(t:^testing.T) {
     back:=request(t,&s,v,"release.rollback",{release=first.release_id})
     testing.expect(t,back.release_id==first.release_id && v.changed && v.can_play && !v.public)
 }
+
+@(test)
+release_download_follows_checked_platforms :: proc(t:^testing.T) {
+    v:=Release_View{download_bytes={50,4,3,2},published={true,false,true}}
+    for c in ([]struct{excluded:[3]bool,name:string,bytes:i64,missing:bool}{
+        {{false,false,false},"all",59,true},
+        {{false,true,false},"linux_x86_64,darwin_arm64",56,false},
+        {{true,false,true},"windows_x86_64",53,true},
+        {{true,true,false},"darwin_arm64",52,false},
+    }) {
+        v.excluded=c.excluded
+        testing.expect_value(t,release_selection(&v),c.name)
+        size,missing:=release_download(&v)
+        testing.expect(t,size==c.bytes && missing==c.missing)
+    }
+    v.download_bytes={0,-1,3,0}
+    cached,_:=release_download(&v)
+    testing.expect_value(t,cached,i64(0))
+    v.excluded={}
+    unknown,_:=release_download(&v)
+    testing.expect_value(t,unknown,i64(-1))
+}

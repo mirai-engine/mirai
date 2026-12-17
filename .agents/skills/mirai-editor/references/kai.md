@@ -17,11 +17,12 @@ repositories (`editor/kai_launcher.odin`), and thin `kai.*` RPC wrappers (`edito
 
 ## Working copy
 
-- **Game Release** is available in the Kai tab even without a Kai workspace. Build All
-  (`release.build`) prepares all desktop games locally. Open Folder (`release.open_folder`)
-  opens the project's `.mirai/ship` directory. Publish Game and Update Game (`release.publish`)
-  build all platforms and publish one version with the selected visibility. Play Build installs
-  the native package. Building locally leaves the published version unchanged.
+- **Game Release** is available in the Kai tab even without a Kai workspace. Choose desktop
+  targets before Build (`release.build`). The pending download includes the common linker
+  once plus missing selected runtimes. Checking a target does not download anything. Open Folder
+  (`release.open_folder`) opens the project's `.mirai/ship` directory. Publish Game and Update Game
+  (`release.publish`) build selected platforms and publish one version with the selected visibility.
+  Play Build installs the native package. Building locally leaves the published version unchanged.
 
 - **Changes view:** status chips (server Connected/Offline/Local only, sync vs main, and backup
   status), change id + Describe/Undo/Redo, description box, and Commit / Publish to main / Pull.

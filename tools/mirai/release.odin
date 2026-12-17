@@ -21,7 +21,7 @@ import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:store"
 
-RELEASE_USAGE :: "release status | publish [--target all|linux_x86_64|windows_x86_64|darwin_arm64] [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"
+RELEASE_USAGE :: "release status | publish [--target all|TARGET[,TARGET]] [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"+"\n    "+GAME_TARGET_USAGE
 
 RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
 
@@ -36,7 +36,7 @@ Release_State :: struct {
     game_id,last_release_id,last_inputs_digest,server,visibility:string,
     sources:[3]struct {folder,digest:string,windows:bool},
     play:string,
-    foreign_only:bool,
+    published:[3]bool,
 }
 
 Release_Result :: struct {
@@ -44,6 +44,8 @@ Release_Result :: struct {
     can_play,update_needed:bool,
     releases:[]string,
     installed_dir,saves_dir,publisher:string,
+    download_bytes:[4]i64,
+    published:[3]bool,
 }
 
 release_hex :: proc(bytes:[]u8) -> string {
@@ -162,8 +164,10 @@ cmd_release :: proc(root:string,args:[]string) -> int {
 release_status :: proc(root,owner:string,state:Release_State) -> Release_Result {
     r:=Release_Result{game_id=state.game_id,release_id=state.last_release_id,
         server=state.server,visibility=state.visibility,action="Publish Game"}
+    r.download_bytes=game_downloads(root)
+    r.published=state.published
     if r.release_id=="" {return r}
-    r.can_play=!state.foreign_only
+    r.can_play=state.published[build.release_target()]
     r.update_needed=state.last_inputs_digest=="" || build.release_sources(owner,root)!=state.last_inputs_digest
     for src in state.sources {
         if r.update_needed {break}
@@ -251,9 +255,9 @@ release_run :: proc(root,owner,machine,verb:string,p:Release_Options) -> (r:Rele
         if e:=remote.release_rollback(l,game,id);e!=.None {return {},kai.error_text(e)}
         state.last_release_id=release_hex(id[:])
         state.last_inputs_digest,state.sources,state.play="",{},""
-        state.foreign_only=true
+        state.published={}
         for item in m.artifacts[:m.artifact_count] {
-            if item.target==build.release_target() {state.foreign_only=false}
+            state.published[item.target]=true
         }
         if m.visibility==.Private {state.visibility="private"}
         previous:Release_State
@@ -356,9 +360,9 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
     }
     if m.publisher=={} {m.publisher=kai.release_principal(l.identity.key)}
     if why:=release_publish_prepare(&l,state.server,&m,p,&archives);why!="" {return why}
-    state.foreign_only=true
+    state.published={}
     for &item in m.artifacts[:m.artifact_count] {
-        if item.target==native {state.foreign_only=false}
+        state.published[item.target]=true
     }
     if e:=kai.release_manifest_sign(&m,&l.identity);e!=.None {return kai.error_text(e)}
     state.last_inputs_digest=inputs

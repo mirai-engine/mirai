@@ -103,10 +103,10 @@ pulls need no server; backups, publishes, new pulls and org changes do. Optional
   machines. The editor's Kai tab offers Build All for local files and Publish Game or Update
   Game for one signed release. The head advances after every upload succeeds.
   Use `--visibility public` for Explore. Public builds require Release mode.
-- Select one platform with `--target` to do a partial update. Every artifact in a v2 manifest
-  signs the same revision of the project, engine and build mode. Omitted platforms can be
-  retained from the current head without downloading them. When revisions differ, rebuild
-  all platforms together. See [deployment](references/server.md#deployment) before upgrading.
+- Select one or two platforms with a comma-separated `--target` for a partial update. Every artifact
+  in a v2 manifest signs the same revision of the project, engine and build mode. Omitted platforms
+  can be retained from the current head without downloading them. When revisions differ, rebuild all
+  platforms together. See [deployment](references/server.md#deployment) before upgrading.
 - For prebuilt packages, omit `--target` and keep the complete output of `mirai build game`.
   Use `--shipped DIR` to supply the native build or repeat `--shipped TARGET=DIR` for
   other builds (`linux_x86_64`, `windows_x86_64`, `darwin_arm64`). Pass `--drop-targets`

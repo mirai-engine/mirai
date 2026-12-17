@@ -1,5 +1,6 @@
 package main
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -123,7 +124,14 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     // The plugin libraries, built by the engine just packaged: their fingerprints are those of its projects.
     if !package_plugins(out) {return 1}
     _=os.remove_all(join(out,".mirai","tmp"))
-    _=os.remove_all(workspace.cache_folder(out,"locks",context.temp_allocator))
+    // Only the plugin libraries are reusable. The two synthetic projects never ship.
+    for folder in ([]string{"targets",shaders.CACHE_NAME,"locks"}) {
+        path:=join(out,".mirai/cache",folder)
+        if os.is_dir(path) && os.remove_all(path)!=nil {
+            fmt.eprintfln("mirai package: cannot remove temporary cache %s",path)
+            return 1
+        }
+    }
 
     total:i64
     files:=0
@@ -267,7 +275,7 @@ package_odin :: proc(compiler,to:string) -> string {
 }
 
 // Slang as mirai setup slang installed it: its programs, its libraries and its notices.
-@(private="file")
+@(private)
 package_slang :: proc(from,to:string) -> bool {
     entries,error:=os.read_all_directory_by_path(from,context.temp_allocator)
     if error!=nil || os.make_directory_all(to)!=nil && !os.is_dir(to) {return false}
@@ -275,6 +283,22 @@ package_slang :: proc(from,to:string) -> bool {
         target:=join(to,entry.name)
         if entry.type!=.Directory {
             if os.copy_file(target,entry.fullpath)!=nil {return false}
+        } else if entry.name=="lib" && ODIN_OS!=.Windows {
+            // Keep the unversioned aliases of shared libraries instead of copying each binary.
+            libs,err:=os.read_all_directory_by_path(entry.fullpath,context.temp_allocator)
+            if err!=nil || base.make_directory_all(target)!=nil {return false}
+            for lib in libs {
+                dest:=join(target,lib.name)
+                #partial switch lib.type {
+                case .Symlink:
+                    name,e:=os.read_link(lib.fullpath,context.temp_allocator)
+                    if e!=nil || os.base(name)!=name || os.symlink(name,dest)!=nil {return false}
+                case .Directory:
+                    if base.copy_directory_all(dest,lib.fullpath)!=nil {return false}
+                case:
+                    if !package_copy(lib.fullpath,dest) {return false}
+                }
+            }
         } else if entry.name=="bin" || entry.name=="lib" || strings.has_prefix(strings.to_lower(entry.name,context.temp_allocator),"licenses") || entry.name=="third-party-notices" {
             if base.copy_directory_all(target,entry.fullpath)!=nil {return false}
         }
@@ -338,27 +362,22 @@ package_plugins :: proc(out:string) -> bool {
     return true
 }
 
-// Installed editors use one host linker and three prebuilt runtimes. No Python or network
-// access is needed to build a game from the unpacked engine.
+// Separate release assets let the editor fetch only the selected runtimes.
 package_game_tools :: proc(root,out:string) -> bool {
-    dest:=join(out,".deps/game")
+    archives:Game_Archives
+    dest:=fmt.tprintf("%s.tools",out)
+    if os.make_directory(dest)!=nil {
+        fmt.eprintfln("Cannot create %s. Choose a fresh package output.",dest)
+        return false
+    }
     vendor:=join(out,".deps",PACKAGE_ODIN,"vendor")
-    for name,target in kai.RELEASE_TARGETS {
-        kit,ok:=cross_prepare(root,target)
+    for _,target in kai.RELEASE_TARGETS {
+        archive:=join(dest,game_asset(target))
+        kit,ok:=cross_prepare(root,target,archive)
         if !ok {return false}
-        if target==.Linux_X86_64 {
-            zig:=join(dest,"zig")
-            from:=os.dir(kit.zig)
-            if !package_copy(kit.zig,join(zig,os.base(kit.zig))) ||
-               !package_copy(join(from,"LICENSE"),join(zig,"LICENSE")) ||
-               base.copy_directory_all(join(zig,"lib"),join(from,"lib"))!=nil {return false}
-        }
-        files,e:=os.read_all_directory_by_path(kit.folder,context.temp_allocator)
-        if e!=nil {return false}
-        for f in files {
-            if f.type!=.Regular || f.name==".zig" || f.name=="ms.obj.obj" {continue}
-            if !package_copy(f.fullpath,join(dest,name,f.name)) {return false}
-        }
+        data,e:=os.read_entire_file(archive,context.temp_allocator)
+        if e!=nil || len(data)==0 {return false}
+        archives[target]={shaders.sha_of(data,context.temp_allocator),i64(len(data))}
         // The bindings check the presence of these imports before emitting target objects.
         for stem in ([]string{"stb_image","stb_image_resize2","stb_image_write"}) {
             sub:="stb/lib" if target!=.Darwin_Arm64 else "stb/lib/darwin"
@@ -369,5 +388,6 @@ package_game_tools :: proc(root,out:string) -> bool {
         if target==.Windows_X86_64 && !os.is_file(join(vendor,"sdl3/SDL3.lib")) &&
            !package_copy(join(kit.folder,"SDL3.lib"),join(vendor,"sdl3/SDL3.lib")) {return false}
     }
-    return true
+    data,e:=json.marshal(archives,allocator=context.temp_allocator)
+    return e==nil && os.write_entire_file(join(out,GAME_ARCHIVES),data)==nil
 }

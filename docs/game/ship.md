@@ -6,9 +6,12 @@ description: Build, play, capture and ship a Mirai game - mirai play, build game
 
 # Game ship
 
-In the editor, open **Kai** and choose **Build All**, then **Open Folder** for the three
-desktop games. Choose **Private** or **Public** and **Publish Game** to release all three
-together. **Update Game** publishes the next version. A local build never publishes.
+In the editor, open **Kai > Game Release** and check the platforms to build. The panel
+shows the pending download before you start. Selecting a platform downloads nothing.
+Choose **Build All** or **Build**, then **Open Folder** for the local games. Choose
+**Private** or **Public** and **Publish Game** to release the selected games together.
+**Update Game** retains omitted platforms only if their signed revision matches.
+Select all platforms to replace an older revision. A local build never publishes.
 
 Run every command from the project folder. `mirai doctor .` checks the machine and the project and
 says how to fix each finding.
@@ -42,8 +45,10 @@ says how to fix each finding.
 
 - `--target all` creates `linux_x86_64`, `windows_x86_64` and `darwin_arm64` under `.mirai/ship`
   or your `--out` folder. Use one of these names in place of `all` for a single platform.
-  The installed editor includes the tools. A source checkout downloads dependencies on first
-  use. Test each build on its destination OS. The macOS executable has an ad hoc signature.
+  For two platforms use a comma-separated list, such as `--target windows_x86_64,darwin_arm64`.
+  The first portable build downloads the common linker and selected runtimes. Matching
+  downloads are reused offline across installed engine versions. A source checkout prepares
+  libraries locally. Test on each destination OS. The macOS executable has an ad hoc signature.
 - Every command builds in dev (`-o:minimal`) unless `--release` is given, which compiles the
   project at the `build.optimization` of `project.mirai`. `package engine` is always `--release`.
 - `play` compiles the project and reads assets and shaders from the project: nothing is cooked,

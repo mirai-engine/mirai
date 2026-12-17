@@ -194,7 +194,10 @@ per platform under `P/.mirai/ship` or `--out`. Select `linux_x86_64`, `windows_x
 `darwin_arm64` instead of `all` for one platform. A single target writes directly to `--out`.
 Omit the flag for a native build in the usual directory.
 
-The engine package includes the host linker and all three prebuilt runtimes in `.deps/game`.
+Use comma-separated target names to select two. The installed engine verifies Zig and each
+selected runtime against SHA-256 on first use. The pinned linker and content-addressed
+runtimes live in the user's `Mirai/Game tools` folder. The editor's status call only checks
+what is missing. Local archives beside the package also pass through checksum verification.
 A checkout fetches pinned uv, Zig and SDL3 automatically on the first portable build, then
 caches the target libraries in `bin/game-deps`. Test on each OS before distribution.
 The macOS binary has an ad hoc signature. Apple notarization is separate.

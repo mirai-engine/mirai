@@ -7,6 +7,7 @@
 
 import concurrent.futures
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -184,8 +185,31 @@ def prepare(platform, compiler, spec):
     stamp.write_text(digest.hexdigest())
 
 
+def package_runtime(folder, archive):
+    # Exclude the machine-specific compiler path and cache key. Equal inputs share a download.
+    digest = hashlib.sha256()
+    # Keep the release filename out of the gzip header too.
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz", mtime=0) as tar:
+        for path in sorted(folder.iterdir()):
+            if not path.is_file() or path.name in (".zig", ".ready", "ms.obj.obj"):
+                continue
+            data = path.read_bytes()
+            info = tarfile.TarInfo(path.name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+            digest.update(path.name.encode() + b"\0" + hashlib.sha256(data).digest())
+        stamp = digest.hexdigest().encode()
+        info = tarfile.TarInfo(".ready")
+        info.size = len(stamp)
+        tar.addfile(info, io.BytesIO(stamp))
+    Path(archive).write_bytes(packed.getbuffer())
+
+
 if __name__ == "__main__":
-    platform, compiler, spec = sys.argv[1:]
+    platform, compiler, spec, archive = sys.argv[1:]
     if platform not in TARGETS:
         sys.exit("Unsupported game platform")
     prepare(platform, compiler, spec)
+    if archive:
+        package_runtime(CACHE / platform, archive)

@@ -370,6 +370,13 @@ release_game_target_selection :: proc(t:^testing.T) {
         testing.expect(t,game_folder("out",game_targets(name),platform)=="out")
         testing.expect(t,game_folder("out",game_targets("all"),platform)==fmt.tprintf("out/%s",name))
     }
+    two:=game_targets("windows_x86_64,darwin_arm64")
+    testing.expect(t,two=={.Windows_X86_64,.Darwin_Arm64})
+    testing.expect_value(t,game_folder("out",two,.Windows_X86_64),"out/windows_x86_64")
+    for bad in ([]string{"all,linux_x86_64","windows_x86_64,windows_x86_64","linux_x86_64,",
+                          ",darwin_arm64","linux_x86_64,,windows_x86_64","windows_x86_64,invalid"}) {
+        testing.expectf(t,game_targets(bad)=={},"invalid selection %s",bad)
+    }
     testing.expect(t,game_targets("")=={build.release_target()})
     testing.expect(t,game_targets("all")=={.Linux_X86_64,.Windows_X86_64,.Darwin_Arm64})
     for args in ([][]string{

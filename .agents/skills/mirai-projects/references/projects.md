@@ -213,10 +213,13 @@ itself. The same release attaches `mirai-kai-<version>-linux-arm64`, the static
 - **Root lookup (`project.engine_root_find`):** `--engine`, `MIRAI_ROOT`, or nearest ancestor with
   `engine.mirai` (or `AGENTS.md` + `tools/mirai`). CLI propagates `MIRAI_ROOT`.
 - **Contents:** `engine.mirai`, `bin/mirai`, `.mirai/engine/release/` (with `decl/`, stamps),
-  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3, Zig and
-  game libraries), `builds/` (Final plugin package store), non-test plugin sources and every engine
-  package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and Kai),
-  `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+  `.mirai/cache/plugins/` (`minimal` + `speed`), `.deps/` (Odin, Slang, SPIR-V tools, SDL3 and
+  game archive checksums), `builds/` (Final plugin package store), non-test plugin sources and every
+  engine package in `build.ENGINE_PACKAGES` (schema generation follows editor imports into Cook and
+  Kai), `shaders/`, `templates/`, fonts, `.agents/skills/`, `THIRD_PARTY_NOTICES.md`.
+- **Release assets:** package the three archives in `<folder>.tools/` separately, alongside
+  the editor archive. For offline setup put them and the pinned Zig archive in the sibling
+  `<folder>.tools/` of the unpacked engine. See [shipped game](build.md#shipped-game).
 - **macOS:** Open `Mirai.app` next to `bin/`. The native launcher runs `bin/mirai edit --launcher`.
   A separate copy in Applications looks for `MIRAI_ROOT/bin/mirai`, `~/.local/bin/mirai` or
   `mirai` on PATH. The bundle is ad hoc signed and the package is not notarized.
