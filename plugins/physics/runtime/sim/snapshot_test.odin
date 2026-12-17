@@ -189,3 +189,26 @@ world_diff_names_the_first_field_that_differs_and_both_values :: proc(t:^testing
     diff,_:=world_diff(&a,&b,nil)
     testing.expect(t,diff.type==World_State && diff.field=="")
 }
+
+@(test)
+restoring_only_body_chunks_keeps_the_pair_index :: proc(t:^testing.T) {
+    w,kept:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    test_ground(&w)
+    ball:=test_body(&w,Sphere{0.5},{0,0.5,0})
+    world_step(&w,1.0/60)
+    testing.expect(t,world_kept_init(&kept,&w,context.allocator))
+    defer world_destroy(&kept)
+    _,saved:=world_state_copy(&kept,&w)
+    testing.expect(t,saved && w.contact_count==1)
+    body_set_velocity(&w,ball,{1,0,0},{})
+    bytes,restored:=world_state_copy(&w,&kept)
+    testing.expect(t,restored && bytes>0 && !w.step.pair_set.dirty)
+    body_destroy(&w,ball)
+    _,back:=world_state_copy(&w,&kept)
+    testing.expect(t,back && w.step.pair_set.dirty)
+    c:=&w.contacts[0]
+    testing.expect_value(t,contact_find(&w,c.shape_a,c.shape_b),i32(0))
+    testing.expect(t,!w.step.pair_set.dirty)
+}

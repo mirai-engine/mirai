@@ -3,12 +3,11 @@ package mirai_physics
 import cmath "core:math"
 import "core:mem"
 import "core:slice"
-import "core:sync"
 import "mirai:std/spatial"
 import math "mirai:std/math"
 
 // Flat open-addressed hash table mapping canonical shape pairs (min<<32 | max) to contact slots.
-// Scratch outside snapshots; rebuilt lazily after a state copy (static_log_restart sets dirty).
+// Scratch outside snapshots; rebuilt lazily when a state copy replaced contacts.
 @(private)
 Pair_Entry :: struct {
     key:u64,     // 0 when empty; live shape indices satisfy min < max so key is never 0
@@ -251,23 +250,12 @@ contact_find :: proc "contextless" (w:^World,shape_a,shape_b:i32) -> i32 #no_bou
     return pair_set_find(&w.step.pair_set,shape_a,shape_b)
 }
 
-@(private) PAIR_BATCH :: 64 // pairs a worker gathers before it takes room in the shared buffer
 @(private) CROSS_SEED_CAPACITY :: 64
 
-// Takes room for a batch of pairs in the shared buffer and writes the part that fits. The room taken goes on
-// past the buffer when the pairs do not fit: the broad phase then runs again on one thread, which fills it
-// the same way every time.
 @(private)
-pairs_flush :: proc "contextless" (st:^Step,batch:[]u64) {
-    if len(batch)==0 {return}
-    first:=sync.atomic_add(&st.pair_count,len(batch))
-    if first<len(st.pairs) {copy(st.pairs[first:],batch)}
-}
-
-@(private)
-Pair_Gather :: struct {
+Pair_Gather :: struct #align(64) {
     w:^World,
-    batch:[PAIR_BATCH]u64,
+    pairs:[]u64,
     count:int,
 }
 
@@ -279,42 +267,66 @@ pair_visit :: proc(data:rawptr,user_a,user_b:u64) #no_bounds_check {
     w:=g.w
     if pair_set_find(&w.step.pair_set,a,b)>=0 {return}
     if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {return}
-    g.batch[g.count]=pair_set_key(a,b)
+    if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
     g.count+=1
-    if g.count==PAIR_BATCH {
-        pairs_flush(&w.step,g.batch[:])
-        g.count=0
-    }
 }
 
-// Collides the two child subtrees of each moved internal node in DYNAMIC_TREE: every overlapping pair
-// with at least one moved leaf is visited once at its lowest common ancestor.
+// Each moved pair belongs to one subtree (its lowest common ancestor) or one cross-tree seed.
 @(private)
-self_pairs_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+pairs_task :: proc(data:rawptr,first,last,worker:int) {
     w:=(^World)(data)
     st:=&w.step
     tree:=&w.trees[DYNAMIC_TREE]
-    gather:=Pair_Gather{w=w}
+    g:=&st.pair_workers[worker]
     for i in first..<last {
-        node:=&tree.nodes[st.dyn_internals[i]]
-        spatial.dynamic_tree_collide_subtrees(tree,tree,node.child1,node.child2,st.dyn_moved_bits,st.dyn_moved_bits,&gather,pair_visit)
+        if st.pair_replay {
+            g.pairs=st.pairs[st.pair_offsets[i]:st.pair_offsets[i+1]]
+            if len(g.pairs)==0 {continue}
+            g.count=0
+        }
+        start:=g.count
+        if i<st.self_count {
+            node:=&tree.nodes[st.dyn_internals[i]]
+            spatial.dynamic_tree_collide_subtrees(tree,tree,node.child1,node.child2,st.dyn_moved_bits,st.dyn_moved_bits,g,pair_visit)
+        } else {
+            seed:=st.cross_seeds[i-st.self_count]
+            spatial.dynamic_tree_collide_subtrees(tree,&w.trees[STATIC_TREE],seed.a,seed.b,st.dyn_moved_bits,st.static_moved_bits,g,pair_visit)
+        }
+        if !st.pair_replay {st.pair_offsets[i]=g.count-start}
     }
-    pairs_flush(st,gather.batch[:gather.count])
 }
 
-// Collides disjoint subtree seed pairs between DYNAMIC_TREE and STATIC_TREE.
+// Worker slices compact in place. If any fills, prefix counts give each subtree its own output
+// range on a parallel retry, truncating in tree order even when the contact capacity is exceeded.
 @(private)
-cross_pairs_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    w:=(^World)(data)
+pairs_gather :: proc(w:^World,self_count:int) -> (total:int,overflow:bool) {
     st:=&w.step
-    dyn_tree:=&w.trees[DYNAMIC_TREE]
-    static_tree:=&w.trees[STATIC_TREE]
-    gather:=Pair_Gather{w=w}
-    for i in first..<last {
-        seed:=st.cross_seeds[i]
-        spatial.dynamic_tree_collide_subtrees(dyn_tree,static_tree,seed.a,seed.b,st.dyn_moved_bits,st.static_moved_bits,&gather,pair_visit)
+    st.self_count=self_count
+    st.pair_replay=false
+    capacity,workers:=len(st.pairs),len(st.pair_workers)
+    for &g,i in st.pair_workers {
+        g={w=w,pairs=st.pairs[i*capacity/workers:(i+1)*capacity/workers]}
     }
-    pairs_flush(st,gather.batch[:gather.count])
+    count:=self_count+st.cross_seed_count
+    grain:=clamp(count/(4*workers),1,32)
+    world_parallel(w,count,grain,w,pairs_task)
+    for &g in st.pair_workers {
+        if g.count>len(g.pairs) {
+            total=0
+            for &offset in st.pair_offsets[:count] {
+                offset,total=min(total,capacity),total+offset
+            }
+            st.pair_offsets[count]=min(total,capacity)
+            st.pair_replay=true
+            world_parallel(w,count,grain,w,pairs_task)
+            return min(total,capacity),total>capacity
+        }
+        if g.count>0 && raw_data(g.pairs)!=&st.pairs[total] {
+            copy(st.pairs[total:],g.pairs[:g.count])
+        }
+        total+=g.count
+    }
+    return
 }
 
 // Broad phase: new contacts for the shapes that were created or left their fat boxes, followed by an
@@ -350,17 +362,7 @@ pairs_update :: proc(w:^World) {
     if dyn_tree.proxy_count>0 && static_tree.proxy_count>0 {
         st.cross_seed_count=spatial.dynamic_tree_gather_cross_seeds(dyn_tree,static_tree,st.dyn_moved_bits,st.static_moved_bits,st.cross_seeds[:])
     }
-    st.pair_count=0
-    world_parallel(w,dyn_internal_count,32,w,self_pairs_task)
-    world_parallel(w,st.cross_seed_count,1,w,cross_pairs_task)
-    overflow:=st.pair_count>len(st.pairs)
-    if overflow {
-        // Which pairs fit must not depend on how the workers split the subtrees.
-        st.pair_count=0
-        if dyn_internal_count>0 {self_pairs_task(w,0,dyn_internal_count,0)}
-        if st.cross_seed_count>0 {cross_pairs_task(w,0,st.cross_seed_count,0)}
-    }
-    total:=min(st.pair_count,len(st.pairs))
+    total,overflow:=pairs_gather(w,dyn_internal_count)
     // Sorted, the pairs do not depend on the order in which the workers found them.
     slice.sort(st.pairs[:total])
     for pair in st.pairs[:total] {

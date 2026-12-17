@@ -706,3 +706,30 @@ the_cells_of_a_heightfield_meet_what_touches_them_as_the_rule_of_their_surface_s
     testing.expect(t,length(body_linear_velocity(&w,slow))<0.1,"a cell without a rule keeps the friction of the shape")
     expect_near(t,body_linear_velocity(&w,slides).z,4,0.05)
 }
+
+@(test)
+characters_and_cylinders_cross_flat_mesh_edges_without_bumps :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_character_world(&w))
+    defer world_destroy(&w)
+    grid,ok:=test_grid_mesh(&w,20,20)
+    testing.expect(t,ok)
+    test_static_shape(&w,grid)
+    ch:=test_character(&w,{-6,0.01,-1.25})
+    slider:=test_shape_body(&w,Cylinder{0.35,0.5},{-6,0.5,1.25})
+    wheel:=test_shape_body(&w,Cylinder{0.5,0.5},{-6,0.5,3.25},q_axis_angle({1,0,0},0.5*PI))
+    test_steps(&w,30)
+    body_set_velocity(&w,wheel,{5,0,0},{0,0,-10})
+    bump:f32
+    for _ in 0..<144 {
+        body_set_velocity(&w,slider,{5,0,0},{})
+        test_walk(&w,ch,{1,0,0},1)
+        bump=max(bump,abs(character_velocity(&w,ch).y),abs(body_linear_velocity(&w,slider).y))
+        if !testing.expect(t,abs(body_position(&w,wheel).y-0.5)<LINEAR_SLOP) {return}
+        if !testing.expect(t,body_linear_velocity(&w,wheel).y<1e-4) {return}
+        if !testing.expect(t,test_standing(&w,ch)) {return}
+    }
+    testing.expect(t,character_position(&w,ch).x>5)
+    testing.expect(t,body_position(&w,slider).x>5 && body_position(&w,wheel).x>5)
+    testing.expectf(t,bump<0.05,"peak vertical speed %v",bump)
+}

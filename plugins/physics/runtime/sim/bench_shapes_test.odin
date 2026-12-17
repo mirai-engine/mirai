@@ -149,3 +149,80 @@ bench_shapes :: proc(t:^testing.T) {
             scene,result.median,result.best,result.mean,result.stages[1],speed,drift,stats.bodies,stats.active_contacts)
     }
 }
+
+@(private="file")
+Stress_Scene :: enum {Active_2048,Active_5000,Debris,Stack_12,Heavy_50,Heavy_100,Cylinder_Pile}
+
+@(test)
+bench_solver_stress :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    pool:Test_Pool
+    test_pool_init(&pool,4)
+    defer test_pool_destroy(&pool)
+    for scene in Stress_Scene {
+        w:=new(World)
+        defer free(w)
+        d:=world_desc_default()
+        d.body_capacity,d.shape_capacity,d.contact_capacity,d.joint_capacity=5001,5001,32768,0
+        d.parallel_user,d.parallel_for,d.worker_count=&pool,test_pool_parallel_for,pool.workers
+        d.sleep_disabled=true
+        d.hull_capacity,d.breakable_capacity,d.piece_capacity,d.bond_capacity=256,4,256,4096
+        if !testing.expect(t,world_init(w,d)) {return}
+        defer world_destroy(w)
+        test_ground(w,{100,1,100})
+        settle,steps:=60,120
+        top:Body_Handle
+        height:f32
+        switch scene {
+        case .Active_2048,.Active_5000:
+            count:=scene==.Active_2048?2048:5000
+            for i in 0..<count {
+                p:=Vec3{2*f32(i%25),0.5+f32(i/500),2*f32(i/25%20)}
+                test_shape_body(w,Box{{0.5,0.5,0.5}},p)
+            }
+        case .Debris:
+            wall:=test_wall(w,192)
+            _,broke:=breakable_strain(w,wall,{0,1,0},4,10000,{0,0,-6000})
+            testing.expect(t,broke)
+            settle,steps=0,30
+        case .Cylinder_Pile:
+            for i in 0..<256 {
+                p:=Vec3{f32(i%8),1+f32(i/64),f32(i/8%8)}
+                test_shape_body(w,Cylinder{0.4,0.4},p,q_axis_angle({0,0,1},f32(i)))
+            }
+            settle=120
+        case .Stack_12,.Heavy_50,.Heavy_100:
+            n:=scene==.Stack_12?12:2
+            for i in 0..<n {
+                height=f32(i)+0.5
+                top=test_shape_body(w,Box{{0.5,0.5,0.5}},{0,height,0})
+            }
+            if n==2 {
+                mass:=body_mass(w,top)
+                testing.expect(t,body_set_mass(w,top,mass*(scene==.Heavy_50?50:100)))
+            }
+            settle,steps=240,BENCH_STEPS
+        }
+        for _ in 0..<settle {world_step(w,1.0/60)}
+        times:Bench_Times
+        drift,compression,energy:f32
+        for _ in 0..<steps {
+            lap:=time.tick_now()
+            world_step(w,1.0/60)
+            bench_record(&times,time.duration_milliseconds(time.tick_since(lap)),world_profile(w))
+            if top!={} {
+                p:=body_position(w,top)
+                drift=max(drift,length(Vec3{p.x,0,p.z}))
+                compression=max(compression,height-p.y)
+                for &b in w.bodies[:w.body_high] {
+                    if b.type!=.Dynamic {continue}
+                    v:=b.linear_velocity
+                    energy+=0.5*b.mass*dot(v,v)/f32(steps)
+                }
+            }
+        }
+        r:=bench_result(&times)
+        fmt.printfln("STRESS %v %.4f ms (pairs %.4f solve %.4f best %.4f) awake %v, drift %.7f m compression %.7f m mean translational KE %.9f J",
+            scene,r.median,r.stages[0],r.stages[3],r.best,w.stats.awake_bodies,drift,compression,energy)
+    }
+}

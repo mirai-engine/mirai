@@ -120,8 +120,11 @@ constraints -> colors & islands -> prep -> substeps -> restitution -> impulse st
 poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> hits (read by
 [destruction](destruction.md) after step).
 
-- **Broad phase:** static + moving fattened AABB trees; pair dedup on shorter body contact list;
-  parallel batch buffer (`contact_capacity`, deterministic serial fallback on overflow);
+- **Broad phase.** Workers traverse moving and static fat AABB trees, skip existing contacts
+  via `pair_set` and gather new pair keys into per-worker slices of one preallocated buffer.
+  Slices compact in place. If any slice overflows, prefix sums of subtree counts assign
+  disjoint ranges for a parallel retry, truncated at `contact_capacity` in tree order.
+  Sorting keys before contact creation makes the result independent of worker scheduling.
   `world_rebuild_static` rebuilds the static tree at 50% dirty (tracked in tree state).
   `world_stats` reports `body_insertions`, `static_insertions` (shape proxies entering that tree)
   and `static_rebuilds` (successful builds of at least three leaves) since world creation.
@@ -137,9 +140,12 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
   biased solve -> position integrate -> unbiased relaxation (2D CoP friction + torsion).
   `contact_hertz` capped at quarter substep freq; restitution applied once at end (no deep-
   overlap bounce).
-- **Colors & lanes:** `GRAPH_COLORS` (statics last, uncolored serial first); 4-wide `core:simd`
-  `Contact_Block(N)`/`Joint_Block(N)` (general joints run scalar `joint_solve` before color
-  lanes). Step walks awake-body and moved-shape lists (snapshot state), never whole pools.
+- **Colors and lanes.** Each solver pass visits 12 graph colors (`GRAPH_COLORS`), with static
+  contacts assigned from the last color down. Scalar joints and four-wide SIMD joint and
+  contact blocks share one body-exclusion graph, so each color needs only one parallel dispatch
+  and barrier. Uncolored constraints run first on the calling thread in order, scalar joints
+  then single-lane joints then contacts. Restitution processes contacts only.
+  The step walks awake-body and moved-shape lists (snapshot state), never whole pools.
 - **Islands & sleep (`island.odin`):** persistent snapshot state; join on touching contact/joint
   (kinematic = own island, static/char = none); `Island.removed` triggers splits before sleep;
   sleep speed includes half step displacement speed; sleeps after `TIME_TO_SLEEP`; `body_rest`
@@ -250,7 +256,8 @@ ownership releases the joints.
 - `world_state_copy(&dst, &src)` + `world_kept_init` (trimmed snapshot world, never stepped)
   copy only modified 64-slot chunks (`*_get` stamps, `*_read` read-only) within the same lineage
   (idle step copies 0 bytes). Restore keeps piece hulls and zeros newer slots so generations
-  repeat.
+  repeat. The shape-pair index (`pair_set`) stays outside snapshots. A body-only restore
+  preserves it. Copying any `.Contacts` chunk marks it dirty for rebuild on next use.
 - Fails unchanged on capacity/tree mismatch, uninitialized world, missing shared geometry, or
   rebuilt hull revision (`hull_rebuild`/`hull_set_mass`). Outside state: shared geometry,
   events, manifold geometry, and [static change log](#static-collision) (restarted on write).
@@ -299,8 +306,8 @@ on shared static body):
 ## Parallelism
 
 `World_Desc.parallel_for`, `worker_count`, `parallel_user` (in `context.user_ptr`); `nil` runs
-serially inline. Overflowed pairs, uncolored constraints and shared side effects run serially in
-deterministic order.
+serially inline. Each concurrent range needs a unique worker index below `worker_count`.
+The callback must join all ranges before returning.
 
 ## `std/spatial`
 

@@ -612,7 +612,6 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     island_link(w,contact.body_a,contact.body_b)
     spare:=len(st.wide)-1
     for lane in 0..<WIDE {st.refs[spare*WIDE+lane]={contact=-1}}
-    st.stage_offset=spare
     st.use_bias=false
     for m in 0..<int(contact.manifold_count) {
         st.refs[spare*WIDE]={index,i32(m),0}
@@ -632,8 +631,8 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
         twist,rolling:=lane_get(&block.twist_impulse,0),lane_get3(&block.rolling_impulse,0)
         lane_set(&block.friction_impulse[0],0,0);lane_set(&block.friction_impulse[1],0,0)
         lane_set(&block.twist_impulse,0,0);lane_set3(&block.rolling_impulse,0,{})
-        contacts_solve_task(w,0,1,0)
-        contacts_restitution_task(w,0,1,0)
+        contact_block_solve(st,block,w.desc.contact_speed)
+        contact_block_restitution(st,block,w.desc.restitution_threshold)
         for &point,i in block.points[:block.count] {lane_set(&point.normal_impulse,0,lane_get(&point.normal_impulse,0)+applied[i])}
         for k in 0..<2 {lane_set(&block.friction_impulse[k],0,lane_get(&block.friction_impulse[k],0)+friction[k])}
         lane_set(&block.twist_impulse,0,lane_get(&block.twist_impulse,0)+twist)

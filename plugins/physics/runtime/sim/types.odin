@@ -19,7 +19,7 @@ MATCH_DISTANCE :: 2*LINEAR_SLOP // a contact point this close to one of the last
 AABB_MARGIN :: 0.1
 TIME_TO_SLEEP :: 0.5 // seconds
 MAX_ROTATION :: 0.25*PI // per step, radians
-GRAPH_COLORS :: 24
+GRAPH_COLORS :: 12
 MAX_WORKERS :: 64
 
 // Runs body over [0,count) split in ranges of about `grain` items; `worker` is below worker_count and
