@@ -670,21 +670,59 @@ fog_past_the_grid_scatters_no_sun_the_scene_hides :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The light of the cells of the grid as the last frame left it (fog_light),
-// rgb of each and a, as floats; nil without it.
+// A flat volume crossing a slice fills the same fraction along every ray in
+// this view. Two overlapping rooms remove their union from that fraction.
+@(test)
+glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	grid := gpu.media_grid(WIDTH, HEIGHT)
+	z := grid.cells.z / 2
+	step := 1 + grid.distance / grid.scale
+	near := grid.scale * (math.pow(step, f32(z) / f32(grid.cells.z)) - 1)
+	far := grid.scale * (math.pow(step, f32(z + 1) / f32(grid.cells.z)) - 1)
+	span := far - near
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100}
+	sea := Medium{density = 1, color = 1, carved = true, glass = true}
+	room := Medium{priority = 1, dry = true}
+	fractions := [?]f32{0.75, 0.5, 0.375}
+	for expected, rooms in fractions {
+		f.state.count, f.state.dry = 0, 0
+		sea.box = {{0, 0, -near - 0.5 * span}, 1, {100, 100, 0.75 * span}}
+		testing.expect(t, medium_gpu(&f.state, sea))
+		for i in 0 ..< rooms {
+			center := 0.5 + f32(i) * 0.125
+			room.box = {{0, 0, -near - center * span}, 1, {100, 100, 0.25 * span}}
+			testing.expect(t, medium_gpu(&f.state, room))
+		}
+		fog_submit(&f.state, &f.app)
+		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = true}), f.renderer.error)
+		medium := fog_grid_read(t, f, "fog medium")
+		n := int(grid.cells.x * grid.cells.y)
+		if !testing.expect(t, len(medium) == n * int(grid.cells.z)) {return}
+		error: f32
+		for cell in medium[int(z) * n:][:n] {error = max(error, abs(cell.r - expected), abs(cell.a))}
+		testing.expectf(t, error < 0.002, "%d rooms: wet fraction %v, largest error %v", rooms, expected, error)
+	}
+	expect_clean(t, f.device)
+}
+
+// The cells of a grid as the last frame left them, as floats; nil without it.
 @(private = "file")
-fog_light_read :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> [][4]f32 {
+fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light") -> [][4]f32 {
 	rhi.device_wait_idle(f.device)
-	key := base.name_hash("fog light") | 1
+	key := base.name_hash(name) | 1
 	for entry in f.renderer.main.extension_textures {
 		if entry.key != key {continue}
 		halves := make([][4]f16, int(entry.desc.width * entry.desc.height * max(entry.desc.depth, 1)), context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, entry.textures[entry.asked % 2], mem.slice_to_bytes(halves)), rhi.device_error(f.device)) {return nil}
+		if !testing.expect(t, rhi.texture_read(f.device, entry.textures[entry.asked % 2 if entry.history else 0], mem.slice_to_bytes(halves)), rhi.device_error(f.device)) {return nil}
 		light := make([][4]f32, len(halves), context.temp_allocator)
 		for h, i in halves {light[i] = {f32(h.x), f32(h.y), f32(h.z), f32(h.w)}}
 		return light
 	}
-	testing.expect(t, false, "the fog has its light")
+	testing.expectf(t, false, "missing %s grid", name)
 	return nil
 }
 
@@ -731,7 +769,7 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 			for frame in 0 ..< FRAMES {
 				fog_frame(t, f, camera, 0, {haze}, places, poses, cut = frame == 0 && run < 4)
 				if run < 4 && frame + 1 < FRAMES {continue}
-				seen[frame] = fog_light_read(t, f)
+				seen[frame] = fog_grid_read(t, f)
 				if seen[frame] == nil {return}
 			}
 			if run < 3 {alone[run] = seen[FRAMES - 1]}
@@ -756,10 +794,10 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 		near := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-25, 0, -2}, {50, 50, 0.1}), tint = {0, 0, 0}}
 		gpu.scene_update(r, 0, {wall, near}, true)
 		for _ in 0 ..< 8 {fog_frame(t, f, camera, 0, {haze}, places, poses)}
-		hiding := fog_light_read(t, f)
+		hiding := fog_grid_read(t, f)
 		gpu.scene_update(r, 0, {wall}, true)
 		fog_frame(t, f, camera, 0, {haze}, places, poses)
-		shown := fog_light_read(t, f)
+		shown := fog_grid_read(t, f)
 		if hiding == nil || shown == nil {return}
 		hidden, unlit := 0, 0
 		for cell, i in sum {
@@ -796,7 +834,7 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
 		}
-		for cell in fog_light_read(t, f) {sum += cell.rgb}
+		for cell in fog_grid_read(t, f) {sum += cell.rgb}
 		return
 	}
 	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = grey}
@@ -819,7 +857,7 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	bending.glass, bending.anisotropy = true, 0.6
 	lit := shafts(t, f, camera, bending)
 	least := f32(0)
-	for cell in fog_light_read(t, f) {least = min(least, cell.r, cell.g, cell.b)}
+	for cell in fog_grid_read(t, f) {least = min(least, cell.r, cell.g, cell.b)}
 	testing.expectf(t, lit.g > 0 && least >= 0, "underwater light %v, darkest channel %v", lit, least)
 	expect_clean(t, f.device)
 }
@@ -876,7 +914,7 @@ fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
 		}
-		for cell in fog_light_read(t, f) {sum += cell.g}
+		for cell in fog_grid_read(t, f) {sum += cell.g}
 		return
 	}
 	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
@@ -1000,7 +1038,7 @@ a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
 		}
-		for cell in fog_light_read(t, f) {sum += cell.g}
+		for cell in fog_grid_read(t, f) {sum += cell.g}
 		return
 	}
 	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0

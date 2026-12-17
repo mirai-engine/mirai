@@ -22,6 +22,46 @@ float fog_dry_at(float3 position) {
 
 bool fog_taken(Fog_Volume v, float taken) { return fog_carve(v, FOG_CARVE_CARVED) && dry_takes(taken, v.carve.x); }
 
+// Intervals are in units of ray, metres for a column and fractions for
+// a cell. Count overlapping dry volumes only once, even from outside.
+Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far) {
+    Ray_Gap gap = (Ray_Gap)0;
+    if (near >= far || !fog_carve(v, FOG_CARVE_CARVED)) return gap;
+    for (uint mask = fog.dry; mask != 0u; mask &= mask - 1u) {
+        Fog_Volume dry = fog_volumes[firstbitlow(mask)];
+        if (!dry_takes(dry.carve.x, v.carve.x)) continue;
+        float start, end;
+        fog_volume_segment(dry, origin, origin + ray * far, start, end);
+        gap_add(gap, float2(start, end) * far, near, far);
+    }
+    return gap;
+}
+
+struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; };
+Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS) {
+    Wet_Path path;
+    Fog_Volume v = fog_volumes[i];
+    fog_volume_segment(v, origin, origin + ray * reach, path.start, path.end);
+    path.start *= reach;
+    path.end *= reach;
+    path.gap = fog_gap(v, origin, ray, path.start, path.end);
+    path.volume = i;
+    path.loss = v.carve.z > 0.0 ? v.shade.rgb : float3(v.medium.a);
+    return path;
+}
+
+float wet_length(Wet_Path path, float at, float3 origin, float3 ray) {
+    float end = min(at, path.end);
+    float wet = end - path.start;
+    Ray_Gap gap = path.gap;
+    wet -= max(min(end, gap.span.y) - gap.span.x, 0.0);
+    for (uint i = 1u; gap.more && gap.span.y < end && i < fog.grid.w; i++) {
+        gap = fog_gap(fog_volumes[path.volume], origin, ray, gap.span.y, end);
+        wet -= gap.span.y - gap.span.x;
+    }
+    return max(wet, 0.0);
+}
+
 // The share of each colour of the light of the sun, or with sky of that coming evenly from the sky, that the
 // volumes that take the light of the sun let reach a point, from where it enters them; 1 in a dry box over them.
 // taken: fog_dry_at of the point. A volume with the index of a surface over it (carve.w) also takes what that

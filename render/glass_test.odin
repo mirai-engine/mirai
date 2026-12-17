@@ -1049,13 +1049,16 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 		}
 		// At the waterline one half of the same pane looks out into air.
 		// With the room submerged both halves must see water.
-		for level in ([]f32{0, 12}) {
-			for y in ([]f32{-0.3, 0.3}) {
+		for y in ([]f32{-0.3, 0.3}) {
+			// The sky varies with elevation. Compare the same ray in dry air.
+			at := Vec3{0, y, -2}
+			air := shown(t, &f, camera, at, 1)
+			for level in ([]f32{0, 12}) {
 				frame_solid_top(r, 23, 0, {}, level, {short})
-				c := shown(t, &f, camera, {0, y, -2}, 1)
+				c := shown(t, &f, camera, at, 1)
 				expected := f32(1) if level == 0 && y > 0 else f32(0.25)
-				testing.expectf(t, abs(c.g / dry.g - expected) < 0.05,
-				                "layers %v, top %v, y %v: %v against dry %v", layers, level, y, c, dry)
+				testing.expectf(t, abs(c.g / air.g - expected) < 0.05 && abs(c.b / air.b - 1) < 0.02,
+				                "layers %v, top %v, y %v: %v against dry %v", layers, level, y, c, air)
 			}
 		}
 	}

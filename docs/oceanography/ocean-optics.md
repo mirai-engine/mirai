@@ -85,10 +85,10 @@ with $\bar\sigma$ the mean albedo. [T] gives $a < K < c$, for the asymptotic $K$
 
 **Light at a submerged surface.** Before the path back to the eye,
 
-$
+$$
 L = T_\odot (L_\odot\,e^{-c s}\,C + L_{scat})
   + \sum_i L_i\,e^{-\tau_i} + L_{indirect} + L_{emission}.
-$
+$$
 
 $C$ is the caustic factor. Each local light $i$ has its own RGB optical depth
 $\tau_i=\sum_j c_j s_{ij}$. At each point only the highest priority medium contributes.
@@ -164,6 +164,11 @@ a half-cell patch: with the slopes of the waves alone, and with the waves plus t
 - **Switch.** `light_unrippled`.
 
 ## Sun shafts ([T] §7.2.2)
+
+Each grid cell weights the scattering of the water by the fraction of its central ray
+inside that volume, excluding the union of higher-priority dry rooms. The same ray intervals
+give the optical depth of the column. The lighting samples can move within the cell without
+switching a whole slice of water on or off.
 
 The fog's beams scatter, per metre and per colour $\lambda$,
 

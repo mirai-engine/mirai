@@ -13,12 +13,20 @@ static const float WATER_DETAIL_SIZE = 8.0;
 // The 3-4-5 rotation in fog_pattern shares the grid every five repeats.
 static const float WATER_CAUSTIC_TURNS = 5.0;
 static const float WATER_CAUSTIC_PATCHES = 280.0;
-static const int WATER_TRAINS = 11;
-static const float4 WATER_TRAIN[WATER_TRAINS] = {
+// Directions stratified over four wavelength bands. Spread the energy
+// over the headings in each band at a combined RMS slope of 0.048.
+static const int WATER_TRAINS = 17;
+static const float3 WATER_TRAIN[WATER_TRAINS] = {
     // x, y: turns across WATER_DETAIL_SIZE along x and z; z: height, metres
-    float4(3.0, 1.0, 0.012, 0.0), float4(-2.0, 3.0, 0.010, 0.0), float4(1.0, -4.0, 0.008, 0.0), float4(5.0, 2.0, 0.006, 0.0),
-    float4(-4.0, -5.0, 0.004, 0.0), float4(7.0, -3.0, 0.003, 0.0), float4(-6.0, 7.0, 0.0025, 0.0), float4(2.0, 9.0, 0.002, 0.0),
-    float4(15.0, -6.0, 0.0009, 0.0), float4(-11.0, 23.0, 0.00055, 0.0), float4(31.0, 15.0, 0.00035, 0.0),
+    float3(-2.0, -3.0, 0.0079), float3(1.0, -3.0, 0.009),
+    float3(-3.0, 3.0, 0.00671), float3(5.0, -1.0, 0.00558),
+    float3(4.0, 3.0, 0.00569), float3(6.0, 1.0, 0.0032),
+    float3(3.0, 6.0, 0.0029), float3(-1.0, -7.0, 0.00275),
+    float3(-4.0, 7.0, 0.00242), float3(-9.0, 4.0, 0.00198),
+    float3(-1.0, 11.0, 0.00144), float3(-13.0, 4.0, 0.00117),
+    float3(-14.0, -6.0, 0.00104), float3(-14.0, -14.0, 0.000801),
+    float3(-24.0, 3.0, 0.000535), float3(22.0, 18.0, 0.000455),
+    float3(-19.0, 29.0, 0.000373),
 };
 
 // Slope in metres per metre. Keep the second moments (xx, zz, xz) of
@@ -28,12 +36,13 @@ float2 water_detail(float2 xz, float time, float2 dx, float2 dy, out float3 cova
     covariance = float3(0.0);
     [unroll]
     for (int i = 0; i < WATER_TRAINS; i++) {
-        float4 train = WATER_TRAIN[i];
+        float3 train = WATER_TRAIN[i];
         float2 k = train.xy * (6.2831853 / WATER_DETAIL_SIZE);
         float2 turns = float2(dot(train.xy, dx), dot(train.xy, dy)) / WATER_DETAIL_SIZE;
-        // The pixel's two axes in phase space. At Nyquist only 1/16 of the
-        // amplitude remains. Transfer the missing power to the specular lobe.
-        float weight = exp2(-16.0 * dot(turns, turns));
+        // The Gaussian has the pixel's box variance (1/12). Roll off the
+        // last octave to zero at Nyquist on either screen axis.
+        float band = max(abs(turns.x), abs(turns.y));
+        float weight = exp2(-2.3731 * dot(turns, turns)) * (1.0 - smoothstep(0.25, 0.5, band));
         float speed = sqrt(9.81 * length(k));
         float2 slope = train.z * k;
         detail += weight * slope * cos(dot(k, xz) - speed * time + float(i) * 1.7);

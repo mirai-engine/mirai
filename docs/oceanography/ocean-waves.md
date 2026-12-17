@@ -303,9 +303,9 @@ For the Fourier surface, $s=(s_x,s_z)$ is the slope of one cascade. Map B stores
 moments and map C stores $s_x^2,s_z^2,s_x s_z$. They use identical mip levels and sample
 gradients. As in LEAN mapping, the covariance of the slopes inside the footprint is
 
-$
+$$
 C=\sum_c\left(E_c[ss^T]-E_c[s]E_c[s]^T\right).
-$
+$$
 
 The mean slopes tilt the normal. Clamp negative diagonal entries from half-float rounding to
 zero and $|C_{xz}|$ to $\sqrt{C_{xx} C_{zz}}$. The major eigenvector orients the GGX lobe.
@@ -316,12 +316,14 @@ is an approximation. See Jonathan Dupuy's
 representation](https://github.com/jdupuy/dj_brdf/blob/94cb16a43b16c056e81947be9687eef79ec511a3/dj_brdf.h#L1979)
 for the moments.
 
-The analytic detail waves have no texture. For one wave of amplitude $a$ with wave vector
+The 17 analytic waves distribute a total RMS slope of 0.048 over four bands, with a separate
+heading in each direction interval. For one wave of amplitude $a$ with wave vector
 $\mathbf k$ in radians per metre, project each pixel derivative into cycles per pixel,
-$u_i=\mathbf k\cdot\partial_i x/(2\pi)$. Multiply its slope by
-$G=2^{-16(u_x^2+u_y^2)}$ and add $(1-G^2)a^2\mathbf k\mathbf k^T/2$ to $C$.
-The factor of 16 leaves 1/16 amplitude at Nyquist. Unlike a radial distance fade, this
-retains waves across the short axis of the footprint. The
+$u_i=\mathbf k\cdot\partial_i x/(2\pi)$. A Gaussian with the variance of a unit pixel
+multiplies its slope by $\exp(-2\pi^2(u_x^2+u_y^2)/12)$. A smooth taper from 1 at
+$\max(|u_x|,|u_y|)=1/4$ to 0 at $1/2$ suppresses aliasing above Nyquist on either axis.
+With $G$ the product of the two weights, add $(1-G^2)a^2\mathbf k\mathbf k^T/2$ to $C$.
+This retains waves across the short axis of the footprint. The
 [Proland ocean
 demo](https://github.com/davidljung/proland/blob/34676f2047d731dc565197516df8ccc3566f8065/demo/shaders/ocean/variancesShader.glsl#L58)
 tabulates a Gaussian per mode with residual $(1-G)^2$. Here the retained and missing powers sum to

@@ -120,7 +120,8 @@ float fog_sun_pattern(float3 position) {
 // scatter in a metre, a what they stop. mean: the same by the mean density
 // of each. Shafts add direct lighting, with their sky term handled by the
 // surface. Only those open to local lights contribute to local_shafts.
-float4 fog_medium(float3 position, float taken, float footprint, out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g) {
+float4 fog_medium(float3 position, float taken, float footprint, float3 a, float3 span,
+                  out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g) {
     float4 sum = float4(0.0);
     float4 given = float4(0.0);
     float turned = 0.0;
@@ -129,9 +130,17 @@ float4 fog_medium(float3 position, float taken, float footprint, out float4 mean
     shafts = local_shafts = float3(0.0);
     for (uint i = 0u; i < fog.grid.w; i++) {
         Fog_Volume v = fog_volumes[i];
-        if (fog_carve(v, FOG_CARVE_DRY) || fog_taken(v, taken)) continue;
-        Fog_Outlines outlines;
-        float w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
+        if (fog_carve(v, FOG_CARVE_DRY)) continue;
+        float w;
+        if (fog_carve(v, FOG_CARVE_GLASS)) {
+            // The surface and dry rooms can cross a slice. A point test
+            // would switch its entire shaft on or off as the view moves.
+            w = wet_length(wet_path(i, a, span, 1.0), 1.0, a, span);
+        } else {
+            if (fog_taken(v, taken)) continue;
+            Fog_Outlines outlines;
+            w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
+        }
         if (!(w > 0.0)) continue;
         float4 medium = v.medium * exp(-v.params.z * max(position.y - v.params.w, 0.0));
         float4 varied = medium * fog_wisps(v, position, footprint);
@@ -350,14 +359,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     // About how far the cell reaches across and along the view.
     float depth = fog_slice_depth(float(id.z) + along);
     float width = depth * length(view_ray(uv + 1.0 / float2(fog.grid.xy)) - view_ray(uv));
-    float footprint = max(fog_slice_depth(float(id.z + 1u)) - fog_slice_depth(float(id.z)), width);
+    float near = fog_slice_depth(float(id.z)), far = fog_slice_depth(float(id.z + 1u));
+    float footprint = max(far - near, width);
     media_across = width;
     float g;
     float4 mean;
     float3 shafts, local_shafts;
     float3 glow;
     float taken = fog_dry_at(position);
-    float4 medium = fog_medium(position, taken, footprint, mean, shafts, local_shafts, glow, g);
+    float4 medium = fog_medium(position, taken, footprint, position_from_depth(uv, near),
+                               view_ray(uv) * (far - near), mean, shafts, local_shafts, glow, g);
     medium_now[id] = float4(finite_or_zero(medium.rgb), isfinite(medium.a) ? max(medium.a, 0.0) : 0.0);
     float3 scattered = mean.rgb + shafts;
     float amount = fog_amount(float4(scattered, mean.a));
