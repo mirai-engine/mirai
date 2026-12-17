@@ -77,7 +77,9 @@ Rules:
   `input_tick_discard_keyboard_mouse` drops only those accumulated edges and deltas when the
   editor has focus while controllers keep playing.
 - Relative capture requires keyboard and mouse focus and a visible, unoccluded window.
-  Losing either focus, minimizing, hiding or losing SDL relative mode releases capture.
+  Losing either focus, minimizing, hiding, losing SDL relative mode or pressing Super (Command)
+  releases capture: macOS keeps the game active under the Cmd+Tab switcher and the screenshot
+  crosshair, and SDL's disassociated cursor would stay pinned there.
   `Window_Frame.mouse_interrupted` records that release even if focus returns in the same frame.
   Relative motion uses device deltas alone. `input_tick_discard_mouse` drops pending mouse edges,
   wheel and motion alone.

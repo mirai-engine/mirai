@@ -558,22 +558,23 @@ platform_that_runs_out_of_memory_while_it_is_created_leaves_nothing_behind :: pr
 }
 
 @(test)
-modifiers_keep_capture_until_the_pointer_leaves :: proc(t:^testing.T) {
-    for pair in ([2][2]Key{{.Left_Super,.Right_Shift},{.Left_Shift,.Right_Super}}) {
+super_releases_capture_and_other_modifiers_keep_it :: proc(t:^testing.T) {
+    for key in ([?]Key{.Left_Shift,.Right_Shift,.Left_Control,.Right_Control,.Left_Alt,.Right_Alt,.Left_Super,.Right_Super}) {
         p:=test_headless(t)
         defer destroy(p)
         window_set_relative_mouse(p,true)
-        input_inject(p,Key_Event{key=pair[0],down=true})
+        input_inject(p,Key_Event{key=key,down=true})
         frame_begin(p)
         f:=input_frame(p)
-        testing.expect(t,!f.window.mouse_interrupted)
-        input_inject(p,Key_Event{key=pair[1],down=true})
+        super:=key in SUPER_KEYS
+        testing.expectf(t,f.window.mouse_interrupted==super && window_relative_mouse(p)!=super,"%v",key)
+        testing.expect(t,f.keys_down==Keys{key})
+        // A held key repeats without interrupting the capture that came back.
         frame_begin(p)
-        testing.expect(t,!f.window.mouse_interrupted && f.keys_down==Keys{pair[0],pair[1]})
-        testing.expect(t,window_relative_mouse(p))
-        input_inject(p,Key_Event{key=pair[1],down=true,repeat=true})
+        window_set_relative_mouse(p,true)
+        input_inject(p,Key_Event{key=key,down=true,repeat=true})
         frame_begin(p)
-        testing.expect(t,!f.window.mouse_interrupted)
+        testing.expect(t,!f.window.mouse_interrupted && window_relative_mouse(p))
         input_inject(p,Window_Event{kind=.Mouse_Left})
         frame_begin(p)
         testing.expect(t,f.window.mouse_interrupted && !window_relative_mouse(p))
