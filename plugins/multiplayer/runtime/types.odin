@@ -127,6 +127,7 @@ Motion_State :: struct {
 // and never comes back.
 Input_Packet :: struct {
     actions:input.Remote_Actions,
+    turn:[2]u32, // cumulative Look in 1/1024 points, including ticks lost in transit
     // The look of the Move_Input of the body it drives, radians: the yaw
     // wrapped to a turn (the server keeps its whole turns), the pitch as is.
     look_yaw:f32 `mirai:"min=-3.1416,max=3.1416,precision=0.0001"`,
@@ -242,6 +243,8 @@ Remote_Input :: struct {
     connection:Connection,
     player:u64,
     actions:input.Remote_Actions,
+    turn,late_turn:[2]u32,
+    late:bool,
     status:wire.Input_Status,
     tick:u32,
     view:f64, // the tick of the server, with fraction, its client showed the others at when it sent this input; 0: unknown

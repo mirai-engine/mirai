@@ -214,6 +214,8 @@ window_open :: proc(p:^Platform,desc:Platform_Desc) -> Error {
     _=sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE,"0")
     // The images of a cursor after the first are taken at the scale of the display.
     _=sdl.SetHint(sdl.HINT_MOUSE_DPI_SCALE_CURSORS,"1")
+    // Held movement keys must never invoke the macOS accent picker.
+    when ODIN_OS==.Darwin {_=sdl.SetHint(sdl.HINT_MAC_PRESS_AND_HOLD,"0")}
     if desc.video_driver!="" {
         driver:=strings.clone_to_cstring(desc.video_driver,context.temp_allocator)
         _=sdl.SetHint(sdl.HINT_VIDEO_DRIVER,driver)
@@ -597,7 +599,14 @@ window_relative_mouse :: proc(p:^Platform) -> bool {
 window_set_relative_mouse :: proc(p:^Platform,enabled:bool) {
     w:=&p.window
     if w.handle==nil {w.relative_mouse=enabled;return}
-    if window_relative_mouse(p)!=enabled {_=sdl.SetWindowRelativeMouseMode(w.handle,enabled)}
+    if window_relative_mouse(p)!=enabled && !sdl.SetWindowRelativeMouseMode(w.handle,enabled) {return}
+    // Captured gameplay consumes physical keys. Restore text services for menus and editing.
+    if sdl.TextInputActive(w.handle)!=enabled {return}
+    if enabled {
+        _=sdl.StopTextInput(w.handle)
+    } else {
+        _=sdl.StartTextInput(w.handle)
+    }
 }
 
 // Headless, the clipboard is a buffer of the Platform.

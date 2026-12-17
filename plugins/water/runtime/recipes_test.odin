@@ -50,5 +50,5 @@ the_seas_of_the_recipes_rise_as_their_papers_say :: proc(t:^testing.T) {
 
 @(private="file")
 fmt_path :: proc(root,name:string) -> string {
-    return strings.concatenate({root,"/plugins/water/recipes/",name,".scene"},context.temp_allocator)
+    return strings.concatenate({root,"/plugins/water/recipes/",name,".prefab"},context.temp_allocator)
 }

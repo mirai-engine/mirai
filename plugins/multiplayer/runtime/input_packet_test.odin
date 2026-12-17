@@ -29,7 +29,7 @@ an_input_delay_acts_on_what_the_devices_gave_that_many_ticks_ago :: proc(t:^test
         w.input.gamepads[0]={connected=true,down=down?{.South}:{}}
         net_input_take(s,core.read(&w.seats),&w.seat_runtime,w.time)
         net_test_feed(w)
-        net_input_delay(s,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),w.time,nil)
+        net_input_delay(s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
     }
     for at in u64(1)..=12 {
         tick(&s,&w,at,at==5 || at==6)
@@ -72,7 +72,7 @@ a_look_of_some_ticks_ago_corrects_the_look_of_the_server_once :: proc(t:^testing
             move:=core.edit(&w.move_inputs,body)
             move.look_yaw+=0.01
             entry.look,entry.look_behind,entry.has_look={client(at-int(behind)),0.1},behind,at>int(behind)
-            remote_look(core.ref(&s),&w.remote,core.read(&w.seats),core.read(&w.nets),&w.move_inputs,w.time)
+            remote_look(core.ref(&s),&w.remote,core.read(&w.seats),core.read(&w.nets),&w.move_inputs,&w.cursors,w.time)
             wanted:=0.01*f32(at)+(at-int(behind)>=8?0.2:0)
             testing.expectf(t,math.abs(move.look_yaw-wanted)<1e-5 && (at<=int(behind) || math.abs(move.look_pitch-0.1)<1e-6),"%d ticks behind, tick %d: the server looks at %.3f, and should at %.3f",behind,at,move.look_yaw,wanted)
         }
@@ -111,4 +111,41 @@ a_claimed_view_far_from_the_latency_takes_the_expected_one :: proc(t:^testing.T)
     testing.expect(t,behind==expected && corrected)
     behind,corrected=view_checked(0,expected,tolerance)
     testing.expect(t,behind==expected && corrected)
+}
+
+// A correction can restore a tick at which part of the player's turn had not
+// reached the server. Replay must recover that part, even across counter wrap.
+@(test)
+replaying_look_consumes_only_the_motion_missing_from_the_body :: proc(t:^testing.T) {
+    info,described:=net_test_info(t)
+    if !described {return}
+    defer test_info_destroy(&info)
+    w:Net_Test_World
+    net_test_init(&w,&info)
+    defer core.world_destroy(&info,.World,&w)
+    seat:=net_test_player(&w,&info)
+    body:=core.create(&w.entities)
+    core.edit(&w.seats,seat).body=body
+    core.add(&w.cursors,body,Look_Cursor{})
+    core.settle(&info,&w,nil)
+    look:=inp.Action(1)
+    inp.input_map_action(&w.bindings,look,.Axis2)
+    inp.input_map_bind(&w.bindings,look,inp.binding_mouse_delta())
+    inp.input_map_compile(&w.bindings)
+    s:=Net_Session{mode=.Client,host_ready=true,look_action=look}
+    s.client.taken=make([]Taken,16)
+    defer delete(s.client.taken)
+    s.client.taken[8]={tick=9,turn={3*1024,0}}
+    s.client.taken[10]={tick=11,delay=2}
+    w.time.tick,w.time.resimulating=10,true
+    cases:=[]struct{had:[2]u32,want:[2]f32}{
+        {{1024,2048},{2,-2}},{{max(u32)-1023,0},{4,0}},{{3072,0},{}},
+    }
+    for c in cases {
+        core.edit(&w.cursors,body).turn=c.had
+        net_input_take(&s,core.read(&w.seats),&w.seat_runtime,w.time)
+        net_input_delay(&s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,nil)
+        testing.expect_value(t,inp.seat_action(core.ref(&w.seat_runtime),seat,look).vector,c.want)
+        testing.expect_value(t,core.edit(&w.cursors,body).turn,s.client.taken[8].turn)
+    }
 }

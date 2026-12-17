@@ -1435,12 +1435,6 @@ float material_reach(Material m, float share) {
     return m.attenuation_distance * log(share) / log(max(clearest, 1e-4));
 }
 
-float material_clear_reach(Material m) {
-    float clearest = max(m.attenuation_color.r, max(m.attenuation_color.g, m.attenuation_color.b));
-    if (!(m.attenuation_distance > 0.0) || clearest >= 0.999) return FLT_MAX;
-    return m.attenuation_distance * log(SOLID_CLEAR) / log(max(clearest, 1e-4));
-}
-
 // Surface attributes at a ray hit.
 struct Surface {
     float3 position;

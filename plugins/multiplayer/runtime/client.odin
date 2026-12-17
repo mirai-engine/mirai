@@ -155,6 +155,7 @@ Shown :: struct {
 Taken :: struct {
     tick:u32,
     actions:input.Remote_Actions,
+    turn:[2]u32,
     delay:u8, // the input delay of the tick: it sent them for that many ticks later
 }
 
@@ -173,6 +174,7 @@ Client :: struct {
     authoritative:[]Authoritative,
     authoritative_words:[]u32,
     record_ticks:[]u32, // by tick modulo history: the tick of its row plus one
+    turn:[2]u32,
     taken:[]Taken,      // by tick modulo its length: the actions the devices gave in each of the last ticks
     fed_seat,delayed:input.Seat_Sample, // the seat it drives with as its devices left it, and as the game had it at the start of the tick
     record_free:[]i32,
@@ -1107,9 +1109,9 @@ client_tail :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,outbox:^Net_Outbox)
     if s.status==.Connected {
         // What the devices gave in this tick is the input of the tick its input delay says (net_input_delay).
         taken:=c.taken[int(tick)%len(c.taken)]
-        if taken.tick!=tick+1 {taken={tick+1,{},u8(wire.clock_state(h).input_delay)}}
+        if taken.tick!=tick+1 {taken={tick+1,{},c.turn,u8(wire.clock_state(h).input_delay)}}
         delay:=u32(taken.delay)
-        packet:=Input_Packet{actions=taken.actions,look_behind=taken.delay}
+        packet:=Input_Packet{actions=taken.actions,turn=taken.turn,look_behind=taken.delay}
         look:[2]f32
         look,packet.has_look=driven_look(w)
         packet.look_yaw,packet.look_pitch=mm.angle_wrap(look[0]),look[1]

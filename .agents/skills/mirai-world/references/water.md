@@ -47,7 +47,9 @@
 - **Waterline, eye & dry boxes**: `water_over` (`Blend`) draws the lens waterline when the near
   plane crosses a surface. `frame_solid_top` tells glass the exact wave height above the eye.
   Higher-priority dry boxes cut `water_sheet` down to their floor (extended 1 mm past walls; snaps
-  vertices within 1.5 cells) and present an air solid (IOR 1) when the camera is inside.
+  vertices within 1.5 cells). Inside a dry box, `frame_solid_top` limits the surrounding
+  water to the floor at the eye. A second exit face would compete with the sheet there.
+  The surface filters detail waves at the pixel footprint along each wave direction.
 - Pass uploads shift bodies relative to `Pass.origin` (`bodies_relative`) and wrap detail/caustics
   world coordinates (`water_detail_place`) for far-origin precision.
 

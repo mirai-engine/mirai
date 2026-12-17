@@ -71,7 +71,9 @@ Rules:
 - Releasing what was not pressed is not a `released`. The first event that brings the pointer
   inside the window adds no delta. Outside the window and without buttons pressed, `mouse_inside`
   is false and the position is `MOUSE_OUTSIDE`; during a drag it keeps its place.
-- Losing focus releases held keys and mouse buttons. Controllers keep their own state.
+- Losing focus releases held keys and mouse buttons. Unfocused windows ignore key presses
+  and text. Controllers keep their own state. Relative mouse capture suspends SDL text input
+  until release. On macOS the game disables press-and-hold accents for its own process.
   `input_tick_discard_keyboard_mouse` drops only those accumulated edges and deltas when the
   editor has focus while controllers keep playing.
 - Gamepad axes without a dead zone, with Y positive downward. When a gamepad disconnects its

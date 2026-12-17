@@ -45,6 +45,7 @@ Net_Test_Tables :: struct {
     pendings:core.Table(scene.Prefab_Pending),
     seats:core.Table(inp.Seat),
     nets:core.Table(Net_Seat),
+    cursors:core.Table(Look_Cursor),
     seat_state:inp.Seats,
     seat_runtime:inp.Seat_States,
     absents:core.Table(Seat_Absent),
@@ -214,7 +215,7 @@ net_test_fixed :: proc(world,shared,editor,application:rawptr) {
     // The seat of a client acts on its input as late as its input delay, as the loop does around input_seats.
     if sh.session!=nil {net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)}
     net_test_feed(w)
-    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),w.time,sh.session.problems)}
+    if sh.session!=nil {net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,sh.session.problems)}
     if sh.spawn_at!=0 && w.time.tick==sh.spawn_at {
         for k in 0..<max(sh.spawns,1) {
             e:=core.create(&w.entities)

@@ -286,7 +286,12 @@ late   100000    host send/receive; status output
   (`Net_Settings.replication.input_delay`), submitting immediately so tick runs less ahead.
   Delayed seat uses `input.seat_receive` (`net_input_take`/`net_input_delay`), matching server
   edges. `Taken.delay` preserves delay across rollbacks; `Input_Packet.look_behind` aligns
-  `remote_look`.
+  `remote_look`. The seat is resolved before camera selection and movement.
+- **Relative look:** Each packet carries the cumulative `Look_Action.Look` vector modulo
+  2³² in units of 1/1024. The server takes the difference once, including motion from late
+  packets without repeating their other actions. An owner-only `Look_Cursor` follows the
+  driven body. Replay consumes the difference from its restored value, including for games
+  that read the seat directly and keep their own camera angles.
 
 ```odin
 @(step="fixed", loops="game")

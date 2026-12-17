@@ -203,7 +203,6 @@ Water_Gpu :: struct {
     sun_radius:f32,   // radians, of the renderer
     looks:[CAPACITY]Water_Look,
     look_count:int,
-    air:u32,       // the row of the air of a dry box the camera is in; 0 until one is
     waters_seen:core.Seen, // the Water rows the looks were made with
     looks_seen:u64, // and the rounds of the assets
     sheets:[CAPACITY]Sheet,
@@ -462,7 +461,7 @@ extinction :: proc "contextless" (look:Water) -> f32 {
 @(private)
 fluid_box :: proc "contextless" (info:phys.Fluid_Info) -> mm.Transform {
     low,high:=[3]f32{info.bounds.min.x,info.top-info.desc.depth,info.bounds.min.z},[3]f32{info.bounds.max.x,info.top,info.bounds.max.z}
-    // A dry box often fits the walls exactly. Keep its glass and the cut of the
+    // A dry box often fits the walls exactly. Keep the cut of the
     // water sheet 1 mm behind them so neither competes with the opaque depth.
     size:=high-low
     if info.desc.density<=0 {size+={0.002,0.002,0.002}}
@@ -536,10 +535,12 @@ water_render :: proc(
     // and its amplitude, which scales the slopes its material widens its lobe by (a storm rising at no cost).
     role:=ocean_at>=0?(u64(found[ocean_at].entity)+1)*0x9e3779b97f4a7c15+state.ocean.key+slopes_key(state.ocean.spectrum.amplitude):0
     if seen:=app.assets.revision+app.assets.appearance+base.name_hash(program)+role;core.touched(waters,&state.waters_seen) | (seen!=state.looks_seen) {
-        state.looks_seen,state.look_count,state.air=seen,0,0
+        state.looks_seen,state.look_count=seen,0
     }
     state.time=waves_time(physics,time,frame,app)
     lens:=false
+    rooms:[CAPACITY]int
+    room_count:=0
     materials:[CAPACITY]u32
     kept:[CAPACITY]phys.Fluid_Info
     pending:[CAPACITY]Body_Medium
@@ -568,22 +569,6 @@ water_render :: proc(
             // The plane follows the camera: its grid by whole steps, its medium as it is, from under its troughs.
             box={{view.position.x,top-reach-0.5*PLANE_DEPTH,view.position.z},1,{2*PLANE_REACH,PLANE_DEPTH,2*PLANE_REACH}}
         }
-        if dry && phys.fluid_holds(physics,info.fluid,view.position) {
-            // The camera in a dry box is in its air: a solid of glass that bends and holds nothing, which the
-            // glass takes for the one the camera is in instead of the water around it.
-            if state.air==0 {
-                air:=host.assets_material_values(app.assets,0)
-                air.roughness,air.transmission,air.ior,air.thickness=0,1,1,1
-                state.air,_=host.assets_material_derive(app.assets,air)
-            }
-            if state.air!=0 {
-                if instance,usable:=render.mesh_instance(app.assets,{shape=.Cube},mm.transform_matrix(box));usable {
-                    instance.material=render.Material_Handle(state.air)
-                    instance.object_id,instance.copy_owner=u64(info.entity),base.name_hash("water air")
-                    render.instance_add(&app.extras,instance)
-                }
-            }
-        }
         // The solid of the glass absorbs what the view crosses along its bent way and scatters the light
         // around; the fog scatters the light of the sun in the water, with its shafts, and takes what the
         // water takes of it on its way down.
@@ -594,6 +579,10 @@ water_render :: proc(
         pending_count+=1
         to_world:=mm.transform_matrix(box)
         if abs(linalg.determinant(to_world))<1e-12 {continue}
+        if dry && phys.fluid_holds(physics,info.fluid,view.position) {
+            rooms[room_count]=state.count
+            room_count+=1
+        }
         body.to_box=mm.mat4_rows(linalg.inverse(to_world))
         body.surface={top,desc.shape==.Plane?1:0,dry?1:0,f32(desc.priority)}
         body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
@@ -660,11 +649,22 @@ water_render :: proc(
         if !custom {look=WATER_DEFAULT}
         render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(eye.height-view.position.y,0))
     }
-    // The glass of a plane on its waves holds the eye while it is under the surface over it, not under the
-    // crests its box reaches to.
-    if eye_in && eye.normal.y>0 {
-        for info in kept[:state.count] {
-            if info.entity==eye_entity && info.desc.shape==.Plane && info.desc.density>0 {render.frame_solid_top(app.renderer,u64(eye_entity),base.name_hash("water"),view.position,eye.height)}
+    // The sheet already covers the floor of a dry room. A second, transparent
+    // exit face at that depth would compete with it in the nearest glass layer.
+    for info in kept[:state.count] {
+        if info.desc.density<=0 {continue}
+        surface:=info.top
+        override:=eye_in && eye.normal.y>0 && info.entity==eye_entity && info.desc.shape==.Plane
+        if override {surface=eye.height}
+        for j in rooms[:room_count] {
+            if kept[j].desc.priority>info.desc.priority {
+                floor,_:=dry_span(state.bodies[j])
+                surface=min(surface,floor)
+                override=true
+            }
+        }
+        if override {
+            render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface)
         }
     }
     if state.count==0 {return}

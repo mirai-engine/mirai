@@ -52,10 +52,12 @@ window_translate :: proc(p:^Platform,event:^sdl.Event) {
         input_apply(p,Window_Event{kind=.Resized,size=frame.size,pixel_size=frame.pixel_size})
     case .WINDOW_DISPLAY_CHANGED,.DISPLAY_CURRENT_MODE_CHANGED:window_refresh_rate_read(p)
     case .KEY_DOWN,.KEY_UP:
+        if event.key.down && !p.input.frame.window.focused {return}
         if key,ok:=key_from_scancode(event.key.scancode);ok {
             input_apply(p,Key_Event{key=key,down=event.key.down,repeat=event.key.repeat})
         }
     case .TEXT_INPUT:
+        if !p.input.frame.window.focused || window_relative_mouse(p) {return}
         for codepoint in string(event.text.text) {input_apply(p,Text_Event{codepoint})}
     case .MOUSE_MOTION:
         delta:=[2]f32{event.motion.xrel,event.motion.yrel}

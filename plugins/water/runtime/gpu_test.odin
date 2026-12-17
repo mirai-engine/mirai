@@ -167,6 +167,29 @@ a_dry_box_that_draws_nothing_derives_no_material :: proc(t: ^testing.T) {
 	testing.expectf(t, f.assets.stats.derived == before, "rows derived for a dry box that draws nothing: %v", f.assets.stats.derived - before)
 }
 
+@(test)
+a_view_in_a_dry_room_crosses_only_the_water_sheet_at_its_floor :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 15, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+	core.add(&w.volumes, room, volume.box({6, 4, 6}))
+	core.add(&w.transforms, room, core.Transform{{0, 14, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	pixels, ok := water_frame(t, f)
+	if !ok {return}
+	delete(pixels)
+	testing.expect_value(t, w.state.world.fluid_count, 2)
+	if testing.expect_value(t, len(f.app.extras.instances), 1) {
+		testing.expect_value(t, f.app.extras.instances[0].object_id, u64(sea))
+	}
+}
+
 // A frame without water makes no textures of the ripples and records no pass for them: the water costs
 // nothing where there is none.
 @(test)

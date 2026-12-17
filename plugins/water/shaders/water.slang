@@ -16,13 +16,16 @@ static const float4 WATER_TRAIN[WATER_TRAINS] = {
 };
 
 // The slope of the small waves at a point of a surface, metres a metre along x and z.
-float2 water_detail_slope(float2 xz, float time) {
+float2 water_detail_slope(float2 xz, float time, float2 dx = 0.0, float2 dy = 0.0) {
     float2 slope = float2(0.0);
     for (int i = 0; i < WATER_TRAINS; i++) {
         float4 train = WATER_TRAIN[i];
         float2 k = train.xy * (6.2831853 / WATER_DETAIL_SIZE);
+        // Fade each train along its projected direction before it reaches Nyquist.
+        float cycles = max(abs(dot(train.xy, dx)), abs(dot(train.xy, dy))) / WATER_DETAIL_SIZE;
+        float weight = 1.0 - smoothstep(0.25, 0.5, cycles);
         float speed = sqrt(9.81 * length(k));
-        slope += train.z * k * cos(dot(k, xz) - speed * time + float(i) * 1.7);
+        slope += weight * train.z * k * cos(dot(k, xz) - speed * time + float(i) * 1.7);
     }
     return slope;
 }

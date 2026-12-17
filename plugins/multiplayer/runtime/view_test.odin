@@ -48,7 +48,7 @@ view_net_fixed :: proc(world,shared,editor,application:rawptr) {
     inp.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
     net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)
     inp.input_seats({entities=&w.entities},app,&w.seats,&w.seat_state,&w.run,&w.seat_runtime,w.input,core.ref(&w.slot_views),core.ref(&w.bindings),core.ref(&w.network),nil,w.time)
-    net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),w.time,sh.session.problems)
+    net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,sh.session.problems)
     core.settle(sh.info,w,nil)
     core.hierarchy_settle(&w.hierarchy,core.read(&w.parents),&w.entities)
     seats:=core.read(&w.seats)
@@ -60,7 +60,7 @@ view_net_fixed :: proc(world,shared,editor,application:rawptr) {
          follows=core.read(&w.follows),parents=core.read(&w.parents),locals=core.read(&w.transforms),verticals=core.read(&w.verticals)},
         core.read(&w.remotes),sh.session.problems,app)
     core.settle(sh.info,w,nil)
-    remote_look(core.ref(sh.session),&w.remote,seats,core.read(&w.nets),&w.move_inputs,w.time)
+    remote_look(core.ref(sh.session),&w.remote,seats,core.read(&w.nets),&w.move_inputs,&w.cursors,w.time)
     for row in 0..<core.count(&w.move_inputs) {
         e:=core.entity_at(&w.move_inputs,row)
         if !core.owned(core.read(&w.remotes),e) {continue}

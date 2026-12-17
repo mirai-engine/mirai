@@ -140,6 +140,7 @@ Net_Session :: struct {
     mode:wire.Mode,
     allocator:runtime.Allocator,
     desc:Net_Settings,
+    look_action:input.Action, // Look_Action.Look, ACTION_CAPACITY when absent
     schema:serial.Schema,
     protocol:wire.Protocol,
     host:wire.Host,
@@ -481,6 +482,10 @@ protocol_build :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     pose:=serial.schema_add(&s.schema,Pose) or_return
     motion:=serial.schema_add(&s.schema,Motion_State) or_return
     driver:=serial.schema_add(&s.schema,Driver_State) or_return
+    s.look_action=input.ACTION_CAPACITY
+    if look:=core.actions_of(w.info,input.Look_Action);look!=nil {
+        s.look_action=input.Action(look.base+i64(input.Look_Action.Look))
+    }
     input:=serial.schema_add(&s.schema,Input_Packet) or_return
     _=wire.fragment_register(&s.protocol,"pose",{schema=&s.schema,type=pose}) or_return
     _=wire.fragment_register(&s.protocol,"motion",{schema=&s.schema,type=motion}) or_return

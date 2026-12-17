@@ -175,11 +175,27 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     window_set_cursor(p,.Default,false)
     window_set_relative_mouse(p,true)
     testing.expect(t,window_relative_mouse(p))
+    testing.expect(t,!sdl.TextInputActive(p.window.handle))
+    event={};event.window={type=.WINDOW_FOCUS_GAINED}
+    push(t,&event)
+    event={};event.key={type=.KEY_DOWN,scancode=.W,down=true}
+    push(t,&event)
+    event={};event.text={type=.TEXT_INPUT,text="w"}
+    push(t,&event)
+    event={};event.window={type=.WINDOW_FOCUS_LOST}
+    push(t,&event)
+    event={};event.key={type=.KEY_DOWN,scancode=.A,down=true}
+    push(t,&event)
+    frame_begin(p)
+    testing.expect(t,.W in f.keys_released && f.keys_down=={} && .A not_in f.keys_pressed)
+    testing.expect(t,len(input_text(p))==0)
     testing.expect(t,sdl.SetWindowRelativeMouseMode(p.window.handle,false))
     testing.expect(t,!window_relative_mouse(p))
     window_set_relative_mouse(p,true)
     testing.expect(t,sdl.GetWindowRelativeMouseMode(p.window.handle))
     window_set_relative_mouse(p,false)
+
+    testing.expect(t,sdl.TextInputActive(p.window.handle))
 
     // Regions are answered from the size the window has now.
     testing.expect(t,window_set_regions(p,{{{0,0,1024,36},.Drag}}))

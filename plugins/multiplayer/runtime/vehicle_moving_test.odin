@@ -116,7 +116,7 @@ sub_fixed :: proc(world,shared,editor,application:rawptr) {
     net_input_take(s,core.read(&w.seats),&w.seat_runtime,w.time)
     inp.input_seats({entities=&w.entities},app,&w.seats,&w.seat_state,&w.run,&w.seat_runtime,
         w.input,core.ref(&w.slots),core.ref(&w.bindings),core.ref(&w.network),nil,w.time)
-    net_input_delay(s,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),
+    net_input_delay(s,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),
         w.time,&end.problems)
     core.settle(info,w,nil)
     core.hierarchy_settle(&w.hierarchy,core.read(&w.parents),&w.entities)

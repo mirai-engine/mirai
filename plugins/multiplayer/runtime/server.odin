@@ -364,6 +364,15 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
             append(&s.arrived,Connection_Event{kind=.Connected,connection=command.connection})
             // Without the world to load, it is in it already.
             if !s.follows {append(&s.arrived,Connection_Event{kind=.Entered,connection=command.connection})}
+        case .Input:
+            // The wire delivers new ticks in order. A late one can still carry
+            // a missing turn, but must never replay a tap or a held button.
+            entry:=remote_entry(inputs,command.connection)
+            if entry!=nil && i32(command.tick-entry.tick)<=0 && len(command.data)==size_of(Input_Packet) {
+                packet:Input_Packet
+                mem.copy(&packet,raw_data(command.data),size_of(packet))
+                entry.late_turn,entry.late=packet.turn,true
+            }
         case .Disconnected:
             s.connections-=1
             s.left+=1
@@ -505,6 +514,29 @@ event_deliver :: proc(s:^Net_Session,w:core.World_Ref,command:^wire.Command,inpu
     append(&s.held,Held_Message{event=int(command.event),object=command.object,tick=command.tick,at=at})
 }
 
+// Look is relative, including in games without a Move_Input. Difference the
+// newest available counter once, across packet loss and u32 wrap alike.
+@(private)
+take_turn :: proc(actions:^input.Remote_Actions,look:input.Action,now,previous:[2]u32) -> bool {
+    if look>=input.ACTION_CAPACITY {return true}
+    delta:=[2]f32{f32(i32(now.x-previous.x)),f32(i32(now.y-previous.y))}/1024
+    bit:=input.action_bit(look)
+    actions.axis_count=min(actions.axis_count,input.REMOTE_AXES)
+    index:=int(actions.axis_count)
+    for axis,i in actions.axes[:index] {if axis.action==look {index=i;break}}
+    if delta=={} {
+        actions.down&~=bit
+        actions.motion&~=bit
+        return true
+    }
+    if index>=len(actions.axes) {return false}
+    actions.axes[index]={look,delta}
+    actions.axis_count=max(actions.axis_count,u8(index+1))
+    actions.down|=bit
+    actions.motion|=bit
+    return true
+}
+
 // The input each connection sent for the tick about to be simulated.
 @(private)
 server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
@@ -514,16 +546,22 @@ server_inputs :: proc(s:^Net_Session,tick:u32,inputs:^Remote_Inputs) {
         status:=wire.input_take(&s.host,entry.connection,tick,&packet)
         entry.status=status
         entry.tick=tick
+        entry.actions=status==.Fresh?packet.actions:status==.Repeated?input.remote_repeated(packet.actions):{}
+        if status==.Fresh {entry.late_turn,entry.late=packet.turn,true}
+        if entry.late && take_turn(&entry.actions,s.look_action,entry.late_turn,entry.turn) {
+            entry.turn,entry.late=entry.late_turn,false
+        }
+        // A delayed absolute look sampled before a missing turn would also
+        // correct that turn, which the relative counter already recovers.
+        if status!=.Fresh {entry.looks_kept=0}
         if status==.None {
-            entry.actions={}
             entry.view=0
             entry.has_look=false
             continue
         }
-        entry.actions=status==.Repeated?input.remote_repeated(packet.actions):packet.actions
         // A look that was of another tick is not compared with this one's.
         entry.look,entry.look_behind={packet.look_yaw,packet.look_pitch},packet.look_behind
-        entry.has_look=packet.has_look && (status==.Fresh || packet.look_behind==0)
+        entry.has_look=packet.has_look && status==.Fresh
         behind:=f64(packet.view_behind)
         if packet.has_view && s.desc.rewind_tolerance>0 {
             if stats,ok:=wire.connection_stats(&s.host,entry.connection);ok {
@@ -974,7 +1012,7 @@ server_scope :: proc(s:^Net_Session,slot:^Server_Object,config:Replicate,wait:bo
 @(step="fixed",loops="game",stage="intent")
 remote_look :: proc(
     session:core.Ref(Net_Session),inputs:^Remote_Inputs,seats:^core.Table(input.Seat,.Read),nets:^core.Table(Net_Seat,.Read),
-    moves:^core.Table(input.Move_Input),time:core.Time,
+    moves:^core.Table(input.Move_Input),cursors:^core.Table(Look_Cursor),time:core.Time,
 ) {
     if session.ptr==nil || session.mode!=.Server {return}
     for row in 0..<core.count(nets) {
@@ -983,7 +1021,13 @@ remote_look :: proc(
         if net.connection==0 || body==core.NONE {continue}
         entry:=remote_entry(inputs,net.connection)
         move:=core.edit(moves,body)
-        if entry==nil || move==nil {continue}
+        if entry==nil {continue}
+        if session.look_action<input.ACTION_CAPACITY {
+            if old,has:=core.get(cursors,body);!has || old.turn!=entry.turn {
+                core.add(cursors,body,Look_Cursor{entry.turn})
+            }
+        }
+        if move==nil {continue}
         now:=int(time.tick%len(entry.looks))
         if behind:=int(entry.look_behind);entry.has_look && behind<=int(entry.looks_kept) {
             had:=behind==0?[2]f32{move.look_yaw,move.look_pitch}:entry.looks[(now+len(entry.looks)-behind)%len(entry.looks)]

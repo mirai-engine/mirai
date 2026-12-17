@@ -91,8 +91,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Instance inst = instances[ids.y];
     float3 radiance;
     float path;
+    float3 absorbed;
     if ((meshes[instance_mesh(inst)].flags & MESH_FLAG_CLOSED) == 0u) {
-        Sheet_Seen seen = sheet_through(m, g, uv);
+        Sheet_Seen seen = sheet_through(m, g, uv, ids.y);
+        absorbed = seen.absorbed;
         radiance = seen.radiance;
         path = seen.travelled;
         direction = seen.direction;
@@ -101,8 +103,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         float3 outside = direction;
         path = solid_exit(m, g, ids.y, outside, exit);
         radiance = scene_refracted(exit, outside, depth, g.roughness, uv);
+        absorbed = material_absorption(m, path);
     }
-    float3 absorbed = material_absorption(m, path);
     // Through a top that faces up the view entered at the height of the top.
     float3 scattered = solid_scatter(m, ids.y, g.position, direction, path, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
     float3 passed = (1.0 - covered) + absorbed * through;

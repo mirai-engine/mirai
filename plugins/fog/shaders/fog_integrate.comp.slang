@@ -102,7 +102,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     float near = 0.0;
     for (uint z = 0u; z < fog.grid.z; z++) {
         float4 medium = medium_now.Load(int4(id.xy, z, 0));
-        float4 cell = float4(fog_amount(medium) * fog_tent(id.xy, z), medium.a);
+        float amount = fog_amount(medium);
+        // Empty and occluded cells transmit the previous integral unchanged.
+        if (amount == 0.0) {
+            seen[int3(id.xy, z)] = float4(scattered, through);
+            near = fog_slice_depth(float(z + 1u));
+            continue;
+        }
+        float4 cell = float4(amount * fog_tent(id.xy, z), medium.a);
         float far = fog_slice_depth(float(z + 1u));
         float length = (far - near) * stretch;
         near = far;

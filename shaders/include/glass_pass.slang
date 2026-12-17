@@ -106,13 +106,15 @@ float3 scene_through(float2 uv, float layer_distance, float roughness) {
 struct Sheet_Seen {
     float3 radiance;
     float travelled;
+    float3 absorbed;
     float3 direction; // the way through the medium
 };
 
 // Whether the pixel at uv holds the layer, and so what lies under it: the
 // layer is drawn only in front of the opaque scene (glass_layer.frag).
-bool sheet_behind(float2 uv) {
-    return layer_depth.Load(int3(min(int2(uv * frame.resolution), int2(frame.resolution) - 1), 0)).r > 0.0;
+bool sheet_behind(float2 uv, uint instance) {
+    int3 pixel = int3(int2(uv * frame.resolution), 0);
+    return layer_depth.Load(pixel).r > 0.0 && layer_ids.Load(pixel).y == instance;
 }
 
 // The way through the medium from the sheet at g to what the pixel at uv
@@ -138,7 +140,7 @@ float2 sheet_landing(Glass g, float2 uv, float3 bend, float way) {
 // again as far aside as that lies: a drop-off moves as much on both sides of
 // its edge, by its own depth, and a pixel over nothing (the far plane) moves
 // onto the ground beside it no farther than that ground lies.
-Sheet_Seen sheet_through(Material m, Glass g, float2 uv) {
+Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
     Sheet_Seen seen;
     float behind;
     seen.travelled = sheet_way(g, uv, behind);
@@ -154,11 +156,11 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv) {
         float2 moved = sheet_landing(g, uv, bend, seen.travelled);
         float there;
         float way = sheet_way(g, moved, there);
-        bool under = sheet_behind(moved);
+        bool under = sheet_behind(moved, instance);
         if (under && way < seen.travelled) {
             moved = sheet_landing(g, uv, bend, way);
             way = sheet_way(g, moved, there);
-            under = sheet_behind(moved);
+            under = sheet_behind(moved, instance);
         }
         if (under) {
             at = moved;
@@ -166,8 +168,13 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv) {
             behind = there;
         }
     }
-    float radius = SHEET_BLUR * seen.travelled / max(frame.footprint.x + frame.footprint.y * max(behind, 1e-3), 1e-9);
-    seen.radiance = scene_blurred(at, seen.travelled < material_clear_reach(m) ? radius : 0.0);
+    seen.absorbed = material_absorption(m, seen.travelled);
+    // Clear water close to the surface preserves detail. Only light scattered
+    // along this path widens the lobe beyond the roughness of the interface.
+    float scattered = luminance(materials[m.row].volume.scatter * (1.0 - seen.absorbed));
+    float spread = SCATTER_SPREAD * g.roughness * g.roughness + SHEET_BLUR * saturate(scattered);
+    float radius = spread * seen.travelled / max(frame.footprint.x + frame.footprint.y * max(behind, 1e-3), 1e-9);
+    seen.radiance = scene_blurred(at, any(seen.absorbed > SOLID_CLEAR) ? radius : 0.0);
     return seen;
 }
 

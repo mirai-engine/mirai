@@ -305,9 +305,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Where the frame before held no medium, or the cell was hidden, there is no light to keep.
     bool held = fog_before(id, before) && before.a >= 0.5;
     // Out of its turn a cell keeps its light, unless it changed.
-    bool keep = held && !fog_turn(id) && !fog_cell_changed(id, past);
+    bool keep = held && !fog_turn(id);
     if (past) {
-        if (keep) {
+        if (keep && !fog_cell_changed(id, true)) {
             light_now[id] = before;
             return;
         }
@@ -342,7 +342,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         light_now[id] = float4(0.0);
         return;
     }
-    if (keep) {
+    if (keep && !fog_cell_changed(id, false)) {
         light_now[id] = before;
         return;
     }

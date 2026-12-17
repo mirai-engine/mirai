@@ -42,7 +42,7 @@ mount_net_fixed :: proc(world,shared,editor,application:rawptr) {
     inp.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
     net_input_take(sh.session,core.read(&w.seats),&w.seat_runtime,w.time)
     inp.input_seats({entities=&w.entities},app,&w.seats,&w.seat_state,&w.run,&w.seat_runtime,w.input,core.ref(&w.slot_views),core.ref(&w.bindings),core.ref(&w.network),nil,w.time)
-    net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,core.ref(&w.bindings),w.time,sh.session.problems)
+    net_input_delay(sh.session,core.read(&w.seats),&w.seat_runtime,&w.cursors,core.ref(&w.bindings),w.time,sh.session.problems)
     core.settle(sh.info,w,nil)
     core.hierarchy_settle(&w.hierarchy,core.read(&w.parents),&w.entities)
     exits:=inp.Mount_Exits{core.read(&w.transforms),core.read(&w.parents),{},{}}
