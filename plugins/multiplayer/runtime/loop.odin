@@ -244,11 +244,15 @@ pump :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App) {
     report_update(session,app)
 }
 
-// What arrived, as commands of the host, for net_begin and pump. false when
-// the session of a client ended with it, and is destroyed.
+// What arrived, as commands of the host, for net_begin and pump. Drains the
+// transport first (when running inline without a worker) so datagrams that
+// arrived during the previous frame's render are reconciled in this frame
+// rather than delayed a full render interval. false when the session of a
+// client ended with it, and is destroyed.
 @(private)
 net_receive :: proc(session:^Net_Session,world:core.World_Ref,app:^host.App,inputs:^Remote_Inputs) -> bool {
     session.now=host.app_seconds(app)
+    wire.host_update(&session.host,session.now)
     commands:=wire.host_poll(&session.host)
     if session.mode==.Server {
         server_commands(session,world,app.assets,commands,inputs)
