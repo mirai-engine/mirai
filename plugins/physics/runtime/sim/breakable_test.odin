@@ -576,6 +576,7 @@ impacts_beyond_the_events_of_a_step_count_against_their_destructible :: proc(t:^
         lost:=0
         for crate in crates {
             events,_:=breakable_shortfall(&w,crate)
+            testing.expect_value(t,breakable_lost_events(&w,crate),u32(events))
             lost+=events
         }
         testing.expect_value(t,len(world_events(&w).breaks),1)

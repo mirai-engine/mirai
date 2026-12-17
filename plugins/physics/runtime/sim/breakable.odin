@@ -150,7 +150,7 @@ Breakable :: struct {
     generation:u32,   // odd while the slot is in use
     next_free:i32,
     version:u32,      // changes of what breakable_state_write writes, the passing of time aside
-    _:u32,
+    lost_events:u32,  // cumulative, including events lost before this tick
 }
 #assert(size_of(Breakable)==224)
 
@@ -408,13 +408,21 @@ piece_hull_set :: proc(w:^World,index:i32,desc:Hull_Desc) -> (Hull_Handle,bool) 
     return handle,true
 }
 
+// Shared by the solver and the mesh of a visual cut. Uses temporary storage.
+breakable_piece_hull :: proc(points:[]Vec3) -> (geom.Hull,bool) {
+    for point in points {if !finite(point) {return {},false}}
+    built,error:=geom.hull_build(points,{max_vertices=PIECE_HULL_VERTICES},context.temp_allocator)
+    if error!=.None || geom.hull_is_flat(built) {return {},false}
+    return built,true
+}
+
 // A new piece with the convex hull of the points, marked as an anchor where it reaches one, in no list
 // yet; -1 when it has no volume or a capacity runs out.
 @(private)
 piece_build :: proc(w:^World,d:i32,points:[]Vec3) -> i32 {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-    built,error:=geom.hull_build(points,{max_vertices=PIECE_HULL_VERTICES},context.temp_allocator)
-    if error!=.None || geom.hull_is_flat(built) {return -1}
+    built,valid:=breakable_piece_hull(points)
+    if !valid {return -1}
     if len(built.vertices)>HULL_MAX_VERTICES || len(built.faces)>HULL_MAX_FACES || len(built.face_vertices)>HULL_MAX_HALF_EDGES {return -1}
     s:=&w.breaking
     clear(&s.counts)
@@ -593,6 +601,17 @@ break_place :: proc(w:^World,d:^Breakable) -> bool {
     return ok
 }
 
+// Compare with the full hull, before bounding the collision mesh. Allow small
+// differences from cap triangulation and welding, in either winding.
+breakable_piece_convex :: proc(points:[]Vec3,indices:[]u32) -> bool {
+    if len(points)<4 || len(indices)<12 || len(indices)%3!=0 {return false}
+    for point in points {if !finite(point) {return false}}
+    for index in indices {if int(index)>=len(points) {return false}}
+    volume:=abs(geom.mesh_volume(points,indices))
+    hull:=geom.points_hull_volume(points)
+    return hull>0 && abs(hull-volume)<=0.01*hull
+}
+
 // Fractures a mesh into a breakable: one piece per connected part of each Voronoi cell, each with the convex hull of its part
 // of the mesh as shape, connected to the pieces it shares a face with. It starts as one body, static if
 // any piece is anchored and dynamic otherwise. A transaction that allocates: not for the middle of a tick.
@@ -623,6 +642,10 @@ breakable_create :: proc(w:^World,desc:Breakable_Desc) -> (handle:Breakable_Hand
     count:=len(fracture.pieces)
     if count==0 {return {},.No_Pieces}
     if !break_source_valid(desc,fracture) {return {},.Invalid_Desc}
+    for _,i in fracture.pieces {
+        mesh:=geom.fracture_piece_mesh(fracture,i)
+        if !breakable_piece_convex(mesh.positions,mesh.indices) {return {},.Invalid_Mesh}
+    }
     world:=world_stats(w)
     if int(w.piece_count)+count>len(w.pieces) || int(w.bond_count)+len(fracture.connections)>len(w.bonds) ||
        world.shapes+count>w.desc.shape_capacity || world.bodies>=w.desc.body_capacity {
@@ -1076,8 +1099,8 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
 // Whether the next `count` new piece slots find hulls: a slot used before builds over its own, any other
 // takes a free hull slot. Slots beyond the capacity are not counted here.
 @(private)
-piece_hulls_available :: proc(w:^World,count:int) -> bool {
-    needed:=0
+piece_hulls_available :: proc(w:^World,count:int,additional:=0) -> bool {
+    needed:=additional
     slot,high:=w.piece_free,w.piece_high
     for _ in 0..<count {
         index:i32
@@ -1198,7 +1221,17 @@ break_slice :: proc(w:^World,index:i32,event:^Break_Event) -> bool {
 break_push :: proc(w:^World,index:i32,event:Break_Event) {
     count:=w.events.counts[8]
     event_push(w,w.events.breaks,8,event)
-    if w.events.counts[8]==count {w.breaking.lost[index]+=1}
+    if w.events.counts[8]==count {
+        w.breaking.lost[index]+=1
+        stamp(w,&w.breakables[index])
+        w.breakables[index].lost_events+=1
+    }
+}
+
+// A reader that missed an event must take a full state, including strain.
+breakable_lost_events :: proc(w:^World,h:Breakable_Handle) -> u32 {
+    d,_:=breakable_read(w,h)
+    return d!=nil?d.lost_events:0
 }
 
 // The end of a step: its hits on a piece that approached faster than the min_impact_speed of its breakable

@@ -5,7 +5,7 @@ import math "mirai:std/math"
 import "mirai:std/geom"
 
 // Cubes of the given sizes at the given centers, bonded as `connections` say.
-@(private="file")
+@(private)
 test_bonded_cubes :: proc(w:^World,settings:Breakable_Desc,centers:[]Vec3,connections:[]geom.Fracture_Connection,sizes:[]f32={}) -> (Breakable_Handle,Breakable_Error) {
     f:geom.Fracture;geom.fracture_init(&f);defer geom.fracture_destroy(&f)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube)

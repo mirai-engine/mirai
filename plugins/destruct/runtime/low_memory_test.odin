@@ -3,6 +3,7 @@ package destruct
 import "base:runtime"
 import "core:testing"
 import "mirai:core"
+import "mirai:std/base"
 import phys "plugins:physics/runtime"
 import "mirai:std/geom"
 
@@ -98,4 +99,30 @@ the_geometry_of_a_piece_without_memory_is_not_noted :: proc(t:^testing.T) {
         testing.expectf(t,made==nil || len(made.geometry.positions)+len(made.geometry.indices)==0,"with %d requests served: a half that was refused kept a part of its geometry",served)
     }
     testing.expect(t,cut && refused,"refused without memory, and cut with it")
+}
+
+@(test)
+a_lost_applied_event_requests_a_base_even_without_breakage :: proc(t:^testing.T) {
+    f:=new(Destruct_Test)
+    defer free(f)
+    if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-lost-applied"))) {return}
+    defer destruct_test_destroy(f)
+    e:=destruct_test_entity(f,authored())
+    destruct_test_step(f);destruct_test_step(f)
+    view:=destruct_test_view(f)
+    before:=state_version(view,e)
+    saved:=f.events.applied.items
+    limit:=Memory_Limit{owner=context.allocator}
+    f.events.applied.items=make([dynamic]Applied,runtime.Allocator{memory_limit_proc,&limit})
+    weaken(&f.requests,e,{},4,1)
+    destruct_test_step(f)
+    testing.expect_value(t,len(f.events.applied.items),0)
+    delete(f.events.applied.items)
+    f.events.applied.items=saved
+    testing.expect(t,state_version(view,e)!=before)
+    st,_:=core.get(&f.states,e)
+    testing.expect_value(t,resync_version(view.physics,st),u32(1))
+    destruct_test_tick(f)
+    st,_=core.get(&f.states,e)
+    testing.expect_value(t,resync_version(view.physics,st),u32(1))
 }

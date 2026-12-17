@@ -531,6 +531,8 @@ impacts_lost_for_lack_of_events_name_the_setting_to_raise :: proc(t:^testing.T) 
         destruct_test_tick(f)
         for wall in walls {
             if problem:=core.problem_find(&f.problems,wall,"destruct.events");problem!=nil {
+                st,_:=core.get(&f.states,wall)
+                testing.expect(t,resync_version(core.ref(&f.physics),st)>0)
                 testing.expect(t,strings.contains(core.problem_text(problem),"raise events"),core.problem_text(problem))
                 return
             }
@@ -1172,4 +1174,111 @@ the_entity_of_a_body_whose_pieces_change_stands_at_their_center_of_mass :: proc(
         testing.expectf(t,kept && linalg.length(now.center-target.center)>0.2,"%s: the body keeps its entity and moves its center from %v to %v",c.name,target.center,now.center)
         testing.expect_value(t,f.physics_host.problems.count,0)
     }
+}
+
+@(test)
+repeated_slices_of_a_dense_mesh_draw_the_bounded_collision_hulls :: proc(t:^testing.T) {
+    f:=new(Destruct_Test)
+    defer free(f)
+    if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-hulls"),hulls=32)) {return}
+    defer destruct_test_destroy(f)
+    e:=destruct_test_entity(f,destructible(pieces=1),gravity_scale=0)
+    test_world_settle(&f.w)
+    core.edit(&f.meshes,e).shape=.Sphere
+    destruct_test_step(f);destruct_test_step(f)
+    view:=destruct_test_view(f)
+    entry:=entry_find(&f.cache,e)
+    if !testing.expect(t,entry!=nil && pieces(view,e,nil)==1) {return}
+    for normal,i in ([3][3]f32{{1,0.1,0.2},{0,1,0.1},{0,0,1}}) {
+        slice(&f.requests,e,{},normal)
+        destruct_test_step(f)
+        infos:[32]Piece_Info
+        count:=pieces(view,e,infos[:])
+        if !testing.expect(t,count>1 && count<=len(infos)) {return}
+        live:=0
+        for piece in infos[:count] {
+            if piece.body=={} {continue}
+            live+=1
+            visual,_:=visual_find(&f.cache,entry,piece.id)
+            if !testing.expect(t,visual!=nil) {return}
+            mesh:=visual_mesh(entry,visual)
+            lo,hi:=geom.mesh_bounds(mesh.positions)
+            found,cap:=false,false
+            for material in mesh.materials {cap||=material==entry.slots-1}
+            for body in entry.bodies {
+                if body.body!=piece.body {continue}
+                found=true
+                bounds,ok:=phys.body_bounds(view.physics,body.entity)
+                testing.expectf(t,ok && linalg.length(bounds.min-lo)+linalg.length(bounds.max-hi)<1e-5,
+                    "piece %v: visual %v to %v, collision %v",piece.id,lo,hi,bounds)
+            }
+            testing.expect(t,found && cap)
+            testing.expect(t,abs(geom.mesh_volume(mesh.positions,mesh.indices)-piece.volume)<1e-5)
+        }
+        testing.expect_value(t,live,2<<uint(i))
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
+
+@(test)
+closed_concave_pieces_are_refused_by_authoring_and_procedural_setup :: proc(t:^testing.T) {
+    f:=new(Destruct_Test)
+    defer free(f)
+    if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,"destruct-concavity"))) {return}
+    defer destruct_test_destroy(f)
+    for hollow in ([2]bool{false,true}) {
+        mesh:geom.Mesh_Buffer
+        geom.mesh_buffer_init(&mesh)
+        defer geom.mesh_buffer_destroy(&mesh)
+        if hollow {
+            testing.expect(t,geom.torus_build(&mesh,0.75,0.25,16,8))
+        } else {
+            testing.expect(t,geom.extrude_build(&mesh,{{0,0},{2,0},{2,1},{1,1},{1,2},{0,2}},1))
+        }
+        source:=geom.mesh_buffer_view(&mesh)
+        if !testing.expect(t,geom.mesh_is_closed(source.positions,source.indices)) {return}
+        builder:Fracture_Builder
+        fracture_builder_init(&builder)
+        defer fracture_builder_destroy(&builder)
+        _,error:=fracture_piece_add(&builder,source)
+        testing.expect_value(t,error,asset.Error.Invalid)
+        testing.expect_value(t,len(builder.pieces),0)
+        vertices:=make([]asset.Vertex,len(source.positions))
+        defer delete(vertices)
+        for &v,i in vertices {v.position=source.positions[i]}
+        info:Fracture_Info
+        part:=Fracture_Piece{vertex_count=u32(len(vertices)),index_count=u32(len(source.indices))}
+        testing.expect(t,!fracture_check({info=&info,vertices=vertices,indices=source.indices,pieces={part}}))
+        desc:=phys.BREAKABLE_DESC_DEFAULT
+        sites:=[1][3]f32{{}}
+        desc.mesh,desc.sites=source,sites[:]
+        _,problem:=phys.breakable_create(&f.physics,desc)
+        testing.expect_value(t,problem,phys.Breakable_Error.Invalid_Mesh)
+    }
+}
+
+@(test)
+replay_without_hull_room_keeps_the_previous_breakable :: proc(t:^testing.T) {
+    a,b:=new(Destruct_Test),new(Destruct_Test)
+    defer free(a)
+    defer free(b)
+    if !testing.expect(t,destruct_test_init(t,a,base.test_folder(t,"destruct-room-src"))) {return}
+    defer destruct_test_destroy(a)
+    if !testing.expect(t,destruct_test_init(t,b,base.test_folder(t,"destruct-room-dst"),hulls=2)) {return}
+    defer destruct_test_destroy(b)
+    src,dst:=destruct_test_entity(a,authored()),destruct_test_entity(b,authored())
+    for f in ([2]^Destruct_Test{a,b}) {destruct_test_step(f);destruct_test_step(f)}
+    slice(&a.requests,src,{},{0,1,0})
+    damage(&b.requests,dst,{},4,1000)
+    destruct_test_step(a);destruct_test_step(b)
+    view:=destruct_test_view(a)
+    data:=make([]u8,state_size(view,src))
+    defer delete(data)
+    testing.expect_value(t,state_write(view,src,data),len(data))
+    handle:=destruct_test_handle(b,dst)
+    state_replay(&b.requests,dst,data)
+    destruct_test_step(b)
+    testing.expect(t,core.problem_find(&b.problems,dst,"destruct.capacity")!=nil)
+    testing.expect(t,destruct_test_handle(b,dst)==handle && groups_alive(b,dst)==1)
+    testing.expect(t,len(b.events.replayed.items)==1 && b.events.replayed.items[0].failed)
 }

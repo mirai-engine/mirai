@@ -67,6 +67,12 @@ groups :: proc(v:Destruct_View,e:core.Entity,out:[]Group_Info) -> int {
     return count
 }
 
+// Compare per handle after destruct_step, even when no applied event arrived.
+// Advance the reader's counter only after it has queued a complete base.
+resync_version :: proc(physics:core.Ref(phys.Physics_State),state:Destructible_State) -> u32 {
+    return state.lost_applied+phys.breakable_lost_events(physics,state.handle)
+}
+
 // What a recording of a destructible keeps: its state, again each time
 // state_version changes, with debris, and the poses of its bodies by group.
 // state_replay and poses_replay play them back.

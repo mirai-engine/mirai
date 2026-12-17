@@ -34,6 +34,10 @@ the breakable's retained body:
 - `.fracture` supplies geometry/anchors/bonds (mismatching `source_mesh` is rejected); piece meshes
   take `render.slot_material` from `Mesh_Renderer`/`Material_Slots` plus `interior`. Voronoi builds
   in a background job keyed by mesh/shape/params/scale/slot (`waiting` while pending).
+- Each piece must be a closed convex solid. The builder returns `Invalid` for unsupported
+  concavity and `fracture_check` rejects it. Voronoi and authored sources use the same
+  [volume check](destruction.md#construction) before creation. For `Invalid_Mesh`, split an L
+  or hollow shell into convex solids and connect them with bonds.
 - `destruct_step` (`fixed`, after `physics_step`) creates breakables/proxies/group entities,
   records body poses for interpolation, and emits `Destruct_Events.grouped`. Capacities come from
   `Physics_Settings` (`breakables`, `pieces`, `bonds`, `events`); failures report `destruct.*`
@@ -70,8 +74,10 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   slots and shadows of the destructible. The `Material_Values` of the destructible tint and fade
   every piece, those of a group entity its own pieces; debris fades out over the last
   `DEBRIS_FADE_SECONDS` of its lifetime. Picking names the group entity, or the destructible.
-- A cut slices the geometry of its piece once and keeps both halves (`Visual.halves`): the other
-  half finds its geometry made.
+- A cut slices the bounded physical hull once and caches both halves (`Visual.halves`). Each
+  later cut starts from its bounded half. The cache chooses source corners by face orientation
+  at seams, keeping the interior material on caps. Fine surface detail can be lost at the
+  32-vertex hull limit.
 - Queries (`pieces`, `groups`) receive `destruct.Destruct_View`, a
   [parameter group](../../mirai-core/references/generator.md#parameter-groups) with the physics
   state, the tables of states and groups and the cache; they return the total and write up to the
@@ -92,6 +98,13 @@ via `physics.strain_area` (clients skip; other volume shapes report `destruct.st
   through a sink that respects `core.Time.resimulating`.
 - `Destruct_Events.applied` lists each fracture applied in the tick with its entity: it is what a
   game that counts hits reads, without crossing `Destructible` with `Destructible_Group`.
+- `resync_version(physics,state)` combines the solver's cumulative event loss with
+  `Destructible_State.lost_applied` for failed log appends. Compare it per handle after
+  `destruct_step` even when no event arrived. On change, queue the full BRK v2 state including
+  bond strain before advancing the reader's counter. This is a signal for the bridge. It does
+  not send a base by itself.
+- A replay that runs out of pool capacity reports `destruct.capacity` and a failed replay.
+  Existing bodies, group entities and proxies remain in place.
 
 ## Network
 
