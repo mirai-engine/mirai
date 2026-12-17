@@ -18,7 +18,7 @@ play_waits_for_a_scene_click_after_a_desktop_capture :: proc(t:^testing.T) {
     ctx:ui.Context
     gui:=Editor_Ui{ctx=&ctx}
     gui.rects.bar={0,0,800,40}
-    app:=host.App{platform=p}
+    app:=host.App{platform=p,density=2,scene={0,80,800,720}}
     s:=Session{mode=.Play,app=&app,gui=&gui}
     update :: proc(s:^Session) {
         app:=s.app
@@ -26,23 +26,38 @@ play_waits_for_a_scene_click_after_a_desktop_capture :: proc(t:^testing.T) {
         app.ui_input=host.ui_input_from_platform(platform.input_frame(app.platform))
         play_input_update(s)
     }
-    for kind in ([]platform.Window_Event_Kind{.Print_Screen,.Focus_Lost,.Mouse_Left}) {
+    click :: proc(p:^platform.Platform,point:[2]f32) {
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position=point})
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position=point})
+    }
+    for pair in ([][2]platform.Window_Event_Kind{
+        {.Focus_Lost,.Focus_Gained},{.Mouse_Left,.Mouse_Entered},{.Minimized,.Restored},
+        {.Hidden,.Shown},{.Occluded,.Exposed},
+    }) {
         platform.window_set_relative_mouse(p,true)
-        platform.input_inject(p,platform.Window_Event{kind=kind})
-        if kind==.Focus_Lost {platform.input_inject(p,platform.Window_Event{kind=.Focus_Gained})}
+        platform.input_inject(p,platform.Key_Event{key=.Left_Super,down=true})
+        platform.input_inject(p,platform.Key_Event{key=.Left_Shift,down=true})
+        update(&s)
+        testing.expect(t,!s.play_input_released && platform.window_relative_mouse(p))
+        for kind in pair {platform.input_inject(p,platform.Window_Event{kind=kind})}
+        click(p,{20,85})
         update(&s)
         testing.expect(t,s.play_input_released && app.game_input_blocked && !platform.window_relative_mouse(p))
-        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={20,5}})
-        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={20,5}})
-        update(&s)
-        testing.expect(t,s.play_input_released,"The bar is not the game view")
+        for point in ([][2]f32{{20,5},{410,85}}) {
+            click(p,point)
+            update(&s)
+            testing.expect(t,s.play_input_released,"Only a click inside the scene restores capture")
+        }
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={20,85}})
         update(&s)
         testing.expect(t,s.play_capture_click && !s.play_input_released && app.game_input_blocked)
-        testing.expect(t,platform.input_tick_take(p).mouse_pressed=={})
+        press:=platform.input_tick_take(p)
+        testing.expect(t,press.mouse_pressed=={} && press.mouse_delta=={})
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={40,60}})
         update(&s)
         testing.expect(t,!s.play_capture_click && !app.game_input_blocked && app.cursor.discard_mouse)
+        release:=platform.input_tick_take(p)
+        testing.expect(t,release.mouse_released=={} && release.mouse_delta=={})
     }
 }
 

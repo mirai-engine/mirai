@@ -30,7 +30,7 @@ Gamepad_Axis_Event :: struct {gamepad:u8,axis:Gamepad_Axis,value:f32}
 Window_Event_Kind :: enum u8 {
     Resized,Close_Requested,Focus_Gained,Focus_Lost,Mouse_Entered,Mouse_Left,
     Minimized,Maximized,Restored,Fullscreen_Entered,Fullscreen_Left,Shown,Hidden,Exposed,
-    Print_Screen,
+    Occluded,
 }
 // size and pixel_size belong to Resized; a zero pixel_size is the size times the density.
 Window_Event :: struct {kind:Window_Event_Kind,size,pixel_size:[2]i32}
@@ -59,9 +59,9 @@ Window_Frame :: struct {
     pixel_size:[2]i32, // drawable pixels
     density:f32,       // device pixels per UI point
     pixel_density:f32, // device pixels per native window coordinate
-    focused,minimized,maximized,fullscreen,visible:bool,
+    focused,minimized,maximized,fullscreen,visible,occluded:bool,
     resized,focus_gained,focus_lost,close_requested:bool, // true for the frame in which it happened
-    mouse_interrupted:bool, // the desktop took the pointer or requested a screenshot
+    mouse_interrupted:bool, // relative capture was lost during this frame
     exposed:bool, // the window system asks for a new presentation
 }
 
@@ -236,13 +236,6 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
             f.keys_repeated+={e.key}
             if !e.repeat {f.keys_pressed+={e.key};t.keys_pressed+={e.key}}
             f.keys_down+={e.key}
-            // The compositor can keep the final key of Super+Shift+S for itself.
-            SUPER :: Keys{.Left_Super,.Right_Super}
-            SHIFT :: Keys{.Left_Shift,.Right_Shift}
-            if !e.repeat && e.key in (SUPER+SHIFT) && f.keys_down&SUPER!={} &&
-               f.keys_down&SHIFT!={} && window_relative_mouse(p) {
-                f.window.mouse_interrupted=true
-            }
         } else if e.key in f.keys_down {
             f.keys_down-={e.key};f.keys_released+={e.key};t.keys_released+={e.key}
         }
@@ -317,18 +310,18 @@ input_apply :: proc(p:^Platform,event:Input_Event) {
         case .Mouse_Entered:
         // Nothing stays lit under a pointer that left; a drag keeps its place.
         case .Mouse_Left:
-            if window_relative_mouse(p) {w.mouse_interrupted=true}
             if f.mouse_down=={} {f.mouse_inside=false;f.mouse_position=MOUSE_OUTSIDE}
-        case .Print_Screen:w.mouse_interrupted=true
         case .Minimized:w.minimized=true
         case .Maximized:w.maximized=true;w.minimized=false
         case .Restored:w.minimized=false;w.maximized=false;w.exposed=true
         case .Fullscreen_Entered:w.fullscreen=true
         case .Fullscreen_Left:w.fullscreen=false
-        case .Shown:w.visible=true;w.exposed=true
-        case .Exposed:w.exposed=true
+        case .Shown:w.visible=true;w.exposed=true;w.occluded=false
+        case .Exposed:w.exposed=true;w.occluded=false
+        case .Occluded:w.occluded=true
         case .Hidden:w.visible=false
         }
+        if e.kind==.Mouse_Left || mouse_capture_blocked(w^) {window_interrupt_mouse(p,w)}
     case Drop_Event:
     case Pen_Event:
         f.pressure,f.eraser=1,false

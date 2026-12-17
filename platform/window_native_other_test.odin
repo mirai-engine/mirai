@@ -15,7 +15,7 @@ native_hidden_window_checks :: proc(t:^testing.T) {
     testing.expect(t,!sdl.GetHintBoolean(sdl.HINT_MAC_PRESS_AND_HOLD,true))
     testing.expect(t,!input_frame(p).window.focused && !input_frame(p).window.visible)
     window_set_relative_mouse(p,true)
-    testing.expect(t,window_relative_mouse(p) && !sdl.TextInputActive(p.window.handle))
+    testing.expect(t,!window_relative_mouse(p) && sdl.TextInputActive(p.window.handle))
     window_set_relative_mouse(p,false)
     testing.expect(t,!window_relative_mouse(p) && sdl.TextInputActive(p.window.handle))
 }

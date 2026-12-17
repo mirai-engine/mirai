@@ -558,7 +558,7 @@ platform_that_runs_out_of_memory_while_it_is_created_leaves_nothing_behind :: pr
 }
 
 @(test)
-desktop_shortcuts_and_pointer_leave_interrupt_a_mouse_grab :: proc(t:^testing.T) {
+modifiers_keep_capture_until_the_pointer_leaves :: proc(t:^testing.T) {
     for pair in ([2][2]Key{{.Left_Super,.Right_Shift},{.Left_Shift,.Right_Super}}) {
         p:=test_headless(t)
         defer destroy(p)
@@ -569,17 +569,39 @@ desktop_shortcuts_and_pointer_leave_interrupt_a_mouse_grab :: proc(t:^testing.T)
         testing.expect(t,!f.window.mouse_interrupted)
         input_inject(p,Key_Event{key=pair[1],down=true})
         frame_begin(p)
-        testing.expect(t,f.window.mouse_interrupted && f.keys_down==Keys{pair[0],pair[1]})
+        testing.expect(t,!f.window.mouse_interrupted && f.keys_down==Keys{pair[0],pair[1]})
+        testing.expect(t,window_relative_mouse(p))
         input_inject(p,Key_Event{key=pair[1],down=true,repeat=true})
         frame_begin(p)
         testing.expect(t,!f.window.mouse_interrupted)
         input_inject(p,Window_Event{kind=.Mouse_Left})
         frame_begin(p)
-        testing.expect(t,f.window.mouse_interrupted)
-        window_set_relative_mouse(p,false)
+        testing.expect(t,f.window.mouse_interrupted && !window_relative_mouse(p))
         input_inject(p,Window_Event{kind=.Mouse_Left})
         frame_begin(p)
         testing.expect(t,!f.window.mouse_interrupted)
+    }
+}
+
+@(test)
+relative_mouse_requires_a_focused_visible_window :: proc(t:^testing.T) {
+    for pair in ([][2]Window_Event_Kind{
+        {.Focus_Lost,.Focus_Gained},{.Hidden,.Shown},{.Minimized,.Restored},{.Occluded,.Exposed},
+    }) {
+        p:=test_headless(t)
+        defer destroy(p)
+        window_set_relative_mouse(p,true)
+        input_inject(p,Window_Event{kind=pair[0]})
+        frame_begin(p)
+        testing.expect(t,input_frame(p).window.mouse_interrupted && !window_relative_mouse(p))
+        frame_begin(p)
+        window_set_relative_mouse(p,true)
+        testing.expect(t,!window_relative_mouse(p))
+        input_inject(p,Window_Event{kind=pair[1]})
+        frame_begin(p)
+        testing.expect(t,!window_relative_mouse(p))
+        window_set_relative_mouse(p,true)
+        testing.expect(t,window_relative_mouse(p))
     }
 }
 

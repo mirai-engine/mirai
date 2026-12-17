@@ -30,6 +30,40 @@ the_mouse_shortcut_toggles_gameplay_without_changing_menus :: proc(t:^testing.T)
     }
 }
 
+@(test)
+returning_focus_does_not_finish_an_interrupted_recapture_click :: proc(t:^testing.T) {
+    for pair in ([][2]platform.Window_Event_Kind{
+        {.Focus_Lost,.Focus_Gained},{.Mouse_Left,.Mouse_Entered},{.Occluded,.Exposed},
+    }) {
+        p,error:=platform.create({headless=true})
+        if !testing.expect_value(t,error,platform.Error.None) {return}
+        defer platform.destroy(p)
+        app:=App{platform=p}
+        frame:=platform.input_frame(p)
+        platform.window_set_relative_mouse(p,true)
+        platform.input_inject(p,platform.Key_Event{key=.Left_Super,down=true})
+        platform.input_inject(p,platform.Key_Event{key=.Right_Shift,down=true})
+        platform.frame_begin(p)
+        player_mouse_begin(&app,frame)
+        testing.expect(t,app.cursor.mouse==.Game && platform.window_relative_mouse(p))
+        for kind in pair {platform.input_inject(p,platform.Window_Event{kind=kind})}
+        platform.frame_begin(p)
+        player_mouse_begin(&app,frame)
+        testing.expect(t,app.cursor.mouse==.Desktop && !platform.window_relative_mouse(p))
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true})
+        platform.frame_begin(p)
+        testing.expect(t,!player_mouse_end(&app.cursor,frame,true,false))
+        testing.expect(t,app.cursor.mouse==.Click)
+        platform.input_inject(p,platform.Window_Event{kind=.Focus_Lost})
+        platform.input_inject(p,platform.Window_Event{kind=.Focus_Gained})
+        platform.frame_begin(p)
+        player_mouse_begin(&app,frame)
+        testing.expect(t,app.cursor.mouse==.Desktop)
+        platform.frame_begin(p)
+        testing.expect(t,!player_mouse_end(&app.cursor,frame,true,false))
+    }
+}
+
 @(private="file")
 Cursor_Fixture :: struct {
     app:App,

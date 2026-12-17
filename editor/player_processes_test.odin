@@ -44,7 +44,7 @@ an_embedded_player_draws_its_image_without_a_tint :: proc(t:^testing.T) {
 }
 
 @(test)
-an_embedded_player_waits_for_a_fresh_click_after_print_screen :: proc(t:^testing.T) {
+an_embedded_player_waits_for_a_fresh_click_after_losing_pointer_focus :: proc(t:^testing.T) {
     p,error:=platform.create({headless=true})
     if !testing.expect_value(t,error,platform.Error.None) {return}
     defer platform.destroy(p)
@@ -74,13 +74,14 @@ an_embedded_player_waits_for_a_fresh_click_after_print_screen :: proc(t:^testing
         n,_:=os.read(read,buffer[:])
         testing.expect_value(t,string(buffer[:n]),want)
     }
-    for _ in 0..<2 {
+    for kind in ([]platform.Window_Event_Kind{.Focus_Lost,.Mouse_Left}) {
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={750,200}})
         update(t,&s,read,"focus 1\n",true)
         platform.input_inject(p,platform.Mouse_Motion_Event{delta={120,40}})
         platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={820,230}})
         update(t,&s,read,"",true)
-        platform.input_inject(p,platform.Window_Event{kind=.Print_Screen})
+        platform.input_inject(p,platform.Window_Event{kind=kind})
+        if kind==.Focus_Lost {platform.input_inject(p,platform.Window_Event{kind=.Focus_Gained})}
         update(t,&s,read,"focus 0\n",false)
         player_surface_line(&s,process,"relative 1")
         update(t,&s,read,"",false)

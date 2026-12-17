@@ -26,12 +26,6 @@ App_Cursor :: struct {
     registry:u64, // Registry.revision the images were last compared with their files at
 }
 
-// A brief focus transfer can start and end in one pump. SDL keeps the window's
-// relative-mode request across that transfer until the application clears it.
-mouse_interrupted :: proc "contextless" (w:platform.Window_Frame) -> bool {
-    return !w.focused || w.focus_lost || w.minimized || !w.visible || w.mouse_interrupted
-}
-
 // Filter the window before the UI receives any input from a script.
 app_mouse_discard :: proc(app:^App) {
     app.cursor.discard_mouse=true
@@ -47,11 +41,9 @@ app_mouse_discard :: proc(app:^App) {
 @(private)
 player_mouse_begin :: proc(app:^App,frame:^platform.Input_Frame) {
     c:=&app.cursor
-    if mouse_interrupted(frame.window) {
-        if platform.window_relative_mouse(app.platform) {
-            platform.window_set_relative_mouse(app.platform,false)
-            c.mouse=.Desktop
-        } else if c.mouse==.Click {c.mouse=.Desktop}
+    if frame.window.mouse_interrupted ||
+       c.mouse==.Click && platform.mouse_capture_blocked(frame.window) {
+        c.mouse=.Desktop
     }
     if c.mouse!=.Game {app_mouse_discard(app)}
 }
@@ -61,7 +53,7 @@ player_mouse_begin :: proc(app:^App,frame:^platform.Input_Frame) {
 @(private)
 player_mouse_end :: proc(c:^App_Cursor,frame:^platform.Input_Frame,wanted,toggle:bool) -> bool {
     if !wanted {c.mouse=.Game;return false}
-    if mouse_interrupted(frame.window) {return false}
+    if platform.mouse_capture_blocked(frame.window) {return false}
     if toggle && (c.mouse==.Game || frame.mouse_down=={}) {
         c.mouse=c.mouse==.Game?.Desktop:.Game
     } else if c.mouse!=.Game {
@@ -74,11 +66,8 @@ player_mouse_end :: proc(c:^App_Cursor,frame:^platform.Input_Frame,wanted,toggle
 app_mouse_capture :: proc(app:^App,wanted,toggle:bool) {
     p:=app.platform
     capture:=wanted
-    if !p.headless {
-        frame:=platform.input_frame(p)
-        if app.world!=nil {
-            capture=player_mouse_end(&app.cursor,frame,wanted,toggle)
-        } else if mouse_interrupted(frame.window) {capture=false}
+    if !p.headless && app.world!=nil {
+        capture=player_mouse_end(&app.cursor,platform.input_frame(p),wanted,toggle)
     }
     if capture!=platform.window_relative_mouse(p) {platform.window_set_relative_mouse(p,capture)}
 }

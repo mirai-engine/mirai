@@ -139,7 +139,7 @@ input_test_tick :: proc(data,shared,editor,app:rawptr) {
 @(test)
 desktop_mouse_motion_and_the_return_click_never_reach_gameplay :: proc(t:^testing.T) {
     for interruption in ([]platform.Window_Event_Kind{
-        .Focus_Lost,.Mouse_Left,.Print_Screen,.Hidden,.Minimized,
+        .Focus_Lost,.Mouse_Left,.Occluded,.Hidden,.Minimized,
     }) {
         p,error:=platform.create({headless=true,fixed_dt=1.0/60})
         if !testing.expect_value(t,error,platform.Error.None) {return}

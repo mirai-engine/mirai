@@ -120,7 +120,7 @@ Window :: struct {
     imaged:Cursors,              // the shapes that have an image, also headless
     cursor:Cursor,
     cursor_custom:bool,          // the shape shows its image when it has one
-    relative_mouse:bool,
+    relative_mouse:bool, // last successful request, even if SDL has since lost capture
     pen_pressure:f32, // the last one the pen in range reported; 1 until it reports one
     coordinate_scale:f32,
     minimum:[2]i32,
@@ -214,6 +214,9 @@ window_open :: proc(p:^Platform,desc:Platform_Desc) -> Error {
     _=sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE,"0")
     // The images of a cursor after the first are taken at the scale of the display.
     _=sdl.SetHint(sdl.HINT_MOUSE_DPI_SCALE_CURSORS,"1")
+    // Constrain to the window, and keep cursor warps out of camera motion.
+    _=sdl.SetHint(sdl.HINT_MOUSE_RELATIVE_MODE_CENTER,"0")
+    _=sdl.SetHint(sdl.HINT_MOUSE_RELATIVE_WARP_MOTION,"0")
     // Held movement keys must never invoke the macOS accent picker.
     when ODIN_OS==.Darwin {_=sdl.SetHint(sdl.HINT_MAC_PRESS_AND_HOLD,"0")}
     if desc.video_driver!="" {
@@ -274,6 +277,7 @@ window_open :: proc(p:^Platform,desc:Platform_Desc) -> Error {
         window_present(w,p.headless)
         w.veil=WINDOW_VEIL_FRAMES
     }
+    w.relative_mouse=false
     _=sdl.StartTextInput(w.handle)
     window_refresh_rate_read(p)
     return .None
@@ -379,7 +383,7 @@ window_close :: proc(p:^Platform) {
     when ODIN_OS==.Darwin {
         if w.metal_view!=nil {sdl.Metal_DestroyView(w.metal_view);w.metal_view=nil}
     }
-    if w.handle!=nil {sdl.DestroyWindow(w.handle);w.handle=nil}
+    if w.handle!=nil {sdl.DestroyWindow(w.handle);w.handle=nil;w.relative_mouse=false}
     if w.gamepad_events {sdl.QuitSubSystem({.GAMEPAD});w.gamepad_events=false}
     if w.video {
         // What the window left in the queue must not reach whoever uses SDL next.
@@ -404,6 +408,10 @@ window_refresh :: proc(p:^Platform,f:^Window_Frame) {
     f.fullscreen=.FULLSCREEN in flags
     f.visible=.HIDDEN not_in flags
     f.focused=.INPUT_FOCUS in flags
+    f.occluded=.OCCLUDED in flags
+    if !window_mouse_focus(flags) || .MOUSE_RELATIVE_MODE not_in flags {
+        window_interrupt_mouse(p,f)
+    }
 }
 @(private)
 window_refresh_rate_read :: proc(p:^Platform) {
@@ -437,11 +445,11 @@ window_veil_frame :: proc(w:^Window,presented:bool) {
     window_veil(w,false)
 }
 window_hide :: proc(p:^Platform) {
-    if p.headless {p.input.frame.window.visible=false;return}
+    if p.headless {input_apply(p,Window_Event{kind=.Hidden});return}
     _=sdl.HideWindow(p.window.handle)
 }
 window_minimize :: proc(p:^Platform) {
-    if p.headless {p.input.frame.window.minimized=true;return}
+    if p.headless {input_apply(p,Window_Event{kind=.Minimized});return}
     _=sdl.MinimizeWindow(p.window.handle)
 }
 // Also brings a minimized window back.
@@ -598,6 +606,26 @@ window_cursor_handle :: proc(p:^Platform,cursor:Cursor) -> ^sdl.Cursor {
     return w.cursors[cursor]
 }
 
+// A focus transfer can start and end in one pump. Keep the release edge until
+// the host has seen it, even when SDL already reports focus again.
+mouse_capture_blocked :: proc "contextless" (w:Window_Frame) -> bool {
+    return !w.focused || w.focus_lost || w.minimized || !w.visible ||
+           w.occluded || w.mouse_interrupted
+}
+
+@(private)
+window_mouse_focus :: proc "contextless" (flags:sdl.WindowFlags) -> bool {
+    return .INPUT_FOCUS in flags && .MOUSE_FOCUS in flags &&
+           flags&sdl.WindowFlags{.HIDDEN,.MINIMIZED,.OCCLUDED}=={}
+}
+
+@(private)
+window_interrupt_mouse :: proc(p:^Platform,f:^Window_Frame) {
+    if !p.window.relative_mouse {return}
+    f.mouse_interrupted=true
+    window_set_relative_mouse(p,false)
+}
+
 // Relative mode for a game that turns its camera with the mouse: the pointer
 // is hidden and kept in the window, and motion keeps arriving as deltas.
 window_relative_mouse :: proc(p:^Platform) -> bool {
@@ -607,8 +635,11 @@ window_relative_mouse :: proc(p:^Platform) -> bool {
 }
 window_set_relative_mouse :: proc(p:^Platform,enabled:bool) {
     w:=&p.window
+    if enabled && (mouse_capture_blocked(input_frame(p).window) ||
+       w.handle!=nil && !window_mouse_focus(sdl.GetWindowFlags(w.handle))) {return}
     if w.handle==nil {w.relative_mouse=enabled;return}
     if window_relative_mouse(p)!=enabled && !sdl.SetWindowRelativeMouseMode(w.handle,enabled) {return}
+    w.relative_mouse=enabled
     // Captured gameplay consumes physical keys. Restore text services for menus and editing.
     if sdl.TextInputActive(w.handle)!=enabled {return}
     if enabled {

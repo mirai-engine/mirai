@@ -179,7 +179,7 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     event={};event.key={type=.KEY_DOWN,scancode=.PRINTSCREEN,down=true}
     push(t,&event)
     frame_begin(p)
-    testing.expect(t,f.window.mouse_interrupted && f.keys_pressed=={})
+    testing.expect(t,!f.window.mouse_interrupted && window_relative_mouse(p) && f.keys_pressed=={})
     frame_begin(p)
     testing.expect(t,!f.window.mouse_interrupted)
     event={};event.window={type=.WINDOW_FOCUS_GAINED}
@@ -195,13 +195,32 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     frame_begin(p)
     testing.expect(t,.W in f.keys_released && f.keys_down=={} && .A not_in f.keys_pressed)
     testing.expect(t,len(input_text(p))==0)
-    testing.expect(t,sdl.SetWindowRelativeMouseMode(p.window.handle,false))
-    testing.expect(t,!window_relative_mouse(p))
-    window_set_relative_mouse(p,true)
-    testing.expect(t,sdl.GetWindowRelativeMouseMode(p.window.handle))
-    window_set_relative_mouse(p,false)
-
+    testing.expect(t,f.window.mouse_interrupted && !window_relative_mouse(p))
     testing.expect(t,sdl.TextInputActive(p.window.handle))
+    testing.expect(t,!sdl.GetHintBoolean(sdl.HINT_MOUSE_RELATIVE_MODE_CENTER,true))
+    testing.expect(t,!sdl.GetHintBoolean(sdl.HINT_MOUSE_RELATIVE_WARP_MOTION,true))
+    for pair in ([][2]sdl.EventType{
+        {.WINDOW_FOCUS_LOST,.WINDOW_FOCUS_GAINED},{.WINDOW_MOUSE_LEAVE,.WINDOW_MOUSE_ENTER},
+        {.WINDOW_MINIMIZED,.WINDOW_RESTORED},{.WINDOW_HIDDEN,.WINDOW_SHOWN},
+        {.WINDOW_OCCLUDED,.WINDOW_EXPOSED},
+    }) {
+        frame_begin(p)
+        window_set_relative_mouse(p,true)
+        testing.expect(t,sdl.GetWindowRelativeMouseMode(p.window.handle))
+        for kind in pair {
+            event={};event.window={type=kind}
+            push(t,&event)
+        }
+        frame_begin(p)
+        testing.expect(t,f.window.mouse_interrupted && !window_relative_mouse(p))
+        window_set_relative_mouse(p,true)
+        testing.expect(t,!window_relative_mouse(p) && sdl.TextInputActive(p.window.handle))
+    }
+    frame_begin(p)
+    window_set_relative_mouse(p,true)
+    testing.expect(t,sdl.SetWindowRelativeMouseMode(p.window.handle,false))
+    frame_begin(p)
+    testing.expect(t,f.window.mouse_interrupted && sdl.TextInputActive(p.window.handle))
 
     // Regions are answered from the size the window has now.
     testing.expect(t,window_set_regions(p,{{{0,0,1024,36},.Drag}}))
@@ -213,6 +232,18 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     // No surface without a window flagged for it, and no Vulkan on the dummy driver.
     _,created:=vulkan_surface_create(nil,p)
     testing.expect(t,!created)
+
+    // A dropped event must not leave SDL ready to relock when focus returns.
+    frame_begin(p)
+    window_set_relative_mouse(p,true)
+    testing.expect(t,window_relative_mouse(p))
+    testing.expect(t,sdl.HideWindow(p.window.handle))
+    sdl.FlushEvents(.WINDOW_FIRST,.WINDOW_LAST)
+    frame_begin(p)
+    testing.expect(t,!f.window.visible && f.window.mouse_interrupted && !window_relative_mouse(p))
+    frame_begin(p)
+    window_set_relative_mouse(p,true)
+    testing.expect(t,!window_relative_mouse(p) && sdl.TextInputActive(p.window.handle))
 }
 
 @(private="file")

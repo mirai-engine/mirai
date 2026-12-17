@@ -393,7 +393,7 @@ player_processes_input :: proc(s:^Session) {
             process.asked=pixels
         }
     }
-    interrupted:=host.mouse_interrupted(frame.window)
+    interrupted:=platform.mouse_capture_blocked(frame.window)
     if p.focus==0 {
         if interrupted || .F1 in frame.keys_pressed {return}
         free:=g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0

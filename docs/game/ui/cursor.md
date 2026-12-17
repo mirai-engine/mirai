@@ -41,9 +41,9 @@ Press F1 to free a captured pointer without covering the game with a menu. Use t
 screenshot tool, then click the game view to look around again. The click only resumes control.
 In a standalone game F1 also restores mouse look. A game that binds F1 keeps its binding.
 
-If the window loses focus or receives Print Screen or Super+Shift while captured, it releases
-the pointer automatically. Some desktops handle shortcuts without telling the game. Use F1
-first in that case. Releasing the pointer keeps the game running.
+The game releases the pointer when the window loses keyboard or mouse focus, is minimized,
+is hidden or becomes fully covered. The game keeps running. If the desktop screenshot tool
+leaves focus on the game, press F1 before using the shortcut.
 
 ## In the editor
 

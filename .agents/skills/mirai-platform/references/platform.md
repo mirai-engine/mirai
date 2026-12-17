@@ -76,9 +76,11 @@ Rules:
   until release. On macOS the game disables press-and-hold accents for its own process.
   `input_tick_discard_keyboard_mouse` drops only those accumulated edges and deltas when the
   editor has focus while controllers keep playing.
-- `Window_Frame.mouse_interrupted` records Print Screen or, during relative capture, pointer
-  leave or Super+Shift (the desktop may consume the last key). Relative motion uses device
-  deltas alone. `input_tick_discard_mouse` drops pending mouse edges, wheel and motion alone.
+- Relative capture requires keyboard and mouse focus and a visible, unoccluded window.
+  Losing either focus, minimizing, hiding or losing SDL relative mode releases capture.
+  `Window_Frame.mouse_interrupted` records that release even if focus returns in the same frame.
+  Relative motion uses device deltas alone. `input_tick_discard_mouse` drops pending mouse edges,
+  wheel and motion alone.
 - Gamepad axes without a dead zone, with Y positive downward. When a gamepad disconnects its
   buttons are released. Its family comes from the SDL type (an unknown one is `Xbox`) and decides
   how its prompts are drawn.
