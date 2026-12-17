@@ -77,6 +77,12 @@ scene_requests :: proc(world:core.World_Ref,app:^host.App,requests:^Scene_Reques
         launch.taken=true
         request_path(requests,app.launch.scene)
     }
+    // A draw of the empty world cannot establish readiness for its launch scene.
+    defer if launch.first && loads!=nil && loads.job!=nil {
+        if frame:=core.world_storage_of(world,core.Frame_Input);frame!=nil && frame.awaiting_view {
+            frame.preparing=true
+        }
+    }
     // The load under way goes on; once done, the scene is the world.
     if loads!=nil && loads.job!=nil {
         job:=loads.job

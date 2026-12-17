@@ -137,6 +137,74 @@ input_test_tick :: proc(data,shared,editor,app:rawptr) {
 }
 
 @(test)
+desktop_mouse_motion_and_the_return_click_never_reach_gameplay :: proc(t:^testing.T) {
+    for interruption in ([]platform.Window_Event_Kind{
+        .Focus_Lost,.Mouse_Left,.Print_Screen,.Hidden,.Minimized,
+    }) {
+        p,error:=platform.create({headless=true,fixed_dt=1.0/60})
+        if !testing.expect_value(t,error,platform.Error.None) {return}
+        defer platform.destroy(p)
+        w:Input_Test_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        app:=App{info=test_world_info(&w),platform=p,world=&w,tick_dt=1.0/60,max_ticks=8}
+        defer delete(app.worlds)
+        app.cursor.game_hidden=true
+        platform.window_set_relative_mouse(p,true)
+        frame:=platform.input_frame(p)
+        step :: proc(t:^testing.T,app:^App,w:^Input_Test_World,step:bool,want:bool) {
+            p:=app.platform
+            app_frame_begin(app)
+            frame:=platform.input_frame(p)
+            player_mouse_begin(app,frame)
+            app_game_frame(app,w,step=step,dt=0)
+            testing.expect(t,app.ui_input.pointer_absent && app.ui_input.down=={} &&
+                           app.ui_input.pressed=={} && app.ui_input.released=={})
+            testing.expect(t,w.frame.mouse_delta=={} && w.frame.wheel=={} &&
+                           w.frame.mouse_down=={} && w.frame.mouse_pressed=={} && w.frame.mouse_released=={})
+            testing.expect(t,w.input.mouse_delta=={} && w.input.wheel=={} &&
+                           w.input.mouse_down=={} && w.input.mouse_pressed=={} && w.input.mouse_released=={})
+            capture:=player_mouse_end(&app.cursor,frame,true,false)
+            testing.expect_value(t,capture,want)
+            platform.window_set_relative_mouse(p,capture)
+            app_cursor_apply(app)
+            if !want {testing.expect(t,app_cursor_shown(app).shape==.Default)}
+        }
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Right,down=true})
+        platform.frame_begin(p)
+        app_game_frame(&app,&w,step=true)
+        testing.expect(t,.Right in w.input.mouse_down)
+        platform.input_inject(p,platform.Mouse_Motion_Event{delta={17,-4}})
+        platform.input_inject(p,platform.Window_Event{kind=interruption})
+        if interruption==.Focus_Lost {
+            platform.input_inject(p,platform.Window_Event{kind=.Focus_Gained})
+        }
+        step(t,&app,&w,false,false)
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Right})
+        platform.input_inject(p,platform.Window_Event{kind=.Restored})
+        platform.input_inject(p,platform.Window_Event{kind=.Shown})
+        platform.input_inject(p,platform.Mouse_Motion_Event{position={100,200},delta={220,-140}})
+        platform.input_inject(p,platform.Mouse_Wheel_Event{delta={0,1}})
+        platform.input_inject(p,platform.Gamepad_Device_Event{connected=true})
+        platform.input_inject(p,platform.Gamepad_Button_Event{button=.East,down=true})
+        platform.input_inject(p,platform.Key_Event{key=.Escape,down=true})
+        step(t,&app,&w,true,false)
+        testing.expect(t,.Escape in w.input.keys_pressed && .Escape in w.frame.keys_pressed)
+        testing.expect(t,.East in w.input.gamepads[0].pressed && .East in w.frame.gamepads[0].pressed)
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={55,35}})
+        step(t,&app,&w,true,false)
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={82,10}})
+        step(t,&app,&w,false,true)
+        platform.input_inject(p,platform.Mouse_Motion_Event{position={720,450},delta={2,1}})
+        app_frame_begin(&app)
+        player_mouse_begin(&app,frame)
+        app_game_frame(&app,&w,step=true)
+        testing.expect(t,w.frame.mouse_delta=={2,1} && w.input.mouse_delta=={2,1})
+        testing.expect(t,w.input.mouse_pressed=={} && w.input.mouse_released=={})
+    }
+}
+
+@(test)
 frame_input_is_immediate_without_consuming_or_repeating_tick_input :: proc(t:^testing.T) {
     p,error:=platform.create({headless=true,fixed_dt=1.0/240,pacing=platform.Frame_Pacing{}})
     testing.expect_value(t,error,platform.Error.None)

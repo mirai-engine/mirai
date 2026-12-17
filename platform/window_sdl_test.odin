@@ -176,6 +176,12 @@ sdl_window_reports_its_state_and_translates_events :: proc(t:^testing.T) {
     window_set_relative_mouse(p,true)
     testing.expect(t,window_relative_mouse(p))
     testing.expect(t,!sdl.TextInputActive(p.window.handle))
+    event={};event.key={type=.KEY_DOWN,scancode=.PRINTSCREEN,down=true}
+    push(t,&event)
+    frame_begin(p)
+    testing.expect(t,f.window.mouse_interrupted && f.keys_pressed=={})
+    frame_begin(p)
+    testing.expect(t,!f.window.mouse_interrupted)
     event={};event.window={type=.WINDOW_FOCUS_GAINED}
     push(t,&event)
     event={};event.key={type=.KEY_DOWN,scancode=.W,down=true}

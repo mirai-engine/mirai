@@ -129,6 +129,7 @@ Pages_State :: struct {
 	request_readback: [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
 	stamp_readback:   [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
 	readback_frame:   [rhi.MAX_FRAMES_IN_FLIGHT]u64, // frame + 1 of what each holds; 0: nothing
+	feedback_frame:   u64, // frame + 1 of the last request table read successfully
 	stamps_clear:     bool, // the stamp buffer is zeroed before the next frame stamps it
 	// Of the last frame.
 	requested, loaded, evicted, dropped: u32,
@@ -697,6 +698,7 @@ pages_update :: proc(r: ^Renderer, slot: int) {
 			}
 		}
 		if mapped := rhi.buffer_mapped(r.device, st.request_readback[slot]); mapped != nil {
+			st.feedback_frame = frame
 			words := ([^]u32)(mapped)
 			for request in ([^]Page_Request)(&words[PAGE_REQUEST_FIRST])[:st.request_capacity] {
 				if request.key != 0 {append(&st.requests, request)}
@@ -712,6 +714,20 @@ pages_update :: proc(r: ^Renderer, slot: int) {
 	pages_load(r, st.requests[:])
 	st.short_frames = st.short_frames + 1 if st.dropped > 0 else 0
 	if grow {page_table_make(r, st.request_capacity * 2)}
+}
+
+// After a draw, wait for its cull to report back. A page loaded this frame
+// can expose finer children, so a quiet reply to an older draw proves nothing.
+// Start with draw^ zero and reset it if the view changes. Bound the wait at
+// the caller, since a moving view can keep asking for pages indefinitely.
+renderer_pages_settling :: proc "contextless" (r: ^Renderer, draw: ^u64) -> bool {
+	if r == nil || draw == nil {return false}
+	st := &r.scene.pages
+	if st.request_capacity == 0 || st.slot_count == 0 {return false}
+	if st.pages_out <= st.slot_count - u32(len(st.free)) {return false}
+	if st.short > 0 && (st.refused || r.budget.tight || st.slot_count >= pages_slots_most(r)) {return false}
+	if draw^ == 0 || st.requested > 0 || st.dropped > 0 {draw^ = r.frame}
+	return st.feedback_frame < draw^
 }
 
 // The parameters of the cull for the slots (Params_Block.pages of cull_common.slang).

@@ -203,7 +203,8 @@ Game `.ui` runtime over per-world `Gui` (`life="world_host",shared`, game loop o
   `DELIVERED_CAPACITY`).
 - **Cursor:** `gui_frame_end` submits `UI_Cursor` to `host.app_cursor_game` only while the game
   owns input; `host/cursor.odin` is the sole OS cursor writer (relative mouse > editor > hidden >
-  shape, reloading images only on content/density change).
+  shape, reloading images only on content/density change). `gui_window_apply` requests capture
+  from the host and leaves F1 to an action when bound in a standalone player.
 - **Caching:** unchanged static surfaces skip rebuild (`Gui.skipped`/`kept`) until a widget
   deadline, viewport/safe-area, font, language, translation or asset changes. Problems:
   `gui.{asset,bind,action,screens,widgets,mesh,events,draw,play,request,draws,nesting,

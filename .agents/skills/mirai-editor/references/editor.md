@@ -78,8 +78,9 @@ In-process `core.world_copy` on the same GPU/library. `play_start` ends open edi
 saves camera/selection. Nothing writes to disk during Play
 ([the file is the state](document.md#the-file-is-the-editors-state)). Bounds checks stay active.
 
-- **Input & layout:** F1 releases mouse/keyboard; scene click recaptures (`inp.focus` selects
-  split-screen view). F5/Shift+F5/Esc stop; F6 pauses; Tab toggles chat only in `Paused` (where
+- **Input & layout:** F1 releases mouse and keyboard. Focus loss or a desktop screenshot releases
+  a captured pointer too. A scene click recaptures (`inp.focus` selects the split-screen view).
+  F5/Shift+F5/Esc stop; F6 pauses; Tab toggles chat only in `Paused` (where
   clicks select paused entities). In `Play` with the input captured Tab is the game's alone
   (`play_tab_take`); released, the focused panel gets it. User pause starts the editor camera at
   the game eye with its roll and lens. Looking and flying preserve both. Stop restores the edit

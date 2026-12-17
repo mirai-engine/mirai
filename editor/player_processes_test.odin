@@ -44,6 +44,50 @@ an_embedded_player_draws_its_image_without_a_tint :: proc(t:^testing.T) {
 }
 
 @(test)
+an_embedded_player_waits_for_a_fresh_click_after_print_screen :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    read,write,err:=os.pipe()
+    if !testing.expect(t,err==nil) {return}
+    defer os.close(read)
+    defer os.close(write)
+    app:=host.App{platform=p,density=1}
+    ctx:=ui.Context{size={1000,600}}
+    gui:=Editor_Ui{ctx=&ctx}
+    processes:=Player_Processes{opened=true,embedded=true,first=1,count=1}
+    process:=&processes.processes[0]
+    process.handle.pid,process.handle.stdin=1,write
+    process.asked,process.relative={500,600},true
+    s:=Session{mode=.Play,gui=&gui,app=&app,processes=&processes}
+    update :: proc(t:^testing.T,s:^Session,read:^os.File,want:string,captured:bool) {
+        app:=s.app
+        platform.frame_begin(app.platform)
+        app.ui_input=host.ui_input_from_platform(platform.input_frame(app.platform))
+        play_input_update(s)
+        player_processes_input(s)
+        testing.expect_value(t,player_processes_captured(s),captured)
+        testing.expect_value(t,platform.window_relative_mouse(app.platform),captured)
+        ready,_:=subprocess.pipe_has_data(read)
+        if !testing.expect_value(t,ready,want!="") || !ready {return}
+        buffer:[256]u8
+        n,_:=os.read(read,buffer[:])
+        testing.expect_value(t,string(buffer[:n]),want)
+    }
+    for _ in 0..<2 {
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={750,200}})
+        update(t,&s,read,"focus 1\n",true)
+        platform.input_inject(p,platform.Mouse_Motion_Event{delta={120,40}})
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={820,230}})
+        update(t,&s,read,"",true)
+        platform.input_inject(p,platform.Window_Event{kind=.Print_Screen})
+        update(t,&s,read,"focus 0\n",false)
+        player_surface_line(&s,process,"relative 1")
+        update(t,&s,read,"",false)
+    }
+}
+
+@(test)
 player_processes_run_the_game_of_the_library_of_the_editor :: proc(t:^testing.T) {
     app:host.App
     app.density=1

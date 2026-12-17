@@ -323,6 +323,32 @@ a_section_says_which_entities_of_its_scene_are_gone :: proc(t:^testing.T) {
     testing.expect(t,len(gone)==2 && slice.contains(gone[:],id_in(1,12)) && slice.contains(gone[:],id_in(1,15)),"dropped, its tombstones")
 }
 
+@(test)
+the_launch_scene_holds_the_opening_view_until_the_world_swap :: proc(t:^testing.T) {
+    f:Section_Fixture
+    if !section_fixture_open(t,&f,"opening") {return}
+    defer section_fixture_close(&f)
+    section_level_write(t,&f)
+    w:=section_ref(&f)
+    f.world.frame.awaiting_view=true
+    f.app.launch.scene="root.scene"
+    requests:Scene_Requests
+    results:Scene_Results
+    launch:Scene_Launch
+    loads:Scene_Loads
+    defer delete(requests.queue.items)
+    defer delete(results.items)
+    defer {load_free(loads.job)}
+    scene_requests(w,&f.app,&requests,&results,&launch,&loads,nil,{},f.problems,nil)
+    if !testing.expect(t,loads.job!=nil && f.world.frame.preparing) {return}
+    f.world.frame.preparing=false
+    scene_requests(w,&f.app,&requests,&results,&launch,&loads,nil,{},f.problems,nil)
+    testing.expect(t,loads.job==nil && !f.world.frame.preparing && f.world.root.scene==SECTION_ROOT)
+    request(&requests,SECTION_ROOM)
+    scene_requests(w,&f.app,&requests,&results,&launch,&loads,nil,{},f.problems,nil)
+    testing.expect(t,loads.job!=nil && !f.world.frame.preparing,"the current scene stays playable")
+}
+
 // A load begun before a scene replaced the world names an entity of the world
 // that was, which may be alive in the new one: it goes, and nothing of it
 // joins the new world.

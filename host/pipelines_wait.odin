@@ -3,6 +3,7 @@ package host
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "mirai:core"
 import "mirai:platform"
 import "mirai:project"
 import render "mirai:render"
@@ -123,6 +124,20 @@ pipelines_wait_end :: proc(w:^Pipelines_Wait) {
 // (no memory for it) the window shows nothing, and closing it still ends.
 @(private="file")
 pipelines_wait_draw :: proc(w:^Pipelines_Wait,frame:^platform.Input_Frame,headline,detail:string) -> (cancel,close,presented:bool) {
+    draws:[UI_COMMAND_CAPACITY]render.Ui_Draw
+    layer:render.Ui_Layer
+    layer,cancel,close=pipelines_wait_layer(w,frame,headline,detail,draws[:])
+    if len(layer.draws)==0 {return}
+    layers:=[1]render.Ui_Layer{layer}
+    background:=PIPELINES_WAIT_BACKGROUND
+    clear:=render.Vec4{f32(background[0])/255,f32(background[1])/255,f32(background[2])/255,1}
+    pixels,size:=frame.window.pixel_size,frame.window.size
+    presented=render.renderer_startup_frame(w.app.renderer,layers[:],u32(pixels.x),u32(pixels.y),{f32(size.x),f32(size.y)},clear)
+    return
+}
+
+@(private="file")
+pipelines_wait_layer :: proc(w:^Pipelines_Wait,frame:^platform.Input_Frame,headline,detail:string,draws:[]render.Ui_Draw) -> (layer:render.Ui_Layer,cancel,close:bool) {
     ctx:=w.ctx
     p:=w.app.platform
     window:=frame.window
@@ -134,17 +149,19 @@ pipelines_wait_draw :: proc(w:^Pipelines_Wait,frame:^platform.Input_Frame,headli
     if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,fill=PIPELINES_WAIT_BACKGROUND}) {
         if custom {close=pipelines_wait_bar(ctx,p,window,controls)}
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,align_x=.Center,align_y=.Center,gap=6}) {
-            sizes:=PIPELINES_WAIT_SIZES
-            ui.label(ctx,headline,sizes[0],PIPELINES_WAIT_HEADLINE_COLOR)
-            ui.label(ctx,detail,sizes[1],PIPELINES_WAIT_DETAIL_COLOR)
-            ui.spacer(ctx,0,18)
-            id:=ui.id(ctx,"pipelines_wait_cancel")
-            look:=ui.Node_Style{text={size=14,color=PIPELINES_WAIT_HEADLINE_COLOR},fill=PIPELINES_WAIT_HOVER if ctx.hot==id else PIPELINES_WAIT_BUTTON,radius={6,6,6,6}}
-            button:=PIPELINES_WAIT_CANCEL
-            cancel=ui.button(ctx,id,{label="Cancel",look=&look,width=button.x,height=button.y,center=true}).clicked
+            if headline!="" {
+                sizes:=PIPELINES_WAIT_SIZES
+                ui.label(ctx,headline,sizes[0],PIPELINES_WAIT_HEADLINE_COLOR)
+                ui.label(ctx,detail,sizes[1],PIPELINES_WAIT_DETAIL_COLOR)
+                ui.spacer(ctx,0,18)
+                id:=ui.id(ctx,"pipelines_wait_cancel")
+                look:=ui.Node_Style{text={size=14,color=PIPELINES_WAIT_HEADLINE_COLOR},fill=PIPELINES_WAIT_HOVER if ctx.hot==id else PIPELINES_WAIT_BUTTON,radius={6,6,6,6}}
+                button:=PIPELINES_WAIT_CANCEL
+                cancel=ui.button(ctx,id,{label="Cancel",look=&look,width=button.x,height=button.y,center=true}).clicked
+            }
         }
     }
-    cancel||=.Escape in input.keys_pressed
+    cancel||=headline!="" && .Escape in input.keys_pressed
     result:=ui.frame_end(ctx)
     if custom {
         regions:[4]platform.Window_Region
@@ -159,14 +176,78 @@ pipelines_wait_draw :: proc(w:^Pipelines_Wait,frame:^platform.Input_Frame,headli
         }
         platform.window_set_regions(p,regions[:count],!window.maximized && !window.fullscreen)
     }
-    if !app_ui_font_sync(w.app,ctx) {return}
-    draws:[UI_COMMAND_CAPACITY]render.Ui_Draw
-    layer,_,_,_:=ui_frame_convert(result,draws[:],nil)
-    layers:=[1]render.Ui_Layer{layer}
-    background:=PIPELINES_WAIT_BACKGROUND
-    clear:=render.Vec4{f32(background[0])/255,f32(background[1])/255,f32(background[2])/255,1}
-    presented=render.renderer_startup_frame(w.app.renderer,layers[:],u32(window.pixel_size.x),u32(window.pixel_size.y),input.size,clear)
+    if headline!="" && !app_ui_font_sync(w.app,ctx) {return}
+    layer,_,_,_=ui_frame_convert(result,draws,nil)
     return
+}
+
+// A player continues to draw the scene while its actual providers request stages.
+// The loading screen is a layer over those frames, never a UI-only replacement.
+@(private)
+Player_Opening :: struct {
+    wait:Pipelines_Wait,
+    draws:[UI_COMMAND_CAPACITY]render.Ui_Draw,
+    ticked:bool,
+    page_draw:u64, // the draw whose page requests must come back
+    page_wait:int, // otherwise complete frames spent waiting for mesh detail
+}
+
+@(private)
+player_opening_end :: proc(app:^App) {
+    if app.opening==nil {return}
+    pipelines_wait_end(&app.opening.wait)
+    app.opening=nil
+}
+
+// The first fixed update can create the camera, materials and whole effects.
+// Run it once with local input still held, after the scene and collision are
+// prepared. Its draw must also be complete. A paused menu needs no tick and
+// a network clock already advances independently.
+@(private)
+player_opening_step :: proc(app:^App) -> bool {
+    world:=app_world_ref(app,app.world)
+    frame:=core.world_storage_of(world,core.Frame_Input)
+    if frame==nil || app.ui_only {player_opening_end(app);return false}
+    // Compile the first update's requests alongside those of the static scene.
+    tick:=!app.opening.ticked && frame.awaiting_view && !frame.preparing &&
+          app.info.loops[.Game][.Fixed]!=nil && local_clock(world)
+    if tick {
+        time:=core.world_storage_of(world,core.Frame_Time)
+        tick=time!=nil && game_clock_speed(world,time)>0
+    }
+    if tick {
+        app.opening.ticked,frame.view_ready=true,false
+        app.opening.page_draw=0 // the first tick can replace the camera
+    } else if frame.view_ready {
+        player_opening_end(app)
+        return false
+    }
+    app.game_input_blocked=true
+    input:=app.ui_input
+    app.ui_input={size=input.size,dt=input.dt,scale=input.scale,safe=input.safe,pointer_absent=true}
+    return tick
+}
+
+@(private)
+player_opening_draw :: proc(app:^App) {
+    if app.first_view=={} || app.ui_only {player_opening_end(app);return}
+    w:=&app.opening.wait
+    elapsed:=platform.clock_ns()-w.started
+    headline,detail:="",""
+    text:[64]u8
+    if elapsed>=PIPELINES_WAIT_SHOWN_NS {
+        seconds:=int(elapsed/1_000_000_000)
+        headline,detail="Preparing game",fmt.bprintf(text[:],PIPELINES_WAIT_DETAIL,seconds/60,seconds%60)
+    }
+    frame:=platform.input_frame(app.platform)
+    draws:=app.opening.draws[:]
+    layer,cancel,close:=pipelines_wait_layer(w,frame,headline,detail,draws)
+    if cancel || close {app_exit(app,PLAYER_OK)}
+    // The background alone needs no font atlas.
+    if headline!="" && len(layer.draws)==0 {layer,_,_=pipelines_wait_layer(w,frame,"","",draws)}
+    if len(layer.draws)==0 {return}
+    extras:=&app.extras
+    if !extras_ui_layer_add(extras,layer) {extras.layers[len(extras.layers)-1]=layer}
 }
 
 // The bar of a custom chrome: where it is dragged from and, where the

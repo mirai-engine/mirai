@@ -1,5 +1,6 @@
 package gui
 
+import "core:slice"
 import "mirai:core"
 import inp "mirai:engine/input"
 import "mirai:host"
@@ -53,6 +54,17 @@ mouse_wanted :: proc(seats:^core.Table(inp.Seat,.Read),state:^inp.Seats,runtime:
     return inp.body_of(seats,seat)!=core.NONE
 }
 
+@(private)
+release_key_free :: proc(bindings:^inp.Input_Map) -> bool {
+    for &action,i in bindings.actions {
+        if bindings.declared&inp.action_bit(inp.Action(i))==0 {continue}
+        for &binding in inp.action_bindings(&action) {
+            if slice.contains(binding.inputs[:],.F1) || slice.contains(binding.chord[:],.F1) {return false}
+        }
+    }
+    return true
+}
+
 // After the screens have ended: what they ask of the game and the window.
 // The mouse waits while the editor has it, or for a world the window does not see.
 @(step="ui",stage="end",after="gui_frame_end")
@@ -65,7 +77,8 @@ gui_window_apply :: proc(
     menu_report(gui,inp.action(&menu.actions.ptr.slots[clamp(state.focus,0,inp.LOCAL_CAPACITY-1)],inp.action_of(menu,.Menu)).pressed)
     clock_apply(gui,clock.paused,clock_requests,network.role)
     if app.platform==nil || app.renderer==nil || app.game_input_blocked || app.game_mouse_off {return}
-    if wanted:=mouse_wanted(seats,state.ptr,runtime,bindings.ptr,inp.action_of(look,.Look),gui.modal_up);wanted!=platform.window_relative_mouse(app.platform) {
-        platform.window_set_relative_mouse(app.platform,wanted)
-    }
+    wanted:=mouse_wanted(seats,state.ptr,runtime,bindings.ptr,inp.action_of(look,.Look),gui.modal_up)
+    toggle:=app.world!=nil && .F1 in platform.input_frame(app.platform).keys_pressed &&
+            release_key_free(bindings.ptr)
+    host.app_mouse_capture(app,wanted,toggle)
 }

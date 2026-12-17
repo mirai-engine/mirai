@@ -35,6 +35,16 @@ cursor_look :: proc(cursor:^gui.UI_Cursor) {
 - The relative mouse hides the pointer whatever the setting says. There is no animated cursor:
   hide it and draw one in a `.ui`.
 
+## Screenshots
+
+Press F1 to free a captured pointer without covering the game with a menu. Use the desktop
+screenshot tool, then click the game view to look around again. The click only resumes control.
+In a standalone game F1 also restores mouse look. A game that binds F1 keeps its binding.
+
+If the window loses focus or receives Print Screen or Super+Shift while captured, it releases
+the pointer automatically. Some desktops handle shortcuts without telling the game. Use F1
+first in that case. Releasing the pointer keeps the game running.
+
 ## In the editor
 
 The game's cursor shows only while the game has the input and the pointer is on its scene. Over

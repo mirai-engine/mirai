@@ -38,7 +38,9 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   and sets `Stats.problem`). Invariant: a page is resident iff all parent pages are resident
   (missing parents load topmost missing ancestor first). `cull_clusters` requests `child_page` by
   error priority; frames load up to `PAGE_LOAD_WORDS` and evict LRU leaves unstamped for
-  `PAGE_KEEP` frames and outside traced ray cuts.
+  `PAGE_KEEP` frames and outside traced ray cuts. `renderer_pages_settling` follows cull feedback
+  through successive refinements. Call it after each draw, reset the tracked frame to zero on a
+  new view and bound the wait at the caller.
 
 ## Partial scene changes
 

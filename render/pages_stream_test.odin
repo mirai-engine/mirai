@@ -59,6 +59,38 @@ pages_under :: proc(stream: ^Mesh_Stream, inside: proc(stream: ^Mesh_Stream, pag
 @(private = "file")
 in_root :: proc(stream: ^Mesh_Stream, page: u32) -> bool {return page >= stream.root}
 
+@(test)
+page_feedback_must_cover_the_last_refinement :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.settings = DEFAULT_SETTINGS
+	st := &r.scene.pages
+	draw: u64
+	r.frame = 10
+	testing.expect(t, !renderer_pages_settling(r, &draw), "no streamed mesh")
+	st.pages_out, st.slot_count, st.request_capacity = 12, 1, PAGE_REQUEST_START
+	for c in ([]struct {frame, feedback: u64, requested, dropped: u32, wait: bool}{
+		{10, 8, 0, 0, true}, // no feedback from this view yet
+		{11, 9, 0, 0, true},
+		{12, 10, 1, 0, true}, // a parent loaded
+		{13, 11, 0, 0, true}, // the same request, already resident
+		{14, 12, 1, 0, true}, // its child loaded
+		{15, 13, 0, 0, true},
+		{16, 14, 0, 1, true}, // the request table grew and discarded its readbacks
+		{17, 14, 0, 0, true},
+		{18, 16, 0, 0, false},
+	}) {
+		r.frame, st.feedback_frame, st.requested, st.dropped = c.frame, c.feedback, c.requested, c.dropped
+		testing.expectf(t, renderer_pages_settling(r, &draw) == c.wait, "frame %d", c.frame)
+	}
+	st.short, st.dropped = 1, 1
+	testing.expect(t, renderer_pages_settling(r, &draw), "the region can still grow")
+	r.settings.page_pool_bytes = PAGE_SLOT_WORDS * 4
+	testing.expect(t, !renderer_pages_settling(r, &draw), "no space left at the budget")
+	st.short, st.dropped, st.pages_out = 0, 0, 1
+	testing.expect(t, !renderer_pages_settling(r, &draw), "all pages resident")
+}
+
 // Whether the decoded whole of a mesh, its pages out of the pools read from
 // their compressed blocks, is the geometry it was given.
 @(private = "file")

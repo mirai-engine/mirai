@@ -24,11 +24,16 @@ gpu_streamed_pages_load_what_a_near_view_asks_for :: proc(t: ^testing.T) {
 	from_far := r.stats.pages_resident
 	near := Camera{position = {128, 3, 120}, forward = {0, -1, 2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 1000, exposure = UNIT_EXPOSURE}
 	loaded := 0
+	draw: u64
+	opening := -1
 	for _ in 0 ..< 60 {
 		testing.expect(t, renderer_frame(r, {camera = near}), r.error)
 		loaded += int(r.stats.pages_loaded)
+		if opening < 0 && !renderer_pages_settling(r, &draw) {opening = int(r.stats.pages_resident)}
 	}
 	testing.expectf(t, loaded > 0 && r.stats.pages_resident > from_far, "near, pages load: %d loaded, %d resident against %d from far", loaded, r.stats.pages_resident, from_far)
+	testing.expectf(t, opening == int(r.stats.pages_resident),
+	                "the opening view had %d pages, after 60 still draws %d", opening, r.stats.pages_resident)
 	testing.expect_value(t, r.stats.page_requests_dropped, 0)
 	testing.expect_value(t, r.stats.problem, "")
 	testing.expect_value(t, rhi.device_validation_errors(device), 0)

@@ -272,6 +272,19 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 	}
 	testing.expect(t, !pipeline_asked(r, &r.pipelines[.Ui], needed = true), "one the threads were not asked for")
 
+	// An extension asks before renderer_frame installs completed jobs. It
+	// already left the pass out even if the driver just finished making it.
+	threads.jobs = {}
+	threads.busy = 1
+	threads.jobs[0] = {owner = &owners[0], state = .Made, made = 7}
+	testing.expect(t, pipeline_asked(r, &owners[0], needed = true))
+	pipelines_install(r, drawing = true)
+	r.frame += 1
+	testing.expect(t, owners[0] == 7 && renderer_pipelines_pending(r) == 1)
+	r.frame += 1
+	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+	owners[0] = 0
+
 	// Saturated with unrelated work. An optional variant and prefetch leave the
 	// frame complete, but one needed for the image must count even without a job.
 	r.device = new(rhi.Device)

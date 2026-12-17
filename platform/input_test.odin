@@ -558,6 +558,46 @@ platform_that_runs_out_of_memory_while_it_is_created_leaves_nothing_behind :: pr
 }
 
 @(test)
+desktop_shortcuts_and_pointer_leave_interrupt_a_mouse_grab :: proc(t:^testing.T) {
+    for pair in ([2][2]Key{{.Left_Super,.Right_Shift},{.Left_Shift,.Right_Super}}) {
+        p:=test_headless(t)
+        defer destroy(p)
+        window_set_relative_mouse(p,true)
+        input_inject(p,Key_Event{key=pair[0],down=true})
+        frame_begin(p)
+        f:=input_frame(p)
+        testing.expect(t,!f.window.mouse_interrupted)
+        input_inject(p,Key_Event{key=pair[1],down=true})
+        frame_begin(p)
+        testing.expect(t,f.window.mouse_interrupted && f.keys_down==Keys{pair[0],pair[1]})
+        input_inject(p,Key_Event{key=pair[1],down=true,repeat=true})
+        frame_begin(p)
+        testing.expect(t,!f.window.mouse_interrupted)
+        input_inject(p,Window_Event{kind=.Mouse_Left})
+        frame_begin(p)
+        testing.expect(t,f.window.mouse_interrupted)
+        window_set_relative_mouse(p,false)
+        input_inject(p,Window_Event{kind=.Mouse_Left})
+        frame_begin(p)
+        testing.expect(t,!f.window.mouse_interrupted)
+    }
+}
+
+@(test)
+returning_to_relative_mode_ignores_an_absolute_cursor_warp :: proc(t:^testing.T) {
+    p:=test_headless(t)
+    defer destroy(p)
+    input_inject(p,Mouse_Motion_Event{position={102,65}})
+    frame_begin(p)
+    window_set_relative_mouse(p,true)
+    input_inject(p,Mouse_Motion_Event{position={720,450}})
+    input_inject(p,Mouse_Motion_Event{position={720,450},delta={5,1}})
+    frame_begin(p)
+    testing.expect_value(t,input_frame(p).mouse_delta,[2]f32{5,1})
+    testing.expect_value(t,input_tick_take(p).mouse_delta,[2]f32{5,1})
+}
+
+@(test)
 focus_loss_releases_mouse_and_keys_but_preserves_controllers :: proc(t:^testing.T) {
     p:=test_headless(t)
     defer destroy(p)

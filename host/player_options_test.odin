@@ -3,6 +3,8 @@ package host
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:core"
+import "mirai:platform"
 import "mirai:project"
 import render "mirai:render"
 import "mirai:std/base"
@@ -83,4 +85,131 @@ player_reports_frame_numbers_after_the_initial_load :: proc(t:^testing.T) {
     }
     _,ok:=player_options({"--frames","9223372036854775807"})
     testing.expect(t,!ok)
+}
+
+// Providers which depend on the first tick (physics volumes, a game camera)
+// cannot request their passes during the initial draw of the static scene.
+@(test)
+player_opens_on_the_complete_draw_after_the_first_update :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Input_Test_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.loops[.Game][.Fixed]=input_test_tick
+    info.loops[.Game][.Render]=proc(_,_,_,_:rawptr) {}
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    r:=new(render.Renderer)
+    defer free(r)
+    r.pipelines_async=true
+    app:=App{info=&info,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=8,renderer=r}
+    defer delete(app.worlds)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    defer app_world_free(&app,app.world)
+    w:=cast(^Input_Test_World)app.world
+    opening:=Player_Opening{wait={app=&app}}
+    app.opening=&opening
+    frame :: proc(app:^App,pending:int) {
+        platform.frame_begin(app.platform)
+        step:=player_opening_step(app)
+        app_game_frame(app,app.world,step=step,dt=f64(app.tick_dt))
+        app.game_input_blocked=false
+        if app.first_view!={} {first_view_drawn(app,true,pending)}
+    }
+    frame(&app,1)
+    testing.expect(t,!w.frame.view_ready && w.input.awaiting_view && app.stats.ticks==0)
+    w.frame.preparing=true
+    frame(&app,1)
+    testing.expect(t,!w.frame.view_ready && app.stats.ticks==0,"collision is still preparing")
+    platform.input_inject(p,platform.Key_Event{key=.Space,down=true})
+    frame(&app,1)
+    testing.expect(t,w.input.awaiting_view && !w.frame.view_ready && app.stats.ticks==1,
+                   "the first update can issue its own requests alongside those of the static scene")
+    for _ in 0..<4 {frame(&app,1)}
+    testing.expect(t,w.input.awaiting_view && app.stats.ticks==1 && w.presses==0)
+    frame(&app,0)
+    testing.expect(t,w.frame.view_ready && app.stats.ticks==1)
+    frame(&app,0)
+    testing.expect(t,app.opening==nil && !w.input.awaiting_view && app.stats.ticks==2 && w.presses==0)
+    for role in core.Network_Role {
+        w.network.role=role
+        w.frame.awaiting_view=true
+        w.frame_time.dilation=role==.Standalone?-1:0
+        opening.ticked=false
+        app.opening=&opening
+        testing.expect(t,!player_opening_step(&app) && app.opening==nil && w.frame.view_ready,
+                       "a stopped clock or a network session needs no extra tick")
+    }
+}
+
+@(test)
+the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Input_Test_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.loops[.Game][.Fixed]=input_test_tick
+    r:=new(render.Renderer)
+    defer free(r)
+    opening:Player_Opening
+    app:=App{info=&info,allocator=context.allocator,renderer=r,opening=&opening}
+    defer delete(app.worlds)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    defer app_world_free(&app,app.world)
+    w:=cast(^Input_Test_World)app.world
+    w.frame.awaiting_view=true
+    app.first_view=w.id
+    st:=&r.scene.pages
+    st.pages_out,st.slot_count,st.request_capacity=3,1,1
+    r.frame=10
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready && player_opening_step(&app))
+    r.frame=11
+    first_view_drawn(&app,true,0)
+    r.frame,st.feedback_frame=12,10
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"the static camera's feedback came before the tick's")
+    r.frame,st.feedback_frame=13,11
+    first_view_drawn(&app,true,1)
+    r.frame,st.feedback_frame=14,12
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"the first complete draw after a missing pass must report back")
+    r.frame,st.feedback_frame=16,14
+    first_view_drawn(&app,true,0)
+    testing.expect(t,w.frame.view_ready,"the first quiet reply lets the player in")
+    w.frame.view_ready=false
+    opening={}
+    st.requested=1
+    for _ in 0..<CAPTURE_LIGHT_MAX+1 {
+        r.frame+=1
+        first_view_drawn(&app,true,0)
+        if w.frame.view_ready {break}
+    }
+    testing.expect(t,w.frame.view_ready && opening.page_wait==CAPTURE_LIGHT_MAX,"a looping request is bounded")
+}
+
+@(test)
+the_loading_screen_covers_the_scene_even_without_a_font :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,window={size={640,360}},fixed_dt=1.0/60})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    platform.frame_begin(p)
+    app:=App{allocator=context.allocator,platform=p,density=1,first_view={1,1}}
+    opening:=Player_Opening{wait={app=&app,ctx=app_ui_context_create(&app)}}
+    if !testing.expect(t,opening.wait.ctx!=nil) {return}
+    app.opening=&opening
+    defer player_opening_end(&app)
+    size:=platform.input_frame(p).window.size
+    for count in ([]int{0,len(app.extras.layers)}) {
+        app.extras.layer_count=count
+        opening.wait.started=platform.clock_ns() if count==0 else platform.clock_ns()-PIPELINES_WAIT_SHOWN_NS
+        player_opening_draw(&app)
+        if !testing.expect(t,app.extras.layer_count==min(count+1,len(app.extras.layers))) {return}
+        layer:=app.extras.layers[app.extras.layer_count-1]
+        if !testing.expect(t,len(layer.vertices)>=6 && len(layer.shapes)>0 && !app.ui_only) {return}
+        background:=layer.shapes[0]
+        testing.expect(t,background.bounds=={0,0,f32(size.x),f32(size.y)} && background.fill.a==1,
+                       "the opaque layer spans the player's window")
+    }
 }

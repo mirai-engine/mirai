@@ -67,6 +67,7 @@ Player_Processes :: struct {
     opened:bool,
     embedded:bool,   // they draw into the viewport; otherwise each has a window
     focus:int,       // the process with the input, plus one; 0: none
+    focus_click:bool, // the click that gave focus still holds a button down
     launch:Player_Launch, // the game player.start runs in a window of its own (player_launch.odin)
 }
 
@@ -138,7 +139,7 @@ player_processes_poll :: proc(s:^Session) -> (exits:[PLAYER_PROCESSES]int,count:
         if code!=0 {log.warnf("%s ended with code %d",player_name(p,i),code)}
         if p.focus==i+1 {
             platform.window_set_relative_mouse(platform_,false)
-            p.focus=0
+            p.focus,p.focus_click=0,false
         }
         exits[count]=code
         count+=1
@@ -168,7 +169,7 @@ player_processes_close :: proc(s:^Session) {
     }
     if p.opened && p.count>0 && !p.embedded {platform.window_background_gamepads(s.app.platform,false)}
     if p.focus!=0 {platform.window_set_relative_mouse(s.app.platform,false)}
-    p.focus,p.embedded,p.opened=0,false,false
+    p.focus,p.focus_click,p.embedded,p.opened=0,false,false,false
     p.first,p.count=0,0
     s.app.player_tile_count=0
 }
@@ -313,7 +314,7 @@ player_processes_captured :: proc "contextless" (s:^Session) -> bool {return pla
 player_processes_release :: proc(s:^Session) {
     p:=s.processes
     if p.focus!=0 {player_focus(&p.processes[p.focus-1],false)}
-    p.focus=0
+    p.focus,p.focus_click=0,false
     platform.window_set_relative_mouse(s.app.platform,false)
 }
 
@@ -392,7 +393,9 @@ player_processes_input :: proc(s:^Session) {
             process.asked=pixels
         }
     }
+    interrupted:=host.mouse_interrupted(frame.window)
     if p.focus==0 {
+        if interrupted || .F1 in frame.keys_pressed {return}
         free:=g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0
         if !(free && .Left in frame.mouse_pressed && frame.mouse_inside) {return}
         point:=frame.mouse_position
@@ -402,6 +405,7 @@ player_processes_input :: proc(s:^Session) {
         play_release_input(s)
         app.game_input_blocked=true
         p.focus=k
+        p.focus_click=frame.mouse_down!={}
         focused:=&p.processes[k-1]
         player_focus(focused,true)
         platform.window_set_relative_mouse(platform_,focused.relative)
@@ -411,7 +415,7 @@ player_processes_input :: proc(s:^Session) {
     }
     process:=&p.processes[p.focus-1]
     tile:=player_tile(region,tiles,p.first+p.focus-1)
-    if .F1 in frame.keys_pressed || frame.window.focus_lost || frame.events_dropped>0 {
+    if .F1 in frame.keys_pressed || interrupted || frame.events_dropped>0 {
         player_processes_release(s)
         return
     }
@@ -419,6 +423,8 @@ player_processes_input :: proc(s:^Session) {
         s.requests+={.Stop}
         return
     }
+    discard_mouse:=p.focus_click
+    if frame.mouse_down=={} {p.focus_click=false}
     for event in platform.input_events(platform_) {
         switch e in event {
         case platform.Key_Event:
@@ -427,10 +433,13 @@ player_processes_input :: proc(s:^Session) {
         case platform.Text_Event:
             player_send(process,fmt.tprintf("text %d",int(e.codepoint)))
         case platform.Mouse_Button_Event:
+            if discard_mouse {continue}
             player_send(process,fmt.tprintf("button %d %d %d %g %g",int(e.button),e.down?1:0,e.clicks,e.position.x-tile.x,e.position.y-tile.y))
         case platform.Mouse_Motion_Event:
+            if discard_mouse {continue}
             player_send(process,fmt.tprintf("motion %g %g %g %g",e.position.x-tile.x,e.position.y-tile.y,e.delta.x,e.delta.y))
         case platform.Mouse_Wheel_Event:
+            if discard_mouse {continue}
             player_send(process,fmt.tprintf("wheel %g %g",e.delta.x,e.delta.y))
         case platform.Gamepad_Device_Event,platform.Gamepad_Button_Event,platform.Gamepad_Axis_Event,platform.Window_Event,platform.Drop_Event,platform.Pen_Event:
         }

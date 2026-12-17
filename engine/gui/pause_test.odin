@@ -90,6 +90,22 @@ the_menu_action_is_reported_unless_an_interface_used_escape :: proc(t:^testing.T
     testing.expect(t,len(gui_.pending)==1 && menu_pressed(core.ref(&delivered)))
 }
 
+@(test)
+the_player_leaves_a_bound_release_shortcut_to_the_game :: proc(t:^testing.T) {
+    map_:inp.Input_Map
+    input:=inp.Action(7)
+    inp.input_map_action(&map_,input,.Button)
+    for c in ([]struct {binding:inp.Input_Binding,free:bool}{
+        {inp.binding_key(.Escape),true},
+        {inp.binding_key(.F1),false},
+        {inp.binding_chord(inp.binding_key(.W),.F1),false},
+    }) {
+        inp.input_map_unbind(&map_,input)
+        testing.expect(t,inp.input_map_bind(&map_,input,c.binding))
+        testing.expect_value(t,release_key_free(&map_),c.free)
+    }
+}
+
 // The mouse is captured while the seat with it drives a body whose look the
 // mouse turns, its look is not blocked and no Modal is up.
 @(test)

@@ -9,6 +9,27 @@ import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
 
+@(test)
+the_mouse_shortcut_toggles_gameplay_without_changing_menus :: proc(t:^testing.T) {
+    c:App_Cursor
+    frame:=platform.Input_Frame{window={focused=true,visible=true},mouse_inside=true}
+    for step in ([]struct{wanted,toggle:bool,down,pressed:platform.Mouse_Buttons,capture:bool}{
+        {true,false,{},{},true},
+        {true,true,{.Left},{},false},
+        {true,false,{},{},false},
+        {true,true,{},{},true},
+        {true,true,{},{},false},
+        {true,false,{},{.Left},true},
+        {true,true,{},{},false},
+        {false,false,{},{},false},
+        {false,true,{},{},false},
+        {true,false,{},{},true},
+    }) {
+        frame.mouse_down,frame.mouse_pressed=step.down,step.pressed
+        testing.expect_value(t,player_mouse_end(&c,&frame,step.wanted,step.toggle),step.capture)
+    }
+}
+
 @(private="file")
 Cursor_Fixture :: struct {
     app:App,

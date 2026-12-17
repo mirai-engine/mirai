@@ -18,6 +18,7 @@ play_shown :: proc "contextless" (s:^Session) -> bool {return s.mode==.Play || s
 play_release_input :: proc(s:^Session) {
     if s.mode!=.Play || s.play_input_released {return}
     s.play_input_released=true
+    s.play_capture_click=false
     s.app.game_mouse_off=true
     platform.window_set_relative_mouse(s.app.platform,false)
 }
@@ -69,9 +70,18 @@ play_input_update :: proc(s:^Session) {
         if s.mode==.Paused {_=platform.input_tick_take(app.platform)}
         return
     }
-    if .F1 in frame.keys_pressed {play_release_input(s)}
-    if s.play_capture_click && frame.mouse_down=={} {s.play_capture_click=false}
-    if s.play_input_released && !s.play_chat_open && !player_processes_captured(s) && .F1 not_in frame.keys_pressed && .Left in frame.mouse_pressed && frame.mouse_inside && g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0 {
+    interrupted:=host.mouse_interrupted(frame.window)
+    if .F1 in frame.keys_pressed ||
+       interrupted && (s.play_capture_click || platform.window_relative_mouse(app.platform)) {
+        play_release_input(s)
+    }
+    if s.play_capture_click && frame.mouse_down=={} {
+        host.app_mouse_discard(app)
+        s.play_capture_click=false
+    }
+    if s.play_input_released && !s.play_chat_open && !player_processes_captured(s) && !interrupted &&
+       .F1 not_in frame.keys_pressed && .Left in frame.mouse_pressed && frame.mouse_inside &&
+       g.modal==.None && g.ctx!=nil && g.ctx.popup.count==0 && g.ctx.edit.id==0 {
         point:=app.ui_input.pointer/(app.ui_input.scale>0?app.ui_input.scale:f32(1))
         over_panel:=false
         panels:=[?]ui.Rect{g.rects.bar,g.rects.left,g.rects.right,g.rects.bottom}

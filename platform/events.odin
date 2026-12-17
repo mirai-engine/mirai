@@ -53,6 +53,10 @@ window_translate :: proc(p:^Platform,event:^sdl.Event) {
     case .WINDOW_DISPLAY_CHANGED,.DISPLAY_CURRENT_MODE_CHANGED:window_refresh_rate_read(p)
     case .KEY_DOWN,.KEY_UP:
         if event.key.down && !p.input.frame.window.focused {return}
+        if event.key.scancode==.PRINTSCREEN && event.key.down && !event.key.repeat {
+            input_apply(p,Window_Event{kind=.Print_Screen})
+            return
+        }
         if key,ok:=key_from_scancode(event.key.scancode);ok {
             input_apply(p,Key_Event{key=key,down=event.key.down,repeat=event.key.repeat})
         }
@@ -173,6 +177,7 @@ window_live_watch :: proc "c" (user:rawptr,event:^sdl.Event) -> bool {
     for &g in f.gamepads {g.pressed={};g.released={}}
     previous_size,previous_pixels:=f.window.size,f.window.pixel_size
     f.window.focus_gained=false;f.window.focus_lost=false;f.window.close_requested=false
+    f.window.mouse_interrupted=false
     f.window.exposed=event.type==.WINDOW_EXPOSED
     window_refresh(p,&f.window)
     f.window.resized=f.window.size!=previous_size || f.window.pixel_size!=previous_pixels

@@ -58,6 +58,7 @@ Pipeline_Thread :: struct {
 	installed: u64, // times pipelines went in place
 	quit:   bool,
 	unqueued: u64, // like job.needed, for a visible request that found no free job
+	missed: u64, // an extension already skipped a pass before this frame installed its pipeline
 	late_frames: u64,  // submitted frames that still had a requested pipeline pending
 	memory: Pipeline_Memory, // which job may start: the threads wait for room (mutex)
 	threads: [PIPELINE_THREADS_MAX]^thread.Thread,
@@ -322,7 +323,7 @@ pipeline_rays :: proc(r: ^Renderer, owner: ^rhi.Pipeline) -> Pipeline_Rays {
 
 // Between frames: the pipelines the thread made go where they were asked for.
 @(private)
-pipelines_install :: proc(r: ^Renderer) {
+pipelines_install :: proc(r: ^Renderer, drawing := false) {
 	t := r.pipeline_thread
 	if t == nil || sync.atomic_load(&t.busy) == 0 {return}
 	sync.mutex_lock(&t.mutex)
@@ -330,6 +331,8 @@ pipelines_install :: proc(r: ^Renderer) {
 	pipeline_memory_watch(&t.memory)
 	for &job in t.jobs {
 		if job.state != .Made {continue}
+		// A stage requested before renderer_frame already returned a placeholder.
+		if drawing && job.needed > r.frame {t.missed = job.needed}
 		job.owner^ = job.made
 		pipeline_record_placed(r.pipeline_log, job.record, r.frame)
 		job = {}
@@ -446,7 +449,7 @@ renderer_pipelines_pending :: proc(r: ^Renderer) -> (pending: int) {
 	t := r.pipeline_thread if r != nil else nil
 	if t == nil {return}
 	// Count at least one missing pipeline even when no job could record the request.
-	if t.unqueued != 0 && t.unqueued >= r.frame {pending = 1}
+	if max(t.unqueued, t.missed) >= max(r.frame, 1) {pending = 1}
 	if sync.atomic_load(&t.busy) == 0 {return}
 	sync.mutex_lock(&t.mutex)
 	defer sync.mutex_unlock(&t.mutex)

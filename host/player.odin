@@ -492,12 +492,21 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     first_ms:f64
     timed_from:=time.tick_now()
     timed:=0
+    opening:Player_Opening
+    defer player_opening_end(app)
     for frame:=1;;frame+=1 {
+        starting:=frame==1 || app.restart_player
         if app.restart_player {
             app.restart_player,app.script_hold=false,false
             app_world_free(app,app.world)
             app.world=app_world_create(app)
             if app.world==nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+        }
+        if starting && (windowed || surfaced) && info.loops[.Game][.Render]!=nil {
+            player_opening_end(app)
+            opening={wait={app=app,started=app.start_ns if frame==1 else platform.clock_ns(),ctx=app_ui_context_create(app)}}
+            if opening.wait.ctx==nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+            app.opening=&opening
         }
         played:=script.count>0 && !app.script_hold
         pointer:[2]f32

@@ -10,6 +10,42 @@ import "mirai:ui"
 @(test_world)
 Play_Chat_Input_World :: struct {using world:Test_World,time:core.Time,input:core.Input,frame:core.Frame_Input,frame_time:core.Frame_Time}
 
+@(test)
+play_waits_for_a_scene_click_after_a_desktop_capture :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    ctx:ui.Context
+    gui:=Editor_Ui{ctx=&ctx}
+    gui.rects.bar={0,0,800,40}
+    app:=host.App{platform=p}
+    s:=Session{mode=.Play,app=&app,gui=&gui}
+    update :: proc(s:^Session) {
+        app:=s.app
+        platform.frame_begin(app.platform)
+        app.ui_input=host.ui_input_from_platform(platform.input_frame(app.platform))
+        play_input_update(s)
+    }
+    for kind in ([]platform.Window_Event_Kind{.Print_Screen,.Focus_Lost,.Mouse_Left}) {
+        platform.window_set_relative_mouse(p,true)
+        platform.input_inject(p,platform.Window_Event{kind=kind})
+        if kind==.Focus_Lost {platform.input_inject(p,platform.Window_Event{kind=.Focus_Gained})}
+        update(&s)
+        testing.expect(t,s.play_input_released && app.game_input_blocked && !platform.window_relative_mouse(p))
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={20,5}})
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={20,5}})
+        update(&s)
+        testing.expect(t,s.play_input_released,"The bar is not the game view")
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,down=true,position={20,85}})
+        update(&s)
+        testing.expect(t,s.play_capture_click && !s.play_input_released && app.game_input_blocked)
+        testing.expect(t,platform.input_tick_take(p).mouse_pressed=={})
+        platform.input_inject(p,platform.Mouse_Button_Event{button=.Left,position={40,60}})
+        update(&s)
+        testing.expect(t,!s.play_capture_click && !app.game_input_blocked && app.cursor.discard_mouse)
+    }
+}
+
 // While the game plays with the input Tab is its own and the chat stays
 // closed; in the pause Tab opens it, and resuming closes it and gives the
 // capture back. With the input released Tab is the editor's again.

@@ -97,17 +97,21 @@ app_frame_end     mixer, drawing, pacing
   `Frame_Time` and sets `Problems.resimulating`.
 - **Input filtering:** `Frame_Input` fills even on 0-tick frames. `game_input_blocked` and
   `game_input_excluded` apply to both `Input` and `Frame_Input`; `app_input_add` delivers once
-  to next frame and once to next tick.
+  to next frame and once to next tick. In a player window `player_mouse_begin` releases the
+  relative mouse on desktop interruptions. `app_mouse_capture` waits for a fresh click or
+  the release shortcut. `App_Cursor.discard_mouse` keeps that click and movement out of game
+  UI, frames and ticks while leaving the keyboard and controllers available.
 - With asynchronous pipelines, local play waits for a draw with the requested material programs,
   pipelines and arriving meshes and textures in place. Finer texture levels may keep streaming.
-  In a standalone run the fixed clock stops during this wait. UI and frame work continue.
+  In a standalone run the fixed clock stops during this wait, apart from the
+  [player's opening step](#the-player). UI and frame work continue.
   Libraries may only raise `Frame_Input.preparing` while finishing setup for the first tick.
   The host alone clears it before each frame and writes the device state.
   Explicit steps and network clocks keep advancing. Replays take their recorded tick counts.
   `Frame_Input.view_ready` belongs to the world on screen.
   `app_scene_replaced` resets it after a root swap. Section changes and rollback leave it alone.
   `Input.awaiting_view` travels with recorded input. A waiting frame with no tick drops its
-  gameplay edges and deltas so they cannot reach a later tick. UI still sees the frame.
+  gameplay edges and deltas so they cannot reach a later tick. The visible UI sees the frame.
 - **Editor loop:** runs all phases once with `dt = 0`, `Time.playing = false`, `alpha = 1` (Play
   worlds keep game `Time`/`Frame_Time`/`Fixed`).
 - **Frame extras & views:** `^host.Frame_Extras` (`extras_*`: layers, world panels, debug lines,
@@ -140,6 +144,17 @@ app_frame_end     mixer, drawing, pacing
 `host.launch` (`mirai-player`). Applies `engine_root` settings layer under project settings
 ([settings](../../mirai-projects/references/projects.md#project-settings)) and opens window from
 `project.mirai` (bad icon warns on stderr and continues).
+
+In a window or on a shared surface, a player draws its opening view under the loading screen.
+The launch request holds `Frame_Input.preparing` until the world swap. Once the scene, opening
+sections and collision are prepared, an unpaused standalone game takes one fixed step with
+local input still held. This lets cameras, physics volumes and other runtime providers request
+their passes while the static scene's pipelines compile. The screen takes input until a complete
+draw includes those requests. For streamed meshes, the player also waits for page requests
+from that draw and any finer detail it reveals. A full pool that cannot grow or a limit of
+`CAPTURE_LIGHT_MAX` additional draws ends this wait. A paused menu needs no step. Network clocks
+keep their own pace. Later views never reopen the loading screen. Offscreen scripts keep their
+normal fixed steps.
 
 ### Arguments
 

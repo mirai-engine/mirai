@@ -226,6 +226,7 @@ App :: struct {
     played:[GAME_FRAMES_KEPT]Played_World,
     played_count:int,
     first_view:core.World_Id, // world waiting for this frame's draw before local play
+    opening:^Player_Opening, // the player is drawing its launch scene behind the loading screen
 
     device:^rhi.Device,
     gpu_failure:[GPU_FAILURE_TEXT]u8, // what app_gpu_failure says once the device failed

@@ -103,7 +103,8 @@ The engine captures the mouse while the seat with it drives a body whose look th
 no `Modal` screen is up; a game does not call the window for it. For a free cursor, in the order
 to try:
 
-- Over gameplay for a moment: a `Modal` screen, the one way to free it while a body is driven.
+- To interact with game UI while driving a body, show a `Modal` screen.
+- For a [desktop screenshot](cursor.md#screenshots), press F1 before opening the selector.
 - For good, a cursor game: leave the look without a mouse binding in `Input_Settings`, or let the
   seat drive nothing (`inp.release`, `inp.drive` to take the body back): no capture happens.
 - A `Menu` or `Passive` screen leaves the mouse where it is.
