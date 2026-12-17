@@ -34,12 +34,14 @@ PIECE_BYTES :: 16<<10
 @(private) MAX_WINDOW :: 16384
 @(private) CHUNK_BYTES :: 256 // queue bytes per chunk slot: a chunk takes one whatever its size, and most are larger
 @(private) CHUNK_WINDOW :: 64 // chunks a reliable channel starts with in flight, and the fewest it holds
-@(private) CHUNK_HEADER :: 1+3+16+11 // bits before the place of a chunk: present, channel, sequence and length
+@(private) CHUNK_HEADER :: 1+4+16+11 // bits before the place of a chunk: present, channel, sequence and length
 @(private) CHUNK_LEAST :: 64  // bytes: a shorter chunk of a stream that has more waits for a datagram with room
 @(private) PLACE_MAX_BITS :: 32
 @(private) CHANNEL_SYSTEM :: 6
 @(private) CHANNEL_EVENTS :: 7
-@(private) CHANNEL_ORDER :: [MAX_CHANNELS]int{CHANNEL_SYSTEM,CHANNEL_EVENTS,0,1,2,3,4,5}
+@(private) CHANNEL_CREATES :: 8
+@(private) CREATE_BYTES :: 64<<10
+@(private) CHANNEL_ORDER :: [MAX_CHANNELS]int{CHANNEL_SYSTEM,CHANNEL_EVENTS,0,1,2,3,4,5,CHANNEL_CREATES}
 
 // The chunks a reliable channel holds in flight and ahead on receiving: what its queue holds, as a
 // power of two so that sequence numbers map to slots across their wraparound.
@@ -142,16 +144,20 @@ Channel :: struct {
 }
 
 @(private)
-channel_allocate :: proc(h:^Host,c:^Channel,desc:Channel_Desc) {
+channel_allocate :: proc(h:^Host,c:^Channel,desc:Channel_Desc,index:int) {
     c^={active=true,kind=desc.kind,budget=desc.budget,max_message=desc.max_message_bytes}
-    c.queue.data=host_make(h,u8,desc.queue_bytes)
+    if index!=CHANNEL_CREATES || h.desc.mode==.Server {c.queue.data=host_make(h,u8,desc.queue_bytes)}
     if desc.kind==.Reliable {
         chunks:=channel_chunks(desc.queue_bytes)
-        c.chunks=host_make(h,Send_Chunk,chunks)
-        c.resend=host_make(h,u16,chunks)
-        c.recv_chunks=host_make(h,Recv_Chunk,chunks)
-        c.recv_data=host_make(h,u8,desc.queue_bytes)
-        c.assembly=host_make(h,u8,PIECE_BYTES)
+        if len(c.queue.data)>0 {
+            c.chunks=host_make(h,Send_Chunk,chunks)
+            c.resend=host_make(h,u16,chunks)
+        }
+        if index!=CHANNEL_CREATES || h.desc.mode==.Client {
+            c.recv_chunks=host_make(h,Recv_Chunk,chunks)
+            c.recv_data=host_make(h,u8,desc.queue_bytes)
+            c.assembly=host_make(h,u8,index==CHANNEL_CREATES?CREATE_BYTES:PIECE_BYTES)
+        }
         c.place_bits=serial.bit_count_for(u64(max(desc.queue_bytes-1,1)))
         c.window=CHUNK_WINDOW
     }
@@ -262,15 +268,15 @@ channels_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,reserve,yield:int) -
         if !c.active {continue}
         if c.kind==.Reliable {
             if index<USER_CHANNELS {continue}
-            for chunk_write(h,p,c,index,w,reserve) {wrote=true}
+            for chunk_write(h,p,c,index,w,reserve,index==CHANNEL_CREATES?yield:0) {wrote=true}
         } else {
             for c.queue.used>0 {
                 length:=ring_peek_size(&c.queue)
-                if serial.bit_writer_remaining(w)<15+length*8+reserve {break}
+                if serial.bit_writer_remaining(w)<16+length*8+reserve {break}
                 if c.budget>0 && c.spent>0 && c.spent+length>c.budget {break}
                 ring_skip(&c.queue,4)
                 serial.bit_write(w,1,1)
-                serial.bit_write(w,u64(index),3)
+                serial.bit_write(w,u64(index),4)
                 serial.bit_write(w,u64(length),11)
                 // Straight from the queue, in two parts where it wraps: connections write at once.
                 first:=min(length,len(c.queue.data)-c.queue.head)
@@ -334,7 +340,7 @@ chunk_write :: proc(h:^Host,p:^Peer,c:^Channel,index:int,w:^serial.Bit_Writer,le
     c.chunks[int(seq)%len(c.chunks)]=chunk
     record_push(p,{kind=.Chunk,flags=u8(index),aux=seq})
     serial.bit_write(w,1,1)
-    serial.bit_write(w,u64(index),3)
+    serial.bit_write(w,u64(index),4)
     serial.bit_write(w,u64(seq),16)
     serial.bit_write(w,u64(length),11)
     serial.bit_write(w,u64(chunk.at),c.place_bits)
@@ -417,7 +423,8 @@ channels_read :: proc(h:^Host,p:^Peer,r:^serial.Bit_Reader,counter:u64,late:=fal
     chunked:=false
     defer if chunked {p.ack_chunks+=1}
     for serial.bit_read_bool(r) {
-        index:=int(serial.bit_read(r,3))
+        index:=int(serial.bit_read(r,4))
+        if index>=MAX_CHANNELS || index==CHANNEL_CREATES && h.back.repl.server {return false}
         c:=&p.channels[index]
         if !c.active {return false}
         if c.kind!=.Reliable {
@@ -541,7 +548,7 @@ channels_held :: proc(h:^Host) {
     for &peer in h.back.peers {
         if peer.state!=.Connected {continue}
         for &c,index in peer.channels {
-            if !c.active || c.kind!=.Reliable || !c.recv_chunks[int(c.recv_base)%len(c.recv_chunks)].present {continue}
+            if len(c.recv_chunks)==0 || !c.recv_chunks[int(c.recv_base)%len(c.recv_chunks)].present {continue}
             if !channel_take(h,&peer,index) {peer_drop(h,&peer,.Protocol_Error,true)}
             if peer.state!=.Connected {break}
         }
@@ -550,6 +557,12 @@ channels_held :: proc(h:^Host) {
 
 @(private)
 channel_deliver :: proc(h:^Host,p:^Peer,index:int,data:[]u8,more:=false) -> bool {
+    if index==CHANNEL_CREATES {
+        if len(data)==0 || h.back.repl.server {return false}
+        p.repl.bundle.bytes=copy(p.channels[index].assembly,data)
+        p.repl.bundle.id+=1
+        return true
+    }
     if index>=USER_CHANNELS {return repl_message(h,p,index,data)}
     if command_push(h,{kind=.Message,connection=peer_handle(h,p),channel=u8(index),more=more},data)==nil {
         if p.channels[index].kind==.Reliable {peer_drop(h,p,.Capacity,true)}

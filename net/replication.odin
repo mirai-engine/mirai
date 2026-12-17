@@ -95,7 +95,7 @@ Object_Desc :: struct {
     priority:f32,                   // default 1
     position:[3]f32,
     radius:f32,                     // added to a view's radius, for large objects
-    parent:Object,                  // created on a connection only after its parent, and never without it
+    parent:Object,                  // pending descendants commit with their parent, in parent order
     poll:bool,                      // compare the sources at every publish instead of waiting for object_mark_dirty
     poll_interval:int,              // ticks between turns, default 1: a polled object is read only on its turn, which object_poll_due tells
     auto_authority:bool,            // Lent: the first client to ask gets it without consulting the game
@@ -574,7 +574,7 @@ front_push_state :: proc(h:^Host,o:^Front_Object,object:Object,fragment:int,sour
     first:=type.leaves[info.first_leaf]
     last:=type.leaves[info.first_leaf+info.leaf_count-1]
     span:=words[first.word:int(last.word)+int(last.words)]
-    return op_push(h,{kind=.Object_State,a=u8(fragment),b=first.word,handle=u64(object)},mem.slice_data_cast([]u8,span))
+    return op_push(h,{kind=.Object_State,c=u32(o.type),a=u8(fragment),b=first.word,handle=u64(object)},mem.slice_data_cast([]u8,span))
 }
 
 // A dormant object is not polled and its dirty marks wait: waking it sends what changed meanwhile.
@@ -733,7 +733,7 @@ event_send :: proc(h:^Host,event:Event_Id,object:Object,payload:rawptr,connectio
     words:=h.front.words[:type.desc.words]
     mem.zero_slice(words)
     fragment_quantize(protocol,&type.desc,0,payload,words,h,front_to_reference)
-    buffer:[RELIABLE_EVENT_MAX_BYTES+16]u8
+    buffer:[RELIABLE_EVENT_MAX_BYTES+24]u8
     w:serial.Bit_Writer
     serial.bit_writer_init(&w,buffer[:])
     serial.bit_write(&w,u64(System_Message.Event),3)
@@ -741,6 +741,8 @@ event_send :: proc(h:^Host,event:Event_Id,object:Object,payload:rawptr,connectio
     serial.bit_write(&w,u64(object),64)
     if h.desc.mode==.Server {serial.bit_write(&w,u64(h.front.published+1),32)}
     state_write(&w,&type.desc,type.desc.all,words,nil)
+    // The network half fills in the target link's revision at fanout.
+    if h.desc.mode==.Server && object!=0 {serial.bit_write_align(&w);serial.bit_write(&w,0,32)}
     if w.overflow {return .Too_Large}
     data:=serial.bit_writer_flush(&w)
     reliable:=.Reliable in type.flags

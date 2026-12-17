@@ -296,3 +296,47 @@ a_held_connection_hears_only_the_events_registered_held :: proc(t:^testing.T) {
     for _ in 0..<8 {scene_tick(s,&tick,visit,&heard)}
     testing.expect_value(t,heard.hits,[2]int{2,1})
 }
+
+@(test)
+middle_scope_gates_apply_before_grandchildren_can_queue_creates :: proc(t:^testing.T) {
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=8,filter_interval=5,max_updates=1});defer scene_destroy(s)
+    root,_:=object_create(s.server,{type=s.tp.prop})
+    mid,_:=object_create(s.server,{type=s.tp.prop,parent=root,visibility=1,groups={2,0,0,0}})
+    leaf,_:=object_create(s.server,{type=s.tp.prop,parent=mid,priority=100})
+    tick:=u32(0)
+    pr:=&s.server.back.peers[0].repl
+    o:=int(base.handle_index(base.Handle(leaf)))
+    for mask in ([4]u32{0,1,1,0}) {
+        connection_set_visibility(s.server,s.on_server[0],mask)
+        allowed:=tick>=12
+        connection_set_group(s.server,s.on_server[0],2,allowed)
+        for _ in 0..<6 {scene_tick(s,&tick)}
+        visible:=allowed && mask!=0
+        testing.expect_value(t,object_valid(s.clients[0],leaf),visible)
+        testing.expect_value(t,object_valid(s.clients[0],mid),visible)
+        testing.expect(t,object_valid(s.clients[0],root))
+        testing.expect_value(t,bitset_test(pr.scope,o),visible)
+        testing.expect(t,!bitset_test(pr.work,o))
+    }
+}
+
+@(test)
+new_objects_enter_scope_between_grid_queries_without_aging_unrelated_objects :: proc(t:^testing.T) {
+    s:=new(Scene);defer free(s)
+    scene_init(s,1,{max_objects=32,cell_size=4,filter_interval=100,hysteresis=2});defer scene_destroy(s)
+    connection_set_view(s.server,s.on_server[0],{},1)
+    low,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial})
+    high,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial,position={0,32,0}})
+    tick:=u32(99)
+    scene_tick(s,&tick)
+    r:=&s.server.back.repl
+    pr:=&s.server.back.peers[0].repl
+    testing.expect(t,r.grid.count==2 && r.grid_cell[0]!=r.grid_cell[1])
+    testing.expect(t,bitset_test(pr.scope,0) && !bitset_test(pr.scope,1))
+    connection_set_view(s.server,s.on_server[0],{0,32,0},1)
+    fresh,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial,position={0,32,0}})
+    for _ in 0..<4 {scene_tick(s,&tick)}
+    testing.expect(t,object_valid(s.clients[0],fresh) && object_valid(s.clients[0],low))
+    testing.expect(t,!object_valid(s.clients[0],high) && pr.away[0]==0)
+}

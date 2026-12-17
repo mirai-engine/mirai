@@ -200,6 +200,10 @@ connections_are_denied_for_version_protocol_and_capacity :: proc(t:^testing.T) {
         testing.expect(t,false,"no answer");return
     }
     expect_denied(t,&w,old,.Denied_Version)
+    old.desc.version=server.desc.version
+    old.protocol_hash=host_protocol_hash(old,15)
+    testing.expect(t,old.protocol_hash!=server.protocol_hash && TRANSPORT_VERSION==16)
+    expect_denied(t,&w,old,.Denied_Protocol)
     expect_denied(t,&w,other,.Denied_Protocol)
     _,connected:=test_connect(&w,server,first)
     testing.expect(t,connected!=0)

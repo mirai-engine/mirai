@@ -26,7 +26,9 @@ import "mirai:std/base"
 // The grid holds only the cells that have spatial objects, each the head of
 // a list of its objects, so a lookup of an empty cell is short.
 @(private)
-cell_key :: #force_inline proc "contextless" (x,z:i32) -> u64 {return u64(u32(x))<<32|u64(u32(z))}
+cell_key :: #force_inline proc "contextless" (x,y,z:i32) -> u64 {
+    return (u64(u32(x))&0x1fffff)<<43 | (u64(u32(y))&0x1fffff)<<22 | (u64(u32(z))&0x3fffff)
+}
 
 @(private)
 grid_coordinate :: #force_inline proc "contextless" (position:f64,cell:f32) -> i32 {
@@ -34,7 +36,7 @@ grid_coordinate :: #force_inline proc "contextless" (position:f64,cell:f32) -> i
 }
 @(private)
 grid_position_key :: #force_inline proc "contextless" (position:[3]f32,cell:f32) -> u64 {
-    return cell_key(grid_coordinate(f64(position.x),cell),grid_coordinate(f64(position.z),cell))
+    return cell_key(grid_coordinate(f64(position.x),cell),grid_coordinate(f64(position.y),cell),grid_coordinate(f64(position.z),cell))
 }
 
 @(private)
@@ -89,13 +91,49 @@ grid_update :: proc(h:^Host) {
         }
         r.radius_stale=false
     }
-    if !r.special_stale {return}
-    r.special_stale=false
-    r.special_count=0
-    for o in 0..<r.high {
-        if r.live[o]==1 && (r.filter[o]==.Owner || r.filter[o]==.None || r.parent[o]!=0 || r.groups[o]!={} || r.visibility[o]!=0) {
-            r.special[r.special_count]=u32(o)
+}
+
+@(private) ORPHAN :: max(u32)
+
+@(private)
+parent_set :: proc(r:^Repl,o:int,parent:u32) {
+    if old:=r.parent[o];old!=0 && old!=ORPHAN {
+        link:=&r.child[old-1]
+        for link^!=u32(o+1) {link=&r.next_child[link^-1]}
+        link^=r.next_child[o]
+    }
+    r.parent[o],r.next_child[o]=parent,0
+    if parent!=0 && parent!=ORPHAN {
+        r.next_child[o],r.child[parent-1]=r.child[parent-1],u32(o+1)
+    }
+}
+
+@(private)
+scope_mark :: proc(r:^Repl,o:int) {
+    if r.scope_dirty[o] {return}
+    r.scope_dirty[o]=true
+    r.changed[r.changed_count]=u32(o)
+    r.changed_count+=1
+}
+
+// Expand changed subtrees once for all peers. Marking before traversal bounds cycles.
+@(private)
+scope_changes :: proc(r:^Repl) {
+    for i:=0;i<r.changed_count;i+=1 {
+        o:=r.changed[i]
+        for child:=r.child[o];child!=0;child=r.next_child[child-1] {scope_mark(r,int(child-1))}
+        special:=r.live[o]==1 && (r.filter[o]==.Owner || r.parent[o]!=0 || r.groups[o]!={} || r.visibility[o]!=0)
+        slot:=r.special_slot[o]
+        if special && slot==0 {
+            r.special[r.special_count]=o
             r.special_count+=1
+            r.special_slot[o]=u32(r.special_count)
+        } else if !special && slot!=0 {
+            r.special_count-=1
+            moved:=r.special[r.special_count]
+            r.special[slot-1]=moved
+            r.special_slot[moved]=slot
+            r.special_slot[o]=0
         }
     }
 }
@@ -130,6 +168,63 @@ scope_lacks :: #force_inline proc "contextless" (r:^Repl,pr:^Peer_Repl,o:int) ->
     return r.visibility[o]!=0 && r.visibility[o]&pr.visibility==0 || groups_lacks(pr,r.groups[o])
 }
 
+// A child inherits its root's filter through every intervening visibility and group gate.
+@(private)
+scope_follows :: proc(r:^Repl,pr:^Peer_Repl,o:int,wanted:[]u64) -> bool {
+    at:=o
+    for depth in 0..=8 {
+        if r.live[at]!=1 || scope_lacks(r,pr,at) || r.parent[at]==ORPHAN {return false}
+        if r.parent[at]==0 {return bitset_test(wanted,at)}
+        at=int(r.parent[at]-1)
+    }
+    return false
+}
+
+@(private)
+scope_lingers :: proc(r:^Repl,pr:^Peer_Repl,d:^Replication_Desc,o:int) -> bool {
+    if r.live[o]!=1 || r.filter[o]!=.Spatial || !pr.has_view {return false}
+    reach:=(f64(pr.view_radius)+f64(r.radius[o]))*(1+f64(d.leave_margin))
+    if scope_distance_squared(r.position[o],pr.position)<=reach*reach {pr.away[o]=0;return true}
+    if int(pr.away[o])+1>=d.hysteresis {return false}
+    pr.away[o]+=1
+    return true
+}
+
+@(private)
+scope_incremental :: proc(h:^Host,p:^Peer,changed:[]u32) {
+    r:=&h.back.repl
+    pr:=&p.repl
+    // Settle root filters before following them, independent of object slot order.
+    for children in ([2]bool{false,true}) {
+        for index in changed {
+            o:=int(index)
+            if (r.parent[o]!=0)!=children {continue}
+            was:=bitset_test(pr.scope,o)
+            inside:=false
+            if !pr.held && r.live[o]==1 && !scope_lacks(r,pr,o) {
+                if children {
+                    inside=scope_follows(r,pr,o,pr.scope)
+                } else {
+                    switch r.filter[o] {
+                    case .Always: inside=true
+                    case .None:
+                    case .Owner: inside=peer_owns(h,p,o)
+                    case .Spatial:
+                        inside=pr.has_view && (pr.everywhere || view_reaches(r,pr,o))
+                        if inside {pr.away[o]=0}
+                        else if was {inside=scope_lingers(r,pr,&h.desc.replication,o)}
+                    }
+                }
+            }
+            if was==inside {continue}
+            if inside {bitset_set(pr.scope,o);pr.in_scope+=1}
+            else {bitset_clear(pr.scope,o);pr.in_scope-=1}
+            link_sync(h,p,o)
+        }
+    }
+    p.stats.objects_in_scope=pr.in_scope
+}
+
 @(private)
 scope_update :: proc(h:^Host,p:^Peer) {
     r:=&h.back.repl
@@ -145,21 +240,24 @@ scope_update :: proc(h:^Host,p:^Peer) {
         cell:=d.cell_size
         reach:=f64(pr.view_radius)+f64(r.max_radius)
         x0,x1:=grid_coordinate(f64(pr.position.x)-reach,cell),grid_coordinate(f64(pr.position.x)+reach,cell)
+        y0,y1:=grid_coordinate(f64(pr.position.y)-reach,cell),grid_coordinate(f64(pr.position.y)+reach,cell)
         z0,z1:=grid_coordinate(f64(pr.position.z)-reach,cell),grid_coordinate(f64(pr.position.z)+reach,cell)
-        width,height:=i64(x1)-i64(x0)+1,i64(z1)-i64(z0)+1
+        width,height,depth:=i64(x1)-i64(x0)+1,i64(y1)-i64(y0)+1,i64(z1)-i64(z0)+1
         // Past twice as many cells as objects, going over the objects is cheaper.
         cells:=i64(r.grid.capacity)*2
-        if width>cells || height>cells || width*height>cells {
+        if width>cells/height/depth {
             for o in 0..<r.high {
                 if r.live[o]==1 && r.filter[o]==.Spatial && view_reaches(r,pr,o) {bitset_set(wanted,o)}
             }
         } else {
             for z in i64(z0)..=i64(z1) {
-                for x in i64(x0)..=i64(x1) {
-                    head,found:=base.hash_map_get(&r.grid,cell_key(i32(x),i32(z)))
-                    if !found {continue}
-                    for o:=head;o>=0;o=r.grid_next[o] {
-                        if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
+                for y in i64(y0)..=i64(y1) {
+                    for x in i64(x0)..=i64(x1) {
+                        head,found:=base.hash_map_get(&r.grid,cell_key(i32(x),i32(y),i32(z)))
+                        if !found {continue}
+                        for o:=head;o>=0;o=r.grid_next[o] {
+                            if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
+                        }
                     }
                 }
             }
@@ -182,16 +280,7 @@ scope_update :: proc(h:^Host,p:^Peer) {
         for rest:=word;rest!=0;rest&=rest-1 {pr.away[i*64+bitset_first(rest)]=0}
         for rest:=pr.scope[i]&~word;rest!=0;rest&=rest-1 {
             o:=i*64+bitset_first(rest)
-            if r.live[o]!=1 || r.filter[o]!=.Spatial || !pr.has_view {continue}
-            // What is seen stays seen a little beyond the edge, so that walking along it does not make and unmake replicas.
-            reach:=(f64(pr.view_radius)+f64(r.radius[o]))*(1+f64(d.leave_margin))
-            if scope_distance_squared(r.position[o],pr.position)<=reach*reach {
-                pr.away[o]=0
-                word|=1<<uint(o&63)
-            } else if int(pr.away[o])+1<d.hysteresis {
-                pr.away[o]+=1
-                word|=1<<uint(o&63)
-            }
+            if scope_lingers(r,pr,d,o) {word|=1<<uint(o&63)}
         }
     }
     // An object of groups or of visibility bits the connection lacks is not seen, however near, nor what follows it.
@@ -202,13 +291,7 @@ scope_update :: proc(h:^Host,p:^Peer) {
     for index in special {
         o:=int(index)
         if r.parent[o]==0 || r.live[o]!=1 {continue}
-        root:=o
-        for depth:=0;r.parent[root]!=0 && depth<8;depth+=1 {
-            root=int(r.parent[root])-1
-            if r.live[root]!=1 {break}
-        }
-        lacks:=scope_lacks(r,pr,o)
-        if r.live[root]==1 && r.parent[root]==0 && bitset_test(wanted,root) && !lacks {bitset_set(wanted,o)} else {bitset_clear(wanted,o)}
+        if scope_follows(r,pr,o,wanted) {bitset_set(wanted,o)} else {bitset_clear(wanted,o)}
     }
     if pr.held {mem.zero_slice(wanted)}
     count:=0
@@ -234,19 +317,26 @@ repl_tick :: proc(h:^Host) {
             if r.holder[o]!=0 && r.live[o]==1 && i32(b.tick-r.lease[o])>0 {authority_set(h,o,0,0)}
         }
     }
+    scope_changes(r)
+    changed:=r.changed[:r.changed_count]
     built:=false
     for &p in b.peers {
         if p.state!=.Connected {continue}
         pr:=&p.repl
-        if !r.scope_stale && !pr.filter_due && (b.tick+p.index)%u32(d.filter_interval)!=0 {continue}
+        if !pr.filter_due && (b.tick+p.index)%u32(d.filter_interval)!=0 {
+            if len(changed)>0 {scope_incremental(h,&p,changed)}
+            continue
+        }
         if !built {grid_update(h);built=true}
         scope_update(h,&p)
         pr.filter_due=false
     }
-    r.scope_stale=false
+    for o in r.changed[:r.changed_count] {r.scope_dirty[o]=false}
+    r.changed_count=0
     events_replay(h)
     for index in r.dying[:r.dying_count] {object_end(h,int(index))}
     r.dying_count=0
+    for &p in b.peers {if p.state==.Connected {bundle_prepare(h,&p)}}
 }
 
 // A key of repl_budget is the accumulator of an object, an f64 whose bits sort
@@ -272,6 +362,7 @@ repl_budget :: proc(h:^Host,p:^Peer,s:^Send_Scratch) -> int {
         for rest:=word;rest!=0;rest&=rest-1 {
             o:=i*64+bitset_first(rest)
             if pr.link[o]==.None || pr.link[o]==.Creating || pr.link[o]==.Destroying {bitset_clear(pr.work,o);continue}
+            if pr.link[o]==.Pending_Create && !create_inline(r,pr,o) {continue}
             gain:=f64(r.priority[o])
             if r.owner[o]==handle {gain*=2}
             if r.filter[o]==.Spatial && pr.has_view && !pr.everywhere {
