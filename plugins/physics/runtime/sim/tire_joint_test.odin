@@ -228,3 +228,66 @@ tire_joint_coupled_friction_ellipse_slope_parking_and_ground_swap :: proc(t:^tes
         testing.expectf(t,di<1.0,"ground swap dropped suspension impulse by %v N s",di)
     }
 }
+
+@(test)
+tire_relaxation_preserves_the_spring_impulse_and_rebound_velocity :: proc(t:^testing.T) {
+    w:World
+    if !testing.expect(t,test_world(&w)) {return}
+    defer world_destroy(&w)
+    st:=&w.step
+    st.h=1.0/120
+    st.inv_h=1/st.h
+    st.tire_count=1
+    soft:=soft_make(3,0.5,st.h)
+    // Isolate a unit mass with no slip, first on its spring and then on its soft stop.
+    for stop in ([2]bool{false,true}) {
+        ts:=&st.tire_solvers[0]
+        ts^={
+            a=-1,b=0,mb=1,normal={0,1,0},normal_mass=1,cosine=1,
+            delta_center={0,stop? -0.1:0.2,0},rest_length=0.3,max_length=0.4,
+            hertz=stop?0:3,max_suspension_force=1000,stop_hertz=3,
+            spring_softness=soft,bump_softness=soft,stop_softness=soft,
+        }
+        b:=&st.bodies[0]
+        b^=SOLVER_BODY_REST
+        tire_joints_solve(&w,true)
+        rebound:=b.v
+        impulse:=ts.suspension_impulse+ts.stop_impulse
+        testing.expect(t,rebound.y>0 && impulse==rebound.y)
+        b.dp=st.h*rebound
+        tire_joints_solve(&w,false)
+        testing.expect_value(t,b.v,rebound)
+        testing.expect_value(t,ts.suspension_impulse+ts.stop_impulse,impulse)
+
+        // A fresh compression after integration cannot add energy during relaxation.
+        b.v={}
+        ts.suspension_impulse,ts.stop_impulse=0,0
+        tire_joints_solve(&w,false)
+        testing.expect_value(t,length2(b.v),0)
+    }
+}
+
+@(test)
+tire_suspension_replays_from_a_mid_bounce_snapshot :: proc(t:^testing.T) {
+    w,kept:World
+    if !testing.expect(t,test_world(&w)) {return}
+    defer world_destroy(&w)
+    _,chassis,tires:=tire_test_chassis(&w,{0,0.70,0})
+    body_set_velocity(&w,chassis,{0,-2,0},{})
+    test_steps(&w,3)
+    if !testing.expect(t,world_kept_init(&kept,&w,context.allocator)) {return}
+    defer world_destroy(&kept)
+    _,ok:=world_state_copy(&kept,&w)
+    testing.expect(t,ok)
+    start:=world_hash(&w)
+    for h in tires {testing.expect(t,tire_joint_set_tuning(&w,h,TIRE_JOINT_DESC_DEFAULT))}
+    written,copied:=world_state_copy(&kept,&w)
+    testing.expect(t,copied && written==0)
+    test_steps(&w,30)
+    finish:=world_hash(&w)
+    _,ok=world_state_copy(&w,&kept)
+    testing.expect(t,ok)
+    testing.expect_value(t,world_hash(&w),start)
+    test_steps(&w,30)
+    testing.expect_value(t,world_hash(&w),finish)
+}

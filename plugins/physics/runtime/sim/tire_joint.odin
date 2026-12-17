@@ -73,6 +73,7 @@ Tire_Joint :: struct {
 
 // Read-only telemetry of a tire joint from the last solved step.
 Tire_Joint_State :: struct {
+    body_b:Body_Handle, // chassis
     suspension_length:f32, // m
     normal_force,lateral_force,rolling_force:f32, // N
     suspension_impulse,stop_impulse,lateral_impulse,rolling_impulse:f32, // N s
@@ -270,15 +271,20 @@ tire_joint_set_controls :: proc(w:^World,h:Tire_Joint_Handle,drive_force,brake_f
 
 tire_joint_set_tuning :: proc(w:^World,h:Tire_Joint_Handle,desc:Tire_Joint_Desc) -> bool {
     if !tire_desc_valid(desc) {return false}
-    tire,_:=tire_joint_get(w,h)
+    tire,index:=tire_joint_read(w,h)
     if tire==nil {return false}
-    tire.radius,tire.half_width=desc.radius,desc.half_width
-    tire.max_length,tire.rest_length=desc.max_length,desc.rest_length
-    tire.hertz,tire.damping_ratio,tire.bump_damping_ratio=desc.hertz,desc.damping_ratio,desc.bump_damping_ratio
-    tire.max_suspension_force=desc.max_suspension_force
-    tire.stop_hertz,tire.stop_damping_ratio=desc.stop_hertz,desc.stop_damping_ratio
-    tire.lateral_friction,tire.rolling_friction,tire.rolling_resistance=desc.lateral_friction,desc.rolling_friction,desc.rolling_resistance
-    tire.force_height=desc.force_height
+    next:=tire^
+    next.radius,next.half_width=desc.radius,desc.half_width
+    next.max_length,next.rest_length=desc.max_length,desc.rest_length
+    next.hertz,next.damping_ratio,next.bump_damping_ratio=desc.hertz,desc.damping_ratio,desc.bump_damping_ratio
+    next.max_suspension_force=desc.max_suspension_force
+    next.stop_hertz,next.stop_damping_ratio=desc.stop_hertz,desc.stop_damping_ratio
+    next.lateral_friction,next.rolling_friction,next.rolling_resistance=desc.lateral_friction,desc.rolling_friction,desc.rolling_resistance
+    next.force_height=desc.force_height
+    if next==tire^ {return true}
+    stamp(w,.Tire_Joints,index)
+    tire^=next
+    body_wake(w,tire.body_b)
     return true
 }
 
@@ -287,6 +293,7 @@ tire_joint_state :: proc(w:^World,h:Tire_Joint_Handle) -> (state:Tire_Joint_Stat
     if tire==nil {return}
     inv_h:=w.step.inv_h
     return {
+        body_b=body_handle(w,tire.body_b),
         suspension_length=tire.suspension_length,
         normal_force=inv_h*(tire.suspension_impulse+tire.stop_impulse),
         lateral_force=inv_h*tire.lateral_impulse,
@@ -327,7 +334,6 @@ tire_joints_prepare :: proc(w:^World) #no_bounds_check {
         a,b:=body_a.solver_index,body_b.solver_index
         if a<0 && b<0 {continue}
         island_constraint(w,tire.body_a,tire.body_b)
-        stamp(w,.Tire_Joints,i)
         ts:=&st.tire_solvers[st.tire_count]
         st.tire_count+=1
         ma,mb:f32
@@ -412,8 +418,8 @@ tire_joints_solve :: proc(w:^World,use_bias:bool) #no_bounds_check {
         clearance:=dot(separation,ts.normal)-ts.contact_radius
         length:=clearance/ts.cosine
         ts.suspension_length=clamp(length,0,ts.max_length)
-        // Suspension spring with asymmetric bump/rebound damping and anti-roll bias.
-        {
+        // Spring impulses are physical rebound. A velocity lock here would cancel the bounce.
+        if use_bias {
             old:=ts.suspension_impulse
             new_imp:f32
             if ts.hertz>0 && length<=ts.max_length {
@@ -430,7 +436,7 @@ tire_joints_solve :: proc(w:^World,use_bias:bool) #no_bounds_check {
             if ts.mb>0 {vb+=ts.mb*p;wb+=ts.ib*cross(ts.anchor_b,p)}
         }
         // Soft bottom-out bump stop (or hard contact stop when stop_hertz == 0).
-        {
+        if use_bias || ts.stop_hertz==0 {
             bias,mass_scale,impulse_scale:f32=0,1,0
             active:=true
             if ts.stop_hertz>0 {
@@ -497,6 +503,10 @@ tire_joints_store :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     for &ts in st.tire_solvers[:st.tire_count] {
         tire:=&w.tire_joints[ts.slot]
+        if tire.suspension_impulse==ts.suspension_impulse && tire.stop_impulse==ts.stop_impulse &&
+           tire.lateral_impulse==ts.lateral_impulse && tire.rolling_impulse==ts.rolling_impulse &&
+           tire.suspension_length==ts.suspension_length && tire.saturated==b32(ts.saturated) {continue}
+        stamp(w,.Tire_Joints,ts.slot)
         tire.suspension_impulse=ts.suspension_impulse
         tire.stop_impulse=ts.stop_impulse
         tire.lateral_impulse=ts.lateral_impulse

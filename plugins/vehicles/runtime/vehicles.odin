@@ -206,9 +206,14 @@ vehicle_step :: proc(e:core.Entity,vehicle:Vehicle,controls:^core.Table(Vehicle_
         }
     }
     if turn=={} || !(linalg.length(turn)<1e6) {return}
-    // The torque that gives it that acceleration: its inertia turned into the world.
-    local:=mm.quat_rotate(conj(body.pose.rotation),turn)
-    phys.apply_torque(requests,e,mm.quat_rotate(body.pose.rotation,body.inertia*local))
+    phys.apply_torque(requests,e,vehicle_torque(body,turn))
+}
+
+// Angular acceleration and torque are in world space. Inertia is local to the body.
+@(private)
+vehicle_torque :: proc "contextless" (body:phys.Body_Info,acceleration:[3]f32) -> [3]f32 {
+    local:=mm.quat_rotate(conj(body.pose.rotation),acceleration)
+    return mm.quat_rotate(body.pose.rotation,body.inertia*local)
 }
 
 // Where a Look vehicle that pitches faces: the yaw of its look and its pitch

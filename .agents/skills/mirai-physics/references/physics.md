@@ -224,10 +224,22 @@ jdesc := phys.Joint_Desc{
 joint := phys.joint_create(&w, jdesc)
 ```
 
+### Tires and wheeled vehicles
+
+A `Tire_Joint` connects ground (A) to a chassis (B). It solves suspension and soft bottom-out
+once per substep. Hard stops and coupled lateral and rolling friction also run in relaxation.
+The physics facade in `tire_joints.odin` exposes contact, tuning, controls and solved forces.
+
+In the vehicles plugin, put `Wheeled_Vehicle` on a dynamic chassis and `Wheel` on each child
+at its suspension mount (+Y up, +X axle, -Z forward). The owner casts for ground before the
+physics step. Ground changes retain impulses. A new chassis body needs a new joint, and losing
+ownership releases the joints.
+
 ## GJK
 
 `gjk.odin`: distance, linear cast, EPA penetration and TOI on `Proxy{points, radius, disc}`
 (continuous disc support in local XZ). Built via `shape_proxy`/`query_proxy`.
+`gjk_distance` can reuse a `Simplex_Cache` for pairs without discs.
 
 ## Snapshot and determinism
 
@@ -309,10 +321,9 @@ by their user data for a capture between ticks. Contacts and bounds stay in simu
 
 ## Known limits
 
-- Soft contacts yield under uneven tall loads; no GJK simplex cache or box-box axis cache (disc
-  proxy starts cold, normal-only TOI).
+- Soft contacts yield under uneven tall loads.
 - Cylinder edge contacts round by `CONVEX_MARGIN` and cost more in dense triangle/pile scenes.
-- No vehicles, wheel joints, deformables, cloth or simulated fluids (analytic [fluids](#fluids)
-  only). Meshes/heightfields do not collide with each other and add no mass.
+- No deformables, cloth or simulated fluids (analytic [fluids](#fluids) only).
+  Meshes/heightfields do not collide with each other and add no mass.
 - Debug draw omits [twin](#twins-and-cuts) copies (contact points stay in body frame); twin-twin
   contacts solve in shape A's body frame.
