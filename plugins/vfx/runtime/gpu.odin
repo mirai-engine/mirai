@@ -293,7 +293,8 @@ Emitter_Structure :: struct {
     mesh_count:u32,
     meshes:[effect.PARTICLE_MESHES]Mesh_Choice,
     lights:bool, // its particles give lights (emitter_lights): the frame asks for them, Light layers first
-    distorts:bool,
+    blend:effect.Particle_Blend,
+    lit:bool,
 }
 
 @(private)
@@ -301,7 +302,8 @@ emitter_structure :: proc "contextless" (d:^Emitter_Desc) -> Emitter_Structure {
     return {
         program=d.program.id,births=d.program.births,prepare=d.program.prepare,render=d.info.render,
         blended=d.blended,mixed=d.mixed,view=d.view,event_target=d.event_target,material=d.material,
-        mesh_count=d.mesh_count,meshes=d.meshes,lights=emitter_lights(d),distorts=emitter_distorts(d),
+        mesh_count=d.mesh_count,meshes=d.meshes,lights=emitter_lights(d),blend=d.info.blend,
+        lit=d.info.lit && d.info.render!=.Light && !emitter_distorts(d),
     }
 }
 
@@ -383,6 +385,7 @@ Pool :: struct {
     sprites,meshes:bool,     // some draws them
     views:bool,              // some draws into an effect view
     lights:bool,             // the particles of some give lights
+    lit:bool,                // some stateful particles gather light
     light_layers:bool,       // and some of those are of a Light layer, whose lights come first
     light_capacity:u32,      // of the frame: the most lights its particles give (Particle_Settings.max_lights)
     // Of the frame, from pool_prepare.
@@ -394,7 +397,6 @@ Pool :: struct {
     grids_at:u32,            // bytes of the rows of the frame to those of the grids
     volumes_at:u32,          // and to those of the volumes
     volume_count:u32,
-    volume_cells:u32,        // the most cells of a volume
     stage_count:u32,         // stages of the emitter that has the most
     plan:[erender.PROGRAM_STAGES]Stage_Plan,
 }
@@ -783,7 +785,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         }
         append(&pool.frame_bytes,..([^]u8)(&row)[:size_of(row)])
     }
-    pool.volumes_at,pool.volume_count,pool.volume_cells=u32(len(pool.frame_bytes)),0,0
+    pool.volumes_at,pool.volume_count=u32(len(pool.frame_bytes)),0
     for &entry,at in sync.grids.entries {
         if !entry.has_volume {continue}
         v:=entry.volume
@@ -793,7 +795,6 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         }
         append(&pool.frame_bytes,..([^]u8)(&row)[:size_of(row)])
         pool.volume_count+=1
-        pool.volume_cells=max(pool.volume_cells,grid_cells(entry.cells))
     }
     // Static bind poses and parent indices for rigged meshes (empty when identity + roots).
     for &src in sync.bone_sources {
@@ -815,7 +816,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
         if s.stateless {flags|=FLAG_STATELESS}
         else if s.fresh {flags|=FLAG_RESET;pool.needs_reset=true}
         if d.info.local_space {flags|=FLAG_LOCAL}
-        if d.info.lit && d.info.render!=.Light && !emitter_distorts(d) {flags|=FLAG_LIT}
+        if s.structure.lit {flags|=FLAG_LIT}
         if d.info.sort || d.info.render==.Ribbon {flags|=FLAG_SORT}
         // While an effect view plays alone, the emitters of the world keep their particles as they are.
         if d.paused || pool.still && d.view==0 {flags|=FLAG_PAUSED}
@@ -1068,7 +1069,7 @@ emitter_lights :: proc "contextless" (d:^Emitter_Desc) -> bool {
 // asked again when the shaders are, or when the renderer takes another
 // variant of a stage (the one particle_simulate gives changes).
 Particle_Pipelines :: struct {
-    shift,data_copy,begin,emit,simulate,finish,sort,mesh_draws,surface,bones,stage,volume_light,world_texture,additive,alpha,multiply,volume:erender.Pipeline,
+    shift,data_copy,begin,emit,simulate,light,finish,sort,mesh_draws,surface,bones,stage,volume_light,world_texture,volume:erender.Pipeline,
     groups:[dynamic]Program_Group, // first: emitters without a program
     by_program:map[u32]int,
     reloads:u64,
@@ -1089,7 +1090,7 @@ Program_Group :: struct {
 @(private)
 pool_kinds :: proc(pool:^Pool) {
     pool.sprites,pool.meshes,pool.views,pool.mesh_count=false,false,false,0
-    pool.lights,pool.light_layers=false,false
+    pool.lights,pool.light_layers,pool.lit=false,false,false
     for at in pool.order[:pool.order_count] {
         s:=&pool.slots[at]
         d:=&s.desc
@@ -1097,6 +1098,7 @@ pool_kinds :: proc(pool:^Pool) {
         pool.meshes||=d.info.render==.Mesh && !d.blended && !distorts
         pool.sprites||=d.info.render!=.Mesh && d.info.render!=.Light || d.blended || d.mixed || distorts
         pool.views||=d.view!=0
+        pool.lit||=!s.stateless && s.structure.lit
         pool.lights||=emitter_lights(d)
         pool.light_layers||=emitter_lights(d) && d.info.render==.Light
         if d.info.render==.Mesh {
@@ -1112,11 +1114,10 @@ pool_kinds :: proc(pool:^Pool) {
 @(private)
 blend_stage :: proc(desc:^Emitter_Desc,program:u32=0) -> erender.Stage_Pipeline_Desc {
     stage:=erender.Stage_Pipeline_Desc{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended",program=program}
-    // A Mesh particle blends as its material says: an additive material gives its light
-    // without alpha in the premultiplied blend.
+    // Additive sprites and meshes give their light with zero alpha, so the
+    // premultiplied blend leaves the destination intact.
     switch {
     case desc.info.render==.Mesh:    stage.shader,stage.fragment="particle_mesh_blend","particle_sprite"
-    case desc.info.blend==.Additive: stage.blend,stage.name=.Additive,"particles additive"
     case desc.info.blend==.Multiply: stage.blend,stage.name=.Multiply,"particles multiplied"
     }
     return stage
@@ -1140,10 +1141,10 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
         s:=&pool.slots[at]
         id:=s.desc.program.id
         index:=0
-        if s.desc.material!=0 && s.desc.info.render!=.Mesh && s.desc.info.render!=.Light && !emitter_distorts(&s.desc) {
-            if material:=erender.material_program(renderer,s.desc.material);material!=0 {
-                erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
-            }
+        if renderer!=nil && s.desc.info.render!=.Mesh && s.desc.info.render!=.Light && !emitter_distorts(&s.desc) {
+            material:=erender.material_program(renderer,s.desc.material)
+            pipeline:=erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
+            ready&&=pipeline!=0
         }
         if s.stateless {continue}
         if id!=0 {
@@ -1217,7 +1218,8 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     if pool.slot_end==0 && !world_work(sync) {return true}
     p:=&sync.pipelines
     simulate:=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_simulate",name="particle simulate"})
-    if simulate==0 || simulate!=p.simulate || p.reloads!=app.shaders.reloads {
+    reset:=simulate==0 || simulate!=p.simulate || p.reloads!=app.shaders.reloads
+    if reset {
         groups,by_program:=p.groups,p.by_program
         p^={reloads=app.shaders.reloads,groups=groups,by_program=by_program}
         p.data_copy=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_data_copy",name="particle data copy"})
@@ -1230,17 +1232,32 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         p.surface=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_surface",name="particle surface"})
         p.bones=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_bones",name="particle bones"})
         p.stage=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_stage",name="particle stage"})
-        p.volume_light=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_volume_light",name="particle volume light"})
         p.world_texture=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_world_texture",name="particle world texture"})
-        p.volume=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_volume",blend=.Premultiplied,name="particle volumes"})
-        p.additive=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Additive,name="particles additive"})
-        p.alpha=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended"})
-        p.multiply=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Multiply,name="particles multiplied"})
-        if simulate==0 || p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 || p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 || p.volume_light==0 || p.world_texture==0 || p.additive==0 || p.alpha==0 || p.multiply==0 || p.volume==0 {
-            // With those of the programs in use, asked for at once: the threads of the renderer make them together.
-            programs_find(sync,app.renderer,app.assets)
-            return false
-        }
+    }
+    ready:=true
+    if pool.lit && p.light==0 {
+        p.light=erender.stage_pipeline(app.renderer,{
+            stage=.Simulate,shader="particle_light",name="particle light",
+        })
+        ready&&=p.light!=0
+    }
+    if sync.grids.volume_cells>0 && (p.volume_light==0 || p.volume==0) {
+        p.volume_light=erender.stage_pipeline(app.renderer,{
+            stage=.Simulate,shader="particle_volume_light",name="particle volume light",
+        })
+        p.volume=erender.stage_pipeline(app.renderer,{
+            stage=.Blend,shader="particle_volume",blend=.Premultiplied,name="particle volumes",
+        })
+        ready&&=p.volume_light!=0 && p.volume!=0
+    }
+    if !ready || simulate==0 || p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 ||
+       p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 ||
+       p.world_texture==0 {
+        // Ask for the programs in the same frame so the renderer builds them together.
+        programs_find(sync,app.renderer,app.assets)
+        return false
+    }
+    if reset {
         p.simulate=simulate
         pool.regroup=true
     }
@@ -1365,6 +1382,11 @@ simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Pa
         }
         pool.step+=1
     }
+    if pool.lit {
+        survivors:=params
+        survivors.parity~=1
+        particle_work(sync,pass,&survivors,all,.Lit,p.light,0)
+    }
     // Late events join the surviving particles before the draw list is built.
     params.step=pool.steps
     params.mode=2
@@ -1439,7 +1461,7 @@ pool_drawn :: proc(pool:^Pool) {
     pool.stateful_allocated||=pool.stateful_count>0
 }
 
-Work_Kind :: enum u32 {Reset, Prepare, Emit, Channel, Alive, Particles, Cells, Grid_Copy, Swap_Cells, Swap_Particles}
+Work_Kind :: enum u32 {Reset, Prepare, Emit, Channel, Alive, Particles, Cells, Grid_Copy, Swap_Cells, Swap_Particles, Lit}
 
 @(private)
 particle_work :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Params,span:Program_Span,kind:Work_Kind,pipeline:erender.Pipeline,mode:u32) {

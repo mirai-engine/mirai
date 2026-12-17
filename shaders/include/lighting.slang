@@ -272,27 +272,29 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
     specular = float3(0.0);
     if (!(luminance(irradiance) > 0.0)) return;
     irradiance *= medium_through(s.position, direction, distance);
+#ifdef MIRAI_LAMBERT_LIGHTING
+    diffuse = irradiance * s.diffuse;
+#else
     if (s.medium) {
         // A froxel close to a light subtends a wide angle from it: damp anisotropy toward isotropic.
         float g = media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
         diffuse = irradiance * media_phase(dot(-s.view, direction), g);
         return;
     }
-    if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u || (!s.glossy && s.layers == 0u)) {
-        diffuse = irradiance * shading_response(s, direction);
-        return;
-    }
     Highlight base = highlight_at(direction), coat = highlight_at(direction);
-    if (light_is_rect(light) || light_is_capsule(light)) {
-        base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
-        if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
-    } else if (distance > 0.0) {
-        sphere_highlights(s, direction * distance, light.size.x, base, coat);
+    if ((s.layers & MATERIAL_LAYER_STYLIZED) == 0u && (s.glossy || s.layers != 0u)) {
+        if (light_is_rect(light) || light_is_capsule(light)) {
+            base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
+            if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
+        } else if (distance > 0.0) {
+            sphere_highlights(s, direction * distance, light.size.x, base, coat);
+        }
     }
     float3 d, sp;
     shading_lobes(s, direction, base, coat, d, sp);
     diffuse = irradiance * d;
     specular = irradiance * sp;
+#endif
 }
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular) {
     float3 direction;
@@ -527,7 +529,7 @@ float3 node_radiance(Light_Node node, Shading s, out float3 direction, out float
     if ((node.flags & LIGHT_NODE_LEAF) != 0u) return light_radiance(lights[node.child], s, direction, distance);
     float3 irradiance = node_contribution(node, s.position, s.normal, direction, distance);
     if (!(luminance(irradiance) > 0.0)) return float3(0.0);
-    return irradiance * shading_response(s, direction, distance, node.spread);
+    return irradiance * light_response(s, direction, distance, node.spread);
 }
 
 // Which share of their light the lights of a walk give: all of it, what the
@@ -804,7 +806,7 @@ float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 d
     // an un-opened group left by a cut walk must not diverge near its center.
     float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
     irradiance *= (1.0 + bend * bend) * medium_through(s.position, direction, distance);
-    return irradiance * shading_response(s, direction, distance, node.spread);
+    return irradiance * light_response(s, direction, distance, node.spread);
 }
 
 // The light the local lights send from the point towards its viewer, with
@@ -1219,7 +1221,12 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
         specular *= light.share;
         return;
     }
+#ifdef MIRAI_LAMBERT_LIGHTING
+    diffuse = s.diffuse;
+    specular = float3(0.0);
+#else
     shading_lobes(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
+#endif
     diffuse *= light.irradiance;
     specular *= light.irradiance;
 }
@@ -1401,8 +1408,7 @@ static const bool SHADOW_RAYS = true;
 // what was decided for a cell that holds the point (MIRAI_LIGHTS_GIVEN:
 // translucent.frag, from the grid of the lights and the lists of its
 // instance). point_light_cut gives how many items the cut has, and
-// point_light_item each: a node of the tree, or a light with LIGHT_CUT_DIRECT.
-#define LIGHT_CUT_DIRECT 0x80000000u
+// point_light_item each: a light in the blend grid, a tree node otherwise.
 #ifndef MIRAI_LIGHTS_GIVEN
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) { return light_cut(position, normal, budget, share); }
 uint point_light_item(uint i) { return light_cut_nodes[i]; }
@@ -1461,13 +1467,18 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);
             float distance;
-            bool direct_light = (entry & LIGHT_CUT_DIRECT) != 0u;
+#ifdef MIRAI_LIGHTS_GIVEN
+            // The blend grid gives individual lights, never internal nodes.
+            const bool direct_light = true;
+#else
+            const bool direct_light = false;
+#endif
             Light_Node node = direct_light ? (Light_Node)0 : light_nodes[entry];
             bool leaf = direct_light || (node.flags & LIGHT_NODE_LEAF) != 0u;
             if (leaf) {
-                uint aimed = direct_light ? (entry & ~LIGHT_CUT_DIRECT) : node.child;
+                uint aimed = direct_light ? entry : node.child;
                 Light l = lights[aimed];
-                float shared = direct_light ? (share == LIGHT_SHARE_ALL ? 1.0 : (share == LIGHT_SHARE_BOUNCED ? light_shares(l).x : light_shares(l).y)) : node_share(node, share);
+                float shared = direct_light ? light_share_of(l, share) : node_share(node, share);
                 radiance = light_radiance(l, s, direction, distance) * shared;
                 if (luminance(radiance) <= light_cutoff()) continue;
                 if (SHADOW_RAYS || changes) {
@@ -1501,7 +1512,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             Extension_Light light;
             if (!mirai_extension_light(item - 1u - local_items, origin, s.normal, extension_point, light)) continue;
             // A point asked for is a point of the light: its own response, as the reference takes it.
-            radiance = extension_point.x >= 0.0 ? light.irradiance * shading_response(s, light.direction) : extension_radiance(s, light);
+            radiance = extension_point.x >= 0.0 ? light.irradiance * light_response(s, light.direction) : extension_radiance(s, light);
             if (share != LIGHT_SHARE_ALL) radiance *= share == LIGHT_SHARE_BOUNCED ? light_shares(light.shape).x : light_shares(light.shape).y;
             if (luminance(radiance) <= light_cutoff()) continue;
             direction = light.direction;
@@ -1548,7 +1559,14 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #ifdef MIRAI_HOOK_LIGHTS
         known += extension;
 #endif
-        if (shadowless_lights_any()) local += point_shadowless_lighting(s, luminance(known) / luminance(max(s.diffuse + specular_albedo(s), float3(0.02))), share);
+        if (shadowless_lights_any()) {
+            float3 reflectance = s.diffuse;
+#ifndef MIRAI_LAMBERT_LIGHTING
+            reflectance += specular_albedo(s);
+#endif
+            float estimate = luminance(known) / luminance(max(reflectance, float3(0.02)));
+            local += point_shadowless_lighting(s, estimate, share);
+        }
         if (changes) changed = changed || lights_moved_near(s.position);
     }
 #ifdef MIRAI_HOOK_LIGHTS

@@ -221,13 +221,23 @@ float3 sun_light(float3 position) {
     return frame.sun_color.rgb * air_sun(frame.air, r, frame.sun_direction.y);
 }
 
+// Probe hits and particle centres only ever use shading_diffuse. Keep
+// their light walks independent of the surface BRDF and its highlights.
+float3 light_response(Shading s, float3 direction, float distance = 0.0, float radius = 0.0) {
+#ifdef MIRAI_LAMBERT_LIGHTING
+    return s.diffuse;
+#else
+    return shading_response(s, direction, distance, radius);
+#endif
+}
+
 // What the sun sends from a surface towards its eye with nothing in its way, share of
 // it (the light a pass takes of the sun); a surface without a normal takes it whole.
 float3 sun_radiance(Shading s, float share = 1.0) {
     if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
     float cosine = dot(s.normal, s.normal) > 0.5 ? dot(s.normal, frame.sun_direction.xyz) : 1.0;
     if (cosine <= 0.0) return float3(0.0);
-    return sun_light(s.position) * (cosine * share) * shading_response(s, frame.sun_direction.xyz);
+    return sun_light(s.position) * (cosine * share) * light_response(s, frame.sun_direction.xyz);
 }
 
 // The illuminance of the sun above the air, render units: sun_color is the
@@ -1297,6 +1307,7 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 // runs none (it includes the empty surface_programs.slang).
 bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
     values = (Material_Sample)0;
+#ifdef MIRAI_HAS_SURFACE_PROGRAM
     if (m.program_id == 0u) return false;
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
@@ -1305,6 +1316,9 @@ bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3
     if (!mirai_evaluate_program(m.program_id, parameters, ctx, result)) return false;
     material_program_apply(m, result, tint, added_emission, values, normal);
     return true;
+#else
+    return false;
+#endif
 }
 
 // A wet surface (Lagarde, "Water drop 3b - Physically based wet surfaces"):
@@ -1518,35 +1532,12 @@ float3 instance_color(Instance inst, float3 tint, Material m, float3 vertex_colo
     return ((inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) != 0u ? float3(1.0) : material_vertex_tint(m, vertex_color)) * tint;
 }
 
-Surface surface_from_triangle(uint instance_index, uint primitive, float2 bary, float footprint);
-
-// The face of a triangle of an instance in world axes, outward as its vertices wind (not unit), and the row
-// of its material. primitive: its cluster and its triangle (geometry.slang).
-float3 triangle_face(uint instance_index, uint primitive, out uint material) {
-    Instance inst = scene_instance(instance_index);
-    float3 a, b, c;
-    uint word;
-    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], primitive, a, b, c, word);
-    material = material_of(inst, word);
-    return transform_normal(inst.world_inv, cross(b - a, c - a));
-}
-
 // A shading normal n of a face where a ray hit it, turned against the ray.
 float3 hit_normal_turned(float3 face, float3 n, float3 direction) {
     // A shading normal that leans to the other side of the face would bend the ray back in.
     if (dot(n, direction) * dot(face, direction) <= 0.0) n = face;
     return dot(n, direction) > 0.0 ? -n : n;
 }
-// The shading normal of a triangle where a ray hit it, turned against the
-// ray, and whether the material there is blended. A material with a program
-// gives the normal of its row here: the stage of its program gives its own.
-float3 hit_normal(uint instance_index, uint primitive, float2 bary, float3 direction, out bool blended) {
-    uint material;
-    float3 face = triangle_face(instance_index, primitive, material);
-    blended = material_apart(material_row(material, material_values_of(instance_index)));
-    return hit_normal_turned(face, surface_from_triangle(instance_index, primitive, bary, 1e-4).normal, direction);
-}
-
 // footprint: width in world units of what the ray gathers at the hit. Wide
 // rays read coarse texture levels, which also keeps their noise low.
 // The point of a triangle a ray met, as its material reads it.
@@ -1731,10 +1722,6 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
     return s;
 }
 #endif
-Surface surface_from_triangle(uint instance_index, uint primitive, float2 bary, float footprint) {
-    return surface_from_hit(hit_point(instance_index, primitive, bary, footprint), false, (Mirai_Surface)0);
-}
-
 // ---------------------------------------------------------------- probe volume
 // Cascades of probes centered on volume_center (render/ddgi.odin): cascade c has
 // volume_counts.xyz probes along each axis, volume_cascades[c].w metres apart,

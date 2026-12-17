@@ -94,11 +94,11 @@ Probe_Hit probe_hit_unpack(Probe_Hit_Words words) {
 
 // Where the hit of a ray of the probe that holds a slot is kept.
 uint probe_hit_at(uint slot, uint ray) { return (slot * params.rays_per_probe + ray) * PROBE_HIT_WORDS; }
-Probe_Hit probe_hit_load(uint at) {
+Probe_Hit_Words probe_hit_load(uint at) {
     Probe_Hit_Words words;
     [ForceUnroll]
     for (uint i = 0u; i < PROBE_HIT_WORDS; i++) words.w[i] = probe_hits[at + i];
-    return probe_hit_unpack(words);
+    return words;
 }
 void probe_hit_store(uint at, Probe_Hit_Words words) {
     [ForceUnroll]

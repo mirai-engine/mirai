@@ -29,6 +29,8 @@ uint work_count(uint slot) {
     }
     case 3u: return particle_channel_span(slot, params.step).y;
     case 4u: return particle_states[slot].live_count[params.parity];
+    case 10u: return (range.w & PARTICLE_FLAG_LIT) != 0u ?
+        particle_states[slot].live_count[params.parity] : 0u;
     default: break;
     }
     Particle_Stage stage = particle_stage_of(slot, params.stage);

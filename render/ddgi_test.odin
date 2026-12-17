@@ -8,6 +8,21 @@ import "mirai:render/abi"
 import mm "mirai:std/math"
 
 @(test)
+probe_work_fits_the_storage_binding :: proc(t: ^testing.T) {
+	RAYS :: 256
+	BYTES :: RAYS * size_of(Gpu_Probe_Work)
+	for c in ([]struct {asked, total: u32, limit: u64, want: u32}{
+		{512, 98304, 128 << 20, 512},
+		{max(u32), 98304, 513 * BYTES - 1, 512},
+		{128, 32, 128 << 20, 32},
+		{0, 32, BYTES, 1},
+		{1, 32, BYTES - 1, 0},
+	}) {
+		testing.expect_value(t, ddgi_budget(c.asked, c.total, RAYS, c.limit), c.want)
+	}
+}
+
+@(test)
 only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
 	Case :: struct {
 		name: string,

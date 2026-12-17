@@ -223,8 +223,8 @@ unrequested effects.
 
 | Stage | Pass | Role |
 | --- | --- | --- |
-| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Init ranges; spawn step/channel/event births; program stages & grid swaps; forces, curl, drag, `World` `trace_ray`, events, half-rate `lit` RGBE |
-| `Simulate` (frame) | `surface` / `stage` clear / `volume light` / `finish` | Posed surface CDFs; clear entered grid cells; light volumes (`_hw`); indirect draws & tiled sort |
+| `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Init ranges; spawn step/channel/event births; program stages & grid swaps; forces, curl, drag, `World` `trace_ray`, events |
+| `Simulate` (frame) | `surface` / `stage` clear / `light` / `volume light` / `finish` | Posed surface CDFs; clear entered grid cells; half-rate particle lighting before late births; light volumes (`_hw`); indirect draws & tiled sort |
 | `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites/ribbons/beams & blended `Mesh` (`particle_mesh_blend.vert`), `.Glass_Depth` split; then `Distort` (`particle_distort.frag`) |
 | `Effect` / `Gbuffer` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |
 

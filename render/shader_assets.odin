@@ -315,7 +315,7 @@ preview_shader :: proc "contextless" (id:Shader_Id) -> bool {
 // changes none of them leaves what the probes hold, which they gathered with
 // the same code.
 gi_shader :: proc "contextless" (id:Shader_Id) -> bool {
-    #partial switch id {case .Ddgi_Distance_Comp,.Ddgi_Irradiance_Comp,.Ddgi_Keep_Comp,.Ddgi_Mark_Comp,.Ddgi_Relocate_Comp,.Ddgi_Select_Comp,.Ddgi_Touch_Comp,.Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp: return true}
+    #partial switch id {case .Ddgi_Distance_Comp,.Ddgi_Irradiance_Comp,.Ddgi_Keep_Comp,.Ddgi_Mark_Comp,.Ddgi_Relocate_Comp,.Ddgi_Select_Comp,.Ddgi_Touch_Comp,.Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp,.Ddgi_Light_Comp,.Ddgi_Light_Hw_Comp: return true}
     return false
 }
 

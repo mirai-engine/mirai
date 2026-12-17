@@ -54,6 +54,10 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
 - **Cascades:** `probe_cascades` doubling cascades centered one fine spacing below first window
   view's focus/eye; a distant secondary/nested view adds a second set in the same atlas (shared
   budget/hit cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll).
+- **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
+  sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
+  Both reuse the selected ray dispatch. Lighting traces shadows only for hits that need new
+  direct light and gathers bounces for all surface hits.
 - **Kept hits (`Probe_Hits`):** Probes trace `probe_rays` fixed Fibonacci rays and cache hits;
   `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
   spheres, and re-reads bounces otherwise. Time-reading Surface programs (`ctx.time`/`frame.time`),

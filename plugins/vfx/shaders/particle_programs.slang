@@ -373,6 +373,19 @@ float mirai_vfx_scene_roughness(float2 uv) {
 // The scene, for the shaders that trace it (trace.slang before this file): the
 // sprite and mesh vertices do not, and their render meets nothing.
 #ifdef MIRAI_TRACE_SLANG
+// A collision needs the mapped row normal, never the rest of a surface
+// or its program. Keep the face winding for the inside test.
+float3 particle_hit_normal(Hit found, float3 direction, out bool inside) {
+    Hit_Point point = hit_point(found.instance, found.primitive, found.bary, 1e-4);
+    float3 a, b, c;
+    uint material;
+    mesh_triangle_positions(point.inst, meshes[instance_mesh(point.inst)], found.primitive,
+                            a, b, c, material);
+    float3 face = transform_normal(point.inst.world_inv, cross(b - a, c - a));
+    inside = dot(face, direction) > 0.0;
+    return hit_normal_turned(face, point.normal, direction);
+}
+
 Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direction, float distance) {
     Mirai_Vfx_Hit h = (Mirai_Vfx_Hit)0;
     float length_of = length(direction);
@@ -380,16 +393,9 @@ Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direc
     float3 d = direction / length_of;
     Hit found = trace_ray_impl(origin, d, 0.0, distance, false, BLEND_PASSES, RAY_OPAQUE);
     if (found.instance == INVALID) return h;
-    bool blended;
     h.hit = true;
     h.distance = found.t;
-    h.normal = hit_normal(found.instance, found.primitive, found.bary, d, blended);
-    // The face as its corners wind: facing along the ray, the ray is inside.
-    Instance inst = scene_instance(found.instance);
-    float3 a, b, c;
-    uint material;
-    mesh_triangle_positions(inst, meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
-    h.inside = dot(transform_normal(inst.world_inv, cross(b - a, c - a)), d) > 0.0;
+    h.normal = particle_hit_normal(found, d, h.inside);
     return h;
 }
 #else

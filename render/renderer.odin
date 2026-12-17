@@ -335,16 +335,16 @@ Pipeline_Id :: enum {
 	Cull_Stats_Fold, Bc_Reassemble, Mesh_Draws, Tlas_Batches,
 	Raster_Round, Raster_Programs, Raster_Vertices, Raster_Vertices_Shadow, Raster_Starts, Raster_Triangles, // what the raster of the visibility target draws of the visible clusters, and the maps of the shadows of theirs, a round at a time (raster_lists.slang)
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
-	Cost_Pixels, Translucent_Cost, Glass_Overflow_Cost,
+	Cost_Pixels, Translucent_Cost,
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
 	Light_Lists, // the lists of the lights without shadows of the tiles of a view (light_lists.comp)
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
-	Ddgi_Trace, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
+	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
 	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
-	Translucent, Glass_Overflow,
+	Translucent,
 	Decal_Draws, Decal, Decal_Emissive, // the decals of the scene (decals.odin): their draws, and their pass without and with the emission target
 	Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // the cull of the maps of the shadows by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
 	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Levels, Glass_Inside, Translucent_Draws,
@@ -1085,6 +1085,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
 	traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
+	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)
 	compute(list, r, .Ddgi_Irradiance, .Ddgi_Irradiance_Comp)
 	compute(list, r, .Ddgi_Keep, .Ddgi_Keep_Comp)
@@ -1197,8 +1198,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 		if counting {shaders = {.Translucent_Cost_Frag, .Translucent_Cost_Hw_Frag}}
 		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
 			translucent.fragment = &r.shader_codes[shaders[index]]
-			translucent.blend = {0 = .Additive, 1 = .Additive}
-			graphics(list, r, .Glass_Overflow_Cost if counting else .Glass_Overflow, translucent, rays = rays, required = !counting)
+			// Overflow glass emits zero alpha, so this adds its light too.
 			translucent.blend = {0 = .Premultiplied, 1 = .Additive}
 			graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, rays = rays, required = !counting)
 		}
@@ -1606,9 +1606,9 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Ui_Thumbnail, .Ui_Thumbnail_World:
 		return .Previews, true
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
-	     .Translucent_Cost, .Glass_Overflow_Cost:
+	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Levels, .Glass_Inside, .Glass_Overflow:
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Levels, .Glass_Inside:
 		return .Glass, true
 	case .Decal_Draws, .Decal, .Decal_Emissive:
 		return .Decals, true

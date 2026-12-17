@@ -16,9 +16,9 @@ volumes_light :: proc(sync:^Particle_Sync,pass:^erender.Pass,params:^Simulate_Pa
     pool:=&sync.pool
     if pool.volume_count==0 {return}
     erender.pass_pipeline(pass,sync.pipelines.volume_light)
-    params.mode,params.count,params.stage=0,pool.volume_cells,pool.volumes_at
+    params.mode,params.count,params.stage=0,sync.grids.volume_cells,pool.volumes_at
     erender.pass_params(pass,params,size_of(params^))
-    erender.pass_dispatch(pass,groups(pool.volume_cells,64),pool.volume_count)
+    erender.pass_dispatch(pass,groups(params.count,64),pool.volume_count)
     params.stage=0
 }
 

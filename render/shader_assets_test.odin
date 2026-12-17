@@ -16,6 +16,47 @@ embedded :: proc(t:^testing.T) -> (codes:[Shader_Id]rhi.Shader_Code,programs:[le
     return
 }
 
+// A multiply overlay only filters the base. Overflow glass adds its light
+// with zero alpha in the same pipeline as the forward blends.
+@(test)
+forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    list:Pipeline_List
+    pipelines_list(r,&list)
+    multiply:=0
+    for item in list.items[:list.count] {
+        if item.id==.Overlay_Multiply {
+            multiply+=1
+            testing.expect(t,item.rays==.Any && item.shaders[1]==.Overlay_Multiply_Frag)
+            testing.expect(t,item.desc.blend[0]==.Multiply)
+        }
+        if item.id==.Translucent || item.id==.Translucent_Cost {
+            testing.expect(t,item.desc.blend[0]==.Premultiplied && item.desc.blend[1]==.Additive)
+        }
+    }
+    testing.expect_value(t,multiply,1)
+    glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
+    testing.expect(t,n==3 && glass[2]==.Translucent)
+}
+
+// Both halves use the same indirect ray dispatch and invalidate the probe history.
+@(test)
+probe_stages_share_the_ray_dispatch :: proc(t:^testing.T) {
+    codes,_:=embedded(t)
+    for id in ([]Shader_Id{
+        .Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp,.Ddgi_Light_Comp,.Ddgi_Light_Hw_Comp,
+    }) {
+        testing.expect(t,gi_shader(id))
+        if ODIN_OS==.Darwin && (id==.Ddgi_Trace_Comp || id==.Ddgi_Light_Comp) {continue}
+        code:=codes[id]
+        testing.expect(t,code.threadgroup==[3]u32{32,1,1})
+        bound:=false
+        for b in code.bindings {bound||=b.slot==SLOT_PASS5 && b.kind==.Storage_Buffer_RW}
+        testing.expectf(t,bound,"%v must bind the selected rays",id)
+    }
+}
+
 // A library built before the streams changed names the version of its shaders and the one read.
 @(test)
 embedded_shaders_of_another_stream_version_name_both :: proc(t:^testing.T) {

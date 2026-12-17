@@ -907,6 +907,10 @@ float particle_puff(float2 tile, float seed) {
     return disc * disc * saturate(0.35 + n * 1.1);
 }
 
+bool particle_light_due(uint index, Particle p) {
+    return (p.flags & 1u) == 0u || ((index + frame.frame_index) & 1u) == 0u;
+}
+
 // Whether a lit particle shades directional sun and local lights per fragment
 // by its surface normal (SUN_SHIFT, particle_sprite.frag) instead of at its
 // centre as an omnidirectional puff: meshes, ribbons, beams and horizontal

@@ -811,6 +811,9 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
     testing.expect(t,strings.contains(string(own),"inout Mirai_Vertex value) {value=Sway::vertex(ctx,mirai_load_Sway(packed));return true;}"),string(own))
     testing.expect(t,strings.contains(string(own),"#define MIRAI_PROGRAM_VERTEX 1\n"),"the stages of a program that moves vertices place the instances of batches by it")
     unmoved,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,"Still",SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
+    testing.expect(t,strings.contains(string(unmoved),"#define MIRAI_HAS_SURFACE_PROGRAM 1\n"))
+    plain,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
+    testing.expect(t,len(plain)>0 && !strings.contains(string(plain),"MIRAI_HAS_SURFACE_PROGRAM"))
     testing.expect(t,strings.contains(string(unmoved),NO_VERTEX_PROGRAM),"a program that moves no vertices has the function that moves none")
     testing.expect(t,!strings.contains(string(unmoved),"MIRAI_PROGRAM_VERTEX"),"and its stages place no vertex by it")
 

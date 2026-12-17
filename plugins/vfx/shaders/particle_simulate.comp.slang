@@ -154,8 +154,8 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
                 float3 direction = travel / distance;
                 Hit found = trace_ray_impl(v.position, direction, 0.0, distance + radius, false, BLEND_PASSES, RAY_OPAQUE);
                 if (found.instance != INVALID) {
-                    bool blended;
-                    normal = hit_normal(found.instance, found.primitive, found.bary, direction, blended);
+                    bool inside;
+                    normal = particle_hit_normal(found, direction, inside);
                     hit = true;
                     // Out of the plane of the triangle along its normal: what it travels along the surface stays.
                     float3 at = v.position + direction * found.t;
@@ -189,32 +189,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     // at the end of the frame one whose point leads it to where its head is.
     if (h > 0.0 && floor(lived * float(TRAILS_PER_SECOND)) != floor((lived - h) * float(TRAILS_PER_SECOND))) event_push(slot, PARTICLE_EVENT_TRAIL, v.position, v.velocity, p.color, v.seed);
     else if (params.last != 0u) event_push(slot, PARTICLE_EVENT_TRAIL, v.position, v.velocity, p.color, v.seed, PARTICLE_EVENT_LEADER);
-    if (params.last != 0u && (range.w & PARTICLE_FLAG_LIT) != 0u && ((p.flags & 1u) == 0u || ((index + frame.frame_index) & 1u) == 0u)) {
-        float3 ambient_axis = float3(0.0, 1.0, 0.0);
-        float4 clip = view_clip(v.position);
-        bool near_view = clip.w > 0.0 && all(abs(clip.xy) <= 1.2 * clip.w)
-            && view_depth(v.position) < min(frame.camera_forward.w, 100.0);
-        float radius = v.size * 0.5;
-        float3 light = float3(0.0);
-        // One shaded where it is drawn takes directional sun and local lights
-        // per fragment by its normal (particle_sprite.frag): p.light keeps only
-        // the indirect irradiance around it.
-        bool shaded = particle_shaded(slot);
-        p.flags &= ~(1u << SUN_SHIFT);
-        if (frame.sun_direction.w > 0.5) {
-            float3 from = v.position + frame.sun_direction.xyz * (radius + 0.02);
-            bool reached = !near_view || trace_visible(from, frame.sun_direction.xyz, sun_reach(from, frame.sun_direction.xyz), false);
-            if (shaded) p.flags |= reached ? 1u << SUN_SHIFT : 0u;
-            else light += sun_light(v.position) * 0.8 * float(reached);
-        }
-        if (!shaded) {
-            Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
-            light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
-        }
-        light += indirect_irradiance(v.position, ambient_axis, ambient_axis, false);
-        light = finite_or_zero(light);
-        p.light = pack_rgbe(light);
-        p.flags |= 1u;
+    // Before the draw record is built, its first four words carry the exact
+    // world position and size, including for local-space particles.
+    if (params.last != 0u && (range.w & PARTICLE_FLAG_LIT) != 0u && particle_light_due(index, p)) {
+        particle_data.Store4(particle_draw_look_at(slot, index), asuint(float4(v.position, v.size)));
     }
     particles[index] = p;
     particle_alive_append(slot, params.parity ^ 1u, index);
