@@ -104,6 +104,11 @@ removes between frames (update referencing materials via `materials_set` before 
 - A GPU pass uses `pass_texture_copy(pass, buffer, offset, handle, rows, levels)`. Supply one
   byte offset per lower mip in descending size. All offsets must be 16-byte aligned. The pass
   checks the entire chain before copying the requested base rows and the lower levels.
+- **GPU in place:** with `storage = true` (`R8`, `RGBA8` without sRGB, `RGBA16F`), dispatches
+  write its levels directly: `pass_texture_bind(pass, slot, handle, mip)` binds one level as a
+  storage texture to write or a sampled one to read, and `pass_texture_settle(pass, handle)` after
+  the last write hands it back to `texture_index` readers. The texture table admits `Sampled`
+  plus `Storage` textures (`rhi.table_usage`); no buffer or copy is involved.
 
 Shadow-casting custom instanced cards use `batch_set` with a `Mask` material + `.Casts_Shadow`
 (optionally reading a dynamic texture); ribbons/trails/beams use `plugins/vfx`. No camera-facing

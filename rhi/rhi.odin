@@ -233,6 +233,13 @@ Buffer_Desc :: struct {
 Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst}
 Texture_Usage :: bit_set[Texture_Usage_Flag; u8]
 
+// The usage of a texture the texture table holds: Sampled, and Storage for
+// one dispatches write, which a barrier to Shader_Read after the writes hands
+// back to the table's readers.
+table_usage :: proc "contextless" (usage: Texture_Usage) -> bool {
+	return .Sampled in usage && usage - {.Sampled, .Storage} == {}
+}
+
 // Memory of the device that textures take ranges of (Texture_Desc.heap):
 // those whose ranges overlap share it, as targets whose contents live in
 // parts of a frame that do not overlap. The first access to one after

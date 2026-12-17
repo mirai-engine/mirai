@@ -490,7 +490,7 @@ texture_image :: proc(r: ^Renderer, key: u64, pixels: []u8, width, height: int, 
 // A writable texture of the material table. Every level starts clear
 // except for any supplied pixels of level zero.
 @(private)
-written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string, pixels: []u8 = nil, caller := #caller_location) -> (texture: rhi.Texture, handle: Texture_Handle) {
+written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string, pixels: []u8 = nil, caller := #caller_location, storage := false) -> (texture: rhi.Texture, handle: Texture_Handle) {
 	render_zone(r, "texture load")
 	if levels == 0 || levels > rhi.MAX_TEXTURE_MIPS || max(width, height) >> (levels - 1) == 0 {
 		set_error(r, "%s: %d levels do not fit a %dx%d texture", name, levels, width, height)
@@ -514,7 +514,8 @@ written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Fo
 	each := held[:levels]
 	each[0] = pixels if pixels != nil else empty
 	for level in 1 ..< levels {each[level] = empty[:int(max(width >> level, 1)) * int(max(height >> level, 1)) * int(texel)]}
-	texture = rhi.texture_create(r.device, {width = width, height = height, mip_levels = levels, format = format, usage = {.Sampled}, name = name})
+	usage := rhi.Texture_Usage{.Sampled, .Storage} if storage else {.Sampled}
+	texture = rhi.texture_create(r.device, {width = width, height = height, mip_levels = levels, format = format, usage = usage, name = name})
 	if texture == 0 || !rhi.texture_upload_levels(r.device, texture, each) || !rhi.texture_table_set(r.device, texture_entry(index), texture) {
 		set_error(r, "%s: %s", name, rhi.device_error(r.device))
 		if texture != 0 {rhi.texture_destroy(r.device, texture)}

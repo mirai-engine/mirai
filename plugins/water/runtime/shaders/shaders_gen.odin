@@ -92,7 +92,7 @@ Foam_Params :: struct {
     rate:f32,
     decay:f32,
     fresh:u32,
-    pad:[2]u32,
+    corner:[2]i32,
     maps_a:[4]u32,
     maps_b:[4]u32,
 }
@@ -108,7 +108,7 @@ Foam_Params :: struct {
 #assert(offset_of(Foam_Params,rate)==76)
 #assert(offset_of(Foam_Params,decay)==80)
 #assert(offset_of(Foam_Params,fresh)==84)
-#assert(offset_of(Foam_Params,pad)==88)
+#assert(offset_of(Foam_Params,corner)==88)
 #assert(offset_of(Foam_Params,maps_a)==96)
 #assert(offset_of(Foam_Params,maps_b)==112)
 
@@ -301,14 +301,23 @@ water_ocean_foam_params :: proc(pass:^mirai_render.Pass,params:Foam_Params) -> b
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
 SLOT_WATER_OCEAN_FOAM_FOAM :: 3 // RWStructuredBuffer
-SLOT_WATER_OCEAN_FOAM_FOAM_BYTES :: 4 // RWStructuredBuffer
+SLOT_WATER_OCEAN_FOAM_FOAM_MAP :: 4 // RWTexture2D
+SLOT_WATER_OCEAN_FOAM_FOAM_CORNER :: 5 // RWTexture2D
 
 // water_ocean_mips.comp.slang
 water_ocean_mips_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_WATER_OCEAN_MIPS_MAPS :: 2 // RWStructuredBuffer
+SLOT_WATER_OCEAN_MIPS_BELOW_A :: 0 // Texture2D
+SLOT_WATER_OCEAN_MIPS_BELOW_B :: 1 // Texture2D
+SLOT_WATER_OCEAN_MIPS_BELOW_M :: 2 // Texture2D
+SLOT_WATER_OCEAN_MIPS_FIRST_A :: 3 // RWTexture2D
+SLOT_WATER_OCEAN_MIPS_FIRST_B :: 4 // RWTexture2D
+SLOT_WATER_OCEAN_MIPS_FIRST_M :: 5 // RWTexture2D
+SLOT_WATER_OCEAN_MIPS_SECOND_A :: 6 // RWTexture2D
+SLOT_WATER_OCEAN_MIPS_SECOND_B :: 7 // RWTexture2D
+SLOT_WATER_OCEAN_MIPS_SECOND_M :: 8 // RWTexture2D
 
 // water_ocean_resolve.comp.slang
 water_ocean_resolve_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
@@ -317,7 +326,9 @@ water_ocean_resolve_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) 
 }
 SLOT_WATER_OCEAN_RESOLVE_SPECTRA :: 1 // StructuredBuffer
 water_ocean_resolve_upload_spectra :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_RESOLVE_SPECTRA,raw_data(rows),len(rows)*size_of([2]f32))}
-SLOT_WATER_OCEAN_RESOLVE_MAPS :: 2 // RWStructuredBuffer
+SLOT_WATER_OCEAN_RESOLVE_MAP_A :: 2 // RWTexture2D
+SLOT_WATER_OCEAN_RESOLVE_MAP_B :: 3 // RWTexture2D
+SLOT_WATER_OCEAN_RESOLVE_MOMENTS :: 4 // RWTexture2D
 
 // water_ocean_spectrum.comp.slang
 water_ocean_spectrum_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {

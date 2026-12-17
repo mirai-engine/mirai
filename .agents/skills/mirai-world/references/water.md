@@ -26,12 +26,19 @@
   (up to `OCEAN_WORLDS`; additional Fourier planes draw flat; full math in
   [oceanography](../../../../docs/oceanography/oceanography.md) and summary in [waves](waves.md)).
   CPU `phys.spectrum_mode` uploads modes once per spectrum change. In `Geometry` the spectrum
-  and FFT passes feed `water_ocean_resolve.comp`. It writes three RGBA16F maps per cascade.
+  and FFT passes feed `water_ocean_resolve.comp`. It writes three RGBA16F maps per cascade
+  straight into level 0 of their storage textures (no buffer copies).
   A holds displacement, height and `lambda dDx/dz`. B holds slopes and the diagonal terms
   `lambda dDx/dx`, `lambda dDz/dz`. C holds their three second slope moments.
-  `water_ocean_mips.comp` box-filters the maps. `Water_Ocean` samples all five moments with
-  the same gradients for an anisotropic lobe. `water_ocean_foam.comp` accumulates foam where
-  the summed Jacobian is below `Water.foam_bias` in a wrapping camera-centered R8 grid.
+  `water_ocean_mips.comp` box-filters two levels per dispatch in place. `Water_Ocean` samples
+  all five moments with the same gradients for an anisotropic lobe. `water_ocean_foam.comp`
+  accumulates foam where the summed Jacobian is below `Water.foam_bias` in a wrapping
+  camera-centered grid (f32 state, R8 texture written in place).
+- **Ocean culling** (`band_seen`): a conservative cone around the frame view against the band
+  `[top - reach, top + reach]`. Out of view, mips, foam and every plane's sheet are skipped; the
+  light under the water still gets level 0 while the eye is at or under the band top and water
+  is wet; otherwise no ocean pass runs. Two or more local players disable it. Foam restarts
+  fresh after a frame without it. Nested views (portals) are not considered.
 - Glass integrates absorption and sky scattering along the view from either side. The fluid
   supplies a [fog medium](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)
   below its troughs for sun shafts and local lights that scatter. `water_light.comp` applies
