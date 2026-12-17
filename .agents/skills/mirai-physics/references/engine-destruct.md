@@ -43,9 +43,10 @@ the breakable's retained body:
   `Physics_Settings` (`breakables`, `pieces`, `bonds`, `events`); failures report `destruct.*`
   [problems](../../mirai-core/references/core.md#problems) (`destruct.events`, `destruct.capacity`)
   and do not retry until inputs change.
-- `Destruct_Cache` (`life="world_host"`, released in `destruct_release`) caches per-piece visual
-  meshes (`visual_of[piece.id]`) and `Entry.bodies` (no table scans); epoch changes rebuild visuals
-  from solver state and reuse restored group entities.
+- `Destruct_Cache` (`life="world_host"`, released in `destruct_release`) caches prepared cuts,
+  per-piece visual meshes (`visual_of[piece.id]`) and `Entry.bodies` (no table scans); epoch
+  changes remirror bodies from solver state while keeping prepared cuts and visuals, reusing
+  restored group entities.
 
 ## Requests and movement
 

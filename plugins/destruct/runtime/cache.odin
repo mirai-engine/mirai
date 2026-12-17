@@ -142,11 +142,23 @@ destruct_release :: proc(cache:^Destruct_Cache,assets:^host.Assets,job_system:^j
     if cache!=nil {cache_reset(assets,job_system,cache)}
 }
 
-// Releases what the cache derived, for a simulation that was replaced: every destructible is looked at again.
+// Releases what the cache derived, for a world that is freed.
 @(private)
 cache_reset :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Destruct_Cache) {
     for &entry in cache.entries.values {entry_release(assets,job_system,&entry)}
     core.entity_map_clear(&cache.entries)
+    cache.seen={}
+}
+
+// Invalidates only the simulation mirror state when a rollback or restore replaces
+// the simulation, keeping immutable prepared cuts and piece visuals across epochs.
+@(private)
+cache_remirror :: proc(cache:^Destruct_Cache) {
+    for &entry in cache.entries.values {
+        entry.mirrored=false
+        entry.restated=false
+        clear(&entry.bodies)
+    }
     cache.seen={}
 }
 

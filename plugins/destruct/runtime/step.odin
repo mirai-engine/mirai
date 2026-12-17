@@ -73,7 +73,7 @@ destruct_step :: proc(
     pose_values:=core.take(&requests.pose_values)
     // A simulation that replaced the one the cache was made for holds the destructibles as they were there.
     replaced:=physics.simulation_replaced(state,&cache.epoch)
-    if replaced {cache_reset(assets,job_system,cache)}
+    if replaced {cache_remirror(cache)}
     cache.pass+=1
     c:=Ctx{
         state=state,view=core.ref(state),cache=cache,events=events,assets=assets,job_system=job_system,time=time,es=commands.entities,
@@ -333,6 +333,7 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
     cache:=c.cache
     count:=min(physics.breakable_pieces(c.view,st.handle,cache.infos),len(cache.infos))
     pieces:=cache.infos[:count]
+    if !entry.mirrored {visuals_source(cache,c.assets,c.problems,e,entry,pieces)}
     // Every half gets its geometry, in the world or not: a later cut starts from it.
     for piece in pieces {
         if piece.parent>=0 && !visual_cut(cache,c.assets,entry,piece) {

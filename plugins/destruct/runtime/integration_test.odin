@@ -346,8 +346,10 @@ authored_destruction_proxies_geometry_and_groups_survive_cache_recovery_offline 
     }
     cut_geometry:geom.Mesh_Buffer;geom.mesh_buffer_init(&cut_geometry);defer geom.mesh_buffer_destroy(&cut_geometry)
     before:=phys.state_hash(core.ref(&f.physics))
+    prepared_before:=entry_find(&f.cache,e).prepared
     f.physics.epoch+=1
     destruct_test_step(f)
+    testing.expect_value(t,entry_find(&f.cache,e).prepared,prepared_before)
     testing.expect_value(t,destruct_test_handle(f,e),initial)
     testing.expect_value(t,phys.state_hash(core.ref(&f.physics)),before)
     after:[8]Group_Info
