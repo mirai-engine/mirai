@@ -94,7 +94,8 @@ PLAYER_USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] 
   --validation  enables graphics API validation; exits with code 6 if there are errors
   --input       input script: lines "<first frame> <last frame> <what>...", with keys (W, Space),
                 buttons (mouse:Left), mouse movement per frame (look:dx,dy) and the position of the
-                pointer in window points (pointer:x,y), which stays there until another line moves it; no window
+                pointer in window points (pointer:x,y), which stays there until another line moves it.
+                In a headless real-time session, each fixed tick plays one script frame.
   --players     local split-screen players, from 1 to 4; if omitted, one
   --show-window  a window also with --frames, --input or --capture
   --window      window position and size, frame included, in screen coordinates; with --frames, --input
@@ -244,6 +245,19 @@ player_script_pointer :: proc(script:^Player_Script,frame:int) -> (pointer:[2]f3
         if line.points && line.first<=frame && line.first>=latest {pointer,points,latest=line.pointer,true,line.first}
     }
     return
+}
+
+// The first tick takes the frame's input. A paced headless client can then
+// run more ticks before the next frame. Replace only what the script held.
+@(private)
+player_script_next :: proc(frame:^Frame_Script,input:^core.Input,n:int) {
+    input.keys_down-=frame.input.keys_down
+    input.mouse_down-=frame.input.mouse_down
+    frame.input=player_script_input(frame.clocked,frame.at+n)
+    core.input_join(input,frame.input)
+    if pointer,placed:=player_script_pointer(frame.clocked,frame.at+n);placed {
+        input.mouse_position=pointer
+    }
 }
 
 // Adds what the script does in a frame to the input of the UI, which reads
@@ -480,7 +494,7 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
     }
 
     code:=PLAYER_OK
-    scripted:=0
+    scripted,last_scripted:=0,-1
     times:[]f64
     if options.frames>1 {
         // Only scripted runs collect timings. Allocate before measuring the first frame.
@@ -509,23 +523,25 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
             app.opening=&opening
         }
         played:=script.count>0 && !app.script_hold
-        pointer:[2]f32
-        points:=false
-        input:core.Input
+        adds:=Frame_Script{at=scripted}
+        ticks:=app.stats.ticks
         if played {
-            input=player_script_input(script,scripted)
-            pointer,points=player_script_pointer(script,scripted)
-            if points {input.mouse_position=pointer}
-            app_input_add(app,input,devices=points)
-            scripted+=1
+            if app.platform.headless && app.platform.fixed_dt==0 {adds.clocked=script}
+            adds.input=player_script_input(script,scripted)
+            adds.pointer,adds.points=player_script_pointer(script,scripted)
+            if adds.points {adds.input.mouse_position=adds.pointer}
+            // Without a tick the edges are still queued for the first one.
+            if last_scripted==scripted {input_settle(&adds.input)}
+            app_input_add(app,adds.input,devices=adds.points)
+            last_scripted=scripted
         }
         if attached!=nil && !attached_frame(attached,app,surface) {break}
         if surface!=nil {surface_frame_begin(app,surface)}
-        adds:=Frame_Script{input,pointer,points}
         if !app_frame(app,phases,played?&adds:nil) {
             code=app.exit_code
             break
         }
+        if played {scripted+=adds.clocked!=nil ? int(app.stats.ticks-ticks):1}
         if failure,text:=app_gpu_failure(app);failure!=.None {
             fmt.eprintfln("mirai: %s",text)
             code=PLAYER_GPU_LOST

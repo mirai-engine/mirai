@@ -294,16 +294,19 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,t.pipelines[0])
     if !render.pass_params(pass,&params,size_of(params)) {return}
     render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
+    render.pass_timestamp(pass,"water fft")
     render.pass_pipeline(pass,t.pipelines[1])
     for step in u32(0)..<2 {
         params.step=step
         if !render.pass_params(pass,&params,size_of(params)) {return}
         render.pass_dispatch(pass,size,phys.SPECTRUM_CASCADES*4)
     }
+    render.pass_timestamp(pass,"water resolve")
     render.pass_pipeline(pass,t.pipelines[2])
     if !render.pass_params(pass,&params,size_of(params)) {return}
     render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
     // The sheet reads by cell size, the material by projected pixel footprint.
+    render.pass_timestamp(pass,"water mips")
     render.pass_pipeline(pass,t.pipelines[4])
     for level in u32(1)..<OCEAN_LEVELS {
         params.step=level
@@ -311,6 +314,7 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
         side:=size>>level
         render.pass_dispatch(pass,max((side+7)/8,1),max((side+7)/8,1),OCEAN_TEXTURES)
     }
+    render.pass_timestamp(pass,"water copy")
     for texture,i in t.maps {
         levels:[OCEAN_LEVELS-1]u64
         first:=OCEAN_TEXTURES*OCEAN_GRID+i*OCEAN_CHAIN

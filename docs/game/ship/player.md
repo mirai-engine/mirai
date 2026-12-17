@@ -28,6 +28,9 @@ option or a script line was not understood and 6 that `--validation` found error
 
 A text file, one line per held input: `<first frame> <last frame> <what>...`; `#` starts a line
 that is ignored. Frames count from 0 at the first frame the script plays.
+Headless network sessions run in real time. A joining client waits for the connection, then
+plays one script frame per simulation tick. A slow frame can run several ticks and a fast
+frame can draw without advancing the script. Windowed scripts advance once per displayed frame.
 
 ```text
 # open the pause menu, click the first button, then walk and jump

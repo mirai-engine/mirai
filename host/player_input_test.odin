@@ -5,6 +5,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "mirai:core"
 import "mirai:platform"
 import "mirai:ui"
 
@@ -51,6 +52,29 @@ the_script_of_the_player_drives_the_ui :: proc(t:^testing.T) {
     for wrong in ([]string{"1 1 pointer:1","1 1 pointer:a,2","1 1 pointer:nan,2","1 1 pointer:1,inf"}) {
         _,valid:=player_script_parse(wrong,script)
         testing.expectf(t,!valid,"'%s' is not a line",wrong)
+    }
+}
+
+@(test)
+paced_script_plays_every_tap_during_catch_up :: proc(t:^testing.T) {
+    script:=new(Player_Script,context.temp_allocator)
+    _,parsed:=player_script_parse("10 11 S look:2,0\n12 12 E mouse:Left pointer:21,38\n13 15 W\n",script)
+    if !testing.expect(t,parsed) {return}
+    frame:=Frame_Script{clocked=script,at=10,input=player_script_input(script,10)}
+    tick:=core.Input{keys_down={.A}}
+    core.input_join(&tick,frame.input)
+    for n in 1..=4 {
+        input_settle(&tick)
+        player_script_next(&frame,&tick,n)
+        testing.expect(t,.A in tick.keys_down)
+        testing.expect_value(t,.S in tick.keys_down,n==1)
+        testing.expect_value(t,tick.mouse_delta.x,n==1 ? f32(2):0)
+        testing.expect_value(t,.E in tick.keys_pressed,n==2)
+        testing.expect_value(t,.E in tick.keys_released,n==3)
+        testing.expect_value(t,.Left in tick.mouse_down,n==2)
+        testing.expect_value(t,.Left in tick.mouse_released,n==3)
+        testing.expect_value(t,.W in tick.keys_down,n>=3)
+        if n>=2 {testing.expect_value(t,tick.mouse_position,[2]f32{21,38})}
     }
 }
 

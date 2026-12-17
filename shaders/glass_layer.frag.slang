@@ -41,7 +41,10 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     input = raster_facing(input, front_facing);
     int2 p = int2(pixel_position.xy);
     float depth = fragment_depth(input);
-    // What the opaque scene hides failed the depth test (glass_layers).
+    // Texture feedback has side effects. With discard in the peel, drivers may
+    // defer the hardware depth test until after the whole surface program.
+    float opaque = g_depth.Load(int3(p, 0)).r;
+    if (behind_layer(depth, depth_distance(opaque))) discard;
     if (params.peeled != 0u && !behind_layer(depth, nearer_depth.Load(int3(p, 0)).r)) discard;
     uint bits = 0u;
     Material m = fragment_material(input);
@@ -53,7 +56,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
         if (params.peeled != 0u && params.cuts.count == 0u) discard;
         bits = GBUFFER_GLASS_EXIT;
     }
-    Fragment f = fragment_evaluate(input, m, g_depth.Load(int3(p, 0)).r);
+    Fragment f = fragment_evaluate(input, m, opaque);
     bits |= f.values.layers.bits;
     if (material_solid(m) && f.values.alpha >= 0.5 &&
         (meshes[instance_mesh(instances[input.in_instance])].flags & MESH_FLAG_CLOSED) == 0u)

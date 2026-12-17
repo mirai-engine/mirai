@@ -162,7 +162,9 @@ Defined in `PLAYER_USAGE_TEXT` (`host/player.odin`). Extra semantics:
 
 - `--scene` accepts asset-relative path or absolute `.scene` path
   ([networked play](../../mirai-editor/references/editor.md#networked-play)).
-- `--input` frames count after `app.script_hold` clears. `--surface` implies `--attached`.
+- `--input` frames count after `app.script_hold` clears. A real-time headless client plays one
+  script frame per fixed tick, including every tick of a catch-up frame.
+  `--surface` implies `--attached`.
 - `--players` sets local split-screen count (server defaults to 0 without it).
 - `--validation` prints last API error to stderr and exits `PLAYER_VALIDATION` (6).
 - `--dedicated`: headless server—no window, renderer, mixer, `ui` or `render` phases
