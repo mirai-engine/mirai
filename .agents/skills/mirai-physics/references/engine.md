@@ -149,13 +149,20 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
   the same on any mass; affects characters as `launch`; invalid ->
   `physics.request_area`), `strain_area` (strains breakables post-step). Teleports go solely through
   `core.place` (`physics_places`, sets `core.jump`). Invalid requests emit `physics.request_*`.
-- **Pending creation:** While a batch or mesh job delays creation, `Physics_State` holds up to
-  `BODIES_PER_TICK` requests for up to 120 physics steps, including across rollback. Velocities,
-  kinematic targets and manipulation targets keep only the last set in order with impulses
-  and releases. Forces and torques apply on the requested step. A `Prefab_Pending` root waits
-  in the same queue, including its forces and torques. Its body timeout starts at instantiation.
-  Despawning or removing a link cancels its requests. Overflow reports `physics.request_capacity`.
-  Expiry reports `physics.request_expired`.
+- **Spawn tick:** Use `move_kinematic` and `core.place` from tick 0 without probing `body_bounds`.
+  If the creation budget or a mesh job delays the body, its first ready step takes the latest
+  kinematic target. A place updates a waiting entity's Transform so the body starts there.
+  A kinematic move starts from the placed pose even when the body is ready immediately.
+  A valid `core.place(..., at_rest=true)` cancels that entity's queued velocities, impulses,
+  forces, torques and kinematic targets, including requests from the same step and those due to
+  replay on the first ready step.
+- **Pending creation:** `Physics_State` holds up to `BODIES_PER_TICK` requests for up to 120
+  physics steps, including across rollback. Velocities, kinematic targets and manipulation targets
+  keep only the last set in order with impulses and releases. Forces and torques apply on the
+  requested step, except that prefab roots retain launch forces and torques from the latest step
+  that supplied them. A `Prefab_Pending` root's timeout starts at instantiation. Despawning or
+  removing a link cancels its requests. Overflow reports `physics.deferred_capacity` and expiry
+  reports `physics.deferred_expired` in `core.Problems`.
 - **Manipulation:** `manipulation_target` pulls dynamic bodies via bounded soft spring
   (`PULL_WEIGHTS`, keeping them dynamic) or steers static/kinematic/`follow` bodies kinematically
   (`manipulation_end` restores type/velocity; operates on `manipulation_owner`, not characters).

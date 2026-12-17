@@ -71,6 +71,7 @@ Sync :: struct {
     grouped:bool, // Motion.island has the groups of this step
     character_states:^core.Table(Character_State),
     jumps:^core.Jumps, // nil for whoever steps the simulation by hand
+    places:[]core.Place_Request,
     problems:^core.Problems,
     changes:[9]core.Changes, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent, Carried and Collider_Field since Physics_State.rows_seen
     written:core.Changes,    // of Transform since the last tick: what another function wrote
@@ -262,9 +263,10 @@ physics_step :: proc(
         }
     }
 
+    s.places=core.take(&requests.pending_places)
     requests_resume(&s)
     requests_apply(&s,asked)
-    places_apply(&s,core.take(&requests.pending_places))
+    places_apply(&s)
     if s.playing {joints_sync(&s,joints,joint_states)}
     joint_requests_apply(&s,joints,joint_states,joint_requests)
     tree_scope:=host.profile_part(app,"physics static tree")
@@ -1539,21 +1541,30 @@ area_apply :: proc(s:^Sync,request:Body_Request) -> bool {
 }
 
 @(private)
-places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
+place_pose :: proc(request:core.Place_Request) -> (pose:sim.Transform,ok:bool) {
+    if !sim.finite(request.position) || !sim.finite(request.rotation) {return}
+    return {request.position,request.rotation==0?mm.QUAT_IDENTITY:request.rotation},true
+}
+
+@(private)
+places_apply :: proc(s:^Sync,platform:=core.NONE) {
     w:=&s.state.world
-    for request in places {
+    for request,i in s.places {
         e:=request.entity
-        if !sim.finite(request.position) || !sim.finite(request.rotation) {
+        if e==core.NONE || platform!=core.NONE && platform!=e {continue}
+        if platform!=core.NONE {s.places[i].entity=core.NONE}
+        pose,valid:=place_pose(request)
+        if !valid {
             core.report(s.problems,e,"physics.place","its requested place is not finite; send a finite position and rotation to core.place")
             continue
         }
         l:=link_find(s.state,e)
+        rotation:=pose.q
         if l==nil || !link_made(s.state,l) {
             // Without a body (it rides a mount, or waits for its geometry) its Transform goes there, and its body
             // is made there.
-            rotation:=request.rotation==0?mm.QUAT_IDENTITY:request.rotation
             if row:=core.row_of(s.transforms,e);row>=0 {
-                if position,turned,ok:=local_of(s.transforms,s.parents,e,{request.position,rotation});ok {
+                if position,turned,ok:=local_of(s.transforms,s.parents,e,pose);ok {
                     was,_:=core.world_of(s.transforms,s.parents,e)
                     written:=core.edit_at(s.transforms,row)
                     written.position,written.rotation=position,turned
@@ -1565,7 +1576,6 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
             core.report(s.problems,e,"physics.place","its body was not made and its Transform cannot hold the place; read the problems of the entity about its body and fix them")
             continue
         }
-        rotation:=request.rotation==0?mm.QUAT_IDENTITY:request.rotation
         if l.kind==.Character {
             body:=sim.character_body(w,l.character)
             was:=sim.body_transform(w,body)
@@ -1582,7 +1592,7 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
             pose_write(s,l,e,{request.position,rotation})
         } else {
             was:=link_entity_pose(l,sim.body_transform(w,l.body))
-            at:=link_body_pose(l,{request.position,rotation})
+            at:=link_body_pose(l,pose)
             sim.body_set_transform(w,l.body,at.p,at.q)
             if request.at_rest {
                 sim.body_set_velocity(w,l.body,{},{})
@@ -1595,6 +1605,26 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
         }
         s.state.stats.teleports+=1
     }
+}
+
+// Cancel before replay: zeroing velocity alone cannot
+// undo a force accumulated on the step that made the body.
+@(private)
+request_stopped :: proc(s:^Sync,request:Body_Request) -> bool {
+    if len(s.places)==0 {return false}
+    #partial switch request.kind {
+    case .Velocity,.Impulse,.Force,.Kinematic:
+        e:=request.entity
+        for place in s.places {
+            if place.entity!=e || !place.at_rest {continue}
+            pose,valid:=place_pose(place)
+            if !valid {continue}
+            if l:=link_find(s.state,e);l!=nil && link_made(s.state,l) {return true}
+            if !core.has(s.transforms,e) {return false}
+            if _,_,ok:=local_of(s.transforms,s.parents,e,pose);ok {return true}
+        }
+    }
+    return false
 }
 
 // A launch force belongs to the prefab's first step. Other forces are per-step input.
@@ -1619,7 +1649,7 @@ request_defer :: proc(s:^Sync,request:Body_Request,prefab:=false) {
         }
     }
     if len(state.deferred)>=BODIES_PER_TICK {
-        request_problem(s,request.entity,request.kind,"physics.request_capacity",
+        request_problem(s,request.entity,request.kind,"physics.deferred_capacity",
             "too many requests are waiting for bodies","send fewer requests until the bodies are ready")
         return
     }
@@ -1636,6 +1666,7 @@ requests_resume :: proc(s:^Sync) {
         e:=request.entity
         if s.entities!=nil && !core.alive(s.entities,e) {continue}
         if s.pending!=nil && core.raw_row(core.raw(s.pending),e)>=0 {
+            if request_stopped(s,request) {continue}
             state.deferred[kept]=pending
             kept+=1
             continue
@@ -1648,9 +1679,11 @@ requests_resume :: proc(s:^Sync) {
         } else if l==nil {continue}
         if l==nil || !l.pending {
             requests_apply(s,{request})
+        } else if request_stopped(s,request) {
+            continue
         } else if state.pass-next.pass>REQUEST_WAIT_TICKS {
-            request_problem(s,request.entity,request.kind,"physics.request_expired",
-                "its body took too long to load","wait for its collider before sending the request")
+            request_problem(s,request.entity,request.kind,"physics.deferred_expired",
+                "its body took too long to load","check collider loading or spawn fewer bodies at once")
         } else {
             state.deferred[kept]=next
             kept+=1
@@ -1678,6 +1711,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             continue
         }
         if s.entities!=nil && e!=core.NONE && !core.alive(s.entities,e) {continue}
+        if request_stopped(s,request) {continue}
         if s.pending!=nil && core.raw_row(core.raw(s.pending),e)>=0 {
             request_defer(s,request,true)
             continue
@@ -1734,6 +1768,8 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             if request.angular!={} {sim.body_apply_torque(w,l.body,request.angular)}
         case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple:
         case .Kinematic:
+            // A world target starts from the placed pose, even when the body is ready on tick zero.
+            if len(s.places)>0 {places_apply(s,e)}
             if s.playing {
                 sim.body_set_kinematic_target(w,l.body,at.p,at.q,s.dt)
             } else {
