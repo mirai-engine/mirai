@@ -75,6 +75,20 @@ are kept here and, where the license asks for it, in the header of the file.
   `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`), and the scatter term of Atlas
   with its Beckmann masking in
   `plugins/water/shaders/water_ocean_surface.slang` (`atlas_scatter`). Game.
+- **dj_brdf.h** (public domain, Jonathan Dupuy), <https://github.com/jdupuy/dj_brdf>.
+  The five slope moments of `beckmann::lrep` and their covariance, adapted to the mipmaps of
+  `plugins/water/shaders/water_ocean_resolve.comp.slang` and `water_ocean_surface.slang`.
+  Mirai diagonalizes the covariance for its GGX material. Game.
+- **Crest** (MIT, © 2019 Wave Harmonic and contributors),
+  <https://github.com/wave-harmonic/crest>. The volume entry and exit tests in
+  `Shaders/Helpers/WaterVolume.hlsl` informed the analytic intersections in
+  `shaders/include/solid_cuts.slang` and rejection of invalid refraction taps in
+  `shaders/include/glass_pass.slang`. Game.
+- **Proland** (demo BSD-3-Clause, © 2008–2015 INRIA - LJK, CNRS - Grenoble University),
+  <https://github.com/davidljung/proland>. The Gaussian footprint of a mode in the ocean
+  demo's `variancesShader.glsl` informed `plugins/water/shaders/water.slang`. Mirai evaluates
+  each wave directly and transfers its remaining power to a directional lobe. No lookup
+  table, GLSL source or data from the demo is included. Game.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.
 - **Delaunator** (ISC; © 2021 Mapbox), <https://github.com/mapbox/delaunator>.

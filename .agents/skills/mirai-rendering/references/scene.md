@@ -92,15 +92,16 @@ removes between frames (update referencing materials via `materials_set` before 
 
 ## Dynamic textures
 
-`render/textures_dynamic.odin`: `texture_add_dynamic` creates 1-mip `RGBA8` (optional sRGB), `R8`,
-`RGBA16`, or `RGBA16F` outside streaming/pool (sampled via `texture_index`, freed via
-`texture_remove`). Exactly two writers:
+`texture_add_dynamic` creates a texture outside streaming and the pool. It accepts `RGBA8`
+(optionally sRGB), `R8`, `RGBA16` and `RGBA16F`. Sample via `texture_index` and release via
+`texture_remove`. The base level takes the initial pixels. Additional mip levels start at zero.
 
 - **CPU rows:** `Frame_Desc.texture_writes` (`engine/render.texture_write`,
   `host.assets_texture_generate` with `writable = true`) uploads via `rhi.frame_alloc` outside
   upload budget (guaranteed same frame; bad row/size/non-finite half sets `r.error`).
-- **GPU rows:** `pass_texture_copy(pass, buffer, offset, handle, rows)` (16-byte aligned offset;
-  used by foliage trample and VFX world textures).
+- A GPU pass uses `pass_texture_copy(pass, buffer, offset, handle, rows, levels)`. Supply one
+  byte offset per lower mip in descending size. All offsets must be 16-byte aligned. The pass
+  checks the entire chain before copying the requested base rows and the lower levels.
 
 Shadow-casting custom instanced cards use `batch_set` with a `Mask` material + `.Casts_Shadow`
 (optionally reading a dynamic texture); ribbons/trails/beams use `plugins/vfx`. No camera-facing

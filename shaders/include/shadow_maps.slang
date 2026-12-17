@@ -265,20 +265,31 @@ float shadow_map_seen(Shadow_Map m, Shadow_Taps t, float spin, out float spread)
     spread = 2.0 * t.soft;
     return float(lit) / float(taps);
 }
-// Whether the center of the light sees a point past what the 2x2 texels
-// around its texel hold (shadow_map_point), blended between them.
-float shadow_hard_seen(Shadow_Map m, Shadow_Taps t) {
-    float2 corner = t.texel - 0.5;
-    float2 first = floor(corner), f = corner - first;
+// A 2x2 comparison, widening to a bilinearly placed 3x3 box where
+// transparent surfaces magnify shadow texels. A gather returns the lower
+// row left to right, then the upper row right to left.
+float shadow_hard_seen(Shadow_Map m, Shadow_Taps t, float wide = 0.0) {
+    uint width, height;
+    view_shadow_atlas.GetDimensions(width, height);
+    float2 scale = 1.0 / float2(width, height);
+    float2 first = floor(t.texel - 0.5);
     float seen = 0.0, total = 0.0;
-    for (uint i = 0u; i < 4u; i++) {
-        float2 at = first + float2(i & 1u, i >> 1u);
-        float b;
-        if (!shadow_blocker(m, int2(at), b)) continue;
-        float weight = ((i & 1u) != 0u ? f.x : 1.0 - f.x) * ((i >> 1u) != 0u ? f.y : 1.0 - f.y);
-        // Read at the middle of the texel, where the map holds the surface.
-        seen += shadow_blocks(t, b, at + 0.5 - t.texel) ? 0.0 : weight;
-        total += weight;
+    for (uint i = 0u; i < (wide > 0.0 ? 4u : 1u); i++) {
+        float2 low = first;
+        if (wide > 0.0) low += 2.0 * float2(i & 1u, i >> 1u) - 1.0;
+        float2 uv = (float2(m.rect.xy) + low + 1.0) * scale;
+        float4 depths = view_shadow_atlas.GatherRed(point_sampler, uv);
+        [unroll]
+        for (uint j = 0u; j < 4u; j++) {
+            float2 at = low + float2(j == 1u || j == 2u ? 1.0 : 0.0, j < 2u ? 1.0 : 0.0);
+            if (any(at < 0.0) || any(at >= float(m.rect.z))) continue;
+            float2 off = at + 0.5 - t.texel;
+            float2 w = lerp(saturate(1.0 - abs(off)), saturate(2.0 - abs(off)) / 3.0, wide);
+            float weight = w.x * w.y;
+            float b = shadow_map_distance(m, depths[j]);
+            seen += shadow_blocks(t, b, off) ? 0.0 : weight;
+            total += weight;
+        }
     }
     return total > 0.0 ? seen / total : 1.0;
 }
@@ -296,7 +307,15 @@ float sun_level_seen(uint k, float grow, float3 position, float3 n, bool blended
     Shadow_Map m = sun_level(k);
     Shadow_Taps t;
     if (!shadow_map_point(m, frame.sun_direction.xyz, position, n, grow, t)) return 1.0;
+#ifdef MIRAI_FORWARD_BLEND
+    // A close transparent receiver magnifies the stair steps of a narrow
+    // opening. It has no lighting resolve to filter the shadow afterwards.
+    float z = dot(position - frame.camera_position.xyz, frame.camera_forward.xyz);
+    float across = frame.footprint.x + frame.footprint.y * z;
+    return shadow_hard_seen(m, t, saturate(1.5 - across / t.step));
+#else
     return blended ? shadow_hard_seen(m, t) : shadow_texel_seen(m, t);
+#endif
 }
 
 // How much of the sun reaches a point past what the maps of the view hold;

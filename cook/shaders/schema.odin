@@ -302,6 +302,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"PROBE_CHANGE_CASTER",abi.PROBE_CHANGE_CASTER)
     u(&b,"PROBE_CHANGE_SHADOW",abi.PROBE_CHANGE_SHADOW)
     u(&b,"PROBE_CHANGE_LIGHT",abi.PROBE_CHANGE_LIGHT)
+    u(&b,"PROBE_CHANGE_MEDIUM",abi.PROBE_CHANGE_MEDIUM)
 
     i(&b,"DFG_SIZE",abi.DFG_SIZE)
     size(&b,"AIR_TRANSMITTANCE_SIZE",abi.AIR_TRANSMITTANCE_SIZE)

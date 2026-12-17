@@ -98,52 +98,18 @@ texture_dynamic_error :: proc(r: ^Renderer, problem: Texture_Dynamic_Problem, na
 	}
 }
 
-// A dynamic texture of one level, of the pixels (rows from the top, tightly
-// packed) or of zeros without them. srgb only for RGBA8. texture_remove
-// frees it. Between frames.
-texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil, caller := #caller_location) -> (Texture_Handle, bool) {
-	render_zone(r, "texture load")
+// A dynamic texture, with the supplied pixels in level zero (tightly packed
+// rows from the top) and zeros elsewhere. srgb only for RGBA8.
+texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil, levels: u32 = 1, caller := #caller_location) -> (Texture_Handle, bool) {
 	if problem := texture_dynamic_check(width, height, rhi.device_info(r.device).max_texture_size, format, srgb, pixels); problem != .None {
 		texture_dynamic_error(r, problem, name, bytes = len(pixels))
 		return 0, false
 	}
-	state := &r.textures
-	index := texture_slot(state)
-	if !textures_room(r, index, name) {return 0, false}
 	gpu_format := texture_dynamic_format(format, srgb)
-	texel := u32(rhi.format_size(gpu_format))
-	texture := rhi.texture_create(r.device, {width = width, height = height, format = gpu_format, usage = {.Sampled}, name = name})
-	if texture == 0 {
-		set_error(r, "dynamic texture %s: %s", name, rhi.device_error(r.device))
-		return 0, false
-	}
-	// A new image of Vulkan holds whatever its memory held before.
-	data := pixels
-	if data == nil {
-		zeros, error := make([]u8, int(width) * int(height) * int(texel), r.allocator)
-		if error != nil {
-			set_error(r, "dynamic texture %s: out of memory for its %dx%d texels", name, width, height)
-			rhi.texture_destroy(r.device, texture)
-			return 0, false
-		}
-		data = zeros
-	}
-	defer if pixels == nil {delete(data, r.allocator)}
-	if !rhi.texture_upload(r.device, texture, data, width * texel) || !rhi.texture_table_set(r.device, texture_entry(index), texture) {
-		set_error(r, "dynamic texture %s: %s", name, rhi.device_error(r.device))
-		rhi.texture_destroy(r.device, texture)
-		return 0, false
-	}
-	state.textures[index] = texture
-	state.keys[index] = 0
-	state.sizes[index] = {int(width), int(height)}
-	state.stored[index] = 0
-	state.partial[index] = false
-	state.dynamic_format[index] = gpu_format
-	texture_stream_forget(state, index)
-	state.count = max(state.count, index + 1)
-	texture_uploaded(r, Texture_Handle(index + 1), u64(len(data)), caller)
-	return Texture_Handle(index + 1), true
+	_, handle := written_texture(r, width, height, levels, gpu_format, name, pixels, caller)
+	if handle == 0 {return 0, false}
+	r.textures.dynamic_format[handle - 1] = gpu_format
+	return handle, true
 }
 
 // Whether a write fits its dynamic texture now; the error of the renderer

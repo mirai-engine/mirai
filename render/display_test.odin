@@ -37,6 +37,26 @@ the_display_shows_the_card_it_is_exposed_for_as_the_display_gray :: proc(t: ^tes
 	if !drawn {return}
 	testing.expectf(t, abs(gray.x - gray.y) < 0.008 && abs(gray.y - gray.z) < 0.008, "the card shows neutral: %v", gray)
 	testing.expectf(t, abs(gray.y - DISPLAY_GRAY) < 0.008, "the card shows as %v, not %v", gray.y, DISPLAY_GRAY)
+	// On flat cards across a ramp the triangular dither has variance
+	// 1/4 in 8-bit levels, independent of the fractional part of the signal.
+	for level in ([6]f32{card, 0, 0.012, 0.016, 0.04, 0.08}) {
+		if level != card {seen(t, r, {level, level, level})}
+		pixels, _, _, ok := golden_capture(r)
+		if !testing.expect(t, ok) {return}
+		defer delete(pixels)
+		low, high, total, squares := u8(255), u8(0), 0, 0
+		for i := 1; i < len(pixels); i += 4 {
+			low, high = min(low, pixels[i]), max(high, pixels[i])
+			total += int(pixels[i])
+			squares += int(pixels[i]) * int(pixels[i])
+		}
+		mean := f64(total) / f64(len(pixels) / 4)
+		variance := f64(squares) / f64(len(pixels) / 4) - mean * mean
+		if level == 0 {testing.expect_value(t, high, u8(0)); continue}
+		testing.expectf(t, high - low <= 2 && abs(variance - 0.25) < 0.025,
+			"card %v: levels %v to %v, mean %v, variance %v", level, low, high, mean, variance)
+		if level == card {testing.expect(t, abs(srgb_decode(f32(mean) / 255) - DISPLAY_GRAY) < 0.001)}
+	}
 	color := Vec3{0.5, 0.3, 0.2}
 	out, colored := seen(t, r, color)
 	if !colored {return}

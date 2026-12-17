@@ -218,6 +218,7 @@ Occluder_Change :: struct {
 	low, high:  Vec3,
 	instance:   u32,  // OCCLUDERS_MANY: several, or one that is gone
 	probes_see: bool, // the rays of the probe volume meet it, or one of those it joins (instance_probes_see)
+	medium:     bool, // the light changes along rays crossing this volume
 }
 Occluder_Changes :: struct {
 	boxes:       [OCCLUDER_CHANGES_MAX]Occluder_Change,
@@ -230,7 +231,7 @@ Occluder_Changes :: struct {
 // An instance that casts shadows covered low to high in the frame before, or
 // covers it now: the box it changed in grows by it for the samples.
 @(private)
-occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool) {
+occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool, medium := false) {
 	o := &s.occluders
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
 	if instance != OCCLUDERS_MANY {
@@ -238,11 +239,12 @@ occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes
 			if box.instance != instance {continue}
 			box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
 			box.probes_see ||= probes_see
+			box.medium ||= medium
 			return
 		}
 	}
 	if o.count < OCCLUDER_CHANGES_MAX {
-		o.boxes[o.count] = {low, high, instance, probes_see}
+		o.boxes[o.count] = {low, high, instance, probes_see, medium}
 		o.count += 1
 		return
 	}
@@ -255,6 +257,7 @@ occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes
 	box := &o.boxes[best]
 	box.low, box.high, box.instance = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY
 	box.probes_see ||= probes_see
+	box.medium ||= medium
 }
 
 // What an instance that came or went covers in the frame it is not there.
@@ -301,6 +304,25 @@ scene_changed :: proc(s: ^Scene_State) {s.changes.all, s.changes.seen = true, tr
 // The lights changed everywhere (the sun, the sky, how the probes gather
 // them): what rays meet is where it was.
 scene_relit :: proc(s: ^Scene_State) {s.changes.all = true}
+
+// Wake the probes affected by a change in transmission. A bounded
+// change casts a coloured shadow but cannot move a geometric hit.
+frame_medium_changed :: proc(r: ^Renderer, bounds: ^mm.Aabb = nil) {
+	if r == nil {return}
+	if bounds == nil {
+		scene_relit(&r.scene)
+		return
+	}
+	low, high := origin_point(bounds.min, r.origin), origin_point(bounds.max, r.origin)
+	for i in 0 ..< 3 {if !(low[i] >= -max(f32) && low[i] <= high[i] && high[i] <= max(f32)) {return}}
+	radius := 0.5 * linalg.length(high - low)
+	if radius >= LIGHT_CHANGE_WIDEST {
+		scene_relit(&r.scene)
+		return
+	}
+	scene_changed_near(&r.scene, 0.5 * (low + high), radius)
+	occluder_changed(&r.scene, OCCLUDERS_MANY, low, high, false, true)
+}
 
 // The lights changed within `radius` of `center`.
 scene_changed_near :: proc(s: ^Scene_State, center: Vec3, radius: f32) {

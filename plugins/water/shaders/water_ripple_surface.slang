@@ -16,6 +16,22 @@ bool water_cut_floor(Mirai_Surface_Context ctx) {
 
 static const int WATER_RIPPLE_SIDE = 64; // physics.RIPPLE_CELLS
 
+// The covariance of unresolved slopes (xx, zz, xz) gives the principal
+// axes of the lobe. The GGX model keeps the mean of its two squared alphas.
+void water_lobe(inout Mirai_Surface s, float roughness, float3 covariance) {
+    float alpha = roughness * roughness;
+    float mean = alpha * alpha + covariance.x + covariance.y;
+    s.roughness = sqrt(sqrt(saturate(mean)));
+    float2 delta = float2(covariance.x - covariance.y, 2.0 * covariance.z);
+    float gap = length(delta);
+    if (gap <= max(1e-8, 0.01 * mean)) return;
+    float2 axis = normalize(delta.x >= 0.0 ? float2(gap + delta.x, delta.y) : float2(delta.y, gap - delta.x));
+    float3 tangent = float3(axis.x, 0.0, axis.y);
+    if (abs(dot(s.normal, tangent)) > 0.999) return;
+    s.specular_tangent = tangent;
+    s.specular_anisotropy = 1.0 - sqrt(saturate((mean - gap) / (mean + gap)));
+}
+
 // An i32 of four RGBA8 bytes (water.ripples_record writes the corner so).
 int water_ripple_bytes(float4 v) {
     uint4 b = uint4(round(saturate(v) * 255.0));

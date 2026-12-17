@@ -487,24 +487,33 @@ texture_image :: proc(r: ^Renderer, key: u64, pixels: []u8, width, height: int, 
 	return handle, true
 }
 
-// A texture of the texture table which the renderer writes on the GPU,
-// copied in from a buffer: it covers nothing until then. Its levels halve to
-// one texel along each side.
+// A writable texture of the material table. Every level starts clear
+// except for any supplied pixels of level zero.
 @(private)
-written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string, caller := #caller_location) -> (texture: rhi.Texture, handle: Texture_Handle) {
+written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string, pixels: []u8 = nil, caller := #caller_location) -> (texture: rhi.Texture, handle: Texture_Handle) {
 	render_zone(r, "texture load")
+	if levels == 0 || levels > rhi.MAX_TEXTURE_MIPS || max(width, height) >> (levels - 1) == 0 {
+		set_error(r, "%s: %d levels do not fit a %dx%d texture", name, levels, width, height)
+		return
+	}
 	state := &r.textures
 	index := texture_slot(state)
 	if !textures_room(r, index, name) {return}
 	texel := u32(rhi.format_size(format))
-	empty, error := make([]u8, int(width) * int(height) * int(texel), r.allocator)
-	defer delete(empty, r.allocator)
-	if error != nil {
-		set_error(r, "%s: out of memory for its %d texels", name, width * height)
-		return
+	empty: []u8
+	if pixels == nil || levels > 1 {
+		zeros, error := make([]u8, int(width) * int(height) * int(texel), r.allocator)
+		if error != nil {
+			set_error(r, "%s: out of memory for its %d texels", name, width * height)
+			return
+		}
+		empty = zeros
 	}
-	each := make([][]u8, levels, context.temp_allocator)
-	for level in 0 ..< levels {each[level] = empty[:int(max(width >> level, 1)) * int(max(height >> level, 1)) * int(texel)]}
+	defer delete(empty, r.allocator)
+	held: [rhi.MAX_TEXTURE_MIPS][]u8
+	each := held[:levels]
+	each[0] = pixels if pixels != nil else empty
+	for level in 1 ..< levels {each[level] = empty[:int(max(width >> level, 1)) * int(max(height >> level, 1)) * int(texel)]}
 	texture = rhi.texture_create(r.device, {width = width, height = height, mip_levels = levels, format = format, usage = {.Sampled}, name = name})
 	if texture == 0 || !rhi.texture_upload_levels(r.device, texture, each) || !rhi.texture_table_set(r.device, texture_entry(index), texture) {
 		set_error(r, "%s: %s", name, rhi.device_error(r.device))
@@ -515,6 +524,8 @@ written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Fo
 	state.keys[index] = 0
 	state.dynamic_format[index] = .Undefined
 	state.sizes[index] = {int(width), int(height)}
+	state.stored[index], state.partial[index] = 0, false
+	texture_stream_forget(state, index)
 	state.count = max(state.count, index + 1)
 	if r.transfers != nil {
 		bytes: u64

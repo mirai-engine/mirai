@@ -8,10 +8,10 @@
 static const uint OCEAN_CASCADES = 4u;  // physics.SPECTRUM_CASCADES
 static const uint OCEAN_SIZE = 256u;    // physics.SPECTRUM_SIZE
 static const uint OCEAN_GRID = OCEAN_SIZE * OCEAN_SIZE;
-static const uint OCEAN_MAPS = 2u;      // water.OCEAN_MAPS: A and B of each cascade
+static const uint OCEAN_MAPS = 3u;      // water.OCEAN_MAPS: A, B and slope moments
 // Levels of each map: 0 the map, then each the average of 2 x 2 texels of the one before, down to one texel.
 static const uint OCEAN_LEVELS = 9u;    // water.OCEAN_LEVELS
-static const uint OCEAN_CHAIN = 21845u; // texels of levels 1 to 8 of a map: sum of (256 >> l)^2
+static const uint OCEAN_CHAIN = 21846u; // levels 1 to 8 plus one texel for 16-byte alignment
 
 // water.Gpu_Ocean_Mode, of physics.Spectrum_Mode.
 struct Ocean_Mode {
@@ -36,7 +36,7 @@ uint ocean_level_first(uint c, uint m, uint level) {
     return first;
 }
 
-// The four RGBA16F texels of a map texel, packed as the textures take them.
+// The four channels of a map texel, packed as the textures take them.
 uint2 ocean_pack(float4 v) {
     v = clamp(v, -65504.0, 65504.0);
     return uint2(half_nearest(v.x) | (half_nearest(v.y) << 16u), half_nearest(v.z) | (half_nearest(v.w) << 16u)); }

@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:render/abi"
+import mm "mirai:std/math"
 
 @(test)
 only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
@@ -170,6 +171,30 @@ probe_box :: proc(r: ^Renderer) -> Mesh_Handle {
 	handle, ok := mesh_add(r, vertices[:], indices[:])
 	assert(ok)
 	return handle
+}
+
+@(test)
+medium_motion_relights_the_paths_to_lights_without_moving_hits :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	testing.expect(t, scene_light_update(r, 0, {position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1}))
+	r.scene.changes, r.scene.occluders = {}, {}
+	room := mm.Aabb{{-1, -1, -1}, {1, 1, 1}}
+	frame_medium_changed(r, &room)
+	seen, lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
+	testing.expect(t, seen && lit && !r.scene.changes.all && !r.scene.changes.seen)
+	medium, shadow := false, false
+	for change in r.probe_hits.listed[:r.probe_hits.listed_count] {
+		testing.expect(t, change.kind != abi.PROBE_CHANGE_CASTER && change.kind != abi.PROBE_CHANGE_SEEN)
+		medium ||= change.kind == abi.PROBE_CHANGE_MEDIUM
+		shadow ||= change.kind == abi.PROBE_CHANGE_SHADOW
+	}
+	testing.expect(t, medium && shadow)
+	frame_medium_changed(r)
+	testing.expect(t, r.scene.changes.all && !r.scene.changes.seen)
 }
 
 // A move of what the rays of the probes do not meet (a small instance) leaves

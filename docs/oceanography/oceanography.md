@@ -53,8 +53,8 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   [E] Newton keeps, among the iterates where the map does not fold, the one that misses least.
 - **GPU, `Geometry` stage, once a frame.** `water_ocean_spectrum.comp` writes the four complex
   fields at the frame time; `water_ocean_fft.comp` transforms rows then columns in group memory;
-  `water_ocean_resolve.comp` adds $\lambda$ and writes maps A and B of each cascade, copied to
-  dynamic RGBA16F textures; `water_ocean_foam.comp` accumulates foam.
+  `water_ocean_resolve.comp` adds $\lambda$ and writes maps A, B and C of each cascade. Their
+  mip chains go to dynamic RGBA16F textures and `water_ocean_foam.comp` accumulates foam.
 - **Readers.** `water_sheet.comp` moves each vertex from its rest point $x_0$ to
   $x_0 + \lambda D(x_0)$, height $h(x_0)$. The surface program `Water_Ocean` reads slopes,
   Jacobian and foam at $x_0$. `water_surface_at` in the shaders inverts the map as the physics does.
@@ -81,10 +81,10 @@ The water plugin brings a sea to any project from **Create > Water**, a recipe e
   [0, 1] (accumulation and bias from [A]); defaults $b$ 0.4, $r$ 20/s, $\tau$ 2.5 s (`Water`).
   Measured: Phillips at 20 m/s, A 1e-8 folds only from $\lambda \approx 2.5$; the test's storm
   (15 m/s, A 1e-7, $\lambda$ 1.6) folds about 1 %.
-- [E] **Level of detail.** Each map has mip levels; the sheet reads each cascade at the level
-  whose texel is as wide as the cells of its ring. The surface program fades a cascade from 2 to 4
-  texels a pixel and adds the mean square slope it leaves out to the roughness (Toksvig):
-  `slopes` $= \sum |k|^2 E|\tilde h|^2$, scaled by $A$, rebuilt when $A$ changes.
+- [E] **Level of detail.** The mesh filters each cascade to its ring cell size. The surface
+  samples its map gradients with the same anisotropic filter for the slopes and second moments.
+  Their [covariance](ocean-waves.md#roughness-from-the-slope-that-is-not-drawn-e) widens and
+  orients the GGX lobe. The analytic waves evaluate a Gaussian per frequency.
 - **Where a texel is.** Value i of an inverse transform is the field at $x = iL/N$; texture
   readers add half a texel. The audit found the GPU half a texel behind the physics (2 m on
   cascade 0), which a texel-by-texel test could not see.

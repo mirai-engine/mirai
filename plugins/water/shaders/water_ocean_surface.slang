@@ -8,7 +8,7 @@
 //! parameter maps_a {"default":[4294967295,4294967295,4294967295,4294967295]}
 //! parameter maps_b {"default":[4294967295,4294967295,4294967295,4294967295]}
 //! parameter sides {"default":[1,1,1,1],"min":0}
-//! parameter slopes {"default":[0,0,0,0],"min":0}
+//! parameter moments {"default":[4294967295,4294967295,4294967295,4294967295]}
 //! parameter foam_map {"default":4294967295}
 //! parameter foam_corner {"default":4294967295}
 //! parameter foam_grid {"default":[256,0.4,20,2.5],"min":0}
@@ -22,8 +22,8 @@ import fresnel;
 #include "water_ripple_surface.slang"
 namespace Water_Ocean {
 // The maps of the cascades of the ocean (water_ocean_resolve.comp), as indices of the texture table: A and
-// B of each; sides, metres of the patch of each; slopes, the mean square slope each adds (sum of
-// |k|^2 E|h~|^2 of its modes), which widens the lobe where a cascade is too fine for the pixel (Toksvig).
+// B of each and the moments of B.xy. Each map has a full chain of averages.
+// sides, metres of each patch.
 // foam_map: the grid of foam around the camera (water_ocean_foam.comp); foam_grid: x metres a side of it,
 // y the Jacobian under which foam is made, z how fast a second, w seconds it decays by 1/e in (the Water).
 // atlas: the scatter term of Atlas (the video of Acerola, ch. 6; GarrettGunnell/Water FFTWater.shader), k1 of the
@@ -32,7 +32,7 @@ namespace Water_Ocean {
 // scatter color and atlas_bubble that of its bubbles.
 // ripple_map: the heights of the ripples the bodies make on its plane (physics.fluid_ripples), ripple_corner
 // where their grid is and its cells.
-struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;float4 slopes;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;float4 atlas;float4 atlas_more;float3 atlas_color;float3 atlas_bubble;};
+struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;uint4 moments;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;float4 atlas;float4 atlas_more;float3 atlas_color;float3 atlas_bubble;};
 static const uint NONE = 0xffffffffu;
 static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE: texels a side of the grid of foam
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
@@ -73,10 +73,11 @@ float3 atlas_scatter(Mirai_Surface_Context ctx, Parameters p, float3 n, float h)
 
 // The surface of the ocean where the water that rests at a point of the
 // sheet is: the rest point is the vertex place of the grid (uv0) from its
-// middle (the pivot of its instance). Each cascade fades from two texels a
-// pixel to four, where its maps would alias.
+// middle (the pivot of its instance). The footprint of that coordinate
+// filters the displaced sheet, including when its axes are very unequal.
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
+    Mirai_Dual2 grid=mirai_uv0(ctx);
     if (water_cut_floor(ctx)) {
         s.base_color=p.tint;
         s.roughness=p.roughness;
@@ -84,21 +85,27 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         return s;
     }
     float2 rest=ctx.object_position.xz+ctx.uv0;
-    float footprint=max(max(length(ctx.position_dx),length(ctx.position_dy)),1e-6);
     float4 a=float4(0),b=float4(0);
-    float variance=0;
+    float3 covariance=float3(0.0);
     for (uint c=0u;c<4u;c++) {
-        if (p.maps_a[c]==NONE || p.maps_b[c]==NONE || !(p.sides[c]>0)) continue;
+        if (p.maps_a[c]==NONE || p.maps_b[c]==NONE || p.moments[c]==NONE || !(p.sides[c]>0)) continue;
         float side=p.sides[c];
-        float seen=saturate(2.0-footprint/(2.0*side/256.0));
-        variance+=(1.0-seen*seen)*p.slopes[c];
-        if (!(seen>0)) continue;
         float2 shift=float2(origin_phase(ctx.origin,float3(1.0/side,0,0)),origin_phase(ctx.origin,float3(0,0,1.0/side)));
         // Texel i holds the field at i/256 of the patch and is sampled at its centre, (i + 0.5)/256.
         float2 uv=shift+rest/side+0.5/256.0;
-        a+=seen*mirai_sample_texture_level(p.maps_a[c],uv,0);
-        b+=seen*mirai_sample_texture_level(p.maps_b[c],uv,0);
+        float2 dx=grid.dx/side, dy=grid.dy/side;
+        a+=mirai_sample_texture_grad(p.maps_a[c],uv,dx,dy);
+        float4 first=mirai_sample_texture_grad(p.maps_b[c],uv,dx,dy);
+        b+=first;
+        // LEAN: use the same anisotropic footprint for all five moments.
+        // The disjoint spectral bands contribute independent variances.
+        float3 second=mirai_sample_texture_grad(p.moments[c],uv,dx,dy).xyz;
+        covariance+=second-float3(first.xy*first.xy,first.x*first.y);
     }
+    // Half precision can put a rank-one covariance just outside its domain.
+    covariance.xy=max(covariance.xy,0.0);
+    float limit=sqrt(covariance.x*covariance.y);
+    covariance.z=clamp(covariance.z,-limit,limit);
     // Where the map folds so far both tangents meet (a degenerate fold), their cross product is nought and
     // has no direction: the vertex's normal stands in for it, not a NaN the history of the view would keep.
     float3 n=cross(float3(a.w,b.y,1.0+b.w),float3(1.0+b.z,b.x,a.w));
@@ -110,10 +117,6 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=n;
     s.base_color=p.tint;
-    float alpha=p.roughness*p.roughness;
-    // variance is the mean square slope over both axes, E|grad h|^2: alpha^2 grows by twice the variance of
-    // one axis, which is that sum.
-    s.roughness=sqrt(sqrt(min(alpha*alpha+variance,1.0)));
     // Foam where the whole map folds (Tessendorf eq. 45): as much as stands where the surface keeps folding
     // as now (the steady foam of water_ocean_foam.comp), from the Jacobian of this pixel, and where the grid
     // reaches, the foam it kept after the folds passed.
@@ -150,6 +153,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.fuzz_weight=covered;
     s.fuzz_color=float3(1.0);
     s.fuzz_roughness=1.0;
+    water_lobe(s,p.roughness,covariance*(1.0-covered));
     s.roughness=lerp(s.roughness,0.6,covered);
     return s;
 }

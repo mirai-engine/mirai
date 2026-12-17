@@ -2,13 +2,6 @@
 #define WATER_RIPPLE_LIGHT_SLANG
 // The ripples the bodies make where the light of the sun crosses them (water_light.comp, and their focus
 // for the shafts in water_ripple_caustics.comp), after water.slang under WATER_STAGE.
-// What keeps the repeats of the pattern from lining up: a second reading of it
-// turned by the angle of a 3-4-5 triangle, which shares its grid every
-// WATER_CAUSTIC_TURNS repeats so that origin_wrap stays exact, chosen against
-// the first in patches narrower than a repeat. The patches have their own
-// period, far beyond what a view takes in.
-static const float WATER_CAUSTIC_TURNS = 5.0;
-static const float WATER_CAUSTIC_PATCHES = 280.0;
 
 // The heights of the ripples the bodies make on the body that has them (Water_Body.ripples), row by row from
 // the lowest cell of their grid; one value for none.
@@ -44,7 +37,7 @@ float2 pattern_slope(float2 crossed) {
         float4 cascade = bodies[water.caustic_body].waves[water.caustic_cascade];
         return water_ocean_map(bodies[water.caustic_body], water.caustic_cascade, 1u, cascade.yz + crossed / water.caustic_side, 0.0).xy;
     }
-    return water_detail_slope(crossed + origin_wrap(frame.origin.xyz, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz, frame.time.x);
+    return water_detail_slope(water_detail_place(crossed, frame.origin.xyz), frame.time.x);
 }
 
 // Where the light of the sun that crosses at xz, where the surface has a slope, lands `under` metres down

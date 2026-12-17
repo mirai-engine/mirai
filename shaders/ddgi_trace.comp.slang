@@ -120,6 +120,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     bool passing = false;
     uint instance = INVALID;
     float3 arrived = direction;
+    float3 segment = origin;
     float gate = -1.0;
     float t = 0.0;
     if (resume && active) {
@@ -139,6 +140,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // What a ray finds beyond a gate of an extension lights the probe, and for
         // its visibility is as far as the gate: what is behind it is another place.
         gate = path.gate;
+        segment = path.origin;
         arrived = path.direction;
         hit = (Probe_Hit)0;
         if (found.instance == INVALID) {
@@ -229,7 +231,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
 
     if (kind == HIT_SKY) {
         // A ray that meets the sky stores the whole distance, which no hit reaches.
-        ray_data[int2(ray, slot)] = float4(probe_light_encode(sky_radiance(arrived)), gated ? gate : params.max_distance);
+        float3 sky = sky_radiance(arrived) * medium_through(segment, arrived);
+        if (gated) sky *= medium_through(origin, direction, gate);
+        ray_data[int2(ray, slot)] = float4(probe_light_encode(sky), gated ? gate : params.max_distance);
         return;
     }
     if (kind == HIT_BACK) {
@@ -239,5 +243,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     // The bounces of the volume itself where it hits: each update adds one.
     float3 radiance = seen.direct + seen.albedo * sample_probes(position, seen.normal, -arrived, seen.t);
     if (max(seen.through.r, max(seen.through.g, seen.through.b)) > 0.0) radiance += seen.through * sample_probes(position, -seen.normal, -arrived, seen.t);
+    // Keep the hit reusable when a medium moves through the ray.
+    radiance *= medium_through(origin, direction, gated ? gate : seen.t);
+    if (gated) radiance *= medium_through(position, -arrived, max(seen.t - gate, 0.0));
     ray_data[int2(ray, slot)] = float4(probe_light_encode(radiance), gated ? gate : seen.t);
 }

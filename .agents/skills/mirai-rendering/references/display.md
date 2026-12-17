@@ -55,8 +55,9 @@ illuminate GI (`hit_emission` = 0, visible in reflections/glass via
 ## Display transform
 
 Computed analytically in every encoding pass (no LUT) via `display_encode_as` (`View_Volume.display`
-in `Gpu_Frame.tint.w`) followed by 1-LSB triangular dither. Both curves match `DISPLAY_GRAY` on the
-gray card:
+in `Gpu_Frame.tint.w`). The final pass adds triangular dither of up to one 8-bit step using a fixed
+screen pattern and the inverse triangular CDF. Black and white stay exact. Both curves match
+`DISPLAY_GRAY` on the gray card.
 
 - **PBR Neutral** (`pbr_neutral`, default): preserves authored material colors up to 0.76 and rolls
   highlights toward white (bleaches bright saturated emitters). Always used by previews, thumbnails,

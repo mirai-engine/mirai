@@ -17,8 +17,9 @@
 #include "raster.slang"
 #include "gbuffer.slang"
 #include "depth.slang"
+#include "solid_cuts.slang"
 
-struct Params_Block { uint peeled; uint medium; uint pad1; uint pad2; }; // medium: instance plus one, 0 none
+struct Params_Block { uint peeled; uint medium; uint pad1; uint pad2; Solid_Cuts cuts; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> nearer_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0); // the layer before this one
@@ -45,12 +46,17 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     uint bits = 0u;
     Material m = fragment_material(input);
     if (!(m.transmission > 0.0)) discard;
+    if (input.in_instance + 1u == params.medium && solid_cut_contains(params.cuts, input.in_world)) discard;
     if (!fragment_blended(input, m)) {
-        if (params.peeled != 0u || input.in_instance + 1u != params.medium || m.alpha_mode != ALPHA_BLEND || !material_solid(m)) discard;
+        if (input.in_instance + 1u != params.medium || m.alpha_mode != ALPHA_BLEND || !material_solid(m)) discard;
+        if (params.peeled != 0u && params.cuts.count == 0u) discard;
         bits = GBUFFER_GLASS_EXIT;
     }
     Fragment f = fragment_evaluate(input, m, g_depth.Load(int3(p, 0)).r);
     bits |= f.values.layers.bits;
+    if (material_solid(m) && f.values.alpha >= 0.5 &&
+        (meshes[instance_mesh(instances[input.in_instance])].flags & MESH_FLAG_CLOSED) == 0u)
+        bits |= GBUFFER_GLASS_SHEET;
 #ifdef MIRAI_GLASS_LAYERS
     output.out_layers = gbuffer_layers_pack(f.values.layers);
 #endif

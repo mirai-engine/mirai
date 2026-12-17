@@ -296,19 +296,36 @@ $\mathbf e_-\cdot\hat{\mathbf w}\ge0$.
 
 ## Roughness from the slope that is not drawn [E]
 
-Each cascade fades with the pixel footprint $\phi$ (m per pixel) between 2 and 4 texels per
-pixel, $v_c = \mathrm{sat}\big(2 - \phi/(2\,L_c/256)\big)$.
+At grazing incidence a pixel can cover several wavelengths in one direction and only part of
+one in the other. Both screen derivatives therefore enter the surface filter.
 
-The mean square slope it leaves out is added to the variance of the GGX lobe. This is the
-variance-to-roughness approximation, in the line of Toksvig:
+For the Fourier surface, $s=(s_x,s_z)$ is the slope of one cascade. Map B stores its first
+moments and map C stores $s_x^2,s_z^2,s_x s_z$. They use identical mip levels and sample
+gradients. As in LEAN mapping, the covariance of the slopes inside the footprint is
 
-$$
-\alpha'^2 = \alpha^2 + \sum_c (1 - v_c^2)\,A\,S_c,\qquad
-S_c = \sum_{\mathbf k\in c}|\mathbf k|^2\big(|\tilde h_0(\mathbf k)|^2 +
-|\tilde h_0(-\mathbf k)|^2\big),
-$$
+$
+C=\sum_c\left(E_c[ss^T]-E_c[s]E_c[s]^T\right).
+$
 
-where $S_c$ is the cascade's $E|\nabla h|^2$ over both axes.
+The mean slopes tilt the normal. Clamp negative diagonal entries from half-float rounding to
+zero and $|C_{xz}|$ to $\sqrt{C_{xx} C_{zz}}$. The major eigenvector orients the GGX lobe.
+Its mean squared width is $\alpha^2+\mathrm{tr}(C)$, with $\alpha$ the material roughness
+squared. The two principal widths also give the material anisotropy. The conversion to GGX
+is an approximation. See Jonathan Dupuy's
+[linear
+representation](https://github.com/jdupuy/dj_brdf/blob/94cb16a43b16c056e81947be9687eef79ec511a3/dj_brdf.h#L1979)
+for the moments.
+
+The analytic detail waves have no texture. For one wave of amplitude $a$ with wave vector
+$\mathbf k$ in radians per metre, project each pixel derivative into cycles per pixel,
+$u_i=\mathbf k\cdot\partial_i x/(2\pi)$. Multiply its slope by
+$G=2^{-16(u_x^2+u_y^2)}$ and add $(1-G^2)a^2\mathbf k\mathbf k^T/2$ to $C$.
+The factor of 16 leaves 1/16 amplitude at Nyquist. Unlike a radial distance fade, this
+retains waves across the short axis of the footprint. The
+[Proland ocean
+demo](https://github.com/davidljung/proland/blob/34676f2047d731dc565197516df8ccc3566f8065/demo/shaders/ocean/variancesShader.glsl#L58)
+tabulates a Gaussian per mode with residual $(1-G)^2$. Here the retained and missing powers sum to
+one. The two orientations of the detail tile blend with normalized amplitude weights.
 
 For each cascade, the mesh picks the mip level whose texel is as wide as its cell,
 $\ell_c = \log_2(c\cdot256/L_c)$. The mips are $2\times2$ averages, read trilinearly.

@@ -30,6 +30,10 @@ dynamic_textures_take_their_writes_before_the_passes_of_the_frame :: proc(t: ^te
 	if !testing.expect(t, color_ok && mask_ok && field_ok && gone_ok, r.error) {return}
 	_, refused := texture_add_dynamic(r, 2, 2, .R8, true, "dynamic srgb mask")
 	testing.expect(t, !refused && r.error != "", "only RGBA8 is stored as sRGB")
+	for levels in ([3]u32{0, 3, max(u32)}) {
+		_, invalid := texture_add_dynamic(r, 2, 2, .RGBA8, false, "invalid chain", levels = levels)
+		testing.expectf(t, !invalid && r.error != "", "a 2x2 texture refuses %d levels", levels)
+	}
 	testing.expect(t, texture_index(r, color) != GPU_NONE && texture_size(r, mask) == {3, 2})
 
 	read :: proc(r: ^Renderer, handle: Texture_Handle, out: []u8) -> bool {return rhi.texture_read(r.device, r.textures.textures[handle - 1], out)}

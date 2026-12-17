@@ -23,14 +23,14 @@ import phys "plugins:physics/runtime"
 // follows the camera in place and what enters it enters without foam.
 
 OCEAN_PROGRAM :: "Water_Ocean"
-OCEAN_MAPS :: 2 // of each cascade: A and B (water_ocean.slang)
+OCEAN_MAPS :: 3 // displacement, derivatives and slope moments (water_ocean.slang)
 OCEAN_LEVELS :: 9 // of each map: the map, then each the average of 2 x 2 texels of the one before
 OCEAN_FOAM_SIDE :: 1024       // texels a side of the grid of foam
 OCEAN_FOAM_TEXEL :: f32(0.25) // m
 @(private) OCEAN_GRID :: phys.SPECTRUM_SIZE*phys.SPECTRUM_SIZE
 @(private) OCEAN_TEXTURES :: phys.SPECTRUM_CASCADES*OCEAN_MAPS
-@(private) OCEAN_CHAIN :: (OCEAN_GRID-1)/3 // texels of levels 1 to 8 of a map: sum of (SIZE >> l)^2
-#assert(OCEAN_CHAIN==21845) // water_ocean.slang OCEAN_CHAIN
+@(private) OCEAN_CHAIN :: (OCEAN_GRID-1)/3+1 // levels 1 to 8 plus a texel for 16-byte copy alignment
+#assert(OCEAN_CHAIN==21846) // water_ocean.slang OCEAN_CHAIN
 @(private) OCEAN_DT_MAX :: f32(0.1) // s of foam a frame writes at most, after a pause
 
 @(private) OCEAN_MODES :: "water ocean modes"
@@ -100,7 +100,7 @@ Water_Ocean :: struct {
     kept:[dynamic]phys.Spectrum_Mode, // the modes the physics keeps (phys.spectrum_modes_kept)
     now:[dynamic]phys.Spectrum_Now,   // as many: scratch of phys.spectrum_surface_at
     upload:bool,                  // the modes changed since they were uploaded
-    slopes:[phys.SPECTRUM_CASCADES]f32, // the mean square slope of each cascade at A = 1: the sum of |k|^2 |h~|^2 of its modes
+    slopes:[phys.SPECTRUM_CASCADES]f32, // mean square slope at A = 1 for caustic blur
     slot:int,                     // the ocean among the bodies of the frame, plus one; 0 none
     time:f64,                     // s of the waves of the frame
     written:f64,                  // s the foam was last written at; NaN: never
@@ -189,7 +189,8 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
                     mode:=phys.spectrum_mode(&s,c,n,m,&sums)
                     o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={h={mode.h0.x,mode.h0.y,mode.h0_minus.x,mode.h0_minus.y},k={mode.k.x,mode.k.y,mode.q,0}}
                     k2:=mode.k.x*mode.k.x+mode.k.y*mode.k.y
-                    o.slopes[c]+=k2*(mode.h0.x*mode.h0.x+mode.h0.y*mode.h0.y+mode.h0_minus.x*mode.h0_minus.x+mode.h0_minus.y*mode.h0_minus.y)
+                    energy:=mode.h0.x*mode.h0.x+mode.h0.y*mode.h0.y+mode.h0_minus.x*mode.h0_minus.x+mode.h0_minus.y*mode.h0_minus.y
+                    o.slopes[c]+=energy*k2
                 }
             }
         }
@@ -204,7 +205,7 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
         t.renderer=renderer
         for &texture in t.maps {
             ok:bool
-            if texture,ok=render.texture_add_dynamic(renderer,phys.SPECTRUM_SIZE,phys.SPECTRUM_SIZE,.RGBA16F,false,"water ocean map");!ok {
+            if texture,ok=render.texture_add_dynamic(renderer,phys.SPECTRUM_SIZE,phys.SPECTRUM_SIZE,.RGBA16F,false,"water ocean map",levels=OCEAN_LEVELS);!ok {
                 for &made in t.maps {if made!=0 {render.texture_remove(renderer,made)};made=0}
                 return false
             }
@@ -287,7 +288,7 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,t.pipelines[2])
     if !render.pass_params(pass,&params,size_of(params)) {return}
     render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
-    // The levels of the maps the sheet reads by the size of its cells (water_ocean_mips.comp).
+    // The sheet reads by cell size, the material by projected pixel footprint.
     render.pass_pipeline(pass,t.pipelines[4])
     for level in u32(1)..<OCEAN_LEVELS {
         params.step=level
@@ -296,7 +297,14 @@ ocean_record :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_dispatch(pass,max((side+7)/8,1),max((side+7)/8,1),OCEAN_TEXTURES)
     }
     for texture,i in t.maps {
-        render.pass_texture_copy(pass,maps,u64(i*OCEAN_GRID*size_of([2]u32)),texture)
+        levels:[OCEAN_LEVELS-1]u64
+        first:=OCEAN_TEXTURES*OCEAN_GRID+i*OCEAN_CHAIN
+        for &offset,mip in levels {
+            offset=u64(first*size_of([2]u32))
+            side:=phys.SPECTRUM_SIZE>>u32(mip+1)
+            first+=side*side
+        }
+        if !render.pass_texture_copy(pass,maps,u64(i*OCEAN_GRID*size_of([2]u32)),texture,levels=levels[:]) {return}
     }
     // The grid of foam around the camera.
     fresh:bool

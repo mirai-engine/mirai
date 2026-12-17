@@ -136,8 +136,10 @@ uint probe_hit_asked(Probe_Hit hit, float3 origin, float3 direction, uint checke
             if (change.kind == PROBE_CHANGE_LIGHT || box_crossed(position, ray_inverse(to / max(distance, 1e-6)), distance, change.low, change.high)) asks |= HIT_ASKS_LIGHT;
             continue;
         }
-        if (box_crossed(origin, inverse, reach, change.low, change.high)) return HIT_ASKS_TRACE;
-        if (change.kind == PROBE_CHANGE_CASTER && sun && box_crossed(position, sun_inverse, FLT_MAX, change.low, change.high)) asks |= HIT_ASKS_LIGHT;
+        // Medium transmission on the return segment is evaluated on each
+        // read. Only incident light is stored with the geometric hit.
+        if (change.kind != PROBE_CHANGE_MEDIUM && box_crossed(origin, inverse, reach, change.low, change.high)) return HIT_ASKS_TRACE;
+        if (change.kind != PROBE_CHANGE_SEEN && sun && box_crossed(position, sun_inverse, FLT_MAX, change.low, change.high)) asks |= HIT_ASKS_LIGHT;
     }
     return asks;
 }

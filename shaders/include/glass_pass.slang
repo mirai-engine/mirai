@@ -8,14 +8,20 @@
 #include "gbuffer.slang"
 #include <extension_hooks.slang>
 #include "depth.slang"
+#include "media_grid.slang"
+#include "solid_cuts.slang"
 
 // light_budget: lights of a point of the layer (glass_light.comp);
 // max_distance: the farthest the view goes; snapshot: the dispatch copies the
 // scene (glass.comp); medium: the instance plus one of the solid the camera
-// may be in, 0 none, and medium_row the row of its material; near_top: m over
-// and under its top within which each pixel decides whether it starts in it
-// (glass_inside.comp).
-struct Params_Block { uint light_budget; uint pad; float max_distance; uint snapshot; uint medium; float near_top; uint medium_row; float medium_top; };
+// may be in, 0 none, and medium_row the row of its material. deeper: a
+// further peeled layer can bound the path behind the current one.
+struct Params_Block {
+    uint light_budget; uint layered; float max_distance; uint snapshot;
+    uint medium; uint deeper; uint medium_row; float medium_top;
+    Solid_Cuts cuts;
+    Media_Grid media;
+};
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);   // rgb base color, a metallic
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);   // encoded as the normal target of the G-buffer
@@ -49,6 +55,56 @@ Glass glass_of(int2 p, float2 uv, float depth, float4 albedo, float4 normal, flo
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);        // the opaque scene
 
+[[vk::binding(SLOT_MEDIA, 0)]] Texture3D<float4> view_media : register(MIRAI_REGISTER(t, SLOT_MEDIA), space0);
+
+// One segment of an enclosing medium. The foreground is applied after
+// shading glass. A window samples the segment behind it before refraction.
+float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool leaving) {
+    float3 origin = view_origin(uv);
+    float3 ray = view_ray(uv);
+    float stretch = length(ray);
+    float3 eye = ray / stretch;
+    float top = params.medium_top;
+    float start = stretch * from;
+    bool opaque = !(to > 0.0);
+    float raw = opaque ? g_depth.Load(int3(p, 0)).r : 0.0;
+    bool empty = opaque && depth_empty(raw);
+    if (opaque) to = empty ? frame.camera_forward.w : depth_distance(raw);
+    float far = to * stretch;
+    if (!leaving && eye.y > 0.0) far = min(far, (top - origin.y) / eye.y);
+    if (far <= start) return color;
+    uint instance = params.medium - 1u;
+    Material m = material_row(params.medium_row, material_values_of(instance));
+    // The volumetric light is already integrated all the way to the eye.
+    float4 fog = float4(0.0, 0.0, 0.0, 1.0);
+    if (params.media.valid != 0u) fog = media_seen_from(view_media, params.media, uv, from, to, empty);
+    float3 sent = 0.0, through = 1.0;
+    Ray_Gap gap = solid_gap(params.cuts, origin, eye, start, far);
+    for (uint i = 0u; i <= params.cuts.count && start < far; i++) {
+        bool cut = gap.span.y > gap.span.x;
+        float path = (cut ? gap.span.x : far) - start;
+        if (path > 0.0) {
+            float lens = max(start, stretch * frame.camera_position.w);
+            if (!leaving && origin.y + lens * eye.y >= top) break;
+            float sky = 1.0;
+            // Sample visibility halfway through the accumulated scattering
+            // response, which stays finite as the ray approaches the horizon.
+            if (fog.a < 0.999 && m.attenuation_distance > 0.0) {
+                float k = -log(clamp(luminance(m.attenuation_color), 1e-4, 1.0))
+                    * max(1.0 - eye.y, 0.0) / m.attenuation_distance;
+                float along = k * path < 1e-3 ? 0.5 * path : -log(0.5 + 0.5 * exp(-k * path)) / max(k, 1e-12);
+                sky = media_seen_from(view_media, params.media, uv, from, (start + along) / stretch, false).a;
+            }
+            sent += through * sky * solid_scatter(m, instance, origin + start * eye, eye, path, top);
+            through *= material_absorption(m, path);
+        }
+        if (!cut) break;
+        start = gap.span.y;
+        gap = gap.more ? solid_gap(params.cuts, origin, eye, start, far) : (Ray_Gap)0;
+    }
+    return lerp(fog.rgb, color, through) + sent;
+}
+
 // Width of the lobe a rough surface scatters transmitted light into, per unit
 // of its GGX alpha.
 static const float SCATTER_SPREAD = 0.6;
@@ -63,8 +119,7 @@ float opaque_depth(float2 uv) {
 // level of the scene (glass_levels.comp) about half the disc wide, which
 // holds the pixels the layer stands in front of alone; the scene at uv where
 // none of those is near.
-float3 scene_blurred(float2 uv, float radius) {
-    float3 sharp = scene.SampleLevel(linear_sampler, uv, 0.0).rgb;
+float3 scene_blurred(float2 uv, float radius, float3 sharp) {
     if (!(radius >= 0.75)) return sharp;
     uint width, height, levels;
     scene.GetDimensions(0u, width, height, levels);
@@ -80,14 +135,43 @@ float3 scene_blurred(float2 uv, float radius) {
 
 // The scene around uv as a rough layer at layer_distance shows it: spread over
 // a disc that grows with what is between the layer and the scene behind it.
-float3 scene_through(float2 uv, float layer_distance, float roughness) {
-    if (roughness <= MIRROR_ROUGHNESS) return scene.SampleLevel(linear_sampler, uv, 0.0).rgb;
+float3 scene_through(float2 uv, float layer_distance, float roughness, float3 sharp, float behind) {
+    if (roughness <= MIRROR_ROUGHNESS) return sharp;
     float alpha = roughness * roughness;
-    float behind = opaque_depth(uv);
     // Pixels a world radius covers at the depth of the scene.
-    return scene_blurred(uv, max(behind - layer_distance, 0.0) * alpha * SCATTER_SPREAD / max(frame.footprint.x + frame.footprint.y * max(behind, 1e-3), 1e-9));
+    return scene_blurred(uv, max(behind - layer_distance, 0.0) * alpha * SCATTER_SPREAD / max(frame.footprint.x + frame.footprint.y * max(behind, 1e-3), 1e-9), sharp);
 }
 
+// Reconstruct a displaced sample from the four texels it covers. Reject a
+// foreground texel before filtering, so its color cannot enter an otherwise
+// valid refraction. Return the matching linear depth in w, zero on a miss.
+float4 refracted_sample(float2 uv, float depth, uint sheet, float3 exit, float3 direction) {
+    float2 at = uv * frame.resolution - 0.5;
+    int2 base = int2(floor(at));
+    float2 part = frac(at);
+    float4 sum = 0.0;
+    float valid = 0.0;
+    [unroll]
+    for (int i = 0; i < 4; i++) {
+        int2 side = int2(i & 1, i >> 1);
+        int2 p = clamp(base + side, int2(0), int2(frame.resolution) - 1);
+        int3 tap = int3(p, 0);
+        float raw = g_depth.Load(tap).r;
+        float behind = depth_empty(raw) ? frame.camera_forward.w : depth_distance(raw);
+        if (sheet != 0u) {
+            // Each tap has its own surface depth, including on steep slopes.
+            float layer = layer_depth.Load(tap).r;
+            if (!(layer > 0.0) || layer_ids.Load(tap).y + 1u != sheet || behind < layer) continue;
+        } else {
+            float3 hit = position_from_depth((float2(p) + 0.5) * frame.inv_resolution, behind) - exit;
+            if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) continue;
+        }
+        float2 w = select(side == int2(0), 1.0 - part, part);
+        sum += (w.x * w.y) * float4(scene.Load(tap).rgb, behind);
+        valid += w.x * w.y;
+    }
+    return valid > 1e-5 ? sum / valid : float4(0.0);
+}
 
 // A sheet the view does not leave (the surface of water): it shows what the
 // pixel holds behind it, moved aside by the part of its refraction the relief
@@ -110,20 +194,6 @@ struct Sheet_Seen {
     float3 direction; // the way through the medium
 };
 
-// Whether the pixel at uv holds the layer, and so what lies under it: the
-// layer is drawn only in front of the opaque scene (glass_layer.frag).
-bool sheet_behind(float2 uv, uint instance) {
-    int3 pixel = int3(int2(uv * frame.resolution), 0);
-    return layer_depth.Load(pixel).r > 0.0 && layer_ids.Load(pixel).y == instance;
-}
-
-// The way through the medium from the sheet at g to what the pixel at uv
-// holds, and the depth of that.
-float sheet_way(Glass g, float2 uv, out float depth) {
-    depth = opaque_depth(uv);
-    return length(position_from_depth(uv, depth) - g.position);
-}
-
 // Where the view through the sheet at uv lands on screen when what it meets
 // lies `way` beyond the sheet: that far along the view, moved aside by `bend`
 // for each metre of it, at most SHEET_SHIFT_MOST from uv.
@@ -142,8 +212,9 @@ float2 sheet_landing(Glass g, float2 uv, float3 bend, float way) {
 // onto the ground beside it no farther than that ground lies.
 Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
     Sheet_Seen seen;
-    float behind;
-    seen.travelled = sheet_way(g, uv, behind);
+    float behind = opaque_depth(uv);
+    seen.travelled = length(position_from_depth(uv, behind) - g.position);
+    float3 sharp = scene.Load(int3(int2(uv * frame.resolution), 0)).rgb;
     float ior = m.ior;
     float3 flat = abs(g.normal.y) > 0.3 ? float3(0.0, g.normal.y >= 0.0 ? 1.0 : -1.0, 0.0) : g.normal;
     float3 bent = refract(-g.view, g.normal, 1.0 / ior);
@@ -151,21 +222,22 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
     bool turned = dot(bent, bent) > 0.0 && dot(even, even) > 0.0;
     seen.direction = turned ? bent : -g.view;
     float2 at = uv;
-    if (turned) {
-        float3 bend = bent - even;
+    float3 bend = bent - even;
+    if (turned && dot(bend, bend) > 1e-12) {
         float2 moved = sheet_landing(g, uv, bend, seen.travelled);
-        float there;
-        float way = sheet_way(g, moved, there);
-        bool under = sheet_behind(moved, instance);
-        if (under && way < seen.travelled) {
-            moved = sheet_landing(g, uv, bend, way);
-            way = sheet_way(g, moved, there);
-            under = sheet_behind(moved, instance);
-        }
-        if (under) {
-            at = moved;
-            seen.travelled = way;
-            behind = there;
+        float4 tap = refracted_sample(moved, 0.0, instance + 1u, 0.0, 0.0);
+        if (tap.w > 0.0) {
+            float way = length(position_from_depth(moved, tap.w) - g.position);
+            if (way < seen.travelled) {
+                moved = sheet_landing(g, uv, bend, way);
+                tap = refracted_sample(moved, 0.0, instance + 1u, 0.0, 0.0);
+            }
+            if (tap.w > 0.0) {
+                at = moved;
+                behind = tap.w;
+                sharp = tap.rgb;
+                seen.travelled = length(position_from_depth(at, behind) - g.position);
+            }
         }
     }
     seen.absorbed = material_absorption(m, seen.travelled);
@@ -174,7 +246,15 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
     float scattered = luminance(materials[m.row].volume.scatter * (1.0 - seen.absorbed));
     float spread = SCATTER_SPREAD * g.roughness * g.roughness + SHEET_BLUR * saturate(scattered);
     float radius = spread * seen.travelled / max(frame.footprint.x + frame.footprint.y * max(behind, 1e-3), 1e-9);
-    seen.radiance = scene_blurred(at, any(seen.absorbed > SOLID_CLEAR) ? radius : 0.0);
+    float3 background = scene_blurred(at, any(seen.absorbed > SOLID_CLEAR) ? radius : 0.0, sharp);
+    // The medium has already integrated each light from its own depth.
+    // Only the background travels the full path from the opaque surface.
+    float3 fog = 0.0;
+    if (params.media.valid != 0u && any(seen.absorbed < 1.0)) {
+        float layer = layer_depth.SampleLevel(point_sampler, at, 0.0).r;
+        fog = media_seen_from(view_media, params.media, at, layer, behind, behind >= frame.camera_forward.w).rgb;
+    }
+    seen.radiance = lerp(fog, background, seen.absorbed);
     return seen;
 }
 
@@ -186,13 +266,16 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv, uint instance) {
 // from under a rippled sea, the parts of a hull under the water where the view
 // goes up into the air), the pixel shows its own.
 float3 scene_refracted(float3 exit, float3 direction, float depth, float roughness, float2 uv) {
-    float reach = min(length(position_from_depth(uv, opaque_depth(uv)) - exit), params.max_distance);
+    float original = opaque_depth(uv);
+    float reach = min(length(position_from_depth(uv, original) - exit), params.max_distance);
     float3 met = exit + direction * reach;
-    float2 at = view_depth(met) > 0.0 ? clamp(project_uv(met), 0.5 * frame.inv_resolution, 1.0 - 0.5 * frame.inv_resolution) : uv;
-    float behind = opaque_depth(at);
-    float3 hit = position_from_depth(at, behind) - exit;
-    if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) at = uv;
-    return scene_through(at, depth, roughness);
+    float2 at = view_depth(met) > 0.0 ? project_uv(met) : uv;
+    float2 edge = min(at, 1.0 - at) * frame.resolution;
+    float on_screen = smoothstep(0.0, 2.0, min(edge.x, edge.y));
+    float4 tap = on_screen > 0.0 ? refracted_sample(at, depth, 0u, exit, direction) : float4(0.0);
+    float3 fallback = scene.Load(int3(int2(uv * frame.resolution), 0)).rgb;
+    if (!(tap.w > 0.0)) return scene_through(uv, depth, roughness, fallback, original);
+    return lerp(fallback, scene_through(at, depth, roughness, tap.rgb, tap.w), on_screen);
 }
 #endif
 

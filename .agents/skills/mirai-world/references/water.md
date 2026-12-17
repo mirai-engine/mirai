@@ -19,24 +19,26 @@
 - **Waves**: uploads CPU-evaluated `wave_terms` (f64 phase reduction from pass origin, interpolated
   physics time) to `water_waves.slang` (`water_sheet` in `Geometry` displaces prisms, wavy planes,
   and dry-box cuts; fades waves shorter than 4 ring cells). `Water_Surface` (`water_surface.slang`)
-  perturbs normals with `water.slang` detail trains matching caustics.
+  perturbs normals with `water.slang` detail trains matching caustics. The pixel footprint along
+  each wave band filters its slope. Unresolved slope covariance widens and orients the GGX
+  lobe. The same two tile orientations as the caustics vary the analytic surface.
 - **Spectral ocean** (`ocean.odin`): first `Fluid_Waves.model == Fourier` plane per world
   (up to `OCEAN_WORLDS`; additional Fourier planes draw flat; full math in
   [oceanography](../../../../docs/oceanography/oceanography.md) and summary in [waves](waves.md)).
-  CPU `phys.spectrum_mode` uploads modes once per spectrum change. In `Geometry`:
-  `water_ocean_spectrum.comp` -> `water_ocean_fft.comp` -> `water_ocean_resolve.comp` write 2
-  RGBA16F maps/cascade (A: displacement, height, `lambda dDx/dz`; B: slopes, `lambda dDx/dx`,
-  `lambda dDz/dz`) plus box-filtered mips (`water_ocean_mips.comp`). `water_ocean_foam.comp`
-  accumulates foam where summed Jacobian `< Water.foam_bias` into a wrapping camera-centered R8
-  grid (`OCEAN_FOAM_SIDE`). `Water_Ocean` (`water_ocean_surface.slang`) fades cascades at 2–4
-  texels/px with Toksvig roughness widening and layers Jacobian + grid foam (`1 / J`) as fuzz.
-- **Medium & underwater lighting**: glass handles above/below/traced absorption and scattering. Each
-  fluid submits a `fog` medium under its lowest trough for sun shafts (`scatter_color`, cut by
-  higher-priority dry boxes, [render
-  plugins](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)).
-  `water_light.comp` (`Lit` stage before fog) attenuates `Direct` along refracted sun path through
-  the waved surface, attenuates indirect/emission vertically by `diffuse_share`, and adds forward-
-  scattered sun diffuse (`MEDIUM_ANISOTROPY`/`DIFFUSE_COSINE`) — shadow maps do not see water.
+  CPU `phys.spectrum_mode` uploads modes once per spectrum change. In `Geometry` the spectrum
+  and FFT passes feed `water_ocean_resolve.comp`. It writes three RGBA16F maps per cascade.
+  A holds displacement, height and `lambda dDx/dz`. B holds slopes and the diagonal terms
+  `lambda dDx/dx`, `lambda dDz/dz`. C holds their three second slope moments.
+  `water_ocean_mips.comp` box-filters the maps. `Water_Ocean` samples all five moments with
+  the same gradients for an anisotropic lobe. `water_ocean_foam.comp` accumulates foam where
+  the summed Jacobian is below `Water.foam_bias` in a wrapping camera-centered R8 grid.
+- Glass integrates absorption and sky scattering along the view from either side. The fluid
+  supplies a [fog medium](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)
+  below its troughs for sun shafts and local lights that scatter. `water_light.comp` applies
+  refraction, attenuation, caustics and forward scatter to direct sunlight. The alpha of
+  `Direct` holds the visibility of the sun. Emission travels only on the outgoing path.
+  The `medium` hook integrates light from lamps and probe rays through the priority-ordered
+  intervals of water and air. It uses the mean water level to keep cached hits stable.
   Submerged eyes report surface-to-eye diffuse loss via `frame_eye_medium` for auto-exposure.
 - **Caustics, shafts, Fresnel & Atlas**: `water_caustics.comp` (`Lit`) projects detail trains (or
   spectral cascade `CAUSTIC_CASCADE` = 29.3 m) onto 5 depth layers (1.5, 3, 6, 12, 24 m), blurred
@@ -47,9 +49,9 @@
 - **Waterline, eye & dry boxes**: `water_over` (`Blend`) draws the lens waterline when the near
   plane crosses a surface. `frame_solid_top` tells glass the exact wave height above the eye.
   Higher-priority dry boxes cut `water_sheet` down to their floor (extended 1 mm past walls; snaps
-  vertices within 1.5 cells). Inside a dry box, `frame_solid_top` limits the surrounding
-  water to the floor at the eye. A second exit face would compete with the sheet there.
-  The surface filters detail waves at the pixel footprint along each wave direction.
+  vertices within 1.5 cells). Glass and fog use the interpolated pose of each box. A view
+  through a pane counts the wet segments before and behind it, including the gaps between
+  rooms. The same cuts apply as the ship crosses a wave.
 - Pass uploads shift bodies relative to `Pass.origin` (`bodies_relative`) and wrap detail/caustics
   world coordinates (`water_detail_place`) for far-origin precision.
 
@@ -88,7 +90,6 @@ physics gallery station 23 (L-shaped `Outline` pool + river).
 - Prisms draw surfaces only (ground/basin forms walls); medium, shafts, caustics, and inside tests
   use the prism's bounding box, and concave loop notches may leave a 1-cell triangle.
 - Far waves faded out of outer sheet rings remain active in physics (distant floaters may diverge).
-- Waterline appears only within `LENS_WIDTH` of near plane; inside a dry box, exterior water has no
-  medium (one camera solid per view).
-- Underwater absorption uses the sun path for all direct light; local lights and GI probes do not
-  attenuate through water.
+- The lens waterline appears within `LENS_WIDTH` of the near plane. A view has one enclosing
+  glass medium. Dry cuts follow authored boxes, including pitch and roll. A curved window
+  mesh alone does not define the shape of the dry space.

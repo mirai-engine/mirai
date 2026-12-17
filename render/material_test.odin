@@ -718,6 +718,18 @@ material_mirror_reads_the_sky_from_the_probes_and_not_under_a_roof :: proc(t: ^t
 	testing.expectf(t, sky_only.r > 100, "without the volume the mirror shows the lit zenith: %v", sky_only)
 	testing.expectf(t, probed.r > sky_only.r * 0.7, "with the volume the mirror shows the lit zenith: %v against %v", probed, sky_only)
 
+	// The last cascade ends before this mirror. Substituting diffuse sky
+	// there would draw a dark band across the reflection.
+	small := settings
+	small.gi_enabled = true
+	small.probe_grid, small.probe_cascades, small.probe_spacing = 8, 1, 1
+	testing.expect(t, renderer_apply_settings(r, small), r.error)
+	high := OVERHEAD
+	high.position.y = 10
+	beyond := settled(t, &f, high)
+	testing.expectf(t, beyond.r > sky_only.r * 0.85,
+		"zenith beyond the last cascade: %v against sky %v", beyond, sky_only)
+
 	// A roof facing down over the floor, the eye under it.
 	settings.gi_enabled = true
 	testing.expect(t, renderer_apply_settings(r, settings))

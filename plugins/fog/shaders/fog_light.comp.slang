@@ -1,3 +1,4 @@
+//! mirai needs nested_views
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
 // The medium and the light of each cell of the grid of the view
@@ -24,6 +25,7 @@
 #define SUN_SHADOW_SLOT SLOT_PASS5
 #define MIRAI_LIGHT_MAPS
 #include "media.slang"
+#include "depth.slang"
 #include <extension_hooks.slang>
 #define FOG_VOLUMES_SLOT SLOT_PASS2
 #include "fog_volumes.slang"
@@ -41,8 +43,11 @@
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> column_reach : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // rgb what the medium of the cell scatters in a metre, a what it stops.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> linear_depth : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 // The sun pattern of a medium (fog.Sun_Pattern), one layer a depth under its surface.
 [[vk::binding(SLOT_PASS7, 0)]] Texture2DArray<float> sun_pattern : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+// The reach of each column before dilation in the previous view.
+[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float> depth_before : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 // What scales it over a square of the world (fog.Sun_Pattern.local), one layer a depth as it.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2DArray<float> sun_local : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
@@ -113,40 +118,38 @@ float fog_sun_pattern(float3 position) {
 // The media of the volumes at a point, without what dry boxes take out
 // (taken, fog_dry_at), for a cell footprint metres across: rgb what they
 // scatter in a metre, a what they stop. mean: the same by the mean density
-// of each, what the light of the point is weighed by; mean_sun_only, what
-// of it the volumes the sun alone lights scatter; glow, what the mean gives
-// off on its own in a metre; g, their anisotropy.
-float4 fog_medium(float3 position, float taken, float footprint, out float4 mean, out float3 mean_sun_only, out float3 glow, out float g) {
+// of each. Shafts add direct lighting, with their sky term handled by the
+// surface. Only those open to local lights contribute to local_shafts.
+float4 fog_medium(float3 position, float taken, float footprint, out float4 mean, out float3 shafts, out float3 local_shafts, out float3 glow, out float g) {
     float4 sum = float4(0.0);
-    float3 sun_only = float3(0.0);
     float4 given = float4(0.0);
     float turned = 0.0;
+    float sun_turned = 0.0;
     mean = float4(0.0);
-    mean_sun_only = float3(0.0);
+    shafts = local_shafts = float3(0.0);
     for (uint i = 0u; i < fog.grid.w; i++) {
         Fog_Volume v = fog_volumes[i];
-        if (fog_taken(v, taken)) continue;
+        if (fog_carve(v, FOG_CARVE_DRY) || fog_taken(v, taken)) continue;
         Fog_Outlines outlines;
         float w = volume_weight(v.volume, position, outlines) * fog_start_share(v, position, footprint);
         if (!(w > 0.0)) continue;
         float4 medium = v.medium * exp(-v.params.z * max(position.y - v.params.w, 0.0));
         float4 varied = medium * fog_wisps(v, position, footprint);
         float t = v.params.y * luminance(medium.rgb);
-        if (fog_carve(v, FOG_CARVE_SUN_ONLY)) {
-            // A medium the sun alone lights adds to what is there. One whose glass takes what it
-            // stops of the view sends its light dimmed by its way to the eye in it, and stops nothing.
-            float seen = 1.0;
-            if (fog_carve(v, FOG_CARVE_GLASS)) {
-                float3 toward = frame.camera_position.xyz - position;
-                float to_eye = length(toward);
-                seen = exp(-medium.a * min(fog_volume_exit(v, position, toward / max(to_eye, 1e-6)), to_eye));
-            } else {
+        bool sun_only = fog_carve(v, FOG_CARVE_SUN_ONLY);
+        if (sun_only || fog_carve(v, FOG_CARVE_GLASS)) {
+            // The column integrator applies glass extinction to every source
+            // on the path, including lights of overlapping authored media.
+            if (!fog_carve(v, FOG_CARVE_GLASS)) {
                 sum.a += varied.a * w;
                 mean.a += medium.a * w;
             }
-            sun_only += varied.rgb * (w * seen);
-            mean_sun_only += medium.rgb * (w * seen);
-            turned += t * w;
+            float3 direct = medium.rgb * w;
+            shafts += direct;
+            if (!sun_only) local_shafts += direct;
+            // Its phase must carry the same weight as the light that reaches
+            // the eye. Otherwise g can exceed one, making the phase negative.
+            sun_turned += t * w;
             continue;
         }
         sum = volume_mix(sum, varied, w, v.volume);
@@ -154,9 +157,9 @@ float4 fog_medium(float3 position, float taken, float footprint, out float4 mean
         given = volume_mix(given, float4(v.glow.rgb * medium.a, 0.0), w, v.volume);
         turned = v.volume.kind.y != 0u ? turned + t * w : lerp(turned, t, w);
     }
-    g = turned / max(luminance(mean.rgb + mean_sun_only), 1e-8);
+    g = (turned + sun_turned) / max(luminance(mean.rgb + shafts), 1e-8);
     glow = given.rgb;
-    return float4(sum.rgb + sun_only, sum.a);
+    return float4(sum.rgb + shafts, sum.a);
 }
 
 // The light the frame before left where the middle of the cell was then; false
@@ -175,6 +178,21 @@ bool fog_before(uint3 id, out float4 before) {
     s = past ? max(s, float(fog.grid.z) + 0.5) : min(s, float(fog.grid.z) - 0.5);
     float3 at = float3(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5, s / float(fog.grid.z + fog.far));
     if (any(at < 0.0) || any(at > 1.0)) return false;
+    // Use only history on the visible side of the old wall. The last
+    // partial cell was lit at a depth clipped to that wall. Re-evaluate it
+    // too when uncovered. Gather order is lower left, lower right, TR, TL.
+    float2 size = float2(fog.grid.xy);
+    float2 centre = floor(at.xy * size - 0.5) + 1.0;
+    float4 reach = depth_before.GatherRed(point_sampler, centre / size);
+    bool4 clear = reach >= fog_cell_depth(s + 0.5);
+    if (!all(clear)) {
+        bool left = at.x * size.x < centre.x, top = at.y * size.y < centre.y;
+        if (!(top ? (left ? clear.w : clear.z) : (left ? clear.x : clear.y))) return false;
+        float2 closest = (floor(at.xy * size) + 0.5) / size;
+        if (top ? all(clear.wz) : all(clear.xy)) at.y = closest.y;
+        else if (left ? all(clear.wx) : all(clear.zy)) at.x = closest.x;
+        else at.xy = closest;
+    }
     before = light_before.SampleLevel(linear_sampler, at, 0.0);
     return true;
 }
@@ -183,13 +201,24 @@ bool fog_before(uint3 id, out float4 before) {
 // cross a cell in part, and one place took all of it or nothing.
 #define FOG_SUN_POINTS 4u
 
-// A place of the cell, the same in every frame: the k-th of its sequence.
+// Keep the density on the centre line of the column used for reconstruction.
+// Stagger depth so thin boundaries do not cross a whole slice in one frame.
+// The remaining sun samples still cover the cell for partial shadows.
 float3 fog_cell_point(uint3 id, uint k, out float2 uv, out float along) {
-    float2 across = sequence_point(uint2(id.x + id.z * 2039u, id.y), 11u, k);
-    float2 along_point = sequence_point(uint2(id.y + id.z * 3121u, id.x), 13u, k);
+    float2 across = k == 0u ? float2(0.5) : sequence_point(uint2(id.x + id.z * 2039u, id.y), 11u, k);
     uv = (float2(id.xy) + across) / float2(fog.grid.xy);
-    along = along_point.x;
-    return position_from_depth(uv, fog_slice_depth(float(id.z) + along));
+    along = sequence_point(uint2(id.y + id.z * 3121u, id.x), 13u, k).x;
+    float depth = fog_slice_depth(float(id.z) + along);
+    // The part of the last visible slice behind a wall must not supply
+    // its lighting. Keep the sample within the visible part of that slice.
+    int2 p = min(int2(uv * frame.resolution), int2(frame.resolution) - 1);
+    float raw = linear_depth.Load(int3(p, 0)).r;
+    if (!depth_empty(raw)) {
+        float near = fog_slice_depth(float(id.z));
+        float wall = depth_distance(raw);
+        if (wall > near && wall < fog_slice_depth(float(id.z + 1u))) depth = lerp(near, wall, along);
+    }
+    return position_from_depth(uv, depth);
 }
 
 // The sun of the cell: the mean of what reaches FOG_SUN_POINTS places of it,
@@ -266,7 +295,7 @@ float4 fog_far_sun(uint3 id, inout bool changed) {
 // Whether the light of a cell may have changed since the frame before,
 // without taking it: what reaches its places from the sun, and of a cell of
 // the grid from the local lights.
-bool fog_cell_changed(uint3 id, bool past) {
+bool fog_cell_changed(uint3 id, bool past, float3 first) {
     if (all(frame.moved.xyz == 0u)) return false;
     bool sun = fog_sun_lights();
     for (uint k = 0u; k < FOG_SUN_POINTS; k++) {
@@ -276,7 +305,7 @@ bool fog_cell_changed(uint3 id, bool past) {
         } else {
             float2 uv;
             float along;
-            at = fog_cell_point(id, k, uv, along);
+            at = k == 0u ? first : fog_cell_point(id, k, uv, along);
             if (k == 0u && media_local_changed(at)) return true;
         }
         if (sun && media_sun_changed(at)) return true;
@@ -301,13 +330,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         light_now[id] = float4(0.0);
         return;
     }
-    float4 before;
-    // Where the frame before held no medium, or the cell was hidden, there is no light to keep.
-    bool held = fog_before(id, before) && before.a >= 0.5;
-    // Out of its turn a cell keeps its light, unless it changed.
-    bool keep = held && !fog_turn(id);
     if (past) {
-        if (keep && !fog_cell_changed(id, true)) {
+        float4 before;
+        bool held = fog_before(id, before) && before.a >= 0.99;
+        if (held && !fog_turn(id) && !fog_cell_changed(id, true, 0.0)) {
             light_now[id] = before;
             return;
         }
@@ -317,9 +343,6 @@ void main(uint3 id : SV_DispatchThreadID) {
         light_now[id] = float4(finite_or_zero(sun.rgb), saturate(sun.a));
         return;
     }
-    // Where in the cell the light is taken: another place for each cell and the same in every
-    // frame. A place that moved from frame to frame changed what the shafts of light through a
-    // window lit, and the history let the change through as blotches.
     float2 uv;
     float along;
     float3 position = fog_cell_point(id, 0u, uv, along);
@@ -331,26 +354,32 @@ void main(uint3 id : SV_DispatchThreadID) {
     media_across = width;
     float g;
     float4 mean;
-    float3 mean_sun_only;
+    float3 shafts, local_shafts;
     float3 glow;
     float taken = fog_dry_at(position);
-    float4 medium = fog_medium(position, taken, footprint, mean, mean_sun_only, glow, g);
+    float4 medium = fog_medium(position, taken, footprint, mean, shafts, local_shafts, glow, g);
     medium_now[id] = float4(finite_or_zero(medium.rgb), isfinite(medium.a) ? max(medium.a, 0.0) : 0.0);
-    float3 scattered = mean.rgb + mean_sun_only;
+    float3 scattered = mean.rgb + shafts;
     float amount = fog_amount(float4(scattered, mean.a));
     if (!(amount > 0.0)) {
         light_now[id] = float4(0.0);
         return;
     }
-    if (keep && !fog_cell_changed(id, false)) {
+    // Empty cells need neither reprojection nor a previous depth gather.
+    // A mixed validity sample can straddle an old wall or dry boundary.
+    float4 before;
+    bool held = fog_before(id, before) && before.a >= 0.99;
+    if (held && !fog_turn(id) && !fog_cell_changed(id, false, position)) {
         light_now[id] = before;
         return;
     }
     bool changed = false;
     // The volumes that take the light of the sun dim what reaches the point from above and from the sun.
     float3 sun = frame.sun_direction.w > 0.5 ? fog_cell_sun(id, position, eye_ray, g, taken, changed) : float3(0.0);
-    float3 light = sun * mean_sun_only + render_units(glow);
-    if (luminance(mean.rgb) > 0.0) light += mean.rgb * (media_ambient(position, -eye_ray) * fog_shade_sky(position, taken) + media_local_light(position, eye_ray, g, changed) + sun);
+    float3 light = sun * scattered + render_units(glow);
+    if (any(mean.rgb > 0.0)) light += mean.rgb * media_ambient(position, -eye_ray) * fog_shade_sky(position, taken);
+    float3 local = mean.rgb + local_shafts;
+    if (any(local > 0.0)) light += local * media_local_light(position, eye_ray, g, changed);
     float4 now = float4(light / amount, 1.0);
     if (!changed && held) now = lerp(now, before, fog.history);
     light_now[id] = float4(finite_or_zero(now.rgb), saturate(now.a));

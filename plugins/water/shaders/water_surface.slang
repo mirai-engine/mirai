@@ -37,28 +37,49 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     }
     float2 place=water_detail_place(ctx.world_position.xz,ctx.origin);
     float2 dx=ctx.position_dx.xz, dy=ctx.position_dy.xz;
-    float2 slope;
+    float2 detail;
+    float3 covariance;
     if (ctx.vertex_color.b < 0.5) {
         float2 flow=(ctx.vertex_color.rg*2.0-1.0)*FLOW_REACH;
         float a=frac(ctx.time/FLOW_TURN), b=frac(ctx.time/FLOW_TURN+0.5);
-        float2 first=water_detail_slope(place-flow*(a*FLOW_TURN),ctx.time,dx,dy);
-        float2 second=water_detail_slope(place-flow*(b*FLOW_TURN),ctx.time,dx,dy);
-        slope=lerp(first,second,abs(2.0*a-1.0));
+        float3 other;
+        float2 first=water_detail(place-flow*(a*FLOW_TURN),ctx.time,dx,dy,covariance);
+        float2 second=water_detail(place-flow*(b*FLOW_TURN),ctx.time,dx,dy,other);
+        float blend=abs(2.0*a-1.0);
+        detail=lerp(first,second,blend);
+        covariance=lerp(covariance,other,blend);
     } else {
-        slope=water_detail_slope(place,ctx.time,dx,dy);
+        float choice=water_patch(ctx.world_position.xz,ctx.origin);
+        detail=0.0;
+        covariance=0.0;
+        if (choice<1.0) detail=water_detail(place,ctx.time,dx,dy,covariance);
+        if (choice>0.0) {
+            // Rotate the slopes and their covariance back to world space.
+            float3 c;
+            float2 tilted=water_detail(sun_pattern_turn(place),ctx.time,
+                                       sun_pattern_turn(dx),sun_pattern_turn(dy),c);
+            float2 x=sun_pattern_turn(float2(1,0)), z=sun_pattern_turn(float2(0,1));
+            float2 cx=float2(dot(c.xz,x),dot(c.zy,x)), cz=float2(dot(c.xz,z),dot(c.zy,z));
+            float3 other=float3(dot(x,cx),dot(z,cz),dot(x,cz));
+            // Preserve mean square slope through the transition.
+            float2 w=normalize(float2(1.0-choice,choice));
+            detail=w.x*detail+w.y*float2(dot(tilted,x),dot(tilted,z));
+            covariance=lerp(covariance,other,w.y*w.y);
+        }
     }
-    slope*=p.detail;
+    float2 slope=detail*p.detail;
     float4 wake=vfx_world_texture("water_wakes",ctx.world_position);
     float step=max(p.wake_step,1e-3);
     float2 ahead=float2(vfx_world_texture("water_wakes",ctx.world_position+float3(step,0.0,0.0)).x,
                         vfx_world_texture("water_wakes",ctx.world_position+float3(0.0,0.0,step)).x);
     slope+=(ahead-wake.x)*(p.wakes/step);
-    float3 bent=normalize(float3(-slope.x,1.0,-slope.y));
-    s.normal=normalize(ctx.normal+bent-float3(0.0,1.0,0.0));
+    // Both faces of the same wave bend together.
+    s.normal=normalize(ctx.normal-float3(slope.x,0.0,slope.y)*ctx.normal.y);
     s.normal=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz,s.normal);
     float foam=saturate(wake.z);
     s.base_color=lerp(p.tint,float3(1.0),foam);
-    s.roughness=lerp(p.roughness,p.foam_roughness,foam);
+    water_lobe(s,p.roughness,covariance*(p.detail*p.detail*(1.0-foam)));
+    s.roughness=lerp(s.roughness,p.foam_roughness,foam);
     return s;
 }
 }

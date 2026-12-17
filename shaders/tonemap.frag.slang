@@ -20,16 +20,15 @@ struct Stage_Input {
 struct Stage_Output {
     [[vk::location(0)]] float4 out_color : SV_Target0;
 };
-// The image is stored with 8 bits a channel, where a smooth gradient shows
-// its steps as bands: noise of up to a level either side, the same every
-// frame, breaks them into a grain too fine to see. Triangular, from two
-// interleaved gradient noises (Jimenez 2014); none on black and white, which
-// have no steps to break.
+// Invert the triangular CDF on one interleaved gradient noise (Jimenez
+// 2014). A translated copy of this noise is correlated with the first.
+// At 8 bits the triangular distribution keeps the error variance constant
+// across a ramp. Leave the black and white endpoints exact.
 float3 dither(float3 color, float2 pixel) {
-    float a = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
-    float b = frac(52.9829189 * frac(dot(pixel + float2(41.0, 23.0), float2(0.06711056, 0.00583715))));
+    float u = 2.0 * frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715)))) - 1.0;
+    float noise = u / (1.0 + sqrt(1.0 - abs(u)));
     float3 room = saturate(min(color, 1.0 - color) * 255.0);
-    return color + (a + b - 1.0) * (1.0 / 255.0) * room;
+    return color + noise * (1.0 / 255.0) * room;
 }
 
 // A mode of inspection as it is shown: one of light exposed as the lit image

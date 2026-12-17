@@ -92,7 +92,7 @@ Glass fragment_glass(Fragment f, float3 position) {
 // front: a surface is lit on its front alone, as one that does not transmit is. A pass that knows no surface
 // of its glass transmits (glass_light.comp, MIRAI_GLASS_LIGHT_FRONT) compiles without the back: the same light,
 // in fewer registers.
-float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false) {
+float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false, bool exterior = false) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return g.emission * covered;
@@ -108,7 +108,7 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
     float shown = faint > 0.0 ? smoothstep(faint, 2.0 * faint, max(specular.r, max(specular.g, specular.b))) : 1.0;
     bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
     uint wants = (diffuse ? INDIRECT_DIFFUSE : 0u) | (shown > 0.0 ? INDIRECT_SPECULAR : 0u) | (s.coat > 0.0 && shown > 0.0 ? INDIRECT_COAT : 0u);
-    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion);
+    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion, exterior);
     light.radiance *= shown;
     light.coat_radiance *= shown;
     color += indirect_compose(s, light);
@@ -119,25 +119,22 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
 // along direction from origin, on top of what it lets through of what lies
 // behind: the light around that reaches it inside, dimmed by the way through
 // the solid down from its top, times the share it scatters of what it stops
-// on that path. The light is taken at one point, half way along the path or
-// along the distance its attenuation is given for, whichever is nearer. The
-// sun in it, with the shadows of what stands in its way, is the shafts of fog.
+// on that path. Each metre along the ray adds one metre of extinction to
+// the eye and removes direction.y metres from the overhead path. The fog
+// integrates direct light with shadows separately.
 // top: the height of the top over the point when the caller knows it, as a
 // flat top it entered through or found over the camera; below SOLID_TOP_UNKNOWN,
 // the top of the box of the solid.
 #define SOLID_TOP_UNKNOWN -1e29
 float3 solid_scatter(Material m, uint instance, float3 origin, float3 direction, float path, float top) {
     float3 scatter = materials[m.row].volume.scatter;
-    if (!any(scatter > 0.0) || !(path > 0.0)) return float3(0.0);
-    float3 at = origin + direction * (0.5 * min(path, max(m.attenuation_distance, 1.0)));
-    float under;
-    if (top > SOLID_TOP_UNKNOWN) {
-        under = max(top - at.y, 0.0);
-    } else {
-        under = max(instances[instance].bounds_max.y - at.y, 0.0);
-    }
-    float3 light = 0.5 * sky_irradiance(float3(0.0, 1.0, 0.0)) * material_absorption(m, under);
-    return scatter * light * (1.0 - material_absorption(m, path));
+    if (!any(scatter > 0.0) || !(path > 0.0 && m.attenuation_distance > 0.0)) return float3(0.0);
+    if (!(top > SOLID_TOP_UNKNOWN)) top = instances[instance].bounds_max.y;
+    float under = max(top - origin.y, 0.0);
+    float3 loss = -log(clamp(m.attenuation_color, 1e-4, 1.0)) / m.attenuation_distance;
+    float3 depth = loss * path;
+    float3 optical = depth * (1.0 - clamp(direction.y, -1.0, 1.0));
+    return scatter * (0.5 * sky_irradiance(float3(0.0, 1.0, 0.0))) * exp(-loss * under) * depth * mean_transmittance(optical);
 }
 
 #endif

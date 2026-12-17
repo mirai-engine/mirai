@@ -214,7 +214,8 @@ for c in crossings.items {
 (`WISP_OCTAVES`, `WISP_DRIFT`, `WISP_CHANGE`, mean = `density`, f64 `wisp_lattice` on CPU). Cap:
 `CAPACITY` (16) visible volumes including plugin media (lowest world priorities drop first).
 `Fog_Settings.turns`: `Every_Fourth` (default; cells with moved lights/casters/sun relight
-immediately) or `Every_Frame`.
+immediately) or `Every_Frame`. The previous depth of a column limits the history taps at a
+newly uncovered wall. A zero-density `Replace` volume clears lower priorities at its pose.
 
 ### Media from other plugins
 
@@ -225,12 +226,15 @@ attenuates sun/ambient along the exit path (`fog_shade`), ambient by `diffuse_sh
 `top_ior` > 1 puts a still surface over the medium at `surface` (world y): the sun's 1 - R and the
 sky's hemispherical 1 - R come off (none of a sun at or under the horizon comes in), the sun
 goes down refracted (path and phase), and its path starts at that surface. `glass`: the glass of the
-surface takes what it stops of the view.
+surface takes what it stops of the view. Its RGB optical depth up to each scattering cell
+attenuates shafts, glow and local light. Dry segments anywhere along the view ray contribute
+no water depth. Overlapping dry volumes cut their union out of the path once.
+With a medium hook and active probes, the probe radiance already includes this absorption.
 
 ```odin
 fog.medium_add(media, {
     box = water_xform, density = 0.25, color = {0.2, 0.6, 0.7}, anisotropy = 0.6,
-    priority = 10, carved = true, sun_only = true, shade = {0.3, 0.09, 0.07},
+    priority = 10, carved = true, glass = true, shade = {0.3, 0.09, 0.07},
     top_ior = 1.333, surface = 0, diffuse_share = 0.78,
 })
 ```

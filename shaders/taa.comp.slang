@@ -22,6 +22,7 @@
 #include "scene.slang"
 #include "grid.slang"
 #include "pixel.slang"
+#include "gbuffer.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -32,7 +33,7 @@ struct Params_Block {
     float clip_gamma;    // base variance box size in standard deviations
     float reactive;      // 1: reactive holds where the Blend stage drew this frame
     float shadows;       // 1: direct_marks holds the marks of the direct light of this frame
-    float pad0;
+    uint glass;          // the nearest glass layer was drawn this frame
     float pad1;
     float pad2;
 };
@@ -49,6 +50,8 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 // 1 where a sample of the direct light of the pixel met what changed.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> direct_marks : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> glass_normal : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+[[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 
 // Output-pixel speed range over which accumulation transitions from still to fast motion.
 static const float TAA_MOTION_START = 0.02;
@@ -112,6 +115,24 @@ float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
 // many as the group has pixels across, and one more on each side.
 static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
 groupshared float4 held_samples[TAA_HELD * TAA_HELD];
+groupshared float3 held_motion[TAA_HELD * TAA_HELD];
+
+// The water grid recentres in whole cells as the camera moves. Its vertices
+// are not material points. Reproject the actual interface in world space,
+// independently of the mesh translation, opaque motion and sky behind it.
+float3 temporal_motion(int3 q, inout float depth) {
+    if (params.glass != 0u) {
+        float sheet = glass_depth.Load(q).r;
+        if (sheet > 0.0 && (gbuffer_bits_unpack(glass_normal.Load(q)) & GBUFFER_GLASS_SHEET) != 0u) {
+            depth = sheet;
+            float2 uv = (float2(q.xy) + 0.5) * frame.inv_resolution;
+            float4 clip = view_clip_previous(position_from_depth(uv, sheet));
+            float2 before = clip.w > 1e-5 ? clip.xy / clip.w * float2(0.5, -0.5) + 0.5 : float2(-1.0);
+            return float3(before - uv + frame.jitter.xy * frame.inv_resolution, 1.0);
+        }
+    }
+    return float3(g_motion.Load(q).rg, 0.0);
+}
 
 // Continuous position of an output pixel in the render grid. The jittered
 // projection moves content by +jitter, so sample i shows the unjittered point
@@ -127,7 +148,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     int2 first = int2(floor(render_place(int2(group.xy) * int2(MIRAI_GROUP_X, MIRAI_GROUP_Y), out_size) + 0.5)) - 1;
     for (int i = int(lane); i < TAA_HELD * TAA_HELD; i += int(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         int3 q = int3(clamp(first + int2(i % TAA_HELD, i / TAA_HELD), int2(0), in_size - 1), 0);
-        held_samples[i] = float4(compress(current_color.Load(q).rgb), g_depth.Load(q).r);
+        float depth = g_depth.Load(q).r;
+        held_motion[i] = temporal_motion(q, depth);
+        held_samples[i] = float4(compress(current_color.Load(q).rgb), depth);
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(((p) >= (out_size)))) return;
@@ -185,7 +208,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     }
     float3 current = sum / max(weight_sum, 1e-6);
     float3 result = current;
-    float2 motion = g_motion.Load(int3(closest_pixel, 0)).rg;
+    int2 nearest = closest_pixel - first;
+    float2 motion = held_motion[nearest.y * TAA_HELD + nearest.x].xy;
     float2 previous_uv = uv + motion;
     // Empty G-buffer samples have no object motion. The reference plane has a
     // finite world position, so reproject it with the previous camera instead
@@ -206,7 +230,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     // history of that neighbour, and its depth with it: it starts again once the
     // neighbour is gone.
     int2 at = clamp(base, int2(0), in_size - 1);
-    float2 own_motion = g_motion.Load(int3(at, 0)).rg;
+    float3 own = held_motion[from.y * TAA_HELD + from.x];
+    float2 own_motion = own.xy;
     bool follows = dot((motion - own_motion) * float2(out_size), (motion - own_motion) * float2(out_size)) > 0.25;
     float held = follows ? closest : center;
     float seen = held >= 1e28 ? 0.0 : min(held, 6e4);
@@ -262,6 +287,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         float alpha = clamp(peak / max(frames, 1.0), 0.01, 1.0);
 
         float reactive_weight = params.reactive > 0.5 ? saturate(reactive.Load(int3(at, 0)).r) : 0.0;
+        // Moving waves and changing reflections can disagree even when the
+        // reprojection is exact. Respond only where history leaves the box.
+        reactive_weight = max(reactive_weight, 0.5 * own.z * (1.0 - in_box));
         if (reactive_weight > 0.0) alpha = max(alpha, 0.85 * reactive_weight);
 
         bool disoccluded = false;

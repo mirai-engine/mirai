@@ -243,6 +243,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
     diffuse = float3(0.0);
     specular = float3(0.0);
     if (!(luminance(irradiance) > 0.0)) return;
+    irradiance *= medium_through(s.position, direction, distance);
     if (s.medium || (s.layers & MATERIAL_LAYER_STYLIZED) != 0u || (!s.glossy && s.layers == 0u)) {
         diffuse = irradiance * shading_response(s, direction);
         return;
@@ -760,7 +761,7 @@ float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 d
     // The curvature correction holds while the point lies outside the group;
     // an un-opened group left by a cut walk must not diverge near its center.
     float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
-    irradiance *= 1.0 + bend * bend;
+    irradiance *= (1.0 + bend * bend) * medium_through(s.position, direction, distance);
     return irradiance * shading_response(s, direction, distance, node.spread);
 }
 
@@ -1347,6 +1348,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float mapped = -1.0;
         if (item == 0u) {
             radiance = sun_radiance(s, sun_share);
+            if ((which & LIGHTS_BOUNCED) != 0u) radiance *= medium_through(s.position, frame.sun_direction.xyz);
             if (!(luminance(radiance) > light_cutoff())) continue;
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);
@@ -1354,11 +1356,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             if (changes) changed = changed || (frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, direction, reach, INVALID, FLT_MAX);
 #endif
 #ifdef MIRAI_LIGHT_MAPS
-#ifdef MIRAI_FORWARD_BLEND
-            mapped = sun_shadow_seen(s.position, s.normal, false);
-#else
             mapped = sun_shadow_seen(s.position, s.normal, SHADOW_RAYS);
-#endif
 #endif
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);

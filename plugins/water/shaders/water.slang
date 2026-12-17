@@ -3,11 +3,16 @@
 // caustics follow.
 #ifndef WATER_SLANG
 #define WATER_SLANG
+#include "fog_pattern.slang"
+#include "box_interval.slang"
 
 // The trains of small waves over a surface of water: each runs along a
 // direction of whole turns across WATER_DETAIL_SIZE metres, so what they make
 // repeats across that size, at the speed of waves of its length in deep water.
 static const float WATER_DETAIL_SIZE = 8.0;
+// The 3-4-5 rotation in fog_pattern shares the grid every five repeats.
+static const float WATER_CAUSTIC_TURNS = 5.0;
+static const float WATER_CAUSTIC_PATCHES = 280.0;
 static const int WATER_TRAINS = 11;
 static const float4 WATER_TRAIN[WATER_TRAINS] = {
     // x, y: turns across WATER_DETAIL_SIZE along x and z; z: height, metres
@@ -16,26 +21,43 @@ static const float4 WATER_TRAIN[WATER_TRAINS] = {
     float4(15.0, -6.0, 0.0009, 0.0), float4(-11.0, 23.0, 0.00055, 0.0), float4(31.0, 15.0, 0.00035, 0.0),
 };
 
-// The slope of the small waves at a point of a surface, metres a metre along x and z.
-float2 water_detail_slope(float2 xz, float time, float2 dx = 0.0, float2 dy = 0.0) {
-    float2 slope = float2(0.0);
+// Slope in metres per metre. Keep the second moments (xx, zz, xz) of
+// the part each pixel cannot resolve, in the direction of each train.
+float2 water_detail(float2 xz, float time, float2 dx, float2 dy, out float3 covariance) {
+    float2 detail = float2(0.0);
+    covariance = float3(0.0);
+    [unroll]
     for (int i = 0; i < WATER_TRAINS; i++) {
         float4 train = WATER_TRAIN[i];
         float2 k = train.xy * (6.2831853 / WATER_DETAIL_SIZE);
-        // Fade each train along its projected direction before it reaches Nyquist.
-        float cycles = max(abs(dot(train.xy, dx)), abs(dot(train.xy, dy))) / WATER_DETAIL_SIZE;
-        float weight = 1.0 - smoothstep(0.25, 0.5, cycles);
+        float2 turns = float2(dot(train.xy, dx), dot(train.xy, dy)) / WATER_DETAIL_SIZE;
+        // The pixel's two axes in phase space. At Nyquist only 1/16 of the
+        // amplitude remains. Transfer the missing power to the specular lobe.
+        float weight = exp2(-16.0 * dot(turns, turns));
         float speed = sqrt(9.81 * length(k));
-        slope += weight * train.z * k * cos(dot(k, xz) - speed * time + float(i) * 1.7);
+        float2 slope = train.z * k;
+        detail += weight * slope * cos(dot(k, xz) - speed * time + float(i) * 1.7);
+        covariance += 0.5 * float3(slope * slope, slope.x * slope.y) * (1.0 - weight * weight);
     }
-    return slope;
+    return detail;
+}
+
+float2 water_detail_slope(float2 xz, float time) {
+    float3 covariance;
+    return water_detail(xz, time, 0.0, 0.0, covariance);
 }
 
 // A place of the world relative to the origin of the render (frame.origin,
 // ctx.origin, in steps) on the repeat of the small waves: what the origin adds
 // to it (origin.slang).
 float2 water_detail_place(float2 xz, int3 origin) {
-    return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE)).xz;
+    return xz + origin_wrap(origin, float3(WATER_DETAIL_SIZE * WATER_CAUSTIC_TURNS)).xz;
+}
+
+// Choose the same patch on the sheet as in the light it focuses.
+float water_patch(float2 xz, int3 origin) {
+    float2 place = xz + origin_wrap(origin, float3(WATER_CAUSTIC_PATCHES)).xz;
+    return sun_pattern_choice(place / WATER_CAUSTIC_PATCHES);
 }
 
 #endif
@@ -133,9 +155,7 @@ float3 water_through(Water_Body b, float3 position, float3 toward, float under, 
     if (b.surface.y < 0.5) {
         float3 o = transform_point(b.to_box, position);
         float3 d = transform_vector(b.to_box, toward);
-        float3 out_at = (sign(d) * 0.5 - o) / d;
-        float3 exits = select(abs(d) > 1e-12, out_at, float3(1e30));
-        way = min(way, max(min(exits.x, min(exits.y, exits.z)), 0.0));
+        way = min(way, max(box_interval(o, d, float3(0.5)).y, 0.0));
     }
     return exp(-taken * max(way, 0.0));
 }

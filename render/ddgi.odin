@@ -285,8 +285,9 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	}
 	seen, lit = true, true
 	for box in moved.boxes[:moved.count] {
-		if !box.probes_see {continue}
-		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = abi.PROBE_CHANGE_CASTER, stamp = stamp})
+		if !box.probes_see && !box.medium {continue}
+		kind := u32(abi.PROBE_CHANGE_CASTER if box.probes_see else abi.PROBE_CHANGE_MEDIUM)
+		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = kind, stamp = stamp})
 	}
 	each: for i in 0 ..< changes.count {
 		low, high := changes.boxes[i][0].xyz, changes.boxes[i][1].xyz
@@ -307,7 +308,7 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 		}
 	}
 	shadows: for box in moved.boxes[:moved.count] {
-		if !box.probes_see {continue}
+		if !box.probes_see && !box.medium {continue}
 		for light in s.lights {
 			// The box is within the reach of the light: the rays to it of what it lights may cross the box.
 			reach := light.position_range.w

@@ -69,43 +69,65 @@ destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	}
 }
 
-// m over the top of a solid within which the pixels of a view near it decide whether they start in it
-// (glass_pass.slang Params_Block.near_top).
+// Metres above the sheet where a ray can still start below it at the near plane.
 GLASS_MEDIUM_NEAR :: f32(0.25)
 
-// The solid blended instance under whose top the camera is, within the sides of its box, plus one: the
-// smallest of them, the one further in, by its box down to the camera when the camera is below it. Its top is
-// that of its box, or the surface frame_solid_top gave for an eye at the camera. Under, not only inside: under a
-// sheet open below, as the surface of water, is inside it. The glass passes find whether the camera is in its
-// solid; 0 when it is under none. row: that of the material of its medium.
+// Pick the innermost solid by its volume down to the camera. A surface
+// open below can lie entirely outside the frustum while its medium still
+// surrounds the eye. Only an explicit top for this eye can establish that.
 @(private)
-glass_medium :: proc(r: ^Renderer, camera: Vec3) -> (medium, row: u32, top: f32) {
-	smallest := max(f32)
-	for entry in r.scene.translucent {
-		if entry.medium == 0 {continue}
-		inst := &r.scene.instances[entry.instance]
-		lo, hi := inst.bounds_min.xyz, inst.bounds_max.xyz
-		surface := hi.y
-		key := r.scene.instance_keys[entry.instance]
-		for given in r.solid_tops[:r.solid_top_count] {
-			if given.object != key.object || given.owner != key.owner {continue}
-			// In the world: relative to the origin of this frame, as the camera and the box are.
-			eye := origin_point(given.eye, r.origin)
-			if abs(eye.x - camera.x) > SOLID_TOP_EYE || abs(eye.y - camera.y) > SOLID_TOP_EYE || abs(eye.z - camera.z) > SOLID_TOP_EYE {continue}
-			surface = min(origin_point({given.eye.x, given.top, given.eye.z}, r.origin).y, hi.y)
+glass_medium :: proc(p: ^Pass, entry: ^Translucent, box: mm.Aabb, camera: Vec3,
+                     visible: bool, smallest: ^f32) {
+	r := p.r
+	lo, hi := box.min, box.max
+	if camera.x < lo.x || camera.z < lo.z || camera.x > hi.x || camera.z > hi.z {return}
+	// A sheet can enclose the sea below it. A closed pane bounds its medium
+	// on every side, including when tilted over the camera.
+	inst := &r.scene.instances[entry.instance]
+	mesh := &r.scene.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	if mesh.flags & MESH_FLAG_CLOSED != 0 {
+		for row, i in inst.world_inv {
+			at := linalg.dot(row.xyz, camera) + row.w
+			if at < mesh.bounds_min[i] || at > mesh.bounds_max[i] {return}
 		}
-		if camera.x < lo.x || camera.z < lo.z || camera.x > hi.x || camera.y > surface + GLASS_MEDIUM_NEAR || camera.z > hi.z {continue}
-		size := hi - lo
-		if volume := size.x * size.z * (surface - min(lo.y, camera.y)); volume < smallest {smallest, medium, row, top = volume, entry.instance + 1, entry.medium - 1, surface}
 	}
-	return
+	surface := hi.y
+	cuts: Solid_Cuts
+	key := r.scene.instance_keys[entry.instance]
+	matched, dry := false, false
+	for &given in r.solid_tops[:r.solid_top_count] {
+		if given.object != key.object || given.owner != key.owner {continue}
+		eye := origin_point(given.eye, r.origin)
+		gap := linalg.abs(eye - camera)
+		if max(gap.x, gap.y, gap.z) > SOLID_TOP_EYE {continue}
+		surface = min(origin_point({given.eye.x, given.top, given.eye.z}, r.origin).y, hi.y)
+		matched = true
+		cuts.count, dry = 0, false
+		for rows in given.cuts.boxes[:given.cuts.count] {
+			local := origin_from_world(rows, r.origin)
+			inside := true
+			for row in local {inside &&= abs(linalg.dot(row.xyz, camera) + row.w) <= 0.5}
+			dry ||= inside
+			cuts.boxes[cuts.count] = local
+			cuts.count += 1
+		}
+	}
+	if !visible && !matched || (!dry && camera.y > surface + GLASS_MEDIUM_NEAR) {return}
+	size := hi - lo
+	volume := size.x * size.z * (surface - min(lo.y, camera.y))
+	if volume >= smallest^ {return}
+	smallest^ = volume
+	p.glass_medium, p.glass_medium_row = entry.instance + 1, entry.medium - 1
+	p.glass_medium_top, p.glass_cuts = surface, cuts
 }
 
 // Partitions the scene list in place. Only the visible prefix is sorted and drawn.
 @(private)
-glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
+glass_visible :: proc(p: ^Pass, frame: ^Gpu_Frame) -> []Translucent {
+	r := p.r
 	s := &r.scene
 	frustum := transmute(mm.Frustum)frame.frustum
+	smallest := max(f32)
 	count := 0
 	for &entry, i in s.translucent {
 		inst := &s.instances[entry.instance]
@@ -119,7 +141,11 @@ glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
 		if (inst.meta.x & INSTANCE_VIEWMODEL != 0 ? !listed : layers & frame.layers & LAYERS_ALL == 0 ||
 		   own && (layers & (frame.layers >> 16) != 0 || frame.own >> 16 == 65535)) ||
 		   instance_values_fade(s, inst.material_values) >= 1 {continue}
-		if !mm.frustum_overlaps_aabb(frustum, box) {continue}
+		visible := mm.frustum_overlaps_aabb(frustum, box)
+		if entry.medium != 0 && (visible || r.solid_top_count > 0) {
+			glass_medium(p, &entry, box, frame.camera_position.xyz, visible, &smallest)
+		}
+		if !visible {continue}
 		offset := (box.min + box.max) * 0.5 - frame.camera_position.xyz
 		entry.distance = linalg.dot(offset, offset)
 		entry.box = box
@@ -142,7 +168,7 @@ glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
 
 @(private)
 translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
-	p.translucent = glass_visible(p.r, f)
+	p.translucent = glass_visible(p, f)
 	for &entry in p.translucent {
 		p.local_blend_shadows ||= shadowed_lights_reach(p.r.scene.light_tree[:], transmute(mm.Frustum)f.frustum, &entry.box)
 		p.draw_forward ||= entry.forward
@@ -153,7 +179,9 @@ translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		p.glass_rough ||= entry.glass && !entry.glass_smooth
 	}
 	// Glass the device has no pipelines for is not drawn (renderer_feature says why).
-	if p.draw_glass && !renderer_feature(p.r, .Glass) {p.draw_glass, p.glass_rough = false, false}
+	if (p.draw_glass || p.glass_medium != 0) && !renderer_feature(p.r, .Glass) {
+		p.draw_glass, p.glass_rough, p.glass_medium = false, false, 0
+	}
 	translucent_before_glass(p, f)
 }
 
@@ -340,7 +368,6 @@ glass_raster :: proc(p: ^Pass, pass: ^rhi.Render_Pass_Desc, target: ^rhi.Pipelin
 @(private)
 glass_layers :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
-	p.glass_medium, p.glass_medium_row, p.glass_medium_top = glass_medium(r, p.camera.position)
 	rhi.cmd_timestamp(cmd, "glass layers")
 	if !translucent_draws_record(p) {return}
 	for k in 0 ..< glass_layer_count(r) {
@@ -354,8 +381,8 @@ glass_layers :: proc(p: ^Pass) {
 		// From the depth of the opaque scene: what it hides fails the test before its fragment runs.
 		rhi.cmd_copy_texture(cmd, t.depth, t.glass_zbuffer)
 		pass.depth = {texture = t.glass_zbuffer, load = .Load, store = .Store}
-		Params :: struct {peeled, medium, pad1, pad2: u32}
-		params := Params{peeled = u32(k), medium = p.glass_medium}
+		Params :: struct {peeled, medium, pad1, pad2: u32, cuts: Solid_Cuts}
+		params := Params{peeled = u32(k), medium = p.glass_medium, cuts = p.glass_cuts}
 		target := &r.pipelines[.Glass_Layer_Layers if layered else .Glass_Layer]
 		set_params(cmd, &params)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
@@ -481,6 +508,9 @@ glass_shade :: proc(p: ^Pass) -> bool {
 
 	rhi.cmd_timestamp(cmd, "glass")
 	params := glass_params(p)
+	media, grid := view_media(p)
+	params.media = grid
+	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
 	pipeline := pipeline_of(r, .Glass)^
 	// While no glass in sight may transmit diffusely, its light is that of the front alone, of fewer registers;
 	// the plain pipeline while that one is made.
@@ -493,6 +523,8 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
 		rhi.cmd_bind_pipeline(cmd, pipeline)
 		glass_layer_bind(p, k)
+		params.deeper = u32(k + 1 < layers)
+		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < layers else r.dummy_texture)
 		// The layer reads the scene from a copy and writes over its own pixels: its own light
 		// (glass_light.comp, with the maps of the view), then what it lets through.
 		params.snapshot = 1
@@ -548,12 +580,27 @@ glass_scene_levels_record :: proc(p: ^Pass) {
 
 // glass_pass.slang Params_Block.
 @(private)
-Glass_Params :: struct {light_budget, pad: u32, max_distance: f32, snapshot, medium: u32, near_top: f32, medium_row: u32, medium_top: f32}
+Glass_Params :: struct {
+	light_budget, layered: u32,
+	max_distance: f32,
+	snapshot, medium: u32,
+	deeper: u32,
+	medium_row: u32,
+	medium_top: f32,
+	cuts: Solid_Cuts,
+	media: Media_Grid,
+}
 
 @(private)
 glass_params :: proc(p: ^Pass) -> Glass_Params {
 	settings := &p.r.settings
-	return {light_budget = settings.light_budget, max_distance = settings.gi_max_distance, medium = p.glass_medium, near_top = GLASS_MEDIUM_NEAR, medium_row = p.glass_medium_row, medium_top = p.glass_medium_top}
+	params := Glass_Params{
+		light_budget = settings.light_budget, max_distance = settings.gi_max_distance,
+		medium = p.glass_medium, medium_row = p.glass_medium_row,
+		medium_top = p.glass_medium_top, layered = u32(p.draw_glass),
+	}
+	params.cuts = p.glass_cuts
+	return params
 }
 
 @(private = "file")
@@ -577,19 +624,22 @@ glass_layer_bind :: proc(p: ^Pass, k: int) {
 }
 
 // The camera under some instance of glass may be inside it: what the solid
-// absorbs and scatters from the camera to the nearest layer, over the lit
-// glass and the Lit stage in front of it.
+// absorbs and scatters from the camera to the nearest layer, before the
+// fog in front of it. Without a layer the image already contains that fog.
 @(private)
 glass_inside :: proc(p: ^Pass) {
 	if p.glass_medium == 0 {return}
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "glass inside")
 	params := glass_params(p)
+	media, grid := view_media(p)
+	params.media = grid
+	rhi.cmd_bind_texture(cmd, SLOT_MEDIA, media if media != 0 else r.dummy_volume)
 	glass_layer_bind(p, 0)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.scene_copy)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Glass_Inside)^)
 	set_params(cmd, &params)
-	rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
+	// Culling the boundary never culls the path from the eye to the scene.
+	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	rhi.cmd_bind_texture(cmd, SLOT_LAYERS, t.layers if t.layers != 0 else r.dummy_layers)
 }

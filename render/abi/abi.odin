@@ -295,6 +295,7 @@ PROBE_CHANGE_SEEN    :: 0 // a box in which what a ray may meet changed
 PROBE_CHANGE_CASTER  :: 1 // one of what casts shadows: also the shadow the sun gives it
 PROBE_CHANGE_SHADOW  :: 2 // one of what casts shadows, and a light that reaches it: the shadow that light gives it
 PROBE_CHANGE_LIGHT   :: 3 // a sphere in which a light changed what it gives
+PROBE_CHANGE_MEDIUM  :: 4 // only the transmission towards a light changed
 CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.

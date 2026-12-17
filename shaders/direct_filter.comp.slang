@@ -127,7 +127,8 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
 // in the way over its reflectance by the part of it that got there, and its
 // own of the sun by the part of it that did (sun), below 0 where none of its
 // points tells.
-float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact) {
+float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, float3 open, float part, float sun, float sun_contact, out float visible) {
+    visible = 0.0;
     float3 swayed = pixel_rest(p, depth);
 #ifndef MIRAI_HOOK_LIGHTS
     if (MIRAI_NO_LOCAL_LIGHTS) open = float3(0.0);
@@ -147,7 +148,8 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
                 front_seen = sun_shadow_seen(pixel.position, normal, false);
                 front_sampled = true;
             }
-            irradiance *= (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
+            visible = (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
+            irradiance *= visible;
             light += irradiance * shading_response(s, frame.sun_direction.xyz);
             known += luminance(irradiance);
         }
@@ -257,10 +259,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
     float sun_contact = sun_lit && !MIRAI_NO_CONTACT_SHADOWS ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
+    float visible;
     if (!MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
-        out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact), 1.0);
+        out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible), 1.0);
         s.diffuse *= 1.0 - g.layers.subsurface;
     }
-    out_direct[p] = float4(filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact), 1.0);
+    float3 direct = filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible);
+    out_direct[p] = float4(direct, visible);
     out_marks[p] = marked ? 1.0 : 0.0;
 }

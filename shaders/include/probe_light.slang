@@ -4,9 +4,48 @@
 #ifndef MIRAI_PROBE_LIGHT_SLANG
 #define MIRAI_PROBE_LIGHT_SLANG
 #include "scene.slang"
-#ifdef MIRAI_HOOK_PROBES
+#if defined(MIRAI_HOOK_PROBES) || defined(MIRAI_HOOK_MEDIUM)
 #include <extension_probes.slang>
 #endif
+
+// A segment already known to be visible, measured in metres. The sky is
+// the limiting case of an unbounded path.
+float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bool ambient = false) {
+#ifdef MIRAI_HOOK_MEDIUM
+    return mirai_medium_through(origin, direction, reach, ambient);
+#else
+    return float3(1.0);
+#endif
+}
+
+// Irradiance (in Lambert-normalized radiance units) arriving around each
+// direction a surface point wants, from the probe volume, or zero when no
+// cache exists (callers add their own ambient floor) or no probe holds light
+// yet; beyond the cascades, the sky's, which the last one blends into. w is
+// the share of it that comes from the sky. The normal places the lookup and weights the probes; the
+// directions are what the irradiance is read for.
+// `view_dir` points towards the eye or the origin of the ray that found the
+// point, `viewer_distance` away; below 0, the eye of the view.
+// The share of it that comes through a gate of an extension is that of the
+// place beyond the gate, so the light of a point at a gate is the same on both
+// of its sides.
+void probe_volume_light(float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
+    float pending = probe_volume_read(position, normal, view_dir, viewer_distance, directions, surface, light);
+    float beyond = pending >= 0.0 ? probe_volume_beyond(position) : 1.0;
+    float sky = lerp(pending, 1.0, beyond);
+    if (sky <= 0.0) return;
+    [ForceUnroll]
+    for (int d = 0; d < PROBE_READS; d++) {
+        if (!probe_wants(directions, d)) continue;
+        // Keep the same lobe beyond the last probe. A hemisphere in place of
+        // the reflected sky makes a band across a smooth surface at that edge.
+        float gloss = d == PROBE_DIFFUSE ? 0.0 : probe_gloss_share(directions.rough[d]);
+        float3 outside = gloss < 1.0 ? sky_irradiance(directions.at[d]) : float3(0.0);
+        if (gloss > 0.0) outside = lerp(outside, sky_radiance(directions.at[d], directions.rough[d]), gloss);
+        outside *= medium_through(position, d == PROBE_DIFFUSE ? float3(0, 1, 0) : directions.at[d], FLT_MAX, true);
+        light[d] = light[d] * (1.0 - beyond) + float4(outside, 1.0) * sky;
+    }
+}
 
 // `surface` false: a point that is not on a surface (a particle of the vfx plugin), whose
 // normal is only a direction to read around. w: the share of each light that
@@ -55,7 +94,7 @@ bool indirect_cached() { return (frame.flags & FRAME_FLAG_GI) != 0u && frame.vol
 // nothing then shadows but the ambient occlusion of the material; either by
 // frame.indirect.
 float3 indirect_irradiance(float3 position, float3 normal, float3 view_dir, bool surface = true) {
-    if (!indirect_cached()) return sky_irradiance(normal) * frame.indirect;
+    if (!indirect_cached()) return sky_irradiance(normal) * frame.indirect * medium_through(position, float3(0, 1, 0), FLT_MAX, true);
     return sample_probes_towards(position, normal, view_dir, normal, -1.0, surface) * frame.indirect;
 }
 
@@ -64,7 +103,12 @@ float3 indirect_irradiance(float3 position, float3 normal, float3 view_dir, bool
 // gloss, which holds the sky as blurred as their rays read it. Where the frame
 // shows a background, a smoother lobe sees more of that share as the
 // background (sky_reflected).
-float3 probe_specular(float4 around, float3 direction, float roughness) {
+float3 probe_specular(float4 around, float3 direction, float roughness, bool exterior) {
+    // The nearest probes can straddle a water surface. Their sky visibility
+    // still describes occlusion, but the reflected ray starts on the air side.
+    if (exterior && around.w > 0.0)
+        around.rgb = lerp(around.rgb, sky_radiance(direction, roughness),
+                          around.w * probe_gloss_share(roughness));
     if (frame.background_map.y < 0.5) return around.rgb;
     return lerp(around.rgb, background_look(direction, roughness), around.w * (1.0 - roughness));
 }
@@ -81,7 +125,7 @@ float3 probe_specular(float4 around, float3 direction, float roughness) {
 // read of the probe volume, or without it from the sky, by frame.indirect;
 // zero for the others. A point that lets light through also gets the irradiance around its other
 // side unless INDIRECT_NO_BACK is set.
-Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion) {
+Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion, bool exterior = false) {
     Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
     light.coat_radiance = float3(0.0);
     if ((wants & INDIRECT_NO_BACK) == 0u && shading_transmits(s)) light.back_irradiance = indirect_irradiance(position, -normal, view_dir);
@@ -96,16 +140,16 @@ Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading
     directions.rough[PROBE_COAT] = s.coat_roughness;
     directions.wants = wants;
     if (!indirect_cached()) {
-        if ((wants & INDIRECT_DIFFUSE) != 0u) light.irradiance = sky_irradiance(normal) * frame.indirect;
-        if ((wants & INDIRECT_SPECULAR) != 0u) light.radiance = sky_reflected(directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect;
-        if ((wants & INDIRECT_COAT) != 0u) light.coat_radiance = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect;
+        if ((wants & INDIRECT_DIFFUSE) != 0u) light.irradiance = sky_irradiance(normal) * frame.indirect * medium_through(position, float3(0, 1, 0), FLT_MAX, true);
+        if ((wants & INDIRECT_SPECULAR) != 0u) light.radiance = sky_reflected(directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_SPECULAR], FLT_MAX, true));
+        if ((wants & INDIRECT_COAT) != 0u) light.coat_radiance = sky_reflected(directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect * (exterior ? float3(1.0) : medium_through(position, directions.at[PROBE_COAT], FLT_MAX, true));
         return light;
     }
     float4 around[PROBE_READS];
     sample_probes_around(position, normal, view_dir, directions, around);
     light.irradiance = around[PROBE_DIFFUSE].rgb * frame.indirect;
-    light.radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness) * frame.indirect;
-    light.coat_radiance = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness) * frame.indirect;
+    light.radiance = probe_specular(around[PROBE_SPECULAR], directions.at[PROBE_SPECULAR], s.roughness, exterior) * frame.indirect;
+    light.coat_radiance = probe_specular(around[PROBE_COAT], directions.at[PROBE_COAT], s.coat_roughness, exterior) * frame.indirect;
     return light;
 }
 

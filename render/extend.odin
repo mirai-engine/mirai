@@ -45,6 +45,7 @@ Glass_Side :: enum u8 {
 Stage_Pass :: struct {
 	stage:           Frame_Stage,
 	width, height:   u32,  // of the targets of the view, in pixels
+	sun_direction:   Vec3, // unit direction towards the sun in this view, zero when unlit
 	eye:             Vec4, // where the view looks from; with w 0, the direction an orthographic one looks along
 	view_projection: Mat4, // of the view, without its jitter, from its eye: it takes a place minus camera.position
 	world:           u64,  // the world the frame draws (scene_world): an extension records what is of it alone
@@ -149,14 +150,30 @@ frame_eye_medium :: proc(r: ^Renderer, taken: Vec3) {
 // finite, ignored.
 SOLID_TOPS :: 8
 SOLID_TOP_EYE :: f32(0.05) // m: how near a pass's camera is to the eye a top was given for to take it
+// solid_cuts.slang. Each transform maps a dry space to a unit box.
+Solid_Cuts :: struct {
+	count: u32,
+	pad:   [3]u32,
+	boxes: [8][3]Vec4,
+}
 Solid_Top :: struct {
 	object, owner: u64,
 	eye:           Vec3,
 	top:           f32,
+	cuts:          Solid_Cuts,
 }
-frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32) {
+frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32, openings: [][3]Vec4 = nil) {
 	if r.solid_top_count >= SOLID_TOPS || top - top != 0 || eye - eye != {} {return}
-	r.solid_tops[r.solid_top_count] = {object, owner, eye, top}
+	cuts: Solid_Cuts
+	if len(openings) > len(cuts.boxes) {return}
+	for box in openings {
+		for row in box {
+			if row - row != {} || row.xyz == {} {return}
+		}
+		cuts.boxes[cuts.count] = box
+		cuts.count += 1
+	}
+	r.solid_tops[r.solid_top_count] = {object, owner, eye, top, cuts}
 	r.solid_top_count += 1
 }
 
@@ -298,6 +315,7 @@ stage_pass :: proc(p: ^Pass, stage: Frame_Stage) -> (s: Stage_Pass) {
 		s.width, s.height, s.eye, s.view_projection, s.camera = p.t.width, p.t.height, p.frame.eye, p.unjittered, p.camera
 		s.output_width, s.output_height, s.delta_time = p.t.resolved_width, p.t.resolved_height, p.r.delta_time
 		s.jitter = p.jitter
+		if p.frame.sun_direction.w > 0 && p.frame.sun_color.xyz != {} {s.sun_direction = p.frame.sun_direction.xyz}
 	}
 	return
 }
@@ -623,8 +641,8 @@ frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 // none, or a surface of the Gbuffer stage). Glass_Depth: in Lit and Blend,
 // the linear depth of the nearest layer of glass (0 where there is none),
 // which a pass behind it draws only behind and one in front only in front;
-// nothing without glass. Direct: in
-// Lit, the direct light the surfaces reflect, in the lit image already. Post
+// nothing without glass. Direct in Lit holds the reflected direct light in
+// rgb and visibility of the sun on the front face in alpha. Post
 // reads what the Output stage does (stage_contract): Linear_Depth, Motion,
 // Albedo, Normal and Emission, at the size of the targets of the view. Where
 // the linear depth is empty, Albedo, Normal and Emission hold nothing defined.

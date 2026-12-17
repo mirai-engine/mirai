@@ -15,11 +15,11 @@ fog_volumes_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     state.volumes[0]={volume=volume.gpu_volume(volume.box({10,5,10}),pose,{}),medium={0.1,0.1,0.1,0.1},params={0,0.5,0.2,245}}
     state.count=1
     origin:=[3]f32{-17408,0,9216}
-    got:=volumes_relative(&state,origin)[0]
+    got:=volumes_relative(&state,origin,{})[0]
     testing.expect_value(t,got.params,[4]f32{0,0.5,0.2,245})
     testing.expect_value(t,got.medium,state.volumes[0].medium)
     testing.expect_value(t,got.volume,volume.gpu_volume_relative(state.volumes[0].volume,origin))
-    far:=volumes_relative(&state,{0,1024,0})[0]
+    far:=volumes_relative(&state,{0,1024,0},{})[0]
     testing.expect_value(t,far.params.w,f32(245-1024))
 }
 
@@ -77,7 +77,7 @@ fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     testing.expect_value(t,water.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY),0.25,0})
     testing.expect_value(t,dry.medium,[4]f32{})
     testing.expect_value(t,dry.carve,[4]f32{1,f32(CARVE_DRY),0,0})
-    testing.expect(t,state.shade && state.dry)
+    testing.expect(t,state.shade && state.dry==1<<1)
 }
 
 // A medium under the surface of water takes each colour of the sun as its own shade says, and keeps the index
@@ -97,7 +97,7 @@ fog_media_under_a_surface_keep_their_colours_and_their_surface :: proc(t:^testin
     testing.expect_value(t,under.glow.w,f32(0.78))
     testing.expect_value(t,plain.shade,[4]f32{0.3,0.09,0.07,0})
     testing.expect_value(t,plain.carve.y,f32(CARVE_SUN_ONLY))
-    relative:=volumes_relative(&state,{0,8,0})
+    relative:=volumes_relative(&state,{0,8,0},{})
     testing.expect_value(t,relative[0].shade.w,relative[0].params.w+0.5-state.volumes[0].params.w)
     testing.expect_value(t,relative[1].shade.w,f32(0))
     // Clear water (no shade) still bends and reflects the sun; a surface not finite leaves the light entering
@@ -121,8 +121,7 @@ fog_media_take_the_sun_and_the_sky_through_their_surface_once_a_frame :: proc(t:
     testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true,top_ior=1.333,surface=0}))
     testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true}))
     sun:=linalg.normalize([3]f32{0.6,0.5,0})
-    state.sun=sun
-    v:=volumes_relative(&state,{})
+    v:=volumes_relative(&state,{},sun)
     testing.expectf(t,abs(v[0].start.y-0.9333)<3e-4,"the sky through water: %v",v[0].start.y)
     testing.expect_value(t,v[1].start.y,f32(1))
     testing.expectf(t,abs(v[0].light.w-(1-mm.fresnel_dielectric(sun.y,1.333)))<1e-6,"the sun through water: %v",v[0].light.w)
@@ -132,8 +131,7 @@ fog_media_take_the_sun_and_the_sky_through_their_surface_once_a_frame :: proc(t:
     testing.expect_value(t,v[1].light,[4]f32{sun.x,sun.y,sun.z,1})
     // A sun on the horizon or under it lets nothing into the water.
     for below in ([2][3]f32{{1,0,0},{0.8,-0.6,0}}) {
-        state.sun=below
-        testing.expect_value(t,volumes_relative(&state,{})[0].light.w,f32(0))
+        testing.expect_value(t,volumes_relative(&state,{},below)[0].light.w,f32(0))
     }
 }
 

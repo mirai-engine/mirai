@@ -1425,6 +1425,11 @@ float3 material_absorption(Material m, float path) {
     return m.attenuation_distance > 0.0 ? pow(max(m.attenuation_color, float3(1e-4)), float3(path / m.attenuation_distance)) : float3(1.0);
 }
 
+// Mean transmittance along a homogeneous segment, including its clear limit.
+float3 mean_transmittance(float3 optical) {
+    return select(optical < 1e-3, 1.0 - 0.5 * optical, (1.0 - exp(-optical)) / max(optical, 1e-6));
+}
+
 // How far into a solid of the material its clearest color still lets
 // SOLID_CLEAR of the light through: what lies farther in does not show.
 #define SOLID_CLEAR 0.002
@@ -1820,6 +1825,9 @@ float probe_distance_limit(uint cascade) { return 1.5 * probe_spacing(cascade); 
 // goes to the irradiance as it widens.
 #define PROBE_GLOSS_POWER 48.0
 #define PROBE_GLOSS_ROUGHNESS 0.45
+float probe_gloss_share(float roughness) {
+    return saturate((1.0 - roughness) / (1.0 - PROBE_GLOSS_ROUGHNESS));
+}
 // The row of texels the tiles of the narrow lobes start at, and the first
 // texel of that of a probe from its tile of the irradiance (probe_atlas_tile):
 // they keep its row and column.
@@ -1908,7 +1916,7 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 vi
     [ForceUnroll]
     for (int d = 0; d < PROBE_READS; d++) {
         toward[d] = probe_wants(directions, d) ? probe_atlas_direction(directions.at[d]) : float2(0.0);
-        gloss[d] = saturate((1.0 - directions.rough[d]) / (1.0 - PROBE_GLOSS_ROUGHNESS));
+        gloss[d] = probe_gloss_share(directions.rough[d]);
         sum[d] = float4(0.0);
         light[d] = float4(0.0);
     }
@@ -2077,28 +2085,6 @@ float probe_volume_beyond(float3 position) {
     float3 from_center = half - abs(position - probe_center(first)) / spacing - 1.5;
     float3 left = select(half >= 1.5 + 2.0 * band, from_center, inside);
     return saturate(1.0 - min(left.x, min(left.y, left.z)) / band);
-}
-
-// Irradiance (in Lambert-normalized radiance units) arriving around each
-// direction a surface point wants, from the probe volume, or zero when no
-// cache exists (callers add their own ambient floor) or no probe holds light
-// yet; beyond the cascades, the sky's, which the last one blends into. w is
-// the share of it that comes from the sky. The normal places the lookup and weights the probes; the
-// directions are what the irradiance is read for.
-// `view_dir` points towards the eye or the origin of the ray that found the
-// point, `viewer_distance` away; below 0, the eye of the view.
-// The share of it that comes through a gate of an extension is that of the
-// place beyond the gate, so the light of a point at a gate is the same on both
-// of its sides.
-void probe_volume_light(float3 position, float3 normal, float3 view_dir, float viewer_distance, Probe_Directions directions, bool surface, out float4 light[PROBE_READS]) {
-    float pending = probe_volume_read(position, normal, view_dir, viewer_distance, directions, surface, light);
-    float beyond = pending >= 0.0 ? probe_volume_beyond(position) : 1.0;
-    float sky = lerp(pending, 1.0, beyond);
-    if (sky <= 0.0) return;
-    [ForceUnroll]
-    for (int d = 0; d < PROBE_READS; d++) {
-        if (probe_wants(directions, d)) light[d] = light[d] * (1.0 - beyond) + float4(sky_irradiance(directions.at[d]), 1.0) * sky;
-    }
 }
 
 #endif

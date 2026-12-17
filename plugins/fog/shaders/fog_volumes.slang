@@ -38,6 +38,10 @@ float3 fog_shade_of(float3 position, float taken, bool sky, out float3 toward) {
     for (uint i = 0u; i < fog.grid.w; i++) {
         Fog_Volume v = fog_volumes[i];
         if (!(v.carve.z > 0.0 || v.carve.w > 1.0) || fog_taken(v, taken) || !(fog_volume_share(v, position) > 0.0)) continue;
+#ifdef MIRAI_HOOK_MEDIUM
+        // Probe radiance has already crossed the glass medium on the way here.
+        if (sky && indirect_cached() && fog_carve(v, FOG_CARVE_GLASS)) continue;
+#endif
         float3 way = sky ? float3(0.0, 1.0, 0.0) : v.light.xyz;
         if (!sky && v.carve.w > 1.0) toward = way;
         float length = fog_volume_exit(v, position, way);

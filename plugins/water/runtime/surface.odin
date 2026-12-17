@@ -163,7 +163,7 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     key:=base.hash64(mem.ptr_to_bytes(&middle))
     if bounded {key=base.hash64(mem.slice_to_bytes(loop),key)}
     for j in 0..<state.count {
-        if !dry_crosses(state,j,body) {continue}
+        if state.occupied[j] || !dry_crosses(state,j,body) {continue}
         cut=true
         floor,_:=dry_span(state.bodies[j])
         lowest=min(lowest,floor-top)
@@ -248,7 +248,7 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         bodies[0]=relative[sheet.body]
         n:=1
         for j in 0..<state.count {
-            if !dry_crosses(state,j,sheet.body) {continue}
+            if state.occupied[j] || !dry_crosses(state,j,sheet.body) {continue}
             bodies[n]=relative[j]
             n+=1
         }

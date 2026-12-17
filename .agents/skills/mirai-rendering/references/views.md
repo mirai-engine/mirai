@@ -166,8 +166,15 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 
 - `//! mirai frame <Struct> <name>` (no engine types; separate file from hooks; written via
   `pass_extension_data`), `//! mirai needs nested_views|instance_ids`, `//! mirai constant`, and
-  `//! mirai hook ray|lights|probes|vertex` (`ray`/`probes`/`vertex` max 1 per generation; `lights`
-  aggregate).
+  `//! mirai hook ray|lights|probes|medium|vertex`. Lights aggregate. Each other hook has at
+  most one provider per generation.
+- A `medium` function returns RGB transmission along a known segment. Its parameters are
+  `float3 origin` in pass space, unit `float3 direction`, `float reach` in metres (FLT_MAX for
+  the sky), and `bool ambient` for local sky estimates where probes lack coverage. Write the
+  medium data before lighting via `Mask`. The hook runs on local lights and DDGI, including
+  cached hits and each side of a gate. It issues no visibility query. If transmission changes,
+  call `frame_medium_changed` with the combined old and new world bounds, or omit them for a
+  change everywhere. This refreshes lighting without invalidating the geometric hits.
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,

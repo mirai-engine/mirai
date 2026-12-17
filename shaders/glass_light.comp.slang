@@ -22,7 +22,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float depth = layer_depth.Load(int3(p, 0)).r;
     if (depth <= 0.0) return;
     float4 normal = layer_normal.Load(int3(p, 0));
-    // The back faces of the solid the camera is in are left to glass_inside.comp.
+    // The back faces of the solid the camera is in are lit by glass_leave.
     if ((gbuffer_bits_unpack(normal) & GBUFFER_GLASS_EXIT) != 0u) return;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     uint2 ids = layer_ids.Load(int3(p, 0));
@@ -33,5 +33,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         out_color[p] = float4(finite_or_zero(g.emission * saturate(g.alpha)), 1.0);
         return;
     }
-    out_color[p] = float4(finite_or_zero(glass_light(g, glass_shading(m, g), 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT)), 1.0);
+    bool exterior = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_SHEET) != 0u;
+    float3 light = glass_light(g, glass_shading(m, g), 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT, exterior);
+    out_color[p] = float4(finite_or_zero(light), 1.0);
 }

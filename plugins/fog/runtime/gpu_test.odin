@@ -282,7 +282,7 @@ fog_draws_nothing_for_volumes_that_stop_no_light :: proc(t: ^testing.T) {
 		{"a fog of the world by a dry box", {{box = box, priority = 1, dry = true}}, {{density = 0.05, color = {1, 1, 1}}}, true},
 	}
 	for c in cases {
-		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
 		for fog in c.fogs {volume_gpu(&f.state, fog, volume.box({0.5, 0.5, 0.5}), box, nil)}
 		for medium in c.media {testing.expectf(t, medium_gpu(&f.state, medium), "%s: the medium goes into the frame", c.name)}
 		before := r.pass_count
@@ -559,6 +559,73 @@ fog_scatters_the_share_of_each_light :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+// A beam crosses the view at seven metres. Dry rooms in front of it shorten
+// the wet path without moving either the light or the scattering region.
+@(test)
+water_lights_follow_shadows_and_the_wet_path_to_the_eye :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {100, 100, 1}), tint = 0}
+	block := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({1.5, 0, -7}, {0.3, 6, 6}), tint = 0}
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	sea := Medium{box = {rotation = 1, scale = {60, 60, 60}}, density = 0.14, color = 1, carved = true, shade = {0.42, 0.13, 0.025}, glass = true}
+	room := Medium{box = {rotation = 1, scale = {10, 10, 10}}, priority = 2, dry = true}
+	short := Medium{box = {rotation = 1, scale = {8, 8, 4}}, priority = 1, dry = true}
+	beam := gpu.Light_Desc{position = {3, 0, -7}, color = 1, intensity = 40, range = 10, radius = 0.05, direction = {-1, 0, 0}, cone = 0.4, inner = 0.8}
+	// An index-matched interface at the end of the dry segment only absorbs
+	// the wall. The beam has already travelled from its own depth to the eye.
+	plane := host.assets_shape(&f.assets, .Plane)
+	if !testing.expect(t, plane != nil) {return}
+	water := gpu.DEFAULT_MATERIAL
+	water.alpha_mode, water.transmission, water.thickness, water.roughness, water.ior = .Blend, 1, 1, 0.02, 1
+	water.attenuation_distance = 1
+	for loss, i in sea.shade {water.attenuation_color[i] = math.exp(-loss)}
+	gpu.materials_set(r, {water})
+	sheet := gpu.Instance_Desc{object_id = 3, mesh = plane.handle, material = 1, tint = 1, transform = trs({0,0,-5},{20,0,0})}
+	sheet.transform[1,2], sheet.transform[2,1] = -20, 1
+	Case :: struct {share: f32, dry, blocked, shadowless, sheet, outside: bool}
+	cases := [?]Case{{}, {share=1}, {share=1,dry=true}, {share=1,dry=true,blocked=true},
+	                 {share=1,dry=true,blocked=true,shadowless=true}, {share=1,dry=true,sheet=true},
+	                 {share=1,outside=true}}
+	seen: [len(cases)][3]f32
+	for c, i in cases {
+		instances := []gpu.Instance_Desc{wall, block}
+		if c.sheet {instances[1] = sheet}
+		testing.expect(t, gpu.scene_update(r, 0, instances[:2 if c.blocked || c.sheet else 1], true), r.error)
+		beam.scattering, beam.shadowless = c.share, c.shadowless
+		gpu.scene_light_update(r, 0, beam)
+		for frame in 0 ..< 6 {
+			f.state.count, f.state.dry, f.state.shade = 0, 0, false
+			testing.expect(t, medium_gpu(&f.state, sea))
+			if c.dry {
+				testing.expect(t, medium_gpu(&f.state, room))
+				testing.expect(t, medium_gpu(&f.state, short))
+			} else if c.outside {
+				beyond := room
+				beyond.box.position.z, beyond.box.scale.z = -3, 5
+				testing.expect(t, medium_gpu(&f.state, beyond))
+			}
+			fog_submit(&f.state, &f.app)
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = frame == 0}), r.error)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		seen[i] = channels(image, {WIDTH / 2 - 8, HEIGHT / 2 - 8}, {WIDTH / 2 + 8, HEIGHT / 2 + 8})
+		delete(image.pixels)
+	}
+	off, wet, dry, dark, unshadowed := seen[0], seen[1], seen[2], seen[3], seen[4]
+	testing.expectf(t, off.b < 3 && wet.b > 25 && wet.b > wet.r + 10, "only the beam lights the water in colour: %v", seen)
+	testing.expectf(t, dry.r > wet.r + 10 && abs(dry.b - wet.b) < 0.2 * wet.b, "the five dry metres cost no red: %v", seen)
+	testing.expectf(t, dark.b < 0.1 * dry.b && unshadowed.b > 0.9 * dry.b, "only a shadowed beam stops at the block: %v", seen)
+	testing.expectf(t, linalg.length(seen[5] - dry) < 0.08 * linalg.length(dry), "the sheet must not absorb a beam twice: %v", seen)
+	testing.expectf(t, abs(seen[6].r - dry.r) < 0.15 * dry.r, "the same dry distance beyond the eye: %v", seen)
+	expect_clean(t, f.device)
+}
+
 // A closed hall far longer than the grid, with the sun outside and a fog
 // inside: the fog past the grid scatters none of the sun the roof hides, as
 // the fog in it, and looks as it does with a sun media do not scatter; with
@@ -724,7 +791,7 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	grey := [3]f32{0.2, 0.2, 0.2}
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium) -> (sum: [3]f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
 			testing.expect(t, medium_gpu(&f.state, medium))
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
@@ -747,6 +814,13 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	testing.expectf(t, tinted.r / tinted.b < 0.5 * unbent.r / unbent.b, "red fades faster than blue: %v, grey %v", tinted, unbent)
 	testing.expectf(t, bent.g > 1.08 * unbent.g, "the sun bent down crosses less water: %v, unbent %v", bent.g, unbent.g)
 	testing.expectf(t, deeper.g < 0.8 * bent.g && deeper.g > 0.4 * bent.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, bent.g)
+	// The water dims both the light and its contribution to the phase. Even
+	// many attenuation lengths away, positive sunlight cannot darken a cell.
+	bending.glass, bending.anisotropy = true, 0.6
+	lit := shafts(t, f, camera, bending)
+	least := f32(0)
+	for cell in fog_light_read(t, f) {least = min(least, cell.r, cell.g, cell.b)}
+	testing.expectf(t, lit.g > 0 && least >= 0, "underwater light %v, darkest channel %v", lit, least)
 	expect_clean(t, f.device)
 }
 
@@ -795,7 +869,7 @@ fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill: ^Pattern_Fill, values: [SUN_PATTERN_LAYERS]f32) -> (sum: f32) {
 		fill.values = values
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
 			f.state.pattern, f.state.pattern_volume = {}, -1
 			testing.expect(t, medium_gpu(&f.state, medium))
 			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))
@@ -918,7 +992,7 @@ a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
 	local := Pattern_Fill{pipeline = pipeline}
 	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill, local: ^Pattern_Fill) -> (sum: f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
 			f.state.pattern, f.state.pattern_volume = {}, -1
 			testing.expect(t, medium_gpu(&f.state, medium))
 			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))

@@ -24,8 +24,8 @@ Fog_Params :: struct {
     far:u32,
     reach:f32,
     side:u32,
-    pad0:u32,
-    pad1:u32,
+    glass:u32,
+    pad:u32,
     pattern_map:[4]f32,
     pattern_depths:[4]f32,
     pattern_more:[4]f32,
@@ -47,8 +47,8 @@ Fog_Params :: struct {
 #assert(offset_of(Fog_Params,far)==44)
 #assert(offset_of(Fog_Params,reach)==48)
 #assert(offset_of(Fog_Params,side)==52)
-#assert(offset_of(Fog_Params,pad0)==56)
-#assert(offset_of(Fog_Params,pad1)==60)
+#assert(offset_of(Fog_Params,glass)==56)
+#assert(offset_of(Fog_Params,pad)==60)
 #assert(offset_of(Fog_Params,pattern_map)==64)
 #assert(offset_of(Fog_Params,pattern_depths)==80)
 #assert(offset_of(Fog_Params,pattern_more)==96)
@@ -133,8 +133,10 @@ fog_light_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) 
 SLOT_FOG_LIGHT_COLUMN_REACH :: 3 // Texture2D
 SLOT_FOG_LIGHT_MEDIUM_NOW :: 4 // RWTexture3D
 SLOT_FOG_LIGHT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
+SLOT_FOG_LIGHT_LINEAR_DEPTH :: 6 // Texture2D
 SLOT_FOG_LIGHT_SUN_PATTERN :: 7 // Texture2D
 SLOT_FOG_LIGHT_SUN_LOCAL :: 8 // Texture2D
+SLOT_FOG_LIGHT_DEPTH_BEFORE :: 9 // Texture2D
 
 // fog_reach.comp.slang
 fog_reach_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {

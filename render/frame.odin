@@ -108,6 +108,7 @@ Pass :: struct {
 	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layers), 0 none
 	glass_medium_row: u32, // the row of the material of its medium
 	glass_medium_top: f32, // the height of its surface over the camera: the top of its box, or what frame_solid_top said
+	glass_cuts: Solid_Cuts, // from the frame's origin into the air spaces around the camera
 	gi:    rhi.Texture, // the light of the probe volume at each pixel, or what a custom pass writes as Gi
 	gathered: bool, // gi holds the light of the probe volume (contact_pixels.comp)
 	shown: rhi.Texture, // the image so far: the Display or the Taa a pass last wrote, which the Output stage finishes
@@ -2118,6 +2119,7 @@ pass_transparent :: proc(p: ^Pass) -> bool {
 		translucent_forward(p, 0, p.t.glass[0].depth)
 		if p.blend {side_run(p, .Blend, .Front)}
 	} else {
+		glass_inside(p)
 		translucent_forward(p, 0, 0)
 		if p.blend {side_run(p, .Blend, .All)}
 	}
@@ -2147,10 +2149,12 @@ pass_taa :: proc(p: ^Pass) {
 		return
 	}
 	rhi.cmd_timestamp(cmd, "taa")
-	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, pad: [3]f32}
+	Params :: struct {history_valid, feedback, clip_gamma, reactive, shadows: f32, glass: u32, pad: [2]f32}
 	// Of the Direct stage of this frame: a custom pass in its place leaves none.
 	marks := .Direct in p.plan.stages && t.direct_marks != 0
+	glass := .Transparency in p.plan.stages && p.draw_glass
 	params := Params{history_valid = 1 if t.taa_valid else 0, feedback = 0.1, clip_gamma = 1.25, reactive = 1 if p.blended else 0, shadows = 1 if marks else 0}
+	params.glass = 1 if glass else 0
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Taa])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, p.shown)
@@ -2162,6 +2166,8 @@ pass_taa :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.taa_frames[p.previous])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.taa_frames[p.current])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.direct_marks if marks else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.glass[0].normal if glass else r.dummy_texture)
+	rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[0].depth if glass else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.resolved_width, 8), groups(t.resolved_height, 8))
 	p.shown = t.taa[p.current]
 	t.taa_valid = true

@@ -3,6 +3,7 @@
 #define FOG_SLANG
 #include "scene.slang"
 #include "volume.slang"
+#include "box_interval.slang"
 #include "media_grid.slang"
 
 // fog.Gpu_Params.
@@ -13,12 +14,13 @@ struct Fog_Params {
     float scale;    // metres: about where slices start growing with the distance
     float history;  // the weight of what the frames before found, in a cell lit by its turn
     uint turns;     // a cell whose light nothing changed is lit one frame in this many
-    uint dry;       // some volume is a dry box
+    uint dry;       // bit per dry box in the frame
     uint shade;     // some volume takes the light of the sun
     uint far;       // slices past the grid
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
-    uint pad0, pad1;
+    uint glass;     // bit per volume whose surface absorbs the background
+    uint pad;
     float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
     float4 pattern_depths; // m under the surface of its layers 0 to 3
     float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
@@ -175,12 +177,9 @@ void fog_volume_segment(Fog_Volume v, float3 a, float3 b, out float start, out f
         else start = max(t, 0.0);
         return;
     }
-    float3 inverse = 1.0 / select(abs(d) > 1e-20, d, float3(1e-20));
-    float3 t0 = (-g.shape.xyz - o) * inverse;
-    float3 t1 = (g.shape.xyz - o) * inverse;
-    float3 low = min(t0, t1), high = max(t0, t1);
-    start = max(max(low.x, low.y), max(low.z, 0.0));
-    end = min(min(high.x, high.y), min(high.z, 1.0));
+    float2 interval = box_interval(o, d, g.shape.xyz);
+    start = max(interval.x, 0.0);
+    end = min(interval.y, 1.0);
 }
 
 // How many places of a segment its mean weight in a volume is taken at.
@@ -252,9 +251,7 @@ float fog_volume_exit(Fog_Volume v, float3 position, float3 direction) {
         return max(-b + sqrt(max(b * b - dot(o, o) + g.shape.x * g.shape.x, 0.0)), 0.0);
     }
     if (g.kind.x == 3u) return d.y > 1e-12 ? max(-o.y / d.y, 0.0) : FOG_ENDLESS;
-    float3 t = (sign(d) * g.shape.xyz - o) / max(abs(d), 1e-12) * sign(d);
-    float3 far = select(abs(d) > 1e-12, t, float3(1e30));
-    return max(min(far.x, min(far.y, far.z)), 0.0);
+    return max(box_interval(o, d, g.shape.xyz).y, 0.0);
 }
 
 #endif

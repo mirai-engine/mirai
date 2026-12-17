@@ -161,7 +161,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   (writing alpha raises `Coverage` error; no visibility/shadow/ray traversal runs a program for
   coverage). Only `Gpu_Instance.tested` slots pay for mask reads; native BLAS isolates tested
   slots.
-- **Blend (`blend`):** Forward premultiplied over lit scene; no shadows, G-buffer, or bounces.
+- Forward `blend` composites premultiplied color over the lit scene. It receives filtered sun
+  shadows and skips casting, G-buffer writes and bounces.
 - **Additive (`additive`):** Same forward blend pipeline writing alpha 0 (order-independent, feeds
   `Targets.reactive`, ignores `transmission`). Unlit glows combine `additive` with `Unlit`/emission.
   Blended batch slots enter `batches_translucent` per instance; glass never draws via batches.
@@ -282,21 +283,26 @@ LODs arrive prebuilt from import
 - **Sheet vs solid:** `thickness == 0` is a two-sided non-refracting sheet; `thickness > 0`
   refracts without ray tracing (closed mesh = slab; open mesh = `sheet_through` relief refraction)
   with Beer-Lambert `attenuation_color`/`attenuation_distance` and `scatter_color`. Screen
-  refraction clamps foreground leaks and evaluates sheet medium at the landed pixel.
+  refraction rejects foreground leaks and crossings onto another sheet instance.
 - **From inside (`glass_inside.comp`):** Picks smallest `material_solid` box containing or within
   `GLASS_MEDIUM_NEAR` of eye (`GBUFFER_GLASS_EXIT` marks Snell window + TIR); immersed while eye is
   under box top or extension `frame_solid_top` ([water](../../mirai-world/references/water.md)).
+  The extension supplies oriented cuts around the eye. The farthest exit starts the wet path,
+  even with the surface outside the frustum. When a pane lies on that path, `glass.comp`
+  attenuates the background behind it and `glass_inside` handles the segment in front.
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs); deeper surfaces
-  filter forward. All glass passes skip when no `INSTANCE_FLAG_GLASS` passes frustum/depth pyramid.
+  filter forward. Culling the layers leaves the path through an enclosing medium active.
   `glass.comp` and `translucent.frag` apply aerial perspective (`SLOT_AERIAL`) and view media
   (`SLOT_MEDIA`, split at `SLOT_GLASS_DEPTH` behind/in front of nearest glass).
-- **Limits:** No refraction behind layers, no caustics/dispersion, TAA uses background motion, 1
-  immersed solid/view.
+- TAA reprojects an open, absorbing sheet at its own depth using the previous view. A thin
+  pane keeps the background motion. Only one solid medium can enclose the camera per view.
+  Forward overflow surfaces have no screen refraction. Glass has no dispersion.
 
 ### Glass in rays
 
-Every ray (`trace_visible` skips `RAY_GLASS`, probes, glass-behind rays, fog) ignores glass
-completely — glass never casts shadows or tints light. Use a textured light for colored projection.
+`trace_visible` skips `RAY_GLASS`. An ordinary pane casts no shadow. The water plugin can
+attenuate light over the known path of a ray with a `medium` hook. A textured light can
+project a colored image.
 
 ## Limits
 

@@ -40,16 +40,19 @@ omit or interleave stages.
    of BVH/TLAS).
 10. **translucent:** Peels nearest glass layers; draws forward blends + overflow glass back-to-front
     (additive feeds `Targets.reactive`).
-11. **glass:** Shades layers back-to-front ([glass](materials.md#glass); skipped when absent),
-    `Blend` (behind/front), front `Lit`, `glass_inside`, and `distortion apply` (`distortion.frag`
-    via shared `scene_copy`, feeding `Targets.reactive`).
+11. After rear `Blend`, shade [glass](materials.md#glass) layers back-to-front. Run front
+    `Lit`, integrate the eye path in `glass_inside`, then run front `Blend`. With no layers,
+    `glass_inside` preserves the fog already integrated over the path. Distortion uses
+    `distortion.frag` via shared `scene_copy`, feeding `Targets.reactive`.
 12. **taa:** Upscales to resolved size (10% moving, <= 64-frame still average, 3x3 YCoCg clamp,
-    `Targets.reactive` + shadow-change marks, depth in alpha, disocclusion reset).
+    `Targets.reactive` + shadow-change marks, depth in alpha, disocclusion reset). A thick open
+    sheet in the nearest glass layer reprojects at its world position and depth. Thin panes
+    retain the opaque motion beneath them.
 13. **exposure & HDR post:** Pre-TAA [exposure](display.md#exposure) meter, `Post` stage, ordered
     HDR PostProcess stack (`renderer_set_view_postprocesses` / `renderer_set_postprocesses`,
     mid-gray 0.18).
-14. **tonemap, LDR post & UI:** Exposure + [display transform](display.md#display-transform) + 1-LSB
-    triangular dither -> [outlines](#outlines) -> LDR PostProcess -> world panels -> debug lines ->
+14. Exposure + [display transform](display.md#display-transform) + triangular 8-bit dither
+    -> [outlines](#outlines) -> LDR PostProcess -> world panels -> debug lines ->
     [UI layers](ui.md#ui-world-panels-and-debug-lines).
 15. **present:** Copy to swapchain; retains LDR for `renderer_capture`.
 

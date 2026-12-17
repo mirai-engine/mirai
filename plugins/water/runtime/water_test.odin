@@ -84,6 +84,18 @@ a_crest_where_foam_is_made_throws_spray_and_one_over_the_bias_none :: proc(t:^te
     testing.expect(t,spray_place(eye,7,3,SPRAY_PROBES)!=spray_place(eye,8,3,SPRAY_PROBES))
 }
 
+@(test)
+water_never_scatters_more_of_a_colour_than_it_stops :: proc(t:^testing.T) {
+    albedo:=WATER_DEFAULT.scatter_color
+    for loss in ([3][3]f32{absorption(WATER_DEFAULT),{0,1,4},{}}) {
+        density,color:=scattering(loss,albedo)
+        for c,i in color {
+            testing.expect(t,c>=0 && c<=1 && c*density<=loss[i])
+            testing.expect(t,abs(c*density-loss[i]*albedo[i])<1e-6)
+        }
+    }
+}
+
 // The shaders get the bodies relative to the origin the renderer draws from:
 // its box moves by it, and its surface by the height of the origin.
 @(test)
@@ -96,6 +108,21 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     got:=bodies_relative(&state,origin)[0]
     testing.expect_value(t,got.surface,[4]f32{-1024,0,0,1})
     testing.expect_value(t,got.to_box,render.origin_from_world(state.bodies[0].to_box,origin))
+
+    // A room at equal priority cannot carve a lake. An overlapping
+    // higher-priority room wins, and lower rooms cannot affect any ray.
+    state.bodies[0].surface.z=1
+    state.bodies[1]={surface={-7,1,0,1},look={0,0.6,1.33,0},absorption={2,1,0,0}}
+    state.bodies[2]=state.bodies[0]
+    state.bodies[2].surface.w=2
+    state.bodies[3]={surface={0,0,1,0}}
+    state.count=4
+    media:=media_relative(&state,origin)
+    testing.expect_value(t,media.count,u32(2))
+    testing.expect_value(t,media.volumes[0].to_box,got.to_box)
+    testing.expect_value(t,media.volumes[0].loss,[4]f32{})
+    testing.expect_value(t,media.volumes[1].loss,[4]f32{2,1,0,0.6})
+    testing.expect_value(t,media.volumes[1].surface.x,f32(-1031))
 }
 
 // The waves of a plane go to the shaders measured from the origin of the
@@ -186,8 +213,8 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
     dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
-    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
-    clear:=fog.Medium{carved=true,sun_only=true,glass=true}
+    water:=fog.Medium{density=0.3,carved=true,shade={0.3,0.3,0.3},glass=true}
+    clear:=fog.Medium{carved=true,glass=true}
     air:=fog.Medium{priority=1,dry=true}
     Case :: struct {
         name:string,
@@ -258,7 +285,7 @@ a_surface_is_opaque_without_glass_blending_or_holes :: proc(t:^testing.T) {
 @(test)
 the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing.T) {
     sea:=Gpu_Body{surface={2,1,0,0},look={0.8,0,1.33,0}}
-    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
+    water:=fog.Medium{density=0.3,carved=true,shade={0.3,0.3,0.3},glass=true}
     view:=core.View{position={0,-5,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
     Case :: struct {name:string,patterned:bool}
     for c in ([]Case{{"by depth",true},{"unpatterned",false}}) {
@@ -279,15 +306,21 @@ the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing
     }
 }
 
-// The looks of an ocean are made again when its amplitude changes enough to change the slopes its material
-// widens its lobe by (the storm of a rising wind): by 10 % they are, by a tenth of a percent they hold.
+// The surface reads its changing slopes directly from the maps. The caustics
+// still need the power of each band, including small changes in amplitude.
 @(test)
 the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
-    for a in ([]f32{2e-8,1.6e-8,3.5e-7,1}) {
-        testing.expectf(t,slopes_key(a)!=slopes_key(a*1.1),"%v and 10 %% more make the looks again",a)
-        testing.expectf(t,slopes_key(a)!=slopes_key(a*0.9),"%v and 10 %% less make the looks again",a)
+    shared:=Ocean_Textures{}
+    o:=Water_Ocean{shared=&shared,slopes={1,2,3,4}}
+    o.spectrum={kind=.Phillips,wind={11,4},amplitude=1.6e-8}
+    key:=phys.spectrum_key(o.spectrum)
+    for a in ([]f32{2e-8,1.6e-8,1.6e-8*1.001,3.5e-7,1}) {
+        o.spectrum.amplitude=a
+        testing.expect_value(t,phys.spectrum_key(o.spectrum),key)
+        body:Gpu_Body
+        ocean_relative(&o,&body,{})
+        for slope,c in o.slopes {testing.expect_value(t,body.waves[c].w,a*slope)}
     }
-    testing.expect(t,slopes_key(1.5e-8)==slopes_key(1.5e-8*1.001),"a tenth of a percent keeps them")
 }
 
 // The surface over the eye takes the ripples the sheet draws: an eye 5 cm under the still surface but under

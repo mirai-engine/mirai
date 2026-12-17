@@ -80,14 +80,26 @@ $$
 
 with $\bar\sigma$ the mean albedo. [T] gives $a < K < c$, for the asymptotic $K$ of deep water.
 
-**Scattering.** In the water's fog, $b_\lambda = \sigma_\lambda\bar c$, that is albedo times $c$
+**Scattering.** In the water's fog, $b_\lambda = \sigma_\lambda c_\lambda$, per channel
 ([T] §7.1). The phase function is Henyey-Greenstein with $g = 0.6$.
 
-**What lights a surface under the water:**
+**Light at a submerged surface.** Before the path back to the eye,
 
-$$
-L = L_{dir}\,e^{-c s}\,T_\odot\,C + L_{rest}\,e^{-c(K/c)z}\,T_d + L_{scat}\,T_\odot .
-$$
+$
+L = T_\odot (L_\odot\,e^{-c s}\,C + L_{scat})
+  + \sum_i L_i\,e^{-\tau_i} + L_{indirect} + L_{emission}.
+$
+
+$C$ is the caustic factor. Each local light $i$ has its own RGB optical depth
+$\tau_i=\sum_j c_j s_{ij}$. At each point only the highest priority medium contributes.
+A dry room contributes zero optical depth. A plane uses its mean level for secondary
+rays to keep cached probe hits stable. The direct sunlight follows the waves.
+
+The probe update applies absorption to both hits and sky rays. Each segment through a
+portal uses its own space. The sky estimate where no probe is available uses the local
+medium. The path back to the eye attenuates emission and reflected light alike. A probe
+below the surface receives attenuated skylight. A smooth reflection on the air side
+uses the sky visibility of the probes and the radiance of the sky in the reflected direction.
 
 ## Caustics ([T] §7.2.1)
 
@@ -120,7 +132,7 @@ $$
   setting: a point sun, sparing about 0.05 ms).
 - **Between planes.** The pattern is interpolated in $\log_2$ of the depth. Above 1.5 m it is
   interpolated linearly from 1.
-- **Applied.** As $L_{dir}[1 + (P\,F_{rip} - 1)\kappa]$, with $\kappa$ = `Water.caustics`.
+- **Applied.** As $L_\odot[1 + (P\,F_{rip} - 1)\kappa]$, with $\kappa$ = `Water.caustics`.
 
 **Breaking the repeats [E].** Under an ocean, the pattern is one repeat of cascade 2, read where
 that cascade is drawn. Under the detail waves, it repeats with their small patch, so a second

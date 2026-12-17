@@ -882,7 +882,8 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	view, projection, _ := camera_matrices(camera, 32.0 / 24.0)
 	frame := Gpu_Frame{frustum = frustum_from_eye(projection * matrix_from_eye(view), camera.position),
 		camera_position = {0, 0, 6, camera.near}, layers = LAYERS_ALL}
-	testing.expect_value(t, len(glass_visible(r, &frame)), FILLERS + 4)
+	pass := Pass{r = r}
+	testing.expect_value(t, len(glass_visible(&pass, &frame)), FILLERS + 4)
 }
 
 @(test)
@@ -956,6 +957,109 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	testing.expect_value(t, tracking.total_allocation_count, 0)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The water grid shifts under a still view of a moving floor, then the
+// view pans. Thin windows retain the motion and depth of the floor.
+@(test)
+taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
+	W :: 96
+	H :: 64
+	settings := glass_settings()
+	settings.taa = true
+	f: Fixture
+	if !fixture_init(t, &f, W, H, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	sheet := sheet_mesh(r)
+	water := glass_material(1, 1, 0.02)
+	water.thickness, water.attenuation_distance, water.attenuation_color = 1, 1, {0.01, 0.02, 0.03}
+	testing.expect(t, materials_set(r, {water, glass_material(1, 1, 0.02)}), r.error)
+	frames := make([]f16, W * H, context.temp_allocator)
+	color := make([]f16, W * H * 4, context.temp_allocator)
+	centre :: H / 2 * W + W / 2
+	for thin in ([2]bool{false, true}) {
+		camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+			fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		for step in 0 ..< 20 {
+			floor := Instance_Desc{object_id = 1, mesh = sheet, tint = 1, transform = placed({-0.5 * f32(step), 0, 0}, {50, 1, 50})}
+			layer := Instance_Desc{object_id = 2, mesh = sheet, tint = 1, material = 2 if thin else 1,
+				transform = placed({f32(step / 4), 3, 0}, {30, 1, 30})}
+			testing.expect(t, scene_update(r, 0, {floor, layer}, true), r.error)
+			testing.expect(t, fixture_frame(&f, {camera = camera, camera_cut = step == 0}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		turn := (r.main.frames - 1) % 2
+		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa[turn], mem.slice_data_cast([]u8, color)))
+		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa_frames[turn], mem.slice_data_cast([]u8, frames)))
+		depth, kept := f32(color[4 * centre + 3]), f32(frames[centre])
+		testing.expectf(t, depth == (5 if thin else 2) && (kept < 9 if thin else kept > 14),
+			"thin %v: depth %v, frames %v", thin, depth, kept)
+		if thin {continue}
+		camera.position.x += 0.4
+		testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+		rhi.device_wait_idle(f.device)
+		testing.expect(t, golden_read_texture(f.device, r.main.targets.taa_frames[1 - turn], mem.slice_data_cast([]u8, frames)))
+		testing.expectf(t, f32(frames[centre]) < 9, "the camera moves relative to the water: %v", frames[centre])
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A real refracting pane separates two media. The ray through it keeps
+// the absorption behind the opening, independent of the order of the rooms.
+@(test)
+water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	water := glass_material(1, 1, 0.02)
+	water.thickness, water.attenuation_distance = 1, 4
+	water.attenuation_color = {0.12, 0.5, 1}
+	pane := glass_material(1, 1, 0.01)
+	pane.thickness, pane.ior = 0.04, 1.5
+	testing.expect(t, materials_set(r, {water, pane}), r.error)
+	sheet := sheet_mesh(r)
+	sea := Instance_Desc{object_id = 23, mesh = sheet, material = 1, tint = 1,
+		transform = placed({0, 12, 0}, {60, 1, 60})}
+	glass := Instance_Desc{object_id = 24, mesh = box_mesh(r), material = 2, tint = 1,
+		transform = placed({0, 0, -2}, {6, 6, 0.04})}
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 40,
+		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
+	testing.expect(t, scene_given(r, {sea, glass}, nil, {}, {sky = 1}), r.error)
+	dry := shown(t, &f, camera, {0, 0, -2})
+	short := [3]Vec4{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}
+	// The long axis of the second cabin is turned along the view.
+	long := [3]Vec4{{0, 0, -0.0625, 0}, {0, 0.25, 0, 0}, {0.25, 0, 0, 0}}
+	next := short
+	next[2].w = 1.25 // dry between 3 and 7 m, beyond a metre of water
+	Case :: struct {cuts: [][3]Vec4, wet: f32}
+	cases := [?]Case{{{short}, 8}, {{short, long}, 2}, {{long, short}, 2},
+	                 {nil, 10}, {{next}, 6}, {{short, next}, 4}, {{next, short}, 4}}
+	for layers in 1 ..= GLASS_LAYERS_MAX {
+		settings := r.settings
+		settings.glass_layers = u32(layers)
+		testing.expect(t, renderer_apply_settings(r, settings), r.error)
+		for sample, i in cases {
+			frame_solid_top(r, 23, 0, {}, 12, sample.cuts)
+			c := shown(t, &f, camera, {0, 0, -2}, 1)
+			expected := math.pow(f32(0.5), sample.wet / water.attenuation_distance)
+			testing.expectf(t, c.r < c.g && abs(c.g / dry.g - expected) < 0.05 &&
+				abs(c.b / dry.b - 1) < 0.02, "layers %v, rooms %v: %v against dry %v", layers, i, c, dry)
+		}
+		// At the waterline one half of the same pane looks out into air.
+		// With the room submerged both halves must see water.
+		for level in ([]f32{0, 12}) {
+			for y in ([]f32{-0.3, 0.3}) {
+				frame_solid_top(r, 23, 0, {}, level, {short})
+				c := shown(t, &f, camera, {0, y, -2}, 1)
+				expected := f32(1) if level == 0 && y > 0 else f32(0.25)
+				testing.expectf(t, abs(c.g / dry.g - expected) < 0.05,
+				                "layers %v, top %v, y %v: %v against dry %v", layers, level, y, c, dry)
+			}
+		}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
 
 // From inside a block of water: straight up the view leaves it into the sky,
@@ -1068,9 +1172,9 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 		{object_id = 2, mesh = box, transform = placed({0, -7.5, 0}, {30, 1, 30}), tint = {0.02, 0.02, 0.02}},
 		// A shelf a metre under the surface, its edges along x -EDGE and EDGE.
 		{object_id = 3, mesh = box, transform = placed({0, 0.5 * (SHELF - 7), 0}, {2 * EDGE, SHELF + 7, 4}), tint = {0.8, 0.8, 0.8}},
-		// A gray post from the shelf through the surface holds a red block over the water.
+		// A bright red block over the water reveals any foreground weight left on a bilinear edge.
 		{object_id = 4, mesh = box, transform = placed({0, 0.5 * SHELF + 0.05, -0.55}, {0.2, 0.1 - SHELF, 0.2}), tint = {0.3, 0.3, 0.3}},
-		{object_id = 5, mesh = box, transform = placed({0, 0.4, -0.55}, {0.3, 0.6, 0.3}), tint = {1, 0, 0}},
+		{object_id = 5, mesh = box, transform = placed({0, 0.4, -0.55}, {0.3, 0.6, 0.3}), tint = {1, 0, 0}, emission = {40, 0, 0}},
 	}
 	testing.expect(t, scene_given(r, instances, nil, SUN, {sky = {0.05, 0.05, 0.3}}), r.error)
 	camera := Camera{position = {0, 4, 0.001}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}

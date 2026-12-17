@@ -3,7 +3,8 @@
 // halves for the renderer to copy into their textures: A = (lambda Dx, h,
 // lambda Dz, lambda dDx/dz) and B = (dh/dx, dh/dz, lambda dDx/dx,
 // lambda dDz/dz). Summed over the cascades at a place they give the surface
-// there and the Jacobian of the whole map (water_ocean.slang).
+// there and the Jacobian of the whole map (water_ocean.slang). The third
+// map carries the second moments of the two slopes in B for LEAN filtering.
 #include <shared_constants.slang>
 #include "water_ocean.slang"
 #define MIRAI_GROUP_X 8
@@ -27,5 +28,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float l = params.choppiness;
     uint first = id.z * OCEAN_MAPS * OCEAN_GRID + texel;
     maps[first] = ocean_pack(float4(l * p0.y, p0.x, l * p1.x, l * p3.y));
-    maps[first + OCEAN_GRID] = ocean_pack(float4(p1.y, p2.x, l * p2.y, l * p3.x));
+    float2 slope = float2(p1.y, p2.x);
+    maps[first + OCEAN_GRID] = ocean_pack(float4(slope, l * p2.y, l * p3.x));
+    maps[first + 2u * OCEAN_GRID] = ocean_pack(float4(slope * slope, slope.x * slope.y, 0.0));
 }

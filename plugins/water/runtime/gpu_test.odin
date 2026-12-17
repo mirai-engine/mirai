@@ -3,8 +3,10 @@ package water
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:path/filepath"
 import "core:testing"
+import "core:slice"
 import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
@@ -51,7 +53,7 @@ Gpu_Fixture :: struct {
 }
 
 @(private = "file")
-gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, indirect := true) -> bool {
+gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, indirect := true, trace := gpu.Trace_Mode.Auto) -> bool {
 	root, _ := filepath.clean(ROOT, context.temp_allocator)
 	// mirai test generates them: cook is not shipped, and the game compiles its test files.
 	loaded, problem := gpu.shader_assets_load(fmt.tprintf("%s/.mirai/test-shaders/water", root))
@@ -65,6 +67,7 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, indirect := true) -> bo
 	settings := gpu.DEFAULT_SETTINGS
 	settings.taa = false
 	settings.gi_enabled = indirect
+	settings.trace_mode = trace
 	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = WIDTH, height = HEIGHT, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
 	folder := base.test_folder(t, "water-gpu")
 	if folder == "" || !testing.expect(t, host.assets_init(&f.assets, {root = folder, renderer = &f.renderer})) {return false}
@@ -102,17 +105,17 @@ Frame_Light :: struct {
 }
 
 // A frame of the water of the physics over a dark floor at y 0 and what is
-// shown with it, seen straight from above, and its pixels.
+// shown with it, seen straight from above by default, and its pixels.
 @(private = "file")
-water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {0.4, 0.5, 0.6}}, shown: []gpu.Instance_Desc = nil, settings := Water_Settings{}) -> (pixels: []u8, ok: bool) {
-	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {0.4, 0.5, 0.6}}, shown: []gpu.Instance_Desc = nil, settings := Water_Settings{},
+	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}) -> (pixels: []u8, ok: bool) {
 	view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
 	for _ in 0 ..< 4 {
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		test_world_settle(&f.world)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {})
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.05, 0.05, 0.05}})
@@ -190,6 +193,37 @@ a_view_in_a_dry_room_crosses_only_the_water_sheet_at_its_floor :: proc(t: ^testi
 	}
 }
 
+// A view through a submerged window sees the water even when the whole surface is above the frustum.
+@(test)
+a_submerged_room_keeps_only_the_path_to_its_wall_dry :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	camera := gpu.Camera{position = {0, 14, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 25, exposure = gpu.UNIT_EXPOSURE}
+	dash := gpu.Instance_Desc{object_id = 19, mesh = f.cube, transform = mm.transform_matrix({{-1, 14, -2}, mm.QUAT_IDENTITY, {0.5, 0.5, 0.5}}), tint = {0.75, 0.08, 0.08}}
+	light := Frame_Light{sky = {1, 1, 1}}
+	before, dry := water_frame(t, f, light, {dash}, camera = camera)
+	if !dry {return}
+	defer delete(before)
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 32, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+	core.add(&w.volumes, room, volume.box({4, 4, 4}))
+	core.add(&w.transforms, room, core.Transform{camera.position, mm.QUAT_IDENTITY, {1, 1, 1}})
+	after, wet := water_frame(t, f, light, {dash}, camera = camera)
+	if !wet {return}
+	defer delete(after)
+	sky, water := pixel_at(before, WIDTH / 2, HEIGHT / 2), pixel_at(after, WIDTH / 2, HEIGHT / 2)
+	testing.expectf(t, sky.r > water.r + 40 && water.b > water.r, "outside: %v through the window, %v in air", water, sky)
+	a, b := pixel_at(before, 22, HEIGHT / 2), pixel_at(after, 22, HEIGHT / 2)
+	testing.expectf(t, differs(a, sky) && !differs(a, b), "inside: dashboard %v under water, %v in air", b, a)
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
 // A frame without water makes no textures of the ripples and records no pass for them: the water costs
 // nothing where there is none.
 @(test)
@@ -248,18 +282,17 @@ a_lake_and_a_river_draw_where_their_fluids_are :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
-// The light of a pixel and those around it before the display: under the
-// highlights PBR Neutral takes 0.04 off each channel and the image is sRGB.
+// The linear light before the display transform in the nine pixels
+// around a point. A reflection can be brighter than the display.
 @(private = "file")
-light_at :: proc(pixels: []u8, x, y: int) -> (light: [3]f32, linear: bool) {
-	linear = true
+light_at :: proc(t: ^testing.T, f: ^Gpu_Fixture, texture: rhi.Texture, x, y: int) -> (light: [3]f32) {
+	pixels := make([][4]f16, WIDTH * HEIGHT)
+	defer delete(pixels)
+	if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(pixels)), rhi.device_error(f.device)) {return}
 	for dy in -1 ..= 1 {
 		for dx in -1 ..= 1 {
-			c := pixel_at(pixels, x + dx, y + dy)
-			for v, i in c {
-				linear &&= v >= 56 && v <= 221
-				light[i] += (mm.srgb_to_linear(f32(v) / 255) + 0.04) / 9
-			}
+			c := pixels[(y + dy) * WIDTH + x + dx]
+			for i in 0 ..< 3 {light[i] += f32(c[i]) / 9}
 		}
 	}
 	return
@@ -301,18 +334,26 @@ the_water_takes_the_light_on_its_way_down :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		light := Frame_Light{sun = c.sun}
-		core.add(&w.waters, lake, look)
-		wet, wet_ok := water_frame(t, f, light, shown)
-		core.add(&w.waters, lake, clear)
-		through, through_ok := water_frame(t, f, light, shown)
-		defer delete(wet)
-		defer delete(through)
-		if !wet_ok || !through_ok {return}
 		p := pillars[c.pillar]
 		x, y := on_image(p.at, p.top)
-		taking, a := light_at(wet, x, y)
-		letting, b := light_at(through, x, y)
-		testing.expectf(t, a && b, "%s: the pixels are past the linear part of the display: %v and %v", c.name, pixel_at(wet, x, y), pixel_at(through, x, y))
+		// Subtract two albedos of the same pillar. The sun's reflection
+		// on the waves never enters the water and cancels in the difference.
+		seen, lit: [2][3]f32
+		for water, i in ([2]Water{look, clear}) {
+			core.add(&w.waters, lake, water)
+			for tint, j in ([2]f32{0.5, 0.1}) {
+				shown[c.pillar].tint = {tint, tint, tint}
+				pixels, ok := water_frame(t, f, light, shown)
+				if !ok {return}
+				delete(pixels)
+				sign := f32(1) if j == 0 else f32(-1)
+				v := &f.renderer.main.targets
+				lit[i] += sign * light_at(t, f, v.scene_copy, x, y)
+				seen[i] += sign * light_at(t, f, v.display, x, y)
+			}
+			shown[c.pillar].tint = {0.5, 0.5, 0.5}
+		}
+		down := [3]f32{1, 1, 1}
 		expected := [3]f32{1, 1, 1}
 		if !c.out {
 			depth := SURFACE - p.top
@@ -322,13 +363,117 @@ the_water_takes_the_light_on_its_way_down :: proc(t: ^testing.T) {
 			eye := [3]f32{p.at.x, 14 - p.top, p.at.y}
 			seen := eye.y / linalg.length(eye)
 			view_under := math.sqrt(1 - (1 - seen * seen) / (WATER_IOR * WATER_IOR))
-			for &e, i in expected {e = math.exp(-taken[i] * depth * (1 / sun_under + 1 / view_under))}
+			for &e, i in expected {
+				down[i] = math.exp(-taken[i] * depth / sun_under)
+				e = down[i] * math.exp(-taken[i] * depth / view_under)
+			}
 		}
 		for i in 0 ..< 3 {
-			testing.expectf(t, abs(taking[i] / letting[i] - expected[i]) < 0.05 * expected[i], "%s: the water lets %v of the light through, not %v (%v of %v)", c.name, taking / letting, expected, taking, letting)
+			testing.expectf(t, lit[1][i] > 0.1 && abs(lit[0][i] / lit[1][i] - down[i]) < 0.02 * down[i], "%s: sunlight %v, expected %v", c.name, lit[0] / lit[1], down)
+			testing.expectf(t, seen[1][i] > 0.1 && abs(seen[0][i] / seen[1][i] - expected[i]) < 0.05 * expected[i], "%s: round trip %v, expected %v", c.name, seen[0] / seen[1], expected)
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// A lamp one metre above a surface two metres under water illuminates the
+// surface through one metre. Only the return path crosses all two metres.
+@(test)
+a_lamp_under_water_loses_only_its_own_path :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 3, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	top := gpu.Instance_Desc{object_id = 19, mesh = f.cube, transform = mm.transform_matrix({{0, 0.5, 0}, mm.QUAT_IDENTITY, {6, 1, 6}}), tint = {0.5, 0.5, 0.5}}
+	look := Water{attenuation_color = {0.4, 0.72, 0.83}, attenuation_distance = 4}
+	loss := absorption(look)
+	for shadowless in ([]bool{false, true}) {
+		testing.expect(t, gpu.scene_light_update(&f.renderer, 0, {position = {0, 2, 0}, color = {1, 1, 1}, intensity = 0.85 * math.PI, range = 10, radius = 0.05, shadowless = shadowless}))
+		measured: [2][3]f32
+		for &value, i in measured {
+			material := look
+			if i == 0 {material.attenuation_distance = 0}
+			core.add(&w.waters, sea, material)
+			pixels, ok := water_frame(t, f, {}, {top})
+			if !ok {return}
+			defer delete(pixels)
+			value = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+		}
+		for c, i in loss {
+			expected := math.exp(-3 * c)
+			testing.expectf(t, abs(measured[1][i] / measured[0][i] - expected) < 0.035, "shadowless %v, channel %d: %v through water, expected %f", shadowless, i, measured[1] / measured[0], expected)
+		}
+	}
+	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+}
+
+// Read the atlas itself. A display filter over the camera cannot change
+// the light held by probes below the sea.
+@(test)
+underwater_probes_receive_the_sky_through_the_water :: proc(t: ^testing.T) {
+	for wet in ([]bool{false, true}) {
+		f := new(Gpu_Fixture)
+		defer free(f)
+		if !gpu_fixture_init(t, f) {return}
+		defer gpu_fixture_destroy(f)
+		w := &f.world
+		sea := core.create(&w.entities)
+		core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+		core.add(&w.volumes, sea, volume.plane())
+		core.add(&w.transforms, sea, core.Transform{{0, 60, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		material := Water{attenuation_color = {0.3, 0.65, 1}}
+		if wet {material.attenuation_distance = 16}
+		core.add(&w.waters, sea, material)
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}})
+		if !ok {return}
+		delete(pixels)
+		texture := f.renderer.ddgi.irradiance
+		desc := rhi.texture_desc(f.device, texture)
+		atlas := make([][4]f16, int(desc.width * desc.height))
+		defer delete(atlas)
+		if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(atlas))) {return}
+		light: [3]f64
+		for v in atlas {
+			for i in 0 ..< 3 {light[i] += math.pow(f64(v[i]), 5)}
+		}
+		testing.expect(t, light.b > 0)
+		if wet {
+			testing.expectf(t, light.r < light.g && light.g < 0.9 * light.b, "wet probes: %v", light)
+		} else {
+			testing.expectf(t, abs(light.r - light.b) < 0.01 * light.b, "clear probes: %v", light)
+		}
+		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+	}
+}
+
+// At grazing incidence the reflected ray stays in the air. The same sky
+// lights probes just below the surface through very different RGB losses.
+@(test)
+the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
+	for mode in ([]gpu.Trace_Mode{.Auto, .Software}) {
+		f := new(Gpu_Fixture)
+		defer free(f)
+		if !gpu_fixture_init(t, f, trace = mode) {return}
+		defer gpu_fixture_destroy(f)
+		w := &f.world
+		sea := core.create(&w.entities)
+		core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+		core.add(&w.volumes, sea, volume.plane())
+		core.add(&w.transforms, sea, core.Transform{{0, 60, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		core.add(&w.waters, sea, Water{attenuation_color = {0.0001, 0.25, 0.93}, attenuation_distance = 0.25})
+		camera := gpu.Camera{position = {0, 60.35, 0}, forward = {0, -0.09, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, camera = camera)
+		if !ok {return}
+		delete(pixels)
+		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
+		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
+	}
 }
 
 // Under the water light comes around as well as down: what the water scatters
@@ -387,7 +532,7 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {})
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.5, 0.5, 0.5}})
@@ -438,7 +583,7 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {})
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 		erender.frame_pass(&f.renderer, .Geometry, record, &read)
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
@@ -487,6 +632,11 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			first := (c * OCEAN_MAPS) * OCEAN_GRID + texel.y * N + texel.x
 			a, b := words[2 * first:][:2], words[2 * (first + OCEAN_GRID):][:2]
 			got := [8]f64{half(a[0] & 0xffff), half(a[0] >> 16), half(a[1] & 0xffff), half(a[1] >> 16), half(b[0] & 0xffff), half(b[0] >> 16), half(b[1] & 0xffff), half(b[1] >> 16)}
+			moments := words[2 * (first + 2 * OCEAN_GRID):][:2]
+			second := [3]f64{half(moments[0] & 0xffff), half(moments[0] >> 16), half(moments[1] & 0xffff)}
+			for v, i in ([3]f64{want[4] * want[4], want[5] * want[5], want[4] * want[5]}) {
+				testing.expectf(t, abs(second[i] - v) <= 2e-7 + 3e-3 * abs(v), "cascade %v texel %v moment %v: got %v, want %v", c, texel, i, second[i], v)
+			}
 			scale: f64 = 1e-4
 			for v in want {scale = max(scale, abs(v))}
 			for v, i in want {
@@ -494,8 +644,8 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	// Each level of a map is the average of the 2 x 2 texels under it (water_ocean_mips.comp); the last, of one
-	// texel, the mean of the map, which is zero (no mode k = 0).
+	// Each level of a map is the average of the 2 x 2 texels under it (water_ocean_mips.comp); the last
+	// holds the whole band's mean. Only the second moments survive it.
 	unpack :: proc(words: []u32, at: int) -> [4]f64 {
 		half :: proc(bits: u32) -> f64 {return f64(transmute(f16)u16(bits))}
 		a := words[2 * at:][:2]
@@ -507,6 +657,22 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 		for j in 1 ..< level {first += (N >> uint(j)) * (N >> uint(j))}
 		return first
 	}
+	// Read a nonzero mip through the material texture, independently of
+	// the storage buffer the mesh reads.
+	level :: 3
+	side :: N >> level
+	handle := f.state.ocean.shared.maps[OCEAN_MAPS + 2]
+	chain := f.renderer.textures.textures[handle - 1]
+	if !testing.expect_value(t, rhi.texture_desc(f.device, chain).mip_levels, u32(OCEAN_LEVELS)) {return}
+	small := rhi.texture_create(f.device, {width = side, height = side, format = .RGBA16_Float, usage = {.Sampled}, name = "ocean mip"})
+	if !testing.expect(t, small != 0) {return}
+	defer rhi.texture_destroy(f.device, small)
+	cmd := rhi.immediate_begin(f.device)
+	rhi.cmd_copy_texture(cmd, chain, small, level, 0)
+	if !testing.expect(t, rhi.immediate_end(f.device, cmd), rhi.device_error(f.device)) {return}
+	pixels := make([]u8, side * side * 8, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(f.device, small, pixels), rhi.device_error(f.device)) {return}
+	testing.expect(t, mem.compare(pixels, data[level_first(1, 2, level) * 8:][:len(pixels)]) == 0, "the ocean material reads the filtered moments")
 	for c in 0 ..< phys.SPECTRUM_CASCADES {
 		for m in 0 ..< OCEAN_MAPS {
 			for level in 1 ..< OCEAN_LEVELS {
@@ -520,7 +686,18 @@ the_maps_of_the_ocean_are_the_sums_of_its_modes :: proc(t: ^testing.T) {
 				}
 			}
 			last := unpack(words, level_first(c, m, OCEAN_LEVELS - 1))
-			for v in last {testing.expectf(t, abs(v) < 1e-2, "cascade %v map %v: mean %v", c, m, v)}
+			if m < 2 {
+				for v in last {testing.expectf(t, abs(v) < 1e-2, "cascade %v map %v: mean %v", c, m, v)}
+			} else {
+				squares: [3]f64
+				for i in 0 ..< OCEAN_GRID {
+					b := unpack(words, level_first(c, 1, 0) + i)
+					squares += {b.x * b.x, b.y * b.y, b.x * b.y}
+				}
+				for v, i in squares / OCEAN_GRID {
+					testing.expectf(t, abs(last[i] - v) < 2e-7 + 3e-3 * max(abs(v), last.x + last.y), "cascade %v moment %v: got %v, want mean %v", c, i, last[i], v)
+				}
+			}
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
@@ -550,7 +727,7 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {})
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 		erender.frame_pass(&f.renderer, .Geometry, record, &read)
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
@@ -664,7 +841,7 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {})
+		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_surface_test", name = "water surface test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 		erender.frame_pass(&f.renderer, .Geometry, surface_run_record, run)
@@ -861,7 +1038,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {})
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, ..shown)
@@ -940,7 +1117,7 @@ the_atlas_term_lights_the_ocean_only_when_asked :: proc(t: ^testing.T) {
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {})
+			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds))
 			host.assets_commit(&f.assets)
 			sun := gpu.Sun_Desc{direction = linalg.normalize([3]f32{0.2, 0.3, -1}), color = {1, 1, 1}, illuminance = 3, enabled = true, scattering = 1}
 			gpu.scene_set_environment(&f.renderer, sun, {sky = {0.1, 0.15, 0.2}})
