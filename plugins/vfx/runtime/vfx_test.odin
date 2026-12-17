@@ -2032,11 +2032,14 @@ world_passes_survive_without_simulated_particles :: proc(t:^testing.T) {
     testing.expect(t,!world_work(&sync))
     append(&sync.grids.entries,Grid_Entry{cells={2,2,2},layers=1,has_volume=true})
     grids_place(&sync.grids,1)
+    testing.expect_value(t,sync.grids.volume_cells,u32(8))
     pool:=&sync.pool
     testing.expect(t,world_work(&sync) && pool_frame(pool,0.125,32,max(u64),false,world_work(&sync)))
     testing.expect(t,pool.slots!=nil && pool.slot_end==0 && pool.stateful_count==0)
     testing.expect(t,world_buffer(&sync).size>=size_of(Gpu_Fields)+size_of(Curl_Table)+u64(sync.grids.bytes))
     clear(&sync.grids.entries)
+    grids_place(&sync.grids,2)
+    testing.expect_value(t,sync.grids.volume_cells,u32(0))
     pool.volume_count=1
     testing.expect(t,world_work(&sync))
     pool.volume_count=0

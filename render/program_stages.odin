@@ -194,7 +194,7 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 @(private)
 row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
-	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
+	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Translucent}, 3
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}

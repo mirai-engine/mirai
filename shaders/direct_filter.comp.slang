@@ -259,12 +259,19 @@ void main(uint3 id : SV_DispatchThreadID) {
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
     float sun_contact = sun_lit && !MIRAI_NO_CONTACT_SHADOWS ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
-    float visible;
-    if (!MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
-        out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible), 1.0);
-        s.diffuse *= 1.0 - g.layers.subsurface;
+    // Keep a single light walk in the driver even for a subsurface pixel.
+    bool scatter = !MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    [loop]
+    for (uint pass = scatter ? 0u : 1u; pass < 2u; pass++) {
+        float visible;
+        float3 direct = filter_light(p, pixel, pass == 0u ? shading_lambert(s) : s, depth,
+            normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible);
+        if (pass == 0u) {
+            out_scatter[p] = float4(direct, 1.0);
+            s.diffuse *= 1.0 - g.layers.subsurface;
+        } else {
+            out_direct[p] = float4(direct, visible);
+        }
     }
-    float3 direct = filter_light(p, pixel, s, depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact, visible);
-    out_direct[p] = float4(direct, visible);
     out_marks[p] = marked ? 1.0 : 0.0;
 }

@@ -298,6 +298,34 @@ Particle_Finish_Params :: struct {
 #assert(offset_of(Particle_Finish_Params,count)==8)
 #assert(offset_of(Particle_Finish_Params,parity)==12)
 
+Particle_Light_Params :: struct {
+    mode:u32,
+    emitters:u32,
+    count:u32,
+    parity:u32,
+    step:u32,
+    last:u32,
+    pad0:u32,
+    pad1:u32,
+    program:u32,
+    first:u32,
+    emitter_first:u32,
+    fields:u32,
+}
+#assert(size_of(Particle_Light_Params)==48)
+#assert(offset_of(Particle_Light_Params,mode)==0)
+#assert(offset_of(Particle_Light_Params,emitters)==4)
+#assert(offset_of(Particle_Light_Params,count)==8)
+#assert(offset_of(Particle_Light_Params,parity)==12)
+#assert(offset_of(Particle_Light_Params,step)==16)
+#assert(offset_of(Particle_Light_Params,last)==20)
+#assert(offset_of(Particle_Light_Params,pad0)==24)
+#assert(offset_of(Particle_Light_Params,pad1)==28)
+#assert(offset_of(Particle_Light_Params,program)==32)
+#assert(offset_of(Particle_Light_Params,first)==36)
+#assert(offset_of(Particle_Light_Params,emitter_first)==40)
+#assert(offset_of(Particle_Light_Params,fields)==44)
+
 Particle_Mesh_Params :: struct {
     emitter:u32,
     program:u32,
@@ -623,6 +651,21 @@ SLOT_PARTICLE_FINISH_PARTICLE_FRAME :: 4 // ByteAddressBuffer
 SLOT_PARTICLE_FINISH_PARTICLE_QUEUE :: 5 // RWStructuredBuffer
 SLOT_PARTICLE_FINISH_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
 SLOT_PARTICLE_FINISH_COUNTED :: 9 // RWStructuredBuffer
+
+// particle_light.comp.slang
+particle_light_params :: proc(pass:^mirai_render.Pass,params:Particle_Light_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_PARTICLE_LIGHT_PARTICLES :: 0 // RWStructuredBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_EMITTERS :: 1 // StructuredBuffer
+particle_light_upload_particle_emitters :: proc(pass:^mirai_render.Pass,rows:[]Particle_Emitter) -> bool {return mirai_render.pass_upload(pass,SLOT_PARTICLE_LIGHT_PARTICLE_EMITTERS,raw_data(rows),len(rows)*size_of(Particle_Emitter))}
+SLOT_PARTICLE_LIGHT_PARTICLE_STATES :: 2 // RWStructuredBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_LISTS :: 3 // RWStructuredBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_FRAME :: 4 // ByteAddressBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_QUEUE :: 5 // RWStructuredBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_WORLD_BYTES :: 6 // RWByteAddressBuffer
+SLOT_PARTICLE_LIGHT_PARTICLE_DATA :: 9 // ByteAddressBuffer
 
 // particle_mesh.vert.slang
 particle_mesh_params :: proc(pass:^mirai_render.Pass,params:Particle_Mesh_Params) -> bool {

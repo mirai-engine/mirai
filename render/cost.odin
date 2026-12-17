@@ -67,7 +67,7 @@ renderer_cost_ask :: proc(r: ^Renderer) -> (problem: string) {
 	for id in COST_PIPELINES {
 		if r.pipelines[id] == 0 {return "the device did not make the pipelines that count the cost of a frame; a newer GPU driver may make them"}
 	}
-	if pipeline_of(r, .Translucent_Cost)^ == 0 || pipeline_of(r, .Glass_Overflow_Cost)^ == 0 {
+	if pipeline_of(r, .Translucent_Cost)^ == 0 {
 		return "the device did not make the pipeline that counts forward translucency"
 	}
 	meshes, materials := u32(len(r.scene.meshes)), u32(len(r.scene.materials))
@@ -182,13 +182,14 @@ translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]T
 		target := pipeline_of(r, id, fewer, optional = fewer)
 		return {pipeline_of(r, id), target, target}
 	}
+	id := Pipeline_Id.Translucent_Cost if counting else .Translucent
 	if overflow {
 		filter := &r.pipelines[.Glass_Filter]
 		stages[0] = {filter, filter, filter}
-		stages[1] = spared(r, .Glass_Overflow_Cost if counting else .Glass_Overflow, p.glass_material_layers, fewer)
+		stages[1] = spared(r, id, p.glass_material_layers, fewer)
 	}
 	if p.draw_forward {
-		stages[2] = spared(r, .Translucent_Cost if counting else .Translucent, p.forward_material_layers, fewer)
+		stages[2] = spared(r, id, p.forward_material_layers, fewer)
 	}
 	return
 }

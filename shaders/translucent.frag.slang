@@ -103,7 +103,7 @@ uint point_light_cut(float3 position, float3 normal, uint budget, uint share) {
 }
 
 uint point_light_item(uint i) {
-    return LIGHT_CUT_DIRECT | given_lights[i];
+    return given_lights[i];
 }
 
 float3 point_shadowless_lighting(Shading s, float known, uint share) {

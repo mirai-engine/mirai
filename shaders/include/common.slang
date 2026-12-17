@@ -19,6 +19,20 @@
 
 import base;
 
+// One entry per selected ray between probe tracing and lighting. Only surfaces
+// need the packed hit, and only emissive ones need unquantized reflectance.
+struct Probe_Work {
+    uint action;
+    uint at;
+    uint words[PROBE_HIT_WORDS];
+    float gate;
+    float3 position;
+    float3 arrived;
+    float3 emission;
+    float3 albedo;
+    float3 through;
+};
+
 // ---------------------------------------------------------------- frame constants
 #ifdef MIRAI_FRAME_NESTED
 // A view drawn inside some pixels of another with the same projection: what a

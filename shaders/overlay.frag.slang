@@ -1,6 +1,7 @@
 #include "native.slang"
 //! per surface program overlay
 //! variant hw MIRAI_HW_RT=1
+//! variant multiply MIRAI_OVERLAY_MULTIPLY=1
 #include "raster.slang"
 #include "lighting.slang"
 #include <extension_hooks.slang>
@@ -29,10 +30,9 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (overlay.alpha_mode == ALPHA_MASK && values.alpha < overlay.alpha_cutoff) discard;
     float alpha = saturate(values.alpha);
     // Multiply filters what is under it by the color of its surface, whatever light reaches it.
-    if (params.blend == 2u) {
-        output.out_color = float4(lerp(float3(1), values.base_color, alpha), alpha);
-        return output;
-    }
+#ifdef MIRAI_OVERLAY_MULTIPLY
+    output.out_color = float4(lerp(float3(1), values.base_color, alpha), alpha);
+#else
     Shading surface = shading_surface(input.in_world, normal, view, values.base_color, values.metallic, values.roughness, values.f0, values.f90);
     shading_layers(surface, values.layers, values.metallic);
     float bias = view_bias(eye_distance(input.in_world));
@@ -44,5 +44,6 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     color = finite_or_zero(color + emission_render_units(sample_emission(values, dot(values.layers.coat_normal, view)), values.emission_relative));
     if (params.blend == 1u) color *= alpha;
     output.out_color = float4(color, alpha);
+#endif
     return output;
 }

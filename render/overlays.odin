@@ -18,6 +18,11 @@ overlay_pipelines_list :: proc(r:^Renderer,list:^Pipeline_List) {
             depth_format=.D32_Float,depth_test=true,depth_write=false,depth_compare=.Equal,cull=.None,
             name="surface overlay",
         }
+        if mode==.Multiply {
+            descriptor.fragment=&r.shader_codes[.Overlay_Multiply_Frag]
+            pipeline_listed(list,{id=id,target=&r.pipelines[id],shaders={.Gbuffer_Vert,.Overlay_Multiply_Frag},required=true,graphics=true,desc=descriptor})
+            continue
+        }
         pipeline_listed(list,{id=id,target=pipeline_slot(r,id,.Software),shaders={.Gbuffer_Vert,.Overlay_Frag},rays=.Software,required=true,graphics=true,desc=descriptor})
         descriptor.fragment=&r.shader_codes[.Overlay_Hw_Frag]
         descriptor.name="surface overlay hardware"

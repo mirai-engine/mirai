@@ -43,6 +43,7 @@ SHARED_STRUCTS :: []Shared_Struct{
     {slang="Bvh_Node",odin="Gpu_Bvh_Node"},
     {slang="Bvh_Triangle",odin="Gpu_Bvh_Triangle"},
     {slang="Probe",odin="Gpu_Probe"},
+    {slang="Probe_Work",odin="Gpu_Probe_Work"},
     {slang="Ui_Vertex",odin="Ui_Vertex"},
     {slang="Ui_Shape",odin="Ui_Shape"},
     {slang="Post_Parameters",odin="Gpu_Post_Parameters"},

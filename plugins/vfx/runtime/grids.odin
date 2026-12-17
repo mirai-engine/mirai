@@ -136,6 +136,7 @@ Grids :: struct {
     follows_view:bool,
     entries:[dynamic]Grid_Entry,
     bytes:u32,   // of all of them: their parities, their copies, their splats, the light of the cells of the volumes, then the layers of the textures
+    volume_cells:u32, // the most cells of a volume, zero without volumes
     splats:u32,  // bytes to the splats of all of them
     layout:u64,  // of the cells and layers of each: when it changes they are made again
     made:bool,   // the world buffer holds them, zeroed, as layout says
@@ -344,9 +345,14 @@ grids_place :: proc(g:^Grids,layout:u64) {
         entry.splat=bytes
         bytes+=grid_cells(entry.cells)*entry.layers*16
     }
+    g.volume_cells=0
     for &entry in g.entries {
         entry.light=bytes
-        if entry.has_volume {bytes+=grid_cells(entry.cells)*16}
+        if entry.has_volume {
+            cells:=grid_cells(entry.cells)
+            g.volume_cells=max(g.volume_cells,cells)
+            bytes+=cells*16
+        }
     }
     for &entry in g.entries {
         entry.packed=bytes

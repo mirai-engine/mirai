@@ -104,3 +104,51 @@ a_light_turned_on_by_an_edit_groups_the_emitters_again :: proc(t:^testing.T) {
     pool_kinds(&pool)
     testing.expect(t,pool.lights)
 }
+
+// Receiving light is independent of emitting it. A look edit can change the
+// work list without a change of program, capacity or material.
+@(test)
+only_lit_stateful_draws_request_particle_lighting :: proc(t:^testing.T) {
+    pool:Pool
+    if !testing.expect(t,pool_make(&pool,4096)) {return}
+    defer pool_free(&pool)
+    Case :: struct {
+        lit,stateless:bool,
+        render:effect.Particle_Render,
+        blend:effect.Particle_Blend,
+        expected:bool,
+    }
+    cases:=[]Case{
+        {false,false,.Velocity,.Alpha,false},
+        {true,false,.Velocity,.Alpha,true},
+        {true,false,.Velocity,.Distort,false},
+        {true,false,.Light,.Alpha,false},
+        {true,false,.Mesh,.Alpha,true},
+        {true,true,.Mesh,.Alpha,false},
+    }
+    infos:[6]Emitter_Info
+    for c,i in cases {
+        info:=&infos[i]
+        info.info.lit,info.info.render,info.info.blend=c.lit,c.render,c.blend
+        d:=Emitter_Desc{id=1,capacity=16,spec=info,look=u64(i+1),stateless=c.stateless}
+        if !testing.expect(t,pool_put(&pool,&d)) {return}
+        if pool.regroup {pool_kinds(&pool)}
+        pool.regroup=false
+        testing.expect_value(t,pool.lit,c.expected)
+    }
+}
+
+@(test)
+additive_and_alpha_sprites_share_the_premultiplied_pipeline :: proc(t:^testing.T) {
+    info:Emitter_Info
+    d:=Emitter_Desc{spec=&info}
+    info.info.render=.Billboard
+    info.info.blend=.Alpha
+    alpha:=blend_stage(&d)
+    info.info.blend=.Additive
+    additive:=blend_stage(&d)
+    testing.expect(t,alpha.blend==.Premultiplied && alpha.blend==additive.blend)
+    previous:=emitter_structure(&d)
+    info.info.blend=.Multiply
+    testing.expect(t,blend_stage(&d).blend==.Multiply && emitter_structure(&d)!=previous)
+}

@@ -52,10 +52,12 @@ PROBE_HITS_BYTES :: 128 << 20
 // last updated before a change that left the list (`lost`) traces all its rays.
 Probe_Hits :: struct {
 	records: rhi.Buffer,
+	work:    rhi.Buffer, // one Gpu_Probe_Work per ray in the update budget
 	slots:   rhi.Buffer, // a Probe_Slot each
 	changes: rhi.Buffer,
 	count:   u32,        // slots
 	rays:    u32,        // of each
+	budget:  u32,        // probes in work
 	clear:   bool,       // the slots were made: no probe holds one
 	listed:  [abi.PROBE_CHANGES_MAX]Probe_Change,
 	listed_count: int,
@@ -161,6 +163,13 @@ ddgi_atlas_make :: proc(r: ^Renderer, g: ^Ddgi_Atlas, total: u32) -> bool {
 	return false
 }
 
+// One surface record per scheduled ray must fit a storage buffer binding.
+@(private)
+ddgi_budget :: proc "contextless" (asked, total, rays: u32, storage_range: u64) -> u32 {
+	room := storage_range / (u64(rays) * size_of(Gpu_Probe_Work))
+	return u32(min(u64(clamp(asked, 1, total)), room))
+}
+
 // Creates the volume the settings ask for, once: a frame that already has it
 // creates nothing.
 @(private)
@@ -175,7 +184,13 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 	g.spacing = max(settings.probe_spacing, 0.1)
 	if !ddgi_atlas_make(r, &g.atlas, g.counts[0] * g.counts[1] * g.counts[2] * g.levels) {return false}
 	g.rays_per_probe = clamp(settings.probe_rays / 32 * 32, 32, 256)
-	g.budget = clamp(settings.probe_budget, 1, g.total)
+	g.budget = ddgi_budget(settings.probe_budget, g.total, g.rays_per_probe,
+	                       rhi.device_info(r.device).max_storage_range)
+	if g.budget == 0 {
+		set_error(r, "probe volume: surface hits of one probe exceed the storage buffer range")
+		ddgi_release(r)
+		return false
+	}
 	room := g.budget
 	d := r.device
 	g.histogram = rhi.buffer_create(d, {size = PROBE_HISTOGRAM_WORDS * 4, usage = {.Storage}, name = "probe histogram"})
@@ -233,25 +248,31 @@ probe_hits_ensure :: proc(r: ^Renderer) -> bool {
 	g, h := &r.ddgi, &r.probe_hits
 	bytes := u64(g.rays_per_probe) * abi.PROBE_HIT_WORDS * 4
 	count := u32(min(u64(g.total), PROBE_HITS_BYTES / bytes))
-	if h.records != 0 && h.count == count && h.rays == g.rays_per_probe {return true}
+	if h.records != 0 && h.count == count && h.rays == g.rays_per_probe && h.budget == g.budget {
+		return true
+	}
 	probe_hits_release(r)
 	d := r.device
+	h.work = rhi.buffer_create(d, {
+		size = u64(g.budget) * u64(g.rays_per_probe) * size_of(Gpu_Probe_Work),
+		usage = {.Storage}, name = "probe surface hits",
+	})
 	h.records = rhi.buffer_create(d, {size = u64(count) * bytes, usage = {.Storage}, name = "probe hits"})
 	h.slots = rhi.buffer_create(d, {size = u64(count) * size_of(Probe_Slot), usage = {.Storage}, name = "probe hit slots"})
 	h.changes = rhi.buffer_create(d, {size = abi.PROBE_CHANGES_MAX * size_of(Probe_Change), usage = {.Storage}, name = "probe changes"})
-	if h.records == 0 || h.slots == 0 || h.changes == 0 {
+	if h.work == 0 || h.records == 0 || h.slots == 0 || h.changes == 0 {
 		probe_hits_release(r)
 		return false
 	}
-	h.count, h.rays, h.clear = count, g.rays_per_probe, true
+	h.count, h.rays, h.budget, h.clear = count, g.rays_per_probe, g.budget, true
 	return true
 }
 
 @(private)
 probe_hits_release :: proc(r: ^Renderer) {
 	h := &r.probe_hits
-	for b in ([]rhi.Buffer{h.records, h.slots, h.changes}) {if b != 0 {rhi.buffer_destroy(r.device, b)}}
-	h.records, h.slots, h.changes, h.count, h.rays = 0, 0, 0, 0, 0
+	for b in ([]rhi.Buffer{h.work, h.records, h.slots, h.changes}) {if b != 0 {rhi.buffer_destroy(r.device, b)}}
+	h.work, h.records, h.slots, h.changes, h.count, h.rays, h.budget = 0, 0, 0, 0, 0, 0, 0
 }
 
 // The classes of instances the rays of the probe volume meet (MIRAI_TRACE_PROBES
@@ -574,12 +595,17 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, g.chosen)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, h.changes)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, h.slots)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, h.work)
 	rhi.cmd_bind_buffer(cmd, SLOT_PROBES, g.probes)
 	points_bind(p)
 	textures_feedback_bind(r, cmd)
 	rhi.cmd_dispatch_indirect(cmd, g.dispatch, 0)
 	if batch {rhi.cmd_timestamp(cmd, "ddgi programs")}
 	points_rounds(p, batch, trace, &update, 1, .Gi)
+	rhi.cmd_timestamp(cmd, "ddgi light")
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Ddgi_Light)^)
+	set_params(cmd, &update)
+	rhi.cmd_dispatch_indirect(cmd, g.dispatch, 0)
 	for pipeline, i in ([2]Pipeline_Id{.Ddgi_Irradiance, .Ddgi_Distance}) {
 		rhi.cmd_timestamp(cmd, "ddgi irradiance" if i == 0 else "ddgi distance")
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
