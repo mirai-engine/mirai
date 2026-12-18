@@ -64,7 +64,7 @@ attachment_and_camera_sample_the_same_draw_pose_as_skinning :: proc(t:^testing.T
             frame:=core.Frame_Time{alpha=alpha}
             animation_draw_poses(&poses,core.ref(&w.playback),core.ref(&w.modifiers),
                 core.read(&w.drivers),core.read(&w.attachments),core.read(&w.transforms),parents,
-                worlds,&draws,frame,&problems,{playing=true},nil,nil)
+                worlds,&draws,frame,&problems,{playing=true},nil,nil,{})
             basis:=erender.drawn_transform(root^,frame)
             parent:=mm.transform_interpolate(before[1],current[1],alpha)
             tip:=mm.transform_interpolate(before[2],current[2],alpha)
@@ -179,18 +179,19 @@ a_viewmodel_keeps_its_animated_eye_on_the_live_camera_between_ticks :: proc(t:^t
             rotation=mm.quat_axis_angle({0,1,0},.15*f32(i)),scale=1}
         core.edit(&w.worlds,camera).transform=live
         test_world_settle(&w)
+        chosen:=erender.View_Camera{entity=camera,live=true}
         animation_draw_poses(&poses,core.ref(&w.playback),core.ref(&w.modifiers),
             core.read(&w.drivers),core.read(&w.attachments),locals,parents,worlds,
-            &draws,frame,&problems,{playing=true},core.read(&cameras),nil)
+            &draws,frame,&problems,{playing=true},core.read(&cameras),nil,core.ref(&chosen))
         animation_viewmodel_eyes(core.read(&eyes),core.ref(&w.playback),&poses,locals,parents,
-            worlds,core.ref(&hierarchy),core.read(&cameras),nil,&draws,frame,&problems)
+            worlds,core.ref(&hierarchy),core.read(&cameras),nil,&draws,frame,&problems,core.ref(&chosen))
         drawn:=core.entity_map_get(&draws.roots,muzzle)
         if !testing.expect(t,drawn!=nil && drawn.anchor==live.position) {return}
         for e in ([2]core.Entity{rig,hands}) {
             world,_:=core.get(worlds,e)
             anchor,basis:=erender.mesh_draw_transform(world,frame,
                 (^core.Table(erender.Draw_Offset,.Read))(nil),parents,worlds,locals,
-                core.read(&cameras),e,core.ref(&draws))
+                core.read(&cameras),e,core.ref(&draws),core.ref(&chosen))
             bones:[3]mm.Transform
             if !testing.expect(t,rig_draw_bones(pose,basis,alpha,bones[:])) {return}
             at:=mm.transform_point(bones[2],eye.offset.position)
@@ -210,8 +211,9 @@ a_viewmodel_keeps_its_animated_eye_on_the_live_camera_between_ticks :: proc(t:^t
     defer core.table_destroy(&direct)
     core.table_append(&direct,rig,eye)
     frame:=core.Frame_Time{alpha=.5}
+    chosen:=erender.View_Camera{entity=camera,live=true}
     animation_viewmodel_eyes(core.read(&direct),core.ref(&w.playback),&poses,locals,parents,
-        worlds,core.ref(&hierarchy),core.read(&cameras),nil,&draws,frame,&problems)
+        worlds,core.ref(&hierarchy),core.read(&cameras),nil,&draws,frame,&problems,core.ref(&chosen))
     testing.expect(t,core.entity_map_get(&poses.draw_rigs,rig)!=nil)
     carried:=core.entity_map_get(&draws.roots,rig)
     if !testing.expect(t,carried!=nil) {return}

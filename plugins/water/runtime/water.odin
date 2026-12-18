@@ -39,6 +39,7 @@ Water :: struct {
     attenuation_distance:f32 `mirai:"min=0,unit=m"`,
     scatter_color:[3]f32 `mirai:"color"`,            // of what it stops, the share it scatters towards the eye
     opacity:f32 `mirai:"min=0,max=1"`,               // hides what lies behind the surface without darkening underwater diving (0: clear transmission, <1 keeps dry-box glass cuts, 1: opaque surface)
+    roughness:f32 `mirai:"min=0,max=1"`,             // surface roughness of the water (0: default 0.02 smooth water; higher values give a softer, stylized satin sheen)
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun
     foam_bias:f32 `mirai:"min=-1,max=1"`,            // of a spectral ocean: foam gathers where the Jacobian of its surface is under it; 0 where the crests fold over (Tessendorf eq. 45)
     foam_rate:f32 `mirai:"min=0"`,                   // how fast it gathers, a second, for each unit the Jacobian is under foam_bias
@@ -328,11 +329,12 @@ surface_opaque :: proc "contextless" (m:render.Material_Desc) -> bool {
     return m.alpha_mode==.Opaque && !(m.transmission>0)
 }
 
-// Surface transmission and base tint derived from Water.opacity without altering underwater attenuation.
+// Surface transmission, roughness and base tint derived from Water without altering underwater attenuation.
 @(private)
-surface_tint_for :: proc "contextless" (look:Water) -> (transmission:f32,tint:[3]f32) {
+surface_tint_for :: proc "contextless" (look:Water) -> (transmission,roughness:f32,tint:[3]f32) {
     opacity:=clamp(look.opacity,0,1)
     transmission=1-opacity
+    roughness=look.roughness>0?clamp(look.roughness,0.02,1):0.02
     if opacity>0 {
         tint=look.atlas_color!={}?look.atlas_color*0.35:look.scatter_color*0.06
     } else {
@@ -348,8 +350,8 @@ surface_tint_for :: proc "contextless" (look:Water) -> (transmission:f32,tint:[3
 @(private)
 default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> (row:u32,ok:bool) {
     desc:=host.assets_material_values(assets,0)
-    transmission,surface_tint:=surface_tint_for(look)
-    desc.roughness,desc.transmission,desc.ior,desc.thickness=0.02,transmission,WATER_IOR,1
+    transmission,roughness,surface_tint:=surface_tint_for(look)
+    desc.roughness,desc.transmission,desc.ior,desc.thickness=roughness,transmission,WATER_IOR,1
     if transmission<1 {desc.base_color=surface_tint}
     desc.attenuation_color,desc.attenuation_distance,desc.scatter_color=look.attenuation_color,look.attenuation_distance,look.scatter_color
     name:=ocean!=nil?OCEAN_PROGRAM:name
@@ -360,6 +362,15 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
         desc.program_id=program.id
         desc.custom_params=render.program_defaults(program)
         base.text_set(desc.program[:],name)
+        if parameter:=render.program_parameter(program,"roughness");parameter!=nil {
+            render.program_parameter_set(&desc.custom_params,parameter,{f64(roughness),0,0,0})
+        }
+        if look.roughness>0 {
+            if parameter:=render.program_parameter(program,"detail");parameter!=nil {
+                detail:=max(1-roughness*3,0)
+                render.program_parameter_set(&desc.custom_params,parameter,{f64(detail),0,0,0})
+            }
+        }
         if transmission<1 {
             if parameter:=render.program_parameter(program,"tint");parameter!=nil {
                 render.program_parameter_set(&desc.custom_params,parameter,{f64(surface_tint.r),f64(surface_tint.g),f64(surface_tint.b),0})

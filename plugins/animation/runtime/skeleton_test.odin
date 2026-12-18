@@ -1208,7 +1208,7 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
         for alpha in ([3]f32{0,.5,1}) {
             animation_draw_poses(&w.poses,core.ref(&w.playback),core.ref(&w.modifiers),
                 core.read(&w.drivers),core.read(&w.attachments),core.read(&w.transforms),
-                core.read(&w.parents),core.read(&w.worlds),&draws,{alpha=alpha},&w.problems,time,nil,nil)
+                core.read(&w.parents),core.read(&w.worlds),&draws,{alpha=alpha},&w.problems,time,nil,nil,{})
             shown:=core.entity_map_get(&draws.roots,held)
             expected:=linalg.lerp(from,s.at,alpha)
             testing.expectf(t,shown!=nil && linalg.length(shown.transform.position-expected)<1e-4,

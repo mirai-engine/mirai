@@ -301,15 +301,16 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
 surface_opacity_controls_transmission_and_tint_independently_of_absorption :: proc(t:^testing.T) {
     atlas:=WATER_DEFAULT
     scatter:=Water{scatter_color={0.2,0.5,0.8}}
-    for c in ([]struct{name:string,look:Water,transmission:f32,tint:[3]f32}{
-        {"clear default",atlas,1,{1,1,1}},
-        {"murky ocean keeps small transmission",Water{opacity=0.96,atlas_color=atlas.atlas_color,scatter_color=atlas.scatter_color},0.04,atlas.atlas_color*0.35},
-        {"fully opaque clamps to zero transmission",Water{opacity=2,atlas_color=atlas.atlas_color},0,atlas.atlas_color*0.35},
-        {"negative opacity clamps to clear",Water{opacity=-0.5,atlas_color=atlas.atlas_color},1,{1,1,1}},
-        {"fallback to scatter color without atlas",Water{opacity=0.8,scatter_color=scatter.scatter_color},0.2,scatter.scatter_color*0.06},
+    for c in ([]struct{name:string,look:Water,transmission,roughness:f32,tint:[3]f32}{
+        {"clear default",atlas,1,0.02,{1,1,1}},
+        {"murky ocean keeps small transmission",Water{opacity=0.96,roughness=0.28,atlas_color=atlas.atlas_color,scatter_color=atlas.scatter_color},0.04,0.28,atlas.atlas_color*0.35},
+        {"fully opaque clamps to zero transmission",Water{opacity=2,roughness=2,atlas_color=atlas.atlas_color},0,1,atlas.atlas_color*0.35},
+        {"negative opacity clamps to clear",Water{opacity=-0.5,roughness=-1,atlas_color=atlas.atlas_color},1,0.02,{1,1,1}},
+        {"fallback to scatter color without atlas",Water{opacity=0.8,scatter_color=scatter.scatter_color},0.2,0.02,scatter.scatter_color*0.06},
     }) {
-        tr,tint:=surface_tint_for(c.look)
+        tr,rough,tint:=surface_tint_for(c.look)
         testing.expectf(t,abs(tr-c.transmission)<1e-6,"%s: transmission %v != %v",c.name,tr,c.transmission)
+        testing.expectf(t,abs(rough-c.roughness)<1e-6,"%s: roughness %v != %v",c.name,rough,c.roughness)
         testing.expectf(t,linalg.length(tint-c.tint)<1e-6,"%s: tint %v != %v",c.name,tint,c.tint)
     }
     murky:=WATER_DEFAULT

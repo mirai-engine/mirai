@@ -94,11 +94,23 @@ camera_carried_uses_live_camera_transform :: proc(t:^testing.T) {
     core.add(&w.parents,child,core.Parent{entity=cam_ent})
     core.add(&w.locals,child,core.Transform{position={0,0,-0.4},rotation=1,scale={1,1,1}})
     test_world_settle(&w)
-    anchor,carried,ok:=camera_carried({alpha=0.5},core.read(&w.offsets),core.read(&w.parents),core.read(&w.worlds),core.read(&w.locals),core.read(&w.cameras),child)
+    // Camera_Follow marks View_Camera.live=true so viewmodels do not double-interpolate.
+    chosen:=View_Camera{entity=cam_ent,live=true}
+    anchor,carried,ok:=camera_carried({alpha=0.5},core.read(&w.offsets),core.read(&w.parents),core.read(&w.worlds),core.read(&w.locals),core.read(&w.cameras),child,{},core.ref(&chosen))
     testing.expect(t,ok)
     testing.expect_value(t,anchor,live.position)
     expected:=mm.transform_compose({rotation=live.rotation,scale={1,1,1}},{position={0,0,-0.4},rotation=1,scale={1,1,1}})
     testing.expect(t,linalg.length(carried.position-expected.position)<1e-5)
+    // Fixed-tick camera without Camera_Follow (live=false) interpolates at frame.alpha in lockstep with its parent.
+    fixed_anchor,_,fixed_ok:=camera_carried({alpha=0.5},core.read(&w.offsets),core.read(&w.parents),core.read(&w.worlds),core.read(&w.locals),core.read(&w.cameras),child)
+    testing.expect(t,fixed_ok)
+    testing.expect(t,linalg.length(fixed_anchor-[3]f32{0.04,1.6,0})<1e-5)
+    // view_of_camera also interpolates fixed-tick cameras at frame.alpha when live=false.
+    exposures:core.Table(Exposure)
+    defer core.table_destroy(&exposures)
+    view:core.View
+    view_of_camera(&view,core.read(&w.cameras),core.read(&exposures),core.read(&w.worlds),cam_ent,{1280,720},nil,false,core.read(&w.parents),{},{alpha=0.5},core.read(&w.locals),false)
+    testing.expect(t,linalg.length(view.position-[3]f32{0.04,1.6,0})<1e-5)
 }
 
 // A Camera.fov the schema refuses (degrees given as radians, from pi, below 0,

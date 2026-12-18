@@ -29,6 +29,7 @@ animation_draw_poses :: proc(
     worlds:^core.Table(core.World_Transform,.Read),draws:^erender.Draw_Transforms,
     frame:core.Frame_Time,problems:^core.Problems,time:core.Time,
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+    chosen:core.Ref(erender.View_Camera),
 ) {
     if draws==nil || poses==nil {return}
     if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
@@ -66,14 +67,14 @@ animation_draw_poses :: proc(
     for &pose in playback.states {
         if rig_find(playback.ptr,pose.entity)<0 || !finishes_first(playback.ptr,&pose) {continue}
         attachments_draw(poses,playback.frame,&pose,modifiers,attachments,transforms,parents,
-            worlds,draws,frame,problems,cameras,offsets)
+            worlds,draws,frame,problems,cameras,offsets,chosen)
     }
     // Rigs attached to another rig take the already placed draw transform of their entity.
     for follow in playback.follow_order {
         pose:=constraint_playing(playback,follow.entity)
         if pose==nil || finishes_first(playback.ptr,pose) {continue}
         attachments_draw(poses,playback.frame,pose,modifiers,attachments,transforms,parents,
-            worlds,draws,frame,problems,cameras,offsets)
+            worlds,draws,frame,problems,cameras,offsets,chosen)
     }
 }
 
@@ -84,6 +85,7 @@ attachments_draw :: proc(
     parents:^core.Table(core.Parent,.Read),worlds:^core.Table(core.World_Transform,.Read),
     draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
+    chosen:core.Ref(erender.View_Camera)={},
 ) {
     rig:=modifier_rig(modifiers,pose.entity)
     if !pose.pose_ready || rig.row==nil || len(rig.attachments)==0 {return}
@@ -92,7 +94,7 @@ attachments_draw :: proc(
     bones:=draw_bones_room(&poses.draw_bones,pose.pose_count)
     if bones==nil {memory_problem(problems,pose.entity,"the draw pose of its attachments");return}
     anchor,basis:=erender.mesh_draw_transform(world,frame,offsets,parents,worlds,transforms,
-        cameras,pose.entity,core.ref(draws))
+        cameras,pose.entity,core.ref(draws),chosen)
     if !rig_draw_bones(pose,basis,rig_draw_alpha(pose,tick,frame.alpha),bones) {return}
     previous:[]mm.Transform
     alpha:=mm.saturate(frame.alpha)
@@ -108,7 +110,7 @@ attachments_draw :: proc(
             start:=frame;start.alpha=0
             if previous==nil {memory_problem(problems,e,"the prior draw pose of its attachment");return}
             _,start_basis:=erender.mesh_draw_transform(world,start,offsets,parents,worlds,
-                transforms,cameras,pose.entity,core.ref(draws))
+                transforms,cameras,pose.entity,core.ref(draws),chosen)
             if !rig_draw_bones(pose,start_basis,rig_draw_alpha(pose,tick,0),previous) {return}
         }
         transform:=attachment_draw_transform(before,now,bones,previous,alpha)
@@ -229,7 +231,7 @@ animation_viewmodel_eyes :: proc(
     transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),
     cameras:^core.Table(erender.Camera,.Read),offsets:^core.Table(erender.Draw_Offset,.Read),
-    draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,
+    draws:^erender.Draw_Transforms,frame:core.Frame_Time,problems:^core.Problems,chosen:core.Ref(erender.View_Camera),
 ) {
     if poses==nil || draws==nil {return}
     if poses.allocator.procedure!=nil {context.allocator=poses.allocator}
@@ -240,9 +242,9 @@ animation_viewmodel_eyes :: proc(
         pose:=constraint_playing(playback,eye.rig)
         if pose==nil || !pose.pose_ready || pose.shared_topology==nil {continue}
         anchor,shown,ok:=erender.camera_carried(frame,offsets,parents,worlds,transforms,
-            cameras,root,core.ref(draws))
+            cameras,root,core.ref(draws),chosen)
         origin,basis,carried:=erender.camera_carried(frame,offsets,parents,worlds,transforms,
-            cameras,eye.rig,core.ref(draws))
+            cameras,eye.rig,core.ref(draws),chosen)
         if !ok || !carried {
             core.report(problems,root,"animation.viewmodel_camera",
                 "place the Viewmodel_Eye root and rig under a Camera without a Draw_Offset")

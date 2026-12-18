@@ -40,6 +40,7 @@ Camera_View :: struct {
     pose:render.View_Pose, // what it is drawn from
     blending:bool,
     cut:bool,              // it jumped this frame
+    live:bool,             // true when Camera_Follow already interpolated its World_Transform in late
     fade:f32,              // how much of the body its camera follows it leaves out, the camera being near it: 1 all of it
 }
 
@@ -91,7 +92,7 @@ camera_blend :: proc(
         if slot<len(bodies.bodies) && bodies.bodies[slot]!=body {bodies.bodies[slot]=body}
     }
     focus:=&views.slots[focus_slot]
-    chosen.entity,chosen.posed,chosen.cut=focus.camera,focus.blending,focus.cut
+    chosen.entity,chosen.posed,chosen.cut,chosen.live=focus.camera,focus.blending,focus.cut,focus.live
     chosen.own=u8(focus_slot+1)
     chosen.fade,chosen.focus=focus.fade,focus.pose.focus
     if focus.blending {chosen.pose=focus.pose}
@@ -128,8 +129,9 @@ view_update :: proc(
         return
     }
     v.cut=false
-    live:=render.camera_pose(c,render.drawn_entity(world,frame,parents,worlds,camera,draws,locals,live=true))
     follow,follows_it:=core.get(follows,camera)
+    v.live=follows_it
+    live:=render.camera_pose(c,render.drawn_entity(world,frame,parents,worlds,camera,draws,locals,live=follows_it))
     state:=&Camera_Follow_State{}
     if row:=core.row_of(states,camera);row>=0 {state=&states.values[row]}
     // An orbit looks at its pivot: the view focuses at its depth.
@@ -293,7 +295,7 @@ camera_local_views :: proc(
         rects[slot]=host.app_player_rect(app,slot,n)
         seen:=&slots.slots[slot]
         view:=&views.items[slot]
-        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,{f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,seen.cut,parents,draws,frame,locals)
+        render.view_of_camera(view,cameras,exposures,worlds,seen.camera,{f32(rects[slot].z),f32(rects[slot].w)},seen.blending?&seen.pose:nil,seen.cut,parents,draws,frame,locals,seen.live)
         look:=render.view_volume_at(view_volumes,{volumes,worlds,parents,sections,splines},view.position)
         if !view.exposure.own {view.exposure=render.view_exposure_of(look)}
         render.view_postprocess_sync(app.assets,app.renderer,slot+1,look.layers,&views.effects[slot],view_volumes,problems)
