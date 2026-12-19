@@ -73,6 +73,12 @@ TEXTURE_FEEDBACK_FIRST :: 1
 TEXTURE_FEEDBACK_LOW   :: -32
 TEXTURE_FEEDBACK_STEPS :: 16
 TEXTURE_FEEDBACK_CODES :: 64 * TEXTURE_FEEDBACK_STEPS
+// On the turn of a program in a frame that does not wait for its textures, its resolve records
+// one tile of TEXTURE_FEEDBACK_TILE pixels square of each group of TEXTURE_FEEDBACK_TILES (2x2),
+// whole waves at once; the next turn the next one (render.textures_feedback_tile).
+TEXTURE_FEEDBACK_TILE  :: 8
+TEXTURE_FEEDBACK_TILES :: 4
+#assert(TEXTURE_FEEDBACK_TILES == 4, "the groups of tiles are 2x2 (vis_resolve.frag)")
 // Of the material sampler: the samples anisotropic filtering spreads along the longer axis of a footprint.
 MATERIAL_ANISOTROPY    :: 8
 

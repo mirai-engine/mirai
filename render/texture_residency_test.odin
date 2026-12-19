@@ -251,6 +251,52 @@ ui_frames_over_a_still_scene_keep_its_textures_and_promote_what_the_ui_shows :: 
 	}
 }
 
+// The resolve of a program records one tile of each group on its turn, the
+// next one each turn: every window of frames records every pixel of every
+// program, and the frames a change of view waits for record them all. A
+// frame that waits for its textures records every pixel.
+@(test)
+every_window_records_every_tile_of_every_program :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	res := &r.textures.residency
+	res.recording = true
+	PROGRAMS :: 3 * TEXTURE_FEEDBACK_TURNS
+	Tiles :: bit_set[0 ..= TEXTURE_FEEDBACK_TILES]
+	ALL :: Tiles{1, 2, 3, 4}
+	#assert(TEXTURE_FEEDBACK_TILES == 4)
+	tiles: [TEXTURE_FEEDBACK_FRAMES][PROGRAMS]u32
+	for frame in 0 ..< 3 * TEXTURE_FEEDBACK_FRAMES {
+		textures_feedback_frame(res, {})
+		for program in 0 ..< u32(PROGRAMS) {
+			tile := textures_feedback_tile(r, program) if textures_feedback_turn(r, program) else 0
+			testing.expect(t, tile <= TEXTURE_FEEDBACK_TILES)
+			tiles[frame % TEXTURE_FEEDBACK_FRAMES][program] = tile
+		}
+		if frame + 1 < TEXTURE_FEEDBACK_FRAMES {continue}
+		for program in 0 ..< PROGRAMS {
+			seen: Tiles
+			for window in tiles {seen += {int(window[program])}}
+			if !testing.expectf(t, seen >= ALL, "the window to frame %d records the tiles %v of program %d", frame, seen, program) {return}
+		}
+	}
+	// A new view waits for every tile of every program, no more.
+	res.views = 1
+	textures_feedback_frame(res, {})
+	waited := int(res.changed - res.turn) + 1
+	testing.expect_value(t, waited, TEXTURE_FEEDBACK_TURNS * TEXTURE_FEEDBACK_TILES)
+	seen: [PROGRAMS]Tiles
+	for frame in 0 ..< waited {
+		if frame > 0 {textures_feedback_frame(res, {})}
+		for program in 0 ..< u32(PROGRAMS) {
+			if textures_feedback_turn(r, program) {seen[program] += {int(textures_feedback_tile(r, program))}}
+		}
+	}
+	for tiles, program in seen {testing.expectf(t, tiles == ALL, "program %d recorded the tiles %v of a new view", program, tiles)}
+	textures_feedback_frame(res, {offscreen = true})
+	for program in 0 ..< u32(PROGRAMS) {testing.expect(t, textures_feedback_turn(r, program) && textures_feedback_tile(r, program) == 0, "a capture records every pixel of every program")}
+}
+
 // Only textures that need more levels are read, the farthest from their
 // target first, none while the textures take more than the pool; those being
 // read are left out. One that needs fewer gives them up alone.

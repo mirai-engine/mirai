@@ -133,8 +133,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 `host/assets_streaming.odin`); runtime/shared/extension textures keep uploaded levels.
 
 - **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** G-buffer resolve (rotating every
-  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns), extension `Gbuffer`, glass layers, probes,
-  and material points write wave-atomic min mip (raster derivatives + bias, ray cones).
+  `TEXTURE_FEEDBACK_TURNS` frames, quiet on off turns; on a turn one 8x8 tile of each 2x2 group
+  records, the next tile each turn, every pixel in captures), extension `Gbuffer`, glass layers,
+  probes, and material points write wave-atomic min mip (raster derivatives + bias, ray cones).
   `mirai_sample_texture_level`/`mirai_texture_size` pin all mips; `mirai_load_texture` skips
   feedback. UI images report the half-size gradients of their four taps once per pixel.
   Particles, sky, and UI material previews skip feedback.

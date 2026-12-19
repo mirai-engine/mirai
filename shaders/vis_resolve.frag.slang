@@ -52,6 +52,12 @@
 RWTexture2D<uint4> resolve_layers : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 #endif
 
+// feedback_tile: which pixels record what they sample on the feedback turn
+// of the program (render.textures_feedback_tile): 0 all; else 1 + the tile
+// of each 2x2 group of tiles of TEXTURE_FEEDBACK_TILE pixels that records.
+struct Params_Block { uint feedback_tile; uint pad0; uint pad1; uint pad2; };
+[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
+
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<uint> visibility : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
@@ -197,6 +203,14 @@ void resolve_count(bool helper, uint2 odd, bool again) {
     }
 }
 
+// Whether what a pixel samples is recorded (Params_Block.feedback_tile): a
+// tile is whole waves, which then skip the recording together.
+bool resolve_records(uint2 pixel) {
+    if (params.feedback_tile == 0u) return true;
+    uint2 group = (pixel / TEXTURE_FEEDBACK_TILE) & 1u;
+    return group.x + group.y * 2u + 1u == params.feedback_tile;
+}
+
 // The first nonzero value of the four pixels of a quad, the same in all four.
 uint quad_first(uint value) {
     uint l0 = QuadReadLaneAt(value, 0u), l1 = QuadReadLaneAt(value, 1u), l2 = QuadReadLaneAt(value, 2u), l3 = QuadReadLaneAt(value, 3u);
@@ -284,13 +298,14 @@ Stage_Output main(float4 pixel : SV_Position) {
     // each pixel keeping the round of its own: the material is inlined once.
     Stage_Output output = (Stage_Output)0;
     uint pending = own, built = id;
-    texture_feedback_quiet = helper;
+    bool silent = helper || !resolve_records(uint2(pixel.xy));
+    texture_feedback_quiet = silent;
     for (uint round = 0u; round < 4u; round++) {
         uint leader = id;
         if (again) {
             leader = quad_first(pending);
             if (leader == 0u) break;
-            texture_feedback_quiet = pending != leader;
+            texture_feedback_quiet = silent || pending != leader;
             // A triangle already built is not built again.
             if (leader != built) {
                 s = resolve_point(leader, pixel.xy, inst, m);

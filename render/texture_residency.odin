@@ -37,7 +37,9 @@ TEXTURE_KEEP_LEVELS :: f32(0.32192809)
 TEXTURE_FEEDBACK_FRAMES :: 60
 // Frames of which the resolve of each Surface program records what it samples one (textures_feedback_turn).
 TEXTURE_FEEDBACK_TURNS :: 8
-#assert(TEXTURE_FEEDBACK_FRAMES >= TEXTURE_FEEDBACK_TURNS, "a window holds a turn of every program")
+// Turns of a program whose resolve records every pixel once (textures_feedback_tile).
+TEXTURE_FEEDBACK_TILES :: abi.TEXTURE_FEEDBACK_TILES
+#assert(TEXTURE_FEEDBACK_FRAMES >= TEXTURE_FEEDBACK_TURNS * TEXTURE_FEEDBACK_TILES, "a window holds every tile of every program")
 TEXTURE_FEEDBACK_FIRST :: abi.TEXTURE_FEEDBACK_FIRST
 TEXTURE_FEEDBACK_SLOT :: abi.TEXTURE_FEEDBACK_SLOT
 TEXTURE_FEEDBACK_LOW :: f32(abi.TEXTURE_FEEDBACK_LOW)
@@ -194,7 +196,7 @@ textures_feedback_frame :: proc(t: ^Texture_Residency, frame: Frame_Desc, covere
 	}
 	views := feedback_views(frame)
 	if views != t.views || t.added {
-		wait := t.turn + (0 if t.whole else TEXTURE_FEEDBACK_TURNS - 1)
+		wait := t.turn + (0 if t.whole else TEXTURE_FEEDBACK_TURNS * TEXTURE_FEEDBACK_TILES - 1)
 		t.changed = max(t.changed, wait) if covered else wait
 	}
 	// A capture samples every program, even midway through a window's rotation.
@@ -245,6 +247,17 @@ textures_feedback_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 textures_feedback_turn :: proc(r: ^Renderer, program: u32) -> bool {
 	t := &r.textures.residency
 	return t.recording && (t.whole || (t.scenes + u64(program)) % TEXTURE_FEEDBACK_TURNS == 0)
+}
+
+// Which pixels the resolve of a program records on its turn: 0, every pixel,
+// in a frame that waits for its textures; else 1 + the tile of each group of
+// TEXTURE_FEEDBACK_TILES (abi.TEXTURE_FEEDBACK_TILE) that records, the next
+// one each turn of the program: every pixel within TEXTURE_FEEDBACK_TILES turns.
+@(private)
+textures_feedback_tile :: proc "contextless" (r: ^Renderer, program: u32) -> u32 {
+	t := &r.textures.residency
+	if t.whole {return 0}
+	return 1 + u32((t.scenes + u64(program)) / TEXTURE_FEEDBACK_TURNS % TEXTURE_FEEDBACK_TILES)
 }
 
 // Takes what the frame that used slot last sampled of each texture.
