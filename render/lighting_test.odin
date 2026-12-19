@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:slice"
 import "core:testing"
+import "mirai:render/abi"
 import "mirai:rhi"
 
 // The two filters use the same tile dispatch and specialization mask. The
@@ -30,4 +31,19 @@ lighting_filters_share_dispatch_but_only_shade_reads_contact :: proc(t: ^testing
 			testing.expect(t, SLOT_DIRECT_BLOCKERS not_in reads && SLOT_GLASS_DEPTH not_in reads)
 		}
 	}
+}
+
+// Each contact.comp thread holds 4 of the CONTACT_POINTS x CONTACT_POINTS
+// points of its group. The tile searched once per point adds a 3-point border and stays
+// within the 32 KB a Metal group may share.
+@(test)
+contact_group_holds_four_points_per_thread :: proc(t: ^testing.T) {
+	half := u32(abi.CONTACT_POINTS / 2)
+	for id in ([2]Shader_Id{.Contact_Comp, .Contact_Hw_Comp}) {
+		testing.expect_value(t, SHADERS[id].threadgroup, [3]u32{half, half, 1})
+	}
+	tile := abi.CONTACT_POINTS + 3
+	shared := tile * tile * (size_of([4]f32) + 2 * size_of(u32))
+	testing.expectf(t, shared <= 32 * 1024, "contact groupshared %d B", shared)
+	testing.expect(t, f32(tile * tile) / f32(abi.CONTACT_POINTS * abi.CONTACT_POINTS) < 1.25)
 }

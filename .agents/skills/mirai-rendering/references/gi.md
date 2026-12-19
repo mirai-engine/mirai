@@ -37,8 +37,10 @@ kernel with the probe light of each point of the direct light.
 
 - **Screen horizon (every level):** Per 2x2 or 1x1 point, `contact_horizon` searches linear depth
   along 2 lines rotated by 4x4 pattern (12 taps within 0.6 m near / 6% view height), seeing what
-  casts no rays (e.g., non-traced grass). Each 16x16 group also searches its 3-point border into
-  groupshared and takes the bilateral mean of the 4x4 points around each, which hold every turn.
+  casts no rays (e.g., non-traced grass). Each group of 16x16 threads covers 32x32 points
+  (`abi.CONTACT_POINTS`, 4 per thread); its threads search the tile and its 3-point border once
+  into groupshared (29 KB), then take the bilateral mean of the 4x4 points around each point,
+  which hold every turn.
 - **Rays (`Settings.detail_rays`, Ultra light probes):** Adds short hemisphere rays (skipping thin
   transmissive surfaces via `trace_past_thin`, full-range sky rays beyond volume) and takes darker
   of rays and horizon.

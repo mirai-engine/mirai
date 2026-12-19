@@ -325,6 +325,8 @@ PROBE_CHANGE_SHADOW  :: 2 // one of what casts shadows, and a light that reaches
 PROBE_CHANGE_LIGHT   :: 3 // a sphere in which a light changed what it gives
 PROBE_CHANGE_MEDIUM  :: 4 // only the transmission towards a light changed
 CONTACT_RAYS  :: 2
+// Points across a group of contact.comp, 4 for each of its threads.
+CONTACT_POINTS :: 32
 
 // The tables of the lobe and of the air, and the display.
 DFG_SIZE               :: 64
