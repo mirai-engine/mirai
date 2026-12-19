@@ -191,12 +191,17 @@ Material_Layers gbuffer_layers(int2 p, uint bits) {
 #ifdef MIRAI_GBUFFER_NO_LAYERS
     if (MIRAI_GBUFFER_NO_LAYERS) return l;
 #endif
+    // The layers of glass (MIRAI_GBUFFER_LAYERS_HELD) hold every layer in their target, and
+    // no thin transmission in place of the reflectance: they bind no surface target.
+#ifndef MIRAI_GBUFFER_LAYERS_HELD
     if ((bits & GBUFFER_TRANSMISSION_THIN) != 0u) {
         float4 thin = surface_specular.Load(int3(p, 0));
         l.bits |= MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
         l.diffuse_transmission = thin.a;
         l.diffuse_transmission_color = thin.rgb;
-    } else if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
+    } else
+#endif
+    if ((bits & MATERIAL_LAYERS_HELD) != 0u) {
         l = gbuffer_layers_unpack(gbuffer_layers_target.Load(int3(p, 0)), bits);
     }
     return l;

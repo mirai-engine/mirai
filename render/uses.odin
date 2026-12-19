@@ -120,6 +120,7 @@ view_bindings :: proc(r: ^Renderer, view: ^View_State, t: ^Targets, current: int
 		for texture in ([]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.surface, layer.layers}) {check(&c, texture, .Glass)}
 	}
 	check(&c, t.glass_zbuffer, .Glass)
+	check(&c, t.glass_probes, .Glass)
 	check(&c, t.direct_tiles, .Light_Points)
 	if view != nil {
 		check(&c, view.glass_dispatch, .Glass_Dispatch)

@@ -84,28 +84,41 @@ Glass fragment_glass(Fragment f, float3 position) {
 }
 #endif
 
-// The parts of the light of a surface glass_light gives: the sun, the
-// emission and the probe volume (GLASS_LIGHT_PIXEL), and the local lights and
-// those of extensions (GLASS_LIGHT_POINT).
-#define GLASS_LIGHT_PIXEL 1u
+// The parts of the light of a surface glass_light gives: the sun and the
+// emission (GLASS_LIGHT_SUN), the local lights and those of extensions
+// (GLASS_LIGHT_POINT), and the probe volume (GLASS_LIGHT_PROBES).
+#define GLASS_LIGHT_SUN 1u
 #define GLASS_LIGHT_POINT 2u
-#define GLASS_LIGHT_ALL 3u
+#define GLASS_LIGHT_PROBES 4u
+#define GLASS_LIGHT_ALL 7u
+
+// The light of the probe volume the surface `s` sends to the viewer where it
+// covers, before its cover. A surface that shows less than `faint` of what is
+// around does not read the probes for its specular lobes; their share comes
+// in between that and twice as much, so no edge shows where the reflectance
+// of a pane crosses it.
+float3 glass_indirect(Glass g, Shading s, float faint, float covered, bool exterior) {
+    float3 specular = specular_albedo(s) * covered;
+    float shown = faint > 0.0 ? smoothstep(faint, 2.0 * faint, max(specular.r, max(specular.g, specular.b))) : 1.0;
+    bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
+    uint wants = (diffuse ? INDIRECT_DIFFUSE : 0u) | (shown > 0.0 ? INDIRECT_SPECULAR : 0u) | (s.coat > 0.0 && shown > 0.0 ? INDIRECT_COAT : 0u);
+    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion, exterior);
+    light.radiance *= shown;
+    light.coat_radiance *= shown;
+    return indirect_compose(s, light);
+}
 
 // Light the surface `s` (glass_shading) sends to the viewer by itself, where
-// it covers: direct light, the probe volume for the indirect part, and its
-// emission, those of `parts`. A surface that shows less than `faint` of what
-// is around does not read the probes for its specular lobes; their share
-// comes in between that and twice as much, so no edge shows where the
-// reflectance of a pane crosses it.
+// it covers: those of `parts` of its direct light, the probe volume for the
+// indirect part (glass_indirect, with `faint`) and its emission.
 // front: a surface is lit on its front alone, as one that does not transmit is. A pass that knows no surface
 // of its glass transmits (glass_light.comp, MIRAI_GLASS_LIGHT_FRONT) compiles without the back: the same light,
 // in fewer registers.
 float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool front = false, bool exterior = false, uint parts = GLASS_LIGHT_ALL) {
     float covered = saturate(g.alpha);
     if (!(covered > 0.0)) return float3(0.0);
-    bool pixel = (parts & GLASS_LIGHT_PIXEL) != 0u;
-    uint which = (pixel ? LIGHTS_SUN : 0u) | ((parts & GLASS_LIGHT_POINT) != 0u ? LIGHTS_LOCAL | LIGHTS_EXTENSION : 0u);
-    float3 emission = pixel ? g.emission : float3(0.0);
+    uint which = ((parts & GLASS_LIGHT_SUN) != 0u ? LIGHTS_SUN : 0u) | ((parts & GLASS_LIGHT_POINT) != 0u ? LIGHTS_LOCAL | LIGHTS_EXTENSION : 0u);
+    float3 emission = (parts & GLASS_LIGHT_SUN) != 0u ? g.emission : float3(0.0);
     if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return emission * covered;
     float bias = view_bias(eye_distance(g.position));
     float3 color = float3(0.0);
@@ -115,15 +128,7 @@ float3 glass_light(Glass g, Shading s, float faint, uint light_budget, bool fron
     for (uint side = 0u; side < sides; side++) {
         color += direct_lighting(side == 0u ? s : shading_back(s), bias, light_budget, side == 0u ? which : (which | LIGHTS_THROUGH));
     }
-    if (!pixel) return color * covered;
-    float3 specular = specular_albedo(s) * covered;
-    float shown = faint > 0.0 ? smoothstep(faint, 2.0 * faint, max(specular.r, max(specular.g, specular.b))) : 1.0;
-    bool diffuse = max(s.diffuse.r, max(s.diffuse.g, s.diffuse.b)) > 0.0 || s.fuzz > 0.0;
-    uint wants = (diffuse ? INDIRECT_DIFFUSE : 0u) | (shown > 0.0 ? INDIRECT_SPECULAR : 0u) | (s.coat > 0.0 && shown > 0.0 ? INDIRECT_COAT : 0u);
-    Indirect light = indirect_lobes(g.position, g.normal, g.view, s, wants, g.occlusion, exterior);
-    light.radiance *= shown;
-    light.coat_radiance *= shown;
-    color += indirect_compose(s, light);
+    if ((parts & GLASS_LIGHT_PROBES) != 0u) color += glass_indirect(g, s, faint, covered, exterior);
     return (color + emission) * covered;
 }
 

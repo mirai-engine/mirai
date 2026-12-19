@@ -5,7 +5,9 @@
 // The light of the local lights and those of extensions on a layer of glass
 // at one point of each 2x2 pixels, over the reflectance of the point
 // (glass_point_reflectance), which glass_light.comp takes to each pixel by
-// its own. The point is the first pixel of its 2x2 that the layer lights,
+// its own; and the light of the probe volume that arrives there
+// (glass_probes_read), which each pixel reflects by its own lobes. The
+// point is the first pixel of its 2x2 that the layer lights,
 // in the order of glass_point_pixel. Its lobes widen by the spread of the
 // normal over the pixels it stands for, as those of the points of the direct
 // light of the opaque scene do (direct_point_gbuffer), or a highlight
@@ -18,6 +20,7 @@
 // words for each layer: a point on glass that refracts turns on the copy of
 // the scene and the way through of its layer (glass_shade).
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> layer_through : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+[[vk::binding(SLOT_PASS8, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_probes : register(MIRAI_REGISTER(u, SLOT_PASS8), space0); // glass_probes_texel
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -61,6 +64,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     // What it sends where it covers: each pixel weighs it by its own cover.
     g.alpha = 1.0;
+    float roughness = g.roughness;
     float variance = 0.75 * (normal_step(g.normal, p + int2(1, 0)) + normal_step(g.normal, p + int2(0, 1)));
     g.roughness = roughness_widened(g.roughness, variance);
     if (g.layers.coat > 0.0) g.layers.coat_roughness = roughness_widened(g.layers.coat_roughness, variance);
@@ -68,4 +72,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool exterior = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_SHEET) != 0u;
     float3 light = glass_light(g, s, 0.0, params.light_budget, MIRAI_GLASS_LIGHT_FRONT, exterior, GLASS_LIGHT_POINT);
     out_color[q] = float4(finite_or_zero(light / glass_point_reflectance(s)), float(place));
+    // A share of the sky below 0: the point read nothing, and its pixels read the volume themselves.
+    float3 diffuse = float3(0.0);
+    float4 specular = float4(0.0, 0.0, 0.0, -1.0);
+    if (indirect_cached() && (s.layers & MATERIAL_LAYER_UNLIT) == 0u) {
+        glass_probes_read(g, s, roughness, diffuse, specular);
+        specular.a = isnan(specular.a) ? 0.0 : saturate(specular.a);
+    }
+    out_probes[glass_probes_texel(q, 0u)] = float4(min(finite_or_zero(diffuse), 65000.0), specular.a);
+    out_probes[glass_probes_texel(q, 1u)] = float4(min(finite_or_zero(specular.rgb), 65000.0), 0.0);
 }

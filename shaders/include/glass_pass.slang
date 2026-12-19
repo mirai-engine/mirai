@@ -4,6 +4,7 @@
 // meets it on screen.
 #ifndef MIRAI_GLASS_PASS_SLANG
 #define MIRAI_GLASS_PASS_SLANG
+#define MIRAI_GBUFFER_LAYERS_HELD
 #include "glass.slang"
 #include "gbuffer.slang"
 #include <extension_hooks.slang>
@@ -79,6 +80,39 @@ bool glass_lit_at(int2 p) {
 // What a point holds its light over, as the opaque points do theirs
 // (filter_light of direct_filter.comp), and what it lets through diffusely.
 float3 glass_point_reflectance(Shading s) { return max(s.diffuse + specular_albedo(s) + s.transmit, float3(0.02)); }
+
+// The light of the probe volume at a point (glass_points.comp) for the pixels
+// around it (glass_light.comp), as it arrives: the irradiance around its
+// normal whatever the point diffuses, so foam beside a point without any
+// still takes it; and the light around the dominant direction of its
+// specular lobe of `roughness`, not widened, with w the share of it from the
+// sky, which each pixel takes along its own direction (probe_specular), so
+// the glints of the sky follow the normal of each pixel.
+void glass_probes_read(Glass g, Shading s, float roughness, out float3 diffuse, out float4 specular) {
+    Probe_Directions directions = probe_directions(g.normal);
+    directions.at[PROBE_SPECULAR] = normalize(lerp(float3(s.mirror), float3(s.normal), roughness * roughness));
+    directions.rough[PROBE_SPECULAR] = roughness;
+    directions.wants = INDIRECT_DIFFUSE | INDIRECT_SPECULAR;
+    float4 around[PROBE_READS];
+    sample_probes_around(g.position, g.normal, g.view, directions, around);
+    diffuse = around[PROBE_DIFFUSE].rgb;
+    specular = around[PROBE_SPECULAR];
+}
+// Where glass_probes_read keeps it for point q, side by side: the diffuse
+// light with the share of the sky in w, then the specular light.
+int2 glass_probes_texel(int2 q, uint which) { return int2(2 * q.x + int(which), q.y); }
+// Whether a pixel takes the light of the probe volume from the points around
+// it: where the volume holds it (the sky alone costs little at each pixel),
+// but on a coat or a back that lets light through diffusely, lobes the points
+// do not read.
+bool glass_probes_shared(Shading s) { return indirect_cached() && !(s.coat > 0.0) && !shading_transmits(s); }
+// What glass_indirect gives a pixel from the light of the probes of points
+// around it (glass_probes_read).
+float3 glass_indirect_given(Glass g, Shading s, float3 diffuse, float4 specular, bool exterior) {
+    Indirect light = indirect_make(diffuse * frame.indirect, probe_specular(specular, dominant_direction(s), s.roughness, exterior) * frame.indirect, g.occlusion);
+    light.coat_radiance = float3(0.0);
+    return indirect_compose(s, light);
+}
 #else
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> scene : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);          // everything behind the layer, lit
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);        // the opaque scene

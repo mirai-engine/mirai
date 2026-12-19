@@ -84,24 +84,26 @@ ensure_glass_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	}
 	// Only what refracts reads the scene from a copy (glass_shade).
 	if refracts && !scene_copy_target(r, t) {return false}
+	// Two texels side by side for each point of glass_points.comp (glass_points_size, glass_probes_texel).
+	if !target(r, nil, &t.glass_probes, 2 * ((t.full_width + 1) / 2), (t.full_height + 1) / 2, .RGBA16_Float, {.Storage, .Sampled}, "glass probes") {return false}
 	return target(r, nil, &t.glass_zbuffer, t.full_width, t.full_height, .D32_Float, {.Depth_Target}, "glass z")
 }
 
 // Every texture of the glass of a view, made or not, but scene_copy, which is of its frame.
 @(private)
-glass_textures :: proc(t: ^Targets) -> (all: [GLASS_LAYERS_MAX * 7 + 1]rhi.Texture) {
+glass_textures :: proc(t: ^Targets) -> (all: [GLASS_LAYERS_MAX * 7 + 2]rhi.Texture) {
 	for layer, i in t.glass {
 		each := [7]rhi.Texture{layer.albedo, layer.normal, layer.emission, layer.ids, layer.depth, layer.surface, layer.layers}
 		copy(all[i * 7:], each[:])
 	}
-	all[GLASS_LAYERS_MAX * 7] = t.glass_zbuffer
+	all[GLASS_LAYERS_MAX * 7], all[GLASS_LAYERS_MAX * 7 + 1] = t.glass_zbuffer, t.glass_probes
 	return
 }
 
 @(private)
 destroy_glass_targets :: proc(r: ^Renderer, t: ^Targets) {
 	for tex in glass_textures(t) {if tex != 0 {rhi.texture_destroy(r.device, tex)}}
-	t.glass, t.glass_zbuffer = {}, 0
+	t.glass, t.glass_zbuffer, t.glass_probes = {}, 0, 0
 	t.glass_count = 0
 	// The view that distorts keeps it.
 	if t.scene_copy != 0 && t.distortion == 0 {
@@ -552,8 +554,8 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		if k < layers - 1 {translucent_forward(p, t.glass[k].depth, t.glass[k + 1].depth)}
 		params.deeper = u32(k + 1 < layers)
 		rhi.cmd_bind_texture(cmd, SLOT_GLASS_DEPTH, t.glass[k + 1].depth if k + 1 < layers else r.dummy_texture)
-		// The light of the local lights at one point of each 2x2 (glass_points.comp, which
-		// marks whether the layer refracts); then, where it does, the layer reads the scene
+		// The light of the local lights and of the probes at one point of each 2x2
+		// (glass_points.comp, which marks whether the layer refracts); then, where it does, the layer reads the scene
 		// from a copy and writes over its own pixels: its own light (glass_light.comp, with
 		// the maps of the view), then what it lets through.
 		glass_layer_bind(p, k)
@@ -565,7 +567,9 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, p.view.glass_dispatch, GLASS_DISPATCH_THROUGH, 16 * GLASS_LAYERS_MAX, atomic = true)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.glass_points)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, GLASS_DISPATCH_POINTS)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.linear_depth)
 		if through {
 			rhi.cmd_bind_pipeline(cmd, pipeline)
 			params.snapshot = 1
@@ -583,6 +587,7 @@ glass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.shadow_atlas.depth if maps else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.glass_points)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.display)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.glass_probes)
 		rhi.cmd_dispatch_indirect(cmd, p.view.glass_dispatch, 0)
 		if !through {continue}
 		rhi.cmd_timestamp(cmd, "glass through")

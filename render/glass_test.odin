@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:strings"
 import "core:testing"
@@ -861,6 +862,109 @@ glass_takes_its_local_light_from_points_on_its_surface :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expectf(t, edges >= 2 * (H - 16) - 4, "shift %d: the near pane has two edges in each row: %d", shift, edges)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The probe light of a layer comes to each pixel from the points around it,
+// by the lobes of the pixel: foam beside points that diffuse nothing still
+// takes the irradiance there, and the sky a sheet reflects follows the
+// normal of each pixel. The rows of a sheet seen at a slant alternate between
+// what the points stand on (even rows, which hold the first pixel of each
+// 2x2) and what the case checks (odd rows), each pixel of those as the same
+// pixel of a sheet all of what it shows. A sheet all of what the points stand
+// on shows how far apart the two are.
+@(test)
+glass_takes_the_light_of_the_probes_by_the_lobes_of_each_pixel :: proc(t: ^testing.T) {
+	W, H :: 64, 64
+	f: Fixture
+	settings := glass_settings()
+	settings.gi_enabled = true
+	if !fixture_init(t, &f, W, H, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	slant := f32(25) * math.PI / 180
+	camera := Camera{position = {0, 1, 0}, forward = {0, -math.sin(slant), -math.cos(slant)}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// Where the edges of the rows of pixels meet the plane y = 0, from the top.
+	view, proj, _ := camera_matrices(camera, f32(W) / f32(H))
+	from_clip := linalg.inverse(proj * view)
+	edges: [H + 1]f32
+	for &z, k in edges {
+		y := 1 - 2 * f32(k) / H
+		a, b := from_clip * Vec4{0, y, 0.3, 1}, from_clip * Vec4{0, y, 0.6, 1}
+		near, far := a.xyz / a.w, b.xyz / b.w
+		z = near.z + (far.z - near.z) * near.y / (near.y - far.y)
+	}
+	Kind :: enum {Foam, Glint}
+	// One sheet: each row of pixels as the points (`under`) or as the checked
+	// pixels (`over`) of a case of kind `kind`.
+	rows_sheet :: proc(r: ^Renderer, camera: Camera, edges: []f32, kind: Kind, under, over: bool) -> (Mesh_Handle, [64]bool) {
+		vertices := make([dynamic]Mesh_Vertex, context.temp_allocator)
+		indices := make([dynamic]u32, context.temp_allocator)
+		checked: [64]bool
+		tilt := f32(15) * math.PI / 180
+		for i in 0 ..< len(edges) - 1 {
+			far, near := edges[i], edges[i + 1]
+			row := glass_pixel(r, camera, {0, 0, 0.5 * (far + near)}).y
+			odd := row >= 0 && row < 64 && row % 2 == 1
+			if odd {checked[row] = true}
+			shown := over if odd else under
+			normal, color := Vec3{0, 1, 0}, Vec3{1, 1, 1}
+			if !shown {
+				if kind == .Foam {color = {}} else {normal = {0, math.cos(tilt), -math.sin(tilt)}}
+			}
+			base := u32(len(vertices))
+			for c in ([4]Vec3{{-4, 0, far}, {4, 0, far}, {4, 0, near}, {-4, 0, near}}) {
+				append(&vertices, Mesh_Vertex{position = c, normal = normal, tangent = {1, 0, 0, 1}, uv = {c.x, c.z}, color = color})
+			}
+			for q in ([6]u32{0, 2, 1, 0, 3, 2}) {append(&indices, base + q)}
+		}
+		mesh, _ := mesh_add(r, vertices[:], indices[:])
+		return mesh, checked
+	}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> []Vec3 {
+		r := f.renderer
+		for _ in 0 ..< 16 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
+		rhi.device_wait_idle(f.device)
+		count := int(r.targets.width * r.targets.height)
+		halves := make([]f16, count * 4, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, halves)), rhi.device_error(f.device))
+		pixels := make([]Vec3, count, context.temp_allocator)
+		for &c, i in pixels {c = {f32(halves[i * 4]), f32(halves[i * 4 + 1]), f32(halves[i * 4 + 2])}}
+		return pixels
+	}
+	// Foam: a lit blend that diffuses on the checked rows and not on the
+	// others. Glint: a smooth open sheet of water, which lets nothing it
+	// sees through come back, flat on the checked rows and turned 15 degrees
+	// away from the camera on the others.
+	foam := DEFAULT_MATERIAL
+	foam.alpha_mode, foam.opacity, foam.roughness = .Blend, 1, 0.5
+	water := glass_material({1, 1, 1}, 1, 0.05)
+	water.thickness, water.attenuation_color, water.attenuation_distance = 1, {0.01, 0.01, 0.01}, 0.05
+	materials_set(r, {foam, water})
+	for kind in Kind {
+		material := Material_Handle(1 if kind == .Foam else 2)
+		seen: [3][]Vec3
+		checked: [64]bool
+		for points, i in ([3][2]bool{{false, true}, {true, true}, {false, false}}) {
+			mesh: Mesh_Handle
+			mesh, checked = rows_sheet(r, camera, edges[:], kind, points[0], points[1])
+			sheet := Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1), material = material, tint = {1, 1, 1}}
+			testing.expect(t, scene_given(r, {sheet}, nil, {}, {sky = {1, 1, 1}}), r.error)
+			seen[i] = image(t, &f, camera)
+		}
+		rows := 0
+		for y in 4 ..< H - 4 {
+			if !checked[y] {continue}
+			rows += 1
+			for x in 8 ..< W - 8 {
+				i := y * W + x
+				mixed, whole, under := seen[0][i].y, seen[1][i].y, seen[2][i].y
+				testing.expectf(t, abs(under - whole) > 0.15 * whole, "%v row %d: the two rows differ too little to tell apart: %v, %v", kind, y, under, whole)
+				testing.expectf(t, abs(mixed - whole) <= 0.03 * whole + 1e-3, "%v pixel %v: %v between other points, %v among its own, %v all other", kind, [2]int{x, y}, mixed, whole, under)
+			}
+		}
+		testing.expectf(t, rows >= (H - 8) / 2 - 2, "%v: %d rows checked", kind, rows)
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

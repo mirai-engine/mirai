@@ -167,7 +167,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   slots.
 - **Blend (`blend`):** Drawn in the [glass](#glass) layers like glass without transmission
   (`translucent_in_layers`): the program evaluates the material into a layer and the shared
-  `glass_light.comp` lights it (sun and probes per pixel, local lights at one point of each 2x2)
+  `glass_light.comp` lights it (sun per pixel, local lights and probes at one point of each 2x2)
   and composites it in place over what is behind (no `scene_copy`, no `glass through`; inside a
   medium `glass.comp` composites it from the copy). The layers keep per-pixel order with the
   `Blend` stage (smoke behind a pane stays behind it). A view with lit blends and refracting glass
@@ -322,10 +322,15 @@ LODs arrive prebuilt from import
   The extension supplies oriented cuts around the eye. The farthest exit starts the wet path,
   even with the surface outside the frustum. When a pane lies on that path, `glass.comp`
   attenuates the background behind it and `glass_inside` handles the segment in front.
-- **Light of a layer:** `glass_light.comp` lights the sun, emission and probes per pixel;
+- **Light of a layer:** `glass_light.comp` lights the sun and emission per pixel;
   `glass_points.comp` lights the local and extension lights at one point of each 2x2 (its first
-  lit pixel, lobes widened by the normal spread), over its reflectance. Each pixel takes the
-  points of its instance on its surface (`direct_surface`), as the opaque direct points do.
+  lit pixel, lobes widened by the normal spread), over its reflectance, and reads the probes
+  there as incoming light (`glass_probes_read`: irradiance whatever the point diffuses, specular
+  along its unwidened lobe with its sky share). Each pixel takes the points of its instance on
+  its surface (`direct_surface`), as the opaque direct points do, and reflects their probe
+  light by its own lobes, with the sky share along its own direction (`probe_specular`), so foam
+  and crest glints stay per pixel. A coat, diffuse back transmission or no point on its surface
+  reads the volume at the pixel.
 - **Layers, air & fog:** Closest layers sample `scene_copy` (rough glass blurs; only views with
   refracting glass or a medium copy it); deeper surfaces filter forward. Culling the layers leaves
   the path through an enclosing medium active.
