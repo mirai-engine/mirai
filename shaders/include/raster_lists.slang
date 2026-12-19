@@ -62,7 +62,8 @@ uint raster_bits_before(uint word, uint index, uint at) {
 // pixels the draw may write, from the lower left corner of its target, the
 // first column and row, then one past the last. A triangle all past one side
 // of the target shows nothing. Of one all in front of the eye, neither does
-// one whose box holds no pixel center of the window, nor one seen from
+// one whose box holds no pixel center of the window, nor one under two pixels
+// across that stays clear of the only one its box holds, nor one seen from
 // behind where back faces are not drawn. margin: how far, in pixels, a
 // device may move a corner as it places it on its grid, and a little more
 // for the rounding of the positions here. small: one in front of the eye and
@@ -84,6 +85,18 @@ bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 
     if (any(abs(low) > 1e6) || any(abs(high) > 1e6)) return true;
     float2 first = ceil(max(low - margin, window.xy) - 0.5), last = floor(min(high + margin, window.zw) - 0.5);
     if (any(last < first)) return false;
+    // A corner moved by at most the margin moves every point of the triangle
+    // by at most as much, so one that may cover the only center its box holds
+    // meets the square of the margin around it. Two edges with values of
+    // opposite signs over all that square keep it out, in either winding. The
+    // bound on its span keeps the products of the edges, of clipped ones too,
+    // well within the slack.
+    if (all(first == last) && all(high - low < 2.0)) {
+        float3 dx = px - (first.x + 0.5), dy = py - (first.y + 0.5);
+        float3 edge = dx * dy.yzx - dy * dx.yzx;
+        float3 moved = margin * (abs(dx - dx.yzx) + abs(dy - dy.yzx)) + SLACK;
+        if (any(edge > moved) && any(edge < -moved)) return false;
+    }
     if (two_sided) return true;
     float2 size = high - low;
     float area = (px.y - px.x) * (py.z - py.x) - (py.y - py.x) * (px.z - px.x);

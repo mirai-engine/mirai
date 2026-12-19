@@ -141,6 +141,13 @@ The 67% M4 pilot spends 4.73 ms in grid work, 5.49 in shade, 4.23 in transparent
 - Keep compact mesh pages. Revisit disk savings against the original 20–35% ambition with error
   bounds for normals and tangents. Only test hierarchical culling when measured cluster counts
   justify traversal. Include animated bounds and whole-mesh exceptions in geometry accounting.
+- Candidate on trial (CPU and shader compile only): the raster lists drop a triangle under two
+  pixels across whose box holds one center it provably misses, in the view and the maps. It
+  changes no pixel. A/B shadow and view raster, listed triangles and parity at fixed quality.
+- Swaying entities have no cutoff field. Mesh_Renderer carries none and only Mesh_Instances
+  does. batch_min_pixels already drops sub-pixel instances. Prefer far forms with thresholds
+  derived from mesh error over a new authored field. Fading reach with the wind distance is
+  not yet conservative: trampling bends plants at any distance and stays in that reach.
 
 ### 5. Frame graph, temporal reconstruction and presentation
 
