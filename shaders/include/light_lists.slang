@@ -57,7 +57,7 @@ uint light_grid_word(uint at) { return light_lists.Load(int3(light_grid_texel(at
 uint grid_lights(float3 position, float4 origin, uint3 size) {
     if (any(size == 0u) || !(origin.w > 0.0)) return LIGHT_GRID_LIST_EMPTY;
     float3 at = floor((position - origin.xyz) / origin.w);
-    if (!all(at >= 0.0 && at < float3(size))) return LIGHT_GRID_LIST_EMPTY;
+    if (!all(at >= 0.0 && at < float3(size))) return LIGHT_GRID_LIST_WALK;
     uint3 c = uint3(at);
     return light_grid_word(LIGHT_GRID_LIST_HEADERS + c.x + size.x * (c.y + size.y * c.z));
 }

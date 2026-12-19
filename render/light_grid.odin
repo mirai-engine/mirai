@@ -36,6 +36,8 @@ Light_Grid :: struct {
 	rows:   int,    // cells, light records, allocation cursor and upper bound on entries
 	words:  int,    // of the lists of the lights without shadows: the first LIGHT_GRID_LIST_HEADERS, a word for each cell and room for the lists
 	shadowed: bool, // some light has entries: without, the samples of a point find none in its cell
+	local: bool,
+	anchor: Vec3,
 }
 
 // Metres a side of a cell, unless the lights reach farther than
@@ -80,7 +82,7 @@ light_grid_holds :: proc "contextless" (l: Gpu_Light, i: int, shadowless: []bool
 // whose samples trace rays, and those that cast no shadows, which take no
 // entries but the lists of the cells. The lights of shadowless that are true
 // cast none.
-light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true) -> (grid: Light_Grid) {
+light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows := true, eye: ^Vec3 = nil) -> (grid: Light_Grid) {
 	lo, hi := Vec3{max(f32), max(f32), max(f32)}, Vec3{-max(f32), -max(f32), -max(f32)}
 	any_listed := false
 	for l, i in lights {
@@ -99,6 +101,12 @@ light_grid_place :: proc(lights: []Gpu_Light, shadowless: []bool = nil, shadows 
 	span := hi - lo
 	volume := f64(max(span.x, 1)) * f64(max(span.y, 1)) * f64(max(span.z, 1))
 	grid.cell = max(LIGHT_GRID_CELL, f32(math.cbrt(volume / f64(cell_limit))))
+	if !grid.shadowed && eye != nil && grid.cell > LIGHT_GRID_CELL {
+		grid.anchor = linalg.floor(eye^ / 8) * 8 + 4
+		grid.local = true
+		lo, hi = grid.anchor - 20, grid.anchor + 20
+		grid.cell = LIGHT_GRID_CELL
+	}
 	for {
 		// On a lattice of the cell: a light that moves the bounds does not move the cells of the others.
 		grid.origin = linalg.floor(lo / grid.cell) * grid.cell
@@ -178,10 +186,11 @@ light_grid_stats_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 // Places the grid again when a light changed and makes its buffer; the frame
 // fills it (light_grid_record).
 @(private)
-light_grid_update :: proc(r: ^Renderer) -> bool {
+light_grid_update :: proc(r: ^Renderer, eye: Vec3) -> bool {
 	s := &r.scene
-	if s.light_grid_stale {
-		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows)
+	if s.light_grid_stale || s.light_grid.local && linalg.floor(eye / 8) * 8 + 4 != s.light_grid.anchor {
+		center := eye
+		s.light_grid = light_grid_place(s.lights[:], s.light_shadowless[:], r.settings.local_shadows, &center)
 		s.light_grid_stale = false
 		s.light_grid_dirty = true
 		s.light_grid_placed += 1

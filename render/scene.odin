@@ -3496,7 +3496,7 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 	}
 	dynamic_lights_settle(r, cmd)
 	zone = render_zone_begin(r, "light grid")
-	ok &&= light_grid_update(r)
+	ok &&= light_grid_update(r, frame.camera.position)
 	base.profile_end(zone)
 	return ok
 }
