@@ -485,6 +485,11 @@ Instance scene_instance(uint index) {
     return inst;
 }
 
+// Instance.material_values of an instance, without placing the rest of it.
+uint instance_material_values(uint index) {
+    return instance_batched(index) ? batch_row(batch_of(index)).material_values : instances[index].material_values;
+}
+
 // How much of what has that box fades out between `fade` and `cull` metres
 // from the eye (cull 0: never): 1 where it is gone.
 float box_faded(float3 low, float3 high, float fade, float cull) {
@@ -563,7 +568,7 @@ uint material_values_of(uint instance_index) {
 #ifdef MIRAI_NO_INSTANCES
     return 0u;
 #else
-    return instance_index == INVALID ? 0u : scene_instance(instance_index).material_values;
+    return instance_index == INVALID ? 0u : instance_material_values(instance_index);
 #endif
 }
 // Where the words of row `row` as an instance shows it start in the pool: 0

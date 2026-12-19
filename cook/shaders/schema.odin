@@ -341,6 +341,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     i(&b,"VOLUME_OUTLINE_POINTS",abi.VOLUME_OUTLINE_POINTS)
 
     u(&b,"POINTS_CAPACITY",abi.POINTS_CAPACITY)
+    u(&b,"PROGRAM_ROWS_LAYERED",abi.PROGRAM_ROWS_LAYERED)
     u(&b,"POINTS_PROGRAMS",abi.POINTS_PROGRAMS)
     u(&b,"POINTS_WANTED",abi.POINTS_WANTED)
     u(&b,"POINTS_COUNT",abi.POINTS_COUNT)

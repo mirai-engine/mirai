@@ -392,6 +392,9 @@ POINTS_HEAD_ARGS   :: 16 // three words: a thread per head of the round, in grou
 POINTS_ARGS_PREFIX :: 6  // three words in material points args: 1 group when window is non-empty, else 0
 POINTS_ARGS_BINS   :: 9  // three words per Surface program bin in material points args
 POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and draws of the resolve of programs; Surface and Sky programs have ids below it
+// The program depth of the rows without a program whose materials hold a layer but unlit
+// (vis_classify.frag lean): the other rows resolve without the code of the layers.
+PROGRAM_ROWS_LAYERED    :: POINTS_PROGRAM_CAPACITY
 POINTS_HEADER      :: 20
 POINT_WORDS        :: 9
 RECORD_WORDS       :: 18

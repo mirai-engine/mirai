@@ -25,20 +25,26 @@
 // program writes layers, through a storage image. nested: a nested view.
 // quiet: in a frame off the feedback turn of the program, nothing it samples
 // is recorded (textures_feedback_turn). decals: the view drew decals, which
-// change the surface before it is packed (decal_buffer.slang).
+// change the surface before it is packed (decal_buffer.slang). lean: of the
+// rows whose materials hold no layer but unlit (vis_classify.frag), which it
+// evaluates without the code of the others: the same values.
 //! variant plain MIRAI_GBUFFER_PLAIN=1
 //! variant layers MIRAI_GBUFFER_LAYERS=1
 //! variant sparse MIRAI_GBUFFER_LAYERS=1 MIRAI_SPARSE_LAYERS=1
 //! constant nested MIRAI_NESTED_PIXELS
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant decals MIRAI_DECALS
+//! constant lean MIRAI_RESOLVE_LEAN
 #if defined(MIRAI_GBUFFER_PLAIN)
 // Without the reflectance target no instance with layers is in sight.
 #define MIRAI_MATERIAL_NO_LAYERS true
-#elif !defined(MIRAI_GBUFFER_LAYERS)
+#else
+#define MIRAI_MATERIAL_NO_LAYERS MIRAI_RESOLVE_LEAN
+#if !defined(MIRAI_GBUFFER_LAYERS)
 // Without the layers target a thin diffuse transmission is the one layer in
 // sight, which the reflectance target holds (gbuffer_output.slang).
 #define MIRAI_MATERIAL_THIN_LAYERS
+#endif
 #endif
 #define MIRAI_TEXTURE_FEEDBACK
 #define MATERIAL_GRADIENTS

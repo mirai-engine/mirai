@@ -16,7 +16,9 @@ omit or interleave stages.
    `raster_programs.comp` + indirect `raster_vertices__<Program>.comp` for vertex programs) ->
    indexed indirect `visibility.slang` (tested uses fade + [mask map](materials.md#alpha), no
    programs) -> `vis_classify.frag` 16-bit program depth -> early-Z equal resolve once/pixel
-   (`gbuffer_build.slang`; read G-buffer strictly via `include/gbuffer.slang`). Reflectance/layers
+   (`gbuffer_build.slang`; read G-buffer strictly via `include/gbuffer.slang`). Outside plain
+   views, rows whose materials hold no layer but unlit resolve with the `lean` constant (no layer
+   code); the others draw at `PROGRAM_ROWS_LAYERED`, the only storage writer. Reflectance/layers
    targets are allocated on first use. With a single ordinary writer, layers use sparse RGBA32
    storage. With programmed layers, all draws use one attachment. Transmission, subsurface and
    stylized payloads fit R32 when no opaque row needs a coat, fuzz or anisotropy and no extension

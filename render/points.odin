@@ -17,6 +17,7 @@ import "mirai:render/abi"
 POINTS_START :: 1 << 16 // points the buffer holds at first; it grows to what a frame asked for
 POINTS_MAX :: 1 << 21 // the most points it holds: past them a pass does without the programs
 POINTS_PROGRAM_CAPACITY :: abi.POINTS_PROGRAM_CAPACITY
+PROGRAM_ROWS_LAYERED :: abi.PROGRAM_ROWS_LAYERED
 POINTS_PROGRAM_WORDS :: POINTS_PROGRAM_CAPACITY / 64
 @(private) POINTS_HEADER :: abi.POINTS_HEADER
 @(private) POINT_WORDS :: abi.POINT_WORDS

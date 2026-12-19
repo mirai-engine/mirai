@@ -286,7 +286,7 @@ visibility_pass :: proc(p: ^Pass, round: u32, ids, depth: rhi.Load_Op, depth_tar
 // Surface program of each pixel, then the resolve of each program the cull
 // saw a cluster of, which runs where that depth is its own. A nested view
 // resolves its own pixels over those of its view.
-#assert(POINTS_PROGRAM_CAPACITY < 65534, "the 16-bit program depth holds a step for each program and one for none")
+#assert(PROGRAM_ROWS_LAYERED < 65534, "the 16-bit program depth holds a step for each program, the layered rows and none")
 @(private)
 resolve_pass :: proc(p: ^Pass, nested: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -309,9 +309,12 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 			.Plain = .Program_Depth_Plain, .Reflectance = .Program_Depth,
 			.Layers = .Program_Depth_Layers, .Compact = .Program_Depth_Compact,
 		}
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[classify[gbuffer_layout(p, sparse)]])
-		Classify :: struct {detailed, pad0, pad1, pad2: u32}
-		params := Classify{detailed = 1 if detailed else 0}
+		layout := gbuffer_layout(p, sparse)
+		// Where every row resolves without layers anyway, the rows are one class.
+		lean := layout != .Plain
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[classify[layout]])
+		Classify :: struct {detailed, lean, pad1, pad2: u32}
+		params := Classify{detailed = 1 if detailed else 0, lean = 1 if lean else 0}
 		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
@@ -333,7 +336,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 		}
 		if sparse {rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.layers)}
 		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(r, cmd, id, decals, sparse)
+		resolve_programs_draw(r, cmd, id, decals, sparse, lean)
 	}
 	rhi.cmd_end_render_pass(cmd)
 }
@@ -391,27 +394,39 @@ resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipe
 // once it is made (textures_feedback_turn), and on its turn records the
 // pixels of its tile (textures_feedback_tile). decals: it applies what the
 // decals of the view left (decal_buffer.slang), once its pipelines are made.
+// lean: the rows whose materials hold no layer but unlit resolve with the
+// stage of the programs without the code of the layers, once it is made (it
+// writes no layers, so the storage image of sparse layers keeps one writer),
+// and those others cover the view at PROGRAM_ROWS_LAYERED (vis_classify.frag).
 @(private)
-resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, sparse: bool) {
+resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, sparse, lean: bool) {
 	s := &r.scene
 	Resolve :: struct {feedback_tile, pad0, pad1, pad2: u32}
-	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, pipeline: rhi.Pipeline, program: u32) {
+	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, pipeline: rhi.Pipeline, program: u32, layered := false) {
 		params := Resolve{feedback_tile = textures_feedback_tile(r, program)}
 		rhi.cmd_bind_pipeline(cmd, pipeline)
 		set_params(cmd, &params)
-		rhi.cmd_draw_indirect(cmd, r.scene.program_draws, u64(program) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))
+		if layered {rhi.cmd_draw(cmd, 3, first_instance = PROGRAM_ROWS_LAYERED)}
+		else {rhi.cmd_draw_indirect(cmd, r.scene.program_draws, u64(program) * size_of(Gpu_Program_Draw), 1, size_of(Gpu_Program_Draw))}
 	}
-	stages :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> (target, quiet: ^rhi.Pipeline) {
+	stages :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool, lean := false) -> (target, quiet: ^rhi.Pipeline) {
 		applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-		target = resolve_target(r, id, decals)
-		quiet = pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
+		spared := rhi.Shader_Constants{VIS_RESOLVE_FRAG_LEAN} if lean else {}
+		target = pipeline_of(r, id, applied + spared, optional = spared, lacking = applied) if lean else resolve_target(r, id, decals)
+		spared += {VIS_RESOLVE_FRAG_QUIET}
+		quiet = pipeline_of(r, id, applied + spared, optional = spared, lacking = applied)
 		return
 	}
 	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
 	}
-	target, quiet := stages(r, Pipeline_Id.Resolve_Sparse if sparse else id, decals)
+	rows := Pipeline_Id.Resolve_Sparse if sparse else id
+	target, quiet := stages(r, id if lean else rows, decals, lean)
 	draw(r, cmd, pipeline(r, target, quiet, 0), 0)
+	if lean {
+		target, quiet = stages(r, rows, decals)
+		draw(r, cmd, pipeline(r, target, quiet, 0), 0, layered = true)
+	}
 	if s.active_opaque_count == 0 {return}
 	if sparse {target, quiet = stages(r, id, decals)}
 	for program in renderer_programs(r) {
