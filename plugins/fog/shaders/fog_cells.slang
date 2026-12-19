@@ -29,30 +29,6 @@ static const float FOG_HISTORY_WEIGHT = 0.9;
 // The block of a cell, and how many blocks hold a number of cells.
 uint3 fog_block_of(uint3 id) { return id / FOG_BLOCK; }
 uint fog_blocks_along(uint cells) { return (cells + FOG_BLOCK - 1u) / FOG_BLOCK; }
-
-// The blocks fog_lit_cut and fog_lit light, listed by fog_blocks.comp in
-// the blocks texture past the words of the slices beyond the grid: list
-// FOG_LIST_LIT those the eye sees with a medium, FOG_LIST_CUT those of them
-// a light with shadows reaches. Each takes as many places as the grid has
-// blocks, the index of a block in each, FOG_LIST_NONE where fog_medium.comp
-// left none. Its groups go FOG_LIST_ROW to a row of the dispatch
-// (fog.fog_record), whose counts follow the lists in the dispatch buffer.
-#define FOG_LIST_LIT 0u
-#define FOG_LIST_CUT 1u
-#define FOG_LIST_NONE 0xFFFFFFFFu
-#define FOG_LIST_ROW 4096u
-// fog.Gpu_Dispatch, in words: the group counts of each list, then how many
-// blocks each holds.
-#define FOG_DISPATCH_COUNT 6u
-
-uint3 fog_grid_blocks() { return uint3(fog_blocks_along(fog.grid.x), fog_blocks_along(fog.grid.y), fog_blocks_along(fog.grid.z)); }
-uint fog_block_index(uint3 b) { uint3 n = fog_grid_blocks(); return b.x + n.x * (b.y + n.y * b.z); }
-uint3 fog_block_at(uint i) { uint3 n = fog_grid_blocks(); return uint3(i % n.x, (i / n.x) % n.y, i / (n.x * n.y)); }
-// Where place i of a list is in the blocks texture.
-uint3 fog_list_at(uint list, uint i) {
-    uint3 b = fog_block_at(i);
-    return uint3(b.xy, fog_blocks_along(fog.grid.z) + fog_blocks_along(fog.far) + list * fog_grid_blocks().z + b.z);
-}
 // The spans of cells fog_around.comp takes the light around at the corners
 // of: 2 x 2 across the view, 1 along it, where it changes most over a cell.
 uint3 fog_around_cells() { return uint3((fog.grid.xy + 1u) / 2u, fog.grid.z); }

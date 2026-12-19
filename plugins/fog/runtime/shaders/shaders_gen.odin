@@ -100,10 +100,8 @@ fog_blocks_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
 }
 SLOT_FOG_BLOCKS_MEDIUM_NOW :: 0 // Texture3D
 SLOT_FOG_BLOCKS_BLOCKS :: 1 // RWTexture3D
-SLOT_FOG_BLOCKS_DISPATCH :: 2 // RWStructuredBuffer
 SLOT_FOG_BLOCKS_FOG_VOLUMES :: 3 // StructuredBuffer
 fog_blocks_upload_fog_volumes :: proc(pass:^mirai_render.Pass,rows:[]Fog_Volume) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_BLOCKS_FOG_VOLUMES,raw_data(rows),len(rows)*size_of(Fog_Volume))}
-SLOT_FOG_BLOCKS_LIGHT_NOW :: 4 // RWTexture3D
 
 // fog_far.comp.slang
 fog_far_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {

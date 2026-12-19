@@ -3,8 +3,8 @@
 // a ray. fog_lit_cut.comp, with FOG_LIT_CUT, runs first, in the blocks a light
 // with shadows reaches: the cut of their tree at a cell as if nothing stood in
 // their way, times what of them fog_rays.comp found reaches the cells around
-// it. fog_lit.comp then lights every block the eye sees, adding that; the
-// others fog_blocks.comp gave none. A cell takes, for each metre of what its medium
+// it. fog_lit.comp then lights every block the eye sees, adding that, and gives
+// none to the others. A cell takes, for each metre of what its medium
 // scatters, the light of the sun at one of eight places of it over eight
 // frames, by the maps of the view (where the view drew none, by the rays of
 // fog_rays.comp); the light around between the corners of each 2 x 2 x 1 of
@@ -196,29 +196,16 @@ float4 fog_lit_cell(uint3 id, uint word, bool cut) {
 }
 #endif
 
-// A group for each block of its list (fog_cells.slang FOG_LIST_*): every
-// block of FOG_LIST_LIT is lit and fog_blocks.comp left no light in the others.
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
-#ifdef FOG_LIT_CUT
-    uint list = FOG_LIST_CUT;
-#else
-    uint list = FOG_LIST_LIT;
-#endif
-    uint3 n = fog_grid_blocks();
-    uint place = group.x + FOG_LIST_ROW * group.y;
-    if (place >= n.x * n.y * n.z) return;
-    uint listed = blocks.Load(int4(int3(fog_list_at(list, place)), 0));
-    if (listed == FOG_LIST_NONE) return;
-    uint3 block = fog_block_at(listed);
-    uint3 id = block * FOG_BLOCK + thread;
-    uint word = blocks.Load(int4(int3(block), 0));
-    bool cut = (word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u;
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID) {
+    uint word = blocks.Load(int4(int3(group), 0));
+    bool lit = (word & (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN)) == (FOG_BLOCK_MEDIUM | FOG_BLOCK_SEEN);
+    bool cut = lit && (word & FOG_BLOCK_SHADOWED) != 0u && frame.light_nodes != 0u;
     if (any(id.xy >= fog.grid.xy) || id.z >= fog.grid.z) return;
 #ifdef FOG_LIT_CUT
-    light_now[id] = float4(fog_cut_cell(id, word), 0.0);
+    if (cut) light_now[id] = float4(fog_cut_cell(id, word), 0.0);
 #else
-    light_now[id] = fog_lit_cell(id, word, cut);
+    light_now[id] = lit ? fog_lit_cell(id, word, cut) : float4(0.0);
 #endif
 }

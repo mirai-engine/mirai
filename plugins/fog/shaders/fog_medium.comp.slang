@@ -9,8 +9,7 @@
 // (fog_cells.slang FOG_BLOCK_*): whether a cell of it holds a medium or
 // glows, what volumes reach it, which lights may reach it and whether what
 // lights it changed since the frame before, for the passes after it to light
-// only what needs it, each block as the class it is. It empties the places of
-// the lists of fog_blocks.comp.
+// only what needs it, each block as the class it is.
 #include "media.slang"
 #define FOG_VOLUMES_SLOT SLOT_PASS2
 #define FOG_NOISE_SLOT SLOT_PASS7
@@ -107,8 +106,5 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
 #endif
         if ((word & FOG_BLOCK_MEDIUM) != 0u) word |= fog_block_lights(block_center, block_extent);
         blocks[group] = word | (volumes << FOG_BLOCK_VOLUMES);
-        uint at = fog_block_index(group);
-        blocks[fog_list_at(FOG_LIST_LIT, at)] = FOG_LIST_NONE;
-        blocks[fog_list_at(FOG_LIST_CUT, at)] = FOG_LIST_NONE;
     }
 }

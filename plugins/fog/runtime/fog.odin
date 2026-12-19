@@ -167,10 +167,10 @@ Fog_Gpu :: struct {
 
 // The textures the fog keeps in each view besides the media of the view:
 // the farthest depth of each column and of those around it, the light of
-// the cells, their medium, the word of each block of them (BLOCK_*) and the
-// lists of those to light (LISTS), the noise of the wisps, the rays at a
-// cell for each 2 x 2 x 1 of them, of the lights with shadows and of the
-// sun, and the light around at the corners of each 2 x 2 x 1.
+// the cells, their medium, the word of each block of them (BLOCK_*), the
+// noise of the wisps, the rays at a cell for each 2 x 2 x 1 of them, of the
+// lights with shadows and of the sun, and the light around at the corners of
+// each 2 x 2 x 1.
 @(private)
 Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays, Sun_Rays, Around}
 
@@ -204,23 +204,6 @@ FOG_PIPELINE_NAMES :: [Fog_Pipeline]string{
 @(private) BLOCK :: 4
 // A side of the noise of the wisps, texels (fog.slang FOG_NOISE_SIDE).
 @(private) NOISE_SIDE :: 66
-
-// The lists of blocks fog_lit_cut and fog_lit light (fog_cells.slang
-// FOG_LIST_*), which fog_blocks fills in the blocks texture past the words
-// of the slices beyond the grid, a list as many blocks as the grid has.
-@(private) LISTS :: 2
-
-// fog_cells.slang FOG_DISPATCH_*: the groups of the dispatches of the lists,
-// which fog_blocks counts up from these, and how many blocks each holds. One
-// buffer of the world: each view fills and reads it in turn.
-@(private)
-Gpu_Dispatch :: struct {
-    groups:[LISTS][3]u32,
-    counts:[LISTS]u32,
-}
-@(private) DISPATCH_EMPTY :: Gpu_Dispatch{groups={{0,0,1},{0,0,1}}}
-@(private) DISPATCH :: render.Buffer_Desc{name="fog dispatch",size=size_of(Gpu_Dispatch)}
-#assert(offset_of(Gpu_Dispatch,counts)==6*size_of(u32)) // FOG_DISPATCH_COUNT
 
 // The media other plugins add to the frame.
 @(storage,queue)
@@ -406,7 +389,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     far:=render.Pass_Texture_Desc{resource=t[.Far],format=.R32_Float,width=grid.x,height=grid.y,history=true}
     reach:=render.Pass_Texture_Desc{resource=t[.Reach],format=.R32_Float,width=grid.x,height=grid.y}
     medium:=render.Pass_Texture_Desc{resource=t[.Medium],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
-    words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks+LISTS*blocks.z}
+    words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks}
     noise:=render.Pass_Texture_Desc{resource=t[.Noise],format=.R8_Unorm,width=NOISE_SIDE,height=NOISE_SIDE,depth=NOISE_SIDE}
     coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,grid.z}
     rays:=render.Pass_Texture_Desc{resource=t[.Rays],format=.RGBA16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
@@ -462,14 +445,9 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_pipeline(pass,pipelines[.Medium])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
     render.pass_dispatch(pass,blocks.x,blocks.y,blocks.z)
-    // The blocks the eye sees through the media before them, onto the lists
-    // of those to light; no light in the others.
-    if ok,_:=render.pass_buffer(pass,2,DISPATCH);!ok {return}
-    empty:=DISPATCH_EMPTY
-    if !render.pass_buffer_write(pass,DISPATCH,0,&empty,size_of(empty)) {return}
+    // The blocks the eye sees through the media before them.
     render.pass_resource(pass,0,medium.resource)
     render.pass_resource(pass,1,words.resource)
-    render.pass_resource(pass,4,light.resource)
     render.pass_pipeline(pass,state.pipelines[.Blocks])
     if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,3,rows) {return}
     render.pass_dispatch(pass,blocks.x,blocks.y)
@@ -516,7 +494,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
         if count>0 {if ok,_:=render.pass_buffer(pass,lit==.Lit_Cut?7:4,buffer);!ok {return}}
         render.pass_pipeline(pass,pipelines[lit])
         if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
-        render.pass_dispatch_indirect(pass,DISPATCH,u64(offset_of(Gpu_Dispatch,groups))+u64(lit==.Lit_Cut?1:0)*size_of([3]u32))
+        render.pass_dispatch(pass,blocks.x,blocks.y,blocks.z)
     }
     // From the eye along each column, through the grid and past it: the light that reaches it and what is let through.
     if !render.pass_resource(pass,0,light.resource) || !render.pass_resource(pass,2,medium.resource) {return}
