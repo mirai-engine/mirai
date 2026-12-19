@@ -19,14 +19,17 @@
 // screen or behind something nearer the eye, and keeps the darker of both. A
 // point turns by a fixed pattern of 4x4 points and takes the mean of the 4x4
 // around it on its surface, which hold each turn once: a group searches for
-// the points of its border too. Beyond the probe volume the light of a point
-// is the sky's, and its rays go as far as rays go: they leave it as much of
-// that light as it sees of the sky. The probes are read as the atlases hold
+// the points of its border too, and its threads share that search evenly
+// before each takes the mean of its 4 points. Beyond the probe volume the
+// light of a point is the sky's, and its rays go as far as rays go: they
+// leave it as much of that light as it sees of the sky. The probes are read as the atlases hold
 // them, which before the update of the frame are those of the frame before
 // (pass_contact).
 #include "lighting.slang"
 #include <extension_hooks.slang>
-#define CONTACT_GROUP 16
+// Threads across a group, each with one point in each quarter of the
+// CONTACT_POINTS x CONTACT_POINTS points of the group.
+#define CONTACT_GROUP (CONTACT_POINTS / 2)
 #define MIRAI_GROUP_X CONTACT_GROUP
 #define MIRAI_GROUP_Y CONTACT_GROUP
 #define MIRAI_GROUP_Z 1
@@ -68,14 +71,15 @@ struct Params_Block { uint scale; uint pad0; uint pad1; uint pad2; };
 
 // The points a group takes the mean of the contact occlusion over: its own
 // and the 2 before and the 1 after them along each axis, from its first point
-// less 2. Each holds its position and xyz, on which side of the opening of a
-// nested view it is times 1 + its contact occlusion in w (0: none there), and
-// its normal and the bent normal of its horizon (packSnorm2x16 of oct_encode).
-#define CONTACT_TILE (CONTACT_GROUP + 3)
-#define CONTACT_BORDER (CONTACT_TILE * CONTACT_TILE - CONTACT_GROUP * CONTACT_GROUP)
-groupshared float4 tile_points[CONTACT_TILE * CONTACT_TILE];
-groupshared uint tile_normals[CONTACT_TILE * CONTACT_TILE];
-groupshared uint tile_bent[CONTACT_TILE * CONTACT_TILE];
+// less 2, each searched once (29 KB of the 32 KB a Metal group may hold).
+// Each holds its position and xyz, on which side of the opening of a nested
+// view it is times 1 + its contact occlusion in w (0: none there), and its
+// normal and the bent normal of its horizon (packSnorm2x16 of oct_encode).
+#define CONTACT_TILE (CONTACT_POINTS + 3)
+#define CONTACT_CELLS (CONTACT_TILE * CONTACT_TILE)
+groupshared float4 tile_points[CONTACT_CELLS];
+groupshared uint tile_normals[CONTACT_CELLS];
+groupshared uint tile_bent[CONTACT_CELLS];
 
 // The contact occlusion of a point by its rays, turned by `turn` (of a turn).
 // bias: by how much they leave the surface (view_bias of the distance from the
@@ -192,18 +196,6 @@ float contact_point(int2 q, int2 p, float depth, Pixel pixel, float3 normal, out
     return contact;
 }
 
-// The cell of the tile of border point k: the 2 rows above, the row below,
-// then the 2 columns before and the column after between them.
-int2 contact_border_cell(uint k) {
-    uint n = uint(CONTACT_TILE), inner = uint(CONTACT_GROUP);
-    if (k < 2u * n) return int2(int(k % n), int(k / n));
-    k -= 2u * n;
-    if (k < n) return int2(int(k), CONTACT_TILE - 1);
-    k -= n;
-    if (k < 2u * inner) return int2(int(k & 1u), 2 + int(k >> 1u));
-    return int2(CONTACT_TILE - 1, 2 + int(k - 2u * inner));
-}
-
 // How much a point of the tile weighs in the mean of one at `position` with
 // normal `n`, `apart` pixels away, where a pixel is `width` metres wide: 0 off
 // its surface or on the other side of the opening of a nested view.
@@ -222,22 +214,12 @@ float contact_weight(uint cell, float3 position, float3 n, float depth, float wi
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex) {
     int scale = int(params.scale);
     int2 points = direct_points(scale);
-    int2 q = int2(group.xy) * CONTACT_GROUP + int2(local.xy);
-    // First the border of the tile, by the first threads, then each its own
-    // point, which also reads the probes: that read waits on no tap of the
-    // horizon, nor they on it.
-    int2 corner = int2(group.xy) * CONTACT_GROUP - 2;
-    float3 irradiance = float3(0.0), radiance = float3(0.0), coat_radiance = float3(0.0);
-    float back = 0.0, depth = 0.0;
-    // Of the own point: the dominant directions and the perceptual roughness
-    // of its specular lobe (xyz, w) and of its coat, which the light around
-    // each is read about, for their specular occlusion.
-    float4 lobe = float4(0.0, 0.0, 1.0, 1.0), coat_lobe = float4(0.0, 0.0, 1.0, -1.0);
+    int2 corner = int2(group.xy) * CONTACT_POINTS - 2;
+    // First the horizon of every point of the tile, border and own alike, by
+    // all threads in turn.
     [loop]
-    for (uint job = 0u; job < 2u; job++) {
-        bool mine = job == 1u;
-        if (!mine && index >= uint(CONTACT_BORDER)) continue;
-        int2 cell = mine ? int2(local.xy) + 2 : contact_border_cell(index);
+    for (uint c = index; c < uint(CONTACT_CELLS); c += uint(CONTACT_GROUP * CONTACT_GROUP)) {
+        int2 cell = int2(int(c % uint(CONTACT_TILE)), int(c / uint(CONTACT_TILE)));
         int2 at = corner + cell;
         int2 p = at * scale;
         bool inside = all(at >= 0) && all(at < points);
@@ -247,69 +229,75 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
         if (!depth_empty(d)) {
             Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, d);
             float4 normal = gbuffer_normal_roughness(p);
-            if (mine) {
-                Shading s = shading_surface(pixel.position, normal.xyz, -pixel.view, float3(0.0), 0.0, normal.w);
-                // The light around an anisotropic lobe comes from its bent reflection; thin surfaces also gather back-side irradiance here.
-                Material_Layers layers = gbuffer_layers(p, gbuffer_bits_unpack(gbuffer_normal_texel(p)));
-                layers.bits &= MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_COAT;
-                shading_layers(s, layers, 0.0);
-                uint wants = INDIRECT_DIFFUSE | INDIRECT_SPECULAR | (s.coat > 0.0 ? INDIRECT_COAT : 0u);
-                // Read where the point rests: the probes see what rests around it.
-                Indirect light = indirect_lobes(pixel.position - pixel_rest(p, d), normal.xyz, -pixel.view, s, wants, 1.0);
-                irradiance = light.irradiance;
-                radiance = light.radiance;
-                coat_radiance = light.coat_radiance;
-                back = light_pack(light.back_irradiance);
-                lobe = float4(dominant_direction(s), s.roughness);
-                if (s.coat > 0.0) coat_lobe = float4(coat_dominant_direction(s), s.coat_roughness);
-            }
             float3 bent;
             float contact = contact_point(at, p, d, pixel, normal.xyz, bent);
             point = float4(pixel.position, (d < 0.0 ? -1.0 : 1.0) * (1.0 + contact));
             packed = packSnorm2x16(oct_encode(normal.xyz));
             bent_packed = packSnorm2x16(oct_encode(bent));
-        } else if (mine && inside && !MIRAI_GBUFFER_NO_LAYERS) {
-            out_back[at] = float2(0.0);
         }
-        uint i = uint(cell.x + cell.y * CONTACT_TILE);
-        tile_points[i] = point;
-        tile_normals[i] = packed;
-        tile_bent[i] = bent_packed;
-        if (mine) depth = d;
+        tile_points[c] = point;
+        tile_normals[c] = packed;
+        tile_bent[c] = bent_packed;
     }
     GroupMemoryBarrierWithGroupSync();
-    if (any(q >= points)) return;
-    uint own = uint(int(local.x) + 2 + (int(local.y) + 2) * CONTACT_TILE);
-    float4 point = tile_points[own];
-    if (point.w == 0.0) {
-        out_light[q] = float2(0.0);
-        return;
-    }
-    float3 n = unpack_normal(tile_normals[own]);
-    float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
-    float contact = 0.0, weights = 0.0;
-    float3 bent = float3(0.0);
+    // Then each of its points reads the probes and takes the mean about it.
     [loop]
-    for (int y = 0; y < 4; y++) {
-        [loop]
-        for (int x = 0; x < 4; x++) {
-            uint cell = uint(int(local.x) + x + (int(local.y) + y) * CONTACT_TILE);
-            float w = contact_weight(cell, point.xyz, n, depth, width, max(abs(x - 2), abs(y - 2)) * scale);
-            contact += (abs(tile_points[cell].w) - 1.0) * w;
-            if (w > 0.0) bent += unpack_normal(tile_bent[cell]) * w;
-            weights += w;
+    for (uint k = 0u; k < 4u; k++) {
+        int2 own = int2(local.xy) + int2(int(k & 1u), int(k >> 1u)) * CONTACT_GROUP;
+        int2 q = int2(group.xy) * CONTACT_POINTS + own;
+        if (any(q >= points)) continue;
+        int2 p = q * scale;
+        float depth = g_depth.Load(int3(p, 0)).r;
+        if (depth_empty(depth)) {
+            out_light[q] = float2(0.0);
+            if (!MIRAI_GBUFFER_NO_LAYERS) out_back[q] = float2(0.0);
+            continue;
         }
+        Pixel pixel = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth);
+        float4 normal = gbuffer_normal_roughness(p);
+        Shading s = shading_surface(pixel.position, normal.xyz, -pixel.view, float3(0.0), 0.0, normal.w);
+        // The light around an anisotropic lobe comes from its bent reflection; thin surfaces also gather back-side irradiance here.
+        Material_Layers layers = gbuffer_layers(p, gbuffer_bits_unpack(gbuffer_normal_texel(p)));
+        layers.bits &= MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_COAT;
+        shading_layers(s, layers, 0.0);
+        uint wants = INDIRECT_DIFFUSE | INDIRECT_SPECULAR | (s.coat > 0.0 ? INDIRECT_COAT : 0u);
+        // Read where the point rests: the probes see what rests around it.
+        Indirect light = indirect_lobes(pixel.position - pixel_rest(p, depth), normal.xyz, -pixel.view, s, wants, 1.0);
+        float3 irradiance = light.irradiance, radiance = light.radiance, coat_radiance = light.coat_radiance;
+        float back = light_pack(light.back_irradiance);
+        // The dominant directions and the perceptual roughness of its specular
+        // lobe (xyz, w) and of its coat, which the light around each is read
+        // about, for their specular occlusion.
+        float4 lobe = float4(dominant_direction(s), s.roughness), coat_lobe = float4(0.0, 0.0, 1.0, -1.0);
+        if (s.coat > 0.0) coat_lobe = float4(coat_dominant_direction(s), s.coat_roughness);
+        uint centre = uint(own.x + 2 + (own.y + 2) * CONTACT_TILE);
+        float4 point = tile_points[centre];
+        float3 n = unpack_normal(tile_normals[centre]);
+        float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
+        float contact = 0.0, weights = 0.0;
+        float3 bent = float3(0.0);
+        [loop]
+        for (int y = 0; y < 4; y++) {
+            [loop]
+            for (int x = 0; x < 4; x++) {
+                uint cell = uint(own.x + x + (own.y + y) * CONTACT_TILE);
+                float w = contact_weight(cell, point.xyz, n, depth, width, max(abs(x - 2), abs(y - 2)) * scale);
+                contact += (abs(tile_points[cell].w) - 1.0) * w;
+                if (w > 0.0) bent += unpack_normal(tile_bent[cell]) * w;
+                weights += w;
+            }
+        }
+        contact /= weights;
+        // The light around each lobe keeps the share of its cone within the cone
+        // the contact occlusion leaves open about the bent normal: the probes see
+        // past what stands this near, and a lobe reads them at least as wide as
+        // their narrow lobes (PROBE_GLOSS_ROUGHNESS).
+        bent = normalize(bent);
+        radiance *= specular_cone_occlusion(n, bent, contact, lobe.xyz, max(lobe.w, PROBE_GLOSS_ROUGHNESS));
+        if (coat_lobe.w >= 0.0) coat_radiance *= specular_cone_occlusion(n, bent, contact, coat_lobe.xyz, max(coat_lobe.w, PROBE_GLOSS_ROUGHNESS));
+        out_light[q] = float2(light_pack(irradiance * contact), light_pack(radiance));
+        // A coated pixel next to a point without coat takes its specular light,
+        // which is around the same mirror direction, rather than none.
+        if (!MIRAI_GBUFFER_NO_LAYERS) out_back[q] = float2(back, light_pack(coat_lobe.w >= 0.0 ? coat_radiance : radiance));
     }
-    contact /= weights;
-    // The light around each lobe keeps the share of its cone within the cone
-    // the contact occlusion leaves open about the bent normal: the probes see
-    // past what stands this near, and a lobe reads them at least as wide as
-    // their narrow lobes (PROBE_GLOSS_ROUGHNESS).
-    bent = normalize(bent);
-    radiance *= specular_cone_occlusion(n, bent, contact, lobe.xyz, max(lobe.w, PROBE_GLOSS_ROUGHNESS));
-    if (coat_lobe.w >= 0.0) coat_radiance *= specular_cone_occlusion(n, bent, contact, coat_lobe.xyz, max(coat_lobe.w, PROBE_GLOSS_ROUGHNESS));
-    out_light[q] = float2(light_pack(irradiance * contact), light_pack(radiance));
-    // A coated pixel next to a point without coat takes its specular light,
-    // which is around the same mirror direction, rather than none.
-    if (!MIRAI_GBUFFER_NO_LAYERS) out_back[q] = float2(back, light_pack(coat_lobe.w >= 0.0 ? coat_radiance : radiance));
 }

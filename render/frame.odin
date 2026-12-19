@@ -2180,14 +2180,11 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_back if through else r.dummy_back)
-	rhi.cmd_dispatch(cmd, groups(points.x, CONTACT_GROUP), groups(points.y, CONTACT_GROUP))
+	rhi.cmd_dispatch(cmd, groups(points.x, abi.CONTACT_POINTS), groups(points.y, abi.CONTACT_POINTS))
 	if held {rhi.cmd_bind_transient(cmd, SLOT_FRAME, p.constants)}
 	p.gi, p.gathered = t.contact, true
 	return true
 }
-
-// The points across a group of contact.comp.
-CONTACT_GROUP :: 16
 
 // The lit image of the opaque scene, in t.display, where the mode
 // of inspection of the view replaces it.
