@@ -14,6 +14,7 @@ import air;
 #include <surface_programs.slang>
 
 [[vk::binding(SLOT_FRAME, 0)]] ConstantBuffer<Frame_Data> frame : register(MIRAI_REGISTER(b, SLOT_FRAME), space0);
+#include "group_lod.slang"
 
 bool frustum_visible(float3 bmin, float3 bmax) {
     for (int i = 0; i < 6; i++) {
@@ -459,8 +460,22 @@ Instance scene_instance(uint index) {
     if (colors != 0u) inst.wet = float(indices[colors - 1u + k] >> 24u) / 255.0;
     if (inst.custom != 0u) inst.custom += k * 4u;
     float4 basis[3] = inst.prev_world;
-    batch_placement(batch_records(inst) + k * BATCH_WORDS, batch_anchor(inst), inst.world, inst.world_inv);
+    uint words = batch_records(inst) + k * BATCH_WORDS;
+    batch_placement(words, batch_anchor(inst), inst.world, inst.world_inv);
     batch_basis_placement(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), basis, inst.world, inst.world_inv);
+    // Of a group that thins out: one left out is hidden, one kept spreads.
+    float spacing = inst.group_spacing;
+    inst.group_spacing = 1.0;
+    float3 grown;
+    if (!group_scale(spacing, indices[words + 5u] >> 16u, float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), grown)) {
+        inst.meta.w |= INSTANCE_FLAG_HIDDEN;
+    } else if (any(grown != 1.0)) {
+        [ForceUnroll] for (int row = 0; row < 3; row++) {
+            inst.world[row].xyz *= grown;
+            inst.world_inv[row] /= grown[row];
+        }
+        inst.group_spacing = max(grown.x, max(grown.y, grown.z));
+    }
     inst.prev_world = inst.world;
     float3 low, high;
     transformed_bounds(inst.world, meshes[instance_mesh(inst)], low, high);
@@ -478,23 +493,11 @@ float box_faded(float3 low, float3 high, float fade, float cull) {
     return saturate((length(eye - clamp(eye, low, high)) - start) / max(cull - start, 1e-4));
 }
 
-// How much of an instance of a batch with that box its size on the screen
-// fades out: 1 where the diagonal of its box spans frame.cut.y pixels or
-// fewer, 0 from twice that, between them the pattern of the fade.
-float box_small_faded(float3 low, float3 high) {
-    float least = frame.cut.y;
-    if (least <= 0.0) return 0.0;
-    float3 eye = frame.detail_eye.xyz;
-    float distance = max(length(eye - clamp(eye, low, high)), frame.detail_eye.w);
-    float pixels = length(high - low) / max(frame.detail_footprint.x + frame.detail_footprint.y * distance, 1e-9);
-    return saturate((2.0 * least - pixels) / least);
-}
-
 // How much of an instance of a batch with that box the raster fades out: 1 at
-// its cull distance, or as small on the screen as Settings.batch_min_pixels,
-// where it is no longer drawn. Rays meet it all the same.
+// the cull distance its batch was given, where it is no longer drawn. Rays
+// meet it all the same.
 float batch_faded(Instance row, float3 low, float3 high) {
-    return max(box_faded(low, high, batch_fade(row), batch_cull(row)), box_small_faded(low, high));
+    return box_faded(low, high, batch_fade(row), batch_cull(row));
 }
 
 // ---------------------------------------------------------------- materials

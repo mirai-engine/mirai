@@ -684,6 +684,17 @@ assets_mesh_view :: proc(file:^asset.Asset,types:^asset.Types) -> (view:asset.Me
     return view,{},.None,true
 }
 
+// The vertices and the indices of the finest levels of a mesh, and the most
+// coarser levels with triangles one of its chains has.
+assets_mesh_counts :: proc(g:asset.Mesh_Geometry) -> (vertices,indices,levels:u32) {
+    for c in g.chains {
+        vertices+=g.levels[c.first_level].vertex_count
+        indices+=g.levels[c.first_level].index_count
+        levels=max(levels,c.level_count-2)
+    }
+    return
+}
+
 // The entry of a mesh of view, given to the renderer with the cuts of its
 // rays and the rest a job made ahead (render.mesh_ahead_make; nil: made
 // here). over_frames: its geometry goes to
@@ -693,12 +704,10 @@ assets_mesh_view :: proc(file:^asset.Asset,types:^asset.Types) -> (view:asset.Me
 assets_mesh_install :: proc(a:^Assets,view:asset.Mesh_View,entry:^Assets_Mesh,replace:=ASSETS_MESH_NONE,removed:^bool=nil,ahead:^render.Mesh_Ahead=nil,over_frames:=false,upload:^render.Mesh_Upload=nil,caller:=#caller_location) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
     loaded:=Assets_Mesh{
         handle=ASSETS_MESH_NONE,bounds_min=view.info.bounds_min,bounds_max=view.info.bounds_max,
-        slot_count=u32(len(view.slots)),skeleton=view.info.skeleton,morphs=u32(len(view.morphs)),levels=u32(len(view.levels)-1),
+        slot_count=u32(len(view.slots)),skeleton=view.info.skeleton,morphs=u32(len(view.morphs)),
     }
     for slot,at in view.slots {loaded.slot_materials[at]=slot.material}
-    level:=view.levels[0]
-    loaded.index_count=3*level.triangle_count
-    for c in view.clusters[level.first_cluster:][:level.cluster_count] {loaded.vertex_count+=asset.cluster_vertex_count(c)}
+    loaded.vertex_count,loaded.index_count,loaded.levels=assets_mesh_counts(view.geometry)
     if a.renderer!=nil {
         // A slot is the row of its material and its place among those of the mesh, from 1.
         words:[asset.MESH_MAX_SLOTS]u32
@@ -859,7 +868,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
                 assets_fail(a,{},.Mesh,.Rejected)
                 return
             }
-        } else if made.slots!=slots || len(made.geometry.levels)==0 || int(made.geometry.levels[0].triangle_count)*3!=len(mesh.indices) {
+        } else if made.slots!=slots || len(made.geometry.chains)==0 || int(made.geometry.triangle_count)*3!=len(mesh.indices) {
             assets_fail(a,{},.Mesh,.Rejected)
             return
         }
@@ -1028,7 +1037,7 @@ assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_ma
 assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limits) -> bool {
     render.mesh_ahead_destroy(&out.ahead)
     if !limits.renderer {return true}
-    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),mem.dynamic_arena_allocator(&out.arena),generated=true)
+    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),mem.dynamic_arena_allocator(&out.arena))
     out.ahead=ahead
     return made
 }
@@ -1043,12 +1052,12 @@ assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limi
 // is, as for assets_mesh_generate. A transaction: between frames.
 assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static,caller:=#caller_location) -> (id:base.Asset_Id,ok:bool) {
     g:=made.geometry
-    if len(g.clusters)==0 || len(g.levels)==0 || made.slots>asset.MESH_MAX_SLOTS || len(slot_materials)>0 && len(slot_materials)!=made.slots || len(slot_materials)==0 && made.slots>1 {return}
+    if len(g.chains)==0 || made.slots>asset.MESH_MAX_SLOTS || len(slot_materials)>0 && len(slot_materials)!=made.slots || len(slot_materials)==0 && made.slots>1 {return}
     if !assets_generated_room(a) {return}
-    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,index_count=g.levels[0].triangle_count*3,slot_count=u32(len(slot_materials)),generated=true,kind=kind}
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,slot_count=u32(len(slot_materials)),generated=true,kind=kind}
     base.text_set(entry.label[:],label)
     copy(entry.slot_materials[:],slot_materials)
-    for c in g.clusters[:g.levels[0].cluster_count] {entry.vertex_count+=asset.cluster_vertex_count(c)}
+    entry.vertex_count,entry.index_count,_=assets_mesh_counts(g)
     entry.bounds_min,entry.bounds_max=g.bounds_min,g.bounds_max
     if a.renderer!=nil {
         added:bool
@@ -1164,13 +1173,13 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
     if origins_out!=nil {clear(origins_out)}
-    built:=asset.mesh_build_dag(source,indices,&out.geometry,allocator) if levels else asset.mesh_build(source,indices,&out.geometry,allocator,origins_out)
+    built:=asset.mesh_chains_make(source,indices,levels,&out.geometry,allocator,origins_out if !levels else nil)
     if !built {return false}
     if !levels && origins_out!=nil && len(vert_source)>0 {
         for &o in origins_out^ {o=vert_source[o]}
     }
     if !limits.renderer {return true}
-    ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator,generated=true)
+    ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator)
     out.ahead=ahead
     return made
 }
@@ -1932,7 +1941,7 @@ Assets_Prepared :: struct {
     problem:Assets_Problem,
     detail:asset.Error,
     ok:bool,
-    cost:int, // bytes it gives the renderer at once: of a mesh, the pages it keeps and the mandatory tracing data (render.mesh_add_bytes); of a texture, its levels
+    cost:int, // bytes it gives the renderer at once: of a mesh, the root of its levels and the mandatory tracing data (render.mesh_add_bytes); of a texture, its levels
     level:int, // of a texture: the first level of its file it reads; 0: the largest the limits take
     upload:render.Texture_Request, // of a texture taken over frames: its levels go to the GPU while render.texture_upload_pending
     waiting:render.Transfer_Start,
@@ -1978,7 +1987,12 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
         prepared.problem,prepared.detail,prepared.ok=problem,detail,ok
         if !prepared.ok {return}
         g:=prepared.mesh.geometry
-        defer prepared.cost=render.mesh_add_bytes(g,len(prepared.mesh.slots),&prepared.ahead.rays,!limits.software_rays)
+        defer {
+            prepared.cost=render.mesh_add_bytes(&prepared.ahead,len(prepared.mesh.slots),!limits.software_rays)
+            // Without the cut of the renderer, the decoded blocks: a good compression
+            // ratio never admits more geometry in a load frame.
+            if prepared.cost==0 {for level in g.levels {prepared.cost+=int(level.block_bytes)}}
+        }
         // Without it the renderer makes it when it takes the mesh.
         if !limits.renderer {return}
         ahead,_:=render.mesh_ahead_make(g,max(len(prepared.mesh.slots),1),limits.software_rays,prepared.source.allocator,prepared.source.allocator)

@@ -49,8 +49,7 @@ Settings :: struct {
 	trace_mode:           Trace_Mode,
 	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: the step below the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
-	lod_error_pixels:     f32,    // raster LOD switch threshold (0 = always full detail)
-	batch_min_pixels:     f32,    // an instance of a batch whose box is fewer pixels across is not rasterized, and fades out from twice that; rays still meet it. 0: every one is drawn
+	geometry_detail:      f32,    // the error a level of a chain may have, in metres per metre between the eye and the chain, the same in every view and wherever it looks (cut.slang); 0: always the finest
 	probe_spacing:        f32,    // metres between the probes of the first cascade; each next one doubles it
 	probe_grid:           u32,    // probes of a cascade along x and z (half that along y), even, 4 to PROBE_GRID_MAX
 	probe_cascades:       u32,    // cascades of probes around the camera, 1 to VOLUME_CASCADES_MAX
@@ -62,7 +61,7 @@ Settings :: struct {
 	direct_half_resolution: bool, // the samples of the direct light are taken at one pixel of each 2x2 and the filter takes them to the others by their surfaces
 	texture_max_size:     u32,    // larger images are loaded at the first mip level that fits
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: device limit only)
-	page_pool_bytes:      u64,    // the most the slots of the vertex pool for the pages of streamed meshes out of their root take as they grow to what the views ask for (pages.odin); 0: they keep their root alone
+	geometry_memory:      u64,    // the most the levels of the meshes out of their roots take of the vertex pool as they come for what the views ask (levels.odin); 0: a share of the memory of the device
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (direct_filter.comp)
@@ -99,12 +98,12 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 }
 
 DEFAULT_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
+	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, geometry_detail = 0.008,
 	probe_spacing = 1.0, probe_grid = 16, probe_cascades = 6, probe_rays = 128, probe_budget = 640,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 8, direct_samples = 15,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 2048,
-	texture_pool_megabytes = 1024, page_pool_bytes = 256 << 20,
+	texture_pool_megabytes = 1024,
 	glass_layers = 1,
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 16,
@@ -119,12 +118,12 @@ DIRECT_SAMPLES_MAX :: u32(127)
 
 // Conservative budgets for software rasterizers (lavapipe, SwiftShader).
 CPU_DEVICE_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = 360, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
+	gi_enabled = true, trace_mode = .Auto, resolution = 360, taa = true, geometry_detail = 0.008,
 	probe_spacing = 1.5, probe_grid = 12, probe_cascades = 3, probe_rays = 64, probe_budget = 64,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 4, direct_samples = 7,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
 	texture_max_size = 1024,
-	texture_pool_megabytes = 256, page_pool_bytes = 128 << 20,
+	texture_pool_megabytes = 256, geometry_memory = 128 << 20,
 	glass_layers = 1,
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 4,
@@ -285,13 +284,12 @@ Stats :: struct {
 	geometry_free:     u64, // of the pools: the bytes of the free ranges between their meshes
 	geometry_free_largest: u64, // the bytes of the largest of those ranges
 	ray_bytes:         u64, // the GPU memory of the acceleration structures
-	page_slots:        u32, // of the pages of streamed meshes (pages.odin); 0: no region
-	page_region_bytes: u64, // the part of the vertex pool they take
-	pages_resident:    u32, // slots that hold a page
-	pages_requested:   u32, // of the last frame: the pages the cull and the ray cuts asked for, once each
-	pages_loaded:      u32, // the pages it loaded
-	pages_evicted:     u32, // the pages that left their slot to others
-	page_requests_dropped: u32, // the requests that found no entry in the table and the pages that found no slot
+	level_bytes:       u64, // of the vertex pool, those of the levels of the meshes out of their roots (levels.odin)
+	level_memory:      u64, // what level_bytes may reach: Settings.geometry_memory, or a share of the device
+	levels_requested:  u32, // of the last frame: the levels the views, the batches and the ray cuts asked for that were not there
+	levels_loaded:     u32, // the levels it loaded
+	levels_evicted:    u32, // the levels that left the pools to others
+	levels_waiting:    u32, // the levels asked for that waited for the next frames
 	textures_reduced:  u32, // held without the largest levels the frames sample, to fit the pool
 	textures_pending:  u32, // streamed, whose levels are not yet those the frames sample
 	lights:            u32,
@@ -492,7 +490,7 @@ Renderer_Desc :: struct {
 	ui_layer_depth:        int, // 0: UI_LAYER_DEPTH_CAPACITY; maximum 8
 	debug_vertex_capacity: int, // debug line vertices of a frame; 0: DEBUG_VERTEX_CAPACITY
 	worlds:                int, // worlds whose light it keeps, the one shown included (world_light.odin), 1 to WORLDS_MAX; 0: WORLDS_DEFAULT
-	jobs:                  ^jobs.Job_System, // the pages of streamed meshes decode in its jobs, from the thread of its owner; nil: on the calling thread
+	jobs:                  ^jobs.Job_System, // the levels of streamed meshes decode in its jobs, from the thread of its owner; nil: on the calling thread
 	// The pipelines of the stages of Surface programs are made on a thread of
 	// the renderer, and the frames draw the materials of a program as their
 	// rows until its pipelines are made (pipeline_thread.odin). False: they
@@ -826,7 +824,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.device = device
 	r.allocator = desc.allocator if desc.allocator.procedure != nil else context.allocator
 	scene_ready := scene_init(r)
-	r.scene.pages.jobs = desc.jobs
+	r.scene.levels.jobs = desc.jobs
 	r.profile = desc.profile
 	pipeline_thread_start(r)
 	r.pipelines_async = desc.pipeline_thread
@@ -1972,7 +1970,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.probe_spacing <= 0 {return false}
 	if settings.probe_grid < 4 || settings.probe_grid > PROBE_GRID_MAX || settings.probe_grid % 2 != 0 || settings.probe_cascades < 1 || settings.probe_cascades > VOLUME_CASCADES_MAX {return false}
 	if settings.light_budget > LIGHT_CUT_MAX || settings.glass_layers < 1 || settings.glass_layers > GLASS_LAYERS_MAX {return false}
-	if !(settings.wind_distance >= 0) || !(settings.sun_distance >= 0) {return false}
+	if !(settings.wind_distance >= 0) || !(settings.sun_distance >= 0) || !(settings.geometry_detail >= 0) {return false}
 	hardware, made := tracer_settle(r, settings, retry = settings.trace_mode != r.settings.trace_mode)
 	if !made {return false}
 	hardware = geometry_migrate(r, hardware)

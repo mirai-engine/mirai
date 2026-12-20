@@ -4,8 +4,7 @@
 //! variant cost MIRAI_COST=1
 // The second pass of the cull of the maps of the shadows (shadow_cull.slang):
 // a group for each chunk shadow_maps.comp handed over, a thread for each of
-// its clusters. A cluster in the cut of its map, at the detail of its texel,
-// that the map draws (shadow_map_draws: its box, at rest or posed by the skin
+// its clusters, of the level of its chain the views draw. One that the map draws (shadow_map_draws: its box, at rest or posed by the skin
 // this frame, reaches the volume of the map, is wide enough for its texels
 // and, of a level of the sun, casts into the view) goes to the list the lists
 // of the raster draw into the atlas (raster_lists.slang): in the tested
@@ -51,8 +50,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, k);
     Shadow_Map m = sun_level(map);
-    Detail detail = shadow_map_detail(m);
-    if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, k, c, frame.cut.x)) return;
     float3 low, high;
     // Its box; of a pose not known yet, that of its instance.
     if (inst.pose_slot == INVALID) {
@@ -72,7 +69,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     }
     if (!shadow_map_draws(m, low, high)) return;
     bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
-    Cluster_Block b = cluster_block(mesh, c);
+    uint level = mesh_level_word(mesh, c.level);
+    Cluster_Block b = cluster_block_at(mesh, c, level);
     Visible_Cluster entry;
     entry.instance = instance;
     entry.cluster = mesh_cluster_word(mesh, k);
@@ -80,8 +78,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     entry.material = material_of(inst, cluster_material(mesh, c));
     entry.vertices = b.vertices;
     entry.triangles = b.triangles;
-    entry.page = cluster_page_word(mesh, c);
-    entry.along = cluster_along(detail, inst, instance_scale(inst), mesh, c, frame.cut.x);
+    entry.level = level;
+    entry.along = cluster_chain_cut(inst, instance_scale(inst), mesh, c).along;
     uint base = 0u;
     uint listed = WaveActiveCountBits(true);
     if (WaveIsFirstLane()) InterlockedAdd(shadow_state[CULL_LISTED], listed, base);

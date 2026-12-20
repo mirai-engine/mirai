@@ -2790,7 +2790,7 @@ a_settings_change_starts_again_only_what_depends_on_it :: proc(t:^testing.T) {
     views:=[2]Frame_View{{camera=camera,rect={0,0,64,64}},{camera=camera,rect={64,0,64,64}}}
     Case :: struct {field:string,change:proc(s:^Settings),histories,volume,gather:bool}
     cases:=[]Case{
-        {"lod_error_pixels",proc(s:^Settings) {s.lod_error_pixels=2},true,true,false},
+        {"geometry_detail",proc(s:^Settings) {s.geometry_detail=0.02},true,true,false},
         {"light_budget",proc(s:^Settings) {s.light_budget=4},true,true,true},
         {"sun_shadows",proc(s:^Settings) {s.sun_shadows=false},false,false,false},
     }

@@ -26,10 +26,10 @@ app_scene_replaced :: proc(w:core.World_Ref) {
 first_view_drawn :: proc(app:^App,drawn:bool,pending:int) {
     input:=first_view_input(app,drawn,pending)
     if opening:=app.opening;opening!=nil {
-        if input==nil {opening.page_draw=0;return}
+        if input==nil {opening.level_draw=0;return}
         // Like an automatic capture, never hold the picture indefinitely for refinement.
-        if opening.page_wait<CAPTURE_LIGHT_MAX && render.renderer_pages_settling(app.renderer,&opening.page_draw) {
-            opening.page_wait+=1
+        if opening.level_wait<CAPTURE_LIGHT_MAX && render.renderer_levels_settling(app.renderer,&opening.level_draw) {
+            opening.level_wait+=1
             return
         }
     }

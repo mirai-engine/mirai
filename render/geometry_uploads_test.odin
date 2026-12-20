@@ -7,13 +7,17 @@ import "mirai:asset"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-// A flat grid of quads of side cells, as a file or a job encodes it.
+// A grid of quads of side cells, as a file or a job encodes it, with its coarser levels when
+// levels is set: then a wave, which they keep the shape of.
 @(private)
-uploads_grid :: proc(cells: int) -> (g: asset.Mesh_Geometry, ok: bool) {
+uploads_grid :: proc(cells: int, levels := false) -> (g: asset.Mesh_Geometry, ok: bool) {
 	vertices := make([]asset.Vertex, (cells + 1) * (cells + 1), context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
 	for z in 0 ..= cells {
-		for x in 0 ..= cells {vertices[z * (cells + 1) + x] = {position = {f32(x), 0, f32(z)}, normal = mm.normal_pack({0, 1, 0})}}
+		for x in 0 ..= cells {
+			y := f32(0.5) * f32((x * 7 + z * 3) % 5) if levels else 0
+			vertices[z * (cells + 1) + x] = {position = {f32(x), y, f32(z)}, normal = mm.normal_pack({0, 1, 0})}
+		}
 	}
 	for z in 0 ..< cells {
 		for x in 0 ..< cells {
@@ -22,7 +26,7 @@ uploads_grid :: proc(cells: int) -> (g: asset.Mesh_Geometry, ok: bool) {
 			append(&indices, a, c, b, b, c, d)
 		}
 	}
-	ok = asset.mesh_build({vertices = vertices}, indices[:], &g, context.temp_allocator)
+	ok = asset.mesh_chains_make({vertices = vertices}, indices[:], levels, &g, context.temp_allocator)
 	return
 }
 
@@ -182,7 +186,7 @@ the_first_draw_reserves_whole_meshes_in_queue_order :: proc(t: ^testing.T) {
 		s.uploads.next = 1
 		rows := u64(2 * size_of(Gpu_Mesh))
 		bytes := upload_bytes(&s.uploads.entries[1])
-		if hardware {bytes += u64(g.levels[0].triangle_count) * 48}
+		if hardware {bytes += u64(g.triangle_count) * 48}
 		for room in ([]u64{bytes - 1, bytes, bytes - 1, 2 * bytes}) {
 			geometry_first_draw(r, rows + room)
 			testing.expect_value(t, mesh_pending(s, u32(second)), room < bytes)
@@ -259,9 +263,8 @@ a_mesh_that_takes_the_slot_of_one_still_going_shows_only_its_own_geometry :: pro
 }
 
 // A mesh added over frames with its cuts takes its blocks in the pools of
-// the CPU and writes them as its ranges go, a frame's budget at a time (a
-// range of pages whole pages): in the end they hold what a mesh added at
-// once holds. What reads the pools on the CPU before writes all it lacks.
+// the CPU and writes them as its ranges go, a frame's budget at a time: in
+// the end they hold what a mesh added at once holds. What reads the pools on the CPU before writes all it lacks.
 @(test)
 the_copy_of_the_cpu_of_a_mesh_added_over_frames_is_written_as_it_goes :: proc(t: ^testing.T) {
 	r := uploads_renderer()
@@ -278,10 +281,8 @@ the_copy_of_the_cpu_of_a_mesh_added_over_frames_is_written_as_it_goes :: proc(t:
 	for ranges in s.pool_dirty {testing.expect_value(t, len(ranges), 0)}
 	entry := &s.uploads.entries[0]
 	for range in entry.ranges[:entry.count] {testing.expect_value(t, range.filled, u32(0))}
-	testing.expect(t, entry.ranges[0].fill == .Pages && entry.ranges[1].fill == .Bytes, "its blocks and its clusters wait")
+	testing.expect(t, entry.ranges[0].fill == .Bytes && entry.ranges[1].fill == .Bytes, "its blocks and its clusters wait")
 
-	page_most: u32
-	for page in grid.pages {page_most = max(page_most, page_words(grid, page))}
 	BUDGET :: 4096
 	held := uploads_held(s)
 	sent: u64
@@ -290,8 +291,7 @@ the_copy_of_the_cpu_of_a_mesh_added_over_frames_is_written_as_it_goes :: proc(t:
 		for range, at in entry.ranges[:entry.count] {
 			if range.fill == .Held {continue}
 			gone := range.count if at < entry.at else (entry.sent if at == entry.at else 0)
-			slack := page_most if range.fill == .Pages else 0
-			testing.expectf(t, range.filled >= gone && range.filled <= gone + slack, "range %d holds %d of %d that went", at, range.filled, gone)
+			testing.expectf(t, range.filled == gone, "range %d holds %d of %d that went", at, range.filled, gone)
 		}
 	}
 	testing.expect(t, !mesh_upload_pending(r, request))
@@ -302,15 +302,16 @@ the_copy_of_the_cpu_of_a_mesh_added_over_frames_is_written_as_it_goes :: proc(t:
 	testing.expect(t, same(s.vertices[a.vertex_word:][:a.vertex_span], s.vertices[b.vertex_word:][:b.vertex_span]), "its blocks")
 	clusters := a.cluster_count * CLUSTER_WORDS
 	testing.expect(t, same(s.indices[a.cluster_word:][:clusters], s.indices[b.cluster_word:][:clusters]), "its clusters")
-	pa := mem.slice_data_cast([]Gpu_Mesh_Page, s.indices[a.page_word:][:a.page_count * PAGE_ENTRY_WORDS])
-	pb := mem.slice_data_cast([]Gpu_Mesh_Page, s.indices[b.page_word:][:b.page_count * PAGE_ENTRY_WORDS])
-	for page, k in pa {
-		mine, other := page, pb[k]
+	chains := a.chain_count * CHAIN_WORDS
+	testing.expect(t, same(s.indices[a.chain_word:][:chains], s.indices[b.chain_word:][:chains]), "its chains")
+	la := mem.slice_data_cast([]Gpu_Level, s.indices[a.level_word:][:a.level_count * LEVEL_WORDS])
+	lb := mem.slice_data_cast([]Gpu_Level, s.indices[b.level_word:][:b.level_count * LEVEL_WORDS])
+	for level, k in la {
+		mine, other := level, lb[k]
 		if mine.base != GPU_NONE {mine.base -= a.vertex_word;other.base -= b.vertex_word}
-		testing.expectf(t, mine == other, "page %d", k)
+		testing.expectf(t, mine == other, "level %d", k)
 	}
-	rest := a.index_span - (a.level_word - a.index_word)
-	testing.expect(t, same(s.indices[a.level_word:][:rest], s.indices[b.level_word:][:rest]), "its levels and slots")
+	testing.expect(t, same(s.indices[a.slot_word:][:a.slot_count], s.indices[b.slot_word:][:b.slot_count]), "its slots")
 	for k in 0 ..< a.ray_count {
 		x, y := a.rays[k], b.rays[k]
 		testing.expect(t, same(s.blas_nodes[x.bvh_root:][:x.bvh_node_count], s.blas_nodes[y.bvh_root:][:y.bvh_node_count]), "its trees")
@@ -328,23 +329,21 @@ the_copy_of_the_cpu_of_a_mesh_added_over_frames_is_written_as_it_goes :: proc(t:
 
 // What a job made of a mesh ahead (mesh_ahead_make) spares the frame that
 // takes it every walk of its geometry: it is not checked again, its slab
-// axes and reach come with it, and the stream of its pages is the one the
-// job made, not a copy. So the frame takes geometry whose page out of the
-// root no longer holds together as the job saw it, and the mesh reads whole
-// what the job saw.
+// axes come with it, and the stream of its levels is the one the job made,
+// not a copy. So the frame takes geometry whose levels no longer hold
+// together as the job saw them, and the mesh reads what the job saw.
 @(test)
 a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^testing.T) {
-	g, built := streamed_sheet(160)
+	g, built := uploads_grid(160, levels = true)
 	if !testing.expect(t, built) {return}
 	ahead, made := mesh_ahead_make(g, 1, true, context.allocator)
 	defer mesh_ahead_destroy(&ahead)
-	if !testing.expect(t, made && ahead.stream != nil && ahead.slots == 1) {return}
-	stream, axes, reach := ahead.stream, ahead.slab_axes, ahead.lod_reach
+	if !testing.expect(t, made && ahead.stream != nil && ahead.slots == 1, "a mesh some levels of which stream") {return}
+	stream, axes := ahead.stream, ahead.slab_axes
 	taken := g
-	taken.triangles = make([]u32, len(g.triangles), context.temp_allocator)
-	copy(taken.triangles, g.triangles)
-	taken.triangles[g.clusters[0].triangle_first] = 0xffffffff
-	testing.expect(t, g.clusters[0].page < g.root_page && !mesh_geometry_check(taken, 1), "a corner out of its cluster in a page out of the root")
+	taken.levels = slice.clone(g.levels, context.temp_allocator)
+	taken.levels[taken.chains[0].first_level + 1].error = taken.levels[taken.chains[0].first_level].error
+	testing.expect(t, !mesh_geometry_check(taken, 1), "a coarser level no coarser than the one before")
 	r := uploads_renderer()
 	defer uploads_free(r)
 	s := &r.scene
@@ -352,16 +351,15 @@ a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^t
 	if !testing.expect(t, added, "the frame does not check it again") {return}
 	m := s.meshes[handle]
 	testing.expect(t, m.stream == stream && ahead.stream == nil, "it takes the stream of the job")
-	testing.expect(t, m.slab_axes == axes && m.lod_reach == reach)
+	testing.expect(t, m.slab_axes == axes)
 	held := uploads_held(s)
 	sent: u64
 	for _ in 0 ..< 1000 {if !uploads_frame(t, r, UPLOAD_FRAME_BYTES, held, &sent) {break}}
 	testing.expect(t, !mesh_upload_pending(r, request))
-	decoded, decodes := record_decode(s, s.meshes[handle], context.temp_allocator)
-	same :: proc(x, y: []$T) -> bool {return len(x) == len(y) && mem.compare(mem.slice_to_bytes(x), mem.slice_to_bytes(y)) == 0}
-	testing.expect(t, decodes && same(decoded.triangles, g.triangles) && same(decoded.vertices, g.vertices), "it reads what the job saw")
+	levels := mem.slice_data_cast([]Gpu_Level, s.indices[m.level_word:][:m.level_count * LEVEL_WORDS])
+	for l, k in ahead.made.levels {testing.expectf(t, levels[k].error == l.error, "level %d has the error the job saw", k)}
 	meshes_clear(r)
-	testing.expect(t, len(s.pages.streamed) == 0 && s.pages.slot_count == 0 && s.pages.pages_out == 0)
+	testing.expect(t, len(s.levels.streamed) == 0 && s.levels.held == 0)
 }
 
 // Deferred native inputs stay with their mesh through the build. Their
@@ -387,7 +385,7 @@ the_blas_inputs_of_a_mesh_larger_than_a_frame_go_over_frames :: proc(t: ^testing
 			defer mesh_ahead_destroy(&ahead)
 			if !testing.expect(t, ready) {return}
 			big, _, _ = mesh_add_over_frames(r, big_grid, nil, &ahead)
-			price := mesh_add_bytes(big_grid, 1, &ahead.rays, true)
+			price := mesh_add_bytes(&ahead, 1, true)
 			build := int(s.meshes[big].rays[0].table_count) * 48
 			testing.expect(t, price >= int(upload_bytes(&s.uploads.entries[0])) + build)
 			uploaded: u64

@@ -16,10 +16,6 @@ struct Params_Block {
     uint visible_capacity;   // of the visible list, both phases together
     uint candidate_capacity; // of the clusters phase 0 found hidden
     uint probe;              // the instance whose cull the stats keep (Stats_Block.probe), plus one; 0: none
-    // The slots of the pages of streamed meshes (render.Pages_State): x their
-    // first word in the vertex pool, y how many (0: none), z the stamp of the
-    // frame, w the capacity of the list of requests (0: none).
-    uint4 pages;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 

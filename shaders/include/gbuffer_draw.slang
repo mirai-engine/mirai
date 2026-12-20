@@ -2,10 +2,10 @@
 // overlays and the highlight; translucent.vert for the forward blends),
 // indexed by where the frame listed its mesh (render/mesh_draws.odin): the
 // instance of the draw is that of the scene and the vertex its cluster
-// << DRAW_VERTEX_BITS | the vertex in it. The highlight draws the clusters of
-// level 0 (of a streamed mesh, all of them, and of those the finest the
-// pools hold), the others all of them, and those out of the cut of the view
-// are collapsed, as the cull leaves them out.
+// << DRAW_VERTEX_BITS | the vertex in it. The highlight draws the finest
+// level of each chain the pools hold as it is, the others the level the cut
+// of its chain takes, and the clusters of the other levels are collapsed, as
+// the cull leaves them out.
 #ifndef MIRAI_GBUFFER_DRAW_SLANG
 #define MIRAI_GBUFFER_DRAW_SLANG
 #include "gbuffer_vertex.slang"
@@ -25,20 +25,7 @@ Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight, b
     Mesh mesh = meshes[instance_mesh(inst)];
     uint ordinal = vertex_id >> DRAW_VERTEX_BITS;
     Cluster c = mesh_cluster(mesh, ordinal);
-    bool drawn;
-    if (highlight) {
-        drawn = cluster_finest_resident(mesh, c);
-        if (drawn && inst.pose_slot != INVALID) {
-            Pose_Slot p = pose_at(inst.pose_slot);
-            uint min_level = pose_first_level(p);
-            if (min_level > 0u) {
-                uint2 fl = mesh_level_clusters(mesh, min_level);
-                drawn = ordinal >= fl.x && (ordinal < fl.x + fl.y || (mesh.flags & MESH_FLAG_STREAMED) != 0u);
-            }
-        }
-    } else {
-        drawn = cluster_in_cut(view_detail(), inst, instance_scale(inst), mesh, ordinal, c, frame.cut.x);
-    }
+    bool drawn = highlight ? cluster_finest_resident(mesh, c) : cluster_in_cut(inst, instance_scale(inst), mesh, c);
     Material m = materials[material_of(inst, cluster_material(mesh, c))].shared;
     uint program = highlight && !material_blended(m) ? 0u : m.program_id;
     drawn = drawn && (draw.program == INVALID || program == draw.program) && (!blended || material_blended(m));
@@ -47,7 +34,7 @@ Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight, b
         output.position = float4(2.0, 2.0, 2.0, 1.0);
         return output;
     }
-    // The highlight draws level 0 as it is.
+    // The highlight draws its level as it is.
     output = gbuffer_vertex_build(index, inst, mesh, c, vertex_id & ((1u << DRAW_VERTEX_BITS) - 1u), !highlight);
     // The list has the triangles of the mesh in its own order, which an instance that mirrors it turns.
     if (instance_mirrored(inst)) output.out_flags |= RASTER_FLAG_TURNED;

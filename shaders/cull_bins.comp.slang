@@ -111,11 +111,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
     v.cluster = entry.y;
     v.program = entry.w;
     v.material = material_of(inst, cluster_material(mesh, c));
-    v.page = cluster_page_word(mesh, c);
-    Cluster_Block b = page_block(mesh, c, page_at_word(v.page));
+    v.level = mesh_level_word(mesh, c.level);
+    Cluster_Block b = cluster_block_at(mesh, c, v.level);
     v.vertices = b.vertices;
     v.triangles = b.triangles;
-    v.along = cluster_along(view_detail(), inst, instance_scale(inst), mesh, c, frame.cut.x);
+    v.along = cluster_chain_cut(inst, instance_scale(inst), mesh, c).along;
     visible[place] = v;
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.x)) {

@@ -144,7 +144,7 @@ player_opens_on_the_complete_draw_after_the_first_update :: proc(t:^testing.T) {
 }
 
 @(test)
-the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^testing.T) {
+the_player_waits_for_the_levels_a_complete_view_asks_for_with_a_bound :: proc(t:^testing.T) {
     info,ok:=test_info(t,Input_Test_World)
     if !ok {return}
     defer test_info_destroy(&info)
@@ -160,8 +160,11 @@ the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^
     w:=cast(^Input_Test_World)app.world
     w.frame.awaiting_view=true
     app.first_view=w.id
-    st:=&r.scene.pages
-    st.pages_out,st.slot_count,st.request_capacity=3,1,1
+    // A mesh whose levels stream, and the buffer the views ask for them in.
+    st:=&r.scene.levels
+    append(&st.streamed,0)
+    defer delete(st.streamed)
+    st.wanted_buffer=1
     r.frame=10
     first_view_drawn(&app,true,0)
     testing.expect(t,!w.frame.view_ready && player_opening_step(&app))
@@ -186,7 +189,7 @@ the_player_waits_for_page_requests_from_a_complete_view_with_a_bound :: proc(t:^
         first_view_drawn(&app,true,0)
         if w.frame.view_ready {break}
     }
-    testing.expect(t,w.frame.view_ready && opening.page_wait==CAPTURE_LIGHT_MAX,"a looping request is bounded")
+    testing.expect(t,w.frame.view_ready && opening.level_wait==CAPTURE_LIGHT_MAX,"a looping request is bounded")
 }
 
 @(test)

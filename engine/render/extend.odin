@@ -483,9 +483,9 @@ mesh_uploading :: proc(renderer:^Renderer,mesh:Mesh_Handle) -> bool {
 }
 
 // Creates an external-deformer Pose_Slot sharing source's topology/clusters/DAG.
-deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle,first_level:u32=0,level0_only:=false) -> (Pose_Handle,bool) {
+deformable_create :: proc(renderer:^Renderer,source:Mesh_Handle,level0_only:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
-    return gpu.deformable_create(renderer,source,first_level,level0_only)
+    return gpu.deformable_create(renderer,source,level0_only)
 }
 
 // Updates a deformable Pose_Slot's object-space bounds and marks it dirty.
@@ -572,9 +572,9 @@ Morph_Delta :: gpu.Morph_Delta
 Skin_Part_Pose :: gpu.Skin_Part_Pose
 
 // Creates a skinned Pose_Slot over source without cloning its mesh data.
-skin_create :: proc(renderer:^Renderer,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false,first_level:u32=0) -> (Pose_Handle,bool) {
+skin_create :: proc(renderer:^Renderer,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
-    return gpu.skin_create(renderer,source,influences,joint_count,morph,part,first_level)
+    return gpu.skin_create(renderer,source,influences,joint_count,morph,part)
 }
 
 // Updates a skinned Pose_Slot's bone palette, morph weights, and optional part palette.

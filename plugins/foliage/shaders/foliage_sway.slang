@@ -2,7 +2,7 @@
 //! mirai constant SWAY_TURBULENCE_LEAN float ../runtime/wind.odin
 //! mirai constant SWAY_TURBULENCE_HEIGHT float ../runtime/wind.odin
 // How the wind sways foliage, the one way of the hook of the vertices of its
-// batches (foliage_vertex.slang) and of its impostors (foliage_impostor.vert.slang).
+// batches (foliage_vertex.slang).
 // Gusts cross the ground along two directions, each plant a little apart from
 // those beside it and swung across the wind as well as along it; a plant
 // bends in an arc, more the higher a point stands, and its blades and leaves

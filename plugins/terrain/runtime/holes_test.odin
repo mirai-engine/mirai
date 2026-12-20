@@ -217,7 +217,7 @@ a_heightfield_chunk_prepares_its_render_geometry_where_it_is_built :: proc(t:^te
     m:=&mesh.geometry
     vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
     indices:=make([dynamic]u32,context.temp_allocator)
-    testing.expect(t,asset.mesh_level_decode(mesh.render.geometry,0,&vertices,&indices))
+    testing.expect(t,asset.mesh_decode(mesh.render.geometry,&vertices,&indices))
     testing.expect_value(t,len(indices),len(m.indices))
     tangents:=make([][4]f32,len(m.normals),context.temp_allocator)
     heightfield_tangents(m.normals[:],tangents)

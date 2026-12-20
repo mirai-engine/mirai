@@ -559,7 +559,7 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
     if len(f.views)!=1 || r.view_count!=1 || !r.views[0].has_previous || r.textures.residency.added ||
        s.instances_dirty || s.touched_count>0 || s.materials_dirty || len(s.material_ranges)>0 ||
        s.lights_changed || s.geometry_dirty || s.batch.changed || len(s.batch.rows)>0 ||
-       len(s.pose_active)>0 || s.programmed_rows>0 || s.pages.requested>0 ||
+       len(s.pose_active)>0 || s.programmed_rows>0 || s.levels.requested>0 ||
        renderer_gi_settling(r) || renderer_exposure_settling(r) {
         return .Draw
     }
@@ -774,7 +774,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     read_stats(r,slot)
     gpu_submission_keep(r)
     points_read(r,slot)
-    pages_update(r,slot)
+    levels_update(r,slot)
     base.profile_end(zone)
     zone=render_zone_begin(r,"readbacks")
     textures_feedback_read(r,slot)
@@ -808,7 +808,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     zone=render_zone_begin(r,"mesh draws")
     recorded_ok=recorded_ok && decals_order(r,cmd) && mesh_draws_record(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
-    if recorded_ok {pages_record_begin(r,cmd)}
+    if recorded_ok {levels_record_begin(r,cmd)}
     recorded_ok=recorded_ok && textures_feedback_begin(r,cmd,frame)
     base.profile_end(zone)
     // The BLASes built frames ago become their compacted copies; the TLAS of this frame names those.
@@ -919,7 +919,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.submissions.counted_end[slot]=rhi.frame_number(d)+1
         rhi.cmd_copy_buffer(cmd,r.stats_buffer,0,r.stats_readback[slot],0,size_of(Gpu_Cull_Stats))
         rhi.cmd_barrier_buffer(cmd,r.stats_readback[slot],.Host_Read)
-        pages_record_end(r,cmd,slot)
+        levels_record_end(r,cmd,slot)
         textures_feedback_end(r,cmd,slot)
         points_end(r,cmd,slot)
         extension_counters_end(r,cmd,slot)
@@ -1134,7 +1134,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		shadowless_lights = light_tree_shadowless(s.light_tree[:]),
 		dynamic_lights = dynamic_lights_of(r),
 		instance_count = u32(len(s.instances)),
-		cut = {settings.lod_error_pixels, settings.batch_min_pixels if settings.lod_error_pixels > 0 else 0, settings.wind_distance, 0},
+		cut = {settings.geometry_detail, 0, settings.wind_distance, 0},
 		batches = {s.batch.slots, s.batch.groups.first, u32(len(s.batch.drawn)), u32(len(s.batch.traced))},
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,
@@ -1288,7 +1288,6 @@ Cull_Params :: struct {
 	glass_groups: [4]u32,
 	chunk_capacity, visible_capacity, candidate_capacity: u32,
 	probe: u32, // the instance whose cull the stats keep, plus one (Instance_Probe); 0: none
-	pages: [4]u32, // pages_cull_params
 }
 
 // The state of the cull of a view as each starts: the draws of its phases
@@ -1462,16 +1461,15 @@ cull_bind :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats: rhi.Bu
 	params := params
 	params.chunk_capacity, params.visible_capacity, params.candidate_capacity = s.cull_capacity[.Chunks], s.cull_capacity[.Visible], s.cull_capacity[.Candidates]
 	params.programs = r.points.programs
-	params.pages = pages_cull_params(r)
 	params.probe = r.probe.instance
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.cull_state_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, hiz)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.chunk_buffer)
-	// The cluster pass asks for pages and stamps their slots.
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, or_dummy(r, s.pages.request_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, s.pages.stamp_buffer))
+	// The instance pass asks for the levels of the chains of streamed meshes (levels.odin).
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, or_dummy(r, s.levels.wanted_buffer))
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, 0))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, s.program_draws)
 }
 
@@ -1495,7 +1493,7 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 		rhi.cmd_dispatch(cmd, groups(max(u32(len(s.batch.drawn)), 1), 64))
 		cull_bind(p, params, hiz, stats)
 	}
-	// After cull_bind, which binds the stamps of the pages in its place.
+	// After cull_bind, which binds nothing in its place.
 	if cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, cost)}
 	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, instance_dispatch)))
 	// The viewmodel of the view, from its list, in front of all that could hide it (viewmodel.odin).
@@ -2321,7 +2319,7 @@ update_stats :: proc(r: ^Renderer) {
 	s.textures_pending = u32(r.textures.residency.pending)
 	s.lights = u32(len(r.scene.lights))
 	s.light_sets = r.scene.light_revision
-	pages_stats(r, s)
+	levels_stats(r, s)
 	geometry := geometry_refused_problem(r, r.problem_buffer[:])
 	s.problem = geometry
 	memory := ""
@@ -2334,7 +2332,7 @@ update_stats :: proc(r: ^Renderer) {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
 	waiting := fmt.tprintf("the pass of the stage %s is skipped while its pipeline is made", r.pipeline_waiting) if r.pipeline_waiting != "" else ""
-	for other in ([]string{r.tlas_problem, pages_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
+	for other in ([]string{r.tlas_problem, levels_problem(r), memory, r.pipeline_problem, r.program_problem, waiting}) {
 		if other == "" {continue}
 		if s.problem == "" {s.problem = string(r.problem_buffer[:copy(r.problem_buffer[:], other)]); continue}
 		// The problems before are at the start of problem_buffer: this one follows them.

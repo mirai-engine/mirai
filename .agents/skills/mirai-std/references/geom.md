@@ -110,28 +110,14 @@ temp memory freed on return; invalid input returns `Invalid_Mesh` / `Invalid_Att
   `Protect` in `vertex_lock`; `Lock` freezes place; `Priority` penalizes collapse).
 - `Simplify_Options`: `Lock_Border`, `Sparse`, `Error_Absolute`, `Prune`, `Regularize`,
   `Regularize_Light`, `Permissive`, `Error_Clamped`. `position_error` excludes attribute error
-  (used by LODs/DAG); relative to `simplify_scale` unless `Error_Absolute`.
+  (used by LOD chains); relative to `simplify_scale` unless `Error_Absolute`.
 
-## Clusters and DAG (`cluster.odin`, `partition.odin`, `cluster_dag.odin`)
+## Clusters and partitioning
 
-- Ports of `meshopt_buildMeshletsFlex` (`meshlets_build`), `meshopt_computeClusterBounds`
-  (`cluster_bounds`), `meshopt_partitionClusters` (`clusters_partition`, down-weighting sibling
-  clusters and Morton-linking small loose pieces), and `meshopt_optimizeMeshletLevel`
-  (`meshlet_optimize`).
-- `cluster_dag_build`: up to `CLUSTER_MAX_TRIANGLES` (128) / `CLUSTER_MAX_VERTICES` (256), groups
-  of `CLUSTER_GROUP_SIZE` simplified to half with locked group borders -> `Permissive` -> relaxed
-  `Protect` if still above `CLUSTER_SIMPLIFY_STUCK` (attribute error capped by
-  `CLUSTER_ERROR_EDGE_LIMIT` x longest edge). Position error covers each source vertex's distance
-  to retained bounds. Stuck groups become roots with locked places above; a lone cluster over
-  `CLUSTER_ROOT_TRIANGLES` (32) still simplifies into coarser levels.
-- **Cut contract:** draw cluster where `own` projects within threshold and `parent` does not (`own`
-  error 0 at level 0, `parent` error `max(f32)` at root; monotonic errors and nested spheres give
-  crack-free cuts). Clusters never span submeshes (`Cluster_Source.ranges`; shared submesh vertex
-  is `Invalid_Mesh`). `cluster_level_build` encodes level 0 alone for whole-mesh draws.
-- **Islands (`cluster_islands.odin`):** Aggregate foliage/cards (`Cluster_Source.islands`,
-  `island_indices`) prune instead of simplifying (`islands_reduce`: coarsen rungs, halve survivors,
-  grow area up to `islands_clouds` bound, error over `ISLAND_PIXELS`, keep last island per class;
-  emits transition scale/drop rank in `Cluster_Dag.made`).
+`cluster.odin` and `partition.odin` partition mesh triangles into spatial groups. The
+[mesh constructor](../../mirai-rendering/references/scene.md) builds independent chains of
+simplifications for rendering. Island classification and pruning belong to the asset
+constructor. The simplifier can report each vertex's destination after a collapse.
 
 ## Approximate convex decomposition (`decompose.odin`)
 

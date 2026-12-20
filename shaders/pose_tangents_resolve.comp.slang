@@ -41,7 +41,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
     Cluster_Block block = cluster_block(mesh, c);
     uint vcount = cluster_vertex_count(c);
     for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
-        uint v_global = c.vertex_first + local;
+        uint v_global = block_number(block, local);
         uint2 wd = welds[job.weld_base + v_global];
         if (wd.x == INVALID) continue;
 
@@ -70,7 +70,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
 
         uint out_index = v_global - job.first_vertex;
         uint at = job.posed_word + out_index * POSED_WORDS;
-        float3 imported_n = unpack_normal(vertex_words[block.vertices + local * VERTEX_WORDS + 3u]);
+        float3 imported_n = unpack_normal(block_normal_packed(block, local));
         float3 n;
         if (!resolve_recomputed_normal(float3(rest_ni), float3(posed_ni), imported_n, n)) {
             n = unpack_normal(vertex_words[at + 3u]);

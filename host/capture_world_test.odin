@@ -68,7 +68,7 @@ a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
     vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
     indices:=[3]u32{0,2,1}
     mesh:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&mesh,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&mesh,context.temp_allocator)) {return}
     handle,request,queued:=render.mesh_add_over_frames(app.renderer,mesh,nil)
     if !testing.expect(t,queued && render.mesh_upload_pending(app.renderer,request)) {return}
     defer render.mesh_remove(app.renderer,handle)

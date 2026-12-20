@@ -591,7 +591,7 @@ posed_drop :: proc(p:^Posed_Meshes,e:core.Entity) {
 
 // Acquires or attaches skinning onto an entity's shared Pose_Handle (composes
 // cleanly if an external deformer is already attached to the same source mesh).
-posed_acquire_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false,first_level:u32=0) -> (Pose_Handle,bool) {
+posed_acquire_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,influences:[]Skin_Influence,joint_count:u32,morph:Morph_Data={},part:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
     if p!=nil {
         if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source && !held.skin {
@@ -601,7 +601,7 @@ posed_acquire_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,sour
             return held.pose,true
         }
     }
-    handle,ok:=gpu.skin_create(renderer,source,influences,joint_count,morph,part,first_level)
+    handle,ok:=gpu.skin_create(renderer,source,influences,joint_count,morph,part)
     if !ok {return 0,false}
     deform_count:u32
     if p!=nil {
@@ -648,7 +648,7 @@ posed_release_skin :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,fall
 // level0_only: the deformer moves the vertices of level 0 alone (cloth, driven
 // by its topology), so the pose holds that level and its cut stays there for
 // as long as it lives.
-posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,first_level:u32=0,recompute_tangents:=false,level0_only:=false) -> (Pose_Handle,bool) {
+posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,source:Mesh_Handle,recompute_tangents:=false,level0_only:=false) -> (Pose_Handle,bool) {
     if renderer==nil {return 0,false}
     if p!=nil {
         if held:=core.entity_map_get(&p.poses,e);held!=nil && gpu.pose_valid(renderer,held.pose) && held.source==source {
@@ -660,7 +660,7 @@ posed_acquire_deform :: proc(p:^Posed_Meshes,renderer:^Renderer,e:core.Entity,so
             return held.pose,true
         }
     }
-    handle,ok:=gpu.deformable_create(renderer,source,first_level,level0_only)
+    handle,ok:=gpu.deformable_create(renderer,source,level0_only)
     if !ok {return 0,false}
     if recompute_tangents {gpu.pose_recompute_tangents_set(renderer,handle,true)}
     if p!=nil {

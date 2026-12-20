@@ -651,12 +651,12 @@ gpu_skin_refits_only_what_rays_can_tell :: proc(t:^testing.T) {
     }
 }
 
-// Unified Pose Slots on a skinned cluster DAG: zero mesh cloning, suffix-of-levels
-// posing (first_level > 0), persistent GPU bone pool dirty-only uploads + readback
+// Unified Pose Slots on a skinned cluster DAG: zero mesh cloning, posing of the
+// finest levels alone, persistent GPU bone pool dirty-only uploads + readback
 // via skin_bones_range/skin_bones_buffer, exact pose_bounds.comp bounds, and coarse
 // ray-LOD BVH refit with fewer triangles than LOD0.
 @(test)
-gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^testing.T) {
+gpu_skinned_cluster_dag_finest_pose_coarse_ray_lod_and_persistent_bones :: proc(t:^testing.T) {
     if !SOFTWARE_TRACER {return}
     f:Fixture
     if !skin_fixture(t,&f,false) {return}
@@ -685,26 +685,25 @@ gpu_skinned_cluster_dag_suffix_coarse_ray_lod_and_persistent_bones :: proc(t:^te
         }
     }
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build_dag({vertices=verts,skin=rest_skin},tris[:],&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=verts,skin=rest_skin}, tris[:], true, &g,context.temp_allocator)) {return}
     g.flags+={.Skinned}
-    asset.mesh_ray_errors(&g)
     source,added:=mesh_add_geometry(r,g,{0})
     if !testing.expect(t,added,r.error) {return}
     s:=&r.scene
     m:=s.meshes[source]
-    testing.expect(t,m.level_count>=2 && m.ray_count>=2,"source is a multi-level skinned cluster DAG with coarse ray cuts")
+    testing.expect(t,m.number_count<m.vertex_count && m.ray_count>=2,"source is a skinned mesh of coarser levels with coarse ray cuts")
     mesh_count_before:=len(s.meshes)
     infs:=make([]Skin_Influence,m.vertex_count,context.temp_allocator)
     for &inf in infs {inf=test_two_joints(0.5)}
-    // Two poses over the SAME shared source mesh: full DAG (first_level=0) and suffix (first_level=1).
-    full_pose,ok0:=skin_create(r,source,infs,2,first_level=0)
-    suffix_pose,ok1:=skin_create(r,source,infs,2,first_level=1)
+    // Two poses over the SAME shared source mesh: every level, and its finest levels alone.
+    full_pose,ok0:=skin_create(r,source,infs,2)
+    suffix_pose,ok1:=skin_create(r,source,infs[:m.number_count],2)
     if !testing.expect(t,ok0 && ok1,r.error) {return}
     testing.expect_value(t,len(s.meshes),mesh_count_before)
     pf:=pose_get(s,full_pose)
     ps:=pose_get(s,suffix_pose)
     testing.expect(t,pf.first_vertex==0 && pf.vertices_posed==m.vertex_count && pf.flags&POSE_FLAG_LEVEL0==0)
-    testing.expect(t,ps.first_level==1 && ps.first_vertex>0 && ps.vertices_posed<m.vertex_count && (ps.flags>>POSE_LEVEL_SHIFT)==1,"suffix pose covers levels [1..]")
+    testing.expect(t,ps.first_vertex==0 && ps.vertices_posed==m.number_count && ps.cluster_count==m.finest_clusters && ps.flags&POSE_FLAG_LEVEL0!=0,"the other pose covers the finest levels")
     // Coarse ray-LOD: full_pose selects ray_cut >= 1 with fewer triangles than LOD0.
     testing.expectf(t,pf.ray_cut>=1 && pf.triangle_count>0 && pf.triangle_count<m.rays[0].triangle_count,"coarse ray cut %d: %d tris vs LOD0 %d",pf.ray_cut,pf.triangle_count,m.rays[0].triangle_count)
     // Persistent GPU bone pool read handle.
@@ -1221,12 +1220,12 @@ gpu_pose_residency_defers_tangent_welds_and_topology :: proc(t:^testing.T) {
     pose,created:=skin_create(r,source,influences,2)
     if !testing.expect(t,created,r.error) {return}
 
-    // Temporarily mark cluster 0's page non-resident to simulate streaming arrival.
+    // Temporarily take the level of cluster 0 out of the pools to simulate streaming arrival.
     m:=&r.scene.meshes[source]
     pm:=record_pooled(&r.scene,m^)
-    c0_page:=pm.clusters[0].page
-    saved_base:=pm.pages[c0_page].base
-    pm.pages[c0_page].base=GPU_NONE
+    c0_level:=pm.clusters[0].level
+    saved_base:=pm.levels[c0_level].base
+    pm.levels[c0_level].base=GPU_NONE
 
     pos:=make([dynamic]Vec3,context.temp_allocator)
     idx:=make([dynamic]u32,context.temp_allocator)
@@ -1238,7 +1237,7 @@ gpu_pose_residency_defers_tangent_welds_and_topology :: proc(t:^testing.T) {
     testing.expect_value(t,m.tangent_weld_count,u32(0))
 
     // Restore residency: pose_topology succeeds and the next frame builds welds & recomputes tangents automatically.
-    pm.pages[c0_page].base=saved_base
+    pm.levels[c0_level].base=saved_base
     testing.expect(t,pose_topology(r,pose,&pos,nil,&idx),"pose_topology must succeed once all clusters are resident")
     testing.expect(t,len(pos)>0 && len(idx)>0)
 

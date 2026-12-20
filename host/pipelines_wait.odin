@@ -188,8 +188,8 @@ Player_Opening :: struct {
     wait:Pipelines_Wait,
     draws:[UI_COMMAND_CAPACITY]render.Ui_Draw,
     ticked:bool,
-    page_draw:u64, // the draw whose page requests must come back
-    page_wait:int, // otherwise complete frames spent waiting for mesh detail
+    level_draw:u64, // the draw whose asks for levels must come back
+    level_wait:int, // otherwise complete frames spent waiting for mesh detail
 }
 
 @(private)
@@ -217,7 +217,7 @@ player_opening_step :: proc(app:^App) -> bool {
     }
     if tick {
         app.opening.ticked,frame.view_ready=true,false
-        app.opening.page_draw=0 // the first tick can replace the camera
+        app.opening.level_draw=0 // the first tick can replace the camera
     } else if frame.view_ready {
         player_opening_end(app)
         return false

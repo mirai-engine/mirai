@@ -12,7 +12,7 @@
 
 struct Micro_Gen {
     uint4 a;  // x: the slot, y: its first instance, z: candidates a side, w: samples a side of the heights
-    uint4 b;  // x: the seed of the tile, y: the candidates the detail keeps of 2^32 (thinned by a hash), z: samples a side of the densities
+    uint4 b;  // x: seed, z: samples a side of the densities
     float4 c; // x: metres across the cell
 };
 
@@ -58,20 +58,32 @@ bool micro_ground(float2 at, out float height, out float3 normal) {
     return true;
 }
 
+groupshared uint occupied[2];
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint side = gen.a.z;
-    uint i = dispatch_id.x;
-    if (i >= side * side || gen.a.w < 2u || gen.b.z < 2u) return;
+    uint block = dispatch_id.x / 64u;
+    uint lane = dispatch_id.x % 64u;
+    uint across = (side + 7u) / 8u;
+    uint2 cell = uint2(block % across, block / across) * 8u + uint2(lane % 8u, lane / 8u);
+    uint i = cell.y * side + cell.x;
+    if (lane < 2u) occupied[lane] = 0u;
+    GroupMemoryBarrierWithGroupSync();
     uint h0 = micro_hash(gen.b.x ^ micro_hash(i + 0x9e3779b9u));
-    uint h1 = micro_hash(h0), h2 = micro_hash(h1), h3 = micro_hash(h2);
-    if (gen.b.y != 0xffffffffu && h3 >= gen.b.y) return;
+    uint h1 = micro_hash(h0), h2 = micro_hash(h1);
     float2 at = (float2(float(i % side), float(i / side)) + float2(micro_unit(h0), micro_unit(h1))) / float(side) * gen.c.x;
-    if (micro_unit(h2) >= micro_density(at)) return;
-    float height;
-    float3 normal;
-    if (!micro_ground(at, height, normal)) return;
+    float height=0;
+    float3 normal=0;
+    bool live = false;
+    if (all(cell < side) && gen.a.w >= 2u && gen.b.z >= 2u && micro_unit(h2) < micro_density(at))
+        live = micro_ground(at, height, normal);
+    uint rank = reversebits(lane ^ (micro_hash(block ^ gen.b.x) & 63u)) >> 26u;
+    if (live) InterlockedOr(occupied[rank / 32u],1u << (rank % 32u));
+    GroupMemoryBarrierWithGroupSync();
+    if (!live) return;
+    uint count = countbits(occupied[0]) + countbits(occupied[1]);
+    uint before = countbits(occupied[rank/32u] & ((1u << (rank%32u))-1u)) + (rank >= 32u ? countbits(occupied[0]) : 0u);
     uint k;
     InterlockedAdd(micro_counts[gen.a.x], 1u, k);
     if (k >= side * side) return;
@@ -80,6 +92,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     o.place = uint(unit.x * 65535.0 + 0.5) | uint(unit.y * 65535.0 + 0.5) << 16u;
     o.height = height;
     o.normal = micro_normal_pack(normal);
-    o.slot = gen.a.x;
+    o.group_rank = ((count - 1u) << 6u) | before;
     micro_instances[gen.a.y + k] = o;
 }

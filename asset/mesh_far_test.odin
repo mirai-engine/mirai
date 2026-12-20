@@ -9,7 +9,7 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 
 // A welded bumpy sheet of side cells, one unit a cell, as a static mesh: its
-// DAG has levels to cut.
+// chain has levels to cut.
 @(private="file")
 far_sheet :: proc(side:int) -> (g:Mesh_Geometry) {
     vertices:=make([dynamic]Vertex,context.temp_allocator)
@@ -27,16 +27,19 @@ far_sheet :: proc(side:int) -> (g:Mesh_Geometry) {
             append(&indices,a,a+row,a+1,a+1,a+row,a+row+1)
         }
     }
-    built:=mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator)
+    built:=mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator)
     assert(built)
     return
 }
 
 @(private="file")
-far_triangles :: proc(g:Mesh_Geometry,level:int) -> (count:u32) {return g.levels[level].triangle_count}
+far_triangles :: proc(g:Mesh_Geometry,level:int) -> (count:u32) {
+    for c in g.chains {count+=g.levels[int(c.first_level)+min(level,int(c.level_count)-1)].index_count/3}
+    return
+}
 
 @(test)
-a_far_mesh_joins_its_parts_in_one_slot_with_the_mean_of_their_materials :: proc(t:^testing.T) {
+a_far_mesh_joins_its_parts_in_one_slot_with_the_values_of_their_materials :: proc(t:^testing.T) {
     sheet:=far_sheet(48)
     red:=Far_Material{base_color={1,0,0,1},roughness=0.8}
     glowing:=Far_Material{base_color={0,0,1,1},roughness=0.2,metallic=1,emission={50,100,200}}
@@ -45,31 +48,10 @@ a_far_mesh_joins_its_parts_in_one_slot_with_the_mean_of_their_materials :: proc(
     parts[1].materials[0]=glowing
     far:Mesh_Geometry
     testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator))
-    testing.expect(t,far.flags>={.Has_Colors,.Has_Surface} && len(far.surfaces)==len(far.vertices) && len(far.colors)==len(far.vertices))
-    // At error 0 both parts are whole, and its own levels go coarser.
+    testing.expect(t,far.flags>={.Has_Colors,.Has_Surface})
     testing.expect_value(t,far_triangles(far,0),2*far_triangles(sheet,0))
-    testing.expect(t,len(far.levels)>1 && far.levels[len(far.levels)-1].triangle_count<far_triangles(far,0)/8)
-    testing.expect(t,far.ray_errors[0]>0,"rays trace it coarser far away")
-    pure:=0
-    for c in far.clusters {
-        testing.expect_value(t,cluster_slot(c),u32(0))
-        // Every vertex of a cluster carries the same.
-        first:=c.vertex_first
-        for k in 1..<cluster_vertex_count(c) {
-            testing.expect(t,far.colors[first+k]==far.colors[first] && far.surfaces[first+k]==far.surfaces[first])
-        }
-        // The mean of a cluster weighs each part alike in all it keeps: red
-        // says how much of it is the first part, blue how much the second.
-        color:=mm.rgba8_unpack(far.colors[first])
-        surface:=far.surfaces[first]
-        roughness,metallic:=f32(surface.material&255)/255,f32(surface.material>>8&255)/255
-        emission:=mm.rgb9e5_unpack(surface.emission)
-        testing.expectf(t,abs(color.r+color.b-1)<0.01 && color.g==0,"%v",color)
-        testing.expectf(t,abs(roughness-(0.8*color.r+0.2*color.b))<0.01 && abs(metallic-color.b)<0.01,"%v %v %v",color,roughness,metallic)
-        testing.expectf(t,linalg.length(emission-[3]f32{50,100,200}*color.b)<2+color.b*2,"%v %v",color,emission)
-        if color.r==1 || color.b==1 {pure+=1}
-    }
-    testing.expect(t,pure>len(far.clusters)/2,"most clusters cover one part")
+    testing.expect(t,far_triangles(far,1)>0 && far_triangles(far,1)<far_triangles(far,0))
+    for run in far.runs {testing.expect_value(t,run.slot,u32(0))}
     // It round trips as any mesh.
     types:Types;types_init(&types);defer types_destroy(&types)
     path:=fmt.tprintf("%s/far.mesh",base.test_folder(t,"asset"))
@@ -79,55 +61,28 @@ a_far_mesh_joins_its_parts_in_one_slot_with_the_mean_of_their_materials :: proc(
     defer asset_close(&a)
     view,error:=mesh_view(&a,&types)
     testing.expect_value(t,error,Error.None)
-    testing.expect(t,.Has_Surface in view.info.flags && len(view.surfaces)==len(far.surfaces) && view.surfaces[0]==far.surfaces[0])
-    // Its pages are those it was made with, their blocks no larger compressed as a file holds
-    // them, and its streams come back from them whole.
-    testing.expect(t,far.root_page>0 && view.root_page==far.root_page && len(view.pages)==len(far.pages))
-    testing.expect(t,len(view.page_data)<=len(far.page_data),"the file holds the blocks compressed")
-    for s,at in far.surfaces {
-        if view.surfaces[at]!=s || view.colors[at]!=far.colors[at] || view.vertices[at]!=far.vertices[at] {
-            testing.expectf(t,false,"vertex %d of the far mesh comes back otherwise",at)
-            break
+    testing.expect(t,.Has_Surface in view.info.flags && len(view.levels)==len(far.levels))
+    decoder:Decoder
+    if !testing.expect_value(t,decoder_init(&decoder),Error.None) {return}
+    defer decoder_destroy(&decoder)
+    for level,k in far.levels {
+        if level.block_bytes==0 {continue}
+        actual:=make([]u8,level.block_bytes,context.temp_allocator)
+        if !testing.expect(t,mesh_level_block(view.geometry,k,actual,&decoder.stream)) {return}
+        want:=far.level_data[level.data_offset:][:level.data_bytes]
+        testing.expectf(t,string(actual)==string(want),"level %d round trips exactly",k)
+        layout:=mesh_level_layout(far.flags,level.vertex_count,level.index_count)
+        colors:=mem.slice_data_cast([]u32,actual[layout.colors:layout.surfaces])
+        surfaces:=mem.slice_data_cast([]Surface_Vertex,actual[layout.surfaces:layout.indices])
+        for surface,i in surfaces {
+            color:=mm.rgba8_unpack(colors[i])
+            roughness,metallic:=f32(surface.material&255)/255,f32(surface.material>>8&255)/255
+            emission:=mm.rgb9e5_unpack(surface.emission)
+            testing.expectf(t,abs(color.r+color.b-1)<0.01 && color.g==0,"%v",color)
+            testing.expectf(t,abs(roughness-(0.8*color.r+0.2*color.b))<0.01 && abs(metallic-color.b)<0.01,"%v %v %v",color,roughness,metallic)
+            testing.expectf(t,linalg.length(emission-[3]f32{50,100,200}*color.b)<2+color.b*2,"%v %v",color,emission)
         }
     }
-}
-
-// A far mesh made in memory whose root is not every page carries the blocks
-// of its pages, as a file holds them, so the renderer streams it: each
-// decodes to what its clusters own, and the coarsest cut rays trace is of
-// the root alone. One small enough for its root to be all of it has none.
-@(test)
-a_far_mesh_made_in_memory_carries_the_blocks_of_its_pages :: proc(t:^testing.T) {
-    sheet:=far_sheet(48)
-    parts:=[2]Far_Part{{geometry=sheet,placement=linalg.MATRIX4F32_IDENTITY},{geometry=sheet,placement=linalg.matrix4_translate_f32({100,0,0})}}
-    far:Mesh_Geometry
-    if !testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator)) {return}
-    if !testing.expect(t,far.root_page>0 && len(far.page_data)>0,"its root is not every page, and it carries their blocks") {return}
-    info:=Mesh_Info{vertex_count=u32(len(far.vertices)),cluster_count=u32(len(far.clusters)),bounds_min=far.bounds_min,bounds_max=far.bounds_max,flags=far.flags,position_step=far.position_step,uv_step=far.uv_step,uv1_step=far.uv1_step,ray_errors=far.ray_errors,root_page=far.root_page}
-    for c in far.clusters {info.triangle_count+=cluster_triangle_count(c)}
-    testing.expect(t,mesh_check({info=&info,geometry=far}),"it holds together as a mesh of a file")
-    block:=make([]u32,MESH_PAGE_WORDS,context.temp_allocator)
-    want:=make([]u32,MESH_PAGE_WORDS,context.temp_allocator)
-    decoder:Decoder
-    testing.expect_value(t,decoder_init(&decoder),Error.None)
-    defer decoder_destroy(&decoder)
-    scratch:=make([]u8,MESH_PAGE_SCRATCH_BYTES,context.temp_allocator)
-    for page,at in far.pages {
-        error:=mesh_page_decode(far.flags,page,far.page_data,scratch,block,&decoder.stream)
-        if !testing.expectf(t,page.data_bytes>0 && error==.None,"page %d decodes",at) {return}
-        testing.expect(t,mesh_page_gather(far,page,want))
-        testing.expectf(t,string(mem.slice_to_bytes(block[:page.words]))==string(mem.slice_to_bytes(want[:page.words])),"page %d decodes to its clusters",at)
-    }
-    coarsest:f32
-    for e in far.ray_errors {if e>0 {coarsest=e}}
-    testing.expect(t,coarsest>0)
-    for c in far.clusters {
-        if c.error<=coarsest && c.parent_error>coarsest {testing.expect(t,c.page>=far.root_page,"the coarsest ray cut is of the root")}
-    }
-    small:Mesh_Geometry
-    tiny:=[1]Far_Part{{geometry=far_sheet(4),placement=linalg.MATRIX4F32_IDENTITY}}
-    testing.expect(t,mesh_build_far(tiny[:],0,&small,context.temp_allocator))
-    testing.expect(t,small.root_page==0 && len(small.page_data)==0,"a small one is root whole, without blocks")
 }
 
 @(test)
@@ -139,9 +94,6 @@ a_far_mesh_cuts_its_parts_at_its_error_in_the_space_of_the_section :: proc(t:^te
     far:Mesh_Geometry
     testing.expect(t,mesh_build_far(parts[:],error,&far,context.temp_allocator))
     testing.expect(t,far_triangles(far,0)<far_triangles(sheet,0))
-    // Its first level is no finer than the cut it is made of.
-    testing.expect_value(t,far.levels[0].error,error)
-    for c in far.clusters {testing.expect(t,c.error>=error && c.parent_error>c.error)}
     // Scaled up four times, the same error is a finer cut of it.
     parts[0].placement=linalg.matrix4_scale_f32({4,4,4})
     near:Mesh_Geometry
@@ -156,17 +108,15 @@ a_far_mesh_keeps_the_faces_of_a_mirrored_part_facing_out :: proc(t:^testing.T) {
     far:Mesh_Geometry
     testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator))
     up:=0
-    level:=far.levels[0]
-    for c in far.clusters[level.first_cluster:][:level.cluster_count] {
-        for k in 0..<cluster_triangle_count(c) {
-            corners:=cluster_triangle(far.triangles,c,k)
-            a,b,d:=cluster_position(far,c,corners[0]),cluster_position(far,c,corners[1]),cluster_position(far,c,corners[2])
-            face:=linalg.cross(b-a,d-a)
-            normal:=mm.normal_unpack(far.vertices[c.vertex_first+corners[0]].normal)
-            if linalg.dot(face,normal)>0 {up+=1}
-        }
+    vertices:=make([dynamic]Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    if !testing.expect(t,mesh_decode(far,&vertices,&indices)) {return}
+    for k:=0;k<len(indices);k+=3 {
+        a,b,d:=vertices[indices[k]],vertices[indices[k+1]],vertices[indices[k+2]]
+        face:=linalg.cross(b.position-a.position,d.position-a.position)
+        if linalg.dot(face,mm.normal_unpack(a.normal))>0 {up+=1}
     }
-    testing.expect_value(t,u32(up),level.triangle_count)
+    testing.expect_value(t,u32(up),far_triangles(sheet,0))
 }
 
 @(test)
@@ -183,14 +133,24 @@ a_far_material_reads_its_maps_where_the_vertex_points :: proc(t:^testing.T) {
     parts[0].materials[0]=m
     far:Mesh_Geometry
     testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator))
-    level:=far.levels[0]
+    vertices:=make([dynamic]Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    if !testing.expect(t,mesh_decode(sheet,&vertices,&indices)) {return}
+    // The grid quantizes UVs per chain. Use the actual UV at the seam.
+    by_xz:=make(map[[2]f32]u32,context.temp_allocator)
+    for v in vertices {
+        by_xz[v.position.xz]|=2 if v.uv.x>=0.5 && v.uv.x<1 else 1
+    }
+    clear(&vertices)
+    clear(&indices)
+    if !testing.expect(t,mesh_decode(far,&vertices,&indices)) {return}
     left,right:=0,0
-    for c in far.clusters[level.first_cluster:][:level.cluster_count] {
-        color:=mm.rgba8_unpack(far.colors[c.vertex_first])
-        low,high:=cluster_box(far.position_step,c)
+    for v in vertices {
+        color:=mm.rgba8_unpack(v.color)
         switch {
-        case high.x<24: left+=1;testing.expect(t,color.r==1 && color.g==0,"left of u 0.5 is red")
-        case low.x>=24 && high.x<48: right+=1;testing.expect(t,color.g==1 && color.r==0,"right of it is green")
+        case v.position.x<24: left+=1;testing.expect(t,color.r==1 && color.g==0,"left of u 0.5 is red")
+        case v.position.x>24 && v.position.x<48: right+=1;testing.expect(t,color.g==1 && color.r==0,"right of it is green")
+        case: testing.expect(t,by_xz[v.position.xz]&(2 if color.g==1 else 1)!=0)
         }
     }
     testing.expect(t,left>0 && right>0)
@@ -233,7 +193,7 @@ a_far_mesh_leaves_out_what_a_masked_material_does_not_cover :: proc(t:^testing.T
     testing.expect(t,!mesh_build_far(parts[:],0,&far,context.temp_allocator),"nothing is covered: no far mesh")
     covered:=Far_Texture{1,1,[][4]f32{{1,1,1,0.9}}}
     parts[0].materials[0]=far_material(info,&covered,nil,nil)
-    testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator) && far.levels[0].triangle_count==sheet.levels[0].triangle_count)
+    testing.expect(t,mesh_build_far(parts[:],0,&far,context.temp_allocator) && far_triangles(far,0)==far_triangles(sheet,0))
     // A decal changes the surface under it: the far mesh has none of it.
     decal:=info
     decal.alpha_mode=.Decal

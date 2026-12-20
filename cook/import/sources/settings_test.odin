@@ -53,12 +53,20 @@ a_source_without_colliders_gives_a_mesh_of_levels_without_any :: proc(t:^testing
     view,view_error:=asset.mesh_view(&a,&types)
     testing.expect_value(t,view_error,asset.Error.None)
     testing.expect(t,asset.mesh_check_indices(view))
-    // A static mesh is a DAG: the detail names the triangles of each of its levels.
-    testing.expect(t,len(view.levels)>2)
-    testing.expect(t,strings.count(written.detail,"/")==len(view.levels)-1,written.detail)
+    // The detail sums chains at the same level, omitting the empty end.
+    levels:=0
+    first,second:=u32(0),u32(0)
+    for chain in view.chains {
+        span:=view.levels[chain.first_level:][:chain.level_count]
+        if !testing.expect(t,len(span)>=2 && span[len(span)-1].index_count==0) {return}
+        levels=max(levels,len(span)-1)
+        first+=span[0].index_count/3
+        second+=span[1].index_count/3
+    }
+    testing.expect(t,levels>1 && strings.count(written.detail,"/")==levels-1,written.detail)
     testing.expect(t,len(view.colliders)==0 && len(view.collision_points)==0,"the import makes no collider the source does not give")
     testing.expect(t,view.source!=nil && view.source.settings_hash==importer.mesh_build_hash(model.settings) && view.source.settings_hash!=importer.mesh_build_hash({}),"the asset names the settings it was made with")
-    testing.expect(t,int(view.info.vertex_count)==len(view.vertices) && view.levels[0].triangle_count<view.info.triangle_count)
+    testing.expect(t,first==view.info.triangle_count && second<first)
 }
 
 @(test)

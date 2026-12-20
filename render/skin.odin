@@ -272,12 +272,11 @@ Pose_Slot :: struct {
 	part_span:          u32,
 	rest_word:          u32, // rest vertices in s.vertices for external-only deformers; GPU_NONE if none
 	rest_span:          u32,
-	first_level:        u32,
 	first_cluster:      u32,
 	cluster_count:      u32,
 	first_vertex:       u32,
 	vertices_posed:     u32,
-	flags:              u32, // POSE_FLAG_LEVEL0 | (first_level << POSE_LEVEL_SHIFT)
+	flags:              u32, // POSE_FLAG_LEVEL0
 	// Skinning
 	has_skin:           bool,
 	binding:            ^Skin_Binding,
@@ -409,13 +408,10 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 	Normal_Key :: struct {level: u32, pos: [3]i64, normal: u32}
 	Normal_Slot :: struct {front_idx: u32, back_idx: u32, front_dir: Vec3, has_back: bool}
 	Tangent_Key :: struct {level: u32, pos: [3]i64, normal: u32, uv: [2]i64, side: u8}
-	// Check cluster residency before allocating temporary vertex maps so retries do zero work.
-	for level in u32(0) ..< max(m.level_count, 1) {
-		first_c, count_c := record_level(s, m^, level)
-		for ordinal in first_c ..< first_c + count_c {
-			_, _, resident := pooled_cluster(pm, ordinal)
-			if !resident {return false}
-		}
+	// Check that every level reads before allocating temporary vertex maps so retries do zero work.
+	for lv in pm.levels {
+		if lv.cluster_count == 0 {continue}
+		if _, readable := pooled_cluster(pm, lv.first_cluster); !readable {return false}
 	}
 	vc := int(m.vertex_count)
 	geo_n, g_err := make([]Vec3, vc, context.temp_allocator)
@@ -426,38 +422,36 @@ mesh_tangent_welds_ensure :: proc(r: ^Renderer, source: Mesh_Handle) -> bool {
 	if g_err != nil || n_err != nil || t_err != nil || w_err != nil || nr_err != nil {return false}
 	for &w in welds {w = {GPU_NONE, GPU_NONE}}
 	n_next, t_next: u32
-	for level in u32(0) ..< max(m.level_count, 1) {
-		first_c, count_c := record_level(s, m^, level)
-		for ordinal in first_c ..< first_c + count_c {
-			g, c, _ := pooled_cluster(pm, ordinal)
-			whole := pm.clusters[ordinal]
-			for t in 0 ..< asset.cluster_triangle_count(c) {
-				corners := asset.cluster_triangle(g.triangles, c, t)
-				p0 := asset.cluster_position(g, c, corners[0])
-				p1 := asset.cluster_position(g, c, corners[1])
-				p2 := asset.cluster_position(g, c, corners[2])
+	for lv, l in pm.levels {
+		// The levels of different chains with the same rank weld with each other: the seams of sections.
+		level := u32(l) - pm.chains[lv.chain].first_level
+		for ordinal in lv.first_cluster ..< lv.first_cluster + lv.cluster_count {
+			pc, _ := pooled_cluster(pm, ordinal)
+			for t in 0 ..< pc_triangle_count(pc) {
+				corners := pc_triangle(pc, t)
+				p0, p1, p2 := cluster_triangle_positions(pc, t)
 				fn := linalg.cross(p1 - p0, p2 - p0)
 				fn2 := linalg.dot(fn, fn)
 				if !(fn2 > 1e-24) {continue}
 				unit_fn := fn / math.sqrt(fn2)
 				for k in 0 ..< 3 {
-					v_idx := whole.vertex_first + corners[k]
+					v_idx := pc_number(pc, corners[k])
 					if v_idx < m.vertex_count {geo_n[v_idx] += unit_fn}
 				}
 			}
 		}
-		for ordinal in first_c ..< first_c + count_c {
-			g, c, _ := pooled_cluster(pm, ordinal)
-			whole := pm.clusters[ordinal]
-			for local in 0 ..< asset.cluster_vertex_count(c) {
-				v_idx := whole.vertex_first + local
+		for ordinal in lv.first_cluster ..< lv.first_cluster + lv.cluster_count {
+			pc, _ := pooled_cluster(pm, ordinal)
+			for local in 0 ..< pc_vertex_count(pc) {
+				v_idx := pc_number(pc, local)
+				// A vertex several clusters share counts once for each: they weld it through a global slot.
 				if v_idx >= m.vertex_count {continue}
-				v := g.vertices[c.vertex_first + local]
+				v := pc_vertex(pc, local)
 				dir := geo_n[v_idx]
 				dir2 := linalg.dot(dir, dir)
 				dir = dir / math.sqrt(dir2) if dir2 > 1e-24 else mm.normal_unpack(v.normal)
-				qpos := [3]i64{i64(c.position.x) + i64(v.xy & 0xffff), i64(c.position.y) + i64(v.xy >> 16), i64(c.position.z) + i64(v.z_u & 0xffff)}
-				quv := [2]i64{i64(c.uv.x) + i64(v.z_u >> 16), i64(c.uv.y) + i64(v.v_tangent & 0xffff)}
+				qpos := pc_grid(pc, local)
+				quv := [2]i64{i64(math.round(f64(v.uv.x) * WELD_UV_STEPS)), i64(math.round(f64(v.uv.y) * WELD_UV_STEPS))}
 				nk := Normal_Key{level = level, pos = qpos, normal = v.normal}
 				slot, n_found := nmap[nk]
 				ni: u32
@@ -568,39 +562,38 @@ pose_topology :: proc(r: ^Renderer, handle: Pose_Handle, positions: ^[dynamic]Ve
 		for &c in colors^ {c = 0xffffffff}
 	}
 	clear(indices)
-	first_c, base_count := record_level(s, m, p.first_level)
-	base_end := first_c + base_count
 	for ordinal in p.first_cluster ..< p.first_cluster + p.cluster_count {
-		g, c, resident := pooled_cluster(pm, ordinal)
-		if !resident {
+		pc, readable := pooled_cluster(pm, ordinal)
+		if !readable {
 			clear(positions)
 			if colors != nil {clear(colors)}
 			clear(indices)
 			return false
 		}
-		whole := pm.clusters[ordinal]
-		base_v := whole.vertex_first - p.first_vertex
-		for local in 0 ..< asset.cluster_vertex_count(c) {
-			idx := int(base_v + local)
+		for local in 0 ..< pc_vertex_count(pc) {
+			idx := int(pc_number(pc, local) - p.first_vertex)
 			if idx >= n {continue}
-			v := asset.cluster_vertex(g, c, local)
+			v := pc_vertex(pc, local)
 			positions[idx] = v.position
 			if colors != nil {colors[idx] = v.color}
 		}
-		if ordinal >= first_c && ordinal < base_end {
-			for t in 0 ..< asset.cluster_triangle_count(c) {
-				corners := asset.cluster_triangle(g.triangles, c, t)
-				append(indices, base_v + corners[0], base_v + corners[1], base_v + corners[2])
+		if ordinal < m.finest_clusters {
+			for t in 0 ..< pc_triangle_count(pc) {
+				corners := pc_triangle(pc, t)
+				append(indices, pc_number(pc, corners[0]) - p.first_vertex, pc_number(pc, corners[1]) - p.first_vertex, pc_number(pc, corners[2]) - p.first_vertex)
 			}
 		}
 	}
 	return true
 }
 
-// Extracts level-0 positions, optional unpacked normals & vertex colors, triangle
-// indices, and per-triangle packed primitive IDs ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri)
-// for GPU barycentric triangle binding via mesh_triangle_positions_posed or cloth proxies.
-// Returns false if any level-0 cluster is non-resident so callers wait cleanly.
+// The finest levels of a mesh by the numbers of their vertices, as a pose of
+// them holds them (POSE_FLAG_LEVEL0): positions, optional unpacked normals and
+// vertex colors, the indices of their triangles, and per triangle its packed
+// primitive ((cluster << PRIMITIVE_TRIANGLE_BITS) | local_tri) for GPU
+// barycentric binding via mesh_triangle_positions_posed or cloth proxies. A
+// vertex the clusters of its level share is one. False while a cluster of
+// them is not resident, so callers wait.
 mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, normals: ^[dynamic]Vec3, indices: ^[dynamic]u32, primitives: ^[dynamic]u32, colors: ^[dynamic]u32 = nil) -> bool {
 	if r == nil || positions == nil || indices == nil || primitives == nil {return false}
 	s := &r.scene
@@ -608,36 +601,36 @@ mesh_level0_primitives :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[d
 	mesh_filled(s, u32(handle))
 	m := s.meshes[handle]
 	pm := record_pooled(s, m)
-	_, level0 := record_level(s, m, 0)
-	clear(positions)
-	if normals != nil {clear(normals)}
-	if colors != nil {clear(colors)}
+	n := int(m.number_count)
+	ok := resize(positions, n) == nil && (normals == nil || resize(normals, n) == nil) && (colors == nil || resize(colors, n) == nil)
 	clear(indices)
 	clear(primitives)
-	for ordinal in u32(0) ..< level0 {
-		g, c, resident := pooled_cluster(pm, ordinal)
-		if !resident {
-			clear(positions)
-			if normals != nil {clear(normals)}
-			if colors != nil {clear(colors)}
-			clear(indices)
-			clear(primitives)
-			return false
+	for ordinal in u32(0) ..< m.finest_clusters {
+		if !ok {break}
+		pc, readable := pooled_cluster(pm, ordinal)
+		if !readable {ok = false;break}
+		for local in 0 ..< pc_vertex_count(pc) {
+			number := int(pc_number(pc, local))
+			if number >= n {ok = false;break}
+			v := pc_vertex(pc, local)
+			positions[number] = v.position
+			if normals != nil {normals[number] = mm.normal_unpack(v.normal)}
+			if colors != nil {colors[number] = v.color}
 		}
-		first := u32(len(positions))
-		for local in 0 ..< asset.cluster_vertex_count(c) {
-			v := asset.cluster_vertex(g, c, local)
-			append(positions, v.position)
-			if normals != nil {append(normals, mm.normal_unpack(v.normal))}
-			if colors != nil {append(colors, v.color)}
-		}
-		for t in 0 ..< asset.cluster_triangle_count(c) {
-			corners := asset.cluster_triangle(g.triangles, c, t)
-			append(indices, first + corners[0], first + corners[1], first + corners[2])
+		for t in 0 ..< pc_triangle_count(pc) {
+			corners := pc_triangle(pc, t)
+			append(indices, pc_number(pc, corners[0]), pc_number(pc, corners[1]), pc_number(pc, corners[2]))
 			append(primitives, (ordinal << PRIMITIVE_TRIANGLE_BITS) | t)
 		}
 	}
-	return true
+	if !ok {
+		clear(positions)
+		if normals != nil {clear(normals)}
+		if colors != nil {clear(colors)}
+		clear(indices)
+		clear(primitives)
+	}
+	return ok
 }
 
 // Non-mutating read handle to the persistent GPU bone transform buffer for VFX
@@ -839,13 +832,13 @@ skin_binding_create :: proc(r: ^Renderer, original: Mesh_Record, influences: []S
 	}
 	if binding.bounds, alloc_err = make([]Skin_Joint_Bounds, joint_count, r.allocator); alloc_err != nil {return nil}
 	p := record_pooled(s, original)
-	for whole, ordinal in p.clusters {
-		g, c, resident := pooled_cluster(p, u32(ordinal))
-		if !resident {continue}
-		for local in 0 ..< asset.cluster_vertex_count(c) {
-			v_idx := int(whole.vertex_first + local)
+	for ordinal in 0 ..< u32(len(p.clusters)) {
+		pc, readable := pooled_cluster(p, ordinal)
+		if !readable {continue}
+		for local in 0 ..< pc_vertex_count(pc) {
+			v_idx := int(pc_number(pc, local))
 			if v_idx >= len(influences) {continue}
-			pos := asset.cluster_position(g, c, local)
+			pos := pc_position(pc, local)
 			inf := influences[v_idx]
 			for w, i in inf.weights {
 				if w == 0 {continue}
@@ -865,34 +858,12 @@ skin_binding_create :: proc(r: ^Renderer, original: Mesh_Record, influences: []S
 	return binding
 }
 
-// The vertices of level 0 of a mesh: what a pose locked to level 0 holds.
+// The vertex and cluster range posed by a Pose_Slot on source mesh m: every level, or its finest
+// levels alone, which number their vertices and order their clusters first.
 @(private)
-level0_vertices :: proc(s: ^Scene_State, m: Mesh_Record) -> (count, clusters: u32) {
-	first, cluster_count := record_level(s, m, 0)
-	clusters = cluster_count
-	for ordinal in first ..< first + cluster_count {
-		c := mem.slice_data_cast([]asset.Cluster, s.indices[m.cluster_word + ordinal * CLUSTER_WORDS:][:CLUSTER_WORDS])[0]
-		count = max(count, c.vertex_first + asset.cluster_vertex_count(c))
-	}
-	return
-}
-
-// The vertex and cluster range posed by a Pose_Slot on source mesh m.
-@(private)
-pose_range_compute :: proc(s: ^Scene_State, m: Mesh_Record, first_level: u32, level0_only: bool) -> (level, first_cluster, cluster_count, first_vertex, vertices_posed, flags: u32) {
-	if level0_only {
-		count, clusters := level0_vertices(s, m)
-		return 0, 0, clusters, 0, count, POSE_FLAG_LEVEL0
-	}
-	level = min(first_level, max(m.level_count, 1) - 1)
-	first_cluster, _ = record_level(s, m, level)
-	cluster_count = m.cluster_count - first_cluster
-	if cluster_count == 0 {return 0, 0, 0, 0, 0, 0}
-	clusters := mem.slice_data_cast([]asset.Cluster, s.indices[m.cluster_word:][:m.cluster_count * CLUSTER_WORDS])
-	first_vertex = clusters[first_cluster].vertex_first
-	vertices_posed = m.vertex_count - first_vertex
-	flags = level << POSE_LEVEL_SHIFT
-	return
+pose_range_compute :: proc(m: Mesh_Record, level0_only: bool) -> (cluster_count, vertices_posed, flags: u32) {
+	if level0_only {return m.finest_clusters, m.number_count, POSE_FLAG_LEVEL0}
+	return m.cluster_count, m.vertex_count, 0
 }
 
 // Reorders the software BVH nodes of a pose breadth-first so skin_refit.comp
@@ -927,36 +898,12 @@ pose_tree_breadth_first :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
 	return true
 }
 
-// Whether ray cut k on source mesh m only references clusters >= first_cluster.
-@(private)
-pose_ray_cut_valid :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, cut: u32) -> bool {
-	if cut >= m.ray_count {return false}
-	if first_cluster == 0 {return true}
-	ray := m.rays[cut]
-	if ray.table_count > 0 {
-		for primitive in s.indices[ray.table_word:][:ray.table_count] {
-			if primitive >> PRIMITIVE_TRIANGLE_BITS < first_cluster {return false}
-		}
-		return true
-	}
-	if ray.triangle_count > 0 {
-		for tri in s.blas_triangles[ray.triangle_offset:][:ray.triangle_count] {
-			if tri.primitive >> PRIMITIVE_TRIANGLE_BITS < first_cluster {return false}
-		}
-		return true
-	}
-	return false
-}
-
 // Default ray cut for a new pose: uses a coarse ray cut (cut >= 1) when the
 // source mesh has multiple ray cuts and the pose is not locked to level 0.
 @(private)
-pose_ray_cut_default :: proc(s: ^Scene_State, m: Mesh_Record, first_cluster: u32, level0_only: bool) -> u32 {
+pose_ray_cut_default :: proc(m: Mesh_Record, level0_only: bool) -> u32 {
 	if level0_only || m.ray_count <= 1 {return 0}
-	for k in u32(1) ..< m.ray_count {
-		if pose_ray_cut_valid(s, m, first_cluster, k) {return k}
-	}
-	return 0
+	return 1
 }
 
 // Releases a pose's software BVH and/or hardware BLAS.
@@ -1141,7 +1088,7 @@ pose_ray_cut_set :: proc(r: ^Renderer, handle: Pose_Handle, cut: u32, pinned := 
 	m := s.meshes[p.source]
 	if cut >= m.ray_count {return false}
 	if p.flags & POSE_FLAG_LEVEL0 != 0 && cut != 0 {return false}
-	if !pose_ray_cut_valid(s, m, p.first_cluster, cut) {return false}
+	if cut >= m.ray_count {return false}
 	p.ray_cut_pinned = pinned
 	if cut == p.ray_cut {return true}
 	pose_ray_release(r, p)
@@ -1170,12 +1117,11 @@ pose_fill_rest :: proc(s: ^Scene_State, m: Mesh_Record, p: ^Pose_Slot, dst_word:
 	dst := mem.slice_data_cast([]Gpu_Posed_Vertex, s.vertices[dst_word:][:span])
 	pm := record_pooled(s, m)
 	for ordinal in p.first_cluster ..< p.first_cluster + p.cluster_count {
-		g, c, resident := pooled_cluster(pm, ordinal)
-		if !resident {continue}
-		whole := pm.clusters[ordinal]
-		for local in 0 ..< asset.cluster_vertex_count(c) {
-			v := asset.cluster_vertex(g, c, local)
-			dst[whole.vertex_first + local - p.first_vertex] = {
+		pc, readable := pooled_cluster(pm, ordinal)
+		if !readable {continue}
+		for local in 0 ..< pc_vertex_count(pc) {
+			v := pc_vertex(pc, local)
+			dst[pc_number(pc, local) - p.first_vertex] = {
 				position = v.position,
 				normal = v.normal,
 				tangent = v.tangent,
@@ -1222,13 +1168,13 @@ pose_part_ensure :: proc(r: ^Renderer, p: ^Pose_Slot) -> bool {
 
 // Core Pose_Slot allocator shared by skin_create, deformable_create, and displaced_create.
 @(private)
-pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32, with_rest: bool, with_part: bool, level0_only := false) -> (handle: Pose_Handle, ok: bool) {
+pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, with_rest: bool, with_part: bool, level0_only := false) -> (handle: Pose_Handle, ok: bool) {
 	s := &r.scene
 	if int(source) >= len(s.meshes) {return 0, false}
 	original := s.meshes[source]
 	if original.vertex_count == 0 || original.retired {return 0, false}
 	mesh_filled(s, u32(source))
-	level, first_cluster, cluster_count, first_vertex, vertices_posed, flags := pose_range_compute(s, original, first_level, level0_only)
+	cluster_count, vertices_posed, flags := pose_range_compute(original, level0_only)
 	if vertices_posed == 0 || cluster_count == 0 {return 0, false}
 	vertex_span := 2 * vertices_posed * POSED_WORDS + cluster_count * POSED_BOUNDS_WORDS
 	part_span := 2 * vertices_posed * POSED_WORDS if with_part else u32(0)
@@ -1268,15 +1214,11 @@ pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32, wit
 		part_word = GPU_NONE,
 		rest_word = GPU_NONE,
 		part_joint_first = GPU_NONE,
-		first_level = level,
-		first_cluster = first_cluster,
 		cluster_count = cluster_count,
-		first_vertex = first_vertex,
 		vertices_posed = vertices_posed,
 		flags = flags,
 		bounds_min = original.bounds_min,
 		bounds_max = original.bounds_max,
-		lod_reach = original.lod_reach,
 		first_instance = -1,
 		refits = int(slot_idx) % SKIN_REBUILD_INTERVAL,
 		fresh = true,
@@ -1294,7 +1236,7 @@ pose_slot_alloc :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32, wit
 	defer if !success {pose_remove(r, handle)}
 	if with_part && !pose_part_ensure(r, p) {return 0, false}
 	if with_rest && !pose_rest_ensure(r, p) {return 0, false}
-	p.ray_cut = pose_ray_cut_default(s, s.meshes[source], first_cluster, flags & POSE_FLAG_LEVEL0 != 0)
+	p.ray_cut = pose_ray_cut_default(s.meshes[source], flags & POSE_FLAG_LEVEL0 != 0)
 	if !r.hardware_rt {
 		if !pose_sw_bvh_init(r, p) {return 0, false}
 	} else {
@@ -1319,7 +1261,8 @@ pose_skin_attach :: proc(r: ^Renderer, handle: Pose_Handle, influences: []Skin_I
 	if original.skin_binding != nil {
 		b := original.skin_binding
 		held := s.skin_influences.data[b.influence_first:][:b.influence_count]
-		if int(b.influence_count) != len(influences) || len(b.bounds) != int(joint_count) || mem.compare(slice_bytes(influences), slice_bytes(held)) != 0 || !skin_morph_equal(s, b, morph) {return false}
+		// A pose of the finest levels alone shares the binding of every level: their numbers come first.
+		if len(influences) > len(held) || len(b.bounds) != int(joint_count) || mem.compare(slice_bytes(influences), slice_bytes(held[:len(influences)])) != 0 || !skin_morph_equal(s, b, morph) {return false}
 	}
 	binding := original.skin_binding
 	if binding != nil {
@@ -1455,20 +1398,18 @@ pose_deform_detach :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
 }
 
 // Creates a skinned Pose_Slot over source without cloning source's mesh data.
-skin_create :: proc(r: ^Renderer, source: Mesh_Handle, influences: []Skin_Influence, joint_count: u32, morph := Morph_Data{}, part := false, first_level: u32 = 0) -> (Pose_Handle, bool) {
+skin_create :: proc(r: ^Renderer, source: Mesh_Handle, influences: []Skin_Influence, joint_count: u32, morph := Morph_Data{}, part := false) -> (Pose_Handle, bool) {
 	if r == nil {return 0, false}
 	s := &r.scene
 	if int(source) >= len(s.meshes) || s.meshes[source].vertex_count == 0 || s.meshes[source].retired {return 0, false}
 	original := s.meshes[source]
 	level0_only := false
 	if len(influences) != int(original.vertex_count) {
-		level0, _ := level0_vertices(s, original)
-		if first_level != 0 || len(influences) != int(level0) {return 0, false}
+		if len(influences) != int(original.number_count) {return 0, false}
 		level0_only = true
 	}
 	if !skin_influences_valid(influences, joint_count) || !skin_morph_valid(morph, len(influences)) {return 0, false}
-	if first_level >= max(original.level_count, 1) {return 0, false}
-	handle, ok := pose_slot_alloc(r, source, first_level, false, part, level0_only)
+	handle, ok := pose_slot_alloc(r, source, false, part, level0_only)
 	if !ok {return 0, false}
 	if !pose_skin_attach(r, handle, influences, joint_count, morph, part) {
 		pose_remove(r, handle)
@@ -1488,13 +1429,11 @@ mesh_bounds :: proc(r: ^Renderer, handle: Mesh_Handle) -> (bounds_min, bounds_ma
 // Creates an external-deformer Pose_Slot over source without cloning source's mesh data.
 // level0_only: the pose holds the vertices of level 0 alone and its cut stays there, for a
 // deformer driven by the topology of level 0 (cloth), which the coarser levels do not share.
-deformable_create :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32 = 0, level0_only := false) -> (Pose_Handle, bool) {
+deformable_create :: proc(r: ^Renderer, source: Mesh_Handle, level0_only := false) -> (Pose_Handle, bool) {
 	if r == nil {return 0, false}
 	s := &r.scene
 	if int(source) >= len(s.meshes) || s.meshes[source].vertex_count == 0 || s.meshes[source].retired {return 0, false}
-	original := s.meshes[source]
-	if first_level >= max(original.level_count, 1) || level0_only && first_level != 0 {return 0, false}
-	handle, ok := pose_slot_alloc(r, source, first_level, true, false, level0_only)
+	handle, ok := pose_slot_alloc(r, source, true, false, level0_only)
 	if !ok {return 0, false}
 	p := pose_get(s, handle)
 	p.has_external = true
@@ -1503,16 +1442,15 @@ deformable_create :: proc(r: ^Renderer, source: Mesh_Handle, first_level: u32 = 
 
 // Locks a live pose to level 0 of its mesh, as deformable_create makes one with level0_only: it
 // holds the vertices of level 0 alone from then on, in the words it already owns, and its cut
-// stays there. For a deformer of level 0 that joins a pose skinned over every level. False for a
-// pose that starts above level 0.
+// stays there. For a deformer of level 0 that joins a pose skinned over every level.
 pose_level0_lock :: proc(r: ^Renderer, handle: Pose_Handle) -> bool {
 	if r == nil {return false}
 	s := &r.scene
 	p := pose_get(s, handle)
 	if p == nil || int(p.source) >= len(s.meshes) {return false}
 	if p.flags & POSE_FLAG_LEVEL0 != 0 {return true}
-	if p.first_level != 0 || p.first_vertex != 0 || mesh_pending(s, u32(p.source)) {return false}
-	count, clusters := level0_vertices(s, s.meshes[p.source])
+	if mesh_pending(s, u32(p.source)) {return false}
+	clusters, count, _ := pose_range_compute(s.meshes[p.source], true)
 	if count == 0 || clusters == 0 || count > p.vertices_posed || clusters > p.cluster_count {return false}
 	if p.ray_cut != 0 && !pose_ray_cut_set(r, handle, 0) {return false}
 	p.ray_cut_pinned = true
@@ -1662,10 +1600,10 @@ skin_update :: proc(r: ^Renderer, handle: Pose_Handle, palette: []Mat4, reset_mo
 		if low != p.bounds_min || high != p.bounds_max || !p.has_bounds {
 			p.bounds_min, p.bounds_max, p.has_bounds = low, high, true
 			p.bounds_dirty = true
-			// Update lod_reach conservatively so DAG instance_levels covers moved limbs.
+			// lod_reach: how far moved limbs reach past the bounds of the chains, which the cut widens by.
 			orig := s.meshes[p.source]
 			drift := linalg.length(linalg.max(linalg.max(orig.bounds_min - low, high - orig.bounds_max), 0))
-			reach := orig.lod_reach + drift
+			reach := drift
 			if reach != p.lod_reach {
 				p.lod_reach = reach
 				pose_header_write(s, p)
@@ -1701,7 +1639,7 @@ deformable_update :: proc(r: ^Renderer, handle: Pose_Handle, bounds_min, bounds_
 		p.bounds_dirty = true
 		orig := s.meshes[p.source]
 		drift := linalg.length(linalg.max(linalg.max(orig.bounds_min - low, high - orig.bounds_max), 0))
-		lod_r := orig.lod_reach + drift
+		lod_r := drift
 		if lod_r != p.lod_reach {
 			p.lod_reach = lod_r
 			pose_header_write(s, p)
@@ -2361,4 +2299,24 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 		p.dirty = false
 	}
 	return true
+}
+
+// The steps of the uvs of a vertex its tangent welds by: finer than the boxes the levels of its
+// chains quantize them in, coarser than the error of those boxes.
+@(private = "file")
+WELD_UV_STEPS :: f64(1 << 14)
+
+// Where a vertex of a cluster is on the grid of its mesh, in steps; the bits of its place when the
+// places of the mesh are exact.
+@(private = "file")
+pc_grid :: proc "contextless" (pc: Pooled_Cluster, v: u32) -> [3]i64 {
+	local := int(pc_local(pc, v))
+	places := mem.slice_to_bytes(pc.block)[:pc.layout.attributes]
+	if .Exact_Places in pc.streams {
+		at := mem.slice_data_cast([][2]Vec3, places)[local][0]
+		return {i64(transmute(u32)at.x), i64(transmute(u32)at.y), i64(transmute(u32)at.z)}
+	}
+	at := mem.slice_data_cast([]asset.Vertex_Place, places)[local].place
+	corner := pc.chain.corner / pc.chain.span
+	return {i64(math.round(corner.x)) + i64(at.x), i64(math.round(corner.y)) + i64(at.y), i64(math.round(corner.z)) + i64(at.z)}
 }

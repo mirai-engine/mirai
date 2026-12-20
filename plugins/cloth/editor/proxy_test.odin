@@ -333,7 +333,7 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	joints := [2]asset.Rig_Joint{{node = 3, inverse_bind = 1}, {node = 8, inverse_bind = 1}}
 	skeleton := base.Asset_Id{5150, 2}
 	desc := asset.Mesh_Desc{id = {5150, 1}, joints = joints[:], skeleton = skeleton}
-	if !testing.expect(t, asset.mesh_build({vertices = source.vertices, skin = source.skin, flags = {.Has_Colors}}, source.indices, &desc.geometry, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = source.vertices, skin = source.skin, flags = {.Has_Colors}}, source.indices, false, &desc.geometry, context.temp_allocator)) {return}
 	if !testing.expect_value(t, asset.mesh_save(fmt.tprintf("%s/cape.mesh", f.root), &f.assets.types, desc), asset.Error.None) {return}
 	if !testing.expect(t, host.assets_scan(&f.assets)) {return}
 	history.edits_rebase(&f.edits, test_world_ref(&f.world))
@@ -355,7 +355,7 @@ cloth_proxy_generate_writes_the_outer_sheet_of_a_slab_as_a_mesh_beside_it :: pro
 	view, failed := asset.mesh_view(&file, &f.assets.types)
 	if !testing.expect(t, failed == .None && asset.mesh_check_indices(view)) {return}
 	testing.expect(t, view.info.skeleton == skeleton && len(view.joints) == 2 && view.joints[1].node == 8, "the proxy lost the joints of the mesh")
-	testing.expect(t, .Has_Colors in view.flags && len(view.levels) == 1)
+	testing.expect(t, .Has_Colors in view.flags && len(view.chains) == 1 && len(view.levels) == 2 && view.levels[1].index_count == 0)
 	read, ok := proxy_source_read(view)
 	if !testing.expect(t, ok && len(read.skin) == len(read.vertices)) {return}
 	triangles := len(read.indices) / 3

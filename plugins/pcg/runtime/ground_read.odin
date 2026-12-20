@@ -62,18 +62,18 @@ Exclusion :: struct {
     stamp:u64,
 }
 
-// How far from the sources a source places: its farthest cull distance,
-// REACH_MAX for a layer never culled; 0 without layers. The Micro layers
-// count: what scatters them on the GPU reads the same ground tiles.
+// Streaming bounds placement. Mesh detail never decides which layers exist.
 source_reach :: proc "contextless" (s:^Pcg_Source) -> f32 {
-    reach:=f32(0)
-    for l in s.layers {reach=max(reach,l.cull_distance>0?min(l.cull_distance,REACH_MAX):REACH_MAX)}
-    return reach
+    return len(s.layers)>0?REACH_MAX:0
 }
 
 // How far from the sources its tiles are whole.
 @(private)
-fine_reach :: proc "contextless" (s:^Pcg_Source) -> f32 {return min(GROUND_REACH,source_reach(s))}
+fine_reach :: proc "contextless" (s:^Pcg_Source) -> f32 {
+    // GPU scatter needs the complete height field for every resident tile.
+    for l in s.layers {if l.tier==.Micro {return source_reach(s)}}
+    return min(GROUND_REACH,source_reach(s))
+}
 
 // The excluding zones now, into out, with points from the temporary
 // allocator. One that says nowhere is a problem.
@@ -223,10 +223,19 @@ graph_wants :: proc(owner:Pcg_Ground_Owner,s:^Pcg_Source,frame_world:mm.Mat4,box
     was:=ground_wanted(owner)
     cells:=make([dynamic]Ground_Want,context.temp_allocator)
     defer {
-        if !slice.equal(ground_wanted(owner),cells[:]) &&
-            core.pool_resize(&owner.ground.wants,&owner.cell_group,len(cells)) {
+        same:=len(was)==len(cells)
+        if same {
+            for c,i in cells {if was[i].coord!=c.coord {same=false;break}}
+        }
+        if same {
+            if !slice.equal(was,cells[:]) {
+                copy(was,cells[:])
+                owner.priorities+=1
+            }
+        } else if core.pool_resize(&owner.ground.wants,&owner.cell_group,len(cells)) {
             copy(ground_wanted(owner),cells[:])
             owner.cells_revision+=1
+            owner.priorities+=1
         }
     }
     reach:=source_reach(s)
@@ -375,18 +384,20 @@ pcg_ground :: proc(
         all:=owner.frame!=frame_pose || owner.samples!=samples || owner.cell_size!=cell
         if all {ground_owner_reset(owner,samples,cell)}
         box,bounded,_,domain:=graph_domain(at,e,frame_local)
+        before:=owner.cells_revision
         if fresh || loaded || all || sources_moved || domain!=owner.domain {graph_wants(owner,s,frame_world,box,bounded,sources.ptr)}
         owner.frame,owner.epoch,owner.loads,owner.domain=frame_pose,entry.epoch,entry.loads,domain
         if !uses_ground {
             if len(ground_tiles(owner))>0 {ground_owner_reset(owner,samples,cell)}
             continue
         }
-        // The tiles of cells it no longer wants go.
-        for i:=len(ground_tiles(owner))-1;i>=0;i-=1 {
-            if _,wanted:=ground_wants(owner,ground_tiles(owner)[i].coord);!wanted {ground_tile_remove(owner,i)}
-        }
-        for want in ground_wanted(owner) {
-            if ground_tile_find(owner,want.coord)<0 {ground_ask(ground,e,want.coord)}
+        if before!=owner.cells_revision || len(ground_tiles(owner))!=len(ground_wanted(owner)) {
+            for i:=len(ground_tiles(owner))-1;i>=0;i-=1 {
+                if _,wanted:=ground_wants(owner,ground_tiles(owner)[i].coord);!wanted {ground_tile_remove(owner,i)}
+            }
+            for want in ground_wanted(owner) {
+                if ground_tile_find(owner,want.coord)<0 {ground_ask(ground,e,want.coord)}
+            }
         }
         // The tiles under a change, of those it has.
         if !all && len(changes)>0 && len(ground_tiles(owner))>0 {
@@ -578,23 +589,16 @@ sparse_keys :: proc(s:^Pcg_Source,seed:u32,coord:[2]i32,samples:int,reach:f32,ke
         corners,_,_:=ground_around(cell,samples,at.x,at.y)
         for k in corners {marks[k]=true}
     }
-    seen :: proc "contextless" (l:^Pcg_Layer,reach:f32) -> bool {return l.cull_distance<=0 || l.cull_distance>reach}
     mark(marks,cell,samples,{cell*0.5,cell*0.5})
     share:=generated_share(s)
     margin:=f32(0)
     spaced:=false
     for u in s.units {
         margin=max(margin,2*u.reach)
-        for m in s.members[u.first:][:u.count] {spaced||=u.reach>0 && seen(&s.layers[m],reach)}
+        spaced||=u.reach>0
     }
     points:=make([dynamic]Point,context.temp_allocator)
     for u in s.units {
-        far:=false
-        for m in s.members[u.first:][:u.count] {far||=seen(&s.layers[m],reach)}
-        for m in s.members[u.first:][:u.count] {
-            // The children of a layer seen far stand around its points.
-            for l in s.layers {if l.kind==.Cascade && l.parent_layer==s.layers[m].id && seen(&s.layers[m],reach) {far=true}}
-        }
         if spaced && u.reach>0 {
             for k in 0..<9 {
                 d:=[2]i32{i32(k%3)-1,i32(k/3)-1}
@@ -607,7 +611,6 @@ sparse_keys :: proc(s:^Pcg_Source,seed:u32,coord:[2]i32,samples:int,reach:f32,ke
             }
             continue
         }
-        if !far {continue}
         clear(&points)
         if !unit_scatter(s,seed,coord,{0,0},u,share,&points) {return false}
         for p in points {mark(marks,cell,samples,p.at)}
@@ -731,6 +734,7 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
             slice.equal(kept,w.kept) && slice.equal(keys,w.keys) {continue}
         copy(keys,w.keys)
         copy(heights,w.heights)
+        tile.height_range=ground_height_range(w.heights)
         copy(weights,w.weights)
         copy(kept,w.kept)
         owner.revision+=1

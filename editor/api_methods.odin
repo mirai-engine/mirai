@@ -168,18 +168,18 @@ Api_Assets :: struct {meshes,textures,materials,scenes,unloads:int}
 
 Api_Visible :: struct {instances,clusters,triangles:int}
 // By render.Draw_Kind: meshes at rest, meshes a pose moves, terrain, foliage
-// meshes, their far crowns (impostor cards draw in the passes of foliage), and grass.
-Api_Kinds :: struct {static,skinned,terrain,foliage,impostors,grass:Api_Visible}
-Api_Kind_Counts :: struct {static,skinned,terrain,foliage,impostors,grass:int}
-#assert(len(gpu.Draw_Kind)==6)
+// meshes and grass.
+Api_Kinds :: struct {static,skinned,terrain,foliage,grass:Api_Visible}
+Api_Kind_Counts :: struct {static,skinned,terrain,foliage,grass:int}
+#assert(len(gpu.Draw_Kind)==5)
 
 api_kinds :: proc(from:[gpu.Draw_Kind]gpu.Visible_Kind) -> Api_Kinds {
     of :: proc(v:gpu.Visible_Kind) -> Api_Visible {return {int(v.instances),int(v.clusters),int(v.triangles)}}
-    return {of(from[.Static]),of(from[.Skinned]),of(from[.Terrain]),of(from[.Foliage]),of(from[.Impostor]),of(from[.Grass])}
+    return {of(from[.Static]),of(from[.Skinned]),of(from[.Terrain]),of(from[.Foliage]),of(from[.Grass])}
 }
 
 api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
-    return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Impostor]),int(from[.Grass])}
+    return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Grass])}
 }
 
 Api_Light_Lists :: struct {
@@ -223,13 +223,12 @@ Api_Geometry :: struct {
     free_bytes:u64 `mirai:"label=Of those pools: the free ranges between their meshes, that a mesh of their size or less takes"`,
     free_largest:u64 `mirai:"label=The bytes of the largest of those ranges"`,
     ray_bytes:u64 `mirai:"label=GPU memory of the structures rays are traced through"`,
-    page_slots:int `mirai:"label=Slots of the vertex pool for the pages of streamed meshes out of their root; 0: none"`,
-    page_bytes:u64 `mirai:"label=GPU memory of those slots: geometry_memory of Graphics_Settings"`,
-    pages_resident:int `mirai:"label=Slots that hold a page"`,
-    pages_requested:int `mirai:"label=Pages the views and the ray cuts asked for in the last frame, once each"`,
-    pages_loaded:int `mirai:"label=Pages loaded in the last frame"`,
-    pages_evicted:int `mirai:"label=Pages that left their slot to others in the last frame"`,
-    pages_dropped:int `mirai:"label=Requests of the last frame past the capacity of their list, or whose page found no slot"`,
+    level_bytes:u64 `mirai:"label=Of the vertex pool, the levels of the meshes out of their roots"`,
+    level_memory:u64 `mirai:"label=What those levels may take: geometry_memory of Graphics_Settings, or a share of the device"`,
+    levels_requested:int `mirai:"label=Levels the views, the batches and the ray cuts asked for in the last frame that were not there"`,
+    levels_loaded:int `mirai:"label=Levels loaded in the last frame"`,
+    levels_evicted:int `mirai:"label=Levels that left the pools to others in the last frame"`,
+    levels_waiting:int `mirai:"label=Levels asked for that waited for the next frames"`,
 }
 
 Api_Step_Params :: struct {
@@ -672,9 +671,9 @@ api_status :: proc(s:^Session,call:^api.Call) {
                 r.shadow_maps.levels[k]=of
             }
             r.geometry={
-                bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,page_slots=int(stats.page_slots),page_bytes=stats.page_region_bytes,
-                pages_resident=int(stats.pages_resident),pages_requested=int(stats.pages_requested),pages_loaded=int(stats.pages_loaded),
-                pages_evicted=int(stats.pages_evicted),pages_dropped=int(stats.page_requests_dropped),
+                bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,level_bytes=stats.level_bytes,level_memory=stats.level_memory,
+                levels_requested=int(stats.levels_requested),levels_loaded=int(stats.levels_loaded),
+                levels_evicted=int(stats.levels_evicted),levels_waiting=int(stats.levels_waiting),
             }
             for timing,i in stats.timings[:min(len(stats.timings),API_TIMINGS)] {
                 base.text_set(r.gpu_timings[i].name[:],timing.name)

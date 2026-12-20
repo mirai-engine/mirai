@@ -14,8 +14,7 @@ import pcg "plugins:pcg/runtime"
 
 // The Micro layers of the graphs of the world (grass, small stones, flowers):
 // scattered on the GPU, never placed on the CPU nor colliding. A tile is a
-// cell of a graph and one of its Micro layers, resident while the streaming
-// sources are within the cull distance of the layer. When a tile comes, or
+// cell of a graph and one of its Micro layers. When a tile comes, or
 // what it stands on changes (its ground tile, the source, the Macro and Meso
 // points that occupy its cell), the CPU gives it the heights of its ground
 // tile (pcg.Pcg_Ground) and how much of the density of the layer stands on a
@@ -23,47 +22,25 @@ import pcg "plugins:pcg/runtime"
 // into its slot of the buffer of the world (foliage_micro_gen.comp). Each
 // look draws through a batch the GPU fills (render.batch_reserve): in the
 // Instances stage of each view, before the cull of the scene, the tiles the
-// view sees write into it the instances within the distance of the look, in
-// the frustum and kept by the thinning by distance (foliage_micro_fill.comp);
-// the scene draws them like any other batch, bent by the wind and the
-// trampled field through the vertex hook (foliage_vertex.slang). The Foliage
-// of the graphics settings thins the candidates of every Micro layer and
-// scales its distances (FOLIAGE_DETAIL); Off lets go of the tiles, the
-// batches and the buffers, and runs no pass. A stable frame generates
-// nothing; without a renderer, nothing at all is done.
+// view sees write their instances into the same triangle path as other meshes.
 
 MICRO_SLOTS :: 1024          // tiles a world holds at once
 MICRO_LOOKS :: 64            // Micro layers a world draws
 MICRO_TILES_A_FRAME :: 8     // tiles generated a frame
 MICRO_SIDE_MAX :: 256        // candidates a side of a tile
-MICRO_REACH_MAX :: f32(256)  // m from a source a Micro layer never culled shows to
 MICRO_INSTANCES_MIN :: 1 << 16
 MICRO_INSTANCES :: "foliage micro instances"
 MICRO_COUNTS :: "foliage micro counts"
-// Of a frame: instances given to a batch, those of them past its room,
-// thinned away by distance, and growing from the ground at the edge of the thinning.
+// Instances submitted and instances past the room of the batch.
 MICRO_COUNTERS :: "foliage micro"
 MICRO_ROOM_MIN :: 1 << 12    // instances the batch of a look holds at least
-
-// The thinning by distance (micro_thin of foliage_micro.slang), with nothing
-// to choose: past the distance where a clump spans MICRO_THIN_PIXELS pixels of
-// the view (micro_thin_onset), an instance is kept with the chance
-// (onset/distance)^2, as many on the screen as nearer, at least
-// MICRO_THIN_KEPT, by a hash of its place; those within MICRO_THIN_BAND of
-// that chance of being dropped grow from the ground across it, and those
-// kept widen along the ground by up to MICRO_THIN_WIDEN, so the ground they
-// cover stays.
-MICRO_THIN_PIXELS :: 32.0
-MICRO_THIN_KEPT :: 0.25
-MICRO_THIN_BAND :: 0.2
-MICRO_THIN_WIDEN :: 1.6
 
 // What the shaders read (foliage_micro.slang).
 Micro_Instance :: struct {
     place:u32,  // x | z << 16, unorm16 across its cell
     height:f32,
     normal:u32,
-    slot:u32,
+    group_rank:u32, // rank | (group size - 1) << 6 in a tile's 8 by 8 block
 }
 #assert(size_of(Micro_Instance)==16)
 Micro_Slot :: struct {
@@ -76,14 +53,13 @@ Micro_Look_Row :: struct {
     scale:[4]f32,
     turn:[4]f32,     // w: the scale of the frame of its graph
     offset:[4]f32,
-    distance:[4]f32, // fade, cull, and where it starts to thin out in a view (micro_thin_onset)
     frame:[4]f32,    // the rotation of the frame of its graph
     target:[4]u32,   // of its batch in a view: first word, word of its count, room
-    anchor:[4]f32,   // of its batch, relative to the origin
+    anchor:[4]f32,   // xyz relative to the origin, w group spacing in metres
 }
 Micro_Gen :: struct {
     a:[4]u32, // slot, first instance, candidates a side, samples a side of the heights
-    b:[4]u32, // seed, candidates the detail keeps of 2^32, samples a side of the densities
+    b:[4]u32, // seed, reserved, samples a side of the densities
     c:[4]f32, // metres across the cell
 }
 
@@ -99,11 +75,9 @@ Foliage_Micro :: struct {
     batches:[dynamic]Micro_Batch, // of the looks, by entity and layer
     epoch:u64,                   // of the batches of the renderer they were reserved in
     inputs:u64,                  // the hash of what the tiles were chosen from
-    detail:[2]f32,
     jobs:[dynamic]Micro_Job,     // of this frame
     packets:[dynamic]u32,
     wants:[dynamic]Micro_Want,
-    held:[dynamic]Micro_Want,    // the tiles in use and their slots, in order (micro_before)
     dirty:[dynamic]scene.Resident_Order,
     samples:[dynamic]u8,
     scratch:pcg.Pcg_Scratch,
@@ -135,9 +109,7 @@ Micro_Look :: struct {
     needed:u32, // instances its tiles hold at most
     low,high:[3]f32, // the box of the world its tiles draw in
     row:Micro_Look_Row,
-    reach:f32,  // m from a source within which its tiles are resident
     side:u32,   // candidates a side of a tile
-    thin:u32,   // of 2^32, the candidates the detail keeps; max(u32): all
     seed:u32,
     pose:mm.Transform, // of the cells of its graph (pcg.graph_frame)
     frame:mm.Mat4,     // and as a matrix into the world
@@ -183,7 +155,7 @@ foliage_micro_free :: proc(m:^Foliage_Micro) {
         }
     }
     if m.scratched {pcg.scratch_destroy(&m.scratch)}
-    delete(m.looks);delete(m.tiles);delete(m.blocks);delete(m.jobs);delete(m.packets);delete(m.wants);delete(m.held)
+    delete(m.looks);delete(m.tiles);delete(m.blocks);delete(m.jobs);delete(m.packets);delete(m.wants)
     delete(m.dirty);delete(m.samples);delete(m.slot_rows);delete(m.look_rows);delete(m.batches);delete(m.seen)
     m^={}
 }
@@ -248,9 +220,9 @@ micro_tile_free :: proc(m:^Foliage_Micro,slot:int) {
 }
 
 // The look of a Micro layer of a Foliage: its mesh, how its instances are
-// turned, sized and swayed, and how far it shows at a detail. False while
+// turned, sized and swayed. False while
 // its mesh is not loaded, or for one that places no mesh.
-micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a:^host.Assets,renderer:^render.Renderer) -> (look:Micro_Look,ok:bool) {
+micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,a:^host.Assets,renderer:^render.Renderer) -> (look:Micro_Look,ok:bool) {
     if l.asset=={} {return}
     desc,loaded:=render.batch_desc(a,{mesh=l.asset})
     if !loaded {return}
@@ -263,20 +235,13 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
     look.row.scale={l.scale[0],l.scale[1],l.height[0],l.height[1]}
     look.row.turn={l.yaw,l.tilt,l.align,1}
     look.row.offset={l.offset[0],l.offset[1],0,0}
-    look.row.distance={fade_start(l.fade_distance,l.cull_distance)*detail[1],l.cull_distance*detail[1],0,0}
-    cull:=look.row.distance.y
     look.row.frame={0,0,0,1}
-    // Swayed by the hook as the batches of the mesh layers are; the shrinking
-    // with distance and the thinning are its own (foliage_micro_fill.comp).
     sway:=Look{wind=f.wind,flutter=f.flutter}
     look.desc=desc
     look.desc.vertex,look.desc.kind=hook_vertex(sway),.Grass
     look.desc.reach=hook_reach(sway,max(high.y,0)*l.scale[1]*max(l.height[1],1))
-    look.reach=cull>0?min(cull,MICRO_REACH_MAX):MICRO_REACH_MAX
     count:=f64(l.density)*f64(cell_size)*f64(cell_size)
     look.side=u32(clamp(math.round(math.sqrt(max(count,0))),0,MICRO_SIDE_MAX))
-    look.thin=max(u32)
-    if detail[0]<1 {look.thin=u32(clamp(f64(detail[0]),0,1)*f64(max(u32)))}
     look.cell_size=cell_size
     return look,look.side>0
 }
@@ -285,9 +250,9 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
 // seed, frame, zones and Volume: pcg.Generated_Graph.key), its ground tile,
 // where the Macro and Meso points of its cell stand, its layer and how many
 // candidates it has.
-micro_tile_key :: proc "contextless" (graph_key:u64,ground:u32,occupied:u64,layer:u32,side,thin:u32) -> u64 {
+micro_tile_key :: proc "contextless" (graph_key:u64,ground:u32,occupied:u64,layer:u32,side:u32) -> u64 {
     key:=base.hash_mix(base.hash_mix(base.HASH_SEED,graph_key),u64(ground)|u64(layer)<<32)
-    key=base.hash_mix(base.hash_mix(key,occupied),u64(side)|u64(thin)<<32)
+    key=base.hash_mix(base.hash_mix(key,occupied),u64(side))
     return key|1
 }
 
@@ -315,12 +280,12 @@ foliage_micro :: proc(
     if app.renderer==nil || app.assets==nil || data.ptr==nil || grounds.ptr==nil || generated.ptr==nil {return}
     context.allocator=app.allocator
     m.app,m.world=app,id
-    details:=FOLIAGE_DETAIL
-    detail:=details[clamp(graphics.foliage,.Off,.Ultra)]
-    inputs:=micro_inputs(data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,sources.ptr,detail,app)
+    // Distance only orders competing tiles and the queue of unfinished jobs.
+    ranked:=len(m.wants)>=MICRO_SLOTS || len(m.dirty)>0
+    inputs:=micro_inputs(data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,sources.ptr if ranked else nil,app)
     if inputs!=m.inputs || len(m.looks)==0 && inputs!=0 {
-        m.inputs,m.detail=inputs,detail
-        micro_refresh(m,data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,sources.ptr,app,problems)
+        m.inputs=inputs
+        micro_refresh(m,data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,app,problems)
     }
     micro_jobs(m,data.ptr,grounds.ptr,generated.ptr,graphs,zones,ids,at,problems)
     used:=false
@@ -330,10 +295,10 @@ foliage_micro :: proc(
     render.frame_pass(app.renderer,.Instances,foliage_micro_fill,m)
 }
 
-// The hash of what the tiles are chosen from: the sources, the detail, the
+// The hash of what the tiles are chosen from: the sources, the
 // assets and the batches of the renderer, and of each Foliage with Micro
 // layers what its graph placed, its ground and its frame. 0 without any.
-micro_inputs :: proc(data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.Pcg_Generated,foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),sources:^scene.Streaming_Sources,detail:[2]f32,app:^host.App) -> u64 {
+micro_inputs :: proc(data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.Pcg_Generated,foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),sources:^scene.Streaming_Sources,app:^host.App) -> u64 {
     h:=u64(0)
     for row in 0..<core.count(foliages) {
         e:=core.entity_at(foliages,row)
@@ -353,7 +318,6 @@ micro_inputs :: proc(data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.P
     }
     if h==0 {return 0}
     h=base.hash_mix(h,sources!=nil?sources.revision:0)
-    h=base.hash_mix(h,u64(transmute(u32)detail[0])|u64(transmute(u32)detail[1])<<32)
     h=base.hash_mix(base.hash_mix(h,app.assets.structure),render.batches_epoch(app.renderer))
     return h|1
 }
@@ -362,11 +326,9 @@ micro_inputs :: proc(data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.P
 // the sources whose ground tile is read whole and whose cell is placed, the
 // nearest MICRO_SLOTS. A tile that stays keeps its slot and its instances; one
 // that goes lets go of them; a new one takes a slot and room in the buffer.
-micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.Pcg_Generated,foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),sources:^scene.Streaming_Sources,app:^host.App,problems:^core.Problems) {
+micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,generated:^pcg.Pcg_Generated,foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),app:^host.App,problems:^core.Problems) {
     m.stats.refreshes+=1
-    clear(&m.looks);clear(&m.wants);clear(&m.held)
-    for t,slot in m.tiles {if t.used {append(&m.held,Micro_Want{entity=t.entity,layer=t.layer,coord=t.coord,slot=i32(slot)})}}
-    slice.sort_by(m.held[:],micro_before)
+    clear(&m.looks);clear(&m.wants)
     for row in 0..<core.count(foliages) {
         e:=core.entity_at(foliages,row)
         f:=core.at(foliages,row)
@@ -382,13 +344,14 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
         pose:=pcg.graph_frame(graph,world.transform)
         frame:=mm.transform_matrix(pose)
         cell_size:=s.info.cell_size
+        first:=len(m.looks)
         for &l,i in s.layers {
             if l.tier!=.Micro {continue}
             if l.kind!=.Scatter {
                 core.report(problems,e,"foliage.micro","Micro layer %d is a %v layer, which the GPU does not scatter; make it a Scatter layer, or move it to the Meso tier",l.id,l.kind)
                 continue
             }
-            look,ok:=micro_look_make(&l,f,cell_size,m.detail,app.assets,app.renderer)
+            look,ok:=micro_look_make(&l,f,cell_size,app.assets,app.renderer)
             if !ok {
                 if l.asset=={} || l.density<=0 {continue}
                 if desc,loaded:=render.batch_desc(app.assets,{mesh=l.asset});!loaded || desc.mesh==0 {
@@ -406,23 +369,24 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
             q:=pose.rotation
             look.row.frame={q.x,q.y,q.z,q.w}
             look.row.turn.w=max(abs(pose.scale.x),abs(pose.scale.y),abs(pose.scale.z))
+            if !l.collides {look.desc.group_spacing=look.row.turn.w/math.sqrt(l.density)}
             look.low,look.high={max(f32),max(f32),max(f32)},{-max(f32),-max(f32),-max(f32)}
             append(&m.looks,look)
-            index:=u32(len(m.looks)-1)
-            near:=scene.sources_near(sources,frame,look.reach)
-            if near.count==0 {continue}
-            for want in pcg.ground_wanted(owner) {
-                low,high:=cell_box(cell_size,want.coord)
-                n:=scene.box_near(&near,low,high)
-                if !scene.resident(n,micro_want_find(m.held[:],{entity=e,layer=l.id,coord=want.coord})>=0) {continue}
-                if pcg.ground_tile_sparse(owner,want.coord) || pcg.ground_tile_samples(owner,want.coord)<2 {continue}
-                cell:=pcg.generated_cell(gen,want.coord)
-                if cell==nil {continue}
-                ground,revision:=pcg.ground_cell(owner,want.coord)
-                if ground.absent {continue}
-                key:=micro_tile_key(gen.key,revision,cell.occupied_hash,l.id,look.side,look.thin)
-                tile_low,tile_high:=micro_tile_box(&m.looks[index],want.coord,ground.heights)
-                append(&m.wants,Micro_Want{entity=e,layer=l.id,coord=want.coord,look=index,near=n,key=key,slot=-1,low=tile_low,high=tile_high})
+        }
+        if first==len(m.looks) {continue}
+        // The lists are ordered by cell. Match once for all layers of this graph.
+        tiles:=pcg.ground_tiles(owner)
+        k,g:=0,0
+        for want in pcg.ground_wanted(owner) {
+            for k<len(tiles) && coord_before(tiles[k].coord,want.coord) {k+=1}
+            for g<len(gen.cells) && coord_before(gen.cells[g].coord,want.coord) {g+=1}
+            if k>=len(tiles) || g>=len(gen.cells) {break}
+            tile,cell:=&tiles[k],&gen.cells[g]
+            if tile.coord!=want.coord || tile.samples<2 || cell.coord!=want.coord || !cell.built {continue}
+            for &look,j in m.looks[first:] {
+                key:=micro_tile_key(gen.key,tile.revision,cell.occupied_hash,look.layer,look.side)
+                tile_low,tile_high:=micro_tile_bounds(&look,cell.coord,tile.height_range)
+                append(&m.wants,Micro_Want{entity=e,layer=look.layer,coord=cell.coord,look=u32(first+j),near=cell.near,key=key,slot=-1,low=tile_low,high=tile_high})
             }
         }
     }
@@ -476,16 +440,19 @@ micro_refresh :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Groun
 
 // The box of the world a tile of a look draws in: its cell over the heights
 // of its ground tile (NaN where there is none), grown by how far its
-// instances reach from where they stand, widened by the thinning.
+// instances reach from where they stand.
 micro_tile_box :: proc(look:^Micro_Look,coord:[2]i32,heights:[]f32) -> (low,high:[3]f32) {
-    bottom,top:=max(f32),-max(f32)
-    for h in heights {
-        if h==h {bottom,top=min(bottom,h),max(top,h)}
-    }
-    if bottom>top {bottom,top=0,0}
+    return micro_tile_bounds(look,coord,pcg.ground_height_range(heights))
+}
+
+@(private)
+micro_tile_bounds :: proc(look:^Micro_Look,coord:[2]i32,heights:[2]f32) -> (low,high:[3]f32) {
+    bottom,top:=heights.x,heights.y
     r:=look.row
     largest:=max(r.scale[1],r.scale[1]*r.scale[3])
-    reach:=((linalg.length(r.sphere.xyz)+r.sphere.w)*largest*MICRO_THIN_WIDEN+max(abs(r.offset[0]),abs(r.offset[1])))*1.25
+    // The nearest survivor may grow to represent all 64 points of its block.
+    if look.desc.group_spacing>0 {largest*=8.35}
+    reach:=((linalg.length(r.sphere.xyz)+r.sphere.w)*largest+max(abs(r.offset[0]),abs(r.offset[1])))*1.25
     corner:=pcg.cell_corner(look.cell_size,coord)
     a:=[3]f32{corner.x-reach,bottom-reach,corner.z-reach}
     b:=[3]f32{corner.x+look.cell_size+reach,top+reach,corner.z+look.cell_size+reach}
@@ -591,7 +558,7 @@ micro_jobs :: proc(m:^Foliage_Micro,data:^pcg.Pcg_Data,grounds:^pcg.Pcg_Ground,g
         b:=m.blocks[t.block-1]
         job:=Micro_Job{slot=u32(slot),key=t.want,packet={u32(first),u32(words)}}
         job.gen.a={u32(slot),b.first,look.side,u32(ground.samples)}
-        job.gen.b={u32(base.hash_mix(base.hash_mix(u64(look.seed),u64(transmute(u64)t.coord)),u64(t.layer))),look.thin,u32(n),0}
+        job.gen.b={u32(base.hash_mix(base.hash_mix(u64(look.seed),u64(transmute(u64)t.coord)),u64(t.layer))),0,u32(n),0}
         job.gen.c={look.cell_size,0,0,0}
         append(&m.jobs,job)
     }
@@ -619,7 +586,8 @@ foliage_micro_generate :: proc(pass:^render.Pass,user:rawptr) {
         render.pass_buffer(pass,1,counts)
         render.pass_rows(pass,2,rows)
         if !render.pass_params(pass,&gen,size_of(gen)) {continue}
-        render.pass_dispatch(pass,(job.gen.a.z*job.gen.a.z+63)/64)
+        across:=(job.gen.a.z+7)/8
+        render.pass_dispatch(pass,across*across)
         if int(job.slot)<len(m.tiles) {m.tiles[job.slot].key=job.key}
         m.stats.generated+=1
     }
@@ -649,27 +617,20 @@ micro_buffers :: proc(pass:^render.Pass,m:^Foliage_Micro) -> bool {
     return true
 }
 
-// Where a look starts to thin out in a view: the distance at which its mesh
-// at its mean size spans MICRO_THIN_PIXELS pixels of the height of the view.
-// 0, never, for a view without a perspective.
-micro_thin_onset :: proc "contextless" (row:Micro_Look_Row,fov_y:f32,height:u32) -> f32 {
-    if !(fov_y>0) || height==0 {return 0}
-    per:=2*math.tan(0.5*fov_y*math.RAD_PER_DEG)/f32(height) // metres a pixel spans a metre away
-    size:=2*row.sphere.w*0.5*(row.scale[0]+row.scale[1])*row.turn.w
-    return size/(MICRO_THIN_PIXELS*per)
+// A conservative frustum test before submitting a tile to the common cull.
+micro_box_seen :: proc "contextless" (view_projection:mm.Mat4,low,high:[3]f32) -> bool {
+    return micro_box_inside(micro_planes(view_projection),low,high)
 }
 
-// Whether a view sees something of a box of the world (relative to the eye)
-// within reach of the eye (0: any): the box against the planes of the clip
-// space of view_projection, the near and far ones whichever way its depth goes.
-micro_box_seen :: proc "contextless" (view_projection:mm.Mat4,low,high:[3]f32,reach:f32) -> bool {
-    if reach>0 {
-        nearest:=linalg.clamp([3]f32{},low,high)
-        if linalg.length(nearest)>reach {return false}
-    }
+@(private)
+micro_planes :: proc "contextless" (view_projection:mm.Mat4) -> [6][4]f32 {
     m:=view_projection
     rows:=[4][4]f32{{m[0,0],m[0,1],m[0,2],m[0,3]},{m[1,0],m[1,1],m[1,2],m[1,3]},{m[2,0],m[2,1],m[2,2],m[2,3]},{m[3,0],m[3,1],m[3,2],m[3,3]}}
-    planes:=[6][4]f32{rows[3]+rows[0],rows[3]-rows[0],rows[3]+rows[1],rows[3]-rows[1],rows[2],rows[3]-rows[2]}
+    return {rows[3]+rows[0],rows[3]-rows[0],rows[3]+rows[1],rows[3]-rows[1],rows[2],rows[3]-rows[2]}
+}
+
+@(private)
+micro_box_inside :: proc "contextless" (planes:[6][4]f32,low,high:[3]f32) -> bool {
     for plane in planes {
         // The corner of the box farthest along the plane.
         p:=[3]f32{plane.x>=0?high.x:low.x,plane.y>=0?high.y:low.y,plane.z>=0?high.z:low.z}
@@ -678,9 +639,7 @@ micro_box_seen :: proc "contextless" (view_projection:mm.Mat4,low,high:[3]f32,re
     return true
 }
 
-// The Instances stage of a view: the tiles it sees, within the distance of
-// their look and in its frustum, write what it draws of them into the batch
-// of their look (foliage_micro_fill.comp), before the cull of the scene.
+// Visible tiles fill the mesh batch before the common scene cull.
 @(private)
 foliage_micro_fill :: proc(pass:^render.Pass,user:rawptr) {
     m:=cast(^Foliage_Micro)user
@@ -689,39 +648,38 @@ foliage_micro_fill :: proc(pass:^render.Pass,user:rawptr) {
     if !render.pass_buffer_held(pass,instances) || !render.pass_buffer_held(pass,counts) {return}
     pipeline:=render.pass_stage_pipeline(pass,{stage=.Instances,shader="foliage_micro_fill",name="foliage micro fill"})
     if pipeline==0 {return}
-    clear(&m.look_rows);clear(&m.slot_rows);clear(&m.seen)
+    clear(&m.look_rows);clear(&m.seen)
     targets:=false
-    for look in m.looks {
+    for &look in m.looks {
         row:=look.row
-        row.distance.z=micro_thin_onset(row,pass.camera.fov_y,pass.height)
         if target,ok:=render.pass_batch_target(pass,3,look.batch);ok && look.batch!=0 {
             row.target={target.first,target.count,target.capacity,0}
-            row.anchor={target.anchor.x,target.anchor.y,target.anchor.z,0}
+            row.anchor={target.anchor.x,target.anchor.y,target.anchor.z,look.desc.group_spacing}
             targets=true
         }
         append(&m.look_rows,row)
     }
     if !targets {return}
     widest:=u32(0)
-    for t,slot in m.tiles {
-        row:Micro_Slot
-        if t.used && t.block>0 && t.key!=0 {
-            look:=m.looks[t.look]
-            corner:=pcg.cell_corner(look.cell_size,t.coord)
-            placed:=look.frame*mm.Mat4{1,0,0,corner.x,0,1,0,corner.y,0,0,1,corner.z,0,0,0,1}
-            rows:=[3][4]f32{{placed[0,0],placed[0,1],placed[0,2],placed[0,3]},{placed[1,0],placed[1,1],placed[1,2],placed[1,3]},{placed[2,0],placed[2,1],placed[2,2],placed[2,3]}}
-            row.world=render.origin_to_world(rows,pass.origin)
-            b:=m.blocks[t.block-1]
-            row.info={b.first,b.capacity,t.look,1}
-            row.cell={look.cell_size,transmute(f32)look.seed,0,0}
-            eye:=pass.camera.position
-            low,high:=render.origin_point(t.low,pass.origin)-eye,render.origin_point(t.high,pass.origin)-eye
-            if m.look_rows[t.look].target.z>0 && micro_box_seen(pass.view_projection,low,high,look.row.distance.y) {
-                append(&m.seen,u32(slot))
-                widest=max(widest,b.capacity)
-            }
-        }
-        append(&m.slot_rows,row)
+    planes:=micro_planes(pass.view_projection)
+    eye:=pass.camera.position
+    // The shader indexes only slots listed in seen. Keep their original count indices.
+    if resize(&m.slot_rows,len(m.tiles))!=nil {return}
+    for &t,slot in m.tiles {
+        if !t.used || t.block==0 || t.key==0 || m.look_rows[t.look].target.z==0 {continue}
+        low,high:=render.origin_point(t.low,pass.origin)-eye,render.origin_point(t.high,pass.origin)-eye
+        if !micro_box_inside(planes,low,high) {continue}
+        look:=&m.looks[t.look]
+        corner:=pcg.cell_corner(look.cell_size,t.coord)
+        placed:=look.frame*mm.Mat4{1,0,0,corner.x,0,1,0,corner.y,0,0,1,corner.z,0,0,0,1}
+        rows:=[3][4]f32{{placed[0,0],placed[0,1],placed[0,2],placed[0,3]},{placed[1,0],placed[1,1],placed[1,2],placed[1,3]},{placed[2,0],placed[2,1],placed[2,2],placed[2,3]}}
+        row:=&m.slot_rows[slot]
+        row.world=render.origin_to_world(rows,pass.origin)
+        b:=&m.blocks[t.block-1]
+        row.info={b.first,b.capacity,t.look,1}
+        row.cell={look.cell_size,transmute(f32)look.seed,0,0}
+        append(&m.seen,u32(slot))
+        widest=max(widest,b.capacity)
     }
     if len(m.seen)==0 {return}
     slots,slots_ok:=render.pass_rows_upload(pass,raw_data(m.slot_rows),len(m.slot_rows)*size_of(Micro_Slot))

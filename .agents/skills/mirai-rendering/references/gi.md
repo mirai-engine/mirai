@@ -18,7 +18,7 @@
 - **BLAS / TLAS & ray cuts:** Persistent object-space BLAS per mesh ray cut (`ray_errors`);
   transform/material/visibility edits never rebuild BLAS. `ray_cut_always` is cut 0 (or coarsest
   root cut for streamed meshes); HW builds finer cuts on demand and drops them after `RAY_CUT_KEEP`
-  idle frames (pinning traced streamed pages). Batches trace `ray_cut_always`. Ray classes separate
+  idle frames (pinning traced streamed levels). Batches trace `ray_cut_always`. Ray classes separate
   `RAY_GLASS`, `RAY_SHADOW_ONLY`, `RAY_UNSHADOWED`, and `RAY_SMALL`.
 - **Active-tracer-only:** HW RT skips software BVH/TLAS (`tlas_off`); `tracer_settle` builds only
   active tracer pipelines (`_hw` stages use inline ray queries -> Vulkan/Metal;

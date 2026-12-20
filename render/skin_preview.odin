@@ -21,32 +21,36 @@ skin_preview_destroy :: proc(device: ^rhi.Device, state: ^Skin_Preview_GPU) {
 	state^ = {}
 }
 
-// The geometry of a mesh as asset.mesh_build or its file gives it, with the
-// influences of every one of its vertices.
+// The geometry of a mesh as asset.mesh_chains_make or its file gives it, with the influences of
+// the vertices of its finest levels, which number first, or of every one of its vertices. The
+// preview poses its finest levels.
 skin_preview_init :: proc(r: ^Renderer, state: ^Skin_Preview_GPU, g: asset.Mesh_Geometry, influences: []Skin_Influence, joint_count: u32) -> bool {
-	if r == nil || r.device == nil || len(g.vertices) == 0 || len(g.clusters) == 0 || len(g.levels) == 0 || len(g.pages) == 0 || len(g.vertices) > int(max(u32) / 16) ||
-	   len(g.vertices) != len(influences) || !skin_influences_valid(influences, joint_count) {return false}
+	if r == nil || r.device == nil || len(g.chains) == 0 || !skin_influences_valid(influences, joint_count) {return false}
+	made, built := mesh_made_build(g, context.temp_allocator, whole = true)
+	if !built {return false}
+	defer mesh_made_destroy(&made)
+	count := made.number_count
+	if count == 0 || made.finest_clusters == 0 || count > max(u32) / 16 || len(influences) != int(count) && len(influences) != int(made.vertex_count) {return false}
 	device := r.device
-	count := u32(len(g.vertices))
-	next := Skin_Preview_GPU{vertex_count = count, joint_count = joint_count, clusters = u32(len(g.clusters))}
+	next := Skin_Preview_GPU{vertex_count = count, joint_count = joint_count, clusters = made.finest_clusters}
 	success := false
 	defer if !success {skin_preview_destroy(device, &next)}
-	vertex_words := make([dynamic]u32, 0, len(g.vertices) * VERTEX_WORDS, context.temp_allocator)
-	index_words := make([dynamic]u32, 0, len(g.clusters) * CLUSTER_WORDS, context.temp_allocator)
+	vertex_words := make([dynamic]u32, 0, len(made.root) + 2 * int(count) * POSED_WORDS, context.temp_allocator)
+	index_words := make([dynamic]u32, 0, len(made.clusters) * CLUSTER_WORDS + len(made.chains) * CHAIN_WORDS + len(made.levels) * LEVEL_WORDS + 1, context.temp_allocator)
+	append(&vertex_words, ..made.root)
 	row := Gpu_Mesh{
-		cluster_count = next.clusters, level_count = u32(len(g.levels)), page_count = u32(len(g.pages)),
-		vertex_count = count, flags = mesh_stream_flags(g.flags),
-		position_step = g.position_step, uv_step = g.uv_step, uv1_step = g.uv1_step,
+		cluster_count = u32(len(made.clusters)), level_count = u32(len(made.levels)), chain_count = u32(len(made.chains)),
+		vertex_count = made.vertex_count, number_count = count, finest_clusters = made.finest_clusters, flags = MESH_FLAG_CLOSED if .Closed in g.flags else 0,
 	}
-	append(&index_words, ..mem.slice_data_cast([]u32, g.clusters))
-	row.page_word = u32(len(index_words))
-	if !pages_append(g, &vertex_words, &index_words, 0) {return false}
-	next.posed_word = u32(len(vertex_words))
-	resize(&vertex_words, len(vertex_words) + 2 * int(count) * POSED_WORDS)
+	append(&index_words, ..mem.slice_data_cast([]u32, made.clusters))
+	row.chain_word = u32(len(index_words))
+	append(&index_words, ..mem.slice_data_cast([]u32, made.chains))
 	row.level_word = u32(len(index_words))
-	append(&index_words, ..mem.slice_data_cast([]u32, g.levels))
+	append(&index_words, ..mem.slice_data_cast([]u32, made.levels))
 	row.slot_word = u32(len(index_words))
 	append(&index_words, 0)
+	next.posed_word = u32(len(vertex_words))
+	resize(&vertex_words, len(vertex_words) + 2 * int(count) * POSED_WORDS)
 	next.source = rhi.buffer_create(device, {size = u64(len(influences)) * size_of(Skin_Influence), usage = {.Storage}, memory = .Upload, name = "preview skin influences"})
 	next.palette = rhi.buffer_create(device, {size = u64(joint_count) * size_of(Skin_Joint), usage = {.Storage}, memory = .Upload, name = "preview skin palette"})
 	next.jobs = rhi.buffer_create(device, {size = size_of(Skin_Dispatch_Job), usage = {.Storage}, memory = .Upload, name = "preview skin jobs"})

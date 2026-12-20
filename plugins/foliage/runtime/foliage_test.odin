@@ -70,16 +70,17 @@ looks_take_their_layers_and_the_values_of_their_foliage :: proc(t:^testing.T) {
     sapling.parent_layer,sapling.density=tree_id,2
     looks:[dynamic]Look
     defer delete(looks)
-    f:=Foliage{wind=0.5,flutter=2,shadows=true,rays=false}
+    f:=Foliage{wind=0.5,flutter=2,shadows=true}
     if !testing.expect(t,looks_make(&looks,&s,f,nil)) {return}
     if !testing.expect_value(t,len(looks),4) {return}
     l:=looks[0]
-    testing.expect(t,l.layer==tree_id && l.asset==base.Asset_Id{7,7} && !l.prefab && l.collides && !l.filler && l.impostor_distance==80)
-    testing.expect(t,l.wind==0.5 && l.flutter==2 && l.casts_shadow && !l.ray_visible,"a mesh is drawn as the Foliage says")
-    testing.expect(t,abs(l.span-10)<1e-4 && abs(l.expected-10)<1e-4,"0.1 points a square metre over 100 of them")
-    testing.expect(t,abs(looks[1].span-80)<1e-3 && abs(looks[1].expected-50)<1e-3 && looks[1].filler,"the grass shares the points of its group")
-    testing.expect(t,abs(looks[2].span-80)<1e-3 && abs(looks[2].expected-30)<1e-3)
-    testing.expect(t,abs(looks[3].span-10*pcg.CASCADE_CHILDREN_MAX)<1e-3 && abs(looks[3].expected-20)<1e-3,"two saplings a tree")
+    testing.expect(t,l.layer==tree_id && l.asset==base.Asset_Id{7,7} && !l.prefab && l.collides)
+    testing.expect(t,l.wind==0.5 && l.flutter==2 && l.casts_shadow,"a mesh is drawn as the Foliage says")
+    original:=looks[0]
+    s.layers[0].impostor_distance,s.layers[0].cull_distance,s.layers[0].fade_distance=1,2,1
+    s.layers[0].filler=true
+    if !testing.expect(t,looks_make(&looks,&s,f,nil)) {return}
+    testing.expect_value(t,looks[0],original)
     ids:[dynamic][2]u32
     defer delete(ids)
     testing.expect(t,looks_ids(looks[:],&ids))
@@ -87,34 +88,10 @@ looks_take_their_layers_and_the_values_of_their_foliage :: proc(t:^testing.T) {
     testing.expect_value(t,look_index(ids[:],99),-1)
 }
 
-// A lower detail draws the first points of each cell of a filler layer, so
-// it takes the last ones away and keeps the others; what is not filler, or a
-// grammar, keeps all. A cell full of a layer gives way to its far form at
-// DENSITY_LOD_MIN of its distances, a sparse one at all of them.
-@(test)
-filler_keeps_the_first_points_and_full_cells_give_way_sooner :: proc(t:^testing.T) {
-    grass:=Look{filler=true,span=100}
-    cases:=[?]struct{look:Look,point:u32,thin:f32,kept:bool}{
-        {grass,0,0.4,true},{grass,39,0.4,true},{grass,40,0.4,false},{grass,99,0.4,false},
-        {grass,99,1,true},{grass,140,1,true},{grass,10,0,false},
-        {Look{span=100},99,0.4,true},{Look{filler=true},7,0.4,true},
-    }
-    for c in cases {
-        testing.expectf(t,filler_kept(c.look,u64(5)<<32|u64(c.point),c.thin)==c.kept,"point %d at %v",c.point,c.thin)
-    }
-    bands:=[?]struct{count:int,expected:f32,band:u8}{{0,10,0},{1,10,0},{5,10,2},{10,10,3},{30,10,3},{4,0,0}}
-    for b in bands {testing.expectf(t,density_band(b.count,b.expected)==b.band,"%d of %v",b.count,b.expected)}
-    testing.expect_value(t,band_scale(0),f32(1))
-    testing.expect(t,abs(band_scale(DENSITY_BANDS-1)-DENSITY_LOD_MIN)<1e-6)
-    testing.expect(t,band_scale(1)>band_scale(2))
-}
-
-// The instances of a cell group by look keeping their order; the detail
-// thins the filler ones, and counts all of them for the band; a layer
-// without a look is left out.
+// All points with a valid look are grouped in placement order.
 @(test)
 placed_instances_group_by_look_keeping_their_order :: proc(t:^testing.T) {
-    looks:=[2]Look{{layer=1},{layer=2,filler=true,span=10}}
+    looks:=[2]Look{{layer=1},{layer=2}}
     ids:[dynamic][2]u32
     defer delete(ids)
     testing.expect(t,looks_ids(looks[:],&ids))
@@ -123,12 +100,11 @@ placed_instances_group_by_look_keeping_their_order :: proc(t:^testing.T) {
     defer build_work_destroy(&work)
     picks:[dynamic]u64
     defer delete(picks)
-    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],0.5,&work,&picks)) {return}
+    if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],&work,&picks)) {return}
     trees:=work.order[work.firsts[0]:work.firsts[1]]
     grass:=work.order[work.firsts[1]:work.firsts[2]]
     testing.expect(t,len(trees)==3 && trees[0]==0 && trees[1]==2 && trees[2]==5)
-    testing.expect(t,len(grass)==1 && grass[0]==4,"the point past half of the span of the grass goes")
-    testing.expect(t,work.counts[0]==3 && work.counts[1]==2)
+    testing.expect(t,len(grass)==2 && grass[0]==1 && grass[1]==4)
 }
 
 @(test)
@@ -404,15 +380,15 @@ the_parts_of_a_prefab_are_its_shown_meshes_placed_from_its_root :: proc(t:^testi
 // cell, past those the detail thins.
 @(test)
 a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
-    looks:=[2]Look{{layer=1},{layer=2,filler=true,span=4}}
+    looks:=[2]Look{{layer=1},{layer=2}}
     ids:[dynamic][2]u32
     defer delete(ids)
     testing.expect(t,looks_ids(looks[:],&ids))
     placed:=[?]pcg.Placed{point(2,3,{}),point(1,0,{}),point(2,0,{}),point(1,1,{}),point(2,1,{})}
-    cases:=[?]struct{layer:u32,index:int,thin:f32,id:u64,ok:bool}{
-        {1,0,1,u64(1)<<32,true},{1,1,1,u64(1)<<32|1,true},{1,2,1,0,false},
-        {2,0,1,u64(2)<<32|3,true},{2,0,0.5,u64(2)<<32,true},{2,1,0.5,u64(2)<<32|1,true},{2,2,0.5,0,false},
-        {3,0,1,0,false},{1,-1,1,0,false},
+    cases:=[?]struct{layer:u32,index:int,id:u64,ok:bool}{
+        {1,0,u64(1)<<32,true},{1,1,u64(1)<<32|1,true},{1,2,0,false},
+        {2,0,u64(2)<<32|3,true},{2,1,u64(2)<<32,true},{2,2,u64(2)<<32|1,true},{2,3,0,false},
+        {3,0,0,false},{1,-1,0,false},
     }
     work:Build_Work
     defer build_work_destroy(&work)
@@ -422,14 +398,14 @@ a_pick_names_the_instance_its_batch_draws :: proc(t:^testing.T) {
     append(&resident.owners[0].cells,Resident_Cell{})
     cell:=&resident.owners[0].cells[0]
     for c in cases {
-        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],c.thin,&work,&cell.picks)) {return}
+        if !testing.expect(t,placed_group(looks[:],ids[:],placed[:],&work,&cell.picks)) {return}
         clear(&cell.batches)
         for look,i in looks {
             append(&cell.batches,Resident_Batch{handle=render.Batch_Handle(look.layer),picks={work.firsts[i],work.firsts[i+1]}})
         }
         picked,ok:=foliage_picked(&resident,render.Batch_Handle(c.layer),c.index)
         id:=picked.id
-        testing.expectf(t,ok==c.ok && id==c.id,"layer %d, instance %d at %v: %x",c.layer,c.index,c.thin,id)
+        testing.expectf(t,ok==c.ok && id==c.id,"layer %d, instance %d: %x",c.layer,c.index,id)
     }
 }
 
@@ -448,21 +424,18 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     app:=host.App{allocator=context.allocator,renderer=renderer}
     id:=core.World_Id{index=1}
     gpu.scene_world(renderer,render.world_key(id))
-    resident:=Foliage_Resident{app=&app,world=id,detail={1,1}}
-    defer {build_work_destroy(&resident.work);impostor_draw_destroy(&resident.impostors)}
+    resident:=Foliage_Resident{app=&app,world=id}
+    defer build_work_destroy(&resident.work)
     owner:=Resident_Owner{transform=mm.TRANSFORM_IDENTITY}
     defer resident_owner_free(&resident,&owner)
     append(&owner.looks,Look{layer=1},Look{layer=2})
     testing.expect(t,looks_ids(owner.looks[:],&owner.ids))
-    desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow,.Ray_Visible},fade_distance=40,cull_distance=60}
+    desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow}}
     append(&owner.parts,Part_Draw{desc=desc,identity=true},Part_Draw{desc=desc,identity=true})
-    append(&owner.types,Type_Draw{first=0,count=1,far=true,kind=-1},Type_Draw{first=1,count=1,far=true,kind=-1})
+    append(&owner.types,Type_Draw{first=0,count=1},Type_Draw{first=1,count=1})
     append(&owner.cells,Resident_Cell{coord={0,0}})
     held:=&owner.cells[0]
-    append(&held.near,true,true)
-    append(&held.bands,0,0)
     placed:=[?]pcg.Placed{point(1,0,{1,0,1}),point(1,1,{2,0,2}),point(2,0,{3,0,3}),point(2,1,{4,0,1})}
-    // Only the second layer reaches the rays of the light probes. Both cast shadows.
     placed[2].scale={3,3,3}
     problems:=new(core.Problems);defer free(problems)
     // The cell at another revision of what it places, shown within the frame.
@@ -474,18 +447,12 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(held.batches),2) {return}
     kept:=held.batches[0]
     testing.expect_value(t,kept.layer,1)
-    renderer.scene.changes,renderer.scene.occluders={},{}
-    held.near[1]=false
+    owner.types[1].count=0
     testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
-    testing.expect_value(t,renderer.scene.changes.count,1)
-    testing.expect_value(t,renderer.scene.occluders.count,1)
-    renderer.scene.changes,renderer.scene.occluders={},{}
-    held.near[0]=false
+    owner.types[0].count=0
     testing.expect(t,built(&resident,&owner,held,placed[:],id,&app,problems))
     testing.expect_value(t,len(held.batches),0)
-    testing.expect_value(t,renderer.scene.changes.count,0)
-    testing.expect_value(t,renderer.scene.occluders.count,1)
     testing.expect_value(t,problems.count,0)
 }
 
@@ -611,7 +578,7 @@ marks_of_play_are_one_entry_for_each_instance_of_their_cell :: proc(t:^testing.T
 // Authored points are never thinned by quality/filler and expand their layer's
 // Look scale/height bounds so culling reach covers them.
 @(test)
-authored_points_expand_look_scale_and_survive_filler_thinning :: proc(t:^testing.T) {
+authored_points_expand_look_scale_and_keep_their_ids :: proc(t:^testing.T) {
     s:pcg.Pcg_Source
     pcg.source_init(&s)
     defer pcg.source_destroy(&s)
@@ -626,9 +593,14 @@ authored_points_expand_look_scale_and_survive_filler_thinning :: proc(t:^testing
     testing.expect(t,looks_make(&looks,&s,FOLIAGE_DEFAULT,nil))
     testing.expect_value(t,len(looks),2)
     testing.expectf(t,looks[0].scale[1]==4.0 && looks[0].height[1]==3.0,"got scale=%v height=%v",looks[0].scale,looks[0].height)
-    testing.expect(t,filler_kept(looks[0],id,0.4),"authored point stays at Low detail")
-    testing.expect(t,!filler_kept(looks[1],pcg_lib_id_tail(sc.id),0.4),"high generated filler id still thins at Low detail")
+    ids:[dynamic][2]u32
+    defer delete(ids)
+    testing.expect(t,looks_ids(looks[:],&ids))
+    placed:=[2]pcg.Placed{{layer=looks[0].layer,id=id},point(sc.id,99999,{})}
+    work:Build_Work
+    defer build_work_destroy(&work)
+    picks:[dynamic]u64
+    defer delete(picks)
+    testing.expect(t,placed_group(looks[:],ids[:],placed[:],&work,&picks))
+    testing.expect(t,len(picks)==2 && picks[0]==id && picks[1]==placed[1].id)
 }
-
-@(private="file")
-pcg_lib_id_tail :: proc "contextless" (layer:u32) -> u64 {return u64(layer)<<32|99999}

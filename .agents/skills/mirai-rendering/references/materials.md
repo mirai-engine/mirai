@@ -271,8 +271,8 @@ LODs arrive prebuilt from import
   `renderer_preview` use `studio.slang` and PBR Neutral without touching scene histories.
 - `renderer_thumbnail_values` reads unclamped channels for `material.preview.capture`.
 - **Impostors (`render/impostor.odin`):** `impostor_capture` renders hemi-octahedral frames
-  (`impostor` variant), returns mean transmission, dilates off-thread, and builds mips
-  ([foliage](../../mirai-world/references/foliage.md#far-impostor-and-crown)).
+  (`impostor` variant), returns mean transmission, dilates off-thread, and builds mips. No
+  in-repo plugin draws them: foliage stays geometry at every distance.
 
 ## Glass
 

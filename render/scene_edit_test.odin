@@ -79,15 +79,14 @@ mesh_add_makes_a_slot_of_each_material_and_refuses_what_it_cannot_store :: proc(
 	record := r.scene.meshes[handle]
 	testing.expect_value(t, record.slot_count, u32(2))
 	testing.expect(t, r.scene.indices[record.slot_word] == 3 | 1 << 24 && r.scene.indices[record.slot_word + 1] == 1 | 2 << 24, "a slot holds the row and the source slot")
-	testing.expect_value(t, record.level_count, u32(1))
+	testing.expect(t, record.chain_count > 0 && record.level_count == 2 * record.chain_count, "each chain has its finest level and the empty one")
 	testing.expect_value(t, record.triangle_count, u32(len(indices) / 3))
-	g, _ := record_decode(&r.scene, record, context.temp_allocator)
 	slots: bit_set[0 ..< 32]
 	triangles := 0
-	for c in g.clusters {
-		testing.expect(t, asset.cluster_triangle_count(c) <= asset.CLUSTER_TRIANGLES && asset.cluster_vertex_count(c) <= asset.CLUSTER_VERTICES)
-		slots += {int(asset.cluster_slot(c))}
-		triangles += int(asset.cluster_triangle_count(c))
+	for c in test_cluster_rows(&r.scene, record) {
+		testing.expect(t, cluster_triangle_count(c) <= CLUSTER_TRIANGLES && cluster_vertex_count(c) <= CLUSTER_VERTICES)
+		slots += {int(cluster_slot(c))}
+		triangles += int(cluster_triangle_count(c))
 	}
 	testing.expect(t, slots == {0, 1} && triangles == len(indices) / 3, "the clusters hold every triangle, in one slot each")
 	testing.expect_value(t, len(r.scene.materials), 4)
@@ -110,17 +109,16 @@ mesh_add_geometry_takes_the_levels_a_mesh_comes_with :: proc(t: ^testing.T) {
 	r.allocator = context.allocator
 	scene_init(r)
 	defer scene_destroy(r)
-	// Two levels of its own after level 0: two triangles, then one.
-	all := make([dynamic]u32, 0, len(indices) + 9, context.temp_allocator)
-	append(&all, ..indices[:])
-	append(&all, 0, 1, 2, 3, 4, 5, 0, 2, 1)
-	levels := [3]Test_Level{{0, u32(len(indices)), 0}, {u32(len(indices)), 6, 0.25}, {u32(len(indices)) + 6, 3, 0.5}}
-	handle, _, added := test_mesh_add(r, plain, all[:], levels[:])
+	g, _, slot_words, built := test_geometry(plain, indices[:], levels = true)
+	if !testing.expect(t, built) {return}
+	handle, added := mesh_add_geometry(r, g, slot_words)
 	if !testing.expect(t, added) {return}
 	record := r.scene.meshes[handle]
-	testing.expect_value(t, record.level_count, u32(3))
-	g, _ := record_decode(&r.scene, record, context.temp_allocator)
-	testing.expect(t, g.levels[1].triangle_count == 2 && g.levels[1].error == 0.25 && g.levels[2].triangle_count == 1 && g.levels[2].error == 0.5, "the levels are those given, not derived ones")
+	testing.expect(t, record.level_count == u32(len(g.levels)) && record.chain_count == u32(len(g.chains)) && len(g.levels) > 2 * len(g.chains), "a chain of coarser levels")
+	rows := mem.slice_data_cast([]Gpu_Level, r.scene.indices[record.level_word:][:record.level_count * LEVEL_WORDS])
+	for l, k in g.levels {
+		testing.expectf(t, rows[k].vertex_count == l.vertex_count && rows[k].error == l.error && rows[k].first_number == l.first_vertex, "level %d is the one given", k)
+	}
 	testing.expect_value(t, record.triangle_count, u32(len(indices) / 3))
 	// The mesh leaves with its levels.
 	testing.expect(t, mesh_remove(r, handle))
@@ -455,14 +453,10 @@ mesh_slab_axes_need_every_vertex_on_a_face_of_the_box :: proc(t: ^testing.T) {
 	box: [8]Mesh_Vertex
 	for &v, i in box {v = {position = {f32(i & 1), f32((i >> 1) & 1) * 0.1, f32(i >> 2)}, normal = {0, 1, 0}, color = {1, 1, 1}, tangent = {1, 0, 0, 1}}}
 	indices := [9]u32{0, 1, 3, 4, 5, 6, 2, 7, 6}
-	g, _, _, built := test_geometry(box[:], indices[:])
-	if !testing.expect(t, built) {return}
-	testing.expect_value(t, mesh_slab_axes(g, {0, 0, 0}, {1, 0.1, 1}), 0b111)
+	testing.expect_value(t, test_slab_axes(t, box[:], indices[:]), 0b111)
 	// A vertex inside the box along x and y, on a face along z.
 	box[0].position = {0.5, 0.05, 0}
-	g, _, _, built = test_geometry(box[:], indices[:])
-	if !testing.expect(t, built) {return}
-	testing.expect_value(t, mesh_slab_axes(g, {0, 0, 0}, {1, 0.1, 1}), 0b100)
+	testing.expect_value(t, test_slab_axes(t, box[:], indices[:]), 0b100)
 }
 
 @(test)
@@ -1215,4 +1209,16 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		testing.expectf(t, a.reflectance == c.reflectance && a.layered == c.layered && a.transmits == c.transmits,
 			"%s: reflectance %v layered %v transmits %v", c.name, a.reflectance, a.layered, a.transmits)
 	}
+}
+
+// The slab axes of the mesh of vertices and indices in the box from the origin to {1, 0.1, 1}.
+@(private = "file")
+test_slab_axes :: proc(t: ^testing.T, vertices: []Mesh_Vertex, indices: []u32) -> u32 {
+	g, _, _, built := test_geometry(vertices, indices)
+	if !testing.expect(t, built) {return GPU_NONE}
+	made, made_ok := mesh_made_build(g, context.temp_allocator, whole = true)
+	if !testing.expect(t, made_ok) {return GPU_NONE}
+	defer mesh_made_destroy(&made)
+	scratch: Level_Scratch
+	return mesh_slab_axes(made_pooled(&made, &g, &scratch), {0, 0, 0}, {1, 0.1, 1})
 }

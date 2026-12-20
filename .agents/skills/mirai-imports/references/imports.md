@@ -192,9 +192,9 @@ org cache server). `--rebuild` bypasses reads.
 
 ### Mesh cache
 
-`mesh_cook` caches simplified levels/clusters/colliders in store `cache-meshes` keyed by
-`mesh_content_hash` + `mesh_build_hash` + `MESH_CACHE_VERSION` (without materials/id). Skips
-simplification and DAG construction on cache hit; `--rebuild` bypasses reads.
+`mesh_cook` caches simplified chains and colliders in store `cache-meshes` keyed by
+`mesh_content_hash` + `mesh_build_hash` + `MESH_CACHE_VERSION` (without materials/id). A hit
+skips simplification and chain encoding. `--rebuild` bypasses reads.
 
 ## Settings of a source
 
@@ -251,15 +251,16 @@ surface to mesh (`register.odin`). Rejects nodes with mesh + children or shared 
 
 ## Levels of detail
 
-`lods=Auto` builds a cluster DAG (`asset.mesh_build_dag`, `geom.cluster_dag_build`) for every
-mesh, static or skinned: a mesh has no levels of its own, and the cut of its DAG takes each part
-as fine as its distance needs (`lods=None` keeps level 0 only, `geom.cluster_level_build`):
-- Skin and morph targets ride the vertices of the DAG, whose simplification keeps the borders
-  its groups share (`geom.simplify` with locked borders).
-- **Foliage pruning:** submeshes with >= `ISLANDS_MIN` small islands (<= `ISLAND_MAX_TRIANGLES`)
-  bucket by radius octave and prune via `geom.islands_reduce` instead of quadric collapse.
-- A cluster's `error` and `parent_error` hold the max geometric/attribute/island error in object
-  units, which the renderer's `lod_error_pixels` cuts by.
+`lods=Auto` uses `asset.mesh_chains_make` for static and skinned meshes. Each chain holds
+its levels from finest to coarsest, ending in an empty level. `lods=None` keeps the finest
+level and the end marker.
+
+- The body simplifies by edge collapses. Small disconnected islands (leaves and blades)
+  are pruned on a separate chain, so pruning them cannot remove the trunk.
+- Each level records its accumulated error in object units and where each vertex moves
+  on the way to the next level. Skin influences and morph targets follow the vertices.
+- `asset.mesh_decode` returns the finest geometry. Use `asset.mesh_level_decode` to inspect
+  a particular level of one chain.
 
 ### Masked cards
 

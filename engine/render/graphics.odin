@@ -53,7 +53,7 @@ Ray_Tracing :: enum u8 {
 Shadows :: enum u8 {Off,Low,Medium,High,Ultra}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
-// How far meshes keep their detail (GRAPHICS_DETAIL_PIXELS) and the wind moves foliage (GRAPHICS_WIND_DISTANCE).
+// How far meshes keep their detail (GRAPHICS_GEOMETRY_DETAIL) and the wind moves foliage (GRAPHICS_WIND_DISTANCE).
 Detail :: enum u8 {Low,Medium,High,Ultra}
 // How much of the scattered detail of a scene a plugin draws, and how far
 // (foliage: FOLIAGE_DETAIL). Off: none of what only dresses the ground, such
@@ -84,7 +84,7 @@ Graphics_Settings :: struct {
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
     texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's past a reserve (graphics_texture_pool_megabytes)
-    geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
+    geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the levels of the meshes out of their roots, past which the finest of those far away go; 0: a share of the device's (gpu.geometry_memory)
 }
 
 // Without a device: the High preset. The views draw a step of lines below
@@ -193,9 +193,9 @@ GRAPHICS_PROBE_GRIDS :: [Light_Probes]u32{.Low=gpu.DEFAULT_SETTINGS.probe_grid,.
 // The most samples of the direct light of a pixel: past it the image of a thousand lights does not change.
 GRAPHICS_LIGHT_SAMPLES_MAX :: 31
 GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=8192}
-// Of error on the screen before a mesh takes a simpler level. Under a pixel
-// most triangles cover the centre of none, so the finest stops at one.
-GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
+// Metres of error a level of a mesh may have for each metre between the eye and
+// it (gpu.Settings.geometry_detail): the same in every view, wherever it looks.
+GRAPHICS_GEOMETRY_DETAIL :: [Detail]f32{.Low=0.017,.Medium=0.012,.High=0.008,.Ultra=0.004}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
@@ -225,7 +225,7 @@ graphics_texture_pool_megabytes :: proc(memory:u64) -> u32 {
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,grids,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
+    probes,grids,sizes,details,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_GEOMETRY_DETAIL,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -245,14 +245,14 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.direct_half_resolution=quality.light_half_resolution
     s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
     s.texture_max_size=sizes[quality.textures]
-    s.lod_error_pixels=pixels[quality.detail]
+    s.geometry_detail=details[quality.detail]
     s.wind_distance=winds[quality.detail] if quality.wind else 0
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=graphics_texture_pool_megabytes(device.memory)
     case:                          s.texture_pool_megabytes=gpu.DEFAULT_SETTINGS.texture_pool_megabytes
     }
-    s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes
+    s.geometry_memory=u64(quality.geometry_memory)<<20
     return s
 }
 

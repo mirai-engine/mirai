@@ -54,7 +54,7 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
     Cluster_Block block = cluster_block(mesh, c);
     uint vcount = cluster_vertex_count(c);
     for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
-        uint v_global = c.vertex_first + local;
+        uint v_global = block_number(block, local);
         posed_positions[local] = posed_position(job.posed_word, v_global - job.first_vertex);
         vertex_uvs[local] = block_uv_at(mesh, c, block, local, 0u);
         uint base = local * TANGENT_LDS_STRIDE;
@@ -163,13 +163,13 @@ void main(uint3 group:SV_GroupID, uint3 lane:SV_GroupThreadID) {
         int3 posed_n = int3(group_accum[lbase + 3u], group_accum[lbase + 4u], group_accum[lbase + 5u]);
         int3 acc_t = int3(group_accum[lbase + 6u], group_accum[lbase + 7u], group_accum[lbase + 8u]);
         int acc_s = group_accum[lbase + 9u];
-        uint v_global = c.vertex_first + local;
+        uint v_global = block_number(block, local);
         uint2 wd = welds[job.weld_base + v_global];
 
         if (wd.x == INVALID) {
             if (posed_n.x == 0 && posed_n.y == 0 && posed_n.z == 0 && acc_t.x == 0 && acc_t.y == 0 && acc_t.z == 0) continue;
             uint at = job.posed_word + (v_global - job.first_vertex) * POSED_WORDS;
-            float3 imported_n = unpack_normal(vertex_words[block.vertices + local * VERTEX_WORDS + 3u]);
+            float3 imported_n = unpack_normal(block_normal_packed(block, local));
             float3 n;
             if (!resolve_recomputed_normal(float3(rest_n), float3(posed_n), imported_n, n)) {
                 n = unpack_normal(vertex_words[at + 3u]);

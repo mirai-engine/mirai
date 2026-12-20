@@ -1,6 +1,3 @@
-//! mirai constant MICRO_THIN_KEPT float ../runtime/micro.odin
-//! mirai constant MICRO_THIN_BAND float ../runtime/micro.odin
-//! mirai constant MICRO_THIN_WIDEN float ../runtime/micro.odin
 // The micro foliage of a world (foliage.Foliage_Micro): what the Micro layers
 // of the graphs place on the ground, scattered on the GPU. A tile is a cell
 // of a graph and a layer; when it changes, foliage_micro_gen.comp writes the
@@ -20,7 +17,7 @@ struct Micro_Instance {
     uint place;  // x | z << 16, unorm16 across the cell
     float height;
     uint normal; // of the ground under it, octahedral, snorm16 x | z << 16
-    uint slot;
+    uint group_rank; // rank | (group size - 1) << 6
 };
 
 // A slot of the buffer (foliage.Micro_Slot): where its tile is and what it holds.
@@ -36,10 +33,9 @@ struct Micro_Look {
     float4 scale;    // across, lowest and highest; along y times across, lowest and highest
     float4 turn;     // x: a turn around y of up to this, y: a lean of up to this, z: how much it leans with the ground, w: the scale of the frame of its graph
     float4 offset;   // along its y, lowest and highest
-    float4 distance; // from the eye: x where it starts to shrink away, y where it is gone (0: never), z where it starts to thin out in this view (0: never)
     float4 frame;    // the rotation of the frame of its graph (x, y, z, w)
     uint4 target;    // of its batch in this view (render.Batch_Target): its first word, the word of its count, its room; 0 room: none
-    float4 anchor;   // of its batch, relative to the origin
+    float4 anchor;   // xyz relative to the origin, w group spacing in metres
 };
 
 #define MICRO_NOT_GENERATED 0u
@@ -91,54 +87,6 @@ float3 micro_local(Micro_Instance inst, Micro_Slot slot) {
     return float3(float(inst.place & 0xffffu) / 65535.0 * across, inst.height, float(inst.place >> 16u) / 65535.0 * across);
 }
 
-// How an instance far from the eye is thinned (micro_thin_onset of
-// micro.odin): past the onset of its look it is kept by the chance
-// (onset / distance)^2 of the chance near, at least MICRO_THIN_KEPT, by a
-// hash of its place alone (unit), so the same ones stay however the view
-// turns. Those within MICRO_THIN_BAND of the chance of being dropped grow from
-// the ground across it, gently at both ends, never popping; near, the chance
-// keeps every one whole. Those kept widen along the ground by one over the square root of the
-// chance, at most MICRO_THIN_WIDEN, so the ground they cover stays.
-// grow 0: it is not kept.
-struct Micro_Thin {
-    float grow;
-    float widen;
-};
-
-Micro_Thin micro_thin(float distance, float onset, float unit) {
-    Micro_Thin t;
-    float near = 1.0 / (1.0 - MICRO_THIN_BAND);
-    float chance = onset > 0.0 && distance > onset ? max(near * (onset / distance) * (onset / distance), MICRO_THIN_KEPT) : near;
-    t.grow = smoothstep(0.0, 1.0, (chance - unit) / (MICRO_THIN_BAND * chance));
-    t.widen = clamp(rsqrt(min(chance, 1.0)), 1.0, MICRO_THIN_WIDEN);
-    return t;
-}
-
-// The unit the thinning keeps an instance by: of its place and its tile alone.
-float micro_thin_unit(Micro_Instance inst, Micro_Slot slot) {
-    return micro_unit(micro_hash(inst.place ^ asuint(slot.cell.y) ^ 0x68e31da4u));
-}
-
-// How much of its size an instance `distance` metres from the eye keeps
-// between where its look starts to shrink away and where it is gone
-// (look.distance: x, y), by two units of its own (micro_shrink_units): it
-// starts up to MICRO_SHRINK_APART of the way between them sooner or later
-// than its look and is gone up to twice that sooner, never later, and
-// shrinks gently at both ends, so the instances at one distance are of every
-// size and no ring of them shrinks together as the eye moves. 1: whole.
-float micro_kept(float distance, float2 fade, float2 unit) {
-    if (!(fade.y > 0.0)) return 1.0;
-    float band = max(fade.y - fade.x, 0.0);
-    float start = max(fade.x + band * MICRO_SHRINK_APART * (2.0 * unit.x - 1.0), 0.0);
-    float gone = fade.y - band * 2.0 * MICRO_SHRINK_APART * unit.y;
-    return 1.0 - smoothstep(start, max(gone, start + 1e-3), distance);
-}
-
-// The units an instance shrinks away by: of its place and its tile alone.
-float2 micro_shrink_units(Micro_Instance inst, Micro_Slot slot) {
-    uint h = micro_hash(inst.place ^ asuint(slot.cell.y) ^ 0x3c6ef372u);
-    return float2(micro_unit(h), micro_unit(micro_hash(h)));
-}
 
 // How an instance is placed in the world, as the pcg layers place theirs
 // (pcg.placed_of): a turn about y, a lean, then the slope of the ground, with

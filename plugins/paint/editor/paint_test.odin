@@ -211,7 +211,7 @@ a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
         append(&indices,a,a+CELLS+1,a+1,a+1,a+CELLS+1,a+CELLS+2)
     }}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator) && len(g.levels)>1) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator) && len(g.levels)>2*len(g.chains)) {return}
     mesh:=base.Asset_Id{0x6c657665,0x6c73}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/levels.mesh",f.root),&f.assets.types,{id=mesh,geometry=g}),asset.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
@@ -229,10 +229,10 @@ a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
     call:=api.Call{method=&method,params=&params,result=&result,raw=`{"entity":"0000000000000007","points":[[0,0,0]]}`,allocator=context.temp_allocator}
     api_stroke(&f.session,&call)
     if !testing.expectf(t,!call.failed,"%s",call.error.message) {return}
-    level0:=0
-    for c in g.clusters[:g.levels[0].cluster_count] {level0+=int(asset.cluster_vertex_count(c))}
-    testing.expect_value(t,result.vertices,u32(len(g.vertices)))
-    testing.expectf(t,int(result.changed)==len(g.vertices) && level0<len(g.vertices),"every vertex of every level: %d of %d, %d in level 0",result.changed,len(g.vertices),level0)
+    finest:=0
+    for c in g.chains {finest+=int(g.levels[c.first_level].vertex_count)}
+    testing.expect_value(t,result.vertices,g.vertex_count)
+    testing.expectf(t,result.changed==g.vertex_count && u32(finest)<g.vertex_count,"every vertex of every level: %d of %d, %d in the finest",result.changed,g.vertex_count,finest)
     testing.expect_value(t,core.at(&w.meshes,core.row_of(&w.meshes,f.cube)),shown)
     testing.expect_value(t,core.at(&w.meshes,core.row_of(&w.meshes,other)),shown)
     testing.expect(t,core.has(&w.painted,f.cube) && !core.has(&w.painted,other))
@@ -267,7 +267,7 @@ paint_grid_save :: proc(path:string,types:^asset.Types,id:base.Asset_Id,backward
         for v in corners {append(&indices,slot(v,backwards))}
     }
     g:asset.Mesh_Geometry
-    return asset.mesh_build_dag({vertices=vertices},indices[:],&g,context.temp_allocator) && asset.mesh_save(path,types,{id=id,geometry=g})==.None
+    return asset.mesh_chains_make({vertices=vertices},indices[:],true,&g,context.temp_allocator) && asset.mesh_save(path,types,{id=id,geometry=g})==.None
 }
 
 // A painted mesh imported again with its vertices in another order keeps its

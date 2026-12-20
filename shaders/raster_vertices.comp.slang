@@ -227,7 +227,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float4 window = float4(0.0, 0.0, frame.resolution);
     float2 resolution = frame.resolution;
     bool two_sided = (bin & RASTER_BIN_TWO_SIDED) != 0u;
-    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
+    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along, b);
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.instance)) k.moved = visible_moved[e * 2u];
 #endif

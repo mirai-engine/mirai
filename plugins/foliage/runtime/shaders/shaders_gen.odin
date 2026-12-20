@@ -44,55 +44,17 @@ Foliage_Wind_Frame :: struct {
 #assert(offset_of(Foliage_Wind_Frame,trample)==1312)
 #assert(offset_of(Foliage_Wind_Frame,textures)==1328)
 
-Impostor_Instance :: struct {
-    position:[3]f32,
-    rotation:u32,
-    scale:[2]u32,
-    row:u32,
-    color:u32,
-}
-#assert(size_of(Impostor_Instance)==32)
-#assert(offset_of(Impostor_Instance,position)==0)
-#assert(offset_of(Impostor_Instance,rotation)==12)
-#assert(offset_of(Impostor_Instance,scale)==16)
-#assert(offset_of(Impostor_Instance,row)==24)
-#assert(offset_of(Impostor_Instance,color)==28)
-
-Impostor_Row :: struct {
-    sphere:[4]f32,
-    low:[4]f32,
-    high:[4]f32,
-    frames:[4]u32,
-    far:[4]f32,
-    transmission:[4]f32,
-}
-#assert(size_of(Impostor_Row)==96)
-#assert(offset_of(Impostor_Row,sphere)==0)
-#assert(offset_of(Impostor_Row,low)==16)
-#assert(offset_of(Impostor_Row,high)==32)
-#assert(offset_of(Impostor_Row,frames)==48)
-#assert(offset_of(Impostor_Row,far)==64)
-#assert(offset_of(Impostor_Row,transmission)==80)
-
-Impostor_Params :: struct {
-    anchor:[4]f32,
-    count:[4]u32,
-}
-#assert(size_of(Impostor_Params)==32)
-#assert(offset_of(Impostor_Params,anchor)==0)
-#assert(offset_of(Impostor_Params,count)==16)
-
 Micro_Instance :: struct {
     place:u32,
     height:f32,
     normal:u32,
-    slot:u32,
+    group_rank:u32,
 }
 #assert(size_of(Micro_Instance)==16)
 #assert(offset_of(Micro_Instance,place)==0)
 #assert(offset_of(Micro_Instance,height)==4)
 #assert(offset_of(Micro_Instance,normal)==8)
-#assert(offset_of(Micro_Instance,slot)==12)
+#assert(offset_of(Micro_Instance,group_rank)==12)
 
 Micro_Slot :: struct {
     world:[3][4]f32,
@@ -109,20 +71,18 @@ Micro_Look :: struct {
     scale:[4]f32,
     turn:[4]f32,
     offset:[4]f32,
-    distance:[4]f32,
     frame:[4]f32,
     target:[4]u32,
     anchor:[4]f32,
 }
-#assert(size_of(Micro_Look)==128)
+#assert(size_of(Micro_Look)==112)
 #assert(offset_of(Micro_Look,sphere)==0)
 #assert(offset_of(Micro_Look,scale)==16)
 #assert(offset_of(Micro_Look,turn)==32)
 #assert(offset_of(Micro_Look,offset)==48)
-#assert(offset_of(Micro_Look,distance)==64)
-#assert(offset_of(Micro_Look,frame)==80)
-#assert(offset_of(Micro_Look,target)==96)
-#assert(offset_of(Micro_Look,anchor)==112)
+#assert(offset_of(Micro_Look,frame)==64)
+#assert(offset_of(Micro_Look,target)==80)
+#assert(offset_of(Micro_Look,anchor)==96)
 
 Micro_Gen :: struct {
     a:[4]u32,
@@ -142,50 +102,6 @@ frame_write_foliage_wind :: proc(pass:^mirai_render.Pass,value:Foliage_Wind_Fram
     copy(data,([^]u8)(&value)[:size_of(value)])
     return true
 }
-
-// foliage_impostor.frag.slang
-foliage_impostor_frag_params :: proc(pass:^mirai_render.Pass,params:Impostor_Params) -> bool {
-    params:=params
-    return mirai_render.pass_params(pass,&params,size_of(params))
-}
-SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_INSTANCES :: 0 // StructuredBuffer
-foliage_impostor_frag_upload_impostor_instances :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Instance) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_INSTANCES,raw_data(rows),len(rows)*size_of(Impostor_Instance))}
-SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_ROWS :: 3 // StructuredBuffer
-foliage_impostor_frag_upload_impostor_rows :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Row) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_ROWS,raw_data(rows),len(rows)*size_of(Impostor_Row))}
-SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_BASES :: 4 // StructuredBuffer
-foliage_impostor_frag_upload_impostor_bases :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_FRAG_IMPOSTOR_BASES,raw_data(rows),len(rows)*size_of(u32))}
-SLOT_FOLIAGE_IMPOSTOR_FRAG_GBUFFER_REST_OUT :: 5 // RWTexture2D
-
-// foliage_impostor.vert.slang
-foliage_impostor_vert_params :: proc(pass:^mirai_render.Pass,params:Impostor_Params) -> bool {
-    params:=params
-    return mirai_render.pass_params(pass,&params,size_of(params))
-}
-SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_INSTANCES :: 0 // StructuredBuffer
-foliage_impostor_vert_upload_impostor_instances :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Instance) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_INSTANCES,raw_data(rows),len(rows)*size_of(Impostor_Instance))}
-SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_VISIBLE :: 1 // StructuredBuffer
-foliage_impostor_vert_upload_impostor_visible :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_VISIBLE,raw_data(rows),len(rows)*size_of(u32))}
-SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_ROWS :: 3 // StructuredBuffer
-foliage_impostor_vert_upload_impostor_rows :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Row) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_ROWS,raw_data(rows),len(rows)*size_of(Impostor_Row))}
-SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_BASES :: 4 // StructuredBuffer
-foliage_impostor_vert_upload_impostor_bases :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_VERT_IMPOSTOR_BASES,raw_data(rows),len(rows)*size_of(u32))}
-
-// foliage_impostor_cull.comp.slang
-foliage_impostor_cull_params :: proc(pass:^mirai_render.Pass,params:Impostor_Params) -> bool {
-    params:=params
-    return mirai_render.pass_params(pass,&params,size_of(params))
-}
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_INSTANCES :: 0 // StructuredBuffer
-foliage_impostor_cull_upload_impostor_instances :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Instance) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_INSTANCES,raw_data(rows),len(rows)*size_of(Impostor_Instance))}
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_VISIBLE :: 1 // RWStructuredBuffer
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_DRAW :: 2 // RWStructuredBuffer
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_ROWS :: 3 // StructuredBuffer
-foliage_impostor_cull_upload_impostor_rows :: proc(pass:^mirai_render.Pass,rows:[]Impostor_Row) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_ROWS,raw_data(rows),len(rows)*size_of(Impostor_Row))}
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_BASES :: 4 // StructuredBuffer
-foliage_impostor_cull_upload_impostor_bases :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_BASES,raw_data(rows),len(rows)*size_of(u32))}
-SLOT_FOLIAGE_IMPOSTOR_CULL_PYRAMID :: 5 // Texture2D
-SLOT_FOLIAGE_IMPOSTOR_CULL_PYRAMID_BEFORE :: 6 // Texture2D
-SLOT_FOLIAGE_IMPOSTOR_CULL_IMPOSTOR_WAITING :: 7 // RWStructuredBuffer
 
 // foliage_micro_fill.comp.slang
 SLOT_FOLIAGE_MICRO_FILL_MICRO_INSTANCES :: 0 // StructuredBuffer

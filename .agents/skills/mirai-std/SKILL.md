@@ -34,9 +34,9 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 - `std/input` (`mirai_input`): device enums and action bindings —
   [actions](references/input.md#actions-inputodin).
 - `std/geom`: surface edit, booleans, isosurface, hull, slice, Voronoi fracture, triangulation,
-  simplification, cluster DAG, convex decomposition & tangents —
+  simplification, clusters, convex decomposition & tangents —
   [data & memory](references/geom.md#data-and-memory),
-  [clusters](references/geom.md#clusters-and-dag-clusterodin-partitionodin-cluster_dagodin).
+  [clusters](references/geom.md#clusters-and-partitioning).
 - `std/spatial`: uniform grid, spatial hash and loose octree —
   [grid](references/spatial.md#grid-uniform-grid-and-spatial-hash),
   [which to use](references/spatial.md#which-to-use) (AABB tree & BVH live in

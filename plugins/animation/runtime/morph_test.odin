@@ -9,7 +9,6 @@ import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
-import "mirai:std/geom"
 
 @(test)
 morph_weights_compose_the_mesh_the_default_the_curve_and_the_overrides_without_allocations :: proc(t:^testing.T) {
@@ -339,23 +338,34 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
-    vertices:[10]asset.Vertex
-    influences:[10]asset.Skin_Vertex
-    for &vertex,i in vertices {vertex.position={f32(i),0,0};influences[i].joints[0]=1 if i<4 else 0;influences[i].weights[0]=255}
+    // A wave of 9 by 9 vertices, whose coarser levels keep some of them.
+    SIDE :: 9
+    vertices:[SIDE*SIDE]asset.Vertex
+    influences:[SIDE*SIDE]asset.Skin_Vertex
+    for &vertex,i in vertices {
+        vertex.position={f32(i%SIDE),0.4*f32((i*7)%5),f32(i/SIDE)}
+        influences[i].joints[0]=1 if i%SIDE<4 else 0;influences[i].weights[0]=255
+    }
+    indices:=make([dynamic]u32,context.temp_allocator)
+    for z in 0..<u32(SIDE-1) {for x in 0..<u32(SIDE-1) {a:=z*SIDE+x;append(&indices,a,a+SIDE,a+1,a+1,a+SIDE,a+SIDE+1)}}
     target:=asset.Morph_Target{count=3,weight=.7}
     base.text_set(target.name[:],"Stretch")
     id:=base.Asset_Id{613,617}
-    // Level 0 names vertices 6 to 9 and level 1 vertices 1 to 3: the mesh holds them in that order.
-    indices:=[9]u32{6,7,8,6,8,9,1,2,3}
-    sphere:=[4]f32{5,0,0,5}
-    clusters:=[2]asset.Cluster_Source{
-        {index_count=6,lod=sphere,parent=sphere,parent_error=.1,generator=geom.NONE},
-        {first_index=6,index_count=3,level=1,group=1,generator=0,lod=sphere,error=.1,parent=sphere,parent_error=asset.CLUSTER_ROOT},
+    deltas:=[3]asset.Morph_Delta{{vertex=1,position={0,.1,0}},{vertex=40,position={0,.6,0},tangent={0,0,.5}},{vertex=80,position={0,.9,0}}}
+    moved :: proc(origin:u32) -> (y:f32,has:bool) {
+        switch origin {
+        case 1:  return .1,true
+        case 40: return .6,true
+        case 80: return .9,true
+        }
+        return
     }
-    deltas:=[3]asset.Morph_Delta{{vertex=1,position={0,.1,0}},{vertex=6,position={0,.6,0},tangent={0,0,.5}},{vertex=9,position={0,.9,0}}}
     description:=asset.Mesh_Desc{id=id,skeleton={619,631},joints={{node=0,inverse_bind=1},{node=1,inverse_bind=1}}}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},morph_deltas=deltas[:]}
-    if !testing.expect(t,asset.mesh_encode(source,clusters[:],indices[:],&description.geometry,context.temp_allocator)) {return}
+    origins:=make([dynamic]u32,context.temp_allocator)
+    if !testing.expect(t,asset.mesh_chains_make(source,indices[:],true,&description.geometry,context.temp_allocator,&origins)) {return}
+    numbers:=int(description.geometry.vertex_count)
+    if !testing.expect(t,len(origins)==numbers && numbers>SIDE*SIDE,"the coarser levels number vertices of their own") {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,description),asset.Error.None) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
@@ -366,16 +376,20 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     row:=skin_rig_load(&state,app.assets,app.allocator,id,nil,core.NONE)
     if !testing.expect(t,row!=max(u32)) {return}
     rig:=&state.rigs[row]
-    testing.expect(t,len(rig.influences)==7 && len(rig.morph.ranges)==7 && len(rig.morph.deltas)==3 && rig.morph.count==1)
-    for influence,i in rig.influences {testing.expect_value(t,influence.joints[0],u16(0 if i<4 else 1))}
-    expected:=[3]f32{.6,.9,.1}
-    for vertex,i in ([3]int{0,3,4}) {
-        range:=rig.morph.ranges[vertex]
-        testing.expect_value(t,range.count,u32(1))
-        testing.expect(t,abs(asset.morph_position(rig.morph.deltas[range.first].position,rig.morph.step).y-expected[i])<=rig.morph.step/2)
+    testing.expect(t,len(rig.influences)==numbers && len(rig.morph.ranges)==numbers && rig.morph.count==1)
+    // Each vertex of every level, by number, takes the influences and the deltas of the one it comes from.
+    for influence,v in rig.influences {
+        origin:=origins[v]
+        testing.expectf(t,influence.joints[0]==influences[origin].joints[0],"vertex %d of vertex %d",v,origin)
+        range:=rig.morph.ranges[v]
+        y,has:=moved(origin)
+        if !testing.expectf(t,range.count==(1 if has else 0),"vertex %d of vertex %d has %d deltas",v,origin,range.count) {continue}
+        if has {testing.expect(t,abs(asset.morph_position(rig.morph.deltas[range.first].position,rig.morph.step).y-y)<=rig.morph.step/2)}
+        if origin==40 {
+            tangent:=asset.morph_tangent(rig.morph.deltas[range.first].tangent)
+            testing.expect(t,abs(tangent.z-.5)<=asset.MORPH_TANGENT_STEP/2 && tangent.x==0 && tangent.y==0)
+        }
     }
-    tangent:=asset.morph_tangent(rig.morph.deltas[rig.morph.ranges[0].first].tangent)
-    testing.expect(t,abs(tangent.z-.5)<=asset.MORPH_TANGENT_STEP/2 && tangent.x==0 && tangent.y==0)
     testing.expect_value(t,rig.morphs[0].weight,f32(.7))
 }
 

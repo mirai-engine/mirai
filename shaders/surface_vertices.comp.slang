@@ -59,10 +59,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     bool posed = params.input != INVALID;
     float4 parameters[16];
     material_parameters(row, inst.material_values, parameters);
+    Cluster_Block block = cluster_block(mesh, c);
     for (uint local = lane.x; local < cluster_vertex_count(c); local += MIRAI_GROUP_X) {
-        uint index = c.vertex_first + local;
+        uint index = block_number(block, local);
         uint out_index = index - params.first_vertex;
-        Mesh_Point rest = cluster_point_at(mesh, c, local, INVALID, 0u);
+        Mesh_Point rest = block_point_at(mesh, c, block, local, INVALID, 0u);
         rest.color = instance_vertex_color(inst, index, rest.color);
         Posed_Vertex at = posed ? posed_load(params.input, out_index) : (Posed_Vertex)0;
         Posed_Vertex now = vertex_packed(vertex_moved(mesh, inst, rest, at, posed, inst.world, params.time, parameters));

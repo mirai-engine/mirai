@@ -418,7 +418,7 @@ the_profiler_fits_the_left_panel_and_its_edge_drags_it_wider :: proc(t:^testing.
         sample.thread_ms[0],sample.worker_ms,sample.jobs=3,3,12
         sample.allocations,sample.allocated_bytes=3,4096
         sample.memory.gpu,sample.memory.process.resident=3<<30,2<<30
-        sample.counters={texture_bytes=1<<30,geometry_bytes=1<<29,geometry_free=1<<20,page_slots=64,pages_resident=60,instances=20000,visible_instances=12345,render_width=1920,render_height=1080,shadow_maps=12}
+        sample.counters={texture_bytes=1<<30,geometry_bytes=1<<29,geometry_free=1<<20,level_bytes=60<<20,level_memory=64<<20,instances=20000,visible_instances=12345,render_width=1920,render_height=1080,shadow_maps=12}
         sample.counters.rastered[.Static]=2_400_000
         profiler_push(p,&sample)
     }

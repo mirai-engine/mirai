@@ -12,9 +12,10 @@
 //           chunks; one the pyramid hides is a candidate of phase 1;
 //  phase 1: the candidates are tested against this frame's pyramid (built
 //           from what phase 0 drew), and those it shows hand theirs over.
-// The cut by instance: of the levels of its mesh, those whose clusters the
-// cut can take somewhere in its box. A far object whose root already does
-// hands its root alone. An instance with blended triangles that passes these
+// The cut by instance: of each chain of its mesh, the clusters of the level
+// its cut takes (chain_cut). Before the frustum, phase 0 asks for the levels
+// of the streamed meshes every instance of the scene wants, whichever way the
+// view looks. An instance with blended triangles that passes these
 // tests turns on the glass passes, which run with dispatch sizes this pass
 // writes: glass behind a wall costs nothing. Before phase 0 a pass tests
 // each batch (scene.slang) once by its box, with the same tests and its cull
@@ -40,6 +41,9 @@
 // of the depth buckets of the tested bins of both phases (cull_bins.comp),
 // zero.
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint> depth_buckets : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
+// Of each chain of the streamed meshes (Chain.wanted), the finest level an
+// instance of it wants, from the finest of the chain (render/levels.odin).
+[[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> wanted : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS9, 0)]] RWStructuredBuffer<uint> program_draws : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 
 void cull_start(uint i) {
@@ -69,6 +73,17 @@ bool view_draws_box(Instance inst, bool batched, Instance row, float3 low, float
     bool gone = batched && batch_faded(row, low, high) >= 1.0;
     return (inst.meta.w & INSTANCE_FLAG_HIDDEN) == 0u && !own && !gone && (MIRAI_CULL_VIEWMODEL || view_draws_layers(inst.meta.w >> INSTANCE_LAYERS_SHIFT, inst.meta.w))
         && dot(frame.clip_plane.xyz, clipped) + frame.clip_plane.w >= 0.0 && frustum_visible(low, high);
+}
+
+// What an instance of a streamed mesh asks of the levels of its chains.
+void instance_ask(Instance inst, Mesh mesh) {
+    if ((mesh.flags & MESH_FLAG_STREAMED) == 0u || (inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u) return;
+    float scale = instance_scale(inst);
+    for (uint k = 0u; k < mesh.chain_count; k++) {
+        Chain c = mesh_chain(mesh, k);
+        if (c.wanted == INVALID) continue;
+        InterlockedMin(wanted[c.wanted], chain_cut(inst, scale, mesh, c).wanted);
+    }
 }
 
 // The groups of slots of the batches listed, after the candidates of the
@@ -128,6 +143,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     bool visible = false;
     bool probed = !batched && params.probe == i + 1u;
     if (params.phase == 0u) {
+        if (!batched) instance_ask(inst, mesh);
         bool in_frustum = view_draws_box(inst, batched, row, inst.bounds_min.xyz, inst.bounds_max.xyz);
         if (probed) {
             uint seen = CULL_PROBE_TESTED | (in_frustum ? CULL_PROBE_DRAWS : 0u) | (frustum_visible(inst.bounds_min.xyz, inst.bounds_max.xyz) ? CULL_PROBE_FRUSTUM : 0u);
@@ -147,7 +163,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     }
     if (probed && visible) {
         InterlockedOr(stats[0].probe[0], CULL_PROBE_VISIBLE);
-        stats[0].probe[1] = instance_levels(view_detail(), inst, mesh).x + 1u;
+        stats[0].probe[1] = chain_cut(inst, instance_scale(inst), mesh, mesh_chain(mesh, 0u)).level + 1u;
     }
     if (visible && !batched && params.glass_groups.x != 0u && (inst.meta.x & INSTANCE_FLAG_GLASS) != 0u) {
         InterlockedMax(glass_dispatch[0], params.glass_groups.x);
@@ -161,8 +177,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
 #endif
     InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
     if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
-    uint2 clusters = instance_clusters(view_detail(), inst, mesh);
-    uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;
+    // The chunks of every chain, the level its cut takes.
+    float scale = instance_scale(inst);
+    uint count = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) {
+        Chain_Cut cut = chain_cut(inst, scale, mesh, mesh_chain(mesh, k));
+        count += chunks_of(indices[mesh_level_word(mesh, cut.level) + 6u]);
+    }
     uint base;
     InterlockedAdd(cull_state[CULL_CHUNK_COUNT], count, base);
     uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
@@ -170,9 +191,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         InterlockedAdd(cull_state[CULL_DROPPED], count - kept);
         InterlockedAdd(stats[0].dropped[0], count - kept);
     }
-    for (uint k = 0u; k < kept; k++) {
-        uint first = k * CULL_CHUNK;
-        chunks[base + k] = uint2(i, ((clusters.x + first) << 6u) | (min(CULL_CHUNK, clusters.y - first) - 1u));
+    uint at = 0u;
+    for (uint k = 0u; k < mesh.chain_count && at < kept; k++) {
+        Chain_Cut cut = chain_cut(inst, scale, mesh, mesh_chain(mesh, k));
+        uint2 clusters = mesh_level_clusters(mesh, cut.level);
+        for (uint first = 0u; first < clusters.y && at < kept; first += CULL_CHUNK) {
+            chunks[base + at] = chunk_make(i, clusters.x + first, min(CULL_CHUNK, clusters.y - first));
+            at++;
+        }
     }
     if (kept > 0u) {
         uint total = base + kept;

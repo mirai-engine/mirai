@@ -87,8 +87,8 @@ only the assets.
   (`serial.file_write_changed` skips identical rewrites). Heavy builds cache in the machine store
   (`cook/cache`: `cache-textures`, `cache-meshes`), with batched `cache.lookup`; store owns
   eviction.
-- **Baked LODs, authored collision, perceptual BC.** LOD cluster DAGs bake on import; only
-  source-authored colliders are stored (no auto-generated colliders); block textures encode with
+- **Baked LODs, authored collision, perceptual BC.** LOD chains bake on import. Only
+  source-authored colliders are stored. Block textures encode with
   perceptual metrics and RDO (`RDO_LAMBDA_DEFAULT`).
 - **Safe, bounded readers.** Unsafe/device paths are rejected, reads cap at `MAX_SOURCE_BYTES` and
   `MAX_DEPTH`, and parsing uses its own arena (never draining the caller's `temp_allocator`).

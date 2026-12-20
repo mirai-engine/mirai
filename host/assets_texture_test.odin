@@ -312,7 +312,7 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     root:=base.test_folder(t,"host-mesh-over-frames")
     if root=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    COUNT :: LOAD_FRAME_BYTES/(size_of(asset.Vertex_Place)+size_of(asset.Vertex_Attributes))+1024
     vertices:=make([]asset.Vertex,COUNT)
     defer delete(vertices)
     indices:=make([]u32,COUNT-COUNT%3)
@@ -340,7 +340,7 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     // A full queue leaves the source with the caller. Retry exactly once
     // after a slot is freed, and associate the wait with the resulting serial.
     small:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:3]},indices[:3],&small,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:3]},indices[:3],false,&small,context.temp_allocator)) {return}
     slots:[render.GEOMETRY_UPLOADS]render.Mesh_Handle
     for &slot in slots {
         queued:bool
@@ -579,7 +579,7 @@ a_large_arriving_mesh_lets_what_follows_it_arrive_in_its_frame :: proc(t:^testin
     root:=base.test_folder(t,"host-arrivals-large")
     if root=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    COUNT :: LOAD_FRAME_BYTES/(size_of(asset.Vertex_Place)+size_of(asset.Vertex_Attributes))+1024
     vertices:=make([]asset.Vertex,COUNT);defer delete(vertices)
     indices:=make([]u32,COUNT-COUNT%3);defer delete(indices)
     for &v,i in vertices {v={position={f32(i%1000),f32(i/1000),0},normal=mm.normal_pack({0,0,1})}}
@@ -664,7 +664,7 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         indices[i]=u32(i)
     }
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices},indices,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices},indices,false,&g,context.temp_allocator)) {return}
     ids:[COUNT]base.Asset_Id
     for &id,i in ids {
         id={9,u64(i+1)}
@@ -684,7 +684,7 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         if !testing.expect(t,render.renderer_frame(r,draw),r.error) {return}
         blank,_,_,blank_ok:=render.renderer_capture(r)
         defer delete(blank)
-        ahead,made:=render.mesh_ahead_make(g,1,!r.hardware_rt,context.allocator,generated=true)
+        ahead,made:=render.mesh_ahead_make(g,1,!r.hardware_rt,context.allocator)
         defer render.mesh_ahead_destroy(&ahead)
         if !testing.expect(t,made) {return}
         immediate:=render.Transfer_Report{events=make([]render.Transfer_Event,32,context.temp_allocator)}
@@ -695,15 +695,15 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         if !testing.expect(t,blank_ok && added && render.scene_update(r,0,{desc}) &&
             render.renderer_frame(r,draw),r.error) {return}
         r.transfers=nil
-        geometry,prepared:u64
+        geometry,blas_inputs:u64
         for event in immediate.events[:immediate.count] {
             if event.kind==.Mesh {geometry+=event.bytes}
-            if event.kind==.Prepared_Inputs {prepared+=event.bytes}
+            if event.kind==.Inputs {blas_inputs+=event.bytes}
         }
         testing.expect(t,geometry>0 && immediate.deferred_bytes==0 && immediate.levels_bytes==0)
-        testing.expect_value(t,prepared,u64(len(ahead.indices)+len(ahead.positions))*4)
-        testing.expect_value(t,immediate.geometry_bytes,geometry+prepared+size_of(render.Gpu_Mesh))
-        fmt.printfln("%v generated %d, prepared inputs %d, charged 0",mode,geometry,prepared)
+        testing.expect(t,(blas_inputs>0)==r.hardware_rt,"the native BLAS takes the inputs of its cut")
+        testing.expect_value(t,immediate.geometry_bytes,geometry+blas_inputs+size_of(render.Gpu_Mesh))
+        fmt.printfln("%v generated %d, BLAS inputs %d, charged 0",mode,geometry,blas_inputs)
         expected_image,_,_,ref_ok:=render.renderer_capture(r)
         defer delete(expected_image)
         if !testing.expect(t,ref_ok && mem.compare(expected_image,blank)!=0) {return}

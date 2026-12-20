@@ -93,13 +93,12 @@ mesh_draws_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 }
 
 // Where the clusters of a mesh drawn whole this frame are in the list, of
-// all its levels or of level 0, and how many indices they take: false when
-// the list does not hold it this frame.
+// all its levels or of its finest levels, which come first, and how many
+// indices they take: false when the list does not hold it this frame.
 @(private)
 mesh_draws_range :: proc(s: ^Scene_State, mesh: u32, level0: bool) -> (first, count: u32, ok: bool) {
 	if int(mesh) >= len(s.meshes) || !s.meshes[mesh].draw_listed {return}
 	m := &s.meshes[mesh]
 	if !level0 {return m.draw_first, m.cluster_count * CLUSTER_DRAW_VERTICES, true}
-	level_first, level_count := record_level(s, m^, 0)
-	return m.draw_first + level_first * CLUSTER_DRAW_VERTICES, level_count * CLUSTER_DRAW_VERTICES, level_count > 0
+	return m.draw_first, m.finest_clusters * CLUSTER_DRAW_VERTICES, m.finest_clusters > 0
 }

@@ -37,7 +37,7 @@ Tombstone :: struct {
 }
 
 // What draws a far form of its own (an entity with a @(component,far): the
-// roots of a terrain, the impostors of foliage) stays on when its section
+// roots of a terrain, the far cells of foliage) stays on when its section
 // unloads, with what hangs from it, from the reference: the library that
 // draws it keeps of it what its far form needs, as far as the sources are.
 // The section that loads again takes it back in place of the entity of its

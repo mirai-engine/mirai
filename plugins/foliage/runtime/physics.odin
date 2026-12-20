@@ -41,7 +41,7 @@ Physics_Owner :: struct {
     foliage:Foliage,
     epoch:u64,            // of the entry of Pcg_Data its shapes were made from
     loads:u32,
-    revision,wants:u32,   // of its generated graph when its cells were built
+    revision,wants,priorities:u32, // only a full budget has to reconsider distance
     count:int,            // of the cells of that graph then
     transform:mm.Transform,
     pending:bool, // some of its cells wait for the budget of a tick
@@ -446,7 +446,7 @@ foliage_physics :: proc(
                 continue
             }
             owner=&fp.owners[len(fp.owners)-1]
-        } else if !owner.pending && owner.epoch==entry.epoch && owner.loads==entry.loads && owner.foliage==f && owner.transform==frame && owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells) {
+        } else if !owner.pending && owner.epoch==entry.epoch && owner.loads==entry.loads && owner.foliage==f && owner.transform==frame && owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells) && (!owner.full || owner.priorities==gen.priorities) {
             if owner.full {room_problem(problems,e)}
             continue
         }
@@ -454,6 +454,7 @@ foliage_physics :: proc(
         all:=owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=frame
         owner.epoch,owner.loads,owner.foliage,owner.transform,owner.source=entry.epoch,entry.loads,f,frame,graph.source
         owner.revision,owner.wants,owner.count=gen.revision,gen.wants,len(gen.cells)
+        owner.priorities=gen.priorities
         if !looks_make(&looks,&entry.source,f,assets) {
             memory_problem(problems,e,"the collision of its foliage, which does not collide")
             owner.loads=0

@@ -142,18 +142,21 @@ OUTLINE_STYLES              :: 15
 
 // Gpu_Mesh.flags.
 MESH_FLAG_CLOSED   :: 1 // asset.Mesh_Flag.Closed: it bounds a solid (glass walks inside it)
-MESH_FLAG_SURFACE  :: 4
-MESH_FLAG_UV1      :: 8
-MESH_FLAG_COLORS   :: 16
-MESH_FLAG_STREAMED :: 32
-MESH_FLAG_ISLANDS  :: 64
+MESH_FLAG_STREAMED :: 32 // some of its levels come and go (levels.odin)
+
+// Gpu_Chain.flags: the streams of the blocks of its levels (asset.mesh_level_layout).
+CHAIN_FLAG_COLORS  :: 1
+CHAIN_FLAG_UV1     :: 2
+CHAIN_FLAG_SURFACE :: 4
+CHAIN_FLAG_EXACT   :: 8  // asset.Mesh_Flag.Exact_Places: f32 pairs in place of the grid
+CHAIN_FLAG_WIDE    :: 16 // asset.Mesh_Flag.Wide_Uvs
+CHAIN_FLAG_CARDS   :: 32 // asset.Mesh_Chain_Kind.Cards: its levels are judged by their spread
 
 // A pose slot in the index pool (Gpu_Instance.pose_slot, POSE_WORDS u32 words):
 // posed_word, previous_word, part_word, part_layers, bounds_word, vertices_posed,
 // first_vertex, first_cluster, flags, lod_reach (f32 bits), bvh_root, triangle_offset.
 POSE_WORDS            :: 12
-POSE_FLAG_LEVEL0      :: 1  // only level 0 is posed: the cut stays at level 0
-POSE_LEVEL_SHIFT      :: 8  // bits 8-15: finest level posed in a suffix of levels
+POSE_FLAG_LEVEL0      :: 1  // only the finest levels are posed: the cut stays at them
 SKIN_DISPATCH_X       :: u32(32768)
 
 // The geometry pools, in u32 words.
@@ -162,22 +165,79 @@ Gpu_Posed_Vertex :: struct {
 	normal:   u32, // octahedral snorm16x2
 	tangent:  u32, // std/math tangent_pack
 }
-Gpu_Mesh_Page :: struct {
-	base, first_vertex, vertex_count, first_triangle: u32,
+// A chain of a mesh in the index pool (asset.Mesh_Chain): what of it its levels
+// decode by, and where the views draw it from.
+Gpu_Chain :: struct {
+	corner:       [3]f32, // of its grid, in the space of the mesh
+	span:         f32,    // a step of the grid (asset.Mesh_Info.position_step)
+	bounds_min:   [3]f32, // of every level of it
+	bounds_max:   [3]f32,
+	uv:           [4]f32, // the box of its uvs: lowest, then size
+	uv1:          [4]f32,
+	first_level:  u32,    // of the levels of its mesh
+	level_count:  u32,
+	flags:        u32,    // CHAIN_FLAG_*
+	first_number: u32,    // of the vertices of its mesh, that of the first of its finest level
+	detail:       f32,    // the finest level of it in the pools: no view draws it finer
+	wanted:       u32,    // its entry in the levels the views ask for (levels.odin)
 }
-CLUSTER_WORDS           :: size_of(asset.Cluster) / 4
-VERTEX_WORDS            :: size_of(asset.Cluster_Vertex) / 4
+// A level of a mesh in the index pool (asset.Mesh_Level): where its block is
+// in the vertex pool (GPU_NONE while it is not there), its vertices, its
+// errors, the number of its first vertex among those of its mesh, its
+// clusters and its chain among those of its mesh.
+Gpu_Level :: struct {
+	base:          u32,
+	vertex_count:  u32,
+	error:         f32,
+	spread:        f32,
+	first_number:  u32,
+	first_cluster: u32,
+	cluster_count: u32,
+	chain:         u32,
+}
+// Up to CLUSTER_TRIANGLES triangles of one slot of a level and the vertices
+// they use, up to CLUSTER_VERTICES, which the renderer cuts the level into as
+// it registers its mesh (levels.odin), in the index pool: its level among
+// those of its mesh; vertices - 1 (bits 0-7), triangles (8-15), slot (16-20),
+// CLUSTER_CONE and the cutoff of its cone (24-31, snorm8); where, from the
+// base of its level, its vertices are as vertices of the level (u16, two to a
+// word) and its triangles as three bytes of those (four to a word); its box,
+// over the places of its vertices in its level and in the next; the axis of
+// its cone (octahedral snorm8, x in bits 0-7 and y in 8-15) and its chain
+// among those of its mesh (16-31); and its first triangle in its level.
+Gpu_Cluster :: struct {
+	level:          u32,
+	counts:         u32,
+	vertices:       u32,
+	triangles:      u32,
+	low:            [3]f32,
+	high:           [3]f32,
+	cone_chain:     u32,
+	first_triangle: u32,
+}
+CLUSTER_TRIANGLES       :: 128
+CLUSTER_VERTICES        :: 256
+CLUSTER_CONE            :: u32(1) << 21
+CHAIN_WORDS             :: size_of(Gpu_Chain) / 4
+LEVEL_WORDS             :: size_of(Gpu_Level) / 4
+CLUSTER_WORDS           :: size_of(Gpu_Cluster) / 4
 POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
-PAGE_ENTRY_WORDS        :: size_of(Gpu_Mesh_Page) / 4
-LEVEL_WORDS             :: 5
-CLUSTER_DRAW_VERTICES   :: asset.CLUSTER_TRIANGLES * 3
+CLUSTER_DRAW_VERTICES   :: CLUSTER_TRIANGLES * 3
 // An index of the list a mesh is drawn indexed with (render.Mesh_Draw_List):
 // its cluster << DRAW_VERTEX_BITS | the vertex in it.
 DRAW_VERTEX_BITS        :: 8
-#assert(1 << DRAW_VERTEX_BITS == asset.CLUSTER_VERTICES)
+#assert(1 << DRAW_VERTEX_BITS == CLUSTER_VERTICES)
 PRIMITIVE_TRIANGLE_BITS :: 7
-PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
-PAGE_REQUEST_FIRST      :: 4
+// The cuts of a mesh rays trace at most: level 0 and coarser ones.
+MESH_RAY_LEVELS         :: 4
+// The words of a vertex in each stream of the block of a level (asset.mesh_level_layout).
+PLACE_WORDS             :: size_of(asset.Vertex_Place) / 4
+EXACT_PLACE_WORDS       :: 6
+ATTRIBUTE_WORDS         :: size_of(asset.Vertex_Attributes) / 4
+ATTRIBUTE_WORDS_WIDE    :: size_of(asset.Vertex_Attributes_Wide) / 4
+UV1_WORDS               :: size_of(asset.Vertex_Uv1) / 4
+UV1_WORDS_WIDE          :: size_of(asset.Vertex_Uv1_Wide) / 4
+SURFACE_WORDS           :: size_of(asset.Surface_Vertex) / 4
 BATCH_GROUP             :: 64
 BATCH_WORDS             :: 6
 // The last word of a quad or a point of a ribbon engine/render draws
@@ -368,7 +428,7 @@ RASTER_BIN_TESTED    :: 2
 RASTER_BINS          :: 4
 // The kinds of what instances draw (render.Draw_Kind), which the counts of
 // the cull and of the raster split their numbers by.
-DRAW_KINDS           :: 6
+DRAW_KINDS           :: 5
 // The tested bins draw their clusters nearest first: by buckets of the
 // logarithm of their depth from the near plane of the view to its far one.
 RASTER_DEPTH_BUCKETS :: 256

@@ -189,7 +189,7 @@ terrain_surface_mesh :: proc(s:^editor.Session,tool:^Terrain_Tool,assets:^host.A
     seed:=base.hash_combine(base.name_hash(path),platform.clock_ns())
     slots:=[1]asset.Material_Slot{{id=0,material=stroke.source.layers[0].material}}
     desc:=asset.Mesh_Desc{id={seed,base.hash_combine(seed,base.name_hash("Mesh"))},slots=slots[:]}
-    if !asset.mesh_build_dag({vertices=list[:]},surface.indices[:],&desc.geometry,context.temp_allocator) {editor.notify(s,"The mesh could not be made");return}
+    if !asset.mesh_chains_make({vertices=list[:]},surface.indices[:],true,&desc.geometry,context.temp_allocator) {editor.notify(s,"The mesh could not be made");return}
     document:asset.Document
     if asset.mesh_document(&document,&assets.types,desc,allocator)!=.None {editor.notify(s,"The mesh could not be written");return}
     defer asset.document_destroy(&document)

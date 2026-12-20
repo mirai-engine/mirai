@@ -44,18 +44,6 @@ float4 shadow_atlas_window(Shadow_Map m) {
     return float4(float(m.rect.x), bottom, float(m.rect.x + m.rect.z), bottom + float(m.rect.z));
 }
 
-// Where a map chooses the detail of what it draws from: its light, a pixel
-// being a texel of the map where the cluster lies, so that what it holds
-// does not depend on the eye.
-Detail shadow_map_detail(Shadow_Map m) {
-    Detail d;
-    float across = (m.span.z - m.span.x) / float(max(m.rect.z, 1u));
-    d.eye = float4(m.origin, 0.0);
-    d.footprint = float2(across, 0.0);
-    d.axis = m.forward;
-    return d;
-}
-
 // Test against the view extruded toward the sun (render.shadow_caster_planes),
 // including the edges where a ray enters one face only after leaving another.
 bool shadow_unseen_by_view(float3 center, float3 half_size, float reach) {

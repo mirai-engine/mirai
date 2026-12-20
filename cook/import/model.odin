@@ -19,7 +19,7 @@ import mstore "mirai:store"
 
 IMPORTER_NAME :: "mirai-import"
 // Of the writer: raise it when import_write gives other bytes for the same model.
-IMPORTER_VERSION :: 25
+IMPORTER_VERSION :: 26
 
 // What Import_Info.importer_version holds: the version of the writer in the
 // low 16 bits and the one of the format the source was read with in the high
@@ -138,7 +138,14 @@ Imported_Slot :: struct {
     material:int, // row of the model's materials, -1 for none
 }
 
-// Geometry as asset.mesh_build takes it; skinned vertices stay in bind space.
+// A range of the indices of a mesh with the triangles of one material slot.
+Submesh :: struct {
+    first_index,index_count:u32,
+    slot:u32, // row of slots
+    bounds_min,bounds_max:[3]f32,
+}
+
+// Geometry as asset.mesh_chains_make takes it; skinned vertices stay in bind space.
 Imported_Mesh :: struct {
     name:string,
     vertices:[]asset.Vertex,
@@ -154,7 +161,6 @@ Imported_Mesh :: struct {
     bounds_min,bounds_max:[3]f32,
     // The colliders the source gives, in the space of the mesh: its collision.
     collision:Mesh_Collision,
-    outlines:Mesh_Outlines, // the coarser outlines of the cards cut from a mask
 }
 
 Light_Kind :: enum u8 {Directional,Point,Spot,Rect}

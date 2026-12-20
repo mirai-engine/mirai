@@ -2,28 +2,36 @@ package mirai_render
 
 import "core:math"
 import "core:math/linalg"
-import "mirai:asset"
 import "mirai:rhi"
 
-// The cut of the levels of a mesh on the CPU, as cut.slang decides it on the
-// GPU, and the cuts rays trace each instance with.
+// The level of a chain the views draw on the CPU, as cut.slang chooses it on
+// the GPU, and the cuts rays trace each instance with.
 
-// The pixels an error of the world spans at the point of a sphere nearest
-// the eye: footprint is the width of a pixel at depth 0 and what it grows by
-// per unit of depth (Gpu_Frame.footprint), near the nearest depth.
-lod_pixels :: proc "contextless" (center: Vec3, radius, error: f32, eye: Vec3, near: f32, footprint: Vec2) -> f32 {
-	distance := max(linalg.length(center - eye) - radius, near)
-	return error / max(footprint.x + footprint.y * distance, 1e-9)
+// The level of a chain an instance under transform is drawn at from eye, with
+// the share of the way to the next one it has gone: the coarsest whose error
+// is within detail (Settings.geometry_detail) times the distance from the eye
+// to the nearest point of the sphere of the chain, in the space of its mesh.
+// masked: the chain is of cards an alpha test cuts, judged by their spread.
+chain_detail :: proc "contextless" (levels: []Gpu_Level, chain: Gpu_Chain, transform: Mat4, eye: Vec3, detail: f32, masked: bool) -> (level: u32, along: f32) {
+	scale := max(linalg.length(transform[0].xyz), linalg.length(transform[1].xyz), linalg.length(transform[2].xyz), 1e-9)
+	mid := (chain.bounds_min + chain.bounds_max) * 0.5
+	center := (transform * Vec4{mid.x, mid.y, mid.z, 1}).xyz
+	return chain_detail_near(levels, chain, linalg.length(eye - center) / scale - linalg.length(chain.bounds_max - mid), detail, masked)
 }
 
-// Whether a view draws a cluster of a mesh under transform: its own error
-// is within threshold pixels and that of what replaces it is not.
-cluster_in_cut :: proc "contextless" (transform: Mat4, c: asset.Cluster, eye: Vec3, near: f32, footprint: Vec2, threshold: f32) -> bool {
-	scale := max(linalg.length(transform[0].xyz), linalg.length(transform[1].xyz), linalg.length(transform[2].xyz))
-	own := (transform * Vec4{c.lod.x, c.lod.y, c.lod.z, 1}).xyz
-	up := (transform * Vec4{c.parent.x, c.parent.y, c.parent.z, 1}).xyz
-	return lod_pixels(own, c.lod.w * scale, c.error * scale, eye, near, footprint) <= threshold &&
-		lod_pixels(up, c.parent.w * scale, c.parent_error * scale, eye, near, footprint) > threshold
+// The same at a distance from the near side of the chain, in the space of its mesh.
+chain_detail_near :: proc "contextless" (levels: []Gpu_Level, chain: Gpu_Chain, near, detail: f32, masked: bool) -> (level: u32, along: f32) {
+	if detail <= 0 || chain.level_count < 2 {return}
+	allowed := detail * max(near, 1e-9)
+	last := chain.level_count - 2
+	here := f32(0)
+	for j in 1 ..= last {
+		l := levels[chain.first_level + j]
+		next := l.spread if masked && l.spread > 0 else l.error
+		if next > allowed {return j - 1, clamp((allowed - here) / max(next - here, 1e-12), 0, 1)}
+		here = next
+	}
+	return last, 0
 }
 
 // How far an instance goes past the distance of a coarser cut before rays
@@ -95,9 +103,9 @@ ray_cuts_update :: proc(r: ^Renderer, eye: Vec3) {
 				c1 := Vec3{inst.world[0].y, inst.world[1].y, inst.world[2].y}
 				c2 := Vec3{inst.world[0].z, inst.world[1].z, inst.world[2].z}
 				scale := max(linalg.length(c0), linalg.length(c1), linalg.length(c2))
-				min_cut := pose_ray_cut_default(s, m^, p.first_cluster, false)
+				min_cut := pose_ray_cut_default(m^, false)
 				want := max(p.ray_cut, min_cut)
-				for want + 1 < m.ray_count && pose_ray_cut_valid(s, m^, p.first_cluster, want + 1) && distance >= ray_cut_distance(r.settings, m.rays[want + 1].error * scale) * RAY_CUT_HYSTERESIS {want += 1}
+				for want + 1 < m.ray_count && distance >= ray_cut_distance(r.settings, m.rays[want + 1].error * scale) * RAY_CUT_HYSTERESIS {want += 1}
 				for want > min_cut && distance < ray_cut_distance(r.settings, m.rays[want].error * scale) {want -= 1}
 				if want != p.ray_cut {pose_ray_cut_set(r, s.instance_pose[index], want, false)}
 			}
@@ -157,8 +165,8 @@ ray_cut_wanted :: proc "contextless" (r: ^Renderer, m: Mesh_Record, k: int) -> b
 }
 
 // The cut of a mesh rays can always trace, and its instances fall back to:
-// level 0, or the coarsest of a streamed mesh, whose clusters are all in
-// its root.
+// its finest levels, or the coarsest of a streamed mesh, whose levels are all
+// in its root.
 @(private)
 ray_cut_always :: proc "contextless" (m: Mesh_Record) -> int {
 	return int(max(m.ray_count, 1)) - 1 if m.stream != nil else 0
@@ -171,7 +179,7 @@ blas_or_tree :: proc "contextless" (ray: Mesh_Ray_Record, hardware: bool) -> boo
 }
 
 // Whether rays can trace cut k of a mesh: it has its structure, and every
-// page that holds its clusters is in the pools, where a hit reads them.
+// level that holds its clusters is in the pools, where a hit reads them.
 @(private)
 ray_cut_traceable :: proc "contextless" (m: Mesh_Record, k: int, hardware: bool) -> bool {
 	return blas_or_tree(m.rays[k], hardware) && (m.stream == nil || m.stream.cut_missing[k] == 0)

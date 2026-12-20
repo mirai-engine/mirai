@@ -183,14 +183,13 @@ a_refused_ray_cut_releases_its_upload_and_does_not_block_other_meshes :: proc(t:
 	camera := Camera{position = {8, 10, -6}, forward = {0, -10, 14}, up = {0, 1, 0},
 		fov_y = 60, near = 0.1, far = 100, exposure = UNIT_EXPOSURE}
 	small, _ := uploads_grid(2)
-	// Even indexed inputs supplied by a generator may fail at registration.
-	// Pre-grow only the geometry, then let the generator drop its own copy.
+	// A mesh made ahead may still find no room for its structures at registration.
 	generated, built := uploads_grid(16)
 	if !testing.expect(t, built) {return}
 	if _, ok := mesh_add_geometry(r, generated, nil); !testing.expect(t, ok) {return}
 	meshes_clear(r)
 	s.pool_bytes_max = 4096
-	ahead, made := mesh_ahead_make(generated, 1, false, context.allocator, generated = true)
+	ahead, made := mesh_ahead_make(generated, 1, false, context.allocator)
 	if !testing.expect(t, made) {return}
 	handle, took := mesh_add_geometry(r, generated, nil, &ahead)
 	mesh_ahead_destroy(&ahead)

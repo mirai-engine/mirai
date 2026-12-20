@@ -42,10 +42,10 @@ far_test_sheet :: proc(t:^testing.T,types:^asset.Types,path:string,side:int) -> 
         }
     }
     g:asset.Mesh_Geometry
-    testing.expect(t,asset.mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator))
     slots:=[1]asset.Material_Slot{{id=1,material=FAR_RED}}
     testing.expect_value(t,asset.mesh_save(path,types,{id=FAR_SHEET,geometry=g,slots=slots[:]}),asset.Error.None)
-    return g.levels[0].triangle_count
+    return g.triangle_count
 }
 
 // A scene with two sheets, a third that moves and a fourth that is hidden
@@ -123,14 +123,17 @@ a_far_mesh_is_made_of_the_static_meshes_of_a_scene_and_of_the_scenes_it_referenc
     if !testing.expect_value(t,asset.registry_scan(&registry),asset.Error.None) {return}
     g:asset.Mesh_Geometry
     testing.expect(t,far_cook(&registry,FAR_ROOT,&g,context.temp_allocator),"it is made")
-    testing.expect(t,g.levels[0].triangle_count>0 && g.levels[0].triangle_count<4*sheet,"four sheets, cut at its error")
+    testing.expect(t,g.triangle_count>0 && g.triangle_count<4*sheet,"four sheets, cut at its error")
     testing.expect(t,.Has_Surface in g.flags)
     // The inner sheet at 0 and those at 40, 80 and 160; not the one that moves
     // at 120, nor the hidden one at 200 and what hangs from it.
     low,high:=g.bounds_min,g.bounds_max
     testing.expectf(t,low.x>=-0.01 && low.x<0.01 && high.x>191.99 && high.x<192.01,"%v %v",low,high)
-    for c in g.clusters {
-        color:=mm.rgba8_unpack(g.colors[c.vertex_first])
+    vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    testing.expect(t,asset.mesh_decode(g,&vertices,&indices))
+    for v in vertices {
+        color:=mm.rgba8_unpack(v.color)
         testing.expect(t,color.r==1 && color.g==0 && color.b==0,"its slot came red")
     }
     // A scene without static meshes has none.

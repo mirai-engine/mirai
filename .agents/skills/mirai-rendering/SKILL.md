@@ -23,7 +23,7 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [cache & fingerprints](references/shaders.md#cache-and-fingerprints), [program
   check](references/shaders.md#check-of-a-program), and [project generation, Odin bindings & host
   reload](references/shaders.md#project-generation).
-- **Scene (`render/`):** [scene, pools & streamed pages](references/scene.md#scene-and-instances),
+- **Scene (`render/`):** [scene, chains & streamed levels](references/scene.md#scene-and-instances),
   [partial updates](references/scene.md#partial-scene-changes),
   [visual instances](references/scene.md#visual-instances),
   [instance batches](references/scene.md#instance-batches),

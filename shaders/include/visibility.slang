@@ -12,10 +12,10 @@
 // An entry of the visible list (cull_bins.comp): the instance, the cluster as
 // a word of the index pool, the Surface program it is resolved by and its
 // material row; then where its vertices and its triangles start in the
-// vertex pool, the word of its page entry, and how far its islands are on
-// their way to the next level (cluster_along). What a cluster gives each of
-// its vertices and pixels alike is found once, by the cull, and not by each
-// of them through the instance, the mesh and the page.
+// vertex pool, the word of its level in the index pool, and how far its
+// vertices are on their way to the next level (chain_cut). What a cluster
+// gives each of its vertices and pixels alike is found once, by the cull, and
+// not by each of them through the instance, the mesh and the chain.
 struct Visible_Cluster {
     uint instance;
     uint cluster;
@@ -23,13 +23,13 @@ struct Visible_Cluster {
     uint material;
     uint vertices;
     uint triangles;
-    uint page;
+    uint level;
     float along;
 };
 
 // Where the streams of a visible cluster start in the vertex pool.
 Cluster_Block visible_block(Mesh mesh, Cluster c, Visible_Cluster v) {
-    Cluster_Block b = page_block(mesh, c, page_at_word(v.page));
+    Cluster_Block b = level_block(mesh, level_at(v.level));
     b.vertices = v.vertices;
     b.triangles = v.triangles;
     return b;

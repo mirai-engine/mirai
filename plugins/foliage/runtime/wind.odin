@@ -204,7 +204,6 @@ foliage_wind :: proc(resident:^Foliage_Resident,winds:^core.Table(volume.Wind,.R
     // With the wind off the batches stand still, and their shadows stay drawn.
     blows:=render.wind_distance(renderer)>0
     for z in resident.winds {render.batches_wind(renderer,u32(z.zone+1),wind_share(volume.wind_at(winds,zones,z.at)) if blows else 0)}
-    if resident.impostors.count>0 {render.frame_pass(renderer,.Gbuffer,foliage_impostors_record,resident)}
 }
 
 // How much of its sway foliage takes in a wind: its speed along the ground

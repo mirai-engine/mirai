@@ -3,7 +3,7 @@
 // clusters phase 0 found hidden by last frame's.
 //! constant candidates MIRAI_CULL_CANDIDATES
 // The clusters of the chunks the instance pass (cull.comp) handed over, a
-// group a chunk: those of the cut of the view (cut.slang) in the frustum, not
+// group a chunk, of the levels the cut takes (cut.slang): those in the frustum, not
 // seen only from behind (of a material not two-sided) and not hidden by the
 // depth pyramid are listed with their raster bin (RASTER_BIN_*), which
 // cull_bins.comp sorts them by into the visible list the draws of the phase
@@ -25,55 +25,11 @@
 // (cull_listed_word) and the Surface program its pixels are resolved by (0:
 // its row).
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint4> listed : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
-// The pages of streamed meshes the cut asks for: the first word counts them,
-// the second the requests that found no entry, and from PAGE_REQUEST_FIRST a
-// table of params.pages.w entries (a power of two), each the mesh, the page,
-// its highest priority and its key (render.Page_Request).
-[[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> page_requests : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-// Of each slot of the pages, the stamp of the last frame that drew a cluster of the page in it.
-[[vk::binding(SLOT_PASS8, 0)]] RWStructuredBuffer<uint> page_stamps : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
 // The draws of the resolve of each Surface program (render.Gpu_Draw): a
 // cluster of a program gives the draw of the program its instance.
 [[vk::binding(SLOT_PASS9, 0)]] RWStructuredBuffer<uint> program_draws : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 // Of each phase and tested bin, the clusters of each depth bucket (cull_depth_word).
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> depth_buckets : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
-#define PAGE_REQUEST_WORDS 4u
-#define PAGE_REQUEST_PROBES 32u
-
-// Asks for the page of the children of a cluster a view draws in their place:
-// its entry, found by its key (where the page is in the page table), lists it
-// once with the highest priority, whatever order the threads come in.
-void page_request(uint handle, Mesh mesh, uint page, float pixels) {
-    uint capacity = params.pages.w;
-    if (capacity == 0u) return;
-    uint key = mesh.page_word + page * PAGE_ENTRY_WORDS + 1u;
-    uint at = hash_u32(key);
-    for (uint probe = 0u; probe < PAGE_REQUEST_PROBES; probe++) {
-        uint word = PAGE_REQUEST_FIRST + ((at + probe) & (capacity - 1u)) * PAGE_REQUEST_WORDS;
-        uint held;
-        InterlockedCompareExchange(page_requests[word + 3u], 0u, key, held);
-        if (held == 0u) {
-            InterlockedAdd(page_requests[0], 1u);
-            page_requests[word] = handle;
-            page_requests[word + 1u] = page;
-        }
-        if (held == 0u || held == key) {
-            InterlockedMax(page_requests[word + 2u], asuint(max(pixels, 0.0)));
-            return;
-        }
-    }
-    InterlockedAdd(page_requests[1], 1u);
-}
-
-// Stamps the slot of the page of a cluster drawn: its page is in use.
-void page_stamp(Mesh mesh, Cluster c) {
-    if ((mesh.flags & MESH_FLAG_STREAMED) == 0u || params.pages.y == 0u) return;
-    uint base = indices[mesh.page_word + c.page * PAGE_ENTRY_WORDS];
-    if (base == INVALID || base < params.pages.x) return;
-    uint slot = (base - params.pages.x) / PAGE_SLOT_WORDS;
-    if (slot < params.pages.y) page_stamps[slot] = params.pages.z;
-}
-
 // The depth bucket of a box: even in the logarithm of the depth of its
 // center from the near plane of the view to its far one.
 uint depth_bucket(float3 low, float3 high) {
@@ -146,7 +102,6 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
         InterlockedMax(program_draws[at + 6u], rect.z);
         InterlockedMax(program_draws[at + 7u], rect.w);
     }
-    page_stamp(mesh, c);
     uint triangles = cluster_triangle_count(c);
     uint clusters = WaveActiveCountBits(true), drawn = WaveActiveSum(triangles);
     uint kind = draw_kind(inst);
@@ -207,15 +162,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) return;
     } else {
         float scale = instance_scale(inst);
-        Cluster_Cut cut = cluster_cut(view_detail(), inst, scale, mesh, ordinal, c, frame.cut.x);
-        if (!cut.drawn) return;
         Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
         if (material_apart(m)) return;
         if (boxed) {
             bool away = m.two_sided == 0u && (posed ? pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) : cluster_backfacing(inst, scale, c, low, high));
             if (!frustum_visible(low, high) || away) return;
-            // What the depth pyramid hides asks too: it shows once what hides it moves.
-            if (cut.request) page_request(instance_mesh(inst), mesh, c.child_page, cut.pixels);
             if (params.occlusion != 0u) {
                 if (params.phase == 0u) {
                     float3 before_low, before_high;

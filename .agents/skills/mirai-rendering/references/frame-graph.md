@@ -10,7 +10,7 @@ omit or interleave stages.
    `Geometry` extensions, ray refit + hw TLAS, whole-mesh indices, and
    [atmosphere](gi.md#atmosphere) tables (`air`) / per-view sky row + aerial on move.
 2. **cull (phase 0):** `cull.comp`, `cull_clusters.comp`, `cull_bins.comp` (prev transform vs prev
-   pyramid, cluster DAG `cut.slang`, frustum, normal cone). Bins clusters (two-sided/tested
+   pyramid, chain cut `cut.slang`, frustum, normal cone). Bins clusters (two-sided/tested
    depth-bucketed nearest-first), activates Surface program resolves and glass dispatches.
 3. **visibility & resolve:** Per-round compute (`raster_lists.slang`, up to `RASTER_ROUNDS`;
    `raster_programs.comp` + indirect `raster_vertices__<Program>.comp` for vertex programs) ->

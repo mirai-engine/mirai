@@ -38,6 +38,7 @@ Generated_Graph :: struct {
     key:u64,        // of what all its cells are built from: its source, seed, frame, zones and Volume
     ground:u32,     // the revision of its ground owner, and of the cells it wants, when its cells were last compared
     wants:u32,
+    priorities:u32, // of the distances of those same cells, in the order of their coordinates
     suppressed:u64, // the hash of what was taken out of it then
     cells:[dynamic]Generated_Cell, // in the order of their coordinates
     revision:u32,   // raised when one of its cells places otherwise
@@ -247,7 +248,16 @@ pcg_update :: proc(
             graph=&g.graphs[len(g.graphs)-1]
             graph.pending=true
         }
-        if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision && graph.suppressed==gone_hash {continue}
+        wants:=ground_wanted(owner)
+        if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision &&
+            graph.suppressed==gone_hash && len(graph.cells)==len(wants) {
+            // Only the distances of the same cells changed: they keep what they placed.
+            if graph.priorities!=owner.priorities {
+                for &cell,i in graph.cells {cell.near=wants[i].near}
+                graph.priorities=owner.priorities
+            }
+            continue
+        }
         // The cells it wants, each kept with what it placed.
         if graph.wants!=owner.cells_revision || len(graph.cells)!=len(ground_wanted(owner)) {
             kept:=0
@@ -262,6 +272,7 @@ pcg_update :: proc(
             }
         }
         graph.key,graph.ground,graph.wants,graph.suppressed=key,owner.revision,owner.cells_revision,gone_hash
+        graph.priorities=owner.priorities
         graph.pending=false
         if !inputs_made {z=zone_inputs(zones,at,ids,problems);inputs_made=true}
         spans:=frame_spans(&z,frame_local)

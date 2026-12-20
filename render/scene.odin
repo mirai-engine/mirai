@@ -590,7 +590,7 @@ Scene_State :: struct {
 	ray_cut_frame:        u64,  // and the frame
 	ray_cuts_stale:       bool, // the instances changed since
 	tested_stale:         bool, // a row changed how rays see it since the meshes were laid out by the slots their rows test (meshes_tested_update)
-	pages:                Pages_State, // the slots of the pages of streamed meshes
+	levels:               Levels_State, // the levels of streamed meshes out of their roots (levels.odin)
 	uploads:              Geometry_Uploads, // meshes whose geometry goes to the GPU over frames (geometry_uploads.odin)
 }
 
@@ -628,7 +628,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
 	s.colors = make([dynamic]Pool_Range,a)
-	s.pages.streamed = make([dynamic]u32, a)
+	s.levels.streamed = make([dynamic]u32, a)
 	s.light_scale, s.lights_scale = 1, 1
 	s.indirect = 1
 	for &ranges in s.pool_free {ranges=make([dynamic]Pool_Range,a)}
@@ -1335,10 +1335,8 @@ meshes_clear :: proc(r: ^Renderer) {
 	skin_pool_clear(&s.morph_weights)
 	skin_pool_clear(&s.tangent_welds)
 	scene_instances_clear(s)
-	jobs := s.pages.jobs
-	pages_destroy(r)
-	s.pages.jobs = jobs
-	s.pages.streamed = make([dynamic]u32, r.allocator)
+	levels_destroy(r)
+	s.levels.streamed = make([dynamic]u32, r.allocator)
 	clear(&s.vertices)
 	clear(&s.indices)
 	for &region in s.pool_regions {
@@ -3232,8 +3230,6 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	if s.program_draws == 0 {
 		s.program_draws = rhi.buffer_create(d, {size = POINTS_PROGRAM_CAPACITY * size_of(Gpu_Program_Draw), usage = {.Storage, .Indirect}, name = "resolve draws of programs"})
 	}
-	// The slots of the pages grow for those that found none.
-	pages_region_need(r)
 	start, most := CULL_START, CULL_MOST
 	for list in Cull_List {
 		buffer := [Cull_List]^rhi.Buffer{.Chunks = &s.chunk_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Groups = &s.shadow_groups, .Shadow_Chunks = &s.shadow_chunks, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
@@ -3545,7 +3541,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	skin_pool_destroy(d, &s.morph_weights)
 	skin_pool_destroy(d, &s.tangent_welds)
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
-	pages_destroy(r)
+	levels_destroy(r)
 	if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
