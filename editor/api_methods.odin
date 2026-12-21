@@ -244,6 +244,7 @@ Api_Geometry :: struct {
     level_memory:u64 `mirai:"label=What those levels may take: geometry_memory of Graphics_Settings, or a share of the device"`,
     levels_requested:int `mirai:"label=Levels the views, the batches and the ray cuts asked for in the last frame that were not there"`,
     levels_loaded:int `mirai:"label=Levels loaded in the last frame"`,
+    level_loaded_bytes:u64 `mirai:"label=The bytes of those levels, which the GPU alone holds"`,
     levels_evicted:int `mirai:"label=Levels that left the pools to others in the last frame"`,
     levels_waiting:int `mirai:"label=Levels asked for that waited for the next frames"`,
 }
@@ -694,7 +695,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
             }
             r.geometry={
                 bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,level_bytes=stats.level_bytes,level_memory=stats.level_memory,
-                levels_requested=int(stats.levels_requested),levels_loaded=int(stats.levels_loaded),
+                levels_requested=int(stats.levels_requested),levels_loaded=int(stats.levels_loaded),level_loaded_bytes=stats.level_loaded_bytes,
                 levels_evicted=int(stats.levels_evicted),levels_waiting=int(stats.levels_waiting),
             }
             for timing,i in stats.timings[:min(len(stats.timings),API_TIMINGS)] {

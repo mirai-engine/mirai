@@ -1906,6 +1906,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	// Words written in place (the values of an instance) go without a BLAS or TLAS to build.
 	written := len(s.skin_influences.dirty) > 0 || len(s.morph_ranges.dirty) > 0 || len(s.morph_deltas.dirty) > 0 || s.skin_influences.dirty_all || s.morph_ranges.dirty_all || s.morph_deltas.dirty_all
 	for ranges in s.pool_dirty {written ||= len(ranges) > 0}
+	written ||= s.levels.load_count > 0
 	if !dirty && !written && !geometry_uploads_left(s) {return true}
 	d := r.device
 	{
@@ -1939,6 +1940,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	}
 	copies:=make([dynamic]Geometry_Copy,context.temp_allocator)
 	if !geometry_copies_add(r,&copies,s.vertex_buffer,s.vertices[:held[.Vertex]],s.pool_dirty[.Vertex][:]) ||
+	   !levels_copies_add(r,&copies,held[.Vertex]) ||
 	   !geometry_copies_add(r,&copies,s.index_buffer,s.indices[:held[.Index]],s.pool_dirty[.Index][:]) ||
 	   !geometry_mesh_copies_add(r,&copies) ||
 	   !geometry_copies_add(r,&copies,s.blas_node_buffer,s.blas_nodes[:held[.Node]],s.pool_dirty[.Node][:]) ||
@@ -1985,6 +1987,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		}
 	}
 	clear(&s.mesh_dirty)
+	levels_copies_sent(r, held[.Vertex])
 	for &ranges, pool in s.pool_dirty {
 		// What lies past the buffer of a pool that could not grow waits for room.
 		_, count, _, _, _ := pool_gpu(s, pool)

@@ -362,6 +362,57 @@ a_mesh_taken_with_what_a_job_made_ahead_walks_none_of_its_geometry :: proc(t: ^t
 	testing.expect(t, len(s.levels.streamed) == 0 && s.levels.held == 0)
 }
 
+// The levels of streamed meshes a frame loads stay within the staging of the
+// loads (LEVEL_LOAD_WORDS) and go to the GPU alone: their rows name them, the
+// publication copies them from the staging, the CPU never writes their ranges
+// of the vertex pool, and a reader on the CPU meets them decoded from their
+// compressed blocks as the whole mesh holds them. What does not fit waits for
+// the frames after.
+@(test)
+the_levels_a_frame_loads_go_from_the_staging_to_the_gpu_alone :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	s := &r.scene
+	g, built := uploads_grid(160, levels = true)
+	if !testing.expect(t, built) {return}
+	whole, made := mesh_made_build(g, context.allocator, whole = true)
+	if !testing.expect(t, made) {return}
+	defer mesh_made_destroy(&whole)
+	handles: [12]Mesh_Handle
+	for &handle in handles {
+		added: bool
+		handle, added = mesh_add_geometry(r, g, nil)
+		if !testing.expect(t, added && s.meshes[handle].stream != nil, "a mesh some levels of which stream") {return}
+	}
+	same :: proc(x, y: []u8) -> bool {return len(x) == len(y) && mem.compare(x, y) == 0}
+	st := &s.levels
+	loaded, waited := 0, false
+	for frame in 0 ..< 64 {
+		for handle in handles {mesh_ask_whole(s, s.meshes[handle])}
+		levels_update(r, 0)
+		testing.expectf(t, st.loaded_bytes <= LEVEL_LOAD_WORDS * 4, "frame %d loads %d bytes", frame, st.loaded_bytes)
+		copies := make([dynamic]Geometry_Copy, context.temp_allocator)
+		testing.expect(t, levels_copies_add(r, &copies, len(s.vertices)))
+		if !testing.expect_value(t, len(copies), st.load_count) {return}
+		for load, k in st.loads[:st.load_count] {
+			words := load.stream.words[load.level]
+			want := slice_bytes(whole.root[whole.levels[load.level].base:][:words])
+			testing.expect(t, copies[k].offset == u64(load.base) * 4 && same(copies[k].bytes, want), "the publication copies it from the staging")
+			testing.expect(t, !same(slice_bytes(s.vertices[load.base:][:words]), want), "the CPU never writes its range")
+			p := record_pooled(s, s.meshes[load.stream.mesh])
+			testing.expect(t, p.levels[load.level].base == load.base, "its row names it")
+			testing.expect(t, same(slice_bytes(pooled_level_block(p, load.level)), want), "a reader on the CPU decodes it")
+		}
+		levels_copies_sent(r, len(s.vertices))
+		testing.expect_value(t, st.load_count, 0)
+		loaded += int(st.loaded)
+		waited ||= st.waiting > 0
+		if st.requested == 0 {break}
+	}
+	testing.expect(t, waited, "a frame leaves what does not fit to the next")
+	testing.expect(t, loaded > 0 && st.requested == 0, "every level asked for loads over frames")
+}
+
 // Deferred native inputs stay with their mesh through the build. Their
 // decoded positions and indices match those of an immediate publication.
 @(test)

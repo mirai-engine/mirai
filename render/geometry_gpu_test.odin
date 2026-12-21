@@ -609,6 +609,22 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 		return r.stats.visible_kinds[.Static].clusters
 	}
 	own := drawn(t, r, {camera = near})
+	// The levels out of the root the near eye loaded reach the GPU from the
+	// staging of the loads as the whole mesh holds them.
+	stream := r.scene.meshes[mesh].stream
+	whole, made := mesh_made_build(g, context.temp_allocator, whole = true)
+	if !testing.expect(t, made && stream != nil, "a mesh some levels of which stream") {return}
+	rhi.device_wait_idle(device)
+	loaded := 0
+	for base, level in stream.bases {
+		if base == GPU_NONE {continue}
+		got := make([]u32, stream.words[level], context.temp_allocator)
+		want := whole.root[whole.levels[level].base:][:len(got)]
+		testing.expect(t, rhi.buffer_read_slice(device, r.scene.vertex_buffer, u64(base) * 4, got), rhi.device_error(device))
+		testing.expectf(t, mem.compare(mem.slice_to_bytes(got), mem.slice_to_bytes(want)) == 0, "level %d on the GPU", level)
+		loaded += 1
+	}
+	testing.expect(t, loaded > 0, "the near eye loads levels out of the root")
 	chosen := drawn(t, r, {camera = near, detail = {camera = far, on = true}})
 	again := drawn(t, r, {camera = near})
 	testing.expectf(t, own > 0 && chosen > 0 && chosen < own, "from far the cut is coarser: %d clusters, %d from its own eye", chosen, own)

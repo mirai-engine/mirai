@@ -47,9 +47,13 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   the compressed blocks of the rest. The cull writes the finest level any copy of each chain asks
   for and the CPU adds what batches ask; `MAX_FRAMES_IN_FLIGHT` frames later a chain coarser than
   asked loads its next finer level, up to `LEVEL_LOAD_WORDS` a frame and within
-  `Settings.geometry_memory` (0: a share of the device, `geometry_memory`). Past it, levels no
-  copy asked for in `LEVEL_KEEP` frames and outside traced ray cuts go; a chain draws no finer
-  than what is resident (`Gpu_Chain.detail`), and a lack of room sets `Stats.problem`.
+  `Settings.geometry_memory` (0: a share of the device, `geometry_memory`). A level decodes into
+  the fixed staging of the loads and the next publication copies it to its range of the vertex
+  pool with the row that names it; only the GPU holds that range, CPU readers decode the level
+  from its compressed block (`pooled_level_block`), and a level larger than the staging stays in
+  the root. Past the memory, levels no copy asked for in `LEVEL_KEEP` frames and outside traced
+  ray cuts go; a chain draws no finer than what is resident (`Gpu_Chain.detail`), and a lack of
+  room sets `Stats.problem`.
   `renderer_levels_settling` follows the asks through successive refinements. Call it after each
   draw, reset the tracked frame to zero on a new view and bound the wait at the caller.
 

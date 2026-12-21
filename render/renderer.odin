@@ -308,6 +308,7 @@ Stats :: struct {
 	level_memory:      u64, // what level_bytes may reach: Settings.geometry_memory, or a share of the device
 	levels_requested:  u32, // of the last frame: the levels the views, the batches and the ray cuts asked for that were not there
 	levels_loaded:     u32, // the levels it loaded
+	level_loaded_bytes: u64, // the bytes of their blocks, which the publication copies to the vertex pool
 	levels_evicted:    u32, // the levels that left the pools to others
 	levels_waiting:    u32, // the levels asked for that waited for the next frames
 	textures_reduced:  u32, // held without the largest levels the frames sample, to fit the pool

@@ -72,8 +72,8 @@ mesh_streams_of :: proc "contextless" (flags: asset.Mesh_Flags) -> asset.Mesh_Fl
 
 // A mesh as the pools hold it: the rows of its chains, levels and clusters,
 // and the vertex pool the bases of its levels count from. Slices of the
-// pools, valid until they change. A level out of the pools of a streamed
-// mesh is decoded from its compressed block into scratch.
+// pools, valid until they change. A level of a streamed mesh out of its root,
+// which only the GPU holds, is decoded from its compressed block into scratch.
 @(private)
 Pooled_Mesh :: struct {
 	chains:   []Gpu_Chain,
@@ -82,6 +82,7 @@ Pooled_Mesh :: struct {
 	vertices: []u32,
 	streams:  asset.Mesh_Flags,
 	source:   ^asset.Mesh_Geometry, // the compressed blocks of its levels; nil: every level is in vertices
+	roots:    []u32, // of each chain, the finest level in vertices; nil: those with a base
 	scratch:  ^Level_Scratch,
 }
 
@@ -93,7 +94,7 @@ record_pooled :: proc(s: ^Scene_State, m: Mesh_Record) -> (p: Pooled_Mesh) {
 	p.clusters = mem.slice_data_cast([]Gpu_Cluster, s.indices[m.cluster_word:][:m.cluster_count * CLUSTER_WORDS])
 	p.vertices = s.vertices[:]
 	p.streams = m.streams
-	if m.stream != nil {p.source = &m.stream.geometry}
+	if m.stream != nil {p.source, p.roots = &m.stream.geometry, m.stream.roots}
 	p.scratch = &s.levels.scratch
 	return
 }
@@ -118,14 +119,14 @@ pooled_level_words :: proc "contextless" (p: Pooled_Mesh, level: u32) -> u32 {
 	return last.triangles + triangles
 }
 
-// The block of a level of a mesh: in the vertex pool, or, out of it,
-// decoded into the scratch, which holds it until another level is read. nil
-// for a level that is not there and cannot be decoded.
+// The block of a level of a mesh: in the vertex pool, or, out of it or of the
+// root of a streamed mesh, decoded into the scratch, which holds it until
+// another level is read. nil for a level that cannot be read.
 @(private)
 pooled_level_block :: proc(p: Pooled_Mesh, level: u32) -> []u32 {
 	l := p.levels[level]
 	words := pooled_level_words(p, level)
-	if l.base != GPU_NONE {return p.vertices[l.base:][:words]}
+	if l.base != GPU_NONE && (p.roots == nil || level - p.chains[l.chain].first_level >= p.roots[l.chain]) {return p.vertices[l.base:][:words]}
 	sc := p.scratch
 	if p.source == nil || sc == nil {return nil}
 	key := rawptr(raw_data(p.source.levels))

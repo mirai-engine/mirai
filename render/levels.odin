@@ -19,9 +19,11 @@ import mm "mirai:std/math"
 // GEOMETRY_ROOT_WORDS of them a level of each chain at a time, are its root,
 // in its block of the vertex pool; a mesh with more keeps the compressed
 // blocks of the others (Mesh_Stream) and they come and go in ranges of the
-// vertex pool, whose copy of the CPU is the decoded block of the level and
-// the words of its clusters, which the publication uploads as any other
-// range.
+// vertex pool that only the GPU holds: a level decodes into the staging of
+// the loads, which the next publication copies to its range with the row
+// that names it, so the coarser level draws until then. The CPU never writes
+// those ranges, which take no memory of the host, and reads such a level
+// decoded from its compressed block (pooled_level_block).
 //
 // The cull leaves in a buffer the finest level any copy of each chain asks
 // for, the eye of the view wherever it looks (cut.slang), and the CPU adds
@@ -33,7 +35,9 @@ import mm "mirai:std/math"
 // than the finest level of it there (Gpu_Chain.detail).
 
 GEOMETRY_ROOT_WORDS :: (64 << 10) / 4
-LEVEL_LOAD_WORDS :: (8 << 20) / 4 // decoded words a frame loads; the first level loads whatever it has
+// Decoded words a frame loads at most, and the bytes of the blocks they
+// decode from: the staging of the loads. A level of more stays in its root.
+LEVEL_LOAD_WORDS :: (8 << 20) / 4
 LEVEL_LOADS_MAX :: 64
 LEVEL_KEEP :: u64(90) // frames after the last ask before a level may go
 GEOMETRY_MEMORY_LEAST :: u64(256) << 20
@@ -80,12 +84,16 @@ level_scratch_destroy :: proc(sc: ^Level_Scratch) {
 	sc^ = {}
 }
 
+// A level that loads, and once its row names it, its words in the staging
+// until the publication copies them.
 @(private)
 Level_Load :: struct {
-	stream:      ^Mesh_Stream,
-	level:       u32, // of its mesh
-	base:        u32, // of its range of the vertex pool
-	ok:          bool,
+	stream: ^Mesh_Stream,
+	level:  u32, // of its mesh
+	base:   u32, // of its range of the vertex pool
+	first:  u32, // of its words in Levels_State.staged
+	block:  u32, // of its block in Levels_State.blocks
+	ok:     bool,
 }
 
 // A level to load: the next finer one of a chain, by how many levels finer it is asked for.
@@ -103,10 +111,11 @@ Levels_State :: struct {
 	chain_free:      [dynamic]Pool_Range,
 	cpu_wanted:      [dynamic]u32, // what the CPU asked for this frame, by chain
 	requests:        [dynamic]Level_Request,
-	loads:           [LEVEL_LOADS_MAX]Level_Load,
+	loads:           [LEVEL_LOADS_MAX]Level_Load, // of the last frame, until the publication copies them
 	load_count:      int,
 	scratch:         Level_Scratch,
-	block_scratch:   []u8, // a decoded block of each worker of jobs
+	staged:          []u32, // LEVEL_LOAD_WORDS: the words of the loads
+	blocks:          []u8,  // LEVEL_LOAD_WORDS * 4 bytes: the blocks of the loads as asset decodes them
 	decoders:        []asset.Stream_Decoder, // of each worker of jobs, at least one
 	jobs:            ^jobs.Job_System, // the levels decode in its jobs; nil: on the calling thread
 	held:            u64, // bytes of the levels out of the roots in the pools
@@ -117,6 +126,7 @@ Levels_State :: struct {
 	feedback_frame:  u64, // frame + 1 of the last read back
 	// Of the last frame.
 	requested, loaded, evicted, waiting: u32,
+	loaded_bytes:    u64,
 	short:           bool, // the memory of the levels is short of what the views ask for
 	short_frames:    u32,
 	problem_buffer:  [512]u8,
@@ -131,7 +141,7 @@ levels_destroy :: proc(r: ^Renderer) {
 	}
 	a := r.allocator
 	delete(st.streamed);delete(st.chain_free);delete(st.cpu_wanted);delete(st.requests)
-	delete(st.block_scratch, a)
+	delete(st.staged, a);delete(st.blocks, a)
 	level_scratch_destroy(&st.scratch)
 	for &d in st.decoders {asset.stream_decoder_destroy(&d)}
 	delete(st.decoders, a)
@@ -420,11 +430,16 @@ mesh_made_build :: proc(g: asset.Mesh_Geometry, allocator := context.allocator, 
 	}}
 	for l in g.levels {made.vertex_count = max(made.vertex_count, l.first_vertex + l.vertex_count)}
 	made.clusters = clusters[:]
-	// The root: the coarsest of each chain first, then finer ones in turn.
+	// The root: the coarsest of each chain first, then finer ones in turn. A
+	// level larger than the staging of the loads is there with the coarser ones.
 	total := u32(0)
 	for chain, k in made.chains {
 		made.roots[k] = chain.level_count - 2
-		total += made.words[chain.first_level + made.roots[k]]
+		for local in 0 ..< chain.level_count - 2 {
+			level := chain.first_level + local
+			if made.words[level] > LEVEL_LOAD_WORDS || g.levels[level].block_bytes > LEVEL_LOAD_WORDS * 4 {made.roots[k] = local;break}
+		}
+		for local in made.roots[k] ..< chain.level_count - 1 {total += made.words[chain.first_level + local]}
 	}
 	for grown := true; grown; {
 		grown = false
@@ -467,10 +482,9 @@ level_block_write :: proc(g: asset.Mesh_Geometry, chain: Gpu_Chain, chain_index,
 	stream := level_stream_words(g.flags, l)
 	if u32(len(out)) < stream {return false}
 	copy(slice_bytes(out[:stream]), block[:stream * 4])
-	words := make([dynamic]u32, 0, len(out) - int(stream), context.temp_allocator)
-	if !level_clusters(g, chain, chain_index, level, block, stream, nil, &words) || len(words) != len(out) - int(stream) {return false}
-	copy(out[stream:], words[:])
-	return true
+	// The words of the clusters go in place: past out they do not fit.
+	words := slice.into_dynamic(out[stream:])
+	return level_clusters(g, chain, chain_index, level, block, stream, nil, &words) && len(words) == len(out) - int(stream)
 }
 
 // What a streamed mesh keeps, in a, where it lives until the mesh goes: its
@@ -568,6 +582,14 @@ mesh_stream_start :: proc(r: ^Renderer, stream: ^Mesh_Stream) -> bool {
 		}
 		st.decoders = decoders
 	}
+	if st.staged == nil {
+		error: mem.Allocator_Error
+		if st.staged, error = make([]u32, LEVEL_LOAD_WORDS, a); error != nil {return false}
+	}
+	if st.blocks == nil {
+		error: mem.Allocator_Error
+		if st.blocks, error = make([]u8, LEVEL_LOAD_WORDS * 4, a); error != nil {return false}
+	}
 	if st.scratch.decoder.allocator.procedure == nil && !level_scratch_init(&st.scratch, a) {return false}
 	return true
 }
@@ -582,9 +604,9 @@ mesh_stream_remove :: proc(r: ^Renderer, handle: u32, stream: ^Mesh_Stream) {
 		pool_release(&s.vertices, &s.pool_free[.Vertex], base, stream.words[level])
 		st.held -= min(st.held, u64(stream.words[level]) * 4)
 	}
+	// Its loads the publication has not copied yet have no range to go to now.
 	for k := st.load_count - 1; k >= 0; k -= 1 {
 		if st.loads[k].stream != stream {continue}
-		pool_release(&s.vertices, &s.pool_free[.Vertex], st.loads[k].base, stream.words[st.loads[k].level])
 		st.load_count -= 1
 		st.loads[k] = st.loads[st.load_count]
 	}
@@ -719,7 +741,7 @@ levels_ray_asks :: proc(r: ^Renderer) {
 levels_update :: proc(r: ^Renderer, slot: int) {
 	s := &r.scene
 	st := &s.levels
-	st.requested, st.loaded, st.evicted, st.waiting = 0, 0, 0, 0
+	st.requested, st.loaded, st.evicted, st.waiting, st.loaded_bytes = 0, 0, 0, 0, 0
 	if len(st.streamed) == 0 {return}
 	gpu: []u32
 	if frame := st.wanted_frame[slot]; frame > 0 && r.device != nil {
@@ -758,35 +780,41 @@ levels_update :: proc(r: ^Renderer, slot: int) {
 	st.short_frames = st.short_frames + 1 if st.short else 0
 }
 
-// Takes the room of the levels the requests ask for and decodes them into
-// the copy of the CPU of the vertex pool, in the jobs of the renderer when it
-// has them; then their rows say they are there.
+// Takes the room of the levels the requests ask for, within the staging, and
+// decodes them into it, in the jobs of the renderer when it has them; then
+// their rows say they are there, and the next publication copies both. The
+// loads of the frame before wait for it: none load meanwhile.
 @(private = "file")
 levels_load :: proc(r: ^Renderer) {
 	s := &r.scene
 	st := &s.levels
-	st.load_count = 0
 	st.short = false
+	// Without a GPU no publication copies the loads of the frame before.
+	if r.device == nil {st.load_count = 0}
+	if st.load_count > 0 {st.waiting = u32(len(st.requests));return}
 	budget := geometry_memory(r)
-	words := u32(0)
+	words, bytes := u32(0), u64(0)
 	for request in st.requests {
-		if st.load_count == LEVEL_LOADS_MAX {st.waiting += 1;continue}
-		if st.load_count > 0 && words + request.words > LEVEL_LOAD_WORDS {st.waiting += 1;continue}
-		bytes := u64(request.words) * 4
-		if st.held + bytes > budget && !levels_evict(r, st.held + bytes - budget, request.stream) {
+		stream := request.stream
+		level := stream.geometry.chains[request.chain].first_level + stream.finest[request.chain] - 1
+		block := (u64(stream.geometry.levels[level].block_bytes) + 15) &~ u64(15)
+		if st.load_count == LEVEL_LOADS_MAX || words + request.words > LEVEL_LOAD_WORDS || bytes + block > LEVEL_LOAD_WORDS * 4 {st.waiting += 1;continue}
+		held := u64(request.words) * 4
+		if st.held + held > budget && !levels_evict(r, st.held + held - budget, stream) {
 			st.short = true
 			continue
 		}
 		if !pool_room(r, .Vertex, int(request.words)) {st.short = true;continue}
 		base, taken := pool_take(&s.vertices, &s.pool_free[.Vertex], request.words)
 		if !taken {st.short = true;continue}
-		c := request.stream.geometry.chains[request.chain]
-		st.loads[st.load_count] = {stream = request.stream, level = c.first_level + request.stream.finest[request.chain] - 1, base = base}
+		st.loads[st.load_count] = {stream = stream, level = level, base = base, first = words, block = u32(bytes)}
 		st.load_count += 1
-		st.held += bytes
+		st.held += held
 		words += request.words
+		bytes += block
 	}
 	levels_decode(r)
+	kept := 0
 	for load in st.loads[:st.load_count] {
 		stream := load.stream
 		m := s.meshes[stream.mesh]
@@ -798,7 +826,6 @@ levels_load :: proc(r: ^Renderer) {
 		k := s.indices[m.level_word + load.level * LEVEL_WORDS + u32(offset_of(Gpu_Level, chain)) / 4]
 		stream.bases[load.level] = load.base
 		stream.finest[k] -= 1
-		range_add(&s.pool_dirty[.Vertex], {load.base, stream.words[load.level]})
 		level_row_write(r, m, load.level, load.base)
 		for cut in 0 ..< MESH_RAY_LEVELS {
 			if stream.cuts[load.level] & (1 << u8(cut)) == 0 {continue}
@@ -806,51 +833,70 @@ levels_load :: proc(r: ^Renderer) {
 			// The instances that want the cut may trace it now.
 			if stream.cut_missing[cut] == 0 {s.ray_cuts_stale = true}
 		}
+		st.loads[kept] = load
+		kept += 1
 		st.loaded += 1
+		st.loaded_bytes += u64(stream.words[load.level]) * 4
 	}
-	st.load_count = 0
+	st.load_count = kept
 }
 
-// Decodes the loads into the copy of the CPU of their ranges.
+// Decodes the loads into the staging, each into its own part of it.
 @(private = "file")
 levels_decode :: proc(r: ^Renderer) {
 	Decode :: struct {r: ^Renderer, loads: []Level_Load}
 	st := &r.scene.levels
 	if st.load_count == 0 {return}
-	most := 0
-	for load in st.loads[:st.load_count] {most = max(most, int(load.stream.geometry.levels[load.level].block_bytes))}
-	workers := len(st.decoders)
-	if len(st.block_scratch) < most * workers {
-		delete(st.block_scratch, r.allocator)
-		error: mem.Allocator_Error
-		if st.block_scratch, error = make([]u8, most * workers, r.allocator); error != nil {
-			st.block_scratch = nil
-			for &load in st.loads[:st.load_count] {load.ok = false}
-			return
-		}
-	}
 	decode := Decode{r, st.loads[:st.load_count]}
 	run :: proc(d: ^Decode, first, last: int, worker: int) {
 		s := &d.r.scene
 		st := &s.levels
 		at := worker if worker >= 0 && worker < len(st.decoders) else 0
-		size := len(st.block_scratch) / max(len(st.decoders), 1)
 		for &load in d.loads[first:last] {
 			stream := load.stream
 			g := stream.geometry
-			l := g.levels[load.level]
-			block := st.block_scratch[at * size:][:l.block_bytes]
+			block := st.blocks[load.block:][:g.levels[load.level].block_bytes]
 			k := level_chain(g, load.level)
 			chain := s.indices[s.meshes[stream.mesh].chain_word + k * CHAIN_WORDS:][:CHAIN_WORDS]
 			load.ok = asset.mesh_level_block(g, int(load.level), block, &st.decoders[at]) &&
-				level_block_write(g, (^Gpu_Chain)(raw_data(chain))^, k, load.level, block, s.vertices[load.base:][:stream.words[load.level]])
+				level_block_write(g, (^Gpu_Chain)(raw_data(chain))^, k, load.level, block, st.staged[load.first:][:stream.words[load.level]])
 		}
 	}
-	if js := st.jobs; js != nil && jobs.worker_count(js) > 1 && len(decode.loads) > 1 && workers > 1 {
+	if js := st.jobs; js != nil && jobs.worker_count(js) > 1 && len(decode.loads) > 1 && len(st.decoders) > 1 {
 		jobs.parallel_for(js, jobs.OWNER, len(decode.loads), 1, run, &decode)
 	} else {
 		run(&decode, 0, len(decode.loads), 0)
 	}
+}
+
+// The copies of the levels loaded since the last publication, from the
+// staging to their ranges, within the words the vertex buffer holds.
+@(private)
+levels_copies_add :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, held: int) -> bool {
+	s := &r.scene
+	st := &s.levels
+	for load in st.loads[:st.load_count] {
+		words := load.stream.words[load.level]
+		if int(load.base) + int(words) > held {continue}
+		if _, error := append(copies, Geometry_Copy{s.vertex_buffer, u64(load.base) * 4, slice_bytes(st.staged[load.first:][:words])}); error != nil {
+			set_error(r, "geometry copy allocation failed")
+			return false
+		}
+	}
+	return true
+}
+
+// After a publication: the loads it copied are done.
+@(private)
+levels_copies_sent :: proc(r: ^Renderer, held: int) {
+	st := &r.scene.levels
+	kept := 0
+	for load in st.loads[:st.load_count] {
+		if int(load.base) + int(load.stream.words[load.level]) <= held {continue}
+		st.loads[kept] = load
+		kept += 1
+	}
+	st.load_count = kept
 }
 
 // The chain of a level of a geometry, among its chains.
@@ -923,6 +969,7 @@ geometry_loading :: proc "contextless" (r: ^Renderer) -> bool {
 levels_stats :: proc(r: ^Renderer, s: ^Stats) {
 	st := &r.scene.levels
 	s.levels_requested, s.levels_loaded, s.levels_evicted, s.levels_waiting = st.requested, st.loaded, st.evicted, st.waiting
+	s.level_loaded_bytes = st.loaded_bytes
 	s.level_bytes, s.level_memory = st.held, geometry_memory(r)
 }
 
