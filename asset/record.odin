@@ -108,13 +108,20 @@ asset_open :: proc(a:^Asset,data:[]u8,allocator:=context.allocator,limit:=u64(DE
 }
 
 // Only cook/migrate reads an earlier record schema, after verifying its container and hash.
-document_for_migration :: proc(doc:^Document,data:[]u8,kind:Fourcc,version:u16) -> Error {
-    a:=Asset{allocator=context.allocator}
+asset_for_migration :: proc(a:^Asset,data:[]u8,kind:Fourcc,version:u16) -> Error {
+    a^={allocator=context.allocator}
     a.owned=make([dynamic][]u8,context.allocator)
     a.hashes=make([dynamic]u64,context.allocator)
+    error:=asset_parse(a,data,DEFAULT_MEMORY_LIMIT,migration=version)
+    if error==.None && a.blob.header.kind!=kind {error=.Invalid}
+    if error!=.None {asset_close(a)}
+    return error
+}
+
+document_for_migration :: proc(doc:^Document,data:[]u8,kind:Fourcc,version:u16) -> Error {
+    a:Asset
+    asset_for_migration(&a,data,kind,version) or_return
     defer asset_close(&a)
-    asset_parse(&a,data,DEFAULT_MEMORY_LIMIT,migration=version) or_return
-    if a.blob.header.kind!=kind {return .Invalid}
     return document_from_asset(doc,&a)
 }
 

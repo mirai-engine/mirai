@@ -66,6 +66,6 @@ mesh_material_part :: proc(mesh:Imported_Mesh,first,end:int,allocator:=context.a
     part.submeshes,part.slots=submeshes[:],mesh.slots[first:end]
     part.morphs,part.morph_deltas=morphs[:],deltas[:]
     part.bounds_min,part.bounds_max=asset.mesh_bounds(part.vertices)
-    part.collision,part.outlines={},{}
+    part.collision={}
     return part,true,nil
 }

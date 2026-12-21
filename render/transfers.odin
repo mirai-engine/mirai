@@ -18,7 +18,7 @@ Transfer_Event :: struct {
 
 Transfer_Kind :: enum {
 	Mesh, Mesh_Queued, Mesh_Ready, Mesh_Cancelled,
-	Inputs, Prepared_Inputs, Inputs_Queued, Inputs_Ready, Blas,
+	Inputs, Inputs_Queued, Inputs_Ready, Blas,
 	Texture, Levels_Queued, Levels_Ready, Levels_Cancelled,
 	Growth, Queue_Full, Queue_Admitted,
 }

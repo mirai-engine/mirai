@@ -2,7 +2,7 @@
 name: mirai-world
 description: Mirai world content plugins - `terrain` (heightfield and volume terrain, chunks,
   material layers, digging, its dust, pieces and drops, the ground contract), `foliage`
-  (the drawing and collision sink of `pcg` graphs, with cells, impostors, wind, collision),
+  (the drawing and collision sink of `pcg` graphs, with cells, wind, collision),
   `water` (waves, caustics, foam, wakes), `imprint`
   (footprints in snow, mud and sand), `vfx` (GPU particles, `.particle` effects, births by channel,
   grids and volumes, debugging particles), `navigation` (automatic navmesh, links, agents, crowds),
@@ -53,7 +53,6 @@ AI minds, and parametric shapes). Plugin architecture and rules:
   [ground contract](references/terrain.md#ground), [network](references/terrain.md#network), and
   [residency/trees](references/terrain.md#jobs-publishing-and-residency).
 - **`foliage`**: [looks/drawing](references/foliage.md#entity-and-looks),
-  [impostors/crowns](references/foliage.md#far-impostor-and-crown),
   [GPU micro scatter](references/foliage.md#micro-scatter-on-the-gpu),
   [wind](references/foliage.md#wind), [collision](references/foliage.md#collision), and
   [harvest/promote/mark](references/foliage.md#play-take-out-promote-mark).

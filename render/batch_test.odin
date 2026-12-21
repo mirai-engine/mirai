@@ -497,7 +497,11 @@ the_tree_of_a_traced_batch_is_built_for_rays_traced_by_software_alone :: proc(t:
 	}{{"instances to none and back with batches that trace", true, false}, {"batches to none and back with instances", false, true}, {"both to none and back", true, true}}
 	for c in cases {
 		if c.instances {testing.expect(t, scene_given(r, nil, nil, {}, {}))}
-		if c.batches {testing.expect(t, batch_remove(r, handle))}
+		if c.batches {
+			testing.expect(t, batch_remove(r, handle))
+			// A move before the batches are built again refits no tree that names the one gone.
+			if !c.instances {testing.expect(t, scene_move(r, {0}, {linalg.matrix4_translate_f32({0, 55, 0})}))}
+		}
 		batches_build(r)
 		testing.expectf(t, holds(r), "%s: the tree holds what there is with none", c.name)
 		if c.instances {testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = 1, tint = 1}}, nil, {}, {}))}

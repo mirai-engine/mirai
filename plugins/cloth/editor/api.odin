@@ -55,18 +55,12 @@ proxy_source_read :: proc(view: asset.Mesh_View) -> (source: Proxy_Source, ok: b
 	if len(view.levels) == 0 {return}
 	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
 	indices := make([dynamic]u32, context.temp_allocator)
-	if !asset.mesh_level_decode(view.geometry, 0, &vertices, &indices) || len(indices) == 0 {return}
+	if !asset.mesh_decode(view.geometry, &vertices, &indices) || len(indices) == 0 {return}
 	source = {vertices = vertices[:], indices = indices[:]}
 	if len(view.joints) > 0 && len(view.skin) > 0 {
-		skin := make([dynamic]asset.Skin_Vertex, 0, len(vertices), context.temp_allocator)
-		level := view.levels[0]
-		for c in view.clusters[level.first_cluster:][:level.cluster_count] {
-			for local in 0 ..< asset.cluster_vertex_count(c) {
-				if int(c.vertex_first + local) >= len(view.skin) {return {}, false}
-				append(&skin, view.skin[c.vertex_first + local])
-			}
-		}
-		source.skin = skin[:]
+		// mesh_decode visits the finest levels in their packed vertex order.
+		if len(view.skin) < len(vertices) {return {}, false}
+		source.skin = view.skin[:len(vertices)]
 	}
 	return source, true
 }
@@ -135,7 +129,7 @@ proxy_generate :: proc(s: ^editor.Session, call: ^api.Call) {
 		slots = view.slots[:min(len(view.slots), 1)],
 	}
 	if len(built.skin) > 0 {desc.joints, desc.skeleton = view.joints, view.info.skeleton}
-	if !asset.mesh_build({vertices = built.vertices, skin = built.skin, flags = {.Has_Colors}}, built.indices, &desc.geometry, context.temp_allocator) {
+	if !asset.mesh_chains_make({vertices = built.vertices, skin = built.skin, flags = {.Has_Colors}}, built.indices, false, &desc.geometry, context.temp_allocator) {
 		api.call_fail(call, api.SERVER_ERROR, "The proxy could not be made")
 		return
 	}

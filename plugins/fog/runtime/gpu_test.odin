@@ -252,15 +252,22 @@ variable_fog_reduces_raster_detail_without_removing_instances :: proc(t: ^testin
 		position = {0, 64, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
 		fov_y = 90, near = 0.05, far = 150, exposure = gpu.UNIT_EXPOSURE,
 	}
-	// Put the coarsest cut between the clear and the doubled pixel footprints.
-	peak: f32
-	for c in made.geometry.clusters {
-		error := gpu.lod_pixels(c.lod.xyz, c.lod.w, c.error, camera.position, camera.near, {0, 2.0 / HEIGHT})
-		peak = max(peak, error)
+	// Put the coarsest level of a chain between the clear and the doubled
+	// errors the eye allows at its box (geometry_detail, chain_wanted of cut.slang).
+	detail := max(f32)
+	for c in made.geometry.chains {
+		if c.level_count < 3 {continue}
+		away: f32
+		for axis in 0 ..< 3 {
+			gap := max(c.bounds_min[axis] - camera.position[axis], 0, camera.position[axis] - c.bounds_max[axis])
+			away += gap * gap
+		}
+		coarsest := made.geometry.levels[c.first_level + c.level_count - 2].error
+		if coarsest > 0 && away > 0 {detail = min(detail, 0.75 * coarsest / math.sqrt(away))}
 	}
-	if !testing.expect(t, peak > 0) {return}
+	if !testing.expect(t, detail < max(f32)) {return}
 	settings := r.settings
-	settings.lod_error_pixels = 0.75 * peak
+	settings.geometry_detail = detail
 	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
 	fogs := []Fog_Volume{{density = 1, variable = true, wisp_size = 8}}
 	places := []volume.Volume{volume.box({100, 100, 100})}

@@ -381,7 +381,7 @@ textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memo
     g.textures,g.detail=.Low,.Ultra
     s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_max_size,u32(1024))
-    testing.expect_value(t,s.lod_error_pixels,GRAPHICS_DETAIL_PIXELS[.Ultra])
+    testing.expect_value(t,s.geometry_detail,GRAPHICS_GEOMETRY_DETAIL[.Ultra])
     testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
     small:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Integrated,memory=256<<20})
     testing.expect_value(t,small.texture_pool_megabytes,GRAPHICS_TEXTURE_POOL_MIN)
@@ -551,15 +551,15 @@ memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it
     g:=GRAPHICS_SETTINGS_DEFAULT
     g.texture_memory,g.geometry_memory=1500,512
     settings:=gpu.DEFAULT_SETTINGS
-    settings.page_pool_bytes=64<<20
+    settings.geometry_memory=64<<20
     s:=graphics_render_settings(settings,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_pool_megabytes,u32(1500))
-    testing.expect_value(t,s.page_pool_bytes,u64(512)<<20)
+    testing.expect_value(t,s.geometry_memory,u64(512)<<20)
     // Back to 0, the pools are automatic again, whatever the renderer had.
     g.texture_memory,g.geometry_memory=0,0
     s=graphics_render_settings(s,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
-    testing.expect_value(t,s.page_pool_bytes,gpu.DEFAULT_SETTINGS.page_pool_bytes)
+    testing.expect_value(t,s.geometry_memory,u64(0))
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)
     g.texture_memory,g.geometry_memory=1500,512

@@ -38,14 +38,14 @@ Morph_Target :: struct {
 // What a target at weight 1 adds to a vertex, in the space of the mesh: to
 // its position, and to its normal and its tangent before they are made unit
 // length again. Importers and generators give it at full precision
-// (Mesh_Source); mesh_build quantizes it.
+// (Mesh_Source); mesh_chains_make quantizes it.
 Morph_Delta :: struct {
     vertex:u32,
     position:[3]f32 `mirai:"unit=m"`,
     normal,tangent:[3]f32,
 }
 
-// A Morph_Delta of a vertex of the clusters, quantized: 20 bytes.
+// A Morph_Delta of a vertex of the levels, quantized: 20 bytes.
 Morph_Cluster_Delta :: struct {
     vertex:u32,
     position:[3]i16, // steps of Mesh_Info.morph_step
@@ -114,7 +114,7 @@ mesh_morph_check :: proc(view:Mesh_View) -> bool {
 mesh_morph_check_deltas :: proc(view:Mesh_View) -> bool {
     for target in view.morphs {
         for delta,d in view.morph_deltas[target.first:][:target.count] {
-            if int(delta.vertex)>=len(view.vertices) || d>0 && delta.vertex<=view.morph_deltas[int(target.first)+d-1].vertex {return false}
+            if delta.vertex>=view.vertex_count || d>0 && delta.vertex<=view.morph_deltas[int(target.first)+d-1].vertex {return false}
             if delta.tangent>>30!=0 {return false}
         }
     }

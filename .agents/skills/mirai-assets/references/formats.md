@@ -15,13 +15,13 @@ offset, sizes), and aligned chunks.
   bounds/alignment, `PACK_MAX`, and `DEFAULT_MEMORY_LIMIT`.
 - **Store objects** (`asset/parts.odin`): [store](../../mirai-store/SKILL.md) object with header +
   directory as root meta and one group per chunk in canonical `Codecs.None` layout (`object_put`
-  strips outer compression; splits `texels` by mip smallest-first, mesh `page_data` and block
+  strips outer compression; splits `texels` by mip smallest-first, mesh `level_data` and block
   tables by block). `object_file` reconstructs exact bytes. `asset_open_object` validates meta vs
   groups and reads chunks lazily (`Not_Here` if absent; no whole-file hash check).
 - `blob_build` compresses a chunk only if smaller; `DEPS`, `STRS`, `SCHM`, `TDIR` stay uncompressed
   so scans need no decoder. Which columns of a document compress is one rule,
   `column_compression` of `document_write`: with codecs, every column but those read by offset
-  (mesh `page_data`, `*_blocks` tables). A save and the cook's `document_repack` with the same
+  (mesh `level_data`, `*_blocks` tables). A save and the cook's `document_repack` with the same
   codecs write the same bytes; writers choose no compression of their own, and the codecs are
   `WORKING_CODECS` for every working document (`types_init`, `document_init`).
 
@@ -31,7 +31,7 @@ Streams in `asset/compress.odin` start with a version byte (`STREAM_VERSION` 2),
 (`STORED` or MDC3), a piece count and a `u32` end offset per piece. A stored stream has one
 piece. Compressed pieces decode independently and cover up to `PACK_PIECE` (64 KiB) raw bytes
 each. A range read (`asset_stream_range`, texture mips) needs only the header, the ends around
-the range and the covering pieces. Mesh pages, net journals, thumbnails and embedded shaders
+the range and the covering pieces. Mesh levels, net journals, thumbnails and embedded shaders
 also use `pack` and `unpack`. A stale stream returns `Version`, an unknown format `Codec_Missing`.
 
 - **MDC3** (`std/compressor/data`) uses raw, entropy, literal-delta or byte-plane blocks of up to
@@ -43,7 +43,7 @@ also use `pack` and `unpack`. A stale stream returns `Version`, an unknown forma
   on GPU ([texture cooking](../../mirai-imports/references/imports.md#textures-cooktextures)).
 - **Profiles** use `Fast` for working saves (`WORKING_CODECS`), imports and runtime writes,
   `Balanced` for development cooks and `Ultra` for shipping. Ultra keeps three candidate paths
-  per position in its optimal parse. For streamed mesh pages, `profile_streamed` maps `Ultra`
+  per position in its optimal parse. For streamed mesh levels, `profile_streamed` maps `Ultra`
   to `Balanced` and leaves the other profiles unchanged. The project's `build.compression`
   chooses `Codecs.None` or `Codecs.Compressed`.
 - **Persistent data** uses `CODEC_MDC3` 6 for store frames (5 is retired) and `RESULTS_VERSION`
@@ -106,7 +106,7 @@ live in their plugins.
 
 | Kind | Fourcc | Tables |
 | --- | --- | --- |
-| `.mesh` | `MESH` | `mesh`, bulk `clusters`/`vertices`(`vertex`,`uv1`,`color`,`skin`,`surface`)/`triangles`, `levels`, `slots`, `joints`, `morphs`/`morph_deltas`, `colliders`/`collision_*` |
+| `.mesh` | `MESH` | `mesh`, `chains`, `levels`, `runs`, `level_data`, `vertices` (`skin`, `next`), `slots`, `joints`, `morphs`/`morph_deltas`, `colliders`/`collision_*` |
 | `.skeleton` | `SKEL` | `skeleton`, `bones`, `sockets` |
 | `.tex` | `TEX ` | `texture` (`layers` default 1), `mips`, bulk `texels` |
 | `.mat` | `MAT ` | `material`, `imported`, `parameters`, `overlays`, `hidden` |
@@ -134,7 +134,7 @@ reads header + `IMPT` before bulk chunks.
 - A change to the stored format or meaning raises the kind version. Register the kind's
   vN to vN+1 step in `cook/migrate` and update affected assets in the demo, templates and tests.
   Kind migration does not change stream versions. Rebuild compressed data, including
-  independent mesh page streams, when `STREAM_VERSION` changes.
+  independent mesh level streams, when `STREAM_VERSION` changes.
 - Close the editor and run `mirai migrate <project>` explicitly. It locks the workspace, scans
   the project's `assets/` once and applies the registered steps in memory to older binary assets.
   Each successful chain preserves identity and replaces its file atomically once. Current files

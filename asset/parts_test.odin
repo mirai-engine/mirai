@@ -149,8 +149,19 @@ every_kind_loads_equal_from_a_file_and_from_the_store :: proc(t:^testing.T) {
         case KIND_MESH:
             a,a_error:=mesh_view(&file,&types)
             b,b_error:=mesh_view(&stored,&types)
-            testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && slice.equal(a.levels,b.levels) && slice.equal(a.clusters,b.clusters) && len(a.pages)==len(b.pages),"%s: the same mesh",name)
-            if a_error==.None && b_error==.None {testing.expectf(t,slice.equal(a.vertices,b.vertices) && slice.equal(a.triangles,b.triangles),"%s: the same vertices and triangles",name)}
+            if !testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && len(a.levels)==len(b.levels) && slice.equal(a.chains,b.chains) && slice.equal(a.runs,b.runs),"%s: the same mesh",name) {continue}
+            decoder:Decoder
+            if !testing.expect_value(t,decoder_init(&decoder),Error.None) {continue}
+            defer decoder_destroy(&decoder)
+            for file_level,k in a.levels {
+                level:=file_level
+                stored_level:=b.levels[k]
+                level.stream,level.data_offset,level.data_bytes=stored_level.stream,stored_level.data_offset,stored_level.data_bytes
+                if !testing.expect_value(t,level,stored_level) || level.block_bytes==0 {continue}
+                first:=make([]u8,level.block_bytes,context.temp_allocator)
+                second:=make([]u8,level.block_bytes,context.temp_allocator)
+                testing.expectf(t,mesh_level_block(a.geometry,k,first,&decoder.stream) && mesh_level_block(b.geometry,k,second,&decoder.stream) && slice.equal(first,second),"%s: level %d",name,k)
+            }
         case KIND_TEXTURE:
             a,a_error:=texture_view(&file,&types)
             b,b_error:=texture_view(&stored,&types)

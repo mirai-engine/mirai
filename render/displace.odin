@@ -74,7 +74,7 @@ displaced_pose :: proc(r: ^Renderer, desc: Instance_Desc) -> Pose_Handle {
 displaced_create :: proc(r: ^Renderer, source: Mesh_Handle) -> (Pose_Handle, bool) {
 	s := &r.scene
 	if int(source) >= len(s.meshes) || mesh_pending(s, u32(source)) {return 0, false}
-	handle, ok := pose_slot_alloc(r, source, 0, false, false)
+	handle, ok := pose_slot_alloc(r, source, false, false)
 	if !ok {return 0, false}
 	p := pose_get(s, handle)
 	p.displaced_owned = true

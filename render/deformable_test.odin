@@ -27,20 +27,19 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 		}
 	}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices}, indices[:], true, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	original := r.scene.meshes[source]
 	mesh_count_before := len(r.scene.meshes)
-	testing.expect(t, original.level_count >= 2, "the grid has a DAG")
-	// Asked for level 0 alone, as what its topology drives does.
-	testing.expect(t, !first(deformable_create(r, source, 1, true)), "level 0 alone starts at level 0")
+	testing.expect(t, original.number_count < original.vertex_count, "the grid has coarser levels")
+	// Asked for its finest levels alone, as what their topology drives does.
 	pose, made := deformable_create(r, source, level0_only = true)
 	if !testing.expect(t, made) {return}
 	testing.expect_value(t, len(r.scene.meshes), mesh_count_before)
 	p := pose_get(&r.scene, pose)
 	if !testing.expect(t, p != nil) {return}
-	count, clusters := level0_vertices(&r.scene, original)
+	count, clusters := original.number_count, original.finest_clusters
 	testing.expect(t, p.flags & POSE_FLAG_LEVEL0 != 0 && p.vertices_posed == count && count < original.vertex_count)
 	testing.expect_value(t, p.vertex_span, 2 * count * POSED_WORDS + clusters * POSED_BOUNDS_WORDS)
 	testing.expect_value(t, p.rest_span, count * POSED_WORDS)
@@ -65,9 +64,6 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 	testing.expect_value(t, gpu_pose(q^).previous_word, q.posed_word + original.vertex_count * POSED_WORDS)
 	testing.expect(t, pose_remove(r, every))
 }
-
-@(private = "file")
-first :: proc(handle: Pose_Handle, ok: bool) -> bool {return ok}
 
 // An instance whose material program moves vertices gets a Pose_Slot over its
 // shared source mesh, kept while it keeps its identity, mesh and program, with
@@ -286,7 +282,7 @@ the_rows_of_a_skin_that_goes_are_not_uploaded :: proc(t: ^testing.T) {
 		v = {position = {x, 0, z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x, z}}
 	}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, {0, 2, 1, 1, 2, 3}, &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, {0, 2, 1, 1, 2, 3}, true, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	s := &r.scene

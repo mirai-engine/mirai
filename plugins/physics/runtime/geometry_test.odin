@@ -166,7 +166,7 @@ a_collider_of_a_mesh_file_waits_for_its_job_and_keeps_its_shape_when_other_asset
     vertices:=[4]asset.Vertex{{position={-1,0,-1}},{position={1,0,-1}},{position={-1,0,1}},{position={1,0,1}}}
     order:=[6]u32{0,2,1,1,2,3}
     floor:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&floor,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},order[:],false,&floor,context.temp_allocator)) {return}
     ID :: base.Asset_Id{0x666c6f6f72,1}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/floor.mesh",root),&types,{id=ID,geometry=floor}),asset.Error.None)
     g:=new(Geometry_Test)
@@ -289,7 +289,7 @@ an_auto_collider_is_the_triangles_of_a_still_mesh_and_the_pieces_of_a_moving_one
         for index in box.indices {append(&order,first+index)}
     }
     angle:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&angle,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},order[:],false,&angle,context.temp_allocator)) {return}
     ID :: base.Asset_Id{0x616e676c65,1}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/angle.mesh",root),&types,{id=ID,geometry=angle}),asset.Error.None)
     g:=new(Geometry_Test)
@@ -1292,7 +1292,7 @@ a_stationary_collider_follows_its_reloaded_file_and_survives_asset_history_overf
         }
         order:=[6]u32{0,2,1,1,2,3}
         floor:asset.Mesh_Geometry
-        if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&floor,context.temp_allocator)) {return false}
+        if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},order[:],false,&floor,context.temp_allocator)) {return false}
         path:=fmt.tprintf("%s/floor.mesh",root)
         return testing.expect_value(t,asset.mesh_save(path,types,{id=ID,geometry=floor}),asset.Error.None)
     }
@@ -1359,7 +1359,7 @@ a_burst_of_file_changes_visits_only_the_affected_colliders_in_order :: proc(t:^t
     vertices:=[3]asset.Vertex{{position={-1,0,-1}},{position={0,0,1}},{position={1,0,-1}}}
     indices:=[3]u32{0,1,2}
     floor:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&floor,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&floor,context.temp_allocator)) {return}
     ids:[19]base.Asset_Id
     for &id,i in ids {
         id={34,u64(i)}

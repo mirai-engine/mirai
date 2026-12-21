@@ -279,8 +279,8 @@ allocate.
 `assets_mesh_generate(a, geom.Mesh, slots, uv1s, options)` registers an immutable runtime mesh
 id (never reused; input buffers freeable on return):
 
-- Builds single-level clusters + ray cuts via `asset.mesh_build`; jobs can prebuild
-  `Mesh_Render_Geometry` via `assets_render_geometry_make`.
+- Builds the finest level of each chain and an empty end via `asset.mesh_chains_make`; jobs can
+  prebuild `Mesh_Render_Geometry` via `assets_render_geometry_make`.
 - CPU copies are opt-in (`collision`, `collision_mesh`, `disabled_edges`, `heightfield` matching
   [physics heightfield](../../mirai-physics/references/physics.md#geometry), `hull_points`/
   `hull_sizes` via `assets_collision_hulls`

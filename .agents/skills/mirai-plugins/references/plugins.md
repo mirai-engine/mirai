@@ -190,7 +190,7 @@ demo enables. How an `editor/` adds steps, panels and tools:
     `assets/terrain_layers.mat`.
 - **`foliage`** (`Runtime`, `Editor`, `Shaders`; depends on `pcg` and `physics`): draws and
   collides what the `Pcg_Graph` on its entity places, in cells, with no entity per instance:
-  instance batches, impostors, one static body per cell. Editor: the view of its cells and
+  instance batches, one static body per cell. Editor: the view of its cells and
   `foliage.query`. Contract in [foliage](../../mirai-world/references/foliage.md).
 - **`previews`** (`Editor`)
   - Animation [documents](previews.md), with their clips on rigid objects or compact skeletons.

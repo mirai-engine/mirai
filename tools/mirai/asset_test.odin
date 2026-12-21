@@ -103,7 +103,7 @@ test_triangle_geometry :: proc(t:^testing.T) -> (g:asset.Mesh_Geometry) {
         {position={0,1,0},color=0xffffffff},
     }
     indices:=[3]u32{0,1,2}
-    testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&g,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&g,context.temp_allocator))
     return
 }
 

@@ -32,23 +32,24 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     Mesh m = meshes[r.mesh];
     Cluster cluster = mesh_cluster(m, primitive_cluster(triangle));
     if (primitive_triangle(triangle) >= cluster_triangle_count(cluster) || !cluster_resident(m, cluster)) return s;
-    uint3 corner = cluster_triangle(m, cluster, primitive_triangle(triangle));
+    Cluster_Block block = cluster_block(m, cluster);
+    uint3 corner = block_triangle(block, primitive_triangle(triangle));
     uint posed_word = INVALID, previous_word = INVALID, first_vertex = 0u;
     if (r.pose_slot != INVALID) {
         Pose_Slot p = pose_at(r.pose_slot);
-        if (pose_holds(p, cluster)) {
+        if (pose_holds(p, block)) {
             posed_word = p.posed_word;
             previous_word = p.previous_word;
             first_vertex = p.first_vertex;
         }
     }
-    Mesh_Point a = cluster_point_at(m, cluster, corner.x, posed_word, first_vertex);
-    Mesh_Point b = cluster_point_at(m, cluster, corner.y, posed_word, first_vertex);
-    Mesh_Point c = cluster_point_at(m, cluster, corner.z, posed_word, first_vertex);
+    Mesh_Point a = block_point_at(m, cluster, block, corner.x, posed_word, first_vertex);
+    Mesh_Point b = block_point_at(m, cluster, block, corner.y, posed_word, first_vertex);
+    Mesh_Point c = block_point_at(m, cluster, block, corner.z, posed_word, first_vertex);
     float w = 1.0 - barycentric.x - barycentric.y;
     float3 local = a.position * w + b.position * barycentric.x + c.position * barycentric.y;
-    float3 before = cluster_position_previous(m, cluster, corner.x, previous_word, first_vertex) * w + cluster_position_previous(m, cluster, corner.y, previous_word, first_vertex) * barycentric.x
-        + cluster_position_previous(m, cluster, corner.z, previous_word, first_vertex) * barycentric.y;
+    float3 before = block_position_previous(m, cluster, block, corner.x, previous_word, first_vertex) * w + block_position_previous(m, cluster, block, corner.y, previous_word, first_vertex) * barycentric.x
+        + block_position_previous(m, cluster, block, corner.z, previous_word, first_vertex) * barycentric.y;
     float3 normal = a.normal * w + b.normal * barycentric.x + c.normal * barycentric.y;
     s.position = transform_point(r.world, local);
     s.velocity = dt > 0.0 ? (s.position - transform_point(r.previous, before)) / dt : float3(0.0);

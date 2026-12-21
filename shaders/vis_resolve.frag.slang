@@ -88,7 +88,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
     Cluster_Block block = visible_block(mesh, cluster, entry);
-    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
+    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along, block);
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
 #endif

@@ -55,19 +55,6 @@ struct Params_Block {
 #define TERRAIN_TEXEL(texture, texel) material_textures[mirai_nonuniform(texture)].Load(int3(texel, 0))
 #include "terrain_surface.slang"
 
-// The cluster of the first level that holds vertex: the last whose first
-// vertex is not past it.
-Cluster vertex_cluster(Mesh mesh, uint vertex) {
-    uint2 level = mesh_level_clusters(mesh, 0u);
-    uint low = level.x, high = level.x + level.y;
-    while (high - low > 1u) {
-        uint middle = (low + high) / 2u;
-        if (mesh_cluster(mesh, middle).vertex_first <= vertex) low = middle;
-        else high = middle;
-    }
-    return mesh_cluster(mesh, low);
-}
-
 // The alpha of an image at uv, repeating, between the texels of a level.
 float texel_alpha(Texture2D<float4> image, float2 uv, uint level, uint2 size) {
     float2 at = frac(uv) * float2(size) - 0.5;
@@ -110,8 +97,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= params.count) return;
     Posed_Vertex v = posed_load(params.rest, id.x);
     Mesh mesh = meshes[params.mesh];
-    Cluster c = vertex_cluster(mesh, id.x);
-    Mesh_Point point = cluster_point_at(mesh, c, id.x - c.vertex_first, INVALID);
+    Mesh_Point point;
+    mesh_number_point(mesh, id.x, point);
     Terrain_Mix mix;
     if (params.control != INVALID) {
         float2 size = float2(float(params.map_size & 0xffffu), float(params.map_size >> 16u));

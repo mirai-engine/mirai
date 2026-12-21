@@ -76,7 +76,7 @@ mesh_collision_pieces :: proc(file:^Asset,types:^Types,folder:string,points:^[dy
     indices:=make([dynamic]u32,context.temp_allocator)
     made_points:=make([dynamic][3]f32,context.temp_allocator)
     made_sizes:=make([dynamic]u32,context.temp_allocator)
-    if mesh_level_decode(view.geometry,0,&vertices,&indices) && len(indices)>0 {
+    if mesh_decode(view.geometry,&vertices,&indices) && len(indices)>0 {
         positions:=make([]geom.Vec3,len(vertices),context.temp_allocator)
         for vertex,at in vertices {positions[at]=vertex.position}
         weld:=make([]u32,len(positions),context.temp_allocator)

@@ -548,7 +548,7 @@ Scene_State :: struct {
 	tlas_node_buffer:     rhi.Buffer,
 	tlas_ref_buffer:      rhi.Buffer,
 	cull_state_buffer:    rhi.Buffer, // Gpu_Cull_State of the view being culled: the draws of its phases and what its passes count
-	chunk_buffer:         rhi.Buffer, // the chunks the instance pass hands the cluster pass
+	test_buffer:          rhi.Buffer, // the tests of clusters the instance pass hands the cluster pass
 	visible_buffer:       rhi.Buffer, // the visible clusters of both phases by raster bin, which their draws read, with their programs
 	depth_buckets:        rhi.Buffer, // of each phase and tested raster bin, its clusters of each depth bucket, then where they start (cull_bins.comp); then the same of the triangles listed of them (raster_lists.slang)
 	listed_buffer:        rhi.Buffer, // and as the cull listed them, with their bins
@@ -560,7 +560,7 @@ Scene_State :: struct {
 	cluster_candidate_buffer: rhi.Buffer, // the clusters phase 0 found hidden
 	program_draws:        rhi.Buffer, // Gpu_Program_Draw of the resolve of each Surface program, POINTS_PROGRAM_CAPACITY of them
 	shadow_groups:        rhi.Buffer, // the groups of slots of the batches the pass by batch of the cull of the maps of the shadows lists for each map
-	shadow_chunks:        rhi.Buffer, // the chunks the instance pass of that cull hands its cluster pass
+	shadow_tests:         rhi.Buffer, // the tests of clusters the instance pass of that cull hands its cluster pass
 	shadow_entries:       rhi.Buffer, // the clusters each map of the shadows draws (shadow_cull.slang)
 	shadow_raster_entries: rhi.Buffer, // what each keeps between the passes that list its triangles for the raster (abi.RASTER_ENTRY_WORDS)
 	program_entries:      rhi.Buffer, // of the visible clusters, the rows of the slots of the programs that place theirs, then the entries of a round of each (raster_programs.comp)
@@ -633,7 +633,7 @@ Scene_State :: struct {
 	ray_cut_frame:        u64,  // and the frame
 	ray_cuts_stale:       bool, // the instances changed since
 	tested_stale:         bool, // a row changed how rays see it since the meshes were laid out by the slots their rows test (meshes_tested_update)
-	pages:                Pages_State, // the region of the pages of streamed meshes
+	levels:               Levels_State, // the levels of streamed meshes out of their roots (levels.odin)
 	uploads:              Geometry_Uploads, // meshes whose geometry goes to the GPU over frames (geometry_uploads.odin)
 }
 
@@ -671,7 +671,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
 	s.colors = make([dynamic]Pool_Range,a)
-	s.pages.streamed = make([dynamic]u32, a)
+	s.levels.streamed = make([dynamic]u32, a)
 	s.light_scale, s.lights_scale = 1, 1
 	s.indirect = 1
 	for &ranges in s.pool_free {ranges=make([dynamic]Pool_Range,a)}
@@ -1479,10 +1479,8 @@ meshes_clear :: proc(r: ^Renderer) {
 	skin_pool_clear(&s.morph_weights)
 	skin_pool_clear(&s.tangent_welds)
 	scene_instances_clear(s)
-	jobs := s.pages.jobs
-	pages_destroy(r)
-	s.pages.jobs = jobs
-	s.pages.streamed = make([dynamic]u32, r.allocator)
+	levels_destroy(r)
+	s.levels.streamed = make([dynamic]u32, r.allocator)
 	clear(&s.vertices)
 	clear(&s.indices)
 	for &region in s.pool_regions {
@@ -1856,7 +1854,7 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
             at+=u64(len(copy.bytes))
         }
     }
-    if len(copies)==0 && len(pending)==0 && !pool_moves_pending(s) && s.pages.move.words==0 {return true}
+    if len(copies)==0 && len(pending)==0 && !pool_moves_pending(s) {return true}
     immediate:=cmd==nil
     list:=immediate?rhi.immediate_begin(r.device):cmd
     if list==nil {set_error(r,"geometry publication: %s",rhi.device_error(r.device));return false}
@@ -1865,7 +1863,6 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
         rhi.cmd_timestamp(list,"pool moves")
         pool_moves_record(r,list)
     }
-    pages_move_record(r,list)
     if len(copies)>0 {rhi.cmd_timestamp(list,"geometry copies")}
     at:u64
     for copy in copies {
@@ -1909,6 +1906,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	// Words written in place (the values of an instance) go without a BLAS or TLAS to build.
 	written := len(s.skin_influences.dirty) > 0 || len(s.morph_ranges.dirty) > 0 || len(s.morph_deltas.dirty) > 0 || s.skin_influences.dirty_all || s.morph_ranges.dirty_all || s.morph_deltas.dirty_all
 	for ranges in s.pool_dirty {written ||= len(ranges) > 0}
+	written ||= s.levels.load_count > 0
 	if !dirty && !written && !geometry_uploads_left(s) {return true}
 	d := r.device
 	{
@@ -1942,7 +1940,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	}
 	copies:=make([dynamic]Geometry_Copy,context.temp_allocator)
 	if !geometry_copies_add(r,&copies,s.vertex_buffer,s.vertices[:held[.Vertex]],s.pool_dirty[.Vertex][:]) ||
-	   !pages_copies_add(r,&copies,held[.Vertex]) ||
+	   !levels_copies_add(r,&copies,held[.Vertex]) ||
 	   !geometry_copies_add(r,&copies,s.index_buffer,s.indices[:held[.Index]],s.pool_dirty[.Index][:]) ||
 	   !geometry_mesh_copies_add(r,&copies) ||
 	   !geometry_copies_add(r,&copies,s.blas_node_buffer,s.blas_nodes[:held[.Node]],s.pool_dirty[.Node][:]) ||
@@ -1989,7 +1987,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		}
 	}
 	clear(&s.mesh_dirty)
-	pages_copies_sent(r, held[.Vertex])
+	levels_copies_sent(r, held[.Vertex])
 	for &ranges, pool in s.pool_dirty {
 		// What lies past the buffer of a pool that could not grow waits for room.
 		_, count, _, _, _ := pool_gpu(s, pool)
@@ -3381,11 +3379,9 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	if s.program_draws == 0 {
 		s.program_draws = rhi.buffer_create(d, {size = POINTS_PROGRAM_CAPACITY * size_of(Gpu_Program_Draw), usage = {.Storage, .Indirect}, name = "resolve draws of programs"})
 	}
-	// The region of the pages grows for those that found no room.
-	pages_region_need(r)
 	start, most := CULL_START, CULL_MOST
 	for list in Cull_List {
-		buffer := [Cull_List]^rhi.Buffer{.Chunks = &s.chunk_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Groups = &s.shadow_groups, .Shadow_Chunks = &s.shadow_chunks, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
+		buffer := [Cull_List]^rhi.Buffer{.Tests = &s.test_buffer, .Visible = &s.visible_buffer, .Candidates = &s.cluster_candidate_buffer, .Shadow_Groups = &s.shadow_groups, .Shadow_Tests = &s.shadow_tests, .Shadow_Entries = &s.shadow_entries, .Raster_Vertices = &s.raster_vertices, .Raster_Triangles = &s.raster_indices}[list]
 		wanted := s.cull_wanted[list]
 		// The same lists hold a round of the view or a round of the maps.
 		if list >= .Raster_Vertices {
@@ -3400,8 +3396,8 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		// frame would otherwise remake its lists of tens of megabytes over and over.
 		capacity := min(max(wanted + wanted / 2, start[list], s.cull_capacity[list]), most[list])
 		if buffer^ != 0 {rhi.buffer_destroy(d, buffer^)}
-		names := [Cull_List]string{.Chunks = "cull chunks", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Groups = "shadow map batch groups", .Shadow_Chunks = "shadow map chunks", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
-		entries := [Cull_List]u64{.Chunks = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Groups = size_of(u32), .Shadow_Chunks = size_of([4]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}
+		names := [Cull_List]string{.Tests = "cull cluster tests", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Groups = "shadow map batch groups", .Shadow_Tests = "shadow map cluster tests", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
+		entries := [Cull_List]u64{.Tests = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Groups = size_of(u32), .Shadow_Tests = size_of([2]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}
 		buffer^ = rhi.buffer_create(d, {size = u64(capacity) * entries[list], usage = {.Storage, .Index} if list == .Raster_Triangles else {.Storage}, name = names[list]})
 		made := buffer^ != 0
 		// What a list holds besides, an entry for each of its own.
@@ -3445,7 +3441,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && drawn && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.test_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && drawn && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3667,12 +3663,12 @@ scene_destroy :: proc(r: ^Renderer) {
 	skin_pool_destroy(d, &s.morph_weights)
 	skin_pool_destroy(d, &s.tangent_welds)
 	if s.tangent_accum != 0 {rhi.buffer_destroy(d, s.tangent_accum)}
-	pages_destroy(r)
+	levels_destroy(r)
 	if s.light_grid_lists != 0 {rhi.texture_destroy(d, s.light_grid_lists)}
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.draws, s.draw_clusters, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.test_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.draws, s.draw_clusters, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_tests, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	if s.pool_regions[.Vertex].data != nil {base.region_release(&s.pool_regions[.Vertex])} else {delete(s.vertices)}

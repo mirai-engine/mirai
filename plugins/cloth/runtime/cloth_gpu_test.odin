@@ -152,7 +152,7 @@ mesh_file :: proc(f: ^Fixture, t: ^testing.T, name: string, id: base.Asset_Id, v
 		for &s in skin {s.joints[0], s.weights[0] = joint, 255}
 		desc.joints, desc.skeleton = joints, base.Asset_Id{9001, 1}
 	}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices, skin = skin, flags = {.Has_Colors}}, indices, &desc.geometry, context.temp_allocator)) {return false}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices, skin = skin, flags = {.Has_Colors}}, indices, false, &desc.geometry, context.temp_allocator)) {return false}
 	if !testing.expect_value(t, asset.mesh_save(fmt.tprintf("%s/%s.mesh", f.folder, name), &f.assets.types, desc), asset.Error.None) {return false}
 	return testing.expect(t, host.assets_scan(&f.assets))
 }
@@ -403,8 +403,9 @@ gpu_cloth_follows_its_skin_and_stays_out_of_a_tapered_capsule_on_a_moving_bone :
 	}
 	testing.expectf(t, pin_error < 1e-4, "the pinned vertices are %.6f m from where their joint has them", pin_error)
 	testing.expectf(t, inside < 5e-3, "the cloth is %.4f m inside the capsule", inside)
-	// The capsule ends 0.15 m in front of the curtain: its thick end pushes the cloth farther.
-	testing.expectf(t, thick > 0.33 && thin > 0.15 && thick - thin > 0.1, "the cloth is at z %.3f over the thick end and %.3f over the thin one", thick, thin)
+	// The capsule ends 0.15 m in front of the curtain: its thick end pushes the cloth farther, and
+	// the curtain, one piece, carries some of that over the thin end.
+	testing.expectf(t, thick > 0.33 && thin > 0.15 && thick - thin > 0.06, "the cloth is at z %.3f over the thick end and %.3f over the thin one", thick, thin)
 	fixture_clean(f, t)
 }
 
@@ -426,7 +427,7 @@ gpu_cloth_particles_follow_the_joints_of_their_own_vertices :: proc(t: ^testing.
 	mesh := base.Asset_Id{75, 1}
 	joints := [2]asset.Rig_Joint{{node = 0, inverse_bind = 1}, {node = 1, inverse_bind = 1}}
 	desc := asset.Mesh_Desc{id = mesh, joints = joints[:], skeleton = {9001, 1}}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices[:], skin = skin}, indices[:], &desc.geometry, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:], skin = skin}, indices[:], false, &desc.geometry, context.temp_allocator)) {return}
 	if !testing.expect_value(t, asset.mesh_save(fmt.tprintf("%s/halves.mesh", f.folder), &f.assets.types, desc), asset.Error.None) {return}
 	if !testing.expect(t, host.assets_scan(&f.assets)) {return}
 

@@ -115,7 +115,7 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     root:=base.test_folder(t,"prepared")
     if root=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    COUNT :: LOAD_FRAME_BYTES/(size_of(asset.Vertex_Place)+size_of(asset.Vertex_Attributes))+1024
     vertices:=make([]asset.Vertex,COUNT)
     defer delete(vertices)
     indices:=make([]u32,COUNT-COUNT%3)
@@ -357,7 +357,7 @@ the_marks_leave_out_a_world_a_job_builds :: proc(t:^testing.T) {
 @(private)
 mesh_save_test :: proc(path:string,types:^asset.Types,id:base.Asset_Id,vertices:[]asset.Vertex,indices:[]u32,slots:[]asset.Material_Slot=nil,flags:asset.Mesh_Flags={}) -> asset.Error {
     g:asset.Mesh_Geometry
-    if !asset.mesh_build({vertices=vertices,flags=flags},indices,&g,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_chains_make({vertices=vertices,flags=flags},indices,false,&g,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,{id=id,geometry=g,slots=slots})
 }
 

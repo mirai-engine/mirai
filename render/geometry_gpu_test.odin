@@ -33,8 +33,8 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
-	if !testing.expect(t, g.ray_errors[0] > 0, "the grid has a coarser cut") {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:], true, &g, context.temp_allocator)) {return}
+	if !testing.expect(t, len(g.levels) > 2 * len(g.chains), "the grid has coarser levels") {return}
 	mesh, added := mesh_add_geometry(r, g, nil)
 	if !testing.expect(t, added) {return}
 	accels := rhi.device_stats(device).accels
@@ -115,7 +115,7 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	m = &r.scene.meshes[arrival]
 	testing.expect(t, !mesh_upload_pending(r, upload) && r.scene.hidden_count == 0)
 	testing.expect_value(t, report.blases, 1)
-	testing.expect_value(t, report.deferred_bytes, u64(mesh_add_bytes(g, 1, &ahead.rays, true) + size_of(Gpu_Mesh)))
+	testing.expect_value(t, report.deferred_bytes, u64(mesh_add_bytes(&ahead, 1, true) + size_of(Gpu_Mesh)))
 	testing.expect(t, m.rays[0].blas != 0 && m.rays[cut].blas == 0)
 	for _ in 0..<3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expect(t, m.rays[cut].blas != 0)
@@ -269,7 +269,7 @@ gpu_masked_clusters_are_drawn_nearest_first :: proc(t: ^testing.T) {
 	if !testing.expect(t, rhi.buffer_read_slice(device, r.scene.raster_ids, u64(draw.first_instance) * size_of(u32), ids)) {return}
 	last = 0
 	for id, k in ids {
-		entry := (id - 1) / asset.CLUSTER_TRIANGLES
+		entry := (id - 1) / CLUSTER_TRIANGLES
 		if !testing.expectf(t, id != 0 && entry >= first && entry < first + N, "triangle %d of the draw is of a cluster of its bin: %d", k, id) {return}
 		depth := depth_of(r, visible[entry - first])
 		testing.expectf(t, depth >= last, "triangle %d at %v m is not behind the one before, at %v m", k, depth, last)
@@ -527,12 +527,11 @@ gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
-// An instance of a batch smaller on the screen than Settings.batch_min_pixels
-// is not rasterized; one twice as large is, and without the setting every one.
-// A batch behind the eye or past its cull distance lists no slot for the cull
+// An instance of a batch smaller on the screen than a pixel is rasterized as
+// one that covers many: no size makes it leave. A batch behind the eye or past its cull distance lists no slot for the cull
 // by instance; one that straddles the frustum lists its own and draws those in it.
 @(test)
-gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than_a_pixel :: proc(t: ^testing.T) {
+gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_those_smaller_than_a_pixel :: proc(t: ^testing.T) {
 	f: Fixture
 	if !skin_fixture(t, &f, false) {return}
 	defer fixture_destroy(&f)
@@ -541,7 +540,6 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	for &v, i in box {v = {position = {f32(i & 1) - 0.5, f32(i >> 1 & 1) - 0.5, f32(i >> 2) - 0.5}, normal = {0, 1, 0}, color = 1, tangent = {1, 0, 0, 1}}}
 	indices := [36]u32{0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5}
 	cube, _ := mesh_add(r, box[:], indices[:])
-	settings := r.settings
 	camera := Camera{position = {0, 0, 0}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 5000, exposure = UNIT_EXPOSURE}
 	// At 1000 m a pixel of this view is about 9.6 m: the box of 2 m spans under half of one, that of 60 m about eleven.
 	tiny := [1]Batch_Instance{batch_instance({0, 0, 1000}, 1, {2, 2, 2})}
@@ -555,10 +553,7 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 		batch_remove(r, handle)
 		return count
 	}
-	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{0, 0})
 	testing.expect_value(t, drawn(t, r, cube, large[:], camera), [2]u32{1, 0})
-	settings.batch_min_pixels = 0
-	testing.expect(t, renderer_apply_settings(r, settings))
 	testing.expect_value(t, drawn(t, r, cube, tiny[:], camera), [2]u32{1, len(indices) / 3})
 	grid: [100]Batch_Instance
 	for &instance, k in grid {instance = batch_instance({f32(k % 10) - 4.5, f32(k / 10) - 4.5, 20}, 1, 0.5)}
@@ -567,7 +562,7 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	far := [1]Batch_Instance{batch_instance({0, 0, 200}, 1, 1)}
 	Set :: struct {instances: []Batch_Instance, cull: f32}
 	for set in ([4]Set{{grid[:], 0}, {straddles[:], 0}, {behind[:], 0}, {far[:], 100}}) {
-		_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, cull_distance = set.cull, kind = .Impostor}, set.instances)
+		_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, cull_distance = set.cull, kind = .Foliage}, set.instances)
 		testing.expect_value(t, error, "")
 	}
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
@@ -576,9 +571,9 @@ gpu_the_cull_lists_the_slots_of_batches_in_view_and_rasterizes_none_smaller_than
 	if !testing.expect(t, rhi.buffer_read_slice(device, r.scene.cull_state_buffer, 0, state[:])) {return}
 	listed := state[0].instance_dispatch.x - groups(u32(len(r.scene.instances)), BATCH_GROUP)
 	testing.expectf(t, listed == 3, "the groups of the grid and of the batch that straddles alone are listed: %d", listed)
-	testing.expect_value(t, r.stats.visible_kinds[.Impostor].instances, u32(len(grid) + 1))
+	testing.expect_value(t, r.stats.visible_kinds[.Foliage].instances, u32(len(grid) + 1))
 	// Those of a batch out of the view are tested and culled with it.
-	testing.expect_value(t, r.stats.tested_kinds[.Impostor].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
+	testing.expect_value(t, r.stats.tested_kinds[.Foliage].instances, u32(len(grid) + len(straddles) + len(behind) + len(far)))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
@@ -602,7 +597,7 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:], true, &g, context.temp_allocator)) {return}
 	mesh, added := mesh_add_geometry(r, g, nil)
 	if !testing.expect(t, added) {return}
 	scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), tint = 1}}, nil, {}, {})
@@ -614,6 +609,22 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 		return r.stats.visible_kinds[.Static].clusters
 	}
 	own := drawn(t, r, {camera = near})
+	// The levels out of the root the near eye loaded reach the GPU from the
+	// staging of the loads as the whole mesh holds them.
+	stream := r.scene.meshes[mesh].stream
+	whole, made := mesh_made_build(g, context.temp_allocator, whole = true)
+	if !testing.expect(t, made && stream != nil, "a mesh some levels of which stream") {return}
+	rhi.device_wait_idle(device)
+	loaded := 0
+	for base, level in stream.bases {
+		if base == GPU_NONE {continue}
+		got := make([]u32, stream.words[level], context.temp_allocator)
+		want := whole.root[whole.levels[level].base:][:len(got)]
+		testing.expect(t, rhi.buffer_read_slice(device, r.scene.vertex_buffer, u64(base) * 4, got), rhi.device_error(device))
+		testing.expectf(t, mem.compare(mem.slice_to_bytes(got), mem.slice_to_bytes(want)) == 0, "level %d on the GPU", level)
+		loaded += 1
+	}
+	testing.expect(t, loaded > 0, "the near eye loads levels out of the root")
 	chosen := drawn(t, r, {camera = near, detail = {camera = far, on = true}})
 	again := drawn(t, r, {camera = near})
 	testing.expectf(t, own > 0 && chosen > 0 && chosen < own, "from far the cut is coarser: %d clusters, %d from its own eye", chosen, own)
@@ -648,7 +659,7 @@ gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
 		empty, _, _, blank := golden_capture(r)
 		defer delete(empty)
-		ahead, made := mesh_ahead_make(g, 1, !r.hardware_rt, context.allocator, generated = true)
+		ahead, made := mesh_ahead_make(g, 1, !r.hardware_rt, context.allocator)
 		defer mesh_ahead_destroy(&ahead)
 		if !testing.expect(t, blank && made) {return}
 		start := time.tick_now()

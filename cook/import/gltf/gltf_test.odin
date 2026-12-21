@@ -100,15 +100,13 @@ only_distinct_second_coordinates_need_a_stream_even_without_a_material :: proc(t
         defer importer.model_destroy(&model)
         mesh:=model.meshes[0]
         g:asset.Mesh_Geometry
-        if !testing.expect(t,asset.mesh_build_dag({vertices=mesh.vertices,flags=mesh.flags},
-            mesh.indices,&g,context.temp_allocator)) {continue}
-        testing.expect_value(t,len(g.uv1s),0 if last==1 else len(g.vertices))
-        for c in g.clusters {
-            for i in 0..<asset.cluster_vertex_count(c) {
-                v:=asset.cluster_vertex(g,c,i)
-                testing.expect_value(t,v.uv1,[2]f32{v.uv.x,v.uv.y*last})
-            }
-        }
+        if !testing.expect(t,asset.mesh_chains_make({vertices=mesh.vertices,flags=mesh.flags},
+            mesh.indices,true,&g,context.temp_allocator)) {continue}
+        testing.expect_value(t,.Has_Uv1 in g.flags,last!=1)
+        vertices:[dynamic]asset.Vertex
+        indices:[dynamic]u32
+        if !testing.expect(t,asset.mesh_decode(g,&vertices,&indices) && len(vertices)>0) {continue}
+        for v in vertices {testing.expect_value(t,v.uv1,[2]f32{v.uv.x,v.uv.y*last})}
     }
 }
 

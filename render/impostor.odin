@@ -109,7 +109,7 @@ impostor_axes :: proc "contextless" (d: Vec3) -> (right, up: Vec3) {
 	return
 }
 
-// The triangles of the first level of a mesh, as the copies of the CPU keep
+// The triangles of the finest levels of a mesh, as the copies of the CPU keep
 // them: the place of each vertex in the space of the mesh, appended to
 // positions, and three indices a triangle into them, appended to indices.
 // False for a mesh the renderer does not have.
@@ -119,35 +119,34 @@ mesh_triangles :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]V
 	mesh_filled(s, u32(handle))
 	mesh := s.meshes[handle]
 	p := record_pooled(s, mesh)
-	_, level0 := record_level(s, mesh, 0)
-	for ordinal in 0 ..< level0 {
-		g, c, resident := pooled_cluster(p, ordinal)
-		if !resident {continue}
+	for ordinal in 0 ..< mesh.finest_clusters {
+		pc, readable := pooled_cluster(p, ordinal)
+		if !readable {continue}
 		first := u32(len(positions))
-		for local in 0 ..< asset.cluster_vertex_count(c) {append(positions, asset.cluster_position(g, c, local))}
-		for t in 0 ..< asset.cluster_triangle_count(c) {
-			corners := asset.cluster_triangle(g.triangles, c, t)
+		for local in 0 ..< pc_vertex_count(pc) {append(positions, pc_position(pc, local))}
+		for t in 0 ..< pc_triangle_count(pc) {
+			corners := pc_triangle(pc, t)
 			append(indices, first + corners[0], first + corners[1], first + corners[2])
 		}
 	}
 	return true
 }
 
-// The whole vertices of the triangles of level 0 of a mesh, three a triangle,
+// The whole vertices of the triangles of the finest levels of a mesh, three a triangle,
 // each with the material word of its slot.
 @(private)
 mesh_level0_corners :: proc(s: ^Scene_State, mesh: Mesh_Record, out: []Gpu_Vertex) -> int {
 	p := record_pooled(s, mesh)
-	_, level0 := record_level(s, mesh, 0)
 	at := 0
-	for ordinal in 0 ..< level0 {
-		g, c, resident := pooled_cluster(p, ordinal)
-		if !resident {continue}
-		word := s.indices[mesh.slot_word + asset.cluster_slot(c)] if asset.cluster_slot(c) < mesh.slot_count else 0
-		for t in 0 ..< asset.cluster_triangle_count(c) {
-			for corner in asset.cluster_triangle(g.triangles, c, t) {
+	for ordinal in 0 ..< mesh.finest_clusters {
+		pc, readable := pooled_cluster(p, ordinal)
+		if !readable {continue}
+		slot := cluster_slot(pc.cluster)
+		word := s.indices[mesh.slot_word + slot] if slot < mesh.slot_count else 0
+		for t in 0 ..< pc_triangle_count(pc) {
+			for corner in pc_triangle(pc, t) {
 				if at == len(out) {return at}
-				v := asset.cluster_vertex(g, c, corner)
+				v := pc_vertex(pc, corner)
 				out[at] = {position = v.position, normal = v.normal, uv = v.uv, color = v.color, material = word, uv1 = v.uv1, tangent = v.tangent}
 				at += 1
 			}

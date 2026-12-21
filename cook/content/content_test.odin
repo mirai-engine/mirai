@@ -82,10 +82,14 @@ the_triangles_of_a_mesh_buffer_keep_their_materials_at_shared_corners :: proc(t:
     defer asset.asset_close(&file)
     view,viewed:=asset.mesh_view(&file,&w.types)
     if !testing.expect_value(t,viewed,asset.Error.None) {return}
+    vertices:[dynamic]asset.Vertex
+    indices:[dynamic]u32
+    if !testing.expect(t,asset.mesh_decode(view.geometry,&vertices,&indices)) {return}
     counts:[2]u32
-    for c in view.geometry.clusters[:view.geometry.levels[0].cluster_count] {
-        if !testing.expect(t,asset.cluster_slot(c)<2) {return}
-        counts[asset.cluster_slot(c)]+=asset.cluster_triangle_count(c)
+    for k:=0;k<len(indices);k+=3 {
+        slot:=vertices[indices[k]].material
+        if !testing.expect(t,slot<2) {return}
+        counts[slot]+=1
     }
     testing.expect_value(t,counts,[2]u32{1,1})
     m.materials[1]=2

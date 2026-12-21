@@ -387,7 +387,7 @@ hostile_parameters_through_the_primitives :: proc(t:^testing.T) {
 }
 
 @(test)
-hostile_meshes_through_clusters_and_their_dag :: proc(t:^testing.T) {
+hostile_meshes_through_meshlets_and_partition :: proc(t:^testing.T) {
     h:=base.Hostile{8}
     b:Hostile_Buffers
     defer buffers_destroy(&b)
@@ -396,10 +396,7 @@ hostile_meshes_through_clusters_and_their_dag :: proc(t:^testing.T) {
     triangles:[dynamic]u8
     counts:[dynamic]u32
     groups:[dynamic]u32
-    ranges:[dynamic]Cluster_Range
-    defer {delete(meshlets);delete(vertices);delete(triangles);delete(counts);delete(groups);delete(ranges)}
-    dag:Cluster_Dag
-    defer cluster_dag_destroy(&dag)
+    defer {delete(meshlets);delete(vertices);delete(triangles);delete(counts);delete(groups)}
     for _ in 0..<HOSTILE_ROUNDS {
         mesh:=hostile_mesh(&h,&b.positions,&b.indices,&b.normals,&b.materials)
         max_vertices,min_triangles,max_triangles:=base.hostile_int(&h,300)-10,base.hostile_int(&h,20)-2,base.hostile_int(&h,600)-10
@@ -429,17 +426,6 @@ hostile_meshes_through_clusters_and_their_dag :: proc(t:^testing.T) {
         generators:=make([]u32,base.hostile_int(&h,2)==0?len(counts):base.hostile_int(&h,3),context.temp_allocator)
         for &g in generators {g=u32(base.hostile_int(&h,4))}
         _,_=clusters_partition(groups[:],mesh.indices,counts[:],mesh.positions,base.hostile_int(&h,20)-2,generators)
-        clear(&ranges)
-        for _ in 0..<base.hostile_int(&h,4) {append(&ranges,Cluster_Range{u32(base.hostile_int(&h,len(mesh.indices)+2)),u32(base.hostile_int(&h,len(mesh.indices)+2)),u32(base.hostile_int(&h,3))})}
-        weights:=[]f32{base.hostile_f32(&h),1}
-        attributes:=make([]f32,base.hostile_int(&h,3)==0?base.hostile_int(&h,9):len(mesh.positions)*2,context.temp_allocator)
-        for &a in attributes {a=base.hostile_int(&h,8)==0?base.hostile_f32(&h):f32(base.hostile_int(&h,5))}
-        lock:=make([]Simplify_Vertex,base.hostile_int(&h,3)==0?base.hostile_int(&h,4):len(mesh.positions),context.temp_allocator)
-        for &l in lock {l=transmute(Simplify_Vertex)u8(base.hostile_int(&h,8))}
-        if cluster_dag_build(&dag,{positions=mesh.positions,indices=mesh.indices,ranges=ranges[:],attributes=attributes,attribute_weights=weights[:base.hostile_int(&h,3)],vertex_lock=lock})==.None {
-            for c in dag.clusters {testing.expect(t,int(c.first_vertex+c.vertex_count)<=len(dag.vertices) && int(c.first_triangle+c.triangle_count)*3<=len(dag.triangles))}
-        }
-        _=cluster_level_build(&dag,mesh.positions,mesh.indices,ranges[:])
         free_all(context.temp_allocator)
     }
 }

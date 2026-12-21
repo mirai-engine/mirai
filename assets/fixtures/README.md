@@ -28,6 +28,9 @@ These small fixtures belong to the repository and contain no third-party game as
   occlusion/roughness/metallic image, and one with a blend whose color comes from an input of its
   material. The fourth mesh has no material and keeps its display color. The images it names do
   not exist: the tests only read their paths.
+- `mesh-16.mesh` is the grass clump of the demo (`demo/assets/foliage_extreme`) as it was cooked
+  at mesh version 16: a DAG of three levels in coded pages, which `cook/migrate` takes to the
+  current version.
 
 What each importer reads and rejects is in the
 [imports guide](../../.agents/skills/mirai-imports/references/imports.md).

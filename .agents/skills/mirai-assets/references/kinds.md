@@ -19,26 +19,26 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 
 ## Mesh
 
-- **Clusters**: `Cluster` holds <= `CLUSTER_TRIANGLES` triangles of 1 slot (`u8` indices).
-  `Cluster_Vertex` (14 B, `#packed`) quantizes pos/uv on whole-mesh power-of-two grids
-  (`position_step`, `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams) and
-  one 32-bit frame (`math.frame_pack`: 11+11-bit oct normal, 9-bit tangent angle about it, sign;
-  <= 0.08 deg normal, <= 0.36 deg tangent); `uv1`/`color` streams gated by
-  `Has_Uv1`/`Has_Colors`. Import stores a second UV stream only when at least one transformed
-  corner differs from the first set. Finite check (`vertices_finite`) rejects NaN/Inf.
-- **Pages**: `Mesh_Page` packs whole DAG groups of 1 level (<= `MESH_PAGE_WORDS`, contiguous
-  finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
-  with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page
-  (`asset/mesh_page_code.odin`: bit fields of each stream into byte planes, then LZ; `coded_bytes`
-  0 = raw; `Codecs.None` still codes if valid). Pages
-  from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands are all root).
-  `mesh_pages_pack` writes `page_data`.
-- **Builders & LOD**: `mesh_build` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot
-  index) and indices; `mesh_level_decode` unpacks a level; `mesh_tangents` runs
-  `geom.corner_tangents`. `Mesh_Level` DAG replaces by `error`/`parent_error` spheres, the one form
-  of levels a mesh has, static or skinned
-  ([LOD](../../mirai-imports/references/imports.md#levels-of-detail)); `ray_errors` cuts DAG for
-  tracing.
+- **Chains**: `Mesh_Chain` is a local group of faces reduced together. The finest
+  level comes first and the last has no triangles. A level stores an error in meters
+  and runs of indices by material slot: a bound for a body; for cards (leaves, blades),
+  how far their islands lie from the cards that stand for them (the area-weighted RMS,
+  a third of the farthest and the rung's own error, whichever is largest). Joined
+  cards share a material slot and shape, never span more than twice the median of
+  their level and grow no wider than the islands they stand for. A common grid across a
+  mesh welds coincident positions.
+  The mesh box holds every level and transition target. A mesh uses full precision
+  when quantizing it would change the oriented faces of a transition.
+- **Blocks**: `level_data` holds a block per level, which `mesh_level_block` decodes
+  according to `mesh_level_layout`. Each vertex has its own position and contraction
+  target, normal, tangent and UVs. Optional streams carry uv1, color and surface.
+  Import stores a second UV stream only when at least one transformed corner differs from
+  the first set. Local indices are 16 bits. `mesh_decode` returns all finest levels, whereas
+  `mesh_level_decode` appends one level of one chain.
+- **Builders**: `mesh_chains_make` takes a `Mesh_Source` (vertices with tangent and slot
+  index), indices and a boolean for building intermediate levels. `mesh_tangents` runs
+  `geom.corner_tangents`. When requested, `origins_out` receives the source index for
+  each encoded vertex, so deformers can retain their mapping after the cook.
 - **Collision**: `colliders` hold authored shapes
   ([collision](../../mirai-imports/references/imports.md#collision)). Cooked `piece_points` /
   `piece_sizes` come from [cooking](../../mirai-projects/references/build.md#asset-cooking);
@@ -48,14 +48,16 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
   `MORPH_NORMAL_STEP`, `MORPH_TANGENT_STEP`), applied pre-skin via `Morph_Weights`. Skinned meshes
   link `Mesh_Info.skeleton`, `joints` inverse-binds, 8 weights summing to 255
   (`skin_weights_quantize`); palette:
-  `inverse(mesh_world)*rig_world*bone_model_pose*inverse_bind`. `MESH_VERSION` mismatch requires
-  reimport ([versions](formats.md#versions)).
-- `mesh_view` unpacks all pages into `Mesh_Geometry`; `mesh_check_indices` validates all indices,
-  weights, deltas, and colliders.
+  `inverse(mesh_world)*rig_world*bone_model_pose*inverse_bind`. The `next` stream
+  maps each skinned vertex to its contraction target within the same level.
+- `mesh_view` validates the layout and ranges without unpacking all the blocks.
+  `mesh_check_indices` also checks the indices, weights, deltas and colliders.
+  [Migration](formats.md#versions) rebuilds the chains of v15 and v16 meshes from their finest
+  levels.
 
 ```odin
 desc := asset.Mesh_Desc{id = id}
-if asset.mesh_build(source, indices, &desc.geometry, context.temp_allocator) {
+if asset.mesh_chains_make(source, indices, true, &desc.geometry, context.temp_allocator) {
     err := asset.mesh_save(out_path, &types, desc)
     _ = err
 }

@@ -57,9 +57,9 @@ $P foliage.query '{"entity":"Woods"}'
 
 - The `.pcg` says what grows where: a list of layers, each one mesh or prefab with its density,
   `radius` (trees kept off each other and off rocks), scale, turn and lean, a `ground_rule` of
-  slope, height and terrain layers, a field expression of how viable it is where, its distances
-  (`impostor_distance` turns it into impostors far away), whether it `collides` and whether it is
-  `filler` (what a lower detail thins first). It is an asset a
+  slope, height and terrain layers, a field expression of how viable it is where, whether it
+  `collides` and whether it is `filler` (interchangeable plants, fewer of which draw far away).
+  Plants are meshes at every distance, as fine as the screen needs. It is an asset a
   [content tool](../assets/content-tool.md) writes, as a generated mesh is; the demo's
   `forest/Woods.pcg` is one.
 - The `Pcg_Graph` places its layers around the players in cells, again from its seed; a `Volume`

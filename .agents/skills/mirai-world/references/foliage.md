@@ -2,7 +2,9 @@
 
 Plugin `foliage` (`Runtime`, `Editor`, `Shaders`; depends on `pcg` and `physics`): rendering and
 physics sink for CPU-placed `Pcg_Graph` cells (Macro/Meso tiers) via
-[instance batches][batches] and [impostors](#far-impostor-and-crown) plus one static body per cell.
+[instance batches][batches] plus one static body per cell. Plants are meshes at every distance: they
+take the [chain levels](../../mirai-rendering/references/scene.md#scene-and-instances) of any mesh,
+with no impostors, crowns, distance cut or fade of their own.
 Source rules, paint, zones, and ground caches belong to `plugins/pcg`.
 
 [batches]: ../../mirai-rendering/references/scene.md#instance-batches
@@ -22,36 +24,24 @@ Source rules, paint, zones, and ground caches belong to `plugins/pcg`.
 - `foliage_render` (`late`, `end`) draws 1 batch/cell/layer/prefab-part/block (max
   `BLOCK_INSTANCES`) in `Foliage_Resident` (`life="world_host"`, freed in `foliage_release`).
   Rebuilds only on cell revision, marks, bands, frame, looks, `batches_epoch`, or asset change;
-  stable frames do zero work. Layer meshes admit at `RESIDENT_ADMIT` x reach so cells build before
-  fading in.
+  stable frames do zero work.
 - **Atomic cell versions**: `Cell_Next` stages hidden blocks nearest-first within
   `INSTANCES_A_FRAME` (one cell partly open in `Build_Work.open`), keeping unchanged blocks via
   `batch_print`, and swaps whole via `cell_show` (`batch_publish`) once ready so versions never
-  mix. Input changes cancel (`cell_next_cancel`). Any stage/crown/memory failure cancels the whole
-  version atomically (`cell_next_refuse`, reporting `foliage.{batch,crown,memory}`) and backs off
+  mix. Input changes cancel (`cell_next_cancel`). A staging or allocation failure cancels the whole
+  version atomically (`cell_next_refuse`, reporting `foliage.{batch,memory}`) and backs off
   `REFUSED_WAIT`..`REFUSED_WAIT_MAX` frames (reset on input change) so broken cells never starve
-  other cells. Impostors write whole on show (`impostors_set`).
+  other cells.
 - `placed_group` retains draw-order point IDs so `foliage_picked(resident, batch, index)` resolves
   the visible `pcg.Pcg_Instance` even while a newer cell version prepares.
-- **Filler, fade & density LOD**: `Graphics_Settings.detail` (`FOLIAGE_DETAIL`) scales distances
-  and thins tail IDs of `filler` layers (collision never thins). Layers with cull but no fade
-  auto-fade from `FADE_START` x cull. Each cell picks a `density_band` from count/`expected` to
-  pull impostor transitions closer (`DENSITY_LOD_MIN`) in dense cells.
+- **Interchangeable instances**: a Meso `Scatter` layer that is `filler` and does not collide
+  gives its batches `Batch_Desc.group_spacing` (`Look.spacing`), and `group_scatter` groups its
+  instances in Morton order. The renderer's group LOD keeps fewer of each group as their spacing
+  shrinks below 20 px from the player, at least one, and spreads the kept over the ground of the
+  rest. The layer `cull_distance`, `fade_distance` and `impostor_distance` of a `.pcg` have no
+  effect on foliage.
 - Prefab shear/mirror error > `PREFAB_ERROR` reports `foliage.prefab_transform`; unreadable or
   meshless prefabs report `foliage.prefab`.
-
-## Far: impostor and crown
-
-Layers with `0 < impostor_distance < cull_distance` (or cull 0) bake once per `(asset, frame_size)`
-into app-shared `Foliage_Kinds` (`far.odin`) after `render.mesh_renderer_settled` (reused by Play):
-
-- **Octahedral impostors**: `render.impostor_capture` renders `IMPOSTOR_GRID`² upper-hemisphere
-  views sized at `impostor_distance`; materials compile the `impostor` use via `.pcg`
-  `program_uses`. Mesh crossfades over `IMPOSTOR_BLEND` into Hi-Z-culled `Gbuffer` impostors
-  (`foliage_impostor_cull.comp`).
-- **Crowns & rays**: far cells swap mesh batches for `Rays_Only` crowns (`crown_build`), merging
-  into one `Shared_Crown` past `CELL_CROWN_REACH` x mesh reach. Unloaded sections (`scene.Far_Kept`)
-  render far shapes without physics.
 
 ## Micro scatter on the GPU
 
@@ -59,24 +49,25 @@ into app-shared `Foliage_Kinds` (`far.odin`) after `render.mesh_renderer_settled
 `Foliage_Micro`, `life="world_host"`; headless skips work/memory):
 
 - **Tiles**: `Scatter` `Micro` layers placing a `.mesh` (prefabs/Cascade/Grammar report
-  `foliage.micro`), resident by `cull_distance` x detail up to `MICRO_SLOTS` nearest-first, sharing
-  `Pcg_Ground` tiles via `pcg.source_reach`.
+  `foliage.micro`). Tiles near the sources whose ground tile is read and whose cell is placed stay
+  resident, the nearest `MICRO_SLOTS`, sharing `Pcg_Ground` tiles via `pcg.source_reach`.
 - **Generate once**: keyed by `(graph_key, ground_rev, occupied_hash, candidates)`; regenerates up
   to `MICRO_TILES_A_FRAME`/frame via `foliage_micro_gen.comp` (`Simulate`), compacting survivors
   with atomics (no readback). `Generated_Cell.occupied` pre-suppresses Macro/Meso footprints so
   felling a tree does not sprout grass at its stump.
-- **Draw & distance thinning**: each look uses one GPU-filled [batch][filled] (`batch_reserve`);
-  `foliage_micro_fill.comp` (`Instances`) culls, thins past `micro_thin_onset` (`MICRO_THIN_PIXELS`
-  height, chance `(onset/d)^2`, widening kept blades by `rsqrt(chance)` up to `MICRO_THIN_WIDEN` to
-  preserve cover), and shrinks smoothly between fade and cull. Micro meshes skip BVH, shadow maps,
-  and picking.
+- **Draw**: each look uses one GPU-filled [batch][filled] (`batch_reserve`, kind `Grass`);
+  `foliage_micro_fill.comp` (`Instances`) culls tiles against the view and writes the instances
+  as placed. A layer that does not collide sets `group_spacing` to `1/sqrt(density)`, so the same
+  group LOD thins it with distance. Micro meshes skip picking.
 
 ## Wind
 
 - `volume.Wind` drives the [vertex hook][hook] (`foliage_vertex.slang`, `foliage_sway.slang`):
   vertex color R = bend, R x G = flutter. Crossing gusts (`foliage_gust`) and turbulence stay
   bounded inside `hook_reach`/`shadow_sway`, reading whole multiples of per-instance `foliage_beat`
-  so motion vectors match.
+  so motion vectors match. The camera culls grow each instance and cluster box by
+  `foliage_reach`: how far the current lean of its plant (wind within `wind_distance`, trample
+  within the field) moves its highest point; `hook_reach` is the cap.
 - Wind fades over the last quarter of `Settings.wind_distance` (`GRAPHICS_WIND_DISTANCE`:
   30/60/120/250 m; off = 0). Shadow casters `>= SHADOW_SWAY_HEIGHT` sway in sun cascades where
   motion exceeds texel size; rays always hit foliage at rest ([what sways][sway]).

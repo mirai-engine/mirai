@@ -68,7 +68,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     if (!cluster_resident(mesh, c)) return;
     Cluster_Block block = cluster_block(mesh, c);
     for (uint local = lane.x; local < cluster_vertex_count(c); local += MIRAI_GROUP_X) {
-        uint index = c.vertex_first + local;
+        uint index = block_number(block, local);
         uint out_index = index - job.first_vertex;
         float4 rows[3] = {float4(0), float4(0), float4(0)};
         float4 old_rows[3] = {float4(0), float4(0), float4(0)};

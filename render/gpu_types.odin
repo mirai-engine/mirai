@@ -142,35 +142,32 @@ Gpu_Vertex :: struct {
 }
 
 // The geometry of the scene is in two pools of u32 words. The vertex pool
-// holds the block of each page of each mesh (asset.mesh_page_layout: the
-// vertices of its clusters, VERTEX_HALVES halves of words each, then its uv1, colors and
-// surfaces, then the words of its triangles, three u8 indices a triangle)
-// and the posed vertices of skinned and deformed meshes (POSED_WORDS each,
-// Gpu_Posed_Vertex, by the index of the vertex in its mesh). The index pool
-// holds the clusters (CLUSTER_WORDS each), the page table, the levels and
-// the material of each slot of each mesh, the triangles of each cut that
-// rays trace with hardware, and the instances of the batches. Every vertex
-// and triangle of a cluster is read through the entry of its page.
-Gpu_Cluster :: asset.Cluster
+// holds the block of each level of each chain of each mesh while it is there
+// (levels.odin: the streams of its vertices as asset.mesh_level_layout lays
+// them out, then the vertices and the triangles of its clusters) and the
+// posed vertices of skinned and deformed meshes (POSED_WORDS each,
+// Gpu_Posed_Vertex, by the number of the vertex in its mesh). The index pool
+// holds the chains (CHAIN_WORDS each), the levels (LEVEL_WORDS) and the
+// clusters (CLUSTER_WORDS) and the material of each slot of each mesh, the
+// triangles of each cut that rays trace with hardware, and the instances of
+// the batches. Every vertex and triangle of a cluster is read through its level.
+Gpu_Chain :: abi.Gpu_Chain
+Gpu_Level :: abi.Gpu_Level
+Gpu_Cluster :: abi.Gpu_Cluster
+CHAIN_WORDS :: abi.CHAIN_WORDS
+LEVEL_WORDS :: abi.LEVEL_WORDS
 CLUSTER_WORDS :: abi.CLUSTER_WORDS
-VERTEX_HALVES :: abi.VERTEX_HALVES
-CLUSTER_TRIANGLES :: asset.CLUSTER_TRIANGLES
+CLUSTER_TRIANGLES :: abi.CLUSTER_TRIANGLES
+CLUSTER_VERTICES :: abi.CLUSTER_VERTICES
+CLUSTER_CONE :: abi.CLUSTER_CONE
+MESH_RAY_LEVELS :: abi.MESH_RAY_LEVELS
 // The vertices a draw gives every cluster: the corners of as many triangles as one has.
 CLUSTER_DRAW_VERTICES :: abi.CLUSTER_DRAW_VERTICES
-// A level of a mesh in the index pool (asset.Mesh_Level): its first cluster,
-// how many, their triangles, their error and that of what replaces them.
-LEVEL_WORDS :: abi.LEVEL_WORDS
 
 // A vertex of a skinned or deformed mesh where it is now: in the space of
 // the mesh, unquantized.
 Gpu_Posed_Vertex :: abi.Gpu_Posed_Vertex
 POSED_WORDS :: abi.POSED_WORDS
-
-// A page of a mesh in the page table (Gpu_Mesh.page_word): where its block
-// is in the vertex pool, GPU_NONE while it is not there, and the first vertex,
-// the vertices and the first word of triangles of the mesh it holds.
-Gpu_Mesh_Page :: abi.Gpu_Mesh_Page
-PAGE_ENTRY_WORDS :: abi.PAGE_ENTRY_WORDS
 
 Gpu_Instance :: struct {
 	world:      [3]Vec4,
@@ -186,7 +183,8 @@ Gpu_Instance :: struct {
 	color_count: u32,   // the vertices of its mesh; 0: the colors of the mesh
 	pose_slot:  u32,    // word offset in the index pool of Gpu_Pose; GPU_NONE for static/unposed
 	custom:     u32,    // of the row of a batch: 1 + the word in the index pool of the four numbers of its first instance (batch_set custom); 0: none, and for an instance of the scene
-	pad1, pad2: u32,
+	group_spacing: f32, // of the row of a batch, Batch_Desc.group_spacing; of an instance of it as the GPU places it (scene_instance), how much wider its group makes it (1: as given)
+	pad2:       u32,
 }
 #assert(size_of(Gpu_Instance) % 16 == 0)
 GPU_NONE :: max(u32)
@@ -264,24 +262,22 @@ Gpu_Mesh_Ray :: struct {
 }
 
 Gpu_Mesh :: struct {
-	cluster_word:    u32, // its first cluster in the index pool
+	cluster_word:    u32, // its first cluster in the index pool, CLUSTER_WORDS each
 	cluster_count:   u32,
 	level_word:      u32, // its levels in the index pool, LEVEL_WORDS each
 	level_count:     u32,
-	page_word:       u32, // its first page entry in the index pool, PAGE_ENTRY_WORDS each
-	page_count:      u32,
-	vertex_count:    u32,
+	chain_word:      u32, // its chains in the index pool, CHAIN_WORDS each
+	chain_count:     u32,
+	vertex_count:    u32, // the numbers of its vertices: those of every level
 	slot_word:       u32, // the material word of each of its slots in the index pool: row, and source slot << 24
 	flags:           u32, // MESH_FLAG_*
 	slab_axes:       u32, // see mesh_slab_axes
-	position_step:   f32, // of the grids of its clusters (asset.Mesh_Info)
-	uv_step:         f32,
-	uv1_step:        f32,
-	lod_reach:       f32, // how far a sphere of its levels reaches past its box, in its space
-	pad0, pad1:      u32,
+	number_count:    u32, // the vertices of its finest levels, numbered first
+	finest_clusters: u32, // the clusters of its finest levels, first of its clusters
+	pad1, pad2, pad3, pad4: u32,
 	bounds_min:      Vec4,
 	bounds_max:      Vec4,
-	rays:            [asset.MESH_RAY_LEVELS]Gpu_Mesh_Ray,
+	rays:            [MESH_RAY_LEVELS]Gpu_Mesh_Ray,
 }
 #assert(size_of(Gpu_Mesh) % 16 == 0)
 
@@ -293,9 +289,9 @@ Gpu_Pose :: struct {
 	part_layers:     u32, // of its part: a view that does not draw them draws those vertices
 	bounds_word:     u32, // per-cluster posed AABB + normal cone (POSED_BOUNDS_WORDS each); GPU_NONE: none
 	vertices_posed:  u32, // vertices in each posed stream
-	first_vertex:    u32, // first vertex index in source_mesh covered by this pose
-	first_cluster:   u32, // first cluster ordinal in source_mesh covered by this pose
-	flags:           u32, // POSE_FLAG_* and finest level in bits 8-15 (POSE_LEVEL_SHIFT)
+	first_vertex:    u32, // first vertex number of source_mesh this pose covers: 0
+	first_cluster:   u32, // first cluster ordinal of source_mesh this pose covers: 0
+	flags:           u32, // POSE_FLAG_*
 	lod_reach:       f32, // widened LOD reach in mesh space
 	bvh_root:        u32, // software BVH root node in blas_nodes; GPU_NONE: none
 	triangle_offset: u32, // software BVH first triangle in blas_triangles
@@ -303,24 +299,18 @@ Gpu_Pose :: struct {
 #assert(size_of(Gpu_Pose) == abi.POSE_WORDS * size_of(u32))
 POSE_WORDS       :: abi.POSE_WORDS
 POSE_FLAG_LEVEL0 :: abi.POSE_FLAG_LEVEL0
-POSE_LEVEL_SHIFT :: abi.POSE_LEVEL_SHIFT
 SKIN_DISPATCH_X  :: abi.SKIN_DISPATCH_X
-// Level 0 is closed: a cluster of it seen from behind the cone of its normals is hidden.
+// Its finest levels are closed: a cluster of them seen from behind the cone of its normals is hidden.
 MESH_FLAG_CLOSED :: abi.MESH_FLAG_CLOSED
-// The streams of the blocks of its pages past the vertices: the surface of a
-// far mesh (asset.Surface_Vertex, two words a vertex), uv1 and colors (rgba8),
-// a word a vertex; without uv1 a vertex has its uv, without colors white.
-MESH_FLAG_SURFACE :: abi.MESH_FLAG_SURFACE
-MESH_FLAG_UV1 :: abi.MESH_FLAG_UV1
-MESH_FLAG_COLORS :: abi.MESH_FLAG_COLORS
-// Its pages out of the root come and go in slots (pages.odin): the cull
-// draws what is in the pools and asks for what it lacks.
+// Its finer levels come and go (levels.odin): the cull draws what is in the
+// pools and asks for what it lacks.
 MESH_FLAG_STREAMED :: abi.MESH_FLAG_STREAMED
-// Its vertices carry where their islands go as the cut moves between a
-// cluster and its group (asset.Island_Vertex, a stream of two words a vertex
-// after the surfaces): the raster grows and shrinks them so a level of
-// foliage changes without a pop.
-MESH_FLAG_ISLANDS :: abi.MESH_FLAG_ISLANDS
+CHAIN_FLAG_COLORS :: abi.CHAIN_FLAG_COLORS
+CHAIN_FLAG_UV1 :: abi.CHAIN_FLAG_UV1
+CHAIN_FLAG_SURFACE :: abi.CHAIN_FLAG_SURFACE
+CHAIN_FLAG_EXACT :: abi.CHAIN_FLAG_EXACT
+CHAIN_FLAG_WIDE :: abi.CHAIN_FLAG_WIDE
+CHAIN_FLAG_CARDS :: abi.CHAIN_FLAG_CARDS
 
 // What an instance alone shows, which the shaders read at a point of it: its
 // tint, its emission, the row of each slot of its mesh it shows another
@@ -494,7 +484,7 @@ Gpu_Draw :: struct {
 // program holds visible_program_word in a view and the level in a sun map.
 Gpu_Visible_Cluster :: struct {
 	instance, cluster_word, program, material: u32,
-	vertices, triangles, page_word: u32,
+	vertices, triangles, level_word: u32,
 	along: f32,
 }
 #assert(size_of(Gpu_Visible_Cluster) == 32)
@@ -513,13 +503,13 @@ Gpu_Program_Draw :: struct {
 // each draws the triangles the round listed of its clusters
 // (raster_lists.slang). The clusters of phase 1 follow those of phase 0 in
 // the visible list. A cull of the maps of the shadows keeps its own
-// (Shadow_Buffers.state): the groups of the batches it listed, its chunks,
+// (Shadow_Buffers.state): the groups of the batches it listed, its tests,
 // the clusters it listed (listed[0]) and the round of the raster that draws
 // them.
 Gpu_Cull_State :: struct {
 	draws:              [abi.RASTER_ROUNDS][RASTER_BINS]rhi.Draw_Indexed_Indirect,
-	chunk_dispatch:     [3]u32, // groups of the cluster pass over the chunks: x, y, 1
-	chunk_count:        u32,
+	test_dispatch:      [3]u32, // groups of the cluster pass over the tests of clusters: x, y, 1
+	test_count:         u32,
 	candidate_dispatch: [3]u32, // groups of the pass of phase 1 over the clusters phase 0 found hidden
 	candidate_count:    u32,
 	listed:             [2]u32, // clusters each phase listed, past the capacity too
@@ -553,8 +543,8 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, raster_counts) == abi.CULL_RASTER_COUNTS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, raster_cursors) == abi.CULL_RASTER_CURSORS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_DRAWS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, chunk_dispatch) == abi.CULL_CHUNK_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, chunk_count) == abi.CULL_CHUNK_COUNT * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, test_dispatch) == abi.CULL_TEST_DISPATCH * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, test_count) == abi.CULL_TEST_COUNT * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_dispatch) == abi.CULL_CANDIDATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_count) == abi.CULL_CANDIDATE_COUNT * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
@@ -622,11 +612,11 @@ Shadow_Map_Stats :: struct {
 // Instances, clusters and triangles that passed the cull of a frame, of one kind.
 Visible_Kind :: struct {instances, clusters, triangles: u32}
 // What an instance draws, for the counts of the frames: a mesh at rest, one a
-// pose moves (its mesh skinned), the ground, and vegetation: its meshes, their
-// far forms (impostors and crowns) and grass. Whoever draws it names it
+// pose moves (its mesh skinned), the ground, and vegetation: its meshes and
+// grass. Whoever draws it names it
 // (Instance_Desc.kind, Batch_Desc.kind); a Static instance of a skinned mesh
 // is Skinned. Gpu_Instance.bounds_max.w holds it (draw_kind of cull_stats.slang).
-Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
+Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Grass}
 #assert(len(Draw_Kind) == abi.DRAW_KINDS)
 
 // The parameters of a post-process effect (Post_Parameters of common.slang).
@@ -638,10 +628,11 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 	return mm.octahedral_decode(texel.xy), texel.z, u32(texel.w + 0.5)
 }
 
-// The lists of the cull of a view: chunks of the instance pass, visible
+// The lists of the cull of a view: the tests of clusters the instance pass
+// hands the cluster pass, a cluster each (cut_tests_write in cut.slang), visible
 // clusters of both phases, and clusters phase 0 found hidden; and of the cull
 // of its maps of the shadows, the groups of slots of the batches each map
-// draws, its chunks and the clusters each map draws, entries as those of the
+// draws, its tests and the clusters each map draws, entries as those of the
 // visible list (shadow_cull.slang). What does not
 // fit is dropped and counted (Gpu_Cull_State.dropped, Gpu_Cull_Stats.dropped),
 // and the renderer grows the list for the frames after, and the host keeps
@@ -656,11 +647,11 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 // needs more than abi.RASTER_ROUNDS times what they hold, and they ask for
 // a share of what all the rounds drew or left out. The maps reuse the
 // same lists after the view.
-Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
-CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
+Cull_List :: enum {Tests, Visible, Candidates, Shadow_Groups, Shadow_Tests, Shadow_Entries, Raster_Vertices, Raster_Triangles}
+CULL_START :: [Cull_List]u32{.Tests = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Tests = 1 << 17, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
 // The most entries a list holds, its slack included: what a mark or a frame
 // asks for past it is taken at it.
-CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
+CULL_MOST :: [Cull_List]u32{.Tests = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Tests = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
 // The lists of the raster of the visibility target hold a third of what the
 // view that needs most writes (RASTER_LIST_SHARE), and grow by an eighth past
 // it (RASTER_LIST_SLACK: a view whose need creeps up by less takes no new

@@ -29,7 +29,7 @@ float triangle_area(Mesh m, uint pose_slot, uint primitive) {
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 local : SV_GroupThreadID) {
     Mesh m = meshes[params.mesh];
-    uint count = min(params.count, mesh_level_clusters(m, 0u).y * CLUSTER_TRIANGLES);
+    uint count = min(params.count, m.finest_clusters * CLUSTER_TRIANGLES);
     uint per = (count + MIRAI_GROUP_X - 1u) / MIRAI_GROUP_X;
     uint start = min(local.x * per, count), end = min(start + per, count);
     float sum = 0.0;

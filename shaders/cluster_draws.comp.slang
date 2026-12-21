@@ -10,8 +10,8 @@
 // (cut.slang), tested by their boxes as the cull of the view tests them
 // (cull_clusters.comp): in the frustum and, with occlusion, not hidden by the
 // depth pyramid of this frame. A decal is left out whole where the view does
-// not draw its instance. The highlight takes the finest of level 0 the pools
-// hold, whole.
+// not draw its instance. The highlight takes the finest levels of the chains
+// the pools hold, whole.
 #include "cut.slang"
 #include "pyramid.slang"
 #define MIRAI_GROUP_X 64
@@ -44,19 +44,19 @@ bool decal_drawn(uint index, Instance inst) {
         && dot(frame.clip_plane.xyz, clipped) + frame.clip_plane.w >= 0.0;
 }
 
-// The clusters the pick takes of an instance: those of the levels its cut can
-// take; of the highlight, level 0, of a pose that starts at a coarser level
-// that one, and of a streamed mesh every cluster from it.
+// The clusters the pick takes of an instance: those of the levels the cuts
+// of its chains take, and of the highlight those of the finest levels of its
+// chains the pools hold, from the first of those levels to past the last.
 uint2 picked_clusters(Instance inst, Mesh mesh) {
-    if (params.pick != CLUSTER_PICK_FINEST) return instance_clusters(view_detail(), inst, mesh);
-    uint level = 0u;
-    if (inst.pose_slot != INVALID) {
-        Pose_Slot p = pose_at(inst.pose_slot);
-        if ((p.flags & POSE_FLAG_LEVEL0) == 0u) level = min(pose_first_level(p), max(mesh.level_count, 1u) - 1u);
+    if (params.pick != CLUSTER_PICK_FINEST) return instance_clusters(inst, mesh);
+    uint first = mesh.cluster_count, end = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) {
+        Chain c = mesh_chain(mesh, k);
+        uint2 level = mesh_level_clusters(mesh, c.first_level + uint(c.detail));
+        first = min(first, level.x);
+        end = max(end, level.x + level.y);
     }
-    uint2 range = mesh_level_clusters(mesh, level);
-    if ((mesh.flags & MESH_FLAG_STREAMED) != 0u) range.y = mesh.cluster_count - range.x;
-    return range;
+    return first < end ? uint2(first, end - first) : uint2(0u, 0u);
 }
 
 // Whether an entry takes a cluster by its material: of its slot (a decal),
@@ -75,7 +75,7 @@ bool cluster_filtered(Instance inst, Mesh mesh, Cluster c, uint filter) {
 bool cluster_picked(uint index, Instance inst, float scale, Mesh mesh, uint ordinal, uint filter) {
     Cluster c = mesh_cluster(mesh, ordinal);
     if (params.pick == CLUSTER_PICK_FINEST) return cluster_finest_resident(mesh, c) && cluster_filtered(inst, mesh, c, filter);
-    if (!cluster_in_cut(view_detail(), inst, scale, mesh, ordinal, c, frame.cut.x) || !cluster_filtered(inst, mesh, c, filter)) return false;
+    if (!cluster_in_cut(inst, scale, mesh, c) || !cluster_filtered(inst, mesh, c, filter)) return false;
     // A cluster of a pose has a box where pose_bounds wrote one this frame; the instance stands for the others.
     bool posed = inst.pose_slot != INVALID;
     Posed_Bounds pose;

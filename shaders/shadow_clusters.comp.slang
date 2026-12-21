@@ -3,9 +3,8 @@
 // request alone.
 //! constant cost MIRAI_COST
 // The second pass of the cull of the maps of the shadows (shadow_cull.slang):
-// a group for each chunk shadow_maps.comp handed over, a thread for each of
-// its clusters. A cluster in the cut of its map, at the detail of its texel,
-// that the map draws (shadow_map_draws: its box, at rest or posed by the skin
+// a thread for each test of a cluster shadow_maps.comp handed over
+// (cut_tests_write), of the level of its chain the views draw. One that the map draws (shadow_map_draws: its box, at rest or posed by the skin
 // this frame, reaches the volume of the map, is wide enough for its texels
 // and, of a level of the sun, covers a square of it a receiver of the view
 // reads and casts into the view) goes to the list the lists
@@ -25,12 +24,12 @@
 #include "batch_cull.slang"
 #include "cull_stats.slang"
 #include "cost.slang"
-#define MIRAI_GROUP_X 64
+#define MIRAI_GROUP_X CULL_TEST_GROUP
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-[[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<uint4> chunks : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-// The state of the cull (render.Gpu_Cull_State): the chunks, the clusters
+[[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<uint2> tests : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+// The state of the cull (render.Gpu_Cull_State): the tests, the clusters
 // listed, and the entries the round of the raster takes.
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> shadow_state : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
@@ -42,18 +41,15 @@
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
-    uint chunk = group.y * CULL_DISPATCH_X + group.x;
-    if (chunk >= min(shadow_state[CULL_CHUNK_COUNT], params.chunk_capacity)) return;
-    uint4 work = chunks[chunk];
-    if (lane.x >= work.w) return;
-    uint instance = work.x, map = work.y, k = work.z + lane.x;
+    uint test = (group.y * CULL_DISPATCH_X + group.x) * MIRAI_GROUP_X + lane.x;
+    if (test >= min(shadow_state[CULL_TEST_COUNT], params.test_capacity)) return;
+    uint2 work = tests[test];
+    uint instance = work.x, map = work.y >> CULL_TEST_ORDINAL_BITS, k = work.y & ((1u << CULL_TEST_ORDINAL_BITS) - 1u);
     if (map >= sun_levels()) return;
     Instance inst = scene_instance(instance);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, k);
     Shadow_Map m = sun_level(map);
-    Detail detail = shadow_map_detail(m);
-    if (!cluster_in_cut(detail, inst, instance_scale(inst), mesh, k, c, frame.cut.x)) return;
     float3 low, high;
     bool tightened = false;
     // Its box; of a pose not known yet, that of its instance.
@@ -77,16 +73,17 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     }
     if (!shadow_map_draws(map, m, low, high, tightened)) return;
     bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
-    Cluster_Block b = cluster_block(mesh, c);
+    uint level = mesh_level_word(mesh, c.level);
+    Cluster_Block b = cluster_block_at(mesh, c, level);
     Visible_Cluster entry;
     entry.instance = instance;
     entry.cluster = mesh_cluster_word(mesh, k);
-    entry.program = work.y;
+    entry.program = map;
     entry.material = material_of(inst, cluster_material(mesh, c));
     entry.vertices = b.vertices;
     entry.triangles = b.triangles;
-    entry.page = cluster_page_word(mesh, c);
-    entry.along = cluster_along(detail, inst, instance_scale(inst), mesh, c, frame.cut.x);
+    entry.level = level;
+    entry.along = cluster_chain_cut(inst, instance_scale(inst), mesh, c).along;
     uint base = 0u;
     uint listed = WaveActiveCountBits(true);
     if (WaveIsFirstLane()) InterlockedAdd(shadow_state[CULL_LISTED], listed, base);
@@ -107,7 +104,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     uint bucket = tested ? uint(distance * float(RASTER_DEPTH_BUCKETS - 1u)) : 0u;
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), bucket), programmed);
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
-    // One chunk and sun level per group.
+    // The lanes of a wave may draw into several maps.
     uint last = WaveActiveMax(slot);
     uint kept = WaveActiveCountBits(true), masked = WaveActiveCountBits(tested);
     uint triangles = WaveActiveSum(cluster_triangle_count(c));
@@ -116,7 +113,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (masked > 0u) InterlockedAdd(stats[0].shadow[SHADOW_STATS_MASKED], masked);
         if (kept > masked) InterlockedAdd(stats[0].shadow[SHADOW_STATS_CLUSTERS], kept - masked);
         InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], triangles);
-        InterlockedAdd(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], kept);
     }
+    WAVE_KEYED_ADD(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], map, 1u);
     if (MIRAI_COST) cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
 }

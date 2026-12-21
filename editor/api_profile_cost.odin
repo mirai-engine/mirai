@@ -30,6 +30,8 @@ Api_Profile_Cost_Row :: struct {
     translucent_fragments:int `mirai:"label=Fragments behind the glass layers, once per pair"`,
     shadow_clusters:int `mirai:"label=The maps of the shadows drew, once for each map"`,
     shadow_triangles:int `mirai:"label=The raster of the maps drew of them"`,
+    active_instances:int `mirai:"label=Of a mesh alone: its instances a view may draw whichever way it looks, each once"`,
+    active_triangles:int `mirai:"label=Of a mesh alone: of those instances, at the levels the cut takes, before a frustum, a pyramid or a map leaves any out"`,
 }
 Api_Profile_Cost :: struct {
     frame:u64 `mirai:"label=Of the renderer, that drew what it counts"`,
@@ -68,6 +70,7 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
             triangles=int(row.triangles),raster_triangles=int(row.raster_triangles),
             pixels=int(row.pixels),translucent_fragments=int(row.translucent_fragments),
             shadow_clusters=int(row.shadow_clusters),shadow_triangles=int(row.shadow_triangles),
+            active_instances=int(row.active_instances),active_triangles=int(row.active_triangles),
         }
     }
     mesh_names,material_names:=profile_cost_names(a,w,len(cost.meshes),len(cost.materials))
@@ -80,6 +83,7 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
         total.raster_triangles+=row.raster_triangles;total.pixels+=row.pixels
         total.translucent_fragments+=row.translucent_fragments
         total.shadow_clusters+=row.shadow_clusters;total.shadow_triangles+=row.shadow_triangles
+        total.active_instances+=row.active_instances;total.active_triangles+=row.active_triangles
     }
     materials:=make([dynamic]Named,context.temp_allocator)
     for row,index in cost.materials {
@@ -103,7 +107,8 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
     out.materials=make([]Api_Profile_Cost_Row,min(top,len(materials)))
     for &row,i in out.materials {row=row_of(materials[i].row,materials[i].name)}
     notes:=make([dynamic]string)
-    append(&notes,"One frame of the viewport. The shadow_* counts cover the sun levels drawn in that frame. Local lights trace rays.")
+    append(&notes,"One frame of the viewport. The shadow_* counts cover the sun levels drawn in that frame, a map each: the same triangle in two maps counts twice. Local lights trace rays.")
+    append(&notes,"active_* count each instance once whichever way the view looks, at the levels the cut takes, before the frustum, the depth pyramid or the maps leave any out; triangles and raster_triangles are what the view listed and drew of them. A batch an extension fills for the view (Micro foliage) holds only what that view sees: its active count is no larger than what it wrote.")
     out.notes=notes[:]
     return
 }

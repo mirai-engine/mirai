@@ -1,7 +1,7 @@
-// The cut of the levels of a mesh a view draws, and what hides a cluster
-// from it: the cull passes and the vertices of the draws that do not go
-// through them (glass, overlays) decide the same way. render/cluster.odin
-// has the same test on the CPU.
+// The level of each chain of a mesh every view draws, and what hides a
+// cluster from a view: the cull passes, the maps of the shadows and the
+// vertices of the draws that do not go through them (glass, overlays) decide
+// the same way. render/cluster.odin has the same choice on the CPU.
 #ifndef MIRAI_CUT_SLANG
 #define MIRAI_CUT_SLANG
 #include "scene.slang"
@@ -17,173 +17,133 @@ float instance_scale(Instance inst) {
 // How much of an instance the raster fades out of the view, which it leaves
 // out by pixels (fade_pixel_left): the body of the player of the view, one
 // whose values fade it (its rows that are not blended), or an instance of a
-// batch near its cull distance.
+// batch near the cull distance its batch was given.
 float instance_fade(uint index, Instance inst) {
     float fade = max(view_body_fade(inst.meta.w), material_values_fade(inst.material_values));
     if (instance_batched(index)) fade = max(fade, batch_faded(batch_row(batch_of(index)), inst.bounds_min.xyz, inst.bounds_max.xyz));
     return fade;
 }
 
-// Where the detail of a cut is chosen from: the eye and the nearest it looks
-// (w), how wide a pixel is there and per metre farther, and the axis distance
-// runs along (zero: from the eye whichever way). A view chooses from its eye
-// (view_detail); a map of the shadows from its light (shadow_map_detail).
-struct Detail {
-    float4 eye;
-    float4 footprint;
-    float3 axis;
-};
+// The error of a level of a mesh (asset.Mesh_Level.error).
+float level_error(Mesh mesh, uint level) { return asfloat(indices[mesh_level_word(mesh, level) + 2u]); }
 
-Detail view_detail() {
-    Detail d;
-    d.eye = frame.detail_eye;
-    d.footprint = frame.detail_footprint;
-    d.axis = float3(0.0);
-    return d;
-}
-
-// The nearest and the farthest a box lies from the eye of a detail.
-float2 detail_span(Detail d, float3 low, float3 high) {
-    float3 eye = d.eye.xyz;
-    if (any(d.axis != 0.0)) {
-        float along = dot(0.5 * (low + high) - eye, d.axis);
-        float extent = dot(0.5 * (high - low), abs(d.axis));
-        return float2(along - extent, along + extent);
+// The detail of a chain under an instance, from where the player is
+// (Frame_Data.detail_eye) whichever way any view looks: of its levels, the
+// coarsest whose error in the space of its mesh is within frame.cut.x of the
+// distance to its box there, as a level from the finest and how far on to
+// the next, up to the coarsest that is not empty. grown: how much its group
+// widened the instance (scene_instance), chosen for as it was given; reach:
+// how far a pose moves its vertices past that box. No finer than the finest
+// the pools hold (Chain.detail).
+float chain_wanted(Mesh mesh, Chain c, Instance inst, float scale, float grown, float reach) {
+    float k = frame.cut.x;
+    uint last = c.level_count - 2u;
+    if (k <= 0.0) return 0.0;
+    float3 eye = transform_point(inst.world_inv, frame.detail_eye.xyz) * grown;
+    float3 away = eye - clamp(eye, c.bounds_min, c.bounds_max);
+    float near = length(transform_vector(inst.world, away)) / max(scale, 1e-9) - reach;
+    // Past one optical depth of the media the eye looks through
+    // (Frame_Data.detail_footprint.zw), by at most twice as much.
+    float optical = min(max(near, 0.0) * scale, frame.detail_footprint.w) * frame.detail_footprint.z;
+    float allowed = k * max(near, 1e-9) * (1.0 + saturate((optical - 1.0) * 0.5));
+    float here = 0.0;
+    for (uint j = 1u; j <= last; j++) {
+        float next = level_error(mesh, c.first_level + j);
+        if (next > allowed) return float(j - 1u) + saturate((allowed - here) / max(next - here, 1e-12));
+        here = next;
     }
-    return float2(length(eye - clamp(eye, low, high)), length(select(eye * 2.0 < low + high, high, low) - eye));
+    return float(last);
 }
 
-// How wide a pixel of a detail is at a distance from its eye.
-float detail_width(Detail d, float distance) {
-    // Past one optical depth, relax by at most one octave. Both the parent
-    // and its children must use this same monotone error function.
-    float optical = min(distance, d.footprint.w) * d.footprint.z;
-    float width = d.footprint.x + d.footprint.y * max(distance, d.eye.w);
-    return max(width * (1.0 + saturate((optical - 1.0) * 0.5)), 1e-9);
-}
-
-// The pixels an error of the world spans at the point of a sphere nearest the
-// eye the detail is chosen from.
-float lod_pixels(Detail d, float3 center, float radius, float error) {
-    float3 v = center - d.eye.xyz;
-    float distance = (any(d.axis != 0.0) ? dot(v, d.axis) : length(v)) - radius;
-    return error / detail_width(d, distance);
-}
-
-// What the cut of a view does with a cluster: whether it draws it, and
-// whether it asks for the page of its children, by how many pixels its own
-// error spans.
-struct Cluster_Cut {
-    bool drawn;
-    bool request;
-    float pixels;
+// The level of a chain an instance draws, of those of its mesh, and how far
+// its vertices are on their way to the next (block_place); a pose holds its
+// vertices where it has them, of the finest levels alone with
+// POSE_FLAG_LEVEL0. wanted: the finest it asks for, from the finest of the chain.
+struct Chain_Cut {
+    uint level;
+    float along;
+    uint wanted;
 };
-
-// A view draws a cluster when its own error is within threshold pixels and
-// that of what replaces it is not. Of a streamed mesh it draws what is in
-// the pools: a cluster whose page is there, whose parent's error is not
-// within the threshold, and whose own is or whose children's page is not
-// there; then it asks for that page. Every page a cluster of the pools names
-// as its parent's is there too (pages.odin), so the clusters drawn cover the
-// mesh once. A level-0 pose stays at level 0.
-Cluster_Cut cluster_cut(Detail d, Instance inst, float scale, Mesh mesh, uint ordinal, Cluster c, float threshold) {
-    Cluster_Cut cut;
-    cut.request = false;
-    cut.pixels = 0.0;
-    uint min_level = 0u;
-    if (inst.pose_slot != INVALID) {
+Chain_Cut chain_cut(Instance inst, float scale, Mesh mesh, Chain c) {
+    Chain_Cut cut;
+    float reach = 0.0;
+    bool posed = inst.pose_slot != INVALID;
+    if (posed) {
         Pose_Slot p = pose_at(inst.pose_slot);
         if ((p.flags & POSE_FLAG_LEVEL0) != 0u) {
-            cut.drawn = c.error == 0.0;
+            cut.level = c.first_level + uint(c.detail);
+            cut.along = 0.0;
+            cut.wanted = 0u;
             return cut;
         }
-        min_level = pose_first_level(p);
+        reach = p.lod_reach;
     }
-    bool at_floor = false;
-    if (min_level > 0u) {
-        uint2 fl = mesh_level_clusters(mesh, min_level);
-        if (ordinal < fl.x) { cut.drawn = false; return cut; }
-        at_floor = ordinal < fl.x + fl.y;
-    }
-    cut.pixels = at_floor ? 0.0 : lod_pixels(d, transform_point(inst.world, c.lod.xyz), c.lod.w * scale, c.error * scale);
-    bool within = at_floor || cut.pixels <= threshold;
-    bool parent = lod_pixels(d, transform_point(inst.world, c.parent.xyz), c.parent.w * scale, c.parent_error * scale) <= threshold;
-    if ((mesh.flags & MESH_FLAG_STREAMED) == 0u) {
-        cut.drawn = within && !parent;
-        return cut;
-    }
-    bool children = !at_floor && c.child_page != INVALID && page_resident(mesh, c.child_page);
-    cut.drawn = !parent && (within || !children) && cluster_resident(mesh, c);
-    cut.request = cut.drawn && !within && c.child_page != INVALID;
+    // An instance its group spreads (scene_instance) is chosen for as it was given.
+    float grown = inst.group_spacing > 1.0 ? inst.group_spacing : 1.0;
+    float wanted = chain_wanted(mesh, c, inst, scale, grown, reach);
+    float detail = max(wanted, c.detail);
+    cut.wanted = uint(wanted);
+    cut.level = c.first_level + uint(detail);
+    cut.along = posed ? 0.0 : frac(detail);
     return cut;
 }
-bool cluster_in_cut(Detail d, Instance inst, float scale, Mesh mesh, uint ordinal, Cluster c, float threshold) {
-    return cluster_cut(d, inst, scale, mesh, ordinal, c, threshold).drawn;
+// Of the chain of a cluster.
+Chain_Cut cluster_chain_cut(Instance inst, float scale, Mesh mesh, Cluster c) {
+    return chain_cut(inst, scale, mesh, mesh_chain(mesh, cluster_chain(c)));
 }
-// How far a cut has gone from the error of a cluster it draws to that of its
-// parent, 0 to 1: at 1 the cut takes the parent, whose clusters the islands
-// of this one have grown and shrunk into (island_offset). 0 for a mesh
-// without islands and a pose that stays at level 0.
-float cluster_along(Detail d, Instance inst, float scale, Mesh mesh, Cluster c, float threshold) {
-    if ((mesh.flags & MESH_FLAG_ISLANDS) == 0u || c.parent_error >= FLT_MAX) return 0.0;
-    if (inst.pose_slot != INVALID && (pose_at(inst.pose_slot).flags & POSE_FLAG_LEVEL0) != 0u) return 0.0;
-    float own = lod_pixels(d, transform_point(inst.world, c.lod.xyz), c.lod.w * scale, c.error * scale);
-    float parent = lod_pixels(d, transform_point(inst.world, c.parent.xyz), c.parent.w * scale, c.parent_error * scale);
-    return parent > own ? saturate((threshold - own) / (parent - own)) : 0.0;
-}
-// The instance passes of a cull (cull.comp, shadow_maps.comp) hand the
-// clusters of an instance to their cluster passes in chunks of up to
-// CULL_CHUNK, a group each, in rows of CULL_DISPATCH_X groups.
-#define CULL_CHUNK 64u
-// The levels of a mesh the cut can take under an instance, x the finest and
-// y the coarsest: those whose least error a pixel of the threshold spans at
-// the far side of its box, and whose greatest parent error none spans at the
-// near side. Of a streamed mesh, up to its coarsest level: a coarser cluster
-// stands for children whose page is not in the pools.
-uint2 instance_levels(Detail d, Instance inst, Mesh mesh) {
-    uint min_level = 0u;
-    float reach = mesh.lod_reach;
-    if (inst.pose_slot != INVALID) {
-        Pose_Slot p = pose_at(inst.pose_slot);
-        if ((p.flags & POSE_FLAG_LEVEL0) != 0u) return uint2(0u, 0u);
-        min_level = min(pose_first_level(p), max(mesh.level_count, 1u) - 1u);
-        reach = max(reach, p.lod_reach);
-    }
-    float scale = instance_scale(inst);
-    float2 span = detail_span(d, inst.bounds_min.xyz, inst.bounds_max.xyz);
-    float threshold = frame.cut.x;
-    float least = threshold * detail_width(d, span.x - reach * scale) / scale * 0.999;
-    float most = threshold * detail_width(d, span.y + reach * scale) / scale * 1.001;
-    uint first = mesh.level_count, last = 0u;
-    for (uint level = min_level; level < mesh.level_count; level++) {
-        float2 errors = mesh_level_errors(mesh, level);
-        float own = level == min_level && min_level > 0u ? 0.0 : errors.x;
-        if (own <= most && errors.y > least) {
-            first = min(first, level);
-            last = level;
-        }
-    }
-    if ((mesh.flags & MESH_FLAG_STREAMED) != 0u) {
-        last = mesh.level_count - 1u;
-        first = min(first, last);
-    }
-    if (first > last) return uint2(min_level, min_level);
-    return uint2(first, last);
+// Whether the cut of its chain under an instance takes a cluster.
+bool cluster_in_cut(Instance inst, float scale, Mesh mesh, Cluster c) {
+    return cluster_chain_cut(inst, scale, mesh, c).level == c.level;
 }
 
-// The clusters of those levels.
-uint2 instance_clusters(Detail d, Instance inst, Mesh mesh) {
-    uint2 levels = instance_levels(d, inst, mesh);
-    uint2 begin = mesh_level_clusters(mesh, levels.x), end = mesh_level_clusters(mesh, levels.y);
-    return uint2(begin.x, end.x + end.y - begin.x);
-}
-
-// The finest of a mesh the pools hold: level 0 where it is there, else the
-// clusters whose children's page is not. A mesh that does not stream draws
-// level 0 whole.
+// Whether a cluster is of the finest level of its chain the pools hold.
 bool cluster_finest_resident(Mesh mesh, Cluster c) {
-    if ((mesh.flags & MESH_FLAG_STREAMED) == 0u) return true;
-    return cluster_resident(mesh, c) && (c.child_page == INVALID || !page_resident(mesh, c.child_page));
+    Chain ch = mesh_chain(mesh, cluster_chain(c));
+    return c.level == ch.first_level + uint(ch.detail);
+}
+
+// The instance passes of a cull (cull.comp, shadow_maps.comp) hand the
+// clusters of the level each chain of an instance takes to their cluster
+// passes (cull_clusters.comp, shadow_clusters.comp), a test each and a thread
+// a test, in rows of CULL_DISPATCH_X groups of CULL_TEST_GROUP: the instance
+// in x; in y the cluster among those of its mesh and, from
+// CULL_TEST_ORDINAL_BITS on, what the pass tells its tests apart by (the map
+// of the shadows). However few clusters the cut of an instance takes far
+// away, the threads of a group are as many tests. The lane of an instance
+// writes all of its own: stores keep it waiting for none of them.
+#define CULL_TEST_GROUP 64u
+#define CULL_TEST_ORDINAL_BITS 26u
+
+// The clusters the cuts of the chains of an instance take.
+uint cut_cluster_count(Instance inst, float scale, Mesh mesh) {
+    uint count = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) count += mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level).y;
+    return count;
+}
+
+// Writes the first `kept` tests of the cuts of an instance (cut_cluster_count)
+// from `base` on: the instance at `index`, told apart by `tag`.
+void cut_tests_write(RWStructuredBuffer<uint2> tests, uint index, uint tag, Instance inst, float scale, Mesh mesh, uint base, uint kept) {
+    uint tagged = tag << CULL_TEST_ORDINAL_BITS, at = 0u;
+    for (uint k = 0u; k < mesh.chain_count && at < kept; k++) {
+        uint2 run = mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level);
+        for (uint j = 0u; j < run.y && at < kept; j++, at++) tests[base + at] = uint2(index, (run.x + j) | tagged);
+    }
+}
+
+// The clusters a draw of an instance that does not go through the cluster
+// passes walks (glass, overlays), whose vertices leave out those the cut
+// does not take (cluster_in_cut): the first and how many, from the first of
+// the levels the chains take to past the last.
+uint2 instance_clusters(Instance inst, Mesh mesh) {
+    float scale = instance_scale(inst);
+    uint first = mesh.cluster_count, end = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) {
+        uint2 level = mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level);
+        first = min(first, level.x);
+        end = max(end, level.x + level.y);
+    }
+    return first < end ? uint2(first, end - first) : uint2(0u, 0u);
 }
 
 // A box of the space of a mesh in the world under an instance.
@@ -224,7 +184,7 @@ bool cone_backfacing(Instance inst, float scale, float3 cone_axis, float cutoff,
 // turns normals the cone does not hold: it is never left out.
 bool cluster_backfacing(Instance inst, float scale, Cluster c, float3 low, float3 high) {
     if ((c.counts & CLUSTER_CONE) == 0u) return false;
-    float2 packed = float2(float(int(c.size_z_cone << 8u) >> 24), float(int(c.size_z_cone) >> 24)) / 127.0;
+    float2 packed = float2(float(int(c.cone_chain << 24u) >> 24), float(int(c.cone_chain << 16u) >> 24)) / 127.0;
     return cone_backfacing(inst, scale, oct_decode(max(packed, float2(-1.0))), float(int(c.counts) >> 24) / 127.0, low, high);
 }
 #endif

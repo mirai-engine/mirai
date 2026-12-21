@@ -25,7 +25,6 @@ Mesh_Upload :: struct {
 Upload_Fill :: enum u8 {
 	Held,  // the pool holds it
 	Bytes, // source, written into the pool as the range goes
-	Pages, // the blocks of the pages of Geometry_Upload.geometry, gathered as the range goes
 	Inputs, // the inputs of the native BLAS of a cut of its mesh (Upload_Range.ray), decoded as the range goes
 }
 
@@ -43,7 +42,7 @@ Upload_Range :: struct {
 // Its block of each pool (its clusters apart from the rest of its block of
 // the index pool), the tables and trees of its cuts.
 @(private)
-UPLOAD_RANGES :: 3 + 5 * asset.MESH_RAY_LEVELS
+UPLOAD_RANGES :: 3 + 5 * MESH_RAY_LEVELS
 
 @(private)
 Geometry_Upload :: struct {
@@ -55,8 +54,6 @@ Geometry_Upload :: struct {
 	sent:     u32, // of it, the elements, or words, that went
 	inputs:   bool, // the native input phase
 	refinement: bool, // an additional cut of a mesh already drawn
-	geometry: asset.Mesh_Geometry, // whose pages a range of fill .Pages gathers
-	page:     u32, // the next of them
 	active:   bool,
 	done:     bool, // its last range went in a frame
 	draw:     bool, // all its ranges have a turn before this draw
@@ -65,9 +62,9 @@ Geometry_Upload :: struct {
 // What the copy of the CPU of a mesh registered over frames is written from.
 @(private)
 Upload_From :: struct {
-	geometry: asset.Mesh_Geometry, // its clusters and the blocks of its pages from stored on
-	stored:   u32,
-	rays:     ^Mesh_Rays, // its tables and trees; nil: the pools hold them
+	root:     []u32,         // the blocks of its root; nil: the pools hold them
+	clusters: []Gpu_Cluster, // its clusters, with root
+	rays:     ^Mesh_Rays,    // its tables and trees; nil: the pools hold them
 }
 
 @(private)
@@ -129,8 +126,8 @@ geometry_uploads_left :: proc "contextless" (s: ^Scene_State) -> bool {
 // Registers a mesh as mesh_add_geometry does, and gives its geometry to the
 // GPU over the frames that follow: until all of it went, no instance draws
 // it and no ray meets it, and then it shows at once. With the cuts of
-// ahead, the copy of the CPU is written as it goes too, and g and the cuts
-// are read until then: the caller keeps them while mesh_upload_pending.
+// ahead, the copy of the CPU is written as it goes too, and ahead is read
+// until then: the caller keeps it while mesh_upload_pending.
 // When the queue is full nothing is taken. Retry when mesh_upload_room.
 mesh_add_over_frames :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil, caller := #caller_location) -> (handle: Mesh_Handle, request: Mesh_Upload, ok: bool) {
 	if !mesh_upload_room(r) {
@@ -168,10 +165,10 @@ upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, from: ^Upload_From = n
 		upload_add(&e, {pool = .Vertex, first = m.vertex_word, count = m.vertex_span})
 		upload_add(&e, {pool = .Index, first = m.index_word, count = m.index_span})
 	} else {
-		e.geometry, e.page = from.geometry, from.stored
 		clusters := m.cluster_count * CLUSTER_WORDS
-		upload_add(&e, {pool = .Vertex, first = m.vertex_word, count = m.vertex_span, fill = .Pages})
-		upload_add(&e, {pool = .Index, first = m.cluster_word, count = clusters, fill = .Bytes, source = slice_bytes(from.geometry.clusters)})
+		fill := Upload_Fill.Bytes if from.root != nil else .Held
+		upload_add(&e, {pool = .Vertex, first = m.vertex_word, count = m.vertex_span, fill = fill, source = slice_bytes(from.root)})
+		upload_add(&e, {pool = .Index, first = m.cluster_word, count = clusters, fill = fill, source = slice_bytes(from.clusters)})
 		upload_add(&e, {pool = .Index, first = m.index_word + clusters, count = m.index_span - clusters})
 	}
 	for ray, k in m.rays[:m.ray_count] {
@@ -283,8 +280,7 @@ geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, hel
 }
 
 // Writes into the pool what a range lacks up to its element until, from
-// where its copy of the CPU comes: what goes next reads the pool. A range of
-// pages writes whole pages, the last past until.
+// where its copy of the CPU comes: what goes next reads the pool.
 @(private)
 upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, until: u32) {
 	until := min(until, range.count)
@@ -296,15 +292,6 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 		count := until - range.filled
 		copy(upload_pool_bytes(s, range.pool, range.first + range.filled, count), range.source[u64(range.filled) * element:][:u64(count) * element])
 		range.filled = until
-	case .Pages:
-		g := e.geometry
-		for range.filled < until && int(e.page) < len(g.pages) {
-			page := g.pages[e.page]
-			words := page_words(g, page)
-			asset.mesh_page_gather(g, page, s.vertices[range.first + range.filled:][:words])
-			range.filled += words
-			e.page += 1
-		}
 	case .Inputs:
 		m := s.meshes[e.request.mesh]
 		ray := m.rays[range.ray]
@@ -333,7 +320,6 @@ mesh_filled :: proc(s: ^Scene_State, mesh: u32) {
 			upload_fill(s, &e, &range, range.count)
 			range.fill, range.source = .Held, nil
 		}
-		e.geometry = {}
 	}
 }
 
@@ -369,7 +355,7 @@ blas_inputs_queue :: proc(r: ^Renderer, mesh: u32, staged: ^Geometry_Upload, tab
 	staged^ = e
 	return e.request.serial
 }
-#assert(UPLOAD_RANGES >= 3 * asset.MESH_RAY_LEVELS)
+#assert(UPLOAD_RANGES >= 3 * MESH_RAY_LEVELS)
 
 @(private)
 upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -> []u8 {

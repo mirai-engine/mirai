@@ -84,11 +84,10 @@ micro_fixture_init :: proc(t:^testing.T,f:^Micro_Fixture,mesh:render.Mesh_Handle
     append(&graph.cells,cell)
     append(&f.generated.graphs,graph)
     // The micro state as micro_refresh leaves it.
-    look:=Micro_Look{entity=e,layer=f.grass,index=1,mesh=mesh,side=32,thin=max(u32),seed=5,pose=mm.TRANSFORM_IDENTITY,frame=linalg.MATRIX4F32_IDENTITY,cell_size=MICRO_TEST_CELL}
+    look:=Micro_Look{entity=e,layer=f.grass,index=1,mesh=mesh,side=32,seed=5,pose=mm.TRANSFORM_IDENTITY,frame=linalg.MATRIX4F32_IDENTITY,cell_size=MICRO_TEST_CELL}
     look.row.sphere={0,0,0,0.87}
     look.row.scale={0.15,0.15,1,1}
     look.row.turn={0,0,0,1}
-    look.row.distance={50,60,0,0}
     look.row.frame={0,0,0,1}
     look.desc={mesh=mesh,tint={1,1,1},object_id=u64(e)}
     look.needed=32*32
@@ -97,7 +96,7 @@ micro_fixture_init :: proc(t:^testing.T,f:^Micro_Fixture,mesh:render.Mesh_Handle
     block,taken:=micro_block_take(&f.micro,32*32)
     if !testing.expect(t,taken) {return false}
     ground,revision:=pcg.ground_cell(pcg.ground_owner(&f.grounds,f.e),{0,0})
-    want:=micro_tile_key(77,revision,f.generated.graphs[0].cells[0].occupied_hash,f.grass,32,max(u32))
+    want:=micro_tile_key(77,revision,f.generated.graphs[0].cells[0].occupied_hash,f.grass,32)
     low,high:=micro_tile_box(&f.micro.looks[0],{0,0},ground.heights)
     f.micro.looks[0].low,f.micro.looks[0].high=low,high
     append(&f.micro.tiles,Micro_Tile{used=true,entity=e,layer=f.grass,coord={0,0},block=block,want=want,low=low,high=high})
@@ -219,7 +218,7 @@ a_micro_tile_is_generated_once_until_its_ground_or_occupancy_changes :: proc(t:^
     job:=m.jobs[0]
     n:=pcg.MICRO_SAMPLES
     testing.expect_value(t,job.packet[1],u32(MICRO_TEST_SAMPLES*MICRO_TEST_SAMPLES+(n*n+3)/4))
-    testing.expect(t,job.gen.a=={0,m.blocks[0].first,32,MICRO_TEST_SAMPLES} && job.gen.b[1]==max(u32) && job.gen.b[2]==u32(n) && job.gen.c[0]==MICRO_TEST_CELL)
+    testing.expect(t,job.gen.a=={0,m.blocks[0].first,32,MICRO_TEST_SAMPLES} && job.gen.b[1]==0 && job.gen.b[2]==u32(n) && job.gen.c[0]==MICRO_TEST_CELL)
     testing.expect_value(t,job.key,m.tiles[0].want)
     // What the Simulate stage does with it.
     m.tiles[0].key=job.key
@@ -235,25 +234,24 @@ a_micro_tile_is_generated_once_until_its_ground_or_occupancy_changes :: proc(t:^
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
     // What it is generated from.
     cell:=&f.generated.graphs[0].cells[0]
-    key:=micro_tile_key(77,1,cell.occupied_hash,f.grass,32,max(u32))
+    key:=micro_tile_key(77,1,cell.occupied_hash,f.grass,32)
     testing.expect_value(t,key,m.tiles[0].want)
-    testing.expect(t,micro_tile_key(77,2,cell.occupied_hash,f.grass,32,max(u32))!=key,"another ground tile")
-    testing.expect(t,micro_tile_key(77,1,cell.occupied_hash~1,f.grass,32,max(u32))!=key,"another occupancy")
-    testing.expect(t,micro_tile_key(78,1,cell.occupied_hash,f.grass,32,max(u32))!=key,"another source, seed or frame")
-    testing.expect(t,micro_tile_key(77,1,cell.occupied_hash,f.grass,32,max(u32)/2)!=key,"another detail")
-    detail:=FOLIAGE_DETAIL[.High]
-    inputs:=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app)
-    testing.expect(t,inputs!=0 && inputs==micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app),"the same inputs, the same hash")
+    testing.expect(t,micro_tile_key(77,2,cell.occupied_hash,f.grass,32)!=key,"another ground tile")
+    testing.expect(t,micro_tile_key(77,1,cell.occupied_hash~1,f.grass,32)!=key,"another occupancy")
+    testing.expect(t,micro_tile_key(78,1,cell.occupied_hash,f.grass,32)!=key,"another source, seed or frame")
+    testing.expect(t,micro_tile_key(77,1,cell.occupied_hash,f.grass,16)!=key,"another scatter resolution")
+    inputs:=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,&f.app)
+    testing.expect(t,inputs!=0 && inputs==micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,&f.app),"the same inputs, the same hash")
     f.grounds.owners[0].revision+=1
-    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app),"a ground read again")
+    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,&f.app),"a ground read again")
     f.grounds.owners[0].revision-=1
     f.generated.graphs[0].revision+=1
-    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app),"a cell placed again")
+    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,&f.app),"a cell placed again")
     f.generated.graphs[0].revision-=1
     f.sources.revision+=1
-    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app),"the sources moved")
+    testing.expect(t,inputs!=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,&f.app),"the sources moved")
     // A tile whose want changed is generated again, keeping what it drew meanwhile.
-    m.tiles[0].want=micro_tile_key(77,2,cell.occupied_hash,f.grass,32,max(u32))
+    m.tiles[0].want=micro_tile_key(77,2,cell.occupied_hash,f.grass,32)
     micro_jobs_of(f,&problems)
     testing.expect(t,len(m.jobs)==1 && m.tiles[0].key==job.key)
 }
@@ -329,54 +327,22 @@ micro_foliage_off_lets_go_of_everything :: proc(t:^testing.T) {
         for _ in 0..<3 {step(f,&problems)}
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
-    // Of the share of the candidates and of the distances, each step keeps as much or more.
-    details:=FOLIAGE_DETAIL
-    for quality in render.Foliage_Quality.Low..=render.Foliage_Quality.Ultra {
-        below:=details[render.Foliage_Quality(int(quality)-1)]
-        testing.expectf(t,details[quality][0]>=below[0] && details[quality][1]>=below[1] && details[quality][0]>0,"%v keeps less than the step below",quality)
-    }
-    testing.expect(t,details[.Off][0]==0 && details[.Ultra][1]>details[.High][1],"Off keeps no filler, Ultra reaches farther than High")
 }
 
-// Where a look starts to thin out follows how large its mesh shows: farther
-// for a larger mesh or frame, a taller view or a narrower field of view;
-// never in a view without a perspective.
-@(test)
-micro_thinning_starts_where_a_clump_shows_small :: proc(t:^testing.T) {
-    row:=Micro_Look_Row{sphere={0,0.3,0,0.6},scale={1,1,1,1},turn={0,0,0,1}}
-    base:=micro_thin_onset(row,60,1080)
-    // 1.2 m across a 1080-line view of 60 degrees spans MICRO_THIN_PIXELS pixels about 35 m away.
-    testing.expectf(t,base>30 && base<40,"onset %v m",base)
-    Case :: struct {scale,frame,fov:f32,height:u32,farther:bool}
-    cases:=[?]Case{{2,1,60,1080,true},{1,2,60,1080,true},{1,1,60,2160,true},{1,1,30,1080,true},{0.5,1,60,1080,false},{1,1,90,1080,false},{1,1,60,540,false}}
-    for c in cases {
-        r:=row
-        r.scale={c.scale,c.scale,1,1}
-        r.turn.w=c.frame
-        onset:=micro_thin_onset(r,c.fov,c.height)
-        testing.expectf(t,(onset>base)==c.farther && onset!=base,"%v: onset %v m against %v",c,onset,base)
-    }
-    testing.expect_value(t,micro_thin_onset(row,0,1080),f32(0))
-    testing.expect_value(t,micro_thin_onset(row,60,0),f32(0))
-}
-
-// A view writes the instances of the tiles whose box it sees within the
-// distance of their look: not those behind it, beside it or too far.
 @(test)
 a_view_writes_only_the_tiles_it_sees :: proc(t:^testing.T) {
     // From the origin along -z, 90 degrees across, depth from 1 at the near plane to 0 far away.
     view:=mm.Mat4{1,0,0,0, 0,1,0,0, 0,0,0,0.1, 0,0,-1,0}
-    Case :: struct {low,high:[3]f32,reach:f32,seen:bool}
+    Case :: struct {low,high:[3]f32,seen:bool}
     cases:=[?]Case{
-        {{-1,-1,-6},{1,1,-4},0,true},     // ahead
-        {{-1,-1,4},{1,1,6},0,false},      // behind
-        {{20,-1,-6},{22,1,-4},0,false},   // to the right of the frustum
-        {{-30,-1,-6},{30,1,-4},0,true},   // across it
-        {{-1,-1,-6},{1,1,-4},3,false},    // past its reach
-        {{-1,-1,-6},{1,1,-4},4.5,true},   // within it
-        {{-1,-1,-1},{1,1,1},0,true},      // about the eye
+        {{-1,-1,-6},{1,1,-4},true},     // ahead
+        {{-1,-1,4},{1,1,6},false},      // behind
+        {{20,-1,-6},{22,1,-4},false},   // to the right of the frustum
+        {{-30,-1,-6},{30,1,-4},true},   // across it
+        {{-1,-1,-600},{1,1,-598},true}, // distant, inside the frustum
+        {{-1,-1,-1},{1,1,1},true},      // about the eye
     }
     for c in cases {
-        testing.expectf(t,micro_box_seen(view,c.low,c.high,c.reach)==c.seen,"%v",c)
+        testing.expectf(t,micro_box_seen(view,c.low,c.high)==c.seen,"%v",c)
     }
 }

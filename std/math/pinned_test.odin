@@ -117,6 +117,16 @@ pin_sweeps :: proc(allocator:=context.allocator) -> []Pin {
     }
     append(&pins,Pin{"frame_pack, frame_unpack",h})
     begin(&h)
+    for i in 0..<N {
+        n:=linalg.normalize(Vec3{sweep(i,-1,1),sweep((i*3)%N,-1,1),0.4})
+        packed:=normal_pack(n)
+        tangent:=linalg.normalize(linalg.cross(n,Vec3{0,1,0.1}))
+        a:=tangent_angle_pack(packed,tangent,1)
+        u,sign:=tangent_angle_unpack(packed,a)
+        put(&h,f32(a),u.x,u.y,u.z,sign)
+    }
+    append(&pins,Pin{"tangent_angle_pack, tangent_angle_unpack",h})
+    begin(&h)
     r:=rng_make(17,1)
     for i in 0..<N {
         g:=random_gaussian(&r,sweep(i,-1,1),2)
@@ -178,5 +188,6 @@ PINNED :: []Pinned{
     {"euler, axis angle, yaw",0xf1bfff9408dc28ea,false,nil},
     {"perspective",0x99ea8069d6712e78,false,nil},
     {"frame_pack, frame_unpack",0,true,nil},
+    {"tangent_angle_pack, tangent_angle_unpack",0,true,{{"Darwin_arm64",0xa4d4ac3caab993a3},{"Windows_amd64",0x9c98367902fdf720}}},
     {"random_gaussian, random_in_cone",0x44c7d95320f5a5be,false,nil},
 }

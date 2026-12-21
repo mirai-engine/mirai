@@ -254,7 +254,7 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     renderer.scene.light_grid={size={4,5,6},cell=1.5,words=700}
     renderer.scene.light_grid_placed=12
     renderer.stats.light_lists={cells=50,entries=75,longest=8,walked=3}
-    renderer.stats.cull_dropped[.Chunks]=4
+    renderer.stats.cull_dropped[.Tests]=4
     counter:gpu.Extension_Counter
     base.text_set(counter.name[:],"custom")
     counter.values={1,2,3,4}

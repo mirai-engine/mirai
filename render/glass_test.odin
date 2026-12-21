@@ -1104,8 +1104,10 @@ the_passes_of_instances_drawn_by_themselves_list_the_clusters_that_show :: proc(
 		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.draws, 0, draw[:]), c.name) {continue}
 		testing.expectf(t, draw[0].vertex_count % CLUSTER_DRAW_VERTICES == 0 && draw[0].first_instance == 0, "%s: a run of vertices a cluster, of the instance: %v", c.name, draw[0])
 		listed := draw[0].vertex_count / CLUSTER_DRAW_VERTICES
-		_, level0 := record_level(&r.scene, r.scene.meshes[grid], 0)
-		if !testing.expectf(t, level0 > 1, "%s: the grid has %d clusters at level 0", c.name, level0) {continue}
+		pooled := record_pooled(&r.scene, r.scene.meshes[grid])
+		level0 := u32(0)
+		for chain in pooled.chains {level0 += pooled.levels[chain.first_level].cluster_count}
+		if !testing.expectf(t, level0 > 1, "%s: the grid has %d clusters in its finest levels", c.name, level0) {continue}
 		switch c.want {
 		case .All_Level0: testing.expectf(t, listed == level0, "%s: %d clusters listed of %d", c.name, listed, level0)
 		case .Some:

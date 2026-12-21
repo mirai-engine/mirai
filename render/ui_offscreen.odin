@@ -414,31 +414,28 @@ mesh_ray :: proc(r:^Renderer,mesh:Mesh_Handle,transform:Mat4,origin,direction:Ve
         if hit>=0 {distance,primitive=t,hit}
     case:
         if m.triangle_count>MESH_RAY_TRIANGLES {return}
-        _,level0:=record_level(s,m^,0)
-        for ordinal in 0..<level0 {
-            g,c,resident:=pooled_cluster(p,ordinal)
-            if !resident {continue}
-            first:=p.clusters[ordinal].vertex_first
-            for t in 0..<asset.cluster_triangle_count(c) {
-                a,b,d:=cluster_triangle_positions(g,c,t)
+        for ordinal in 0..<m.finest_clusters {
+            pc,readable:=pooled_cluster(p,ordinal)
+            if !readable {continue}
+            for t in 0..<pc_triangle_count(pc) {
+                a,b,d:=cluster_triangle_positions(pc,t)
                 if skin!=nil {
-                    corners:=asset.cluster_triangle(g.triangles,c,t)
-                    a,b,d=posed_position(s,skin,a,first+u32(corners[0])),posed_position(s,skin,b,first+u32(corners[1])),posed_position(s,skin,d,first+u32(corners[2]))
+                    corners:=pc_triangle(pc,t)
+                    a,b,d=posed_position(s,skin,a,pc_number(pc,corners[0])),posed_position(s,skin,b,pc_number(pc,corners[1])),posed_position(s,skin,d,pc_number(pc,corners[2]))
                 }
                 if hit,_,crossed:=mm.ray_triangle({from,along},{a,b,d});crossed && hit>0 && hit<distance {distance,primitive=hit,int(u32(ordinal)<<PRIMITIVE_TRIANGLE_BITS|t)}
             }
         }
     }
     if primitive<0 {return}
-    g,c,resident:=pooled_cluster(p,u32(primitive)>>PRIMITIVE_TRIANGLE_BITS)
-    if !resident {return}
+    pc,readable:=pooled_cluster(p,u32(primitive)>>PRIMITIVE_TRIANGLE_BITS)
+    if !readable {return}
     t:=u32(primitive)&(1<<PRIMITIVE_TRIANGLE_BITS-1)
-    corners:=asset.cluster_triangle(g.triangles,c,t)
-    va,vb,vc:=asset.cluster_vertex(g,c,corners[0]),asset.cluster_vertex(g,c,corners[1]),asset.cluster_vertex(g,c,corners[2])
+    corners:=pc_triangle(pc,t)
+    va,vb,vc:=pc_vertex(pc,corners[0]),pc_vertex(pc,corners[1]),pc_vertex(pc,corners[2])
     a,b,d:=va.position,vb.position,vc.position
     if skin!=nil {
-        first:=p.clusters[u32(primitive)>>PRIMITIVE_TRIANGLE_BITS].vertex_first
-        a,b,d=posed_position(s,skin,a,first+u32(corners[0])),posed_position(s,skin,b,first+u32(corners[1])),posed_position(s,skin,d,first+u32(corners[2]))
+        a,b,d=posed_position(s,skin,a,pc_number(pc,corners[0])),posed_position(s,skin,b,pc_number(pc,corners[1])),posed_position(s,skin,d,pc_number(pc,corners[2]))
     }
     _,weights,_:=mm.ray_triangle({from,along},{a,b,d})
     local:=linalg.cross(b-a,d-a)
@@ -515,11 +512,7 @@ mesh_ray_prepare :: proc(r:^Renderer,mesh:Mesh_Handle) -> bool {
         if _,error:=append(trees,Mesh_Ray_Tree{});error!=nil {return false}
         free=&trees[len(trees)-1]
     }
-    g,decoded:=record_decode(s,m^,r.allocator)
-    if !decoded {return false}
-    defer geometry_decoded_free(&g,r.allocator)
-    g.ray_errors={}
-    rays,built:=mesh_rays_build(g,true,r.allocator)
+    rays,built:=mesh_rays_build(record_pooled(s,m^),nil,true,r.allocator)
     if !built {return false}
     free^={mesh=mesh,cluster_word=m.cluster_word,rays=rays}
     return true

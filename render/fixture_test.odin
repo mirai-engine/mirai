@@ -163,7 +163,7 @@ moved_grid :: proc(t: ^testing.T, r: ^Renderer) -> (source: Mesh_Handle, pieces:
 	}
 	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices}, indices, false, &g, context.temp_allocator)) {return}
 	added: bool
 	source, added = mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) || !fixture_catalog(t, r) {return}

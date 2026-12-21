@@ -137,7 +137,8 @@ Profiler_Times :: struct {
 // What the renderer and the world held in a frame.
 Profiler_Counters :: struct {
     texture_bytes,geometry_bytes,geometry_free,geometry_free_largest,ray_bytes,view_target_bytes,transient_bytes,transient_ring_bytes:u64,
-    textures,textures_pending,textures_reduced,pages_resident,page_units,page_units_held:u32,
+    textures,textures_pending,textures_reduced:u32,
+    level_bytes,level_memory:u64,
     host_memory:int,
     entities:int,
     instances,visible_instances,culled_instances,occluded_instances,visible_clusters,lights,probes,probes_traced:u32,
@@ -561,7 +562,7 @@ profiler_counters_read :: proc(c:^Profiler_Counters,stats:^gpu.Stats) {
     c.texture_bytes,c.geometry_bytes,c.geometry_free,c.geometry_free_largest=stats.texture_bytes,stats.geometry_bytes,stats.geometry_free,stats.geometry_free_largest
     c.ray_bytes,c.view_target_bytes,c.transient_bytes,c.transient_ring_bytes=stats.ray_bytes,stats.view_target_bytes,stats.transient_bytes,stats.transient_ring_bytes
     c.textures,c.textures_pending,c.textures_reduced=stats.textures,stats.textures_pending,stats.textures_reduced
-    c.pages_resident,c.page_units,c.page_units_held=stats.pages_resident,stats.page_units,stats.page_units_held
+    c.level_bytes,c.level_memory=stats.level_bytes,stats.level_memory
     c.host_memory=stats.host_memory
     c.instances,c.visible_instances,c.culled_instances,c.occluded_instances=stats.instances,stats.visible_instances,stats.culled_instances,stats.occluded_instances
     c.visible_clusters,c.lights,c.probes,c.probes_traced=stats.visible_clusters,stats.lights,stats.probes,stats.probes_traced
@@ -2743,7 +2744,7 @@ profiler_memory_rows :: proc(s:^Session) {
         profiler_meter(ctx,"Geometry pool",fmt.tprintf("%s of %s",profiler_bytes_text(used),profiler_bytes_text(c.geometry_bytes)),f32(f64(used)/f64(c.geometry_bytes)))
         profiler_counter(ctx,"Largest free range",profiler_bytes_text(c.geometry_free_largest))
     }
-    if c.page_units>0 {profiler_meter(ctx,"Geometry pages",fmt.tprintf("%d pages, %d of %d units",c.pages_resident,c.page_units_held,c.page_units),f32(c.page_units_held)/f32(c.page_units))}
+    if c.level_bytes>0 && c.level_memory>0 {profiler_meter(ctx,"Geometry levels",fmt.tprintf("%s of %s",profiler_bytes_text(c.level_bytes),profiler_bytes_text(c.level_memory)),f32(f64(c.level_bytes)/f64(c.level_memory)))}
     if c.transient_ring_bytes>0 {
         profiler_meter(ctx,"Transient ring",fmt.tprintf("%s of %s",profiler_bytes_text(c.transient_bytes),profiler_bytes_text(c.transient_ring_bytes)),f32(f64(c.transient_bytes)/f64(c.transient_ring_bytes)))
     }

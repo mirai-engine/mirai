@@ -11,18 +11,13 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import eanim "plugins:animation/runtime"
 
-// Level 0 of a skinned mesh, its own copy, and where the last sample posed
-// each of its vertices.
+// A skinned mesh, its own copy, and where the last sample posed each vertex
+// of its finest levels.
 Skin_Geometry :: struct {
-    clusters:[]asset.Cluster,
-    vertices:[]asset.Cluster_Vertex,
-    triangles:[]u32,
-    pages:[]asset.Mesh_Page, // those of level 0, which come first
-    level:asset.Mesh_Level,
-    position_step,uv_step,uv1_step:f32,
+    mesh:asset.Mesh_Geometry, // chains, levels, runs and level data alone
     posed:[]editor.Posed_Vertex,
     influences:[]erender.Skin_Influence,
-    indices:[]u32, // into posed: the corners of the triangles, in the order asset.mesh_level_decode gives them
+    indices:[]u32, // into posed: the corners of the triangles, in the order asset.mesh_decode gives them
     joints:[]asset.Rig_Joint,
     skeleton:base.Asset_Id,
 }
@@ -40,55 +35,36 @@ Subject_Skin :: struct {
 
 @(private)
 skin_geometry_free :: proc(skin:^Skin_Geometry) {
-    delete(skin.clusters);delete(skin.vertices);delete(skin.triangles);delete(skin.pages)
+    asset.mesh_geometry_delete(&skin.mesh)
     delete(skin.posed);delete(skin.influences);delete(skin.indices);delete(skin.joints)
     skin^={}
 }
 
-// The geometry skin_preview_init takes: level 0 alone.
-@(private)
-skin_geometry_level :: proc(skin:^Skin_Geometry)->asset.Mesh_Geometry {
-    return {
-        clusters=skin.clusters,levels=([^]asset.Mesh_Level)(&skin.level)[:1],vertices=skin.vertices,triangles=skin.triangles,pages=skin.pages,
-        position_step=skin.position_step,uv_step=skin.uv_step,uv1_step=skin.uv1_step,
-    }
-}
-
-// The skin of level 0 of a mesh: false for a mesh without one.
+// The skin of a mesh: false for a mesh without one.
 @(private)
 skin_geometry_load :: proc(skin:^Skin_Geometry,view:asset.Mesh_View)->bool {
-    if len(view.skin)==0 || len(view.joints)==0 || view.info.skeleton=={} || len(view.levels)==0 {return false}
-    level:=view.levels[0]
-    clusters:=view.clusters[level.first_cluster:][:level.cluster_count]
-    // The vertices of level 0 are those of its clusters, which come first.
-    vertices:=0
-    for c in clusters {vertices=max(vertices,int(c.vertex_first+asset.cluster_vertex_count(c)))}
+    if len(view.skin)==0 || len(view.joints)==0 || view.info.skeleton=={} || len(view.chains)==0 {return false}
+    vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    if !asset.mesh_decode(view.geometry,&vertices,&indices) || len(vertices)==0 || len(vertices)>len(view.skin) {return false}
     next:Skin_Geometry
     success:=false
     defer if !success {skin_geometry_free(&next)}
     err:runtime.Allocator_Error
-    next.clusters,err=make([]asset.Cluster,len(clusters));if err!=nil {return false}
-    next.vertices,err=make([]asset.Cluster_Vertex,vertices);if err!=nil {return false}
-    next.triangles,err=make([]u32,len(view.triangles));if err!=nil {return false}
-    pages:=0
-    for pages<len(view.pages) && view.pages[pages].level==0 {pages+=1}
-    next.pages,err=make([]asset.Mesh_Page,pages);if err!=nil {return false}
-    copy(next.pages,view.pages[:pages])
-    next.posed,err=make([]editor.Posed_Vertex,vertices);if err!=nil {return false}
-    next.influences,err=make([]erender.Skin_Influence,vertices);if err!=nil {return false}
-    next.indices,err=make([]u32,3*level.triangle_count);if err!=nil {return false}
+    next.mesh.chains,err=make([]asset.Mesh_Chain,len(view.chains));if err!=nil {return false}
+    next.mesh.levels,err=make([]asset.Mesh_Level,len(view.levels));if err!=nil {return false}
+    next.mesh.runs,err=make([]asset.Mesh_Run,len(view.runs));if err!=nil {return false}
+    next.mesh.level_data,err=make([]u8,len(view.level_data));if err!=nil {return false}
+    next.posed,err=make([]editor.Posed_Vertex,len(vertices));if err!=nil {return false}
+    next.influences,err=make([]erender.Skin_Influence,len(vertices));if err!=nil {return false}
+    next.indices,err=make([]u32,len(indices));if err!=nil {return false}
     next.joints,err=make([]asset.Rig_Joint,len(view.joints));if err!=nil {return false}
-    copy(next.clusters,clusters);copy(next.vertices,view.vertices);copy(next.triangles,view.triangles)
-    copy(next.influences,view.skin);copy(next.joints,view.joints)
-    next.level=level
-    next.level.first_cluster=0
-    next.position_step,next.uv_step,next.uv1_step=view.position_step,view.uv_step,view.uv1_step
-    at:=0
-    for c in clusters {
-        for t in 0..<asset.cluster_triangle_count(c) {
-            for corner in asset.cluster_triangle(view.triangles,c,t) {next.indices[at]=c.vertex_first+corner;at+=1}
-        }
-    }
+    copy(next.mesh.chains,view.chains);copy(next.mesh.levels,view.levels);copy(next.mesh.runs,view.runs)
+    copy(next.mesh.level_data,view.level_data)
+    next.mesh.flags,next.mesh.position_step=view.flags,view.position_step
+    next.mesh.vertex_count,next.mesh.index_count,next.mesh.triangle_count=view.vertex_count,view.index_count,view.triangle_count
+    next.mesh.bounds_min,next.mesh.bounds_max=view.bounds_min,view.bounds_max
+    copy(next.influences,view.skin[:len(vertices)]);copy(next.indices,indices[:]);copy(next.joints,view.joints)
     next.skeleton=view.info.skeleton
     skin_geometry_free(skin);skin^=next;success=true
     return true
@@ -147,7 +123,7 @@ subject_skin_ready :: proc(app:^host.App,w:core.World_Ref,skin:^Subject_Skin)->b
         skin.parents[i],skin.names[i]=bone.parent,bone.target
         skin.rest[i]={position=bone.translation,rotation=bone.rotation,scale=bone.scale}
     }
-    return editor.skin_preview_init(app.renderer,&skin.buffers,skin_geometry_level(&skin.geometry),skin.geometry.influences,u32(len(skin.palette)))
+    return editor.skin_preview_init(app.renderer,&skin.buffers,skin.geometry.mesh,skin.geometry.influences,u32(len(skin.palette)))
 }
 
 // The bones of a skin at rest with what the clip of at puts over them, from root, and

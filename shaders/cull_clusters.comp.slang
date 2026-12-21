@@ -2,8 +2,8 @@
 // candidates: phase 1 tests again, against this frame's depth pyramid, the
 // clusters phase 0 found hidden by last frame's.
 //! constant candidates MIRAI_CULL_CANDIDATES
-// The clusters of the chunks the instance pass (cull.comp) handed over, a
-// group a chunk: those of the cut of the view (cut.slang) in the frustum, not
+// The clusters the instance pass (cull.comp) handed over, a thread a test
+// (cut_tests_write), of the levels the cut takes (cut.slang): those in the frustum, not
 // seen only from behind (of a material not two-sided) and not hidden by the
 // depth pyramid are listed with their raster bin (RASTER_BIN_*), which
 // cull_bins.comp sorts them by into the visible list the draws of the phase
@@ -16,7 +16,7 @@
 #include "cut.slang"
 #include "visibility.slang"
 #include "cull_common.slang"
-#define MIRAI_GROUP_X 64
+#define MIRAI_GROUP_X CULL_TEST_GROUP
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
@@ -27,55 +27,11 @@
 // (cull_listed_word) and the program and row properties for the resolve
 // (visible_program_word).
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint4> listed : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
-// The pages of streamed meshes the cut asks for: the first word counts them,
-// the second the requests that found no entry, and from PAGE_REQUEST_FIRST a
-// table of params.pages.w entries (a power of two), each the mesh, the page,
-// its highest priority and its key (render.Page_Request).
-[[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> page_requests : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-// Of each unit of the pages, the stamp of the last frame that drew a cluster of the page starting in it.
-[[vk::binding(SLOT_PASS8, 0)]] RWStructuredBuffer<uint> page_stamps : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
 // The draws of the resolve of each Surface program (render.Gpu_Draw): a
 // cluster of a program gives the draw of the program its instance.
 [[vk::binding(SLOT_PASS9, 0)]] RWStructuredBuffer<uint> program_draws : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 // Of each phase and tested bin, the clusters of each depth bucket (cull_depth_word).
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> depth_buckets : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
-#define PAGE_REQUEST_WORDS 4u
-#define PAGE_REQUEST_PROBES 32u
-
-// Asks for the page of the children of a cluster a view draws in their place:
-// its entry, found by its key (where the page is in the page table), lists it
-// once with the highest priority, whatever order the threads come in.
-void page_request(uint handle, Mesh mesh, uint page, float pixels) {
-    uint capacity = params.pages.w;
-    if (capacity == 0u) return;
-    uint key = mesh.page_word + page * PAGE_ENTRY_WORDS + 1u;
-    uint at = hash_u32(key);
-    for (uint probe = 0u; probe < PAGE_REQUEST_PROBES; probe++) {
-        uint word = PAGE_REQUEST_FIRST + ((at + probe) & (capacity - 1u)) * PAGE_REQUEST_WORDS;
-        uint held;
-        InterlockedCompareExchange(page_requests[word + 3u], 0u, key, held);
-        if (held == 0u) {
-            InterlockedAdd(page_requests[0], 1u);
-            page_requests[word] = handle;
-            page_requests[word + 1u] = page;
-        }
-        if (held == 0u || held == key) {
-            InterlockedMax(page_requests[word + 2u], asuint(max(pixels, 0.0)));
-            return;
-        }
-    }
-    InterlockedAdd(page_requests[1], 1u);
-}
-
-// Stamps the first unit of the page of a cluster drawn: its page is in use.
-void page_stamp(Mesh mesh, Cluster c) {
-    if ((mesh.flags & MESH_FLAG_STREAMED) == 0u || params.pages.y == 0u) return;
-    uint base = indices[mesh.page_word + c.page * PAGE_ENTRY_WORDS];
-    if (base == INVALID || base < params.pages.x) return;
-    uint unit = (base - params.pages.x) / PAGE_UNIT_WORDS;
-    if (unit < params.pages.y) page_stamps[unit] = params.pages.z;
-}
-
 // The depth bucket of a box: even in the logarithm of the depth of its
 // center from the near plane of the view to its far one.
 uint depth_bucket(float3 low, float3 high) {
@@ -150,7 +106,6 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
         InterlockedMax(program_draws[at + 6u], rect.z);
         InterlockedMax(program_draws[at + 7u], rect.w);
     }
-    page_stamp(mesh, c);
     uint triangles = cluster_triangle_count(c);
     uint clusters = WaveActiveCountBits(true), drawn = WaveActiveSum(triangles);
     uint kind = draw_kind(inst);
@@ -176,20 +131,16 @@ void cluster_tested(uint kind, uint triangles) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatch_id : SV_DispatchThreadID) {
-    uint index, ordinal;
+    uint2 entry;
     if (MIRAI_CULL_CANDIDATES) {
         if (dispatch_id.x >= min(cull_state[CULL_CANDIDATE_COUNT], params.candidate_capacity)) return;
-        uint2 entry = cluster_candidates[dispatch_id.x];
-        index = entry.x;
-        ordinal = entry.y;
+        entry = cluster_candidates[dispatch_id.x];
     } else {
-        uint chunk = group.y * CULL_DISPATCH_X + group.x;
-        if (chunk >= min(cull_state[CULL_CHUNK_COUNT], params.chunk_capacity)) return;
-        uint2 work = chunks[chunk];
-        if (lane.x > (work.y & (CULL_CHUNK - 1u))) return;
-        index = work.x;
-        ordinal = (work.y >> 6u) + lane.x;
+        uint test = (group.y * CULL_DISPATCH_X + group.x) * MIRAI_GROUP_X + lane.x;
+        if (test >= min(cull_state[CULL_TEST_COUNT], params.test_capacity)) return;
+        entry = tests[test];
     }
+    uint index = entry.x, ordinal = entry.y;
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
@@ -215,8 +166,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution)) return;
     } else {
         float scale = instance_scale(inst);
-        Cluster_Cut cut = cluster_cut(view_detail(), inst, scale, mesh, ordinal, c, frame.cut.x);
-        if (!cut.drawn) return;
         Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
         if (material_apart(m)) return;
         if (boxed) {
@@ -224,8 +173,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
                 pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) :
                 cluster_backfacing(inst, scale, c, low - cone_padding, high + cone_padding));
             if (!frustum_visible(low, high) || away) return;
-            // What the depth pyramid hides asks too: it shows once what hides it moves.
-            if (cut.request) page_request(instance_mesh(inst), mesh, c.child_page, cut.pixels);
             if (params.occlusion != 0u) {
                 if (params.phase == 0u) {
                     float3 before_low, before_high;

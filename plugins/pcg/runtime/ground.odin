@@ -50,7 +50,8 @@ Ground_Row :: struct {
     samples:u32,                 // per side of a whole tile; a cell is samples-1 steps across
     revision:u32,                // raised with the revision of any of its tiles
     layer_group,tile_group,cell_group:int,
-    cells_revision:u32,          // raised when they change
+    cells_revision:u32,          // raised when the set of coordinates changes
+    priorities:u32,              // also raised when just the distances change
     frame:mm.Transform,          // of its cells when they were last asked for
     epoch:u64,                   // and of its entry of Pcg_Data
     loads:u32,
@@ -66,6 +67,16 @@ Pcg_Ground_Tile :: struct {
     revision:u32,
     samples:u32, // per side, zero for the sparse samples named by keys
     keys,heights,weights,kept:int,
+    height_range:[2]f32, // local bounds shared by all layers of this tile
+}
+
+ground_height_range :: proc "contextless" (heights:[]f32) -> [2]f32 {
+    bottom,top:=max(f32),-max(f32)
+    for h in heights {
+        if h==h {bottom,top=min(bottom,h),max(top,h)}
+    }
+    if bottom>top {return {}}
+    return {bottom,top}
 }
 
 // The materials of the four weights of a ground (core.Ground_Hit.layers).

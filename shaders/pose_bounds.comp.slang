@@ -69,7 +69,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
     Cluster_Block block = cluster_block(mesh, c);
     for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
-        float3 position = job.rest != 0u ? block_rest_position(mesh, c, block, local) : posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
+        float3 position = job.rest != 0u ? block_rest_position(mesh, c, block, local) : posed_position(job.posed_word, block_number(block, local) - job.first_vertex);
         posed_positions[local] = position;
         low = min(low, position);
         high = max(high, position);

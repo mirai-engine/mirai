@@ -9,7 +9,7 @@ import "mirai:std/base"
 // How a source becomes assets. Unset fields use the defaults for the import.
 
 Lods :: enum u8 {
-    Auto, // simplified levels are stored after level 0 (mesh_levels)
+    Auto, // simplified levels are stored after level 0 of each chain
     None, // level 0 alone
 }
 

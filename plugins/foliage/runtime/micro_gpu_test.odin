@@ -163,50 +163,33 @@ a_micro_tile_is_generated_once_and_each_view_draws_what_it_sees :: proc(t: ^test
 	testing.expectf(t, rhi.device_validation_errors(g.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(g.device), rhi.device_validation_message(g.device))
 }
 
-// Seen from farther and farther above, a tile of cubes a metre wide keeps
-// fewer of them (the share written never grows), all near and a floor of
-// them far; what it keeps far widens along the ground by MICRO_THIN_WIDEN and
-// keeps its height, those at the edge of the thinning growing from the
-// ground, and nothing goes past the room of the batch.
+// The common mesh LOD may simplify triangles but cannot change placement or density.
 @(test)
-micro_foliage_thins_by_distance_without_popping_and_widens_what_it_keeps :: proc(t: ^testing.T) {
+micro_foliage_keeps_clumps_and_scale_at_every_distance :: proc(t: ^testing.T) {
 	g := new(Micro_Gpu)
 	defer free(g)
 	if !micro_gpu_init(t, g, scale = 1) {return}
 	defer micro_gpu_destroy(g)
 	m := &g.fixture.micro
-	onset := micro_thin_onset(m.looks[0].row, 60, MICRO_HEIGHT)
-	Case :: struct {height: f32, kept: [2]f32, widen: [2]f32}
-	// The onset of a metre cube in 120 lines is under 6 m: the floor of the chance from under 13 m.
-	cases := [?]Case{{3, {0.9, 1}, {1, 1.05}}, {8, {0.4, 0.95}, {1, 1.6}}, {16, {0.2, 0.36}, {1.59, 1.61}}, {40, {0.2, 0.36}, {1.59, 1.61}}}
-	testing.expectf(t, onset > 4 && onset < 7, "onset %v m", onset)
-	share := f32(2)
-	growing := false
-	for c in cases {
-		pixels, ok := micro_frames(t, g, 6, micro_above(c.height), read = true)
+	total := u32(0)
+	for height in ([]f32{16, 40, 80, 160}) {
+		pixels, ok := micro_frames(t, g, 6, micro_above(height), read = true)
 		if !ok {return}
 		delete(pixels)
 		counted, has := render.counters(&g.renderer, MICRO_COUNTERS)
-		if !testing.expect(t, has && counted[0] + counted[2] > 0, "counted") {continue}
-		kept := f32(counted[0]) / f32(counted[0] + counted[2])
-		testing.expectf(t, kept >= c.kept[0] && kept <= c.kept[1] && kept <= share + 1e-3, "%v m: %.3f of %d kept (%v), after %.3f", c.height, kept, counted[0] + counted[2], counted, share)
-		testing.expectf(t, counted[1] == 0, "%v m: none past the room", c.height)
-		share = kept
-		growing ||= counted[3] > 0
+		if !testing.expect(t, has && counted[0] > 0 && counted[1] == 0) {continue}
+		if total == 0 {total = counted[0]}
+		testing.expect_value(t, counted[0], total)
 		data, _, read := render.readback(&g.renderer, m.world, MICRO_READ)
 		if !testing.expect(t, read && len(data) == MICRO_READ_WORDS * 4, "the batch was read back") {continue}
 		words := ([^]u32)(raw_data(data))[:MICRO_READ_WORDS]
 		count := min(int(words[0]), MICRO_READ_INSTANCES)
-		testing.expectf(t, count > 0 && u32(count) <= m.batches[0].room, "%v m: %d written", c.height, words[0])
+		testing.expectf(t, count > 0 && u32(count) <= m.batches[0].room, "%v m: %d written", height, words[0])
 		for k in 0 ..< count {
 			w := words[1 + k * 6:][:6]
 			x, y, z := mm.half_unpack(u16(w[4])), mm.half_unpack(u16(w[4] >> 16)), mm.half_unpack(u16(w[5]))
-			widen := x / y
-			if !testing.expectf(t, widen >= c.widen[0] - 0.01 && widen <= c.widen[1] + 0.01 && abs(z - x) < 1e-2 * x, "%v m: instance %d widens by %v (%v, %v, %v)", c.height, k, widen, x, y, z) {break}
-			// Its height is that of its look, or less while it grows from the ground.
-			if !testing.expectf(t, y > 0 && y <= 1.001, "%v m: instance %d stands %v high", c.height, k, y) {break}
+			testing.expect(t, abs(x - 1) < 1e-3 && abs(y - 1) < 1e-3 && abs(z - 1) < 1e-3)
 		}
 	}
-	testing.expect(t, growing, "some grow from the ground at the edge of the thinning")
 	testing.expectf(t, rhi.device_validation_errors(g.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(g.device), rhi.device_validation_message(g.device))
 }

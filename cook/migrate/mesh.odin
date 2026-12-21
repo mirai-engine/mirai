@@ -9,9 +9,9 @@ import mm "mirai:std/math"
 // v | its tangent << 16 (an angle of 15 bits about its normal, from the axis
 // math.tangent_axes gives, and the sign of its bitangent in bit 15), and its
 // normal octahedral in two snorm16 (math.normal_pack). Version 16 keeps it in
-// 14 (asset.Cluster_Vertex): the step decodes the blocks of the pages as
+// 14 (Cluster_Vertex_16): the step decodes the blocks of the pages as
 // version 15 laid them out and coded them, and puts them again
-// (asset.mesh_pages_put). The other tables stay as they are.
+// (pages_put_16). The other tables stay as they are.
 
 @(private) VERTEX_WORDS_15 :: 4
 @(private="file") RUN_VERTICES_15 :: 512
@@ -39,7 +39,7 @@ Stream_15 :: struct {first,element_words:u32,field_first,field_count:int,kept,tr
 Layout_15 :: struct {uv1s,colors,surfaces,islands,triangles,words:u32}
 
 @(private)
-layout_15 :: proc "contextless" (flags:asset.Mesh_Flags,vertices,triangle_words:u32) -> (l:Layout_15) {
+layout_15 :: proc "contextless" (flags:Mesh_Flags_16,vertices,triangle_words:u32) -> (l:Layout_15) {
     at:=vertices*VERTEX_WORDS_15
     l.uv1s=at
     if .Has_Uv1 in flags {at+=vertices}
@@ -55,7 +55,7 @@ layout_15 :: proc "contextless" (flags:asset.Mesh_Flags,vertices,triangle_words:
 }
 
 @(private="file")
-streams_15 :: proc "contextless" (flags:asset.Mesh_Flags,l:Layout_15) -> (streams:[6]Stream_15,count:int) {
+streams_15 :: proc "contextless" (flags:Mesh_Flags_16,l:Layout_15) -> (streams:[6]Stream_15,count:int) {
     streams[0]={0,4,0,5,true,false}
     count=1
     if .Has_Uv1 in flags {streams[count]={l.uv1s,1,5,2,false,false};count+=1}
@@ -80,7 +80,7 @@ u16_at :: proc(c:[]u8,at:int) -> (u32,bool) {
 // The words of a block of version 15 from its coding: the inverse of the
 // page_code of version 15.
 @(private="file")
-expand_15 :: proc(flags:asset.Mesh_Flags,vertices,triangle_words:u32,c:[]u8,out:[]u32) -> bool {
+expand_15 :: proc(flags:Mesh_Flags_16,vertices,triangle_words:u32,c:[]u8,out:[]u32) -> bool {
     l:=layout_15(flags,vertices,triangle_words)
     if len(out)<int(l.words) {return false}
     runs_word,ok:=u16_at(c,0)
@@ -225,7 +225,7 @@ codes_15 :: proc(c:[]u8,low,high:^Part,out:[]u32,bytes:int,base,size:u32,delta:b
 
 // The vertex of version 16 of one of version 15.
 @(private="file")
-vertex_16 :: proc(w:[]u32) -> asset.Cluster_Vertex {
+vertex_16 :: proc(w:[]u32) -> Cluster_Vertex_16 {
     _,along,across:=mm.tangent_axes(w[3])
     angle:=f32(w[2]>>16&0x7fff)*(math.TAU/32768)
     tangent:=along*math.cos(angle)+across*math.sin(angle)
@@ -235,52 +235,49 @@ vertex_16 :: proc(w:[]u32) -> asset.Cluster_Vertex {
 
 @(private)
 mesh_16 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
-    #assert(asset.MESH_VERSION==16)
     doc:asset.Document
     asset.document_for_migration(&doc,old.data,asset.KIND_MESH,15) or_return
     defer asset.document_destroy(&doc)
     types:asset.Types
     asset.types_init(&types)
     defer asset.types_destroy(&types)
-    info:=make([dynamic]asset.Mesh_Info)
-    clusters:=make([dynamic]asset.Cluster)
-    pages:=make([dynamic]asset.Mesh_Page)
+    info:=make([dynamic]Mesh_Info_16)
+    pages:=make([dynamic]Mesh_Page_16)
     data:=make([dynamic]u8)
     asset.document_rows(&doc,&types,"mesh",&info) or_return
-    asset.document_rows(&doc,&types,"clusters",&clusters) or_return
     asset.document_rows(&doc,&types,"pages",&pages) or_return
     asset.document_rows(&doc,&types,"page_data",&data) or_return
     if len(info)!=1 || len(pages)==0 {return nil,.Corrupt}
     flags:=info[0].flags
-    g:=asset.Mesh_Geometry{flags=flags,clusters=clusters[:],pages=pages[:]}
+    g:=Geometry_16{flags=flags,pages=pages[:]}
     vertices,words:u64
     largest:u32
     for page in pages {
-        if u64(page.first_vertex)!=vertices || u64(page.first_triangle)!=words || page.vertex_count>asset.MESH_PAGE_WORDS || page.triangle_words>asset.MESH_PAGE_WORDS {return nil,.Corrupt}
+        if u64(page.first_vertex)!=vertices || u64(page.first_triangle)!=words || page.vertex_count>MESH_PAGE_WORDS_16 || page.triangle_words>MESH_PAGE_WORDS_16 {return nil,.Corrupt}
         if u64(page.data_offset)+u64(page.data_bytes)>u64(len(data)) || page.data_bytes==0 {return nil,.Corrupt}
         vertices+=u64(page.vertex_count)
         words+=u64(page.triangle_words)
         largest=max(largest,layout_15(flags,page.vertex_count,page.triangle_words).words)
     }
     if vertices!=u64(info[0].vertex_count) {return nil,.Corrupt}
-    g.vertices=make([]asset.Cluster_Vertex,vertices)
+    g.vertices=make([]Cluster_Vertex_16,vertices)
     if .Has_Uv1 in flags {g.uv1s=make([]u32,vertices)}
     if .Has_Colors in flags {g.colors=make([]u32,vertices)}
     if .Has_Surface in flags {g.surfaces=make([]asset.Surface_Vertex,vertices)}
-    if .Has_Islands in flags {g.islands=make([]asset.Island_Vertex,vertices)}
+    if .Has_Islands in flags {g.islands=make([]Island_Vertex_16,vertices)}
     g.triangles=make([]u32,words)
     block:=make([]u32,largest)
     decoder:asset.Stream_Decoder
     asset.stream_decoder_init(&decoder) or_return
     defer asset.stream_decoder_destroy(&decoder)
-    for &page in pages {
+    for page in pages {
         l:=layout_15(flags,page.vertex_count,page.triangle_words)
         if page.words!=l.words {return nil,.Corrupt}
         packed:=data[page.data_offset:][:page.data_bytes]
         if page.coded_bytes==0 {
             asset.unpack(&decoder,packed,mem.slice_to_bytes(block[:l.words])) or_return
         } else {
-            if page.coded_bytes>asset.MESH_PAGE_SCRATCH_BYTES {return nil,.Corrupt}
+            if page.coded_bytes>SCRATCH_BYTES_16 {return nil,.Corrupt}
             coded:=make([]u8,page.coded_bytes)
             asset.unpack(&decoder,packed,coded) or_return
             if !expand_15(flags,page.vertex_count,page.triangle_words,coded,block) {return nil,.Corrupt}
@@ -295,16 +292,8 @@ mesh_16 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
         if .Has_Surface in flags {stream(g.surfaces,first,n,block,l.surfaces)}
         if .Has_Islands in flags {stream(g.islands,first,n,block,l.islands)}
         copy(g.triangles[page.first_triangle:][:page.triangle_words],block[l.triangles:l.words])
-        page.words=asset.mesh_page_layout(flags,page.vertex_count,page.triangle_words).words
-        page.data_offset,page.data_bytes,page.coded_bytes=0,0,0
     }
-    asset.mesh_pages_put(&doc,&types,g) or_return
+    pages_put_16(&doc,&types,g) or_return
     doc.kind_version=16
-    bytes=asset.document_bytes(&doc) or_return
-    // What it wrote reads as a mesh of this version.
-    check:asset.Asset
-    asset.asset_open(&check,bytes) or_return
-    defer asset.asset_close(&check)
-    _,error=asset.mesh_view(&check,&types)
-    return bytes,error
+    return asset.document_bytes(&doc)
 }

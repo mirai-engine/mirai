@@ -35,6 +35,9 @@ import "mirai:std/base"
 // its instances on the CPU.
 
 BATCH_GROUP :: abi.BATCH_GROUP
+// How far, at most, the one a group of 64 keeps spreads across from where it
+// stands, in its own size: 64^0.51 (group_scale of scene.slang).
+GROUP_SPREAD_MAX :: f32(8.35)
 BATCH_WORDS :: abi.BATCH_WORDS
 // Instance indices, of the scene and of the slots of batches, that a native
 // TLAS tells apart by its custom index.
@@ -58,6 +61,11 @@ Batch_Desc :: struct {
 	tint:           Vec3,            // multiplies the base color
 	layers:         u32,             // the layers its instances are in; 0: the first one alone
 	flags:          Batch_Flags,
+	// Metres between instances that stand for one another: a group of them
+	// (Batch_Instance.scale[3]) thins out with the distance, at least one
+	// drawn, the others spread over it (group_scale of scene.slang). 0: each
+	// instance alone.
+	group_spacing:  f32,
 	fade_distance:  f32,  // metres from the eye where its instances start to fade out
 	cull_distance:  f32,  // metres from the eye where they are gone; 0: never
 	vertex:         Vec4, // the four numbers the vertex hook of the shaders reads of it (wind)
@@ -85,7 +93,9 @@ Batch_Desc :: struct {
 // and its scale along its own x, y and z, half floats. A position of the
 // world in f32, as every transform of the renderer; the pool keeps it
 // relative to the anchor of its batch. A scale of 0 along an axis hides it
-// (batch_instance_hidden).
+// (batch_instance_hidden). The fourth half of the scale holds, of a batch
+// with a group spacing, its rank in its group and the size of the group less
+// one << 6, up to 64 instances; 0 for one alone.
 Batch_Instance :: struct {
 	position: Vec3,
 	rotation: u32,
@@ -114,6 +124,30 @@ batch_instance_stored :: proc "contextless" (given: Batch_Instance, anchor: Vec3
 	instance.position = origin_point(given.position, anchor)
 	if batch_instance_hidden(given) {instance.scale = {}}
 	return instance
+}
+
+// Asks for the levels of the streamed meshes of the batches drawn that their
+// nearest instance can want: of each chain, the level one as large as their
+// largest takes at the near side of the box of the batch, from where the
+// detail is chosen (cut.slang). The cull asks for those of the instances of
+// the scene.
+@(private)
+batches_levels_ask :: proc(r: ^Renderer) {
+	s := &r.scene
+	eye := r.frame_detail.camera.position if r.frame_detail.on else r.frame_eye
+	for index in s.batch.drawn {
+		record := &s.batch.records[index]
+		m := s.meshes[record.desc.mesh]
+		if m.stream == nil {continue}
+		offset := batch_offset(r, record)
+		low, high := record.bounds_min + offset, record.bounds_max + offset
+		near := linalg.length(eye - linalg.clamp(eye, low, high)) / max(record.scale, 1e-9)
+		p := record_pooled(s, m)
+		for chain, k in p.chains {
+			level, _ := chain_detail_near(p.levels, chain, near, r.settings.geometry_detail)
+			chain_ask(s, m, u32(k), level)
+		}
+	}
 }
 
 // The rotation and the scale an instance holds, as the GPU reads them.
@@ -507,6 +541,9 @@ batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> str
 	} else if s.meshes[desc.mesh].retired {
 		return fmt.tprintf("%s: the mesh is retired", by)
 	}
+	if !finite(desc.group_spacing) || desc.group_spacing < 0 {
+		return fmt.tprintf("%s: the group spacing is negative or not finite; give 0 or more metres", by)
+	}
 	if !finite(desc.fade_distance) || !finite(desc.cull_distance) || desc.fade_distance < 0 || desc.cull_distance < 0 {
 		return fmt.tprintf("%s: a fade or cull distance is negative or not finite; give 0 or more metres (a cull distance of 0 never culls)", by)
 	}
@@ -615,6 +652,9 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 	}
 	for instance, i in instances {
 		_, scale := batch_instance_unpack(instance)
+		if tag := instance.scale[3]; tag != 0 && (desc.group_spacing <= 0 || tag & 63 > tag >> 6 || tag >> 6 >= 64) {
+			return handle, fmt.tprintf("batch_set: instance %d has a group tag of %d: of a batch with a group spacing, give its rank (bits 0-5) up to the size of its group less one (bits 6-11), or 0", i, tag)
+		}
 		if !finite(instance.position.x) || !finite(instance.position.y) || !finite(instance.position.z) {
 			return handle, fmt.tprintf("batch_set: instance %d has a position that is not finite", i)
 		}
@@ -658,6 +698,11 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 		instance := batch_instance_stored(given, record.anchor)
 		rows := batch_rows(&record.desc, instance)
 		a, z := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
+		if desc.group_spacing > 0 && instance.scale[3] != 0 {
+			// The one a group of 64 keeps spreads up to 64^0.51 across about where it stands.
+			radius := linalg.length(linalg.max(linalg.abs(a - instance.position), linalg.abs(z - instance.position))) * GROUP_SPREAD_MAX
+			a, z = instance.position - radius, instance.position + radius
+		}
 		if desc.basis == {} && batch_instance_hidden(given) {
 			hidden_low, hidden_high = linalg.min(hidden_low, a), linalg.max(hidden_high, z)
 		} else {
@@ -1109,6 +1154,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		material_values = held,
 		pose_slot = pose_header_word(r, desc.pose) if desc.pose != 0 else GPU_NONE,
 		custom = record.custom + 1 if record.customized else 0,
+		group_spacing = desc.group_spacing,
 	}
 	// A box that holds the one it had leaves no side of the box of all.
 	if had := b.boxes[k]; linalg.min(low, had.min) != low || linalg.max(high, had.max) != high {batch_bounds_leave(b, had)}
@@ -1155,6 +1201,9 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	}
 	pop(&b.drawn);pop(&b.rows);pop(&b.boxes)
 	b.changed = true
+	// The tree of the instances names the rows drawn by place: none refits it
+	// over the boxes now in them before it is built again.
+	s.tlas_stale = true
 }
 
 // Gives the entries of a batch in the lists rays and targets read what it
@@ -1605,12 +1654,11 @@ batch_ray :: proc(r: ^Renderer, world: u64, origin, direction: Vec3, max_distanc
 			to_local := linalg.inverse(m)
 			local := mm.Ray{(to_local * Vec4{origin.x, origin.y, origin.z, 1}).xyz, (to_local * Vec4{d.x, d.y, d.z, 0}).xyz}
 			p := record_pooled(s, mesh)
-			_, level0 := record_level(s, mesh, 0)
-			for ordinal in 0 ..< level0 {
-				g, cluster, resident := pooled_cluster(p, ordinal)
-				if !resident {continue}
-				for triangle in 0 ..< asset.cluster_triangle_count(cluster) {
-					a, b, c := cluster_triangle_positions(g, cluster, triangle)
+			for ordinal in 0 ..< mesh.finest_clusters {
+				pc, readable := pooled_cluster(p, ordinal)
+				if !readable {continue}
+				for triangle in 0 ..< pc_triangle_count(pc) {
+					a, b, c := cluster_triangle_positions(pc, triangle)
 					// t along the local ray is the distance in the world: its direction is the world's, unscaled.
 					t, _, crossed := mm.ray_triangle(local, {a, b, c})
 					if !crossed || t >= nearest || t < 0 {continue}

@@ -50,10 +50,10 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
 
 - **Heightfield**: 1 vertex/sample, collider-matching diagonal, full-source normals; holed cells
   omit triangles/picking/collision (nodes use masked `LAYERS_HOLED_MATERIAL`). Pieces publish
-  cluster LODs with locked borders (`Chunk_Mesh.locked`), reading `coarse` at `>= node_lod_min`
-  with `Border_Levels` stitching (urgent builds publish `bare` first, cluster levels in background).
+  LOD chains with locked borders (`Chunk_Mesh.locked`), reading `coarse` at `>= node_lod_min`
+  with `Border_Levels` stitching (urgent builds publish `bare` first, other levels in background).
 - **Volume**: marching tetrahedra with exact vertex welding; far nodes extract once at node depth
-  (`VOLUME_NODE_CELLS`) with full-res shared faces (crack-free, no cluster LOD tree).
+  (`VOLUME_NODE_CELLS`) with full-resolution shared faces and a single nonempty level.
 - **Picking**: Edit retains CPU triangles for picking; Play retains none.
 - **Separate collision covers (`collision.odin`, `volume_collision.odin`)**: visual pieces never
   carry colliders. Collision covers are chosen deterministically per fixed tick solely from World
@@ -185,8 +185,8 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 -> `terrain.chunks_full`), keeping old coverage until replacements finish.
 
 - **Opening a Heightfield**: initial visible cut descends directly to nodes above requested chunks
-  (skipping cluster levels, 1 job/piece) so first ground shows quickly while finer chunks and
-  cluster levels stream in background; each branch swaps independently when ready.
+  (skipping extra levels, 1 job/piece) so first ground shows quickly while finer chunks and
+  LOD chains stream in the background. Each branch swaps independently when ready.
 - **Streaming**: with `resident_distance > 0`, visuals and disk pages stream around
   `scene.Streaming_Sources` (edited pages spill to coded blocks on evict and reload); collision
   covers stream around `scene.Simulation_Sources`.

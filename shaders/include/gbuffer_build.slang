@@ -29,7 +29,7 @@ uint gbuffer_corner(bool mirrored, uint corner) {
 // What a cluster of an instance gives each of its corners alike, built once
 // for the three corners of a triangle: its material, whether the color of
 // its vertices tints its row, the poses its vertices are read from, how far
-// its islands are on their way to the next level (cluster_along), its flags,
+// its vertices are on their way to the next level (chain_cut), its flags,
 // whether it rests where it rested in the frame before (the vertex hook
 // aside) and whether it is where it was then, whether its instance
 // mirrors its mesh (instance_mirrored) and, of an instance of a batch, what
@@ -83,9 +83,10 @@ Mesh_Point gbuffer_programmed(Gbuffer_Cluster k, Mesh mesh, Mesh_Point at, float
 }
 #endif
 
-// Of the cluster of an instance of a mesh, with its material row and how far
-// its islands are on their way to the next level.
-Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint material, float along) {
+// Of the cluster of an instance of a mesh, with its material row, how far
+// its vertices are on their way to the next level and its block: a pose that
+// does not hold them leaves them where they rest.
+Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint material, float along, Cluster_Block b) {
     Gbuffer_Cluster k;
     k.material = material;
     // As instance_color: a program reads the color in its context.
@@ -94,7 +95,7 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
     k.posed = INVALID;
     k.previous = INVALID;
     k.first_vertex = 0u;
-    if (inst.pose_slot != INVALID) {
+    if (inst.pose_slot != INVALID && pose_holds(pose_at(inst.pose_slot), b)) {
         Pose_Slot p = pose_at(inst.pose_slot);
         k.posed = p.posed_word;
         k.previous = p.previous_word;
@@ -137,11 +138,11 @@ void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before)
 }
 #endif
 
-// cut: the draw takes the cut of the view, whose islands are on their way to
-// the next level; else level 0 as it is.
-Gbuffer_Cluster gbuffer_cluster(uint index, Instance inst, Mesh mesh, Cluster c, bool cut) {
-    float along = cut ? cluster_along(view_detail(), inst, instance_scale(inst), mesh, c, frame.cut.x) : 0.0;
-    return gbuffer_cluster_of(index, inst, mesh, material_of(inst, cluster_material(mesh, c)), along);
+// cut: the draw takes the cut of the view, whose vertices are on their way
+// to the next level; else the level as it is.
+Gbuffer_Cluster gbuffer_cluster(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, bool cut) {
+    float along = cut ? cluster_chain_cut(inst, instance_scale(inst), mesh, c).along : 0.0;
+    return gbuffer_cluster_of(index, inst, mesh, material_of(inst, cluster_material(mesh, c)), along, b);
 }
 
 // Where the vertex hook puts a point of the world of an instance now, or in the frame before.
@@ -153,14 +154,18 @@ float3 gbuffer_hooked(Gbuffer_Cluster k, float3 world, float4 color, bool now) {
     return world;
 }
 
-// The two positions visible in this frame, before and after the vertex hook,
-// and the previous local position including this cut's island offset.
+// A corner of a cluster: its vertex in the space of its mesh with the colors
+// of the instance (where the function vertex of its program puts it), where
+// it is in the world now and where it rests there, before the vertex hook
+// moves it, and, for motion, where it was in the space of its mesh in the
+// frame before.
 struct Gbuffer_Corner {
     Mesh_Point v;
     float3 world, rest, previous;
 };
 
-// A vertex program can move even on an instance that stays in place.
+// Whether a corner rests now where it rested in the frame before: a vertex
+// program can move it even on an instance that stays in place.
 bool gbuffer_keeps_rest(Gbuffer_Cluster k) {
 #ifdef GBUFFER_PROGRAMMED
     if (k.programmed) return false;
@@ -168,27 +173,28 @@ bool gbuffer_keeps_rest(Gbuffer_Cluster k) {
     return k.placed;
 }
 
-// Resolve both poses while the vertex and its cluster streams are in hand.
-// Leave projection of the previous position until the motion calculation.
+// The same of the vertex `local` of the cluster. b: where the streams of the
+// cluster start (cluster_block). tangents: false for a material that reads
+// none; motion: where it was in the frame before too, while the vertex and
+// the streams of its cluster are in hand.
 Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local, bool tangents = true, bool motion = false) {
     Gbuffer_Corner p;
 #ifdef GBUFFER_PROGRAMMED
     // A vertex program sees the whole frame before the material does.
     tangents = tangents || k.programmed;
 #endif
-    p.v = block_point_at(mesh, c, b, local, k.posed, k.first_vertex, tangents);
-    p.v.color = instance_vertex_color(inst, c.vertex_first + local, p.v.color);
+    p.v = block_point_at(mesh, c, b, local, k.posed, k.first_vertex, k.along, tangents);
+    p.v.color = instance_vertex_color(inst, block_number(b, local), p.v.color);
 #ifdef GBUFFER_PROGRAMMED
     float3 normal = p.v.normal;
     float4 tangent = p.v.tangent;
     if (k.programmed) p.v = gbuffer_programmed(k, mesh, p.v, inst.world, frame.time.x);
 #endif
-    float3 offset = k.along != 0.0 ? block_island_offset(mesh, c, b, local, k.along) : float3(0.0);
-    p.rest = transform_point(inst.world, p.v.position + offset);
+    p.rest = transform_point(inst.world, p.v.position);
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
     p.previous = float3(0.0);
     if (motion && !k.still && !gbuffer_keeps_rest(k)) {
-        float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex);
+        float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex, k.along);
 #ifdef GBUFFER_PROGRAMMED
         if (k.programmed) {
             Mesh_Point then = p.v;
@@ -198,7 +204,7 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
             at = gbuffer_programmed(k, mesh, then, inst.prev_world, frame.time.y).position;
         }
 #endif
-        p.previous = at + offset;
+        p.previous = at;
     }
     return p;
 }
@@ -206,6 +212,9 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
     return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)), tangents, motion);
 }
 
+// Where the vertex hook puts a corner of an instance in the frame before, in
+// the world: motion vectors see what the hook moves since then. The corner
+// was placed with motion.
 float3 gbuffer_corner_world_previous(Instance inst, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
     float3 place = gbuffer_keeps_rest(k) ? p.rest : transform_point(inst.prev_world, p.previous);
@@ -244,6 +253,7 @@ Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster
 
 // The vertex `local` of a cluster of an instance, as a draw of the instance takes it.
 Gbuffer_Vertex gbuffer_vertex_build(uint index, Instance inst, Mesh mesh, Cluster c, uint local, bool cut) {
-    return gbuffer_local_build(index, inst, mesh, c, cluster_block(mesh, c), gbuffer_cluster(index, inst, mesh, c, cut), local);
+    Cluster_Block b = cluster_block(mesh, c);
+    return gbuffer_local_build(index, inst, mesh, c, b, gbuffer_cluster(index, inst, mesh, c, b, cut), local);
 }
 #endif

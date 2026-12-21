@@ -1,7 +1,8 @@
 // What the two cull passes share (cull.comp by instance, cull_clusters.comp by
 // cluster): their parameters, the state of the view they count in
-// (render.Gpu_Cull_State), the chunks one hands the other, and the tests of a
-// box against the frustum and the depth pyramid.
+// (render.Gpu_Cull_State), the tests of clusters one hands the other
+// (cut_tests_write), and the tests of a box against the frustum and the depth
+// pyramid.
 #ifndef MIRAI_CULL_COMMON_SLANG
 #define MIRAI_CULL_COMMON_SLANG
 #include "pyramid.slang"
@@ -13,14 +14,10 @@ struct Params_Block {
     uint hiz_levels;
     uint programs;           // the Surface programs whose resolve draws a cluster turns on: the largest program id, plus one (0: none)
     uint4 glass_groups;      // dispatch size of the glass shading passes
-    uint chunk_capacity;
+    uint test_capacity;      // of the tests of clusters the instance pass hands over
     uint visible_capacity;   // of the visible list, both phases together
     uint candidate_capacity; // of the clusters phase 0 found hidden
     uint probe;              // the instance whose cull the stats keep (Stats_Block.probe), plus one; 0: none
-    // The units of the pages of streamed meshes (render.Pages_State): x their
-    // first word in the vertex pool, y how many (0: none), z the stamp of the
-    // frame, w the capacity of the list of requests (0: none).
-    uint4 pages;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
@@ -30,8 +27,8 @@ struct Params_Block {
 #include "cull_stats.slang"
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> hiz : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
-// Up to CULL_CHUNK clusters of an instance: x the instance, y its first cluster << 6 | how many - 1.
-[[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint2> chunks : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
+// The tests of clusters of the instances (cut_tests_write): x the instance, y the cluster among those of its mesh.
+[[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint2> tests : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 
 // Where a box of the world of an instance was in the frame before: under its
 // transform then. Phase 0 tests that box against the pyramid of the frame

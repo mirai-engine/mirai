@@ -1639,11 +1639,11 @@ material_mask_cuts_holes_for_the_camera_and_for_rays :: proc(t: ^testing.T) {
 			ray := r.scene.meshes[mixed].rays[0]
 			testing.expect_value(t, ray.table_opaque, 2)
 			for primitive, k in r.scene.indices[ray.table_word:][:ray.table_count] {
-				testing.expectf(t, (asset.cluster_slot(p.clusters[primitive >> PRIMITIVE_TRIANGLE_BITS]) == 1) == (u32(k) >= ray.table_opaque), "the opaque triangles lead the table: %d", k)
+				testing.expectf(t, (cluster_slot(p.clusters[primitive >> PRIMITIVE_TRIANGLE_BITS]) == 1) == (u32(k) >= ray.table_opaque), "the opaque triangles lead the table: %d", k)
 			}
 		} else {
 			for tri in r.scene.blas_triangles[m.rays[0].triangle_offset:][:m.rays[0].triangle_count] {
-				testing.expect_value(t, tri.slot, asset.cluster_slot(p.clusters[tri.primitive >> PRIMITIVE_TRIANGLE_BITS]))
+				testing.expect_value(t, tri.slot, cluster_slot(p.clusters[tri.primitive >> PRIMITIVE_TRIANGLE_BITS]))
 			}
 		}
 		opaque := screen_color(t, &f, side, {-0.5, 0, 0.8})
@@ -1707,7 +1707,7 @@ material_mask_draws_only_masked_clusters_with_their_coverage_into_the_maps :: pr
 			p := record_pooled(s, m)
 			for entry, k in entries {
 				if entry.instance != 1 {continue}
-				masked := asset.cluster_slot(p.clusters[(entry.cluster_word - m.cluster_word) / CLUSTER_WORDS]) == 1
+				masked := cluster_slot(p.clusters[(entry.cluster_word - m.cluster_word) / CLUSTER_WORDS]) == 1
 				if kept[k][abi.RASTER_ENTRY_BIN] & RASTER_BIN_TESTED == 0 {opaque += 1;masked_opaque += int(masked)} else {tested += 1;opaque_tested += int(!masked)}
 			}
 		}
@@ -3217,10 +3217,10 @@ gpu_instances_of_one_mesh_draw_their_own_colors_at_every_level :: proc(t: ^testi
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:], true, &g, context.temp_allocator)) {return}
 	materials_set(r, {DEFAULT_MATERIAL})
 	mesh, added := mesh_add_geometry(r, g, {1})
-	if !testing.expect(t, added && r.scene.meshes[mesh].level_count > 1, "a mesh of levels") {return}
+	if !testing.expect(t, added && r.scene.meshes[mesh].number_count < r.scene.meshes[mesh].vertex_count, "a mesh of levels") {return}
 	count := r.scene.meshes[mesh].vertex_count
 	red := make([]u32, count, context.temp_allocator)
 	blue := make([]u32, count, context.temp_allocator)
@@ -3234,15 +3234,15 @@ gpu_instances_of_one_mesh_draw_their_own_colors_at_every_level :: proc(t: ^testi
 	scene_given(r, {{object_id = 1, mesh = mesh, transform = left, tint = 1}, {object_id = 2, mesh = mesh, transform = right, tint = 1}}, nil, {}, {})
 	testing.expect(t, scene_set_instance_colors(r, 0, reds) && scene_set_instance_colors(r, 1, blues))
 	clusters: [2]u32
-	// Every level at 0 pixels of error, the coarsest at 100.
-	for error, at in ([2]f32{0, 100}) {
+	// Every level at a detail of 0, the coarsest at 1 metre of error a metre away.
+	for error, at in ([2]f32{0, 1}) {
 		settings := r.settings
-		settings.lod_error_pixels = error
+		settings.geometry_detail = error
 		testing.expect(t, renderer_apply_settings(r, settings))
 		frames(t, &f, OVERHEAD, 4)
 		clusters[at] = r.stats.visible_kinds[.Static].clusters
-		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}), {255, 0, 0, 0}, 3), "the left instance shows its red at %v pixels: %v", error, read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}))
-		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}), {0, 0, 255, 0}, 3), "the right instance shows its blue at %v pixels: %v", error, read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}))
+		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}), {255, 0, 0, 0}, 3), "the left instance shows its red at a detail of %v: %v", error, read_albedo(t, &f, OVERHEAD, {-0.5, 0, 0}))
+		testing.expectf(t, near_bytes(read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}), {0, 0, 255, 0}, 3), "the right instance shows its blue at a detail of %v: %v", error, read_albedo(t, &f, OVERHEAD, {0.5, 0, 0}))
 	}
 	testing.expectf(t, clusters[1] < clusters[0], "a coarser level is drawn: %d clusters, %d at level 0", clusters[1], clusters[0])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

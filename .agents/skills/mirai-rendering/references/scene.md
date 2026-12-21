@@ -23,27 +23,38 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   storage. `highlight` selects 0, 15 editor, or 15 game styles
   ([outlines](frame-graph.md#outlines)). `shadowless` skips shadow maps/rays (`RAY_UNSHADOWED`)
   while keeping raster and surface rays.
-- **Pools & clusters (`.mesh` v6):** Immutable geometry lives in two u32 pools: vertex pool (page
-  blocks + posed vertices) and index pool (clusters, page tables, levels, slot words, BLAS prim
-  tables, batch instances). Instances drawn by themselves (glass, blends, decals, overlays,
-  outlines) draw the clusters `cluster_draws.comp` lists per view and pass (`Cluster_Pick`: cut,
-  material/program/slot, cluster frustum and pyramid tests), non-indexed, `CLUSTER_DRAW_VERTICES`
-  a cluster (`gbuffer_draw.slang`). Static and skinned meshes share one DAG
-  cut (`cut.slang`, `lod_error_pixels`; `POSE_FLAG_LEVEL0` locks cloth to level 0);
-  `MESH_FLAG_ISLANDS` morphs foliage pop-free (rays hit level 0 at rest).
-- **Detail camera & distant meshes:** `Frame_Desc.detail` overrides mesh/ray/texture LOD without
-  changing view visibility. Distant meshes (`MESH_FLAG_SURFACE`) carry per-vertex surface stats
-  over row 0 and stream like paged meshes. Visibility raster lists grow to `RASTER_LIST_SHARE`
-  (1/3) of peak demand and spill across multiple rounds.
-- **Streamed pages (`render/pages.odin`):** `MESH_FLAG_STREAMED` meshes load root pages only;
-  non-root pages take whole `PAGE_UNIT_WORDS` (64 KiB) units inside 4-unit blocks of a GPU-only
-  region up to `Settings.page_pool_bytes` (OOM draws root and sets `Stats.problem`). Loads decode
-  into `Pages_State.staged` and publish as copies; growth moves the old region on the GPU
-  (`pages_move_record`); CPU readers decode non-root pages from their blocks. Invariant: a page is
-  resident iff all parent pages are resident (missing parents load topmost missing ancestor first).
-  `cull_clusters` requests `child_page` by error priority; frames load up to `PAGE_LOAD_WORDS` and
-  evict LRU leaves unstamped for `PAGE_KEEP` frames and outside traced ray cuts.
-  `renderer_pages_settling` follows cull feedback through successive refinements. Call it after each
+- **Chains & pools (`.mesh` v17):** A mesh is chains of levels, the finest first and the last
+  empty ([mesh](../../mirai-assets/references/kinds.md#mesh)). Registering cuts every level into
+  clusters (`level_clusters`: <= `CLUSTER_TRIANGLES` triangles, <= `CLUSTER_VERTICES` vertices,
+  rows in the index pool) whose vertices and triangles are words of the decoded level block in the
+  vertex pool. Static and skinned meshes share one cut per chain (`cut.slang`; on the CPU
+  `chain_detail_near`): the coarsest level whose error is within `Settings.geometry_detail` times
+  the distance from the player (`Frame_Data.detail_eye`) to the chain's box, the same in every view
+  and whichever way it looks, with vertices on the way to the next level (`block_place`) so
+  transitions morph without seams. Body and cards chains share one error per level
+  (`Mesh_Level.error`), whatever the material.
+  Past one optical depth of the media the eye looks through (`Frame_Data.detail_footprint.zw`)
+  the allowed error grows, at most twofold. `POSE_FLAG_LEVEL0` poses the finest levels alone
+  (cloth, deformers). Instances drawn by themselves (glass, blends, decals, overlays, outlines)
+  draw the clusters `cluster_draws.comp` lists per view and pass (`Cluster_Pick`: the cut of their
+  chains, material/program/slot, cluster frustum and pyramid tests; the highlight takes the
+  finest resident levels), non-indexed, `CLUSTER_DRAW_VERTICES` a cluster (`gbuffer_draw.slang`).
+- **Detail camera:** `Frame_Desc.detail` overrides the eye of level selection, ray cuts and
+  texture LOD without changing view visibility. Visibility raster lists grow to
+  `RASTER_LIST_SHARE` (1/3) of peak demand and spill across multiple rounds.
+- **Streamed levels (`render/levels.odin`):** the coarsest levels of a mesh, up to
+  `GEOMETRY_ROOT_WORDS`, are its root and stay; a mesh with more is `MESH_FLAG_STREAMED` and keeps
+  the compressed blocks of the rest. The cull writes the finest level any copy of each chain asks
+  for and the CPU adds what batches ask; `MAX_FRAMES_IN_FLIGHT` frames later a chain coarser than
+  asked loads its next finer level, up to `LEVEL_LOAD_WORDS` a frame and within
+  `Settings.geometry_memory` (0: a share of the device, `geometry_memory`). A level decodes into
+  the fixed staging of the loads and the next publication copies it to its range of the vertex
+  pool with the row that names it; only the GPU holds that range, CPU readers decode the level
+  from its compressed block (`pooled_level_block`), and a level larger than the staging stays in
+  the root. Past the memory, levels no copy asked for in `LEVEL_KEEP` frames and outside traced
+  ray cuts go; a chain draws no finer than what is resident (`Gpu_Chain.detail`), and a lack of
+  room sets `Stats.problem`.
+  `renderer_levels_settling` follows the asks through successive refinements. Call it after each
   draw, reset the tracked frame to zero on a new view and bound the wait at the caller.
 
 ## Partial scene changes
@@ -86,9 +97,13 @@ instances (read via `scene_instance` past `instance_count`, anchored to snapped 
 - **GPU-filled (`batch_reserve`):** Reserves capacity + count word (zeroed per view before
   `Instances` stage; `pass_batch_target` writes instances; no ray/shadow flags; nested views draw
   what main view wrote).
-- **Cull & rays:** Batch AABB -> instance AABB -> cluster cut + dither fade + `batch_min_pixels`.
-  `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`, `Rays_Only` (requires a ray flag). HW builds native
-  TLAS instances at rest via `tlas_batches.comp`.
+- **Cull & rays:** Batch AABB -> instance AABB -> chain cut + dither fade. With
+  `Batch_Desc.group_spacing`, instances tag a rank and group size (`Batch_Instance.scale[3]`);
+  `shaders/include/group_lod.slang` keeps as many of each group as keep their spacing at 20 px
+  from the player, at least one, growing the last in and spreading the kept over the ground of
+  the rest (raster only: rays see every instance). `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`,
+  `Rays_Only` (requires a ray flag). HW builds native TLAS instances at rest via
+  `tlas_batches.comp`.
 
 ## Meshes and textures one at a time
 

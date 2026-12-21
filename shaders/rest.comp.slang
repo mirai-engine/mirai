@@ -48,7 +48,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
     Cluster_Block block = visible_block(mesh, cluster, entry);
-    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
+    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along, block);
 #ifdef MIRAI_HOOK_VERTEX
     k.moved = moved_now;
 #endif

@@ -127,7 +127,7 @@ a_batch_with_a_vertex_program_draws_its_vertices_where_the_program_puts_them :: 
 	}
 	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices}, indices, false, &g, context.temp_allocator)) {return}
 	grid, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	box := fill_box(r)

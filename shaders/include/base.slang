@@ -74,23 +74,46 @@ public struct Ui_Vertex { public float3 position; public float4 color; public ui
 // outlined: the outline mask holds this frame (mirai_outline).
 public struct Post_Parameters { public uint program; public uint exposed; public uint outlined; public float fade; public float4 values[16]; };
 
-// Up to 128 triangles of one slot of a mesh, with their vertices
-// (asset.Cluster): in the index pool, CLUSTER_WORDS each, read by geometry.slang.
-public struct Cluster {
-    public int3 position;       // its lowest corner, in steps of the position grid of its mesh
-    public uint vertex_first;   // its first vertex, of those of the mesh
-    public int2 uv;             // the lowest uv of its vertices, in steps of the uv grid
-    public int2 uv1;
-    public uint triangle_first; // its first word of triangles, from those of the mesh
-    public uint counts;         // vertices - 1 (bits 0-7), triangles (8-15), slot (16-20), CLUSTER_CONE, cutoff of the cone (24-31, snorm8)
-    public uint size_xy;        // the size of its box in steps: x (0-15), y (16-31)
-    public uint size_z_cone;    // z (0-15), the axis of its cone, octahedral snorm8 (16-31)
-    public float4 lod;          // the sphere its error is seen from, in the space of the mesh
+// A chain of a mesh (render.Gpu_Chain): the levels of a part of it, from the
+// finest to the empty one past its coarsest, in the index pool, CHAIN_WORDS
+// each, read by geometry.slang.
+public struct Chain {
+    public float3 corner;       // of the grid of its places, in the space of its mesh
+    public float span;          // a step of the grid
+    public float3 bounds_min;   // of every level of it
+    public float3 bounds_max;
+    public float4 uv;           // the box of its uvs: lowest, then size
+    public float4 uv1;
+    public uint first_level;    // of the levels of its mesh
+    public uint level_count;
+    public uint flags;          // CHAIN_FLAG_*
+    public uint first_number;   // of the vertices of its mesh, that of the first of its finest level
+    public float detail;        // the finest level of it in the pools: no view draws it finer
+    public uint wanted;         // its entry in the levels the views ask for (render/levels.odin)
+};
+// A level of a mesh (render.Gpu_Level): where its block is in the vertex pool
+// (INVALID while it is not there), its vertices, its error and that of where
+// a mask cuts it, the number of its first vertex, its clusters and its chain.
+public struct Level {
+    public uint base;
+    public uint vertex_count;
     public float error;
-    public float4 parent;       // the sphere of the clusters that replace it
-    public float parent_error;  // their error; FLT_MAX: nothing replaces it
-    public uint page;           // the page of its mesh that holds it
-    public uint child_page;     // the page of the group it was simplified from; INVALID at level 0
+    public uint first_number;
+    public uint first_cluster;
+    public uint cluster_count;
+    public uint chain;
+};
+// Up to CLUSTER_TRIANGLES triangles of one slot of a level and the vertices
+// they use (render.Gpu_Cluster), in the index pool, CLUSTER_WORDS each.
+public struct Cluster {
+    public uint level;          // of the levels of its mesh
+    public uint counts;         // vertices - 1 (bits 0-7), triangles (8-15), slot (16-20), CLUSTER_CONE, cutoff of the cone (24-31, snorm8)
+    public uint vertices;       // from the base of its level, its vertices as those of the level, u16 two to a word
+    public uint triangles;      // from the base of its level, the corners of its triangles, a byte each
+    public float3 low;          // its box over where its vertices are in its level and in the next
+    public float3 high;
+    public uint cone_chain;     // the axis of its cone, octahedral snorm8 (0-15), and its chain (16-31)
+    public uint first_triangle; // in its level
 };
 // A vertex of a skinned or deformed mesh where it is now (render.Gpu_Posed_Vertex).
 public struct Posed_Vertex { public float3 position; public uint normal; public uint tangent; };
@@ -109,7 +132,8 @@ public struct Instance {
     public uint color_count;     // 0: the colors of its mesh
     public uint pose_slot;       // word of its Gpu_Pose in the index pool; INVALID: static/unposed
     public uint custom;          // 1 + the word in the index pool of the four numbers of an instance of a batch (render.batch_set custom), of its first one in the row of its batch; 0: none
-    public uint pad1; public uint pad2;
+    public float group_spacing;  // of the row of a batch, its group spacing; of an instance of it (scene_instance), how much wider its group makes it (1: as given)
+    public uint pad2;
 };
 public uint instance_mesh(Instance inst) { return inst.meta.x & INSTANCE_MESH_MASK; }
 public uint instance_ray_cut(Instance inst) { return (inst.meta.x >> INSTANCE_RAY_SHIFT) & 3u; }
@@ -121,19 +145,17 @@ public struct Mesh_Ray { public uint bvh_root; public uint triangle_offset; publ
 public struct Mesh {
     public uint cluster_word;   // its first cluster in the index pool
     public uint cluster_count;
-    public uint level_word;     // its levels in the index pool: first cluster, count, error, parent error
+    public uint level_word;     // its levels in the index pool, LEVEL_WORDS each
     public uint level_count;
-    public uint page_word;      // its page table in the index pool (geometry.slang, page_at)
-    public uint page_count;
-    public uint vertex_count;
+    public uint chain_word;     // its chains in the index pool, CHAIN_WORDS each
+    public uint chain_count;
+    public uint vertex_count;   // the numbers of its vertices: those of every level
     public uint slot_word;      // the material word of each slot in the index pool
     public uint flags;          // MESH_FLAG_*
     public uint slab_axes;      // bit per object axis across which every vertex lies on a face of the box
-    public float position_step; // of the grids of its clusters
-    public float uv_step;
-    public float uv1_step;
-    public float lod_reach;     // how far a sphere of its levels reaches past its box
-    public uint pad0; public uint pad1;
+    public uint number_count;   // the vertices of its finest levels, numbered first
+    public uint finest_clusters; // the clusters of its finest levels, first of its clusters
+    public uint pad1; public uint pad2; public uint pad3; public uint pad4;
     public float4 bounds_min;   // object space
     public float4 bounds_max;
     public Mesh_Ray rays[MESH_RAY_LEVELS];
@@ -332,37 +354,27 @@ public uint pack_tangent(float3 tangent, float sign) {
     int2 q = int2(round(clamp(oct_encode(tangent), -1.0, 1.0) * 16383.0)) + 16384;
     return uint(q.x) | (uint(q.y) << 15u) | (sign < 0.0 ? (1u << 30u) : 0u);
 }
-// The normal and tangent of a vertex of a cluster (std/math frame_pack): its
-// normal octahedral, 11 bits per axis (the value times 1023, plus 1023), and
-// its tangent as an angle in bits 22-30 about it, from the axis it is
-// furthest from, with the sign of its bitangent in bit 31. That axis is
-// decided on the integers of the normal, as the CPU decides it.
-public int3 frame_direction(uint frame) {
-    int x = min(int(frame & 0x7ffu) - 1023, 1023);
-    int y = min(int((frame >> 11u) & 0x7ffu) - 1023, 1023);
-    int z = 1023 - abs(x) - abs(y);
+// The tangent of a vertex of a cluster about its packed normal: its angle in
+// bits 0-14 and the sign of its bitangent in bit 15 (std/math
+// tangent_angle_pack). The axis the angle turns from is decided on the
+// integers of the normal, as the CPU decides it.
+public float4 unpack_tangent_angle(uint normal_packed, uint angle) {
+    int x = max(int(normal_packed << 16u) >> 16, -32767);
+    int y = max(int(normal_packed) >> 16, -32767);
+    int z = 32767 - abs(x) - abs(y);
     if (z < 0) {
-        int folded = (1023 - abs(y)) * (x >= 0 ? 1 : -1);
-        y = (1023 - abs(x)) * (y >= 0 ? 1 : -1);
+        int folded = (32767 - abs(y)) * (x >= 0 ? 1 : -1);
+        y = (32767 - abs(x)) * (y >= 0 ? 1 : -1);
         x = folded;
     }
-    return int3(x, y, z);
-}
-public float3 unpack_frame_normal(uint frame, out int3 d) {
-    d = frame_direction(frame);
-    return normalize(float3(d));
-}
-public float3 unpack_frame_normal(uint frame) {
-    int3 d;
-    return unpack_frame_normal(frame, d);
-}
-public float4 unpack_frame_tangent(uint frame, int3 d, float3 n) {
-    uint least = abs(d.y) < abs(d.x) ? 1u : 0u;
-    if (abs(d.z) < abs(least == 0u ? d.x : d.y)) least = 2u;
+    uint least = abs(y) < abs(x) ? 1u : 0u;
+    if (abs(z) < abs(least == 0u ? x : y)) least = 2u;
+    // The normal of those integers (unpack_normal), folded already.
+    float3 n = normalize(float3(x, y, z));
     float3 along = normalize(cross(float3(least == 0u ? 1.0 : 0.0, least == 1u ? 1.0 : 0.0, least == 2u ? 1.0 : 0.0), n));
     float3 across = cross(n, along);
-    float turn = float((frame >> 22u) & 0x1ffu) * (2.0 * PI / 512.0);
-    return float4(along * cos(turn) + across * sin(turn), (frame >> 31u) != 0u ? -1.0 : 1.0);
+    float turn = float(angle & 0x7fffu) * (2.0 * PI / 32768.0);
+    return float4(along * cos(turn) + across * sin(turn), (angle & 0x8000u) != 0u ? -1.0 : 1.0);
 }
 
 public float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

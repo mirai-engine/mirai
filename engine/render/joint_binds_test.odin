@@ -25,10 +25,10 @@ the_binds_of_a_mesh_put_a_point_of_a_bone_where_its_palette_moves_it :: proc(t:^
     skin:[3]asset.Skin_Vertex
     for &influence in skin {influence.weights[0]=255}
     desc:=asset.Mesh_Desc{id=rig,skeleton={0x5ce1,1},joints={{node=0,inverse_bind=1},{node=1,inverse_bind=linalg.inverse(bind)},{node=2,inverse_bind=flat}}}
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:],skin=skin[:]},{0,1,2},&desc.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:],skin=skin[:]},{0,1,2},false,&desc.geometry,context.temp_allocator)) {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,desc),asset.Error.None) {return}
     plain:=asset.Mesh_Desc{id=rigid}
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},{0,1,2},&plain.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},{0,1,2},false,&plain.geometry,context.temp_allocator)) {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rigid.mesh",directory),&types,plain),asset.Error.None) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}

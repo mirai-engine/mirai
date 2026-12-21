@@ -112,17 +112,24 @@ morph_levels_move_each_vertex_with_the_vertices_it_took_its_attributes_from :: p
     }
     targets:=[1]asset.Morph_Target{{count=u32(len(deltas))}}
     asset.text_set(targets[0].name[:],"Inflate")
-    levels:=mesh_levels(vertices,sphere.indices[:],skin,nil,allocator=context.temp_allocator,morphs=targets[:],morph_deltas=deltas)
-    if !testing.expect(t,len(levels.rest)>0) {return}
     geometry:asset.Mesh_Geometry
-    testing.expect(t,levels_geometry(levels,{},&geometry,context.temp_allocator),"the deltas of every DAG level name their vertices")
-    testing.expect(t,len(geometry.levels)>1 && len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the DAG clusters")
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices,skin=skin,morphs=targets[:],morph_deltas=deltas},sphere.indices[:],true,&geometry,context.temp_allocator)) {return}
+    testing.expect(t,len(geometry.morphs)==1 && geometry.morphs[0].count>0,"the deltas follow the vertices of the levels")
+    if !testing.expect(t,len(geometry.levels)>2) {return}
     level:=geometry.levels[1]
-    first_cluster:=geometry.clusters[level.first_cluster]
+    level_vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
+    level_indices:=make([dynamic]u32,context.temp_allocator)
+    if !testing.expect(t,asset.mesh_level_decode(geometry,0,1,&level_vertices,&level_indices)) {return}
     moved:=0
-    for delta in geometry.morph_deltas {
-        if delta.vertex<first_cluster.vertex_first {continue}
+    for packed in geometry.morph_deltas {
+        delta:=asset.morph_decode(packed,geometry.morph_step)
+        if delta.vertex<level.first_vertex || delta.vertex>=level.first_vertex+level.vertex_count {continue}
+        // A vertex of a level sits where a vertex of the finest level is, whose position delta it takes.
+        vertex:=level_vertices[delta.vertex-level.first_vertex]
+        found:=false
+        for source,i in vertices {if linalg.length(source.position-vertex.position)<=geometry.position_step && linalg.length(deltas[i].position-delta.position)<=geometry.morph_step*2 {found=true;break}}
+        testing.expect(t,found)
         moved+=1
     }
-    testing.expect(t,moved>0,"coarser DAG levels carry morph deltas for their vertices")
+    testing.expect(t,moved>0,"the vertices of the levels move")
 }

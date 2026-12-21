@@ -104,14 +104,30 @@ tangent_axes :: proc "contextless" (normal_packed:u32) -> (normal,along,across:V
     return
 }
 
+// A tangent in 16 bits about the normal of its vertex: its angle in the plane
+// across that normal (tangent_axes) in bits 0-14 and the sign of its
+// bitangent in bit 15. 15 bits turn a tangent by at most 0.006 degrees.
+tangent_angle_pack :: proc "contextless" (normal_packed:u32,tangent:Vec3,sign:f32) -> u16 {
+    _,along,across:=tangent_axes(normal_packed)
+    angle:=math.atan2(linalg.dot(tangent,across),linalg.dot(tangent,along))
+    turns:=angle/math.TAU
+    turns-=math.floor(turns)
+    return u16(u32(math.round(turns*32768))&0x7fff)|(u16(0x8000) if sign<0 else 0)
+}
+tangent_angle_unpack :: proc "contextless" (normal_packed:u32,packed:u16) -> (tangent:Vec3,sign:f32) {
+    _,along,across:=tangent_axes(normal_packed)
+    angle:=f32(packed&0x7fff)*(math.TAU/32768)
+    return along*math.cos(angle)+across*math.sin(angle),-1 if packed&0x8000!=0 else 1
+}
+
 // The normal and tangent of a mesh vertex in 32 bits. The normal is
 // octahedral, 11 bits per axis (the value times FRAME_NORMAL_ONE, plus
 // FRAME_NORMAL_ONE, so 0 and 1 are exact), X in bits 0-10 and Y in 11-21,
 // the point of the grid nearest it in angle: at most 0.08 degrees off. The
 // tangent is its angle in the plane across that normal (frame_axes) in
 // bits 22-30, at most 0.36 degrees off, and bit 31 is the sign of its
-// bitangent, which MikkTSpace takes as sign * cross(normal, tangent). The
-// shaders unpack the same layout (unpack_frame of base.slang).
+// bitangent, which MikkTSpace takes as sign * cross(normal, tangent): the
+// vertex of meshes of version 16 (cook/migrate).
 FRAME_NORMAL_ONE :: 1023
 FRAME_TANGENT_STEPS :: 512
 

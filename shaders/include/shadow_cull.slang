@@ -12,7 +12,7 @@
 // Shared with render.Shadow_Params. A draw index is the sun level.
 struct Params_Block {
     uint draw_count; uint phase; uint plane_count; uint reserved;
-    uint scene_groups; uint group_capacity; uint chunk_capacity; uint entry_capacity;
+    uint scene_groups; uint group_capacity; uint test_capacity; uint entry_capacity;
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
     float margin; uint slot; uint pad1; uint pad2;
     float4 planes[12];
@@ -45,18 +45,6 @@ float4 shadow_atlas_clip(Shadow_Map m, float4 clip, out float4 inside) {
 float4 shadow_atlas_window(Shadow_Map m) {
     float bottom = shadow_atlas_size(m).y - float(m.rect.y + m.rect.z);
     return float4(float(m.rect.x), bottom, float(m.rect.x + m.rect.z), bottom + float(m.rect.z));
-}
-
-// Where a map chooses the detail of what it draws from: its light, a pixel
-// being a texel of the map where the cluster lies, so that what it holds
-// does not depend on the eye.
-Detail shadow_map_detail(Shadow_Map m) {
-    Detail d;
-    float across = (m.span.z - m.span.x) / float(max(m.rect.z, 1u));
-    d.eye = float4(m.origin, 0.0);
-    d.footprint = float4(across, 0.0, 0.0, 0.0);
-    d.axis = m.forward;
-    return d;
 }
 
 // Test against the view extruded toward the sun (render.shadow_caster_planes),

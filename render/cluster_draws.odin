@@ -22,7 +22,7 @@ Cluster_Pick :: enum u32 {
 	Blended = abi.CLUSTER_PICK_BLENDED, // the cut of the view, of its blended materials
 	Decal   = abi.CLUSTER_PICK_DECAL,   // the cut of the view, of the slot of the entry, of an instance the view draws
 	Cut     = abi.CLUSTER_PICK_CUT,     // the cut of the view, of every material
-	Finest  = abi.CLUSTER_PICK_FINEST,  // the finest the pools hold of level 0, whole, unculled
+	Finest  = abi.CLUSTER_PICK_FINEST,  // the finest levels of its chains the pools hold, whole, unculled
 }
 
 // An entry of a pass (cluster_draws.comp): its instance; the slot of its mesh

@@ -240,7 +240,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     desc:=asset.Mesh_Desc{id=id,skeleton=skeleton_id,joints=joints[:]}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},
         morph_deltas={{vertex=0,position={0,.25,0}}}}
-    if !testing.expect(t,asset.mesh_build(source,{0,1,2},&desc.geometry,context.temp_allocator)) ||
+    if !testing.expect(t,asset.mesh_chains_make(source,{0,1,2},false,&desc.geometry,context.temp_allocator)) ||
         !testing.expect_value(t,asset.mesh_save(path,&types,desc),asset.Error.None) {return}
     device:=shared_device.take_or_skip(t,hardware_rt=false)
     if device==nil {return}
@@ -326,7 +326,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
 @(private)
 rig_mesh_save :: proc(path:string,types:^asset.Types,desc:asset.Mesh_Desc,vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex) -> asset.Error {
     desc:=desc
-    if !asset.mesh_build({vertices=vertices,skin=skin},indices,&desc.geometry,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_chains_make({vertices=vertices,skin=skin},indices,false,&desc.geometry,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,desc)
 }
 

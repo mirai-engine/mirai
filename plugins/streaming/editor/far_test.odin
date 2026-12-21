@@ -34,7 +34,7 @@ a_far_mesh_is_made_once_into_the_cache_and_found_by_the_next_session :: proc(t:^
         for z in 0..=side {for x in 0..=side {append(&vertices,asset.Vertex{position={f32(x),0,f32(z)},normal=mm.normal_pack({0,1,0}),color=0xffffffff,tangent=mm.tangent_pack({1,0,0},1)})}}
         for z in 0..<u32(side) {for x in 0..<u32(side) {a:=z*row+x;append(&indices,a,a+row,a+1,a+1,a+row,a+row+1)}}
         g:asset.Mesh_Geometry
-        testing.expect(t,asset.mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator))
+        testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator))
         testing.expect_value(t,asset.mesh_save(path,types,{id=SHEET,geometry=g}),asset.Error.None)
     }
     sheet(t,&types,fmt.tprintf("%s/sheet.mesh",assets),8)

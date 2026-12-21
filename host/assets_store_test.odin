@@ -81,7 +81,7 @@ host_assets_load_and_stream_from_virtual_store_without_disk_folder :: proc(t:^te
     indices:=[3]u32{0,2,1}
     slots:=[1]asset.Material_Slot{{material=mat_id}}
     geometry:asset.Mesh_Geometry
-    testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],&geometry,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&geometry,context.temp_allocator))
     defer asset.mesh_geometry_delete(&geometry,context.temp_allocator)
     mesh_doc:asset.Document
     testing.expect_value(t,asset.mesh_document(&mesh_doc,&types,{
