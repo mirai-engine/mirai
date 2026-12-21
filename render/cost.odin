@@ -19,6 +19,11 @@ Cost_Row :: struct {
 	shadow_clusters:  u32, // the maps of the shadows of the view drew, once for each map
 	shadow_triangles: u32, // the raster of the maps drew of them
 	translucent_fragments: u32, // behind the peeled layers, once per filter and light pair
+	// Of a mesh alone: its instances any view of the player may draw, whichever
+	// way it looks, at the levels the cut takes, before a frustum, a pyramid or
+	// a map leaves any out, each once (cull.comp).
+	active_instances: u32,
+	active_triangles: u32,
 }
 #assert(size_of(Cost_Row) == abi.COST_ROW_WORDS * size_of(u32))
 #assert(offset_of(Cost_Row, instances) == abi.COST_INSTANCES * size_of(u32))
@@ -29,6 +34,8 @@ Cost_Row :: struct {
 #assert(offset_of(Cost_Row, shadow_clusters) == abi.COST_SHADOW_CLUSTERS * size_of(u32))
 #assert(offset_of(Cost_Row, shadow_triangles) == abi.COST_SHADOW_TRIANGLES * size_of(u32))
 #assert(offset_of(Cost_Row, translucent_fragments) == abi.COST_TRANSLUCENT_FRAGMENTS * size_of(u32))
+#assert(offset_of(Cost_Row, active_instances) == abi.COST_ACTIVE_INSTANCES * size_of(u32))
+#assert(offset_of(Cost_Row, active_triangles) == abi.COST_ACTIVE_TRIANGLES * size_of(u32))
 
 // A count: a row for each Mesh_Handle and each Material_Handle the scene had
 // when it was asked for.

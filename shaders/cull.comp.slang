@@ -8,8 +8,8 @@
 // GPU-driven culling, by instance and then by cluster, in two phases a frame:
 //  phase 0: an instance in the frustum and not hidden by last frame's depth
 //           pyramid (projected with last frame's camera) hands the clusters
-//           its cut can take to the cluster pass (cull_clusters.comp) in
-//           chunks; one the pyramid hides is a candidate of phase 1;
+//           its cut can take to the cluster pass (cull_clusters.comp), a
+//           test each; one the pyramid hides is a candidate of phase 1;
 //  phase 1: the candidates are tested against this frame's pyramid (built
 //           from what phase 0 drew), and those it shows hand theirs over.
 // The cut by instance: of each chain of its mesh, the clusters of the level
@@ -86,6 +86,24 @@ void instance_ask(Instance inst, Mesh mesh) {
     }
 }
 
+#ifdef MIRAI_COST
+// Counts an instance a view of the player may draw whichever way it looks,
+// with the triangles of the levels the cut takes of its chains, before a
+// frustum, a pyramid or a map leaves it out (Cost_Row.active_*): once, in
+// phase 0 of the view that counts.
+void cost_active(bool batched, Instance row, Instance inst, Mesh mesh) {
+    if ((inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u || batched && batch_faded(row, inst.bounds_min.xyz, inst.bounds_max.xyz) >= 1.0) return;
+    float scale = instance_scale(inst);
+    uint triangles = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) {
+        uint2 clusters = mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level);
+        for (uint j = 0u; j < clusters.y; j++) triangles += cluster_triangle_count(mesh_cluster(mesh, clusters.x + j));
+    }
+    cost_add(instance_mesh(inst), INVALID, COST_ACTIVE_INSTANCES, 1u);
+    cost_add(instance_mesh(inst), INVALID, COST_ACTIVE_TRIANGLES, triangles);
+}
+#endif
+
 // The groups of slots of the batches listed, after the candidates of the
 // instances and the slots: a word each, the group among those of the batches.
 uint batch_listed(uint k) { return frame.instance_count + frame.batches.x + k; }
@@ -97,7 +115,14 @@ void cull_batch(uint b) {
     if (b >= frame.batches.z) return;
     Instance row = batch_row(b);
     float reach = batch_reach(row);
-    if (!view_draws_box(row, true, row, row.bounds_min.xyz - reach, row.bounds_max.xyz + reach)) {
+    // The frame of a count lists every batch, whose instances it counts
+    // (cost_active); each instance is culled as it would be.
+#ifdef MIRAI_COST
+    bool listed = true;
+#else
+    bool listed = false;
+#endif
+    if (!listed && !view_draws_box(row, true, row, row.bounds_min.xyz - reach, row.bounds_max.xyz + reach)) {
         if ((row.meta.w & INSTANCE_FLAG_BLENDED) == 0u) {
             InterlockedAdd(stats[0].culled_instances, batch_count(row));
             InterlockedAdd(stats[0].tested[draw_kind(row) * 3u], batch_count(row));
@@ -133,10 +158,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
     }
     Instance inst = scene_instance(i);
     Mesh mesh = meshes[instance_mesh(inst)];
-    // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
+#ifdef MIRAI_COST
+    if (params.phase == 0u && !MIRAI_CULL_VIEWMODEL) cost_active(batched, row, inst, mesh);
+#endif
+    // What the vertex hook moves of an instance of a batch stays in its box grown by how far it moves it.
     if (batched) {
-        inst.bounds_min.xyz -= batch_reach(row);
-        inst.bounds_max.xyz += batch_reach(row);
+        float reach = batch_moved_reach(row, inst, inst.bounds_max.y);
+        inst.bounds_min.xyz -= reach;
+        inst.bounds_max.xyz += reach;
     }
     // A blended instance has nothing for the G-buffer: its own passes draw it.
     bool blended = (inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u;
@@ -177,32 +206,22 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
 #endif
     InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
     if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
-    // The chunks of every chain, the level its cut takes.
+    // A test of each cluster of every chain, of the level its cut takes. Its
+    // lane takes its place alone: few lanes of a wave hand any over, and the
+    // wave operations that would take theirs together cost more than they save.
     float scale = instance_scale(inst);
-    uint count = 0u;
-    for (uint k = 0u; k < mesh.chain_count; k++) {
-        Chain_Cut cut = chain_cut(inst, scale, mesh, mesh_chain(mesh, k));
-        count += chunks_of(indices[mesh_level_word(mesh, cut.level) + 6u]);
-    }
+    uint count = cut_cluster_count(inst, scale, mesh);
     uint base;
-    InterlockedAdd(cull_state[CULL_CHUNK_COUNT], count, base);
-    uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
+    InterlockedAdd(cull_state[CULL_TEST_COUNT], count, base);
+    uint kept = base >= params.test_capacity ? 0u : min(count, params.test_capacity - base);
     if (kept < count) {
-        InterlockedAdd(cull_state[CULL_DROPPED], count - kept);
-        InterlockedAdd(stats[0].dropped[0], count - kept);
+        InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_TESTS], count - kept);
+        InterlockedAdd(stats[0].dropped[CULL_LIST_TESTS], count - kept);
     }
-    uint at = 0u;
-    for (uint k = 0u; k < mesh.chain_count && at < kept; k++) {
-        Chain_Cut cut = chain_cut(inst, scale, mesh, mesh_chain(mesh, k));
-        uint2 clusters = mesh_level_clusters(mesh, cut.level);
-        for (uint first = 0u; first < clusters.y && at < kept; first += CULL_CHUNK) {
-            chunks[base + at] = chunk_make(i, clusters.x + first, min(CULL_CHUNK, clusters.y - first));
-            at++;
-        }
-    }
+    cut_tests_write(tests, i, 0u, inst, scale, mesh, base, kept);
     if (kept > 0u) {
-        uint total = base + kept;
-        InterlockedMax(cull_state[CULL_CHUNK_DISPATCH], min(total, CULL_DISPATCH_X));
-        InterlockedMax(cull_state[CULL_CHUNK_DISPATCH + 1u], (total + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
+        uint groups = (base + kept + CULL_TEST_GROUP - 1u) / CULL_TEST_GROUP;
+        InterlockedMax(cull_state[CULL_TEST_DISPATCH], min(groups, CULL_DISPATCH_X));
+        InterlockedMax(cull_state[CULL_TEST_DISPATCH + 1u], (groups + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
     }
 }

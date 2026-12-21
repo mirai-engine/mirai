@@ -7,8 +7,9 @@
 // map. By instance, a group for each group of the instances of the scene and
 // each map, then one for each group listed, a thread an instance: one the map
 // draws hands the clusters of the level of each chain the views draw
-// (chain_cut) to shadow_clusters.comp in chunks, as cull.comp hands
-// those the view draws to cull_clusters.comp. What passes the capacity of a
+// (chain_cut) to shadow_clusters.comp, a test each told apart by the map
+// (cut_tests_write), as cull.comp hands those the view draws to
+// cull_clusters.comp. What passes the capacity of a
 // list is counted, and it grows for the frames after.
 #include "trace.slang"
 #include "cut.slang"
@@ -19,9 +20,9 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-// Up to CULL_CHUNK clusters of an instance for a map: the instance, the level,
-// the first cluster and how many.
-[[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<uint4> chunks : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
+// The tests of clusters of the instances: x the instance, y the cluster among
+// those of its mesh and, from CULL_TEST_ORDINAL_BITS on, the map.
+[[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<uint2> tests : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> shadow_state : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 // The groups of slots of the batches listed: the group among those of the
@@ -102,29 +103,22 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     WAVE_KEYED_ADD(stats[0].shadow_rows[row + SHADOW_ROW_INSTANCES + kind], kind, 1u);
     // The level of each chain the views draw: the maps hold what the eye sees.
     float scale = instance_scale(inst);
-    uint count = 0u;
-    for (uint k = 0u; k < mesh.chain_count; k++) count += chunks_of(indices[mesh_level_word(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level) + 6u]);
+    uint count = cut_cluster_count(inst, scale, mesh);
     uint instances = WaveActiveCountBits(true);
     uint requested = WaveActiveSum(count);
     uint base = 0u;
     if (WaveIsFirstLane()) {
         InterlockedAdd(stats[0].shadow[SHADOW_STATS_INSTANCES], instances);
-        InterlockedAdd(shadow_state[CULL_CHUNK_COUNT], requested, base);
+        InterlockedAdd(shadow_state[CULL_TEST_COUNT], requested, base);
     }
     base = WaveReadLaneFirst(base) + WavePrefixSum(count);
-    uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
-    if (kept < count) InterlockedAdd(stats[0].dropped[CULL_LIST_SHADOW_CHUNKS], count - kept);
-    uint at = 0u;
-    for (uint k = 0u; k < mesh.chain_count && at < kept; k++) {
-        uint2 clusters = mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level);
-        for (uint first = 0u; first < clusters.y && at < kept; first += CULL_CHUNK) {
-            chunks[base + at] = uint4(instance, draw, clusters.x + first, min(CULL_CHUNK, clusters.y - first));
-            at++;
-        }
-    }
-    uint total = WaveActiveMax(kept > 0u ? base + kept : 0u);
-    if (WaveIsFirstLane() && total > 0u) {
-        InterlockedMax(shadow_state[CULL_CHUNK_DISPATCH], min(total, CULL_DISPATCH_X));
-        InterlockedMax(shadow_state[CULL_CHUNK_DISPATCH + 1u], (total + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
+    uint kept = base >= params.test_capacity ? 0u : min(count, params.test_capacity - base);
+    if (kept < count) InterlockedAdd(stats[0].dropped[CULL_LIST_SHADOW_TESTS], count - kept);
+    cut_tests_write(tests, instance, draw, inst, scale, mesh, base, kept);
+    uint end = WaveActiveMax(kept > 0u ? base + kept : 0u);
+    if (WaveIsFirstLane() && end > 0u) {
+        uint groups = (end + CULL_TEST_GROUP - 1u) / CULL_TEST_GROUP;
+        InterlockedMax(shadow_state[CULL_TEST_DISPATCH], min(groups, CULL_DISPATCH_X));
+        InterlockedMax(shadow_state[CULL_TEST_DISPATCH + 1u], (groups + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
     }
 }

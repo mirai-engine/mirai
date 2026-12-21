@@ -65,7 +65,9 @@ Source rules, paint, zones, and ground caches belong to `plugins/pcg`.
 - `volume.Wind` drives the [vertex hook][hook] (`foliage_vertex.slang`, `foliage_sway.slang`):
   vertex color R = bend, R x G = flutter. Crossing gusts (`foliage_gust`) and turbulence stay
   bounded inside `hook_reach`/`shadow_sway`, reading whole multiples of per-instance `foliage_beat`
-  so motion vectors match.
+  so motion vectors match. The camera culls grow each instance and cluster box by
+  `foliage_reach`: how far the current lean of its plant (wind within `wind_distance`, trample
+  within the field) moves its highest point; `hook_reach` is the cap.
 - Wind fades over the last quarter of `Settings.wind_distance` (`GRAPHICS_WIND_DISTANCE`:
   30/60/120/250 m; off = 0). Shadow casters `>= SHADOW_SWAY_HEIGHT` sway in sun cascades where
   motion exceeds texel size; rays always hit foliage at rest ([what sways][sway]).

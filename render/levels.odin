@@ -406,7 +406,7 @@ mesh_made_build :: proc(g: asset.Mesh_Geometry, allocator := context.allocator, 
 			first := u32(len(clusters))
 			stream := level_stream_words(g.flags, l)
 			if !level_clusters(g, chain, u32(k), level, block[:], stream, &clusters, nil) {return}
-			made.levels[level] = {base = GPU_NONE, vertex_count = l.vertex_count, error = l.error, spread = l.spread, first_number = l.first_vertex, first_cluster = first, cluster_count = u32(len(clusters)) - first, chain = u32(k)}
+			made.levels[level] = {base = GPU_NONE, vertex_count = l.vertex_count, error = l.error, first_number = l.first_vertex, first_cluster = first, cluster_count = u32(len(clusters)) - first, chain = u32(k)}
 			for c in clusters[first:] {
 				vertex_words, triangle_words := cluster_words(c)
 				extra[level] += vertex_words + triangle_words

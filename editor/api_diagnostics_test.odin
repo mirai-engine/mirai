@@ -251,7 +251,7 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     renderer.stats.rastered_triangles[.Static]=5000
     renderer.stats.small_triangles[.Static]=120
     renderer.stats.shadow.maps=2
-    renderer.stats.cull_dropped[.Chunks]=4
+    renderer.stats.cull_dropped[.Tests]=4
     counter:gpu.Extension_Counter
     base.text_set(counter.name[:],"custom")
     counter.values={1,2,3,4}

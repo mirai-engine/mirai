@@ -139,7 +139,7 @@ shadow_caster_planes :: proc "contextless" (frustum: [6]Vec4, toward: Vec3, plan
 @(private)
 Shadow_Params :: struct {
 	draw_count, phase, plane_count, pad1:                       u32,
-	scene_groups, group_capacity, chunk_capacity, entry_capacity: u32,
+	scene_groups, group_capacity, test_capacity, entry_capacity: u32,
 	round, last, vertex_capacity, triangle_capacity:             u32,
 	margin:                                                      f32,
 	slot:                                                        u32, // of the stage of a program with a function vertex, the slot of that program (raster_vertices.comp)
@@ -183,7 +183,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	if a.levels == 0 {return false}
 	good := target(r, cmd, &a.depth, abi.SHADOW_ATLAS, abi.SHADOW_ATLAS_HEIGHT, .D32_Float, {.Depth_Target, .Sampled}, "shadow atlas")
 	state_ok, _ := ensure_buffer(r, &r.shadow_state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Dst}, "shadow map state")
-	if !good || !state_ok || s.shadow_groups == 0 || s.shadow_chunks == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
+	if !good || !state_ok || s.shadow_groups == 0 || s.shadow_tests == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
 		return false
 	}
 	// What the passes after this one read of the maps (sun_shadow_seen): the
@@ -200,7 +200,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	fixed := scene_groups * a.levels
 	start, start_at := rhi.frame_alloc_typed(r.device, Gpu_Cull_State, 1)
 	if start == nil {set_error(r, "transient ring exhausted with the cull of the shadow maps"); return true}
-	start[0] = {chunk_dispatch = {0, 0, 1}, raster_dispatch = {0, 0, 1}, instance_dispatch = {min(fixed, abi.CULL_DISPATCH_X), (fixed + abi.CULL_DISPATCH_X - 1) / abi.CULL_DISPATCH_X, 1}}
+	start[0] = {test_dispatch = {0, 0, 1}, raster_dispatch = {0, 0, 1}, instance_dispatch = {min(fixed, abi.CULL_DISPATCH_X), (fixed + abi.CULL_DISPATCH_X - 1) / abi.CULL_DISPATCH_X, 1}}
 	rhi.cmd_copy_buffer(cmd, start_at.buffer, start_at.offset, r.shadow_state, 0, size_of(Gpu_Cull_State))
 	rhi.cmd_fill_buffer(cmd, r.stats_buffer, u64(offset_of(Gpu_Cull_Stats, shadow_rows)), size_of(Gpu_Cull_Stats{}.shadow_rows), 0)
 	if drawn, drawn_at := rhi.frame_alloc_typed(r.device, u32, 1); drawn != nil {
@@ -209,7 +209,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	}
 	params := Shadow_Params{
 		draw_count = a.levels, scene_groups = scene_groups,
-		group_capacity = s.cull_capacity[.Shadow_Groups], chunk_capacity = s.cull_capacity[.Shadow_Chunks], entry_capacity = s.cull_capacity[.Shadow_Entries],
+		group_capacity = s.cull_capacity[.Shadow_Groups], test_capacity = s.cull_capacity[.Shadow_Tests], entry_capacity = s.cull_capacity[.Shadow_Entries],
 	}
 	params.plane_count = shadow_caster_planes(p.frame.frustum, sun.direction, &params.planes)
 	rhi.cmd_timestamp(cmd, "shadow cull")
@@ -218,7 +218,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		s := &r.scene
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
 		set_params(cmd, params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.shadow_chunks)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.shadow_tests)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.shadow_state)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, r.stats_buffer)
 	}
@@ -237,7 +237,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.shadow_entries)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.shadow_raster_entries)
 	if p.cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, p.cost)}
-	rhi.cmd_dispatch_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
+	rhi.cmd_dispatch_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, test_dispatch)))
 	// Only large shadow draws need extra rounds. Each consumes the entries
 	// the preceding one left pending, preserving the depth it drew.
 	lists := Raster_Round_Lists{state = r.shadow_state, visible = s.shadow_entries,

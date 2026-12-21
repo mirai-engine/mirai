@@ -38,7 +38,7 @@ import "mirai:std/serial"
 // first those of the finest levels of its chains, in their order: what a skin,
 // a morph target or the colors of an instance name it by.
 
-MESH_VERSION :: 16
+MESH_VERSION :: 17
 MESH_MAX_SLOTS :: 32
 MESH_MAX_LEVELS :: 16 // of a chain
 MESH_BULK_ALIGNMENT :: 16
@@ -122,8 +122,7 @@ Mesh_Chain :: struct {
 }
 
 Mesh_Level :: struct {
-    error:f32 `mirai:"unit=m"`, // bound of its geometric error against the finest level
-    spread:f32 `mirai:"unit=m"`, // of cards, how far the islands are from those that stand for them, the mean: what is seen of those a mask cuts. 0: none
+    error:f32 `mirai:"unit=m"`, // of its geometry against the finest level: of a body, a bound; of cards, how far its islands are from those that stand for them (card_levels)
     first_vertex,vertex_count:u32,
     index_count:u32,
     first_run,run_count:u32,
@@ -556,7 +555,7 @@ mesh_check :: proc(view:Mesh_View) -> bool {
         previous:=f32(-1)
         for l,k in view.levels[c.first_level:][:c.level_count] {
             last:=k+1==int(c.level_count)
-            if !finite(l.error,l.spread) || l.error<=previous || l.spread<0 || (l.vertex_count==0)!=last || (l.index_count==0)!=last || last && l.block_bytes!=0 {return false}
+            if !finite(l.error) || l.error<=previous || (l.vertex_count==0)!=last || (l.index_count==0)!=last || last && l.block_bytes!=0 {return false}
             previous=l.error
             if l.vertex_count>MESH_LEVEL_VERTICES || l.index_count%3!=0 || l.first_run!=next_run || !range_inside(l.first_run,l.run_count,len(view.runs)) {return false}
             next_run+=l.run_count

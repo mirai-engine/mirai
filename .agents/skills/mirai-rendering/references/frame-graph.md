@@ -81,3 +81,6 @@ TLAS rebuild.
   `small_triangles` / `rastered_triangles` (and per-level `Shadow_Stats`).
 - **Per-mesh/material cost (`profile.cost`):** `renderer_cost_ask` / `renderer_cost` bind `cost`
   variants on the first non-cut window frame (visibility pixels + forward fragments).
+  `active_instances`/`active_triangles` count each instance once at the levels its cut takes,
+  whichever way the view looks, before frustum, pyramid or maps (that frame lists every batch;
+  view-filled batches such as Micro hold only what the view sees). Shadow counts add per map.

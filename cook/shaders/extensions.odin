@@ -17,7 +17,8 @@ import "core:strings"
 //   //! mirai hook lights <count> <light>    it defines lights of its own; those of every source add up
 //   //! mirai hook medium <function>         RGB transmission of a ray segment, one per generation
 //   //! mirai hook probes <function>         it defines the probe hook; one source of a generation may
-//   //! mirai hook vertex <instance> <vertex> it defines the vertex hook of batches; one source of a generation may
+//   //! mirai hook vertex <instance> <vertex> <reach>
+//                                            it defines the vertex hook of batches; one source of a generation may
 //   //! mirai constant <NAME> <int|uint|float> <file.odin>
 //                                            it shares <NAME> with the Odin code next to it (owned_constants)
 //
@@ -27,14 +28,16 @@ import "core:strings"
 // The probe hook goes in a source of its own, which every stage that reads
 // the probe volume includes before it: it can use the frame constants and the
 // helpers of common.slang. So does the vertex hook, which the G-buffer
-// includes after the scene declarations, in two parts: float4
+// includes after the scene declarations, in three parts: float4
 // instance(float3 pivot, float4 params, float time) is what moves a whole
 // instance of a batch at `time` (frame.time), from the place of the instance
 // and the four numbers of its batch (render.Batch_Desc.vertex), once for each
 // instance a view draws; float3 vertex(float3 world, float3 pivot, float4
 // color, float4 moved) is where a vertex of it is, from where it rests, the
 // place of the instance, its vertex color and what instance gave: zero rests,
-// and vertex is not called. A source named as a stage (name.comp.slang,
+// and vertex is not called; float reach(float4 moved, float height) bounds
+// in metres how far vertex moves a point no higher than `height` metres over
+// the place of its instance: the culls grow its boxes by it. A source named as a stage (name.comp.slang,
 // name.vert.slang, name.frag.slang) is compiled as one more stage of the
 // generation, which the renderer hands to the extension by its name.
 EXTENSIONS_INCLUDE :: "extensions.slang"
@@ -61,7 +64,7 @@ Extensions :: struct {
     medium,medium_include:string, // the attenuation of light along a ray
     probes:string,
     probes_include:string, // of the source of the probe hook
-    vertex_instance,vertex:string, // the two parts of the vertex hook
+    vertex_instance,vertex,vertex_reach:string, // the three parts of the vertex hook
     vertex_include:string, // of its source
 }
 
@@ -238,15 +241,16 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
                         extensions.probes_include=included
                         probed=true
                         continue
-                    case len(words)==6 && words[3]=="vertex" && identifier_valid(words[4]) && identifier_valid(words[5]):
+                    case len(words)==7 && words[3]=="vertex" && identifier_valid(words[4]) && identifier_valid(words[5]) && identifier_valid(words[6]):
                         if extensions.vertex!="" {return {},fmt.aprintf("%s: the generation already has a vertex hook (%s)",path,extensions.vertex,allocator=allocator)}
                         extensions.vertex_instance=strings.clone(words[4],allocator)
                         extensions.vertex=strings.clone(words[5],allocator)
+                        extensions.vertex_reach=strings.clone(words[6],allocator)
                         extensions.vertex_include=included
                         vertexed=true
                         continue
                     case:
-                        return {},fmt.aprintf("%s: `//! mirai hook ray <function>`, `//! mirai hook lights <count> <light>`, `//! mirai hook probes <function>`, `//! mirai hook medium <function>` or `//! mirai hook vertex <instance> <vertex>`",path,allocator=allocator)
+                        return {},fmt.aprintf("%s: `//! mirai hook ray <function>`, `//! mirai hook lights <count> <light>`, `//! mirai hook probes <function>`, `//! mirai hook medium <function>` or `//! mirai hook vertex <instance> <vertex> <reach>`",path,allocator=allocator)
                     }
                     hooked=true
                 }
@@ -298,6 +302,7 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
         fmt.sbprintf(&text,"#include \"%s\"\n",extensions.vertex_include)
         fmt.sbprintf(&text,"float4 mirai_batch_instance(float3 pivot,float4 params,float time) {{return %s(pivot,params,time);}}\n",extensions.vertex_instance)
         fmt.sbprintf(&text,"float3 mirai_batch_vertex(float3 world,float3 pivot,float4 color,float4 moved) {{return %s(world,pivot,color,moved);}}\n",extensions.vertex)
+        fmt.sbprintf(&text,"float mirai_batch_reach(float4 moved,float height) {{return %s(moved,height);}}\n",extensions.vertex_reach)
     }
     strings.write_string(&text,"#endif\n")
     if !write_file(path_join(include,VERTEX_INCLUDE,allocator=context.temp_allocator),text.buf[:]) {return {},fmt.aprintf("could not write %s",VERTEX_INCLUDE,allocator=allocator)}

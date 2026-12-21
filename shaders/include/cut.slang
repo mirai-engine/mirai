@@ -24,31 +24,28 @@ float instance_fade(uint index, Instance inst) {
     return fade;
 }
 
-// What a level is judged by: its error, or where a mask cuts the cards of
-// its chain, what of it shows (asset.Mesh_Level.spread).
-float level_error(Mesh mesh, uint level, bool masked) {
-    uint word = mesh_level_word(mesh, level);
-    float error = asfloat(indices[word + 2u]), spread = asfloat(indices[word + 3u]);
-    return masked && spread > 0.0 ? spread : error;
-}
+// The error of a level of a mesh (asset.Mesh_Level.error).
+float level_error(Mesh mesh, uint level) { return asfloat(indices[mesh_level_word(mesh, level) + 2u]); }
 
-// The detail of a chain under a transform, from where the player is
+// The detail of a chain under an instance, from where the player is
 // (Frame_Data.detail_eye) whichever way any view looks: of its levels, the
 // coarsest whose error in the space of its mesh is within frame.cut.x of the
-// distance to the near side of its box, as a level from the finest and how
-// far on to the next, up to the coarsest that is not empty. reach: how far a
-// pose moves its vertices past that box. No finer than the finest the pools
-// hold (Chain.detail).
-float chain_wanted(Mesh mesh, Chain c, float4 world[3], float scale, float reach, bool masked) {
+// distance to its box there, as a level from the finest and how far on to
+// the next, up to the coarsest that is not empty. grown: how much its group
+// widened the instance (scene_instance), chosen for as it was given; reach:
+// how far a pose moves its vertices past that box. No finer than the finest
+// the pools hold (Chain.detail).
+float chain_wanted(Mesh mesh, Chain c, Instance inst, float scale, float grown, float reach) {
     float k = frame.cut.x;
     uint last = c.level_count - 2u;
     if (k <= 0.0) return 0.0;
-    float3 mid = (c.bounds_min + c.bounds_max) * 0.5;
-    float near = length(frame.detail_eye.xyz - transform_point(world, mid)) / max(scale, 1e-9) - length(c.bounds_max - mid) - reach;
+    float3 eye = transform_point(inst.world_inv, frame.detail_eye.xyz) * grown;
+    float3 away = eye - clamp(eye, c.bounds_min, c.bounds_max);
+    float near = length(transform_vector(inst.world, away)) / max(scale, 1e-9) - reach;
     float allowed = k * max(near, 1e-9);
     float here = 0.0;
     for (uint j = 1u; j <= last; j++) {
-        float next = level_error(mesh, c.first_level + j, masked);
+        float next = level_error(mesh, c.first_level + j);
         if (next > allowed) return float(j - 1u) + saturate((allowed - here) / max(next - here, 1e-12));
         here = next;
     }
@@ -78,10 +75,9 @@ Chain_Cut chain_cut(Instance inst, float scale, Mesh mesh, Chain c) {
         }
         reach = p.lod_reach;
     }
-    bool masked = (c.flags & CHAIN_FLAG_CARDS) != 0u && (inst.meta.w & INSTANCE_FLAG_ALPHA_TESTED) != 0u;
     // An instance its group spreads (scene_instance) is chosen for as it was given.
     float grown = inst.group_spacing > 1.0 ? inst.group_spacing : 1.0;
-    float wanted = chain_wanted(mesh, c, inst.world, scale / grown, reach, masked);
+    float wanted = chain_wanted(mesh, c, inst, scale, grown, reach);
     float detail = max(wanted, c.detail);
     cut.wanted = uint(wanted);
     cut.level = c.first_level + uint(detail);
@@ -105,12 +101,32 @@ bool cluster_finest_resident(Mesh mesh, Cluster c) {
 
 // The instance passes of a cull (cull.comp, shadow_maps.comp) hand the
 // clusters of the level each chain of an instance takes to their cluster
-// passes in chunks of up to CULL_CHUNK, a group each, in rows of
-// CULL_DISPATCH_X groups: the instance in x, the first cluster << 6 and the
-// count - 1 in y.
-#define CULL_CHUNK 64u
-uint chunks_of(uint clusters) { return (clusters + CULL_CHUNK - 1u) / CULL_CHUNK; }
-uint2 chunk_make(uint instance, uint first, uint count) { return uint2(instance, (first << 6u) | (count - 1u)); }
+// passes (cull_clusters.comp, shadow_clusters.comp), a test each and a thread
+// a test, in rows of CULL_DISPATCH_X groups of CULL_TEST_GROUP: the instance
+// in x; in y the cluster among those of its mesh and, from
+// CULL_TEST_ORDINAL_BITS on, what the pass tells its tests apart by (the map
+// of the shadows). However few clusters the cut of an instance takes far
+// away, the threads of a group are as many tests. The lane of an instance
+// writes all of its own: stores keep it waiting for none of them.
+#define CULL_TEST_GROUP 64u
+#define CULL_TEST_ORDINAL_BITS 26u
+
+// The clusters the cuts of the chains of an instance take.
+uint cut_cluster_count(Instance inst, float scale, Mesh mesh) {
+    uint count = 0u;
+    for (uint k = 0u; k < mesh.chain_count; k++) count += mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level).y;
+    return count;
+}
+
+// Writes the first `kept` tests of the cuts of an instance (cut_cluster_count)
+// from `base` on: the instance at `index`, told apart by `tag`.
+void cut_tests_write(RWStructuredBuffer<uint2> tests, uint index, uint tag, Instance inst, float scale, Mesh mesh, uint base, uint kept) {
+    uint tagged = tag << CULL_TEST_ORDINAL_BITS, at = 0u;
+    for (uint k = 0u; k < mesh.chain_count && at < kept; k++) {
+        uint2 run = mesh_level_clusters(mesh, chain_cut(inst, scale, mesh, mesh_chain(mesh, k)).level);
+        for (uint j = 0u; j < run.y && at < kept; j++, at++) tests[base + at] = uint2(index, (run.x + j) | tagged);
+    }
+}
 
 // The clusters a draw of an instance that does not go through the cluster
 // passes walks (glass, overlays), whose vertices leave out those the cut

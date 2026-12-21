@@ -269,7 +269,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     serial.text_reader_init(&reader,dump.out,context.temp_allocator)
     testing.expect(t,serial.text_skip(&reader) && serial.text_end(&reader),"dump prints one JSON value")
     with_schema:=expect_run(&cli,0,ANY,"dump",file(&cli,"plant.mesh"),"--schema")
-    testing.expect(t,strings.contains(with_schema.out,`{"kind": "Struct", "name": "Mesh_Level", "size": 44, "align": 4, "fields": [`) && !strings.contains(with_schema.out,`"data": [0,`),"the schema is printed and bulk rows are not")
+    testing.expect(t,strings.contains(with_schema.out,`{"kind": "Struct", "name": "Mesh_Level", "size": 40, "align": 4, "fields": [`) && !strings.contains(with_schema.out,`"data": [0,`),"the schema is printed and bulk rows are not")
     // A scene is its document, which the game of its project reads: of no project, there is none.
     lone:=expect_run(&cli,1,"","dump",file(&cli,"level.scene"))
     testing.expect(t,strings.contains(lone.err,"is in no project"),lone.err)

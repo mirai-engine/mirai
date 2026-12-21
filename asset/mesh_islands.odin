@@ -33,9 +33,9 @@ ISLAND_CARD_TRIANGLES :: 64    // the most triangles of a card of a mesh (cards_
 ISLAND_CARD_SHARE :: f32(0.25) // of the sphere of a mesh, the largest a card of it reaches
 
 // An island of a mesh: its middle, its longest axis, which a long one keeps as
-// it grows, how far it reaches, and its rungs, three indices a triangle, the
+// it grows, how far it reaches, and off that axis, and its rungs, three indices a triangle, the
 // finest first, with the area of each.
-Island :: struct {center, axis: [3]f32, radius: f32, long: bool, rungs: [ISLAND_RUNGS][dynamic]u32, areas: [ISLAND_RUNGS]f32}
+Island :: struct {center, axis: [3]f32, radius, across: f32, long: bool, rungs: [ISLAND_RUNGS][dynamic]u32, areas: [ISLAND_RUNGS]f32}
 
 // The islands of a mesh: that of each vertex; of each vertex of a rung, the
 // vertex of the next one its collapses moved it onto; the error of each rung,
@@ -105,7 +105,7 @@ islands_make :: proc(positions: [][3]f32, indices: []u32) -> (set: Islands, ok: 
 		d := p - islands[k].center
 		across[k] = max(across[k], linalg.length(d - islands[k].axis * linalg.dot(d, islands[k].axis)))
 	}
-	for &island, k in islands {island.long = reach[k] > ISLAND_LONG * 2 * across[k]}
+	for &island, k in islands {island.long, island.across = reach[k] > ISLAND_LONG * 2 * across[k], across[k]}
 	for t in 0 ..< triangle_count {
 		island := &islands[island_of[indices[3 * t]]]
 		append(&island.rungs[0], indices[3 * t], indices[3 * t + 1], indices[3 * t + 2])
@@ -145,13 +145,21 @@ islands_make :: proc(positions: [][3]f32, indices: []u32) -> (set: Islands, ok: 
 }
 
 // A point of an island grown to by times its area, its middle moved to center:
-// a long one grows across its length alone and stays where it is.
+// a long one grows across its length alone and stays where it is. Grown no
+// farther than reach from center, if given.
 @(private = "file")
-island_grown :: proc(p: [3]f32, island: Island, by: f32, center: [3]f32) -> [3]f32 {
+island_grown :: proc(p: [3]f32, island: Island, by: f32, center: [3]f32, reach := max(f32)) -> [3]f32 {
 	d := p - island.center
-	if !island.long {return center + d * math.sqrt(by)}
+	if !island.long {return center + d * island_scale(island, by, reach)}
 	along := island.axis * linalg.dot(d, island.axis)
-	return island.center + along + (d - along) * by
+	return island.center + along + (d - along) * island_scale(island, by, reach)
+}
+
+// How much island_grown widens an island: to by times its area, at most to reach.
+@(private = "file")
+island_scale :: proc(island: Island, by, reach: f32) -> f32 {
+	if island.long {return clamp(reach / max(island.across, 1e-12), 1, max(by, 1))}
+	return clamp(reach / max(island.radius, 1e-12), 1, max(math.sqrt(by), 1))
 }
 
 // The levels of a clump from its finest one, into chain, with the one without
@@ -280,7 +288,7 @@ clump_levels :: proc(chain: ^Chain, first: Chain_Level, middle: [3]f32, radius: 
 	for step, s in steps {
 		keep_first(kept, sequence, step.keep)
 		for &r in remap {r = max(u32)}
-		level := islands_level_make(step.error, 0)
+		level := islands_level_make(step.error)
 		for island, k in islands {
 			if !kept[k] {continue}
 			for v in island.rungs[step.rung] {
@@ -301,9 +309,9 @@ clump_levels :: proc(chain: ^Chain, first: Chain_Level, middle: [3]f32, radius: 
 }
 
 @(private = "file")
-islands_level_make :: proc(error, spread: f32) -> Chain_Level {
+islands_level_make :: proc(error: f32) -> Chain_Level {
 	scratch := context.temp_allocator
-	return {error = error, spread = spread, vertices = make([dynamic]Vertex, scratch), origins = make([dynamic]u32, scratch), targets = make([dynamic]Chain_Target, scratch), next = make([dynamic]u16, scratch), indices = make([dynamic]u32, scratch)}
+	return {error = error, vertices = make([dynamic]Vertex, scratch), origins = make([dynamic]u32, scratch), targets = make([dynamic]Chain_Target, scratch), next = make([dynamic]u16, scratch), indices = make([dynamic]u32, scratch)}
 }
 
 @(private = "file")
@@ -337,23 +345,32 @@ islands_end :: proc(chain: ^Chain, middle: [3]f32, radius: f32) -> bool {
 }
 
 // A card of a level of the cards of a mesh: the island drawn, where its middle
-// goes, and the area of the islands it stands for.
+// goes, the area of the islands it stands for and how far from center they
+// reach, which it grows no farther than.
 @(private = "file")
-Card :: struct {island: int, center: [3]f32, area: f32}
+Card :: struct {island: int, center: [3]f32, area, reach: f32}
 
 @(private = "file")
 CARD_LEAST :: 16 // cards the coarsest level of the cards of a mesh holds, about
+@(private = "file")
+CARD_JOIN_SPAN :: f32(2) // of the median of how far the cards of a join lie from their middle, the most of any join of a level
+@(private = "file")
+CARD_TAIL :: f32(3) // of the farthest an island of a level is from the card that stands for it, the least its error is
 
 // The levels of the cards of a mesh (cards_split) from their finest one, into
 // chain, with the one without triangles; made false for cards that make none,
 // which reduce as a body. ok false without memory. Each level either steps every
 // card to its next rung or joins each few that lie together into one: the one
 // nearest their middle stands for them there, grown to their area, so what
-// the cards cover stays where it was. A card that goes folds onto its longest
-// axis as it moves to the one that stands for it, so the area drawn hardly
-// changes on the way. The error of a level is the farthest an island is from
-// the card that stands for it, and its spread the mean, which is what shows
-// of a crowd of leaves.
+// the cards cover stays where it was, though no farther than they reach. A
+// join spans no more than CARD_JOIN_SPAN times what the joins of its level
+// span, so no leaf crosses a crown to stand for another, and only cards of
+// one material and shape join, so no twig of bark stands for leaves. A card
+// that goes folds onto its longest axis as it moves to the one that stands for
+// it, so the area drawn hardly changes on the way. The error of a level is how far
+// its islands are from the cards that stand for them, the root of the mean of
+// the squares by area, which is what shows of a crowd of leaves, and no less
+// than the farthest over CARD_TAIL.
 @(private)
 card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, radius: f32) -> (made, ok: bool) {
 	vertices, indices := first_level.vertices[:], first_level.indices[:]
@@ -367,27 +384,29 @@ card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, rad
 	islands := set.at[:]
 	n := len(islands)
 	if n < 2 {return false, true}
-	State :: struct {cards: []Card, owner: []int, rung: int, error, spread: f32} // owner: of each island, the card that stands for it
+	// Of each island, what only its like stands for: its material, and whether it is long.
+	kinds := make([]u32, n, scratch)
+	for island, k in islands {kinds[k] = vertices[island.rungs[0][0]].material << 1 | u32(island.long)}
+	State :: struct {cards: []Card, owner: []int, rung: int, error: f32} // owner: of each island, the card that stands for it
 	first := State{cards = make([]Card, n, scratch), owner = make([]int, n, scratch)}
-	for island, k in islands {first.cards[k], first.owner[k] = Card{k, island.center, island.areas[0]}, k}
+	for island, k in islands {first.cards[k], first.owner[k] = Card{k, island.center, island.areas[0], island.radius}, k}
 	triangles_at :: proc(islands: []Island, cards: []Card, rung: int) -> (count: int) {
 		for c in cards {count += len(islands[c.island].rungs[rung]) / 3}
 		return
 	}
 	measure :: proc(set: Islands, state: ^State) {
-		total: f32
+		total, mean, farthest: f32
 		for island, k in set.at {
 			card := state.cards[state.owner[k]]
 			stands := set.at[card.island]
-			grown := stands.radius * (math.sqrt(card.area / max(stands.areas[state.rung], 1e-12)) - 1)
+			widened := stands.across if stands.long else stands.radius
+			grown := widened * (island_scale(stands, card.area / max(stands.areas[state.rung], 1e-12), card.reach) - 1)
 			apart := max(linalg.length(island.center - card.center), grown)
-			state.error = max(state.error, apart)
-			state.spread += island.areas[0] * apart * apart
+			farthest = max(farthest, apart)
+			mean += island.areas[0] * apart * apart
 			total += island.areas[0]
 		}
-		state.spread = math.sqrt(state.spread / max(total, 1e-12))
-		state.error = max(state.error, set.rung_error[state.rung])
-		state.spread = max(state.spread, set.rung_error[state.rung])
+		state.error = max(math.sqrt(mean / max(total, 1e-12)), farthest / CARD_TAIL, set.rung_error[state.rung])
 	}
 	// The steps that reduce a rung leave the rest of them to joins, which go to CARD_LEAST.
 	reduces := 0
@@ -405,15 +424,15 @@ card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, rad
 		}
 		if len(now.cards) >= 2 && len(now.cards) > CARD_LEAST / 2 {
 			joined := State{rung = now.rung}
-			joined.cards, joined.owner = cards_join(islands, now.cards, now.owner, few)
+			joined.cards, joined.owner = cards_join(islands, kinds, now.cards, now.owner, few)
 			measure(set, &joined)
-			if best.cards == nil || joined.spread < best.spread {best = joined}
+			if best.cards == nil || joined.error < best.error {best = joined}
 		}
 		if best.cards == nil {break}
 		// A step too near the one before takes its place: the two are one.
-		near := len(states) > 1 && best.spread < now.spread * CHAIN_STEP
+		near := len(states) > 1 && best.error < now.error * CHAIN_STEP
 		before := states[len(states) - 2] if near else now
-		best.error, best.spread = max(best.error, before.error * CHAIN_STEP), max(best.spread, before.spread * CHAIN_STEP)
+		best.error = max(best.error, before.error * CHAIN_STEP)
 		if near {states[len(states) - 1] = best} else {append(&states, best)}
 	}
 	// Where vertex v of a card of a state is in the next one.
@@ -424,7 +443,7 @@ card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, rad
 			u := v
 			for r in now + 1 ..= next.rung {u = set.onto[r][u]}
 			at := chain_target_of(vertices[u])
-			at.position = island_grown(vertices[u].position, island, to.area / max(island.areas[next.rung], 1e-12), to.center)
+			at.position = island_grown(vertices[u].position, island, to.area / max(island.areas[next.rung], 1e-12), to.center, to.reach)
 			return at
 		}
 		at := chain_target_of(vertices[v])
@@ -441,14 +460,14 @@ card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, rad
 	for state, s in states {
 		if s == 0 {continue}
 		for &r in remap {r = max(u32)}
-		level := islands_level_make(state.error, state.spread)
+		level := islands_level_make(state.error)
 		for card in state.cards {
 			island := islands[card.island]
 			for v in island.rungs[state.rung] {
 				if remap[v] == max(u32) {
 					remap[v] = u32(len(level.vertices))
 					moved := vertices[v]
-					moved.position = island_grown(moved.position, island, card.area / max(island.areas[state.rung], 1e-12), card.center)
+					moved.position = island_grown(moved.position, island, card.area / max(island.areas[state.rung], 1e-12), card.center, card.reach)
 					next := chain_target_of(moved)
 					if s + 1 < len(states) {next = target(vertices, set, card, state.rung, states[s + 1], v)}
 					if !islands_vertex_add(&level, moved, next, first_level.origins[v]) {return false, false}
@@ -463,25 +482,27 @@ card_levels :: proc(chain: ^Chain, first_level: Chain_Level, middle: [3]f32, rad
 
 // The cards joined about few at a time, those that lie together: the box of
 // their middles is cut across its longest side, as many on either side, until
-// each part is few of them. Of each part the card nearest its middle by area
-// stands for it there. owner: of each island, its card.
+// each part is few of them, and a part that spans more than CARD_JOIN_SPAN
+// times the median of them all is cut on. Cards of other kinds (material slot
+// and long or not) never share a part. Of each part the card nearest its
+// middle by area stands for it there. owner: of each island, its card.
 @(private = "file")
-cards_join :: proc(islands: []Island, cards: []Card, owner: []int, few: int) -> (joined: []Card, owners: []int) {
+cards_join :: proc(islands: []Island, kinds: []u32, cards: []Card, owner: []int, few: int) -> (joined: []Card, owners: []int) {
 	scratch := context.temp_allocator
 	order := make([]int, len(cards), scratch)
 	for &o, i in order {o = i}
 	Part :: struct {first, count: int}
-	stack := make([dynamic]Part, scratch)
-	parts := make([dynamic]Part, scratch)
-	append(&stack, Part{0, len(cards)})
+	Kinds :: struct {cards: []Card, kinds: []u32}
+	by_kind := Kinds{cards, kinds}
+	context.user_ptr = &by_kind
+	slice.sort_by(order, proc(a, b: int) -> bool {
+		k := (^Kinds)(context.user_ptr)
+		x, y := k.kinds[k.cards[a].island], k.kinds[k.cards[b].island]
+		return x < y || (x == y && a < b)
+	})
 	Sort :: struct {cards: []Card, axis: int}
-	for len(stack) > 0 {
-		part := pop(&stack)
-		wanted := (part.count + few - 1) / few
-		if wanted <= 1 {
-			append(&parts, part)
-			continue
-		}
+	// Cuts a part across the longest side of the box of its middles, left of them in the first.
+	split :: proc(cards: []Card, order: []int, part: Part, left: int) -> (a, b: Part) {
 		own := order[part.first:][:part.count]
 		low, high := [3]f32{max(f32), max(f32), max(f32)}, [3]f32{min(f32), min(f32), min(f32)}
 		for o in own {low, high = linalg.min(low, cards[o].center), linalg.max(high, cards[o].center)}
@@ -494,24 +515,76 @@ cards_join :: proc(islands: []Island, cards: []Card, owner: []int, few: int) -> 
 			x, y := sort.cards[a].center[sort.axis], sort.cards[b].center[sort.axis]
 			return x < y || (x == y && a < b)
 		})
-		left := part.count * (wanted / 2) / wanted
-		append(&stack, Part{part.first + left, part.count - left}, Part{part.first, left})
+		return Part{part.first, left}, Part{part.first + left, part.count - left}
+	}
+	// The middle of a part by area, how far its cards lie from it and how far the islands they stand for reach.
+	middle_of :: proc(cards: []Card, own: []int) -> (middle: [3]f32, area, span, reach: f32) {
+		for o in own {middle, area = middle + cards[o].center * cards[o].area, area + cards[o].area}
+		middle /= max(area, 1e-12)
+		for o in own {
+			apart := linalg.length(cards[o].center - middle)
+			span, reach = max(span, apart), max(reach, apart + cards[o].reach)
+		}
+		return
+	}
+	stack := make([dynamic]Part, scratch)
+	parts := make([dynamic]Part, scratch)
+	// A card stands only for those of its kind: a twig of bark for no leaf.
+	for first := 0; first < len(order); {
+		end := first + 1
+		for end < len(order) && kinds[cards[order[end]].island] == kinds[cards[order[first]].island] {end += 1}
+		append(&stack, Part{first, end - first})
+		first = end
+	}
+	for len(stack) > 0 {
+		part := pop(&stack)
+		wanted := (part.count + few - 1) / few
+		if wanted <= 1 {
+			append(&parts, part)
+			continue
+		}
+		a, b := split(cards, order, part, part.count * (wanted / 2) / wanted)
+		append(&stack, b, a)
+	}
+	spans := make([dynamic]f32, scratch)
+	for part in parts {
+		if part.count < 2 {continue}
+		_, _, span, _ := middle_of(cards, order[part.first:][:part.count])
+		append(&spans, span)
+	}
+	if len(spans) > 0 {
+		slice.sort(spans[:])
+		most := spans[len(spans) / 2] * CARD_JOIN_SPAN
+		clear(&stack)
+		for part in parts {append(&stack, part)}
+		clear(&parts)
+		for len(stack) > 0 {
+			part := pop(&stack)
+			if part.count >= 2 {
+				if _, _, span, _ := middle_of(cards, order[part.first:][:part.count]); span > most {
+					a, b := split(cards, order, part, part.count / 2)
+					append(&stack, b, a)
+					continue
+				}
+			}
+			append(&parts, part)
+		}
 	}
 	joined = make([]Card, len(parts), scratch)
 	of := make([]int, len(cards), scratch) // of each card, the one it joins
 	for part, p in parts {
 		own := order[part.first:][:part.count]
-		middle: [3]f32
-		area: f32
-		for o in own {middle, area = middle + cards[o].center * cards[o].area, area + cards[o].area}
-		middle /= max(area, 1e-12)
+		middle, area, _, reach := middle_of(cards, own)
 		nearest := own[0]
 		for o in own {
 			of[o] = p
 			if linalg.length(cards[o].center - middle) < linalg.length(cards[nearest].center - middle) {nearest = o}
 		}
-		joined[p] = Card{cards[nearest].island, middle, area}
-		if islands[joined[p].island].long {joined[p].center = islands[joined[p].island].center}
+		joined[p] = Card{cards[nearest].island, middle, area, reach}
+		if islands[joined[p].island].long {
+			joined[p].center = islands[joined[p].island].center
+			joined[p].reach = reach + linalg.length(middle - joined[p].center)
+		}
 	}
 	owners = make([]int, len(owner), scratch)
 	for &o, i in owners {o = of[owner[i]]}

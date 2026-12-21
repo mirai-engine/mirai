@@ -107,15 +107,15 @@ the_cut_of_a_chain_coarsens_with_distance_alone :: proc(t: ^testing.T) {
 	chain := Gpu_Chain{first_level = 0, level_count = 4}
 	previous := f32(0)
 	for step in 0 ..< 400 {
-		level, along := chain_detail_near(levels[:], chain, 0.05 * f32(step) * f32(step), 0.008, false)
+		level, along := chain_detail_near(levels[:], chain, 0.05 * f32(step) * f32(step), 0.008)
 		wanted := f32(level) + along
 		testing.expectf(t, level <= 2 && wanted >= previous, "step %d: level %d along %v after %v", step, level, along, previous)
 		previous = wanted
 	}
 	testing.expect_value(t, previous, f32(2))
-	near, along := chain_detail_near(levels[:], chain, 0, 0.008, false)
+	near, along := chain_detail_near(levels[:], chain, 0, 0.008)
 	testing.expect(t, near == 0 && along < 1e-6, "at its side, the finest")
-	none, _ := chain_detail_near(levels[:], chain, 1e6, 0, false)
+	none, _ := chain_detail_near(levels[:], chain, 1e6, 0)
 	testing.expect_value(t, none, u32(0))
 }
 

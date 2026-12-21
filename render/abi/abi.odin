@@ -150,7 +150,7 @@ CHAIN_FLAG_UV1     :: 2
 CHAIN_FLAG_SURFACE :: 4
 CHAIN_FLAG_EXACT   :: 8  // asset.Mesh_Flag.Exact_Places: f32 pairs in place of the grid
 CHAIN_FLAG_WIDE    :: 16 // asset.Mesh_Flag.Wide_Uvs
-CHAIN_FLAG_CARDS   :: 32 // asset.Mesh_Chain_Kind.Cards: its levels are judged by their spread
+CHAIN_FLAG_CARDS   :: 32 // asset.Mesh_Chain_Kind.Cards
 
 // A pose slot in the index pool (Gpu_Instance.pose_slot, POSE_WORDS u32 words):
 // posed_word, previous_word, part_word, part_layers, bounds_word, vertices_posed,
@@ -183,13 +183,12 @@ Gpu_Chain :: struct {
 }
 // A level of a mesh in the index pool (asset.Mesh_Level): where its block is
 // in the vertex pool (GPU_NONE while it is not there), its vertices, its
-// errors, the number of its first vertex among those of its mesh, its
+// error, the number of its first vertex among those of its mesh, its
 // clusters and its chain among those of its mesh.
 Gpu_Level :: struct {
 	base:          u32,
 	vertex_count:  u32,
 	error:         f32,
-	spread:        f32,
 	first_number:  u32,
 	first_cluster: u32,
 	cluster_count: u32,
@@ -442,8 +441,8 @@ RASTER_ROUNDS :: 4
 // The words of render.Gpu_Cull_State.
 CULL_DRAWS              :: 0  // of each round and raster bin, CULL_DRAW_WORDS: indices, instances (1), first index, first vertex (0), first instance (its first triangle)
 CULL_DRAW_WORDS         :: 5
-CULL_CHUNK_DISPATCH     :: 80
-CULL_CHUNK_COUNT        :: 83
+CULL_TEST_DISPATCH     :: 80
+CULL_TEST_COUNT        :: 83
 CULL_CANDIDATE_DISPATCH :: 84
 CULL_CANDIDATE_COUNT    :: 87
 CULL_LISTED             :: 88 // of each phase, the clusters the cull listed, past the capacity too
@@ -522,7 +521,7 @@ RASTER_PROGRAM_WORDS      :: (VERTEX_PROGRAM_SLOTS + 1) * RASTER_PROGRAM_ROW_WOR
 // COST_ROW_WORDS for each mesh and after them one for each material, a word
 // for each count (render.Cost_Row).
 COST_FIRST_ROW        :: 4
-COST_ROW_WORDS        :: 8
+COST_ROW_WORDS        :: 10
 COST_INSTANCES        :: 0
 COST_CLUSTERS         :: 1
 COST_TRIANGLES        :: 2
@@ -531,6 +530,8 @@ COST_PIXELS           :: 4
 COST_SHADOW_CLUSTERS  :: 5
 COST_SHADOW_TRIANGLES :: 6
 COST_TRANSLUCENT_FRAGMENTS :: 7
+COST_ACTIVE_INSTANCES :: 8
+COST_ACTIVE_TRIANGLES :: 9
 
 // What an instance alone shows, in the index pool: a word with how many rows
 // it shows otherwise than the table holds them and, from INSTANCE_SLOTS_SHIFT,

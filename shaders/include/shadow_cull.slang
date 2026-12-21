@@ -12,7 +12,7 @@
 // Shared with render.Shadow_Params. A draw index is the sun level.
 struct Params_Block {
     uint draw_count; uint phase; uint plane_count; uint reserved;
-    uint scene_groups; uint group_capacity; uint chunk_capacity; uint entry_capacity;
+    uint scene_groups; uint group_capacity; uint test_capacity; uint entry_capacity;
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
     float margin; uint slot; uint pad1; uint pad2;
     float4 planes[12];

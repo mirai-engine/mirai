@@ -7,27 +7,17 @@ import "mirai:rhi"
 // The level of a chain the views draw on the CPU, as cut.slang chooses it on
 // the GPU, and the cuts rays trace each instance with.
 
-// The level of a chain an instance under transform is drawn at from eye, with
-// the share of the way to the next one it has gone: the coarsest whose error
-// is within detail (Settings.geometry_detail) times the distance from the eye
-// to the nearest point of the sphere of the chain, in the space of its mesh.
-// masked: the chain is of cards an alpha test cuts, judged by their spread.
-chain_detail :: proc "contextless" (levels: []Gpu_Level, chain: Gpu_Chain, transform: Mat4, eye: Vec3, detail: f32, masked: bool) -> (level: u32, along: f32) {
-	scale := max(linalg.length(transform[0].xyz), linalg.length(transform[1].xyz), linalg.length(transform[2].xyz), 1e-9)
-	mid := (chain.bounds_min + chain.bounds_max) * 0.5
-	center := (transform * Vec4{mid.x, mid.y, mid.z, 1}).xyz
-	return chain_detail_near(levels, chain, linalg.length(eye - center) / scale - linalg.length(chain.bounds_max - mid), detail, masked)
-}
-
-// The same at a distance from the near side of the chain, in the space of its mesh.
-chain_detail_near :: proc "contextless" (levels: []Gpu_Level, chain: Gpu_Chain, near, detail: f32, masked: bool) -> (level: u32, along: f32) {
+// The level of a chain at a distance from the near side of its box, in the
+// space of its mesh, with the share of the way to the next one it has gone:
+// the coarsest whose error is within detail (Settings.geometry_detail) times
+// that distance, as chain_wanted of cut.slang.
+chain_detail_near :: proc "contextless" (levels: []Gpu_Level, chain: Gpu_Chain, near, detail: f32) -> (level: u32, along: f32) {
 	if detail <= 0 || chain.level_count < 2 {return}
 	allowed := detail * max(near, 1e-9)
 	last := chain.level_count - 2
 	here := f32(0)
 	for j in 1 ..= last {
-		l := levels[chain.first_level + j]
-		next := l.spread if masked && l.spread > 0 else l.error
+		next := levels[chain.first_level + j].error
 		if next > allowed {return j - 1, clamp((allowed - here) / max(next - here, 1e-12), 0, 1)}
 		here = next
 	}

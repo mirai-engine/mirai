@@ -178,8 +178,10 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,
-  two-part batch vertex hook (runs before per-material `//! vertex`, raster + swaying maps only,
-  rays see rest), and `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
+  three-part batch vertex hook `<instance> <vertex> <reach>` (runs before per-material
+  `//! vertex`, raster + swaying maps only, rays see rest; `reach(moved, height)` bounds the
+  displacement the camera culls grow boxes by, capped by `Batch_Desc.reach`), and
+  `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
 
 ## Batches
 

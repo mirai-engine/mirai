@@ -20,10 +20,15 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 ## Mesh
 
 - **Chains**: `Mesh_Chain` is a local group of faces reduced together. The finest
-  level comes first and the last has no triangles. A level stores an error in meters,
-  the spread of any cards, and runs of indices by material slot. A common grid across
-  a mesh welds coincident positions. A mesh uses full precision when quantizing it
-  would change the oriented faces of a transition.
+  level comes first and the last has no triangles. A level stores an error in meters
+  and runs of indices by material slot: a bound for a body; for cards (leaves, blades),
+  how far their islands lie from the cards that stand for them (the area-weighted RMS,
+  a third of the farthest and the rung's own error, whichever is largest). Joined
+  cards share a material slot and shape, never span more than twice the median of
+  their level and grow no wider than the islands they stand for. A common grid across a
+  mesh welds coincident positions.
+  The mesh box holds every level and transition target. A mesh uses full precision
+  when quantizing it would change the oriented faces of a transition.
 - **Blocks**: `level_data` holds a block per level, which `mesh_level_block` decodes
   according to `mesh_level_layout`. Each vertex has its own position and contraction
   target, normal, tangent and UVs. Optional streams carry uv1, color and surface.
@@ -46,7 +51,8 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
   maps each skinned vertex to its contraction target within the same level.
 - `mesh_view` validates the layout and ranges without unpacking all the blocks.
   `mesh_check_indices` also checks the indices, weights, deltas and colliders.
-  [Migration](formats.md#versions) reconstructs chains from a v15 mesh's finest cut.
+  [Migration](formats.md#versions) rebuilds the chains of v15 and v16 meshes from their finest
+  levels.
 
 ```odin
 desc := asset.Mesh_Desc{id = id}

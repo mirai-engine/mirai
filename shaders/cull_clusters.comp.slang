@@ -2,8 +2,8 @@
 // candidates: phase 1 tests again, against this frame's depth pyramid, the
 // clusters phase 0 found hidden by last frame's.
 //! constant candidates MIRAI_CULL_CANDIDATES
-// The clusters of the chunks the instance pass (cull.comp) handed over, a
-// group a chunk, of the levels the cut takes (cut.slang): those in the frustum, not
+// The clusters the instance pass (cull.comp) handed over, a thread a test
+// (cut_tests_write), of the levels the cut takes (cut.slang): those in the frustum, not
 // seen only from behind (of a material not two-sided) and not hidden by the
 // depth pyramid are listed with their raster bin (RASTER_BIN_*), which
 // cull_bins.comp sorts them by into the visible list the draws of the phase
@@ -14,7 +14,7 @@
 // of a material with a Surface program turns on the resolve of that program.
 #include "cut.slang"
 #include "cull_common.slang"
-#define MIRAI_GROUP_X 64
+#define MIRAI_GROUP_X CULL_TEST_GROUP
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
@@ -127,20 +127,16 @@ void cluster_tested(uint kind, uint triangles) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatch_id : SV_DispatchThreadID) {
-    uint index, ordinal;
+    uint2 entry;
     if (MIRAI_CULL_CANDIDATES) {
         if (dispatch_id.x >= min(cull_state[CULL_CANDIDATE_COUNT], params.candidate_capacity)) return;
-        uint2 entry = cluster_candidates[dispatch_id.x];
-        index = entry.x;
-        ordinal = entry.y;
+        entry = cluster_candidates[dispatch_id.x];
     } else {
-        uint chunk = group.y * CULL_DISPATCH_X + group.x;
-        if (chunk >= min(cull_state[CULL_CHUNK_COUNT], params.chunk_capacity)) return;
-        uint2 work = chunks[chunk];
-        if (lane.x > (work.y & (CULL_CHUNK - 1u))) return;
-        index = work.x;
-        ordinal = (work.y >> 6u) + lane.x;
+        uint test = (group.y * CULL_DISPATCH_X + group.x) * MIRAI_GROUP_X + lane.x;
+        if (test >= min(cull_state[CULL_TEST_COUNT], params.test_capacity)) return;
+        entry = tests[test];
     }
+    uint index = entry.x, ordinal = entry.y;
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
@@ -152,9 +148,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     bool boxed = !posed || posed_bounds(pose_at(inst.pose_slot), ordinal, pose);
     if (!posed) cluster_world_box(inst, mesh, c, low, high);
     else if (boxed) instance_world_box(inst, pose.low, pose.high, low, high);
-    // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
+    // What the vertex hook moves of an instance of a batch stays in its box grown by how far it moves it.
     if (!posed && instance_batched(index)) {
-        float reach = batch_reach(batch_row(batch_of(index)));
+        float reach = batch_moved_reach(batch_row(batch_of(index)), inst, high.y);
         low -= reach;
         high += reach;
     }

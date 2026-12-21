@@ -62,7 +62,7 @@ Chain_Level :: struct {
     targets:[dynamic]Chain_Target,
     next:[dynamic]u16,
     indices:[dynamic]u32,
-    error,spread:f32,
+    error:f32,
 }
 
 @(private)
@@ -397,13 +397,14 @@ chains_encode :: proc(source:Mesh_Source,chains:[]Chain,out:^Mesh_Geometry,alloc
                 b.low,b.high=linalg.min(b.low,linalg.min(v.position,t.position)),linalg.max(b.high,linalg.max(v.position,t.position))
                 b.uv_low,b.uv_high=linalg.min(b.uv_low,linalg.min(v.uv,t.uv)),linalg.max(b.uv_high,linalg.max(v.uv,t.uv))
                 b.uv1_low,b.uv1_high=linalg.min(b.uv1_low,linalg.min(v.uv1,t.uv1)),linalg.max(b.uv1_high,linalg.max(v.uv1,t.uv1))
-                if k==0 {out.bounds_min,out.bounds_max=linalg.min(out.bounds_min,v.position),linalg.max(out.bounds_max,v.position)}
             }
             out.vertex_count+=u32(len(level.vertices))
             out.index_count+=u32(len(level.indices))
             if k==0 {out.triangle_count+=u32(len(level.indices)/3)}
         }
         boxes[c]=b
+        // Every level and where it goes: what culls the mesh by its box culls none of them.
+        out.bounds_min,out.bounds_max=linalg.min(out.bounds_min,b.low),linalg.max(out.bounds_max,b.high)
         for axis in 0..<3 {
             extent=max(extent,b.high[axis]-b.low[axis])
             reach=max(reach,abs(b.low[axis]),abs(b.high[axis]))
@@ -468,7 +469,7 @@ chains_encode :: proc(source:Mesh_Source,chains:[]Chain,out:^Mesh_Geometry,alloc
         for axis in 0..<3 {out.chains[c].corner[axis]=i32(math.floor(f64(b.low[axis])/f64(step)))}
         for &level in chain.levels {
             l:=&out.levels[at]
-            l^={error=level.error,spread=level.spread,first_vertex=numbers[at],vertex_count=u32(len(level.vertices)),index_count=u32(len(level.indices)),first_run=u32(len(runs))}
+            l^={error=level.error,first_vertex=numbers[at],vertex_count=u32(len(level.vertices)),index_count=u32(len(level.indices)),first_run=u32(len(runs))}
             at+=1
             if len(level.vertices)==0 {continue}
             if len(level.vertices)>MESH_LEVEL_VERTICES {return false}

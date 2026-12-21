@@ -43,11 +43,10 @@ Level level_at(uint word) {
     l.base = indices[word];
     l.vertex_count = indices[word + 1u];
     l.error = asfloat(indices[word + 2u]);
-    l.spread = asfloat(indices[word + 3u]);
-    l.first_number = indices[word + 4u];
-    l.first_cluster = indices[word + 5u];
-    l.cluster_count = indices[word + 6u];
-    l.chain = indices[word + 7u];
+    l.first_number = indices[word + 3u];
+    l.first_cluster = indices[word + 4u];
+    l.cluster_count = indices[word + 5u];
+    l.chain = indices[word + 6u];
     return l;
 }
 uint mesh_level_word(Mesh mesh, uint level) { return mesh.level_word + level * LEVEL_WORDS; }
@@ -55,7 +54,7 @@ Level mesh_level(Mesh mesh, uint level) { return level_at(mesh_level_word(mesh, 
 // The clusters of a level of a mesh: its first, and how many.
 uint2 mesh_level_clusters(Mesh mesh, uint level) {
     uint word = mesh_level_word(mesh, level);
-    return uint2(indices[word + 5u], indices[word + 6u]);
+    return uint2(indices[word + 4u], indices[word + 5u]);
 }
 // Whether the block of a level is in the vertex pool: the root of a mesh
 // always is; a finer level of a streamed mesh (MESH_FLAG_STREAMED) while the

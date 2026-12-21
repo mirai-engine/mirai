@@ -23,7 +23,7 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   storage. `highlight` selects 0, 15 editor, or 15 game styles
   ([outlines](frame-graph.md#outlines)). `shadowless` skips shadow maps/rays (`RAY_UNSHADOWED`)
   while keeping raster and surface rays.
-- **Chains & pools (`.mesh` v16):** A mesh is chains of levels, the finest first and the last
+- **Chains & pools (`.mesh` v17):** A mesh is chains of levels, the finest first and the last
   empty ([mesh](../../mirai-assets/references/kinds.md#mesh)). Registering cuts every level into
   clusters (`level_clusters`: <= `CLUSTER_TRIANGLES` triangles, <= `CLUSTER_VERTICES` vertices,
   rows in the index pool) whose vertices and triangles are words of the decoded level block in the
@@ -31,7 +31,8 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   `chain_detail_near`): the coarsest level whose error is within `Settings.geometry_detail` times
   the distance from the player (`Frame_Data.detail_eye`) to the chain's box, the same in every view
   and whichever way it looks, with vertices on the way to the next level (`block_place`) so
-  transitions morph without seams. Cards chains (leaves, blades) are judged by their spread.
+  transitions morph without seams. Body and cards chains share one error per level
+  (`Mesh_Level.error`), whatever the material.
   `POSE_FLAG_LEVEL0` poses the finest levels alone (cloth, deformers). Non-culled readers (glass,
   blends, overlays, outlines, particles, `frame_mesh_whole`) share per-frame `mesh_draws.odin`.
 - **Detail camera:** `Frame_Desc.detail` overrides the eye of level selection, ray cuts and

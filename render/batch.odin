@@ -144,7 +144,7 @@ batches_levels_ask :: proc(r: ^Renderer) {
 		near := linalg.length(eye - linalg.clamp(eye, low, high)) / max(record.scale, 1e-9)
 		p := record_pooled(s, m)
 		for chain, k in p.chains {
-			level, _ := chain_detail_near(p.levels, chain, near, r.settings.geometry_detail, false)
+			level, _ := chain_detail_near(p.levels, chain, near, r.settings.geometry_detail)
 			chain_ask(s, m, u32(k), level)
 		}
 	}
@@ -1198,6 +1198,9 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	}
 	pop(&b.drawn);pop(&b.rows);pop(&b.boxes)
 	b.changed = true
+	// The tree of the instances names the rows drawn by place: none refits it
+	// over the boxes now in them before it is built again.
+	s.tlas_stale = true
 }
 
 // Gives the entries of a batch in the lists rays and targets read what it

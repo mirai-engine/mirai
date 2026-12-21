@@ -1286,7 +1286,7 @@ frame_constants :: proc(r: ^Renderer, frame: Gpu_Frame) -> rhi.Transient {
 Cull_Params :: struct {
 	phase, occlusion, hiz_levels, programs: u32,
 	glass_groups: [4]u32,
-	chunk_capacity, visible_capacity, candidate_capacity: u32,
+	test_capacity, visible_capacity, candidate_capacity: u32,
 	probe: u32, // the instance whose cull the stats keep, plus one (Instance_Probe); 0: none
 }
 
@@ -1295,7 +1295,7 @@ Cull_Params :: struct {
 // pass starts the rest (cull.comp).
 @(private)
 cull_reset :: proc(r: ^Renderer, cmd: ^rhi.Command_List, instances: u32) -> bool {
-	start := [1]Gpu_Cull_State{{chunk_dispatch = {0, 0, 1}, candidate_dispatch = {0, 1, 1}, bins_dispatch = {{0, 1, 1}, {0, 1, 1}}, raster_dispatch = {0, 0, 1}, raster_pending = {GPU_NONE, 0}, instance_dispatch = {groups(instances, 64), 1, 1}}}
+	start := [1]Gpu_Cull_State{{test_dispatch = {0, 0, 1}, candidate_dispatch = {0, 1, 1}, bins_dispatch = {{0, 1, 1}, {0, 1, 1}}, raster_dispatch = {0, 0, 1}, raster_pending = {GPU_NONE, 0}, instance_dispatch = {groups(instances, 64), 1, 1}}}
 	return upload_transient(r, cmd, start[:], r.scene.cull_state_buffer)
 }
 
@@ -1459,14 +1459,14 @@ cull_bind :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats: rhi.Bu
 	r, cmd := p.r, p.cmd
 	s := &r.scene
 	params := params
-	params.chunk_capacity, params.visible_capacity, params.candidate_capacity = s.cull_capacity[.Chunks], s.cull_capacity[.Visible], s.cull_capacity[.Candidates]
+	params.test_capacity, params.visible_capacity, params.candidate_capacity = s.cull_capacity[.Tests], s.cull_capacity[.Visible], s.cull_capacity[.Candidates]
 	params.programs = r.points.programs
 	params.probe = r.probe.instance
 	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.cull_state_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, hiz)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.chunk_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.test_buffer)
 	// The instance pass asks for the levels of the chains of streamed meshes (levels.odin).
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS7, or_dummy(r, s.levels.wanted_buffer))
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, or_dummy(r, 0))
@@ -1475,7 +1475,7 @@ cull_bind :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats: rhi.Bu
 
 // The passes of a phase of the cull: before phase 0, by batch, which lists
 // the slots of the batches the view draws; by instance, which hands the
-// clusters of their cuts over in chunks; and by cluster over the chunks.
+// clusters of their cuts over, a test each; and by cluster over the tests.
 @(private)
 cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glass: rhi.Buffer, cost: rhi.Buffer = 0, viewmodel := false) {
 	r, cmd := p.r, p.cmd
@@ -1516,7 +1516,7 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.cluster_candidate_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.listed_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
-	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
+	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, test_dispatch)))
 }
 
 // Culling and the G-buffer. Phase 0 rasters into the visibility target what
@@ -1561,11 +1561,11 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 	if occlusion && p.draw {
 		rhi.cmd_timestamp(cmd, "occlusion")
 		build_depth_pyramid(p, t.hiz[p.current])
-		// Phase 1 hands its own chunks over, from none: a dispatch of x 0, y 0
+		// Phase 1 hands its own tests over, from none: a dispatch of x 0, y 0
 		// and z 1 (a fill writes bytes, so z is uploaded as a word); its
 		// clusters go to the visible list after those of phase 0.
 		restart := [4]u32{0, 0, 1, 0}
-		if !upload_transient(r, cmd, restart[:], s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, chunk_dispatch))) {return false}
+		if !upload_transient(r, cmd, restart[:], s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, test_dispatch))) {return false}
 		params := Cull_Params{phase = 1, occlusion = 1, hiz_levels = t.hiz_levels, glass_groups = glass_groups}
 		cull_record(p, params, t.hiz[p.current], r.stats_buffer, p.view.glass_dispatch, p.cost)
 		if candidates := pipeline_of(r, .Cull_Clusters, {CULL_CLUSTERS_COMP_CANDIDATES})^; candidates != 0 {

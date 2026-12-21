@@ -17,6 +17,15 @@
 // Counters for visible instances and overflow.
 [[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<uint> counters : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 
+// Whether a sphere of the world is within every plane of the frustum of the view.
+bool micro_seen_by_view(float3 center, float radius) {
+    for (int k = 0; k < 6; k++) {
+        float4 plane = frame.frustum[k];
+        if (dot(plane.xyz, center) + plane.w < -radius) return false;
+    }
+    return true;
+}
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID) {
@@ -30,19 +39,20 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID) 
     float3 local = micro_local(inst, slot);
     float3 pivot = transform_point(slot.world, local);
     // A sphere about where it stands that holds it however it is turned,
-    // bent by the wind (a quarter of its size more).
+    // bent by the wind (a quarter of its size more), and as much as the one
+    // a group keeps spreads (GROUP_SPREAD_MAX) until its group says.
     float largest = max(look.scale.y, look.scale.y * look.scale.w) * look.turn.w;
-    if (inst.group_rank != 0u) largest *= 8.35; // 64^0.51 before per-copy culling
     float radius = ((length(look.sphere.xyz) + look.sphere.w) * largest + max(abs(look.offset.x), abs(look.offset.y)) * look.turn.w) * 1.25;
-    for (int k = 0; k < 6; k++) {
-        float4 plane = frame.frustum[k];
-        if (dot(plane.xyz, pivot) + plane.w < -radius) return;
-    }
+    if (!micro_seen_by_view(pivot, inst.group_rank != 0u ? radius * 8.35 : radius)) return;
     Micro_Place m = micro_place(inst, slot, look, local);
     float3 offset = m.place - look.anchor.xyz;
-    // Skip only copies that the shared LOD would shrink to zero area.
-    float rank = float(inst.group_rank & 63u);
-    if (rank >= group_population(look.anchor.w, inst.group_rank, offset + look.anchor.xyz)) return;
+    // Skip only copies that the shared LOD would shrink to zero area, and
+    // those it does not spread into the view.
+    if (inst.group_rank != 0u) {
+        float3 grown;
+        if (!group_scale(look.anchor.w, inst.group_rank, m.place, grown)) return;
+        if (!micro_seen_by_view(pivot, radius * max(grown.x, max(grown.y, grown.z)))) return;
+    }
     uint lanes = WaveActiveCountBits(true), first = 0u;
     if (WaveIsFirstLane()) {
         InterlockedAdd(pool[look.target.y], lanes, first);

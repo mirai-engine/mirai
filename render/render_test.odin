@@ -949,7 +949,7 @@ render_a_list_of_the_maps_without_room_grows_and_gives_what_one_with_room_gives 
 	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	whole := shadow_frame_read(t, r)
 	defer delete(whole)
-	for list in ([]Cull_List{.Shadow_Chunks, .Shadow_Entries}) {
+	for list in ([]Cull_List{.Shadow_Tests, .Shadow_Entries}) {
 		rhi.device_wait_idle(f.device)
 		r.scene.cull_capacity[list], r.scene.cull_wanted[list] = 2, 2
 		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)

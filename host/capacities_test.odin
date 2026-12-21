@@ -23,7 +23,7 @@ the_marks_of_a_scene_outlive_its_run_grow_only_and_the_oldest_scenes_give_way ::
 
     other:=new(Capacities,context.temp_allocator)
     other.entries[0]={scene=cave,opened=20,marks={cull=#partial [render.Cull_List]u32{.Visible=300_000,.Shadow_Entries=500_000}}}
-    other.entries[1]={scene=hall,opened=20,marks={cull=#partial [render.Cull_List]u32{.Chunks=70_000}}}
+    other.entries[1]={scene=hall,opened=20,marks={cull=#partial [render.Cull_List]u32{.Tests=70_000}}}
     other.count=2
     testing.expect(t,capacities_write(other,path),"another run writes the same file")
 
@@ -35,7 +35,7 @@ the_marks_of_a_scene_outlive_its_run_grow_only_and_the_oldest_scenes_give_way ::
         case cave:
             testing.expectf(t,e.marks=={cull=#partial [render.Cull_List]u32{.Visible=400_000,.Shadow_Entries=500_000},points=90_000} && e.opened==20,"the scene keeps the highest of each mark: %v",e)
         case hall:
-            testing.expect_value(t,e.marks.cull[.Chunks],u32(70_000))
+            testing.expect_value(t,e.marks.cull[.Tests],u32(70_000))
         case:
             testing.expectf(t,false,"a scene nobody wrote: %v",e.scene)
         }
@@ -49,11 +49,11 @@ the_marks_of_a_scene_outlive_its_run_grow_only_and_the_oldest_scenes_give_way ::
     testing.expect(t,full.entries[0].scene=={10,0},"the scene open stays, though the oldest")
     testing.expect(t,full.entries[1].scene=={11,0},"what other runs opened before every scene kept does not come in")
     newer:=new(Capacities,context.temp_allocator)
-    newer.entries[0]={scene=hall,opened=1000,marks={cull=#partial [render.Cull_List]u32{.Chunks=80_000}}}
+    newer.entries[0]={scene=hall,opened=1000,marks={cull=#partial [render.Cull_List]u32{.Tests=80_000}}}
     newer.count=1
     testing.expect(t,capacities_write(newer,path))
     capacities_take(full,path)
-    testing.expect(t,full.entries[0].scene=={10,0} && full.entries[1].scene==hall && full.entries[1].marks.cull[.Chunks]==80_000,"a scene opened later takes the place of the oldest but the one open")
+    testing.expect(t,full.entries[0].scene=={10,0} && full.entries[1].scene==hall && full.entries[1].marks.cull[.Tests]==80_000,"a scene opened later takes the place of the oldest but the one open")
 }
 
 @(test)

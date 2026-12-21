@@ -60,8 +60,13 @@ a_cluster_migrates_into_chains_with_the_same_material_and_attributes :: proc(t:^
             continue
         }
         if !testing.expect_value(t,converted,asset.Error.None) {return}
+        // The step after it makes the levels again from the finest ones, as the current version.
+        between,opened:=asset.blob_open(after)
+        if !testing.expect_value(t,opened,asset.Error.None) || !testing.expect_value(t,between.header.kind_version,u16(16)) {return}
+        latest,again:=mesh_17(&between)
+        if !testing.expect_value(t,again,asset.Error.None) {return}
         file:asset.Asset
-        if !testing.expect_value(t,asset.asset_open(&file,after),asset.Error.None) {return}
+        if !testing.expect_value(t,asset.asset_open(&file,latest),asset.Error.None) {return}
         defer asset.asset_close(&file)
         testing.expect_value(t,file.blob.header.id,old.header.id)
         testing.expect_value(t,file.blob.header.owner,old.header.owner)

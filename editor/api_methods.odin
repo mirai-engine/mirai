@@ -113,7 +113,7 @@ Api_Status :: struct {
     raster_deferred:int `mirai:"optional,label=Clusters a round of it left to the next, their lists full; 0 once the lists hold a frame"`,
     visible_kinds:Api_Kinds `mirai:"optional,label=What passed culling two frames ago, by kind of instance"`,
     visible_late:Api_Visible `mirai:"optional,label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
-    cull_dropped:[len(gpu.Cull_List)]int `mirai:"optional,label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
+    cull_dropped:[len(gpu.Cull_List)]int `mirai:"optional,label=Cluster tests, visible clusters, occlusion candidates, batch groups, cluster tests and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
     culled_instances:int `mirai:"optional,label=Of those tested, out of the view: frustum, layers, distance or fade"`,
     occluded_instances:int `mirai:"optional,label=Of those tested, hidden by the depth of the frame"`,
     tested_kinds:Api_Kinds `mirai:"optional,label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,

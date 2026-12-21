@@ -6,10 +6,10 @@ import mm "mirai:std/math"
 
 // Version 15 stored the same vertex repeatedly at cluster boundaries, with
 // copies for every coarser level as well. Decode only the finest cut and let
-// the current cooker derive all contractions and error bounds afresh.
+// the current cooker derive all contractions and error bounds afresh, as
+// version 16 for the steps after it.
 @(private)
 mesh_16 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
-    #assert(asset.MESH_VERSION==16)
     file:asset.Asset
     asset.asset_for_migration(&file,old.data,asset.KIND_MESH,15) or_return
     defer asset.asset_close(&file)
@@ -125,5 +125,6 @@ mesh_16 :: proc(old:^asset.Blob) -> (bytes:[]u8,error:asset.Error) {
     asset.mesh_document(&doc,&types,desc) or_return
     defer asset.document_destroy(&doc)
     doc.flags=old.header.flags
+    doc.kind_version=16
     return asset.document_bytes(&doc)
 }

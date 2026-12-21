@@ -73,7 +73,6 @@ public struct Level {
     public uint base;
     public uint vertex_count;
     public float error;
-    public float spread;
     public uint first_number;
     public uint first_cluster;
     public uint cluster_count;

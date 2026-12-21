@@ -484,13 +484,13 @@ Gpu_Program_Draw :: struct {
 // each draws the triangles the round listed of its clusters
 // (raster_lists.slang). The clusters of phase 1 follow those of phase 0 in
 // the visible list. A cull of the maps of the shadows keeps its own
-// (Shadow_Buffers.state): the groups of the batches it listed, its chunks,
+// (Shadow_Buffers.state): the groups of the batches it listed, its tests,
 // the clusters it listed (listed[0]) and the round of the raster that draws
 // them.
 Gpu_Cull_State :: struct {
 	draws:              [abi.RASTER_ROUNDS][RASTER_BINS]rhi.Draw_Indexed_Indirect,
-	chunk_dispatch:     [3]u32, // groups of the cluster pass over the chunks: x, y, 1
-	chunk_count:        u32,
+	test_dispatch:      [3]u32, // groups of the cluster pass over the tests of clusters: x, y, 1
+	test_count:         u32,
 	candidate_dispatch: [3]u32, // groups of the pass of phase 1 over the clusters phase 0 found hidden
 	candidate_count:    u32,
 	listed:             [2]u32, // clusters each phase listed, past the capacity too
@@ -524,8 +524,8 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, raster_counts) == abi.CULL_RASTER_COUNTS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, raster_cursors) == abi.CULL_RASTER_CURSORS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_DRAWS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, chunk_dispatch) == abi.CULL_CHUNK_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, chunk_count) == abi.CULL_CHUNK_COUNT * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, test_dispatch) == abi.CULL_TEST_DISPATCH * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, test_count) == abi.CULL_TEST_COUNT * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_dispatch) == abi.CULL_CANDIDATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_count) == abi.CULL_CANDIDATE_COUNT * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
@@ -610,10 +610,11 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 	return mm.octahedral_decode(texel.xy), texel.z, u32(texel.w + 0.5)
 }
 
-// The lists of the cull of a view: chunks of the instance pass, visible
+// The lists of the cull of a view: the tests of clusters the instance pass
+// hands the cluster pass, a cluster each (cut_tests_write in cut.slang), visible
 // clusters of both phases, and clusters phase 0 found hidden; and of the cull
 // of its maps of the shadows, the groups of slots of the batches each map
-// draws, its chunks and the clusters each map draws, entries as those of the
+// draws, its tests and the clusters each map draws, entries as those of the
 // visible list (shadow_cull.slang). What does not
 // fit is dropped and counted (Gpu_Cull_State.dropped, Gpu_Cull_Stats.dropped),
 // and the renderer grows the list for the frames after, and the host keeps
@@ -628,11 +629,11 @@ gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roug
 // needs more than abi.RASTER_ROUNDS times what they hold, and they ask for
 // a share of what all the rounds drew or left out. The maps reuse the
 // same lists after the view.
-Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
-CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
+Cull_List :: enum {Tests, Visible, Candidates, Shadow_Groups, Shadow_Tests, Shadow_Entries, Raster_Vertices, Raster_Triangles}
+CULL_START :: [Cull_List]u32{.Tests = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Tests = 1 << 17, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
 // The most entries a list holds, its slack included: what a mark or a frame
 // asks for past it is taken at it.
-CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
+CULL_MOST :: [Cull_List]u32{.Tests = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Tests = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
 // The lists of the raster of the visibility target hold a third of what the
 // view that needs most writes (RASTER_LIST_SHARE), and grow by an eighth past
 // it (RASTER_LIST_SLACK: a view whose need creeps up by less takes no new

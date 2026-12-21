@@ -1,7 +1,8 @@
 // What the two cull passes share (cull.comp by instance, cull_clusters.comp by
 // cluster): their parameters, the state of the view they count in
-// (render.Gpu_Cull_State), the chunks one hands the other, and the tests of a
-// box against the frustum and the depth pyramid.
+// (render.Gpu_Cull_State), the tests of clusters one hands the other
+// (cut_tests_write), and the tests of a box against the frustum and the depth
+// pyramid.
 #ifndef MIRAI_CULL_COMMON_SLANG
 #define MIRAI_CULL_COMMON_SLANG
 #include "pyramid.slang"
@@ -12,7 +13,7 @@ struct Params_Block {
     uint hiz_levels;
     uint programs;           // the Surface programs whose resolve draws a cluster turns on: the largest program id, plus one (0: none)
     uint4 glass_groups;      // dispatch size of the glass shading passes
-    uint chunk_capacity;
+    uint test_capacity;      // of the tests of clusters the instance pass hands over
     uint visible_capacity;   // of the visible list, both phases together
     uint candidate_capacity; // of the clusters phase 0 found hidden
     uint probe;              // the instance whose cull the stats keep (Stats_Block.probe), plus one; 0: none
@@ -25,8 +26,8 @@ struct Params_Block {
 #include "cull_stats.slang"
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<Stats_Block> stats : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> hiz : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
-// Up to CULL_CHUNK clusters of an instance: x the instance, y its first cluster << 6 | how many - 1.
-[[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint2> chunks : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
+// The tests of clusters of the instances (cut_tests_write): x the instance, y the cluster among those of its mesh.
+[[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint2> tests : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 
 // Where a box of the world of an instance was in the frame before: under its
 // transform then. Phase 0 tests that box against the pyramid of the frame
@@ -44,6 +45,26 @@ void box_before(Instance inst, float3 low, float3 high, out float3 before_low, o
         back[row] = p.x * inst.world_inv[0] + p.y * inst.world_inv[1] + p.z * inst.world_inv[2] + float4(0.0, 0.0, 0.0, p.w);
     }
     box_transformed(back, low, high, before_low, before_high);
+}
+
+#ifdef MIRAI_HOOK_VERTEX
+#include <extension_vertex.slang>
+#endif
+
+// How far what moves an instance of a batch takes a point of it no higher
+// than `top` in the world from where it rests: the vertex hook as it moves
+// the instance now (mirai_batch_reach), never past the reach its batch was
+// given, and the function vertex of its programs; batch_reach holds both at
+// their most.
+float batch_moved_reach(Instance row, Instance inst, float top) {
+    float reach = batch_reach(row);
+#ifdef MIRAI_HOOK_VERTEX
+    float3 pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
+    float4 moved = mirai_batch_instance(pivot, batch_vertex(row), frame.time.x);
+    float hooked = any(moved != 0.0) ? mirai_batch_reach(moved, top - pivot.y) : 0.0;
+    reach = min(reach, hooked + batch_programmed_reach(row));
+#endif
+    return reach;
 }
 
 // True when the box is entirely behind the farthest depth the pyramid of the
