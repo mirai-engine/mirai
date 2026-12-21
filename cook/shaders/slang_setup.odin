@@ -90,6 +90,40 @@ slang_version_of :: proc(runner:^Runner,slangc:string,allocator:=context.allocat
     return strings.trim_space(output),true
 }
 
+// Where the shared cache keeps the version the compiler said, with the files it was read from.
+@(private)
+SLANG_VERSION_CACHE :: "slang-version.txt"
+
+// The version of the compiler at slangc as slang_version_of says it, kept in the shared cache of
+// root by the name, size and time of the files of its folder and of the lib beside it: a run of
+// the compiler that only says its version is a tenth of a second at the start of every
+// generation and reflection.
+@(private)
+slang_version_cached :: proc(root,slangc:string,runner:^Runner,allocator:=context.allocator) -> (version:string,ok:bool) {
+    state:=strings.builder_make(context.temp_allocator)
+    folder:=path_parent(path_clean(slangc,context.temp_allocator))
+    for directory in ([]string{folder,path_join(path_parent(folder),"lib",allocator=context.temp_allocator)}) {
+        entries,error:=os.read_all_directory_by_path(directory,context.temp_allocator)
+        if error!=nil {continue}
+        for entry in entries {
+            if entry.type==.Regular {fmt.sbprintf(&state,"%s %d %v\n",entry.fullpath,entry.size,entry.modification_time)}
+        }
+    }
+    if strings.builder_len(state)==0 {return slang_version_of(runner,slangc,allocator)}
+    cached:=path_join(workspace.cache_folder(root,CACHE_NAME,context.temp_allocator),SLANG_VERSION_CACHE,allocator=context.temp_allocator)
+    if data,error:=os.read_entire_file(cached,context.temp_allocator);error==nil {
+        if cut:=strings.index_byte(string(data),0);cut>=0 && string(data[:cut])==strings.to_string(state) {
+            return strings.clone(string(data[cut+1:]),allocator),true
+        }
+    }
+    version,ok=slang_version_of(runner,slangc,allocator)
+    if ok {
+        os.make_directory_all(path_parent(cached))
+        write_file_atomic(cached,transmute([]u8)strings.concatenate({strings.to_string(state),"\x00",version},context.temp_allocator))
+    }
+    return
+}
+
 // The version of the compiler at `slangc`, for a caller with no runner of its own.
 slang_version :: proc(slangc:string,allocator:=context.allocator) -> (string,bool) {
     runner:Runner
@@ -112,7 +146,7 @@ slang_named :: proc(tools:[Tool]string) -> bool {
 // replaced. problem: why no compiler the engine accepts could be used, and
 // what to do, in which case the generation does not run.
 slang_ensure :: proc(root,slangc:string,tools:[Tool]string,runner:^Runner,allocator:=context.allocator) -> (path,version,problem:string) {
-    found_version,ran:=slang_version_of(runner,slangc,allocator)
+    found_version,ran:=slang_version_cached(root,slangc,runner,allocator)
     if !ran {
         return "","",fmt.aprintf("could not run %s to learn its Slang version; check that the file exists and is executable",slangc,allocator=allocator)
     }

@@ -1,12 +1,14 @@
 package host
 
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:core"
 import "mirai:platform"
 import "mirai:project"
 import render "mirai:render"
+import "mirai:rhi"
 import "mirai:std/base"
 
 // --frames, --input and --capture run without a window unless --show-window
@@ -51,6 +53,26 @@ automation_options_imply_no_window_and_what_cannot_combine_says_so :: proc(t:^te
     testing.expect(t,!ok,"a number of frames below 1 is not understood")
 }
 
+@(test)
+interactive_hosts_default_to_one_seat_and_headless_servers_leave_it_unset :: proc(t:^testing.T) {
+    for c in ([]struct{args:[]string,players:int}{
+        {{},1},
+        {{"--surface","640,360,1"},1},
+        {{"--surface","640,360,1","--players","3"},3},
+        {{"--server","--show-window","--frames","1"},1},
+        {{"--server","--frames","1"},0},
+        {{"--server","--no-gpu"},0},
+        {{"--server","--headless","--players","2"},2},
+        {{"--dedicated"},0},
+    }) {
+        options,ok:=player_options(c.args)
+        defer delete(options.arguments)
+        if testing.expect(t,ok && player_options_settle(&options)=="") {
+            testing.expect_value(t,options.players,c.players)
+        }
+    }
+}
+
 // A game leaves the tools of the editor, glass and decals for later; a
 // shipped one starts with the glass and decals its assets draw, by the file
 // its build wrote, and never with the tools.
@@ -85,6 +107,32 @@ player_reports_frame_numbers_after_the_initial_load :: proc(t:^testing.T) {
     }
     _,ok:=player_options({"--frames","9223372036854775807"})
     testing.expect(t,!ok)
+}
+
+// Display times alone make the spread of the presented intervals; the final
+// PLAYER_SETTLED_INTERVALS are reported apart once a run has more.
+@(test)
+player_reports_display_intervals_apart_from_cpu_times :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    settled:=make([]f64,PLAYER_SETTLED_INTERVALS+200)
+    for &v,i in settled {v=40 if i==10 || i==11 else 16.7}
+    cases:=[]struct{intervals:[]f64,stats:rhi.Present_Stats,target:f64,want:[]string,not:string}{
+        {nil,{},16.67,{"presented: nothing, no window"},"display"},
+        {nil,{presented=10,intervals=9},16.67,{"no display times: 9 intervals timed when the CPU gave them"},"p95"},
+        {nil,{presented=10,intervals=9,paced=true},16.67,{"through the pacing thread"},"p95"},
+        {{16.7,16.7,40,30,16.7},{presented=6,intervals=5},16,{"display times): 5 intervals","long over 24.00 ms",
+            "worst 40.00 ms, 2 long, longest burst 2 (70.00 ms) from interval 3","1 dropped, 2 past the record"},"final"},
+        {{16.7,40},{presented=3,intervals=2},0,{"no target interval","worst 40.00 ms, 1 dropped"},"long"},
+        {settled,{presented=2001,intervals=2000},16.67,{"2000 intervals","2 long, longest burst 2 (80.00 ms) from interval 11",
+            "final 1800: mean 16.700 ms (59.88 fps), p95 16.70 ms, p99 16.70 ms, worst 16.70 ms, 0 long"},"from interval 201"},
+    }
+    for c in cases {
+        source:=slice.clone(c.intervals)
+        got:=player_present_summary(source,make([]f64,len(source)),{dropped=1,full=2},c.stats,c.target)
+        for want in c.want {testing.expectf(t,strings.contains(got,want),"%q lacks %q",got,want)}
+        testing.expectf(t,!strings.contains(got,c.not),"%q has %q",got,c.not)
+        testing.expect(t,slice.equal(source,c.intervals),"the summary keeps the order of the intervals")
+    }
 }
 
 // Providers which depend on the first tick (physics volumes, a game camera)

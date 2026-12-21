@@ -161,14 +161,15 @@ Instance_Status :: struct {
     state:string,
     seconds:f64 `mirai:"unit=s,label=Of its generation"`,
     generation:u64,
-    births:u64,
+    births:u64 `mirai:"label=Births from the layer clock, excluding channels"`,
 }
 Instance_Gpu :: struct {
-    alive:int,
+    alive:int `mirai:"label=All live stateful particles or live analytical samples"`,
+    sample_slots:[2]u32 `mirai:"optional,label=First stateful slot and number of slots read"`,
     dead,births,born:u64 `mirai:"optional"`,
     frame:u64,
-    not_finite:int `mirai:"optional,label=Particles that hold NaN or Inf: the vfx.nan problem of the entity names where"`,
-    particles:[]Gpu_Particle `mirai:"label=The first of them"`,
+    not_finite:int `mirai:"optional,label=Sampled particles with NaN or Inf"`,
+    particles:[]Gpu_Particle `mirai:"label=Up to eight live particles from the sample"`,
 }
 Gpu_Particle :: struct {
     slot:u32,
@@ -645,20 +646,28 @@ instance_gpu :: proc(s:^editor.Session,call:^api.Call,sync:^vfx.Particle_Sync,w:
     if !ok || rows.id!=id {return false}
     fields:[]erender.Program_Attribute
     if program,_:=particle_program_of(s,info);program!=nil {fields=program.attribute_fields}
+    samples,err:=make([]Gpu_Particle,min(rows.state.alive,8),call.allocator)
+    if err!=nil {api.call_fail(call,api.SERVER_ERROR,"Out of memory for particle samples");return false}
+    out^=instance_rows(&rows,fields,samples,call.allocator)
+    return true
+}
+
+@(private)
+instance_rows :: proc(rows:^Emitter_Rows,fields:[]erender.Program_Attribute,samples:[]Gpu_Particle,allocator:=context.temp_allocator) -> (out:Instance_Gpu) {
     out.frame=rows.frame
+    out.alive=int(rows.state.alive)
     out.dead,out.births,out.born=u64(rows.state.dead),u64(rows.state.births),u64(rows.state.born)
-    out.not_finite=rows_scan(&rows,fields).particles
-    out.particles=make([]Gpu_Particle,8,call.allocator)
+    out.sample_slots={rows.first,u32(len(rows.particles))}
+    out.not_finite=rows_scan(rows,fields).particles
     shown:=0
     for p,slot in rows.particles {
+        if shown==len(samples) {break}
         if !particle_live(p) {continue}
-        out.alive+=1
-        if shown==len(out.particles) {continue}
-        out.particles[shown]=gpu_particle(&rows,slot,fields,call.allocator)
+        samples[shown]=gpu_particle(rows,slot,fields,allocator)
         shown+=1
     }
-    out.particles=out.particles[:shown]
-    return true
+    out.particles=samples[:shown]
+    return
 }
 
 // A particle of rows in the world, with its Attributes by name.
@@ -666,7 +675,7 @@ instance_gpu :: proc(s:^editor.Session,call:^api.Call,sync:^vfx.Particle_Sync,w:
 gpu_particle :: proc(rows:^Emitter_Rows,slot:int,fields:[]erender.Program_Attribute,allocator:=context.temp_allocator) -> Gpu_Particle {
     p:=rows.particles[slot]
     position,velocity:=pose_world(rows.pose,p)
-    shown:=Gpu_Particle{slot=u32(slot),position=position,velocity=velocity,age=p.age,size=p.size,seed=p.seed}
+    shown:=Gpu_Particle{slot=rows.first+u32(slot),position=position,velocity=velocity,age=p.age,size=p.size,seed=p.seed}
     if words:=int(rows.stride/4);words>0 && len(fields)>0 && (slot+1)*words<=len(rows.words) {
         shown.attributes=serial.Json(attributes_text(rows.words[slot*words:][:words],fields,allocator))
     }

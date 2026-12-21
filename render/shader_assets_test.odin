@@ -3,9 +3,12 @@ package mirai_render
 import "core:encoding/endian"
 import "core:fmt"
 import "core:os"
+import "core:reflect"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
 
 // The stages the executable embeds, with their code decoded into the temporary allocator.
@@ -31,13 +34,59 @@ forward_blends_share_stages_across_draws :: proc(t:^testing.T) {
             testing.expect(t,item.rays==.Any && item.shaders[1]==.Overlay_Multiply_Frag)
             testing.expect(t,item.desc.blend[0]==.Multiply)
         }
-        if item.id==.Translucent || item.id==.Translucent_Cost {
+        if item.id==.Translucent || item.id==.Translucent_Cost || item.id==.Glass_Overflow {
             testing.expect(t,item.desc.blend[0]==.Premultiplied && item.desc.blend[1]==.Additive)
         }
     }
     testing.expect_value(t,multiply,1)
     glass,n:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend),transmission=1})
-    testing.expect(t,n==3 && glass[2]==.Translucent)
+    testing.expect(t,n==3 && glass[0]==.Glass_Layer && glass[2]==.Glass_Overflow)
+    lit,m:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Blend)})
+    testing.expect(t,m==3 && lit[0]==.Glass_Layer && lit[2]==.Glass_Overflow)
+    additive,a:=row_stages({alpha_mode=u32(asset.Alpha_Mode.Additive)})
+    testing.expect(t,a==1 && additive[0]==.Translucent)
+    for expected,i in ([2]Pipeline_Id{.Resolve_Layers,.Resolve_Compact}) {
+        opaque,count:=row_stages({},i==1)
+        testing.expect(t,count==3 && opaque[2]==expected)
+    }
+}
+
+// The stages that count the cost of a frame are those of the frame with their
+// constant cost, made on request: a generation compiles no stage of its own
+// for them but cost_pixels.comp, and the pipelines of every frame leave it off.
+@(test)
+the_stages_that_count_are_those_of_the_frame_with_their_constant_cost :: proc(t:^testing.T) {
+    r:=new(Renderer)
+    defer free(r)
+    list:Pipeline_List
+    pipelines_list(r,&list)
+    Case :: struct {counts,plain:Pipeline_Id,cost:int}
+    for c in ([]Case{
+        {.Cull_Cost,.Cull,CULL_COMP_COST},
+        {.Raster_Vertices_Cost,.Raster_Vertices,RASTER_VERTICES_COMP_COST},
+        {.Raster_Vertices_Shadow_Cost,.Raster_Vertices_Shadow,RASTER_VERTICES_COMP_COST},
+        {.Shadow_Clusters_Cost,.Shadow_Clusters,SHADOW_CLUSTERS_COMP_COST},
+        {.Translucent_Cost,.Translucent,TRANSLUCENT_FRAG_COST},
+    }) {
+        counted,plain:=0,0
+        for item in list.items[:list.count] {
+            constants:=item.fixed+item.constants+item.desc.fragment_constants
+            if item.id==c.plain {
+                plain+=1
+                testing.expectf(t,c.cost not_in constants,"%v counts nothing: %v",c.plain,constants)
+            }
+            if item.id!=c.counts {continue}
+            counted+=1
+            testing.expectf(t,c.cost in constants && !item.required,"%v counts with the constant cost, on request: %v",c.counts,constants)
+            for other in list.items[:list.count] {
+                if other.id==c.plain && other.rays==item.rays && other.constants=={} {testing.expectf(t,other.shaders==item.shaders,"%v is the stage of %v: %v, not %v",c.counts,c.plain,item.shaders,other.shaders)}
+            }
+        }
+        testing.expectf(t,counted>0 && plain>0,"%v and %v are listed",c.counts,c.plain)
+    }
+    for name in reflect.enum_field_names(Shader_Id) {
+        testing.expectf(t,!strings.contains(name,"Cost") || name=="Cost_Pixels_Comp","%s: a stage compiled to count",name)
+    }
 }
 
 // Both halves use the same indirect ray dispatch and invalidate the probe history.
@@ -221,6 +270,67 @@ shader_generation_with_a_broken_manifest_is_not_loaded :: proc(t:^testing.T) {
     }
 }
 
+// A shipped game carries the code of its stages packed (abi.SHADER_PACK) in
+// place of a file each: it loads as the files do, and a pack of other stages
+// or one that does not decode is refused.
+@(test)
+a_generation_with_its_code_packed_loads_as_its_files :: proc(t:^testing.T) {
+    files,problem:=shader_assets_load(GENERATION)
+    if !testing.expect_value(t,problem,"") {return}
+    defer shader_assets_destroy(&files)
+    folder:=generation_copy(t,proc(manifest:string)->string {return manifest})
+    defer os.remove_all(folder)
+    manifest,read:=shader_manifest_read(folder)
+    if !testing.expect(t,read) {return}
+    count:=len(manifest.shaders)+len(manifest.program_stages)+len(manifest.extensions)
+    head:=make([dynamic]u8,4*(count+1),context.temp_allocator)
+    endian.unchecked_put_u32le(head[:],u32(count))
+    codes:=make([dynamic]u8,context.temp_allocator)
+    at:=0
+    for group in ([3][]abi.Shader_Entry{manifest.shaders,manifest.program_stages,manifest.extensions}) do for entry in group {
+        at+=1
+        name:=entry.msl if rhi.SHADER_FORMAT==.Msl else entry.spv
+        if name=="" {continue}
+        path:=fmt.tprintf("%s/%s",folder,name)
+        code,error:=os.read_entire_file(path,context.temp_allocator)
+        if !testing.expect(t,error==nil,name) {return}
+        os.remove(path)
+        endian.unchecked_put_u32le(head[4*at:],u32(len(code)))
+        append(&codes,..code)
+    }
+    packed:=make([]u8,asset.pack_bound(len(codes)),context.temp_allocator)
+    encoder:asset.Stream_Encoder
+    testing.expect(t,asset.stream_encoder_init(&encoder,context.temp_allocator)==.None)
+    written,pack_error:=asset.pack(&encoder,.Fast,.Compressed,codes[:],packed)
+    asset.stream_encoder_destroy(&encoder)
+    if !testing.expect_value(t,pack_error,asset.Error.None) {return}
+    pack_path:=fmt.tprintf("%s/%s",folder,abi.SHADER_PACK)
+    whole:=make([dynamic]u8,context.temp_allocator)
+    append(&whole,..head[:]);append(&whole,..packed[:written])
+    testing.expect(t,os.write_entire_file(pack_path,whole[:])==nil)
+    assets,loaded:=shader_assets_load(folder)
+    if testing.expect_value(t,loaded,"") {
+        defer shader_assets_destroy(&assets)
+        for code,id in assets.codes {testing.expectf(t,string(rhi.shader_code_bytes(code))==string(rhi.shader_code_bytes(files.codes[id])),"%v: the packed code is that of its file",id)}
+        testing.expect_value(t,len(assets.programs),len(files.programs))
+        for code,i in assets.programs {
+            if i<len(files.programs) {testing.expectf(t,string(rhi.shader_code_bytes(code))==string(rhi.shader_code_bytes(files.programs[i])),"%s: the packed code is that of its file",code.name)}
+        }
+    }
+    Case :: struct {name:string,edit:proc(whole:[]u8)->[]u8,expected:string}
+    cases:=[]Case{
+        {"another count",proc(whole:[]u8)->[]u8 {endian.unchecked_put_u32le(whole,endian.unchecked_get_u32le(whole)+1);return whole},"other stages"},
+        {"cut",proc(whole:[]u8)->[]u8 {return whole[:len(whole)-8]},"does not decode"},
+        {"no stream",proc(whole:[]u8)->[]u8 {return whole[:4]},"other stages"},
+    }
+    for c in cases {
+        broken:=slice.clone(whole[:],context.temp_allocator)
+        testing.expect(t,os.write_entire_file(pack_path,c.edit(broken))==nil)
+        refused,error:=shader_assets_load(folder)
+        testing.expectf(t,strings.contains(error,c.expected) && !refused.owned,"%s: %s",c.name,error)
+    }
+}
+
 // The id of a program is its place in the catalog: a program added before it
 // moves it, and a stage made for it goes under the id it has in the next
 // catalog, never staying under one another program has now.
@@ -242,4 +352,88 @@ a_program_keeps_its_stages_under_the_id_it_has_in_the_next_catalog :: proc(t:^te
     testing.expect_value(t,table.pipelines[3],rhi.Pipeline(7))
     testing.expect(t,table.codes[3]==&codes[0] && table.asked[3],"the stage of Grass is under its new id with the code of the next generation")
     testing.expect(t,table.pipelines[2]==0 && table.codes[2]==nil && !table.asked[2],"the id Dirt has now keeps nothing of Grass")
+}
+
+// A generation of a project that failed in part says what it does without, by
+// name, and a pass that asks for a stage the shaders lack names it, once, until
+// they are loaded again; a pipeline asked for ahead of the frames does not.
+@(test)
+shaders_in_use_say_what_they_do_without :: proc(t:^testing.T) {
+    folder:=generation_copy(t,proc(manifest:string)->string {
+        whole:=strings.trim_space(manifest)
+        return fmt.tprintf("%s,\"failed\":[{{\"name\":\"fog.comp\",\"problem\":\"fog.comp.slang(3): error\"}},{{\"name\":\"Glow\",\"problem\":\"Glow: error\",\"kept\":true}}]}}",whole[:len(whole)-1])
+    })
+    defer os.remove_all(folder)
+    assets,problem:=shader_assets_load(folder)
+    if !testing.expect_value(t,problem,"") {return}
+    testing.expect_value(t,assets.failed,"fog.comp, Glow (its last code)")
+    shader_assets_destroy(&assets)
+    r:=new(Renderer)
+    defer free(r)
+    Case :: struct {name:string,early:bool,missing:string}
+    cases:=[]Case{
+        {"fog.comp",true,""},
+        {"fog.comp",false,"fog.comp"},
+        {"fog.comp",false,"fog.comp"},
+        {"sparks.frag",false,"fog.comp, sparks.frag"},
+    }
+    for c in cases {
+        stage_missing(r,c.name,c.early)
+        _,missing:=renderer_shaders_missing(r)
+        testing.expectf(t,missing==c.missing,"%v: %q",c,missing)
+    }
+    stage_pipelines_destroy(r)
+    _,missing:=renderer_shaders_missing(r)
+    testing.expect_value(t,missing,"")
+}
+
+// A generation for development that left stages without code names their
+// kinds: a call that needs one asks for it, once recorded for the editor,
+// and no pipeline is made from a stage without code meanwhile.
+@(test)
+shaders_in_use_say_what_they_left_without_code :: proc(t:^testing.T) {
+    folder:=generation_copy(t,proc(manifest:string)->string {
+        whole:=strings.trim_space(manifest)
+        return fmt.tprintf("%s,\"deferred\":[\"software_rays\"]}}",whole[:len(whole)-1])
+    })
+    defer os.remove_all(folder)
+    assets,problem:=shader_assets_load(folder)
+    if !testing.expect_value(t,problem,"") {return}
+    testing.expect_value(t,assets.deferred,abi.Deferred_Stages{.Software_Rays})
+    r:=new(Renderer)
+    defer free(r)
+    r.shader_assets=assets
+    r.shader_codes=assets.codes
+    defer shader_assets_destroy(&r.shader_assets)
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_lack(r,{}),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{})
+    testing.expect_value(t,renderer_stages_lack(r,{.Software_Rays}),abi.Deferred_Stages{.Software_Rays})
+    testing.expect_value(t,renderer_stages_wanted(r),abi.Deferred_Stages{.Software_Rays})
+    testing.expect(t,pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage with code makes its pipeline")
+    r.shader_codes[.Cost_Pixels_Comp]={name="cost_pixels.comp"}
+    testing.expect(t,!pipeline_coded({},{shader=&r.shader_codes[.Cost_Pixels_Comp]}),"a stage without code makes none")
+    owner:rhi.Pipeline
+    testing.expect(t,pipeline_make(r,&owner,compute={shader=&r.shader_codes[.Cost_Pixels_Comp]},now=true) && owner==0,"asked for, it is left out without reaching the device")
+}
+
+// A device without hardware rays whose shaders were generated without the
+// stages of the software tracer, as the keys of the project said the runs
+// traced by hardware alone (build.shaders_deferred): the renderer asks for
+// them and draws no scene until they come, instead of failing. With their
+// code it settles as before.
+@(test)
+a_tracer_left_without_code_is_asked_for_and_waited_for :: proc(t:^testing.T) {
+    Case :: struct {name:string,deferred:abi.Deferred_Stages,lacking,waiting:bool}
+    for c in ([]Case{
+        {"the software tracer left without code",{.Software_Rays},true,true},
+        {"nothing left without code",{},false,false},
+    }) {
+        r:=new(Renderer)
+        defer free(r)
+        r.shader_assets.deferred=c.deferred
+        hardware,lacking:=tracer_lacking(r,hardware_possible=false)
+        testing.expectf(t,!hardware && lacking==c.lacking && r.tracer_waiting==c.waiting,"%s: lacking %v, waiting %v",c.name,lacking,r.tracer_waiting)
+        testing.expectf(t,(.Software_Rays in renderer_stages_wanted(r))==c.lacking,"%s: asked for %v",c.name,renderer_stages_wanted(r))
+    }
 }

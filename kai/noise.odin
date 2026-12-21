@@ -23,7 +23,7 @@ import "core:crypto/x25519"
 // I/O here: wire.odin frames the three messages over TCP.
 
 NOISE_PROTOCOL :: "Noise_NNhfs_25519+MLKEM768_ChaChaPoly_SHA256"
-NOISE_PROLOGUE :: "kai/19"
+NOISE_PROLOGUE :: "kai/20"
 NOISE_TAG :: chacha20poly1305.TAG_SIZE
 KEM_PUBLIC :: 1184
 KEM_CIPHERTEXT :: 1088

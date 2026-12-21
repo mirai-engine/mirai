@@ -33,8 +33,12 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
   and whichever way it looks, with vertices on the way to the next level (`block_place`) so
   transitions morph without seams. Body and cards chains share one error per level
   (`Mesh_Level.error`), whatever the material.
-  `POSE_FLAG_LEVEL0` poses the finest levels alone (cloth, deformers). Non-culled readers (glass,
-  blends, overlays, outlines, particles, `frame_mesh_whole`) share per-frame `mesh_draws.odin`.
+  Past one optical depth of the media the eye looks through (`Frame_Data.detail_footprint.zw`)
+  the allowed error grows, at most twofold. `POSE_FLAG_LEVEL0` poses the finest levels alone
+  (cloth, deformers). Instances drawn by themselves (glass, blends, decals, overlays, outlines)
+  draw the clusters `cluster_draws.comp` lists per view and pass (`Cluster_Pick`: the cut of their
+  chains, material/program/slot, cluster frustum and pyramid tests; the highlight takes the
+  finest resident levels), non-indexed, `CLUSTER_DRAW_VERTICES` a cluster (`gbuffer_draw.slang`).
 - **Detail camera:** `Frame_Desc.detail` overrides the eye of level selection, ray cuts and
   texture LOD without changing view visibility. Visibility raster lists grow to
   `RASTER_LIST_SHARE` (1/3) of peak demand and spill across multiple rounds.
@@ -60,7 +64,7 @@ allocator, and capacities. Callers (`host`, editor) mutate scenes via `mesh_add`
 | `scene_update(r, first, instances, truncate)` | Replaces/appends/truncates; matching `(object_id, copy_owner, copy_variant)` keeps motion, extension state, and pool block. Settles TLAS once; wakes GI up to 8 m. |
 | `scene_light_update` / `scene_light_remove` | Adds/replaces/swap-removes light; settles units, blackout, and [light tree](lights.md#light-tree) once. |
 | `scene_set_environment` | Updates sun, sky, background, and light units without rebuilding TLAS. |
-| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges; reclassifies only on class change; wakes GI only on lit fields (`materials_lit`). |
+| `materials_set` / `materials_update` | Row `n` <- `mats[n - 1]`; uploads dirty ranges. Reverse links from rows to instance slots and overlays queue each user once for classification or a local GI update (`material_mark`). Batches use their bounds. |
 
 ## Visual instances
 
@@ -157,6 +161,8 @@ mandatory native cuts before passes; incomplete/failed meshes stay `INSTANCE_FLA
 - Pre-cull compute applies morphs + skinning, saves previous positions, and refits active ray
   structures (native BLAS rebuilds every `SKIN_REBUILD_INTERVAL` refits; untraced/below-error poses
   skip refit; still poses equalize once). `Skin_Pool` uploads only dirty joint/morph rows.
+  `Stats.ray_builds` (`engine.status` `detail:true` → `ray_builds`) counts the last frame's
+  native operations: pose BLAS new/refit/rebuilt (`pose_blas_select`) and TLAS builds/refits.
 - **Recompute tangents (`pose_recompute_tangents_set`):** Classifies vertices once per LOD on CPU:
   unshared interior vertices resolve in LDS (`pose_tangents_accum.comp`), while seam/boundary welds
   use 32-bit fixed-point atomics (`pose_tangents_resolve.comp`) across Vulkan/Metal. Runs after

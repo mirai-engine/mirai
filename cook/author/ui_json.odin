@@ -95,7 +95,9 @@ ui_json_read :: proc(a:Assets,id:base.Asset_Id,allocator:=context.temp_allocator
     if err!=.None {return nil}
     root:=ui_json_parse(string(bytes),allocator)
     parsed,ok:=base.asset_id_parse(ui_json_value(root,"id"))
-    return root if ok && parsed==id else nil
+    if !ok || parsed!=id {return nil}
+    root.raw=string(bytes) // The whole file includes space outside the object.
+    return root
 }
 
 @(private)
@@ -110,7 +112,7 @@ json_emit :: proc(w:^serial.Writer,v:^Ui_Json) {
     serial.write_u8(w,'}' if v.kind=='{' else ']')
 }
 
-ui_json_bytes :: proc(root:^Ui_Json) -> []u8 {
+ui_json_bytes :: proc(root:^Ui_Json,source:="") -> []u8 {
     if root==nil {return nil}
     w:serial.Writer
     serial.writer_init(&w,0,context.temp_allocator)
@@ -118,6 +120,11 @@ ui_json_bytes :: proc(root:^Ui_Json) -> []u8 {
     if w.overflow!=0 {return nil}
     pretty:=serial.json_pretty(string(serial.writer_bytes(&w)),context.temp_allocator)
     if pretty=="" {return nil}
+    // A read followed by a write keeps the author's layout and ends the file with LF.
+    if source!="" && serial.json_pretty(source,context.temp_allocator)==pretty {
+        if strings.has_suffix(source,"\n") {return transmute([]u8)source}
+        pretty=source
+    }
     return transmute([]u8)strings.concatenate({pretty,"\n"},context.temp_allocator)
 }
 

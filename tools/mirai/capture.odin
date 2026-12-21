@@ -5,10 +5,11 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "mirai:cook/image"
+import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/serial"
 
-CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
+CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NAME | --scene S [--camera-entity NAME | --position x,y,z --target x,y,z] [--fov F]] [--size WxH] [--preset Low|Medium|High|Ultra] [--frames N] [--view MODE] [--reference ref.png] [--threshold SSIM] [--repeat] [--hdr] [--release]\n       --of Game captures active Play through its camera with the HUD and game UI. Scene (default) uses the editor viewport.\n       capture [project] --plan [--preset Low|Medium|High|Ultra] [--views a,b] [--references DIR] [--write] [--repeat] [--release]"
 
 // mirai capture: one image of the world of a project as the editor draws it,
 // through the game camera or a scene camera or pose, with the validation
@@ -23,6 +24,8 @@ CAPTURE_USAGE :: "capture [project] [--of Scene|Game] [--out x.png] [--camera NA
 // captures the same view as the first, and says how much the two differ: what
 // is left is what two renderers do not share (the order in which the GI picks
 // its probes), and a comparison with the image can trust what is above it.
+// --hdr also writes the image before the tonemap, linear and unclipped, as an
+// OpenEXR beside the PNG, for mirai image diff --metric flip.
 
 // Two captures of the same view that differ more than this do not render alike:
 // a threshold above their SSIM compares noise.
@@ -61,10 +64,11 @@ Capture_Request :: struct {
     width,height,frames:int,
     seconds:f64,
     preset:string `mirai:"optional"`,
+    hdr:bool `mirai:"optional"`,
 }
 
-capture_request :: proc(of,path:string,width,height,frames:int,preset:="") -> Capture_Request {
-    return {path,of,width,height,frames,-1 if of=="Game" else 0,preset}
+capture_request :: proc(of,path:string,width,height,frames:int,preset:="",hdr:=false) -> Capture_Request {
+    return {path,of,width,height,frames,-1 if of=="Game" else 0,preset,hdr}
 }
 
 cmd_capture :: proc(root:string,args:[]string) -> int {
@@ -74,7 +78,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     position,target,preset:string
     fov,threshold:f64=0,-1
     width,height,frames:=0,0,64
-    repeat,plan,write,frames_given:=false,false,false,false
+    repeat,plan,write,frames_given,hdr:=false,false,false,false,false
     views,references:string
     usage :: proc() -> int {fmt.eprintfln("Usage: mirai %s",CAPTURE_USAGE);return 2}
     for i:=0;i<len(args);i+=1 {
@@ -113,6 +117,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
             size,valid:=render_size_parse(text)
             width,height,ok=size.x,size.y,ok && valid
         case "--repeat": repeat=true
+        case "--hdr": hdr=true
         case "--plan": plan=true
         case "--write": write=true
         case "--views":      views,ok=option_next(args,&i)
@@ -123,6 +128,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
         }
         if !ok {return usage()}
     }
+    if hdr && (of=="Game" || plan) {fmt.eprintln("mirai capture: --hdr is the image of the scene before its tonemap: leave out --of Game and --plan");return 2}
     if of=="Game" {
         if plan || repeat || write || views!="" || references!="" || scene!="" || named!="" ||
            entity!="" || position!="" || target!="" || fov!=0 || view!="" {
@@ -157,7 +163,7 @@ cmd_capture :: proc(root:string,args:[]string) -> int {
     }
     out=out!=""?project.path_absolute(out):project.path(folder,".mirai/captures/capture.png")
 
-    request:=capture_request(of,out,width,height,frames,preset)
+    request:=capture_request(of,out,width,height,frames,preset,hdr)
     if of=="Game" {
         file,alive:=session_find(folder)
         if !alive {
@@ -250,7 +256,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
     if text,ok:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Warning",20});ok {
         serial.text_decode(text,&diagnostics,context.temp_allocator,skip_unknown=true)
     }
-    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool,settling_reason,preset:string `mirai:"optional"`}
+    Size :: struct {width,height:int,textures_pending,instances_drawn,instances_culled,instances_occluded:int,settling:bool,settling_reason,preset,exr:string `mirai:"optional"`}
     size:Size
     serial.text_decode(captured,&size,context.temp_allocator,skip_unknown=true)
     if size.settling {
@@ -261,6 +267,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
     Repeat :: struct {png:string,ssim,max_error:f64}
     Report :: struct {
         png:string,
+        exr:string `mirai:"optional"`, // with --hdr: the image before the tonemap
         width,height:int,
         textures_pending,instances_drawn,instances_culled,instances_occluded:int `mirai:"optional"`, // when it counted them
         settling:bool `mirai:"optional"`,
@@ -273,7 +280,7 @@ capture_report :: proc(port:int,captured,out:string,frames:int,reference:string,
         diff:image.Image_Diff `mirai:"optional"`,
         repeat:Repeat `mirai:"optional"`,
     }
-    report:=Report{png=out,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,settling=size.settling,preset=size.preset,settling_reason=size.settling_reason,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
+    report:=Report{png=out,exr=size.exr,width=size.width,height=size.height,textures_pending=size.textures_pending,instances_drawn=size.instances_drawn,instances_culled=size.instances_culled,instances_occluded=size.instances_occluded,settling=size.settling,preset=size.preset,settling_reason=size.settling_reason,validation_errors=diagnostics.validation.errors,loader_errors=diagnostics.validation.loader_errors,validation_messages=diagnostics.validation.messages,console=diagnostics.console.entries,reference=reference}
     picture,load_error:=image.image_load(out)
     if load_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",out,image.error_message(load_error));return 1}
     report.stats,_=image.image_stats(picture,{})
@@ -341,7 +348,7 @@ capture_views_load :: proc(folder:string) -> (cameras:Capture_Views,problem:stri
 capture_views_parse :: proc(text:string,cameras:^Capture_Views) -> (problem:string) {
     if decoded:=serial.text_decode(text,&cameras.plan);decoded!="" {return fmt.tprintf("%s: %s: it is JSON with size, frames and views",cameras.path,decoded)}
     for v,i in cameras.plan.views {
-        if v.name=="" || v.scene=="" || len(v.position)!=len(v.target) || len(v.position)!=0 && len(v.position)!=3 || !(v.threshold>0 && v.threshold<=1) {
+        if !vcs.part_valid(v.name) || !vcs.path_valid(v.scene) || len(v.position)!=len(v.target) || len(v.position)!=0 && len(v.position)!=3 || !(v.threshold>0 && v.threshold<=1) {
             return fmt.tprintf("%s: view %d: each view has a name, a scene, a threshold above 0 up to 1, and position and target of three numbers each, or neither",cameras.path,i+1)
         }
         for w in cameras.plan.views[:i] {
@@ -359,6 +366,19 @@ capture_view_find :: proc(cameras:Capture_Views,name:string) -> (view:Capture_Vi
         names[i]=v.name
     }
     return {},fmt.tprintf("%s has no view '%s'; its views are %s",cameras.path,name,strings.join(names,", ",context.temp_allocator))
+}
+
+// The device counts validation errors cumulatively. One interval covers both shots of a view.
+@(private)
+capture_plan_check :: proc(before,after:int,repeat:bool,ssim,threshold:f64,failure:image.Error) -> (errors:int,problem:string) {
+    errors=after-before
+    if !repeat {return}
+    if failure!=nil {
+        problem=fmt.aprintf("repeat comparison failed (%s)",image.error_message(failure))
+    } else if !(ssim>=threshold) {
+        problem=fmt.aprintf("repeat SSIM %.4f is below the threshold %.4f",ssim,threshold)
+    }
+    return
 }
 
 // The views of the plan of a project, each against its reference (--plan).
@@ -389,12 +409,17 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
     file,reused,code:=session_borrow(root,folder,mode,"capture")
     if code!=0 {return code}
     defer if !reused {session_close(folder,file,true)}
-    errors_now :: proc(port:int) -> (count:int,messages:[]string) {
+    errors_now :: proc(port:int) -> (count:int,messages:[]string,ok:bool) {
         Validation :: struct {errors:int,messages:[]string}
         Diagnostics :: struct {validation:Validation}
         d:Diagnostics
-        if text,ok:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Error",8});ok {serial.text_decode(text,&d,context.temp_allocator,skip_unknown=true)}
-        return d.validation.errors,d.validation.messages
+        text,read:=capture_call(port,"engine.diagnostics",struct{min_level:string,limit:int}{"Error",8})
+        if !read {return}
+        if problem:=serial.text_decode(text,&d,context.temp_allocator,skip_unknown=true);problem!="" {
+            fmt.eprintfln("mirai capture: cannot read validation errors: %s",problem)
+            return
+        }
+        return d.validation.errors,d.validation.messages,true
     }
     // What the renderer counted of a capture.
     Counted :: struct {
@@ -426,7 +451,8 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
     }
     results:=make([dynamic]Result)
     failed:=false
-    before,_:=errors_now(file.port)
+    before,_,valid:=errors_now(file.port)
+    if !valid {return 1}
     for v in plan.views {
         r:=Result{name=v.name,threshold=v.threshold}
         r.png,_=strings.replace_all(join(references,fmt.tprintf("%s.capture.png",v.name)),"\\","/")
@@ -435,20 +461,23 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
         if !shoot(file.port,plan,v,r.png,preset,&counted) {return 1}
         r.textures_pending,r.instances_drawn=counted.textures_pending,counted.instances_drawn
         r.preset,r.settling,r.settling_reason=counted.preset,counted.settling,counted.settling_reason
-        errors,messages:=errors_now(file.port)
-        r.validation_errors,r.validation_messages=errors-before,messages
-        before=errors
         picture,load_error:=image.image_load(r.png)
         if load_error!=nil {fmt.eprintfln("mirai capture: could not read %s: %s",r.png,image.error_message(load_error));return 1}
+        repeat_error:image.Error
         if repeat {
             again:=fmt.tprintf("%s.repeat.png",strings.trim_suffix(r.png,".png"))
             if !shoot(file.port,plan,v,again,preset) {return 1}
-            before,_=errors_now(file.port)
-            if second,second_error:=image.image_load(again);second_error==nil {
-                if diff,diff_error:=image.image_diff(picture,second,{});diff_error==nil {r.repeat_ssim=diff.ssim}
+            second:image.Image
+            second,repeat_error=image.image_load(again)
+            if repeat_error==nil {
+                diff,diff_error:=image.image_diff(picture,second,{})
+                r.repeat_ssim,repeat_error=diff.ssim,diff_error
             }
-            if r.repeat_ssim>0 && r.repeat_ssim<v.threshold {r.problem=fmt.aprintf("two captures of it give SSIM %.4f, under its threshold %.4f: lower the threshold under what it repeats",r.repeat_ssim,v.threshold)}
         }
+        errors,messages,read:=errors_now(file.port)
+        if !read {return 1}
+        r.validation_errors,r.problem=capture_plan_check(before,errors,repeat,r.repeat_ssim,v.threshold,repeat_error)
+        before,r.validation_messages=errors,messages
         switch {
         case write:
             bytes,_:=os.read_entire_file(r.png,context.temp_allocator)
@@ -465,7 +494,7 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
             r.passed=diff.ssim>=v.threshold && r.validation_errors==0 && r.problem==""
         }
         extra:=""
-        if r.repeat_ssim>0 {extra=fmt.tprintf(", repeat %.4f",r.repeat_ssim)}
+        if repeat && repeat_error==nil {extra=fmt.tprintf(", repeat %.4f",r.repeat_ssim)}
         if r.problem!="" {extra=fmt.tprintf("%s: %s",extra,r.problem)}
         against:=fmt.tprintf("SSIM %.4f (threshold %.4f)",r.ssim,v.threshold)
         if write {against=fmt.tprintf("reference written (threshold %.4f)",v.threshold)}

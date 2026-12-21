@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
@@ -639,16 +638,27 @@ Api_Method :: struct {
 // The current library supplies its descriptor; no callback is retained in the World.
 Api_Provider :: struct {register:proc(s:^Session)}
 
-// The plugins the project finds and the ones it uses, for engine.describe.
+// The default index only lists choices. A direct lookup still gets any plugin card.
 @(private)
 api_plugins_set :: proc(s:^Session,st:^Api_State) {
     api.server_plugins_set(&st.server,nil)
     if !s.has_project {return}
     p,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return}
+    api_plugin_choices(st,&p)
+}
+
+@(private)
+api_plugin_choices :: proc(st:^Api_State,p:^project.Project) {
     plugins:=make([]api.Plugin,len(p.plugins),context.temp_allocator)
-    for &plugin,i in p.plugins {plugins[i]={base.text_get(plugin.manifest.name[:]),slice.contains(p.active,i)}}
-    api.server_plugins_set(&st.server,plugins)
+    count:=0
+    for &plugin,i in p.plugins {
+        choice:=plugin_choice(p,i)
+        if choice.hidden {continue}
+        plugins[count]={base.text_get(plugin.manifest.name[:]),choice.named}
+        count+=1
+    }
+    api.server_plugins_set(&st.server,plugins[:count])
 }
 
 // Registers a method of a plugin.

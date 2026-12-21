@@ -28,12 +28,13 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         float4 w = max(float4(ctx.uv0, ctx.uv1), float4(0.0));
         float total = w.x + w.y + w.z + w.w;
         w = total > 0.0 ? w / total : float4(1.0, 0.0, 0.0, 0.0);
-        for (int i = 0; i < 4; i++) { mix.layers[i] = uint(p.palette[i] + 0.5); mix.weights[i] = w[i]; }
+        mix.layers = uint4(p.palette + 0.5);
+        mix.weights = w;
     } else {
         float2 size = max(p.piece.xy, float2(1.0));
         mix = terrain_weights_at(p.control, size, ctx.uv0 * size);
     }
-    float4 weights = terrain_heaviest(float4(mix.weights[0], mix.weights[1], mix.weights[2], mix.weights[3]));
+    float4 weights = terrain_heaviest(mix.weights);
     float3 shown = float3(0.0);
     uint chosen = uint(clamp(p.inspect.y + 0.5, 0.0, 31.0));
     for (int i = 0; i < 4; i++) {

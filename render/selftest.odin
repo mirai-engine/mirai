@@ -56,7 +56,7 @@ hardware_rt_self_test :: proc(r: ^Renderer) -> (ok: bool, reason: string) {
 	cmd := rhi.immediate_begin(d)
 	if cmd == nil {return false, fmt.tprintf("self-test submission: %s", rhi.device_error(d))}
 	rhi.cmd_build_blas(cmd, blas)
-	if !rhi.cmd_build_tlas(cmd, tlas, instances_buffer, 0, len(instances)) {rhi.immediate_end(d, cmd); return false, fmt.tprintf("self-test TLAS: %s", rhi.device_error(d))}
+	if _, ok := rhi.cmd_build_tlas(cmd, tlas, instances_buffer, 0, len(instances)); !ok {rhi.immediate_end(d, cmd); return false, fmt.tprintf("self-test TLAS: %s", rhi.device_error(d))}
 	rhi.cmd_bind_pipeline(cmd, pipeline)
 	rhi.cmd_bind_accel(cmd, SLOT_TLAS, tlas)
 	rhi.cmd_bind_buffer(cmd, 19, rays_buffer)

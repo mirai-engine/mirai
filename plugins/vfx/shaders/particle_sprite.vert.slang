@@ -45,6 +45,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     float half_size;
     float3 light;
     float sun_vis = 0.0;
+    float lamps_seen = 1.0;
     float life;
     float share = 1.0;
     float3 normal;
@@ -140,6 +141,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         tangent = particle_tangent(normal, side, trail_b.x >= trail_a.x ? -path : path);
         light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? lerp(particle_light(p), particle_light(q), along_t) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
         sun_vis = lerp(float((p.flags >> SUN_SHIFT) & 1u), float((q.flags >> SUN_SHIFT) & 1u), along_t);
+        lamps_seen = lerp(particle_lamps_seen(p), particle_lamps_seen(q), along_t);
     } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
         uint slot = params.emitter;
         life = particle_life(p);
@@ -228,7 +230,10 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     output.color = look.color;
     // Lit and shaded where it is drawn, the sun where it reaches its centre: the fragment shades it.
     bool lit = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u;
-    if (!ribbon) sun_vis = float((p.flags >> SUN_SHIFT) & 1u);
+    if (!ribbon) {
+        sun_vis = float((p.flags >> SUN_SHIFT) & 1u);
+        lamps_seen = particle_lamps_seen(p);
+    }
     output.light = float4(light, lit && particle_shaded(params.emitter) ? sun_vis : 0.0);
     uint2 tiles = particle_emitters[params.emitter].flipbook.xy;
     uint mode = particle_emitters[params.emitter].modes.y;
@@ -239,7 +244,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     float next_frame = frame_index + 1.0;
     if (mode == PARTICLE_FLIPBOOK_CLAMP) next_frame = min(next_frame, last);
     output.uv = float4(flipbook_uv(tiles, uv, frame_index), flipbook_uv(tiles, uv, next_frame));
-    output.blend_depth_life = float3(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life);
+    output.blend_depth_life = float4(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life, lamps_seen);
     output.particle = float4(float(p.seed & 1023u) * 0.37, look.random, half_size, share);
     output.world = world;
     output.data0 = look.data[0]; output.data1 = look.data[1]; output.data2 = look.data[2]; output.data3 = look.data[3];

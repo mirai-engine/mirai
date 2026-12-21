@@ -133,7 +133,7 @@ bench_pipelines :: proc(root:string,args:[]string) -> int {
         return 2
     }
     folder:=project.path_absolute(o.folder,context.temp_allocator)
-    if code,_,_:=build_project(root,.Editor,{o.folder},o.mode);code!=0 {return code}
+    if code:=measure_build_editor(root,o.folder,o.mode);code!=0 {return code}
     temporary,temp_error:=os.make_directory_temp("","mirai-bench-pipelines-*",context.temp_allocator)
     if temp_error!=nil {fmt.eprintfln("mirai bench: could not create a cache directory: %v",temp_error);return 1}
     defer os.remove_all(temporary)

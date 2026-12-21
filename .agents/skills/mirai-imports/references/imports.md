@@ -184,7 +184,8 @@ per-zone timings (`importer.profile_totals`).
 ### Texture cache
 
 `cook/textures/cache.odin` caches encoded textures as machine-store refs `(cache-textures,
-<key>-<version>)` via `cook/cache` (never evicting — the store owns space), keyed by
+<key>-<version>)` via `cook/cache` (expired by the
+[machine sweep](../../mirai-store/references/store.md#caches)), keyed by
 `textures.cache_key_build` (source bytes/texels hash + `settings_hash`) or `cache_key_blocks` (for
 RGBA8 cooking). Shared across projects/worktrees; `cache.lookup` batches remote `cache.Source`
 fetches before jobs run (in a Kai org project, `cook/kai.org_cache_open` shares results with the
@@ -194,7 +195,9 @@ org cache server). `--rebuild` bypasses reads.
 
 `mesh_cook` caches simplified chains and colliders in store `cache-meshes` keyed by
 `mesh_content_hash` + `mesh_build_hash` + `MESH_CACHE_VERSION` (without materials/id). A hit
-skips simplification and chain encoding. `--rebuild` bypasses reads.
+skips simplification and chain encoding. `--rebuild` bypasses reads. The plan of a model looks up
+every mesh it builds in one `cache.lookup` (one fetch from the org cache), so the builds read the
+store alone.
 
 ## Settings of a source
 

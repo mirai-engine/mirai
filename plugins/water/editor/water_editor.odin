@@ -15,7 +15,6 @@ water_cards_default :: proc() -> (cards:Water_Cards) {
         ui.icon_part(.Line,{{-6.5,3.5},{-3.5,1},{-0.5,3.5},{2.5,1},{5.5,3.5}}),
     )
     blue:=ui.Color{90,170,230,255}
-    cards.provider.count=4
     cards.provider.cards[0]={recipe="water_ocean",group="Water",color=blue,component=phys.Fluid_Waves,drawing=swell}
     cards.provider.cards[1]={recipe="water_swell",group="Water",color=blue,drawing=swell}
     cards.provider.cards[2]={recipe="water_storm",group="Water",color=blue,drawing=swell}

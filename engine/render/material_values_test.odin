@@ -273,3 +273,36 @@ outline_and_material_live_inherit_down_parent_and_unchanged_is_noop :: proc(t:^t
     sync_frame(f)
     testing.expect_value(t,s.instances[instance_of(&f.sync,leaf)].material_values,u32(0))
 }
+
+@(test)
+released_materials_reach_only_the_instances_showing_their_own_layers :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    ids:[3]base.Asset_Id
+    for &id,i in ids {
+        made,ok:=host.assets_material_generate(&f.assets,asset.MATERIAL_DEFAULTS)
+        if !testing.expect(t,ok) {return}
+        id=made
+        e:=sync_cube(f,f32(i))
+        look:=MATERIAL_VALUES_DEFAULT
+        look.own_overlays,look.overlay_count=true,1
+        look.overlays[0]={id=1,enabled=true,material=id}
+        core.add(&f.world.values,e,look)
+    }
+    sync_frame(f)
+    sync_frame(f)
+    s:=&f.renderer.scene
+    if !testing.expect(t,len(s.overlays)==3) {return}
+    for layer in s.overlays {testing.expect(t,layer.count==1)}
+    for id in ids[:2] {testing.expect(t,host.assets_material_release(&f.assets,id))}
+    testing.expect_value(t,sync_frame(f),2)
+    kept:=0
+    for layer in s.overlays {
+        if layer.count==0 {continue}
+        kept+=1
+        testing.expect_value(t,u32(layer.entries[0].material),host.assets_material_row(&f.assets,ids[2]))
+    }
+    testing.expect_value(t,kept,1)
+    testing.expect_value(t,sync_frame(f),0)
+}

@@ -74,7 +74,7 @@ lens_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, l: Maybe(
 			pipeline = render.stage_pipeline(&f.renderer, {stage = .Post, shader = shaders[pass], name = shaders[pass]})
 			if !testing.expectf(t, pipeline != 0, "pipeline %s", shaders[pass]) {return}
 		}
-		testing.expect(t, render.frame_pass(&f.renderer, .Post, lens_record, &f.state))
+		testing.expect(t, lens_node(&f.renderer, &f.state))
 	}
 	testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = cut}), f.renderer.error)
 }
@@ -112,5 +112,46 @@ bloom_spreads_the_light_past_what_is_bright_without_validation_errors :: proc(t:
 		for x in WIDTH / 2 - 8 ..< WIDTH / 2 + 8 {sky[at] += row_luma(pixels, x, HEIGHT / 2 - 34) / 16}
 	}
 	testing.expectf(t, sky[1] > sky[0] + 2, "the bloom lights the sky beside the cube: %.1f without, %.1f with", sky[0], sky[1])
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
+}
+
+// The depth of field blurs the image before the temporal resolve, at the size
+// the view draws (the Blended stage): the cube far past the focus spreads onto
+// the sky a few pixels above it, within the largest circle (COC_MAX of the
+// height, 3.2 pixels here), which stays black while the lens is sharp.
+@(test)
+the_depth_of_field_blurs_the_image_before_the_resolve :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.2, 0.4, 1}), color = {1, 1, 1}, illuminance = 20, enabled = true}, {})
+	m: matrix[4, 4]f32 = 1
+	m[2, 3] = -5
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = m, tint = {1, 1, 1}}}, true)
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = gpu.UNIT_EXPOSURE}
+	// Sharp, with a faint vignette that keeps the lens on; then out of focus.
+	lenses := [2]Lens{{focus = 10, sensor = 0.024, vignette = 0.01}, {depth_of_field = true, focus = 0.5, sensor = 0.024}}
+	sky: [2]f32
+	for l, at in lenses {
+		for i in 0 ..< 4 {
+			if i == 0 {
+				f.state.views[0] = {lens = l, used = true}
+				testing.expect(t, lens_node(r, &f.state))
+				blended := false
+				for node in r.nodes[:r.node_count] {blended ||= node.stage == .Blended}
+				testing.expect(t, blended, "the lens asks for a node before the resolve")
+			}
+			lens_frame(t, f, camera, l, i == 0)
+		}
+		rhi.device_wait_idle(f.device)
+		pixels, w, _, captured := gpu.renderer_capture(r)
+		if !testing.expect(t, captured && w == WIDTH, r.error) {return}
+		defer delete(pixels)
+		// The cube spans rows 66 to 94; two above its top edge.
+		for x in WIDTH / 2 - 8 ..< WIDTH / 2 + 8 {sky[at] += row_luma(pixels, x, HEIGHT / 2 - 16) / 16}
+	}
+	testing.expectf(t, sky[1] > sky[0] + 2, "the blur lights the sky beside the cube: %.1f sharp, %.1f out of focus", sky[0], sky[1])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

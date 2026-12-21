@@ -114,6 +114,11 @@ jobs:
       # Check callers as well as the packages that declare platform-specific APIs.
       - name: Type-check the native target
         run: ./mirai check --all
+      - name: Link a portable macOS game against the packaged framework stubs
+        if: runner.os == 'macOS'
+        run: |
+          ./mirai new bin/PortableSmoke --name PortableSmoke --template empty --no-kai
+          ./mirai build game bin/PortableSmoke --target darwin_arm64 --out bin/portable-smoke-game
       - name: Native CPU tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: ./mirai test --native --no-gpu ${{ matrix.tests }}

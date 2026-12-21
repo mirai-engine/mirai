@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -206,6 +207,7 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
             "backend":"Vulkan","device":"GPU","mode":"Edit","manual":true,"headless":true,
             "window":[1628,804],"render":[1280,720],"preset":"Medium","resolution":0,
             "vsync":true,"frame_limit":60,"document":"lake.scene","entities":10,"workers":7},
+        "gpu":[{"name":"resolve","mean_ms":1}],
         "run":{"engine":"abc","project":"xyz","pipeline_store":"Read","tick_before":0,
             "resized":false,"camera":{"position":[1,2,3],"forward":[0,0,-1],
             "up":[0,1,0],"fov_deg":70}},
@@ -225,6 +227,18 @@ bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) 
         {"xyz","qrs","run.project",true},
         {`"entities":10`,`"entities":12`,"conditions.entities",true},
         {`"workers":7`,`"workers":4`,"conditions.workers",true},
+        {`"workers":7`,`"workers":7,"thermal":"Unknown"`,"",true},
+        {`"workers":7`,`"workers":7,"samples":false`,"",true},
+        {`"workers":7`,`"workers":7,"samples":true`,"conditions.samples",false},
+        {`"workers":7`,`"workers":7,"frame_only":false`,"",true},
+        {`"workers":7`,`"workers":7,"frame_only":true`,"conditions.frame_only",false},
+        {`"workers":7`,`"workers":7,"frame_only":"false"`,"conditions.frame_only",false},
+        {`"gpu":`,`"absent":`,"GPU passes",false},
+        {`"resolve"`,`"frame"`,"GPU passes",false},
+        {`"resolve"`,`"resolve"},{"name":"frame"`,"GPU passes",false},
+        {`"resolve"`,`""`,"GPU passes",false},
+        {`"workers":7`,`"workers":7,"thermal":"Nominal"`,"conditions.thermal",false},
+        {`"workers":7`,`"workers":7,"thermal":"Serious"`,"conditions.thermal",false},
         {"Medium","Low","conditions.preset",false},
         {"Minimal","Speed","conditions.optimization",false},
         {"lake.scene","river.scene","conditions.document",false},
@@ -305,6 +319,9 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     }
     files:=[]string{project.PROJECT_FILE,"game/game.odin","assets/a.scene","assets/old.tex",".mirai/api.json",".mirai/editor.dll"}
     for file in files {write(t,folder,file,file)}
+    original,held,_,_:=workspace.lock_take(workspace.writer_path(folder),"editor of the project")
+    if !testing.expect(t,held) {return}
+    defer workspace.lock_release(&original)
     before:=listing(folder)
 
     copies:=[2]string{bench_copy(head,folder),bench_copy(base_checkout,folder)}
@@ -327,6 +344,14 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     write(t,folder,".mirai/build/editor.stamp","built against the engine of the user")
     testing.expect(t,os.remove(project.path(folder,"assets/old.tex"))==nil)
     changed:=listing(folder)
+    {
+        editor,taken,_,_:=workspace.lock_take(workspace.writer_path(copies[0]),"editor of the copy")
+        if !testing.expect(t,taken) {return}
+        defer workspace.lock_release(&editor)
+        testing.expect(t,session_mirror(folder,copies[0])!="")
+        testing.expect_value(t,read(copies[0],"assets/a.scene"),"assets/a.scene")
+        testing.expect_value(t,read(copies[0],"assets/old.tex"),"assets/old.tex")
+    }
     for copy in copies {
         if !testing.expect_value(t,session_mirror(folder,copy),"") {return}
         testing.expect_value(t,read(copy,"assets/a.scene"),"edited")
@@ -346,6 +371,39 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
         testing.expect_value(t,read(copies[0],".mirai/build/editor.stamp"),"built against its engine")
         testing.expect(t,listing(folder)==changed,"the project is only read")
     }
+}
+
+// The copy of the head owns its assets, which migrate can rewrite, and the copy
+// of the base links the project's; neither writes the project.
+@(test)
+the_head_copy_owns_its_assets_and_the_base_copy_shares_them :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    scratch:=base.test_folder(t,"bench-assets")
+    if scratch=="" {return}
+    folder:=join(scratch,"games","dream")
+    files:=[?][2]string{
+        {project.PROJECT_FILE,`{"name": "Dream", "start_scene": "a.scene", "plugins": []}`},
+        {"assets/a.scene","scene"},
+    }
+    for file in files {
+        path:=project.path(folder,file[0])
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.write_entire_file(path,file[1])==nil)
+    }
+    cases:=[?]struct {checkout:string,head:bool,assets:os.File_Type}{
+        {join(scratch,"head"),true,.Directory},
+        {join(scratch,"base"),false,.Symlink},
+    }
+    for c in cases {
+        copy:=bench_copy(c.checkout,folder)
+        if !testing.expect_value(t,bench_mirror(c.checkout,folder,copy,c.head),"") {continue}
+        assets,_:=os.lstat(project.path(copy,"assets"),context.temp_allocator)
+        testing.expect_value(t,assets.type,c.assets)
+        data,_:=os.read_entire_file(project.path(copy,"assets/a.scene"),context.temp_allocator)
+        testing.expect_value(t,string(data),"scene")
+    }
+    data,_:=os.read_entire_file(project.path(folder,"assets/a.scene"),context.temp_allocator)
+    testing.expect_value(t,string(data),"scene")
 }
 
 // A comparison measures the size asked in both editors, or fails saying how they differ.

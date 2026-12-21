@@ -980,7 +980,7 @@ cloth_render :: proc(
 		}
 	}
 	if state.active_count > 0 {
-		erender.frame_pass(app.renderer, .Geometry, cloth_record, state)
+		erender.frame_node(app.renderer,{stage=.Geometry,name="cloth",record=cloth_record,user=state})
 	}
 }
 

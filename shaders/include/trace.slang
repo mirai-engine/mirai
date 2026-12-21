@@ -13,7 +13,7 @@
 #define BLEND_PASSES  0u
 // With it: each thin surface that lets light through (diffuse
 // transmission) multiplies ray_through by ray_through_each and lets the ray
-// on, until nothing is left of it (trace_through).
+// on, until nothing is left of it (trace_shadow).
 #define BLEND_THIN 4u
 static float3 ray_through = float3(1.0);
 static float3 ray_through_each = float3(1.0);
@@ -22,7 +22,7 @@ static uint ray_through_crossed = 0u;
 static uint ray_through_instance = INVALID;
 static float ray_through_t = 0.0;
 
-// Whether a ray of trace_through goes on through a covered surface of
+// Whether a thin ray of trace_shadow goes on through a covered surface of
 // material m, which it meets at distance t in an instance: a thin surface
 // that lets light through leaves it ray_through_each of what reaches it,
 // once. A ray along an edge two triangles share meets both, and a tracer may
@@ -102,9 +102,6 @@ bool trace_step() {
     return true;
 }
 
-// The classes of instances a ray can meet. Those whose every material is
-// blended are a class apart, so a ray that goes through glass never visits
-// them (RAY_SOLID, RAY_GLASS and RAY_SMALL, the mask of an instance).
 // The solid instances a ray meets: every one, or, in the passes of the probe
 // volume (MIRAI_TRACE_PROBES), all but the small ones.
 #ifdef MIRAI_TRACE_PROBES
@@ -166,8 +163,6 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
 [[vk::binding(SLOT_BLAS_NODES, 0)]] StructuredBuffer<Bvh_Node> blas_nodes : register(MIRAI_REGISTER(t, SLOT_BLAS_NODES), space0);
 [[vk::binding(SLOT_BLAS_TRIANGLES, 0)]] StructuredBuffer<Bvh_Triangle> blas_triangles : register(MIRAI_REGISTER(t, SLOT_BLAS_TRIANGLES), space0);
 [[vk::binding(SLOT_TLAS_NODES, 0)]] StructuredBuffer<Bvh_Node> tlas_nodes : register(MIRAI_REGISTER(t, SLOT_TLAS_NODES), space0);
-// An instance index; TLAS_REF_GLASS marks the RAY_GLASS class, so a ray that
-// goes through glass leaves the instance without reading it.
 [[vk::binding(SLOT_TLAS_REFS, 0)]] StructuredBuffer<uint> tlas_refs : register(MIRAI_REGISTER(t, SLOT_TLAS_REFS), space0);
 
 // Slab test returning the entry distance, or FLT_MAX on a miss.
@@ -357,26 +352,19 @@ Hit trace_ray_impl(float3 origin, float3 direction, float t_min, float t_max, bo
     uint node_index = 0u;
     Bvh_Node root = tlas_nodes[0];
     if (ray_box(origin, inv_dir, root.bounds_min, root.bounds_max, t_min, t_max) == FLT_MAX) { hit.t = -1.0; return hit; }
-    // What rules a reference out: the glass bit for a ray that does not meet
-    // glass, its absence for one that meets nothing else.
-    uint unseen = (classes & RAY_GLASS) != 0u ? 0u : TLAS_REF_GLASS;
-    uint wanted = (classes & RAY_SOLID) != 0u ? 0u : TLAS_REF_GLASS;
     while (trace_step()) {
         Bvh_Node node = tlas_nodes[node_index];
         if (node.count > 0u) {
             for (uint i = 0u; i < node.count && trace_step(); i++) {
-                uint ref = tlas_refs[node.left_first + i];
-                if ((ref & unseen) != 0u || (~ref & wanted) != 0u) continue;
-                uint instance_index = ref & ~TLAS_REF_GLASS;
+                uint instance_index = tlas_refs[node.left_first + i];
                 // A reference past the instances is a batch, which has a tree of its own.
                 if (instance_batched(instance_index)) {
                     if (trace_batch(instance_index - frame.instance_count, origin, direction, t_min, hit, any_hit, blend, classes) && any_hit) return hit;
                     continue;
                 }
                 Instance inst = instances[instance_index];
-                if ((inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u) continue;
-                // Its class, as render.ray_class gives it: one of glass the reference let in.
-                bool unshadowed = (inst.meta.x & INSTANCE_UNSHADOWED) != 0u && (ref & TLAS_REF_GLASS) == 0u;
+                if ((inst.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED)) != 0u) continue;
+                bool unshadowed = (inst.meta.x & INSTANCE_UNSHADOWED) != 0u;
                 if (unshadowed ? (classes & RAY_UNSHADOWED) == 0u : ((inst.meta.w & INSTANCE_FLAG_SMALL) != 0u && (classes & RAY_SMALL) == 0u)) continue;
                 // The object-space direction is not renormalized, so t stays in
                 // world units across instances.
@@ -468,7 +456,7 @@ Hit trace_ray(float3 origin, float3 direction, float t_min, float t_max, bool an
 }
 
 // A surface along a ray that is not a thin surface that lets light through,
-// which it goes past as trace_through does, losing nothing.
+// which it goes past as a thin ray of trace_shadow does, losing nothing.
 Hit trace_past_thin(float3 origin, float3 direction, float t_max, out Ray_Path path) {
     ray_through = float3(1.0);
     ray_through_each = float3(1.0);
@@ -476,40 +464,38 @@ Hit trace_past_thin(float3 origin, float3 direction, float t_max, out Ray_Path p
     return trace_ray(origin, direction, 0.0, t_max, true, path, BLEND_PASSES | BLEND_THIN);
 }
 
-// Whether light gets from origin to t_max along direction: the shadow ray of
-// both tracing providers, the terminating query, which never visits glass.
-// gated: a gate of an extension the ray would leave through stops it; false
-// for the ray of a light that comes through one.
-bool trace_visible(float3 origin, float3 direction, float t_max, bool gated = true) {
-    if (t_max <= 0.0) return true;
-#ifdef MIRAI_HOOK_RAY
-    float gate;
-    if (gated && ray_gated(origin, direction, t_max, gate)) return false;
-#endif
-    return trace_ray_impl(origin, direction, 0.0, t_max, true, BLEND_PASSES, RAY_SHADOWS).instance == INVALID;
-}
-
-// What of the light along the shadow ray of trace_visible gets to origin when
-// each thin surface that lets light through (diffuse transmission) leaves
-// `each` of what reaches it: 1 where nothing is in the way, 0 where anything
-// else is, and how many of them it crossed. Light that went through a leaf
-// leaves it diffuse; under a canopy the leaves above cover the sky of a point
-// and send it about that share. Only the slots an instance tests (masked,
-// fading) are crossed: the others stop the ray.
-float3 trace_through(float3 origin, float3 direction, float t_max, float3 each, out uint crossed) {
+// What of the light along a shadow ray gets to origin from t_max along
+// direction: 1 where nothing is in the way and 0 where anything is, the
+// terminating query of both tracing providers, which never visits glass; with
+// `thin`, each thin surface that lets light through (diffuse transmission)
+// leaves `each` of what reaches it, and `crossed` says how many of them it
+// crossed. Light that went through a leaf leaves it diffuse; under a canopy
+// the leaves above cover the sky of a point and send it about that share. Only
+// the slots an instance tests (masked, fading) are crossed: the others stop
+// the ray. gated: a gate of an extension the ray would leave through stops it;
+// false for the ray of a light that comes through one. Both kinds of ray share
+// this one traversal in the source: a second call would be a second copy of it
+// in every stage.
+float3 trace_shadow(float3 origin, float3 direction, float t_max, bool gated, bool thin, float3 each, out uint crossed) {
     crossed = 0u;
     if (t_max <= 0.0) return float3(1.0);
 #ifdef MIRAI_HOOK_RAY
     float gate;
-    if (ray_gated(origin, direction, t_max, gate)) return float3(0.0);
+    if (gated && ray_gated(origin, direction, t_max, gate)) return float3(0.0);
 #endif
     ray_through = float3(1.0);
-    ray_through_each = each;
+    ray_through_each = thin ? each : float3(1.0);
     ray_through_crossed = 0u;
     ray_through_instance = INVALID;
-    bool stopped = trace_ray_impl(origin, direction, 0.0, t_max, true, BLEND_PASSES | BLEND_THIN, RAY_SHADOWS).instance != INVALID;
+    bool stopped = trace_ray_impl(origin, direction, 0.0, t_max, true, thin ? BLEND_PASSES | BLEND_THIN : BLEND_PASSES, RAY_SHADOWS).instance != INVALID;
     crossed = ray_through_crossed;
     return stopped ? float3(0.0) : ray_through;
+}
+
+// Whether light gets from origin to t_max along direction (trace_shadow).
+bool trace_visible(float3 origin, float3 direction, float t_max, bool gated = true) {
+    uint crossed;
+    return trace_shadow(origin, direction, t_max, gated, false, float3(1.0), crossed).x > 0.0;
 }
 
 // Whether a shadow ray from origin, `reach` along direction, met what casts
@@ -519,7 +505,9 @@ float3 trace_through(float3 origin, float3 direction, float t_max, float3 each, 
 // where its shadow left or came. stopper: the instance that stopped it at
 // `stopped`; INVALID for one that went through, or of which that is not
 // known. Without changes it reads nothing else.
-bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper, float stopped) {
+// Padding covers parallel rays from a box of origins (fog lighting groups).
+bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper, float stopped,
+                      float3 padding = float3(0.0)) {
     uint count = frame.moved.x;
     if (count == 0u) return false;
     float3 inverse = 1.0 / select(abs(direction) > float3(1e-12), direction, float3(1e-12));
@@ -532,8 +520,8 @@ bool occluder_changed(float3 origin, float3 direction, float reach, uint stopper
             if (instance == stopper || (instance == OCCLUDERS_MANY && all(stop >= low.xyz) && all(stop <= high))) return true;
             continue;
         }
-        float3 t0 = (low.xyz - origin) * inverse;
-        float3 t1 = (high - origin) * inverse;
+        float3 t0 = (low.xyz - padding - origin) * inverse;
+        float3 t1 = (high + padding - origin) * inverse;
         float3 near = min(t0, t1);
         float3 far = max(t0, t1);
         if (max(max(near.x, near.y), max(near.z, 0.0)) <= min(min(far.x, far.y), min(far.z, reach))) return true;

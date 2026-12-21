@@ -1,5 +1,6 @@
 package build
 
+import "core:encoding/endian"
 import "core:fmt"
 import "core:log"
 import "core:os"
@@ -195,15 +196,17 @@ shaders_of_a_launch_go_out_before_those_of_the_tools :: proc(t:^testing.T) {
     }
 }
 
-// A shipped game carries the catalog, the code of this system and a manifest
-// that keeps every stage of the engine, without the code of those only the
-// tools of an editor run nor what they were compiled for a program as.
+// A shipped game carries the catalog, a compact manifest that keeps every stage
+// of the engine and the code of this system in one pack, in its order, without
+// the code of those only the tools of an editor run nor what they were
+// compiled for a program as.
 @(test)
 a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools :: proc(t:^testing.T) {
     root:=base.test_folder(t,"build-shaders")
     if root=="" {return}
     copies:=make([dynamic]Copy,context.temp_allocator)
-    testing.expect(t,shaders_copies(&copies,root,"ship",context.temp_allocator)==nil)
+    none,none_pack,none_read:=shaders_copies(&copies,root,"ship",context.temp_allocator)
+    testing.expect(t,none==nil && none_pack==nil && none_read)
     testing.expect_value(t,len(copies),0)
     entry :: proc(name:string) -> abi.Shader_Entry {return {id=name,name=name,spv=strings.concatenate({name,".spv"},context.temp_allocator),msl=strings.concatenate({name,".metal"},context.temp_allocator),entry="main0"}}
     manifest:=abi.Shader_Manifest{
@@ -220,23 +223,45 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
     catalog_text,_:=serial.text_encode(catalog,.Pretty,context.temp_allocator)
     shaders_write(t,root,".mirai","shaders","manifest.json",text=string(manifest_text))
     shaders_write(t,root,".mirai","shaders","catalog.json",text=string(catalog_text))
-    shipped:=shaders_copies(&copies,root,"ship",context.temp_allocator)
-    CODE :: ".metal" when ODIN_OS==.Darwin else ".spv"
-    want:=[]string{"blit.frag"+CODE,"thumbnail.vert"+CODE,"thumbnail_impostor.frag"+CODE,"thumbnail__Grass_Tall_impostor.frag"+CODE,"lens_final.comp"+CODE,"catalog.json"}
-    testing.expect_value(t,len(copies),len(want))
-    for name in want {
-        found:=false
-        for copy in copies {
-            found|=copy.from==project.path(root,".mirai/shaders",name,allocator=context.temp_allocator) && copy.to==project.path("ship/shaders",name,allocator=context.temp_allocator) && !copy.folder
-        }
-        testing.expect(t,found,name)
+    // Only the code of a stage the game keeps is read: it is the only one there.
+    kept:=[]string{"blit.frag","thumbnail.vert","thumbnail_impostor.frag","thumbnail__Grass_Tall_impostor.frag","lens_final.comp"}
+    for name in kept {
+        // variadic_named_any: the texts are made before the calls.
+        metal,spirv:=fmt.tprintf("msl %s",name),fmt.tprintf("spirv %s",name)
+        shaders_write(t,root,".mirai","shaders",fmt.tprintf("%s.metal",name),text=metal)
+        shaders_write(t,root,".mirai","shaders",fmt.tprintf("%s.spv",name),text=spirv)
+    }
+    shipped,_,shipped_read:=shaders_copies(&copies,root,"ship",context.temp_allocator)
+    testing.expect(t,shipped_read)
+    testing.expect(t,!strings.contains(string(shipped),"\n"),"the manifest is compact")
+    if testing.expect_value(t,len(copies),1) {
+        testing.expect_value(t,copies[0].from,project.path(root,".mirai/shaders/catalog.json",allocator=context.temp_allocator))
+        testing.expect_value(t,copies[0].to,project.path("ship/shaders/catalog.json",allocator=context.temp_allocator))
     }
     read:abi.Shader_Manifest
     testing.expect_value(t,serial.text_decode(string(shipped),&read,context.temp_allocator),"")
     if !testing.expect_value(t,len(read.shaders),5) || !testing.expect_value(t,len(read.program_stages),1) || !testing.expect_value(t,len(read.extensions),1) {return}
     for backend in shaders.Backend {
         selected:=make([dynamic]Copy,context.temp_allocator)
-        encoded:=shaders_copies(&selected,root,"ship",context.temp_allocator,backend)
+        encoded,pack,_:=shaders_copies(&selected,root,"ship",context.temp_allocator,backend)
+        // The 7 entries of the manifest in its order, those without code empty.
+        prefix:="msl " if backend==.Metal else "spirv "
+        want:=[]string{"blit.frag","thumbnail.vert","","","thumbnail_impostor.frag","thumbnail__Grass_Tall_impostor.frag","lens_final.comp"}
+        if testing.expect(t,len(pack)>=4*(len(want)+1)) && testing.expect_value(t,int(endian.unchecked_get_u32le(pack)),len(want)) {
+            total,want_code:=0,strings.builder_make(context.temp_allocator)
+            for name,at in want {
+                size:=int(endian.unchecked_get_u32le(pack[4*(at+1):]))
+                testing.expect_value(t,size,0 if name=="" else len(prefix)+len(name))
+                if name!="" {strings.write_string(&want_code,prefix);strings.write_string(&want_code,name)}
+                total+=size
+            }
+            code:=make([]u8,total,context.temp_allocator)
+            decoder:asset.Stream_Decoder
+            testing.expect(t,asset.stream_decoder_init(&decoder,context.temp_allocator)==.None)
+            testing.expect_value(t,asset.unpack(&decoder,pack[4*(len(want)+1):],code),asset.Error.None)
+            asset.stream_decoder_destroy(&decoder)
+            testing.expect_value(t,string(code),strings.to_string(want_code))
+        }
         target:abi.Shader_Manifest
         testing.expect_value(t,serial.text_decode(string(encoded),&target,context.temp_allocator),"")
         for i in ([]int{0,1,4}) {
@@ -246,7 +271,7 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
             testing.expect_value(t,stage.msl,backend==.Metal?metal:"")
             testing.expect_value(t,stage.spv,backend==.Vulkan?spirv:"")
         }
-        testing.expect_value(t,len(selected),len(want))
+        testing.expect_value(t,len(selected),1)
     }
     testing.expect_value(t,read.shaders[1].name,"thumbnail.vert")
     testing.expect_value(t,read.shaders[2].name,"thumbnail_values.frag")
@@ -425,4 +450,30 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     shaders_write(t,root,"game","typo.odin",text=BINDINGS_TYPO)
     compiled,said=check(compiler,engine,root)
     testing.expectf(t,!compiled && strings.contains(said,"glow_set_amout"),"a typo does not compile:\n%s",said)
+}
+
+// A generation for development leaves the stages of the rays traced by
+// software for when they are asked for where the last runs of the project
+// traced by hardware alone: always on Metal, and on Vulkan by the pipelines
+// those runs bound.
+@(test)
+generation_for_development_defers_what_the_runs_of_the_project_do_not_run :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"deferred")
+    if root=="" {return}
+    p:project.Project
+    p.root=root
+    keys:=project.cache_path(root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator)
+    Case :: struct {name,keys:string,software:bool}
+    for c in ([]Case{
+        {"no run kept its pipelines","",false},
+        {"runs traced by hardware","mirai pipeline keys 1\n20000 direct_filter hardware - unlisted\n20000 translucent hardware Water\n",true},
+        {"a run traced by software","mirai pipeline keys 1\n20000 direct_filter hardware -\n20001 direct_filter software -\n",false},
+        {"only stages of extensions","mirai pipeline keys 1\n20000 extension Light fog_light_hw.comp - - Opaque 0 0\n",false},
+    }) {
+        os.remove(keys)
+        if c.keys!="" {shaders_write(t,keys,text=c.keys)}
+        deferred:=shaders_deferred(&p)
+        software:=c.software || shaders.HOST_BACKEND==.Metal
+        testing.expectf(t,deferred==({.Software_Rays} if software else {}),"%s: %v",c.name,deferred)
+    }
 }

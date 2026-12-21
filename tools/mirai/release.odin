@@ -371,14 +371,14 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
                                         windows=windows)
         if pe!=.None {return fmt.tprintf("Check %v shipped files and executable: %v",target,pe)}
         optimized:bool
-        if why:=build.game_archive_check(archives[target],info.digest,info.entry_path,
+        if why:=build.game_archive_check(archives[target],info.tree,info.entry_path,
             state.game_id,inputs,target,public,&optimized);why!="" {return fmt.tprintf("%v: %s",target,why)}
         item:=&m.artifacts[i]
         if info.archive_bytes>kai.RELEASE_BYTES_MAX || len(info.entry_path)>=len(item.entry) {
             return "Game archive or entry path exceeds the release limit"
         }
         item.target=target
-        item.digest=store.Hash(info.digest)
+        item.digest,item.tree=store.Hash(info.digest),store.Hash(info.tree)
         item.revision=store.address_of_bytes(transmute([]u8)fmt.tprintf("%s %t",inputs,optimized))
         if i>0 && item.revision!=m.artifacts[0].revision {
             return "All platforms must use the same build mode. Rebuild with --target all."
@@ -386,7 +386,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:kai.Game_Id,identity
         item.size=i64le(info.archive_bytes)
         base.text_set(item.entry[:],info.entry_path)
         if p.additional[target]!="" || target==native && p.shipped!="" {
-            state.sources[i]={folder,release_hex(info.digest[:]),windows}
+            state.sources[i]={folder,release_hex(info.tree[:]),windows}
         }
         m.artifact_count+=1
     }

@@ -6,6 +6,7 @@ import "core:math/rand"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "mirai:std/base"
 
 @(private)
 BINARY_TEMP_PREFIX :: ".mirai-copy-"
@@ -19,15 +20,7 @@ binary_pdb :: proc(binary:string,program:=false) -> string {
     return fmt.tprintf("%s%s",stem,"-program.pdb" if program else ".pdb")
 }
 
-// A cache entry already stages all its files in a directory published together.
-@(private)
-cache_binary_copy :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
-    if os.copy_file(to,from)!=nil {return false}
-    if !symbols {return true}
-    pdb:=binary_pdb(from)
-    return !os.is_file(pdb) || os.copy_file(binary_pdb(to),pdb)==nil
-}
-
+// Publishes a copy of the binary at from at to, with its symbols when symbols.
 @(private)
 cached_binary_publish :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
     if !os.is_file(from) {return false}
@@ -66,6 +59,11 @@ copy_binary :: proc(to,from:string) -> (ok:bool) {
     if stat_error!=nil || info.type!=.Regular {return false}
     staged,path_ok:=binary_temp_path(folder)
     if !path_ok {return false}
+    if base.file_clone(from,staged,info.mode&os.Permissions_All) {
+        if publish(staged,to) {return true}
+        _=os.remove(staged)
+        return false
+    }
     output,create_error:=os.open(staged,{.Write,.Create,.Excl},info.mode&os.Permissions_All)
     if create_error!=nil {return false}
     defer if !ok {_=os.remove(staged)}

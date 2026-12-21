@@ -9,6 +9,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
@@ -20,9 +21,9 @@ import "mirai:std/subprocess"
 // checkout without either gets its own: that is where installs write.
 deps_folder :: proc(root:string,allocator:=context.allocator) -> string {
     own:=join(root,".deps")
-    if os.is_dir(own) {return slashes(own,allocator)}
+    if base.is_folder(own) {return slashes(own,allocator)}
     shared:=join(project.shared_root(root,context.temp_allocator),".deps")
-    if os.is_dir(shared) {return slashes(shared,allocator)}
+    if base.is_folder(shared) {return slashes(shared,allocator)}
     return slashes(own,allocator)
 }
 
@@ -37,7 +38,7 @@ deps_compiler :: proc(root:string,allocator:=context.allocator) -> (path:string,
     executable:=strings.concatenate({"odin",project.EXECUTABLE_SUFFIX},context.temp_allocator)
     for folder in ([3]string{"odin/dist","linux-amd64/odin","odin"}) {
         candidate:=join(deps,folder,executable)
-        if os.is_file(candidate) {return slashes(candidate,allocator),true}
+        if base.is_file(candidate) {return slashes(candidate,allocator),true}
     }
     return "",false
 }
@@ -261,7 +262,7 @@ build_owner_stalled :: proc(owner,holder:string,now:time.Time) -> bool {
     pid,valid:=strconv.parse_int(holder[4:comma],10)
     if !valid || pid<=0 {return false}
     if !subprocess.process_alive(pid) {return true}
-    modified,error:=os.modification_time_by_path(owner)
+    modified,error:=base.file_modified(owner)
     return error==nil && time.diff(modified,now)>=BUILD_HEARTBEAT_LIMIT
 }
 

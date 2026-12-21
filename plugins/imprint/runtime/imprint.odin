@@ -258,7 +258,7 @@ imprint_render :: proc(
     for &displaced in state.displaced {
         if displaced.valid && displaced.seen!=state.frame {displaced_drop(app.renderer,poses,&displaced)}
     }
-    if state.job_count>0 {erender.frame_pass(app.renderer,.Geometry,imprint_record,state)}
+    if state.job_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="imprint",record=imprint_record,user=state})}
 }
 
 // A mesh under an Imprint_Ground: drawn through its copy, the posed mesh of

@@ -152,7 +152,7 @@ panels_sync :: proc(s:^Session,panels:^Project_Panels) {
     entries,error:=os.read_all_directory_by_path(panel_folder(s),context.temp_allocator)
     if error!=nil {return}
     for entry in entries {
-        if entry.type!=.Regular || !strings.has_suffix(entry.name,PANEL_EXTENSION) {continue}
+        if entry.type!=.Regular || base.name_hidden(entry.name) || !strings.has_suffix(entry.name,PANEL_EXTENSION) {continue}
         id:=strings.trim_suffix(entry.name,PANEL_EXTENSION)
         if message:=panel_id_check(id);message!="" {
             log.warnf("%s: %s",entry.fullpath,message)

@@ -262,6 +262,7 @@ api_filmstrip_take :: proc(s:^Session,strip:^Api_Filmstrip,ran:int) -> string {
     pixels,width,height,drawn:=api_play_pixels(s,r,strip.frames,strip.window,debug=debug)
     if !drawn {return fmt.tprintf("The game could not be drawn: %s",host.app_draw_problem(s.app))}
     defer delete(pixels,s.app.allocator)
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" && !strip.window {return problem}
     w:=run_ref(s,r)
     density:=s.app.ui_input.scale>0?s.app.ui_input.scale:1
     view:=[4]f32{0,0,f32(width),f32(height)}

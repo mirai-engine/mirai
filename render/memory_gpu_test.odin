@@ -55,7 +55,7 @@ gpu_renderer_tables_without_memory_are_refused_and_keep_what_they_had :: proc(t:
 // targets would alone. Frames that run the direct light, the contact
 // occlusion and the effects of the stack on it stay clean.
 @(test)
-gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most :: proc(t: ^testing.T) {
+gpu_transient_targets_only_share_bytes_outside_their_lifetimes :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.direct_half_resolution, settings.gi_enabled = false, true
 	f: Fixture
@@ -74,20 +74,54 @@ gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most :: proc(t: ^te
 	targets := &r.targets
 	if !testing.expect(t, targets.transient > 0, "the view has its transient targets") {return}
 	entry := &r.transients[targets.transient - 1]
-	staged: [Transient_Stage]u64
 	alone: u64
-	descs := TRANSIENT_TARGETS
+	testing.expect(t, targets.visibility != 0 && targets.direct_points != 0)
+	testing.expect(t, targets.decal_color == 0 && targets.glass_points == 0)
+	testing.expect(t, targets.contact_back == 0 && targets.post_hdr == {} && targets.post_ldr == {})
+	testing.expect_value(t, targets.direct_blockers == 0, r.hardware_rt)
+	testing.expect(t, targets.contact != 0)
 	for target in Transient_Target {
 		texture := transient_slot(targets, target)^
-		testing.expectf(t, texture == entry.textures[target] && texture != 0, "%v is the texture of the heap", target)
+		testing.expect_value(t, texture, entry.textures[target])
+		testing.expect_value(t, texture != 0, entry.key.lives[target].first >= 0)
+		if texture == 0 {continue}
 		testing.expectf(t, rhi.texture_bytes(device, texture) == 0, "%v holds no memory of its own", target)
-		bytes := rhi.texture_desc_bytes(rhi.texture_desc(device, texture))
-		staged[descs[target].stage] += bytes
+		desc := rhi.texture_desc(device, texture)
+		bytes, align := rhi.texture_placement(device, desc)
+		testing.expect(t, align > 0 && desc.offset % align == 0)
 		alone += bytes
+		for other, earlier in entry.textures {
+			if other == 0 || earlier >= target || !overlap(entry.key.lives[target], entry.key.lives[earlier]) {continue}
+			prior := rhi.texture_desc(device, other)
+			size, _ := rhi.texture_placement(device, prior)
+			testing.expectf(t, prior.offset + size <= desc.offset || desc.offset + bytes <= prior.offset, "%v and %v overlap", earlier, target)
+		}
 	}
 	heap := rhi.heap_size(device, entry.heap)
-	most := max(staged[.Decals], staged[.Direct], staged[.Contact], staged[.Post])
-	testing.expectf(t, heap >= most && 2 * heap < alone, "the heap holds %d bytes for stages of %v, %d alone", heap, staged, alone)
+	testing.expectf(t, heap > 0 && heap < alone, "the heap holds %d bytes for %d alone", heap, alone)
+	held := entry.heap
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	testing.expect_value(t, entry.heap, held)
+	coat := DEFAULT_MATERIAL
+	coat.coat.weight = 0.5
+	if !testing.expect(t, materials_set(r, {coat}), r.error) {return}
+	if !testing.expect(t, scene_update(r, 0, {
+		{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}, material = 1},
+	}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	back := targets.contact_back
+	if !testing.expect(t, back != 0) {return}
+	held = r.transients[targets.transient - 1].heap
+	away := camera
+	away.position.x += 1000
+	for view in ([2]Camera{away, camera}) {
+		if !testing.expect(t, renderer_frame(r, {camera = view}), r.error) {return}
+		testing.expect_value(t, targets.contact_back, back)
+		testing.expect_value(t, r.transients[targets.transient - 1].heap, held)
+	}
+	testing.expect(t, renderer_main_pipeline(r, renderer_standard_pipeline(r, .Light)))
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	testing.expect(t, targets.contact == 0 && targets.contact_back == 0 && targets.direct_points != 0)
 	fmt.printfln("transient targets at 1440x900: a heap of %.1f MiB in place of %.1f MiB", f64(heap) / (1 << 20), f64(alone) / (1 << 20))
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

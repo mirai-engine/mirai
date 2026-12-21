@@ -1,4 +1,4 @@
-//! mirai hook vertex foliage_lean foliage_sway foliage_reach
+//! mirai hook vertex foliage_lean foliage_sway
 // How a vertex of an instance of a batch of foliage moves (params.y 1; the
 // batches of anything else are left alone): bent about the place of its
 // instance by the lean of the whole plant, by the red of its vertex color,
@@ -12,10 +12,24 @@
 // instance; each vertex only places itself by it. What the wind does fades
 // out with the distance from the eye (foliage_wind_fade).
 // The maps of the shadows near the eye place a swaying caster through it too;
-// no ray meets it swaying. The culls grow the box of what it moves by how far
-// it moves it as its plant leans now (foliage_reach), not by the most any
-// wind or bender could.
+// no ray meets it swaying.
 #include "foliage_sway.slang"
+
+// A trampled plant can still lean beyond the wind, even in another view.
+// Else the chord of its bend is at most height times angle, plus the
+// turbulence and flutter in params.w (hook_vertex). Keep the full wind
+// through its fade and leave slack at both boundaries for float rounding.
+#define MIRAI_BATCH_REACH foliage_reach
+float foliage_reach(float3 pivot, float4 params, float top, float full) {
+    if (!(params.y > 0.0)) return full;
+    float4 field = frame.foliage_wind.trample;
+    if (frame.foliage_wind.textures.x != 0xffffffffu &&
+        all(abs(pivot.xz - field.xy) <= 0.501 * field.w)) return full;
+    float3 offset = pivot - frame.camera_position.xyz;
+    float distance = frame.cut.z * 1.001;
+    if (!(distance > 0.0) || dot(offset, offset) > distance * distance) return 0.0;
+    return (max(top - pivot.y, 0.0) * (WIND_SPEED_MAX * params.x) + params.w) * 1.001;
+}
 
 // The lean the field keeps at a plant standing at pivot, radians along x and
 // z of the world: none outside the field, fading at its edge, nor where what
@@ -66,16 +80,4 @@ float3 foliage_sway(float3 world, float3 pivot, float4 color, float4 lean) {
     float3 p = pivot + foliage_bend(rest, bent) + foliage_turbulence(rest, bent, lean.w);
     if (lean.z > 0.0) p += foliage_flutter(rest, lean.xy, float2(lean.z * color.r * color.g, lean.w));
     return p;
-}
-
-// How far foliage_sway takes a point at most `height` metres over where its
-// plant stands from where it rests, by the lean of its plant (foliage_lean):
-// along the chord it turns by, stirring and fluttering. A vertex color takes
-// none of it farther (its red and green are at most 1).
-float foliage_reach(float4 lean, float height) {
-    float angle = length(lean.xy);
-    float h = max(height, 0.0);
-    float bend = 2.0 * sin(0.5 * min(angle, 3.14159265)) * h;
-    float stir = SWAY_TURBULENCE * min(angle, SWAY_TURBULENCE_LEAN) * h / (1.0 + h / SWAY_TURBULENCE_HEIGHT);
-    return bend + stir + max(lean.z, 0.0);
 }

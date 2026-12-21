@@ -160,7 +160,7 @@ deform_render :: proc(
     for &shaped in state.shaped {
         if shaped.valid && shaped.seen!=state.frame {shaped_drop(app.renderer,poses,&shaped)}
     }
-    if state.active_count>0 {erender.frame_pass(app.renderer,.Geometry,deform_record,state)}
+    if state.active_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="deform",record=deform_record,user=state})}
 }
 
 // Releases deform from the entity's Pose_Slot (keeps the Pose_Slot alive if skinned).

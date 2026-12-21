@@ -28,9 +28,9 @@ A scene is entities with components: a file of `assets/` written by `mirai rpc` 
 
 ## Plugins
 
-In `project.mirai`: `"plugins": ["spawn","physics","terrain","foliage","water","fog","shapes"]`.
-Foliage stands on whatever ground the world has (terrain); `water` brings `fog`. A plugin not
-listed skips its components in a scene without an error.
+Use `"plugins": ["spawn","terrain","foliage","water","shapes"]` in `project.mirai`.
+Water activates physics, fog and VFX. List any you need independently so they stay active
+if you remove water. The world skips scene components whose plugin is inactive.
 
 ## Light
 

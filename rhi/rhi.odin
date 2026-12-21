@@ -16,12 +16,11 @@
 //     (set 0, push descriptors) and to Metal [[buffer(N)]]/[[texture(N)]]/
 //     [[sampler(N)]]. Shaders take parameters from uniform buffers, never push
 //     constants, so the same SPIR-V/MSL pair works everywhere.
-//   - Hazards follow from what dispatches and draws bind: the backend tracks the
-//     current access of every resource and emits only the barriers that are
-//     needed, those of a render pass before it begins. cmd_barrier_* declares
-//     the accesses nothing binds: the host reading a buffer, a texture sampled
-//     through the texture table or by another process. Metal tracks hazards
-//     itself and treats these calls as validation.
+//   - Vulkan tracks accesses per resource and image layout per mip
+//     (hazards.odin), emitting the barriers for a render pass before it
+//     begins. Metal uses serial dispatches and tracked resources and heaps.
+//     cmd_barrier_* declares accesses such as host reads and sampling via
+//     the texture table. Both backends log them for frame graph validation.
 //   - Clip space is Y-up with depth in [0,1] on both backends (Vulkan uses a
 //     negative viewport height), so projection matrices are shared.
 //   - Textures a shader picks by index at run time (material maps) live in the
@@ -59,6 +58,9 @@ PIPELINE_NAME_BYTES :: 64 // of the name a pipeline keeps; past them it is cut
 MAX_BINDING_SLOTS    :: 42 // Shared texture slots precede the texture table.
 MAX_BUFFER_BINDING_SLOTS :: 30 // Metal buffer index 30, its last, holds the texture table.
 MAX_SAMPLER_BINDING_SLOTS :: 16
+// The most slots a pipeline uses, besides the texture table: the least
+// maxPushDescriptors a Vulkan device with push descriptors gives.
+MAX_PIPELINE_BINDINGS :: 32
 MAX_COLOR_TARGETS    :: 8
 MAX_RENDER_PASS_COMMANDS :: 16384 // portable recording budget for passes with unbounded draw counts
 MAX_TEXTURE_MIPS     :: 14
@@ -230,7 +232,11 @@ Buffer_Desc :: struct {
 	name:   string,
 }
 
-Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst}
+// Transient: a target whose texels live within one render pass alone, which
+// never loads or stores them (Load_Op.Load, Store_Op.Store): tile memory and
+// no allocation on Metal (memoryless), a transient attachment on Vulkan. It
+// takes no usage but its target usage.
+Texture_Usage_Flag :: enum u8 {Sampled, Storage, Color_Target, Depth_Target, Transfer_Src, Transfer_Dst, Transient}
 Texture_Usage :: bit_set[Texture_Usage_Flag; u8]
 
 // The usage of a texture the texture table holds: Sampled, and Storage for
@@ -253,7 +259,7 @@ Heap_Desc :: struct {
 // The heaps a device holds at most.
 HEAP_CAPACITY :: 64
 // The textures one heap holds at most.
-HEAP_TEXTURES :: 32
+HEAP_TEXTURES :: 40
 
 // The texels of a new texture are undefined until an upload, a clear or a
 // pass writes them: nothing reads a texture it did not write.
@@ -279,6 +285,16 @@ texture_desc_problem :: proc "contextless" (desc: Texture_Desc, limit: u32) -> s
 	if layers > 1 && desc.depth > 1 {return "a 3D texture has no layers"}
 	if layers > limit {return "more layers than the device takes"}
 	if desc.cube && (layers % 6 != 0 || desc.width != desc.height) {return "a cube needs square faces, six per cube"}
+	if .Transient in desc.usage && (desc.usage - {.Transient, .Color_Target, .Depth_Target} != {} || desc.usage & {.Color_Target, .Depth_Target} == {} || desc.heap != 0) {
+		return "a transient texture is a target alone, of no heap"
+	}
+	return ""
+}
+
+// What keeps an attachment of a render pass from being one: a transient
+// target never loads or stores its texels.
+attachment_problem :: proc "contextless" (desc: Texture_Desc, load: Load_Op, store: Store_Op) -> string {
+	if .Transient in desc.usage && (load == .Load || store == .Store) {return "a transient target neither loads nor stores"}
 	return ""
 }
 
@@ -333,6 +349,17 @@ Binding_Kind :: enum u8 {
 	Sampler,
 	Accel,
 	Texture_Table,     // the device's texture table; its slot is TEXTURE_TABLE_SLOT
+}
+
+// The slots the stages of a pipeline use together, besides the texture table:
+// at most MAX_PIPELINE_BINDINGS on either backend, so what runs on one runs on the other.
+pipeline_bindings :: proc "contextless" (codes: ..^Shader_Code) -> int {
+	used: bit_set[0 ..< MAX_BINDING_SLOTS; u64]
+	for code in codes {
+		if code == nil {continue}
+		for b in code.bindings {if b.kind != .Texture_Table && b.slot < MAX_BINDING_SLOTS {used += {int(b.slot)}}}
+	}
+	return card(used)
 }
 
 binding_slot_valid :: proc "contextless" (slot: u32, kind: Binding_Kind) -> bool {
@@ -436,7 +463,8 @@ shader_code_set :: proc "contextless" (code: ^Shader_Code, bytes: []u8, entry: s
 Compare :: enum u8 {Never, Less, Less_Equal, Equal, Greater, Greater_Equal, Always}
 Cull_Mode :: enum u8 {None, Back, Front}
 // Alpha_Color: as Alpha for the color, and the alpha of the target stays as it is.
-Blend_Mode :: enum u8 {Opaque, Alpha, Premultiplied, Additive, Multiply, Alpha_Color}
+// Keep: the target stays as it is (a draw of the pass that writes only depth).
+Blend_Mode :: enum u8 {Opaque, Alpha, Premultiplied, Additive, Multiply, Alpha_Color, Keep}
 Topology :: enum u8 {Triangles, Lines}
 
 Compute_Pipeline_Desc :: struct {
@@ -466,6 +494,7 @@ Access :: enum u8 {
 	None,
 	Shader_Read,      // uniform, storage or sampled read
 	Shader_Write,     // storage write (read-modify-write included)
+	Shader_Atomic,    // storage updated only with atomics, which need no order among themselves
 	Index_Read,
 	Indirect_Read,
 	Color_Target,
@@ -482,7 +511,7 @@ Access :: enum u8 {
 
 access_is_write :: proc "contextless" (a: Access) -> bool {
 	#partial switch a {
-	case .Shader_Write, .Color_Target, .Depth_Target, .Transfer_Write, .Accel_Build_Write: return true
+	case .Shader_Write, .Shader_Atomic, .Color_Target, .Depth_Target, .Transfer_Write, .Accel_Build_Write: return true
 	}
 	return false
 }
@@ -525,6 +554,14 @@ Render_Pass_Desc :: struct {
 	color_count: int,
 	depth:       Depth_Attachment, // texture 0 = no depth
 	name:        string,
+	area:        [2]u32, // width and height from the top-left corner the viewport and scissor start at, within the attachments; zero: the smallest attachment. Clears still clear all of them
+}
+
+// What the viewport and scissor of a render pass start at (Render_Pass_Desc.area)
+// over attachments of that extent.
+pass_area :: proc "contextless" (area, extent: [2]u32) -> [2]u32 {
+	if area.x == 0 || area.y == 0 {return extent}
+	return {min(area.x, extent.x), min(area.y, extent.y)}
 }
 
 // Matches VkDrawIndexedIndirectCommand and MTLDrawIndexedPrimitivesIndirectArguments.
@@ -566,6 +603,28 @@ Blas_Build :: struct {
 	rebuild: bool,
 }
 
+// A TLAS update can switch a mesh between already built cuts. Keep each
+// instance's active state, order, custom index and flags. The revision also
+// rules out changes to the native BLAS table since the last build.
+@(private)
+Tlas_History :: struct {
+	frame, blas_revision: u64,
+	count, remaining:     u32,
+}
+
+// Static trees keep their normal build flags. Only consecutive compatible
+// builds opt into updates, with a periodic rebuild to limit traversal cost.
+@(private)
+tlas_next :: proc "contextless" (h: ^Tlas_History, frame, revision: u64, count: u32,
+                                 same_members: bool) -> (allow_update, refit: bool) {
+	allow_update = same_members && count > 0 && count == h.count &&
+	               frame == h.frame + 1 && revision == h.blas_revision
+	refit = allow_update && h.remaining > 0
+	h.frame, h.blas_revision, h.count = frame, revision, count
+	h.remaining = (h.remaining - 1 if refit else 120) if allow_update else 0
+	return
+}
+
 // An instance of a TLAS as cmd_build_tlas reads it from a buffer, the same
 // on every backend: the CPU or a compute of the caller writes it, and the
 // translation of the RHI (tlas_translator_set) makes it native.
@@ -592,6 +651,33 @@ TLAS_SLOT_NATIVE :: 2
 TLAS_TABLE_HEADER :: 8
 TLAS_GROUP :: 64
 TLAS_DISPATCH_X :: 32768
+// The fills and copies of buffers as a dispatch (buffer_words.comp.slang,
+// words_shader_set): its bindings, and its groups of WORDS_GROUP threads, at
+// most WORDS_GROUPS, each thread a word every stride of them.
+WORDS_SLOT_PARAMS :: 0
+WORDS_SLOT_SOURCE :: 1
+WORDS_SLOT_TARGET :: 2
+WORDS_GROUP :: 64
+WORDS_GROUPS :: 4096
+
+// The parameters of buffer_words.comp: words from target, value in each or
+// those of source from its word source when copy is 1.
+@(private)
+Words_Params :: struct {count, value, source, target, copy, stride, pad0, pad1: u32}
+
+// Why code cannot be the fills and copies of buffers; empty when it can.
+words_shader_problem :: proc(code: ^Shader_Code) -> string {
+	if code == nil || code.stage != .Compute || code.threadgroup != {WORDS_GROUP, 1, 1} {return "the fills and copies of buffers need a compute shader of WORDS_GROUP threads a group"}
+	wanted := [3]Binding_Info{{slot = WORDS_SLOT_PARAMS, kind = .Uniform_Buffer}, {slot = WORDS_SLOT_SOURCE, kind = .Storage_Buffer}, {slot = WORDS_SLOT_TARGET, kind = .Storage_Buffer_RW}}
+	if len(code.bindings) != len(wanted) {return "the fills and copies of buffers bind their parameters, source and target alone"}
+	for want in wanted {
+		found := false
+		for binding in code.bindings {found ||= binding.slot == want.slot && binding.kind == want.kind}
+		if !found {return "the fills and copies of buffers bind them at WORDS_SLOT_PARAMS, WORDS_SLOT_SOURCE and WORDS_SLOT_TARGET"}
+	}
+	return ""
+}
+
 // Where a native instance keeps its transform: by rows (Vulkan) or by columns (Metal).
 TLAS_LAYOUT_ROWS :: 0
 TLAS_LAYOUT_COLUMNS :: 1
@@ -607,10 +693,11 @@ Tlas_Table_Header :: struct {count, layout, stride, first, ids, opaque, tested, 
 #assert(size_of(Tlas_Table_Header) == TLAS_TABLE_HEADER * 4)
 
 // The id of a BLAS in Tlas_Instance.blas, while it lives; 0 for anything else.
-accel_id :: proc(d: ^Device, accel: Accel) -> u32 {
+// Only a built BLAS has an active instance in the native translation table.
+accel_id :: proc(d: ^Device, accel: Accel) -> (id: u32, built: bool) #optional_ok {
 	a := pool_get(&d.accels, base.Handle(accel))
-	if a == nil || a.top_level {return 0}
-	return base.handle_index(base.Handle(accel)) + 1
+	if a == nil || a.top_level {return 0, false}
+	return base.handle_index(base.Handle(accel)) + 1, a.built
 }
 
 // What the translation of TLAS instances needs of its shader: the bindings
@@ -636,7 +723,9 @@ Features :: struct {
 	timestamps:          bool, // cmd_timestamp intervals while timestamps_want is on; else one "frame" interval
 	validation:          bool, // API validation is active
 	clip_distance:       bool, // a vertex shader can clip by planes of its own
+	pipeline_statistics: bool, // Vulkan: pipelines say the registers the driver gave them (Device_Desc.pipeline_statistics); Metal answers maxTotalThreadsPerThreadgroup always
 	stop_place:          bool, // the GPU marks where it goes, so a loss (device_failure) and a hang (the watchdog) name where it stopped; Vulkan with VK_AMD_buffer_marker
+	fp16:                bool, // shaders compute their half floats as half: Vulkan with shaderFloat16, Metal always; else as float (shader_half.odin)
 }
 
 Device_Type :: enum u8 {Other, Integrated, Discrete, Virtual, CPU}
@@ -691,6 +780,10 @@ Device_Desc :: struct {
 	// presents to it is chosen. Zero: no window, frames draw only into textures.
 	surface:                    Surface_Desc,
 	pipeline_cache_path:        string,   // Vulkan: compiled pipelines persisted across runs ("" = memory only)
+	// Vulkan: each pipeline keeps the statistics of what the driver compiled
+	// (VK_KHR_pipeline_executable_properties, where it has it), which give
+	// the registers of Pipeline_Pressure; also MIRAI_PIPELINE_STATISTICS=1.
+	pipeline_statistics:        bool,
 	// The file a submission the GPU has not finished late_ms after it went is
 	// written to, flushed to disk, until it finishes (watchdog.odin); "": none.
 	late_record:                string,
@@ -914,6 +1007,7 @@ Gpu_Timing :: struct {
 	name:     string,
 	ms:       f32,
 	commands: Pass_Commands, // what the pass recorded; zeros in a frame without passes
+	pressure: Pipeline_Pressure, // the most any pipeline bound in the pass asks of a core
 	// The interval on the clock of time.tick_now, in nanoseconds. GPU
 	// timestamps are converted with a CPU and GPU pair sampled at collection
 	// (Metal, and Vulkan with calibrated timestamps); without calibration Vulkan
@@ -929,14 +1023,46 @@ MAX_TIMESTAMP_NAME_BYTES :: 64
 
 // The commands of a pass or a frame that reach the GPU: draws whose
 // arguments the CPU gave, commands that draw what the GPU wrote and their
-// records (a command may hold several), compute dispatches of both kinds, and
-// binds that changed the pipeline bound.
+// records (a command may hold several), compute dispatches of both kinds,
+// binds that changed the pipeline bound, explicit pipeline barriers
+// (Vulkan), the render passes begun and the
+// command encoders opened (Metal alone: render, compute, blit and
+// acceleration structure ones; a frame that wants timings opens one more at
+// each pass). Every field is a u32 (pass_commands_add).
 Pass_Commands :: struct {
-	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds: u32,
+	draws, indirect_draws, indirect_records, dispatches, indirect_dispatches, pipeline_binds, barriers: u32,
+	render_passes, encoders: u32,
+}
+
+#assert(size_of(Pass_Commands) % size_of(u32) == 0)
+
+// The sum of two counts of commands, or the most of each.
+pass_commands_add :: proc "contextless" (a, b: Pass_Commands, most := false) -> Pass_Commands {
+	N :: size_of(Pass_Commands) / size_of(u32)
+	x, y := transmute([N]u32)a, transmute([N]u32)b
+	for &v, i in x {v = max(v, y[i]) if most else v + y[i]}
+	return transmute(Pass_Commands)x
+}
+
+// What a pipeline asks of a core of the GPU, which bounds how many threads
+// it keeps in flight. registers: of each thread, as the driver compiled it
+// (Vulkan with Device_Desc.pipeline_statistics, where the driver reports it;
+// 0: not known). threads: the most of one group (Metal:
+// maxTotalThreadsPerThreadgroup, under 1024 when registers limit it; 0: not
+// known).
+Pipeline_Pressure :: struct {
+	registers: u16,
+	threads:   u16,
+}
+
+// The pressure of two pipelines in one pass: the most registers and the fewest threads.
+pipeline_pressure_worst :: proc "contextless" (a, b: Pipeline_Pressure) -> Pipeline_Pressure {
+	threads := a.threads if b.threads == 0 else b.threads if a.threads == 0 else min(a.threads, b.threads)
+	return {registers = max(a.registers, b.registers), threads = threads}
 }
 
 @(private)
-Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind}
+Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeline_Bind, Barrier, Render_Pass, Encoder}
 
 // The cmd_timestamp names a frame recorded, in order, kept on the CPU on every
 // device: its timings name their intervals by them and the watchdog lists them.
@@ -947,6 +1073,7 @@ Frame_Passes :: struct {
 	names:    [MAX_TIMESTAMPS]string,
 	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
 	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
+	pressure: [MAX_TIMESTAMPS]Pipeline_Pressure, // the worst of the pipelines each pass bound
 	total:    Pass_Commands, // of the whole frame, the commands before its first pass included
 }
 
@@ -956,6 +1083,7 @@ frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
 	if p.count >= MAX_TIMESTAMPS {p.overflow = true; return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
 	p.commands[p.count] = {}
+	p.pressure[p.count] = {}
 	p.count += 1
 	return true
 }
@@ -970,10 +1098,19 @@ frame_passes_count :: proc "contextless" (p: ^Frame_Passes, command: Gpu_Command
 		case .Dispatch:          c.dispatches += 1
 		case .Indirect_Dispatch: c.indirect_dispatches += 1
 		case .Pipeline_Bind:     c.pipeline_binds += 1
+		case .Barrier:           c.barriers += 1
+		case .Render_Pass:       c.render_passes += 1
+		case .Encoder:           c.encoders += 1
 		}
 	}
 	add(&p.total, command, records)
 	if p.count > 0 {add(&p.commands[p.count - 1], command, records)}
+}
+
+// Keeps what a pipeline bound in the pass being recorded asks of a core.
+@(private)
+frame_passes_pressure :: proc "contextless" (p: ^Frame_Passes, pressure: Pipeline_Pressure) {
+	if p.count > 0 && pressure != {} {p.pressure[p.count - 1] = pipeline_pressure_worst(p.pressure[p.count - 1], pressure)}
 }
 
 // Oversized transients one frame holds.
@@ -1111,19 +1248,6 @@ texture_desc_bytes :: proc(desc: Texture_Desc) -> (bytes: u64) {
 texture_bytes :: proc(d: ^Device, texture: Texture) -> u64 {
 	desc := texture_desc(d, texture)
 	return 0 if desc.heap != 0 else texture_desc_bytes(desc)
-}
-
-// Where each of the textures of descs starts in a heap that holds them all
-// at once, one after another, and the bytes of that heap.
-texture_places :: proc(d: ^Device, descs: []Texture_Desc, offsets: []u64) -> (size: u64, ok: bool) {
-	if len(offsets) < len(descs) {return}
-	for desc, i in descs {
-		bytes, align := texture_placement(d, desc)
-		if bytes == 0 {return 0, false}
-		offsets[i] = (size + align - 1) / align * align
-		size = offsets[i] + bytes
-	}
-	return size, true
 }
 
 // The format that holds the same bytes without the sRGB encoding.

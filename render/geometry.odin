@@ -62,12 +62,6 @@ Mesh_Record :: struct {
 	tangent_normal_count:            u32,
 	tangent_tangent_count:           u32,
 	stream:                          ^Mesh_Stream, // of a mesh whose levels out of its root come and go (levels.odin)
-	whole:                           u64, // the frame + 1 an extension last drew all of its finest levels (frame_mesh_whole); 0: none
-	draw_first:                      u32,  // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws_plan), CLUSTER_DRAW_VERTICES each
-	draw_listed:                     bool, // they are there this frame
-	draw_written:                    bool, // and written: a mesh whose levels stream is written again each frame
-	draw_moved:                      bool, // its place changed since its row of the mesh table went to the GPU
-	draw_asked:                      u64,  // the frame + 1 an instance drawn whole asked for them
 }
 
 // The streams of the blocks of the levels of a mesh of flags.
@@ -807,7 +801,6 @@ gpu_mesh :: proc(m: Mesh_Record) -> Gpu_Mesh {
 		chain_word = m.chain_word, chain_count = m.chain_count, vertex_count = m.vertex_count, slot_word = m.slot_word,
 		flags = m.flags, slab_axes = m.slab_axes, number_count = m.number_count, finest_clusters = m.finest_clusters,
 		bounds_min = {m.bounds_min.x, m.bounds_min.y, m.bounds_min.z, 0}, bounds_max = {m.bounds_max.x, m.bounds_max.y, m.bounds_max.z, 0},
-		draw_first = m.draw_first if m.draw_listed else GPU_NONE,
 	}
 	for ray, k in m.rays {row.rays[k] = {ray.bvh_root, ray.triangle_offset, ray.table_word, ray.table_opaque}}
 	// A mesh traces its finest levels where it has no coarser cut.

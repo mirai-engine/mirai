@@ -137,7 +137,7 @@ a_surface_seen_only_in_a_mirror_keeps_its_reflectance_and_layers :: proc(t: ^tes
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_pass(r, .Mask, portals_record, state))
+		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
@@ -185,7 +185,7 @@ a_mirror_shows_the_body_of_the_player_and_never_its_viewmodel :: proc(t: ^testin
 	for _ in 0 ..< 3 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_pass(r, .Mask, portals_record, state))
+		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
@@ -230,7 +230,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	for _ in 0 ..< 4 {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_pass(r, .Mask, portals_record, state))
+		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
 	rhi.device_wait_idle(f.device)
@@ -292,6 +292,8 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 		{object_id = 3, mesh = f.cube, transform = trs({0, 0.6, -1}, {0.15, 1.2, 0.15}), tint = {0.8, 0.8, 0.8}},
 	}
 	gpu.scene_set_environment(r, {}, {sky = {0, 0, 0}})
+	// With no sun, sky, emission or indirect light, the HDR image holds only the lamp's light.
+	gpu.scene_set_indirect(r, 0)
 	gpu.scene_update(r, 0, instances[:pole ? 3 : 2], true)
 	if !testing.expect(t, gpu.scene_light_update(r, 0, lamp), r.error) {return}
 	state := new(Portals_Gpu)
@@ -312,10 +314,10 @@ portal_lit :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames: i
 	for _ in 0 ..< frames {
 		state.pipeline = gpu.stage_pipeline(r, {stage = .Mask, shader = "portal_mask", name = "portal masks"})
 		if !testing.expect(t, state.pipeline != 0, "the shaders of the plugin have the mask of portals") {return}
-		testing.expect(t, gpu.frame_pass(r, .Mask, portals_record, state))
+		testing.expect(t, gpu.frame_node(r,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state}))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 		rhi.device_wait_idle(f.device)
-		if !testing.expect(t, rhi.texture_read(f.device, targets.direct, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
+		if !testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(texels))[:count * 8]), rhi.device_error(f.device)) {return}
 		for &sum, i in light {sum += (0.2126 * f32(texels[i * 4]) + 0.7152 * f32(texels[i * 4 + 1]) + 0.0722 * f32(texels[i * 4 + 2])) / f32(frames)}
 	}
 	return light, depths, testing.expect(t, rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))

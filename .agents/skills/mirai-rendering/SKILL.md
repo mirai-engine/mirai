@@ -54,12 +54,12 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [probe volume & worlds](references/gi.md#probe-volume),
   [sky & atmosphere](references/gi.md#sky-and-sun),
   [units, exposure & display transform](references/display.md#units), and
-  [settings, resolution & inspection](references/settings.md#settings).
+  [settings, resolution, presets & media grid](references/settings.md#settings).
 - **Verification:** [GPU environment & golden reads](references/verification.md#gpu-environment),
   [measuring GI](references/verification.md#measuring-gi), and
   [render check](references/verification.md#render-check). Particles belong to
   [`mirai-world`](../mirai-world/SKILL.md); render plugins (`decals`, `fog`, `portals`, `fsr`,
-  `lens`) to [`mirai-plugins`](../mirai-plugins/SKILL.md).
+  `metalfx`, `lens`) to [`mirai-plugins`](../mirai-plugins/SKILL.md).
 
 ## Workflow
 
@@ -93,9 +93,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   Decals modify surfaces before lighting (never forward-lit). Read G-buffer only via
   `include/gbuffer.slang`; prepare layers only via `shading_layers`.
 - **Lights, shadows & glass:** Direct light cost scales with samples, never light count. The shadow
-  atlas holds sun levels only (redrawn whole every frame, culled independently of camera depth);
-  local lights trace rays. Glass never casts shadows or tints light (colored projection uses
-  textured lights).
+  atlas holds sun levels only (redrawn every frame, only casters over squares this frame's
+  receivers read; camera depth marks receivers, never occludes casters); local lights trace rays.
+  Glass never casts shadows or tints light (colored projection uses textured lights).
 - **Deterministic GI & no SSR:** Indirect uses fixed sampling with no screen-space GI history
   (`indirect_compose` and `sun_light` are the single composition/sun paths). Reflections stay soft
   from DDGI probes — **never propose or add SSR** (explicit mirrors use `plugins/portals`).

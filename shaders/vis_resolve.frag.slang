@@ -1,5 +1,5 @@
 #include "native.slang"
-//! per surface program opaque
+//! per surface program =opaque plain=opaque layers=opaque
 // The material of each pixel of the visibility target (visibility.slang),
 // once: a draw of each Surface program covers the view at the depth its
 // pixels were classified at (vis_resolve.vert, vis_classify.frag), so only
@@ -21,15 +21,18 @@
 // take the exact gradients of their uv, evaluate once.
 //
 // plain: without the reflectance target; layers: with the reflectance and the
-// layers targets (as gbuffer.frag). nested: the pixels of a nested view.
+// layers targets (as gbuffer.frag). sparse: only the draw of rows without a
+// program writes layers, through a storage image. nested: a nested view.
 // quiet: in a frame off the feedback turn of the program, nothing it samples
 // is recorded (textures_feedback_turn). decals: the view drew decals, which
 // change the surface before it is packed (decal_buffer.slang).
 //! variant plain MIRAI_GBUFFER_PLAIN=1
 //! variant layers MIRAI_GBUFFER_LAYERS=1
+//! variant sparse MIRAI_GBUFFER_LAYERS=1 MIRAI_SPARSE_LAYERS=1
 //! constant nested MIRAI_NESTED_PIXELS
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant decals MIRAI_DECALS
+//! constant base MIRAI_ROWS_BASE
 #if defined(MIRAI_GBUFFER_PLAIN)
 // Without the reflectance target no instance with layers is in sight.
 #define MIRAI_MATERIAL_NO_LAYERS true
@@ -44,6 +47,11 @@
 #include "gbuffer_output.slang"
 #include "visibility.slang"
 #include "decal_buffer.slang"
+
+#ifdef MIRAI_SPARSE_LAYERS
+[[vk::binding(SLOT_PASS9, 0)]] [[vk::image_format("rgba32ui")]]
+RWTexture2D<uint4> resolve_layers : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
+#endif
 
 // The visible clusters (cull_bins.comp).
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Visible_Cluster> visible : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -61,6 +69,7 @@
 // gradients of its inputs.
 struct Resolve_Point {
     Raster_Input input;
+    uint given;
     float4 uv_gradients;  // of uv0: xy along x, zw along y
     float4 uv1_gradients;
     float3 world_dx, world_dy;
@@ -68,15 +77,14 @@ struct Resolve_Point {
 };
 
 // The point of the triangle `id` names at a pixel, with its instance, decoded
-// once (scene_instance), and its row as the instance shows it. The places of
+// once (scene_instance), and the address of its row override. The places of
 // the corners come first and give the weights of the point and of the next
 // pixels along x and y; then each corner adds what it has by those weights,
 // so what is held at once is a point and not three corners.
-Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Material m) {
+Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
     inst = scene_instance(entry.instance);
-    m = material_row(entry.material, inst.material_values);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);
     Cluster_Block block = visible_block(mesh, cluster, entry);
@@ -85,11 +93,11 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
 #endif
     uint first = visibility_triangle(id) * 3u;
-    bool tangents = material_tangents(m);
+    bool tangents = (entry.program & VISIBLE_TANGENTS) != 0u;
     Gbuffer_Corner corners[3];
     float4 clip[3];
     [unroll] for (uint c = 0u; c < 3u; c++) {
-        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c);
+        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c, tangents, true);
         clip[c] = view_clip(corners[c].world);
     }
     Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);
@@ -99,6 +107,8 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     float3 wx = visibility_barycentrics(edges, pixel + float2(1.0, 0.0));
     float3 wy = visibility_barycentrics(edges, pixel + float2(0.0, 1.0));
     Resolve_Point s;
+    uint offset = entry.program >> VISIBLE_OVERRIDE_SHIFT;
+    s.given = offset == 0u ? 0u : inst.material_values + offset;
     s.input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
     s.world_dx = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - s.input.in_world;
     s.world_dy = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - s.input.in_world;
@@ -125,7 +135,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
         // with the color of that corner, which a hook may read as a number of
         // its own (the corner of a billboard), not one blended across the
         // triangle. Once a corner, and only while something moves.
-        if (!k.still) before += gbuffer_corner_world_previous(inst, mesh, cluster, block, k, p) * w[c];
+        if (!k.still) before += gbuffer_corner_world_previous(inst, k, p) * w[c];
     }
     uint2 surface = corners[0].v.surface;
     s.input.in_normal = normal;
@@ -142,7 +152,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     // A two-sided card may carry the normal of the plant it represents.
     // When it points more along the card than out of it, crossing its horizon
     // must not turn the whole plant upside down. Use the plane before sway.
-    if (m.two_sided != 0u) {
+    if ((entry.program & VISIBLE_TWO_SIDED) != 0u) {
         float3 face = cross(corners[1].rest - corners[0].rest, corners[2].rest - corners[0].rest);
         float along = dot(normal, face);
         if (2.0 * along * along < dot(face, face) * dot(normal, normal)) s.input.in_flags |= RASTER_FLAG_TANGENTIAL;
@@ -196,7 +206,7 @@ uint quad_first(uint value) {
     return l0 != 0u ? l0 : l1 != 0u ? l1 : l2 != 0u ? l2 : l3;
 }
 
-Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel) {
+Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel, bool owns) {
     material_uv_gradients[0] = s.uv_gradients;
     material_uv_gradients[1] = s.uv1_gradients;
     material_world_gradients[0] = s.world_dx;
@@ -219,6 +229,12 @@ Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 ste
         float3 smooth = normalize(s.input.in_normal);
         decal_apply(f, pixel, fragment_turned(s.input, to_camera) ? -smooth : smooth);
     }
+#ifdef MIRAI_SPARSE_LAYERS
+    // Only the winning program reaches this pixel. Its normal bits guard every
+    // layer read, so a surface with no layers need not erase the last one.
+    if (owns && (f.values.layers.bits & MATERIAL_LAYERS_HELD) != 0u)
+        resolve_layers[pixel] = gbuffer_layers_pack(f.values.layers);
+#endif
     Stage_Output output = gbuffer_output(s.input, f);
     if (MIRAI_NESTED_PIXELS) output = gbuffer_output_nested(output);
     return output;
@@ -243,8 +259,7 @@ Stage_Output main(float4 pixel : SV_Position) {
     // four): nothing is built, nor read through an id that names none.
     if (id == 0u) return (Stage_Output)0;
     Instance inst;
-    Material m;
-    Resolve_Point s = resolve_point(id, pixel.xy, inst, m);
+    Resolve_Point s = resolve_point(id, pixel.xy, inst);
 
     // What each neighbor shows, against what this triangle says it shows.
     uint2 odd = uint2(pixel.xy) & 1u;
@@ -270,6 +285,15 @@ Stage_Output main(float4 pixel : SV_Position) {
     // Once, or, where the quad evaluates again, once a triangle of its pixels,
     // each pixel keeping the round of its own: the material is inlined once.
     Stage_Output output = (Stage_Output)0;
+    Material m = material_row_at(material, inst.material_values, s.given);
+#ifdef MIRAI_SPARSE_LAYERS
+    if (MIRAI_ROWS_BASE) {
+        m.layers &= MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_COAT;
+        [unroll] for (uint k = 0u; k < MATERIAL_MAPS; k++)
+            if (k != MATERIAL_MAP_BASE_COLOR && k != MATERIAL_MAP_MASK && k != MATERIAL_MAP_EMISSION)
+                m.textures[k] = INVALID;
+    }
+#endif
     uint pending = own, built = id;
     texture_feedback_quiet = helper;
     for (uint round = 0u; round < 4u; round++) {
@@ -280,12 +304,14 @@ Stage_Output main(float4 pixel : SV_Position) {
             texture_feedback_quiet = pending != leader;
             // A triangle already built is not built again.
             if (leader != built) {
-                s = resolve_point(leader, pixel.xy, inst, m);
+                s = resolve_point(leader, pixel.xy, inst);
+                m = material_row_at(s.input.in_material, inst.material_values, s.given);
                 built = leader;
             }
             steady = bool2(true, true);
         }
-        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy));
+        bool owns = !helper && (!again || pending == leader);
+        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy), owns);
         if (!again) return shaded;
         if (pending == leader) {
             output = shaded;

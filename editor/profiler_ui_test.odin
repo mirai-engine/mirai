@@ -201,12 +201,12 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
         {.Memory,0,.Counters,{.Gpu_Memory,.Process,.Allocations},2},
         {.Scene,0,.Counters,{.Scene,.Draw},3},
         {.Workers,0,.Cpu,{.Workers,.Allocations},3},
-        {.Frame,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads},1},
-        {.Cpu,7,.Cpu,{.Frame_Bar,.Timeline,.Main},3},
+        {.Frame,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads},2},
+        {.Cpu,7,.Cpu,{.Frame_Bar,.Timeline,.Main,.Graph},3},
         {.Gpu,7,.Gpu,{.Timeline,.Passes},0},
         {.Memory,7,.Counters,{.Gpu_Memory,.Process,.Capture_Memory,.Allocations},2},
         {.Scene,7,.Counters,{.Scene,.Draw},4},
-        {.Workers,7,.Cpu,{.Timeline,.Workers,.Allocations},3},
+        {.Workers,7,.Cpu,{.Timeline,.Workers,.Allocations},4},
     }
     for c in cases {
         p.capture=c.capture
@@ -232,10 +232,54 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
     available,hidden:=profiler_sections(p,.Counters,false)
     testing.expect(t,available=={.Capture_Memory,.Allocations} && hidden==0)
     profiler_focus_set(&s,.None)
-    // Live there is no frame of a capture to draw the timeline of.
+    // Live there is no frame of a capture to draw the timeline of, nor zones to draw the call graph of.
     p.capture=0
     shown,_=profiler_sections(p,.Gpu)
     testing.expect_value(t,shown,Profiler_Sections{.Passes})
+    shown,_=profiler_sections(p,.Cpu)
+    testing.expect(t,.Graph not_in shown && .Timeline not_in shown)
+}
+
+@(test)
+a_row_says_its_share_of_the_frame_in_its_tip :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.shown.zone_total[a]=4
+    p.whole_ms=p.shown.frame_ms // nothing ignored (profiler_ignored_read)
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms, 12.5%; total 4.00 ms, 25.0% of the frame")
+    testing.expect_value(t,profiler_pass_text(p,profiler_pass_index(p,"shadows")),"shadows: 4.00 ms, 100.0% of the GPU; draws 0, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 0, barriers 0")
+    // No frame to share: the times alone.
+    p.shown.frame_ms,p.whole_ms=0,0
+    testing.expect_value(t,profiler_zone_text(p,a),"a: self 2.00 ms; total 4.00 ms of the frame")
+}
+
+// What is ignored shows apart in the panel and leaves its own time out of
+// the frame the shares divide, as profile.summary does.
+@(test)
+what_is_ignored_leaves_the_shares_of_the_panel_too :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    g:=Editor_Ui{layout=LAYOUT_DEFAULT}
+    s:=Session{gui=&g,profiler=p}
+    p.shown=sample_of(p,1,16,4,2)
+    a:=profiler_zone_index(p,"a",2,{})
+    p.zones[a].part=PROFILER_PART_EDITOR
+    p.shown.zone_total[a]=4
+    p.shown.part_ms[PROFILER_PART_EDITOR]=5
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
+    testing.expect_value(t,profiler_time_text(p,true,2),"12.5%")
+    testing.expect_value(t,profiler_time_text(p,false,2),"2.00")
+
+    // a leaves its own 2 ms, editor the 1 ms a does not take of it.
+    testing.expect(t,profile_ignore(&s.profiles,"a",true) && profile_ignore(&s.profiles,"editor",true))
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==13 && p.zone_ignored[a] && p.part_ignored[PROFILER_PART_EDITOR])
+    testing.expect_value(t,profiler_zone_text(p,a),"a (ignored in totals): self 2.00 ms, 15.4%; total 4.00 ms, 30.8% of the frame less what is ignored")
+    testing.expect_value(t,profiler_part_text(p,PROFILER_PART_EDITOR),"editor: 5.00 ms, 38.5% of the frame less what is ignored")
+    profile_include_all(&s.profiles)
+    profiler_ignored_read(&s)
+    testing.expect(t,p.whole_ms==16 && !p.zone_ignored[a])
 }
 
 @(test)
@@ -832,6 +876,10 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
         }
         testing.expectf(t,sum<=shown.part_ms[PROFILER_PART_GAME]+1e-3,"frame %d: the rows of game sum to %v of its %v",index,sum,shown.part_ms[PROFILER_PART_GAME])
         testing.expect(t,len(work)==3 && work[0]=="physics.step" && work[1]=="solve" && work[2]=="ai.step")
+        // A filter lists the rows whose names hold it, whatever their case, in the same order.
+        listed=profiler_zone_order(p,PROFILER_PART_GAME,&order,".STEP")
+        testing.expect(t,listed==2 && profiler_zone_name(&p.zones[order[0]])=="physics.step" && profiler_zone_name(&p.zones[order[1]])=="ai.step")
+        testing.expect_value(t,profiler_zone_order(p,PROFILER_PART_GAME,&order,"nothing"),0)
         // The bar: its parts sum to the frame, and the wait for jobs is none of the game's work.
         parts:=profiler_frame_parts(shown)
         total:f32
@@ -877,7 +925,7 @@ the_panel_attributes_the_frame_shown_as_profile_frames_does :: proc(t:^testing.T
     // The capture says who owns the zone of a cause, whether or not the panel has a row of it.
     step:=-1
     for name,i in c.names {if name=="physics.step" {step=i}}
-    c.owners[step]={.Plugin,"physics"}
+    c.owners[step]={owner=.Plugin,plugin="physics"}
     cause:=Profile_Cause{kind=.Zone,frame=1,name=step}
     out:=profile_cause_out(&c,cause)
     p.zone_count=0
@@ -992,7 +1040,7 @@ the_timeline_cuts_every_job_to_the_frame_and_spreads_the_bar_pressed :: proc(t:^
     first,_:=profiler_bar_rect(line,&line.bars[0],track)
     second,_:=profiler_bar_rect(line,&line.bars[1],track)
     testing.expect(t,near(first.x,track.x) && near(first.w,track.w/2) && near(second.x,track.x+track.w*3/4) && near(second.w,track.w/4))
-    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5")
+    testing.expect_value(t,profiler_bar_text(&c,line,0),"shadows: 2.000 ms, draws 4, indirect draws 0 with 0 records, dispatches 0, indirect dispatches 0, pipeline binds 5, barriers 0")
     // A frame whose passes did not come back has none to draw.
     profiler_timeline_read(p,&c,0,true)
     testing.expect(t,line.count==0 && line.rows==0)
@@ -1081,4 +1129,53 @@ the_panel_shows_a_load_with_the_notes_profile_load_gives :: proc(t:^testing.T) {
     notes:=profile_load_notes(summary,false)
     testing.expect_value(t,string(slot.text[:slot.length]),strings.concatenate({strings.join(notes,"\n"),"\n"}))
     testing.expect(t,len(notes)>0 && slot.hidden==0)
+}
+
+@(test)
+the_call_graph_caches_a_capture_until_its_inputs_change :: proc(t:^testing.T) {
+    ctx:ui.Context
+    testing.expect(t,test_ui_init(&ctx,{}));defer ui.context_destroy(&ctx)
+    gui:=Editor_Ui{ctx=&ctx}
+    p:=new(Live_Profiler);defer free(p)
+    app:=new(host.App);defer free(app)
+    s:=Session{gui=&gui,profiler=p,app=app}
+    defer profiles_destroy(&s)
+    c:=&s.profiles.captures[0]
+    if !testing.expect(t,capture_fixture(c)) {return}
+    testing.expect(t,s.profiles.graph==nil && !c.sampled)
+    ui.frame_begin(&ctx,{size={900,900},pointer_absent=true})
+    profiler_graph_rows(&s,c)
+    _=ui.frame_end(&ctx)
+    pg:=s.profiles.graph
+    if !testing.expect(t,pg!=nil && pg.node_count==5 && pg.edge_count==1) {return}
+    profile_ignore(&s.profiles,"a",true)
+    profiler_graph_read(&s,c)
+    testing.expect(t,len(pg.graph.nodes)==4 && len(pg.graph.edges)==0)
+    pg.view.arranged=true
+    profile_ignore(&s.profiles,"a",true)
+    {
+        context.temp_allocator={}
+        profiler_graph_read(&s,c)
+    }
+    testing.expect(t,pg.view.arranged)
+    profile_include_all(&s.profiles)
+    profiler_graph_read(&s,c)
+    testing.expect(t,!pg.view.arranged && len(pg.graph.nodes)==5)
+    for node in pg.graph.nodes {testing.expect(t,node.label!="" && node.detail!="")}
+    testing.expect(t,len(pg.graph.edges)==1 && pg.graph.edges[0].label!="")
+    pg.source=.Functions
+    c.sampled=true
+    c.id+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,strings.contains(string(pg.error[:pg.error_length]),"No function"))
+    s.library_generation+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,strings.contains(string(pg.error[:pg.error_length]),"reloaded"))
+    testing.expect(t,len(pg.graph.nodes)==0 && len(pg.graph.edges)==0)
+    pg.function_length=copy(pg.function[:],"old")
+    c.sampled=false
+    c.id+=1
+    profiler_graph_read(&s,c)
+    testing.expect(t,pg.source==.Zones && pg.function_length==0 && pg.error_length==0)
+    testing.expect(t,len(pg.graph.nodes)==5 && len(pg.graph.edges)==1)
 }

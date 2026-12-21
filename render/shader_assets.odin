@@ -18,6 +18,8 @@ Shader_Assets :: struct {
     extensions:[]rhi.Shader_Code, // the stages the extensions of the generation bring, by name
     programs:[]rhi.Shader_Code,   // the stages of the engine compiled for one material program each, by name
     catalog:[]u8, // catalog.json of the generation: its material programs and the layout of its frame constants; empty when it has none
+    failed:string, // the programs and stages its manifest says it does without (abi.Shader_Failure), by name; "": none
+    deferred:abi.Deferred_Stages, // the kinds of stages it left without code (abi.Shader_Manifest.deferred)
     owned:bool,allocator:runtime.Allocator,
 }
 @(private)
@@ -36,6 +38,7 @@ shader_assets_destroy :: proc(assets:^Shader_Assets) {
         delete(assets.extensions,assets.allocator)
         delete(assets.programs,assets.allocator)
         delete(assets.catalog,assets.allocator)
+        delete(assets.failed,assets.allocator)
     }
     assets^={}
 }
@@ -53,23 +56,15 @@ embedded_shaders_decode :: proc(codes:^[Shader_Id]rhi.Shader_Code,programs:^[len
 // embedded_shaders_decode of the bytes packed, which a test may alter.
 @(private)
 packed_shaders_decode :: proc(packed:[]u8,codes:^[Shader_Id]rhi.Shader_Code,programs:^[len(PROGRAM_SHADERS)]rhi.Shader_Code,allocator:=context.allocator)->(bytes:[]u8,error:string) {
-    count:=len(Shader_Id)+len(PROGRAM_SHADERS)
-    if len(packed)<4*(count+1) || int(endian.unchecked_get_u32le(packed))!=count {return nil,"the embedded shaders are of other stages than this engine has: build the engine again"}
-    sizes:=packed[4:]
-    total:=0
-    for stage in 0..<count {total+=int(endian.unchecked_get_u32le(sizes[4*stage:]))}
-    if total>0 {
-        stream:=sizes[4*count:]
-        if len(stream)>0 && stream[0]!=asset.STREAM_VERSION {
-            return nil,fmt.tprintf("the embedded shaders are streams of version %d and this engine reads version %d: the library that embeds them is stale, build the engine again",stream[0],asset.STREAM_VERSION)
-        }
-        allocation_error:runtime.Allocator_Error
-        if bytes,allocation_error=make([]u8,total,allocator);allocation_error!=nil {return nil,"out of memory for the embedded shaders"}
-        decoder:asset.Stream_Decoder
-        if asset.stream_decoder_init(&decoder,allocator)!=.None {delete(bytes,allocator);return nil,"out of memory for the embedded shaders"}
-        unpack_error:=asset.unpack(&decoder,stream,bytes)
-        asset.stream_decoder_destroy(&decoder)
-        if unpack_error!=.None {delete(bytes,allocator);return nil,"the embedded shaders do not decode: build the engine again"}
+    sizes:[]u8
+    problem:Stage_Pack_Error
+    bytes,sizes,problem=stage_pack_unpack(packed,len(Shader_Id)+len(PROGRAM_SHADERS),allocator)
+    switch problem {
+    case .None:
+    case .Count:return nil,"the embedded shaders are of other stages than this engine has: build the engine again"
+    case .Version:return nil,fmt.tprintf("the embedded shaders are streams of version %d and this engine reads version %d: the library that embeds them is stale, build the engine again",packed[4*(len(Shader_Id)+len(PROGRAM_SHADERS)+1)],asset.STREAM_VERSION)
+    case .Memory:return nil,"out of memory for the embedded shaders"
+    case .Decode:return nil,"the embedded shaders do not decode: build the engine again"
     }
     at:=0
     place :: proc(code:^rhi.Shader_Code,shader:rhi.Shader_Code,bytes:[]u8,at:^int,size:u32) {
@@ -93,7 +88,7 @@ Frame_Extension :: abi.Frame_Extension
 Frame_Layout :: struct {
     size:int,
     nested:bool,
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel (Surface_Source.Instance)
+    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel (Render_Resource.Instance)
     extensions:[FRAME_EXTENSION_CAPACITY]Frame_Extension,
     extension_count:int,
 }
@@ -182,6 +177,47 @@ shader_manifest_read :: proc(directory:string)->(manifest:abi.Shader_Manifest,ok
     bytes,read_error:=os.read_entire_file(path,context.temp_allocator)
     return manifest,read_error==nil && serial.text_decode(string(bytes),&manifest,context.temp_allocator)==""
 }
+Stage_Pack_Error :: enum u8 {None,Count,Version,Memory,Decode}
+// The code of count stages packed as the engine embeds them and a shipped game
+// carries them (abi.SHADER_PACK): the sizes of each in packed and their code
+// one after the other, memory of allocator (nil when all are empty).
+@(private)
+stage_pack_unpack :: proc(packed:[]u8,count:int,allocator:runtime.Allocator) -> (bytes,sizes:[]u8,error:Stage_Pack_Error) {
+    if len(packed)<4*(count+1) || int(endian.unchecked_get_u32le(packed))!=count {return nil,nil,.Count}
+    sizes=packed[4:][:4*count]
+    total:=0
+    for stage in 0..<count {total+=int(endian.unchecked_get_u32le(sizes[4*stage:]))}
+    if total==0 {return}
+    stream:=packed[4*(count+1):]
+    if len(stream)>0 && stream[0]!=asset.STREAM_VERSION {return nil,nil,.Version}
+    allocation_error:runtime.Allocator_Error
+    if bytes,allocation_error=make([]u8,total,allocator);allocation_error!=nil {return nil,nil,.Memory}
+    decoder:asset.Stream_Decoder
+    if asset.stream_decoder_init(&decoder,allocator)!=.None {delete(bytes,allocator);return nil,nil,.Memory}
+    unpack_error:=asset.unpack(&decoder,stream,bytes)
+    asset.stream_decoder_destroy(&decoder)
+    if unpack_error!=.None {delete(bytes,allocator);return nil,nil,.Decode}
+    return
+}
+// The packed code of the stages of a folder (abi.SHADER_PACK) and the sizes of
+// each, in context.temp_allocator; neither without the file.
+@(private)
+shader_pack_read :: proc(directory:string,count:int) -> (code,sizes:[]u8,error:string) {
+    path,_:=filepath.join({directory,abi.SHADER_PACK},context.temp_allocator)
+    file,read_error:=os.read_entire_file(path,context.temp_allocator)
+    if read_error==.Not_Exist {return}
+    if read_error!=nil {return nil,nil,fmt.tprintf("cannot read %s",path)}
+    problem:Stage_Pack_Error
+    code,sizes,problem=stage_pack_unpack(file,count,context.temp_allocator)
+    switch problem {
+    case .None:
+    case .Count:error=fmt.tprintf("%s holds the code of other stages than the manifest names",path)
+    case .Version:error=fmt.tprintf("%s is not a stream of version %d: cook the game again",path,asset.STREAM_VERSION)
+    case .Memory:error="out of memory for the packed shaders"
+    case .Decode:error=fmt.tprintf("%s does not decode",path)
+    }
+    return
+}
 // On failure nothing is loaded: assets is empty and error is a message, in
 // context.temp_allocator when it names a file.
 shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(assets:Shader_Assets,error:string) {
@@ -199,7 +235,13 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
         return assets,"out of memory for the shaders of the manifest"
     }
     shaders,programs:=len(manifest.shaders),len(manifest.program_stages)
+    // A shipped game carries the code of its stages packed (abi.SHADER_PACK).
+    packed,sizes,unpacked:=shader_pack_read(directory,shaders+programs+len(manifest.extensions))
+    if unpacked!="" {shader_assets_destroy(&assets);return {},unpacked}
+    offset:=0
     for at in 0..<shaders+programs+len(manifest.extensions) {
+        start,size:=offset,0
+        if sizes!=nil {size=int(endian.unchecked_get_u32le(sizes[4*at:]));offset+=size}
         item:abi.Shader_Entry
         code:^rhi.Shader_Code
         switch {
@@ -221,7 +263,16 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
         // the tools of an editor run none in a shipped game (abi.TOOL_STAGES).
         if name:=item.msl if rhi.SHADER_FORMAT==.Msl else item.spv;name!="" {
             file,_:=filepath.join({directory,name},context.temp_allocator)
-            data,problem:=os.read_entire_file(file,allocator);if problem!=nil {error=fmt.tprintf("cannot read %s",file);break}
+            data:[]u8
+            if sizes!=nil {
+                if size==0 {error=fmt.tprintf("the packed code has no %s",name);break}
+                no_code:runtime.Allocator_Error
+                if data,no_code=make([]u8,size,allocator);no_code!=nil {error=fmt.tprintf("out of memory for the code of %s",name);break}
+                copy(data,packed[start:][:size])
+            } else {
+                problem:os.Error
+                data,problem=os.read_entire_file(file,allocator);if problem!=nil {error=fmt.tprintf("cannot read %s",file);break}
+            }
             rhi.shader_code_set(code,data,"")
             if rhi.SHADER_FORMAT==.Msl {
                 entry,no_entry:=strings.clone(item.entry,allocator)
@@ -235,7 +286,7 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
                 metallib:=fmt.tprintf("%s.metallib",file[:len(file)-len(filepath.ext(file))])
                 if bytes,missing:=os.read_entire_file(metallib,allocator);missing==nil {code.metallib=bytes}
             }
-        }
+        } else if size!=0 {error=fmt.tprintf("the packed code has code for %s, which has none",code.name);break}
         for n,i in item.group {
             if n<0 || n>int(max(u32)) {error="invalid workgroup";break}
             code.threadgroup[i]=u32(n)
@@ -262,9 +313,14 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
         if error!="" {break}
     }
     if error=="" {for c in assets.codes {if c.name=="" {error="shader catalog is incomplete";break}}}
+    assets.deferred=abi.deferred_stages_parse(manifest.deferred)
     if error=="" {
         catalog,_:=filepath.join({directory,abi.SHADER_CATALOG},context.temp_allocator)
         assets.catalog,_=os.read_entire_file(catalog,allocator)
+        names:=make([dynamic]string,context.temp_allocator)
+        for each in manifest.failed {append(&names,fmt.tprintf("%s%s",each.name," (its last code)" if each.kept else ""))}
+        no_names:runtime.Allocator_Error
+        if assets.failed,no_names=strings.join(names[:],", ",allocator);no_names!=nil {error="out of memory for the names of the shaders that failed"}
     }
     if error!="" {shader_assets_destroy(&assets)}
     return
@@ -293,7 +349,7 @@ renderer_shader_reload_build :: proc(candidate:^Renderer)->bool {
     if candidate==nil {return false}
     tracer:=Pipeline_Rays.Hardware if candidate.hardware_rt else .Software
     if !create_pipelines(candidate,{.Any,tracer}) {return false}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !candidate.tracer_waiting {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
     return true
 }
 renderer_abort_shader_reload :: proc(candidate:^Renderer) {
@@ -338,7 +394,8 @@ shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> 
 renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candidate:^Renderer)->bool {
     tracer:=Pipeline_Rays.Hardware if r.hardware_rt else .Software
     if tracer_missing(candidate,tracer)!="" {create_pipelines(candidate,{tracer})}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {
+    // Without a tracer while one comes, the frames wait for a generation that has it.
+    if missing:=tracer_missing(candidate,tracer);missing!="" && !r.tracer_waiting {
         set_error(r,"the new shaders lack the pipeline %s of the tracer in use, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
         return false
     }
@@ -346,6 +403,7 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
     pipelines_destroy(r)
+    clear(&r.pipeline_keys)
     shader_assets_destroy(&r.shader_assets)
     r.shader_assets=assets^;assets^={}
     r.frame_layout=frame_layout_of(&r.shader_assets)
@@ -355,10 +413,13 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     program_graphics_destroy(r)
     program_catalog_destroy(&r.programs)
     program_misses_clear(r)
+    r.stages_wanted={}
     r.shader_codes=candidate.shader_codes;r.pipelines=candidate.pipelines
     r.variants=candidate.variants
     r.variant_count=candidate.variant_count
     candidate.pipelines={};candidate.variant_count=0
+    // The stages of rays traced by software that settings asked for came.
+    if (r.tracer_deferred || r.tracer_waiting) && .Software_Rays not_in r.shader_assets.deferred {renderer_apply_settings(r,r.settings)}
     if !scene {return true}
     r.targets.taa_valid=false
     renderer_camera_cut(r)
@@ -396,6 +457,7 @@ renderer_publish_shader_metadata :: proc(r:^Renderer,assets:^Shader_Assets,next:
     extensions:=shader_stages_match(assets.extensions,r.shader_assets.extensions)
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
+    clear(&r.pipeline_keys)
     if !extensions {stage_pipelines_destroy(r)}
     program_stages_publish(r,assets.programs,program_ids_moved(renderer_programs(r),next,context.temp_allocator))
     shader_assets_destroy(&r.shader_assets)
@@ -404,4 +466,5 @@ renderer_publish_shader_metadata :: proc(r:^Renderer,assets:^Shader_Assets,next:
     r.frame_layout=frame_layout_of(&r.shader_assets)
     program_catalog_destroy(&r.programs)
     program_misses_clear(r)
+    r.stages_wanted={}
 }

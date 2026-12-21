@@ -18,12 +18,14 @@ their payloads; higher layers (Kai, caches, transport) define ref meaning and li
 
 - Store internals: [packs & commits](references/store.md#packs-frames-and-commits),
   [locking & reads](references/store.md#root-locking-reads-and-open-files),
-  [sweep, leases & scrub](references/store.md#sweep-compaction-leases-and-scrub), and
+  [sweep, leases & scrub](references/store.md#sweep-compaction-leases-and-scrub),
+  [cache expiry](references/store.md#caches), and
   [chunking & nodes](references/store.md#chunking-nodes-and-hostile-input).
 - Source files: `store/store.odin` (root/layout/errors), `store/system_*.odin` (OS locks/mmap),
   `store/chunk.odin` + `store/node.odin` (chunking/trees), `store/pack.odin` (packs/commits),
   `store/index.odin` (generations/FDs), `store/object.odin` + `store/refs.odin` + `store/codec.odin`
-  (I/O/MDC3), `store/sweep.odin` + `store/leases.odin` (GC/scrub/leases).
+  (I/O/MDC3), `store/sweep.odin` + `store/leases.odin` (GC/scrub/leases), `store/cache.odin`
+  (cache refs: touch, TTL/budget expiry).
 - Asset GC wrapper (`asset.store_sweep`), MDC3 codec, and network transport:
   `asset/collect.odin`, [assets compression](../mirai-assets/references/formats.md#compression),
   [Kai sync](../mirai-kai/references/sync.md#push) and

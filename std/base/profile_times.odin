@@ -30,9 +30,10 @@ Profile_Times :: struct {
 }
 
 // Consumes the scratch samples in place. Empty or invalid durations have no worst frame.
-profile_times :: proc(ms:[]f64) -> (s:Profile_Times) {
+// over counts the samples above budget_ms.
+profile_times :: proc(ms:[]f64,budget_ms:=PROFILE_BUDGET_MS) -> (s:Profile_Times) {
     s.worst=-1
-    s.over={budget_ms=PROFILE_BUDGET_MS,block_first=-1}
+    s.over={budget_ms=budget_ms,block_first=-1}
     block:Profile_Block
     if len(ms)==0 {return}
     total:f64

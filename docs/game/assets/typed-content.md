@@ -43,4 +43,6 @@ if ok {content.document_write(&w,"characters/hero.character",set,anim.character_
 code, in memory, by name: rebuilt each run and never saved, for what depends on play (a seed, a
 level the player edits). The content tool writes files once, for what the editor shows, the cook
 ships and the history keeps (props, scenes, materials, tables). A shape built with `std/geom`
-serves both: `content.mesh` writes it, `procedural_mesh` makes it live.
+serves both. Use `content.mesh` to write it or `procedural_mesh` to make it live. With a list
+of materials, each entry of `Mesh_Buffer.materials` selects the zero-based slot for one
+triangle. Shared corners can belong to different slots. An empty list uses the default material.

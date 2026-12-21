@@ -216,7 +216,7 @@ watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (
                 left-=1
             }
             w.held=false
-            if !w.hidden && entry.name[0]=='.' {continue}
+            if !w.hidden && base.name_hidden(entry.name) {continue}
             relative_length:=level.relative_length+len(entry.name)
             if level.relative_length>0 {relative_length+=1}
             if w.root_length+relative_length+1>=WATCH_PATH_BYTES || relative_length>int(max(u16)) {w.stats.untracked+=1;continue}

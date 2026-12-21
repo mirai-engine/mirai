@@ -2,8 +2,38 @@ package vfx
 
 import "core:testing"
 import "mirai:core"
+import erender "mirai:engine/render"
 import "mirai:std/base"
 import mm "mirai:std/math"
+
+// The whole region must fit the near grid at its own spatial resolution.
+// The same smoke may need a local march in only one of two cameras.
+@(test)
+particle_volume_selection_follows_the_view_and_its_largest_cell :: proc(t:^testing.T) {
+    camera:=erender.Pass_Camera{forward={0,0,-3},up={0,1,0},fov_y=60}
+    grid:=erender.Media_Grid{cells={100,100,64,32},distance=128,scale=2}
+    low,high:=[3]f32{-2,-2,-5},[3]f32{2,2,-1}
+    testing.expect(t,volume_resolved(camera,1,grid,low,high,1))
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,0.125),"fine, dense smoke")
+    testing.expect(t,!volume_resolved(camera,1,grid,low-{0,0,30},high-{0,0,30},1),"farther camera")
+    testing.expect(t,!volume_resolved(camera,1,grid,low-{0,0,124},high-{0,0,124},16),"past the near grid")
+    camera.near=1.5
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,1),"crosses the near plane")
+    camera.near,camera.far=0.05,4
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,1),"crosses the far plane")
+    camera.far=100
+    coarse:=grid
+    coarse.cells.z=16
+    testing.expect(t,!volume_resolved(camera,1,coarse,low,high,1),"long slices")
+    camera.shift={4,0}
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,1),"slanting rays")
+    camera.projection,camera.height=.Orthographic,10
+    testing.expect(t,volume_resolved(camera,1,grid,low,high,1))
+    camera.height=120
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,1),"wide columns")
+    camera.projection=.Custom
+    testing.expect(t,!volume_resolved(camera,1,grid,low,high,1))
+}
 
 @(private)
 @(test_world)

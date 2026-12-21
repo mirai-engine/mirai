@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sys/linux"
 import "core:sys/posix"
+import "core:time"
 
 // Returns once parent ended, also when it already had.
 parent_wait :: proc(parent:posix.pid_t) {
@@ -20,12 +21,16 @@ parent_wait :: proc(parent:posix.pid_t) {
     }
 }
 
-// An exited child has no memory to read any more: what the wait reports of it.
-_exit_peak :: proc(process:^Process) -> i64 {
+// An exited child has no memory to read any more: what the wait reports of
+// it, with the times of the children it waited for.
+_exit_usage :: proc(process:^Process) -> (peak:i64,cpu:time.Duration) {
     info:linux.Sig_Info
     usage:linux.RUsage
-    if linux.waitid(.PID,linux.Id(process.pid),&info,{.WEXITED,.WNOWAIT,.WNOHANG},&usage)!=.NONE {return 0}
-    return i64(usage.maxrss_word)*1024
+    if linux.waitid(.PID,linux.Id(process.pid),&info,{.WEXITED,.WNOWAIT,.WNOHANG},&usage)!=.NONE {return}
+    for t in ([2]linux.Time_Val{usage.utime,usage.stime}) {
+        cpu+=time.Duration(t.seconds)*time.Second+time.Duration(t.microseconds)*time.Microsecond
+    }
+    return i64(usage.maxrss_word)*1024,cpu
 }
 
 // VmRSS and VmHWM of /proc/<pid>/status, in kB; an ended process has neither.

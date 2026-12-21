@@ -7,9 +7,9 @@ description: Animate characters and objects from game code - locomotion by motio
 
 # Game animation
 
-Add `"animation"` to `plugins` in `project.mirai`; `animation_physics` (automatic with `physics`)
-feeds each `Character`. Import `anim "plugins:animation/runtime"`. Animation is data on an entity
-plus requests queued from a `fixed` step; what is invalid or full shows in `engine.diagnostics`.
+Select `animation` and import `anim "plugins:animation/runtime"`. Add `locomotion` for characters.
+It brings in physics and connects each `Character` to animation automatically. Queue animation
+requests from a `fixed` step. Invalid requests and full queues appear in `engine.diagnostics`.
 
 ## Map
 

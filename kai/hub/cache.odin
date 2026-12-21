@@ -10,16 +10,12 @@ import "mirai:store"
 // The cache of an org: the output each key builds, which the first machine
 // to name one sets. Its refs are all the server keeps of it: the time of a
 // key's ref is when it was put or last asked for, since a hit sets the ref
-// again unless this process did for a hit within CACHE_TOUCH. A sweep
+// again unless this process did for a hit within store.CACHE_TOUCH. A sweep
 // forgets by that time (sweep_cache), so a restart keeps the order.
 
-CACHE_TTL_DAYS :: 14     // a key nobody asked for this long goes at the next sweep
-CACHE_LOW :: 85          // target percentage after eviction
-CACHE_TOUCH :: time.Hour // how often a hit sets its key's ref again, at most
-
 // Sets again, in one commit, the refs of the keys that named outputs and that
-// this process did not set within CACHE_TOUCH, so their time says when they
-// were last asked for. A key forgotten or set to another output since stays.
+// this process did not set within store.CACHE_TOUCH, so their time says when
+// they were last asked for. A key forgotten or set to another output since stays.
 @(private)
 cache_touch :: proc(sv:^Server,org:kai.Org_Id,k:^Kept,keys,outputs:[]store.Hash,now:i64) {
     o:=server_org(sv,org)
@@ -27,7 +23,7 @@ cache_touch :: proc(sv:^Server,org:kai.Org_Id,k:^Kept,keys,outputs:[]store.Hash,
     sync.mutex_lock(&sv.lock)
     if o.cache_used==nil {o.cache_used=make(map[store.Hash]i64,sv.allocator)}
     for key,i in keys {
-        if outputs[i]=={} || now-o.cache_used[key]<i64(CACHE_TOUCH) {continue}
+        if outputs[i]=={} || !store.cache_stale(o.cache_used[key],time.Time{_nsec=now}) {continue}
         o.cache_used[key]=now
         append(&stale,i)
     }
@@ -47,15 +43,14 @@ cache_touch :: proc(sv:^Server,org:kai.Org_Id,k:^Kept,keys,outputs:[]store.Hash,
 // Forgets the keys of going in the cache s of o, with its gate held: how
 // many went.
 @(private)
-cache_forget :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,going:[]store.Ref) -> (removed:int) {
+cache_forget :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,going:[]store.Cache_Ref) -> (removed:int) {
+    removed,_=store.cache_forget(s,going)
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
     for x in going {
-        if store.ref_remove(s,CACHE_NAMESPACE,x.name)!=.None {continue}
-        removed+=1
         key:store.Hash
         kai.hex_parse(x.name,key[:])
-        sync.mutex_lock(&sv.lock)
         delete_key(&o.cache_used,key)
-        sync.mutex_unlock(&sv.lock)
     }
     return
 }
@@ -133,9 +128,9 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
             o:=server_org(sv,org)
             sync.mutex_lock(&o.cache_lock)
             defer sync.mutex_unlock(&o.cache_lock)
-            refs,e:=store.ref_list(&k.s,CACHE_NAMESPACE,context.temp_allocator)
+            refs,e:=store.cache_refs(&k.s,{CACHE_NAMESPACE})
             if e!=.None {return refuse(se,id,.Failed,"the server could not read the cache: check its disk")}
-            going:=make([dynamic]store.Ref,context.temp_allocator)
+            going:=make([dynamic]store.Cache_Ref,context.temp_allocator)
             for x in refs {
                 if x.time>=since {append(&going,x)}
             }

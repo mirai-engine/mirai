@@ -49,7 +49,7 @@ SLOT_VIEWS            :: 31
 SLOT_LAYERS           :: 32
 SLOT_DISTANCE         :: 33
 SLOT_IRRADIANCE       :: 34
-// The lists of the lights that cast no shadows of the view (render/light_lists.odin).
+// The lists of the lights that cast no shadows of the cells of the grid of the lights (render/light_grid.odin).
 SLOT_LIGHT_LISTS      :: 36
 // Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
 SLOT_REST             :: 37
@@ -60,7 +60,8 @@ SLOT_DIRECT_BLOCKERS  :: 39
 // The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
 SLOT_MEDIA            :: 40
 SLOT_GLASS_DEPTH      :: 41
-SLOT_DRAW             :: SLOT_PASS9
+// The clusters of the draws of the passes that draw instances by themselves (render/cluster_draws.odin).
+SLOT_DRAW_CLUSTERS    :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture
 // (render/texture_residency.odin): words before the first texture (the first
@@ -76,11 +77,12 @@ TEXTURE_FEEDBACK_CODES :: 64 * TEXTURE_FEEDBACK_STEPS
 MATERIAL_ANISOTROPY    :: 8
 
 // The texture table: its first entries hold the tables of the renderer.
-TEXTURE_RESERVED          :: 4
+TEXTURE_RESERVED          :: 5
 DFG_TEXTURE               :: 0
 AIR_TRANSMITTANCE_TEXTURE :: 1
 AIR_SCATTERING_TEXTURE    :: 2
 AIR_SKY_TEXTURE           :: 3
+LTC_TEXTURE               :: 4
 
 // The color of the ground (render/ground.odin): the samples a chunk holds along a side, a texel
 // each, and the chunks along a side of the table that names the texture of each.
@@ -222,10 +224,14 @@ LEVEL_WORDS             :: size_of(Gpu_Level) / 4
 CLUSTER_WORDS           :: size_of(Gpu_Cluster) / 4
 POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
 CLUSTER_DRAW_VERTICES   :: CLUSTER_TRIANGLES * 3
-// An index of the list a mesh is drawn indexed with (render.Mesh_Draw_List):
-// its cluster << DRAW_VERTEX_BITS | the vertex in it.
-DRAW_VERTEX_BITS        :: 8
-#assert(1 << DRAW_VERTEX_BITS == CLUSTER_VERTICES)
+// What a pass that draws instances by themselves takes of the clusters of each
+// (render.Cluster_Pick, cluster_draws.comp).
+CLUSTER_PICK_BLENDED    :: 0
+CLUSTER_PICK_DECAL      :: 1
+CLUSTER_PICK_CUT        :: 2
+CLUSTER_PICK_FINEST     :: 3
+// Groups of cluster_draws.comp in a row, an entry each.
+CLUSTER_DRAWS_ROW       :: 32768
 PRIMITIVE_TRIANGLE_BITS :: 7
 // The cuts of a mesh rays trace at most: level 0 and coarser ones.
 MESH_RAY_LEVELS         :: 4
@@ -259,11 +265,9 @@ POSED_BOUNDS_CONE       :: 2
 
 // The classes of instances for rays.
 RAY_SOLID       :: 1
-RAY_GLASS       :: 2
 RAY_SMALL       :: 4
 RAY_SHADOW_ONLY :: 8
 RAY_UNSHADOWED  :: 16
-TLAS_REF_GLASS  :: u32(1) << 31
 
 // Local lights and their tree.
 GPU_LIGHT_POINT            :: -2.0
@@ -281,42 +285,47 @@ LIGHT_TREE_DEPTH           :: 48
 LIGHT_CUT_MAX              :: 32
 // The rows of the grid of the lights a light keeps for a pixel to weigh it by.
 LIGHT_WEIGHT_ROWS          :: 2
-// The lists of the lights that cast no shadows (render/light_lists.odin): the
-// pixels a side of a screen tile, which are the texels across the block of a
-// list, and the words of a list, its count and its entries, a texel each.
-LIGHT_LIST_TILE            :: 8
-LIGHT_LIST_WORDS           :: 128
+// The lists of the lights that cast no shadows of the cells of the grid of
+// the lights (render/light_grid.odin): the most words a list takes, its count
+// and its entries; words a texel each, LIGHT_GRID_LIST_WIDTH a row; the first
+// LIGHT_GRID_LIST_HEADERS hold the empty list and that of a cell whose points
+// walk the tree, then a word for each cell names the first of its list.
+LIGHT_LIST_WORDS           :: 65
+LIGHT_GRID_LIST_WIDTH      :: 4096
+LIGHT_GRID_LIST_HEADERS    :: 2
 // The lights an extension writes on the GPU each frame (frame_dynamic_lights):
-// at most this many, after a header in the tail of the buffer of the lights,
-// and an entry of a list that names one of them has LIGHT_ENTRY_DYNAMIC and
-// its index below.
+// at most this many, after a header in the tail of the buffer of the lights.
 DYNAMIC_LIGHTS_MAX         :: 512
-LIGHT_ENTRY_DYNAMIC        :: u32(1) << 31
-// The lights of the blended instances a view draws (translucent_draws.comp):
-// the blocks of their lists across the texture of those lists, a block as a
-// list of a tile takes, and the words of the nodes of the lights with shadows
-// each keeps for its points, their count first. One whose box reaches more
-// than a list holds is split into cells, at most TRANSLUCENT_CELL_SPLIT along
-// its longest side, with lists of the TRANSLUCENT_CELLS a view keeps for them.
-TRANSLUCENT_LIST_COLUMNS   :: 128
-TRANSLUCENT_CELL_SPLIT     :: 4
-TRANSLUCENT_CELLS          :: 4096
+// The grid of those lights (dynamic_lights.comp): the buckets its cells hash
+// to, the most cells a light takes, and the words of a grid: the buckets, an
+// entry for each cell of each light, a sphere of four words for each light,
+// then two words. A word that says which is of this frame, then two grids (of
+// this frame and of the frame before), follow those lights in the buffer of
+// the lights, as the 20 words of DYNAMIC_LIGHT_GRID_LIGHTS lights.
+DYNAMIC_LIGHT_BUCKETS      :: 8192
+DYNAMIC_LIGHT_CELLS        :: 27
+DYNAMIC_LIGHT_GRID_WORDS   :: DYNAMIC_LIGHT_BUCKETS + DYNAMIC_LIGHTS_MAX * (DYNAMIC_LIGHT_CELLS + 4) + 2
+DYNAMIC_LIGHT_GRID_LIGHTS  :: (1 + 2 * DYNAMIC_LIGHT_GRID_WORDS + 19) / 20
 
 // The tiles of the direct light of a view (render/frame.odin pass_direct)
 // while it draws maps: direct_maps.comp lists the tiles of DIRECT_TILE points
 // a side that take samples, the tiles of twice that whose rays those read
 // (direct_rays.comp) and the blocks of DIRECT_SPREAD_RUN points a side whose
 // penumbrae spread (direct_spread.comp), and the passes after take only those.
-// Its buffer: the dispatches of the three, three words each, from
-// DIRECT_TILES_SAMPLES, _RAYS and _SPREAD; then DIRECT_TILES_REGIONS regions
-// of a word for each tile of the view: whether each tile of the rays and each
-// block is listed, and the three lists, a tile x | y << 16 a word.
+// Six indirect dispatches (three words each) precede shared list storage.
+// Shadows need one word per point tile in each of DIRECT_TILES_REGIONS:
+// two membership maps and three lists. Each list packs x | y << 16 per tile.
 DIRECT_TILE                :: 8
 DIRECT_SPREAD_RUN          :: 64
 DIRECT_TILES_SAMPLES       :: 0
 DIRECT_TILES_RAYS          :: 3
 DIRECT_TILES_SPREAD        :: 6
-DIRECT_TILES_HEADER        :: 9
+// After spread, simple and general tiles share a span from opposite ends.
+// A second span holds coat tiles when the view can also show other lobes.
+DIRECT_TILES_SIMPLE        :: 9
+DIRECT_TILES_LAYERED       :: 12
+DIRECT_TILES_COAT          :: 15
+DIRECT_TILES_HEADER        :: 18
 DIRECT_TILES_RAYS_LISTED   :: 0
 DIRECT_TILES_SPREAD_LISTED :: 1
 DIRECT_TILES_SAMPLES_LIST  :: 2
@@ -324,14 +333,30 @@ DIRECT_TILES_RAYS_LIST     :: 3
 DIRECT_TILES_SPREAD_LIST   :: 4
 DIRECT_TILES_REGIONS       :: 5
 
-// The view constants hold one row set per sun level. The levels fill the D32 atlas.
+// The view constants hold one row set per sun level. The levels fill the D32
+// atlas, as many squares as the settings of the view let it take
+// (render.shadow_atlas_shape).
 SHADOW_MAP_ROWS            :: 6
 SHADOW_SUN_MAPS            :: 12
 SHADOW_SUN_SIDE            :: u32(1024)
 SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
-SHADOW_ATLAS               :: u32(4096)
-SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_MAPS * SHADOW_SUN_SIDE / SHADOW_ATLAS * SHADOW_SUN_SIDE
-#assert(SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
+// What the receivers of a view read of the levels of the sun
+// (shadow_receivers.comp): of each level a bit for each of its
+// SHADOW_RECEIVER_TILES x SHADOW_RECEIVER_TILES squares, two rows of them a
+// word, then the farthest a ray of the view reaches across the light in each
+// of SHADOW_RECEIVER_BINS turns around the eye, as the bits of a float.
+SHADOW_RECEIVER_TILES      :: 16
+SHADOW_RECEIVER_LEVEL      :: SHADOW_RECEIVER_TILES * SHADOW_RECEIVER_TILES / 32
+SHADOW_RECEIVER_BINS       :: 256
+SHADOW_RECEIVER_RAYS       :: SHADOW_SUN_MAPS * SHADOW_RECEIVER_LEVEL
+SHADOW_RECEIVER_WORDS      :: SHADOW_RECEIVER_RAYS + SHADOW_RECEIVER_BINS
+#assert(SHADOW_RECEIVER_TILES <= 16 && SHADOW_SUN_SIDE % SHADOW_RECEIVER_TILES == 0)
+
+// The bodies of media the view constants hold (render.frame_media), and the
+// depths of the pattern the sun takes under the surface of one of them.
+MEDIA_BODIES         :: 8
+MEDIA_PATTERN_PLANES :: 5
+MEDIA_SHAFTS_EVEN    :: 1 // Media_Frame.counts.w: media take the sun without the pattern
 
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
@@ -339,6 +364,7 @@ DEPTH_PYRAMID_BATCH :: 4
 // The probe volume, and the rays of its contact occlusion at each pixel.
 DISTANCE_TILE :: 16
 PROBE_BUCKETS :: 22
+PROBE_RANGES :: 128 // contiguous parts of each priority bucket for resolving ties
 // The most times a probe whose rays meet what changes with nothing that says
 // so doubles the frames it waits for its next turn while its light stays:
 // 1 << it is the most frames before a light that starts moving is gathered.
@@ -359,6 +385,7 @@ CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.
 DFG_SIZE               :: 64
+LTC_SIZE               :: 64
 AIR_TRANSMITTANCE_SIZE :: [2]u32{256, 64}
 AIR_SCATTERING_SIZE    :: 32
 AIR_SKY_SIZE           :: [2]u32{256, 128}
@@ -369,6 +396,9 @@ MIDDLE_GRAY            :: f32(0.18)
 // EV a view is exposed above what its meter or its camera gives:
 // log2((render.DISPLAY_GRAY + render.DISPLAY_NEUTRAL_OFFSET) / MIDDLE_GRAY).
 EXPOSURE_BIAS          :: f32(0.467801064)
+// The input of the AgX curve the card a view is exposed for takes, so that
+// it shows as render.DISPLAY_GRAY, as with PBR Neutral (display.slang).
+AGX_CARD               :: f32(0.209264323)
 EXPOSURE_BINS          :: 128
 // Exposure_State.source: the exposure of a view's generation is an estimate
 // until a frame of it meters something.
@@ -554,6 +584,9 @@ INSTANCE_ROW_WORDS     :: 1 + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + PROGRAM_PA
 // MATERIAL_PARAMETERS_WORD the parameters of its program.
 MATERIAL_WORDS           :: 29 + len(asset.Material_Map_Kind)
 MATERIAL_BLOCK_WORDS     :: 28
+// visible_program_word: program id, two flags, instance-relative word offset.
+#assert(POINTS_PROGRAM_CAPACITY <= 1 << 16)
+#assert(INSTANCE_VALUES_HEADER + asset.MESH_MAX_SLOTS + INSTANCE_VALUES_MAX * INSTANCE_ROW_WORDS < 1 << 14)
 MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
@@ -576,6 +609,11 @@ PROGRAM_STAGES           :: 32
 // stages with their bindings and the files of their code, which the renderer
 // loads and the next generation reuses.
 SHADER_MANIFEST :: "manifest.json"
+// The code of the stages of a shipped game, in place of a file each: how many
+// entries its manifest has and the size of the code of each (u32, little
+// endian; 0 for one without code), in the order of shaders, program_stages and
+// extensions, then that code as one stream (asset.unpack, MDC3).
+SHADER_PACK :: "stages.lz"
 
 Shader_Manifest :: struct {
     version:int,
@@ -583,6 +621,32 @@ Shader_Manifest :: struct {
     engine:string, // what the engine stages bind and lay out: the renderer loads only those of its own
     catalog:string,
     shaders,program_stages,extensions,tests:[]Shader_Entry,
+    failed:[]Shader_Failure, // of a generation of a project: what it was published without, the others being in it
+    deferred:[]string, // of a generation of a project: the kinds of stages it left without code (DEFERRED_STAGE_NAMES)
+}
+
+// The stages a generation of a project for development compiles only when
+// something asks for them (cook/build.shaders_deferred): Software_Rays,
+// those of the rays traced by software, while the runs of the project trace
+// them by hardware. One the shared cache holds is taken all the same; one
+// left out has no code: a stage of the engine keeps the entry the engine
+// builds, without its code, and the others are not in the manifest. A
+// shipped game and the generation of the engine compile all.
+Deferred_Stage :: enum u8 {Software_Rays}
+Deferred_Stages :: bit_set[Deferred_Stage;u8]
+DEFERRED_STAGE_NAMES :: [Deferred_Stage]string{.Software_Rays="software_rays"}
+DEFERRED_ALL :: Deferred_Stages{.Software_Rays}
+
+deferred_stages_parse :: proc(names:[]string) -> (kinds:Deferred_Stages) {
+    for name in names {for text,kind in DEFERRED_STAGE_NAMES {if text==name {kinds+={kind}}}}
+    return
+}
+
+// A program or a stage a generation of a project did without.
+Shader_Failure :: struct {
+    name:string,    // of the program, or of the stage as the manifest names it
+    problem:string, // what the compiler said of it, or why it was left out
+    kept:bool,      // the stage runs the code of the last generation that compiled it, which binds and lays out as this one does (Shader_Entry.abi); otherwise it is not in the manifest, or it is the stage the engine builds, without what the project adds
 }
 
 Shader_Stage :: enum u8 {Vertex,Fragment,Compute}
@@ -598,6 +662,7 @@ Shader_Entry :: struct {
     constants:[]string, // the names of its constants, by id
     group:[3]int,
     fingerprint,spv_hash,msl_hash:string,
+    abi:string,         // what its code was compiled to bind and lay out against: the engine, the shared structs, the frame, its constants and the parameters of its program
     staged:bool `mirai:"transient"`, // of the generator: its files are in the staging folder, to be published
 }
 
@@ -622,15 +687,16 @@ Shader_Catalog :: struct {
 // source marked `//! per surface program <uses>`), which a generation
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
-// Opaque: the rows of opaque and masked materials; Blend: those of blended
-// ones; Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// Opaque: the rows of opaque and masked materials; Blend: those of additive
+// ones; Glass: those the layers of glass draw, transmissive ones, opaque or
+// blended, and blended ones (material_features); Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
 // effect, the micro layers of a pcg graph); Preview: the previews and
 // thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
 // rows of decal materials.
-Program_Use :: enum u8 {Opaque,Blend,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
-Program_Uses :: bit_set[Program_Use;u8]
-PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
+Program_Use :: enum u8 {Opaque,Blend,Glass,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
+Program_Uses :: bit_set[Program_Use;u16]
+PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Glass="glass",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
 
 program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
     for text,each in PROGRAM_USE_NAMES {if text==name {return each,true}}
@@ -679,10 +745,11 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 
 // What a material draws of the optional parts of the renderer by its values,
 // as the renderer takes them (gpu_material_values): a decal is a decal, and a
-// transmissive one that is opaque or blended is glass.
+// transmissive one that is opaque or blended is glass, as is a blended one,
+// which the layers of glass draw too.
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
     if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
+    if m.transmission>0 && m.alpha_mode==.Opaque || m.alpha_mode==.Blend {return {.Glass}}
     return {}
 }
 
@@ -690,9 +757,7 @@ material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Featur
 // the manifest: a shipped game carries neither them nor what they were
 // compiled for a Surface program as (<stem>__<program>[_<variant>]).
 TOOL_STAGES :: [?]string{
-    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp",
-    "cost_pixels.comp","cull_cost.comp","raster_vertices_cost.comp","raster_vertices_shadow_cost.comp",
-    "shadow_clusters_cost.comp","translucent_cost.frag","translucent_cost_hw.frag",
+    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp","cost_pixels.comp",
 }
 
 // A stage compiled for each Surface program built for one of its uses, by

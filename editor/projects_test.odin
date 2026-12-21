@@ -14,6 +14,7 @@ import "mirai:asset"
 import "mirai:cook/build"
 import img "mirai:cook/image"
 import "mirai:cook/install"
+import "mirai:core"
 import "mirai:host"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
@@ -63,7 +64,7 @@ launcher_transfer_messages_preserve_offline_and_conflict_warnings :: proc(t:^tes
 }
 
 @(test)
-a_new_project_offers_every_plugin_but_the_automatic_ones :: proc(t:^testing.T) {
+a_new_project_offers_choices_and_tracks_dependencies_as_the_selection_changes :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"projects")
     if folder=="" {return}
     root:=project.path_absolute(folder,context.temp_allocator)
@@ -90,21 +91,88 @@ a_new_project_offers_every_plugin_but_the_automatic_ones :: proc(t:^testing.T) {
     testing.expect_value(t,project.manifest_write(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     p:=new(Projects)
     defer free(p)
-    projects_plugins_read(p,template,engine)
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
+    testing.expect_value(t,projects_plugins_read(p,template,engine),"")
     Row :: struct {name:string,on:bool,needed_by:string}
     rows:=make([dynamic]Row,context.temp_allocator)
-    for i in 0..<p.plugin_count {
-        by:=projects_plugin_needed_by(p,i)
+    for i in 0..<len(p.plugins) {
+        visible,by:=projects_plugin_row(p,i)
+        if !visible {continue}
         append(&rows,Row{base.text_get(p.plugins[i].name[:]),p.plugins[i].on,by<0?"":base.text_get(p.plugins[by].name[:])})
     }
-    testing.expect(t,slice.equal(rows[:],[]Row{{"sample",true,""},{"destruct",true,""},{"physics",false,"destruct"},{"vfx",false,""}}),fmt.tprint(rows))
+    testing.expect(t,slice.equal(rows[:],[]Row{{"sample",true,""},{"destruct",true,""},{"vfx",false,""}}),fmt.tprint(rows))
+    destruct,physics:=1,2
+    p.plugins[destruct].on=false
+    visible,needed:=projects_plugin_row(p,physics)
+    testing.expect(t,visible && needed<0)
+    p.plugins[physics].on=true
+    p.plugins[destruct].on=true
+    visible,needed=projects_plugin_row(p,physics)
+    testing.expect(t,visible && needed==destruct)
+    p.plugins[physics].on=false
     // What the template names and is still on keeps its order; the rest turned on follows.
     sample,vfx:=0,3
     p.plugins[sample].on,p.plugins[vfx].on=false,true
-    named:=projects_plugins_named(p,m.plugins[:])
+    named,problem:=projects_plugins_named(p,m.plugins[:])
+    testing.expect_value(t,problem,"")
     testing.expect_value(t,base.text_get(named[0][:]),"destruct")
     testing.expect_value(t,base.text_get(named[1][:]),"vfx")
     testing.expect_value(t,base.text_len(named[2][:]),0)
+    m.plugins=named
+    testing.expect_value(t,project.manifest_write(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
+    s:=Session{project_root=template,engine_root=engine,has_project=true}
+    settings_plugins_load(&s)
+    defer delete(s.settings_plugins)
+    for &row in s.settings_plugins {
+        name:=base.text_get(row.name[:])
+        shown:=name!="physics" && name!="destruct_vfx"
+        testing.expect_value(t,settings_plugin_visible(&row),shown)
+        testing.expect(t,row.choice.needed_by=={} || name=="physics")
+        if name=="physics" {
+            row.from_git=true
+            testing.expect(t,settings_plugin_visible(&row) && row.choice.hidden)
+            row.companion=true
+            testing.expect(t,!settings_plugin_visible(&row))
+        }
+    }
+
+    // Discovery has no limit on choices. Only explicit selections fill the manifest.
+    for i in 0..<project.MAX_PLUGINS {plugin(t,template,fmt.tprintf("extra%d",i),{})}
+    testing.expect_value(t,projects_plugins_read(p,template,engine),"")
+    settings_plugins_load(&s)
+    testing.expect_value(t,len(p.plugins),project.MAX_PLUGINS+4)
+    testing.expect_value(t,len(s.settings_plugins),project.MAX_PLUGINS+5)
+    last:=projects_plugin_find(p,named[1])
+    if !testing.expect(t,last>=project.MAX_PLUGINS) {return}
+    testing.expect(t,p.plugins[last].on)
+    found:=false
+    for &row in s.settings_plugins {
+        if row.name==named[1] {found=row.choice.named && settings_plugin_visible(&row)}
+    }
+    testing.expect(t,found)
+    for &row in p.plugins {row.on=true}
+    _,excess:=projects_plugins_named(p,m.plugins[:])
+    testing.expect(t,excess!="")
+}
+
+@(test)
+an_active_runtime_plugin_gives_the_browser_its_asset_kind :: proc(t:^testing.T) {
+    engine,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
+    if !testing.expect(t,found) {return}
+    root:=base.test_folder(t,"runtime-kind")
+    if root=="" {return}
+    path:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    m:=project.manifest_default("Game")
+    base.text_set(m.plugins[0][:],"destruct")
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None) {return}
+    s:=Session{engine_root=engine,project_root=root,has_project=true}
+    kind:=asset_plugin_kind_of_extension(&s,".fracture")
+    if !testing.expect(t,kind!=nil) {return}
+    testing.expect(t,kind.label=="Fracture" && kind.icon==.Collider)
+    m.plugins={}
+    if !testing.expect(t,project.manifest_write(path,&m).code==.None) {return}
+    s.library_generation+=1
+    testing.expect(t,asset_plugin_kind_of_extension(&s,".fracture")==nil)
 }
 
 @(test)
@@ -371,11 +439,14 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
     testing.expect(t,base.make_directory_all(template)==nil)
     m:=project.manifest_default("Template")
     testing.expect_value(t,project.manifest_write(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
+    plugin_folder_write(engine,"compatible","")
+    plugin_folder_write(engine,"needs_new_engine","",min_engine="999.0")
     opened,error:=store.open(project.path(root,"store",allocator=context.temp_allocator))
     if !testing.expect_value(t,error,store.Error.None) {return}
     defer store.close(&opened)
     p:=new(Projects);defer free(p)
     s:=Session{projects=p,engine_root=engine,store=opened}
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     projects_show(&s)
     Case :: struct {name:string,kai:bool}
     previous:project.Game_Id
@@ -385,12 +456,19 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
         p.kai=c.kai
         p.name_length=copy(p.name[:],c.name)
         p.location_length=copy(p.location[:],root)
+        if !testing.expect_value(t,len(p.plugins),2) {return}
+        p.plugins[1].on=true
+        _,refusal:=projects_make(&s)
+        testing.expect(t,strings.contains(refusal,"needs_new_engine") && !os.exists(project.path(root,c.name,allocator=context.temp_allocator)))
+        p.plugins[1].on=false
+        p.plugins[0].on=true
         made,message:=projects_make(&s)
         if !testing.expectf(t,message=="","%s: %s",c.name,message) {continue}
         file:=project.path(made,project.PROJECT_FILE,allocator=context.temp_allocator)
         manifest,e:=project.manifest_read(file)
         testing.expect(t,e.code==.None && manifest.game_id!={} && manifest.game_id!=previous)
         previous=manifest.game_id
+        testing.expect_value(t,manifest.plugins[0],p.plugins[0].name)
         testing.expectf(t,ka.project_exists(made)==c.kai,"%s: a Kai workspace is %v",c.name,c.kai)
     }
 }
@@ -406,6 +484,7 @@ the_launcher_excludes_its_controls_from_the_window_drag_region :: proc(t:^testin
     defer ui.context_destroy(&ctx)
     f.gui.ctx,f.gui.begun=&ctx,true
     p:=new(Projects);defer free(p)
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     s.projects=p
     defer s.projects=nil
     s.headless=false
@@ -1158,6 +1237,7 @@ launcher_widths_icon_actions_and_narrow_layouts_stay_unclipped :: proc(t:^testin
     defer kai_team_close(s)
     kai_team_open(s)
     p:=new(Projects);defer free(p)
+    defer core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     p.shown,p.launcher=true,true
     p.row_count=2
     base.text_set(p.rows[0].name[:],"Hadal")

@@ -98,7 +98,11 @@ a_stage_of_the_software_tracer_is_the_source_of_a_variant_hw_or_says_so :: proc(
         {"// ! software rays\n",{},false},
         {"",{},false},
     }
-    for c in cases {testing.expectf(t,software_rays(c.text,c.variant)==c.software,"%q of the variant %q",c.text,c.variant.name)}
+    for c in cases {
+        all:=variants(c.text,context.temp_allocator)
+        testing.expectf(t,software_rays(c.text,c.variant,all)==c.software,
+            "%q of the variant %q",c.text,c.variant.name)
+    }
 }
 
 @(test)
@@ -260,6 +264,22 @@ resources_outside_the_portable_binding_abi_are_rejected :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(problem,"share one portable binding slot"),problem)
     _,problem=reflected_resources(reflection(t,`{"parameters":[],"entryPoints":[]}`),context.temp_allocator)
     testing.expect(t,problem!="")
+    // A Vulkan pipeline pushes at most PIPELINE_BINDINGS slots, the table aside.
+    for slots in ([]int{PIPELINE_BINDINGS,PIPELINE_BINDINGS+1}) {
+        parameters,used:strings.Builder
+        strings.builder_init(&parameters,context.temp_allocator)
+        strings.builder_init(&used,context.temp_allocator)
+        for slot in 0..<slots {
+            shape:="structuredBuffer" if slot<BUFFER_SLOTS else "texture2D"
+            fmt.sbprintf(&parameters,`%s{{"name":"p%d","binding":{{"kind":"descriptorTableSlot","index":%d}},"type":{{"kind":"resource","baseShape":"%s"}}}}`,"," if slot>0 else "",slot,slot,shape)
+            fmt.sbprintf(&used,`%s{{"name":"p%d","binding":{{"used":1}}}}`,"," if slot>0 else "",slot)
+        }
+        fmt.sbprintf(&parameters,`,{{"name":"table","binding":{{"kind":"descriptorTableSlot","space":1,"index":%d}},"type":{{"kind":"array","elementCount":0,"elementType":{{"kind":"resource","baseShape":"texture2D"}}}}}}`,TABLE_SLOT)
+        fmt.sbprintf(&used,`,{{"name":"table","binding":{{"used":1}}}}`)
+        text:=fmt.tprintf(`{{"parameters":[%s],"entryPoints":[{{"bindings":[%s]}}]}}`,strings.to_string(parameters),strings.to_string(used))
+        _,problem=reflected_resources(reflection(t,text),context.temp_allocator)
+        if slots>PIPELINE_BINDINGS {testing.expectf(t,strings.contains(problem,"a Vulkan pipeline pushes"),"%d slots: %s",slots,problem)} else {testing.expect_value(t,problem,"")}
+    }
 }
 
 @(test)
@@ -285,7 +305,7 @@ shared_layouts_must_match_the_probe_and_assert_the_odin_mirrors :: proc(t:^testi
         return layouts_reflected(reflection(t,fmt.tprintf(`{{"parameters":[{{"name":"frame","type":{{"kind":"struct","name":"Frame_Data","fields":[%s],"sizes":[{{"kind":"uniform","value":%d}}]}}}}]}}`,fields,size)),context.temp_allocator)
     }
     INDEX :: `{"name":"frame_index","binding":{"kind":"uniform","offset":0,"size":4}}`
-    MOVED :: `,{"name":"sun_map_rows","binding":{"kind":"uniform","offset":4,"size":4}}`
+    MOVED :: `,{"name":"media","binding":{"kind":"uniform","offset":4,"size":4}}`
     NESTED :: `,{"name":"nested","binding":{"kind":"uniform","offset":8,"size":8}}`
     whole:=frame(t,INDEX+MOVED+NESTED,16)
     testing.expect_value(t,layouts_compare(frame(t,INDEX+MOVED,8),whole,context.temp_allocator),"")

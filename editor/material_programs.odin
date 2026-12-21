@@ -28,6 +28,9 @@ import "mirai:render/abi"
 // a preview of the editor is added to what the generation compiles, and any
 // other use is taken from the files once each time they change, since an edit
 // may have made it; without one, the problem of the frame says how to have it.
+// The stages a generation for development leaves without code
+// (abi.Deferred_Stage) are compiled from the first time a frame asks for them
+// (gpu.renderer_stages_lack), in this publication and every one after.
 
 Programs_Publication :: struct {
     job:^build.Shaders_Job,
@@ -44,7 +47,10 @@ Programs_Publication :: struct {
     serial:u64,               // publications that ended, published or not
     failed:bool,              // the last one failed: message says why
     message:string,
+    failures:string,          // the programs and stages the last one published without, or with their last code, and why (build.Shaders_Result.failed)
     previews:[dynamic]string, // the programs the previews of the editor drew: compiled for them too
+    wanted:abi.Deferred_Stages, // what frames and calls asked for of the stages left without code: compiled from then on
+    asked_load:u64,           // the load of the shaders whose lack of them the last publication was asked for
     tried:[dynamic]Program_Tried, // the other uses a draw missed and a publication looked for in the files
 }
 
@@ -122,7 +128,7 @@ programs_start :: proc(s:^Session) {
         unused:=gpu.renderer_shaders_idle(s.app.renderer)
         for id in gpu.Shader_Id {if unused[id] {append(&idle,gpu.SHADERS[id].name)}}
     }
-    p.job=build.shaders_start(p.project,first[:],idle[:],p.previews[:])
+    p.job=build.shaders_start(p.project,first[:],idle[:],p.previews[:],wanted=p.wanted)
 }
 
 // What the frames drew programs as without their stages: a preview is
@@ -134,6 +140,13 @@ programs_missing :: proc(s:^Session) {
     p:=&s.build.programs
     revision:=s.app.assets.registry.revision
     publish:=false
+    // Once for each load of the shaders that lacks what was asked of it.
+    if lack:=gpu.renderer_stages_wanted(s.app.renderer);lack-p.wanted!={} || lack!={} && p.asked_load!=s.app.shaders.published {
+        if lack-p.wanted!={} {log.infof("shaders: compiling the stages the shaders in use left out and a frame or a call asked for: %v",lack-p.wanted)}
+        p.wanted+=lack
+        p.asked_load=s.app.shaders.published
+        publish=true
+    }
     for miss in gpu.renderer_programs_missing(s.app.renderer) {
         program:=gpu.program_of_id(s.app.renderer,miss.program)
         if program==nil {continue}
@@ -206,9 +219,11 @@ programs_poll :: proc(s:^Session) {
             if p.preview==0 || (!host.app_shaders_loading(s.app,p.preview) && s.app.shaders.published<p.preview) {p.preview=p.whole}
         }
         programs_finish(s,result.status==.Failed,result.message)
-        if result.refused!="" {
-            log.errorf("programs left out of the shaders, the others were published:\n%s",result.refused)
-            notify(s,"Some programs could not be published; engine.diagnostics says which")
+        delete(p.failures)
+        p.failures=strings.clone(result.failed)
+        if result.failed!="" {
+            log.errorf("programs and stages left out of the shaders or kept as they were, the others were published:\n%s",result.failed)
+            notify(s,"Some shaders failed; the others were published")
         }
         if result.status==.Built {log.infof("programs published: %d programs, %d stages compiled in %.1f s",result.programs,result.compiled,result.seconds)}
     }
@@ -227,6 +242,7 @@ programs_cancel :: proc(s:^Session) {
     }
     if p.project!=nil {project.close(p.project);free(p.project)}
     delete(p.message)
+    delete(p.failures)
     for name in p.previews {delete(name)}
     delete(p.previews)
     for each in p.tried {delete(each.program)}

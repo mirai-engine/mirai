@@ -78,7 +78,8 @@ DepthExtents FindDepthExtents(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
     FFX_UNROLL
     for (iSampleIndex = 0; iSampleIndex < iSampleCount; ++iSampleIndex) {
 
-        FfxInt32x2 iPos     = iPxPos + iSampleOffsets[iSampleIndex];
+        // Mirai: keep the speculative loads inside the drawn region.
+        FfxInt32x2 iPos = ClampLoad(iPxPos, iSampleOffsets[iSampleIndex], RenderSize());
         depth[iSampleIndex] = LoadInputDepth(iPos);
     }
 
@@ -93,8 +94,9 @@ DepthExtents FindDepthExtents(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
         if (IsOnScreen(iPos, RenderSize())) {
 
             FfxFloat32 fNdDepth = depth[iSampleIndex];
+            // Mirai: the reversed-depth minimum is independent of the maximum.
+            extents.fFarthest = ffxMin(extents.fFarthest, fNdDepth);
             if (fNdDepth > extents.fNearest) {
-                extents.fFarthest       = ffxMin(extents.fFarthest, fNdDepth);
                 extents.fNearestCoord   = iPos;
                 extents.fNearest        = fNdDepth;
             }

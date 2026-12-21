@@ -8,8 +8,11 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "mirai:cook/cache"
+import "mirai:cook/workspace"
 import "mirai:std/base"
 import "mirai:project"
+import "mirai:store"
 
 @(private)
 ENGINE_ROOT :: #directory+"/../.."
@@ -86,6 +89,13 @@ change_invalidates_only_the_stages_that_depend_on_it :: proc(t:^testing.T) {
     before_mod:=fingerprint_of(root,"mod_user.comp.slang")
     fixture_write(t,root,"include/dep_leaf.slang","module dep_leaf;\npublic float leaf_val() {return 2.0;}\n")
     testing.expect(t,fingerprint_of(root,"mod_user.comp.slang")!=before_mod,"__exported import invalidates its users")
+
+    // A stage whose main is in a source it includes takes what that main reaches.
+    fixture_write(t,root,"include/body.slang","float body_scale() {return 1.0;}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid main() {body_scale();}\n")
+    fixture_write(t,root,"wrapper.comp.slang","#define WRAPPED 1\n#include \"body.slang\"\n")
+    wrapped:=fingerprint_of(root,"wrapper.comp.slang")
+    fixture_write(t,root,"include/body.slang","float body_scale() {return 2.0;}\n[shader(\"compute\")]\n[numthreads(1, 1, 1)]\nvoid main() {body_scale();}\n")
+    testing.expect(t,fingerprint_of(root,"wrapper.comp.slang")!=wrapped,"the main of an include is part of the stage")
 }
 
 @(test)
@@ -234,15 +244,32 @@ stored_entry :: proc() -> (entry:Shader,files:[Backend][]u8) {
     return entry,{.Vulkan=transmute([]u8)spv,.Metal=transmute([]u8)msl}
 }
 
+// A store of its own under root, for the stages of a test.
+@(private="file")
+stages_store :: proc(t:^testing.T,root:string,name:="store") -> (s:store.Store,ok:bool) {
+    error:store.Error
+    s,error=store.open(path_join(root,name,allocator=context.temp_allocator))
+    return s,testing.expect_value(t,error,store.Error.None)
+}
+
+// Keeps the files of the entry of a stage as they are, as a disk that lost
+// some of them or another layout leaves it.
+@(private="file")
+stage_files_put :: proc(t:^testing.T,s:^store.Store,ref:string,files:..cache.Entry_File) {
+    testing.expect(t,cache.entry_put(s,STAGES_CACHE,ref,files))
+}
+
 @(test)
-shared_cache_gives_a_stage_by_its_digest_and_rejects_corrupt_files :: proc(t:^testing.T) {
+stage_cache_gives_a_stage_by_its_digest_and_rejects_corrupt_files :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
-    shared:=path_join(root,"shared",allocator=context.temp_allocator)
+    s,opened:=stages_store(t,root)
+    if !opened {return}
+    defer store.close(&s)
     entry,files:=stored_entry()
     both:=Backends{.Vulkan,.Metal}
-    testing.expect(t,cache_stage_write(shared,entry,files,both))
-    restored,code,found:=cache_stage_read(shared,"digest",both,context.temp_allocator)
+    testing.expect(t,cache_stage_write(&s,entry,files,both))
+    restored,code,found:=cache_stage_read(&s,"digest",both,context.temp_allocator)
     testing.expect(t,found)
     testing.expect_value(t,restored.stage,Stage.Compute)
     testing.expect_value(t,restored.group,[3]int{8,8,1})
@@ -252,45 +279,88 @@ shared_cache_gives_a_stage_by_its_digest_and_rejects_corrupt_files :: proc(t:^te
     testing.expect(t,!restored.staged,"the stored entry does not say where its files are")
     testing.expect_value(t,string(code[.Vulkan]),"spirv-bytes")
     testing.expect_value(t,string(code[.Metal]),"metal-source")
-    testing.expect_value(t,restored.spv,"digest.spv")
-    _,_,other:=cache_stage_read(shared,"another digest",both,context.temp_allocator)
+    testing.expect_value(t,restored.spv,"spv")
+    _,_,other:=cache_stage_read(&s,"another-digest",both,context.temp_allocator)
     testing.expect(t,!other,"code of other sources is not reused")
-    // What another process left half written, or a disk lost, is a miss.
-    fixture_write(t,shared,"stages/digest.metal","corrupt")
-    _,_,corrupt:=cache_stage_read(shared,"digest",both,context.temp_allocator)
-    testing.expect(t,!corrupt,"a file that is not what its hash says is not reused")
-    _,_,vulkan:=cache_stage_read(shared,"digest",{.Vulkan},context.temp_allocator)
+    // What a disk lost is a miss.
+    e,kept:=cache.entry_open(&s,STAGES_CACHE,"digest")
+    if !testing.expect(t,kept) {return}
+    text,_:=cache.entry_read(&e,STAGE_FILE,context.temp_allocator)
+    cache.entry_close(&e)
+    stage_files_put(t,&s,"digest",{STAGE_FILE,text},{"spv",files[.Vulkan]},{"metal",transmute([]u8)string("corrupt")})
+    _,_,corrupt:=cache_stage_read(&s,"digest",both,context.temp_allocator)
+    testing.expect(t,!corrupt,"code that is not what its hash says is not reused")
+    _,_,vulkan:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
     testing.expect(t,vulkan,"the code of the other backend still serves")
-    fixture_write(t,shared,"stages/digest.json","{\"id\": \"A_Comp\",")
-    _,_,truncated:=cache_stage_read(shared,"digest",{.Vulkan},context.temp_allocator)
+    stage_files_put(t,&s,"digest",{STAGE_FILE,transmute([]u8)string("{\"id\": \"A_Comp\",")},{"spv",files[.Vulkan]})
+    _,_,truncated:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
     testing.expect(t,!truncated,"an entry that cannot be read is a miss")
+    stage_files_put(t,&s,"digest",{"spv",files[.Vulkan]})
+    _,_,unnamed:=cache_stage_read(&s,"digest",{.Vulkan},context.temp_allocator)
+    testing.expect(t,!unnamed,"code without its entry is a miss")
 }
 
 @(test)
-shared_cache_keeps_an_entry_per_digest_and_completes_one_with_another_backend :: proc(t:^testing.T) {
+stage_cache_keeps_an_entry_per_digest_and_completes_one_with_another_backend :: proc(t:^testing.T) {
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
-    shared:=path_join(root,"shared",allocator=context.temp_allocator)
+    s,opened:=stages_store(t,root)
+    if !opened {return}
+    defer store.close(&s)
     entry,files:=stored_entry()
     both:=Backends{.Vulkan,.Metal}
     for name in ([]string{"one","two","three"}) {
         entry.fingerprint=name
-        testing.expect(t,cache_stage_write(shared,entry,files,both))
+        testing.expect(t,cache_stage_write(&s,entry,files,both))
     }
-    stored,_:=os.read_all_directory_by_path(path_join(shared,CACHE_STAGES,allocator=context.temp_allocator),context.temp_allocator)
-    testing.expectf(t,len(stored)==9,"branches and projects do not replace each other's entries: %d files",len(stored))
+    stored:=cache.entries_of(&s,STAGES_CACHE,"")
+    testing.expectf(t,len(stored)==3,"branches and projects do not replace each other's entries: %d entries",len(stored))
     for name in ([]string{"one","two","three"}) {
-        _,_,found:=cache_stage_read(shared,name,both,context.temp_allocator)
+        _,_,found:=cache_stage_read(&s,name,both,context.temp_allocator)
         testing.expectf(t,found,"%s is still there",name)
     }
     // A generation for Vulkan stores its code, and one for Metal completes the entry.
     entry.fingerprint="completed"
-    testing.expect(t,cache_stage_write(shared,shader_trim(entry,{.Vulkan}),files,{.Vulkan}))
-    _,_,metal:=cache_stage_read(shared,"completed",{.Metal},context.temp_allocator)
+    testing.expect(t,cache_stage_write(&s,shader_trim(entry,{.Vulkan}),files,{.Vulkan}))
+    _,_,metal:=cache_stage_read(&s,"completed",{.Metal},context.temp_allocator)
     testing.expect(t,!metal,"an entry without the code of a backend is a miss for it")
-    testing.expect(t,cache_stage_write(shared,shader_trim(entry,{.Metal}),files,{.Metal}))
-    completed,code,found:=cache_stage_read(shared,"completed",both,context.temp_allocator)
+    testing.expect(t,cache_stage_write(&s,shader_trim(entry,{.Metal}),files,{.Metal}))
+    completed,code,found:=cache_stage_read(&s,"completed",both,context.temp_allocator)
     testing.expect(t,found && completed.entry=="main0" && string(code[.Vulkan])=="spirv-bytes" && string(code[.Metal])=="metal-source","the entry keeps the Vulkan code")
+}
+
+// A stage taken from the cache sets its ref again once it is stale, with the
+// others a generation took, in one commit: the sweep keeps what is read. A
+// ref only moves forward in time, so the stale ones are written stale.
+@(test)
+stage_cache_sets_again_the_refs_of_the_stages_it_gives :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"shaders")
+    if root=="" {return}
+    s,opened:=stages_store(t,root)
+    if !opened {return}
+    defer store.close(&s)
+    entry,files:=stored_entry()
+    both:=Backends{.Vulkan,.Metal}
+    long_ago:=time.time_add(time.now(),-2*store.CACHE_TOUCH)
+    for name in ([]string{"read","fresh","unread"}) {
+        entry.fingerprint=name
+        at:Maybe(time.Time)=long_ago if name!="fresh" else nil
+        testing.expect(t,cache_stage_write(&s,entry,files,both,at))
+    }
+    uses:Stage_Uses
+    uses.sets=make([dynamic]store.Ref_Set,context.temp_allocator)
+    for name in ([]string{"read","fresh"}) {
+        _,_,found:=cache_stage_read(&s,name,both,context.temp_allocator,&uses)
+        testing.expect(t,found)
+    }
+    _,_,vulkan_only:=cache_stage_read(&s,"unread",{.Vulkan,.Metal},context.temp_allocator)
+    testing.expect(t,vulkan_only)
+    if !testing.expectf(t,len(uses.sets)==1 && uses.sets[0].name=="read","only the stale ref it read: %v",uses.sets[:]) {return}
+    testing.expect(t,store.refs_set(&s,uses.sets[:])==.None)
+    for x in ([]struct{name:string,stale:bool}{{"read",false},{"fresh",false},{"unread",true}}) {
+        _,set,error:=store.ref_get_time(&s,"cache-stages",x.name)
+        testing.expectf(t,error==.None && store.cache_stale(set,time.now())==x.stale,"%s stale %v",x.name,x.stale)
+    }
 }
 
 // A stage no backend takes the code of is compiled without the optimizer: what
@@ -316,11 +386,13 @@ stage_compiled_only_to_be_reflected_never_reaches_one_that_takes_code :: proc(t:
         {{{.Metal},{}},{},true,{1,1,1}},
     }
     for c,i in cases {
-        shared:=path_join(root,fmt.tprintf("case%d",i),allocator=context.temp_allocator)
+        s,opened:=stages_store(t,root,fmt.tprintf("case%d",i))
+        if !opened {return}
+        defer store.close(&s)
         for backends in c.written {
-            testing.expect(t,cache_stage_write(shared,reflected if reflected_only(backends) else shader_trim(entry,backends),files,backends))
+            testing.expect(t,cache_stage_write(&s,reflected if reflected_only(backends) else shader_trim(entry,backends),files,backends))
         }
-        restored,_,found:=cache_stage_read(shared,"digest",c.read,context.temp_allocator)
+        restored,_,found:=cache_stage_read(&s,"digest",c.read,context.temp_allocator)
         testing.expectf(t,found==c.found && (!found || restored.group==c.group),"case %d: read for %v found %v with the group %v",i,c.read,found,restored.group)
     }
     reflected_job:=Job{name="a.comp"}
@@ -383,44 +455,39 @@ shared_cache_prunes_entries_unused_for_a_month_at_most_once_a_day :: proc(t:^tes
     root:=base.test_folder(t,"shaders")
     if root=="" {return}
     shared:=path_join(root,"shared",allocator=context.temp_allocator)
-    entry,files:=stored_entry()
-    both:=Backends{.Vulkan,.Metal}
     for name in ([]string{"old","used"}) {
-        entry.fingerprint=name
-        testing.expect(t,cache_stage_write(shared,entry,files,both))
+        fixture_write(t,shared,fmt.tprintf("reflection/%s.json",name),"{}")
+        fixture_write(t,shared,fmt.tprintf("reflection/%s.attributes.json",name),"{}")
     }
-    fixture_write(t,shared,"reflection/old.json","{}")
-    fixture_write(t,shared,"reflection/old.attributes.json","{}")
+    fixture_write(t,shared,"embedded/old.edit.spv.lz","packed")
     now:=time.now()
     long_ago:=time.time_add(now,-40*24*time.Hour)
     age :: proc(shared:string,moment:time.Time) {
-        for folder in ([]string{CACHE_STAGES,CACHE_REFLECTION}) {
+        for folder in ([]string{CACHE_REFLECTION,CACHE_EMBEDDED}) {
             for path in listing_read(path_join(shared,folder,allocator=context.temp_allocator),false,context.temp_allocator).files {_=os.change_times(path,moment,moment)}
         }
     }
     age(shared,long_ago)
     // A generation reused this one since: it was touched.
-    _,_,used:=cache_stage_read(shared,"used",both,context.temp_allocator)
-    testing.expect(t,used)
+    cache_touch(path_join(shared,"reflection/used.json",allocator=context.temp_allocator))
     cache_prune(shared,now)
     exists :: proc(shared,relative:string) -> bool {return os.exists(path_join(shared,relative,allocator=context.temp_allocator))}
-    for relative in ([]string{"stages/old.json","stages/old.spv","stages/old.metal","reflection/old.json","reflection/old.attributes.json"}) {
+    for relative in ([]string{"reflection/old.json","reflection/old.attributes.json","embedded/old.edit.spv.lz"}) {
         testing.expectf(t,!exists(shared,relative),"%s was unused for a month",relative)
     }
-    for relative in ([]string{"stages/used.json","stages/used.spv","stages/used.metal"}) {
+    for relative in ([]string{"reflection/used.json","reflection/used.attributes.json"}) {
         testing.expectf(t,exists(shared,relative),"%s is kept: its entry was used",relative)
     }
     // Once a day at most, and only after a full pass finishes within its budget.
-    entry.fingerprint="later"
-    testing.expect(t,cache_stage_write(shared,entry,files,both))
+    fixture_write(t,shared,"reflection/later.json","{}")
     age(shared,long_ago)
     testing.expect(t,cache_prune(shared,now))
-    testing.expect(t,exists(shared,"stages/later.json"),"the cache was pruned today")
+    testing.expect(t,exists(shared,"reflection/later.json"),"the cache was pruned today")
     // A tiny budget interrupts the next day's pass without writing `pruned`, so a follow-up finishes it.
     next_day:=time.time_add(now,25*time.Hour)
     testing.expect(t,!cache_prune(shared,next_day,budget=time.Nanosecond),"tiny budget stops before finishing")
     testing.expect(t,cache_prune(shared,next_day),"follow-up pass completes because pruned marker was not updated")
-    testing.expect(t,!exists(shared,"stages/later.json") && !exists(shared,"stages/used.json"))
+    testing.expect(t,!exists(shared,"reflection/later.json") && !exists(shared,"reflection/used.json"))
 }
 
 @(test)
@@ -622,4 +689,41 @@ cancel_kills_the_tools_that_run_and_starts_no_other :: proc(t:^testing.T) {
     message,started_again:=tool_run(&runner,command,context.temp_allocator)
     testing.expect(t,!started_again && message!="","a cancelled runner starts nothing")
     testing.expect_value(t,runner.runs,1)
+}
+
+// One compilation of a digest at once, in any process or thread: a second one waits until the
+// first lets it go, and then holds it; a cancelled generation does not wait.
+@(test)
+a_compilation_of_a_digest_waits_for_the_one_that_runs :: proc(t:^testing.T) {
+    shared:=base.test_folder(t,"flight")
+    if shared=="" {return}
+    Flight :: struct {g:Generation,runner:Runner,lock:workspace.Lock,waited:bool,done:bool}
+    first,second:Flight
+    for f in ([]^Flight{&first,&second}) {
+        f.g.shared=shared
+        f.g.runner=&f.runner
+    }
+    held,waited:=stage_flight(&first.g,"digest",{.Vulkan})
+    first.lock=held
+    testing.expect(t,held.held && !waited,"the first takes it at once")
+    work :: proc(f:^Flight) {
+        f.lock,f.waited=stage_flight(&f.g,"digest",{.Vulkan})
+        sync.atomic_store(&f.done,true)
+    }
+    worker:=thread.create_and_start_with_poly_data(&second,work,init_context=context)
+    time.sleep(10*FLIGHT_POLL)
+    testing.expect(t,!sync.atomic_load(&second.done),"the second waits while the first holds it")
+    stage_flight_end(&first.lock)
+    thread.join(worker)
+    thread.destroy(worker)
+    testing.expect(t,second.lock.held && second.waited,"then it holds it, and says it waited")
+    stage_flight_end(&second.lock)
+
+    third:Flight
+    third.g.shared,third.g.runner=shared,&third.runner
+    held,_=stage_flight(&first.g,"digest",{.Vulkan})
+    runner_cancel(&third.runner)
+    lock,_:=stage_flight(&third.g,"digest",{.Vulkan})
+    testing.expect(t,!lock.held,"a cancelled generation does not wait")
+    stage_flight_end(&held)
 }

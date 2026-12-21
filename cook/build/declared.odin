@@ -290,17 +290,21 @@ declared_key :: proc(declared:Declared,names:map[string]bool) -> u64 {
     return hash
 }
 
-// Only the generated packages consume the project's declarations directly.
-// Keep the full masked fingerprint if their names cannot be resolved.
+// The declarations the generated packages compile against, of the engine, its
+// plugins and the project, by the folders that hold them, and the key of
+// those they name: what their objects follow. Empty when their names cannot
+// be resolved: the full masked fingerprint stands.
 @(private)
-Project_Declarations :: struct {
-    folder:string,
+World_Declarations :: struct {
+    folders:[]string,
     hash:u64,
 }
 
+// folders: of the engine, the plugins and the project; that of the engine
+// counts only while its index of declarations stands.
 @(private)
-declared_world :: proc(root,folder:string,libraries:[]Plugin_Library,declared:Declared,
-                       parsed:^Parsed,allocator:=context.allocator) -> Project_Declarations {
+declared_world :: proc(root:string,folders:[3]string,engine_declared:bool,libraries:[]Plugin_Library,declared:Declared,
+                       parsed:^Parsed,allocator:=context.allocator) -> World_Declarations {
     temp:=context.temp_allocator
     names:=make(map[string]bool,temp)
     errors:=make([dynamic]string,temp)
@@ -355,5 +359,9 @@ declared_world :: proc(root,folder:string,libraries:[]Plugin_Library,declared:De
     for name in names {
         if strings.has_prefix(name,"project:") && name not_in declared {return {}}
     }
-    return {strings.clone(folder,allocator),base.hash_combine(hash,declared_key(declared,names))}
+    kept:=make([dynamic]string,0,len(folders),allocator)
+    for folder,at in folders {
+        if at>0 || engine_declared {append(&kept,strings.clone(folder,allocator))}
+    }
+    return {kept[:],base.hash_combine(hash,declared_key(declared,names))}
 }

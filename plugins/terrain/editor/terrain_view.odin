@@ -76,16 +76,17 @@ terrain_view_modes :: proc(s:^editor.Session,view:^Terrain_View,renderer:^erende
         view.pipeline=erender.stage_pipeline(renderer,{stage=.Inspect,shader="terrain_view",name="terrain view"})
         if view.pipeline==0 {reason="The shaders in use have no terrain_view.comp: generate those of the project"}
     }
+    uses:=[]erender.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Normal}}
     for desc,mode in TERRAIN_VIEW_MODES {
         editor.view_mode_declare(s,{
             name=desc.name,label=desc.label,title=desc.title,
             group="Advanced",submenu="Terrain",icon=desc.icon,reason=reason if mode==view.mode else "",
-            record=terrain_view_record,user=view,
+            record=terrain_view_record,user=view,uses=uses,
         })
     }
     for desc,overlay in TERRAIN_OVERLAYS {
         if overlay==.None {continue}
-        editor.view_mode_declare(s,{name=desc.name,label=desc.label,title=desc.title,group="Advanced",submenu="Terrain",icon=desc.icon,record=terrain_view_lit,user=view})
+        editor.view_mode_declare(s,{name=desc.name,label=desc.label,title=desc.title,group="Advanced",submenu="Terrain",icon=desc.icon,record=terrain_view_lit,user=view,uses=uses})
     }
 }
 
@@ -94,9 +95,9 @@ terrain_view_record :: proc(pass:^erender.Pass,user:rawptr) {
     view:=cast(^Terrain_View)user
     if view.pipeline==0 {return}
     erender.pass_pipeline(pass,view.pipeline)
-    if !erender.pass_image_bind(pass,0) {return}
-    erender.pass_surface_read(pass,1,.Linear_Depth)
-    erender.pass_surface_read(pass,2,.Normal)
+    if !erender.pass_resource(pass,0,.Image) {return}
+    erender.pass_resource(pass,1,.Opaque_Depth)
+    erender.pass_resource(pass,2,.Normal)
     params:=Terrain_View_Params{mode=u32(view.mode)}
     if !erender.pass_params(pass,&params,size_of(params)) {return}
     erender.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
@@ -108,9 +109,9 @@ terrain_view_lit :: proc(pass:^erender.Pass,user:rawptr) {
     view:=cast(^Terrain_View)user
     if view.pipeline==0 {return}
     erender.pass_pipeline(pass,view.pipeline)
-    if !erender.pass_image_bind(pass,0) {return}
-    erender.pass_surface_read(pass,1,.Linear_Depth)
-    erender.pass_surface_read(pass,2,.Normal)
+    if !erender.pass_resource(pass,0,.Image) {return}
+    erender.pass_resource(pass,1,.Opaque_Depth)
+    erender.pass_resource(pass,2,.Normal)
     params:=Terrain_View_Params{mode=VIEW_EXPOSED}
     if !erender.pass_params(pass,&params,size_of(params)) {return}
     erender.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)

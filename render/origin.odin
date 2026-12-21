@@ -153,17 +153,15 @@ renderer_origin_set :: proc(r: ^Renderer, origin: Vec3) {
 	for &light in s.lights {light.position_range.xyz -= d}
 	for &node in s.light_tree {node.center_radius.xyz -= d}
 	// A frame no window shows does not place the cascades again (ddgi_place).
-	for &corner in r.ddgi.corners[:r.ddgi.cascades] {corner.xyz -= d}
-	for &center in r.ddgi.centers {center -= d}
-	for &w in r.kept[:r.kept_count] {
-		for &corner in w.ddgi.corners[:w.ddgi.cascades] {corner.xyz -= d}
-		for &center in w.ddgi.centers {center -= d}
-	}
+	ddgi_origin_moved(&r.ddgi, d)
+	for &w in r.kept[:r.kept_count] {ddgi_origin_moved(&w.ddgi, d)}
 	for &sphere in s.changes.spheres[:s.changes.count] {sphere.xyz -= d}
 	for &box in s.changes.boxes[:s.changes.count] {box[0].xyz -= d; box[1].xyz -= d}
 	for &sphere in r.frame_changes.spheres[:r.frame_changes.count] {sphere.xyz -= d}
-	for &box in s.occluders.boxes[:s.occluders.count] {box.low -= d; box.high -= d}
-	for &box in r.frame_occluders.boxes[:r.frame_occluders.count] {box.low -= d; box.high -= d}
+	for o in ([2]^Occluder_Changes{&s.occluders, &r.frame_occluders}) {
+		for &box in o.boxes[:o.count] {box.low -= d; box.high -= d}
+		for &sphere in o.scatter[:min(o.scatter_count, len(o.scatter))] {sphere.xyz -= d}
+	}
 	s.batch.built = false
 	// Each view takes its last frame as seen from the new origin: its eye moves by -d.
 	for view in views_all(r) {

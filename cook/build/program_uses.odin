@@ -13,8 +13,8 @@ import "mirai:std/base"
 
 // What the assets of a project draw its Surface programs as, which the
 // generation compiles their stages for (shaders.Options.uses): a material
-// that names a program draws it by its alpha mode (Opaque for opaque and
-// masked, Blend for blended and transmissive), and one an overlay of another material names
+// that names a program draws it by its alpha mode and transmission (Opaque
+// for opaque and masked, Blend for blended, Glass for transmissive), and one an overlay of another material names
 // as an overlay; an entity of a scene or a prefab draws so the materials it
 // gives overlays and those whose alpha its values change. An asset of a kind whose plugin declares program_uses
 // (project.Asset_Kind) draws so the programs of the materials it depends on,
@@ -94,9 +94,9 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
         }
     }
     for folder in project.asset_folders(p,context.temp_allocator) {
-        if os.is_dir(folder.path) {
+        if base.is_folder(folder.path) {
             w:=os.walker_create(folder.path)
-            for info in os.walker_walk(&w) {
+            for info in base.source_walk(&w) {
                 if info.type==.Regular {visit(strings.clone(info.fullpath,context.temp_allocator),&types,kinds,&materials,&meshes,&drawings,&looks)}
             }
             os.walker_destroy(&w)
@@ -183,12 +183,14 @@ Uses_Values :: struct {
     overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay,
 }
 
-// What a material is drawn as by its values: a transmissive one is drawn
-// blended unless it is masked; an additive one is blended; a decal is a decal.
+// What a material is drawn as by its values: a decal is a decal; one the
+// renderer draws as glass (abi.material_features: transmissive, opaque or
+// blended, and blended) is glass; an additive one is a blend.
 @(private="file")
 drawn_as :: proc(info:asset.Material_Info) -> abi.Program_Uses {
     if info.alpha_mode==.Decal {return {.Decal}}
-    return {.Blend} if asset.alpha_blended(info.alpha_mode) || info.transmission>0 && info.alpha_mode==.Opaque else {.Opaque}
+    if .Glass in abi.material_features(info) {return {.Glass}}
+    return {.Blend} if asset.alpha_blended(info.alpha_mode) else {.Opaque}
 }
 
 // The values of a component of every entity row of a scene, read as T, and

@@ -167,7 +167,7 @@ program_locate :: proc(s:^Session,name:string) -> (path:string,sources:[]shaders
     for folder in folders {
         w:=os.walker_create(folder)
         defer os.walker_destroy(&w)
-        for info in os.walker_walk(&w) {
+        for info in base.source_walk(&w) {
             if info.type!=.Regular || !strings.has_suffix(info.name,".slang") {continue}
             full,_:=strings.replace_all(info.fullpath,"\\","/",context.temp_allocator)
             data,read:=file_read(s,full)
@@ -363,6 +363,7 @@ programs_wait :: proc(s:^Session,seconds:f64,viewport:=false) -> (ok:bool,messag
     }
     pub:=&s.build.programs
     if pub.failed {return false,fmt.tprintf("the programs of the project could not be published: %s",pub.message)}
+    if pub.failures!="" {return false,fmt.tprintf("the others were published, and these shaders failed:\n%s",pub.failures)}
     load:=pub.preview
     if viewport {
         if s.app.renderer!=nil && pub.refused {

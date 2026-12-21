@@ -37,7 +37,7 @@ release_conditional_history :: proc(t:^testing.T) {
     b:=Backing{data=&s,get=get,put=put}
     m:=kai.Release_Manifest{game_id=s.game,release_id=s.first,created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest={0=1},revision={0=2},size=10}
+    m.artifacts[0]={entry={0='a'},digest={0=1},revision={0=2},tree={0=3},size=10}
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     proof:=[]kai.Release_Digest{m.artifacts[0].digest}
     testing.expect_value(t,release_publish(b,owner.key,&m,nil),Error.Missing)

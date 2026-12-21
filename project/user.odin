@@ -10,6 +10,10 @@ USER_ORGANIZATION :: "Mirai"
 // In the user folder of a project: the GPU pipelines its runs compiled, read back by the next.
 PIPELINES_FILE :: "pipelines.bin"
 PIPELINES_PATH_ENV :: "MIRAI_PIPELINES_PATH"
+// The one list of pipeline keys a run starts with and writes, instead of those
+// of its project (PIPELINE_KEYS_CACHE): a file that is missing starts it
+// without one. For starts that compare lists and leave the project's as it is.
+PIPELINE_KEYS_PATH_ENV :: "MIRAI_PIPELINE_KEYS_PATH"
 // In the shared tests cache: the pipelines their GPU tests compiled.
 TEST_PIPELINES_FILE :: "gpu-test-pipelines.bin"
 // Before "made/total" on stderr while an application without a window compiles

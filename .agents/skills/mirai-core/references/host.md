@@ -165,7 +165,9 @@ Defined in `PLAYER_USAGE_TEXT` (`host/player.odin`). Extra semantics:
 - `--input` frames count after `app.script_hold` clears. A real-time headless client plays one
   script frame per fixed tick, including every tick of a catch-up frame.
   `--surface` implies `--attached`.
-- `--players` sets local split-screen count (server defaults to 0 without it).
+- `--players` sets 1 to 4 local seats. Standalone play, including scripted runs, defaults to one.
+  Hosts with a window or shared surface also default to one. Headless servers default to none
+  and a dedicated server never accepts `--players`.
 - `--validation` prints last API error to stderr and exits `PLAYER_VALIDATION` (6).
 - `--dedicated`: headless server—no window, renderer, mixer, `ui` or `render` phases
   ([rules](generator.md#dedicated-server)); forwarded to `multiplayer` plugin (usage error
@@ -311,7 +313,12 @@ id (never reused; input buffers freeable on return):
 
 - **Failures:** recorded in `assets_errors(a)` with visible stand-ins (cube, magenta material,
   checkerboard); not retried until `assets_reload`. Without renderer, missing textures are
-  ignored (dedicated servers cook without textures).
+  ignored (dedicated servers cook without textures). Invalid binary data (including version
+  errors) and failed loads of named meshes report a path or id and the cause. The first failed
+  mesh takes priority. Active failures survive a full diagnostics buffer until reload or
+  unload. The editor keeps running for repairs.
+  The player exits with `PLAYER_SCENE` (3) before saving a capture or reporting frame timings.
+  Assets still arriving do not count as failures.
 - **Counters:** `revision` (reload/unload), `structure` (bounded per-asset history for instance
   resync; id-less refreshes all), `appearance` (derived row rounds).
 - **Scope GC:** up to 16 `Assets_Scope`s; `world_asset_ids` (structs/arrays/slices/dynarrays,

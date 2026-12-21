@@ -103,6 +103,25 @@ gi_reference_gives_the_light_of_a_white_furnace :: proc(t: ^testing.T) {
 	}
 }
 
+// The right half of the view looks through a camera shifted along X.
+nested_right_half :: proc(r: ^Renderer, shift: ^int) -> bool {
+	mask :: proc(s: ^Stage_Pass, user: rawptr) {
+		x := f32((^int)(user)^)
+		move := linalg.matrix4_translate(Vec3{x, 0, 0})
+		if pass_nested_add(s, {to_world = move, previous = move}) == 0 {return}
+		pipeline := pass_stage_pipeline(s, {stage = .Mask, shader = "gi_mask", name = "GI test mask"})
+		if pipeline == 0 || !pass_mask_begin(s) {return}
+		pass_pipeline(s, pipeline)
+		left := i32(s.width / 2)
+		pass_scissor(s, {left, 0, i32(s.width) - left, i32(s.height)})
+		pass_draw(s, 3)
+		pass_scissor(s, {})
+		pass_end(s)
+	}
+	return frame_node(r, {stage = .Mask, name = "mask", record = mask, user = rawptr(shift),
+	                      uses = {{resource = .Nested_Views, access = .Write}}})
+}
+
 // The right half sees a blue furnace 100 m away. Only reflected light is
 // shown, including a polished metal panel near the center of that half.
 @(test)
@@ -135,24 +154,12 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
 	camera := Camera{position = {0, 2, 1}, forward = {0, 0, -1}, up = {0, 1, 0},
 	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
-	mask :: proc(s: ^Stage_Pass, user: rawptr) {
-		x := f32((^int)(user)^)
-		move := linalg.matrix4_translate(Vec3{x, 0, 0})
-		if pass_nested_add(s, {to_world = move, previous = move}) == 0 {return}
-		pipeline := pass_stage_pipeline(s, {stage = .Mask, shader = "gi_mask", name = "GI test mask"})
-		if pipeline == 0 || !pass_mask_begin(s) {return}
-		pass_pipeline(s, pipeline)
-		pass_scissor(s, {32, 0, 32, 48})
-		pass_draw(s, 3)
-		pass_scissor(s, {})
-		pass_end(s)
-	}
 	// Diffuse on either side and the metal panel in the remote room.
 	sample :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, distance, frames: int) -> (values: [3]Vec3) {
 		r := f.renderer
 		shift := distance
 		for _ in 0 ..< frames {
-			if distance > 0 {testing.expect(t, frame_pass(r, .Mask, mask, rawptr(&shift)))}
+			if distance > 0 {testing.expect(t, nested_right_half(r, &shift))}
 			if !testing.expect(t, fixture_frame(f, {camera = camera, inspection = {mode = .Lighting}}), r.error) {return}
 			free_all(context.temp_allocator)
 		}
@@ -192,6 +199,22 @@ gi_distant_view_keeps_its_light_when_the_eye_arrives :: proc(t: ^testing.T) {
 		testing.expectf(t, v.z > 0.2 && v.x < 0.01 && linalg.length(v - arrival[i]) < v.z * 0.03 &&
 		                linalg.length(v - settled[i]) < v.z * 0.05,
 		                "patch %d nested %v, first frame %v, settled %v", i, v, arrival[i], settled[i])
+	}
+	// Reprojection and overlay occlusion use the ray of each nested pixel.
+	camera.position.x = 0
+	shift := 100
+	storage: [2]Debug_Vertex
+	line := debug_lines_make(storage[:])
+	debug_line(&line, {-1, 2, -1}, {1, 2, -1}, {0, 1, 0, 1})
+	for scale in ([2]f32{1, 0.67}) {
+		settings.taa, settings.resolution, settings.render_scale = true, 0, scale
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		for _ in 0 ..< 2 {
+			testing.expect(t, nested_right_half(r, &shift))
+			if !testing.expect(t, fixture_frame(&f, {camera = camera, debug = {line}}), r.error) {return}
+			testing.expect(t, r.main.targets.taa_valid)
+		}
+		testing.expect_value(t, r.main.targets.width < r.main.targets.output_width, scale < 1)
 	}
 	testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 }
@@ -280,6 +303,18 @@ gi_outer_cascades_keep_an_open_wall_lit :: proc(t: ^testing.T) {
 		desc := rhi.texture_desc(f.device, atlas)
 		moments := make([][2]f16, desc.width * desc.height)
 		defer delete(moments)
+		// For normalized distances d, E[d]^2 <= E[d^2] <= E[d], up to half-float rounding.
+		if !testing.expect(t, golden_read_texture(f.device, atlas, slice.to_bytes(moments))) {return}
+		projected := false
+		for pair in moments {
+			mean, square := f32(pair[0]), f32(pair[1])
+			if !(mean >= 0 && mean <= 1 && square >= 0 && square <= mean && square + 0.001 >= mean * mean) {
+				testing.expectf(t, false, "invalid normalized probe moments %v", pair)
+				return
+			}
+			projected ||= mean > 0 && mean < 1
+		}
+		testing.expect(t, projected, "some probes should see the nearby wall")
 		light: [3]f32
 		for depth, i in ([3]f32{1.5, 0.7, 0.4}) {
 			mean := depth / 1.5
@@ -2105,14 +2140,14 @@ probe_visibility_keeps_small_weights :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	draw :: proc(s: ^Stage_Pass, user: rawptr) {
 		pipeline := pass_stage_pipeline(s, {stage = .Lit, shader = "probe_weights", name = "probe weights"})
-		if pipeline == 0 || !pass_image_bind(s, 0) {return}
+		if pipeline == 0 || !pass_resource(s, 0, .Image) {return}
 		pass_pipeline(s, pipeline)
 		weights := [4]f32{1, 1e-9, 1e-17, 1}
 		if pass_params(s, &weights, size_of(weights)) {pass_dispatch(s, 3)}
 	}
 	r := f.renderer
 	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, exposure = UNIT_EXPOSURE}
-	if !testing.expect(t, frame_pass(r, .Lit, draw, nil)) {return}
+	if !testing.expect(t, frame_node(r, {stage = .Lit, name = "draw", uses = {{resource = .Image, access = .Write}}, record = draw})) {return}
 	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
 	image: [16 * 16][4]f16
 	if !testing.expect(t, golden_read_texture(f.device, r.main.targets.display, slice.to_bytes(image[:]))) {return}

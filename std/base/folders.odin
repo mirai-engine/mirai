@@ -66,3 +66,38 @@ Folder_Entry :: struct {
     inode:u64,       // 0 where a listing gives none (Windows)
     executable:bool, // false where the system keeps no such bit (Windows)
 }
+
+// Whether a listing of sources or assets leaves a name out: a hidden one,
+// such as ".git", ".mirai", ".DS_Store" or the "._x" metadata macOS writes
+// beside each file on volumes and in archives without extended attributes.
+name_hidden :: proc "contextless" (name:string) -> bool {return len(name)>0 && name[0]=='.'}
+
+// The files and folders of the folder at path that sources and assets are
+// read from: folder_list without hidden names (name_hidden) and without
+// links and devices.
+source_list :: proc(path:string,allocator:runtime.Allocator) -> (entries:[]Folder_Entry,error:os.Error) {
+    listed:=folder_list(path,allocator) or_return
+    kept:=0
+    for e in listed {
+        if e.kind==.Other || name_hidden(e.name) {
+            delete(e.name,allocator)
+            continue
+        }
+        listed[kept]=e
+        kept+=1
+    }
+    return listed[:kept],nil
+}
+
+// The next file or folder of a walk of sources or assets (os.walker_create),
+// with source_list's filter: a hidden folder is not entered.
+source_walk :: proc(w:^os.Walker) -> (info:os.File_Info,ok:bool) {
+    for {
+        info=os.walker_walk(w) or_return
+        if name_hidden(info.name) {
+            if info.type==.Directory {os.walker_skip_dir(w)}
+            continue
+        }
+        if info.type==.Regular || info.type==.Directory {return info,true}
+    }
+}

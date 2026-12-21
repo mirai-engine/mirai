@@ -199,3 +199,29 @@ the_session_record_follows_an_editor_that_restarts :: proc(t:^testing.T) {
         testing.expect(t,len(followed.args)==2 && followed.args[1]=="0")
     }
 }
+
+// A build that compiled only libraries of plugins, under the names they had,
+// leaves the library of the project as it was: the editor sees it by their
+// list and takes them, leaving to the loader those it does not run.
+@(test)
+plugin_libraries_built_again_under_their_names_are_a_build_to_take :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"reload-plugins")
+    if root=="" {return}
+    s:Session
+    s.project_root=root
+    s.libraries.allocator=context.allocator
+    list:=project.library_plugins_file(project.project_library(root,"editor",context.temp_allocator),context.temp_allocator)
+    testing.expect(t,!library_stale(&s),"nothing was built")
+    if !testing.expect_value(t,base.make_directory_all(os.dir(list)),nil) {return}
+    builds:=[]string{
+        "plugin-unloaded-runtime-minimal-0a1b2c3d 1 plugins unloaded/runtime\n",
+        "plugin-unloaded-runtime-minimal-0a1b2c3d 2 plugins unloaded/runtime unloaded/runtime/sim\n",
+    }
+    for text in builds {
+        if !testing.expect_value(t,os.write_entire_file(list,text),nil) {return}
+        testing.expect(t,library_stale(&s),"a build of a plugin library is one to take")
+        taken,goes_on:=plugins_take(&s)
+        testing.expect(t,goes_on && taken==0,"a library the editor does not run is left to the loader")
+        testing.expect(t,!library_stale(&s),"once taken it is not")
+    }
+}

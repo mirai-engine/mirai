@@ -22,15 +22,16 @@ import mm "mirai:std/math"
 // pixel and to the sky, in closed form, lit by the light around and by the
 // sun that reaches them through the scene, which cells past the grid keep as
 // the grid keeps its light. What it integrates is the media of the view
-// (render.MEDIA_TEXTURE): what is blended later, forward blends and particles, goes behind
-// the same fog. Its cost depends neither on the resolution of the view nor on
-// how many lights there are.
+// (render.Render_Resource.Media): what is blended later, forward blends and particles, goes behind
+// the same fog. Its cost follows the cells of the grid, whose size the
+// Volumetric fog setting of the graphics gives in pixels of the render
+// resolution, not how many lights there are.
 // Other plugins add media of their own to a frame (Fog_Media): the water
-// under a surface, which takes the light of the sun that crosses it, and the
-// dry boxes that take it out.
+// under a surface and the dry boxes that take it out. What of the sun reaches
+// a point of a medium through them is what the bodies of media of the frame
+// let through (render.frame_media), as for every surface.
 
 CAPACITY :: 16      // volumes a frame takes
-HISTORY :: f32(0.9)   // the weight of what the frames before found, in each frame
 
 @(component,description="A medium that dims what is behind it and shows the light that crosses it, with the shafts of the sun and the lights. Fills the Volume of its entity, a box, a sphere or everything under a plane, over what is below it or added to it. The haze of the whole world is the Mie of the air of the Sky.")
 Fog_Volume :: struct {
@@ -59,34 +60,18 @@ WISP_OCTAVES :: 3
 @(private) WISP_DRIFT :: [WISP_OCTAVES]f32{1,1.2,1.45}
 @(private) WISP_CHANGE :: [WISP_OCTAVES][3]f32{{0,0.015,0.01},{0.04,-0.02,-0.03},{-0.05,0.03,0.06}}
 
-// How often a cell whose light nothing changed is lit: one whose lights,
-// what casts their shadows or the sun moved is lit in that frame. No choice
-// turns a fog off: what it hides and shows is of the scene, as under water.
-Fog_Turns :: enum u8 {
-    Every_Frame,
-    Every_Fourth, // one frame in four, by turns, keeping what it had in the others: about a quarter of the cost of its light
-}
-
-@(storage,life="machine")
-Fog_Settings :: struct {
-    turns:Fog_Turns `mirai:"section=Lighting,graphics=Fog updates,choices=Every frame|1 in 4"`,
-}
-
-FOG_SETTINGS_DEFAULT :: Fog_Settings{turns=.Every_Fourth}
-
 // fog.slang Fog_Volume.
 @(private)
 Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
     medium:[4]f32, // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     params:[4]f32, // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
-    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
-    shade:[4]f32,  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (CARVE_SURFACE)
-    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); y of the light of the sky, the share its surface lets in (1 without one)
-    light:[4]f32,  // of the sun this frame: xyz toward it at a point inside, bent by the surface over it; w the share that surface lets in (1 without one)
-    cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of its wisps at the origin of the render now
-    within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
+    carve:[4]f32,  // x priority, y CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
+    glow:[4]f32,   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
+    shade:[4]f32,  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
+    start:[4]f32,  // x metres from the eye where its medium begins (Fog_Volume.start_distance); yzw 0
+    cells:[WISP_OCTAVES][4]i32,  // xyz the cell of each layer of wisps, or the grid of a field (field_gpu)
+    within:[WISP_OCTAVES][4]f32, // xyz where in that cell, or the corner and size of the cells of the field
 }
 
 // fog.slang FOG_CARVE_*.
@@ -94,32 +79,16 @@ Gpu_Volume :: struct {
 @(private) CARVE_CARVED :: 2
 @(private) CARVE_SUN_ONLY :: 4
 @(private) CARVE_GLASS :: 8
-@(private) CARVE_SURFACE :: 64   // shade.w is the still surface over it, where the light of the sun enters
 
 // The volumes of the frame for its shaders, whose places are relative to the
 // origin the renderer draws from: built in the world, they move by it. The
 // layers of the wisps of each, where they are at the time of the frame.
-// Of the sun of a frame, what a volume lets reach its inside: toward the sun bent by a still surface over it
-// (Snell, Tessendorf eq. 56-60) and the share that surface lets in (eq. 61-62), none of a sun at or under the
-// horizon; without a surface the sun unbent and whole. Once a frame, for the shaders to read.
 @(private)
-sun_into :: proc "contextless" (v:Gpu_Volume,sun:[3]f32) -> [4]f32 {
-    n:=v.carve.w
-    if !(n>1) {return {sun.x,sun.y,sun.z,1}}
-    way:=sun
-    if bent:=linalg.refract(-sun,[3]f32{0,1,0},1/n);bent.y<0 {way=-bent}
-    share:f32=sun.y>0?1-mm.fresnel_dielectric(sun.y,n):0
-    return {way.x,way.y,way.z,share}
-}
-
-@(private)
-volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin,sun:[3]f32) -> (volumes:[CAPACITY]Gpu_Volume) {
+volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin:[3]f32) -> (volumes:[CAPACITY]Gpu_Volume) {
     for v,i in state.volumes[:state.count] {
         volumes[i]=v
         volumes[i].volume=volume.gpu_volume_relative(v.volume,origin)
         volumes[i].params.w=render.origin_point({0,v.params.w,0},origin).y
-        if u32(v.carve.y)&CARVE_SURFACE!=0 {volumes[i].shade.w=render.origin_point({0,v.shade.w,0},origin).y}
-        volumes[i].light=sun_into(v,sun)
         if v.params.x>0 {
             for k in 0..<WISP_OCTAVES {
                 volumes[i].cells[k],volumes[i].within[k]=wisp_lattice(state.drift[i],1/f64(v.params.x),k,origin,state.time)
@@ -128,7 +97,7 @@ volumes_relative :: proc "contextless" (state:^Fog_Gpu,origin,sun:[3]f32) -> (vo
     }
     return
 }
-#assert(size_of(Gpu_Volume)==288)
+#assert(size_of(Gpu_Volume)==272)
 
 // Where layer k of the wisps of a volume is at the origin of the render at a
 // time, in cells of the layer: a place of the world p is in the layer at
@@ -151,8 +120,7 @@ wisp_lattice :: proc "contextless" (drift:[3]f32,wisp_size:f64,k:int,origin:[3]f
 
 // A medium another plugin adds to a frame, before fog_render: a box of the
 // world, which adds to the volumes of the world. A dry box holds no medium:
-// it takes out of itself the media that carve and have a lower priority, and
-// their shade.
+// it takes out of itself the media that carve and have a lower priority.
 Medium :: struct {
     box:mm.Transform,  // the box, whose sides are its scale
     density:f32,       // 1/m, of the light that crosses a metre of it, about the share it stops
@@ -162,64 +130,8 @@ Medium :: struct {
     dry:bool,
     carved:bool,       // dry boxes of higher priority take it out
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
-    shade:[3]f32,      // 1/m it takes of each colour of the light of the sun that crosses it: the medium in it is darker deeper
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
-    top_ior:f32,       // over 1: the index of a still surface over it, which reflects of the light of the sun that enters it as Fresnel says (with shade) and bends it (Snell): the sun goes down it refracted
-    surface:f32,       // with top_ior: the height of that surface (world y), where the light of the sun enters, above the box when the box keeps under waves; not finite: the top of the box
-    diffuse_share:f32, // of shade, what it takes of diffuse light coming down (K / c); 0: as of the sun
-    pattern:Sun_Pattern, // the light of the sun in it is gathered and spread as this says; of the first medium of a frame that has one
-}
-
-// How a surface over a medium gathers and spreads the light of the sun in it, at depths under the surface
-// (caustics; Tessendorf §7.2.2: the shafts of the sun under water are the light scattered out of the same
-// focused beams): a texture of the frame of another plugin, one layer a depth, which repeats across the world
-// every `side` metres. The sun crosses the still surface, bent by its index, and lights a point as the
-// texture says where it crossed, at the depth of the point.
-Sun_Pattern :: struct {
-    texture:render.Pass_Texture_Desc, // R16 floats in layers, square (as the world repeats it); no name: none
-    depths:[SUN_PATTERN_LAYERS]f32,   // m under the surface of each layer, deeper each
-    side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
-    surface:f32, // y of the still surface in the world
-    ior:f32,     // of the surface
-    local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world, as ripples there focus it; no name: none
-    local_low:[2]f64,               // m: x and z of the lowest corner of that square in the world
-    local_side:f32,                 // m across it
-    strength:f32, // how much it changes the light of the sun: by 1 + (pattern - 1) strength
-    // Patches of `patches` m of the world choose between it and a second reading turned by the angle of a
-    // 3-4-5 triangle (fog_pattern.slang), whose grid it shares every 5 repeats; 0: one reading.
-    patches:f32,
-}
-
-SUN_PATTERN_LAYERS :: 5
-
-// Whether a medium's sun pattern can light it: a square texture of some layers over a repeat of the world.
-sun_pattern_usable :: proc "contextless" (p:Sun_Pattern) -> bool {
-    return p.texture.name!="" && p.texture.width>0 && p.texture.width==p.texture.height && p.side>0
-}
-
-// Of a sun pattern, what the light of the fog reads it by from the origin of the render (Gpu_Params).
-@(private)
-pattern_params :: proc "contextless" (p:Sun_Pattern,origin,sun:[3]f32) -> (at,depths,more,varied,look,crossing:[4]f32) {
-    texels:=f32(p.texture.width)
-    // The texel of the origin of the render: where the world repeats the texture, in f64.
-    x,z:=f64(origin.x)/f64(p.side),f64(origin.z)/f64(p.side)
-    at={texels/p.side,f32(x-math.floor(x))*texels,f32(z-math.floor(z))*texels,render.origin_point({0,p.surface,0},origin).y}
-    depths={p.depths[0],p.depths[1],p.depths[2],p.depths[3]}
-    more={p.depths[4],p.ior,f32(max(p.texture.layers,1)),-1}
-    // Of the second reading: the texel of the origin where the turned grid repeats (5 repeats), and the origin
-    // in turns of the patches.
-    if p.patches>0 {
-        tx,tz:=x/5,z/5
-        px,pz:=f64(origin.x)/f64(p.patches),f64(origin.z)/f64(p.patches)
-        varied={f32(tx-math.floor(tx))*5*texels,f32(tz-math.floor(tz))*5*texels,f32(px-math.floor(px)),f32(pz-math.floor(pz))}
-    }
-    look={p.strength,0,0,0}
-    // Where the sun that reaches a point crossed the still surface: back along it, bent by the surface (Snell,
-    // Tessendorf eq. 56-58), in metres of x and z for each metre under the surface.
-    down:=linalg.refract(-sun,[3]f32{0,1,0},1/max(p.ior,1))
-    rise:=max(-down.y,0.2)
-    crossing={-down.x/rise,-down.z/rise,texels,f32(max(p.local.layers,1))}
-    return
+    shade:[3]f32,      // with glass: 1/m that glass takes of each colour of the light that crosses it on its way to the eye
 }
 
 // fog.slang Fog_Params.
@@ -229,41 +141,86 @@ Gpu_Params :: struct {
     kept:u32,    // the light of the frame before is there
     distance:f32,
     scale:f32,
-    history:f32, // of a cell lit by its turn
-    turns:u32,   // a cell whose light nothing changed is lit one frame in this many
     dry:u32,     // bit per dry box in the frame
-    shade:u32,   // some volume takes the light of the sun
     far:u32,     // slices past the grid
     reach:f32,   // metres along the view where the last of them begins
     side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
-    glass:u32,         // bit per volume whose surface absorbs the background
-    history_frame:f32, // of a cell lit every frame (HISTORY)
-    pattern_map:[4]f32,    // x texels of the sun pattern a metre, y and z the texel of the origin of the render, w y of its surface there
-    pattern_depths:[4]f32, // m under the surface of its layers 0 to 3
-    pattern_more:[4]f32,   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
-    pattern_local:[4]f32,  // of the square its local texture scales it over: x and z of its lowest corner from the origin of the render, z m across (0 none), w m of the patches of its second reading (0 none)
-    pattern_varied:[4]f32, // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
-    pattern_look:[4]f32,   // x strength; yzw none
-    pattern_crossing:[4]f32, // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
+    glass:u32,   // bit per volume whose surface absorbs the background
+    fields:u32,  // one bit per volume of a field
+    pad:[3]u32,
     outlines:volume.Gpu_Outlines, // of the volumes
 }
-#assert(size_of(Gpu_Params)==176+size_of(volume.Gpu_Outlines))
+#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
 
 // What the passes of each view draw the fog of the frame with.
 @(storage,life="host")
 Fog_Gpu :: struct {
-    pipelines:[5]render.Pipeline, // the farthest depth of each column and of those around it, the light of the grid, integrating it, laying it over the image
+    pipelines:[Fog_Pipeline]render.Pipeline,
     volumes:[CAPACITY]Gpu_Volume,
     drift:[CAPACITY][3]f32, // of the wisps of each variable volume, m/s
     count:int,
-    turns:u32,
     time:f64,   // seconds of the world the frame shows
     dry:u32,    // bit per dry box in the frame
-    shade:bool, // some volume of the frame takes the light of the sun
     outlines:volume.Gpu_Outlines,
-    pattern:Sun_Pattern, // of the medium pattern_volume
-    pattern_volume:i32,  // the volume whose sun pattern lights it; -1 none
+    textures:[Fog_Texture]render.Render_Resource, // of this frame (render.resource_declare)
 }
+
+// The textures the fog keeps in each view besides the media of the view:
+// the farthest depth of each column and of those around it, the light of
+// the cells, their medium, the word of each block of them (BLOCK_*) and the
+// lists of those to light (LISTS), the noise of the wisps, the rays at a
+// cell for each 2 x 2 x 1 of them, of the lights with shadows and of the
+// sun, and the light around at the corners of each 2 x 2 x 1.
+@(private)
+Fog_Texture :: enum u8 {Far, Reach, Light, Medium, Blocks, Noise, Rays, Sun_Rays, Around}
+
+@(private)
+FOG_TEXTURE_NAMES :: [Fog_Texture]string{.Far="fog far",.Reach="fog reach",.Light="fog light",.Medium="fog medium",.Blocks="fog blocks",.Noise="fog noise",.Rays="fog rays",.Sun_Rays="fog sun rays",.Around="fog around"}
+
+// The passes of each view: the farthest depth of each column and of those
+// around it; then the passes of the cells, which give each block of cells
+// only what it needs (fog_lit.slang): the noise of the wisps the first time,
+// the medium of the cells and the words of their blocks, the blocks the eye
+// sees through what lies before them, the rays at a cell for each 2 x 2 x 1,
+// the sun past the grid, the light of the blocks no light with shadows
+// reaches and of those one does; then integrating them along each column and
+// laying them over the image.
+@(private)
+Fog_Pipeline :: enum u8 {Far, Reach, Noise, Medium, Blocks, Rays, Around, Far_Light, Lit, Lit_Cut, Integrate, Apply}
+
+@(private)
+FOG_PIPELINE_SHADERS :: [Fog_Pipeline]string{
+    .Far="fog_far",.Reach="fog_reach",.Noise="fog_noise",.Medium="fog_medium",.Blocks="fog_blocks",
+    .Rays="fog_rays",.Around="fog_around",.Far_Light="fog_far_light",.Lit="fog_lit",.Lit_Cut="fog_lit_cut",.Integrate="fog_integrate",.Apply="fog_apply",
+}
+@(private)
+FOG_PIPELINE_NAMES :: [Fog_Pipeline]string{
+    .Far="fog far",.Reach="fog reach",.Noise="fog noise",.Medium="fog medium",.Blocks="fog blocks",
+    .Rays="fog rays",.Around="fog around",.Far_Light="fog far light",.Lit="fog lit",.Lit_Cut="fog lit cut",.Integrate="fog integrate",.Apply="fog apply",
+}
+
+// The cells of a block of the passes of the cells, along each axis
+// (fog_cells.slang FOG_BLOCK).
+@(private) BLOCK :: 4
+// A side of the noise of the wisps, texels (fog.slang FOG_NOISE_SIDE).
+@(private) NOISE_SIDE :: 66
+
+// The lists of blocks fog_lit_cut and fog_lit light (fog_cells.slang
+// FOG_LIST_*), which fog_blocks fills in the blocks texture past the words
+// of the slices beyond the grid, a list as many blocks as the grid has.
+@(private) LISTS :: 2
+
+// fog_cells.slang FOG_DISPATCH_*: the groups of the dispatches of the lists,
+// which fog_blocks counts up from these, and how many blocks each holds. One
+// buffer of the world: each view fills and reads it in turn.
+@(private)
+Gpu_Dispatch :: struct {
+    groups:[LISTS][3]u32,
+    counts:[LISTS]u32,
+}
+@(private) DISPATCH_EMPTY :: Gpu_Dispatch{groups={{0,0,1},{0,0,1}}}
+@(private) DISPATCH :: render.Buffer_Desc{name="fog dispatch",size=size_of(Gpu_Dispatch)}
+#assert(offset_of(Gpu_Dispatch,counts)==6*size_of(u32)) // FOG_DISPATCH_COUNT
 
 // The media other plugins add to the frame.
 @(storage,queue)
@@ -277,13 +234,11 @@ medium_add :: proc(media:^Fog_Media,medium:Medium) {core.push(&media.queue,mediu
 @(step="render",loops="game editor",after="render_sync")
 fog_render :: proc(
     state:^Fog_Gpu,volumes:^core.Table(Fog_Volume,.Read),places:^core.Table(volume.Volume,.Read),media:^Fog_Media,worlds:^core.Table(core.World_Transform,.Read),
-    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),settings:core.Ref(Fog_Settings),app:^host.App,problems:^core.Problems,
+    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,
     time:core.Time,frame:core.Frame_Time,
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
-    state.count,state.dry,state.shade,state.outlines.count=0,0,false,{}
-    state.pattern,state.pattern_volume={},-1
-    state.turns=settings.turns==.Every_Fourth?4:1
+    state.count,state.dry,state.outlines.count=0,0,{}
     added:=core.take(&media.queue)
     if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
     // The media keep their room: the lowest priorities of the world are left out first.
@@ -337,15 +292,89 @@ fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
     if !stops {return}
     state.time=f64(app.time)
     // 0 while the shaders in use have no fog: a generation made without the plugin.
-    state.pipelines={
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_far",name="fog far"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_reach",name="fog reach"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_light",name="fog light"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_integrate",name="fog integrate"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_apply",name="fog apply"}),
+    shaders,names:=FOG_PIPELINE_SHADERS,FOG_PIPELINE_NAMES
+    for &pipeline,at in state.pipelines {
+        pipeline=render.stage_pipeline(app.renderer,{stage=.Lit,shader=shaders[at],name=names[at]})
+        if pipeline==0 {return}
     }
-    for pipeline in state.pipelines {if pipeline==0 {return}}
-    render.frame_pass(app.renderer,.Lit,fog_record,state)
+    textures:=FOG_TEXTURE_NAMES
+    for &texture,at in state.textures {
+        texture=render.resource_declare(app.renderer,textures[at])
+        if texture==.None {return}
+    }
+    t:=&state.textures
+    uses:=[?]render.Render_Use{
+        {resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Shadow_Atlas},{resource=.Media,access=.Write},
+        {resource=.Reactive,access=.Write},
+        {resource=t[.Far],access=.Write},{resource=t[.Far],previous=true},{resource=t[.Reach],access=.Write},
+        {resource=t[.Light],access=.Write},{resource=t[.Light],previous=true},{resource=t[.Medium],access=.Write},
+        {resource=t[.Blocks],access=.Write},{resource=t[.Noise],access=.Write},{resource=t[.Rays],access=.Write},{resource=t[.Rays],previous=true},
+        {resource=t[.Sun_Rays],access=.Write},{resource=t[.Sun_Rays],previous=true},{resource=t[.Around],access=.Write},
+    }
+    render.frame_node(app.renderer,{stage=.Lit,name="fog",uses=uses[:],record=fog_record,user=state,visibility=fog_visibility})
+}
+
+// Distance to the inside of a convex volume in metres. An outline can have
+// holes anywhere in its box, so it cannot certify a path through the fog.
+@(private)
+fog_clearance :: proc "contextless" (g:^volume.Gpu_Volume,eye:[3]f32) -> f32 {
+    if g.kind.x>u32(volume.Volume_Shape.Plane) {return 0}
+    local:[3]f32
+    for row,j in g.to_local {local[j]=linalg.dot(row.xyz,eye)+row.w}
+    return volume.depth({shape=volume.Volume_Shape(g.kind.x),extents=g.shape.xyz},{rotation=1,scale=1},local)
+}
+
+// A sphere about the eye covered by a fog at full weight. Work back through
+// priorities so a clearing or a dry room limits the path through what it replaces.
+// Wisps can be completely clear. Their mean is useful for detail alone.
+@(private)
+fog_visibility :: proc(eye:[3]f32,user:rawptr) -> render.Media_Visibility {
+    state:=cast(^Fog_Gpu)user
+    reach:=max(f32)
+    result:render.Media_Visibility
+    if state.dry!=0 {
+        for &v in state.volumes[:state.count] {
+            if u32(v.carve.y)&CARVE_DRY!=0 {reach=min(reach,-fog_clearance(&v.volume,eye))}
+        }
+        if reach<=0 {return {}}
+    }
+    optical:f32
+    for i:=state.count-1;i>=0;i-=1 {
+        v:=&state.volumes[i]
+        flags:=u32(v.carve.y)
+        if flags&CARVE_DRY!=0 {continue}
+        g:=&v.volume
+        d:=fog_clearance(g,eye)
+        replace:=g.kind.y==0
+        if d<0 {
+            if replace {reach=min(reach,-d)}
+            continue
+        }
+        glass:=flags&CARVE_GLASS!=0
+        // The solid absorbs each channel. Its scattering is not a second loss.
+        density:=min(v.shade.r,v.shade.g,v.shade.b) if glass else v.medium.a
+        if d>v.start.x && density>0 && v.params.z==0 {
+            // Half the ramp at a linear edge. This estimate never clips geometry.
+            blend:=g.shape.w
+            distance:=d-0.5*min(blend,d)
+            loss:=1/(v.start.x+1/density)
+            if blend>d {loss*=d/blend}
+            result.loss+=loss
+            optical+=loss*min(distance,reach)
+            // exp(-32) times the brightest finite half is below half an FP16
+            // subnormal. Leave room for interpolation across the boundary.
+            opaque:=v.start.x+32/density
+            // Near cells sample the start ramp at a point. Only the far grid
+            // integrates an arbitrary start distance over the actual segment.
+            delayed:=v.start.x>0 && v.start.x<render.MEDIA_DISTANCE
+            if !glass && !delayed && v.params.x==0 && opaque*1.25<min(reach,d-blend) && (result.opaque==0 || opaque<result.opaque) {
+                result.opaque=opaque
+            }
+        }
+        if replace {break}
+    }
+    if result.loss>0 {result.reach=optical/result.loss}
+    return result
 }
 
 // A medium into the frame, a box that adds to what is there; false when the
@@ -361,124 +390,218 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         local:=[3]f32{f32(corner&1),f32(corner>>1&1),f32(corner>>2&1)}-0.5
         low=min(low,mm.transform_point(medium.box,local).y)
     }
-    shade:=medium.dry?[3]f32{}:linalg.max(medium.shade,0)
-    top:=medium.dry || !(medium.top_ior>1) || !(medium.top_ior<1e6)?0:medium.top_ior
+    shade:=medium.dry || !medium.glass?[3]f32{}:linalg.max(medium.shade,0)
     bits:=(medium.dry?u32(CARVE_DRY):0)|(medium.carved?u32(CARVE_CARVED):0)|(medium.sun_only?u32(CARVE_SUN_ONLY):0)|(medium.glass?u32(CARVE_GLASS):0)
-    finite:=medium.surface-medium.surface==0 // else the light enters at the top of the box
-    surface:=finite?medium.surface:0
-    if top>1 && finite {bits|=CARVE_SURFACE}
     state.drift[state.count]={}
     state.volumes[state.count]={
         volume=volume.gpu_volume(volume.box({0.5,0.5,0.5}),medium.box,{mode=.Add}),
         medium={color.r*density,color.g*density,color.b*density,density},
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
-        carve={f32(medium.priority),f32(bits),medium.dry?0:max(shade.r,shade.g,shade.b),top},
-        glow={0,0,0,medium.dry?0:max(medium.diffuse_share,0)},
-        shade={shade.r,shade.g,shade.b,top>1?surface:0},
-        start={0,top>1?mm.fresnel_diffuse_transmittance(top):1,0,0},
-    }
-    // A pattern repeats over a square of the world, read by texels of its width both ways: one that is not
-    // square has no place in it, and lights nothing.
-    if !medium.dry && sun_pattern_usable(medium.pattern) && state.pattern_volume<0 {
-        state.pattern,state.pattern_volume=medium.pattern,i32(state.count)
+        carve={f32(medium.priority),f32(bits),max(shade.r,shade.g,shade.b),0},
+        shade={shade.r,shade.g,shade.b,0},
     }
     if medium.dry {state.dry|=1<<u32(state.count)}
     state.count+=1
-    state.shade||=(max(shade.r,shade.g,shade.b)>0 || top>1) && !medium.dry
     return true
+}
+
+// A field uses the rows of the wisps for its grid. Its box is already
+// relative to the origin of the view. Only the near grid samples fields.
+@(private)
+field_gpu :: proc(field:render.Media_Field) -> (v:Gpu_Volume) {
+    extent:=[3]f32{f32(field.cells.x),f32(field.cells.y),f32(field.cells.z)}*(0.5*field.cell_size)
+    v.volume=volume.gpu_volume(volume.box(extent),{position=field.corner+extent,rotation=1,scale=1},{mode=.Add})
+    v.medium={field.albedo.r,field.albedo.g,field.albedo.b,1}
+    v.medium*=field.density
+    v.glow.rgb=field.emission
+    v.params.y=field.anisotropy
+    v.cells[0]={i32(field.cells.x),i32(field.cells.y),i32(field.cells.z),i32(field.layers)}
+    v.cells[1]={i32(field.phase.x),i32(field.phase.y),i32(field.phase.z),i32(field.parity)}
+    v.cells[2].x=i32(field.offset)
+    v.within[0]={field.corner.x,field.corner.y,field.corner.z,field.cell_size}
+    return
+}
+
+// Keep the ordinary pipelines while any of the passes that read fields is
+// still being compiled. A producer keeps drawing its fields in that case.
+@(private)
+field_pipelines :: proc(pass:^render.Pass,pipelines:^[Fog_Pipeline]render.Pipeline) -> bool {
+    shaders:=#partial [Fog_Pipeline]string{.Medium="fog_medium_fields",.Rays="fog_rays_fields",
+        .Lit="fog_lit_fields",.Lit_Cut="fog_lit_cut_fields",.Integrate="fog_integrate_fields",.Apply="fog_apply_fields"}
+    names:=FOG_PIPELINE_NAMES
+    next:=pipelines^
+    ready:=true
+    for shader,at in shaders {
+        if shader=="" {continue}
+        next[at]=render.pass_stage_pipeline(pass,{stage=.Lit,shader=shader,name=names[at]})
+        ready&&=next[at]!=0
+    }
+    if ready {pipelines^=next}
+    return ready
 }
 
 @(private)
 fog_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Fog_Gpu)user
-    media:=render.media_grid(pass.width,pass.height)
+    media:=render.stage_media_grid(pass)
+    if media.cells.x==0 {return}
     grid:=media.cells.xyz
-    if grid.x==0 {return}
-    // Past the grid, its cells keep what of the sun reaches each slice beyond it.
-    light:=render.Pass_Texture_Desc{name="fog light",format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w,history=true}
-    medium:=render.Pass_Texture_Desc{name="fog medium",format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
-    seen:=render.Pass_Texture_Desc{name=render.MEDIA_TEXTURE,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
-    far:=render.Pass_Texture_Desc{name="fog far",format=.R32_Float,width=grid.x,height=grid.y,history=true}
-    reach:=render.Pass_Texture_Desc{name="fog reach",format=.R32_Float,width=grid.x,height=grid.y}
-    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry,shade=state.shade?1:0,far=media.cells.w,reach=media.reach,side=u32(pass.glass),history_frame=HISTORY,outlines=state.outlines}
+    t:=&state.textures
+    light:=render.Pass_Texture_Desc{resource=t[.Light],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w,history=true}
+    seen:=render.Pass_Texture_Desc{resource=.Media,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
+    params:=Gpu_Params{
+        grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,dry=state.dry,far=media.cells.w,
+        reach=media.reach,side=u32(pass.glass),
+        outlines=state.outlines,
+    }
+    buffer,fields:=render.pass_media_fields(pass)
+    pipelines:=state.pipelines
+    count:=min(len(fields),CAPACITY-state.count)
+    if count>0 && (!render.pass_buffer_held(pass,buffer) || !field_pipelines(pass,&pipelines)) {count=0}
     // In front of glass the grid of the view is lit already: the fog from the eye to the glass goes over it.
     if pass.glass==.Front {
-        fog_apply(pass,state,&params,seen)
+        fog_apply(pass,pipelines[.Apply],&params,t[.Medium],count)
         return
     }
-    // Keep each column's reach before dilation. Reprojection tests against
-    // the wall that hid a cell in the previous frame, even at full rate.
+    blocks:=[3]u32{(grid.x+BLOCK-1)/BLOCK,(grid.y+BLOCK-1)/BLOCK,(grid.z+BLOCK-1)/BLOCK}
+    far_blocks:=(media.cells.w+BLOCK-1)/BLOCK
+    far:=render.Pass_Texture_Desc{resource=t[.Far],format=.R32_Float,width=grid.x,height=grid.y,history=true}
+    reach:=render.Pass_Texture_Desc{resource=t[.Reach],format=.R32_Float,width=grid.x,height=grid.y}
+    medium:=render.Pass_Texture_Desc{resource=t[.Medium],format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
+    words:=render.Pass_Texture_Desc{resource=t[.Blocks],format=.R32_Uint,width=blocks.x,height=blocks.y,depth=blocks.z+far_blocks+LISTS*blocks.z}
+    noise:=render.Pass_Texture_Desc{resource=t[.Noise],format=.R8_Unorm,width=NOISE_SIDE,height=NOISE_SIDE,depth=NOISE_SIDE}
+    coarse:=[3]u32{(grid.x+1)/2,(grid.y+1)/2,grid.z}
+    rays:=render.Pass_Texture_Desc{resource=t[.Rays],format=.RGBA16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
+    sun_rays:=render.Pass_Texture_Desc{resource=t[.Sun_Rays],format=.RG16_Float,width=coarse.x,height=coarse.y,depth=coarse.z,history=true}
+    around:=render.Pass_Texture_Desc{resource=t[.Around],format=.RGBA16_Float,width=coarse.x+1,height=coarse.y+1,depth=grid.z+1}
+    // The farthest depth of each column, kept for the frame after, and that of the columns around it.
     render.pass_timestamp(pass,"fog far")
-    render.pass_surface_read(pass,0,.Linear_Depth)
-    current,depth_kept:=render.pass_texture(pass,1,far)
+    current,depth_kept:=render.pass_texture_shape(pass,far)
     if !current {return}
-    render.pass_pipeline(pass,state.pipelines[0])
+    render.pass_resource(pass,0,.Opaque_Depth)
+    render.pass_resource(pass,1,far.resource)
+    render.pass_pipeline(pass,state.pipelines[.Far])
     if !render.pass_params(pass,&params,size_of(params)) {return}
     render.pass_dispatch(pass,grid.x,grid.y)
-    if state.turns!=1 {
-        render.pass_texture(pass,0,far)
-        if ok,_:=render.pass_texture(pass,1,reach);!ok {return}
-        render.pass_pipeline(pass,state.pipelines[1])
+    render.pass_resource(pass,0,far.resource)
+    if ok,_:=render.pass_texture_shape(pass,reach);!ok {return}
+    render.pass_resource(pass,1,reach.resource)
+    render.pass_pipeline(pass,state.pipelines[.Reach])
+    if !render.pass_params(pass,&params,size_of(params)) {return}
+    render.pass_dispatch(pass,(grid.x+7)/8,(grid.y+7)/8)
+    // The noise of the wisps, the first frame of the view that has it.
+    made,kept:=render.pass_texture_shape(pass,noise)
+    if !made {return}
+    if !kept {
+        render.pass_resource(pass,0,noise.resource)
+        render.pass_pipeline(pass,state.pipelines[.Noise])
         if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,(grid.x+7)/8,(grid.y+7)/8)
-        render.pass_texture(pass,3,reach)
-    } else {
-        // Not read: every cell is lit.
-        render.pass_surface_read(pass,3,.Linear_Depth)
+        render.pass_dispatch(pass,(NOISE_SIDE+BLOCK-1)/BLOCK,(NOISE_SIDE+BLOCK-1)/BLOCK,(NOISE_SIDE+BLOCK-1)/BLOCK)
     }
-    // The medium of each cell, and its light with what the frame before found where it was then.
-    now,kept:=render.pass_texture(pass,0,light)
-    before,_:=render.pass_texture(pass,1,light,previous=true)
-    held,_:=render.pass_texture(pass,4,medium)
-    if !now || !before || !held {return}
-    if ok,_:=render.pass_texture(pass,9,far,previous=true);!ok {return}
-    params.kept=kept && depth_kept?1:0
-    // The sun pattern of a medium, or a texture of two layers that nothing reads.
-    params.pattern_more.w=-1
-    none:=render.Pass_Texture_Desc{name="fog no sun pattern",format=.R16_Float,width=1,height=1,layers=2}
-    if state.pattern_volume>=0 && render.pass_texture_sample(pass,7,state.pattern.texture) {
-        params.pattern_map,params.pattern_depths,params.pattern_more,params.pattern_varied,params.pattern_look,params.pattern_crossing=pattern_params(state.pattern,pass.origin,pass.sun_direction)
-        params.pattern_more.w=f32(state.pattern_volume)
-    } else {
-        if ok,_:=render.pass_texture(pass,7,none);!ok || !render.pass_texture_sample(pass,7,none) {return}
-    }
-    // What scales the pattern over a square, or the same texture of two layers that nothing reads.
-    p:=&state.pattern
-    if state.pattern_volume>=0 && p.local.name!="" && p.local_side>0 && render.pass_texture_sample(pass,8,p.local) {
-        params.pattern_local={f32(p.local_low.x-f64(pass.origin.x)),f32(p.local_low.y-f64(pass.origin.z)),p.local_side,0}
-    } else if ok,_:=render.pass_texture(pass,8,none);!ok || !render.pass_texture_sample(pass,8,none) {return}
-    if state.pattern_volume>=0 {params.pattern_local.w=max(p.patches,0)}
-    render.pass_timestamp(pass,"fog light")
-    render.pass_surface_read(pass,5,.Shadow_Atlas)
-    render.pass_surface_read(pass,6,.Linear_Depth)
-    render.pass_pipeline(pass,state.pipelines[2])
-    volumes:=volumes_relative(state,pass.origin,pass.sun_direction)
+    volumes:=volumes_relative(state,pass.origin)
     for &v,i in volumes[:state.count] {
         if u32(v.carve.y)&CARVE_GLASS!=0 {params.glass|=1<<u32(i)}
     }
-    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}
-    render.pass_dispatch(pass,(grid.x+3)/4,(grid.y+3)/4,(grid.z+media.cells.w+3)/4)
+    for field,i in fields[:count] {
+        volumes[state.count+i]=field_gpu(field)
+        params.fields|=1<<u32(state.count+i)
+    }
+    rows,uploaded:=render.pass_rows_upload(pass,&volumes,(state.count+count)*size_of(Gpu_Volume))
+    if !uploaded {return}
+    // The medium of each cell of this frame, and the word of each block.
+    now,light_kept:=render.pass_texture_shape(pass,light)
+    held,_:=render.pass_texture_shape(pass,medium)
+    shaped,_:=render.pass_texture_shape(pass,words)
+    if !now || !held || !shaped {return}
+    params.kept=light_kept && depth_kept?1:0
+    render.pass_timestamp(pass,"fog medium")
+    render.pass_resource(pass,0,medium.resource)
+    render.pass_resource(pass,3,reach.resource)
+    render.pass_resource(pass,4,words.resource)
+    render.pass_resource(pass,6,.Opaque_Depth)
+    render.pass_resource(pass,7,noise.resource)
+    if count>0 {if ok,_:=render.pass_buffer(pass,8,buffer);!ok {return}}
+    render.pass_pipeline(pass,pipelines[.Medium])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
+    render.pass_dispatch(pass,blocks.x,blocks.y,blocks.z)
+    // The blocks the eye sees through the media before them, onto the lists
+    // of those to light; no light in the others.
+    if ok,_:=render.pass_buffer(pass,2,DISPATCH);!ok {return}
+    empty:=DISPATCH_EMPTY
+    if !render.pass_buffer_write(pass,DISPATCH,0,&empty,size_of(empty)) {return}
+    render.pass_resource(pass,0,medium.resource)
+    render.pass_resource(pass,1,words.resource)
+    render.pass_resource(pass,4,light.resource)
+    render.pass_pipeline(pass,state.pipelines[.Blocks])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,3,rows) {return}
+    render.pass_dispatch(pass,blocks.x,blocks.y)
+    // The rays, at a cell for each 2 x 2 x 1.
+    if ok,_:=render.pass_texture_shape(pass,rays);!ok {return}
+    if ok,_:=render.pass_texture_shape(pass,sun_rays);!ok {return}
+    render.pass_timestamp(pass,"fog rays")
+    render.pass_resource(pass,0,rays.resource)
+    if !render.pass_resource(pass,1,rays.resource,previous=true) {return}
+    render.pass_resource(pass,4,sun_rays.resource)
+    if !render.pass_resource(pass,7,sun_rays.resource,previous=true) {return}
+    render.pass_resource(pass,3,words.resource)
+    render.pass_resource(pass,5,.Shadow_Atlas)
+    render.pass_resource(pass,6,.Opaque_Depth)
+    if count>0 {if ok,_:=render.pass_buffer(pass,8,buffer);!ok {return}}
+    render.pass_pipeline(pass,pipelines[.Rays])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
+    render.pass_dispatch(pass,(coarse.x+3)/4,(coarse.y+3)/4,(coarse.z+3)/4)
+    // The light around at the corners of each 2 x 2 x 1 (fog_around_cells).
+    if ok,_:=render.pass_texture_shape(pass,around);!ok {return}
+    render.pass_timestamp(pass,"fog around")
+    render.pass_resource(pass,0,around.resource)
+    render.pass_resource(pass,6,.Opaque_Depth)
+    render.pass_pipeline(pass,state.pipelines[.Around])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
+    render.pass_dispatch(pass,(coarse.x+4)/4,(coarse.y+4)/4,(grid.z+4)/4)
+    // The sun past the grid.
+    render.pass_timestamp(pass,"fog far light")
+    render.pass_resource(pass,0,light.resource)
+    if !render.pass_resource(pass,1,light.resource,previous=true) {return}
+    render.pass_resource(pass,3,words.resource)
+    render.pass_resource(pass,4,reach.resource)
+    render.pass_resource(pass,5,.Shadow_Atlas)
+    if !render.pass_resource(pass,9,far.resource,previous=true) {return}
+    render.pass_pipeline(pass,state.pipelines[.Far_Light])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
+    render.pass_dispatch(pass,blocks.x,blocks.y,far_blocks)
+    // The light of the cells: that of the lights with shadows where one reaches, then all of it.
+    render.pass_resource(pass,6,.Opaque_Depth)
+    render.pass_resource(pass,8,around.resource)
+    for lit in ([2]Fog_Pipeline{.Lit_Cut,.Lit}) {
+        render.pass_timestamp(pass,"fog lit cut" if lit==.Lit_Cut else "fog lit")
+        if lit==.Lit_Cut {render.pass_resource(pass,4,rays.resource)} else {render.pass_resource(pass,7,sun_rays.resource)}
+        if count>0 {if ok,_:=render.pass_buffer(pass,lit==.Lit_Cut?7:4,buffer);!ok {return}}
+        render.pass_pipeline(pass,pipelines[lit])
+        if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,2,rows) {return}
+        render.pass_dispatch_indirect(pass,DISPATCH,u64(offset_of(Gpu_Dispatch,groups))+u64(lit==.Lit_Cut?1:0)*size_of([3]u32))
+    }
     // From the eye along each column, through the grid and past it: the light that reaches it and what is let through.
-    render.pass_texture(pass,0,light)
-    if ok,_:=render.pass_texture(pass,1,seen);!ok {return}
-    render.pass_texture(pass,2,medium)
+    if !render.pass_resource(pass,0,light.resource) || !render.pass_resource(pass,2,medium.resource) {return}
     render.pass_timestamp(pass,"fog integrate")
-    render.pass_pipeline(pass,state.pipelines[3])
-    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,3,&volumes,state.count*size_of(Gpu_Volume)) {return}
+    render.pass_pipeline(pass,pipelines[.Integrate])
+    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_rows(pass,3,rows) {return}
+    // A shaped Media is visible to glass and later blends. Publish only
+    // when the column pass is ready to write it, never in front of glass.
+    if ok,_:=render.pass_texture_shape(pass,seen);!ok || !render.pass_resource(pass,1,.Media) {return}
     render.pass_dispatch(pass,(grid.x+7)/8,(grid.y+7)/8)
-    fog_apply(pass,state,&params,seen)
+    fog_apply(pass,pipelines[.Apply],&params,medium.resource,count)
 }
 
 // The fog over the image, to the depth of each pixel: with glass in view, on
 // the side of its nearest layer of the pass.
 @(private)
-fog_apply :: proc(pass:^render.Pass,state:^Fog_Gpu,params:^Gpu_Params,seen:render.Pass_Texture_Desc) {
-    render.pass_image_bind(pass,0)
-    if ok,_:=render.pass_texture(pass,1,seen);!ok {return}
-    render.pass_surface_read(pass,2,.Linear_Depth)
-    render.pass_surface_read(pass,4,.Glass_Depth)
+fog_apply :: proc(pass:^render.Pass,pipeline:render.Pipeline,params:^Gpu_Params,medium:render.Render_Resource,fields:int) {
+    if !render.pass_resource(pass,0,.Image) || !render.pass_resource(pass,1,.Media) ||
+       !render.pass_resource(pass,2,.Opaque_Depth) || !render.pass_resource(pass,4,.Water_Depth) {return}
+    if fields>0 && (!render.pass_resource(pass,3,medium) || !render.pass_resource(pass,5,.Reactive)) {return}
     render.pass_timestamp(pass,"fog over glass" if pass.glass==.Front else "fog apply")
-    render.pass_pipeline(pass,state.pipelines[4])
+    render.pass_pipeline(pass,pipeline)
     if !render.pass_params(pass,params,size_of(params^)) {return}
     render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
+    if fields>0 {render.pass_media_fields_applied(pass,fields)}
 }

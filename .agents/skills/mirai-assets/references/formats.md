@@ -10,8 +10,7 @@ flags, `id`, `owner`, `content_hash` of payload), chunk directory (tag, `None`/`
 offset, sizes), and aligned chunks.
 
 - **Identity**: header `id` is sole identity (path/rename invariant). `owner` marks part-of-import
-  assets (`Document.owner`, `*_Desc.owner`; `header_owner_set`/`file_owner_set` keep
-  `content_hash`).
+  assets (`Document.owner`, `*_Desc.owner`). `header_owner_set` preserves `content_hash`.
 - **Validation**: `header_read` validates header only (scans); `blob_open` checks size, chunk
   bounds/alignment, `PACK_MAX`, and `DEFAULT_MEMORY_LIMIT`.
 - **Store objects** (`asset/parts.odin`): [store](../../mirai-store/SKILL.md) object with header +

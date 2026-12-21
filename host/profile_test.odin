@@ -2,10 +2,24 @@ package host
 
 import "core:sync"
 import "core:testing"
+import "mirai:platform"
 import render "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/jobs"
+
+@(test)
+unavailable_sampling_keeps_the_recording_without_reserving_stacks :: proc(t:^testing.T) {
+    when platform.SAMPLER_SUPPORTED || !base.PROFILE_COMPILED {return}
+    app:=App{allocator=context.allocator}
+    defer profile_release(&app)
+    if !testing.expect(t,profile_start(&app,1,samples=true)) {return}
+    profile_frame_open(&app)
+    profile_frame_end(&app,false)
+    r:=profile_recording(&app)
+    testing.expect(t,r.complete && r.samples_asked && r.samples_failed)
+    testing.expect(t,app.profiler.stack_samples==nil && len(r.samples)==0)
+}
 
 // A request reserves only the rings, not the buffers that only an
 // editor recording reads, and lasts through the next frame.
@@ -238,7 +252,7 @@ a_recording_samples_the_memory_only_when_asked_inside_the_frame :: proc(t:^testi
     app.allocator = context.allocator
     defer profile_release(&app)
     for memory in ([]bool{true, false}) {
-        if !testing.expect(t, profile_start(&app, 2, memory)) {return}
+        if !testing.expect(t, profile_start(&app, 2, memory=memory)) {return}
         for _ in 0 ..< 2 {
             profile_frame_open(&app)
             profile_frame_end(&app, false)
@@ -318,4 +332,32 @@ transfer_events_are_bounded_by_the_recording_and_owned_by_their_frame :: proc(t:
     render.transfer_event(r,.Mesh,3,256)
     profile_frame_end(&app,false)
     testing.expect_value(t,profile_recording(&app).frames[0].transfers.events[0].handle,u32(3))
+}
+
+// frame_only keeps the whole-frame GPU interval for its recording alone: a
+// live request, a stop and the next recording time each pass again.
+@(test)
+a_frame_only_recording_times_whole_frames_until_it_ends :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator}
+    defer profile_release(&app)
+    p:=&app.profiler
+    testing.expect(t,!profile_gpu_passes(&app))
+    if !testing.expect(t,profile_start(&app,1,frame_only=true)) {return}
+    testing.expect(t,p.frame_only && !p.samples_asked && !p.sampling && p.stack_samples==nil)
+    testing.expect(t,profile_active(&app) && !profile_gpu_passes(&app))
+    testing.expect(t,profile_request(&app))
+    testing.expect(t,!profile_gpu_passes(&app),"a live reader of a frame_only recording gets whole frames")
+    profile_frame_open(&app)
+    profile_frame_end(&app,false)
+    recording:=profile_recording(&app)
+    testing.expect(t,recording.complete && len(recording.frames)==1)
+    testing.expect(t,!p.recording && !p.frame_only,"the end of the recording resets the mode")
+    testing.expect(t,profile_active(&app) && profile_gpu_passes(&app),"the live request times passes again")
+    if !testing.expect(t,profile_start(&app,2,samples=true,frame_only=true)) {return}
+    testing.expect(t,p.frame_only && p.samples_asked && (p.sampling || p.sampling_failed))
+    profile_stop(&app)
+    testing.expect(t,!p.frame_only,"a stop resets the mode")
+    if !testing.expect(t,profile_start(&app,1)) {return}
+    testing.expect(t,!p.frame_only && !p.samples_asked && !p.sampling && !p.sampling_failed && profile_gpu_passes(&app))
+    profile_stop(&app)
 }

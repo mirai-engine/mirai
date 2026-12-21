@@ -14,7 +14,6 @@ GIZMO_COLOR :: [4]f32{0.59,0.78,1,0.9}
 Monitors_Cards :: struct {provider:editor.Card_Provider}
 
 monitors_cards_default :: proc() -> (cards:Monitors_Cards) {
-    cards.provider.count=1
     cards.provider.cards[0]={
         recipe="screen",group="Logic",color={150,200,255,255},component=monitors.Screen,
         // A monitor on its stand, with something playing.

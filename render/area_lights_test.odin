@@ -56,6 +56,7 @@ area_scene :: proc(f: ^Area_Fixture, lights: []Light_Desc, extra: []Instance_Des
 @(private)
 area_direct :: proc(t: ^testing.T, f: ^Area_Fixture, frames: int, reference: bool, pipeline: Render_Pipeline_Handle = 0) -> []Vec3 {
 	r := f.renderer
+	fixture_read_direct(r, pipeline)
 	size := int(r.main.targets.width * r.main.targets.height)
 	sum := make([]Vec3, size, context.temp_allocator)
 	texels := make([]f16, size * 4, context.temp_allocator)
@@ -209,6 +210,37 @@ rectangles_light_one_side_and_far_away_are_points :: proc(t: ^testing.T) {
 	middle := (width / 2) * width + width / 2
 	testing.expectf(t, abs(area_luminance(rectangle[middle]) / area_luminance(sphere[middle]) - 1) < 0.015, "under its center a small rectangle gives %v and a point %v", rectangle[middle], sphere[middle])
 	testing.expectf(t, worst < 0.45, "off its axis it should fall with the cosine and no faster: %.1f%%", worst * 100)
+}
+
+// The highlight a rectangle leaves on a glossy floor, a smooth and a rough
+// one, is that of its reference, the mean of its points, within a few
+// percent of it: the transformed cosine of the lobe, not the point of the
+// rectangle nearest the mirror direction, whose highlight keeps the hard
+// edges of the rectangle and lands tens of percent away.
+@(test)
+rectangles_light_glossy_floors_as_their_points_do :: proc(t: ^testing.T) {
+	f: Area_Fixture
+	if !area_init(t, &f) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	cases := [?]struct {name: string, roughness, mean: f32}{{"smooth", 0.3, 0.1}, {"rough", 0.6, 0.07}}
+	light := Light_Desc{position = {0.2, 1, -0.3}, color = {1, 1, 1}, intensity = 3 * math.PI, range = 20, direction = {0, -1, 0}, axis = {0, 0, 1}, size = {2, 1}, indirect = 1, scattering = 1}
+	floor := Mat4(1)
+	floor[0, 0], floor[1, 1], floor[2, 2], floor[1, 3] = 10, 0.1, 10, -0.05
+	for c in cases {
+		glossy := DEFAULT_MATERIAL
+		glossy.base_color, glossy.metallic, glossy.roughness = {0.9, 0.9, 0.9}, 1, c.roughness
+		materials_set(r, {glossy})
+		scene_given(r, {{object_id = 1, mesh = f.cube, transform = floor, material = 1, tint = {1, 1, 1}}}, {light}, {}, {sky = {0, 0, 0}})
+		reference := area_direct(t, &f, 64, true)
+		approximate := area_direct(t, &f, 4, false)
+		area_dump(&f, approximate, fmt.tprintf("glossy %s", c.name))
+		area_dump(&f, reference, fmt.tprintf("glossy %s reference", c.name))
+		_, lit, mean, _ := area_compare(&f, approximate, reference, 0.05)
+		testing.expectf(t, lit > 10, "%s: %d pixels of the grid are lit", c.name, lit)
+		testing.expectf(t, mean < c.mean, "%s: the highlight is %.1f%% from its reference on average", c.name, mean * 100)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
 // The image of a light colors the light it gives where that part of it

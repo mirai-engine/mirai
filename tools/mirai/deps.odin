@@ -70,14 +70,14 @@ c_toolchain_find :: proc() -> (description:string,found:bool) {
 
 // A file of PATH by name, or the name itself when it is already a path to a file.
 path_find :: proc(name:string) -> (path:string,found:bool) {
-    if strings.contains_any(name,"/\\") {return name,os.is_file(name)}
+    if strings.contains_any(name,"/\\") {return name,base.is_file(name)}
     search,_:=os.lookup_env("PATH",context.allocator)
     directories,_:=os.split_path_list(search,context.allocator)
     for directory in directories {
         if directory=="" {continue}
         for extension in ([2]string{"",project.EXECUTABLE_SUFFIX}) {
             candidate:=fmt.aprintf("%s/%s%s",strings.trim_right(directory,"/\\"),name,extension)
-            if os.is_file(candidate) {return candidate,true}
+            if base.is_file(candidate) {return candidate,true}
         }
     }
     return "",false
@@ -149,7 +149,7 @@ ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil,reached
     for library in c_libraries() {
         if reached!=nil && !slice.contains(reached,project.path(root,"third_party",library.name)) {continue}
         if installed {
-            if !os.is_file(c_library_files(root,library).library) {return false}
+            if !base.is_file(c_library_files(root,library).library) {return false}
         } else if !ensure_c_library(root,library,log) {
             return false
         }
@@ -162,7 +162,7 @@ ensure_runtime_dependencies :: proc(root:string,log:^strings.Builder=nil,reached
 c_libraries_current :: proc(root:string) -> bool {
     for library in c_libraries() {
         if project.engine_installed(root) {
-            if !os.is_file(c_library_files(root,library).library) {return false}
+            if !base.is_file(c_library_files(root,library).library) {return false}
         } else if !c_library_current(root,library) {
             return false
         }
@@ -173,7 +173,7 @@ c_libraries_current :: proc(root:string) -> bool {
 c_library_current :: proc(root:string,library:C_Library) -> bool {
     files:=c_library_files(root,library)
     key,error:=os.read_entire_file(files.key,context.temp_allocator)
-    return error==nil && os.is_file(files.library) && string(key)==c_library_key(files,library)
+    return error==nil && base.is_file(files.library) && string(key)==c_library_key(files,library)
 }
 
 C_Library_Files :: struct {folder,directory,library,key:string}
@@ -244,10 +244,10 @@ c_library_key :: proc(files:C_Library_Files,library:C_Library) -> string {
 ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> bool {
     files:=c_library_files(root,library)
     key:=c_library_key(files,library)
-    if saved,error:=os.read_entire_file(files.key,context.temp_allocator);error==nil && string(saved)==key && os.is_file(files.library) {return true}
+    if saved,error:=os.read_entire_file(files.key,context.temp_allocator);error==nil && string(saved)==key && base.is_file(files.library) {return true}
     if os.make_directory_all(files.directory)!=nil && !os.is_dir(files.directory) {return false}
     cached:=c_library_cached(root,library,files,key)
-    if os.is_file(cached) && os.copy_file(files.library,cached)==nil {
+    if base.is_file(cached) && os.copy_file(files.library,cached)==nil {
         return os.write_entire_file(files.key,key)==nil
     }
     folder,directory,library_file:=files.folder,files.directory,files.library
@@ -301,7 +301,7 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
         append(&command,..objects[:])
         if run_logged(root,command[:],log)!=0 {return false}
     }
-    if !os.is_file(library_file) {return false}
+    if !base.is_file(library_file) {return false}
     // Written aside and renamed: another checkout never copies half of it.
     if os.make_directory_all(os.dir(cached))==nil || os.is_dir(os.dir(cached)) {
         staged:=fmt.tprintf("%s.part-%d",cached,os.get_pid())

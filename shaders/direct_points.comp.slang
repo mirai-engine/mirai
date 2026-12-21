@@ -20,7 +20,9 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint scale; uint samples; uint pad0; uint pad1; };
+// traced: the samples take the sun where the maps hold it too at a thin
+// surface that lets light through (direct_sun_sampled).
+struct Params_Block { uint scale; uint samples; uint traced; uint pad1; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 // What direct_samples.comp left at each point: the light of the local lights
@@ -156,7 +158,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     bool marked = filter_samples[center].a >= 1.5;
     float part = filter_window(at, center, false, filter_part(center, false), n);
     out_points[p] = float4(finite_or_zero(open / taps), part + (marked ? 2.0 : 0.0));
-    bool sun_traced = frame.sun_maps.x == 0u || filter_points[center].w > 1.5;
+    // The samples took the sun where the maps do not hold it, and where they
+    // took it through what the maps take as opaque, as direct_maps.comp does.
+    bool thin = direct_thin(gbuffer_bits_unpack(gbuffer_normal_texel(p * scale)));
+    bool sun_traced = frame.sun_maps.x == 0u || filter_points[center].w > 1.5
+        || direct_sun_sampled(true, thin, params.traced) && direct_sun_weight(filter_points[center].xyz, float3(0.0)) > 0.0;
     if (sun_traced) {
         float sun = filter_suns[center];
         if (sun >= 0.0) sun = filter_window(at, center, true, sun, n);

@@ -44,8 +44,7 @@ lens_dof_apply_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> boo
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_LENS_DOF_APPLY_IMAGE :: 0 // Texture2D
-SLOT_LENS_DOF_APPLY_RESULT :: 1 // RWTexture2D
+SLOT_LENS_DOF_APPLY_IMAGE :: 1 // RWTexture2D
 SLOT_LENS_DOF_APPLY_LAYER :: 2 // Texture2D
 SLOT_LENS_DOF_APPLY_LINEAR_DEPTH :: 3 // Texture2D
 

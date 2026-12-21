@@ -101,25 +101,35 @@ profile_set_enabled :: proc "contextless" (p:^Profile,enabled:bool) {
 profile_frame :: proc "contextless" (p:^Profile) {
     intrinsics.atomic_add_explicit(&p.frame,1,.Relaxed)
 }
-// Forgets the recorded zones. No zone may be open.
+// Forgets the recorded zones. No zone may be open. A reader copying a ring
+// holds its lock, so it sees the ring before or after, never half of it.
 profile_clear :: proc "contextless" (p:^Profile) {
-    for &thread in p.threads {thread.written=0;thread.depth=0;thread.own={}}
+    for &thread in p.threads {
+        sync.atomic_mutex_lock(&thread.ring)
+        thread.written=0;thread.depth=0;thread.own={}
+        sync.atomic_mutex_unlock(&thread.ring)
+    }
 }
 
 // Called by a measured allocator. A foreign thread has no ring, even when it
 // uses the same allocator as a thread with an open zone.
-profile_allocation :: proc "contextless" (p:^Profile,size:u64) {
+// A borrowed allocator or a changed context may carry another worker index.
+profile_allocation :: proc "contextless" (p:^Profile,size:u64,hint:=0) {
     when PROFILE_COMPILED {
         if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) {return}
         id:=sync.current_thread_id()
-        for bound,i in p.thread_ids {
-            if bound!=id {continue}
-            state:=&p.threads[i]
-            if state.depth!=0 {
-                state.own.allocations+=1
-                state.own.allocated_bytes+=size
+        i:=hint
+        if i<0 || i>=len(p.thread_ids) || p.thread_ids[i]!=id {
+            i=-1
+            for bound,k in p.thread_ids {
+                if bound==id {i=k;break}
             }
-            return
+            if i<0 {return}
+        }
+        state:=&p.threads[i]
+        if state.depth!=0 {
+            state.own.allocations+=1
+            state.own.allocated_bytes+=size
         }
     }
 }
@@ -147,6 +157,12 @@ profile_clock :: #force_inline proc "contextless" (p:^Profile) -> i64 {
     }
     return i64(time.tick_diff({},time.tick_now()))
 }
+// The clock of the zones now, for what joins them later (profile_clock_ns).
+profile_now :: proc "contextless" (p:^Profile) -> i64 {return profile_clock(p)}
+
+// A reading of profile_clock in nanoseconds since profile_init, as zones are read.
+profile_clock_ns :: proc "contextless" (p:^Profile,clock:i64) -> i64 {return i64(f64(clock-p.epoch)*profile_scale(p))}
+
 // Nanoseconds per clock unit. The rate of the cycle counter is what it has
 // advanced since init over the time that passed: the longer ago, the more exact.
 @(private)

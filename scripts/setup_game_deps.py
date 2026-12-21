@@ -93,7 +93,7 @@ def darwin(folder):
 
 
 FRAMEWORKS = {
-    "AppKit": "", "Foundation": "", "QuartzCore": "",
+    "AppKit": "", "Foundation": "", "QuartzCore": "CACurrentMediaTime",
     "CoreFoundation": "CFDictionaryCreateMutable CFDictionarySetValue CFNumberCreate CFRelease "
                       "kCFBooleanTrue kCFTypeDictionaryKeyCallBacks kCFTypeDictionaryValueCallBacks",
     "CoreGraphics": "CGEventGetLocation",

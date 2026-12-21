@@ -85,7 +85,7 @@ Desc :: struct {
     action:Action,               // Check, Test and Program: of the Editor target
     package_folder:string,       // Test and Program, and Check of one package: its folder, absolute
     test:Test_Options,           // Test: how its executable runs
-    store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
+    store_root:string,           // the store that keeps the libraries it builds and, of a Game, the textures its cook makes; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
     org_cache:cache.Org_Cache_Open, // Game: what gives its cook what the machines of the project's org built, through the org's cache on its server, and gives it what it builds (cook/kai.org_cache_open); nil: none
     cache_source:cache.Source,   // Game: the same through a team its caller keeps open (cook/kai.shared_source), which outlives the job; org_cache is then not opened
@@ -102,7 +102,7 @@ Result :: struct {
     text:string,              // what the compiler printed besides its diagnostics
     engine_time:[]string,     // .Engine_Time_Code: the folders of the engine-time packages the game reached
     cook:Cook_Report,         // Game: the assets it ships (cook.odin)
-    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones starts again to use them
+    plugins_built:int,        // libraries of plugins it compiled or copied from the shared cache: a program that loaded the previous ones takes them (host.plugin_libraries_take)
     plugins_restored:int,     // of those, the ones copied from the cache
     plugins_relinked:int,     // of those, the ones whose objects were linked again (relink.odin)
     relinked:bool,            // the output was linked again from the objects of its last compile
@@ -111,6 +111,8 @@ Result :: struct {
     bindings:[]string,        // the Odin bindings of the Slang sources written again before the compile (shader_bindings_write)
     bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
     seconds:f64,
+    compiles:Compile_Summary, // what its compilers took together
+    reparsed:string,          // why the generator parsed the sources instead of taking its last generation; "" when it took it
 }
 
 Job :: struct {
@@ -147,7 +149,8 @@ Job :: struct {
     server:bool,
     settings:string,            // Game: its settings file: those of the engine and of the project merged, since it ships without the engine
     cook:Cook_Desc,             // Game: the assets it ships; without assets, a project that has none
-    store:store.Store,          // Game: the store of store_root, which cook.store names; unopened: none
+    store_tried:bool,           // job_store opened store, or could not
+    store:store.Store,          // of store_root, opened once a cache needs it (job_store), which cook.store names for a Game; unopened: none
     asset_folders:[]project.Asset_Folder, // project.asset_folders: what asset_refs name; Game: those of its plugins are in cook.plugins
     asset_refs:[]Asset_Ref,     // the paths of assets the code names that it checks (asset_check); Game: those of the code it ships, the roots of its cook too
     asset_check:bool,           // a build, once it stands; a check of the project, once its code checks
@@ -158,16 +161,17 @@ Job :: struct {
     plugin_relink:[]bool,        // into plugins: it links the objects of its last compile again (relink.odin)
     plugin_published:[]bool,     // into plugins: it stands as built, so what links against it may compile
     plugin_queue:[dynamic]int,   // into plugins: the ones to compile that have not started, in order
-    plugin_limit:int,            // how many of them compile at once
+    plugin_charge:[]i64,         // into plugins: what its compile is expected to hold (compile_charge)
+    plugin_retried:[]bool,       // into plugins: it ran out of memory or crashed once and runs again alone
+    room:Compile_Room,           // what lets the compiles of plugin libraries start
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
-    plugin_cache:bool,           // the libraries go to and come from the shared cache
-    plugin_stored:bool,          // it stored libraries in the shared cache, which it trims once it ends
+    plugin_cache:bool,           // the libraries go to and come from the cache (PLUGIN_CACHE)
     project_started:bool,        // the target was looked at (job_project_start)
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
     engine_decl:string,
     masked:string,               // the declarations of the plugin libraries, which the target reads with their names masked (relink.odin)
-    against:Project_Declarations, // project declarations reached by the generated world
+    against:World_Declarations, // the declarations the generated world compiles against
     link_file:string,            // the record of the last compile of the target
     compiled:bool,               // linking the target again failed, and it compiles
     force:bool,
@@ -195,10 +199,13 @@ OPTIMIZATION_FLAGS :: [project.Optimization]string{
 // The optimization of a library of a project or of a plugin. Optimized, a
 // library is one module, as the game that ships compiles it: a #force_inline
 // procedure of another package is not inlined across modules. Unoptimized, one
-// module per package compiles it in parallel.
+// module per package compiles it in parallel. world: the library of the
+// generated world, tables and glue whose hot loops are in the libraries it
+// calls, which a dev build leaves unoptimized.
 @(private)
-library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool) {
+library_optimization_append :: proc(flags:^[dynamic]string,p:^project.Project,dev:bool,world:=false) {
     optimization:=project.Optimization.Minimal if dev else p.manifest.build.optimization
+    if dev && world {optimization=.None}
     if optimization==.Minimal || optimization==.None {append(flags,"-use-separate-modules")}
     optimizations:=OPTIMIZATION_FLAGS
     append(flags,optimizations[optimization])
@@ -265,6 +272,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         parsed=&own
     }
     generated,written:=generated_write(p,desc.target,parsed)
+    job.result.reparsed=strings.clone(generated.reparsed,a)
     if desc.package_folder=="" {rollback_report(&generated)}
     if !written {
         if len(generated.errors)>0 {
@@ -311,7 +319,7 @@ job_start :: proc(desc:Desc) -> ^Job {
         for index in p.active {
             if p.plugins[index].manifest.development {append(&job.development,strings.clone(p.plugins[index].folder,a))}
         }
-        if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && os.is_dir(assets) {
+        if assets:=project.folder_path(p.root,.Assets,a);job.cooked_assets=="" && base.is_folder(assets) {
             job.cook={
                 assets=assets,output=project.folder_path(folder,.Assets,a),
                 manifest=project.path(p.root,COOK_FILE,allocator=a),settings=job.settings,
@@ -319,12 +327,7 @@ job_start :: proc(desc:Desc) -> ^Job {
                 server=desc.server,quick=desc.dev,allocator=a,
             }
             job.cook.codecs=asset.project_codecs(p.root)
-            if job.store_root!="" {
-                if opened,error:=store.open(job.store_root,a);error==.None {
-                    job.store=opened
-                    job.cook.store=&job.store
-                }
-            }
+            if s:=job_store(job);s.state!=nil {job.cook.store=s}
             // The project's own folder comes first.
             job.cook.plugins=cook_plugins(p,job.asset_folders[1:],a)
             roots:=make([dynamic]string,0,len(job.asset_refs),a)
@@ -411,7 +414,9 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     job.plugin_compile_hashes=make([]u64,len(job.plugins),a)
     job.plugin_relink=make([]bool,len(job.plugins),a)
     job.plugin_published=make([]bool,len(job.plugins),a)
-    job.plugin_limit=compilers_at_once()
+    job.plugin_charge=make([]i64,len(job.plugins),a)
+    job.plugin_retried=make([]bool,len(job.plugins),a)
+    job.room=compile_room()
     job.link_limit=links_at_once()
     mode:=plugins_mode(p,desc.dev)
     folders:=[3]string{
@@ -428,21 +433,27 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     engine:=project_engine(p,desc.engine,context.temp_allocator)
     job.engine_decl=strings.clone(engine.decl,a)
     declared:=declared_read(engine.declared,context.temp_allocator)
+    fingerprints:=fingerprints_open(p.engine_root,p.root,job.compiler,true)
+    defer fingerprints_close(&fingerprints)
     complete:=true
-    made:=make([dynamic][2]string,context.temp_allocator)
+    made:=make([dynamic]Stub_Made,context.temp_allocator)
     for &lib,i in job.plugins {
-        job.plugin_hashes[i],job.plugin_compile_hashes[i]=plugin_library_hashes(p,job.plugins,i,job.compiler,job.plugin_flags,engine,declared,parsed)
-        plugin_library_name(p.root,&lib,job.plugin_hashes[i],a)
-        saved,_,stamped:=stamp_read(lib.stamp)
-        if !desc.force && stamped && saved==job.plugin_hashes[i] && os.is_file(lib.library) {
+        named:u64
+        job.plugin_hashes[i],job.plugin_compile_hashes[i],named=plugin_library_hashes(&fingerprints,job.plugins,i,job.plugin_flags,engine,declared,parsed)
+        lib.build=job.plugin_compile_hashes[i]
+        // The name the last build gave it, which its declarations keep while they stand.
+        saved,built,stamped:=stamp_read(lib.stamp)
+        if stamped && plugin_library_named(p.root,&lib,built,a) && !desc.force &&
+           saved==job.plugin_hashes[i] && base.is_file(lib.library) && base.is_file(lib.linked) {
             job.plugin_published[i]=true
             if !plugin_library_declared(&lib,&declared) {complete=false}
             continue
         }
         // Its declarations are about to name the library of these sources: until
         // that one is published, no stamp says the part stands.
-        _=os.remove(lib.stamp)
-        if errors:=plugin_library_prepare(&lib,manifest_defines(&p.manifest,context.temp_allocator),parsed);len(errors)>0 {
+        if stamped {_=os.remove(lib.stamp)}
+        if lib.file=="" {plugin_library_name(p.root,&lib,named,a)}
+        if errors:=plugin_library_declare(p.root,&lib,manifest_defines(&p.manifest,context.temp_allocator),named,job.plugin_hashes[i],parsed,a);len(errors)>0 {
             job.result.text=strings.join(errors,"\n",a)
             return .Generate
         }
@@ -453,7 +464,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
             job.plugin_published[i]=true
             continue
         }
-        append(&made,[2]string{plugin_definition(&lib),lib.linked})
+        append(&made,Stub_Made{plugin_definition(&lib),lib.linked,lib.library})
         // Another checkout built it from the same sources: its declarations
         // are the ones just written, and the library is copied.
         if !desc.force && job.plugin_cache && job_plugin_restore(job,i) {continue}
@@ -463,14 +474,33 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         }
         append(&job.plugin_queue,i)
     }
+    job_plugins_order(job)
     if complete && desc.action==.Build {
-        job.against=declared_world(p.root,folders[1],job.plugins,declared,parsed,a)
+        job.against=declared_world(p.root,{job.engine_decl,folders[0],folders[1]},base.is_file(engine.declared),job.plugins,declared,parsed,a)
     }
-    if failed:=import_libraries_make(job.compiler,made[:]);failed!="" {
+    if failed:=plugin_stubs_make(job.compiler,made[:]);failed!="" {
         job.result.text=fmt.aprintf("%s could not be made from its module definition",failed,allocator=a)
         return .Write_Failed
     }
     return .None
+}
+
+// Charges each queued compile what its last one held at its peak and puts
+// the longest first; those that never compiled go before, in the order of
+// their dependencies.
+@(private)
+job_plugins_order :: proc(job:^Job) {
+    wall:=make([]time.Duration,len(job.plugins),context.temp_allocator)
+    for index in job.plugin_queue {
+        usage,recorded:=compile_usage_read(compile_usage_file(job.plugins[index].stamp))
+        job.plugin_charge[index]=compile_charge(usage,recorded)
+        wall[index]=usage.wall if recorded else max(time.Duration)
+    }
+    Order :: struct {index:int,wall:time.Duration}
+    order:=make([]Order,len(job.plugin_queue),context.temp_allocator)
+    for index,i in job.plugin_queue {order[i]={index,wall[index]}}
+    slice.stable_sort_by(order,proc(a,b:Order) -> bool {return a.wall>b.wall})
+    for o,i in order {job.plugin_queue[i]=o.index}
 }
 
 // Publishes the library the shared cache has for a part, with its stamp.
@@ -478,7 +508,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
 @(private)
 job_plugin_restore :: proc(job:^Job,index:int) -> bool {
     lib:=&job.plugins[index]
-    if !plugin_cache_take(job.engine_root,lib,job.plugin_hashes[index]) {return false}
+    if !plugin_cache_take(job,lib,job.plugin_hashes[index]) {return false}
     job_plugin_stamp(job,index)
     job.plugin_published[index]=true
     job.result.plugins_built+=1
@@ -506,18 +536,17 @@ job_plugin_retired :: proc(job:^Job,lib:^Plugin_Library) -> string {
 job_plugin_stamp :: proc(job:^Job,index:int) {
     lib:=&job.plugins[index]
     if os.write_entire_file(lib.stamp,fmt.tprintf("%x %s",job.plugin_hashes[index],lib.library))!=nil {_=os.remove(lib.stamp)}
-    plugin_library_retire(job.root,lib)
 }
 
-// Starts the compiles of the plugin libraries whose dependencies stand, up to
-// plugin_limit at once, and then the target: once they all stand, or with
-// them when it links against import libraries made ahead (a build).
+// Starts the compiles of the plugin libraries as the room admits them, and
+// then the target: with them in a build, since everything links against the
+// stubs made ahead (stubs.odin); once they all stand otherwise.
 @(private)
 job_schedule :: proc(job:^Job) -> ^Job {
     if job.result.status!=.Running {return job}
     job_plugins_start(job)
     if job.result.status!=.Running || len(job.plugin_queue)>0 {return job}
-    if !job.project_started && (len(job.compiles)==0 || IMPORT_LIBRARIES_AHEAD && job.action==.Build) {
+    if !job.project_started && (len(job.compiles)==0 || job.action==.Build) {
         job.project_started=true
         return job_project_start(job)
     }
@@ -526,44 +555,67 @@ job_schedule :: proc(job:^Job) -> ^Job {
     return job
 }
 
-// The plugins come dependencies first: with nothing running, the first queued
-// has every library it links against.
+// In the order of the queue (job_plugins_order), each starts when the room
+// admits it (compile_room_admits); a link again, up to link_limit at once.
 @(private)
 job_plugins_start :: proc(job:^Job) {
+    held:=make([dynamic]Compile_Held,context.temp_allocator)
+    linking:=0
+    for &compile in job.compiles {
+        if compile.relink {linking+=1;continue}
+        now,_,_:=subprocess.memory_held(compile.process.pid)
+        append(&held,Compile_Held{compile.charge,now})
+    }
+    _,available,_:=base.memory_stats()
+    ready,threads:=job_plugin_batch(job,&held,linking,available)
+    for index in ready {
+        if !job_plugin_spawn(job,index,threads) {return}
+    }
+}
+
+// Only those admitted by the memory budget compete for cores. Relinks use no Odin pool.
+@(private)
+job_plugin_batch :: proc(job:^Job,held:^[dynamic]Compile_Held,linking:int,available:i64) -> ([]int,int) {
+    linking:=linking
+    ready:=make([dynamic]int,context.temp_allocator)
+    head:=true
     for i:=0;i<len(job.plugin_queue); {
         index:=job.plugin_queue[i]
-        compiling,linking:=0,0
-        for &compile in job.compiles {
-            if compile.relink {linking+=1} else {compiling+=1}
-        }
-        room:=linking<job.link_limit if job.plugin_relink[index] else compiling<job.plugin_limit
-        if len(job.compiles)>0 && (!room || !job_plugin_ready(job,index)) {
+        if job.plugin_relink[index] {
+            if len(held)+linking>0 && (linking>=job.link_limit || job.room.alone) {
+                i+=1
+                continue
+            }
+            linking+=1
+        } else if compile_room_admits(&job.room,held[:],job.plugin_charge[index],available,head,job.plugin_retried[index]) {
+            append(held,Compile_Held{job.plugin_charge[index],0})
+        } else {
+            head=false
             i+=1
             continue
         }
         ordered_remove(&job.plugin_queue,i)
-        if !job_plugin_spawn(job,index) {return}
+        append(&ready,index)
     }
-}
-
-// Whether every library a plugin library links against is published, or
-// what it links against was made ahead.
-@(private)
-job_plugin_ready :: proc(job:^Job,index:int) -> bool {
-    when IMPORT_LIBRARIES_AHEAD {return true}
-    lib:=&job.plugins[index]
-    for &other,i in job.plugins {
-        if i==index || job.plugin_published[i] {continue}
-        needs:=lib.project_needs if other.project else lib.needs
-        for path in other.packages {
-            if slice.contains(needs,path) {return false}
-        }
+    // What is queued always waits for something that runs.
+    if len(held)+linking==0 && len(job.plugin_queue)>0 {
+        index:=job.plugin_queue[0]
+        ordered_remove(&job.plugin_queue,0)
+        append(&ready,index)
     }
-    return true
+    return ready[:],plugin_compiler_threads(job.plugin_flags,job.room,len(held))
 }
 
 @(private)
-job_plugin_spawn :: proc(job:^Job,index:int) -> bool {
+plugin_compiler_threads :: proc(flags:[]string,room:Compile_Room,compiling:int) -> int {
+    // A single edit can use Odin's whole pool. A batch shares the cores among compilers.
+    if compiling<=1 || room.cores<=1 || room.alone || !slice.contains(flags,"-use-separate-modules") {return 0}
+    for flag in flags {if strings.has_prefix(flag,"-thread-count:") {return 0}}
+    return max(1,room.physical/compiling)
+}
+
+@(private)
+job_plugin_spawn :: proc(job:^Job,index,threads:int) -> bool {
     lib:=&job.plugins[index]
     a:=virtual.arena_allocator(&job.arena)
     if os.make_directory_all(job.work)!=nil && !os.is_dir(job.work) {
@@ -595,6 +647,7 @@ job_plugin_spawn :: proc(job:^Job,index:int) -> bool {
     compile:=Compile{library=index,staged=link_staged(folder,a),folder=folder,streams=streams}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,..plugin_command(lib,job.compiler,job.engine_root,job.engine_decl,compile.staged,job.plugin_flags,context.temp_allocator))
+    if threads>0 {append(&command,fmt.tprintf("-thread-count:%d",threads))}
     keep:=LINK_KEEP_FLAGS
     append(&command,..keep[:])
     return job_spawn(job,compile,command[:])
@@ -622,10 +675,15 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
             project.path(job.cross.folder,"odin",allocator=context.temp_allocator)
     }
     env:=child_environment(job.engine_root,context.temp_allocator,odin_root=overlay)
+    if compile.library>=0 && !compile.relink {
+        running.charge=job.plugin_charge[compile.library]
+        running.alone=job.plugin_retried[compile.library]
+    }
     if !compile_start(&running,job.engine_root,command,env) {
         job_fail(job,.Compiler_Failed)
         return false
     }
+    compile_summary_change(&job.result.compiles,1)
     append(&job.compiles,running)
     return true
 }
@@ -634,9 +692,9 @@ job_spawn :: proc(job:^Job,compile:Compile,command:[]string) -> bool {
 // certifies only its own executable, without recording an absolute path.
 @(private)
 game_stamp :: proc(binary:string,hash:u64) -> string {
-    info,error:=os.stat(binary,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {return ""}
-    return fmt.tprintf("%x %d %d %s",hash,info.size,time.to_unix_nanoseconds(info.modification_time),os.base(binary))
+    info,error:=base.file_state(binary)
+    if error!=nil || info.kind!=.File {return ""}
+    return fmt.tprintf("%x %d %d %s",hash,info.size,time.to_unix_nanoseconds(info.modified),os.base(binary))
 }
 
 @(private)
@@ -667,7 +725,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
             sources:[]string
             if sources,listed=dependencies_read(job.sources_file,context.temp_allocator);listed {
                 current,_:=fingerprint(job.engine_root,job.compiler,job_build_flags(job),sources,masked=job.masked,masked_hash=&masked,project_folder=job.root,against=job.against)
-                present:=game_current(job.published,current) if job.target==.Game else current==saved && os.is_file(job.published)
+                present:=game_current(job.published,current) if job.target==.Game else current==saved && base.is_file(job.published)
                 if job.target==.Game && !present && current==saved && built!="" &&
                    !project.path_same(built,job.published) && game_current(built,current) &&
                    base.make_directory_all(os.dir(job.published))==nil && cached_binary_publish(job.published,built) {
@@ -788,7 +846,8 @@ job_test_start :: proc(job:^Job) -> ^Job {
 probe_flags :: proc(job:^Job) -> []string {
     flags:=make([dynamic]string,context.temp_allocator)
     for flag in job.flags[2:] {
-        if flag=="-build-mode:dll" {continue}
+        // A test may find its files from #directory.
+        if flag=="-build-mode:dll" || strings.has_prefix(flag,"-path-prefix-map:") {continue}
         append(&flags,fmt.tprintf("-collection:project=%s",job.root) if strings.has_prefix(flag,"-collection:project=") else flag)
     }
     return flags[:]
@@ -877,6 +936,15 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     }
     if failure!=.None {
         remove_later({compile.folder})
+        if compile_out_of_room(failure,exit_code) && !job.plugin_retried[compile.library] {
+            // It may have failed for the memory the others took: it runs again alone.
+            job.result.diagnostics=nil
+            job.plugin_retried[compile.library]=true
+            compile_room_lower(&job.room)
+            job.result.compiles.retried+=1
+            inject_at(&job.plugin_queue,0,compile.library)
+            return
+        }
         job.result.text=text
         job_fail(job,failure)
         return
@@ -909,10 +977,7 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
     // compiled as: linking it again takes less than storing it. Not a
     // library of the project: a folder that took the one before from the
     // cache has no objects to link, and would compile it.
-    if job.plugin_cache && (!compile.relink || lib.project) {
-        plugin_cache_store(job.engine_root,lib,job.plugin_hashes[compile.library])
-        job.plugin_stored=true
-    }
+    if job.plugin_cache && (!compile.relink || lib.project) {plugin_cache_store(job,lib,job.plugin_hashes[compile.library])}
     job.result.plugins_built+=1
 }
 
@@ -945,12 +1010,26 @@ job_advance :: proc(job:^Job,wait:bool) -> bool {
         }
         compile:=job.compiles[i]
         ordered_remove(&job.compiles,i)
+        job_usage_take(job,&compile)
+        if compile.alone {job.room.alone=false}
         if compile.library<0 && job.action!=.Build {job_probe_finish(job,&compile,state.exit_code)}
         else if compile.library<0 {job_finish(job,&compile,state.exit_code)}
         else {job_plugin_finish(job,compile,state.exit_code)}
     }
     job_schedule(job)
     return job.result.status!=.Running
+}
+
+// Counts what an ended compiler of the job took, and keeps it beside the stamp
+// of its library unless it failed or linked again.
+@(private)
+job_usage_take :: proc(job:^Job,compile:^Compile) {
+    usage:=compile_usage_of(compile)
+    name:=job.plugins[compile.library].family if compile.library>=0 else os.base(job.published)
+    compile_summary_end(&job.result.compiles,name,usage,virtual.arena_allocator(&job.arena))
+    job.result.compiles.budget=job.room.budget
+    if compile.relink || compile.process.state.exit_code!=0 || job.action!=.Build {return}
+    compile_usage_write(compile_usage_file(job.plugins[compile.library].stamp if compile.library>=0 else job.stamp_file),usage)
 }
 
 // Where a build of the target leaves its output: the library, or the
@@ -987,9 +1066,10 @@ target_flags :: proc(p:^project.Project,target:Target,extra:[]string,a:runtime.A
         // The libraries of the engine's plugins.
         when ODIN_OS==.Linux {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,$ORIGIN/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
         else when ODIN_OS==.Darwin {linker_flags_append(&flags,fmt.tprintf("-Wl,-rpath,@loader_path/%s %s",project.PLUGIN_LIBRARIES,LIBRARY_OWN_RUNTIME),a)}
-        library_optimization_append(&flags,p,dev)
+        library_optimization_append(&flags,p,dev,world=true)
     }
     for define in manifest_defines(&p.manifest,context.temp_allocator) {append(&flags,fmt.aprintf("-define:%s",define,allocator=a))}
+    path_flags(&flags,{p.engine_root,p.root},a)
     if cross.folder=="" {platform_flags(p.engine_root,&flags,target==.Game,a)}
     else {
         // A single object keeps the link command below the Windows command line limit.
@@ -1012,15 +1092,15 @@ Target_State :: enum u8 {
     Current,
 }
 
-// What job_start would find of a target, without writing anything: the game
-// is the one of the default folder. dev and engine as in Desc. parsed: what
+// What job_start would find of a target, read-only unless a build asks to
+// update caches. The game is the one of the default folder. parsed: what
 // the caller read already, and keeps what this reads; nil: read here alone.
 // What the last build read is hashed before the packages are parsed: an edit
 // tells it is stale without parsing.
-target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,engine:=Engine_Mode.Dev,parsed:^Parsed=nil) -> Target_State {
+target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,engine:=Engine_Mode.Dev,parsed:^Parsed=nil,update_cache:=false) -> Target_State {
     temp:=context.temp_allocator
     published:=target_output(p,target,"",temp)
-    if !os.is_file(published) {return .Missing}
+    if !base.is_file(published) {return .Missing}
     names:=TARGET_NAMES
     found:=compiler
     if found=="" {
@@ -1031,7 +1111,7 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     saved,_,stamped:=stamp_read(project.path(work,fmt.tprintf("%s.stamp",names[target]),allocator=temp))
     sources,listed:=dependencies_read(project.path(work,fmt.tprintf("%s.sources.json",names[target]),allocator=temp),temp)
     if !stamped || !listed {return .Stale}
-    hash,_:=fingerprint(p.engine_root,slashes(found,temp),target_flags(p,target,nil,temp,dev,engine),sources,project_folder=p.root)
+    hash,_:=fingerprint(p.engine_root,slashes(found,temp),target_flags(p,target,nil,temp,dev,engine),sources,project_folder=p.root,update_cache=update_cache)
     if target==.Game {
         if !game_current(published,hash) {return .Stale}
     } else if hash!=saved {return .Stale}
@@ -1045,8 +1125,9 @@ target_state :: proc(p:^project.Project,target:Target,compiler:="",dev:=false,en
     gen:=generated_root(p.root,temp)
     world_text,_:=os.read_entire_file(project.path(gen,world_names[target],"world.odin",allocator=temp),temp)
     main_text,_:=os.read_entire_file(project.path(gen,names[target],"main.odin",allocator=temp),temp)
-    if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp,parsed) {return .Stale}
-    if target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine,parsed) {return .Stale}
+    if strings.concatenate({string(world_text),string(main_text)},temp)!=generate(p,target,temp,parsed,update_cache) {return .Stale}
+    if target==.Editor && !plugins_current(p,slashes(found,temp),dev,engine,parsed,update_cache) {return .Stale}
+
     return .Current
 }
 
@@ -1061,6 +1142,17 @@ job_wait :: proc(job:^Job) -> ^Result {
     return &job.result
 }
 
+// The store of the job's caches, opened the first time it is asked for
+// (machine_store_open); unopened when it does not open.
+@(private)
+job_store :: proc(job:^Job) -> ^store.Store {
+    if job.store.state==nil && !job.store_tried {
+        job.store_tried=true
+        job.store=machine_store_open(job.store_root)
+    }
+    return &job.store
+}
+
 // Stops the children of a running job. What the target had built stands.
 job_cancel :: proc(job:^Job) {
     if job.result.status!=.Running {return}
@@ -1070,6 +1162,7 @@ job_cancel :: proc(job:^Job) {
 job_destroy :: proc(job:^Job) {
     if job==nil {return}
     job_cancel(job)
+    machine_store_close(&job.store,job.engine_root)
     virtual.arena_destroy(&job.arena)
     free(job,job.allocator)
 }
@@ -1088,16 +1181,28 @@ job_target_done :: proc(job:^Job,compiled:Status) -> ^Job {
         job.cook.keys=project.cache_path(os.dir(job.published),"game.cook",allocator=virtual.arena_allocator(&job.arena))
         if failure:=job_ship(job);failure!=.None {return job_fail(job,failure)}
     }
+    if job.target==.Editor && job.action==.Build {
+        if !job_plugins_list(job) {return job_fail(job,.Write_Failed)}
+        plugins_retire(job.root,os.base(job.masked),job.plugins)
+    }
     job.result.status=compiled
     return job_done(job)
 }
 
+// Writes beside the library of the project the plugin libraries it links and
+// the build of each (project.library_plugins_file): a program that runs one of
+// them takes the one built again under the same name in place
+// (host.plugin_libraries_take), as the library of the project stands.
+@(private)
+job_plugins_list :: proc(job:^Job) -> bool {
+    file:=project.library_plugins_file(job.published,context.temp_allocator)
+    text:=plugins_list(job.plugins)
+    if data,error:=os.read_entire_file(file,context.temp_allocator);error==nil && string(data)==text {return true}
+    return serial.file_write_atomic(file,transmute([]u8)text)==.None
+}
+
 @(private)
 job_done :: proc(job:^Job) -> ^Job {
-    if job.plugin_stored {
-        plugin_cache_trim(job.engine_root)
-        job.plugin_stored=false
-    }
     job.result.seconds=time.duration_seconds(time.tick_since(job.tick))
     return job
 }
@@ -1123,7 +1228,7 @@ job_fail :: proc(job:^Job,failure:Failure) -> ^Job {
 // carries ended. A replaced output goes as soon as nothing has it loaded.
 @(private)
 job_files_remove :: proc(job:^Job) {
-    if !os.is_dir(job.work) {return}
+    if !base.is_folder(job.work) {return}
     entries,error:=os.read_all_directory_by_path(job.work,context.temp_allocator)
     if error!=nil {return}
     names:=TARGET_NAMES

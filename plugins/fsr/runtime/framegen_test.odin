@@ -3,37 +3,50 @@ package fsr
 import "core:testing"
 import render "mirai:engine/render"
 
-// RENDER_PASS_CAPACITY and RENDER_USE_CAPACITY of the renderer.
-@(private="file")
-PIPELINE_PASSES :: 40
-@(private="file")
-PASS_USES :: 16
-
 @(test)
 fsr_pipelines_fit_the_renderer_and_use_only_the_resources_they_declare :: proc(t:^testing.T) {
+    renderer:=new(render.Renderer)
+    defer free(renderer)
     state:Fsr_Runtime
     for sharpness in ([]f32{0,0.5}) {
         state.sharpness=sharpness
         for generate in ([]bool{false,true}) {
-            desc:=fsr_pipeline(&state,generate)
-            testing.expectf(t,len(desc.passes)<=PIPELINE_PASSES,"generate %v: %d passes",generate,len(desc.passes))
-            testing.expect(t,desc.jitter==.Upscale)
+            renderer.main_pipeline=0
+            storage:Fsr_Resolve
+            desc:=fsr_resolve(&state,&storage,generate)
+            handle,problem:=render.resolve(renderer,desc)
+            testing.expect(t,handle!=0 && renderer.main_pipeline==handle,problem)
+            testing.expect_value(t,len(desc.passes),9 if sharpness>0 else 8)
             declared:bit_set[render.Render_Resource]
             for resource in desc.resources {
                 testing.expectf(t,resource.id>=.Custom0 && resource.id not_in declared,"%v declared twice or not custom",resource.id)
                 declared+={resource.id}
             }
-            output:=-1
-            generated:=false
-            for pass,at in desc.passes {
-                if pass.stage==.Output {output=at}
-                testing.expectf(t,len(pass.uses)<=PASS_USES,"%s: %d uses",pass.name,len(pass.uses))
-                for use in pass.uses {
-                    testing.expectf(t,use.resource<.Custom0 || use.resource in declared,"%s uses %v undeclared",pass.name,use.resource)
-                    if use.resource==.Generated {generated=true;testing.expect(t,output>=0 && at>output)}
+            testing.expect_value(t,len(desc.resources),len(FSR_RESOURCES)+len(FG_RESOURCES) if generate else len(FSR_RESOURCES))
+            testing.expect_value(t,len(desc.after_output),3 if generate else 0)
+            for passes,late in ([][]render.Render_Pass_Desc{desc.passes,desc.after_output}) {
+                for pass,at in passes {
+                    testing.expect(t,pass.stage==.Custom && pass.user==&state && pass.record!=nil)
+                    testing.expectf(t,len(pass.uses)<=render.RENDER_USE_CAPACITY,"%s: %d uses",pass.name,len(pass.uses))
+                    reads,writes:bit_set[render.Render_Resource]
+                    for use in pass.uses {
+                        testing.expectf(t,use.resource<.Custom0 || use.resource in declared,"%s uses %v undeclared",pass.name,use.resource)
+                        if use.access==.Write {writes+={use.resource}} else {reads+={use.resource}}
+                    }
+                    if pass.record==fsr_exposure_record {
+                        testing.expect(t,.Exposure not_in reads && INPUT_EXPOSURE in writes)
+                        testing.expect(t,FRAME_INFO in writes && at==0 && late==0)
+                    }
+                    if pass.record==fsr_prepare_inputs_record {
+                        testing.expect(t,.Depth in reads && .Motion in reads && .Display in reads)
+                    }
+                    if pass.record==fsr_prepare_reactivity_record {
+                        testing.expect(t,.Composition in reads && .Reactive in reads)
+                    }
+                    testing.expect_value(t,.Taa in writes,late==0 && at==len(passes)-1)
+                    testing.expect_value(t,.Generated in writes,late==1 && at==len(passes)-1)
                 }
             }
-            testing.expect(t,generated==generate)
         }
     }
 }

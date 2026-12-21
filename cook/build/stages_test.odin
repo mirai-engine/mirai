@@ -19,6 +19,15 @@ stages_project :: proc(t:^testing.T,folder,core_source,game_source:string) -> (p
     return project.Project{root=game,engine_root=engine},true
 }
 
+// The line of source that holds text, from 1; 0 when none does.
+@(private="file")
+line_of :: proc(source,text:string) -> int {
+    for line,i in strings.split_lines(source,context.temp_allocator) {
+        if strings.contains(line,text) {return i+1}
+    }
+    return 0
+}
+
 // The steps a loop and phase of the generated world calls, in order.
 @(private="file")
 calls_of :: proc(text,loop_phase:string) -> []string {
@@ -95,6 +104,9 @@ import "mirai:core"
         testing.expect(t,strings.contains(last,"phases={.Fixed,}") && strings.contains(last,"call=call_core_last"),last)
         testing.expect(t,strings.contains(last,`plugin=""`) && strings.contains(last,"game=false"),last)
         testing.expect(t,strings.contains(logic,"game=true"),logic)
+        // And where its procedure is: from the root of the engine or of the project.
+        testing.expectf(t,strings.contains(last,fmt.tprintf(`file="core/data.odin",line=%d}}`,line_of(core_source,"core_last ::"))),"%s",last)
+        testing.expectf(t,strings.contains(logic,fmt.tprintf(`file="game/game.odin",line=%d}}`,line_of(game_source,"game_logic ::"))),"%s",logic)
         // What game_spawn made is settled inside its call, before game_count is called.
         _,_,rest:=strings.partition(text,"call_game_spawn :: proc(world,shared,editor:rawptr,app_data:rawptr) {")
         body,_,_:=strings.partition(rest,"\n}\n")

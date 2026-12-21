@@ -27,11 +27,17 @@ PROJECT_INFO_SYMBOL :: "mirai_project_info"
 
 Library_Error :: enum u8 {None,Missing,Copy_Failed,Load_Failed,Not_A_Project,Out_Of_Memory,Other_Tables}
 
-// Loads the library at path from a copy of its own.
+// Loads the library at path from a copy of its own. The libraries of plugins
+// the process already runs under the names it links are first taken to the
+// builds beside it (plugin_libraries_take).
 project_library_load :: proc(path:string,allocator:=context.allocator) -> (library:Project_Library,error:Library_Error) {
-    // The libraries of the engine's plugins the library links sit in a folder beside it.
+    // The libraries of the plugins the library links sit in a folder beside it.
     library_dependencies_where(project.path(path[:max(strings.last_index_byte(path,'/'),0)],project.PLUGIN_LIBRARIES,allocator=context.temp_allocator))
     library.handle,library.copy=library_copy_load(path,allocator) or_return
+    if _,taken_error,_:=plugin_libraries_take(path,allocator);taken_error!=.None {
+        project_library_unload(&library,allocator)
+        return {},taken_error
+    }
     address,found:=dynlib.symbol_address(library.handle,PROJECT_INFO_SYMBOL)
     if !found {
         project_library_unload(&library,allocator)
@@ -65,16 +71,17 @@ library_copy_load :: proc(path:string,allocator:=context.allocator) -> (handle:d
 @(private="file")
 LIBRARY_LOADED_PREFIX :: "@rpath/" when ODIN_OS==.Darwin else ""
 
-// Takes in place a library of the engine a build left in folder, when the
-// build made it to be (project.LIBRARY_SLOTS): a copy of it loads beside the
-// one the program runs, and the table of each of its packages goes over the
-// table of the library the program started with, which is the one every
+// Takes in place a library a build left in folder, when the build made it to
+// be (project.LIBRARY_SLOTS): a dev library of the engine, a library of a
+// plugin. A copy of it loads beside the one the program runs, and the table
+// of each of its packages, of the collection given (mirai, plugins, project),
+// goes over the table of the library the program runs, which is the one every
 // caller reaches. From then on a call into the library runs the new
 // procedures. The one that ran stays loaded, as does every copy: procedures
 // kept in data, threads and whatever is on a stack go on in the code they
 // started in. Other_Tables, with nothing changed, when a package does not
 // export what the running one does: its declarations are others.
-engine_library_swap :: proc(folder,file:string,packages:[]string,allocator:=context.allocator) -> (library:Project_Library,error:Library_Error) {
+library_swap :: proc(folder,file,collection:string,packages:[]string,allocator:=context.allocator) -> (library:Project_Library,error:Library_Error) {
     name:=project.library_file(file,context.temp_allocator)
     running,found:=dynlib.load_library(strings.concatenate({LIBRARY_LOADED_PREFIX,name},context.temp_allocator))
     if !found {return {},.Load_Failed}
@@ -82,7 +89,7 @@ engine_library_swap :: proc(folder,file:string,packages:[]string,allocator:=cont
     tables:=make([dynamic][2][]rawptr,0,len(packages),context.temp_allocator)
     for path in packages {
         dotted,_:=strings.replace_all(path,"/",".",context.temp_allocator)
-        symbol:=fmt.tprintf("mirai.%s%s",dotted,project.LIBRARY_SLOTS)
+        symbol:=fmt.tprintf("%s.%s%s",collection,dotted,project.LIBRARY_SLOTS)
         old,has_old:=dynlib.symbol_address(running,symbol)
         new,has_new:=dynlib.symbol_address(library.handle,symbol)
         // A package that exports no procedure has no table.
@@ -104,6 +111,37 @@ engine_library_swap :: proc(folder,file:string,packages:[]string,allocator:=cont
         for value,slot in table[1] {intrinsics.atomic_store(&table[0][slot],value)}
     }
     return library,.None
+}
+
+// Takes in place every library of a plugin listed beside the library of a
+// project at path (project.library_plugins_file) that the process runs
+// another build of under the same name (library_swap). A library of a plugin
+// is named by what is compiled against it, so a change inside its procedures
+// keeps its name, and what links against it, the library of the project too,
+// stays as it is. One the process does not run yet is left to the loader.
+// file: the one that could not be taken.
+plugin_libraries_take :: proc(path:string,allocator:=context.allocator) -> (taken:int,error:Library_Error,file:string) {
+    data,read_error:=os.read_entire_file(project.library_plugins_file(path,context.temp_allocator),context.temp_allocator)
+    if read_error!=nil {return}
+    folder:=project.path(path[:max(strings.last_index_byte(path,'/'),0)],project.PLUGIN_LIBRARIES,allocator=context.temp_allocator)
+    for line in strings.split_lines(string(data),context.temp_allocator) {
+        fields:=strings.fields(line,context.temp_allocator)
+        if len(fields)<4 {continue}
+        build,parsed:=strconv.parse_u64_of_base(fields[1],16)
+        if !parsed {continue}
+        running,found:=dynlib.load_library(strings.concatenate({LIBRARY_LOADED_PREFIX,project.library_file(fields[0],context.temp_allocator)},context.temp_allocator))
+        if !found {continue}
+        address,exported:=dynlib.symbol_address(running,project.LIBRARY_BUILD)
+        current:=exported && (cast(project.Library_Build)address)()==build
+        _=dynlib.unload_library(running)
+        if current {continue}
+        loaded,swap_error:=library_swap(folder,fields[0],fields[2],fields[3:],allocator)
+        if swap_error!=.None {return taken,swap_error,fields[0]}
+        // What it runs may still be on a stack until the program ends.
+        delete(loaded.copy,allocator)
+        taken+=1
+    }
+    return
 }
 
 // Unloads a copy and removes its file. Only when nothing of its world is left.

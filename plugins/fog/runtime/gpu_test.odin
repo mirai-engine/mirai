@@ -14,6 +14,7 @@ import "mirai:render/abi"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
+import "mirai:std/geom"
 import mm "mirai:std/math"
 
 // The passes of the plugin on the GPU, with the shaders of the engine and the
@@ -37,6 +38,10 @@ Gpu_Fixture :: struct {
 WIDTH :: 192
 @(private = "file")
 HEIGHT :: 128
+// The cells of the media of the fixture: 8 px, a column and a slice fine
+// enough for shafts, notches and wisps across its small view.
+@(private = "file")
+MEDIA :: gpu.Media_Quality{pixels = 8, slices = 64, far_slices = 32, megabytes = 64}
 
 @(private = "file")
 gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
@@ -57,6 +62,7 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
 	settings.probe_rays = 64
 	settings.probe_grid, settings.probe_cascades = 8, 2
 	settings.probe_spacing = 1.5
+	settings.media = MEDIA
 	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = WIDTH, height = HEIGHT, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
 	folder := base.test_folder(t, "fog-gpu")
 	if folder == "" || !testing.expect(t, host.assets_init(&f.assets, {root = folder, renderer = &f.renderer})) {return false}
@@ -64,7 +70,6 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
 	cube := host.assets_shape(&f.assets, .Cube)
 	if !testing.expect(t, cube != nil) {return false}
 	f.cube = cube.handle
-	f.state.turns = 4
 	gpu.scene_world(&f.renderer, 1)
 	return true
 }
@@ -219,6 +224,154 @@ a_fog_shows_its_glow_without_any_light :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
+@(test)
+variable_fog_reduces_raster_detail_without_removing_instances :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	// Every patch faces the eye beyond the opaque limit of a uniform fog of
+	// the same density. The wisps can still open a gap.
+	sheet: geom.Mesh_Buffer
+	geom.mesh_buffer_init(&sheet, context.allocator)
+	defer geom.mesh_buffer_destroy(&sheet)
+	if !testing.expect(t, geom.plane_build(&sheet, {32, 32}, 24, 24)) {return}
+	for &p in sheet.positions {p.y = 0.5 * math.sin(p.x) * math.cos(p.z)}
+	made: host.Mesh_Render_Geometry
+	host.assets_render_geometry_init(&made)
+	defer host.assets_render_geometry_destroy(&made)
+	if !testing.expect(t, host.assets_render_geometry_make(
+		geom.mesh_buffer_view(&sheet), nil, 0, &made, {}, levels = true,
+	)) {return}
+	mesh, added := gpu.mesh_add_geometry(r, made.geometry, nil)
+	if !testing.expect(t, added, r.error) {return}
+	instance := gpu.Instance_Desc{object_id = 1, mesh = mesh, transform = gpu.Mat4(1), tint = 1}
+	if !testing.expect(t, gpu.scene_update(r, 0, {instance}, true), r.error) {return}
+	camera := gpu.Camera{
+		position = {0, 64, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 90, near = 0.05, far = 150, exposure = gpu.UNIT_EXPOSURE,
+	}
+	// Put the coarsest level of a chain between the clear and the doubled
+	// errors the eye allows at its box (geometry_detail, chain_wanted of cut.slang).
+	detail := max(f32)
+	for c in made.geometry.chains {
+		if c.level_count < 3 {continue}
+		away: f32
+		for axis in 0 ..< 3 {
+			gap := max(c.bounds_min[axis] - camera.position[axis], 0, camera.position[axis] - c.bounds_max[axis])
+			away += gap * gap
+		}
+		coarsest := made.geometry.levels[c.first_level + c.level_count - 2].error
+		if coarsest > 0 && away > 0 {detail = min(detail, 0.75 * coarsest / math.sqrt(away))}
+	}
+	if !testing.expect(t, detail < max(f32)) {return}
+	settings := r.settings
+	settings.geometry_detail = detail
+	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+	fogs := []Fog_Volume{{density = 1, variable = true, wisp_size = 8}}
+	places := []volume.Volume{volume.box({100, 100, 100})}
+	poses := []mm.Transform{{position = camera.position, rotation = 1, scale = 1}}
+	drawn: [3]u32
+	for count, run in ([3]int{0, 1, 0}) {
+		for i in 0 ..< 6 {
+			fog_frame(t, f, camera, f32(6 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		stats := gpu.renderer_stats(r)
+		testing.expect_value(t, stats.visible_instances, u32(1))
+		testing.expect_value(t, stats.tlas_instances, u32(1))
+		drawn[run] = stats.raster_triangles
+	}
+	testing.expectf(t, drawn[1] > 0 && drawn[1] < drawn[0] && drawn[0] == drawn[2],
+	                "triangles in clear air, wisps and clear air again: %v", drawn)
+	expect_clean(t, f.device)
+}
+
+@(test)
+opaque_fog_culls_only_the_camera_and_keeps_a_distant_light_in_clear_air :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({-3, 0, -8}, {1, 1, 1}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -60}, {12, 12, 1}), tint = {1, 1, 1}, emission = {8000, 8000, 8000}},
+	}, true)
+	camera := gpu.Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 150, exposure = gpu.UNIT_EXPOSURE}
+	places := []volume.Volume{volume.box({100, 100, 100}), volume.box({1, 1, 1})}
+	// A clearing off camera invalidates the sphere but leaves the centre ray unchanged.
+	poses := []mm.Transform{{rotation = 1, scale = 1}, {position = {8, 0, 2}, rotation = 1, scale = 1}}
+	fogs := []Fog_Volume{{density = 1, glow = {0.08, 0.12, 0.2}}, {}}
+	center: [4]f32
+	traced: u32
+	for count, run in ([4]int{0, 1, 2, 0}) {
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		center[run] = luma(image, WIDTH / 2, HEIGHT / 2)
+		delete(image.pixels)
+		stats := gpu.renderer_stats(r)
+		if run == 0 {traced = stats.tlas_instances}
+		testing.expect_value(t, stats.tlas_instances, traced)
+		testing.expect_value(t, stats.visible_instances, u32(1 if count == 1 else 2))
+	}
+	testing.expectf(t, center[0] > center[1] + 40 && abs(center[1] - center[2]) < 3 && abs(center[0] - center[3]) < 3,
+	                "clear, culled, drawn through identical fog and clear again: %v", center)
+
+	// Even a dense fog starting at 140 m leaves some of the face at 128 m
+	// visible until 185 m. Test the actual filtered image across that slice.
+	settings := r.settings
+	settings.media.far_slices = 16
+	testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error)
+	camera.far = 500
+	places[0] = volume.box({300, 300, 300})
+	fogs[0] = {density = 2, start_distance = 140}
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -160}, {15, 15, 1}), tint = {1, 1, 1}, emission = {8000, 8000, 8000}},
+	}, true)
+	for count, run in ([2]int{1, 2}) {
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(32 + 8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		center[run] = luma(image, WIDTH / 2, HEIGHT / 2)
+		delete(image.pixels)
+		testing.expect_value(t, gpu.renderer_stats(r).visible_instances, u32(1))
+	}
+	testing.expectf(t, center[0] > 40 && abs(center[0] - center[1]) < 3, "interpolated light: %v", center[:2])
+
+	// The lamp lies beyond the fog plane, but its range reaches the near side
+	// wall. The clearing restores the far cube without changing that lighting.
+	fogs[0] = {density = 1}
+	if !testing.expect(t, gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({-0.5, 0, -1.4}, {0.1, 4, 2}), tint = 1},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, -60}, {12, 12, 1}), tint = 1},
+	}, true), r.error) {return}
+	lamp := gpu.Light_Desc{position = {16, 0, -48}, color = 1, intensity = 24000, range = 84, radius = 0.1}
+	wall: [3]f32
+	for count, run in ([3]int{1, 1, 2}) {
+		if run == 1 && !testing.expect(t, gpu.scene_light_update(r, 0, lamp), r.error) {return}
+		for i in 0 ..< 8 {
+			fog_frame(t, f, camera, f32(48 + 8 * run + i) / 60, fogs[:count], places[:count], poses[:count], cut = i == 0)
+		}
+		image, ok := capture(t, f)
+		if !ok {return}
+		wall[run] = block(image, {WIDTH / 4 - 4, HEIGHT / 2 - 4}, {WIDTH / 4 + 4, HEIGHT / 2 + 4})
+		delete(image.pixels)
+		stats := gpu.renderer_stats(r)
+		testing.expect_value(t, stats.tlas_instances, traced)
+		testing.expect_value(t, stats.visible_instances, u32(count))
+	}
+	testing.expectf(t, wall[1] > wall[0] + 20 && abs(wall[1] - wall[2]) < 3,
+	                "near wall with lamp off, on and on with a clearing: %v", wall)
+	expect_clean(t, f.device)
+}
+
 // Looking at a black wall 400 m away through a fog that glows with no light:
 // nearer the eye than its start distance it holds no medium, so the farther
 // it begins, the less of it shows, in the grid and past it, and one that
@@ -282,12 +435,12 @@ fog_draws_nothing_for_volumes_that_stop_no_light :: proc(t: ^testing.T) {
 		{"a fog of the world by a dry box", {{box = box, priority = 1, dry = true}}, {{density = 0.05, color = {1, 1, 1}}}, true},
 	}
 	for c in cases {
-		f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+		f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 		for fog in c.fogs {volume_gpu(&f.state, fog, volume.box({0.5, 0.5, 0.5}), box, nil)}
 		for medium in c.media {testing.expectf(t, medium_gpu(&f.state, medium), "%s: the medium goes into the frame", c.name)}
-		before := r.pass_count
+		before := r.node_count
 		fog_submit(&f.state, &f.app)
-		testing.expectf(t, (r.pass_count > before) == c.drawn, "%s: the fog drawn is %v, not %v", c.name, r.pass_count > before, c.drawn)
+		testing.expectf(t, (r.node_count > before) == c.drawn, "%s: the fog drawn is %v, not %v", c.name, r.node_count > before, c.drawn)
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error)
 	}
 	expect_clean(t, f.device)
@@ -599,7 +752,7 @@ water_lights_follow_shadows_and_the_wet_path_to_the_eye :: proc(t: ^testing.T) {
 		beam.scattering, beam.shadowless = c.share, c.shadowless
 		gpu.scene_light_update(r, 0, beam)
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade = 0, 0, false
+			f.state.count, f.state.dry = 0, 0
 			testing.expect(t, medium_gpu(&f.state, sea))
 			if c.dry {
 				testing.expect(t, medium_gpu(&f.state, room))
@@ -678,7 +831,7 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
 	defer gpu_fixture_destroy(f)
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	z := grid.cells.z / 2
 	step := 1 + grid.distance / grid.scale
 	near := grid.scale * (math.pow(step, f32(z) / f32(grid.cells.z)) - 1)
@@ -690,6 +843,10 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 	fractions := [?]f32{0.75, 0.5, 0.375}
 	for expected, rooms in fractions {
 		f.state.count, f.state.dry = 0, 0
+		// Leave the last slot for a thin wet volume or an overlapping room.
+		// All preceding boxes miss this block, including at the screen edges.
+		room.box = {{1000, 0, 0}, 1, {1, 1, 1}}
+		for _ in 0 ..< CAPACITY - 1 - rooms {testing.expect(t, medium_gpu(&f.state, room))}
 		sea.box = {{0, 0, -near - 0.5 * span}, 1, {100, 100, 0.75 * span}}
 		testing.expect(t, medium_gpu(&f.state, sea))
 		for i in 0 ..< rooms {
@@ -713,9 +870,9 @@ glass_shaft_density_covers_only_the_wet_part_of_a_slice :: proc(t: ^testing.T) {
 @(private = "file")
 fog_grid_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, name := "fog light") -> [][4]f32 {
 	rhi.device_wait_idle(f.device)
-	key := base.name_hash(name) | 1
+	resource := gpu.resource_declare(&f.renderer, name)
 	for entry in f.renderer.main.extension_textures {
-		if entry.key != key {continue}
+		if entry.resource != resource {continue}
 		halves := make([][4]f16, int(entry.desc.width * entry.desc.height * max(entry.desc.depth, 1)), context.temp_allocator)
 		if !testing.expect(t, rhi.texture_read(f.device, entry.textures[entry.asked % 2 if entry.history else 0], mem.slice_to_bytes(halves)), rhi.device_error(f.device)) {return nil}
 		light := make([][4]f32, len(halves), context.temp_allocator)
@@ -747,7 +904,7 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 	fog_submit(&f.state, &f.app)
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = true}), r.error)
 	cells := fog_grid_read(t, f)
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	w, h := int(grid.cells.x), int(grid.cells.y)
 	if !testing.expect(t, len(cells) >= w*h*int(grid.cells.z)) {return}
 	total, difference: f32
@@ -768,7 +925,7 @@ a_beam_crossing_the_view_has_no_cell_noise :: proc(t: ^testing.T) {
 
 // A spotlight beam seen both from the side and from above has neither cell-noise
 // asymmetry nor slice stair-stepping, and converges cleanly on frame 1 (camera cut)
-// via 4x history-miss supersampling as well as over frames under default turns = 4.
+// via 4x history-miss supersampling as well as over frames.
 @(test)
 a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -781,11 +938,11 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	floor := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, -12, -10}, {200, 1, 200}), tint = 0}
 	gpu.scene_update(r, 0, {wall, floor}, true)
 	sea := Medium{box = {rotation = 1, scale = {80, 80, 80}}, density = 0.14, color = 1, anisotropy = 0.2, carved = true, glass = true}
-	grid := gpu.media_grid(WIDTH, HEIGHT)
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
 	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
 	run_view :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sea: Medium) -> (f1_grid, settled_grid: [][4]f32, f1_img, settled_img: Image, ok: bool) {
 		for frame in 0 ..< 24 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 			if !testing.expect(t, medium_gpu(&f.state, sea)) {return}
 			fog_submit(&f.state, &f.app)
 			if !testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error) {return}
@@ -839,6 +996,21 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 		limit := f32(0.035) if pass_idx == 0 else f32(0.02)
 		testing.expectf(t, tot > 0 && diff < limit * tot, "side view pass %d Y asymmetry %g of %g", pass_idx, diff, tot)
 	}
+	// With a wall behind the cone, changes of slope must not concentrate
+	// at column centres. Compare two pixels across each join to its interior.
+	pitch := WIDTH / w
+	testing.expect_value(t, pitch, 8)
+	for image in ([2]Image{s1_img, sN_img}) {
+		join, interior: f32
+		for y in HEIGHT / 3 ..< 2 * HEIGHT / 3 {
+			for x in WIDTH / 4 ..< 3 * WIDTH / 4 {
+				bend := abs(luma(image, x-1, y) - 2*luma(image, x, y) + luma(image, x+1, y))
+				if x % pitch == 3 || x % pitch == 4 {join += bend} else {interior += bend}
+			}
+		}
+		testing.expectf(t, 3*join < 1.5*interior,
+			"beam curvature at column joins %g vs interiors %g", 3*join, interior)
+	}
 	side_row1, side_rowN: [WIDTH]f32
 	for x in 0 ..< WIDTH {
 		side_row1[x] = 0.5 * (luma(s1_img, x, HEIGHT/2 - 1) + luma(s1_img, x, HEIGHT/2))
@@ -852,6 +1024,30 @@ a_spotlight_beam_is_smooth_from_above_and_side_and_converges_on_cut :: proc(t: ^
 	side_mean := block(sN_img, side_low, side_high)
 	side_cut_diff := difference(s1_img, sN_img, side_low, side_high)
 	testing.expectf(t, side_mean > 8 && side_cut_diff < 0.12 * side_mean + 2, "side frame-1 supersampling vs settled: diff %.2f of mean %.1f", side_cut_diff, side_mean)
+
+	// No camera cut. A changed share, a light moved out of view, and removal of
+	// the last light must each clear the old cone in the frame they happen.
+	for i in 0 ..< 3 {
+		if i == 2 {
+			gpu.scene_light_remove(r, 0)
+		} else {
+			edited := side_beam
+			if i == 0 {edited.scattering = 0} else {edited.position.x += 100}
+			testing.expect(t, gpu.scene_light_update(r, 0, edited))
+		}
+		for step in 0 ..< 2 {
+			if step == 1 {testing.expect(t, gpu.scene_light_update(r, 0, side_beam))}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
+			testing.expect(t, medium_gpu(&f.state, sea))
+			fog_submit(&f.state, &f.app)
+			testing.expect(t, gpu.renderer_frame(r, {camera = side_cam}), r.error)
+			cells := fog_grid_read(t, f)
+			if !testing.expect(t, len(cells) >= w*h*d) {return}
+			peak: f32
+			for cell in cells[:w*h*d] {peak = max(peak, cell.g)}
+			testing.expectf(t, (peak > 0) == (step == 1), "beam edit %d step %d peak %g", i, step, peak)
+		}
+	}
 
 	// (2) Top-down / oblique view: beam cutting across froxel Z slices, symmetric in X.
 	top_cam := gpu.Camera{position = {0, 7, 1}, forward = linalg.normalize([3]f32{0, -7, -8}), up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 100, exposure = gpu.UNIT_EXPOSURE}
@@ -916,6 +1112,12 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
 	lamps := [3][3]f32{{-2, 1, -5}, {2.5, -0.5, -7}, {0.5, 2, -9}}
 	FRAMES :: 40
+	// A blackout can change the number of render units per nit between lamp runs.
+	read_nits :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> [][4]f32 {
+		grid := fog_grid_read(t, f)
+		for &cell in grid {cell.rgb /= f.renderer.scene.light_scale}
+		return grid
+	}
 	// The most a cell with a medium of a differs from b, against b.
 	apart :: proc(a, b: [][4]f32) -> (worst: f32) {
 		for cell, i in b {
@@ -937,7 +1139,7 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 			for frame in 0 ..< FRAMES {
 				fog_frame(t, f, camera, 0, {haze}, places, poses, cut = frame == 0 && run < 4)
 				if run < 4 && frame + 1 < FRAMES {continue}
-				seen[frame] = fog_grid_read(t, f)
+				seen[frame] = read_nits(t, f)
 				if seen[frame] == nil {return}
 			}
 			if run < 3 {alone[run] = seen[FRAMES - 1]}
@@ -962,10 +1164,10 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 		near := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-25, 0, -2}, {50, 50, 0.1}), tint = {0, 0, 0}}
 		gpu.scene_update(r, 0, {wall, near}, true)
 		for _ in 0 ..< 8 {fog_frame(t, f, camera, 0, {haze}, places, poses)}
-		hiding := fog_grid_read(t, f)
+		hiding := read_nits(t, f)
 		gpu.scene_update(r, 0, {wall}, true)
 		fog_frame(t, f, camera, 0, {haze}, places, poses)
-		shown := fog_grid_read(t, f)
+		shown := read_nits(t, f)
 		if hiding == nil || shown == nil {return}
 		hidden, unlit := 0, 0
 		for cell, i in sum {
@@ -980,11 +1182,189 @@ fog_cells_take_what_each_light_gives_them_and_hold_it :: proc(t: ^testing.T) {
 	expect_clean(t, f.device)
 }
 
-// The shafts of the sun in a medium under a surface of water (fog.Medium with top_ior): each colour fades by
-// its own shade; the sun goes down refracted, on a shorter way than unbent, so more of it reaches the cells;
-// and its way starts at the surface: one 2 m over the top of the box dims it as 2 m more of water would.
+// A blue lamp and a red one, both with shadows, the red one shut in a box:
+// the fog takes the light of the blue one alone, blue, however much of the
+// light of both with nothing in the way is red; with the box open, both.
 @(test)
-fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testing.T) {
+fog_takes_the_colour_of_the_lamps_it_sees :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	shut := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({2, 0, -6}, {1, 1, 1}), tint = {0, 0, 0}}
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_light_update(r, 0, {position = {-2, 0, -6}, color = {0, 0, 1}, intensity = 4 * math.PI, range = 12, radius = 0.05, indirect = 1, scattering = 1})
+	gpu.scene_light_update(r, 1, {position = {2, 0, -6}, color = {1, 0, 0}, intensity = 16 * math.PI, range = 12, radius = 0.05, indirect = 1, scattering = 1})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.1, color = {1, 1, 1}, anisotropy = 0.6}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
+	for shut_in in ([2]bool{true, false}) {
+		gpu.scene_update(r, 0, {wall, shut} if shut_in else {wall}, true)
+		for frame in 0 ..< 20 {fog_frame(t, f, camera, 0, {haze}, places, poses, cut = frame == 0)}
+		cells := fog_grid_read(t, f)
+		if cells == nil {return}
+		light: [3]f32
+		for cell in cells {
+			if cell.a >= 1 {light += cell.rgb}
+		}
+		if !testing.expectf(t, light.b > 0, "the blue lamp lights the fog: %v", light) {continue}
+		if shut_in {
+			testing.expectf(t, light.r < 0.1 * light.b, "the fog takes no light of the lamp in the box: %v", light)
+		} else {
+			testing.expectf(t, light.r > light.b, "the fog takes the light of both lamps out of the box: %v", light)
+		}
+		free_all(context.temp_allocator)
+	}
+	expect_clean(t, f.device)
+}
+
+// The lights an extension writes on the GPU (render.frame_dynamic_lights), as
+// a pass of Simulate gives them from a buffer of the world.
+@(private = "file")
+Fog_Dynamic_Lights :: struct {
+	lights: []gpu.Gpu_Light,
+}
+
+@(private = "file")
+fog_dynamic_lights_pass :: proc(s: ^gpu.Stage_Pass, user: rawptr) {
+	d := (^Fog_Dynamic_Lights)(user)
+	desc := gpu.Extension_Buffer_Desc{name = "test dynamic lights", size = u64(1 + gpu.DYNAMIC_LIGHTS_MAX) * size_of(gpu.Gpu_Light)}
+	if ok, _ := gpu.pass_buffer(s, 0, desc); !ok {return}
+	header := gpu.Gpu_Light{position_range = {transmute(f32)u32(len(d.lights)), 0, 0, 0}}
+	gpu.pass_buffer_write(s, desc, 0, &header, size_of(header))
+	gpu.pass_buffer_write(s, desc, size_of(gpu.Gpu_Light), raw_data(d.lights), len(d.lights) * size_of(gpu.Gpu_Light))
+	gpu.pass_dynamic_lights_copy(s, desc, 0, u32(len(d.lights)))
+}
+
+// The cells a lamp of particles reaches take its light and lose it as soon as
+// it goes, also in the frame after the last that has it, and every cell is lit
+// every frame: a glow the fog takes on shows in all of them at once.
+@(test)
+fog_cells_take_a_lamp_of_particles_and_a_glow_at_once :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -30}, {200, 200, 1}), tint = {0, 0, 0}}
+	gpu.scene_update(r, 0, {wall}, true)
+	gpu.scene_set_environment(r, {}, {})
+	gpu.scene_light_update(r, 0, {position = {0, 3, -6}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 40, radius = 0.05, indirect = 1, scattering = 1, shadowless = true})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.1, color = {1, 1, 1}, anisotropy = 0.6}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	poses := []mm.Transform{{position = {0, 0, -6}, rotation = 1, scale = {20, 20, 12}}}
+	lamp :: proc(at: [3]f32) -> gpu.Gpu_Light {
+		return {position_range = {at.x, at.y, at.z, 1.5}, color_intensity = {1, 0.5, 0.2, 40}, direction_cone = {0, 0, 0, gpu.GPU_LIGHT_POINT}, size = {0.05, 0, 0, 0}, axis = {0, 0, 0, gpu.light_shares(1, 1)}}
+	}
+	frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, haze: Fog_Volume, places: []volume.Volume, poses: []mm.Transform, lights: []gpu.Gpu_Light, count: int) -> [][4]f32 {
+		for _ in 0 ..< count {
+			d := Fog_Dynamic_Lights{lights = lights}
+			if lights != nil {
+				gpu.frame_dynamic_lights(&f.renderer, u32(len(lights)))
+				gpu.frame_node(&f.renderer,{stage=.Simulate,name="fog dynamic lights pass",record=fog_dynamic_lights_pass,user=rawptr(&d)})
+			}
+			fog_frame(t, f, camera, 0, {haze}, places, poses)
+		}
+		return fog_grid_read(t, f)
+	}
+	// The cells a lamp lights, against the fog without it.
+	reached :: proc(lit, dark: [][4]f32) -> (cells: [dynamic]int) {
+		cells = make([dynamic]int, context.temp_allocator)
+		for cell, i in lit {
+			if cell.a >= 1 && dark[i].a >= 1 && cell.r > 1.2 * dark[i].r + 1e-3 {append(&cells, i)}
+		}
+		return
+	}
+	// The most a cell of `cells` differs from the fog without the lamp, against it.
+	apart :: proc(seen, dark: [][4]f32, cells: []int) -> (worst: f32) {
+		for i in cells {worst = max(worst, linalg.max(linalg.abs(seen[i].rgb - dark[i].rgb) / linalg.max(dark[i].rgb, 1e-3)))}
+		return
+	}
+	dark := frames(t, f, camera, haze, places, poses, nil, 12)
+	here, there := [1]gpu.Gpu_Light{lamp({-3, 0, -6})}, [1]gpu.Gpu_Light{lamp({3, 0, -6})}
+	lit := frames(t, f, camera, haze, places, poses, here[:], 12)
+	if dark == nil || lit == nil {return}
+	near := reached(lit, dark)
+	testing.expectf(t, len(near) > 20, "the lamp lights %d cells", len(near))
+	moved := frames(t, f, camera, haze, places, poses, there[:], 1)
+	if moved == nil {return}
+	testing.expectf(t, apart(moved, dark, near[:]) < 0.05, "the frame the lamp moves away the cells it lit lose its light: %.3f apart", apart(moved, dark, near[:]))
+	held := frames(t, f, camera, haze, places, poses, there[:], 12)
+	glowing := haze
+	glowing.glow = {0.5, 0.5, 0.5}
+	changed := frames(t, f, camera, glowing, places, poses, there[:], 1)
+	if held == nil || changed == nil {return}
+	lit_cells, rose := 0, 0
+	for cell, i in held {
+		if cell.a < 1 || cell.g < 1e-3 {continue}
+		lit_cells += 1
+		rose += int(changed[i].a >= 1 && changed[i].g > cell.g * 1.001)
+	}
+	testing.expectf(t, lit_cells > 1000 && rose * 20 >= lit_cells * 19, "the frame a glow starts the cells take it: %d of %d", rose, lit_cells)
+	far := reached(held, dark)
+	gone := frames(t, f, camera, haze, places, poses, nil, 1)
+	if gone == nil {return}
+	testing.expectf(t, len(far) > 20 && apart(gone, dark, far[:]) < 0.05, "the frame after the last with the lamp the %d cells it lit lose its light: %.3f apart", len(far), apart(gone, dark, far[:]))
+	expect_clean(t, f.device)
+}
+
+// Behind a bank of fog that lets through less than e^-6.9 of the light, the
+// cells of a thin haze are not lit: a 0 from the first block past it, from the
+// medium of this frame and whatever the frame before found; in front of it
+// they are.
+@(test)
+fog_cells_behind_a_bank_the_eye_cannot_see_through_are_not_lit :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	gpu.scene_set_environment(&f.renderer, {}, {})
+	camera := gpu.Camera{position = {0, 0, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	haze := Fog_Volume{density = 0.02, color = {1, 1, 1}}
+	places := []volume.Volume{{shape = .Box, extents = {0.5, 0.5, 0.5}}, {shape = .Box, extents = {0.5, 0.5, 0.5}}}
+	Case :: struct {
+		name:   string,
+		bank:   f32,  // 1/m, over the 2 m from 4 m to 6 m along the view
+		behind: bool, // the cells past 12 m are lit
+	}
+	cases := []Case{{"a haze alone", 0, true}, {"a bank 0.5 thick", 0.5, true}, {"a bank 12 thick", 6, false}}
+	grid := gpu.media_grid(WIDTH, HEIGHT, MEDIA)
+	w, h, d := int(grid.cells.x), int(grid.cells.y), int(grid.cells.z)
+	slice_of :: proc(grid: gpu.Media_Grid, depth: f32) -> int {
+		return int(f32(grid.cells.z) * math.log2(1 + depth / grid.scale) / math.log2(1 + grid.distance / grid.scale))
+	}
+	front, back := slice_of(grid, 3), slice_of(grid, 12) + 1
+	for c in cases {
+		bank := Fog_Volume{density = c.bank, color = {1, 1, 1}}
+		poses := []mm.Transform{{position = {0, 0, -100}, rotation = 1, scale = {400, 400, 400}}, {position = {0, 0, -5}, rotation = 1, scale = {400, 400, 2}}}
+		for frame in 0 ..< 3 {fog_frame(t, f, camera, f32(frame) / 60, {haze, bank}, places, poses, cut = frame == 0)}
+		cells := fog_grid_read(t, f)
+		if cells == nil {return}
+		near_lit, far_lit, far_cells := 0, 0, 0
+		for z in 0 ..< d {
+			for y in h / 4 ..< h * 3 / 4 {
+				for x in w / 4 ..< w * 3 / 4 {
+					a := cells[(z * h + y) * w + x].a
+					if z < front {near_lit += int(a >= 1)}
+					if z >= back {far_cells += 1; far_lit += int(a > 0)}
+				}
+			}
+		}
+		testing.expectf(t, near_lit == front * (h * 3 / 4 - h / 4) * (w * 3 / 4 - w / 4), "%s: the cells in front of the bank are lit: %d", c.name, near_lit)
+		testing.expectf(t, far_cells > 0 && (far_lit == far_cells) == c.behind && (far_lit == 0) == !c.behind, "%s: %d of %d cells past it are lit", c.name, far_lit, far_cells)
+	}
+	expect_clean(t, f.device)
+}
+
+// The shafts of the sun in a medium under a surface of water the frame publishes (render.frame_media): each
+// colour fades by the loss of the water; its way starts at the surface, so one 2 m higher dims it as 2 m more
+// of water would; with no water published the sun lights it whole.
+@(test)
+fog_shafts_under_a_surface_fade_by_colour_and_start_at_it :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
@@ -994,127 +1374,38 @@ fog_shafts_under_a_surface_bend_fade_by_colour_and_start_at_it :: proc(t: ^testi
 	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
 	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
 	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	grey := [3]f32{0.2, 0.2, 0.2}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium) -> (sum: [3]f32) {
+	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, sea: []render.Media_Body) -> (sum: [3]f32) {
 		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
+			f.state.count, f.state.dry, f.state.outlines.count = 0, 0, {}
 			testing.expect(t, medium_gpu(&f.state, medium))
+			render.frame_media(&f.renderer, sea)
 			fog_submit(&f.state, &f.app)
 			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
 		}
 		for cell in fog_grid_read(t, f) {sum += cell.rgb}
 		return
 	}
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = grey}
-	unbent := shafts(t, f, camera, water)
-	coloured := water
-	coloured.shade = {0.4, 0.1, 0.05}
-	tinted := shafts(t, f, camera, coloured)
-	bending := water
-	bending.top_ior, bending.surface = 1.333, 0
-	bent := shafts(t, f, camera, bending)
-	high := bending
-	high.surface = 2
-	deeper := shafts(t, f, camera, high)
-	testing.expectf(t, unbent.g > 0, "the sun lights the medium: %v", unbent)
-	testing.expectf(t, tinted.r / tinted.b < 0.5 * unbent.r / unbent.b, "red fades faster than blue: %v, grey %v", tinted, unbent)
-	testing.expectf(t, bent.g > 1.08 * unbent.g, "the sun bent down crosses less water: %v, unbent %v", bent.g, unbent.g)
-	testing.expectf(t, deeper.g < 0.8 * bent.g && deeper.g > 0.4 * bent.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, bent.g)
+	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true}
+	grey := render.Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, plane = true, ior = 1.333, loss = {0.2, 0.2, 0.2}}
+	coloured := grey
+	coloured.loss = {0.4, 0.1, 0.05}
+	high := grey
+	high.still = 2
+	dry := shafts(t, f, camera, water, nil)
+	plain := shafts(t, f, camera, water, {grey})
+	tinted := shafts(t, f, camera, water, {coloured})
+	deeper := shafts(t, f, camera, water, {high})
+	testing.expectf(t, plain.g > 0 && plain.g < 0.8 * dry.g, "the water dims the sun that lights the medium: %v, without it %v", plain, dry)
+	testing.expectf(t, tinted.r / tinted.b < 0.5 * plain.r / plain.b, "red fades faster than blue: %v, grey %v", tinted, plain)
+	testing.expectf(t, deeper.g < 0.8 * plain.g && deeper.g > 0.4 * plain.g, "from a surface 2 m higher it crosses more: %v, %v", deeper.g, plain.g)
 	// The water dims both the light and its contribution to the phase. Even
 	// many attenuation lengths away, positive sunlight cannot darken a cell.
-	bending.glass, bending.anisotropy = true, 0.6
-	lit := shafts(t, f, camera, bending)
+	lit_water := water
+	lit_water.glass, lit_water.anisotropy, lit_water.shade = true, 0.6, {0.2, 0.2, 0.2}
+	lit := shafts(t, f, camera, lit_water, {grey})
 	least := f32(0)
 	for cell in fog_grid_read(t, f) {least = min(least, cell.r, cell.g, cell.b)}
 	testing.expectf(t, lit.g > 0 && least >= 0, "underwater light %v, darkest channel %v", lit, least)
-	expect_clean(t, f.device)
-}
-
-// A sun pattern a test fills: each layer one value (testdata/fog_pattern_fill_test.comp).
-@(private = "file")
-Pattern_Fill :: struct {
-	pipeline: render.Pipeline,
-	values:   [SUN_PATTERN_LAYERS]f32,
-}
-
-@(private = "file")
-PATTERN_FILL :: render.Pass_Texture_Desc{name = "test sun pattern", format = .R16_Float, width = 16, height = 16, layers = SUN_PATTERN_LAYERS}
-
-@(private = "file")
-pattern_fill_record :: proc(pass: ^render.Pass, user: rawptr) {
-	fill := cast(^Pattern_Fill)user
-	if fill.pipeline == 0 || pass.glass == .Front {return}
-	if ok, _ := render.pass_texture(pass, 0, PATTERN_FILL); !ok {return}
-	params := struct {
-		low, more: [4]f32,
-		texels:    u32,
-		pad:       [3]u32,
-	}{{fill.values[0], fill.values[1], fill.values[2], fill.values[3]}, {fill.values[4], 0, 0, 0}, 16, {}}
-	render.pass_pipeline(pass, fill.pipeline)
-	if !render.pass_params(pass, &params, size_of(params)) {return}
-	render.pass_dispatch(pass, 2, 2, SUN_PATTERN_LAYERS)
-}
-
-// The shafts of the sun under a surface take the sun pattern of their medium as the light under the water
-// takes its caustics: by 1 + (pattern - 1) strength, linear in the strength (none at 0); with a second
-// reading turned in patches, the same of a pattern the same everywhere; of one layer at every depth, that
-// layer, faded as it says.
-@(test)
-fog_shafts_take_the_sun_pattern_of_their_medium :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
-	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
-	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
-	fill := Pattern_Fill{pipeline = render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})}
-	if fill.pipeline == 0 {gpu.renderer_pipelines_wait(r)}
-	if !testing.expect(t, fill.pipeline != 0, "the fill pipeline is made") {return}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill: ^Pattern_Fill, values: [SUN_PATTERN_LAYERS]f32) -> (sum: f32) {
-		fill.values = values
-		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
-			f.state.pattern, f.state.pattern_volume = {}, -1
-			testing.expect(t, medium_gpu(&f.state, medium))
-			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))
-			fog_submit(&f.state, &f.app)
-			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
-		}
-		for cell in fog_grid_read(t, f) {sum += cell.g}
-		return
-	}
-	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = {0.2, 0.2, 0.2}, top_ior = 1.333, surface = 0}
-	HALF :: [SUN_PATTERN_LAYERS]f32{0.5, 0.5, 0.5, 0.5, 0.5}
-	RISING :: [SUN_PATTERN_LAYERS]f32{0, 0.25, 0.5, 0.75, 1}
-	plain := shafts(t, f, camera, water, &fill, HALF)
-	with := proc(m: Medium, strength: f32) -> Medium {
-		out := m
-		out.pattern = {texture = PATTERN_FILL, depths = {1, 2, 4, 8, 16}, side = 4, surface = 0, ior = 1.333, strength = strength}
-		return out
-	}
-	none := shafts(t, f, camera, with(water, 0), &fill, HALF)
-	whole := shafts(t, f, camera, with(water, 1), &fill, HALF)
-	half := shafts(t, f, camera, with(water, 0.5), &fill, HALF)
-	testing.expectf(t, plain > 0, "the sun lights the medium: %v", plain)
-	testing.expectf(t, abs(none - plain) < 0.01 * plain, "a pattern of strength 0 changes nothing: %v, without it %v", none, plain)
-	testing.expectf(t, whole < 0.75 * plain && whole > 0.4 * plain, "a pattern of 0.5 dims the shafts towards half: %v of %v", whole, plain)
-	testing.expectf(t, abs(half - 0.5 * (plain + whole)) < 0.02 * plain, "by its strength, linearly: %v, not %v", half, 0.5 * (plain + whole))
-	turned := with(water, 1)
-	turned.pattern.patches = 50
-	twice := shafts(t, f, camera, turned, &fill, HALF)
-	testing.expectf(t, abs(twice - whole) < 0.01 * plain, "two readings of a pattern the same everywhere are that pattern: %v, one %v", twice, whole)
-	// Its layers are read by depth: layers of 0 put the shafts out but for the first metre, where the pattern
-	// grows from 1 at the surface; of 1 they leave them; rising and falling with the depth they differ.
-	dark := shafts(t, f, camera, with(water, 1), &fill, {0, 0, 0, 0, 0})
-	bright := shafts(t, f, camera, with(water, 1), &fill, {1, 1, 1, 1, 1})
-	rising := shafts(t, f, camera, with(water, 1), &fill, RISING)
-	falling := shafts(t, f, camera, with(water, 1), &fill, {1, 0.75, 0.5, 0.25, 0})
-	testing.expectf(t, dark < 0.25 * plain, "layers of 0 put the shafts out under the first metre: %v of %v", dark, plain)
-	testing.expectf(t, abs(bright - plain) < 0.01 * plain, "layers of 1 leave them: %v of %v", bright, plain)
-	testing.expectf(t, abs(rising - falling) > 0.05 * plain && rising > dark && falling > dark, "the layers are read by depth: rising %v, falling %v, of %v", rising, falling, plain)
 	expect_clean(t, f.device)
 }
 
@@ -1157,70 +1448,5 @@ a_fog_lets_through_what_its_density_says :: proc(t: ^testing.T) {
 		expected := math.exp(-densities[k] * 60)
 		testing.expectf(t, abs(through - expected) < 0.03, "density %v over 60 m lets through %v, not %v (glow seen %v)", densities[k], through, expected, shown)
 	}
-	expect_clean(t, f.device)
-}
-
-@(private = "file")
-LOCAL_FILL :: render.Pass_Texture_Desc{name = "test sun pattern local", format = .R16_Float, width = 16, height = 16, layers = 2}
-
-// A local map of two layers, filled with values[0] and values[1].
-@(private = "file")
-local_fill_record :: proc(pass: ^render.Pass, user: rawptr) {
-	fill := cast(^Pattern_Fill)user
-	if fill.pipeline == 0 || pass.glass == .Front {return}
-	if ok, _ := render.pass_texture(pass, 0, LOCAL_FILL); !ok {return}
-	params := struct {
-		low, more: [4]f32,
-		texels:    u32,
-		pad:       [3]u32,
-	}{{fill.values[0], fill.values[1], 0, 0}, {}, 16, {}}
-	render.pass_pipeline(pass, fill.pipeline)
-	if !render.pass_params(pass, &params, size_of(params)) {return}
-	render.pass_dispatch(pass, 2, 2, 2)
-}
-
-// A local map of fewer layers than its pattern scales only the depths it has: past its last layer it scales
-// nothing (fog_local_at's guard), rather than its last layer standing for every deeper one.
-@(test)
-a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
-	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
-	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
-	pipeline := render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})
-	if pipeline == 0 {gpu.renderer_pipelines_wait(r); pipeline = render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})}
-	if !testing.expect(t, pipeline != 0, "the fill pipeline is made") {return}
-	fill := Pattern_Fill{pipeline = pipeline, values = {1, 1, 1, 1, 1}}
-	local := Pattern_Fill{pipeline = pipeline}
-	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill, local: ^Pattern_Fill) -> (sum: f32) {
-		for frame in 0 ..< 6 {
-			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, 0, false, {}
-			f.state.pattern, f.state.pattern_volume = {}, -1
-			testing.expect(t, medium_gpu(&f.state, medium))
-			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))
-			testing.expect(t, render.frame_pass(&f.renderer, .Lit, local_fill_record, local))
-			fog_submit(&f.state, &f.app)
-			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
-		}
-		for cell in fog_grid_read(t, f) {sum += cell.g}
-		return
-	}
-	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
-	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = {0.2, 0.2, 0.2}, top_ior = 1.333, surface = 0}
-	water.pattern = {texture = PATTERN_FILL, depths = {1, 2, 4, 8, 16}, side = 4, surface = 0, ior = 1.333, strength = 1}
-	plain := shafts(t, f, camera, water, &fill, &local)
-	scaled := water
-	scaled.pattern.local, scaled.pattern.local_low, scaled.pattern.local_side = LOCAL_FILL, {-100, -100}, 200
-	local.values[0], local.values[1] = 0, 0
-	first_out := shafts(t, f, camera, scaled, &fill, &local)
-	dark_fill := Pattern_Fill{pipeline = pipeline}
-	dark := shafts(t, f, camera, water, &dark_fill, &local)
-	testing.expectf(t, plain > 0 && dark < 0.25 * plain, "the sun lights the medium, and a pattern of 0 puts it out: %v, %v", plain, dark)
-	testing.expectf(t, first_out < 0.98 * plain, "a local map of 0 dims the depths of its layers: %v of %v", first_out, plain)
-	testing.expectf(t, first_out > dark + 0.1 * plain, "and only those: %v, all put out %v, of %v", first_out, dark, plain)
 	expect_clean(t, f.device)
 }

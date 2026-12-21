@@ -1,5 +1,6 @@
 package remote
 
+import "base:runtime"
 import "core:crypto"
 import "core:mem"
 import "core:os"
@@ -108,28 +109,49 @@ download_artifact :: proc(m:^kai.Release_Manifest,target:kai.Release_Target,max_
     return nil,.Missing
 }
 
+// Bytes [offset, offset+len(out)) of a target's artifact, in requests of at most FRAME_FILL.
+// The caller checks them: against the artifact's digest or the addresses of its tree.
+release_read :: proc(l:^Session,m:^kai.Release_Manifest,a:^kai.Release_Artifact,offset:i64,
+                     out:[]u8) -> kai.Error {
+    if offset<0 || i64(len(out))>i64(a.size) || offset>i64(a.size)-i64(len(out)) {return .Invalid_Argument}
+    q:struct #packed {game:kai.Game_Id,id:kai.Release_Id,target:kai.Release_Target,offset:i64le,size:u32le}
+    q.game,q.id,q.target=m.game_id,m.release_id,a.target
+    for at:=0;at<len(out); {
+        if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
+        n:=min(len(out)-at,kai.FRAME_FILL)
+        q.offset,q.size=i64le(offset+i64(at)),u32le(n)
+        part:=call(l,.Release_Download_Chunk,mem.ptr_to_bytes(&q)) or_return
+        if len(part)!=n {return session_fail(l,.Corrupt)}
+        copy(out[at:],part)
+        at+=n
+        if l.progress!=nil {
+            sync.atomic_add(&l.progress.bytes,i64(n))
+            sync.atomic_add(&l.progress.chunks,1)
+        }
+    }
+    return .None
+}
+
 @(private)
 release_stream :: proc(l:^Session,m:^kai.Release_Manifest,a:^kai.Release_Artifact,
                        out:[]u8,file:^os.File) -> kai.Error {
-    q:struct #packed {game:kai.Game_Id,id:kai.Release_Id,target:kai.Release_Target,offset:i64le}
-    q.game,q.id,q.target=m.game_id,m.release_id,a.target
     h:blake3.Hasher
     progress_start(l,(int(a.size)+kai.FRAME_FILL-1)/kai.FRAME_FILL)
+    buffer:[]u8
+    if file!=nil {
+        e:runtime.Allocator_Error
+        if buffer,e=make([]u8,kai.FRAME_FILL);e!=nil {return .Out_Of_Memory}
+    }
+    defer delete(buffer)
     for at:=0;at<int(a.size); {
-        if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
-        q.offset=i64le(at)
-        part:=call(l,.Release_Download_Chunk,mem.ptr_to_bytes(&q)) or_return
-        if len(part)!=min(int(a.size)-at,kai.FRAME_FILL) {return session_fail(l,.Corrupt)}
+        part:=out[at:][:min(int(a.size)-at,kai.FRAME_FILL)] if file==nil else buffer[:min(int(a.size)-at,kai.FRAME_FILL)]
+        release_read(l,m,a,i64(at),part) or_return
         blake3.update(&h,part)
         if file!=nil {
             n,e:=os.write(file,part)
             if e!=nil || n!=len(part) {return .Io}
-        } else {copy(out[at:],part)}
-        at+=len(part)
-        if l.progress!=nil {
-            sync.atomic_add(&l.progress.bytes,i64(len(part)))
-            sync.atomic_add(&l.progress.chunks,1)
         }
+        at+=len(part)
     }
     if store.Hash(blake3.final(&h))!=a.digest {return session_fail(l,.Corrupt)}
     return .None

@@ -9,9 +9,11 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:cook/cache"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 
 // Each mode has its folder and its libraries: release one per layer, dev one
 // per package or per few packages that change together. Every package is in
@@ -741,11 +743,11 @@ the_packages_of_a_library_import_each_other_from_the_stage :: proc(t:^testing.T)
     testing.expect_value(t,strings.count(staged[:strings.index(staged,"value_of")],"\n"),6)
 }
 
-// A library of the engine is kept in the shared cache by what it is built
-// from, and another checkout that builds it from the same takes it: the
-// library, what links against it and its debug information, and nothing else.
-// A library built from other sources, against other declarations or in
-// another mode is another entry.
+// A library of the engine is kept in the machine store by what it is built
+// from, and another checkout that builds it from the same takes it as a file
+// of its own: the library and its debug information, and nothing else. A
+// library built from other sources, against other declarations or in another
+// mode is another entry, and the entry does not name the checkout.
 @(test)
 a_library_of_the_engine_is_shared_by_what_it_is_built_from :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
@@ -761,34 +763,39 @@ a_library_of_the_engine_is_shared_by_what_it_is_built_from :: proc(t:^testing.T)
     testing.expect(t,os.write_entire_file(binary,"library")==nil)
     when ODIN_OS==.Windows {testing.expect(t,os.write_entire_file(binary_pdb(binary),"symbols")==nil)}
     testing.expect(t,os.write_entire_file(project.path(paths.folder,"mirai-other.txt"),"other")==nil)
-    entry:=project.path(folder,"cache","entry")
-    engine_cache_store(entry,paths,library)
-    testing.expect(t,os.is_file(project.path(entry,CACHE_COMPLETE)),"the library is kept")
-    testing.expect(t,!os.exists(project.path(entry,"mirai-other.txt")),"with nothing of another")
+    kept:=machine_store_open(project.path(folder,"store"))
+    defer store.close(&kept)
+    if !testing.expect(t,kept.state!=nil) {return}
+    entry:=engine_cache_entry(library,.Dev,built,3)
+    engine_cache_store(&kept,entry,paths,library)
+    e,found:=cache.entry_open(&kept,ENGINE_CACHE,entry)
+    testing.expect(t,found,"the library is kept")
+    testing.expectf(t,found && len(e.names)==(2 when ODIN_OS==.Windows else 1),"with nothing of another: %v",e.names)
+    cache.entry_close(&e)
     testing.expect(t,os.remove_all(first)==nil)
 
     restored:=engine_paths(second,.Dev)
     testing.expect(t,base.make_directory_all(restored.folder)==nil)
-    testing.expect(t,!engine_cache_take(project.path(folder,"cache","none"),restored,library),"an entry the cache does not have is not taken")
-    if !testing.expect(t,engine_cache_take(entry,restored,library)) {return}
+    testing.expect(t,!engine_cache_take(&kept,"none",restored,library),"an entry the cache does not have is not taken")
+    if !testing.expect(t,engine_cache_take(&kept,entry,restored,library)) {return}
     // What links against it is made from its declarations, not kept.
     file,_:=engine_library_files(restored,library)
-    testing.expect(t,os.is_file(file),"the library")
+    data,read_error:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect(t,read_error==nil && string(data)=="library","the library, as a file")
     when ODIN_OS==.Windows {
-        data,read_error:=os.read_entire_file(binary_pdb(file),context.temp_allocator)
-        testing.expect(t,read_error==nil && string(data)=="symbols","matching debug information")
+        symbols,symbols_error:=os.read_entire_file(binary_pdb(file),context.temp_allocator)
+        testing.expect(t,symbols_error==nil && string(symbols)=="symbols","matching debug information")
     }
 
     keys:=make(map[string]bool)
-    keys[engine_cache_entry(first,library,.Dev,built,3)]=true
-    keys[engine_cache_entry(first,library,.Dev,{sources=9,tools=2},3)]=true
-    keys[engine_cache_entry(first,library,.Dev,{sources=1,tools=9},3)]=true
-    keys[engine_cache_entry(first,library,.Dev,built,9)]=true
-    keys[engine_cache_entry(first,library,.Release,built,3)]=true
-    keys[engine_cache_entry(first,libraries[1],.Dev,built,3)]=true
+    keys[engine_cache_entry(library,.Dev,built,3)]=true
+    keys[engine_cache_entry(library,.Dev,{sources=9,tools=2},3)]=true
+    keys[engine_cache_entry(library,.Dev,{sources=1,tools=9},3)]=true
+    keys[engine_cache_entry(library,.Dev,built,9)]=true
+    keys[engine_cache_entry(library,.Release,built,3)]=true
+    keys[engine_cache_entry(libraries[1],.Dev,built,3)]=true
     testing.expect_value(t,len(keys),6)
-    here,there:=engine_cache_entry(first,library,.Dev,built,3),engine_cache_entry(second,library,.Dev,built,3)
-    testing.expect_value(t,here[strings.last_index_byte(here,'/'):],there[strings.last_index_byte(there,'/'):])
+    for key in keys {testing.expectf(t,store.name_valid(key),"%s names a ref",key)}
 
 }
 
@@ -862,7 +869,7 @@ a_define_the_engine_reads_builds_what_reads_it_with_one_layout :: proc(t:^testin
     for library,which in libraries {
         if library.name=="std" {std=which}
     }
-    testing.expect(t,engine_cache_entry(root,libraries[std],.Dev,before[std],0)!=engine_cache_entry(root,libraries[std],.Dev,after[std],0),"the cache does not give one for the other")
+    testing.expect(t,engine_cache_entry(libraries[std],.Dev,before[std],0)!=engine_cache_entry(libraries[std],.Dev,after[std],0),"the cache does not give one for the other")
     testing.expect(t,strings.contains(declared(apart.decl,"std/ai","mind.odin"),"MIND_WORDS :: 8") && strings.contains(declared(shared.decl,"std/ai","mind.odin"),"MIND_WORDS :: 4"),"a declaration carries the value it was compiled with")
 
     // Both sides of the library, compiled as a build compiles them, see one size.

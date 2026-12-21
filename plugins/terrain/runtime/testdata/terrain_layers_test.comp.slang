@@ -18,7 +18,7 @@
 struct Params_Block {
     uint side;     // points along x and along y
     uint kind;     // 0: a cell of a Heightfield over the control map; 1: a Volume turning its normal (sweep_normal);
-                   // 2: a Volume of two layers whose weights cross along x
+                   // 2: a Volume of two layers whose weights cross along x; 3: the same two last in its palette
     float time;
     uint pad;
     float4 piece;
@@ -67,6 +67,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         ctx.uv0 = f / max(params.piece.xy, float2(1.0));
     } else if (params.kind == 2u) {
         ctx.uv0 = float2(f.x, 1.0 - f.x);
+    } else if (params.kind == 3u) {
+        ctx.uv1 = float2(f.x, 1.0 - f.x);
     } else {
         ctx.uv0 = float2(1.0, 0.0) / max(params.piece.xy, float2(1.0));
         ctx.normal = sweep_normal(float2(float(id.x / params.side), float(id.x % params.side)));
@@ -75,7 +77,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     Terrain_Layers::Parameters p;
     p.layers = 0u; p.control = 1u; p.normal = 2u; p.paint = 0xffffffffu;
     p.piece = params.piece;
-    p.palette = float4(0.0, 1.0, 2.0, 3.0);
+    p.palette = params.kind == 3u ? float4(2.0, 2.0, 0.0, 1.0) : float4(0.0, 1.0, 2.0, 3.0);
     test_samples = 0u;
     Mirai_Surface s = Terrain_Layers::evaluate(ctx, p);
     results[2u * id.x] = float4(s.base_color, float(test_samples));

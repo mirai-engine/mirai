@@ -23,5 +23,5 @@
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(int2 iDispatchThreadId : SV_DispatchThreadID) {
-    PrepareReactivity(iDispatchThreadId);
+    if (IsOnScreen(iDispatchThreadId, RenderSize())) PrepareReactivity(iDispatchThreadId);
 }

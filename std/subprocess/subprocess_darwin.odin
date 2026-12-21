@@ -7,6 +7,7 @@ import "core:os"
 import "core:sys/darwin"
 import "core:sys/kqueue"
 import "core:sys/posix"
+import "core:time"
 
 // Returns once parent ended, also when it already had.
 parent_wait :: proc(parent:posix.pid_t) {
@@ -27,17 +28,34 @@ Rusage_Info_V4 :: struct {
     times:[6]u64, // user and system, idle and interrupt wakeups, pageins, wired size
     resident_size,phys_footprint:u64,
     proc_start_abstime,proc_exit_abstime:u64,
-    later:[18]u64, // those of its children, disk, QoS times, billed and serviced, logical writes
+    later:[18]u64, // user and system times of the children it waited for, the rest of theirs, disk, QoS times, billed and serviced, logical writes
     lifetime_max_phys_footprint:u64,
     last:[6]u64,
 }
 #assert(size_of(Rusage_Info_V4)==296)
 
-// A child that exited and was not reaped keeps its usage.
-_exit_peak :: proc(process:^Process) -> i64 {
+// A child that exited and was not reaped keeps its usage. Its times are
+// ticks of mach_absolute_time, which os.process_wait takes for 20 MHz ones
+// (darwin_cpu_ticks, ODIN_WORKAROUNDS): on Apple silicon they are 24 MHz.
+_exit_usage :: proc(process:^Process) -> (peak:i64,cpu:time.Duration) {
     usage:Rusage_Info_V4
-    if darwin.proc_pid_rusage(posix.pid_t(process.pid),.V4,&usage)!=0 {return 0}
-    return i64(usage.lifetime_max_phys_footprint)
+    if darwin.proc_pid_rusage(posix.pid_t(process.pid),.V4,&usage)!=0 {return}
+    timebase:Timebase
+    if mach_timebase_info(&timebase)==0 && timebase.denom>0 {
+        ticks:=u128(usage.times[0])+u128(usage.times[1])+u128(usage.later[0])+u128(usage.later[1])
+        cpu=time.Duration(ticks*u128(timebase.numer)/u128(timebase.denom))
+    }
+    return i64(usage.lifetime_max_phys_footprint),cpu
+}
+
+// What a tick of mach_absolute_time is in nanoseconds: numer/denom.
+Timebase :: struct {numer,denom:u32}
+
+foreign import system "system:System"
+
+@(default_calling_convention="c")
+foreign system {
+    mach_timebase_info :: proc(info:^Timebase) -> c.int ---
 }
 
 // An ended process that is not reaped still answers: it holds nothing.

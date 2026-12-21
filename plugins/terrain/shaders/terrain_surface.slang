@@ -26,8 +26,8 @@ uint terrain_word(float4 texel) {
 // The layers that weigh most at a point, their weights adding up to 1, from
 // the heaviest; a layer past count has no weight.
 struct Terrain_Mix {
-    uint layers[4];
-    float weights[4];
+    uint4 layers;
+    float4 weights;
 };
 
 // The texel of a map of size texels at the low corner of the four around

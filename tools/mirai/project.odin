@@ -200,7 +200,7 @@ files_stat_key :: proc(key:u64,info:os.File_Info,suffix:string) -> u64 {
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
     key:=key
     for entry in entries {
-        if strings.has_prefix(entry.name,".") || entry.type!=.Directory && !strings.has_suffix(entry.name,suffix) {continue}
+        if base.name_hidden(entry.name) || entry.type!=.Directory && !strings.has_suffix(entry.name,suffix) {continue}
         key=files_stat_key(base.hash_combine(key,base.name_hash(entry.name)),entry,suffix)
     }
     return key
@@ -234,6 +234,7 @@ engine_report :: proc(result:build.Engine_Result,root:string,out:=os.stdout) -> 
     case .Up_To_Date: fmt.fprintfln(out,"%s unchanged (%s).",result.folder,mode);return 0
     case .Built:
         fmt.fprintfln(out,"%s ready (%s, %.1f s): %d libraries compiled%s%s%s, %d copied from the shared cache%s.",result.folder,mode,result.seconds,len(result.compiled),len(result.compiled)>0?" (":"",strings.join(result.compiled,", ",context.temp_allocator),len(result.compiled)>0?")":"",result.restored,result.programs?", the programs compiled":"")
+        if text:=build.compile_summary_text(result.compiles,context.temp_allocator);text!="" {fmt.fprintfln(out,"Compilers of the engine: %s.",text)}
         return 0
     case .Running,.Failed:
     }
@@ -555,6 +556,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if compiled:=result.plugins_built-result.plugins_restored-result.plugins_relinked;compiled>0 {fmt.fprintfln(log,"%s: %d plugin libraries built.",build.plugins_libraries_folder(p.root),compiled)}
         if result.plugins_relinked>0 {fmt.fprintfln(log,"%s: %d plugin libraries linked again.",build.plugins_libraries_folder(p.root),result.plugins_relinked)}
         if result.plugins_restored>0 {fmt.fprintfln(log,"%s: %d plugin libraries copied from the shared cache.",build.plugins_libraries_folder(p.root),result.plugins_restored)}
+        if text:=build.compile_summary_text(result.compiles,context.temp_allocator);text!="" {fmt.fprintfln(log,"Compilers of the project: %s.",text)}
         switch result.status {
         case .Running:
         case .Built:      fmt.fprintfln(log,"%s ready (%.1f s%s).",result.output,result.seconds,", linked again" if result.relinked else ", copied from the shared cache" if result.restored else "")
@@ -644,6 +646,10 @@ shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
         failed=true
         fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
     }
+    if generation.result.failed!="" {
+        failed=true
+        fmt.eprintfln("mirai build: the shaders of the project that failed, published without them:\n%s",generation.result.failed)
+    }
     if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
     return
 }
@@ -696,7 +702,7 @@ project_engine_paths :: proc(root,folder:string,mode:Build_Mode) -> build.Engine
 // shaders: those of the project are current too. parsed: what the generator
 // parses, which the check of the paths of assets reads again, and keeps.
 library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,parsed:^build.Parsed,shaders:=true,library_only:=false) -> bool {
-    return c_libraries_current(root) && build.target_state(p,target,"",dev,engine,parsed)==.Current &&
+    return c_libraries_current(root) && build.target_state(p,target,"",dev,engine,parsed,update_cache=true)==.Current &&
         (library_only || len(build.asset_paths_check(p,context.temp_allocator,parsed))==0) &&
         (!shaders || build.shaders_current(p))
 }

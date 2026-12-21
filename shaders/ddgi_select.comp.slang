@@ -22,7 +22,7 @@
 // turns. What the slot held is not its own.
 // In the order of params.mode, over one dispatch each:
 //  0. per probe: its bucket (buckets[probe]) and the count of each bucket;
-//  1. one thread: how many of each bucket are taken;
+//  1. one wave: how many of each bucket are taken and where each partial bucket stops;
 //  2. per probe: the chosen ones, into chosen (count, then slots);
 //  3. one thread: the sizes of the indirect dispatches of the update passes.
 #define PROBES_WRITABLE
@@ -75,7 +75,7 @@ struct Params_Block {
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint> buckets : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
-// The count of each bucket, then how many of each are taken, then how many of each were.
+// Totals, quotas, cutoffs and counts per range. Only partial buckets need a cutoff.
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<uint> histogram : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> chosen : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
 // Groups of the trace (x, y, z), of the passes per probe and of the passes per 32 probes.
@@ -130,12 +130,50 @@ uint probe_bucket(uint index) {
     return PROBE_BUCKETS - 1u - min(uint(log2(max(waiting, 1.0))), PROBE_BUCKETS - 1u - PROBE_WAITING_FIRST);
 }
 
+// Find the last admitted rank. Skip whole ranges in parallel, then read just one.
+void probe_cutoff(uint bucket, uint need, uint span, uint lane, uint width) {
+    for (uint start = 0u; start < PROBE_RANGES; start += width) {
+        uint part = start + lane;
+        uint n = 0u;
+        if (part < PROBE_RANGES) n = histogram[3u * PROBE_BUCKETS + bucket * PROBE_RANGES + part];
+        uint total = WaveActiveSum(n);
+        if (need > total) {
+            need -= total;
+            continue;
+        }
+        uint before = WavePrefixSum(n);
+        bool contains = before < need && need <= before + n;
+        uint first = WaveActiveMax(contains ? part : 0u) * span;
+        need -= WaveActiveMax(contains ? before : 0u);
+        for (uint i = first; i < first + span; i += width) {
+            uint rank = i + lane;
+            bool member = false;
+            if (rank < params.total) member = buckets[rank] == bucket;
+            uint found = WaveActiveCountBits(member);
+            if (need <= found) {
+                uint prior = WavePrefixCountBits(member);
+                if (member && prior + 1u == need) histogram[2u * PROBE_BUCKETS + bucket] = rank;
+                return;
+            }
+            need -= found;
+        }
+        return;
+    }
+}
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
-    uint index = dispatch_id.x;
+    uint rank = dispatch_id.x;
+    uint index = rank;
+    uint span = (params.total + PROBE_RANGES - 1u) / PROBE_RANGES;
+    if (params.mode == 0u || params.mode == 2u) {
+        if (rank >= params.total) return;
+        // Rotate the first slot each frame so equal priorities get turns across cascades.
+        index += hash_u32(frame.frame_index) % params.total;
+        if (index >= params.total) index -= params.total;
+    }
     if (params.mode == 0u) {
-        if (index >= params.total) return;
         // A cleared atlas alone still gives a black neighbor a full vote.
         // Refill the visible cells first and exclude each until it has light.
         if (params.reset_light != 0u) {
@@ -144,10 +182,15 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
             probes[index].frames.w = 0u;
         }
         uint bucket = probe_bucket(index);
-        buckets[index] = bucket;
-        if (bucket != NO_BUCKET) InterlockedAdd(histogram[bucket], 1u);
+        buckets[rank] = bucket;
+        if (bucket != NO_BUCKET) {
+            InterlockedAdd(histogram[bucket], 1u);
+            InterlockedAdd(histogram[3u * PROBE_BUCKETS + bucket * PROBE_RANGES + rank / span], 1u);
+        }
     } else if (params.mode == 1u) {
-        if (index != 0u) return;
+        if (!WaveActiveAnyTrue(index == 0u)) return;
+        uint lane = WavePrefixCountBits(true);
+        uint width = WaveActiveCountBits(true);
         // The urgent ones take what they need; the new no pixel reads while
         // the volume moves and the waiting take a share each, or all that is
         // left in a whole update.
@@ -161,7 +204,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         if (params.moving != 0u) {
             uint aged = 0u;
             for (uint i = 1u; i < PROBE_NEAR_LEVELS; i++) aged += histogram[i];
-            corrections = min(aged, (left + params.frame_number % PROBE_WAITING_SHARE) / PROBE_WAITING_SHARE);
+            corrections = min(aged, (left + frame.frame_index % PROBE_WAITING_SHARE) / PROBE_WAITING_SHARE);
         }
         for (uint b = 0u; b < PROBE_BUCKETS; b++) {
             uint most = b < PROBE_NEW_UNREAD ? left : min(left, b == PROBE_NEW_UNREAD ? share : waiting);
@@ -170,30 +213,26 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
             // new cells, alternating the odd probe even with a budget of one.
             if (b == 1u && params.whole != 0u) {
                 uint fresh = histogram[PROBE_WARM_NEW] + histogram[PROBE_WARM_NEW + 1u];
-                reserve = min(min(fresh, left - corrections), (left + (params.frame_number & 1u)) / 2u);
+                reserve = min(min(fresh, left - corrections), (left + (frame.frame_index & 1u)) / 2u);
             }
             if (b < PROBE_WARM_NEW) most -= reserve;
             uint take = min(histogram[b], most);
-            histogram[PROBE_BUCKETS + b] = take;
+            if (index == 0u) histogram[PROBE_BUCKETS + b] = take;
+            if (take != 0u && take < histogram[b]) probe_cutoff(b, take, span, lane, width);
             left -= take;
             if (b >= PROBE_WAITING_FIRST) waiting -= take;
         }
+        if (index != 0u) return;
         chosen[0] = 0u;
         chosen[1u + 2u * params.room] = 0u;
         chosen[2u + 2u * params.room] = 0u;
         chosen[3u + 2u * params.room] = 0u;
     } else if (params.mode == 2u) {
-        if (index >= params.total) return;
-        uint bucket = buckets[index];
+        uint bucket = buckets[rank];
         if (bucket == NO_BUCKET) return;
         uint room = histogram[PROBE_BUCKETS + bucket];
-        bool take = room >= histogram[bucket];
-        if (!take && room != 0u) {
-            uint place;
-            InterlockedAdd(histogram[2u * PROBE_BUCKETS + bucket], 1u, place);
-            take = place < room;
-        }
-        if (!take) return;
+        if (room == 0u) return;
+        if (room < histogram[bucket] && rank > histogram[2u * PROBE_BUCKETS + bucket]) return;
         uint at;
         InterlockedAdd(chosen[0], 1u, at);
         if (at >= params.budget) return;
@@ -216,7 +255,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         uint waits = (probes[index].cell.w & PROBE_PASSING) != 0 ? uint(probes[index].cell.w & PROBE_WAITS) / uint(PROBE_WAIT) : 0u;
         uint keep = max(used ? PROBE_SLOT_KEEP_USED : PROBE_SLOT_KEEP, 2u << waits);
         if (held != INVALID) probe_slots[held * PROBE_SLOT_WORDS + 1u] = params.frame_number + keep;
-        probes[index].cell.w |= PROBE_CHOSEN;
+        // Irradiance wakes neighbors via frames.z. Snapshot noise alongside the
+        // hit stamps so even a vector load of it skips the concurrent writes.
+        probes[index].hits.w = probes[index].frames.w;
+        int marked = probes[index].frames.z > params.frame_number ? PROBE_MARKED : 0;
+        probes[index].cell.w = (probes[index].cell.w & ~PROBE_MARKED) | marked;
     } else {
         if (index != 0u) return;
         uint count = min(chosen[0], params.budget);

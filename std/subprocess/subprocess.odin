@@ -24,6 +24,7 @@ Process :: struct {
     stdin,stdout,stderr:^os.File,
     state:os.Process_State, // the exit, once state.exited
     peak:i64, // once state.exited, the most memory the child held at once (memory_held); 0 when the system did not say
+    cpu:time.Duration, // once state.exited, the processor time of the child and of the children it waited for
 }
 
 // Pipes that start gives back: stdout and stderr each, or both through
@@ -99,8 +100,9 @@ wait :: proc(process:^Process,timeout:=os.TIMEOUT_INFINITE) -> (state:os.Process
     if process.state.exited {return process.state,nil}
     // The exit is taken only after its peak is read: the system forgets it then.
     _exited(process,timeout) or_return
-    process.peak=_exit_peak(process)
+    process.peak,process.cpu=_exit_usage(process)
     state=os.process_wait({pid=process.pid,handle=process.handle},0) or_return
+    if process.cpu==0 {process.cpu=state.user_time+state.system_time}
     process.state,process.handle=state,0
     _tree_close(process)
     return

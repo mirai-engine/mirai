@@ -120,6 +120,69 @@ tangent_angle_unpack :: proc "contextless" (normal_packed:u32,packed:u16) -> (ta
     return along*math.cos(angle)+across*math.sin(angle),-1 if packed&0x8000!=0 else 1
 }
 
+// The normal and tangent of a mesh vertex in 32 bits. The normal is
+// octahedral, 11 bits per axis (the value times FRAME_NORMAL_ONE, plus
+// FRAME_NORMAL_ONE, so 0 and 1 are exact), X in bits 0-10 and Y in 11-21,
+// the point of the grid nearest it in angle: at most 0.08 degrees off. The
+// tangent is its angle in the plane across that normal (frame_axes) in
+// bits 22-30, at most 0.36 degrees off, and bit 31 is the sign of its
+// bitangent, which MikkTSpace takes as sign * cross(normal, tangent): the
+// vertex of meshes of version 16 (cook/migrate).
+FRAME_NORMAL_ONE :: 1023
+FRAME_TANGENT_STEPS :: 512
+
+frame_pack :: proc "contextless" (normal,tangent:Vec3,sign:f32) -> u32 {
+    n:=linalg.normalize0(normal)
+    if n=={} {n={0,0,1}}
+    p:=octahedral_encode(n)*FRAME_NORMAL_ONE
+    best,closest:=u32(0),f32(-2)
+    for corner in 0..<4 {
+        q:=[2]f32{math.floor(p.x) if corner&1==0 else math.ceil(p.x),math.floor(p.y) if corner&2==0 else math.ceil(p.y)}
+        packed:=u32(i32(clamp(q.x,-FRAME_NORMAL_ONE,FRAME_NORMAL_ONE))+FRAME_NORMAL_ONE)|u32(i32(clamp(q.y,-FRAME_NORMAL_ONE,FRAME_NORMAL_ONE))+FRAME_NORMAL_ONE)<<11
+        if near:=linalg.dot(frame_normal(packed),n);near>closest {best,closest=packed,near}
+    }
+    _,along,across:=frame_axes(best)
+    turns:=math.atan2(linalg.dot(tangent,across),linalg.dot(tangent,along))/math.TAU
+    turns-=math.floor(turns)
+    return best|(u32(math.round(turns*FRAME_TANGENT_STEPS))%FRAME_TANGENT_STEPS)<<22|(u32(1)<<31 if sign<0 else 0)
+}
+frame_unpack :: proc "contextless" (frame:u32) -> (normal,tangent:Vec3,sign:f32) {
+    _,along,across:=frame_axes(frame)
+    angle:=f32(frame>>22&(FRAME_TANGENT_STEPS-1))*(math.TAU/FRAME_TANGENT_STEPS)
+    return frame_normal(frame),along*math.cos(angle)+across*math.sin(angle),-1 if frame>>31!=0 else 1
+}
+frame_normal :: proc "contextless" (frame:u32) -> Vec3 {
+    d:=frame_direction(frame)
+    return linalg.normalize(Vec3{f32(d.x),f32(d.y),f32(d.z)})
+}
+
+// The direction of the normal of a frame in integers, not unit length: the
+// octahedron folded back as octahedral_decode does, the same on every
+// machine. Which axis it is furthest from is decided by them, so a shader
+// and the CPU agree on it at the edges between those regions.
+frame_direction :: proc "contextless" (frame:u32) -> [3]i32 {
+    x:=min(i32(frame&0x7ff)-FRAME_NORMAL_ONE,FRAME_NORMAL_ONE)
+    y:=min(i32(frame>>11&0x7ff)-FRAME_NORMAL_ONE,FRAME_NORMAL_ONE)
+    z:=FRAME_NORMAL_ONE-abs(x)-abs(y)
+    if z<0 {x,y=(FRAME_NORMAL_ONE-abs(y))*(1 if x>=0 else -1),(FRAME_NORMAL_ONE-abs(x))*(1 if y>=0 else -1)}
+    return {x,y,z}
+}
+
+// The axes the tangent of a frame turns in about its normal: one across the
+// axis the normal is furthest from, and the one across both.
+frame_axes :: proc "contextless" (frame:u32) -> (normal,along,across:Vec3) {
+    d:=frame_direction(frame)
+    least:=0
+    if abs(d.y)<abs(d[least]) {least=1}
+    if abs(d.z)<abs(d[least]) {least=2}
+    normal=frame_normal(frame)
+    axis:Vec3
+    axis[least]=1
+    along=linalg.normalize(linalg.cross(axis,normal))
+    across=linalg.cross(normal,along)
+    return
+}
+
 // A rotation in 2+3*bits bits: which component is largest, and the other
 // three, since the four squares add up to 1. The largest is taken as
 // positive, which is the same rotation. A component of 0 is exact, so the

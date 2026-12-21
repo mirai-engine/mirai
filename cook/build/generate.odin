@@ -30,8 +30,9 @@ generated_folder :: proc(root:string,target:Target,allocator:=context.allocator)
 
 // What the project generates for a target: its world and its main. Two
 // projects that generate the same text build the same program.
-generate :: proc(p:^project.Project,target:Target,allocator:=context.allocator,parsed:^Parsed=nil) -> string {
-    out:=world_generate(p,context.temp_allocator,target==.Game,parsed)
+generate :: proc(p:^project.Project,target:Target,allocator:=context.allocator,parsed:^Parsed=nil,update_cache:=false) -> string {
+    // Only builds keep a generation, always with its schema.
+    out:=world_generate(p,context.temp_allocator,target==.Game,parsed,schema=update_cache)
     if len(out.errors)>0 {return strings.join(out.errors,"\n",allocator)}
     switch target {
     case .Editor: return strings.concatenate({out.editor_world,out.editor_main},allocator)

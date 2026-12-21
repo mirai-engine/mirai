@@ -41,19 +41,11 @@ postprocess_active :: proc(p:^Pass,after:bool)->bool {
     }
     return false
 }
-// The two targets effects alternate between, transient targets
-// (targets.odin) that the stack or the Post stage of extensions
-// (pass_image_write) uses.
-@(private="file")
-postprocess_target :: proc(r:^Renderer,t:^Targets,after:bool,index:int)->rhi.Texture {
-    if !transient_targets(r,t) {return 0}
-    return t.post_ldr[index] if after else t.post_hdr[index]
-}
-// The target an effect over current writes: the one of the two that is not it.
+
 @(private)
-postprocess_next :: proc(r:^Renderer,t:^Targets,current:rhi.Texture,after:bool)->rhi.Texture {
-    first:=t.post_ldr[0] if after else t.post_hdr[0]
-    return postprocess_target(r,t,after,1 if current!=0 && current==first else 0)
+postprocess_next :: proc(t:^Targets,current:rhi.Texture,after:bool)->rhi.Texture {
+    pair:=t.post_ldr if after else t.post_hdr
+    return pair[1] if current==pair[0] else pair[0]
 }
 // The effects at one side of the tonemap, each over the image the one before
 // left. Besides that image they read what the Output stage declares it reads
@@ -61,7 +53,7 @@ postprocess_next :: proc(r:^Renderer,t:^Targets,current:rhi.Texture,after:bool)-
 // records its GPU time by its side and its place in the list ("postprocess hdr 1").
 postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
     r,cmd,t:=p.r,p.cmd,p.t
-    depth,_:=pass_resource_of(p,.Linear_Depth,false)
+    depth,_:=pass_resource_of(p,.Opaque_Depth,false)
     normal,_:=pass_resource_of(p,.Normal,false)
     mask,_:=pass_resource_of(p,.Highlight,false)
     // The mask holds this frame only when the frame outlined something.
@@ -76,7 +68,7 @@ postprocess_passes :: proc(p:^Pass,source:rhi.Texture,after:bool)->rhi.Texture {
         if counted>=limit {break}
         counted+=1
         if !(effect.fade<1) {continue}
-        target:=postprocess_next(r,t,current,after)
+        target:=postprocess_next(t,current,after)
         if target==0 {break}
         name:[32]u8
         rhi.cmd_timestamp(cmd,fmt.bprintf(name[:],"postprocess %s %d","display" if after else "hdr",index+1))

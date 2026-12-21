@@ -3,7 +3,6 @@ package editor
 import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
-import "core:slice"
 import "core:strings"
 import "mirai:cook/author"
 import "mirai:cook/build"
@@ -46,7 +45,8 @@ api_plugin_card :: proc(server:^api.Server,name:string,allocator:runtime.Allocat
     }
     if at<0 {return nil}
     plugin:=&p.plugins[at]
-    active:=slice.contains(p.active,at)
+    choice:=plugin_choice(&p,at)
+    active:=choice.active
     lines:=make([dynamic]string,allocator)
     parts:=project.PART_NAMES
 
@@ -63,14 +63,11 @@ api_plugin_card :: proc(server:^api.Server,name:string,allocator:runtime.Allocat
     }
     switch {
     case active:
-        why:="its dependencies are active" if plugin.manifest.automatic else ""
-        for index in p.active {
-            for &dependency in p.plugins[index].manifest.dependencies {
-                if base.text_get(dependency[:])==name {why=fmt.tprintf("%s needs it",base.text_get(p.plugins[index].manifest.name[:]))}
-            }
-        }
-        for &entry in p.manifest.plugins {
-            if base.text_get(entry[:])==name {why="project.mirai names it"}
+        why:="its dependencies are active"
+        if choice.named {
+            why="project.mirai names it"
+        } else if choice.needed_by!={} {
+            why=fmt.tprintf("%s needs it",base.text_get(choice.needed_by[:]))
         }
         append(&lines,fmt.aprintf("%s: active (%s)",name,why,allocator=allocator))
     case plugin.manifest.automatic:

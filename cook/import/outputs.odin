@@ -255,10 +255,10 @@ program_helpers :: proc(w:^Writer) -> map[string]string {
         files:=make([dynamic]string,context.temp_allocator)
         append(&files,folder)
         for next:=0;next<len(files);next+=1 {
-            entries,_:=os.read_all_directory_by_path(files[next],context.temp_allocator)
+            entries,_:=base.source_list(files[next],context.temp_allocator)
             for entry in entries {
                 path:=fmt.tprintf("%s/%s",files[next],entry.name)
-                if entry.type==.Directory {append(&files,path);continue}
+                if entry.kind==.Folder {append(&files,path);continue}
                 if !strings.has_suffix(entry.name,".slang") {continue}
                 name:=path[len(folder)+1:]
                 if name not_in w.helpers {w.helpers[strings.clone(name,w.allocator)]=strings.clone(path,w.allocator)}

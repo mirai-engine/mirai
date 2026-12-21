@@ -174,7 +174,7 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
     testing.expect_value(t,problems.count,0)
 }
 
-// Every slot of a batch draws, blends (Blend, Additive) too, forward: only
+// Every slot of a batch draws, blends (Blend, Additive) too: only
 // glass, a blend with transmission, is not drawn by a batch, and Instances
 // whose material is glass say so.
 @(test)

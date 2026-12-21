@@ -74,13 +74,14 @@ do not queue scene actions for resume.
 From a frame step, `render.graphics_preset_apply(graphics,.Medium)` applies a preset.
 Write individual fields of `Graphics_Settings` or `Display_Settings` for custom values.
 
-`render.graphics_quality_of(graphics^)` derives the preset from the current fields, excluding
-`resolution`, `frame_limit`, `vsync`, `antialiasing` and `show_fps`. Bind the selector to
-`Graphics_Preset.quality` with `"options":"Low|Medium|High|Ultra"`. It applies presets and
-shows Custom automatically when manual changes no longer match one.
+`render.graphics_quality_of(graphics^)` derives the preset from the fields, except `resolution`,
+`frame_limit`, `vsync`, `antialiasing` and `show_fps`. Bind the selector to
+`Graphics_Preset.quality` with `"options":"Low|Medium|High|Ultra"`; it shows Custom when manual
+changes match no preset.
 
-`resolution` sets the line count, up to one pixel per point. Auto (0) defaults to a step below the
-display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR shows them full size.
+`resolution` sets the line count, up to one pixel per point. Auto (0) draws the preset's
+`render_scale` of the display (High 77 %: 1080 draws 832), `render.RESOLUTION_NATIVE` all; TAA or
+FSR shows them full size. Lines chosen win over the preset's scale.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
 ## Persist

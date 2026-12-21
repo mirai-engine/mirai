@@ -80,10 +80,14 @@ float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, uint ins
         face += covered * scene_refracted(g.position, normalize(outside), depth, g.roughness, uv)
             * surface_through(m, g.base_color, float3(reflection));
     }
-    Shading s = glass_shading(m, g);
-    float3 around = indirect_lobes(g.position, g.normal, g.view, s, INDIRECT_SPECULAR, g.occlusion).radiance;
+    float3 transmission = material_absorption(m, params.max_distance);
+    float3 around = float3(0.0);
+    if (any(transmission != 0.0)) {
+        Shading s = glass_shading(m, g);
+        around = indirect_lobes(g.position, g.normal, g.view, s, INDIRECT_SPECULAR, g.occlusion).radiance;
+    }
     float3 back = reflect(-g.view, g.normal);
-    float3 inside = around * material_absorption(m, params.max_distance)
+    float3 inside = around * transmission
         + solid_scatter(m, instance, g.position, back, params.max_distance, params.medium_top);
     return face + covered * inside * reflection;
 }
@@ -98,21 +102,53 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Attenuate the scene behind a cabin window before the window bends it.
     // Alpha tells glass_levels.comp where the layer stands in front of it.
     if (params.snapshot != 0u) {
-        float3 color = scene.Load(int3(p, 0)).rgb;
-        if (params.medium != 0u && depth > 0.0 && layer_ids.Load(int3(p, 0)).y + 1u != params.medium
-            && (meshes[instance_mesh(instances[params.medium - 1u])].flags & MESH_FLAG_CLOSED) == 0u) {
-            float to = params.deeper != 0u ? deeper_depth.Load(int3(p, 0)).r : 0.0;
-            color = solid_segment(p, uv, color, depth, to, false);
+        // With effects behind a window, integrate the background in place
+        // before they blend. Only the subsequent copy writes coverage.
+        bool background = params.snapshot == 2u;
+        float4 input = background ? out_color[p] : scene.Load(int3(p, 0));
+        float3 color = input.rgb;
+        float coverage = depth > 0.0 ? 1.0 : 0.0;
+        if (background && depth <= 0.0) return;
+        if (params.snapshot != 3u && depth > 0.0 && (params.wet_blend != 0u || params.medium != 0u)) {
+            uint2 ids = layer_ids.Load(int3(p, 0));
+            float4 surface = layer_normal.Load(int3(p, 0));
+            uint bits = gbuffer_bits_unpack(surface);
+            if (params.wet_blend != 0u && (bits & (GBUFFER_GLASS_SHEET | GBUFFER_GLASS_EXIT)) == GBUFFER_GLASS_SHEET) {
+                if (background) {
+                    Material m = material_row(ids.x, material_values_of(ids.y));
+                    float behind = opaque_depth(uv);
+                    float path = max(behind - depth, 0.0) * length(view_ray(uv));
+                    color = sheet_filtered(m, surface.z, uv, behind, color, path, material_absorption(m, path));
+                    wet_effect[p] = float4(finite_or_zero(color), 0.0);
+                    coverage = 0.0;
+                } else {
+                    // Subtract exactly the filtered background seen by the blend unit.
+                    // The raw scene stays in the copy for displaced samples.
+                    float opacity = saturate(input.a);
+                    float3 stored = wet_effect[p].rgb;
+                    wet_effect[p] = float4(color - stored * (1.0 - opacity), opacity);
+                    return;
+                }
+            } else if (!background && params.wet_blend != 0u) {
+                // A tap on the same mesh can land on an exit or a thin texel.
+                wet_effect[p] = 0.0;
+            } else if (params.medium != 0u && ids.y + 1u != params.medium
+                && (meshes[instance_mesh(instances[params.medium - 1u])].flags & MESH_FLAG_CLOSED) == 0u) {
+                float to = params.deeper != 0u ? deeper_depth.Load(int3(p, 0)).r : 0.0;
+                color = solid_segment(p, uv, color, depth, to, false);
+            } else if (background) return;
         }
-        out_color[p] = float4(finite_or_zero(color), depth > 0.0 ? 1.0 : 0.0);
+        out_color[p] = float4(finite_or_zero(color), coverage);
         return;
     }
     if (depth <= 0.0) return;
     float4 normal = layer_normal.Load(int3(p, 0));
     uint2 ids = layer_ids.Load(int3(p, 0));
     Material m = material_row(ids.x, material_values_of(ids.y));
+    if (glass_composed_here(m)) return;
     Glass g = glass_of(p, uv, depth, layer_albedo.Load(int3(p, 0)), normal, layer_emission.Load(int3(p, 0)));
     if ((gbuffer_bits_unpack(normal) & GBUFFER_GLASS_EXIT) != 0u) {
+        glass_coverage(p, saturate(g.alpha));
         out_color[p] = float4(finite_or_zero(glass_leave(p, uv, depth, g, m, ids.y)), 1.0);
         return;
     }
@@ -120,23 +156,29 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Where the layer does not cover, the scene behind shows as it is.
     float covered = saturate(g.alpha);
     float3 own = out_color[p].rgb;
-    float3 behind = (1.0 - covered) * scene.Load(int3(p, 0)).rgb;
+    bool sheet = (gbuffer_bits_unpack(normal) & GBUFFER_GLASS_SHEET) != 0u;
+    float3 behind = scene.Load(int3(p, 0)).rgb;
+    if (sheet && params.wet_blend != 0u && covered < 1.0) {
+        float4 effect = wet_effect[p];
+        behind = max(0.0, behind * (1.0 - effect.a) + effect.rgb);
+    }
+    behind *= 1.0 - covered;
     if (!(covered > 0.0)) { out_color[p] = float4(finite_or_zero(own * air.kept + behind), 1.0); return; }
     float3 through = covered * glass_through(m, g, glass_shading(m, g));
     if (!material_solid(m)) {
         float3 passed = (1.0 - covered) + through;
+        glass_coverage(p, 1.0 - luminance(saturate(passed)));
         float3 color = own * air.kept + behind + scene_through(uv, depth, m.transmission > 0.0 ? g.roughness : 0.0, scene.Load(int3(p, 0)).rgb, opaque_depth(uv)) * through + saturate(1.0 - passed) * air.sent;
         out_color[p] = float4(finite_or_zero(color), 1.0);
         return;
     }
     // What the solid absorbed of the scene on the way and scattered towards the eye on it.
     float3 direction = refract(-g.view, g.normal, 1.0 / m.ior);
-    Instance inst = instances[ids.y];
     float3 radiance;
     float path;
     float3 absorbed;
-    if ((meshes[instance_mesh(inst)].flags & MESH_FLAG_CLOSED) == 0u) {
-        Sheet_Seen seen = sheet_through(m, g, uv, ids.y);
+    if (sheet) {
+        Sheet_Seen seen = sheet_through(m, g, uv, ids.y, params.wet_blend != 0u);
         absorbed = seen.absorbed;
         radiance = seen.radiance;
         path = seen.travelled;
@@ -151,6 +193,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     // Through a top that faces up the view entered at the height of the top.
     float3 scattered = solid_scatter(m, ids.y, g.position, direction, path, g.normal.y > 0.7 ? g.position.y : SOLID_TOP_UNKNOWN);
     float3 passed = (1.0 - covered) + absorbed * through;
+    glass_coverage(p, 1.0 - luminance(saturate(passed)), sheet && covered >= 0.5);
     float3 color = (own + scattered * through) * air.kept + behind + radiance * through + saturate(1.0 - passed) * air.sent;
     out_color[p] = float4(finite_or_zero(color), 1.0);
 }

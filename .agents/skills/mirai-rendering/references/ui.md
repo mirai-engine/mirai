@@ -54,7 +54,8 @@ the sole scene solid (`in_game` in Play, `selected` in editor).
 ## Billboards and ribbons
 
 `engine/render/billboards.odin`: transient per-frame `billboard_add` / `ribbon_add` into
-`Billboards` (`life="transient"`), blended unlit in `Blend` before TAA (respecting `Glass_Depth`,
+`Billboards` (`life="transient"`), blended unlit in `Blend` before TAA (respecting `Water_Depth`
+and `Media` up to each fragment, including dry gaps in the water,
 exposure-relative premultiplied radiance, cap `BILLBOARD_CAPACITY` / `RIBBON_POINT_CAPACITY` with
 `render.billboards_capacity` on overflow; zero allocs after first frame). Shader helpers:
 `mirai_billboard_screen` and `mirai_billboard_axial` (`scene.slang`; rotation not in motion

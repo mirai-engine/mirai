@@ -138,6 +138,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
         profile=&app.profiler.profile,
         on_pipelines=pipelines_wait_report if desc.window else pipelines_log_report,on_pipelines_user=&wait,
         later=desc.render_later,ui_only=desc.render_ui_only,
+        pipeline_keys=pipeline_keys_read(app) if !desc.render_ui_only else nil,
     })
     pipelines_wait_end(&wait)
     if !initialized {
@@ -153,6 +154,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
 app_gpu_destroy :: proc(app:^App) {
     app_shaders_close(app)
     if app.renderer!=nil {
+        if app.renderer.device!=nil && !app.renderer.ui_only {pipeline_keys_write(app)}
         if app.renderer.device!=nil {render.renderer_destroy(app.renderer)}
         free(app.renderer,app.allocator)
         app.renderer=nil
@@ -1019,9 +1021,11 @@ pending_assets :: proc(app:^App) -> int {
 // wait above 0: its frames stream the textures of what it sees and it goes on
 // past frames, up to that long, while one is pending, then frames more for
 // them to settle. debug: lines of the caller drawn over every frame, with a
-// size too. False: app_draw_problem says why. Between frames.
-app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
-    return app_offscreen_world(app,world,frames,size,editor,allocator,wait,debug,true)
+// size too. wide, with a size: also the image before the tonemap, linear
+// RGBA 32-bit float (render.View_Wide.Scene), in allocator. False:
+// app_draw_problem says why. Between frames.
+app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil,wide:^[]f32=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
+    return app_offscreen_world(app,world,frames,size,editor,allocator,wait,debug,true,wide)
 }
 
 // Draws one offscreen game frame without reading pixels or waiting for pipelines.
@@ -1031,9 +1035,9 @@ app_draw_world :: proc(app:^App,world:rawptr) -> bool {
 }
 
 @(private)
-app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:rawptr,allocator:runtime.Allocator,wait:time.Duration,debug:[]render.Debug_Lines,readback:bool) -> (pixels:[]u8,width,height:int,ok:bool) {
+app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:rawptr,allocator:runtime.Allocator,wait:time.Duration,debug:[]render.Debug_Lines,readback:bool,wide:^[]f32=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
     r:=app.renderer
-    if r==nil || world==nil || app.drawable.x<=0 || app.drawable.y<=0 || size.x<0 || size.y<0 {return}
+    if r==nil || world==nil || app.drawable.x<=0 || app.drawable.y<=0 || size.x<0 || size.y<0 || wide!=nil && size=={} {return}
     ui_only:=app.ui_only
     app.ui_only=false
     defer app.ui_only=ui_only
@@ -1077,7 +1081,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
             texture_writes=extras.texture_writes[:extras.texture_write_count],
             offscreen=true,streamed=wait>0,settle_gi=wait>0,detail=app.detail,
         }
-        seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=frame==0,rect={0,0,size.x,size.y},texture=texture,inspection=app.inspection}}
+        seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=frame==0,rect={0,0,size.x,size.y},texture=texture,inspection=app.inspection,wide=wide!=nil?.Scene:.None}}
         if alone {desc.ui,desc.views,desc.panels,desc.debug=nil,seen[:],nil,debug}
         drawn=render.renderer_frame(r,desc)
         extras.layer_count,extras.panel_count,extras.debug_count=0,0,0
@@ -1100,8 +1104,16 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
     render.renderer_camera_cut(r)
     if !readback {return nil,0,0,drawn}
     if !drawn {return}
-    if alone {return render.view_texture_capture(r,texture,allocator)}
-    return render.renderer_capture(r,allocator)
+    if !alone {return render.renderer_capture(r,allocator)}
+    if wide!=nil {
+        linear,error:=make([]f32,int(size.x)*int(size.y)*4,allocator)
+        if error!=nil {return}
+        if !render.view_texture_wide(r,texture,linear) {delete(linear,allocator);return}
+        wide^=linear
+    }
+    pixels,width,height,ok=render.view_texture_capture(r,texture,allocator)
+    if !ok && wide!=nil {delete(wide^,allocator);wide^=nil}
+    return
 }
 
 // Maximum frames past texture streaming that an automatic capture (wait > 0)

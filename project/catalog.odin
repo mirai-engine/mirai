@@ -57,15 +57,15 @@ catalog_entry_text :: proc(entry:^Catalog_Entry,allocator:=context.allocator) ->
 // the plugins there are none yet.
 catalog_read :: proc(folder:string,c:^Catalog) -> (result:Error) {
     c^={}
-    if !os.is_dir(folder) {result.code=.Not_Found;return}
+    if !base.is_folder(folder) {result.code=.Not_Found;return}
     plugins:=path(folder,CATALOG_PLUGINS,allocator=context.temp_allocator)
-    if !os.is_dir(plugins) {return}
-    entries,read_error:=os.read_all_directory_by_path(plugins,context.temp_allocator)
+    if !base.is_folder(plugins) {return}
+    entries,read_error:=base.source_list(plugins,context.temp_allocator)
     if read_error!=nil {result.code=.Read_Failed;return}
-    slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+    slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
     count:=0
     for entry in entries {
-        if entry.type!=.Regular || !strings.has_suffix(entry.name,".json") {continue}
+        if entry.kind!=.File || !strings.has_suffix(entry.name,".json") {continue}
         name:=strings.trim_suffix(entry.name,".json")
         if count==MAX_CATALOG {return error_about(.Read_Failed,name)}
         data,file_error:=serial.file_read(path(plugins,entry.name,allocator=context.temp_allocator),context.temp_allocator)

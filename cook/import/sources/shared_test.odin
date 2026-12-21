@@ -10,6 +10,7 @@ import ka "mirai:cook/kai"
 import "mirai:std/base"
 import "mirai:store"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 
@@ -54,10 +55,11 @@ texture :: proc(t:^testing.T,types:^asset.Types,key,version:u64) -> []u8 {
 }
 
 // Two machines of an org share derived data through the org's cache on its
-// server: what Ana's cook keeps reaches the cache, and Ben's miss of the same
-// key takes it whole, as the same bytes. What nobody built is a miss; a
-// folder that is no workspace of an org shares nothing; and with the server
-// down a miss is only a miss, built here.
+// server: what Ana's cook keeps reaches the cache once the org is on Pro (on
+// Free the hosted cache refuses it), and Ben's misses of the same keys, looked
+// up together, take them whole in one fetch, as the same bytes. What nobody
+// built is a miss; a folder that is no workspace of an org shares nothing;
+// and with the server down a miss is only a miss, built here.
 @(test)
 two_machines_of_an_org_share_derived_data_through_its_cache :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-shared-ddc")
@@ -98,28 +100,50 @@ two_machines_of_an_org_share_derived_data_through_its_cache :: proc(t:^testing.T
     defer asset.types_destroy(&types)
     KEY,VERSION :: 0x5eed,3
 
-    // Ana's cook, a program of one job, keeps a result and gives it to the org.
-    source,close:=ka.org_cache_open(&ana.s,ana.root)
-    if !testing.expect(t,close!=nil,"a workspace of an org's repository shares with it") {return}
-    built:=cache.Cache{store=&ana.s,source=source}
-    testing.expect(t,cache.put(built,"textures",KEY,VERSION,texture(t,&types,KEY,VERSION)),"Ana's cook keeps its result")
-    taken,given:=close(source)
-    testing.expect_value(t,taken,0)
-    testing.expect_value(t,given,1)
+    // Ana's cook, a program of one job, keeps results and gives them to the
+    // org: the hosted cache keeps them only for a Pro org.
+    plans:=[?]struct{plan:authority.Plan,given:int}{{.Free,0},{.Pro,2}}
+    for p in plans {
+        if p.plan!=.Free {
+            admin:remote.Session
+            if !testing.expect_value(t,remote.session_open(&admin,server,vcs.identity_make()),vcs.Error.None) {return}
+            testing.expect_value(t,remote.org_plan_set(&admin,org,p.plan,sv.operator),vcs.Error.None)
+            remote.session_close(&admin)
+        }
+        source,close:=ka.org_cache_open(&ana.s,ana.root)
+        if !testing.expect(t,close!=nil,"a workspace of an org's repository shares with it") {return}
+        built:=cache.Cache{store=&ana.s,source=source}
+        for key in ([]u64{KEY,KEY+3}) {
+            testing.expect(t,cache.put(built,"textures",key,VERSION,texture(t,&types,key,VERSION)),"Ana's cook keeps its result")
+        }
+        taken,given:=close(source)
+        testing.expectf(t,taken==0 && given==p.given,"%v: %d taken, %d given",p.plan,taken,given)
+    }
 
-    // Ben's editor keeps its team open and takes it whole on a miss.
+    // Ben's editor keeps its team open and takes them whole, asking once for
+    // what its pass lacks.
     shared:ka.Shared_Cache
     from:=ka.shared_source(&shared,&ben.team,ben.root)
     if !testing.expect(t,from.fetch!=nil && from.kept!=nil,"Ben's workspace shares with the org") {return}
+    Counted :: struct {source:cache.Source,calls:int}
+    counted:=Counted{source=from}
+    fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
+        c:=(^Counted)(user)
+        c.calls+=1
+        c.source.fetch(c.source.user,into,namespace,names,status)
+    }
+    found:[3]bool
+    cache.lookup({store=&ben.s,source={fetch=fetch,user=&counted}},"textures",{KEY,KEY+3,KEY+1},VERSION,found[:])
+    testing.expectf(t,counted.calls==1 && found==[3]bool{true,true,false},"one fetch takes what Ana built: %d, %v",counted.calls,found)
     use:=cache.Cache{store=&ben.s,source=from}
     file:asset.Asset
-    if testing.expect(t,cache.load(use,"textures",KEY,VERSION,&file),"Ben's cook takes what Ana built") {
+    if testing.expect(t,cache.load({store=&ben.s},"textures",KEY,VERSION,&file),"Ben's cook reads what it took") {
         testing.expect(t,file.blob.header.id==cache.id(KEY,VERSION),"the same result, by its id")
         asset.asset_close(&file)
     }
     testing.expect(t,!cache.has(use,"textures",KEY+1,VERSION),"what nobody built is a miss")
-    taken,given=ka.shared_close(&shared)
-    testing.expect_value(t,taken,1)
+    taken,given:=ka.shared_close(&shared)
+    testing.expect_value(t,taken,2)
     testing.expect_value(t,given,0)
 
     // A folder that is no workspace of an org shares nothing.

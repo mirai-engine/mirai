@@ -249,7 +249,7 @@ billboards_submit :: proc(given:^Billboards,drawn:^Billboards_Drawn,id:core.Worl
     }
     if app==nil || app.renderer==nil || drawn.quad_count+drawn.point_count==0 {return}
     drawn.renderer,drawn.world=app.renderer,id
-    frame_pass(app.renderer,.Blend,billboards_record,drawn)
+    frame_node(app.renderer,{stage=.Blend,name="billboards",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=billboards_record,user=drawn})
 }
 
 // The quads, then the ribbons, of the world of the pass, on its side of glass.
@@ -267,18 +267,19 @@ billboards_record :: proc(pass:^Pass,user:rawptr) {
     quad_pipeline:=pass_stage_pipeline(pass,BILLBOARD_PIPELINE) if quads else 0
     ribbon_pipeline:=pass_stage_pipeline(pass,RIBBON_PIPELINE) if points else 0
     if quad_pipeline==0 && ribbon_pipeline==0 {return}
-    Params :: struct {pass,count,pad0,pad1:u32}
-    pass_surface_read(pass,1,.Linear_Depth)
-    pass_surface_read(pass,2,.Glass_Depth)
+    Params :: struct {pass,count,pad0,pad1:u32,media:Media_Grid}
+    pass_resource(pass,1,.Opaque_Depth)
+    pass_resource(pass,2,.Water_Depth)
+    media:=pass_media(pass,3)
     pass_blend_begin(pass,"billboards")
     if quad_pipeline!=0 {
-        params:=Params{pass=u32(pass.glass),count=u32(drawn.quad_count)}
+        params:=Params{pass=u32(pass.glass),count=u32(drawn.quad_count),media=media}
         pass_buffer(pass,0,BILLBOARD_QUADS)
         pass_pipeline(pass,quad_pipeline)
         if pass_params(pass,&params,size_of(params)) {pass_draw(pass,6,u32(drawn.quad_count))}
     }
     if ribbon_pipeline!=0 {
-        params:=Params{pass=u32(pass.glass),count=u32(drawn.point_count)}
+        params:=Params{pass=u32(pass.glass),count=u32(drawn.point_count),media=media}
         pass_buffer(pass,0,BILLBOARD_POINTS)
         pass_pipeline(pass,ribbon_pipeline)
         if pass_params(pass,&params,size_of(params)) {pass_draw(pass,6,u32(drawn.point_count-1))}

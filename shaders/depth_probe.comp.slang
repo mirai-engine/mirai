@@ -14,6 +14,8 @@ struct Params_Block {
     uint count;
     uint view;
     float2 scale;                          // render pixels per pixel of the drawable
+    uint2 size;                            // what the view draws of linear_depth, render pixels
+    uint2 pad;
     float4 pixels[DEPTH_PROBE_CAPACITY];   // x, y in pixels of the drawable from the corner of the view, z the view
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -28,7 +30,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (i >= params.count || i >= DEPTH_PROBE_CAPACITY || cell.x >= DEPTH_PROBE_CELLS || cell.y >= DEPTH_PROBE_CELLS) return;
     float4 probe = params.pixels[i];
     if (uint(probe.z) != params.view) return;
-    int2 size = texture_size(linear_depth, 0);
+    int2 size = int2(params.size);
     float2 low = probe.xy + (float2(cell) - DEPTH_PROBE_CELLS * 0.5) * DEPTH_PROBE_CELL;
     int2 first = int2(floor(low * params.scale));
     int2 last = max(int2(ceil((low + DEPTH_PROBE_CELL) * params.scale)), first + 1);

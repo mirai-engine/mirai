@@ -262,7 +262,7 @@ s3_release_redirect :: proc(t:^testing.T) {
         hash:=store.address_of_bytes(bytes)
         manifest:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
             engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-        manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=hash,revision=hash}
+        manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=hash,revision=hash,tree=hash}
         testing.expect_value(t,kai.release_manifest_sign(&manifest,&owner),kai.Error.None)
         if !testing.expect_value(t,remote.release_publish(&p,&manifest,{bytes}),kai.Error.None) {
             return

@@ -1,6 +1,7 @@
 package build
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -40,6 +41,13 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
     if capacities:=project.cache_path(p.root,project.CAPACITY_CACHE,allocator=a);!server && os.is_file(capacities) {
         append(&copies,Copy{
             from=capacities,to=project.cache_path(folder,project.CAPACITY_CACHE,allocator=a),
+        })
+    }
+    // The pipelines the runs of the project bound: the game makes them first,
+    // behind its loading screen, wherever its player starts cold.
+    if keys:=project.cache_path(p.root,project.PIPELINE_KEYS_CACHE,allocator=a);!server && os.is_file(keys) {
+        append(&copies,Copy{
+            from=keys,to=project.cache_path(folder,project.PIPELINE_KEYS_CACHE,allocator=a),
         })
     }
     if cross.folder!="" {
@@ -102,17 +110,21 @@ job_ship :: proc(job:^Job) -> Failure {
            !game_catalog_write(folder,kai.RELEASE_ABOUT,transmute([]u8)base.text_get(p.manifest.description[:])) {return .Copy_Failed}
         backend:=shaders.HOST_BACKEND
         if job.cross.folder!="" {backend=job.cross.target==.Darwin_Arm64?.Metal:.Vulkan}
-        generation:=shaders_start(&p,backends=job.game_backends+{backend})
+        generation:=shaders_start(&p,backends=job.game_backends+{backend},wanted=abi.DEFERRED_ALL)
         shaders_wait(generation)
         defer shaders_destroy(generation)
-        if generation.result.status==.Failed {
-            job.result.text=strings.clone(generation.result.message,virtual.arena_allocator(&job.arena))
+        // A game ships every shader of its project or none.
+        if generation.result.status==.Failed || generation.result.failed!="" {
+            job.result.text=strings.clone(generation.result.message if generation.result.status==.Failed else fmt.tprintf("the shaders of the project that failed:\n%s",generation.result.failed),virtual.arena_allocator(&job.arena))
             return .Shaders
         }
         copies:=make([dynamic]Copy,context.temp_allocator)
-        manifest:=shaders_copies(&copies,job.root,folder,context.temp_allocator,backend)
-        if !copies_run(copies[:]) {return .Copy_Failed}
-        if manifest!=nil && os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
+        manifest,pack,read:=shaders_copies(&copies,job.root,folder,context.temp_allocator,backend)
+        if !read || !copies_run(copies[:]) {return .Copy_Failed}
+        if manifest!=nil {
+            if os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_PACK,allocator=context.temp_allocator),pack)!=nil {return .Copy_Failed}
+            if os.write_entire_file(project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_MANIFEST,allocator=context.temp_allocator),manifest)!=nil {return .Copy_Failed}
+        }
         features=abi.render_features_text(generation.result.features,context.temp_allocator)
     }
     if job.server && (!game_catalog_write(folder,kai.RELEASE_COVER,nil) ||

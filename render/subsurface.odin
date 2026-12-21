@@ -11,8 +11,8 @@ import "mirai:rhi"
 // are not made.
 @(private)
 subsurface_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	ok := target(r, nil, &t.subsurface[0], t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface light", shared = true)
-	ok &&= target(r, nil, &t.subsurface[1], t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface spread", shared = true)
+	ok := target(r, nil, &t.subsurface[0], t.full_width, t.full_height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface light", shared = true)
+	ok &&= target(r, nil, &t.subsurface[1], t.full_width, t.full_height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface spread", shared = true)
 	return ok
 }
 

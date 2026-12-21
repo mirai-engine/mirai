@@ -5,26 +5,27 @@
 //! variant shadow MIRAI_RASTER_SHADOW=1
 // cost: counts by mesh and material too (cost.slang), in the frame of a
 // request alone, of the view and of the maps.
-//! variant cost MIRAI_COST=1
-//! variant shadow_cost MIRAI_RASTER_SHADOW=1 MIRAI_COST=1
+//! constant cost MIRAI_COST
 // The vertices a round of the raster of the visibility target draws
 // (raster_lists.slang), a group a cluster of those the round takes that no
 // round listed yet: each of its vertices is placed once, where
 // gbuffer_build.slang puts it, with what its pose, its islands and the
-// vertex hook of a batch move it by; each of its triangles is kept unless
-// the raster would give it no pixel (raster_triangle_shows); the vertices
-// those triangles use take the next places of the list, in the order the
+// vertex hook of a batch move it by. Drop triangles that cover no pixel
+// (raster_triangle_shows) or fall entirely in finer sun levels, including
+// the filter margin (shadow_inside_inner). The vertices of the remaining
+// triangles take the next places of the list, in the order the
 // cluster has them, and the entry keeps where they start, which triangles
 // show and which vertices they use for raster_triangles.comp. A cluster
 // whose vertices or triangles find no room in their lists is left to the
 // next round, which starts them again; the last round of a view has none
 // after it, and counts what it leaves out. What the view would hold in one
 // round, what its clusters write and what the last leaves out, is what the
-// lists grow to (Stats_Block.raster_need). Of the maps, a cluster is placed
+// lists grow to (CULL_RASTER_NEED). Of the maps, a cluster is placed
 // as its map draws it (at rest or as its pose and the vertex hook have it,
 // with its islands as the cut of its map sees them), and a triangle kept
-// where it covers a texel center of the square of its map, both faces; the
-// rounds share the same lists as the view (Stats_Block.shadow_need).
+// where it covers a texel center of the square of its map, of a closed mesh
+// the faces toward the sun alone, else both; the rounds share the same lists
+// as the view (Stats_Block.shadow_need).
 // The stage itself leaves out a cluster whose entry names the slot of a
 // program (raster_listed_slot: of an instance of a batch that the function
 // vertex of that program moves, batch_program_slot): the stage of that
@@ -37,9 +38,7 @@
 #include "visibility.slang"
 #include "raster_lists.slang"
 #include "cull_stats.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #ifdef MIRAI_RASTER_SHADOW
 #include "shadow_cull.slang"
 #endif
@@ -104,14 +103,10 @@ void raster_need(uint vertices, uint triangles) {
     InterlockedAdd(cull_state[CULL_RASTER_NEED], vertices, before);
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedMax(stats[0].shadow_need[0], before + vertices);
-#else
-    InterlockedMax(stats[0].raster_need[0], before + vertices);
 #endif
     InterlockedAdd(cull_state[CULL_RASTER_NEED + 1u], triangles, before);
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedMax(stats[0].shadow_need[1], before + triangles);
-#else
-    InterlockedMax(stats[0].raster_need[1], before + triangles);
 #endif
 }
 
@@ -129,18 +124,11 @@ void cluster_left(uint e, uint vertices, uint triangles) {
 #ifdef MIRAI_RASTER_SHADOW
     InterlockedAdd(stats[0].shadow[SHADOW_STATS_LEFT], 1u);
 #else
-    if (vertices != 0u) {
-        InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_VERTICES], vertices);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_RASTER_VERTICES], vertices);
-    }
-    if (triangles != 0u) {
-        InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_TRIANGLES], triangles);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_RASTER_TRIANGLES], triangles);
-    }
+    if (vertices != 0u) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_VERTICES], vertices);
+    if (triangles != 0u) InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_RASTER_TRIANGLES], triangles);
 #endif
 }
 
-#ifdef MIRAI_COST
 // What the count of a request adds of a cluster as its round decides it: of
 // the view, the cluster and its triangles once it is drawn or left out for
 // good, and the triangles that show of one drawn; of the maps, the triangles
@@ -155,7 +143,6 @@ void raster_cost(Visible_Cluster entry, uint mesh, bool listed, uint shown, uint
     if (listed) cost_add(mesh, entry.material, COST_RASTER_TRIANGLES, shown);
 #endif
 }
-#endif
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -203,9 +190,15 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // The square of its map in the atlas.
     Shadow_Map map = sun_level(entry.program);
     float4 window = shadow_atlas_window(map);
-    float2 resolution = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
-    // The maps draw both faces of every triangle.
-    bool two_sided = true;
+    float2 resolution = shadow_atlas_size(map);
+    // Along every line of the light the first face of a closed mesh it meets
+    // turns toward the sun, so the faces turned away add no depth the map
+    // keeps. An open mesh, or a tested one whose front its mask may cut away,
+    // draws both. The axes of a map turn the other way from those of a view
+    // (shadow_map_local), so a face toward the sun winds clockwise there,
+    // whether or not the view mirrors the world.
+    bool two_sided = (mesh.flags & MESH_FLAG_CLOSED) == 0u || (bin & RASTER_BIN_TESTED) != 0u;
+    bool turned = !view_mirrored();
     Gbuffer_Cluster k = (Gbuffer_Cluster)0;
     k.posed = INVALID;
     k.first_vertex = 0u;
@@ -227,6 +220,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     float4 window = float4(0.0, 0.0, frame.resolution);
     float2 resolution = frame.resolution;
     bool two_sided = (bin & RASTER_BIN_TWO_SIDED) != 0u;
+    bool turned = false;
     Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along, b);
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.instance)) k.moved = visible_moved[e * 2u];
@@ -261,10 +255,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (mirrored) corners = corners.xzy;
         if (corners.x == corners.y || corners.y == corners.z || corners.x == corners.z) continue;
         bool small;
-        bool shows = raster_triangle_shows(clips[corners.x], clips[corners.y], clips[corners.z], two_sided, window, resolution, params.margin, small);
+        float4 pixels;
+        uint3 wound = turned ? corners.xzy : corners;
+        bool shows = raster_triangle_shows(clips[wound.x], clips[wound.y], clips[wound.z], two_sided, window, resolution, params.margin, small, pixels);
         uint smalls = WaveActiveCountBits(small);
         if (WaveIsFirstLane() && smalls != 0u) InterlockedAdd(small_count, smalls);
         if (!shows) continue;
+#ifdef MIRAI_RASTER_SHADOW
+        // The window already counts rows up from the bottom, like the map span.
+        float texel = shadow_map_texel(map);
+        float2 center = map.span.xy + (0.5 * (pixels.xy + pixels.zw + 1.0) - window.xy) * texel;
+        float2 extent = 0.5 * (pixels.zw - pixels.xy) * texel;
+        if (shadow_inside_inner(map, center, extent)) continue;
+#endif
         InterlockedOr(shown[t >> 5u], 1u << (t & 31u));
         InterlockedOr(used[corners.x >> 5u], 1u << (corners.x & 31u));
         InterlockedOr(used[corners.y >> 5u], 1u << (corners.y & 31u));
@@ -301,9 +304,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
                 cluster_left(e, room ? 0u : vertices, room_triangles ? 0u : triangles);
             }
         }
-#ifdef MIRAI_COST
-        raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
-#endif
+        if (MIRAI_COST) raster_cost(entry, instance_mesh(inst), listed, triangles, triangle_count);
         // Once: a cluster left to the next round is tested again there.
         uint kind = draw_kind(inst);
 #ifdef MIRAI_RASTER_SHADOW

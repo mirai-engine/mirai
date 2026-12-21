@@ -163,6 +163,29 @@ addresses_write :: proc(w:^Writer,addresses:[]store.Hash) {
     write_bytes(w,mem.slice_data_cast([]u8,addresses))
 }
 
+// One ranged read of an object that covers the wanted spans [first, first+count).
+Span_Read :: struct {offset,size:i64,first,count:int}
+
+// Covers sorted, disjoint spans of {offset, size} with few reads: a gap of at most slack
+// is read through, and a read stops growing at most bytes unless one span is larger.
+reads_merge :: proc(spans:[][2]i64,slack,most:i64,out:^[dynamic]Span_Read) -> Error {
+    clear(out)
+    for s,i in spans {
+        if s[0]<0 || s[1]<=0 || s[0]>max(i64)-s[1] ||
+           i>0 && s[0]<spans[i-1][0]+spans[i-1][1] {return .Invalid_Argument}
+        if n:=len(out);n>0 {
+            r:=&out[n-1]
+            if s[0]-(r.offset+r.size)<=slack && s[0]+s[1]-r.offset<=most {
+                r.size=s[0]+s[1]-r.offset
+                r.count+=1
+                continue
+            }
+        }
+        if _,e:=append(out,Span_Read{s[0],s[1],i,1});e!=nil {return .Out_Of_Memory}
+    }
+    return .None
+}
+
 @(private)
 put_u32 :: proc(out:[]u8,v:u32) {
     for k in 0..<4 {out[k]=u8(v>>(8*uint(k)))}

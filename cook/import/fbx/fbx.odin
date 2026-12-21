@@ -23,7 +23,7 @@ import ufbx "mirai:third_party/ufbx"
 FORMAT :: importer.Format{
     name="FBX",
     extensions={0=".fbx"},
-    version=2,
+    version=3,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom}, // what FBX means when a file does not say
     sniff=sniff,
     read=read,
@@ -416,7 +416,6 @@ fbx_faces :: proc(f:^Fbx,builder:^importer.Mesh_Builder,node:^ufbx.Node,mesh:^uf
     if len(mesh.uv_sets)>0 {tangent,bitangent=mesh.uv_sets[0].vertex_tangent,mesh.uv_sets[0].vertex_bitangent}
     stated:=tangent.exists && bitangent.exists && normal.exists
     color:=mesh.vertex_color
-    if uv1.exists {builder.has_uv1=true}
     if !position.exists {return importer.fail(r,.Malformed,"FBX mesh %s has no vertex positions",mesh.name)}
     points:=make([dynamic][3]f32,context.temp_allocator)
     corners_of:=make([dynamic]u32,context.temp_allocator)

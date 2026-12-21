@@ -201,7 +201,10 @@ work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
         if slot.ground {continue}
         all+=1
         if slot.kind!=.None && !slot.urgent {used+=1}
-        if slot.kind==.Build && slot.background && jobs.pending(&slot.counter) {running+=1}
+        // A read that finished since work_due still needs its job for the levels.
+        if slot.kind==.Build && slot.background {
+            if jobs.pending(&slot.counter) || slot.patient && slot.reads && slot.ok {running+=1}
+        }
     }
     if !urgent && 2*used>=all {return nil}
     if background && data.jobs!=nil && running>=max(jobs.worker_count(data.jobs)/WORK_BACKGROUND_SHARE,1) {return nil}

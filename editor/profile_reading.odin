@@ -19,7 +19,7 @@ PROFILE_CAUSE_MS :: 0.3           // ms over its usual time from which what a fr
 // that idled, a wait for the display, a graphics API that checks every call,
 // frames that drew stand-ins) that keeps its times from being the cost of its
 // frames. With any of them it is not comparable.
-Profile_Loss :: enum u8 {No_Frames,Stopped,Zones_Lost,Passes_Lost,Resized,Gpu_Unmeasured,Cold,Vsync,Frame_Limit,Validation,Stand_Ins,Transfers_Lost}
+Profile_Loss :: enum u8 {No_Frames,Stopped,Zones_Lost,Passes_Lost,Resized,Gpu_Unmeasured,Cold,Vsync,Frame_Limit,Validation,Stand_Ins,Transfers_Lost,Asset_Error}
 Profile_Losses :: bit_set[Profile_Loss;u16]
 
 // Where the wall time of a frame went, in ms: wall = work + wait + unknown.
@@ -71,6 +71,7 @@ profile_read :: proc(c:^Profile_Capture) {
     r^={worst=-1,cause={frame=-1,name=-1}}
     n:=len(c.frames)
     r.losses=profile_limits(c.conditions)
+    if c.asset_problem!="" {r.losses+={.Asset_Error}}
     if n==0 {r.losses+={.No_Frames}}
     if c.state==.Stopped {r.losses+={.Stopped}}
     if c.lost>0 {r.losses+={.Zones_Lost}}
@@ -303,6 +304,7 @@ loss_text :: proc(c:^Profile_Capture,loss:Profile_Loss) -> string {
     case .Stopped: return fmt.aprintf("Stopped after %d of %d frames: what the rest would have said is missing; record again and let it end",len(c.frames),c.requested)
     case .Zones_Lost: return fmt.aprintf("%d zones were lost: their time counts in the zone around them or in none, so no cause is confirmed; record fewer frames",c.lost)
     case .Passes_Lost: return fmt.aprintf("%d GPU pass details lost. Record fewer frames.",c.lost_passes)
+    case .Asset_Error: return c.asset_problem
     case .Transfers_Lost: return fmt.aprintf("%d transfer events lost. Byte totals remain available. Record fewer frames.",c.reading.lost_transfers)
     case .Resized: return "Render size changed during recording. Keep the viewport size fixed."
     case .Gpu_Unmeasured: return fmt.aprintf("%d drawn frames lack GPU times (a submission did not come back): gpu_ms and gpu leave them out",c.reading.gpu_unmeasured)
@@ -331,6 +333,7 @@ reading_texts :: proc(c:^Profile_Capture) {
         append(&notes,fmt.aprintf("The engine is built with -o:%s: times are not those of a release; mirai build engine --release builds it at Speed before measuring",strings.to_lower(k.optimization,context.temp_allocator)))
     }
     if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
+    if k.thermal>.Nominal {append(&notes,fmt.aprintf("The system ran %v while it recorded: it lowers the clocks of the CPU and the GPU, so the times are not the cost of the frames; let it cool and record again",k.thermal))}
     append(&notes,..c.loaded)
     if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}

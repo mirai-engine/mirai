@@ -24,6 +24,7 @@ READ_STATES :: "vfx read states"
 Emitter_Pose :: struct {
     frame:u64,
     id:u64,
+    first:u32, // slot in this emitter of the first row read back
     origin:[3]f32, // what the places of its particles are relative to; zero for those local to it or of an effect view
     local_space:bool,          // its particles are in its own axes, those of transform
     transform:matrix[4,4]f32,  // where it was in that frame
@@ -39,7 +40,7 @@ Emitter_Rows :: struct {
     words:[]u32,
 }
 
-// Asks for the rows of an emitter of the pool back, the first count of its
+// Asks for the rows of an emitter of the pool back, the last count of its
 // range: the pose to keep until emitter_rows brings them.
 emitter_read :: proc(pass:^erender.Pass,sync:^vfx.Particle_Sync,id:u64,count:u32) -> (pose:Emitter_Pose,ok:bool) {
     if pass.world!=sync.world {return}
@@ -47,7 +48,7 @@ emitter_read :: proc(pass:^erender.Pass,sync:^vfx.Particle_Sync,id:u64,count:u32
     erender.pass_readback(pass,r.particles.buffer,r.particles.offset,{READ_PARTICLES,r.particles.size}) or_return
     erender.pass_readback(pass,r.state.buffer,r.state.offset,{READ_STATE,r.state.size}) or_return
     if r.attributes.size>0 {erender.pass_readback(pass,r.attributes.buffer,r.attributes.offset,{READ_ATTRIBUTES,r.attributes.size}) or_return}
-    return {frame=pass.frame+1,id=id,origin=sync.pool.origin if !r.local else {},local_space=r.local_space,transform=r.transform},true
+    return {frame=pass.frame+1,id=id,first=r.first,origin=sync.pool.origin if !r.local else {},local_space=r.local_space,transform=r.transform},true
 }
 
 // A particle of rows in the world: its place and velocity, from those of its
@@ -72,6 +73,7 @@ emitter_rows :: proc(renderer:^erender.Renderer,sync:^vfx.Particle_Sync,poses:[]
     state,state_frame,_:=erender.readback(renderer,sync.world_id,READ_STATE)
     if state_frame!=frame || len(state)!=size_of(vfx.Gpu_State) {return}
     r:=vfx.emitter_ranges(&sync.pool,rows.id,u32(count)) or_return
+    if r.first!=rows.first || r.particles.size!=u64(len(data)) {return}
     if r.stride>0 {
         words,words_frame,_:=erender.readback(renderer,sync.world_id,READ_ATTRIBUTES)
         if words_frame!=frame || len(words)!=count*int(r.stride) {return}

@@ -13,15 +13,13 @@ Card_Test_Component :: struct {value:f32}
 card_test_provider_v1 :: proc(dst:rawptr) {
     out:=(^Card_Test_Provider)(dst)
     out^={}
-    out.provider.count=3
     out.provider.cards[0]={recipe="cube",group="Logic",icon=.Grid,component=Card_Test_Component}
     out.provider.cards[1]={recipe="no_such_recipe",icon=.Edit}
-    out.provider.cards[2]={recipe="sphere",group="Tests",icon=.Check}
+    out.provider.cards[CARD_PROVIDER_CAPACITY-1]={recipe="sphere",group="Tests",icon=.Check}
 }
 card_test_provider_v2 :: proc(dst:rawptr) {
     out:=(^Card_Test_Provider)(dst)
     out^={}
-    out.provider.count=1
     out.provider.cards[0]={recipe="cone",icon=.Edit}
 }
 

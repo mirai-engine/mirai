@@ -124,7 +124,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
             t = found.t;
             instance = found.instance;
             bool custom_gi;
-            s = ddgi_hit_evaluate(found.instance, found.primitive, found.bary, found.t * spread, material, custom_gi);
+            s = ddgi_hit_evaluate(found.instance, found.primitive, found.bary, found.t * spread,
+                                  arrived, material, custom_gi);
             if (custom_gi && !hit_inside(material, s.geometric_normal, arrived)) {
                 point = {found.instance, found.primitive, found.bary, found.t * spread, material.program_id, 0u, INVALID};
                 uint index = point_append(point);
@@ -148,7 +149,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         Mirai_Surface result = (Mirai_Surface)0;
         bool given = resume && point_record_given(head.point);
         if (given) result = point_record_load(head.point);
-        s = surface_from_hit(met, given, result);
+        s = surface_from_hit(met, arrived, given, result);
         material = met.m;
     }
 

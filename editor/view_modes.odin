@@ -59,7 +59,8 @@ VIEW_MODES :: [?]Core_View_Mode{
 // what editor.view_mode.set takes; group and submenu place it in the menu, under
 // the header of a group of the core when it names one. record draws it over
 // the lit image of the view that shows it, in its Inspect stage
-// (engine/render). Overlays compose with that mode and each other. A plugin
+// (engine/render), and binds what uses declares alone. Overlays compose with
+// that mode and each other. A plugin
 // submitting its own debug geometry can omit record and query view_overlay_enabled.
 View_Mode_Desc :: struct {
 	name, label, group, submenu, title: string,
@@ -68,6 +69,7 @@ View_Mode_Desc :: struct {
 	overlay: bool,
 	record: gpu.Stage_Proc,
 	user:   rawptr,
+	uses:   []gpu.Render_Use, // all record reads and writes, as a node of the Inspect stage
 }
 
 @(private)
@@ -79,6 +81,8 @@ View_Mode_Declared :: struct {
 	overlay:         bool,
 	record:          gpu.Stage_Proc,
 	user:            rawptr,
+	uses:            [gpu.RENDER_USE_CAPACITY]gpu.Render_Use,
+	use_count:       int,
 }
 
 // The modes the plugins declared in this frame.
@@ -101,10 +105,11 @@ view_modes_free :: proc(modes: ^View_Modes) {
 view_mode_declare :: proc(s: ^Session, desc: View_Mode_Desc) -> bool {
 	modes := s.view_modes
 	if modes == nil || !desc.overlay && desc.record == nil || desc.name == "" || len(desc.name) >= VIEW_MODE_NAME_BYTES {return false}
-	if view_mode_reserved(desc.name) || view_mode_declared(modes, desc.name) >= 0 {return false}
+	if view_mode_reserved(desc.name) || view_mode_declared(modes, desc.name) >= 0 || len(desc.uses) > gpu.RENDER_USE_CAPACITY {return false}
 	if modes.count >= len(modes.declared) {modes.dropped += 1; return false}
 	d := &modes.declared[modes.count]
-	d^ = {icon = desc.icon, record = desc.record, user = desc.user, overlay = desc.overlay}
+	d^ = {icon = desc.icon, record = desc.record, user = desc.user, overlay = desc.overlay, use_count = len(desc.uses)}
+	copy(d.uses[:], desc.uses)
 	base.text_set(d.name[:], desc.name)
 	base.text_set(d.label[:], desc.label if desc.label != "" else desc.name)
 	base.text_set(d.group[:], desc.group if desc.group != "" else "Plugins")
@@ -158,10 +163,13 @@ view_overlay_set :: proc(s: ^Session, name: string, enabled: bool) -> bool {
 @(private)
 view_overlay_record :: proc(pass: ^gpu.Stage_Pass, user: rawptr) {
 	modes := (^View_Modes)(user)
+	all := pass.uses
 	for index in modes.passes[:modes.pass_count] {
 		d := &modes.declared[index]
+		pass.uses = d.uses[:d.use_count]
 		d.record(pass, d.user)
 	}
+	pass.uses = all
 }
 
 // The declarations of a frame begin empty.
@@ -178,7 +186,7 @@ view_mode_render :: proc(s: ^Session, v: ^Viewport, modes: ^View_Modes, app: ^ho
 	w := shown_world(s)
 	entry, found := view_mode_resolve(app.renderer, modes, w, view_mode_current(v))
 	modes.pass_count = 0
-	app.inspection.mode, app.inspection.record, app.inspection.user = .None, nil, nil
+	app.inspection.mode, app.inspection.record, app.inspection.user, app.inspection.uses, app.inspection.use_count = .None, nil, nil, {}, 0
 	if !found || entry.overlay {
 		base.text_clear(v.view_mode[:])
 	} else if entry.kind == .Render {
@@ -201,7 +209,7 @@ view_mode_render :: proc(s: ^Session, v: ^Viewport, modes: ^View_Modes, app: ^ho
 	}
 	if modes.pass_count == 1 {
 		d := &modes.declared[modes.passes[0]]
-		app.inspection.record, app.inspection.user = d.record, d.user
+		app.inspection.record, app.inspection.user, app.inspection.uses, app.inspection.use_count = d.record, d.user, d.uses, d.use_count
 	} else if modes.pass_count > 1 {
 		app.inspection.record, app.inspection.user = view_overlay_record, modes
 	}

@@ -57,6 +57,7 @@ lights_reach_a_white_surface_with_the_luminance_their_units_give :: proc(t: ^tes
 	if !units_fixture(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {})
 	testing.expect(t, renderer_frame(r, {camera = DOWN}), r.error)
 	testing.expectf(t, r.scene.light_scale == math.pow(f32(2), -15), "a sunlit scene takes a light scale near its sun: %v", r.scene.light_scale)

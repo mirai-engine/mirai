@@ -74,6 +74,9 @@ float spread_weight(float d, float radius, float part, float variance, float v, 
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     bool columns = params.axis != 0u;
+    // With maps and no sampled tile, direct_maps left every local radius at zero.
+    // Keep its local light and change mark in place. Only sun receivers can contribute.
+    bool sun_only = params.even != 0u && direct_tiles[DIRECT_TILES_SAMPLES] == 0u;
     int scale = int(max(params.scale, 1u));
     int2 size = direct_points(scale);
     int2 along = columns ? int2(0, 1) : int2(1, 0);
@@ -89,11 +92,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         if (all(q >= 0) && all(q < size)) {
             int2 source = q * scale;
             float depth = g_depth.Load(int3(source, 0)).r;
-            if (!depth_empty(depth)) {
+            if (sun_only && !depth_empty(depth)) parts.y = columns ? out_parts[q].y : out_sun[q];
+            if (!depth_empty(depth) && (!sun_only || parts.y >= 0.0)) {
                 Pixel pixel = pixel_at(source, (float2(source) + 0.5) * frame.inv_resolution, depth);
                 point = float4(pixel.position, depth_nested(depth) ? 2.0 : 1.0);
                 normal = float4(gbuffer_normal(source), float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth)));
-                parts = columns ? out_parts[q] : float2(out_points[q].a, out_sun[q]);
+                if (!sun_only) parts = columns ? out_parts[q] : float2(out_points[q].a, out_sun[q]);
                 float4 held = point_depth.Load(int3(q, 0));
                 radii = min(float2(held.w, held.y), float2(DIRECT_SPREAD_MAX));
             }
@@ -110,9 +114,9 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float2 own = spread_parts[center];
     float2 result = own;
     if (spread_points[center].w > 0.5) {
-        float4 held = point_depth.Load(int3(p, 0));
         // The local lights, then the sun: a part below 0 is none, and spreads none.
-        float2 radius = float2(own.x >= 0.0 ? min(held.w, float(DIRECT_SPREAD_MAX)) : 0.0, own.y >= 0.0 ? min(held.y, float(DIRECT_SPREAD_MAX)) : 0.0);
+        float2 radius = spread_radii[center];
+        radius = float2(own.x >= 0.0 ? radius.x : 0.0, own.y >= 0.0 ? radius.y : 0.0);
         bool marked = own.x >= 1.5;
         float2 part = float2(spread_part(own.x), own.y);
         float2 sum = part, total = float2(1.0);
@@ -151,7 +155,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         if (own.y >= 0.0) result.y = sum.y / total.y;
     }
     if (columns) {
-        out_points[p] = float4(out_points[p].rgb, result.x);
+        if (!sun_only) out_points[p] = float4(out_points[p].rgb, result.x);
         out_sun[p] = result.y;
     } else {
         out_parts[p] = result;

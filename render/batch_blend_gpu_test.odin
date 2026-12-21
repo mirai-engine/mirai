@@ -7,11 +7,12 @@ import "mirai:rhi"
 import mm "mirai:std/math"
 
 // The instances of a batch whose material blends (Blend, Additive) are drawn
-// by the forward pass of the blends, each sorted with the other blended
-// surfaces of the view: a blend covers the floor with its color, an additive
-// one adds its light, and a batch whose instances go draws nothing.
+// with the other blended surfaces of the view, a lit blend in the glass
+// layers and an additive one by the forward pass: a blend covers the floor
+// with its color, an additive one adds its emission, and a batch whose
+// instances go draws nothing.
 @(test)
-the_instances_of_a_blended_batch_are_drawn_forward :: proc(t: ^testing.T) {
+the_instances_of_a_blended_batch_are_drawn_with_the_blends :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false

@@ -36,6 +36,34 @@ rows_name_their_attributes_and_report_the_fields_that_are_not_finite :: proc(t:^
     testing.expectf(t,problems.count==1 && base.text_get(problems.entries[0].code[:])=="vfx.nan" && strings.contains(text,"heat") && strings.contains(text,"Glitch") && !strings.contains(text,"home"),"%s",text)
 }
 
+@(test)
+stateful_inspection_counts_the_whole_emitter_and_samples_its_last_slots :: proc(t:^testing.T) {
+    sync:vfx.Particle_Sync
+    defer vfx.particle_sync_free(&sync)
+    spec:=vfx.Emitter_Info{info=effect.PARTICLE_DEFAULTS,program={attributes=4}}
+    d:=vfx.Emitter_Desc{spec=&spec,id=1,capacity=4000}
+    if !testing.expect(t,vfx.pool_make(&sync.pool,8192) && vfx.pool_put(&sync.pool,&d)) {return}
+    full,found:=vfx.emitter_ranges(&sync.pool,d.id,d.capacity)
+    r,ok:=vfx.emitter_ranges(&sync.pool,d.id,WATCH_MAX)
+    if !testing.expect(t,found && ok && r.stride>0) {return}
+    testing.expect_value(t,r.first,d.capacity-WATCH_MAX)
+    testing.expect_value(t,r.particles.size,u64(WATCH_MAX)*size_of(vfx.Gpu_Particle))
+    testing.expect_value(t,r.attributes.size,u64(WATCH_MAX)*u64(r.stride))
+    testing.expect_value(t,r.particles.offset+r.particles.size,full.particles.offset+full.particles.size)
+    testing.expect_value(t,r.attributes.offset+r.attributes.size,full.attributes.offset+full.attributes.size)
+
+    particles:=[WATCH_MAX]vfx.Gpu_Particle{}
+    samples:[8]Gpu_Particle
+    rows:=Emitter_Rows{pose={first=r.first},particles=particles[:],state={alive=1922,dead=2078}}
+    shown:=instance_rows(&rows,nil,samples[:])
+    testing.expect(t,shown.alive==1922 && shown.dead==2078 && len(shown.particles)==0)
+    testing.expect_value(t,shown.sample_slots,[2]u32{r.first,WATCH_MAX})
+    particles[WATCH_MAX-1]={lifetime=1,seed=17}
+    shown=instance_rows(&rows,nil,samples[:])
+    if !testing.expect(t,shown.alive==1922 && len(shown.particles)==1) {return}
+    testing.expect(t,shown.particles[0].slot==3999 && shown.particles[0].seed==17)
+}
+
 // particle.instance.inspect names the first link that keeps an emitter from
 // being seen, in the order an emitter goes through them, or the pass that
 // draws it.

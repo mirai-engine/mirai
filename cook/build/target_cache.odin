@@ -7,17 +7,20 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "mirai:cook/cache"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // The library of a project is what its generated world compiles to against
 // the declarations of the engine and of its plugin libraries, so the same
 // project in another folder (a copy, a checkout, the workspace of a live
-// session) builds the same library. The cache every checkout of the
-// repository shares keeps it by what it was built from, and only the first
-// folder compiles it. An entry never leaves the machine.
+// session) builds the same library. A cache of the machine store keeps it by
+// what it was built from (cache.entry_put), with the objects of the target
+// and the sources its compile read, and only the first folder compiles it.
+// An entry never leaves the machine.
 //
 // What a compile reads is known once it ends, so an entry is found in two
 // steps. Its name carries what is known before (target_cache_key) and the
@@ -31,14 +34,7 @@ TARGET_CACHE :: "targets"
 // Counts in the key of every entry: a change of what an entry holds leaves
 // the ones written before unread until the cache drops them.
 @(private)
-TARGET_CACHE_VERSION :: 3
-
-// How many libraries of projects the shared cache keeps, the last used
-// first, including the objects of the target.
-// Every change built leaves one, which the other folders with that change
-// take while it is among the last.
-@(private)
-TARGET_CACHE_ENTRIES :: 32
+TARGET_CACHE_VERSION :: 4
 
 // How many entries of its key a build reads its sources against, the last
 // used first: a fingerprint each (60 ms for the 1800 sources of the game
@@ -46,8 +42,13 @@ TARGET_CACHE_ENTRIES :: 32
 @(private)
 TARGET_CACHE_TRIES :: 3
 
-// The library hash and size, source list hash and linker archive hash,
-// followed by one source per line.
+// The files of an entry: the library; the objects of the target and the
+// command that links them (target_link_store); the library hash and size,
+// source list hash and objects hash, followed by one source per line.
+@(private)
+TARGET_CACHE_LIBRARY :: "library"
+@(private)
+TARGET_CACHE_OBJECTS :: "objects"
 @(private)
 TARGET_CACHE_SOURCES :: "sources"
 
@@ -62,8 +63,8 @@ Target_Roots :: struct {
 // What an entry holds besides its library.
 @(private)
 Target_Entry :: struct {
-    folder:string,
-    hash:u64,         // the fingerprint of what the library was built from, which the folder is named after
+    ref:string,       // of the entry in TARGET_CACHE
+    hash:u64,         // the fingerprint of what the library was built from, which the ref is named after
     library_hash:u64, // of the bytes of the library
     link_hash:u64,    // of the command and objects together
     library_size:int, // bytes
@@ -89,11 +90,6 @@ target_cache_prefix :: proc(job:^Job) -> string {
     for &lib in job.plugins {key=base.hash_combine(key,base.name_hash(lib.file))}
     names:=TARGET_NAMES
     return fmt.tprintf("%s-%016x-",names[job.target],key)
-}
-
-@(private)
-target_cache_folder :: proc(job:^Job) -> string {
-    return workspace.cache_folder(job.engine_root,TARGET_CACHE,context.temp_allocator)
 }
 
 @(private)
@@ -158,17 +154,20 @@ target_source_path :: proc(name:string,roots:Target_Roots) -> (path:string,ok:bo
     return "",false
 }
 
-// What an entry lists, with its sources in the folders of roots. False when
-// the list is not as it was written, and the entry is removed, or it names
-// what these folders do not have.
+// What the entry ref lists, with its sources in the folders of roots. False
+// when the list is not as it was written, and the entry is forgotten, or it
+// names what these folders do not have.
 @(private)
-target_entry_read :: proc(folder:string,roots:Target_Roots) -> (entry:Target_Entry,ok:bool) {
-    name:=os.base(folder)
-    entry.folder=folder
-    entry.hash=strconv.parse_u64_of_base(name[strings.last_index_byte(name,'-')+1:],16) or_return
-    data,error:=os.read_entire_file(project.path(folder,TARGET_CACHE_SOURCES,allocator=context.temp_allocator),context.temp_allocator)
-    if error!=nil || !target_entry_decode(&entry,roots,string(data)) {
-        remove_later({folder})
+target_entry_read :: proc(s:^store.Store,ref:string,roots:Target_Roots) -> (entry:Target_Entry,ok:bool) {
+    entry.ref=ref
+    entry.hash=strconv.parse_u64_of_base(ref[strings.last_index_byte(ref,'-')+1:],16) or_return
+    e,found:=cache.entry_open(s,TARGET_CACHE,ref)
+    defer cache.entry_close(&e)
+    data:[]u8
+    read:=false
+    if found {data,read=cache.entry_read(&e,TARGET_CACHE_SOURCES,context.temp_allocator)}
+    if !read || !target_entry_decode(&entry,roots,string(data)) {
+        cache.entry_forget(s,TARGET_CACHE,ref)
         return entry,false
     }
     return entry,true
@@ -205,20 +204,11 @@ target_entry_decode :: proc(entry:^Target_Entry,roots:Target_Roots,text:string) 
 @(private)
 target_cache_find :: proc(job:^Job) -> (entry:Target_Entry,found:bool) {
     if !target_cached(job) {return}
-    listed,_:=os.read_all_directory_by_path(target_cache_folder(job),context.temp_allocator)
-    prefix:=target_cache_prefix(job)
-    Candidate :: struct {folder:string,used:time.Time}
-    candidates:=make([dynamic]Candidate,context.temp_allocator)
-    for item in listed {
-        // Not one being written or removed.
-        if item.type!=.Directory || !strings.has_prefix(item.name,prefix) || strings.contains(item.name,".") {continue}
-        used,stat_error:=os.modification_time_by_path(project.path(item.fullpath,CACHE_COMPLETE,allocator=context.temp_allocator))
-        if stat_error==nil {append(&candidates,Candidate{slashes(item.fullpath,context.temp_allocator),used})}
-    }
-    slice.sort_by(candidates[:],proc(a,b:Candidate) -> bool {return time.diff(b.used,a.used)>0})
+    s:=job_store(job)
+    candidates:=cache.entries_of(s,TARGET_CACHE,target_cache_prefix(job))
     roots:=target_roots(job)
     for candidate in candidates[:min(len(candidates),TARGET_CACHE_TRIES)] {
-        entry=target_entry_read(candidate.folder,roots) or_continue
+        entry=target_entry_read(s,candidate.name,roots) or_continue
         if current,_:=fingerprint(job.engine_root,job.compiler,job.flags,entry.sources,project_folder=job.root);current==entry.hash {return entry,true}
     }
     return {},false
@@ -267,12 +257,10 @@ target_link_store :: proc(job:^Job,w:^serial.Writer) -> bool {
 }
 
 @(private)
-target_link_take :: proc(job:^Job,entry:Target_Entry) -> (ok:bool) {
+target_link_take :: proc(job:^Job,entry:Target_Entry,bytes:[]u8) -> (ok:bool) {
     a:=context.temp_allocator
-    bytes,e:=os.read_entire_file(project.path(entry.folder,"objects",allocator=a),context.allocator)
-    defer delete(bytes)
-    if e!=nil || base.hash64(bytes)!=entry.link_hash {
-        remove_later({entry.folder})
+    if base.hash64(bytes)!=entry.link_hash {
+        cache.entry_forget(job_store(job),TARGET_CACHE,entry.ref)
         return false
     }
     r:=serial.reader_init(bytes)
@@ -298,7 +286,7 @@ target_link_take :: proc(job:^Job,entry:Target_Entry) -> (ok:bool) {
     record.folder=slashes(folder,a)
     record.command=target_link_command(job,record,false)
     link_record_write(job.link_file,record)
-    return os.is_file(job.link_file)
+    return base.is_file(job.link_file)
 }
 
 // Publishes the library of an entry in place of the one the job has, with
@@ -307,13 +295,19 @@ target_link_take :: proc(job:^Job,entry:Target_Entry) -> (ok:bool) {
 // cannot be put in place: the target is built, and no stamp says it stands.
 @(private)
 target_cache_take :: proc(job:^Job,entry:Target_Entry) -> bool {
-    library,error:=os.read_entire_file(project.path(entry.folder,os.base(job.published),allocator=context.temp_allocator),context.allocator)
+    s:=job_store(job)
+    e,found:=cache.entry_open(s,TARGET_CACHE,entry.ref)
+    if !found {return false}
+    defer cache.entry_close(&e)
+    library,library_read:=cache.entry_read(&e,TARGET_CACHE_LIBRARY,context.allocator)
     defer delete(library)
-    if error!=nil || len(library)!=entry.library_size || base.hash64(library)!=entry.library_hash {
-        remove_later({entry.folder})
+    if !library_read || len(library)!=entry.library_size || base.hash64(library)!=entry.library_hash {
+        cache.entry_forget(s,TARGET_CACHE,entry.ref)
         return false
     }
-    if !target_link_take(job,entry) {return false}
+    objects,objects_read:=cache.entry_read(&e,TARGET_CACHE_OBJECTS,context.allocator)
+    defer delete(objects)
+    if !objects_read || !target_link_take(job,entry,objects) {return false}
     _=os.remove(job.stamp_file)
     for folder in ([2]string{job.work,os.dir(job.published)}) {
         if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
@@ -338,7 +332,7 @@ target_cache_take :: proc(job:^Job,entry:Target_Entry) -> bool {
         _=os.remove(job.stamp_file)
         return false
     }
-    cache_entry_used(entry.folder)
+    cache.entry_used(&e)
     return true
 }
 
@@ -356,29 +350,21 @@ target_cache_store :: proc(job:^Job,hash:u64,sources:[]string) {
         strings.write_string(&names,name)
         strings.write_byte(&names,'\n')
     }
-    entry:=project.path(target_cache_folder(job),fmt.tprintf("%s%016x",target_cache_prefix(job),hash),allocator=context.temp_allocator)
-    staging,fresh:=cache_entry_begin(entry)
-    if !fresh {return}
+    s:=job_store(job)
+    ref:=fmt.tprintf("%s%016x",target_cache_prefix(job),hash)
+    if e,found:=cache.entry_open(s,TARGET_CACHE,ref);found {
+        cache.entry_close(&e)
+        return
+    }
     library,error:=os.read_entire_file(job.published,context.allocator)
     defer delete(library)
     objects:serial.Writer
     serial.writer_init(&objects)
     defer serial.writer_destroy(&objects)
-    if !target_link_store(job,&objects) {
-        _=os.remove_all(staging)
-        return
-    }
+    if error!=nil || !target_link_store(job,&objects) {return}
     data:=serial.writer_bytes(&objects)
     listed:=strings.to_string(names)
     list:=fmt.tprintf("%016x %d %016x %016x\n%s",base.hash64(library),len(library),
         base.hash64(transmute([]u8)listed),base.hash64(data),listed)
-    a:=context.temp_allocator
-    if error!=nil ||
-       os.write_entire_file(project.path(staging,os.base(job.published),allocator=a),library,os.Permissions_Default)!=nil ||
-       os.write_entire_file(project.path(staging,"objects",allocator=a),data)!=nil ||
-       os.write_entire_file(project.path(staging,TARGET_CACHE_SOURCES,allocator=a),list)!=nil {
-        _=os.remove_all(staging)
-        return
-    }
-    cache_entry_commit(entry,staging,TARGET_CACHE_ENTRIES)
+    cache.entry_put(s,TARGET_CACHE,ref,{{TARGET_CACHE_LIBRARY,library},{TARGET_CACHE_OBJECTS,data},{TARGET_CACHE_SOURCES,transmute([]u8)list}})
 }

@@ -38,6 +38,8 @@ bash it is `mirai`; from PowerShell `mirai.cmd`; from Python `subprocess` the ab
 
 - `mirai rpc --project . <method> key=value... --select <fields>` calls a method; the first call
   opens a headless editor and `mirai session stop .` closes it.
+- Select features in Project Settings. Dependencies and integrations follow automatically. Use
+  `mirai rpc --project . project.get detail=true` only to diagnose activation.
 - `mirai rpc --project . describe <method>` gives the params of a method; `component.list` with
   `name=<component>` the fields and defaults of a component.
 - `mirai rpc --project . describe --search <words>` finds what does something: methods,

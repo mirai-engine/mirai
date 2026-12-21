@@ -155,68 +155,80 @@ float3 gbuffer_hooked(Gbuffer_Cluster k, float3 world, float4 color, bool now) {
 }
 
 // A corner of a cluster: its vertex in the space of its mesh with the colors
-// of the instance (where the function vertex of its program puts it), its
-// place in the cluster, where it is in the world now and where it rests
-// there, before the vertex hook moves it.
+// of the instance (where the function vertex of its program puts it), where
+// it is in the world now and where it rests there, before the vertex hook
+// moves it, and, for motion, where it was in the space of its mesh in the
+// frame before.
 struct Gbuffer_Corner {
     Mesh_Point v;
-    uint local;
-    float3 world;
-    float3 rest;
-#ifdef GBUFFER_PROGRAMMED
-    float3 normal;  // of the vertex before the function vertex moved it
-    float4 tangent;
-#endif
+    float3 world, rest, previous;
 };
 
-// The same of the vertex `local` of the cluster. b: where the streams of the
-// cluster start (cluster_block).
-Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
-    Gbuffer_Corner p;
-    p.local = local;
-    p.v = block_point_at(mesh, c, b, p.local, k.posed, k.first_vertex, k.along);
-    p.v.color = instance_vertex_color(inst, block_number(b, p.local), p.v.color);
+// Whether a corner rests now where it rested in the frame before: a vertex
+// program can move it even on an instance that stays in place.
+bool gbuffer_keeps_rest(Gbuffer_Cluster k) {
 #ifdef GBUFFER_PROGRAMMED
-    p.normal = p.v.normal;
-    p.tangent = p.v.tangent;
+    if (k.programmed) return false;
+#endif
+    return k.placed;
+}
+
+// The same of the vertex `local` of the cluster. b: where the streams of the
+// cluster start (cluster_block). tangents: false for a material that reads
+// none; motion: where it was in the frame before too, while the vertex and
+// the streams of its cluster are in hand.
+Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local, bool tangents = true, bool motion = false) {
+    Gbuffer_Corner p;
+#ifdef GBUFFER_PROGRAMMED
+    // A vertex program sees the whole frame before the material does.
+    tangents = tangents || k.programmed;
+#endif
+    p.v = block_point_at(mesh, c, b, local, k.posed, k.first_vertex, k.along, tangents);
+    p.v.color = instance_vertex_color(inst, block_number(b, local), p.v.color);
+#ifdef GBUFFER_PROGRAMMED
+    float3 normal = p.v.normal;
+    float4 tangent = p.v.tangent;
     if (k.programmed) p.v = gbuffer_programmed(k, mesh, p.v, inst.world, frame.time.x);
 #endif
     p.rest = transform_point(inst.world, p.v.position);
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
+    p.previous = float3(0.0);
+    if (motion && !k.still && !gbuffer_keeps_rest(k)) {
+        float3 at = block_position_previous(mesh, c, b, local, k.previous, k.first_vertex, k.along);
+#ifdef GBUFFER_PROGRAMMED
+        if (k.programmed) {
+            Mesh_Point then = p.v;
+            then.position = at;
+            then.normal = normal;
+            then.tangent = tangent;
+            at = gbuffer_programmed(k, mesh, then, inst.prev_world, frame.time.y).position;
+        }
+#endif
+        p.previous = at;
+    }
     return p;
 }
-Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint corner) {
-    return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)));
-}
-
-// Where a corner of an instance rested in the world in the frame before,
-// before the vertex hook moved it: where it rests now while the instance and
-// its pose are where they were (a swaying instance of a batch), and the
-// function vertex of its program at the time of the frame before.
-float3 gbuffer_corner_rest_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
-#ifdef GBUFFER_PROGRAMMED
-    if (k.programmed) {
-        Mesh_Point then = p.v;
-        then.position = block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex, k.along);
-        then.normal = p.normal;
-        then.tangent = p.tangent;
-        return transform_point(inst.prev_world, gbuffer_programmed(k, mesh, then, inst.prev_world, frame.time.y).position);
-    }
-#endif
-    if (k.placed) return p.rest;
-    return transform_point(inst.prev_world, block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex, k.along));
+Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint corner, bool tangents = true, bool motion = false) {
+    return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)), tangents, motion);
 }
 
 // Where the vertex hook puts a corner of an instance in the frame before, in
-// the world: motion vectors see what the hook moves since then.
-float3 gbuffer_corner_world_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
+// the world: motion vectors see what the hook moves since then. The corner
+// was placed with motion.
+float3 gbuffer_corner_world_previous(Instance inst, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
-    return gbuffer_hooked(k, gbuffer_corner_rest_previous(inst, mesh, c, b, k, p), p.v.color, false);
+    float3 place = gbuffer_keeps_rest(k) ? p.rest : transform_point(inst.prev_world, p.previous);
+    return gbuffer_hooked(k, place, p.v.color, false);
 }
 
 Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
     Gbuffer_Vertex output = (Gbuffer_Vertex)0;
-    Gbuffer_Corner p = gbuffer_local_place(inst, mesh, c, b, k, local);
+#ifdef MIRAI_RASTER_STILL
+    const bool motion = false;
+#else
+    const bool motion = true;
+#endif
+    Gbuffer_Corner p = gbuffer_local_place(inst, mesh, c, b, k, local, true, motion);
     Mesh_Point v = p.v;
     output.out_normal = transform_normal(inst.world_inv, v.normal);
     output.out_tangent = instance_tangent(inst, k.mirrored, v.tangent);
@@ -234,7 +246,7 @@ Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster
 #ifdef MIRAI_RASTER_STILL
     gbuffer_vertex_place_now(output, p.world);
 #else
-    gbuffer_vertex_place(output, p.world, gbuffer_corner_world_previous(inst, mesh, c, b, k, p));
+    gbuffer_vertex_place(output, p.world, gbuffer_corner_world_previous(inst, k, p));
 #endif
     return output;
 }

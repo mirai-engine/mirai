@@ -105,12 +105,14 @@ refusing_allocator :: proc(refusing:^Refusing) -> runtime.Allocator {
 Gathering :: struct {
     arrived,failed:i32,
     allocators:[TEST_THREADS+1]runtime.Allocator,
+    hints:[TEST_THREADS+1]int,
 }
 
 // Allocates as a job does, and holds its thread until every thread of the system has one.
 @(private="file")
 gather :: proc(gathering:^Gathering,worker:int) {
     gathering.allocators[worker]=context.allocator
+    gathering.hints[worker]=context.user_index
     block,error:=make([]u8,64)
     if error!=nil {intrinsics.atomic_add(&gathering.failed,1)}
     delete(block)
@@ -142,7 +144,10 @@ the_threads_of_the_system_allocate_from_its_allocator_and_never_from_the_one_of_
     testing.expect_value(t,gathering.arrived,i32(TEST_THREADS))
     testing.expect_value(t,gathering.failed,i32(0))
     testing.expect_value(t,refusing.calls,i32(0))
-    for worker in 1..=TEST_THREADS {testing.expect(t,gathering.allocators[worker]==system,"a thread of the system has another allocator")}
+    for worker in 1..=TEST_THREADS {
+        testing.expect(t,gathering.allocators[worker]==system,"a thread of the system has another allocator")
+        when base.PROFILE_COMPILED {testing.expect_value(t,gathering.hints[worker],worker)}
+    }
 }
 
 @(test)

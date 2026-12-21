@@ -117,7 +117,7 @@ program_gi :: proc(text:string,standard:bool) -> bool {
         "base_color","emission","metallic","unlit",
         "stylized","stylized_shade",
         "diffuse_transmission_weight","diffuse_transmission_color",
-        "coat_weight","coat_color","fuzz_weight","fuzz_color",
+        "coat_weight","coat_color","coat_normal","coat_ior","fuzz_weight","fuzz_color",
         "mirai_surface_mix",
     }) {
         if word_in(code,field) {return true}
@@ -131,6 +131,7 @@ Catalog :: struct {
     programs:   []abi.Program,
     extensions: Extensions, // what the sources ask of the stages besides programs
     refused:    []string,   // the programs left out and why, one each: the others are published
+    refused_names:[]string, // of the program each of refused is of
     vfx:        []Vfx_Program_Uses, // programs with an include of their own
     surface:    []string,   // the Surface programs, each with an include of its own (SURFACE_FOLDER/<name>/SURFACE_INCLUDE)
     vertex:     []string,   // of them, those with a function vertex: a stage marked `//! per vertex program` is compiled for each
@@ -893,11 +894,12 @@ probe_frame :: proc(b:^strings.Builder,binding:int) {
 // model folds into the constant they give. A masked material whose program
 // sets it is an error of the material (a mask map cuts it); a blended one
 // shows it. ok: the compiler ran; the reflection says why when it did not.
+// refused: it ran and refused the evaluation alone (surface_probe).
 @(private)
 alpha_probe :: proc(
     runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     plugins:[]string=nil,memory:=Memory{},
-) -> (coverage:bool,ok:bool) {
+) -> (coverage,ok,refused:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.alpha.slang",name),allocator=context.temp_allocator)
     compiled:=path_join(temporary,fmt.tprintf("%s.alpha.spv",name),allocator=context.temp_allocator)
     text:=strings.builder_make(context.temp_allocator)
@@ -935,10 +937,14 @@ alpha_probe :: proc(
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
-    if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
+    append(&command,SLANG_DIAGNOSTICS_FLAG)
+    if said,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {
+        refused=len(slang_diagnostics(said,context.temp_allocator))>0
+        return
+    }
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
-    return !probe_stores_constant(spirv,transmute(u32)PROBE_ALPHA),true
+    return !probe_stores_constant(spirv,transmute(u32)PROBE_ALPHA),true,false
 }
 
 // What the probe of a Surface program reads each class of its context from:
@@ -964,12 +970,14 @@ PROBE_FRAME :: PROBE_READS+2*PROBE_READ_CLASSES
 // asks for. The resolve of one without any evaluates no quad again
 // (vis_resolve.frag). Each class of the contexts (abi.Program_Read) comes from
 // a buffer of its own, which the optimized code still reads where the
-// program does. ok: the compiler ran.
+// program does. ok: the compiler ran. refused: it ran and refused the
+// evaluation alone (it names what only the stages declare), which the same
+// sources do again.
 @(private)
 surface_probe :: proc(
     runner:^Runner,slangc,root,copied,source_folder,name,temporary:string,included:string,
     vertex:bool,plugins:[]string=nil,memory:=Memory{},
-) -> (derivatives:bool,reads,vertex_reads:abi.Program_Reads,ok:bool) {
+) -> (derivatives:bool,reads,vertex_reads:abi.Program_Reads,ok,refused:bool) {
     wrapper:=path_join(temporary,fmt.tprintf("%s.probe.slang",name),allocator=context.temp_allocator)
     compiled:=path_join(temporary,fmt.tprintf("%s.probe.spv",name),allocator=context.temp_allocator)
     text:=strings.builder_make(context.temp_allocator)
@@ -1030,12 +1038,16 @@ surface_probe :: proc(
     append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
-    if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
+    append(&command,SLANG_DIAGNOSTICS_FLAG)
+    if said,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {
+        refused=len(slang_diagnostics(said,context.temp_allocator))>0
+        return
+    }
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
     // The frame of its function vertex is the same: a read of it counts for both.
     return spirv_takes_derivatives(spirv),spirv_reads(spirv,PROBE_READS,PROBE_FRAME),
-        spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES,PROBE_FRAME if vertex else -1),true
+        spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES,PROBE_FRAME if vertex else -1),true,false
 }
 
 // Whether a Sky program reads the sun of its context (sun_direction and sun):
@@ -1324,18 +1336,19 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
                     write_file_atomic(e.caches[3],transmute([]u8)fmt.tprintf("%d",int(sun)))
                 }
             } else if !e.probed && e.error=="" {
-                coverage,ran:=alpha_probe(r.runner,r.slangc,r.root,r.copied,e.folder,
+                coverage,ran,alpha_refused:=alpha_probe(r.runner,r.slangc,r.root,r.copied,e.folder,
                     e.said.name,temporary,copied_source,r.plugins,r.memory)
-                derivatives,reads,vertex_reads,derived:=surface_probe(r.runner,r.slangc,r.root,
+                derivatives,reads,vertex_reads,derived,refused:=surface_probe(r.runner,r.slangc,r.root,
                     r.copied,e.folder,e.said.name,temporary,copied_source,e.said.vertex!=nil,
                     r.plugins,r.memory)
                 if ran {e.coverage=coverage}
                 // Without its probe a program counts as taking derivatives and reading everything.
                 e.derivatives,e.reads,e.vertex_reads=true,~abi.Program_Reads{},~abi.Program_Reads{}
                 if derived {e.derivatives,e.reads,e.vertex_reads=derivatives,reads,vertex_reads}
-                if ran && derived {
+                // A refused probe is kept too: the same sources refuse it again.
+                if (ran || alpha_refused) && (derived || refused) {
                     e.probed=true
-                    said:=fmt.tprintf("%d %d %x %x",int(coverage),int(derivatives),transmute(u8)reads,transmute(u8)vertex_reads)
+                    said:=fmt.tprintf("%d %d %x %x",int(coverage),int(e.derivatives),transmute(u8)e.reads,transmute(u8)e.vertex_reads)
                     write_file_atomic(e.caches[3],transmute([]u8)said)
                 }
             }
@@ -1556,7 +1569,7 @@ programs_generate :: proc(
         }
     }
     // What the extensions add to the frame, which a program reads in its probes as in its stages.
-    extensions,extensions_error:=extensions_generate(runner,root,project,output,slangc,sources,files,allocator)
+    extensions,extensions_error:=extensions_generate(runner,root,project,output,slangc,sources,files,allocator,cache,version)
     if extensions_error!="" {return {},extensions_error}
     temporary,temporary_error:=os.make_directory_temp("","mirai-material-reflection-*",context.temp_allocator)
     if temporary_error!=nil {return {},strings.clone("could not create the temporary reflection folder",allocator)}
@@ -1579,6 +1592,7 @@ programs_generate :: proc(
     sky_names:=make([dynamic]string,allocator)
     surface_uses:=make([dynamic]abi.Program_Uses,allocator)
     refused:=make([dynamic]string,allocator)
+    refused_names:=make([dynamic]string,allocator)
     // What each program declares, then the layouts the cache lacks, reflected at once, then the
     // catalog in the order of the sources.
     entries:=make([dynamic]Program_Entry,context.temp_allocator)
@@ -1689,6 +1703,7 @@ programs_generate :: proc(
     programs_loop: for &e in entries {
         left_out:=len(refused)
         defer if path_inside(e.path,materials) {append(&broken,..refused[left_out:])}
+        defer for _ in refused[left_out:] {append(&refused_names,strings.clone(e.name,allocator))}
         name,text_bytes:=e.name,transmute([]u8)e.text
         of,_:=program_domain(e.domain)
         taken:=name=="pbr"
@@ -1828,7 +1843,7 @@ programs_generate :: proc(
     stage_folders:=make([dynamic]string,context.temp_allocator)
     append(&stage_folders,path_join(root,"shaders",allocator=context.temp_allocator))
     for entry in extension_folders(files,project,sources,context.temp_allocator) {append(&stage_folders,entry.folder)}
-    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],extensions=extensions,refused=refused[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
+    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],extensions=extensions,refused=refused[:],refused_names=refused_names[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
     if !write_file(path_join(output,abi.SHADER_CATALOG,allocator=context.temp_allocator),catalog_text(catalog)) {return {},fmt.aprintf("could not write %s",abi.SHADER_CATALOG,allocator=allocator)}
     return catalog,""
 }

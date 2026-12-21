@@ -1,6 +1,7 @@
 package host
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
@@ -41,6 +42,8 @@ a_reload_of_a_damaged_file_keeps_what_loaded_and_says_why_until_it_is_whole :: p
         testing.expect_value(t,assets_material_values(&a,row).roughness,info.roughness)
     }
     testing.expect_value(t,a.stats.reloads,reloads)
+    problem:=assets_load_problem(&a)
+    testing.expect(t,strings.contains(problem,"1 invalid asset") && strings.contains(problem,"stone.mat"),problem)
     if testing.expect_value(t,len(a.errors),1) {
         testing.expect(t,a.errors[0].id==stone && a.errors[0].kind==.Material && a.errors[0].problem==.Corrupt,"the file contradicts its hash")
     }
@@ -49,6 +52,7 @@ a_reload_of_a_damaged_file_keeps_what_loaded_and_says_why_until_it_is_whole :: p
     testing.expect(t,assets_reload(&a,stone))
     testing.expect_value(t,assets_material_values(&a,row).roughness,f32(0.25))
     testing.expect_value(t,len(a.errors),0)
+    testing.expect_value(t,assets_load_problem(&a),"")
 }
 
 // A folder mounted in a shipped game (a packed index) loads its assets at once;

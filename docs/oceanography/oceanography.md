@@ -129,7 +129,9 @@ spares GPU time for less of the light under the water; their defaults are the ph
 | Setting (`Water_Settings`) | Off (default) | Cost of the physical side |
 | --- | --- | --- |
 | `shafts_unpatterned` | shafts carry the caustic pattern ([T] §7.2.2) | 0.5 ms of `fog light` (3.2 against 2.65) |
-| `caustics_sharp` | the sun's disc blurs the caustics | 0.05 ms (ocean), 0.02 ms (detail waves) |
+
+`caustics_sharp` replaces the sun's disc with a point sun. It also retains the full 256 × 256
+receiver for the detail waves. The cost depends on the receiver as well as the disc.
 
 Deleted as comparisons that won nothing (within the noise, 0.05 ms, and physically worse): the
 sun and sky let in whole, the sun by the still surface, one caustic plane, the caustics of the

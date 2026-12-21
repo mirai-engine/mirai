@@ -36,7 +36,6 @@ Card :: struct {
 
 Card_Provider :: struct {
     cards:[CARD_PROVIDER_CAPACITY]Card,
-    count:int,
 }
 
 // The cards of the editor in the order of Create, its sections first.
@@ -116,7 +115,7 @@ cards :: proc(s:^Session) -> []Card {
     if s.info==nil {return s.cards[:s.card_count]}
     found:[PROVIDER_CAPACITY]Card_Provider
     for &provider in found[:provided_all(s,found[:])] {
-        for card in provider.cards[:clamp(provider.count,0,len(provider.cards))] {add(s,card)}
+        for card in provider.cards {if card.recipe!="" {add(s,card)}}
     }
     return s.cards[:s.card_count]
 }

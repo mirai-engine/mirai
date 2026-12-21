@@ -69,7 +69,9 @@ Code: `document.odin`. State lives in `Vfx_Editor.document` (Preview left, Effec
   lights/non-silent channels/program births/grid inputs/manual-only layers).
 - Stateful inspection (`watch.odin`, `inspect.odin`) watches one world at a time (`Particle_Watch`,
   expiring after `WATCH_FRAMES` idle frames or world end), reading back `vfx.emitter_ranges` rows
-  and reflected `Program.attribute_fields` from `Simulate`. Non-finite fields report `vfx.nan`
+  and reflected `Program.attribute_fields` from `Simulate`. The GPU counters cover every slot.
+  `gpu.sample_slots` gives the first slot and count of the last `WATCH_MAX` slots read at most.
+  Samples retain their slot in the emitter. Non-finite fields in this sample report `vfx.nan`
   (NaN lifetimes count as alive).
 - `particle.instance.inspect` waits `WATCH_WAIT` frames on first watch to answer in one call and
   reports `why` (`instance_why`: `unresolved`, `invalid_program`, `hidden`, `culled`, `pool_full`,

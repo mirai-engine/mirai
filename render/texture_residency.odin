@@ -72,6 +72,7 @@ Texture_Request :: struct {
 
 Texture_Residency :: struct {
 	streams:   [dynamic]Texture_Stream, // by handle - 1, as long as the textures of Texture_State
+	stream_end: int, // one past the last texture whose mip can change, or zero
 	retarget:  bool, // what the textures should have is chosen again before the next requests
 	pending:   int,  // streamed textures whose levels are not their target
 	reduced:   int,  // shown streamed textures held coarser than the frames sample by the pool
@@ -90,7 +91,7 @@ Texture_Residency :: struct {
 	covered:   bool, // and it draws UI alone over a scene it does not sample (feedback_covered)
 	turn:      u64,  // frames that wrote feedback, the one being recorded among them
 	scenes:    u64,  // those of them that sampled the scene: whose turn among the programs it is
-	added:     bool, // a texture came since the last frame that wrote feedback
+	added:     bool, // a streamed texture came since the last frame that wrote feedback
 	views:     u64,  // key of the views of the last frame that wrote feedback (feedback_views)
 	changed:   u64,  // the turn of the last frame whose feedback other views or another texture wait for
 	read:      u64,  // the turn of the last feedback taken
@@ -160,7 +161,7 @@ textures_feedback_release :: proc(r: ^Renderer) {
 textures_feedback_begin :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	t := &r.textures.residency
 	if t.feedback == 0 {return true}
-	room := min(r.textures.count, t.room)
+	room := min(t.stream_end, t.room)
 	t.recording = (!frame.offscreen || frame.streamed) && room > 0
 	count := [1]u32{u32(room) if t.recording else 0}
 	if !upload_transient(r, cmd, count[:], t.feedback) {return false}
@@ -229,7 +230,7 @@ textures_feedback_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 textures_feedback_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 	t := &r.textures.residency
 	if !t.recording {return}
-	count := min(r.textures.count, t.room)
+	count := min(t.stream_end, t.room)
 	rhi.cmd_barrier_buffer(cmd, t.feedback, .Transfer_Read)
 	rhi.cmd_copy_buffer(cmd, t.feedback, TEXTURE_FEEDBACK_FIRST * 4, t.readbacks[slot], 0, u64(count) * 4)
 	rhi.cmd_barrier_buffer(cmd, t.readbacks[slot], .Host_Read)
@@ -760,7 +761,8 @@ texture_stream_stop :: proc(r: ^Renderer, request: Texture_Request) {
 @(private)
 texture_streamable :: proc "contextless" (data: Texture_Data) -> bool {
 	return data.source.x > 0 && data.source.y > 0 && data.layers <= 1 && !data.cube &&
-	       data.level >= 0 && data.level <= rhi.MAX_TEXTURE_MIPS - len(data.levels)
+	       data.level >= 0 && data.level <= rhi.MAX_TEXTURE_MIPS - len(data.levels) &&
+	       data.level + len(data.levels) > 1
 }
 
 // The stream of a texture given data, of which it holds the levels from
@@ -799,4 +801,10 @@ texture_stream_forget :: proc "contextless" (state: ^Texture_State, index: int) 
 	if stream.levels > 0 && stream.target != stream.top {t.pending = max(t.pending - 1, 0)}
 	stream^ = {stamp = stream.stamp + 1}
 	t.retarget = true
+	if index + 1 != t.stream_end {return}
+	for t.stream_end > 0 && t.streams[t.stream_end - 1].levels == 0 {t.stream_end -= 1}
+	if t.stream_end == 0 {
+		// No old view or pending readback can affect another mip choice.
+		t.added, t.changed, t.written, t.frames = false, t.read, {}, 0
+	}
 }

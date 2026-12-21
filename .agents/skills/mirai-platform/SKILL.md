@@ -2,8 +2,8 @@
 name: mirai-platform
 description: Mirai operating system layer (the `platform` package, over SDL3) and its audio library
   (the `audio` package). Use when working on window and custom chrome, per-frame and per-tick input,
-  clock and frame pacing, file watching, paths, mixer, voices, buses, positional audio and WAV/OGG
-  decoding.
+  clock and frame pacing, crash reports, stack sampling for the profiler (its ELF, DWARF line and
+  CFI readers), file watching, paths, mixer, voices, buses, positional audio and WAV/OGG decoding.
 ---
 
 # Mirai platform and audio
@@ -15,11 +15,11 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
 ## Map
 
 - Context, frame and pacing, input and injection, window, display scale, custom chrome, dialogs,
-  crashes, file watching, paths, trash, audio device:
+  crashes, stack sampling, file watching, paths, trash, audio device:
   [context](references/platform.md#context), [frame](references/platform.md#frame),
   [input](references/platform.md#input), [window](references/platform.md#window),
   [cursor and its images](references/platform.md#cursor),
-  [crashes](references/platform.md#crashes),
+  [crashes](references/platform.md#crashes), [stack sampling](references/platform.md#sampling),
   [file watching](references/platform.md#file-watching), [paths](references/platform.md#paths) and
   [audio device](references/platform.md#audio-device).
 - Mixer, threads, sounds, decoders, Vorbis setups, feeds, voices, batches, buses, sends, filters,

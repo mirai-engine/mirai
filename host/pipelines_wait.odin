@@ -104,6 +104,7 @@ pipelines_wait_quit :: proc(w:^Pipelines_Wait,made,total:int,cancelled:bool) -> 
 app_quit_compiling :: proc(app:^App,code:int) {
     if app==nil || !render.renderer_pipelines_stop(app.renderer) {return}
     rhi.device_pipelines_keep(app.device)
+    if !app.renderer.ui_only {pipeline_keys_write(app)}
     fmt.eprintln("mirai: quit while a shader compiles: it is left to the next start")
     os.exit(code)
 }

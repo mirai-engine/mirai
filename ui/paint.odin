@@ -31,6 +31,7 @@ Paint_Kind :: enum u8 {
     Bearing,    // direction to an off-screen world point, radians clockwise from right
     Arrow,      // a triangle of fill, size units wide, pointing left, right, up or down as value is 0 to 3
     Draw,       // a canvas or a Draw node: Context.draw_user, with draw
+    Graph,      // the nodes and edges of graph, as its view shows them (graph.odin)
 }
 
 // What a run of text adds to its glyphs. Bold is synthetic: the run drawn
@@ -86,7 +87,10 @@ Paint :: struct {
     program:u32,             // of Rect, Panel, Bar, Box, Image and the bar of Progress: a ui program that colors the fill
     program_values:[4]f32,
     user_data:u64,           // of Replay: the retained subtree
-    draw:Draw_Node,          // of Draw: what Context.draw_user is handed, but its rect
+    using _:struct #raw_union {
+        draw:Draw_Node,      // of Draw: what Context.draw_user is handed, but its rect
+        graph:Graph_Paint,   // of Graph
+    },
     prompt:Prompt,
     segments:u8, // linear Progress, 0 or 1 for continuous
     fill_mode:Progress_Fill, // of a Progress
@@ -218,6 +222,8 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
             node.rect=r
             ctx.draw_user(ctx.draw_user_data,ctx,node)
         }
+    case .Graph:
+        graph_draw(ctx,r,p.graph.graph,p.graph.view)
     case .Bearing:
         center:=rect_center(r)
         d:=[2]f32{math.cos(p.value),math.sin(p.value)}*min(r.w,r.h)*0.5

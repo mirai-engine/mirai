@@ -62,8 +62,8 @@ template_common_copy :: proc(template,root:string) -> bool {
 
 // A new project: the tree of the template with every folder of the layout,
 // the files all the templates share, and name in its manifest. An empty name
-// is the name of the folder.
-project_create :: proc(template,folder,name:string) -> Create_Error {
+// is the name of the folder. A selection replaces the template's named plugins.
+project_create :: proc(template,folder,name:string,plugins:^[project.MAX_PLUGINS]project.Name=nil) -> Create_Error {
     if !os.is_file(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator)) {return .Template_Missing}
     root:=project.path_absolute(folder,context.temp_allocator)
     if os.exists(root) {
@@ -82,6 +82,7 @@ project_create :: proc(template,folder,name:string) -> Create_Error {
     m,error:=project.manifest_read(file)
     if error.code!=.None {return .Manifest_Failed}
     m.game_id=project.game_id_new()
+    if plugins!=nil {m.plugins=plugins^}
     title:=name!=""?name:root[strings.last_index_byte(root,'/')+1:]
     if !base.text_set(m.name[:],title) || project.manifest_write(file,&m).code!=.None {return .Manifest_Failed}
     return .None

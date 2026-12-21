@@ -64,9 +64,9 @@ output_hash :: proc(path:string) -> (hash:[2]u64,ok:bool) {
 @(private)
 tool_state :: proc(path:string) -> (state:Stamp_Tool,ok:bool) {
     state.path=path
-    info,error:=os.stat(path,context.temp_allocator)
-    if error!=nil || info.type!=.Regular {return}
-    state.size,state.time=info.size,time.to_unix_nanoseconds(info.modification_time)
+    info,error:=base.file_state(path)
+    if error!=nil || info.kind!=.File {return}
+    state.size,state.time=i64(info.size),time.to_unix_nanoseconds(info.modified)
     state.hash,ok=output_hash(path)
     return
 }
@@ -91,7 +91,7 @@ stamp_resolve :: proc(g:^Generation,path:string) -> string {
 @(private)
 request_digest :: proc(
     g:^Generation,sources:[]Source,odin:bool,uses:[]Program_Uses_Of,every:abi.Program_Uses,unlayered:bool,
-    allocator:=context.allocator,
+    deferred:abi.Deferred_Stages,allocator:=context.allocator,
 ) -> string {
     hash:Sha256
     sha_begin(&hash)
@@ -114,12 +114,14 @@ request_digest :: proc(
         sha_text(&hash,stamp_path(g.project,path_clean(source.folder,context.temp_allocator)))
         sha_bytes(&hash,zero[:])
     }
-    sha_text(&hash,fmt.tprint(transmute(u8)every))
+    sha_text(&hash,fmt.tprint(transmute(u16)every))
     sha_bytes(&hash,zero[:])
     sha_text(&hash,"unlayered" if unlayered else "")
     sha_bytes(&hash,zero[:])
+    sha_text(&hash,fmt.tprint(transmute(u8)deferred))
+    sha_bytes(&hash,zero[:])
     for each in uses {
-        sha_text(&hash,fmt.tprintf("%s %d",each.program,transmute(u8)each.uses))
+        sha_text(&hash,fmt.tprintf("%s %d",each.program,transmute(u16)each.uses))
         sha_bytes(&hash,zero[:])
     }
     return sha_hex(&hash,allocator)

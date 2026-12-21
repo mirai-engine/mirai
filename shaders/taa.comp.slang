@@ -34,7 +34,7 @@ struct Params_Block {
     float reactive;      // 1: reactive holds where the Blend stage drew this frame
     float shadows;       // 1: direct_marks holds the marks of the direct light of this frame
     uint glass;          // the nearest glass layer was drawn this frame
-    float pad1;
+    uint composed;       // at least one transparent surface in the view
     float pad2;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -50,7 +50,7 @@ struct Params_Block {
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 // 1 where a sample of the direct light of the pixel met what changed.
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> direct_marks : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
-[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> glass_normal : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+[[vk::binding(SLOT_DIRECT_BLOCKERS, 0)]] Texture2D<float4> composition : register(MIRAI_REGISTER(t, SLOT_DIRECT_BLOCKERS), space0);
 [[vk::binding(SLOT_GLASS_DEPTH, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_GLASS_DEPTH), space0);
 
 // Output-pixel speed range over which accumulation transitions from still to fast motion.
@@ -71,7 +71,7 @@ float3 expand(float3 c) { return c / (max(1.0 - luminance(c), 1e-4) * frame.expo
 
 // Five bilinear taps approximating a 4x4 Catmull-Rom filter in compressed space,
 // clamped to the local tap range to prevent dark and bright ringing halos.
-float3 sample_catmull_rom(float2 uv, float2 size) {
+float3 sample_catmull_rom(float2 uv, float2 size, out float2 past) {
     float2 position = uv * size;
     float2 center = floor(position - 0.5) + 0.5;
     float2 f = position - center;
@@ -97,6 +97,7 @@ float3 sample_catmull_rom(float2 uv, float2 size) {
     float3 filtered = (s0 * k0 + s1 * k1 + s2 * k2 + s3 * k3 + s4 * k4) / (k0 + k1 + k2 + k3 + k4);
     float3 tap_min = min(min(min(s0, s1), min(s3, s4)), s2);
     float3 tap_max = max(max(max(s0, s1), max(s3, s4)), s2);
+    past = float2(to_ycocg(tap_min).x, to_ycocg(tap_max).x);
     return clamp(filtered, tap_min, tap_max);
 }
 
@@ -115,20 +116,18 @@ float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
 // many as the group has pixels across, and one more on each side.
 static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
 groupshared float4 held_samples[TAA_HELD * TAA_HELD];
-groupshared float3 held_motion[TAA_HELD * TAA_HELD];
+// Keep signed depth with motion for the winning sample. The nine taps only compare distances.
+groupshared float4 held_motion[TAA_HELD * TAA_HELD];
 
-// The water grid recentres in whole cells as the camera moves. Its vertices
-// are not material points. Reproject the actual interface in world space,
-// independently of the mesh translation, opaque motion and sky behind it.
+#include "temporal.slang"
+
 float3 temporal_motion(int3 q, inout float depth) {
     if (params.glass != 0u) {
-        float sheet = glass_depth.Load(q).r;
-        if (sheet > 0.0 && (gbuffer_bits_unpack(glass_normal.Load(q)) & GBUFFER_GLASS_SHEET) != 0u) {
+        float sheet;
+        float2 motion;
+        if (temporal_sheet(q, sheet, motion)) {
             depth = sheet;
-            float2 uv = (float2(q.xy) + 0.5) * frame.inv_resolution;
-            float4 clip = view_clip_previous(position_from_depth(uv, sheet));
-            float2 before = clip.w > 1e-5 ? clip.xy / clip.w * float2(0.5, -0.5) + 0.5 : float2(-1.0);
-            return float3(before - uv + frame.jitter.xy * frame.inv_resolution, 1.0);
+            return float3(motion, 1.0);
         }
     }
     return float3(g_motion.Load(q).rg, 0.0);
@@ -149,8 +148,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     for (int i = int(lane); i < TAA_HELD * TAA_HELD; i += int(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         int3 q = int3(clamp(first + int2(i % TAA_HELD, i / TAA_HELD), int2(0), in_size - 1), 0);
         float depth = g_depth.Load(q).r;
-        held_motion[i] = temporal_motion(q, depth);
-        held_samples[i] = float4(compress(current_color.Load(q).rgb), depth);
+        float3 motion = temporal_motion(q, depth);
+        held_motion[i] = float4(motion, depth);
+        float distance = depth_empty(depth) ? 1e29 : depth_distance(depth);
+        held_samples[i] = float4(compress(current_color.Load(q).rgb), distance);
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(((p) >= (out_size)))) return;
@@ -164,18 +165,17 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     float3 m1 = float3(0.0), m2 = float3(0.0);
     float3 y_min_3x3 = float3(1e30), y_max_3x3 = float3(-1e30);
     float3 y_min_cross = float3(1e30), y_max_cross = float3(-1e30);
-    float3 c_center = float3(0.0);
     float3 cardinal_sum = float3(0.0);
     float cardinal_luma_min = 1e30;
     float cardinal_luma_max = 0.0;
     float closest = 1e30;
-    float closest_depth = 0.0;
-    float center = 0.0;
-    int2 closest_pixel = clamp(base, int2(0), in_size - 1);
+    int middle = from.y * TAA_HELD + from.x;
+    int nearest = middle;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             int2 q = clamp(base + int2(dx, dy), int2(0), in_size - 1);
-            float4 taken = held_samples[(from.y + dy) * TAA_HELD + from.x + dx];
+            int slot = middle + dy * TAA_HELD + dx;
+            float4 taken = held_samples[slot];
             float3 c = taken.rgb;
             float2 d = float2(q) - ip;
             float w = exp(-2.29 * dot(d, d));
@@ -192,13 +192,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 y_min_cross = min(y_min_cross, y);
                 y_max_cross = max(y_max_cross, y);
             }
-            float depth = taken.a;
-            float z = depth_empty(depth) ? 1e29 : depth_distance(depth);
-            if (z < closest) { closest = z; closest_depth = depth; closest_pixel = q; }
-            if (manhattan == 0) {
-                center = z;
-                c_center = c;
-            } else if (manhattan == 1) {
+            if (taken.a < closest) { closest = taken.a; nearest = slot; }
+            if (manhattan == 1) {
                 cardinal_sum += c;
                 float l = luminance(c);
                 cardinal_luma_min = min(cardinal_luma_min, l);
@@ -208,8 +203,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     }
     float3 current = sum / max(weight_sum, 1e-6);
     float3 result = current;
-    int2 nearest = closest_pixel - first;
-    float2 motion = held_motion[nearest.y * TAA_HELD + nearest.x].xy;
+    float2 motion = held_motion[nearest].xy;
     float2 previous_uv = uv + motion;
     // Empty G-buffer samples have no object motion. The reference plane has a
     // finite world position, so reproject it with the previous camera instead
@@ -230,10 +224,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     // history of that neighbour, and its depth with it: it starts again once the
     // neighbour is gone.
     int2 at = clamp(base, int2(0), in_size - 1);
-    float3 own = held_motion[from.y * TAA_HELD + from.x];
+    float3 own = held_motion[middle].xyz;
     float2 own_motion = own.xy;
     bool follows = dot((motion - own_motion) * float2(out_size), (motion - own_motion) * float2(out_size)) > 0.25;
-    float held = follows ? closest : center;
+    float held = follows ? closest : held_samples[middle].a;
     float seen = held >= 1e28 ? 0.0 : min(held, 6e4);
     float frames = 1.0;
     if (params.history_valid > 0.5 && inside) {
@@ -259,7 +253,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         float3 box_min = lerp(var_min, tight_min, clamp_tight);
         float3 box_max = lerp(var_max, tight_max, clamp_tight);
 
-        float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size));
+        float2 past;
+        float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size), past);
         float3 prev_ycocg = to_ycocg(previous_raw);
         float3 clipped_ycocg = clip_to_box(prev_ycocg, box_min, box_max);
         float3 previous = from_ycocg(clipped_ycocg);
@@ -285,19 +280,31 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // Upscaling: output pixels far from any new sample keep more history.
         frames = min(before_frames + 1.0, max_frames);
         float alpha = clamp(peak / max(frames, 1.0), 0.01, 1.0);
+        // Reject only a luma gap unsupported by any of the five history taps.
+        // RGB extrema give conservative bounds even across a hue change.
+        float gap = max(y_min_3x3.x - past.y, past.x - y_max_3x3.x);
+        float outside = max(y_min_3x3.x - prev_luma, prev_luma - y_max_3x3.x);
+        alpha = max(alpha, saturate((min(gap, outside) - 0.02) / max(abs(cur_luma - prev_luma), 0.05)));
 
         float reactive_weight = params.reactive > 0.5 ? saturate(reactive.Load(int3(at, 0)).r) : 0.0;
         // Moving waves and changing reflections can disagree even when the
         // reprojection is exact. Respond only where history leaves the box.
-        reactive_weight = max(reactive_weight, 0.5 * own.z * (1.0 - in_box));
+        float covered = params.composed != 0u ? composition.Load(int3(at, 0)).r : 0.0;
+        reactive_weight = max(reactive_weight, 0.5 * max(own.z, covered) * (1.0 - in_box));
         if (reactive_weight > 0.0) alpha = max(alpha, 0.85 * reactive_weight);
 
         bool disoccluded = false;
-        float kept = history.SampleLevel(point_sampler, previous_uv, 0.0).a;
+        // A negative depth remembers one missed observation of a thin surface.
+        // Only a measured depth can vouch for a neighbor or start another such hold.
+        float observed = history.SampleLevel(point_sampler, previous_uv, 0.0).a;
+        float kept = abs(observed);
         if (kept > 0.0) {
             // How deep what is seen now was for the previous camera.
             float before = 1e30;
             if (closest < 1e28) {
+                int2 offset = int2(nearest % TAA_HELD, nearest / TAA_HELD);
+                int2 closest_pixel = clamp(first + offset, int2(0), in_size - 1);
+                float closest_depth = held_motion[nearest].w;
                 float2 depth_uv = (float2(closest_pixel) + 0.5) * frame.inv_resolution;
                 before = previous_depth(closest_pixel, closest_depth, pixel_at(closest_pixel, depth_uv, closest_depth).position);
             }
@@ -306,7 +313,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 // What stood in front was wider than a pixel both ways. A wire
                 // thinner than that, which the samples of this frame missed, is
                 // still there: the history is all that holds it.
-                float2 step = frame.inv_resolution;
+                // At fractional scales two adjacent outputs can share one input sample.
+                float2 step = ceil(float2(out_size) / frame.resolution) / float2(out_size);
                 float left = history.SampleLevel(point_sampler, previous_uv - float2(step.x, 0.0), 0.0).a;
                 float right = history.SampleLevel(point_sampler, previous_uv + float2(step.x, 0.0), 0.0).a;
                 float up = history.SampleLevel(point_sampler, previous_uv - float2(0.0, step.y), 0.0).a;
@@ -316,6 +324,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                 if (across && along) {
                     alpha = 1.0;
                     disoccluded = true;
+                } else if (any(out_size > in_size) && stillness == 1.0 &&
+                           !follows && reactive_weight == 0.0) {
+                    // A flat background gives a missed wire a zero-width color box.
+                    // Keep blending the fresh sample. A third miss clips as usual.
+                    previous = previous_raw;
+                    if (observed > 0.0) seen = -kept;
                 }
             }
         }
@@ -323,6 +337,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         // Subtle contrast-adaptive sharpening of fresh samples during motion,
         // suppressed on high-contrast edges, flickering borders, reactive pixels,
         // shadow-change marks, and disocclusions.
+        float3 c_center = held_samples[middle].rgb;
         float l_center = luminance(c_center);
         float l_min = min(l_center, cardinal_luma_min);
         float l_max = max(l_center, cardinal_luma_max);

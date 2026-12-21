@@ -98,7 +98,7 @@ the_editor_settings_list_the_modes_of_the_panels_after_the_project :: proc(t:^te
     }
     testing.expect(t,project_at>=0 && editor_at>project_at,"the editor comes after the project")
     s.has_project=false
-    s.settings_plugins.count=1
+    s.settings_plugins=make([dynamic]Settings_Plugin,1,context.temp_allocator)
     s.settings_dialog.search_length=copy(s.settings_dialog.search[:],"git")
     categories=settings_categories(&s)
     testing.expect(t,len(categories)==1 && categories[0].storage==SETTINGS_CATEGORY_PLUGINS,"the search finds the plugins from Git")

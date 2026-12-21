@@ -37,6 +37,7 @@ COLLISION_CACHE :: "collision"  // in it: the convex pieces of meshes, by their 
 FAR_CACHE :: "far"             // in it: the far meshes of scenes the editor made, by what they are made of (asset.far_key)
 FAR_PREFIX :: "mirai-far"      // where the registry of a project that is not cooked mounts the far cache
 CAPACITY_CACHE :: "capacities" // a file: what the lists of the renderer asked for in each scene (host/capacities.odin); a game ships the one of its project
+PIPELINE_KEYS_CACHE :: "pipelines.keys" // a file: the GPU pipelines the runs of the project bound, which the renderer starts with (host/pipeline_keys.odin); a game ships the one of its project
 RENDER_FEATURES_FILE :: "render_features" // a file of a shipped game, beside its manifest: the optional features of the renderer its assets draw (render/abi render_features_text), which it starts with
 THUMBNAIL_FOLDER :: "thumbs"   // beside it: the views of scenes the editor took
 
@@ -90,10 +91,6 @@ open :: proc(
     for &name in p.manifest.plugins {
         text:=base.text_get(name[:])
         if text=="" {continue}
-        if index,known:=plugin_find(found[:],text);known && found[index].manifest.automatic {
-            error=error_about(.Automatic_Named,text)
-            return
-        }
         append(&wanted,text)
     }
     if engine_plugin_parts!={} {
@@ -108,25 +105,6 @@ open :: proc(
         return
     }
     if p.active,error=plugins_order(found[:],wanted[:],allocator);error.code!=.None {return}
-    // An automatic plugin joins once all its dependencies are active, after
-    // them; one that joins can complete the dependencies of another.
-    for joined:=true;joined; {
-        joined=false
-        for &plugin,i in found {
-            if !plugin.manifest.automatic || slice.contains(p.active,i) || !dependencies_active(found[:],p.active,&plugin.manifest) {continue}
-            append(&wanted,base.text_get(plugin.manifest.name[:]))
-            delete(p.active,allocator)
-            if p.active,error=plugins_order(found[:],wanted[:],allocator);error.code!=.None {return}
-            joined=true
-        }
-    }
-    for index in p.active {
-        plugin:=&found[index]
-        if error=plugin_engine_check(&plugin.manifest);error.code!=.None {
-            error.plugin,error.origin=plugin.manifest.name,plugin.origin
-            return
-        }
-    }
     shrink(&found)
     p.plugins=found[:]
     return
@@ -167,40 +145,33 @@ import_plugin :: proc(path:string) -> string {
 // Whether the code of plugins[from] may import the plugin named name: itself,
 // a dependency or one of theirs; its tests also a test dependency and theirs.
 plugin_reaches :: proc(plugins:[]Plugin,from:int,name:string,tests:bool) -> bool {
-    seen:=make([]bool,len(plugins),context.temp_allocator)
-    reach :: proc(plugins:[]Plugin,seen:[]bool,at:int,name:string) -> bool {
-        if at<0 || seen[at] {return false}
-        seen[at]=true
-        m:=&plugins[at].manifest
-        if base.text_get(m.name[:])==name {return true}
-        for &entry in m.dependencies {
-            dependency:=base.text_get(entry[:])
-            if dependency=="" {continue}
-            index,_:=plugin_find(plugins,dependency)
-            if reach(plugins,seen,index,name) {return true}
-        }
-        return false
-    }
-    if reach(plugins,seen,from,name) {return true}
+    seen,err:=make([]bool,len(plugins),context.temp_allocator)
+    if err!=nil || from<0 || from>=len(plugins) {return false}
+    if plugin_mark(plugins,from,seen,name) {return true}
     if !tests {return false}
     for &entry in plugins[from].manifest.test_dependencies {
         dependency:=base.text_get(entry[:])
         if dependency=="" {continue}
         index,_:=plugin_find(plugins,dependency)
-        if reach(plugins,seen,index,name) {return true}
+        if plugin_mark(plugins,index,seen,name) {return true}
     }
     return false
 }
 
-@(private="file")
-dependencies_active :: proc(plugins:[]Plugin,active:[]int,m:^Plugin_Manifest) -> bool {
+// Mark the plugin and all its dependencies in a mask indexed by discovery order.
+// With a target, stop as soon as it is reached.
+plugin_mark :: proc(plugins:[]Plugin,from:int,seen:[]bool,target:="") -> bool {
+    if from<0 || from>=len(plugins) || len(seen)!=len(plugins) || seen[from] {return false}
+    seen[from]=true
+    m:=&plugins[from].manifest
+    if target!="" && base.text_get(m.name[:])==target {return true}
     for &entry in m.dependencies {
-        name:=base.text_get(entry[:])
-        if name=="" {continue}
-        index,found:=plugin_find(plugins,name)
-        if !found || !slice.contains(active,index) {return false}
+        dependency:=base.text_get(entry[:])
+        if dependency=="" {continue}
+        index,_:=plugin_find(plugins,dependency)
+        if plugin_mark(plugins,index,seen,target) {return true}
     }
-    return true
+    return false
 }
 
 // Appends the plugins of a plugins/ folder, sorted by name: every folder in
@@ -213,22 +184,22 @@ plugins_discover :: proc(folder:string,origin:Origin,out:^[dynamic]Plugin,alloca
 
 @(private)
 plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dynamic]Plugin,allocator:=context.allocator) -> (result:Error) {
-    if !os.is_dir(folder) {return}
-    entries,read_error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+    if !base.is_folder(folder) {return}
+    entries,read_error:=base.source_list(folder,context.temp_allocator)
     if read_error!=nil {return}
-    slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+    slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
     part_names:=PART_NAMES
     for entry in entries {
-        if entry.type!=.Directory {continue}
+        if entry.kind!=.Folder {continue}
         manifest_path:=path(folder,entry.name,PLUGIN_FILE,allocator=context.temp_allocator)
-        if !os.is_file(manifest_path) {continue}
+        if !base.is_file(manifest_path) {continue}
         manifest,error:=plugin_read(manifest_path)
         if error.code==.None && base.text_get(manifest.name[:])!=entry.name {
             error=error_about(.Folder_Mismatch,base.text_get(manifest.name[:]))
         }
         for part in Plugin_Part {
             if error.code!=.None {break}
-            exists:=os.is_dir(path(folder,entry.name,part_names[part],allocator=context.temp_allocator))
+            exists:=base.is_folder(path(folder,entry.name,part_names[part],allocator=context.temp_allocator))
             if exists!=(part in manifest.parts) {error=error_about(exists?.Part_Undeclared:.Part_Missing,part_names[part])}
         }
         if error.code!=.None {
@@ -244,9 +215,8 @@ plugins_discover_in :: proc(folder:string,origin:Origin,companions:bool,out:^[dy
     return
 }
 
-// The plugins to build and load for the names wanted: those and everything
-// they depend on, each after its dependencies and otherwise in the order
-// they are wanted.
+// Opening and editing a project use the same order and engine requirements.
+// An automatic plugin joins as soon as all its dependencies are active.
 plugins_order :: proc(plugins:[]Plugin,wanted:[]string,allocator:=context.allocator) -> (order:[]int,error:Error) {
     Visit :: enum u8 {None,Open,Done}
     Walk :: struct {plugins:[]Plugin,state:[]Visit,order:[dynamic]int}
@@ -275,14 +245,38 @@ plugins_order :: proc(plugins:[]Plugin,wanted:[]string,allocator:=context.alloca
     }
     listed,allocation:=make([dynamic]int,0,len(plugins),allocator)
     if allocation!=nil {return nil,{code=.Out_Of_Memory}}
-    walk:=Walk{plugins,make([]Visit,len(plugins),context.temp_allocator),listed}
+    state,failed:=make([]Visit,len(plugins),context.temp_allocator)
+    if failed!=nil {delete(listed);return nil,{code=.Out_Of_Memory}}
+    walk:=Walk{plugins,state,listed}
+    defer if error.code!=.None {delete(walk.order)}
     for name in wanted {
         index,found:=plugin_find(plugins,name)
         if !found {error=error_about(.Plugin_Missing,name)}
+        else if plugins[index].manifest.automatic {error=error_about(.Automatic_Named,name)}
         else {error=visit(&walk,index)}
-        if error.code!=.None {
-            delete(walk.order)
-            return nil,error
+        if error.code!=.None {return}
+    }
+    // No second walk is needed. An integration can complete the inputs of another.
+    for added:=true;added; {
+        added=false
+        candidates: for &plugin,i in plugins {
+            if !plugin.manifest.automatic || state[i]==.Done {continue}
+            for &entry in plugin.manifest.dependencies {
+                name:=base.text_get(entry[:])
+                if name=="" {continue}
+                index,found:=plugin_find(plugins,name)
+                if !found || state[index]!=.Done {continue candidates}
+            }
+            state[i]=.Done
+            append(&walk.order,i)
+            added=true
+        }
+    }
+    for i in walk.order {
+        plugin:=&plugins[i]
+        if error=plugin_engine_check(&plugin.manifest);error.code!=.None {
+            error.plugin,error.origin=plugin.manifest.name,plugin.origin
+            return
         }
     }
     return walk.order[:],{}
@@ -320,16 +314,34 @@ library_file :: proc(name:string,allocator:=context.allocator) -> string {
     return file
 }
 
-// What each package of a library of the engine built to be taken in place
-// exports, after its link name (mirai.core.__slots): the table its exports
-// call through, and the hash of what its slots are.
+// What each package of a library built to be taken in place (a dev library of
+// the engine, a library of a plugin) exports, after its link name
+// (mirai.core.__slots, plugins.physics.runtime.__slots): the table its
+// exports call through, and the hash of what its slots are.
 LIBRARY_SLOTS :: ".__slots"
 Library_Slots :: #type proc "contextless" () -> (slots:[]rawptr,key:u64)
+
+// What a library of a plugin exports to say which build of it it is: the hash
+// of what its objects were compiled from.
+LIBRARY_BUILD :: "mirai.__build"
+Library_Build :: #type proc "contextless" () -> u64
 
 // A library of the project, in .mirai: editor, which the editor loads, or
 // play, which the player loads.
 project_library :: proc(root,name:string,allocator:=context.allocator) -> string {
     return path(folder_path(root,.Generated,context.temp_allocator),library_file(name,context.temp_allocator),allocator=allocator)
+}
+
+// Beside a library of the project (.mirai/editor.plugins), the libraries of
+// plugins its last build linked, a line each: the file, the build
+// (LIBRARY_BUILD) in hex, the collection and the packages, separated by
+// spaces. "" without memory for it.
+library_plugins_file :: proc(library:string,allocator:=context.allocator) -> string {
+    cut:=strings.last_index_byte(library,'/')+1
+    name:=strings.trim_suffix(strings.trim_prefix(library[cut:],LIBRARY_PREFIX),LIBRARY_SUFFIX)
+    file,error:=strings.concatenate({library[:cut],name,".plugins"},allocator)
+    if error!=nil {return ""}
+    return file
 }
 
 // A file or folder of the caches of a project, under its generated folder.
@@ -422,7 +434,7 @@ asset_folders :: proc(p:^Project,allocator:=context.allocator) -> []Asset_Folder
     folders:=make([dynamic]Asset_Folder,allocator)
     names:=FOLDER_NAMES
     parts:=PART_NAMES
-    if own:=folder_path(p.root,.Assets,allocator);os.is_dir(own) {append(&folders,Asset_Folder{own,""})}
+    if own:=folder_path(p.root,.Assets,allocator);base.is_folder(own) {append(&folders,Asset_Folder{own,""})}
     for index in p.active {
         plugin:=&p.plugins[index]
         if .Assets not_in plugin.manifest.parts {continue}

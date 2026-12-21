@@ -1,6 +1,6 @@
 // The lights of a pixel from the grid of the lights (render/light_grid.odin),
-// what direct_rays.comp and direct_samples.comp share; it needs their params
-// (grid_origin, grid_cell, grid_size, cells) and the grid buffer light_grid.
+// shared by direct lighting and forward blends. frame.light_cells.w places
+// the light weights after the sampling tables in the light_grid buffer.
 //
 // The items the samples of a pixel spread over: each light of its cell when
 // it lists DIRECT_FEW at most, weighed at the point of the pixel
@@ -16,10 +16,7 @@
 
 // The cell of a point, INVALID outside the grid.
 uint direct_cell_index(float3 position) {
-    if (params.cells == 0u) return INVALID;
-    int3 c = int3(floor((position - params.grid_origin) / params.grid_cell));
-    if (any(c < 0) || any(c >= int3(params.grid_size))) return INVALID;
-    return uint(c.x) + params.grid_size.x * (uint(c.y) + params.grid_size.y * uint(c.z));
+    return frame.light_cells.w != 0u ? world_light_cell(position) : INVALID;
 }
 
 // The row of a cell: its first entry, the entries of its table, those apart
@@ -40,7 +37,7 @@ uint direct_item(uint4 row, uint i) {
 // direct_samples.comp keeps: the walk spreads samples by them and weighs each
 // by them, so that they need no more.
 float direct_item_weight(uint4 row, uint item, float3 position, float3 normal) {
-    float w = item == DIRECT_CELL_TABLE ? asfloat(row.w) : light_weight(light_grid[params.cells + LIGHT_WEIGHT_ROWS * item], light_grid[params.cells + LIGHT_WEIGHT_ROWS * item + 1u], position, normal);
+    float w = item == DIRECT_CELL_TABLE ? asfloat(row.w) : light_weight(light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * item], light_grid[frame.light_cells.w + LIGHT_WEIGHT_ROWS * item + 1u], position, normal);
     return asfloat(asuint(w) & 0xFFFF0000u);
 }
 

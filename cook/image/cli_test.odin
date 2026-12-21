@@ -5,6 +5,7 @@ import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "mirai:cook/movie"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -60,6 +61,26 @@ mirai_image_reports_metrics_and_exit_codes :: proc(t:^testing.T) {
     testing.expect_value(t,run(t,exe,"diff",a,b,"--region","1,2,3").code,2)
     testing.expect_value(t,run(t,exe,"diff",a,b,"--metric","lpips").code,2)
     testing.expect_value(t,run(t,exe,"diff",a).code,2)
+
+    // FLIP of PNGs, and HDR-FLIP of OpenEXRs, with the error map.
+    flip_same:=run(t,exe,"diff",a,a,"--metric","flip","--threshold","0")
+    testing.expectf(t,flip_same.code==0 && strings.contains(flip_same.out,"\"mean\": 0.000000") && strings.contains(flip_same.out,"\"pass\": true"),"%d: %s%s",flip_same.code,flip_same.out,flip_same.err)
+    flip_map:=fmt.tprintf("%s/flip.png",folder)
+    flip_apart:=run(t,exe,"diff",a,b,"--metric","flip","--threshold","0.01","--out",flip_map)
+    testing.expectf(t,flip_apart.code==1 && strings.contains(flip_apart.out,"\"hdr\": false") && strings.contains(flip_apart.out,"\"flip_map\""),"%d: %s%s",flip_apart.code,flip_apart.out,flip_apart.err)
+    flip_image,flip_error:=image_load(flip_map,context.temp_allocator)
+    testing.expect(t,flip_error==.None && flip_image.width==16,"the error map is written")
+    linear:=make([]f32,16*16*4,context.temp_allocator)
+    for &v,i in linear {v=i%4==3?1:f32(i%64)/8}
+    wide_a,wide_b:=fmt.tprintf("%s/a.exr",folder),fmt.tprintf("%s/b.exr",folder)
+    testing.expect_value(t,movie.exr_write(wide_a,linear,16,16),movie.Error.None)
+    for &v,i in linear {if i%4==1 {v*=2}}
+    testing.expect_value(t,movie.exr_write(wide_b,linear,16,16),movie.Error.None)
+    hdr:=run(t,exe,"diff",wide_a,wide_b,"--metric","flip")
+    testing.expectf(t,hdr.code==0 && strings.contains(hdr.out,"\"hdr\": true") && strings.contains(hdr.out,"\"exposures\": ") && !strings.contains(hdr.out,"\"mean\": 0.000000"),"%d: %s%s",hdr.code,hdr.out,hdr.err)
+    mixed:=run(t,exe,"diff",a,wide_b,"--metric","flip")
+    testing.expect(t,mixed.code==2 && strings.contains(mixed.err,"two PNGs or two OpenEXRs"),mixed.err)
+    testing.expect_value(t,run(t,exe,"diff",wide_a,wide_b).code,2)
 
     stats:=run(t,exe,"stats",a,"--region","0,0,4,4")
     testing.expectf(t,stats.code==0 && strings.contains(stats.out,"\"pixels\": 16") && strings.contains(stats.out,"\"saturated_percent\": 0.000000"),"%d: %s%s",stats.code,stats.out,stats.err)

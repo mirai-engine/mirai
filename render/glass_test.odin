@@ -1,12 +1,14 @@
 package mirai_render
 
 import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:render/abi"
 import "mirai:rhi"
+import mm "mirai:std/math"
 
 // No jitter and no probes: a pixel shows one surface point, lit by the sun
 // alone. Shadows are checked ray by ray, at single pixels of small images:
@@ -21,7 +23,6 @@ glass_settings :: proc() -> Settings {
 }
 
 // A unit square facing +Y, its tangent along +X.
-@(private = "file")
 sheet_mesh :: proc(r: ^Renderer) -> Mesh_Handle {
 	corners := [4]Vec3{{-0.5, 0, -0.5}, {0.5, 0, -0.5}, {0.5, 0, 0.5}, {-0.5, 0, 0.5}}
 	vertices: [4]Mesh_Vertex
@@ -88,7 +89,6 @@ placed :: proc(position, scale: Vec3) -> Mat4 {
 }
 
 // A sheet standing in the XY plane, facing +Z.
-@(private = "file")
 standing :: proc(position: Vec3, width, height: f32) -> Mat4 {
 	m := Mat4{}
 	m[0, 0] = width
@@ -246,12 +246,11 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 	defer fixture_destroy(&game)
 	r := game.renderer
 	testing.expectf(t, r.pipelines_started > 0 && r.pipelines_started < started, "it starts with fewer pipelines than one that starts with all: %d of %d", r.pipelines_started, started)
-	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Draws, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
+	for id in ([]Pipeline_Id{.Glass_Layer, .Glass_Filter, .Glass_Levels, .Decal, .Decal_Emissive, .Thumbnail, .Thumbnail_Values, .Preview_Backdrop, .Debug_Views, .Cost_Pixels, .Cull_Cost}) {
 		testing.expectf(t, r.pipelines[id] == 0, "%v waits for a frame that needs it", id)
 	}
-	rays := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	testing.expect(t, pipeline_slot(r, .Translucent, rays)^ != 0, "translucency is ready for the active tracer")
-	for id in ([]Pipeline_Id{.Highlight, .Impostor, .Resolve, .Composite}) {
+	testing.expect(t, r.pipelines[.Translucent] != 0, "translucency is ready")
+	for id in ([]Pipeline_Id{.Highlight, .Cluster_Draws, .Impostor, .Resolve, .Composite}) {
 		testing.expectf(t, r.pipelines[id] != 0, "%v, which a game draws with, is there", id)
 	}
 	for v in r.variants[:r.variant_count] {
@@ -399,7 +398,8 @@ pane_records :: proc(r: ^Renderer, before: u64, records: []Pipeline_Record) -> (
 		glass += 1
 		waited += int(record.waited != {} && record.waited == record.asked)
 		name := pipeline_record_name(&record)
-		traced += int(strings.has_prefix(name, "glass_light") || name == "translucent")
+		traced += int(strings.has_prefix(name, r.shader_codes[.Glass_Light_Hw_Comp].name) ||
+		              strings.has_prefix(name, r.shader_codes[.Glass_Light_Comp].name) || name == "translucent")
 	}
 	return
 }
@@ -786,13 +786,199 @@ glass_pane_shows_what_a_ray_through_it_finds :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The local lights of a layer come from one point of each 2x2 pixels: moved
+// by one pixel down and across, the view puts a point where it had a pixel
+// between four, which shows within 3 % of the peak what the point gives of a
+// pane that diffuses; and a pane takes none of the light of the points of
+// another in front of it.
+@(test)
+glass_takes_its_local_light_from_points_on_its_surface :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	// It diffuses most of the light, the same whichever way it is seen from.
+	coat := glass_material({1, 1, 1}, 1, 1)
+	coat.transmission = 0.25
+	materials_set(r, {coat, glass_material({1, 1, 1}, 1, 1)})
+	sheet := sheet_mesh(r)
+	wall := Instance_Desc{object_id = 1, mesh = sheet, transform = standing({0, 0, -8}, 40, 40), tint = {0, 0, 0}}
+	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = standing({}, 3, 3), material = 1, tint = {1, 1, 1}}
+	lamp := Light_Desc{position = {0.6, 0.4, 1}, color = {1, 1, 1}, intensity = 4, range = 6, indirect = 1, scattering = 1}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> []Vec3 {
+		r := f.renderer
+		for _ in 0 ..< 3 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
+		rhi.device_wait_idle(f.device)
+		count := int(r.targets.width * r.targets.height)
+		halves := make([]f16, count * 4, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, halves)), rhi.device_error(f.device))
+		pixels := make([]Vec3, count, context.temp_allocator)
+		for &c, i in pixels {c = {f32(halves[i * 4]), f32(halves[i * 4 + 1]), f32(halves[i * 4 + 2])}}
+		return pixels
+	}
+	W, H :: 96, 64
+	camera := Camera{position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 45, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	step := 2 * 3 * math.tan(f32(math.PI) / 8) / H // a pixel at the pane
+	moved := camera
+	moved.position += {step, -step, 0}
+	testing.expect(t, scene_given(r, {wall, pane}, {lamp}, {}, {}), r.error)
+	before := image(t, &f, camera)
+	after := image(t, &f, moved)
+	peak, low, worst := f32(0), max(f32), f32(0)
+	// Inside the pane, which spans 9 to 87 pixels across.
+	for y := 2; y < H - 2; y += 2 {
+		for x := 16; x < W - 16; x += 2 {
+			between, point := before[(y + 1) * W + x + 1].x, after[y * W + x].x
+			peak, low = max(peak, point), min(low, point)
+			worst = max(worst, abs(between - point))
+		}
+	}
+	testing.expectf(t, peak > 0.05 && peak > 3 * low, "the lamp lights the pane unevenly: %v to %v", low, peak)
+	testing.expectf(t, worst <= 0.03 * peak, "a pixel between points is %v off what a point there gives, of a peak of %v", worst, peak)
+
+	// A small pane in front, by the lamp, over one behind beyond its reach.
+	near := Instance_Desc{object_id = 3, mesh = sheet, transform = standing({0, 0, 0.5}, 0.8, 0.8), material = 2, tint = {1, 1, 1}}
+	behind := pane
+	behind.transform = standing({0, 0, -2.5}, 6, 6)
+	lamp = {position = {0, 0, 1.5}, color = {1, 1, 1}, intensity = 4, range = 2.5, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {wall, behind, near}, {lamp}, {}, {}), r.error)
+	for shift in 0 ..< 2 {
+		view := camera
+		view.position.x += f32(shift) * step
+		seen := image(t, &f, view)
+		ids := make([][2]u32, W * H, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.glass[0].ids, mem.slice_data_cast([]u8, ids)), rhi.device_error(f.device))
+		edges := 0
+		for y in 8 ..< H - 8 {
+			for x in 4 ..< W - 5 {
+				if ids[y * W + x].y == ids[y * W + x + 1].y {continue}
+				// The side of the near pane is the lit one.
+				lit, dark := x, x + 1
+				if seen[y * W + x + 4].x > seen[y * W + x - 3].x {lit, dark = x + 1, x}
+				inward := lit + (lit - dark) * 3
+				edges += 1
+				testing.expectf(t, seen[y * W + dark].x <= 0.02 * seen[y * W + lit].x, "shift %d, row %d: the pane behind takes %v at the edge of one lit %v", shift, y, seen[y * W + dark], seen[y * W + lit])
+				testing.expectf(t, seen[y * W + lit].x >= 0.6 * seen[y * W + inward].x, "shift %d, row %d: the near pane keeps its light at its edge: %v, %v inside", shift, y, seen[y * W + lit], seen[y * W + inward])
+			}
+		}
+		testing.expectf(t, edges >= 2 * (H - 16) - 4, "shift %d: the near pane has two edges in each row: %d", shift, edges)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The probe light of a layer comes to each pixel from the points around it,
+// by the lobes of the pixel: foam beside points that diffuse nothing still
+// takes the irradiance there, and the sky a sheet reflects follows the
+// normal of each pixel. The rows of a sheet seen at a slant alternate between
+// what the points stand on (even rows, which hold the first pixel of each
+// 2x2) and what the case checks (odd rows), each pixel of those as the same
+// pixel of a sheet all of what it shows. A sheet all of what the points stand
+// on shows how far apart the two are.
+@(test)
+glass_takes_the_light_of_the_probes_by_the_lobes_of_each_pixel :: proc(t: ^testing.T) {
+	W, H :: 64, 64
+	f: Fixture
+	settings := glass_settings()
+	settings.gi_enabled = true
+	if !fixture_init(t, &f, W, H, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	slant := f32(25) * math.PI / 180
+	camera := Camera{position = {0, 1, 0}, forward = {0, -math.sin(slant), -math.cos(slant)}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// Where the edges of the rows of pixels meet the plane y = 0, from the top.
+	view, proj, _ := camera_matrices(camera, f32(W) / f32(H))
+	from_clip := linalg.inverse(proj * view)
+	edges: [H + 1]f32
+	for &z, k in edges {
+		y := 1 - 2 * f32(k) / H
+		a, b := from_clip * Vec4{0, y, 0.3, 1}, from_clip * Vec4{0, y, 0.6, 1}
+		near, far := a.xyz / a.w, b.xyz / b.w
+		z = near.z + (far.z - near.z) * near.y / (near.y - far.y)
+	}
+	Kind :: enum {Foam, Glint}
+	// One sheet: each row of pixels as the points (`under`) or as the checked
+	// pixels (`over`) of a case of kind `kind`.
+	rows_sheet :: proc(r: ^Renderer, camera: Camera, edges: []f32, kind: Kind, under, over: bool) -> (Mesh_Handle, [64]bool) {
+		vertices := make([dynamic]Mesh_Vertex, context.temp_allocator)
+		indices := make([dynamic]u32, context.temp_allocator)
+		checked: [64]bool
+		tilt := f32(15) * math.PI / 180
+		for i in 0 ..< len(edges) - 1 {
+			far, near := edges[i], edges[i + 1]
+			row := glass_pixel(r, camera, {0, 0, 0.5 * (far + near)}).y
+			odd := row >= 0 && row < 64 && row % 2 == 1
+			if odd {checked[row] = true}
+			shown := over if odd else under
+			normal, color := Vec3{0, 1, 0}, Vec3{1, 1, 1}
+			if !shown {
+				if kind == .Foam {color = {}} else {normal = {0, math.cos(tilt), -math.sin(tilt)}}
+			}
+			base := u32(len(vertices))
+			for c in ([4]Vec3{{-4, 0, far}, {4, 0, far}, {4, 0, near}, {-4, 0, near}}) {
+				append(&vertices, Mesh_Vertex{position = c, normal = normal, tangent = {1, 0, 0, 1}, uv = {c.x, c.z}, color = color})
+			}
+			for q in ([6]u32{0, 2, 1, 0, 3, 2}) {append(&indices, base + q)}
+		}
+		mesh, _ := mesh_add(r, vertices[:], indices[:])
+		return mesh, checked
+	}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera) -> []Vec3 {
+		r := f.renderer
+		for _ in 0 ..< 16 {testing.expect(t, fixture_frame(f, {camera = camera}), r.error)}
+		rhi.device_wait_idle(f.device)
+		count := int(r.targets.width * r.targets.height)
+		halves := make([]f16, count * 4, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, halves)), rhi.device_error(f.device))
+		pixels := make([]Vec3, count, context.temp_allocator)
+		for &c, i in pixels {c = {f32(halves[i * 4]), f32(halves[i * 4 + 1]), f32(halves[i * 4 + 2])}}
+		return pixels
+	}
+	// Foam: a lit blend that diffuses on the checked rows and not on the
+	// others. Glint: a smooth open sheet of water, which lets nothing it
+	// sees through come back, flat on the checked rows and turned 15 degrees
+	// away from the camera on the others.
+	foam := DEFAULT_MATERIAL
+	foam.alpha_mode, foam.opacity, foam.roughness = .Blend, 1, 0.5
+	water := glass_material({1, 1, 1}, 1, 0.05)
+	water.thickness, water.attenuation_color, water.attenuation_distance = 1, {0.01, 0.01, 0.01}, 0.05
+	materials_set(r, {foam, water})
+	for kind in Kind {
+		material := Material_Handle(1 if kind == .Foam else 2)
+		seen: [3][]Vec3
+		checked: [64]bool
+		for points, i in ([3][2]bool{{false, true}, {true, true}, {false, false}}) {
+			mesh: Mesh_Handle
+			mesh, checked = rows_sheet(r, camera, edges[:], kind, points[0], points[1])
+			sheet := Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1), material = material, tint = {1, 1, 1}}
+			testing.expect(t, scene_given(r, {sheet}, nil, {}, {sky = {1, 1, 1}}), r.error)
+			seen[i] = image(t, &f, camera)
+		}
+		rows := 0
+		for y in 4 ..< H - 4 {
+			if !checked[y] {continue}
+			rows += 1
+			for x in 8 ..< W - 8 {
+				i := y * W + x
+				mixed, whole, under := seen[0][i].y, seen[1][i].y, seen[2][i].y
+				testing.expectf(t, abs(under - whole) > 0.15 * whole, "%v row %d: the two rows differ too little to tell apart: %v, %v", kind, y, under, whole)
+				testing.expectf(t, abs(mixed - whole) <= 0.03 * whole + 1e-3, "%v pixel %v: %v between other points, %v among its own, %v all other", kind, [2]int{x, y}, mixed, whole, under)
+			}
+		}
+		testing.expectf(t, rows >= (H - 8) / 2 - 2, "%v: %d rows checked", kind, rows)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 @(test)
 glass_rough_scatters_what_shows_through :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 128, 96, glass_settings(), reference = {.Lights}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
-	materials_set(r, {glass_material({1, 1, 1}, 1, 0.05), glass_material({1, 1, 1}, 1, 0.7)})
+	smooth := glass_material({1, 1, 1}, 1, 0.05)
+	coated := smooth
+	coated.coat.weight, coated.coat.roughness = 1, 0.5
+	if !testing.expect(t, materials_set(r, {smooth, glass_material({1, 1, 1}, 1, 0.7), coated}), r.error) {return}
 	sheet := sheet_mesh(r)
 	red := Instance_Desc{object_id = 1, mesh = sheet, transform = standing({-4, 1, -4}, 8, 12), tint = {0, 0, 0}, emission = {1, 0, 0}}
 	blue := Instance_Desc{object_id = 2, mesh = sheet, transform = standing({4, 1, -4}, 8, 12), tint = {0, 0, 0}, emission = {0, 0, 1}}
@@ -807,6 +993,20 @@ glass_rough_scatters_what_shows_through :: proc(t: ^testing.T) {
 	scene_given(r, {red, blue, pane}, nil, {}, {})
 	frosted := shown(t, &f, camera, point)
 	testing.expectf(t, frosted.r > 0.3 && frosted.b > 0.1, "frosted glass mixes in the blue beside it: %v", frosted)
+	// Keep red in every mip, then let the coat alone widen the lobe over a blue wall.
+	blue.emission = red.emission
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	before := shown(t, &f, camera, point, 1)
+	testing.expectf(t, before.r > 0.85 && before.b < 0.05, "a red wall behind rough glass: %v", before)
+	pane.material = 3
+	red.emission, blue.emission = {0, 0, 1}, {0, 0, 1}
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	after := shown(t, &f, camera, point, 1)
+	testing.expectf(t, after.b > 0.85 && after.r < 0.05, "the coat sees only the blue wall: %v", after)
+	red.emission = {1, 0, 0}
+	if !testing.expect(t, scene_given(r, {red, blue, pane}, nil, {}, {}), r.error) {return}
+	mixed := shown(t, &f, camera, point, 1)
+	testing.expectf(t, mixed.r > 0.3 && mixed.b > 0.1, "the coat blurs both colors: %v", mixed)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -828,11 +1028,11 @@ glass_behind_a_wall_shows_the_frame_the_wall_goes :: proc(t: ^testing.T) {
 	scene_given(r, {floor, pane, wall}, nil, SUN, {})
 	hidden := shown(t, &f, above, {0, 1, 0}, 4)
 	testing.expectf(t, abs(hidden.r - hidden.g) < 0.01 && hidden.r > 0.5, "the wall hides the glass: %v", hidden)
-	// The draw of the pane, the one blended instance of the view (translucent_draws.comp).
+	// The draw of the pane, the one instance the view draws by itself (cluster_draws.comp).
 	pane_indices :: proc(f: ^Fixture) -> u32 {
-		draw: [1]rhi.Draw_Indexed_Indirect
-		if !rhi.buffer_read_slice(f.device, f.renderer.scene.translucent_draws, 0, draw[:]) {return max(u32)}
-		return draw[0].index_count
+		draw: [1]rhi.Draw_Indirect
+		if !rhi.buffer_read_slice(f.device, f.renderer.scene.draws, 0, draw[:]) {return max(u32)}
+		return draw[0].vertex_count
 	}
 	testing.expect_value(t, pane_indices(&f), 0)
 	scene_given(r, {floor, pane}, nil, SUN, {})
@@ -840,7 +1040,89 @@ glass_behind_a_wall_shows_the_frame_the_wall_goes :: proc(t: ^testing.T) {
 	settled := shown(t, &f, above, {0, 1, 0}, 3)
 	testing.expectf(t, first.g < 0.6 * first.r && abs(first.r - settled.r) < 0.02 && abs(first.g - settled.g) < 0.02, "the glass is there in the first frame without the wall: %v, then %v", first, settled)
 	testing.expectf(t, pane_indices(&f) > 0, "without the wall the pane is drawn")
+	// A tie in reverse Z must stay with the opaque surface.
+	wall.transform = pane.transform
+	scene_given(r, {floor, pane, wall}, nil, SUN, {})
+	flush := shown(t, &f, above, {0, 1, 0}, 1)
+	testing.expectf(t, abs(flush.r - flush.g) < 0.01 && flush.r > 0.5, "the pane lies flush with the wall: %v", flush)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The passes that draw instances by themselves list, of each, the clusters
+// that show (cluster_draws.comp): of a glass of many clusters, those of the
+// cut of the view in its frustum, fewer where half of it is out of the view,
+// none of a slot it does not have; the highlight, every cluster of level 0,
+// wherever the camera is.
+@(test)
+the_passes_of_instances_drawn_by_themselves_list_the_clusters_that_show :: proc(t: ^testing.T) {
+	SIDE :: 32
+	vertices := make([]Mesh_Vertex, (SIDE + 1) * (SIDE + 1), context.temp_allocator)
+	for &v, i in vertices {
+		x, z := f32(i % (SIDE + 1)) / SIDE * 2 - 1, f32(i / (SIDE + 1)) / SIDE * 2 - 1
+		// Bumps four quads wide, which no coarser level holds within a pixel of the cameras.
+		y := 0.1 * math.sin(x * math.PI * 8) * math.sin(z * math.PI * 8)
+		v = {position = {x, y, z}, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, uv = {x * 0.5 + 0.5, z * 0.5 + 0.5}, color = {1, 1, 1}}
+	}
+	indices := make([]u32, SIDE * SIDE * 6, context.temp_allocator)
+	for quad in 0 ..< u32(SIDE * SIDE) {
+		a := quad / SIDE * (SIDE + 1) + quad % SIDE
+		copy(indices[quad * 6:], []u32{a, a + SIDE + 1, a + SIDE + 2, a, a + SIDE + 2, a + 1})
+	}
+	above := Camera{position = {0, 2.5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// The view reaches 2.5 tan 30 * 96 / 64 = 2.17 to each side of the camera at the grid: from
+	// x = 2.4 the half of the grid under x = 0.23 is out of it.
+	aside := above
+	aside.position.x = 2.4
+	Case :: struct {
+		name:      string,
+		camera:    Camera,
+		material:  Material_Handle, // 1: glass, 2: opaque
+		highlight: bool,
+		want:      enum {All_Level0, Some, Fewer_Than_Above},
+	}
+	cases := []Case{
+		{"glass seen whole", above, 1, false, .Some},
+		{"glass half out of the view", aside, 1, false, .Fewer_Than_Above},
+		{"highlight seen whole", above, 2, true, .All_Level0},
+		{"highlight half out of the view", aside, 2, true, .All_Level0},
+	}
+	listed_above: u32
+	for c in cases {
+		f: Fixture
+		if !fixture_init(t, &f, 96, 64, glass_settings(), reference = {.Lights}) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		materials_set(r, {glass_material({1, 0, 0}, 0.6), DEFAULT_MATERIAL})
+		grid, added := mesh_add(r, vertices, indices)
+		if !testing.expect(t, added, r.error) {return}
+		instance := Instance_Desc{object_id = 1, mesh = grid, material = c.material, tint = {1, 1, 1}, transform = Mat4(1)}
+		if c.highlight {instance.highlight = 1}
+		scene_given(r, {instance}, nil, SUN, {})
+		shown(t, &f, c.camera, {}, 3)
+		rhi.device_wait_idle(f.device)
+		draw: [1]rhi.Draw_Indirect
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.draws, 0, draw[:]), c.name) {continue}
+		testing.expectf(t, draw[0].vertex_count % CLUSTER_DRAW_VERTICES == 0 && draw[0].first_instance == 0, "%s: a run of vertices a cluster, of the instance: %v", c.name, draw[0])
+		listed := draw[0].vertex_count / CLUSTER_DRAW_VERTICES
+		pooled := record_pooled(&r.scene, r.scene.meshes[grid])
+		level0 := u32(0)
+		for chain in pooled.chains {level0 += pooled.levels[chain.first_level].cluster_count}
+		if !testing.expectf(t, level0 > 1, "%s: the grid has %d clusters in its finest levels", c.name, level0) {continue}
+		switch c.want {
+		case .All_Level0: testing.expectf(t, listed == level0, "%s: %d clusters listed of %d", c.name, listed, level0)
+		case .Some:
+			testing.expectf(t, listed > 1 && listed <= r.scene.meshes[grid].cluster_count, "%s: %d clusters listed", c.name, listed)
+			listed_above = listed
+		case .Fewer_Than_Above: testing.expectf(t, listed > 0 && listed < listed_above, "%s: %d clusters listed, %d seen whole", c.name, listed, listed_above)
+		}
+		ordinals := make([]u32, listed, context.temp_allocator)
+		if listed > 0 && rhi.buffer_read_slice(f.device, r.scene.draw_clusters, u64(draw[0].first_vertex / CLUSTER_DRAW_VERTICES) * size_of(u32), ordinals) {
+			for ordinal, k in ordinals {
+				testing.expectf(t, ordinal < r.scene.meshes[grid].cluster_count && (k == 0 || ordinal > ordinals[k - 1]), "%s: the clusters listed are of the mesh, in its order: %v", c.name, ordinals)
+			}
+		}
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(f.device))
+	}
 }
 
 @(test)
@@ -851,10 +1133,14 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, 32, 24, settings) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	solid := glass_material({1, 0.8, 0.8}, 0.65)
+	solid.thickness = 0.1
 	if !testing.expect(t, materials_set(r, {
 		glass_material({1, 0.8, 0.8}, 0.2),
 		glass_material({0.4, 1, 0.8}, 0.5),
-		glass_material({0.8, 0.4, 1}, 0.7),
+		glass_material({0.8, 0.4, 1}, 0.7), solid,
 	}), r.error) {return}
 	sheet := sheet_mesh(r)
 	camera := Camera{position = {0, 0, 6}, forward = {0, 0, -1}, up = {0, 1, 0},
@@ -865,16 +1151,45 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 		instances[i] = {object_id = u64(i + 1), mesh = sheet, material = Material_Handle(i % 3 + 1),
 			transform = standing({0, 0, z}, 2, 2), tint = 1}
 	}
+	// The nearest sheet covers the center but sorts before the fillers by
+	// its distant center. Later sheets must still fail its depth test.
+	instances[0].transform = standing({6.5, 0, 3}, 16, 2)
+	instances[0].material = 4
 	for &inst, i in instances[4:] {
-		inst = {object_id = u64(i + 5), mesh = sheet, material = 1,
-			transform = standing({2, 0, 0}, 0.01, 0.01), tint = 1}
+		// Alternate cull modes so consecutive records cannot coalesce.
+		inst = {object_id = u64(i + 5), mesh = sheet, material = 4,
+			transform = standing({2, 0, 0}, 0.01 if i % 2 == 0 else -0.01, 0.01), tint = 1}
 	}
 	instances[len(instances) - 1].transform = standing({100, 0, 0}, 1, 1)
 	env := Environment{background = {0.4, 0.4, 0.4}, use_background = true}
+	image :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, split: bool) -> (Vec3, [2]u8) {
+		r, d := f.renderer, f.device
+		if !testing.expect(t, fixture_frame(f, {camera = camera}), r.error) {return {}, {}}
+		if rhi.device_info(d).features.timestamps {
+			timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+			peels, overflow := u32(0), u32(0)
+			for timing in timings {
+				if timing.name == "glass layers" {peels += timing.commands.render_passes}
+				if timing.name == "translucent" {overflow += timing.commands.render_passes}
+			}
+			testing.expectf(t, measured && (peels > 2 && overflow > 1 if split else peels == 2 && overflow == 1),
+				"split %v: %d peel passes, %d overflow passes", split, peels, overflow)
+		}
+		at := glass_pixel(r, camera, {})
+		color := read_halves(t, f, r.targets.display, at)
+		mask: [32 * 24][2]u8
+		testing.expect(t, golden_read_texture(d, r.targets.composition, mem.slice_data_cast([]u8, mask[:])))
+		depth: [32 * 24]f32
+		testing.expect(t, golden_read_texture(d, r.targets.glass[0].depth, mem.slice_data_cast([]u8, depth[:])))
+		testing.expect(t, abs(depth[at.y * 32 + at.x] - 3) < 0.001, "the nearest sheet survives")
+		return color, mask[at.y * 32 + at.x]
+	}
 	if !testing.expect(t, scene_given(r, instances[:4], nil, SUN, env), r.error) {return}
-	expected := shown(t, &f, camera, {}, count = 1)
+	expected, coverage := image(t, &f, camera, false)
 	if !testing.expect(t, scene_given(r, instances, nil, SUN, env), r.error) {return}
-	actual := shown(t, &f, camera, {}, count = 1)
+	actual, mask := image(t, &f, camera, true)
+	testing.expect(t, coverage[0] > coverage[1] && coverage[1] > 0)
+	testing.expect_value(t, mask, coverage)
 	delta := actual - expected
 	testing.expectf(t, max(abs(delta.x), abs(delta.y), abs(delta.z)) < 0.002,
 		"split glass passes changed the center pixel: %v, expected %v", actual, expected)
@@ -924,6 +1239,61 @@ glass_cost_counts_only_forward_fragments_by_mesh_and_material :: proc(t: ^testin
 }
 
 @(test)
+glass_targets_follow_the_first_draw_of_each_view :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.sun_shadows = false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	empty :: proc(v: ^Targets) -> bool {
+		return v.glass_count == 0 && v.glass_zbuffer == 0 && v.scene_copy == 0 &&
+		       v.glass[0].depth == 0 && v.glass_points == 0 && v.composition == 0
+	}
+	pane_given(t, &f)
+	camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+	                 fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for frame in ([]Frame_Desc{{ui_only = true}, {camera = camera, inspection = {mode = .Albedo}}}) {
+		if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+		testing.expect(t, empty(&r.targets))
+	}
+	away := camera
+	away.forward = -camera.forward
+	views := [2]Frame_View{}
+	for &view in views {
+		image, made := view_texture_add(r, 96, 64, "glass view")
+		if !testing.expect(t, made, r.error) {return}
+		view = {texture = image, camera = away, rect = {0, 0, 96, 64}}
+	}
+	defer view_texture_remove(r, views[1].texture)
+	frame := Frame_Desc{offscreen = true, views = views[:]}
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	a, b := texture_view_find(r, views[0].texture), texture_view_find(r, views[1].texture)
+	if !testing.expect(t, a != nil && b != nil) {return}
+	x, y := &a.targets, &b.targets
+	if !testing.expect(t, empty(x) && empty(y) && x.transient > 0 && x.transient == y.transient) {return}
+	cold := rhi.heap_size(d, r.transients[y.transient - 1].heap)
+	views[0].camera, views[1].disabled = camera, true
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	testing.expect(t, empty(&r.targets) && empty(y), "idle main and cached views stay cold")
+	if !testing.expect(t, x.glass_zbuffer != 0 && x.scene_copy != 0 && x.glass[0].depth != 0) {return}
+	testing.expect(t, x.transient != y.transient && x.transient > 0)
+	held := r.texture_view_bytes
+	views[1].camera, views[1].disabled = camera, false
+	if !testing.expect(t, fixture_frame(&f, frame), r.error) {return}
+	testing.expect(t, x.transient == y.transient && x.scene_copy == y.scene_copy)
+	testing.expect(t, y.glass_zbuffer != 0 && x.glass_zbuffer != y.glass_zbuffer)
+	// The shared heap and copy count once. Only private Z replaces the cold heap.
+	testing.expect_value(t, r.texture_view_bytes, held - cold + rhi.texture_bytes(d, y.glass_zbuffer))
+	snapshot, depth := y.scene_copy, y.glass[0].depth
+	testing.expect(t, view_texture_remove(r, views[0].texture))
+	frame.views = views[1:]
+	testing.expect(t, fixture_frame(&f, frame), r.error)
+	testing.expect(t, y.scene_copy == snapshot && y.glass[0].depth == depth)
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
+}
+
+@(test)
 glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	f: Fixture
 	settings := glass_settings()
@@ -952,10 +1322,88 @@ glass_frames_stay_allocation_free :: proc(t: ^testing.T) {
 	defer mem.tracking_allocator_destroy(&tracking)
 	{
 		context.allocator = mem.tracking_allocator(&tracking)
-		for _ in 0 ..< 8 {testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)}
+		for _ in 0 ..< 8 {
+			camera.forward = -camera.forward
+			testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+			testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
+		}
 	}
 	testing.expect_value(t, tracking.total_allocation_count, 0)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.scene_copy, r.targets.glass[1].depth}, targets)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Each stage of a frame with two layers of glass, a medium, sun shadows and
+// the temporal resolve reaches only what it declares. An omitted use must
+// reject the frame, and restoring the declaration must allow the next one.
+@(test)
+glass_frame_stages_reach_only_what_they_declare :: proc(t: ^testing.T) {
+	when !USES_CHECKED {return}
+	f: Fixture
+	settings := glass_settings()
+	settings.taa = true
+	settings.glass_layers = 2
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	materials_set(r, {glass_material({1, 0.8, 0.8}, 0.5), glass_material({0.8, 1, 0.8}, 0.5)})
+	sheet, box := sheet_mesh(r), box_mesh(r)
+	instances := []Instance_Desc{
+		{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = box, transform = placed({0, 0.5, 0}, {1, 1, 1}), tint = {1, 1, 1}},
+		{object_id = 3, mesh = sheet, transform = placed({0, 2, 0}, {3, 1, 3}), material = 1, tint = {1, 1, 1}},
+		{object_id = 4, mesh = sheet, transform = placed({0, 3, 0}, {3, 1, 3}), material = 2, tint = {1, 1, 1}},
+	}
+	scene_given(r, instances, nil, SUN, {})
+	camera := Camera{position = {0, 6, 2}, forward = {0, -6, -2}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// What a medium leaves for what is blended after it.
+	media :: proc(s: ^Stage_Pass, user: rawptr) {
+		grid := stage_media_grid(s)
+		pass_texture_shape(s, {resource = .Media, format = .RGBA16_Float, width = grid.cells.x, height = grid.cells.y, depth = grid.cells.z + grid.cells.w})
+	}
+	Case :: struct {stage: Render_Stage, without: Render_Resource, error: string}
+	cases := [?]Case{
+		{.Geometry, .None, ""},
+		{.Direct, .Shadow_Atlas, "stage Direct reads Shadow_Atlas"},
+		{.Lit, .Glass, "stage Lit writes Glass"},
+		{.Transparency, .Media, "stage Transparency reads Media"},
+		{.Resolve, .Change, "stage Resolve reads Change"},
+		{.Resolve, .Water_Depth, "stage Resolve reads Water_Depth"},
+		{.Resolve, .Motion, "stage Resolve reads Motion"},
+		{.Resolve, .Composition, "stage Resolve reads Composition"},
+		{.Output, .Taa, "stage Output reads Taa"},
+		{.Output, .None, ""},
+	}
+	plan := plan_find(r, r.standard_pipelines[.Full])
+	for c in cases {
+		pass: ^Plan_Pass
+		for &held in plan.passes[:plan.pass_count] {if held.stage == c.stage {pass = &held}}
+		kept := pass^
+		count := 0
+		for use, u in kept.uses[:kept.use_count] {
+			if use.resource == c.without {continue}
+			pass.uses[count], pass.optional[count] = use, kept.optional[u]
+			count += 1
+		}
+		pass.use_count = count
+		for _ in 0 ..< 3 {
+			frame_node(r, {stage = .Lit, name = "media", uses = {{resource = .Media, access = .Write}}, record = media})
+			ok := fixture_frame(&f, {camera = camera})
+			if c.error == "" {
+				testing.expectf(t, ok && r.error == "", "%v as declared: %s", c.stage, r.error)
+			} else {
+				testing.expectf(t, !ok && strings.has_prefix(r.error, c.error), "%v without %v: %q", c.stage, c.without, r.error)
+			}
+		}
+		if c.stage == .Resolve && c.without == .Composition {
+			// With no visible glass the retained texture is neither cleared nor read.
+			away := camera
+			away.forward = -away.forward
+			testing.expect(t, fixture_frame(&f, {camera = away}), r.error)
+			testing.expect(t, r.targets.composition != 0, "the heap kept its coverage target")
+		}
+		pass^ = kept
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1005,6 +1453,124 @@ taa_follows_the_water_surface_across_grid_recentres :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A custom upscaler sees hardware depth and UV motion at the same surface
+// as TAA. Opaque depth is still that of the moving floor, even at grazing.
+@(test)
+temporal_inputs_follow_the_dominant_surface_through_glass :: proc(t: ^testing.T) {
+	W :: 96
+	H :: 64
+	centre :: H / 2 * W + W / 2
+	f: Fixture
+	if !fixture_init(t, &f, W, H, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r, d := f.renderer, f.device
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	// A Lit writer has already initialized Reactive when coverage starts.
+	mark :: proc(s: ^Stage_Pass, user: rawptr) {
+		if s.glass != .Behind || !pass_resource(s, 0, .Reactive) {return}
+		pass := rhi.Render_Pass_Desc{color_count = 1, name = "reactive test"}
+		pass.colors[0] = {texture = s.pass.t.reactive, load = .Clear, store = .Store, clear = {1, 0, 0, 0}}
+		rhi.cmd_begin_render_pass(s.pass.cmd, &pass)
+		rhi.cmd_end_render_pass(s.pass.cmd)
+		pass_timestamp(s, "after reactive")
+	}
+	shader := pass_shader()
+	pipeline := rhi.pipeline_create_compute(d, {shader = &shader, name = "temporal inputs"})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
+	defer rhi.pipeline_destroy(d, pipeline)
+	State :: struct {copy: Scale_Pass, history: bool}
+	state := State{copy = {pipeline = pipeline, source = .Display, target = .Taa, scale = 1}}
+	record :: proc(s: ^Stage_Pass, user: rawptr) {
+		state := (^State)(user)
+		state.history = s.history
+		scale_record(s, &state.copy)
+	}
+	desc := Resolve_Desc{passes = {{stage = .Custom, name = "surface", record = record,
+		user = &state, uses = {{.Display, .Read, false}, {.Depth, .Read, false},
+		{.Motion, .Read, false}, {.Composition, .Read, false}, {.Reactive, .Read, false},
+		{.Taa, .Write, false}}}}}
+	sheet := sheet_mesh(r)
+	water := glass_material(1, 1, 0.02)
+	water.thickness, water.attenuation_distance, water.attenuation_color = 1, 1, {0.01, 0.02, 0.03}
+	thin := glass_material(1, 1, 0.02)
+	clear := thin
+	clear.thickness, clear.ior = 1, 1
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.opacity = .Blend, 0.7
+	if !testing.expect(t, materials_set(r, {water, thin, clear, blend}), r.error) {return}
+	depth, opaque: [W * H]f32
+	motion: [W * H][2]f16
+	coverage: [W * H][2]u8
+	cases := [?]struct {material: Material_Handle, grazing, behind: bool}{
+		{1, false, false}, {1, true, false}, {2, false, false}, {3, false, false}, {3, false, true},
+	}
+	for sample in cases {
+		camera := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1},
+			fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		if sample.grazing {camera.forward, camera.up = {0, -0.18, -1}, {0, 1, 0}}
+		_, proj, _ := camera_matrices(camera, f32(W) / H)
+		for step in 0 ..< 4 {
+			cut := step == 0 || step == 3
+			if step == 3 {camera.position.x += 3}
+			floor := Instance_Desc{object_id = 1, mesh = sheet, tint = 1,
+				transform = placed({-0.5 * f32(step), 0, 0}, {100, 1, 100})}
+			layer := Instance_Desc{object_id = 2, mesh = sheet, tint = 1, material = sample.material,
+				transform = placed({f32(step), 3, 0}, {80, 1, 80})}
+			layers := [3]Instance_Desc{floor, layer, {object_id = 3, mesh = sheet, tint = 1,
+				material = 4, transform = placed({0, 1.5, 0}, {80, 1, 80})}}
+			count := 3 if sample.behind else 2
+			if sample.behind && step == 3 {count = 1}
+			if !testing.expect(t, scene_update(r, 0, layers[:count], true), r.error) {return}
+			handle, reason := renderer_resolve(r, desc)
+			if !testing.expect(t, handle != 0, reason) {return}
+			if step == 2 {
+				testing.expect(t, frame_node(r, {stage = .Lit, name = "mark", record = mark,
+				                              uses = {{resource = .Reactive, access = .Write}}}), r.error)
+			}
+			if !testing.expect(t, fixture_frame(&f, {camera = camera, camera_cut = cut}), r.error) {return}
+			testing.expect_value(t, state.history, !cut)
+			if step != 2 && count != 1 {continue}
+			if step == 2 && rhi.device_info(d).features.timestamps {
+				timings, measured := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+				found := false
+				for timing in timings {
+					if timing.name != "after reactive" {continue}
+					found = true
+					testing.expect_value(t, timing.commands.render_passes, u32(0))
+				}
+				testing.expect(t, measured && found, "no standalone pass before overflow")
+			}
+			rhi.device_wait_idle(d)
+			v := &r.main.targets
+			ok := golden_read_texture(d, v.depth, mem.slice_data_cast([]u8, depth[:]))
+			ok &&= golden_read_texture(d, v.linear_depth, mem.slice_data_cast([]u8, opaque[:]))
+			ok &&= golden_read_texture(d, v.motion, mem.slice_data_cast([]u8, motion[:]))
+			ok &&= golden_read_texture(d, v.composition, mem.slice_data_cast([]u8, coverage[:]))
+			if !testing.expect(t, ok, rhi.device_error(d)) {return}
+			if count == 1 {
+				testing.expect_value(t, coverage[centre], [2]u8{})
+				continue
+			}
+			reactive: [W * H]u8
+			testing.expect(t, golden_read_texture(d, v.reactive, reactive[:]), rhi.device_error(d))
+			testing.expect_value(t, reactive[centre], u8(255))
+			z := proj[2, 3] / (depth[centre] + proj[2, 2])
+			surface := sample.material == 1
+			ratio := f32(0.4) if surface else f32(1)
+			dx := f32(0) if surface else 0.25 * proj[0, 0] / opaque[centre]
+			testing.expectf(t, opaque[centre] > 4 && abs(z / opaque[centre] - ratio) < 0.002,
+				"%v: visible depth %v over opaque %v", sample, z, opaque[centre])
+			total, own := coverage[centre][0], coverage[centre][1]
+			testing.expectf(t, (own >= 128) == surface && total >= own, "%v: coverage %v", sample, coverage[centre])
+			if sample.behind {testing.expectf(t, abs(int(total) - 179) <= 2, "coverage through a clear sheet: %d", total)}
+			testing.expectf(t, abs(f32(motion[centre].x) - dx) < 0.001 && abs(f32(motion[centre].y)) < 0.001,
+				"%v: motion %v, expected [%v, 0]", sample, motion[centre], dx)
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation: %s", rhi.device_validation_message(d))
+}
+
 // A real refracting pane separates two media. The ray through it keeps
 // the absorption behind the opening, independent of the order of the rooms.
 @(test)
@@ -1026,6 +1592,13 @@ water_beyond_a_window_begins_at_the_last_dry_wall :: proc(t: ^testing.T) {
 		transform = placed({0, 0, -2}, {6, 6, 0.04})}
 	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 40,
 		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
+	// Only the medium is present. Its boundary is beyond the far plane.
+	testing.expect(t, scene_given(r, {sea}, nil, {}, {sky = 1}), r.error)
+	air := shown(t, &f, camera, {0, 0, -2})
+	frame_solid_top(r, 23, 0, {}, 12)
+	wet := shown(t, &f, camera, {0, 0, -2}, 1)
+	testing.expectf(t, wet.g < 0.3 * air.g && abs(wet.b / air.b - 1) < 0.02, "medium: %v over %v", wet, air)
+	testing.expect(t, r.targets.glass_zbuffer == 0 && r.targets.scene_copy == 0 && r.targets.glass[0].depth == 0)
 	testing.expect(t, scene_given(r, {sea, glass}, nil, {}, {sky = 1}), r.error)
 	dry := shown(t, &f, camera, {0, 0, -2})
 	short := [3]Vec4{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}
@@ -1226,15 +1799,61 @@ glass_sheet_shows_what_it_bends_the_view_onto :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, reddish == 0, "%d pixels of the water around the block over it take its color", reddish)
+
+	// A cut outside the view keeps the medium active above the surface.
+	// Requesting back lighting forces the ray-capable pipeline on the same front.
+	if !testing.expect(t, len(r.scene.translucent) == 1 && r.targets.shadow_atlas.levels > 0) {return}
+	cut := [3]Vec4{{1, 0, 0, 10}, {0, 1, 0, 0}, {0, 0, 1, 0}}
+	colors := make([]f16, len(halves), context.temp_allocator)
+	masks := make([]u8, len(halves) / 2, context.temp_allocator)
+	separate := make([]u8, len(masks), context.temp_allocator)
+	for split in ([2]bool{false, true}) {
+		r.scene.translucent[0].transmits = split
+		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		rhi.device_wait_idle(f.device)
+		image := colors if split else halves
+		mask := separate if split else masks
+		ok := golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, image))
+		ok &&= golden_read_texture(f.device, r.targets.composition, mask)
+		if !testing.expect(t, ok, rhi.device_error(f.device)) {return}
+	}
+	testing.expect(t, string(masks) == string(separate), "the sheet keeps both coverage channels")
+	for value, i in halves {
+		a, b := f32(value), f32(colors[i])
+		if abs(a - b) <= 0.002 * max(1, abs(b)) {continue}
+		testing.expectf(t, false, "channel %d: mapped front %v, ray-capable pipeline %v", i, a, b)
+		break
+	}
+	// An idle effect must not spread the light of the shallow shelf into deep water.
+	idle :: proc(_: ^Stage_Pass, _: rawptr) {}
+	for blend in ([2]bool{false, true}) {
+		frame_media(r, {{plane = true, ior = water.ior, loss = 1}})
+		frame_solid_top(r, 1, 0, camera.position, 0, {cut})
+		uses := []Render_Use{{resource = .Water_Depth}}
+		if !blend {uses = nil}
+		testing.expect(t, frame_node(r, {stage = .Blend, name = "empty", record = idle, uses = uses}))
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		testing.expect_value(t, r.targets.glass_wet, blend)
+		rhi.device_wait_idle(f.device)
+		image := colors if blend else halves
+		if !testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, image))) {return}
+	}
+	for value, i in halves {
+		a, b := f32(value), f32(colors[i])
+		if abs(a - b) <= 0.002 * max(1, abs(b)) {continue}
+		testing.expectf(t, false, "channel %d at the shelf: plain %v, idle blend %v", i, a, b)
+		break
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
 // A blended sheet among many lights, with and without shadows, takes the
-// light of every one that reaches each of its points: the same whether the
-// lists of its instance hold them (translucent_draws.comp) or, a wide sheet
-// whose box reaches more than a list holds, those of the cells it is split into.
+// light of every one that reaches each of its points from the lists of the
+// cells of the grid of the lights: the same light at a point whether the box
+// of its instance is small or reaches far more lights than a list holds.
 @(test)
-blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_cells :: proc(t: ^testing.T) {
+blended_light_is_the_same_whatever_the_box_of_its_instance :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
 	defer fixture_destroy(&f)
@@ -1255,44 +1874,16 @@ blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_ce
 	camera := Camera{position = {0, 4, 0.01}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 40, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	at := Vec3{0.3, 0.5, 0.2}
 	seen: [2]Vec3
-	lists, sides: [2]u32
 	for side, i in ([2]f32{2, 40}) {
 		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {30, 1, 30}), tint = {1, 1, 1}}
 		blended := Instance_Desc{object_id = 2, mesh = sheet, transform = placed(at, {side, 1, side}), material = 1, tint = {1, 1, 1}}
 		testing.expect(t, scene_given(r, {floor, blended}, lights[:], {}, {}), r.error)
 		seen[i] = shown(t, &f, camera, at, 4)
-		words := make([]u32, (abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE) * (u32(r.scene.translucent_draws_capacity + abi.TRANSLUCENT_CELLS) / abi.TRANSLUCENT_LIST_COLUMNS) * LIGHT_LIST_ROWS, context.temp_allocator)
-		if !testing.expect(t, rhi.texture_read(f.device, r.scene.translucent_lists, mem.slice_data_cast([]u8, words))) {return}
-		lists[i] = words[0]
-		cells: [2][2]u32
-		testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.translucent_entries, 0, cells[:]))
-		sides[i] = cells[1].y
-
-		// cell_list writes a count and its entries. The other texels retain unrelated GPU data.
-		// This flat sheet splits into 8 x 1 x 8 cells when the instance list overflows.
-		if !testing.expect_value(t, sides[i], u32(0x080108 if i == 1 else 0x010101)) {return}
-		WIDTH :: abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE
-		used := make([dynamic]u32, 0, 65 * abi.LIGHT_LIST_WORDS, context.temp_allocator)
-		for k in 0 ..< (65 if i == 1 else 1) {
-			block := 0 if k == 0 else int(cells[1].x) + k - 1
-			if !testing.expect(t, block < len(words) / abi.LIGHT_LIST_WORDS) {return}
-			row, col := block / abi.TRANSLUCENT_LIST_COLUMNS, block % abi.TRANSLUCENT_LIST_COLUMNS
-			start := row * WIDTH * LIGHT_LIST_ROWS + col * LIGHT_LIST_TILE
-			count := words[start]
-			if count == max(u32) {count = 0}
-			if !testing.expect(t, count < abi.LIGHT_LIST_WORDS) {return}
-			for j in 0 ..= int(count) {
-				append(&used, words[start + j / LIGHT_LIST_TILE * WIDTH + j % LIGHT_LIST_TILE])
-			}
-		}
-		golden_check(mem.slice_data_cast([]u8, used[:]), .R32_Uint)
+		lists := r.stats.light_lists
+		testing.expectf(t, lists.cells > 0 && lists.entries > 0, "the cells list the lights without shadows: %v", lists)
 	}
-	WALK :: 0xFFFFFFFF
-	testing.expectf(t, lists[0] != WALK && lists[0] > 0, "the list of the sheet alone holds its shadowless lights: %v", lists[0])
-	testing.expectf(t, lists[1] == WALK && sides[0] == 0x010101 && sides[1] != 0x010101,
-		"the box of the wide sheet reaches more than a list holds (%v) and is split (%x), the other not (%x)", lists[1], sides[1], sides[0])
 	delta := seen[0] - seen[1]
-	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from the lists of the sheet and of a cell: %v and %v", seen[0], seen[1])
+	testing.expectf(t, seen[0].x > 0 && max(abs(delta.x), abs(delta.y), abs(delta.z)) <= 1e-3 * seen[0].x, "the same light from a small sheet and a wide one: %v and %v", seen[0], seen[1])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1419,6 +2010,24 @@ lit_translucent_mesh_shades_directional_sun_and_local_light :: proc(t: ^testing.
 	blocked := shown(t, &f, camera, face_x, 3)
 	testing.expectf(t, blocked.x < lx.x * 0.25, "the blocker dims the blended face from %v to %v", lx, blocked)
 
+	// Split the same lamp across a full list, then one beyond it. Neither
+	// the list nor its tree fallback should trace through the blocker.
+	lamps: [abi.LIGHT_LIST_WORDS]Light_Desc
+	for count in ([3]int{1, len(lamps) - 1, len(lamps)}) {
+		for &lamp in lamps[:count] {
+			lamp = light_x
+			lamp.shadowless = true
+			lamp.intensity /= f32(count)
+		}
+		testing.expect(t, scene_given(r, {scene_box, blocker}, lamps[:count], {}, {}), r.error)
+		lit := shown(t, &f, camera, face_x, 4)
+		lists := r.stats.light_lists
+		testing.expectf(t, lists.cells > 0 && (lists.walked > 0) == (count == len(lamps)),
+			"%d shadowless lamps: %v", count, lists)
+		testing.expectf(t, abs(lit.x - lx.x) < 0.01 * lx.x,
+			"%d shadowless lamps give %v, expected the unblocked %v", count, lit, lx)
+	}
+
 	testing.expect(t, scene_given(r, {scene_box}, {light_z}, {}, {}), r.error)
 	lx = shown(t, &f, camera, face_x, 3)
 	lz = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, face_z))
@@ -1472,6 +2081,192 @@ blended_sheets_respect_their_sidedness :: proc(t: ^testing.T) {
 				                "%v transmission=%v two-sided=%v width=%v front=%v back=%v",
 				                desc.alpha_mode, desc.transmission, both, width, a, b)
 			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A layer copies the scene and lets it through only where it holds glass that
+// refracts: under a lit blend that covers the glass, the nearest layer holds
+// the blend alone and its dispatch of the way through stays empty.
+@(test)
+a_layer_without_glass_that_refracts_lets_nothing_through :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.opacity = .Blend, 0.5
+	materials_set(r, {glass_material({1, 1, 1}, 0.5), blend})
+	sheet := sheet_mesh(r)
+	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
+	pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {2, 1, 2}), material = 1, tint = {1, 1, 1}}
+	over := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 2, 0}, {6, 1, 6}), material = 2, tint = {1, 1, 1}}
+	under := Instance_Desc{object_id = 3, mesh = sheet, transform = placed({0, 0.5, 0}, {1, 1, 1}), material = 2, tint = {1, 1, 1}}
+	above := Camera{position = {0, 5, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// At four metres, the last pixel of the centre 2x2 is 1.5 pixel widths off axis.
+	pixel := 8 * math.tan(f32(math.PI / 6)) / 64
+	speck := pane
+	speck.transform = placed({1.5 * pixel, 1, 1.5 * pixel}, {pixel, 1, pixel})
+	Case :: struct {name: string, scene: []Instance_Desc, through: [GLASS_LAYERS_MAX]bool}
+	for c in ([]Case{
+		{"glass alone", {floor, pane}, {true, false}},
+		{"a blend over the glass", {floor, pane, over}, {false, true}},
+		{"a blend under the glass", {floor, pane, under}, {true, false}},
+		{"one pixel of glass over a blend", {floor, speck, under}, {true, false}},
+	}) {
+		testing.expect(t, scene_given(r, c.scene, nil, SUN, {}), r.error)
+		shown(t, &f, above, {})
+		rhi.device_wait_idle(f.device)
+		words: [GLASS_DISPATCH_SIZE / 4]u32
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {continue}
+		for k in 0 ..< GLASS_LAYERS_MAX {
+			at := (GLASS_DISPATCH_THROUGH + 16 * k) / 4
+			testing.expectf(t, (words[at] != 0 && words[at + 2] == 1) == c.through[k], "%s: layer %d lets the scene through: %v", c.name, k, words[at:at + 3])
+			// At 64x64 the pane ends inside the image. A ray may bend
+			// beyond it, so every requested copy still covers its full mip.
+			if c.through[k] {
+				testing.expectf(t, words[at] == 8 && words[at + 1] > 0 && words[at + 1] < 8, "%s: dispatch %v", c.name, words[at:at + 3])
+			}
+			snapshot := (GLASS_DISPATCH_COPY + 16 * rhi.MAX_TEXTURE_MIPS * k) / 4
+			for level in 0 ..< rhi.MAX_TEXTURE_MIPS {
+				start := snapshot + 4 * level
+				want: [3]u32
+				if c.through[k] && level < 3 {
+					side := u32(8) >> u32(level)
+					want = {side, side, 1}
+				}
+				got := [3]u32{words[start], words[start + 1], words[start + 2]}
+				testing.expectf(t, got == want, "%s: layer %d mip %d got %v, want %v", c.name, k, level, got, want)
+			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A refraction ray can land beyond the pane. Shrinking a copy is safe only if the
+// deeper pane already took a complete snapshot, including all of the blurred levels.
+@(test)
+glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := glass_settings()
+	settings.glass_layers, settings.render_scale = 2, 1
+	if !fixture_init(t, &f, 127, 101, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	water, pane := glass_material(1, 1, 0.02), glass_material(1, 0.76, 0.63)
+	water.thickness, pane.thickness = 1, 0.04
+	if !testing.expect(t, materials_set(r, {water, pane}), r.error) {return}
+	sheet := sheet_mesh(r)
+	sea := Instance_Desc{object_id = 23, mesh = sheet, material = 1, tint = 1,
+		transform = placed({0, 12, 0}, {60, 1, 60})}
+	front := Instance_Desc{object_id = 24, mesh = sheet, material = 2, tint = 1,
+		transform = standing({0, 0.3, -1.7}, 2, 1.05)}
+	camera := Camera{forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 70,
+		near = 0.05, far = 10, exposure = UNIT_EXPOSURE}
+	for overlap in ([2]bool{true, false}) {
+		back := front
+		back.object_id = 25
+		back.transform = standing({0.2, 0.6, -2.7}, 1.6, 0.87) if overlap else
+		                 standing({2.5, 0.6, -2.7}, 0.52, 0.87)
+		if !testing.expect(t, scene_given(r, {sea, front, back}, nil, {}, {sky = 1}), r.error) {return}
+		frame_solid_top(r, sea.object_id, 0, {}, 12)
+		if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+		rhi.device_wait_idle(f.device)
+		words: [GLASS_DISPATCH_SIZE / 4]u32
+		if !testing.expect(t, rhi.buffer_read_slice(f.device, r.glass_dispatch, 0, words[:])) {return}
+		rows := words[GLASS_DISPATCH_THROUGH / 4 + 1]
+		testing.expect_value(t, words[(GLASS_DISPATCH_THROUGH + 16) / 4 + 1] != 0, overlap)
+		testing.expect(t, rows > 0 && rows < groups(r.targets.height, 8))
+		for level in 0 ..< glass_scene_levels(&r.targets) {
+			full := groups(max(1, r.targets.height >> level), 8)
+			at := GLASS_DISPATCH_COPY / 4 + 4 * level + 1
+			testing.expect_value(t, words[at], min(rows, full) if overlap else full)
+			testing.expect_value(t, words[at + 4 * rhi.MAX_TEXTURE_MIPS], full if overlap else 0)
+			rows = (rows + 1) / 2
+		}
+	}
+	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
+}
+
+// Under the water a frame publishes (frame_media), the sun reaches what it lights by one way down whatever
+// draws it: an opaque floor, a blended pane and a glass pane take what the water over them takes of each
+// colour and the share its surface lets in; a floor in a dry room under the sea loses only the water over
+// the room; a sun pattern scales it by 1 + (pattern - 1) strength; a band of flat waves over the sea,
+// whether a point is in it or under it, changes nothing; within the reach of waves past their map a surface
+// is at the surface, as the sheet of the water far away; and the first 25 cm under the surface fade in.
+@(test)
+the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, glass_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode, blend.base_color, blend.opacity = .Blend, {0.8, 0.8, 0.8}, 0.7
+	materials_set(r, {blend, glass_material({0.8, 0.8, 0.8}, 0.6)})
+	sheet := sheet_mesh(r)
+	camera := Camera{position = {0, 6, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	SURFACE :: f32(2)
+	LOSS :: Vec3{0.3, 0.1, 0.05}
+	sea := Media_Body{to_box = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, still = SURFACE, plane = true, ior = 1.333, loss = LOSS, diffuse_share = 1}
+	shallow := sea
+	shallow.still = 1.1
+	// A room from y -0.5 to 1.5 around the floor, which takes the water out of where it is.
+	room := Media_Body{to_box = {{1.0 / 30, 0, 0, 0}, {0, 0.5, 0, -0.25}, {0, 0, 1.0 / 30, 0}}}
+	Case :: struct {
+		name:    string,
+		pane:    Material_Handle, // material of a pane a metre down over a black floor; 0: a grey floor alone
+		bodies:  []Media_Body,
+		at:      Vec3,
+		water:   f32, // metres of water the sun crosses down to it
+		pattern: f32, // strength of a sun pattern of a half at every depth; 0: none
+		band:    f32, // how far from the still surface a band of flat waves over the sea reaches; 0: none
+		away:    bool, // the map of that band lies away from the point
+	}
+	cases := []Case{
+		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0, false},
+		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0, false},
+		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0, false},
+		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false},
+		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0, false},
+		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1, false},
+		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5, false},
+		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0, false},
+		{"a blended pane within the reach of waves whose map lies away", 1, {sea}, {0, 1, 0}, 0, 0, 1.5, true},
+	}
+	// A pattern of a half: planes 0 to 3 in one texture, plane 4 in the red of another.
+	halves: [4 * 4 * 4]f16
+	for &h in halves {h = 0.5}
+	planes: [2]Texture_Handle
+	for &plane, i in planes {
+		ok: bool
+		plane, ok = texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test sun pattern" if i == 0 else "test sun pattern deepest", mem.slice_data_cast([]u8, halves[:]))
+		if !testing.expect(t, ok, r.error) {return}
+	}
+	// A band of waves as flat as the still surface: no height over it, a normal straight up.
+	flat: [4 * 4 * 4]f16
+	band, band_ok := texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test band", mem.slice_data_cast([]u8, flat[:]))
+	if !testing.expect(t, band_ok, r.error) {return}
+	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, scattering = 1}
+	entering, loss := 1 - mm.fresnel_dielectric(1, 1.333), LOSS
+	for c in cases {
+		floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = 0.5 if c.pane == 0 else 0}
+		pane := Instance_Desc{object_id = 2, mesh = sheet, transform = placed({0, 1, 0}, {3, 1, 3}), material = c.pane, tint = {1, 1, 1}}
+		scene_given(r, {floor, pane} if c.pane != 0 else {floor}, nil, sun, {})
+		lit: [2]Vec3
+		for bodies, i in ([2][]Media_Body{nil, c.bodies}) {
+			for _ in 0 ..< 3 {
+				pattern := Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = c.pattern} if c.pattern > 0 else {}
+				frame_media(r, bodies, pattern, {texture = band, low = {50, 50} if c.away else {-10, -10}, side = 20, reach = c.band} if c.band > 0 else {})
+				testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
+			}
+			lit[i] = read_halves(t, &f, r.targets.display, glass_pixel(r, camera, c.at))
+		}
+		for k in 0 ..< 3 {
+			// Under the first MEDIA_SURFACE_FADE (0.25 m) of water the sun fades in from all of it.
+			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * (1 - 0.5 * c.pattern), min(c.water / 0.25, 1))
+			testing.expectf(t, lit[0][k] > 0.02 && abs(lit[1][k] / lit[0][k] - expected) < 0.03 * expected, "%s: the sun through the water %v of %v, expected %v", c.name, lit[1] / lit[0], lit[0], expected)
 		}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))

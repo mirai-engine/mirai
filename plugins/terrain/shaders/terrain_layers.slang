@@ -71,20 +71,19 @@ void layer_read(Mirai_Surface_Context ctx, Terrain_Layer l, float3 n, float3 wei
     }
     float footprint = max(length(ctx.position_dx), length(ctx.position_dy));
     float far = l.far_scale > 0.0 ? saturate(log2(footprint) + l.far_bias) : 0.0;
+    [loop]
     for (int which = 0; which < 3; which++) {
-        float w = weights[which];
+        float w = which == 0 ? weights.x : which == 1 ? weights.y : weights.z;
         if (w <= 0.0) continue;
         Projection p = projection(which, n);
         float4 color = float4(0.0), map = float4(0.0);
-        if (far < 1.0) {
+        [loop]
+        for (int tiling = 0; tiling < 2; tiling++) {
+            float share = tiling == 0 ? 1.0 - far : far;
+            if (share <= 0.0) continue;
             float4 a, b;
-            tiled(ctx, l, p, l.scale, a, b);
-            color += (1.0 - far) * a; map += (1.0 - far) * b;
-        }
-        if (far > 0.0) {
-            float4 a, b;
-            tiled(ctx, l, p, l.far_scale, a, b);
-            color += far * a; map += far * b;
+            tiled(ctx, l, p, tiling == 0 ? l.scale : l.far_scale, a, b);
+            color += share * a; map += share * b;
         }
         c += w * color;
         float3 t = float3(0.0, 0.0, 1.0);
@@ -113,7 +112,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         float4 w = max(float4(ctx.uv0, ctx.uv1), float4(0.0));
         float total = w.x + w.y + w.z + w.w;
         w = total > 0.0 ? w / total : float4(1.0, 0.0, 0.0, 0.0);
-        for (int i = 0; i < 4; i++) { mix.layers[i] = uint(p.palette[i] + 0.5); mix.weights[i] = w[i]; }
+        mix.layers = uint4(p.palette + 0.5);
+        mix.weights = w;
     } else {
         float2 size = max(p.piece.xy, float2(1.0));
         float2 at = ctx.uv0 * size;
@@ -122,43 +122,47 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         if (p.paint != 0xffffffffu) paint = terrain_map_at(p.paint, size, at);
     }
     float3 weights = projection_weights(p.piece.z > 0.5 ? ctx.vertex_normal : n, ctx.ray);
-    float4 shown = terrain_heaviest(float4(mix.weights[0], mix.weights[1], mix.weights[2], mix.weights[3]));
-    float3 albedo[4];
-    float3 bent[4];
-    Terrain_Layer layer[4];
-    float4 heights = float4(0.0);
-    float4 height_blend = float4(0.0);
-    for (int i = 0; i < 4; i++) {
-        albedo[i] = float3(0.0);
-        bent[i] = n;
-        if (shown[i] <= 0.0) continue;
-        layer[i] = terrain_layer(p.layers, mix.layers[i]);
+    float4 shown = terrain_heaviest(mix.weights);
+    // A fourth never shows (terrain_heaviest): the slot of a layer that does
+    // not takes the fourth, and three are read.
+    int none = shown.w <= 0.0 ? 3 : shown.z <= 0.0 ? 2 : shown.y <= 0.0 ? 1 : 0;
+    bool3 moved = int3(0, 1, 2) == none;
+    float3 share = select(moved, shown.www, shown.xyz);
+    uint3 layers = select(moved, mix.layers.www, mix.layers.xyz);
+    // What each layer gives, a component of each for each slot: one layer is
+    // read at a time, so only its samples are live, and what it gives waits
+    // for the blend of their heights. A component is picked by a mask, since
+    // an array indexed in the loop would be held in memory.
+    float3 red = float3(0.0), green = float3(0.0), blue = float3(0.0);
+    float3 bent_x = float3(0.0), bent_y = float3(0.0), bent_z = float3(0.0);
+    float3 heights = float3(0.0), height_blend = float3(0.0), roughness = float3(0.0), metallic = float3(0.0);
+    [loop]
+    for (int i = 0; i < 3; i++) {
+        float3 at = float3(int3(0, 1, 2) == i);
+        if (dot(at, share) <= 0.0) continue;
+        Terrain_Layer layer = terrain_layer(p.layers, uint(dot(at, float3(layers))));
         float4 c;
-        layer_read(ctx, layer[i], n, weights, c, bent[i]);
+        float3 bent;
+        layer_read(ctx, layer, n, weights, c, bent);
         float shade = 1.0;
-        if (layer[i].variation > 0.0) shade = lerp(1.0, 0.75 + 0.5 * (0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0)), layer[i].variation);
-        albedo[i] = c.rgb * layer[i].tint * shade;
+        if (layer.variation > 0.0) shade = lerp(1.0, 0.75 + 0.5 * (0.6 * mirai_noise(ctx, 31.0) + 0.4 * mirai_noise(ctx, 97.0)), layer.variation);
+        float3 albedo = c.rgb * layer.tint * shade;
+        red += at * albedo.r; green += at * albedo.g; blue += at * albedo.b;
+        bent_x += at * bent.x; bent_y += at * bent.y; bent_z += at * bent.z;
         // The alpha of the base color map is the height of the layer.
-        heights[i] = c.a;
-        height_blend[i] = layer[i].height_blend;
+        heights += at * c.a;
+        height_blend += at * layer.height_blend;
+        roughness += at * layer.roughness;
+        metallic += at * layer.metallic;
     }
-    float4 blend = terrain_height_blend(shown, heights, height_blend);
-    float3 color = float3(0.0);
-    float3 normal = float3(0.0);
-    float roughness = 0.0;
-    float metallic = 0.0;
-    for (int i = 0; i < 4; i++) {
-        if (blend[i] <= 0.0 || shown[i] <= 0.0) continue;
-        color += albedo[i] * blend[i];
-        normal += bent[i] * blend[i];
-        roughness += layer[i].roughness * blend[i];
-        metallic += layer[i].metallic * blend[i];
-    }
+    float3 blend = terrain_height_blend(float4(share, 0.0), float4(heights, 0.0), float4(height_blend, 0.0)).xyz;
+    float3 color = float3(dot(blend, red), dot(blend, green), dot(blend, blue));
+    float3 normal = float3(dot(blend, bent_x), dot(blend, bent_y), dot(blend, bent_z));
     s.normal = normalize(dot(normal, normal) > 1e-12 ? normal : n);
     // The colors of a Mesh source and what is painted tint the layers, as they tint a material.
     s.base_color = color * ctx.vertex_color.rgb * paint.rgb;
-    s.roughness = saturate(roughness + (paint.a * 255.0 - float(PAINT_ROUGHNESS_NEUTRAL)) / (255.0 - float(PAINT_ROUGHNESS_NEUTRAL)));
-    s.metallic = metallic;
+    s.roughness = saturate(dot(blend, roughness) + (paint.a * 255.0 - float(PAINT_ROUGHNESS_NEUTRAL)) / (255.0 - float(PAINT_ROUGHNESS_NEUTRAL)));
+    s.metallic = dot(blend, metallic);
     return s;
 }
 }

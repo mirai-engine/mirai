@@ -18,7 +18,7 @@ struct Params_Block { uint frame_number; uint pad0; uint pad1; uint pad2; };
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
-    uint turn = hash_u32(params.frame_number) & 63u;
+    uint turn = hash_u32(frame.frame_index) & 63u;
     int2 p = int2(dispatch_id.xy) * 8 + int2(int(turn & 7u), int(turn >> 3u));
     if (any(p >= int2(frame.resolution))) return;
     float depth = g_depth.Load(int3(p, 0)).r;

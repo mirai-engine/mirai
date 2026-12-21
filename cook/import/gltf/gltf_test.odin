@@ -79,6 +79,38 @@ the_plant_of_the_demo_has_slots_per_primitive_and_a_masked_texture :: proc(t:^te
 }
 
 @(test)
+only_distinct_second_coordinates_need_a_stream_even_without_a_material :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"gltf-uv1")
+    if folder=="" {return}
+    path:=write_text(folder,"uv.gltf",`{"asset":{"version":"2.0"},"scene":0,
+        "scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}}]}],
+        "buffers":[{"uri":"uv.bin","byteLength":84}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24},
+            {"buffer":0,"byteOffset":60,"byteLength":24}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+            "min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}]}`)
+    for last in ([2]f32{1,0.75}) {
+        data:=[21]f32{0,0,0,1,0,0,0,1,0, 0,0,1,0,0,1, 0,0,1,0,0,last}
+        _=os.write_entire_file(fmt.tprintf("%s/uv.bin",folder),mem.slice_to_bytes(data[:]))
+        model,ok:=import_ok(t,path)
+        if !ok {continue}
+        defer importer.model_destroy(&model)
+        mesh:=model.meshes[0]
+        g:asset.Mesh_Geometry
+        if !testing.expect(t,asset.mesh_chains_make({vertices=mesh.vertices,flags=mesh.flags},
+            mesh.indices,true,&g,context.temp_allocator)) {continue}
+        testing.expect_value(t,.Has_Uv1 in g.flags,last!=1)
+        vertices:[dynamic]asset.Vertex
+        indices:[dynamic]u32
+        if !testing.expect(t,asset.mesh_decode(g,&vertices,&indices) && len(vertices)>0) {continue}
+        for v in vertices {testing.expect_value(t,v.uv1,[2]f32{v.uv.x,v.uv.y*last})}
+    }
+}
+
+@(test)
 a_node_matrix_decomposes_to_the_same_transform_and_shear_is_rejected :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"gltf-matrix")
     if folder=="" {return}

@@ -64,7 +64,7 @@ Server_Options :: struct {
     free_quota,pro_quota,pro_cache_quota,pro_relay_quota:i64,
     relay_enabled:bool,
     billing:Billing_Config,
-    cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: CACHE_TTL_DAYS
+    cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: store.CACHE_TTL
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
     stop:time.Duration, // 0: STOP_SECONDS

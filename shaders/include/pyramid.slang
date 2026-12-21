@@ -30,8 +30,9 @@ int pyramid_level_for(int4 texels, int footprint) {
 // reverse Z of view_proj (the camera the pyramid was drawn with, which takes
 // a point from eye), is farther than every pixel there. Conservative:
 // anything touching the near plane or the screen border counts as visible.
-// levels: of the pyramid.
-bool pyramid_hides(Texture2D<float4> pyramid, uint levels, float3 bmin, float3 bmax, float4x4 view_proj, float3 eye) {
+// levels: of the pyramid; resolution: what the frame it was drawn in drew,
+// frame.resolution for this one, frame.screen.zw for the one before.
+bool pyramid_hides(Texture2D<float4> pyramid, uint levels, float3 bmin, float3 bmax, float4x4 view_proj, float3 eye, float2 resolution) {
     float2 lo = float2(1.0), hi = float2(0.0);
     float nearest = -FLT_MAX;
     // The corners from the lowest one along the edges of the box.
@@ -55,14 +56,14 @@ bool pyramid_hides(Texture2D<float4> pyramid, uint levels, float3 bmin, float3 b
     if (any(((lo) >= (hi)))) return false;
     // Footprint in render pixels, widened by one pixel because the pyramid
     // was rasterized with TAA jitter while this test projects without it.
-    float2 px_lo = max(lo * frame.resolution - 1.0, float2(0.0));
-    float2 px_hi = min(hi * frame.resolution + 1.0, frame.resolution - 1.0);
+    float2 px_lo = max(lo * resolution - 1.0, float2(0.0));
+    float2 px_hi = min(hi * resolution + 1.0, resolution - 1.0);
     // At the level where it spans at most 4x4 texels: texel j of level L
     // covers pixels j * 2^(L+1) to (j + 1) * 2^(L+1), the last one those of
     // the view that are left (hiz.comp).
     int4 texels = int4(int2(px_lo), int2(px_hi)) >> 1;
     int level = min(pyramid_level_for(texels, 4), int(levels) - 1);
-    int2 level_size = (int2(frame.resolution) + ((2 << level) - 1)) >> (level + 1);
+    int2 level_size = (int2(resolution) + ((2 << level) - 1)) >> (level + 1);
     int2 a = min(texels.xy >> level, level_size - 1);
     int2 b = min(texels.zw >> level, level_size - 1);
     float farthest = 1.0;

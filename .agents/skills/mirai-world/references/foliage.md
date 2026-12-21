@@ -74,6 +74,9 @@ Source rules, paint, zones, and ground caches belong to `plugins/pcg`.
 - `Foliage_Sway` on standalone `Mesh_Renderer` entities draws via the same hook
   (`Drawn_Elsewhere`, batched per 64 m `SWAY_CELL`). `Foliage_Bender` stamps `Foliage_Trample`
   around the first streaming source.
+- Outside that field, `foliage_reach` bounds view and shadow boxes by wind alone using the box
+  height above the pivot and the turbulence and flutter allowance in `hook_vertex`. Beyond wind
+  range too, it uses the rest box. The field can be far from the eye in another view.
 
 [hook]: ../../mirai-rendering/references/views.md#extension-hooks-and-constants
 [filled]: ../../mirai-rendering/references/scene.md#instance-batches

@@ -41,6 +41,7 @@ Gpu_Frame :: struct {
 	ground:          [3]f32, // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (ground.odin)
 	jitter:          Vec4, // xy current jitter (render pixels), zw previous
 	texturing:       Vec4, // x mip bias of rasterized material textures
+	screen:          Vec4, // xy what the view draws of its targets at the internal resolution, resolution over their size (target_share); zw the resolution the frame before drew
 	time: Vec4, // current seconds, previous seconds, frame dt, reserved
 	// The ray of the pixel at uv: a point at linear depth d along it is
 	// (eye_origin + eye_du * u + eye_dv * v) + d * (ray_origin + ray_du * u + ray_dv * v).
@@ -68,17 +69,42 @@ Gpu_Frame :: struct {
 	volume_second:    Vec4, // xyz second center, w 1 when active
 	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
-	detail_footprint: Vec4, // xy the footprint of a pixel of that eye, as footprint; zw 0
+	detail_footprint: Vec4, // xy as footprint, zw mean extinction (1/m) and its reach (m)
 	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
 	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
-	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits
+	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
 	moved_boxes:      [OCCLUDER_CHANGES_MAX][2]Vec4, // low (w: the instance, as bits; OCCLUDERS_MANY: several) and high, relative to the origin
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
+	scatter_changes:  [LIGHT_MOVES_MAX]Vec4, // xyz center, w range before or after a light edit
 	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	light_grid:       Vec4, // first cell's minimum corner in xyz, metres per cell in w
+	light_cells:      [4]u32, // xyz grid dimensions, w shadowed table rows before the weights
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
 	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
 	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
+	media:            Gpu_Media, // the bodies of media of the frame (frame_media), relative to the origin
+}
+
+// A body of a medium in the constants of a view (Media_Body of common.slang).
+Gpu_Media_Body :: struct {
+	to_box:  [3]Vec4, // rows: from the place of the frame to its box, whose sides are 1
+	surface: Vec4,    // x the height of its still surface; y 1 for a plane; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+	loss:    Vec4,    // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+}
+
+// The bodies of media of a view and the pattern the sun takes under them (Media_Frame of common.slang).
+Gpu_Media :: struct {
+	counts:           [4]u32, // x bodies, in priority order; y 1 + the body the pattern lies under, z 1 + the body of the band, 0 none; w MEDIA_SHAFTS_EVEN
+	pattern_textures: [4]u32, // in the texture table: the planes 0 to 3 and 4 of the pattern, then of what scales it over a square
+	pattern_map:      Vec4,   // x texels a metre, yz the texel of the origin, w strength
+	pattern_varied:   Vec4,   // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
+	pattern_depths:   Vec4,   // m under the surface of its planes 0 to 3
+	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across
+	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
+	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
+	band_texture:     [4]u32, // x in the texture table
+	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
 MOVED_SUN        :: abi.MOVED_SUN // the sun moved further than its radius, or came on
@@ -137,7 +163,6 @@ CLUSTER_CONE :: abi.CLUSTER_CONE
 MESH_RAY_LEVELS :: abi.MESH_RAY_LEVELS
 // The vertices a draw gives every cluster: the corners of as many triangles as one has.
 CLUSTER_DRAW_VERTICES :: abi.CLUSTER_DRAW_VERTICES
-DRAW_VERTEX_BITS :: abi.DRAW_VERTEX_BITS
 
 // A vertex of a skinned or deformed mesh where it is now: in the space of
 // the mesh, unquantized.
@@ -167,9 +192,7 @@ GPU_NONE :: max(u32)
 // Gpu_Mesh.rays: 0 is level 0.
 INSTANCE_MESH_MASK :: abi.INSTANCE_MESH_MASK
 INSTANCE_RAY_SHIFT :: abi.INSTANCE_RAY_SHIFT
-// meta.x bit 26: the instance casts no shadow (Instance_Desc.shadowless). It
-// is of the RAY_UNSHADOWED class, or RAY_GLASS if all glass, which no shadow
-// ray meets, and no map of the shadows draws it.
+// meta.x bit 26: the instance casts no shadow by ray or map (Instance_Desc.shadowless).
 INSTANCE_UNSHADOWED :: abi.INSTANCE_UNSHADOWED
 INSTANCE_FLAG_GLASS :: abi.INSTANCE_FLAG_GLASS
 // meta.x bit 28: a slot of the instance is a decal: it is in the decals of
@@ -199,7 +222,7 @@ INSTANCE_FLAG_ALPHA_TESTED :: abi.INSTANCE_FLAG_ALPHA_TESTED
 // The instance tint replaces vertex colors for every material consumer.
 INSTANCE_FLAG_UNIFORM_COLOR :: abi.INSTANCE_FLAG_UNIFORM_COLOR
 // Every material of the instance is blended or a decal: it has nothing for
-// the G-buffer, casts no shadow and belongs to the RAY_GLASS class.
+// the G-buffer and no scene ray meets it.
 INSTANCE_FLAG_BLENDED :: abi.INSTANCE_FLAG_BLENDED
 
 // Some of the triangles of the instance are blended: seeing it turns on the
@@ -226,12 +249,9 @@ highlight_drawn :: proc "contextless" (flags: u32) -> bool {
 
 // Classes of instances for rays, the mask of the instance in a native TLAS.
 RAY_SOLID :: abi.RAY_SOLID
-RAY_GLASS :: abi.RAY_GLASS
 RAY_SMALL :: abi.RAY_SMALL // the solid instances of INSTANCE_FLAG_SMALL
 RAY_SHADOW_ONLY :: abi.RAY_SHADOW_ONLY // the instances of a batch that casts shadows and that other rays do not see
 RAY_UNSHADOWED :: abi.RAY_UNSHADOWED // what rays see and casts no shadow: the instances of a batch without Casts_Shadow, and those of INSTANCE_UNSHADOWED
-// Set in the reference of a RAY_GLASS instance in the software TLAS.
-TLAS_REF_GLASS :: abi.TLAS_REF_GLASS
 
 // A cut of a mesh rays trace: the root of its tree and its first triangle
 // (Gpu_Bvh_Triangle) by software; with hardware, where the clusters and
@@ -258,8 +278,6 @@ Gpu_Mesh :: struct {
 	bounds_min:      Vec4,
 	bounds_max:      Vec4,
 	rays:            [MESH_RAY_LEVELS]Gpu_Mesh_Ray,
-	draw_first:      u32, // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws.odin); GPU_NONE: not there
-	pad5, pad6, pad7: u32,
 }
 #assert(size_of(Gpu_Mesh) % 16 == 0)
 
@@ -463,6 +481,7 @@ Gpu_Draw :: struct {
 #assert(size_of(Gpu_Draw) == 16)
 
 // An entry of the visible list (Visible_Cluster of visibility.slang).
+// program holds visible_program_word in a view and the level in a sun map.
 Gpu_Visible_Cluster :: struct {
 	instance, cluster_word, program, material: u32,
 	vertices, triangles, level_word: u32,
@@ -550,15 +569,14 @@ Gpu_Cull_Stats :: struct {
 	rastered: [Draw_Kind]u32, // of each kind, the triangles the raster drew
 	small: [Draw_Kind]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
 	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
-	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
+	dropped: [Cull_List]u32, // of the maps alone. The camera keeps its drops in Gpu_Cull_State.
 	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
 	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
 	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
-	lists: Light_List_Stats, // of the lists of the lights without shadows (light_lists.comp)
-	raster_need: [2]u32, // the most vertices and triangles the view would hold in a round of the raster (Gpu_Cull_State.raster_need)
+	lists: Light_List_Stats, // of the lists of the lights without shadows of the cells of the grid (light_grid.comp)
 	shadow: Shadow_Stats,
 	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)
-	// Of dropped and raster_need, the most any view of the frame counted
+	// Of drops and raster demand, the most any camera of the frame counted
 	// (cull_stats_fold.comp), which the lists grow from, and of shadow the sum
 	// of its views. The rest counts a view: the next clears it.
 	most_dropped:     [Cull_List]u32,
@@ -648,7 +666,11 @@ raster_round_share :: proc "contextless" (need: u32) -> u32 {
 	return min(need / RASTER_LIST_SHARE + u32(need % RASTER_LIST_SHARE != 0), CULL_MARK_MAX)
 }
 
-// The indices of the meshes drawn whole (Scene_State.mesh_draws) at first: 8 MB,
-// 5,461 clusters, all the levels of a mesh of about 250,000 triangles, or as
-// many glass, overlaid, highlighted and particle meshes as a frame draws.
-MESH_DRAWS_START :: u32(1) << 21
+// The room of the list of the clusters of the passes that draw instances by
+// themselves (Scene_State.draw_clusters) at first, 1 MB: every cluster of the
+// meshes of as many blended, decal, overlaid and highlighted instances as a
+// view draws. It grows to no more than keeps the first vertex of a draw,
+// CLUSTER_DRAW_VERTICES a cluster, in 32 bits.
+DRAW_CLUSTERS_START :: u32(1) << 18
+DRAW_CLUSTERS_MAX   :: u32(1) << 23
+#assert(u64(DRAW_CLUSTERS_MAX) * CLUSTER_DRAW_VERTICES < 1 << 32)

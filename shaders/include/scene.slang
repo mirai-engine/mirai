@@ -16,6 +16,17 @@ import air;
 [[vk::binding(SLOT_FRAME, 0)]] ConstantBuffer<Frame_Data> frame : register(MIRAI_REGISTER(b, SLOT_FRAME), space0);
 #include "group_lod.slang"
 
+// The same world cell indexes the shadow table and the shadowless list.
+uint world_light_cell(float3 position) {
+    float4 grid = frame.light_grid;
+    if (!(grid.w > 0.0)) return INVALID;
+    float3 at = floor((position - grid.xyz) / grid.w);
+    uint3 size = frame.light_cells.xyz;
+    if (!all(at >= 0.0 && at < float3(size))) return INVALID;
+    uint3 c = uint3(at);
+    return c.x + size.x * (c.y + size.y * c.z);
+}
+
 bool frustum_visible(float3 bmin, float3 bmax) {
     for (int i = 0; i < 6; i++) {
         float4 plane = frame.frustum[i];
@@ -59,11 +70,7 @@ bool fade_pixel_left(uint2 pixel, float fade) {
     float turn = float(reversebits(frame.frame_index) >> 8u) * (1.0 / 16777216.0);
     return frac(fade_threshold(pixel) + turn) < fade;
 }
-#ifdef INSTANCES_WRITABLE
-[[vk::binding(SLOT_INSTANCES, 0)]] RWStructuredBuffer<Instance> instances : register(MIRAI_REGISTER(u, SLOT_INSTANCES), space0);
-#else
 [[vk::binding(SLOT_INSTANCES, 0)]] StructuredBuffer<Instance> instances : register(MIRAI_REGISTER(t, SLOT_INSTANCES), space0);
-#endif
 [[vk::binding(SLOT_MESHES, 0)]] StructuredBuffer<Mesh> meshes : register(MIRAI_REGISTER(t, SLOT_MESHES), space0);
 // The pools of the geometry (render/gpu_types.odin), read through geometry.slang.
 #ifdef VERTICES_WRITABLE
@@ -106,6 +113,15 @@ float3 view_ray(float2 uv) { return frame.ray_origin.xyz + frame.ray_du.xyz * uv
 // direction the eye sees it in. For a pixel that may be of a nested view, pixel_at.
 float3 position_from_depth(float2 uv, float linear_depth) { return view_origin(uv) + view_ray(uv) * linear_depth; }
 float3 view_direction(float2 uv) { return normalize(view_ray(uv)); }
+
+// A uv of what the view draws (pixel over frame.resolution), in one of its
+// targets at the internal resolution: those are made at the most a frame
+// draws, of which frame.screen.xy is drawn (dynamic resolution). Loads at a
+// pixel within frame.resolution need nothing.
+float2 screen_uv(float2 uv) { return uv * frame.screen.xy; }
+// The same for a sampler that filters a level of texels texels across: it
+// stays half a texel inside what is drawn, where the targets hold nothing of the frame.
+float2 screen_uv_inside(float2 uv, float2 texels) { return clamp(uv * frame.screen.xy, 0.5 / texels, frame.screen.xy - 0.5 / texels); }
 float view_depth(float3 world) { return dot(frame.depth_plane.xyz, world) + frame.depth_plane.w; }
 // The unit vector from a point towards the eye, and how far the eye is from it.
 float3 to_eye(float3 world) { return normalize(frame.eye.xyz - world * frame.eye.w); }
@@ -232,13 +248,20 @@ float3 light_response(Shading s, float3 direction, float distance = 0.0, float r
 #endif
 }
 
-// What the sun sends from a surface towards its eye with nothing in its way, share of
-// it (the light a pass takes of the sun); a surface without a normal takes it whole.
-float3 sun_radiance(Shading s, float share = 1.0) {
+#include "sun_through.slang"
+
+// What the sun sends from a surface towards its eye with nothing but the
+// bodies of media in its way (sun_through), share of it (the light a pass
+// takes of the sun); a surface without a normal takes it whole.
+float3 sun_radiance(Shading s, float share, float3 sunlight) {
     if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
     float cosine = dot(s.normal, s.normal) > 0.5 ? dot(s.normal, frame.sun_direction.xyz) : 1.0;
     if (cosine <= 0.0) return float3(0.0);
-    return sun_light(s.position) * (cosine * share) * light_response(s, frame.sun_direction.xyz);
+    return sunlight * (cosine * share) * light_response(s, frame.sun_direction.xyz);
+}
+float3 sun_radiance(Shading s, float share = 1.0, bool patterned = true) {
+    if (frame.sun_direction.w < 0.5 || !(share > 0.0)) return float3(0.0);
+    return sun_radiance(s, share, sun_light(s.position) * sun_through(s.position, patterned).beam);
 }
 
 // The illuminance of the sun above the air, render units: sun_color is the
@@ -621,14 +644,16 @@ float material_values_fade(uint block) {
 #endif
 }
 // A row as an instance shows it: its own of it, and the fade of a blended one.
-Material material_row(uint row, uint block) {
-    uint at = material_given(block, row);
+Material material_row_at(uint row, uint block, uint at) {
     Material m;
     if (at == 0u) m = material_row(row);
     else m = material_words<Material, MATERIAL_WORDS>(at);
     m.row = row;
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
+}
+Material material_row(uint row, uint block) {
+    return material_row_at(row, block, material_given(block, row));
 }
 #if defined(MIRAI_BATCHES) && defined(MIRAI_PROGRAM_VERTEX)
 // The parameters of a row as an instance block shows it that the function
@@ -1311,7 +1336,9 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
     values = (Material_Sample)0;
 #ifdef MIRAI_HAS_SURFACE_PROGRAM
+#ifndef MATERIAL_GRADIENTS
     if (m.program_id == 0u) return false;
+#endif
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
@@ -1361,7 +1388,13 @@ Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai
 }
 Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal) {
     Material_Sample values;
+#if defined(MATERIAL_GRADIENTS) && defined(MIRAI_HAS_SURFACE_PROGRAM)
+    // Program depth already selected this program, even for the triangles helpers
+    // borrow. Only mirai_surface_standard needs the rest of the row's maps.
+    material_program(m, ctx, tint, added_emission, values, normal);
+#else
     if (!material_program(m, ctx, tint, added_emission, values, normal)) values = material_evaluate(m, ctx, tint, added_emission);
+#endif
     return material_sample_finish(values, m, ctx);
 }
 // The same where the program's stage gave what the program gives (given).
@@ -1394,16 +1427,12 @@ float3 emission_render_units(float3 emission, bool relative) {
     return relative ? emission / max(frame.exposure, 1e-30) : render_units(emission);
 }
 
-// The emission a ray hit shows. A relative emitter lights nothing, so the
-// rays that gather light find none; the passes whose rays the camera looks
-// along (reflections, what glass shows behind it) define
-// MIRAI_HITS_SHOW_RELATIVE_EMISSION and see it.
-float3 hit_emission(Material_Sample m) {
-#ifdef MIRAI_HITS_SHOW_RELATIVE_EMISSION
-    return emission_render_units(sample_emission(m, 1.0), m.emission_relative);
-#else
-    return m.emission_relative ? float3(0.0) : render_units(sample_emission(m, 1.0));
-#endif
+// Relative emission lights nothing. Turn the coat with the vertex frame as
+// in fragment_surface_context, including on the back of a thin sheet.
+float3 hit_emission(Material_Sample m, float3 vertex_normal, float3 arrived) {
+    if (m.emission_relative) return float3(0.0);
+    float3 view = dot(vertex_normal, arrived) > 0.0 ? arrived : -arrived;
+    return render_units(sample_emission(m, dot(m.layers.coat_normal, view)));
 }
 
 // The alpha of a blended surface: its opacity, or what its program gives
@@ -1603,7 +1632,7 @@ Mirai_Surface hit_program(Hit_Point h) {
 
 // given: the stage of the program of the material wrote what it gives at the
 // point (points.slang); otherwise the material is evaluated here.
-Surface surface_from_hit(Hit_Point h, bool given, Mirai_Surface program) {
+Surface surface_from_hit(Hit_Point h, float3 arrived, bool given, Mirai_Surface program) {
     Surface s;
     s.position = h.position;
     s.normal = h.normal;
@@ -1614,7 +1643,7 @@ Surface surface_from_hit(Hit_Point h, bool given, Mirai_Surface program) {
     Material_Sample material = material_sample_given(m, h.ctx, instance_color(h.inst, h.tint, m, h.color.rgb), added_emission, s.normal, given, program);
     material_surface_apply(material, m, h.surface.x);
     s.albedo = sample_albedo(material, s.normal);
-    s.emission = hit_emission(material);
+    s.emission = hit_emission(material, h.ctx.vertex_normal, arrived);
     s.layers = material.layers;
     s.base_color = material.base_color;
     s.metallic = material.metallic;
@@ -1643,10 +1672,10 @@ bool material_gi_program(Material m) {
 // Fast bindless diffuse material evaluation for DDGI probe hits: evaluates
 // standard materials (and Surface programs that do not override GI diffuse or
 // emissive outputs) directly from the base material table without constructing
-// a full Mirai_Surface_Context, tangent frame, view projection, normal map,
-// occlusion or specular map. Sets `custom_gi` when the hit must be binned into
-// per-program surface_points evaluation.
-Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, float footprint,
+// a full Mirai_Surface_Context, view projection, base normal, occlusion or
+// specular map. Only a mapped coat needs the mesh tangent. Sets `custom_gi`
+// when the hit must be binned into per-program surface_points evaluation.
+Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, float footprint, float3 arrived,
                           out Material material, out bool custom_gi) {
     Instance inst = scene_instance(instance_index);
     Mesh_Triangle tri = mesh_triangle(inst, meshes[instance_mesh(inst)], primitive);
@@ -1705,6 +1734,8 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
     uint layer_bits = material_layers_allowed(m.layers);
     if (layer_bits != 0u) {
         Mirai_Surface_Context ctx = material_context(position, vertex_normal, uv, uv1, lod, true);
+        if ((layer_bits & MATERIAL_LAYER_COAT) != 0u && material_has(m.textures[MATERIAL_MAP_COAT_NORMAL]))
+            ctx.tangent = hit_tangent(inst, w, tri);
         ctx.material_values = inst.material_values;
         sample.layers = material_layers(m, ctx);
     } else {
@@ -1715,7 +1746,7 @@ Surface ddgi_hit_evaluate(uint instance_index, uint primitive, float2 bary, floa
     material_surface_apply(sample, m, tri.a.surface.x);
 
     s.albedo = sample_albedo(sample, s.normal);
-    s.emission = hit_emission(sample);
+    s.emission = hit_emission(sample, vertex_normal, arrived);
     s.layers = sample.layers;
     s.base_color = sample.base_color;
     s.metallic = sample.metallic;
@@ -1776,14 +1807,14 @@ int3 probe_slot_cell(uint index, out uint cascade) {
     return corner + select(delta < 0, delta + counts, delta);
 }
 // Whether a probe holds the light of the cell its slot stands for.
-bool probe_holds(Probe probe, int3 cell) { return all(probe.cell.xyz == cell) && (probe.cell.w & PROBE_VALID) != 0; }
+bool probe_holds(int4 stored, int3 cell) { return all(stored.xyz == cell) && (stored.w & PROBE_VALID) != 0; }
+bool probe_holds(Probe probe, int3 cell) { return probe_holds(probe.cell, cell); }
 // Where the probe of a slot traces from: its cell, moved out of geometry when
 // it was traced for that cell before.
 float3 probe_world_position(uint index) {
     uint cascade;
     int3 cell = probe_slot_cell(index, cascade);
-    Probe probe = probes[index];
-    float3 offset = all(probe.cell.xyz == cell) ? probe.offset.xyz : float3(0.0);
+    float3 offset = all(probes[index].cell.xyz == cell) ? probes[index].offset.xyz : float3(0.0);
     return probe_cell_position(cascade, cell) + offset;
 }
 // The tile of a probe in the atlases, in tiles.
@@ -1947,9 +1978,10 @@ float probe_cascade_read(uint cascade, float3 position, float3 normal, float3 bi
         float3 tri = lerp(1.0 - alpha, alpha, float3(offset));
         float trilinear = tri.x * tri.y * tri.z;
         if (!probe_holds(probe, cell)) {
-#ifdef MIRAI_FORWARD_BLEND
-            // Blends have no depth in ddgi_mark. Keep the sky for the weight
-            // still waiting for its first trace, never for a buried probe.
+#if defined(MIRAI_FORWARD_BLEND) || defined(GLASS_LIGHT)
+            // Blends and glass layers have no depth in ddgi_mark. Keep the sky
+            // for the weight still waiting for its first trace, never for a
+            // buried probe.
             if (any(probe.cell.xyz != cell) || (probe.cell.w & PROBE_BURIED) == 0) pending += trilinear;
 #endif
             continue;

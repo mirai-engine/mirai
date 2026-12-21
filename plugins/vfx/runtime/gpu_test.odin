@@ -158,6 +158,7 @@ project :: proc(r: ^gpu.Renderer, c: gpu.Camera, p: [3]f32) -> [2]int {
 	aspect := f32(r.targets.width) / f32(r.targets.height)
 	depth := linalg.dot(d, forward)
 	ndc := [2]f32{linalg.dot(d, right) * focal / aspect / depth, linalg.dot(d, up) * focal / depth}
+	if c.projection == .Orthographic {ndc = {linalg.dot(d, right) * 2 / (c.height * aspect), linalg.dot(d, up) * 2 / c.height}}
 	return {int((ndc.x * 0.5 + 0.5) * f32(r.targets.width)), int((0.5 - ndc.y * 0.5) * f32(r.targets.height))}
 }
 
@@ -777,15 +778,27 @@ lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool)
 	shown.info.lifetime, shown.info.size, shown.info.soft, shown.info.facing = {30, 30}, {1.6, 1.6}, 0, .Emitter
 	DT :: f32(1.0 / 60)
 	shown.spawns = test_burst(1)
-	for side in ([2]f32{1, -1}) {
+	// A lone shadowed lamp and the empty root both precede the shadowless
+	// tree at index one. Only the former may light the ridge through that root.
+	cases := []struct{side: f32, extra, shadowless: bool}{
+		{1, false, false}, {-1, false, false}, {1, true, false}, {-1, true, true},
+	}
+	for c in cases {
+		if sun && c.extra {break}
+		side := c.side
 		if sun {
 			direction := linalg.normalize([3]f32{side, 0.3, 0.6})
 			gpu.scene_set_environment(r, {direction = direction, color = {1, 0.9, 0.7},
 				illuminance = 6 * math.PI, enabled = true, indirect = 1, scattering = 1}, {sky = {0.01, 0.01, 0.01}})
 		} else {
 			gpu.scene_set_environment(r, {}, {sky = {0.005, 0.005, 0.005}})
+			if c.extra {
+				testing.expect(t, gpu.scene_light_update(r, 1, {
+					position = {0, 0, 80}, color = 1, intensity = 1, range = 1, shadowless = true,
+				}))
+			}
 			gpu.scene_light_update(r, 0, {position = {2 * side, 0.2, 0.8}, color = {1, 0.95, 0.85},
-				intensity = 24, range = 10, indirect = 1, scattering = 1})
+				intensity = 24, range = 10, indirect = 1, scattering = 1, shadowless = c.shadowless})
 		}
 		for i in 0 ..< 8 {
 			testing.expect(t, frame_emitters(f, &f.sync, {shown}, DT))
@@ -799,7 +812,7 @@ lit_ridge :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: bool)
 		dark := pixel(pixels, w, project(r, camera, {-0.4 * side, 0, 0.4}))
 		contrast := lit - dark
 		testing.expectf(t, contrast.x + contrast.y + contrast.z > (60 if sun else 50),
-			"ridge toward light on side %v, lit %v, dark %v", side, lit, dark)
+			"ridge toward light %v, lit %v, dark %v", c, lit, dark)
 	}
 }
 
@@ -809,12 +822,61 @@ lit_mesh_particles_of_a_blending_material_shade_the_sun_by_their_normal :: proc(
 	if initialized {lit_ridge(t, f, test_camera({0, 0, 4}, fov = 50), sun = true)}
 }
 
+// A lit puff under a slab takes none of the sun, and one beside it takes it:
+// from the maps of the sun in a view that draws them, by a ray in one that
+// draws none (orthographic).
+@(test)
+lit_particles_in_the_shadow_of_the_sun_take_none_of_it :: proc(t: ^testing.T) {
+	particles_under_a_slab(t, false)
+}
+
+@(test)
+lit_particles_under_a_slab_take_none_of_a_lamp_above_it :: proc(t: ^testing.T) {
+	particles_under_a_slab(t, true)
+}
+
+@(private)
+particles_under_a_slab :: proc(t: ^testing.T, lamp: bool) {
+	for projection in ([2]gpu.Projection{.Perspective, .Orthographic}) {
+		f, initialized := gpu_fixture(t, 128, 64, taa = false, gi = false)
+		if !initialized {return}
+		r := &f.renderer
+		gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.05, 1, 0.02}), color = {1, 1, 1},
+			illuminance = 6 * math.PI, enabled = !lamp, indirect = 1, scattering = 1}, {sky = {0.005, 0.005, 0.005}})
+		if lamp {
+			gpu.scene_light_update(r, 0, {position = {0, 4, 0}, color = {1, 1, 1}, intensity = 120 * math.PI,
+				range = 12, radius = 0.05, indirect = 1, scattering = 1})
+		}
+		gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({-1, 1.2, 0}, {2, 0.2, 2}), tint = {0.5, 0.5, 0.5}}}, true)
+		camera := test_camera({0, 0, 5}, fov = 50)
+		camera.projection, camera.height = projection, 3
+		emitters := [2]Emitter_Desc{test_emitter(1, {-1, 0, 0}), test_emitter(2, {1, 0, 0})}
+		for &e in emitters {
+			e.info.blend, e.info.lit, e.info.lifetime, e.info.soft = .Alpha, true, {30, 30}, 0
+			e.spawns = test_burst(1)
+		}
+		DT :: f32(1.0 / 60)
+		for i in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, emitters[:], DT))
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
+			for &e in emitters {e.spawns = {}}
+		}
+		rhi.device_wait_idle(f.device)
+		testing.expectf(t, (r.targets.shadow_atlas.levels > 0) == (!lamp && projection == .Perspective), "%v: %d sun levels", projection, r.targets.shadow_atlas.levels)
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		shaded, open := pixel(pixels, w, project(r, camera, {-1, 0, 0})), pixel(pixels, w, project(r, camera, {1, 0, 0}))
+		testing.expectf(t, open[0] > 40 && shaded[0] < 0.5 * open[0], "%v: the puff under the slab %v, the one in the open %v", projection, shaded, open)
+	}
+}
+
 @(test)
 lit_translucent_particles_shade_directional_sun_and_local_lights :: proc(t: ^testing.T) {
 	f, initialized := gpu_fixture(t, 128, 128, taa = false, gi = false)
 	if !initialized {return}
 	camera := test_camera({0, 0, 4}, fov = 50)
 	lit_ridge(t, f, camera, sun = false)
+	gpu.scene_light_remove(&f.renderer, 1)
 	gpu.scene_light_remove(&f.renderer, 0)
 	DT :: f32(1.0 / 60)
 	ribbon_sun :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun_dir: [3]f32) -> f32 {
@@ -1468,7 +1530,7 @@ test_frame_read :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc
 	r := &f.renderer
 	testing.expect(t, frame_emitters(f, &f.sync, emitters, dt))
 	f.reader = {sync = &f.sync, buffers = buffers}
-	erender.frame_pass(f.app.renderer, .Simulate, test_read_pass, &f.reader)
+	erender.frame_node(f.app.renderer,{stage=.Simulate,name="test read pass",record=test_read_pass,user=&f.reader})
 	testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
 	for i in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 1 {
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = time}), r.error)
@@ -1635,6 +1697,163 @@ particle_volumes_draw_the_medium_of_a_grid :: proc(t: ^testing.T) {
 		ball := pixel(pixels, w, project(r, camera, {0, 0.5, 0}))
 		empty := pixel(pixels, w, project(r, camera, {0.85, 1.35, 0}))
 		testing.expectf(t, ball[0] > empty[0] + 60 && ball[0] > ball[2], "the ball %v glows orange, the region around it %v does not", ball, empty)
+	}
+}
+
+@(private = "file")
+test_volume_fog :: proc(f: ^Gpu_Fixture, state: ^fog.Fog_Gpu, media: ^fog.Fog_Media, count := 1) {
+	volumes: core.Table(fog.Fog_Volume)
+	places: core.Table(evolume.Volume)
+	worlds: core.Table(core.World_Transform)
+	hidden: core.Table(erender.Hidden)
+	parents: core.Table(core.Parent)
+	for _ in 0 ..< count {
+		fog.medium_add(media, {box = {position = {0, 0, -6}, rotation = 1, scale = {12, 12, 2}}, density = 0.2 / f32(count)})
+	}
+	fog.fog_render(state, core.read(&volumes), core.read(&places), media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
+}
+
+// A projection supplied as a matrix and the identical perspective give the
+// same smoke. The matrix keeps the local march; the perspective is resolved
+// by the view's grid. Alternate their order to balance the timing samples.
+@(test)
+particle_volumes_share_the_grid_only_where_resolved :: proc(t: ^testing.T) {
+	WIDTH :: 480
+	HEIGHT :: 320
+	f, initialized := gpu_fixture(t, WIDTH, HEIGHT, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -10}, {30, 30, 0.2}), tint = {0.1, 0.1, 0.1}}
+	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, 0, 0}, {6, 6, 0.05}), material = 1, tint = 1}
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	gpu.scene_update(r, 0, {wall}, true)
+	gpu.scene_set_environment(r, {}, {sky = {0.03, 0.03, 0.03}})
+	camera := test_camera({0, 0, 3})
+	camera.custom = mm.perspective(math.to_radians(camera.fov_y), f32(WIDTH) / HEIGHT, camera.near, camera.far)
+	smoke := test_grid(f, "smoke", {4, 4, 4}, 1, 1, {-2, -2, -2},
+		Particle_Volume{density = 1.5, albedo = {0.5, 0.5, 0.5}, anisotropy = 0.2, emission = {0.6, 0.18, 0.06}})
+	puff := test_emitter(1, {})
+	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
+	puff.program.parameters[0] = {10, 1, 0, 0}
+	state: fog.Fog_Gpu
+	media: fog.Fog_Media
+	defer delete(media.queue.items)
+	coverage := make([]u8, WIDTH * HEIGHT, context.temp_allocator)
+	DT :: f32(1.0 / 60)
+	SAMPLES :: 10
+	WARM :: rhi.MAX_FRAMES_IN_FLIGHT + 4
+	seconds: f32
+	times: [2][2*SAMPLES]f32
+	count: [2]int
+	reference: [3]f32
+	for shared, run in ([7]bool{false, true, true, false, false, true, false}) {
+		// Through glass, then fine smoke in the perspective view.
+		if run == 4 {gpu.scene_update(r, 0, {wall, pane}, true)}
+		if run == 6 {f.sync.grids.entries[smoke].cell_size = 0.125}
+		camera.projection = .Perspective if shared || run == 6 else .Custom
+		mode := int(shared)
+		for i in 0 ..< WARM + (run < 4 ? SAMPLES : 0) {
+			testing.expect(t, frame_emitters(f, &f.sync, {puff}, DT))
+			test_volume_fog(f, &state, &media)
+			seconds += DT
+			if !testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error) {return}
+			if i >= WARM {
+				times[mode][count[mode]] = gpu.renderer_stats(r).gpu_ms
+				count[mode] += 1
+			}
+		}
+		rhi.device_wait_idle(f.device)
+		testing.expectf(t, f.sync.grids.entries[smoke].lit == !shared, "run %d must use exactly one lighting path", run)
+		if run < 6 && testing.expect(t, rhi.texture_read(f.device, r.targets.reactive, coverage), rhi.device_error(f.device)) {
+			alpha := coverage[WIDTH * (HEIGHT/2) + WIDTH/2]
+			testing.expectf(t, alpha > 230, "run %d keeps coverage of dense smoke in the temporal resolve, got %d", run, alpha)
+		}
+		if run == 6 {continue}
+		pixels, w, ok := capture_pixels(t, r)
+		if !ok {return}
+		color: [3]f32
+		for y in 0 ..< 16 {
+			for x in 0 ..< 16 {color += pixel(pixels, w, {WIDTH/4 + x*WIDTH/32, HEIGHT/4 + y*HEIGHT/32})}
+		}
+		color /= 256
+		testing.expectf(t, color.r > color.b + 15, "run %d shows orange smoke: %v", run, color)
+		if !shared {reference = color; continue}
+		testing.expectf(t, linalg.max(linalg.abs(color - reference)) <= 12,
+			"mean color in the grid %v and in the local march %v (glass %v)", color, reference, run == 5)
+	}
+	for &values in times {slice.sort(values[:])}
+	fmt.printfln("Volume frame GPU median at %dx%d, %d samples each: march %.3f ms, shared %.3f ms",
+		WIDTH, HEIGHT, 2*SAMPLES, (times[0][SAMPLES-1]+times[0][SAMPLES])*0.5, (times[1][SAMPLES-1]+times[1][SAMPLES])*0.5)
+}
+
+// Two cameras share the simulation, even when only one uses its media.
+// Both sides of glass must agree on the path. Filling the grid with other
+// volumes leaves both views marching, with the cells lit just once.
+@(test)
+particle_volumes_choose_once_per_view_across_glass :: proc(t: ^testing.T) {
+	SIDE :: 192
+	f, initialized := gpu_fixture(t, 2*SIDE, SIDE, taa = false, gi = false)
+	if !initialized {return}
+	r := &f.renderer
+	rhi.timestamps_want(f.device, true)
+	defer rhi.timestamps_want(f.device, false)
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -10}, {30, 30, 0.2}), tint = 0.1},
+		{object_id = 2, mesh = f.cube, transform = trs({0, 0, 0}, {6, 6, 0.05}), material = 1, tint = 1},
+	}, true)
+	gpu.scene_set_environment(r, {direction = {0, 1, 0}, color = 1, illuminance = math.PI, enabled = true, scattering = 1}, {sky = 0.02})
+	camera := test_camera({0, 0, 3})
+	custom := camera
+	custom.projection = .Custom
+	custom.custom = mm.perspective(math.to_radians(camera.fov_y), 1, camera.near, camera.far)
+	smoke := test_grid(f, "smoke", {4, 4, 4}, 1, 1, {-2, -2, -2},
+		Particle_Volume{albedo = 0.5, anisotropy = 0.2, emission = {0.14, 0.028, 0.008}})
+	puff := test_emitter(1, {})
+	if !test_program(t, f, &puff, "Puff", Resource_Desc{kind = .Grid, first = smoke}) {return}
+	puff.program.parameters[0] = {10, 1, 0, 0}
+	state: fog.Fog_Gpu
+	media: fog.Fog_Media
+	defer delete(media.queue.items)
+	Seen :: [2][gpu.Glass_Side]int
+	observe :: proc(pass: ^erender.Pass, user: rawptr) {
+		seen := cast(^Seen)user
+		_, fields := erender.pass_media_fields(pass)
+		seen[int(pass.camera.projection == .Custom)][pass.glass] = 1 + len(fields)
+	}
+	DT :: f32(1.0 / 60)
+	seconds: f32
+	for run in 0 ..< 3 {
+		views := [2]gpu.Frame_View{{camera = camera, rect = {0, 0, SIDE, SIDE}}, {camera = custom, rect = {SIDE, 0, SIDE, SIDE}}}
+		if run == 1 {views[0].camera, views[1].camera = custom, camera}
+		if run > 0 {f.sync.grids.entries[smoke].volume.density = 0.2}
+		seen: Seen
+		for _ in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 4 {
+			seen = {}
+			testing.expect(t, frame_emitters(f, &f.sync, {puff}, DT))
+			test_volume_fog(f, &state, &media, run == 2 ? fog.CAPACITY : 1)
+			testing.expect(t, erender.frame_node(f.app.renderer, {stage = .Blend, name = "volume path", record = observe,
+				user = &seen, uses = {{resource = .Media}}}))
+			seconds += DT
+			if !testing.expect(t, gpu.renderer_frame(r, {views = views[:], time = seconds}), r.error) {return}
+		}
+		rhi.device_wait_idle(f.device)
+		for side in ([2]gpu.Glass_Side{.Behind, .Front}) {
+			testing.expect_value(t, seen[0][side], run == 2 ? 1 : 2)
+			testing.expect_value(t, seen[1][side], 1)
+		}
+		lights := 0
+		for timing in gpu.renderer_stats(r).timings {if timing.name == "particle volume light" {lights += 1}}
+		testing.expect_value(t, lights, 1)
+		if run == 0 {
+			pixels, width, ok := capture_pixels(t, r)
+			if !ok || !testing.expect(t, width == 2*SIDE) {return}
+			a, b := pixel(pixels, width, {SIDE/2, SIDE/2}), pixel(pixels, width, {3*SIDE/2, SIDE/2})
+			testing.expectf(t, a.r > a.b + 15 && linalg.max(linalg.abs(a-b)) < 24,
+				"emission without density shows in both cameras, grid %v, march %v", a, b)
+		}
 	}
 }
 
@@ -1971,6 +2190,15 @@ programs_see_the_vertex_colors_and_the_object_of_their_point :: proc(t: ^testing
 	testing.expectf(t, right.b > left.b + 40, "drawn, its +x side of the object: %v against %v", right, left)
 }
 
+@(private = "file")
+water_sheet :: proc(r: ^gpu.Renderer) -> (gpu.Mesh_Handle, bool) {
+	vertices: [4]gpu.Mesh_Vertex
+	for c, i in ([4][3]f32{{-1, 0, -1}, {1, 0, -1}, {1, 0, 1}, {-1, 0, 1}}) {
+		vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, color = 1}
+	}
+	return gpu.mesh_add(r, vertices[:], []u32{0, 2, 1, 0, 3, 2})
+}
+
 // Particles go behind the media of the view: a fog box between the eye and a
 // sprite takes what the sprite sends by what the box lets through, and a
 // sprite in front of the box sends as much as without it. Behind a clear pane
@@ -1982,7 +2210,15 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	r := &f.renderer
 	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {40, 40, 0.2}), tint = {0.02, 0.02, 0.02}}
 	pane := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({-0.8, 0, -8}, {3, 3, 0.05}), material = 1, tint = {1, 1, 1}}
-	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5}})
+	near := pane
+	near.object_id, near.transform[2, 3] = 3, -3.5
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	sea := gpu.Instance_Desc{object_id = 4, mesh = sheet, transform = trs({0, 40, 0}, {80, 1, 80}), material = 2, tint = 1}
+	gpu.materials_set(r, {{base_color = {1, 1, 1}, alpha_mode = .Blend, roughness = 0.05, transmission = 1, ior = 1.5},
+	                     {base_color = 1, alpha_mode = .Blend, transmission = 1, opacity = 1, thickness = 1, ior = 1.333,
+	                      attenuation_color = {0.1, 1, 1}, attenuation_distance = 3},
+	                     {base_color = 1, alpha_mode = .Blend, opacity = 0.025, roughness = 0.1, ior = 1.5}})
 	gpu.scene_update(r,0,{wall},true)
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	camera := test_camera({0, 0, 0})
@@ -1997,7 +2233,6 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	thin := medium
 	thin.density = 0.3
 	state := fog.Fog_Gpu{}
-	settings_fog := fog.Fog_Settings{turns = .Every_Frame}
 	media: fog.Fog_Media
 	defer delete(media.queue.items)
 	volumes: core.Table(fog.Fog_Volume)
@@ -2007,16 +2242,28 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	parents: core.Table(core.Parent)
 	DT :: f32(1.0 / 60)
 	seconds: f32
-	seen: [4][2][3]f32 // without the fog, with it, and with a thinner one without and with the pane: the sprite behind it and the one in front
+	seen: [6][2][3]f32
 	for &frame, run in seen {
 		foggy := min(run, 1)
 		if run == 3 {gpu.scene_update(r,0,{wall, pane},true)}
+		if run == 4 {
+			near.material, pane.material = 3, 3
+			settings := r.settings
+			settings.glass_layers = 2
+			if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+			gpu.scene_update(r, 0, {wall, sea, near}, true)
+		}
+		if run == 5 {gpu.scene_update(r, 0, {wall, sea, near, pane}, true)}
 		for i in 0 ..< 10 {
 			behind.spawns = test_burst(1) if foggy == 0 && i == 0 else {}
 			front.spawns = behind.spawns
 			testing.expect(t, frame_emitters(f, &f.sync, {behind, front}, DT))
 			if foggy == 1 {fog.medium_add(&media, run == 1 ? medium : thin)}
-			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, core.ref(&settings_fog), &f.app, nil, {}, {})
+			if run >= 4 {
+				erender.frame_media(r, {{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}})
+				erender.frame_solid_top(r, 4, 0, {}, 40)
+			}
+			fog.fog_render(&state, core.read(&volumes), core.read(&places), &media, core.read(&worlds), core.read(&hidden), core.read(&parents), {}, {}, &f.app, nil, {}, {})
 			seconds += DT
 			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = seconds}), r.error)
 		}
@@ -2031,6 +2278,142 @@ particle_sprites_go_behind_the_fog_of_the_view :: proc(t: ^testing.T) {
 	testing.expectf(t, misty[0].r < open[0].r * 0.3, "the sprite behind the fog %v is dimmed by it, from %v", misty[0], open[0])
 	testing.expectf(t, abs(misty[1].r - open[1].r) <= 0.1 * open[1].r + 2, "the sprite in front of the fog %v shows as without it %v", misty[1], open[1])
 	testing.expectf(t, hazy[0].r > misty[0].r + 10 && abs(glazed[0].r - hazy[0].r) <= 0.15 * hazy[0].r + 2, "the sprite behind the pane %v is dimmed by the fog once, as without it %v", glazed[0], hazy[0])
+	// Water leaves green alone. Adding a pane beyond the fog must not
+	// remove the two metres of fog that now lie between the panes.
+	testing.expectf(t, seen[4][0].g > 20 && abs(seen[5][0].g - seen[4][0].g) < 0.15 * seen[4][0].g + 2,
+	                "fog through one and two underwater windows: %v %v", seen[4][0], seen[5][0])
+}
+
+// A spark three metres away underwater must not inherit the opaque wall's
+// twenty metres of absorption on a pixel with no visible glass interface.
+@(test)
+particle_absorption_ends_at_the_sprite :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 144, 96, taa = false)
+	if !initialized {return}
+	r := &f.renderer
+	wall := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = trs({0, 0, -20}, {60, 60, 0.2}), tint = {0.01, 0.01, 0.01}}
+	sea := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({}, {80, 80, 80}), material = 1, tint = {1, 1, 1}}
+	ocean := gpu.Material_Desc{base_color = 1, alpha_mode = .Blend, transmission = 1,
+	                           opacity = 1, thickness = 1, ior = 1.333, attenuation_color = {0.1, 1, 1}, attenuation_distance = 3}
+	gpu.materials_set(r, {ocean,
+	                     {base_color = 1, alpha_mode = .Blend, opacity = 0.056, roughness = 0.1, ior = 1.5},
+	                     {base_color = 0.01, alpha_mode = .Blend, opacity = 1, roughness = 1}})
+	gpu.scene_set_environment(r, {}, {sky = {0.01, 0.01, 0.01}})
+	camera := test_camera({})
+	SPARK :: [3]f32{0, 0, -3}
+	spark := test_emitter(1, SPARK)
+	spark.info.lifetime, spark.info.intensity = {5, 5}, 0.5
+	water := erender.Media_Body{plane = true, still = 40, ior = 1.333, loss = {math.ln(f32(10)) / 3, 0, 0}}
+	seen: [3][3]f32
+	for &sample, run in seen {
+		if run == 0 {gpu.scene_update(r, 0, {wall}, true)}
+		if run == 2 {gpu.scene_update(r, 0, {wall, sea}, true)}
+		for frame in 0 ..< 8 {
+			spark.spawns = test_burst(1) if run == 0 && frame == 0 else {}
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			if run != 0 {erender.frame_media(r, {water})}
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {sample = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	air, wet, enclosed := seen[0], seen[1], seen[2]
+	testing.expectf(t, wet.r > 10 && wet.r < 0.7 * air.r && abs(wet.g - air.g) < 5,
+	                "water absorbs the spark's red only: %v to %v", air, wet)
+	testing.expectf(t, abs(wet.r - enclosed.r) < 5 && abs(wet.g - enclosed.g) < 5,
+	                "an exit past the wall must not change the spark: %v vs %v", wet, enclosed)
+
+	// Look out of a dry cabin through thin glazing. Moving a dark wall behind
+	// the spark must not change the path from the spark to the window.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	sea.mesh, sea.transform = sheet, trs({0, 40, 0}, {60, 1, 60})
+	pane := gpu.Instance_Desc{object_id = 3, mesh = f.cube, transform = trs({0, 0, -2}, {6, 6, 0.04}), material = 2, tint = 1}
+	room := [3][4]f32{{0.25, 0, 0, 0}, {0, 0.25, 0, 0}, {0, 0, 0.25, 0}}
+	dry := erender.Media_Body{to_box = room}
+	for z, run in ([2]f32{-4, -20}) {
+		wall.transform[2, 3] = z
+		gpu.scene_update(r, 0, {wall, sea, pane}, true)
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			erender.frame_media(r, {dry, water})
+			erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(24 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {seen[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	testing.expectf(t, seen[1].r > wet.r && seen[1].r < air.r && abs(seen[0].r - seen[1].r) < 5,
+	                "spark through cabin glass with the wall at 4 and 20 m: %v vs %v, wet %v, air %v", seen[0], seen[1], wet, air)
+
+	// A second pane can stop the spark behind it, but not one between the panes.
+	settings := r.settings
+	settings.glass_layers = 2
+	if !testing.expect(t, gpu.renderer_apply_settings(r, settings), r.error) {return}
+	shutter := pane
+	shutter.object_id, shutter.material = 4, 3
+	shutters: [4][3]f32
+	for z, run in ([4]f32{-2.5, -5, -2.5, -5}) {
+		shutter.transform[2, 3] = z
+		wet_room := run < 2
+		if wet_room {gpu.scene_update(r, 0, {wall, sea, pane, shutter}, true)}
+		else {gpu.scene_update(r, 0, {wall, pane, shutter}, true)}
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			if wet_room {
+				erender.frame_media(r, {dry, water})
+				erender.frame_solid_top(r, 2, 0, {}, 40, {room})
+			}
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(40 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {shutters[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	for first in ([2]int{0, 2}) {
+		behind, between := shutters[first], shutters[first + 1]
+		testing.expectf(t, behind.g < 12 && between.g > 60, "spark behind and before a second pane: %v %v", behind, between)
+	}
+
+	// The eye is above the sea both times. Crossing the near-medium margin
+	// must not make the sprite pay for its path to the surface twice.
+	sea.transform[1, 3], water.still = 2, 2
+	wall.transform = trs({0, -0.6, -3}, {20, 0.2, 20})
+	// A pane off to one side activates the multi-layer path. The centre
+	// pixel still sees the same spark through the sea alone.
+	pane.transform = trs({0.08, 2.1, -3}, {0.03, 0.02, 0.05})
+	surface: [6][3]f32
+	for height, run in ([6]f32{2.24, 2.26, 2.24, 2.26, 2.26, 2.26}) {
+		if run == 0 {gpu.scene_update(r, 0, {wall, sea}, true)}
+		if run == 2 {gpu.scene_update(r, 0, {wall, sea, pane}, true)}
+		if run == 3 {
+			wall.transform[1, 3] = -20
+			gpu.scene_update(r, 0, {wall, sea}, true)
+		}
+		if run >= 4 {
+			ocean.opacity = 0.49 if run == 4 else 0.51
+			testing.expect(t, gpu.materials_update(r, {ocean}, {1}), r.error)
+		}
+		camera = test_camera({0, height, -3}, {0, -1, 0})
+		camera.up = {0, 0, -1}
+		for frame in 0 ..< 8 {
+			testing.expect(t, frame_emitters(f, &f.sync, {spark}, 1.0 / 60))
+			erender.frame_media(r, {water})
+			erender.frame_solid_top(r, 2, 0, camera.position, 2, {})
+			testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(72 + run * 8 + frame) / 60}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		if pixels, width, ok := capture_pixels(t, r); ok {surface[run] = pixel(pixels, width, project(r, camera, SPARK))}
+	}
+	testing.expectf(t, surface[1].r > 12 && abs(surface[0].r - surface[1].r) < 5,
+	                "spark from 24 and 26 cm above the sea: %v %v", surface[0], surface[1])
+	testing.expectf(t, abs(surface[0].r - surface[2].r) < 5 && abs(surface[0].g - surface[2].g) < 5,
+	                "spark with and without glazing elsewhere in the view: %v %v", surface[2], surface[0])
+	testing.expectf(t, abs(surface[1].r - surface[3].r) < 5,
+	                "spark above a shallow and a deep floor: %v %v", surface[1], surface[3])
+	for sample in surface[4:] {
+		testing.expectf(t, abs(sample.g - surface[3].g) < 5 && abs(sample.r - surface[3].r) < 5,
+		                "TAA coverage must not gate the spark: partial %v, full %v", sample, surface[3])
+	}
 }
 
 // What a test reads back of the ranges of one emitter (emitter_ranges), in
@@ -2068,7 +2451,7 @@ range_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, i
 	for i in 0 ..< 3 + rhi.MAX_FRAMES_IN_FLIGHT {
 		testing.expect(t, frame_emitters(f, &f.sync, list, 1.0 / 60))
 		for &e in list {e.spawns = {}}
-		erender.frame_pass(f.app.renderer, .Simulate, range_read_pass, &f.ranges)
+		erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, time = f32(i) / 60}), f.renderer.error)
 	}
 	names := RANGE_NAMES
@@ -2103,7 +2486,7 @@ custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^t
     camera.position.x=8192
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter,large},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
+        erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i+1)/60}),f.renderer.error)
     }
     p,_,have_p:=gpu.readback(&f.renderer,f.sync.world,RANGE_NAMES[0])
@@ -2134,7 +2517,7 @@ a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
     f.ranges=Range_Read{sync=&f.sync,id=1,count=emitter.capacity}
     for i in 0..<rhi.MAX_FRAMES_IN_FLIGHT+2 {
         testing.expect(t,frame_emitters(f,&f.sync,{emitter},1.0/60))
-        erender.frame_pass(f.app.renderer,.Simulate,range_read_pass,&f.ranges)
+        erender.frame_node(f.app.renderer,{stage=.Simulate,name="range read pass",record=range_read_pass,user=&f.ranges})
         testing.expect(t,gpu.renderer_frame(&f.renderer,{camera=camera,time=f32(i)/60}),f.renderer.error)
         clear(&f.sync.births)
         emitter.births={}
@@ -2291,6 +2674,38 @@ mesh_particles_of_an_additive_material_add_their_light :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(solid[0] - solid[1]) < 12 && abs(solid[0] - wall[0]) > 8, "the opaque cube %v is drawn as a gray surface, not as the wall %v", solid, wall)
 }
 
+// Smoke behind a blended pane stays behind it, pixel by pixel: the glass
+// layers hold the pane, the Blend stage draws the smoke on the side of it the
+// smoke is on, and the pane covers the smoke by its opacity where it lies in
+// front of it, as it does not where it ends.
+@(test)
+particle_sprites_behind_a_blended_mesh_stay_behind_it :: proc(t: ^testing.T) {
+	f, initialized := gpu_fixture(t, 96, 64, taa = false)
+	if !initialized {return}
+	r := &f.renderer
+	pane := gpu.DEFAULT_MATERIAL
+	pane.base_color, pane.opacity, pane.alpha_mode, pane.unlit = {1, 0, 0}, 0.6, .Blend, true
+	pane.emission, pane.emission_mode = {1, 0, 0}, .Relative
+	gpu.materials_set(r, {pane})
+	gpu.scene_set_environment(r, {}, {sky = {0.02, 0.02, 0.02}})
+	gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = trs({0, 0, -2}, {12, 12, 0.2}), tint = {0.05, 0.05, 0.05}},
+		{object_id = 2, mesh = f.cube, transform = trs({-0.75, 0, 1}, {1.5, 3, 0.05}), material = 1},
+	}, true)
+	smoke := test_emitter(1, {0, 0, 0})
+	smoke.info.blend, smoke.info.lifetime, smoke.info.size, smoke.info.soft = .Alpha, {10, 10}, {2, 2}, 0
+	smoke.info.colors, smoke.info.intensity, smoke.info.emission_mode = {{0.5, 0.5, 0.5, 1}, {0.5, 0.5, 0.5, 1}}, 1, .Relative
+	emitters := [1]Emitter_Desc{smoke}
+	frames_of_one(t, f, emitters[:], 6, FRONT)
+	pixels, w, ok := capture_pixels(t, r)
+	if !ok {return}
+	behind := pixel(pixels, w, project(r, FRONT, {-0.4, 0, 0}))
+	alone := pixel(pixels, w, project(r, FRONT, {0.4, 0, 0}))
+	testing.expectf(t, alone[1] > 40, "the smoke shows where the pane ends: %v", alone)
+	testing.expectf(t, behind[0] > behind[1] + 30, "the pane is drawn over the smoke behind it: %v", behind)
+	testing.expectf(t, behind[1] < 0.85 * alone[1] && behind[1] > 10, "and covers it by its opacity: %v behind it, %v beside it", behind, alone)
+}
+
 // A sprite that multiplies darkens what is behind it by its color and adds nothing.
 @(test)
 particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
@@ -2310,6 +2725,32 @@ particle_sprites_that_multiply_darken_what_is_behind :: proc(t: ^testing.T) {
 	testing.expectf(t, wall[0] > 40, "the wall %v is lit", wall)
 	testing.expectf(t, under[0] < wall[0] * 0.75, "the sprite takes red from the wall: %v over %v", under, wall)
 	testing.expectf(t, abs(under[1] - wall[1]) < 12 && abs(under[2] - wall[2]) < 12, "and keeps what its color lets through: %v over %v", under, wall)
+
+	// The sharp scene is dark under the filter, but a rough surface also
+	// transmits light from the adjacent bright floor. Filter both equally.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	gpu.scene_set_environment(r, {}, {sky = 0.001})
+	gpu.materials_set(r, {{base_color = 1, alpha_mode = .Blend, transmission = 1, opacity = 1,
+	                      thickness = 1, ior = 1.01, roughness = 0.9}})
+	sea := gpu.Instance_Desc{object_id = 1, mesh = sheet, transform = trs({0, 1, 0}, {20, 1, 20}), material = 1, tint = 1}
+	floor := gpu.Instance_Desc{object_id = 2, mesh = f.cube, transform = trs({0, -4, 0}, {20, 0.2, 20}), tint = 1, emission = 1}
+	block := gpu.Instance_Desc{object_id = 3, mesh = f.cube, transform = trs({0, -3.7, 0}, {0.45, 0.2, 0.45})}
+	gpu.scene_update(r, 0, {floor, block, sea}, true)
+	camera := test_camera({0, 3, 0}, {0, -1, 0})
+	camera.up = {0, 0, -1}
+	for frame in 0 ..< 8 {
+		emitters[0].spawns = {}
+		testing.expect(t, frame_emitters(f, &f.sync, emitters[:], 1.0 / 60))
+		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_solid_top(r, 1, 0, camera.position, 1, {})
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(6 + frame) / 60}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	if image, width, got := capture_pixels(t, r); got {
+		glazed := pixel(image, width, project(r, camera, {}))
+		testing.expectf(t, glazed.g > 40 && glazed.r < glazed.g * 0.75, "filtered through rough water: %v", glazed)
+	}
 }
 
 // A sprite far thinner than a pixel is drawn two pixels thick with the light
@@ -2760,7 +3201,7 @@ lights_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, emitters: []Emitter_Desc, 
 	for _ in 0 ..< frames {
 		testing.expect(t, frame_emitters(f, &f.sync, emitters, dt, lights = lights))
 		for &e in emitters {e.spawns = {}}
-		erender.frame_pass(f.app.renderer, .Simulate, lights_read_pass, read)
+		erender.frame_node(f.app.renderer,{stage=.Simulate,name="lights read pass",record=lights_read_pass,user=read})
 		read.time += dt
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, time = read.time}), f.renderer.error)
 	}
@@ -3053,6 +3494,35 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	testing.expect(t, r.targets.distortion != 0 && r.targets.scene_copy != 0)
 	frames_of_one(t, f, {}, 2, FRONT)
 	testing.expect_value(t, [2]rhi.Texture{r.targets.distortion, r.targets.scene_copy}, [2]rhi.Texture{0, 0})
+
+	// The water retains the unwarped scene through the rear distortion pass.
+	sheet, made := water_sheet(r)
+	if !testing.expect(t, made, r.error) {return}
+	gpu.materials_set(r, {lens, {base_color = 1, alpha_mode = .Blend, transmission = 1,
+	                              opacity = 1, ior = 1.01, thickness = 1}})
+	sea := gpu.Instance_Desc{object_id = 5, mesh = sheet, transform = trs({0, 1, 0}, {12, 1, 12}), material = 2, tint = 1}
+	floor := gpu.Instance_Desc{object_id = 6, mesh = f.cube, transform = trs({5, -2, 0}, {10, 0.2, 10}), tint = 1, emission = 1}
+	gpu.scene_update(r, 0, {sea, floor}, true)
+	camera := test_camera({0, 3, 0}, {0, -1, 0})
+	camera.up = {0, 0, -1}
+	warp := haze(3, 0.5)
+	for frame in 0 ..< 6 {
+		warp.spawns = test_burst(1) if frame == 0 else {}
+		testing.expect(t, frame_emitters(f, &f.sync, {warp}, 1.0 / 60))
+		erender.frame_media(r, {{plane = true, still = 1, ior = 1.01}})
+		erender.frame_solid_top(r, 5, 0, camera.position, 1, {})
+		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(frame) / 60}), r.error)
+	}
+	rhi.device_wait_idle(f.device)
+	testing.expect(t, r.targets.distortion_source != 0 && r.targets.distortion_source != r.targets.scene_copy)
+	if pixels, w, ok := capture_pixels(t, r); ok {
+		bent := pixel(pixels, w, {w / 2 - 2, row})
+		testing.expectf(t, bent.g > 60, "distortion behind water displaces the bright floor: %v", bent)
+	}
+	gpu.scene_update(r, 0, wall, true)
+	frames_of_one(t, f, {}, 2, FRONT)
+	testing.expect_value(t, [2]rhi.Texture{r.targets.distortion, r.targets.distortion_source}, [2]rhi.Texture{0, 0})
+	testing.expect(t, r.targets.scene_copy != 0, "the glass still owns its scene copy")
 }
 
 // A lit sprite, horizontal quad or ribbon whose material has a normal map

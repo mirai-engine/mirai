@@ -98,6 +98,10 @@ are kept here and, where the license asks for it, in the header of the file.
   demo's `variancesShader.glsl` informed `plugins/water/shaders/water.slang`. Mirai evaluates
   each wave directly and transfers its remaining power to a directional lobe. No lookup
   table, GLSL source or data from the demo is included. Game.
+- **FLIP 1.7** (BSD-3-Clause; © 2020-2025 NVIDIA CORPORATION & AFFILIATES),
+  <https://github.com/NVlabs/flip>. LDR-FLIP and HDR-FLIP of `cook/image/flip.odin`: its
+  constants, separated filters, colour and feature differences and exposures through ACES, and a
+  magma map of 17 of the stops of its table. Editor.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.
 - **Delaunator** (ISC; © 2021 Mapbox), <https://github.com/mapbox/delaunator>.
@@ -150,8 +154,10 @@ are kept here and, where the license asks for it, in the header of the file.
   Ariel Manzur), <https://github.com/godotengine/godot>. The Hermite resampling of
   `audio/mix.odin`, the loop points of `audio/wav.odin`, the limiter, the solo and the meters
   of `audio/bus.odin`, the steady ticks of `host/frame.odin`, the floor between two slopes of
-  `plugins/physics/runtime/sim/character.odin` and the start of a process of
-  `std/subprocess/subprocess_posix.odin`, altered. Game.
+  `plugins/physics/runtime/sim/character.odin`, the start of a process of
+  `std/subprocess/subprocess_posix.odin`, the AgX of `shaders/include/display.slang` (its
+  matrices and the allenwp curve, after the AgX base of Eary Chow that Blender uses, for an SDR
+  display) and the cone-cone specular occlusion of `shaders/include/brdf.slang`, altered. Game.
 - **Terrain3D 1.1** (MIT; © 2023-2026 Cory Petkovsek, Roope Palmroos, and Contributors),
   <https://github.com/TokisanGames/Terrain3D>. The layers of a point blended from those of the
   four texels around it of `plugins/terrain/shaders/terrain_surface.slang`, and the color and
@@ -178,15 +184,20 @@ are kept here and, where the license asks for it, in the header of the file.
   `shaders/include/brdf.slang`. Game.
 - **Khronos PBR Neutral** (Apache-2.0; © The Khronos Group Inc.),
   <https://github.com/KhronosGroup/ToneMapping>. `shaders/include/display.slang`. Game.
-- **Minimal AgX** (MIT; © 2024 Missing Deadlines, Benjamin Wrensch), the fit of the default
-  contrast curve of Troy Sobotka's AgX (<https://github.com/sobotka/AgX>), with its inset
-  matrix as Bevy writes it and the outset as its inverse,
-  <https://github.com/MissingDeadlines/iolite>. `agx` of `shaders/include/display.slang`,
-  altered: its log2 window is centred on the card the view is exposed for. Game.
+- **Linearly Transformed Cosines** (BSD-2-Clause with a citation clause, its text
+  [below](#ltc_code); © 2017 Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt),
+  <https://github.com/selfshadow/ltc_code>, for the paper "Real-Time Polygonal-Light Shading
+  with Linearly Transformed Cosines" (Heitz, Dupuy, Hill and Neubelt, ACM Transactions on
+  Graphics 35(4), SIGGRAPH 2016, <https://eheitzresearch.wordpress.com/415-2/>). The fitted
+  inverse transforms of the GGX lobe (`fit/results/ltc.js`), taken from three.js (MIT; ©
+  2010-2026 three.js authors, `examples/jsm/lights/RectAreaLightTexturesLib.js`,
+  <https://github.com/mrdoob/three.js>), as Bevy (MIT or Apache-2.0) also ships them in
+  `crates/bevy_pbr/src/ltc/ltc.ktx2`. `render/ltc_ggx.bin`, stored as half floats, and
+  `ltc_rect` of `shaders/include/lighting.slang`. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
-  upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one
-  configuration Mirai compiles, as their `UPSTREAM.md` says), their Slang entry-point translations
+  upscaler, optical flow, frame interpolation and SPD headers, specialized for Mirai, with
+  changes to pre-exposure, depth and motion sampling documented in `UPSTREAM.md`), the Slang ports
   `plugins/fsr/shaders/fsr3_*.slang`, and the pass sequence of `plugins/fsr/runtime/framegen.odin`,
   translated from `ffx_opticalflow.cpp`, `ffx_frameinterpolation.cpp` and `ffx_fsr3.cpp`. Game,
   with the `fsr` plugin.
@@ -375,3 +386,37 @@ the user's data folder; Mirai does not ship them, and each comes with its own te
 ### Apache-2.0
 
 The text is in [LICENSE-APACHE](LICENSE-APACHE).
+
+### ltc_code
+
+> Copyright (c) 2017, Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> * If you use (or adapt) the source code in your own work, please include a
+>   reference to the paper:
+>
+>   Real-Time Polygonal-Light Shading with Linearly Transformed Cosines.
+>   Eric Heitz, Jonathan Dupuy, Stephen Hill and David Neubelt.
+>   ACM Transactions on Graphics (Proceedings of ACM SIGGRAPH 2016) 35(4), 2016.
+>   Project page: https://eheitzresearch.wordpress.com/415-2/
+>
+> * Redistributions of source code must retain the above copyright notice, this
+>   list of conditions and the following disclaimer.
+>
+> * Redistributions in binary form must reproduce the above copyright notice,
+>   this list of conditions and the following disclaimer in the documentation
+>   and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

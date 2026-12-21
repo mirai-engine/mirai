@@ -1,6 +1,7 @@
 //! mirai constant SWAY_TURBULENCE float ../runtime/wind.odin
 //! mirai constant SWAY_TURBULENCE_LEAN float ../runtime/wind.odin
 //! mirai constant SWAY_TURBULENCE_HEIGHT float ../runtime/wind.odin
+//! mirai constant WIND_SPEED_MAX float ../runtime/wind.odin
 // How the wind sways foliage, the one way of the hook of the vertices of its
 // batches (foliage_vertex.slang).
 // Gusts cross the ground along two directions, each plant a little apart from
@@ -90,7 +91,7 @@ float foliage_wind_fade(float3 pivot) {
 // and one past foliage.WIND_SPEED_MAX leans as much as it.
 float2 foliage_wind_lean(float3 wind, float2 gust, float weight, float amount) {
     float speed = length(wind);
-    if (speed > 20.0) wind *= 20.0 / speed;
+    if (speed > WIND_SPEED_MAX) wind *= WIND_SPEED_MAX / speed;
     return (wind.xz * gust.x + float2(-wind.z, wind.x) * gust.y) * (amount * weight);
 }
 
@@ -98,7 +99,7 @@ float2 foliage_wind_lean(float3 wind, float2 gust, float weight, float amount) {
 // per m/s: foliage.flutter_amount of its type): as much more in a gust as the
 // plant leans. None for a type that does not flutter, or in a calm.
 float foliage_wind_flutter(float3 wind, float2 gust, float amount) {
-    return amount * min(length(wind.xz), 20.0) * gust.x;
+    return amount * min(length(wind.xz), WIND_SPEED_MAX) * gust.x;
 }
 
 // Where a leaf `rest` metres from where its plant stands goes as it

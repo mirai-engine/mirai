@@ -2,6 +2,7 @@ package build
 
 import "core:mem"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:cook/textures"
 import "mirai:cook/workspace"
@@ -35,7 +36,7 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     for &c,i in pixels {c=u8(i%4==3?255:80)}
     png:[dynamic]u8
     testing.expect(t,textures.thumbnail_png(pixels,kai.COVER_SIDE,&png))
-    about:="Fly to the moon."
+    about:=strings.repeat("Fly to the moon. ",12,context.temp_allocator)
     testing.expect(t,game_catalog_write(ship,kai.RELEASE_ABOUT,transmute([]u8)about))
     testing.expect(t,game_catalog_write(ship,kai.RELEASE_COVER,png[:]))
     first,second:=project.path(root,"one"),project.path(root,"two")
@@ -51,20 +52,26 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
     a,_:=os.read_entire_file(first,context.allocator)
     b,_:=os.read_entire_file(second,context.allocator)
     testing.expect_value(t,string(a),string(b))
-    testing.expect_value(t,string(kai.release_catalog_file(a,kai.RELEASE_ABOUT)),about)
-    extracted:=kai.release_catalog_file(a,kai.RELEASE_COVER)
-    testing.expect_value(t,string(extracted),string(png[:]))
-    for n in 0..<size_of(kai.Release_Header)+2*size_of(kai.Release_Record)+len(kai.RELEASE_ABOUT)+len(about)+len(kai.RELEASE_COVER)+len(png) {
-        if !testing.expect(t,kai.release_catalog_file(a[:n],kai.RELEASE_COVER)==nil) {break}
+    for path,i in ([2]string{kai.RELEASE_ABOUT,kai.RELEASE_COVER}) {
+        file:=kai.release_catalog_file(a,path)
+        if !testing.expect(t,file.size>0 && file.offset<=i64(len(a)-file.size)) {return}
+        extracted:=a[file.offset:][:file.size]
+        testing.expect(t,kai.catalog_file_valid(path,extracted))
+        testing.expect_value(t,string(extracted),i==0?about:string(png[:]))
     }
-    testing.expect(t,kai.release_catalog_file(a[1:],kai.RELEASE_COVER)==nil)
+    records:=size_of(kai.Release_Header)+2*(size_of(kai.Release_Record)+size_of(kai.Release_Chunk))+
+             len(kai.RELEASE_ABOUT)+len(kai.RELEASE_COVER)
+    for n in 0..<records {
+        if !testing.expect(t,kai.release_catalog_file(a[:n],kai.RELEASE_COVER)=={}) {break}
+    }
+    testing.expect(t,kai.release_catalog_file(a[1:],kai.RELEASE_COVER)=={})
     testing.expect_value(t,info.archive_bytes,i64(len(a)))
     testing.expect(t,info.digest==other.digest && info.digest==blake3.hash(a))
     fingerprint,ok:=release_inputs_fingerprint(ship)
-    testing.expect(t,ok && fingerprint==info.digest)
-    testing.expect(t,release_verify_archive(first,info.digest)==.None)
+    testing.expect(t,ok && fingerprint==info.tree)
+    testing.expect(t,release_verify_archive(first,info.tree)==.None)
     dest:=release_install_dir(root,"pilot","v1")
-    testing.expect(t,release_extract_safe(first,info.digest,dest,info.uncompressed_bytes,info.file_count)==.None)
+    testing.expect(t,release_extract_safe(first,info.tree,dest,info.uncompressed_bytes,info.file_count)==.None)
     installed:=project.path(dest,name)
     game,_:=os.read_entire_file(installed,context.allocator)
     testing.expect_value(t,string(game),"game")
@@ -75,10 +82,10 @@ release_round_trip_matches_shipped_bytes_and_fingerprint :: proc(t:^testing.T) {
         testing.expect(t,manifest_stat.mode&{.Execute_User,.Execute_Group,.Execute_Other}=={})
     }
     installed_fp,installed_ok:=release_inputs_fingerprint(dest)
-    testing.expect(t,installed_ok && installed_fp==info.digest)
+    testing.expect(t,installed_ok && installed_fp==info.tree)
     data,_:=os.read_entire_file(project.path(dest,".mirai/cache/data"),context.allocator)
     testing.expect(t,mem.compare(data,bytes)==0)
-    testing.expect(t,release_extract_safe(first,info.digest,dest,200000,info.file_count)==.Already_Installed)
+    testing.expect(t,release_extract_safe(first,info.tree,dest,200000,info.file_count)==.Already_Installed)
     testing.expect(t,os.write_entire_file(asset,"changed")==nil)
     changed,valid:=release_inputs_fingerprint(ship)
     testing.expect(t,valid && changed!=fingerprint)
@@ -112,50 +119,160 @@ release_rejects_sources_and_secrets_before_packing :: proc(t:^testing.T) {
     }
 }
 
+// An archive of files that each hold one distinct chunk, the first one the entry.
+@(private)
+release_test_archive :: proc(data:^[dynamic]u8,paths,contents:[]string) -> blake3.Hash {
+    clear(data)
+    h:=kai.Release_Header{magic=kai.RELEASE_MAGIC,version=kai.RELEASE_FORMAT,
+                          files=u32le(len(paths)),chunks=u32le(len(paths))}
+    append(data,..mem.ptr_to_bytes(&h))
+    for path,i in paths {
+        r:=kai.Release_Record{u16le(len(path)),u16le(i==0?1:0),1,u64le(len(contents[i]))}
+        c:=kai.Release_Chunk{store.address_of_bytes(transmute([]u8)contents[i]),u32le(len(contents[i]))}
+        append(data,..mem.ptr_to_bytes(&r))
+        append(data,..transmute([]u8)path)
+        append(data,..mem.ptr_to_bytes(&c))
+    }
+    h.tree=u64le(len(data))
+    copy(data[:],mem.ptr_to_bytes(&h))
+    tree:=blake3.hash(data[:])
+    for content in contents {append(data,..transmute([]u8)content)}
+    for content in contents {
+        f:=kai.Release_Frame{store.CODEC_NONE,u32le(len(content))}
+        append(data,..mem.ptr_to_bytes(&f))
+    }
+    return tree
+}
+
 @(test)
 release_hostile_archives_never_create_the_install_parent :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"release-hostile")
     archive:=project.path(root,"input")
     dest:=project.path(root,"new/install")
-    h:=kai.Release_Header{kai.RELEASE_MAGIC,1,2,0}
-    first:=kai.Release_Record{1,1,1}
-    last:=kai.Release_Record{0,0,1}
     data:=make([dynamic]u8)
-    append(&data,..mem.ptr_to_bytes(&h))
-    append(&data,..mem.ptr_to_bytes(&first))
-    append(&data,'a','x')
-    start:=len(data)
+    tree:blake3.Hash
     for name in ([]string{"","a","z/../escape","../escape","/abs/path","C:/drive","z\\bad",
                           "z\x00bad","z//bad","z/./bad","z:stream","z/CON.txt","z/end." ,"z"}) {
-        resize(&data,start)
-        last.length=u16le(len(name))
-        append(&data,..mem.ptr_to_bytes(&last))
-        append(&data,..transmute([]u8)name)
-        append(&data,'y')
+        tree=release_test_archive(&data,{"a",name},{"x","y"})
         testing.expect(t,os.write_entire_file(archive,data[:])==nil)
         if name=="z" {break}
-        e:=release_extract_safe(archive,blake3.hash(data[:]),dest,2,2)
+        e:=release_extract_safe(archive,tree,dest,2,2)
         testing.expectf(t,e==.Unsafe_Path && !os.exists(os.dir(dest)),"%q: %v",name,e)
     }
-    digest:=blake3.hash(data[:])
-    testing.expect(t,release_verify_archive(archive,digest)==.None)
-    testing.expect(t,release_extract_safe(archive,digest,dest,1,2)==.Limit)
-    testing.expect(t,release_extract_safe(archive,digest,dest,2,1)==.Limit)
+    testing.expect(t,release_verify_archive(archive,tree)==.None)
+    testing.expect(t,release_extract_safe(archive,tree,dest,1,2)==.Limit)
+    testing.expect(t,release_extract_safe(archive,tree,dest,2,1)==.Limit)
     testing.expect(t,release_extract_safe(archive,{},dest,2,2)==.Digest_Mismatch)
+    frames:=len(data)-2-2*size_of(kai.Release_Frame)
     for test in ([]struct{at:int,err:Release_Pack_Error}{
-        {0,.Bad_Magic},{4,.Version_Mismatch},{len(data)-1,.Digest_Mismatch},
+        {0,.Bad_Magic},{4,.Version_Mismatch},{frames-1,.Digest_Mismatch},{frames,.Corrupt},
+        {len(data)-1,.Corrupt},{len(data)-size_of(kai.Release_Frame),.Corrupt},
     }) {
         data[test.at]~=1
         testing.expect(t,os.write_entire_file(archive,data[:])==nil)
-        testing.expect_value(t,release_extract_safe(archive,digest,dest,2,2),test.err)
+        testing.expectf(t,release_extract_safe(archive,tree,dest,2,2)==test.err,"byte %d",test.at)
         data[test.at]~=1
     }
     for n in 0..<len(data) {
         testing.expect(t,os.write_entire_file(archive,data[:n])==nil)
-        testing.expect(t,release_extract_safe(archive,blake3.hash(data[:n]),dest,2,2)!=.None)
+        testing.expect(t,release_extract_safe(archive,tree,dest,2,2)!=.None)
     }
     testing.expect(t,!os.exists(os.dir(dest)) && !os.exists(project.path(root,"escape")))
+}
+
+// An update rebuilds the new release from an installed one and fetches only the frames of
+// chunks it lacks, merged into few reads.
+@(test)
+release_update_fetches_only_missing_chunks :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    Case :: struct {name:string,change:int,grow:int,extra:int,missing:int,reads:int}
+    cases:=[]Case{
+        {name="same build",change=-1},
+        {name="one byte in the middle",change=1<<20,missing=2,reads=1},
+        {name="a longer tail",change=-1,grow=1000,missing=2,reads=1},
+        {name="a new file",change=-1,extra=100<<10,missing=3,reads=1},
+        {name="two far edits",change=64<<10,grow=1,missing=4,reads=2},
+    }
+    noise :: proc(n:int,seed:u64) -> []u8 {
+        bytes:=make([]u8,n)
+        x:=seed
+        for &b in bytes {
+            x~=x<<13;x~=x>>7;x~=x<<17
+            b=u8(x>>56)
+        }
+        return bytes
+    }
+    write_ship :: proc(ship:string,asset,extra:[]u8) -> bool {
+        m:=project.manifest_default("Pilot")
+        return os.make_directory_all(project.path(ship,"data"))==nil &&
+            project.manifest_write(project.path(ship,"project.mirai"),&m).code==.None &&
+            os.write_entire_file(project.path(ship,"Pilot"+project.EXECUTABLE_SUFFIX),"game",
+                                 os.perm(0o755))==nil &&
+            os.write_entire_file(project.path(ship,"data/asset"),asset)==nil &&
+            (extra==nil || os.write_entire_file(project.path(ship,"data/extra"),extra)==nil)
+    }
+    asset:=noise(3<<20,7)
+    for c,i in cases {
+        root:=base.test_folder(t,fmt.tprintf("release-update-%d",i))
+        old,ship:=project.path(root,"old"),project.path(root,"new")
+        installed:=project.path(root,"installed")
+        if !testing.expect(t,write_ship(old,asset,nil)) {return}
+        before,pe:=release_pack_dir(old,project.path(root,"old.mrel"))
+        if !testing.expect_value(t,pe,Release_Pack_Error.None) {return}
+        if !testing.expect_value(t,release_extract_safe(project.path(root,"old.mrel"),before.tree,
+            installed,max(i64),max(int)),Release_Pack_Error.None) {return}
+        changed:=make([]u8,len(asset)+c.grow)
+        copy(changed,asset)
+        copy(changed[len(asset):],noise(c.grow,9))
+        if c.change>=0 {changed[c.change]~=0xff}
+        extra:=c.extra>0?noise(c.extra,11):nil
+        if !testing.expect(t,write_ship(ship,changed,extra)) {return}
+        archive:=project.path(root,"new.mrel")
+        after,ae:=release_pack_dir(ship,archive)
+        if !testing.expect_value(t,ae,Release_Pack_Error.None) {return}
+        file,oe:=os.open(archive)
+        if !testing.expect(t,oe==nil) {return}
+        defer os.close(file)
+        src:=Release_Source{file,release_file_read,after.archive_bytes}
+        p,plan_error:=release_plan(src,after.tree,max(i64),max(int))
+        if !testing.expect_value(t,plan_error,Release_Pack_Error.None) {return}
+        defer release_plan_destroy(&p)
+        local:=make(map[store.Hash]Release_Local)
+        for frame in p.frames {local[frame.address]={}}
+        release_local_index({installed},&local)
+        spans:=make([dynamic][2]i64)
+        for frame in p.frames {
+            if local[frame.address].path=="" {append(&spans,[2]i64{frame.offset,i64(frame.stored)})}
+        }
+        reads:=make([dynamic]kai.Span_Read)
+        testing.expect_value(t,kai.reads_merge(spans[:],RELEASE_FETCH_SLACK,max(i64),&reads),kai.Error.None)
+        testing.expectf(t,len(spans)<=c.missing && len(reads)<=max(c.reads,len(spans)),
+                        "%s: %d missing frames in %d reads",c.name,len(spans),len(reads))
+        fetched_file,fe:=os.open(project.path(root,"fetched"),{.Read,.Write,.Create,.Excl},
+                                 {.Read_User,.Write_User})
+        if !testing.expect(t,fe==nil) {return}
+        defer os.close(fetched_file)
+        fetched:=Release_Fetched{file=fetched_file}
+        bytes:i64
+        for r in reads {
+            piece:=make([]u8,r.size)
+            testing.expect(t,release_file_read(file,r.offset,piece))
+            _,_=os.write(fetched_file,piece)
+            append(&fetched.ranges,[3]i64{r.offset,r.size,bytes})
+            bytes+=r.size
+        }
+        testing.expectf(t,bytes<=i64(c.missing)*store.CHUNK_MAX,"%s: fetched %d of %d bytes",
+                        c.name,bytes,after.archive_bytes)
+        out:=project.path(root,"out")
+        testing.expect_value(t,release_unpack(&p,{&fetched,release_fetched_read,after.archive_bytes},
+                                              &local,out),Release_Pack_Error.None)
+        rebuilt,ok:=release_inputs_fingerprint(out)
+        testing.expectf(t,ok && rebuilt==after.tree,"%s: the update rebuilds the new tree",c.name)
+        if c.missing==0 {
+            testing.expect(t,before.tree==after.tree && before.digest==after.digest)
+        }
+    }
 }
 
 @(test)
@@ -242,11 +359,12 @@ release_install_binds_signed_package_to_selected_version :: proc(t:^testing.T) {
         info,pe:=release_pack_dir(ship,archive,entry,play=source,windows=windows)
         if !testing.expect_value(t,pe,Release_Pack_Error.None) {return}
         x:=&m.artifacts[0]
-        x^={target=target,size=i64le(info.archive_bytes),digest=kai.Release_Digest(info.digest)}
+        x^={target=target,size=i64le(info.archive_bytes),digest=kai.Release_Digest(info.digest),
+            tree=kai.Release_Digest(info.tree)}
         x.revision=x.digest
         base.text_set(x.entry[:],entry)
         if !testing.expect_value(t,kai.release_manifest_sign(&m,&publisher),kai.Error.None) {return}
-        if !testing.expect_value(t,release_extract_safe(archive,info.digest,dest,1024,2),
+        if !testing.expect_value(t,release_extract_safe(archive,info.tree,dest,1024,2),
                                  Release_Pack_Error.None) {return}
         if !testing.expect(t,release_installed(dest,&m,x,true)) {return}
         play:=project.path(dest,"mirai.play")
@@ -273,7 +391,7 @@ game_receipt_binds_sources_platform_mode_and_bytes :: proc(t:^testing.T) {
         info,e:=release_pack_dir(dir,archive,allocator=a,windows=false,
                                  play=fmt.tprintf("%s\n\nendpoint\n",id))
         if e!=.None {return "Could not pack test game"}
-        return game_archive_check(archive,info.digest,info.entry_path,id,inputs,target,public)
+        return game_archive_check(archive,info.tree,info.entry_path,id,inputs,target,public)
     }
     m:=project.manifest_default("Pilot")
     m.game_id=project.game_id_new()

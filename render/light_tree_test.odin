@@ -7,6 +7,7 @@ import "core:math/rand"
 import "core:slice"
 import "core:testing"
 import "core:time"
+import "mirai:render/abi"
 
 // Walks a tree and counts what breaks it: children outside the sphere, the
 // reach or the directions of their group, power that does not add up, and in
@@ -110,6 +111,45 @@ the_light_tree_holds_every_light_inside_the_bounds_of_its_nodes :: proc(t: ^test
 	testing.expect(t, nodes[0] == LIGHT_NODE_NONE && light_tree_shadowless(nodes[:]) == 1 && len(nodes) == 2 * (len(lights) - 1), "every light is in the tree of those without shadows")
 	light_tree_build(&nodes, &keys, &leaves, nil)
 	testing.expect(t, len(nodes) == 0 && len(leaves) == 0)
+}
+
+@(test)
+only_a_complete_set_of_shadowless_lights_can_replace_the_walk :: proc(t: ^testing.T) {
+	lamps: [abi.LIGHT_LIST_WORDS]Gpu_Light
+	light_tree_test_lights(lamps[:])
+	nodes: [dynamic]Gpu_Light_Node
+	keys: [dynamic]Light_Key
+	leaves: [dynamic]u32
+	defer delete(nodes)
+	defer delete(keys)
+	defer delete(leaves)
+	for n in ([4]int{0, 1, len(lamps)-1, len(lamps)}) {
+		_, ok := light_tree_build(&nodes, &keys, &leaves, lamps[:n], unshadowed = true)
+		testing.expect(t, ok)
+		f := Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
+		testing.expect_value(t, compact_lights(&f, n, &Light_Grid{words = 4096}), 0 < n && n < len(lamps))
+		testing.expect(t, !compact_lights(&f, n, &Light_Grid{words = LIGHT_GRID_WORDS_MAX}))
+		f.dynamic_lights.x = 1
+		testing.expect(t, !compact_lights(&f, n, &Light_Grid{words = 4096}))
+	}
+	f := Gpu_Frame{shadowless_lights = 1, light_nodes = 4}
+	// A spot and a sphere fit. A tube or panel needs its own lobes.
+	for shape in ([]struct {cone, half: f32, compact: bool}{
+		{GPU_LIGHT_POINT, 0, true}, {GPU_LIGHT_POINT, 1, false}, {GPU_LIGHT_RECT, 0, false},
+	}) {
+		lamps[1].direction_cone.w, lamps[1].size.y = shape.cone, shape.half
+		grid := light_grid_place(lamps[:2], shadows = false)
+		testing.expect_value(t, compact_lights(&f, 2, &grid), shape.compact)
+	}
+	lamps[1].direction_cone.w = GPU_LIGHT_POINT
+	// The first tree can be a single leaf, leaving root 1 just as an empty tree would.
+	light_tree_build(&nodes, &keys, &leaves, lamps[:2], {false, true})
+	f = Gpu_Frame{shadowless_lights = light_tree_shadowless(nodes[:]), light_nodes = u32(len(nodes))}
+	testing.expect(t, f.shadowless_lights == 1 && !compact_lights(&f, 2, &Light_Grid{words = 4096}))
+	lamps[0].position_range.x = transmute(f32)u32(0x7fc00000)
+	light_tree_build(&nodes, &keys, &leaves, lamps[:2], unshadowed = true)
+	f.light_nodes = u32(len(nodes))
+	testing.expect(t, !compact_lights(&f, 2, &Light_Grid{words = 4096}))
 }
 
 @(test)
@@ -253,7 +293,7 @@ the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	testing.expect(t, !reached, "the traversals of shadows do not meet it")
 	lights[7].intensity = 20
 	scene_lights_given(r, lights[:99], {}, {})
-	testing.expect(t, !s.light_grid_stale, "a shadowless refit leaves the grid in place")
+	testing.expect(t, s.light_grid_stale, "a shadowless refit fills the grid again: its cells list those lights")
 	testing.expect(t, s.light_revision == revision + 4 && !s.lights_dirty && len(s.light_node_ranges) == 1 && s.light_node_ranges[0] == Pool_Range{root, 1}, "it refits alone")
 	uploaded(s)
 	// While every light casts none, the root of those that do stands for none.
@@ -409,16 +449,50 @@ the_grid_of_the_lights_fits_its_rows_however_far_they_reach :: proc(t: ^testing.
 	}
 }
 
+// A cell, the records, a cursor and a row of what the lists hold, then the
+// entries of the lights that cast shadows. Those that cast none take a cell
+// and words for the list of each cell they reach, no entry; without shadows
+// (Settings.local_shadows off) every light is listed. Two words of headers
+// and a word per cell, then a count and one index for each lamp it lists.
+// Fill runs only for a grid with shadowed entries.
 @(test)
 the_light_grid_reserves_a_cursor_and_only_entries_that_cast :: proc(t: ^testing.T) {
 	lights: [2]Gpu_Light
 	for &l in lights {l.position_range = {0.5,0.5,0.5,0.25}; l.direction_cone.w = GPU_LIGHT_POINT}
-	for &c in ([]struct {shadowless: [2]bool, entries: int}{
-		{{false,false}, 2}, {{true,false}, 1}, {{false,true}, 1}, {{true,true}, 0},
+	ROWS :: 1 + 2 * LIGHT_GRID_WEIGHT_ROWS + 2
+	for &c in ([]struct {shadowless: [2]bool, shadows: bool, rows, words: int, shadowed: bool}{
+		{{false,false}, true, ROWS + 2, 2 + 1, true}, {{true,false}, true, ROWS + 1, 2 + 1 + 2, true},
+		{{false,true}, true, ROWS + 1, 2 + 1 + 2, true}, {{true,true}, true, ROWS, 2 + 1 + 3, false},
+		{{false,false}, false, ROWS, 2 + 1 + 3, false},
 	}) {
-		grid := light_grid_place(lights[:], c.shadowless[:])
-		expected := 1 + 2 * LIGHT_GRID_WEIGHT_ROWS + 1 + c.entries if c.entries > 0 else 0
-		testing.expect_value(t, grid.rows, expected)
+		grid := light_grid_place(lights[:], c.shadowless[:], c.shadows)
+		testing.expectf(t, grid.rows == c.rows && grid.words == c.words && grid.shadowed == c.shadowed, "%v: %d rows, %d words, shadowed %v", c, grid.rows, grid.words, grid.shadowed)
+		place, cells := light_grid_frame(grid)
+		testing.expect(t, place.xyz == grid.origin && place.w == grid.cell && cells.xyz == grid.size)
+		testing.expect_value(t, cells.w, u32(c.shadowed))
+		// Count writes the lists: Fill only builds the tables of the entries.
+		passes := light_grid_passes(grid)
+		testing.expectf(t, slice.contains(passes, Pipeline_Id.Light_Grid_Count) && slice.contains(passes, Pipeline_Id.Light_Grid_Fill) == c.shadowed, "%v: passes %v", c, passes)
+	}
+	place, cells := light_grid_frame({origin = {-4, 8, 1}, cell = 0.25, size = {3, 4, 5}, rows = 64, shadowed = true})
+	testing.expect(t, place == {-4, 8, 1, 0.25} && cells == {3, 4, 5, 60})
+	place, cells = light_grid_frame({})
+	testing.expect(t, place == {} && cells == {})
+}
+
+@(test)
+the_shadowless_grid_bounds_work_and_covers_distant_lamps :: proc(t: ^testing.T) {
+	lamps := [2]Gpu_Light{{position_range = {-9, 20, -110, 72}}, {position_range = {24, 6, 155, 32}}}
+	for &l in lamps {l.direction_cone.w = GPU_LIGHT_POINT}
+	for shadows in ([2]bool{true, false}) {
+		grid := light_grid_place(lamps[:], []bool{true, true}, shadows)
+		testing.expect(t, grid.size.x * grid.size.y * grid.size.z <= 1 << 18)
+		for l in lamps {
+			for i in 0 ..< 3 {
+				testing.expect(t, grid.origin[i] <= l.position_range[i] - l.position_range.w)
+				testing.expect(t, grid.origin[i] + f32(grid.size[i]) * grid.cell >= l.position_range[i] + l.position_range.w)
+			}
+		}
 	}
 }
 

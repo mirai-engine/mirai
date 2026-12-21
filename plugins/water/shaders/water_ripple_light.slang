@@ -1,7 +1,7 @@
 #ifndef WATER_RIPPLE_LIGHT_SLANG
 #define WATER_RIPPLE_LIGHT_SLANG
-// The ripples the bodies make where the light of the sun crosses them (water_light.comp, and their focus
-// for the shafts in water_ripple_caustics.comp), after water.slang under WATER_STAGE.
+// The ripples the bodies make where the light of the sun crosses them: their focus at the depths of the
+// caustic pattern (water_ripple_caustics.comp), after water.slang under WATER_STAGE.
 
 // The heights of the ripples the bodies make on the body that has them (Water_Body.ripples), row by row from
 // the lowest cell of their grid; one value for none.
@@ -62,16 +62,25 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     float3 sun = frame.sun_direction.xyz;
     float step = 0.5 * cell;
     float2 corners[4] = { float2(-0.5, 0), float2(0.5, 0), float2(0, -0.5), float2(0, 0.5) };
-    float2 both[4], waves[4];
+    float2 slopes[4];
+    bool disturbed = false;
+    [unroll]
     for (uint i = 0u; i < 4u; i++) {
-        float2 xz = crossed + corners[i] * step;
         float2 c = at + corners[i] * 0.5;
         // A difference over a cell, not ripple_slope: the derivative of the bilinear surface is constant across
         // a cell along its axis, so its landing would focus by cell edges alone.
         float2 rippled = float2(ripple_height(c + float2(0.5, 0)) - ripple_height(c - float2(0.5, 0)),
             ripple_height(c + float2(0, 0.5)) - ripple_height(c - float2(0, 0.5))) / cell;
+        slopes[i] = rippled;
+        disturbed = disturbed || any(rippled != 0.0);
+    }
+    // Equal landings have the same floored area even when the waves focus.
+    if (!disturbed) return 1.0;
+    float2 both[4], waves[4];
+    for (uint i = 0u; i < 4u; i++) {
+        float2 xz = crossed + corners[i] * step;
         float2 own = pattern_slope(xz);
-        both[i] = ripple_landing(xz, own + rippled, sun, under, ior);
+        both[i] = ripple_landing(xz, own + slopes[i], sun, under, ior);
         waves[i] = ripple_landing(xz, own, sun, under, ior);
     }
     float2 bx = both[1] - both[0], bz = both[3] - both[2], wx = waves[1] - waves[0], wz = waves[3] - waves[2];
@@ -79,16 +88,5 @@ float ripple_focus(Water_Body b, float2 crossed, float under, float ior) {
     // Both floored alike: a flat grid (both the same) changes nothing, whatever the waves focus.
     float floor_area = 1e-3 * step * step;
     return clamp(max(area_waves, floor_area) / max(area_both, floor_area), 0.0, WATER_RIPPLE_FOCUS);
-}
-
-
-// Of the normal where the sun crosses, tilted by the slope of the ripples there; as it is without ripples, or
-// with WATER_LIGHT_UNRIPPLED.
-float3 ripple_normal(Water_Body b, float2 crossed, float3 normal) {
-    if (!(b.ripples.x > 0.5) || !(b.ripples.y > 0.0) || (water.flags & WATER_LIGHT_UNRIPPLED) != 0u) return normal;
-    float cell = b.ripples.y;
-    float2 at = (crossed - b.ripples.zw) / cell;
-    float2 slope = ripple_slope(at, cell);
-    return normalize(float3(normal.x - slope.x * normal.y, normal.y, normal.z - slope.y * normal.y));
 }
 #endif

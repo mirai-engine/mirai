@@ -95,6 +95,8 @@ postprocess_gpu_order_stage_filter_and_hdr_ldr_precision :: proc(t:^testing.T) {
         rhi.cmd_set_constants(cmd,SLOT_FRAME,&frame,size_of(frame))
         rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
         pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets,inspection=inspection}
+        _,pass.plan=view_plan(r,0,true)
+        testing.expect(t,transient_targets(&pass),r.error)
         target:=postprocess_passes(&pass,input,after)
         testing.expect(t,rhi.frame_end(r.device,cmd),rhi.device_error(r.device))
         return target
@@ -183,6 +185,8 @@ the_color_grade_saturates_around_luminance_and_contrasts_around_middle_gray :: p
         rhi.cmd_set_constants(cmd,SLOT_FRAME,&frame,size_of(frame))
         rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
         pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets}
+        _,pass.plan=view_plan(r,0,true)
+        testing.expect(t,transient_targets(&pass),r.error)
         target:=postprocess_passes(&pass,r.targets.display,false)
         testing.expect(t,rhi.frame_end(d,cmd),rhi.device_error(d))
         pixels:[8*8][4]f16;testing.expect(t,golden_read_texture(d,target,mem.slice_data_cast([]u8,pixels[:])))
@@ -225,6 +229,8 @@ postprocess_reads_the_image_around_its_pixel :: proc(t:^testing.T) {
     rhi.cmd_set_constants(cmd,SLOT_FRAME,&frame,size_of(frame))
     rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler);rhi.cmd_bind_sampler(cmd,SLOT_POINT_SAMPLER,r.point_sampler)
     pass:=Pass{r=r,cmd=cmd,view=&r.main,t=&r.main.targets}
+    _,pass.plan=view_plan(r,0,true)
+    testing.expect(t,transient_targets(&pass),r.error)
     target:=postprocess_passes(&pass,r.targets.display,false)
     testing.expect(t,rhi.frame_end(d,cmd),rhi.device_error(d))
     pixels:[16*8][4]f16;testing.expect(t,golden_read_texture(d,target,mem.slice_data_cast([]u8,pixels[:])))

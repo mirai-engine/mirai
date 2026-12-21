@@ -1,6 +1,6 @@
 package project
 
-import "core:os"
+import "mirai:std/base"
 
 // The shader generation of a project: the engine's shaders compiled with the
 // Slang programs of the project and of its active plugins. A build leaves it
@@ -19,8 +19,8 @@ shader_generation :: proc(root:string,allocator:=context.allocator) -> string {
 // or the one a shipped game has. Empty when neither has a manifest.
 shader_generation_find :: proc(root:string,allocator:=context.allocator) -> string {
     built:=shader_generation(root,context.temp_allocator)
-    if os.is_file(path(built,SHADERS_MANIFEST,allocator=context.temp_allocator)) {return path(built,allocator=allocator)}
+    if base.is_file(path(built,SHADERS_MANIFEST,allocator=context.temp_allocator)) {return path(built,allocator=allocator)}
     shipped:=path(root,SHADERS_SHIPPED,allocator=context.temp_allocator)
-    if os.is_file(path(shipped,SHADERS_MANIFEST,allocator=context.temp_allocator)) {return path(shipped,allocator=allocator)}
+    if base.is_file(path(shipped,SHADERS_MANIFEST,allocator=context.temp_allocator)) {return path(shipped,allocator=allocator)}
     return ""
 }

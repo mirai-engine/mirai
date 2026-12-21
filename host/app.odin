@@ -176,7 +176,9 @@ allocation_counter_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,ali
         if error==nil && size>0 {
             sync.atomic_add(&c.count,1)
             sync.atomic_add(&c.bytes,u64(size))
-            base.profile_allocation(sync.atomic_load(&c.profile),u64(size))
+            when base.PROFILE_COMPILED {
+                base.profile_allocation(sync.atomic_load(&c.profile),u64(size),context.user_index)
+            }
         }
     }
     return memory,error

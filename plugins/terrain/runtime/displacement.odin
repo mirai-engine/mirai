@@ -318,7 +318,7 @@ terrain_displace :: proc(
             render.posed_drop(poses,e)
         }
     }
-    if d.job_count>0 {render.frame_pass(renderer,.Geometry,terrain_displace_record,d)}
+    if d.job_count>0 {render.frame_node(renderer,{stage=.Geometry,name="terrain displace",record=terrain_displace_record,user=d})}
 }
 
 // -X, +X, -Z, +Z: side ~ 1 is the one across.

@@ -364,7 +364,7 @@ build_poll :: proc(s:^Session) {
         delete(b.output)
         b.output=strings.clone(result.output)
         log.infof("built %s in %.1f s",result.output,result.seconds)
-        // Libraries of plugins built again have names of their own: the new library loads beside the old.
+        // The library of the project loads beside the old; libraries of plugins built again under the names they had are taken in place.
         b.reload=true
         build_reload(s)
     case .Up_To_Date:
@@ -426,7 +426,7 @@ files_fingerprint :: proc(path,extension:string,hash:^u64,depth:int) {
         return
     }
     for entry in entries {
-        if entry.name=="" || entry.name[0]=='.' {continue}
+        if base.name_hidden(entry.name) {continue}
         if entry.type==.Directory {
             files_fingerprint(entry.fullpath,extension,hash,depth+1)
             continue

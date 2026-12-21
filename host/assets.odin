@@ -2,6 +2,7 @@ package host
 
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:mem"
 import "core:slice"
 import "core:strings"
@@ -46,7 +47,7 @@ Assets_Desc :: struct {
     renderer:^render.Renderer, // nil: nothing is uploaded
     allocator:mem.Allocator,   // context.allocator when unset
     capacity:int,              // the most assets of each kind loaded at once, and derived material rows: the tables grow to it as they load. 0: ASSETS_DEFAULT_CAPACITY
-    error_capacity:int,        // 0: ASSETS_DEFAULT_ERRORS
+    error_capacity:int,        // initial space for diagnostics, 0: ASSETS_DEFAULT_ERRORS
     mounts:[]asset.Registry_Mount, // folders seen beside root under a prefix: the assets of active plugins
     storage:^store.Store,          // optional borrowed store backing root virtually instead of disk
     store_entries:[]asset.Registry_Store_Entry, // virtual root entries when storage != nil
@@ -232,6 +233,7 @@ Assets :: struct {
     missing_texture:Assets_Texture,
     missing_texture_ready:bool,
     errors:[dynamic]Assets_Error,
+    failure_omitted:bool, // out of memory while recording a failed load
     revision:u64,   // advances when something that was given out changes: who holds handles or rows asks again
     structure:u64,  // advances when the instances of a scene are no longer what they need: who extracted it does it again
     structure_changes:[ASSETS_STRUCTURE_LOG]Assets_Structure_Change,
@@ -391,7 +393,65 @@ assets_unmount :: proc(a:^Assets,prefix:string) -> asset.Error {
 }
 
 assets_errors :: proc(a:^Assets) -> []Assets_Error {return a.errors[:]}
-assets_errors_clear :: proc(a:^Assets) {clear(&a.errors)}
+
+// A named mesh that failed to load would draw a cube. An asset still
+// arriving has no error. Missing optional resources keep their defaults.
+assets_load_failure :: proc(e:Assets_Error) -> bool {
+    return e.problem==.Corrupt || e.kind==.Mesh && e.id!={}
+}
+
+// Return the count and one example in scratch.
+assets_load_problem :: proc(a:^Assets) -> string {
+    if a==nil {return ""}
+    if a.failure_omitted {return "Out of memory recording an asset failure. Reopen the project."}
+    count:=0
+    first:Assets_Error
+    for e in a.errors {
+        if !assets_load_failure(e) {continue}
+        if count==0 {first=e}
+        count+=1
+    }
+    if count==0 {return ""}
+    return fmt.tprintf("%d invalid asset%s. %s",count,count==1?"":"s",assets_error_text(a,first))
+}
+
+// Name the registry path even for a virtual project with no file on disk.
+assets_error_text :: proc(a:^Assets,e:Assets_Error) -> string {
+    if e.detail==.Version && a!=nil {
+        if record,found:=asset.registry_find(&a.registry,e.id);found {
+            // A mixed installation can have a current index and an older file.
+            if a.indexed && !asset.registry_guest(&a.registry,record.path) {
+                path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
+                return fmt.tprintf("%s: %s. Rebuild the game from its source project.",record.path,asset.file_error_text(e.detail,path))
+            }
+            if why:=asset.registry_version_problem(record);why!="" {
+                info,_:=asset.kind_info(record.kind)
+                if record.kind_version>info.version {return fmt.tprintf("%s. Open with a newer engine.",why)}
+                if .Cooked in record.flags {return fmt.tprintf("%s. Rebuild the game from its source project.",why)}
+                return fmt.tprintf("%s. Run mirai migrate <project> or regenerate the asset.",why)
+            }
+            data,error:=asset.registry_read(&a.registry,record.path,context.temp_allocator)
+            file:asset.Asset
+            if error==.None && asset.asset_take(&file,data,context.temp_allocator)==.None {
+                defer asset.asset_close(&file)
+                path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
+                return asset.version_message(&file,&a.types,path if path!="" else record.path,allocator=context.temp_allocator)
+            }
+        }
+    }
+    buffer:[base.ASSET_ID_TEXT]u8
+    name:=assets_name(a,e.id,&buffer)
+    if e.detail==.Version {return fmt.tprintf("%s: %s.",name,asset.error_text(e.detail))}
+    if e.kind==.Mesh {
+        #partial switch e.problem {
+        case .Missing: return fmt.tprintf("Missing mesh %s. Restore the mesh or update its reference.",name)
+        case .Wrong_Kind: return fmt.tprintf("%s is not a mesh. Update the mesh reference.",name)
+        case .Rejected: return fmt.tprintf("The renderer rejected mesh %s. Check renderer diagnostics.",name)
+        case .Capacity: return fmt.tprintf("No room to load mesh %s. Check the mesh capacity.",name)
+        }
+    }
+    return fmt.tprintf("%s: %s. Verify or regenerate the asset.",name,asset.error_text(e.detail))
+}
 
 // The id of the asset at a path of the folder, as its file is spelled
 // ("arena/Chrome.mat"): what code that names an asset by path resolves.
@@ -437,11 +497,34 @@ assets_row_changed :: proc(a:^Assets,row:u32) {
 
 @(private="file")
 assets_fail :: proc(a:^Assets,id:base.Asset_Id,kind:Assets_Kind,problem:Assets_Problem,detail:=asset.Error.None) {
+    e:=Assets_Error{id,kind,problem,detail}
+    first:=assets_load_failure(e)
     for known in a.errors {
         if known.id==id && known.kind==kind && known.problem==problem {return}
+        if assets_load_failure(known) && (kind!=.Mesh || known.kind==.Mesh) {first=false}
     }
-    if len(a.errors)>=cap(a.errors) {a.stats.errors_dropped+=1;return}
-    append(&a.errors,Assets_Error{id,kind,problem,detail})
+    if first {log.warn(assets_error_text(a,e))}
+    if len(a.errors)>=cap(a.errors) {
+        if !assets_load_failure(e) {a.stats.errors_dropped+=1;return}
+        // A repair clears only its own failure. Never evict another active
+        // failure to make space or the next capture could pass with a stand-in.
+        #reverse for known,at in a.errors {
+            if !assets_load_failure(known) {
+                ordered_remove(&a.errors,at)
+                a.stats.errors_dropped+=1
+                break
+            }
+        }
+    }
+    if append(&a.errors,e)!=1 {
+        a.stats.errors_dropped+=1
+        a.failure_omitted||=assets_load_failure(e)
+        return
+    }
+    if first && len(a.errors)>1 {
+        copy(a.errors[1:],a.errors[:len(a.errors)-1])
+        a.errors[0]=e
+    }
 }
 
 @(private="file")
@@ -738,6 +821,8 @@ assets_mesh_entry :: proc(a:^Assets,id:base.Asset_Id) -> ^Assets_Mesh {
         return nil
     }
     a.index[id]={.Mesh,at}
+    // A previous request without room had no entry to reload or unload.
+    if len(a.errors)>0 {assets_errors_forget(a,id)}
     a.stats.meshes+=1
     return &a.meshes[at]
 }
@@ -2598,6 +2683,11 @@ assets_arriving :: proc(a:^Assets,id:base.Asset_Id) -> bool {
 // Returns how many assets it unloaded.
 assets_collect :: proc(a:^Assets) -> (unloaded:int) {
     keep:=assets_reached(a,context.temp_allocator)
+    #reverse for e,at in a.errors {
+        if e.problem==.Capacity && e.id!={} && !keep[e.id] && e.id not_in a.index {
+            ordered_remove(&a.errors,at)
+        }
+    }
     gone:=make([dynamic]base.Asset_Id,context.temp_allocator)
     for id,ref in a.index {
         if keep[id] || ref.kind==.Shape || assets_generated(a,ref) {continue}

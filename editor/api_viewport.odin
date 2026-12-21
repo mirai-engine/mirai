@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:time"
 import img "mirai:cook/image"
+import "mirai:cook/movie"
 import "mirai:core"
 import "mirai:editor/api"
 import erender "mirai:engine/render"
@@ -60,6 +61,7 @@ Api_Capture_Params :: struct {
     region:[4]f32 `mirai:"optional,label=x y width height of the part written, in pixels from the top left of the image; of a filmstrip, in points, what every cell shows in place of following an entity. None: all of it"`,
     width:int `mirai:"optional,min=0,max=4096,label=Pixels of the image alone; 0 keeps the aspect of what it shows (its size when height is 0 too)"`,
     height:int `mirai:"optional,min=0,max=4096,label=Pixels of the image alone; 0 keeps the aspect of what it shows (its size when width is 0 too)"`,
+    hdr:bool `mirai:"optional,label=Of the scene alone: also its image before the tonemap, linear Rec.709 exposed and unclipped, as an OpenEXR of half floats beside the PNG, its name ending in .exr"`,
 }
 
 // A game draws at most these frames for an image.
@@ -95,6 +97,7 @@ Api_Capture_Result :: struct {
     cell:[2]int `mirai:"optional,label=A filmstrip: the pixels of a cell"`,
     ticks:int `mirai:"optional,label=A filmstrip: the ticks it ran"`,
     cells:[]Api_Capture_Cell `mirai:"optional,label=A filmstrip: its cells from the top left row by row"`,
+    exr:string `mirai:"optional,label=With hdr: the absolute path of the OpenEXR written"`,
     using seen:Api_Capture_Seen `mirai:"inline"`,
 }
 Api_Capture_Cell :: struct {
@@ -129,6 +132,7 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         if p.seconds>=0 || p.dt!=HEADLESS_DT {api.call_fail(call,api.INVALID_PARAMS,"dt and seconds are the clock of the window: a game runs by its ticks, so leave them out");return}
         if p.frames>API_CAPTURE_GAME_FRAMES {api.call_failf(call,api.INVALID_PARAMS,"frames: a game draws at most %d for an image",API_CAPTURE_GAME_FRAMES);return}
     }
+    if p.hdr && (p.ui || game || filmstrip || p.region!={}) {api.call_fail(call,api.INVALID_PARAMS,"hdr is the image of the scene alone before its tonemap: leave out ui, region and the filmstrip, and give of Scene while a game plays");return}
     strip,ok:=api_filmstrip_read(s,call,r,own,p,overlays)
     if !ok {return}
     if overlays.trajectory && strip==nil {api.call_fail(call,api.INVALID_PARAMS,"trajectory is the path along the ticks of a filmstrip: give every with count, or segments");return}
@@ -184,6 +188,8 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         return out,true
     }
     pixels:[]u8
+    linear:[]f32
+    defer delete(linear,s.app.allocator)
     width,height:int
     wait:=p.frames==0?API_CAPTURE_TEXTURES_WAIT:time.Duration(0)
     seen:Api_Capture_Seen
@@ -226,9 +232,14 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         if !debug_ok {return}
         size:=api_capture_size(api_capture_viewport(s.app),p.width,p.height)
         read:bool
-        pixels,width,height,read=api_capture_image(s,p.ui,size,p.generated,wait,debug)
+        pixels,width,height,read=api_capture_image(s,p.ui,size,p.generated,wait,debug,p.hdr?&linear:nil)
         if !read {api.call_failf(call,api.SERVER_ERROR,"The image of %dx%d could not be drawn or read: %s",size.x,size.y,host.app_draw_problem(s.app));return}
         seen=api_capture_seen(s.app,graphics)
+    }
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" && !p.ui {
+        delete(pixels,s.app.allocator)
+        api.call_fail(call,api.SERVER_ERROR,problem)
+        return
     }
     // PNG compression can pump normal frames of the editor.
     if override {graphics^=saved;override=false}
@@ -241,6 +252,18 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         }
         if error!=.None {api.call_fail(call,api.SERVER_ERROR,"The region could not be cut: out of memory");return}
         pixels,width,height=cropped.pixels,cropped.width,cropped.height
+    }
+    if linear!=nil {
+        // In the memory of the call: writing the PNG can draw frames, which free the temporary one.
+        exr:=fmt.aprintf("%s.exr",strings.trim_suffix(path,".png"),allocator=call.allocator)
+        if error:=movie.exr_write(exr,linear,width,height);error!=.None {
+            delete(pixels,s.app.allocator)
+            api.call_failf(call,api.SERVER_ERROR,"%s: %s",exr,movie.error_message(error))
+            return
+        }
+        api_capture_answer(s,call,path,pixels,width,height,given=="",seen)
+        if result:=api.call_result(call,Api_Capture_Result);result.path!="" {result.exr=exr}
+        return
     }
     api_capture_answer(s,call,path,pixels,width,height,given=="",seen)
 }

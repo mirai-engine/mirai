@@ -124,18 +124,17 @@ release_sources :: proc(owner,engine_root:string,hashed:^int=nil,snapshot:=kai.S
     now:=time.now()._nsec
     walker:=os.walker_create(owner)
     defer os.walker_destroy(&walker)
-    for f in os.walker_walk(&walker) {
-        if f.fullpath=="" {return ""}
+    for f in base.source_walk(&walker) {
         if f.type==.Directory {
             if project.path_same(os.dir(f.fullpath),owner) {
                 switch f.name {
                 case "game","assets","shaders","plugins","settings":
                 case: os.walker_skip_dir(&walker)
                 }
-            } else if strings.has_prefix(f.name,".") {os.walker_skip_dir(&walker)}
+            }
             continue
         }
-        if f.type!=.Regular || strings.has_suffix(f.name,"_test.odin") {continue}
+        if strings.has_suffix(f.name,"_test.odin") {continue}
         // The first build generates bindings from the Slang inputs in this same snapshot.
         if f.name==shaders.BINDINGS_FILE && os.base(os.dir(f.fullpath))==shaders.BINDINGS_FOLDER {
             continue
@@ -254,18 +253,15 @@ game_receipt_write :: proc(folder,inputs:string,target:kai.Release_Target,optimi
     if base.make_directory_all(os.dir(file))!=nil {return false}
     info,e:=release_build(folder,"","","",target==.Windows_X86_64,omit_receipt=true)
     if e!=.None {return false}
-    text:=game_receipt(inputs,target,optimized,info.digest)
+    text:=game_receipt(inputs,target,optimized,info.tree)
     return serial.file_write_atomic(file,transmute([]u8)text)==.None
 }
 
 // Validate the bytes being signed, including platforms supplied by another machine.
-game_archive_check :: proc(archive:string,digest:blake3.Hash,entry,game_id,inputs:string,
+game_archive_check :: proc(archive:string,tree:blake3.Hash,entry,game_id,inputs:string,
                            target:kai.Release_Target,public:bool,mode:^bool=nil) -> string {
-    file,e:=os.open(archive)
-    if e!=nil {return "Cannot read game archive"}
-    defer os.close(file)
     proof:Game_Proof
-    if err:=release_scan(file,digest,"",kai.RELEASE_BYTES_MAX,1000000,&proof);err!=.None {
+    if err:=release_archive_read(archive,tree,kai.RELEASE_BYTES_MAX,1000000,proof=&proof);err!=.None {
         return fmt.tprintf("Invalid game archive: %v",err)
     }
     m,err:=project.manifest_parse(proof.manifest)

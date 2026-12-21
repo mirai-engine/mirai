@@ -31,11 +31,11 @@ recipes_read :: proc(folders:[]string,allocator:=context.allocator) -> []Recipe 
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     for folder in folders {
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=base.source_list(folder,context.temp_allocator)
         if error!=nil {continue}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+        slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         next: for entry in entries {
-            if entry.type==.Directory || !strings.has_suffix(entry.name,asset.PREFAB_EXTENSION) {continue}
+            if entry.kind!=.File || !strings.has_suffix(entry.name,asset.PREFAB_EXTENSION) {continue}
             name:=entry.name[:len(entry.name)-len(asset.PREFAB_EXTENSION)]
             for known in out {if known.name==name {continue next}}
             path:=strings.concatenate({folder,"/",entry.name},context.temp_allocator)

@@ -16,6 +16,7 @@ import "mirai:cook/build"
 import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import "mirai:cook/textures"
+import "mirai:core"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
@@ -44,7 +45,6 @@ PROJECTS_REFRESH_COOLDOWN :: time.Second
 @(private) DIALOG_PROJECT_FOLDER :: u32(0x4d50524f)
 @(private) DIALOG_PROJECT_LOCATION :: u32(0x4d504c43)
 
-PROJECTS_PLUGINS :: 64
 PROJECTS_LINKS :: 8
 PROJECTS_ALL_CAPACITY :: 128
 
@@ -53,7 +53,8 @@ PROJECTS_ALL_CAPACITY :: 128
 Projects_Plugin :: struct {
     name:project.Name,
     on:bool,    // project.mirai of the new project names it
-    needs:bit_set[0..<PROJECTS_PLUGINS;u64], // the plugins of the list it brings: its dependencies and theirs
+    index:int,    // discovery order, including the automatic plugins
+    needs:[]bool, // its dependencies in discovery order
     icon_file:[project.RECENT_PATH]u8,
     icon:Plugin_Icon,
 }
@@ -139,8 +140,7 @@ Projects :: struct {
     template:int,
     kai:bool,       // the new project is a Kai workspace of its own; off: no version control
     plugins_open,advanced:bool,
-    plugins:[PROJECTS_PLUGINS]Projects_Plugin, // of the engine and the template the new project can get
-    plugin_count:int,
+    plugins:[dynamic]Projects_Plugin, // all available choices, including the template's
     picked:[project.MAX_CATALOG]bool,   // plugins of the catalog the new project gets
     links:[PROJECTS_LINKS]project.Url,  // repositories of plugins added by their address
     links_on:[PROJECTS_LINKS]bool,
@@ -338,7 +338,7 @@ projects_discover :: proc(p:^Projects,engine_root:string,limit:int) -> []string 
         if err!=nil {continue}
         entries_loop: for e in entries {
             if len(found)>=limit {break roots_loop}
-            if e.type!=.Directory || len(e.name)==0 || e.name[0]=='.' {continue}
+            if e.type!=.Directory || len(e.name)==0 || base.name_hidden(e.name) {continue}
             folder:=project.path_absolute(project.path(dir,e.name,allocator=context.temp_allocator),context.temp_allocator)
             if !os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)) {continue}
             for i in 0..<recent_total {
@@ -837,15 +837,6 @@ projects_create :: proc(s:^Session) -> string {
     folder,message:=projects_make(s)
     if message!="" {return message}
     p.view=p.back
-    if p.plugin_count>0 {
-        file:=project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)
-        m,error:=project.manifest_read(file)
-        if error.code==.None {
-            m.plugins=projects_plugins_named(p,m.plugins[:])
-            error=project.manifest_write(file,&m)
-        }
-        if error.code!=.None {return project.error_text(folder,error,context.temp_allocator)}
-    }
     steps:=make([dynamic]install.Step,context.temp_allocator)
     if catalog:=s.plugins_git.catalog;catalog!=nil {
         for i in 0..<project.catalog_count(catalog) {
@@ -877,7 +868,18 @@ projects_make :: proc(s:^Session) -> (folder,message:string) {
     }
     folder=project.path(location,name,allocator=context.temp_allocator)
     template:=build.template_folder(s.engine_root,base.text_get(p.templates[p.template][:]),context.temp_allocator)
-    switch build.project_create(template,folder,name) {
+    selected:^[project.MAX_PLUGINS]project.Name
+    opened:project.Project
+    if len(p.plugins)>0 {
+        error:project.Error
+        opened,error=project.open(template,s.engine_root,context.temp_allocator)
+        if error.code!=.None {return "",project.error_text(template,error,context.temp_allocator)}
+        opened.manifest.plugins,message=projects_plugins_named(p,opened.manifest.plugins[:])
+        if message!="" {return "",message}
+        if message=project_plugins_check(&opened,&opened.manifest);message!="" {return "",message}
+        selected=&opened.manifest.plugins
+    }
+    switch build.project_create(template,folder,name,selected) {
     case .None:
     case .Template_Missing: return "","This template is incomplete. Choose another template."
     case .Folder_Not_Empty: return "","That folder is in use. Choose another name or location."
@@ -1645,60 +1647,57 @@ projects_new_build :: proc(s:^Session) {
 projects_new_template :: proc(s:^Session,template:int) {
     p:=s.projects
     p.template=template
-    p.plugin_count=0
-    if template<0 || template>=p.template_count || s.engine_root=="" {return}
-    projects_plugins_read(p,build.template_folder(s.engine_root,base.text_get(p.templates[template][:]),context.temp_allocator),s.engine_root)
+    if template<0 || template>=p.template_count || s.engine_root=="" {
+        core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
+        return
+    }
+    folder:=build.template_folder(s.engine_root,base.text_get(p.templates[template][:]),context.temp_allocator)
+    if problem:=projects_plugins_read(p,folder,s.engine_root);problem!="" {notify(s,problem)}
 }
 
-// The plugins of the engine and of the template a new project can get, all
-// but the automatic ones, on as the template names them.
+// A template can offer more plugins than a manifest can name.
 @(private)
-projects_plugins_read :: proc(p:^Projects,template,engine_root:string) {
-    p.plugin_count=0
+projects_plugins_read :: proc(p:^Projects,template,engine_root:string) -> (problem:string) {
+    core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))
     opened,error:=project.open(template,engine_root,context.temp_allocator)
-    if error.code!=.None {return}
-    defer project.close(&opened)
-    rows:=make([]int,len(opened.plugins),context.temp_allocator) // the row of each plugin; -1: none
+    if error.code!=.None {return project.error_text(template,error,context.temp_allocator)}
+    defer if problem!="" {core.value_free(&p.plugins,type_info_of([dynamic]Projects_Plugin))}
     for &plugin,i in opened.plugins {
-        rows[i]=-1
-        if plugin.manifest.automatic || p.plugin_count==PROJECTS_PLUGINS {continue}
-        row:=&p.plugins[p.plugin_count]
-        row^={name=plugin.manifest.name}
+        if plugin.manifest.automatic {continue}
+        row:=Projects_Plugin{name=plugin.manifest.name,index=i}
         base.text_set(row.icon_file[:],plugin_icon_file(plugin.folder,base.text_get(plugin.manifest.icon[:])))
-        for named in opened.manifest.plugins {row.on|=named==plugin.manifest.name}
-        rows[i]=p.plugin_count
-        p.plugin_count+=1
+        row.on=slice.contains(opened.manifest.plugins[:],row.name)
+        if _,err:=append(&p.plugins,row);err!=nil {return "Out of memory loading plugins"}
+        needs,err:=make([]bool,len(opened.plugins))
+        if err!=nil {return "Out of memory loading plugins"}
+        project.plugin_mark(opened.plugins,i,needs)
+        p.plugins[len(p.plugins)-1].needs=needs
     }
-    for i in 0..<len(opened.plugins) {
-        if rows[i]<0 {continue}
-        for &other,k in opened.plugins {
-            if k!=i && rows[k]>=0 && project.plugin_reaches(opened.plugins,i,base.text_get(other.manifest.name[:]),false) {p.plugins[rows[i]].needs+={rows[k]}}
-        }
-    }
+    return ""
 }
 
 // The row of the plugin named name; -1: none.
 @(private)
 projects_plugin_find :: proc(p:^Projects,name:project.Name) -> int {
-    for i in 0..<p.plugin_count {
+    for i in 0..<len(p.plugins) {
         if p.plugins[i].name==name {return i}
     }
     return -1
 }
 
-// A plugin on that brings the one of row i, which cannot go off; -1: none.
+// Dependencies follow the current selection, including unsaved changes in the launcher.
 @(private)
-projects_plugin_needed_by :: proc(p:^Projects,i:int) -> int {
-    for k in 0..<p.plugin_count {
-        if k!=i && p.plugins[k].on && i in p.plugins[k].needs {return k}
+projects_plugin_row :: proc(p:^Projects,i:int) -> (visible:bool,needed:int) {
+    for k in 0..<len(p.plugins) {
+        if k!=i && p.plugins[k].on && p.plugins[k].needs[p.plugins[i].index] {return p.plugins[i].on,k}
     }
-    return -1
+    return true,-1
 }
 
 // The plugins project.mirai of the new project names: those the template
 // names that are still on, in its order, then the others turned on.
 @(private)
-projects_plugins_named :: proc(p:^Projects,template:[]project.Name) -> (names:[project.MAX_PLUGINS]project.Name) {
+projects_plugins_named :: proc(p:^Projects,template:[]project.Name) -> (names:[project.MAX_PLUGINS]project.Name,problem:string) {
     count:=0
     for name in template {
         if name=={} || count==len(names) {continue}
@@ -1707,11 +1706,9 @@ projects_plugins_named :: proc(p:^Projects,template:[]project.Name) -> (names:[p
             count+=1
         }
     }
-    for i in 0..<p.plugin_count {
-        if !p.plugins[i].on || count==len(names) {continue}
-        named:=false
-        for name in template {named|=name==p.plugins[i].name}
-        if named {continue}
+    for i in 0..<len(p.plugins) {
+        if !p.plugins[i].on || slice.contains(template,p.plugins[i].name) {continue}
+        if count==len(names) {return {},fmt.tprintf("A project names at most %d plugins",project.MAX_PLUGINS)}
         names[count]=p.plugins[i].name
         count+=1
     }
@@ -1752,11 +1749,12 @@ projects_new_plugins :: proc(s:^Session) {
         }
         launcher_divider(ctx)
         if ui.scroll_area(ctx,ui.id(ctx,"new_project_plugins"),&p.plugins_scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,padding={8,4,8,6},fade=ui.tone(ctx,"well")}) {
-            for i in 0..<p.plugin_count {
-                row,needed:=&p.plugins[i],projects_plugin_needed_by(p,i)
+            for i in 0..<len(p.plugins) {
+                visible,needed:=projects_plugin_row(p,i)
+                if !visible {continue}
+                row:=&p.plugins[i]
                 if ui.box(ctx,row_box) {
-                    forced:=true
-                    ui.checkbox(ctx,ui.id(ctx,"new_project_plugin",i),needed>=0?&forced:&row.on,disabled=needed>=0)
+                    ui.checkbox(ctx,ui.id(ctx,"new_project_plugin",i),&row.on,disabled=needed>=0)
                     plugin_icon_draw(s,&row.icon,base.text_get(row.icon_file[:]))
                     ui.label(ctx,base.text_get(row.name[:]),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"))
                     if needed>=0 {ui.label(ctx,fmt.tprintf("needed by %s",base.text_get(p.plugins[needed].name[:])),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_faint"),0,fade=true)}

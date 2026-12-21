@@ -70,3 +70,34 @@ the_origin_follows_the_eye_of_a_preview_and_the_cascades_stay_in_the_world :: pr
 	renderer_origin_follow(r, {900, -1000, 1020})
 	testing.expect_value(t, renderer_origin(r), Vec3{})
 }
+
+// Before the update of a frame the atlases hold the light of the cascades
+// where their last update placed them: a pass that reads them then (contact,
+// before the probe volume stage) reads them with that place, the others with
+// the place of the frame; before any update, with none. The place they hold
+// stays where it is in the world as the origin moves.
+@(test)
+the_probes_are_read_with_the_place_the_atlases_hold :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	g := &r.ddgi
+	g.valid, g.levels, g.cascades, g.counts, g.spacing = true, 2, 2, {16, 8, 16}, 1
+	g.total, g.per_row = 16 * 8 * 16 * 2, 64
+	f: Gpu_Frame
+	ddgi_grid(r, 0, {})
+	ddgi_frame_constants(r, &f, held = true)
+	testing.expect(t, f.volume_atlas == {} && f.volume_counts.w == 0, "before any update the atlases hold nothing to read")
+	ddgi_hold(g)
+	held := g.corners
+	ddgi_grid(r, 0, {5, 0, -3})
+	testing.expect(t, g.corners != held, "the cascades moved")
+	Case :: struct {held: bool, corners: [2 * VOLUME_CASCADES_MAX]Vec4, cells: [2 * VOLUME_CASCADES_MAX][4]i32}
+	for c in ([]Case{{false, g.corners, g.cells}, {true, held, g.prev_cells}}) {
+		ddgi_frame_constants(r, &f, held = c.held)
+		testing.expectf(t, f.volume_cascades == c.corners && f.volume_cells == c.cells, "held %v: %v", c.held, f.volume_cascades[:2])
+		testing.expectf(t, f.volume_atlas.w != 0, "held %v reads the atlases", c.held)
+	}
+	ddgi_origin_moved(g, {1, 0, 0})
+	testing.expect_value(t, g.prev_corners[1], held[1] - {1, 0, 0, 0})
+	testing.expect_value(t, g.prev_centers[0], Vec3{-1, 0, 0})
+}

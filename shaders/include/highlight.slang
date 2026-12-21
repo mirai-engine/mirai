@@ -11,7 +11,8 @@
 // conservative 2x2 footprint keeps a background texel beside a silhouette
 // from making an unoccluded contour blink as the jitter moves.
 float highlight_seen_depth(Texture2D<float4> scene_depth, float2 p, float2 mask_size) {
-    int2 size = texture_size(scene_depth, 0);
+    // What the frame draws of the depth (frame.resolution), its targets made at the most it draws.
+    int2 size = int2(frame.resolution);
     float2 scene_p = p / mask_size * float2(size) + frame.jitter.xy;
     int2 base = int2(floor(scene_p - 0.5));
     float seen = 0.0;

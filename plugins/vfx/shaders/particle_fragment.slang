@@ -4,29 +4,11 @@
 #ifndef MIRAI_PARTICLE_FRAGMENT_SLANG
 #define MIRAI_PARTICLE_FRAGMENT_SLANG
 #include "particles.slang"
-#include "depth.slang"
 
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
-// Whether a fragment at view depth `depth` lies on the side of the nearest
-// glass a pass draws (PARTICLE_PASS_*; 0 without glass in view). Behind the
-// glass, `media_from` is the depth of that layer, so media before it are not
-// laid twice (fog_apply lays those from the eye to it later).
-bool particle_glass_side(uint pass, int2 pixel, float depth, out float media_from) {
-    media_from = 0.0;
-    if (pass == 0u) return true;
-    float layer = glass_depth.Load(int3(pixel, 0)).r;
-    bool in_front = layer > 0.0 && depth <= layer * 1.0001 + 1e-4;
-    if (in_front != (pass == PARTICLE_PASS_FRONT_OF_GLASS)) return false;
-    if (!in_front) media_from = layer;
-    return true;
-}
-
-bool particle_glass_side(uint pass, int2 pixel, float depth) {
-    float unused;
-    return particle_glass_side(pass, pixel, depth, unused);
-}
+#include "blend_depth.slang"
 
 // A texel of a texture of the flipbook at uv, filtered by the gradients of the
 // uv before its motion moved them (dx, dy): where the motion changes from one

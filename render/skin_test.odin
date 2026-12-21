@@ -790,7 +790,7 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     palette[1][1,3]=1.25
     testing.expect(t,skin_update(r,pose,palette[:],true))
     cc:=Chained_Check{pose=pose}
-    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc))
+    testing.expect(t,frame_node(r,{stage=.Geometry,name="chained_pass",record=chained_pass,user=&cc}))
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     // Skin ran first in poses_record, so pass_pose_dirty is true AND pass_deformable hands input == written!
     testing.expect(t,cc.saw_dirty && cc.input_equals_written && cc.saw_count==u32(len(rest)) && cc.ran==1,"external deformer sees skin dirty and chains in-place (input == written)")
@@ -820,7 +820,7 @@ gpu_skin_and_external_deformer_compose_in_same_frame :: proc(t:^testing.T) {
     testing.expect(t,pose_skin_detach(r,pose))
     testing.expect(t,deformable_update(r,pose,{-2,-2,-2},{2,4,2}))
     cc2:=Chained_Check{pose=pose}
-    testing.expect(t,frame_pass(r,.Geometry,chained_pass,&cc2))
+    testing.expect(t,frame_node(r,{stage=.Geometry,name="chained_pass",record=chained_pass,user=&cc2}))
     if !testing.expect(t,fixture_frame(&f,{camera=camera}),r.error) {return}
     testing.expect(t,cc2.saw_dirty && !cc2.input_equals_written && cc2.saw_count==u32(len(rest)) && cc2.ran==1,"after skin detach, external deformer reads rest_word (input != written)")
     testing.expect(t,pose_remove(r,pose))
@@ -1199,6 +1199,20 @@ gpu_skin_visibility_and_distance_gating :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(v.position-expected.position)<1e-4,"awakened vertex %d mismatch: got %v want %v",i,v.position,expected.position)
         testing.expectf(t,linalg.length(woke_prev[i].position-v.position)<1e-5,"awakened vertex %d should snap previous == current to avoid stale motion streak",i)
     }
+
+    // A per-view data callback cannot add a distant eye unless it declares one.
+    mask :: proc(_: ^Stage_Pass, user: rawptr) {(^bool)(user)^=true}
+    ran:=false
+    testing.expect(t,r.frame_layout.nested)
+    if !testing.expect(t,frame_node(r,{stage=.Mask,name="wind",record=mask,user=&ran}),r.error) {return}
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    testing.expect(t,ran && !pose_active_frame(r,pose),"wind alone does not wake distant poses")
+    ran=false
+    if !testing.expect(t,frame_node(r,{stage=.Mask,name="nested eye",uses={{resource=.Nested_Views,access=.Write}},record=mask,user=&ran}),r.error) {return}
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    testing.expect(t,ran && pose_active_frame(r,pose),"a potential nested eye keeps the distant pose active")
+    if !testing.expect(t,fixture_frame(&f,{camera=far_cam}),r.error) {return}
+    testing.expect(t,!pose_active_frame(r,pose),"distance gates the pose again when the mask goes away")
 
     testing.expect(t,pose_remove(r,pose))
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))

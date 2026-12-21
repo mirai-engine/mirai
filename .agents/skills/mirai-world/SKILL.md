@@ -1,7 +1,7 @@
 ---
 name: mirai-world
 description: Mirai world content plugins - `terrain` (heightfield and volume terrain, chunks,
-  material layers, digging, dust, the ground contract, with the `terrain_debris` pieces), `foliage`
+  material layers, digging, its dust, pieces and drops, the ground contract), `foliage`
   (the drawing and collision sink of `pcg` graphs, with cells, wind, collision),
   `water` (waves, caustics, foam, wakes), `imprint`
   (footprints in snow, mud and sand), `vfx` (GPU particles, `.particle` effects, births by channel,
@@ -108,8 +108,7 @@ AI minds, and parametric shapes). Plugin architecture and rules:
   (editor checks require `-collection:plugins=<root>/plugins`).
 - Focal CPU tests (`--no-gpu` unless GPU shaders/passes changed):
   - `mirai test plugins/terrain/runtime --no-gpu`, `mirai test plugins/terrain/editor --no-gpu`,
-    `mirai test plugins/terrain_multiplayer/runtime --no-gpu`,
-    `mirai test plugins/terrain_debris/runtime --no-gpu`
+    `mirai test plugins/terrain_multiplayer/runtime --no-gpu`
   - `mirai test plugins/foliage/runtime --no-gpu`, `mirai test plugins/foliage/editor --no-gpu`
   - `mirai test plugins/navigation/runtime --no-gpu`,
     `mirai test plugins/navigation/editor --no-gpu`

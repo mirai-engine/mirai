@@ -249,7 +249,7 @@ ui_apply :: proc(a:Assets,info:^core.World_Info,id:base.Asset_Id,node,text:strin
     if nodes && texts!=nil {
         if why:=doc_localize(rows,target,texts);why!="" {return nil,nil,why}
     }
-    encoded:=ui_json_bytes(root)
+    encoded:=ui_json_bytes(root,fresh?"":root.raw)
     if encoded==nil {return nil,nil,ui.READING_MEMORY}
     data,imports,why:=uitree.read_source(a.registry,a.types,id,string(encoded),roots=host.ui_bind_roots(info))
     if why!="" {

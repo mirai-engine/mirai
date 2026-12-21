@@ -27,7 +27,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (any(p >= int2(lens.target.xy))) return;
     float4 center = layer.Load(int3(p, 0));
     int2 tile = p / LENS_DOF_TILE;
-    int2 tile_count = texture_size(tiles, 0);
+    int2 tile_count = (int2(lens.target.xy) + LENS_DOF_TILE - 1) / LENS_DOF_TILE;
     float front_reach = 0.0;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) front_reach = max(front_reach, tiles.Load(int3(clamp(tile + int2(x, y), int2(0), tile_count - 1), 0)).r);
@@ -47,7 +47,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         for (int i = 0; i < samples; i++) {
             float angle = (float(i) + 0.5 * float(ring & 1)) * (2.0 * PI / float(samples));
             float2 offset = distance * float2(cos(angle), sin(angle));
-            float4 s = layer.SampleLevel(linear_sampler, (float2(p) + 0.5 + offset) * lens.target.zw, 0.0);
+            float4 s = layer.SampleLevel(linear_sampler, lens_layer_uv(float2(p) + 0.5 + offset), 0.0);
             float reach = max(abs(s.a), 0.5);
             float nearer = saturate(center.a - s.a);
             // What is nearly sharp covers nothing around it: the image keeps it at its own size.

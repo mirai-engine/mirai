@@ -173,10 +173,11 @@ plugin_overlays_compose_with_shading_and_survive_declaration_reordering :: proc(
     document:Document
     app:host.App
     s:=Session{info=test_world_info(&world),edit_world=&world,app=&app,viewport=&viewport,document=&document,view_modes=&modes}
-    record :: proc(pass:^gpu.Stage_Pass,user:rawptr) {(^int)(user)^+=1}
+    // Each overlay records with the uses it declared alone.
+    record :: proc(pass:^gpu.Stage_Pass,user:rawptr) {(^int)(user)^+=1+10*len(pass.uses)}
     mesh,senses:int
     layers:=[]View_Mode_Desc{
-        {name="navigation",overlay=true,record=record,user=&mesh},
+        {name="navigation",overlay=true,record=record,user=&mesh,uses={{resource=.Image},{resource=.Opaque_Depth}}},
         {name="perception",overlay=true,record=record,user=&senses},
         {name="objects",overlay=true},
     }
@@ -193,8 +194,9 @@ plugin_overlays_compose_with_shading_and_survive_declaration_reordering :: proc(
     for d in layers {testing.expect(t,view_overlay_enabled(&s,d.name))}
     testing.expect_value(t,app.inspection.mode,gpu.Debug_View.Depth)
     if !testing.expect(t,app.inspection.record!=nil) {return}
-    app.inspection.record(nil,app.inspection.user)
-    testing.expect(t,mesh==1 && senses==1)
+    pass:gpu.Stage_Pass
+    app.inspection.record(&pass,app.inspection.user)
+    testing.expect(t,mesh==21 && senses==1 && pass.uses==nil)
     s.viewport=&other
     testing.expect(t,!view_overlay_enabled(&s,"objects"))
     s.viewport=&viewport

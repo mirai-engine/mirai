@@ -13,7 +13,7 @@ the breakable's retained body:
 - Missing `Collider` defaults to `COLLIDER_DEFAULT` surface/filter; missing `Rigid_Body` defaults
   to dynamic (static/kinematic `Rigid_Body` makes the anchored body kinematic and uses only its
   `gravity_scale`). Detached groups have no `Collider` of their own.
-- Terrain digging is separate (`terrain.Terrain_Digs` + `terrain_debris`,
+- Terrain digging is separate (`terrain.Terrain_Digs` + `terrain.Terrain_Debris`,
   [what can be dug](../../mirai-world/references/terrain.md#what-digging-leaves)).
 
 ## Components

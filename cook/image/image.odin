@@ -11,9 +11,9 @@ import "mirai:cook/textures"
 import mm "mirai:std/math"
 
 // Comparing and describing images for the agents that tune a look: PNG files
-// to RGBA8, the difference between two images, the statistics of one, a
-// montage of several, and a region cropped or enlarged and the values of
-// single pixels to look closely. Alpha is ignored by every measure.
+// to RGBA8, the difference between two images (and their FLIP, flip.odin),
+// the statistics of one, a montage of several, and a region cropped or
+// enlarged and the values of single pixels to look closely. Alpha is ignored by every measure.
 // Luminance is Rec. 709 over linear light, so a measure follows what the
 // eye sees of light; the error of a channel is on its stored 0..255 value,
 // the unit a pixel threshold is given in.
@@ -31,13 +31,16 @@ Error :: enum u8 {
     Too_Large,     // a zoom past ZOOM_MAX_FACTOR or ZOOM_MAX_SIDE
     Write_Failed,
     Out_Of_Memory,
+    Unsupported,     // an OpenEXR of a kind the reader does not take
+    Not_Finite,      // a linear image holds NaN or infinity
+    Too_Many_Pixels, // more than FLIP_MAX_PIXELS to compare
 }
 
 error_message :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Unreadable: return "the file could not be read: check the path and its permissions"
-    case .Undecodable: return "not a valid PNG, JPEG, TGA or BMP image, or too large"
+    case .Undecodable: return "not a valid PNG, JPEG, TGA, BMP or OpenEXR image, or too large"
     case .Empty: return "the image has no pixels"
     case .Size_Mismatch: return "the images have different sizes: capture both at the same resolution"
     case .Bad_Region: return "the region falls outside the image or has no area: use an x,y,w,h inside its bounds"
@@ -45,6 +48,9 @@ error_message :: proc(error:Error) -> string {
     case .Too_Large: return fmt.tprintf("the factor goes from 1 to %d and the zoomed image is at most %d pixels on a side: use a smaller region or factor",ZOOM_MAX_FACTOR,ZOOM_MAX_SIDE)
     case .Write_Failed: return "the PNG could not be written: check that the folder exists and is writable"
     case .Out_Of_Memory: return "out of memory"
+    case .Unsupported: return "an OpenEXR this reader does not take: it reads scanline images of half or float R, G and B channels, uncompressed or ZIP compressed"
+    case .Not_Finite: return "the image holds values that are not finite (NaN or infinity): the renderer wrote them; find where before comparing"
+    case .Too_Many_Pixels: return fmt.tprintf("the images have more than %d pixels: compare a region of them",FLIP_MAX_PIXELS)
     }
     return "unknown error"
 }
@@ -76,9 +82,14 @@ image_write :: proc(path:string,image:Image) -> Error {
 }
 
 region_resolve :: proc(image:Image,region:Region) -> (resolved:Region,error:Error) {
-    if image.width<=0 || image.height<=0 {return {},.Empty}
-    if region.w==0 && region.h==0 && region.x==0 && region.y==0 {return {0,0,image.width,image.height},.None}
-    if region.x<0 || region.y<0 || region.w<=0 || region.h<=0 || region.x+region.w>image.width || region.y+region.h>image.height {return {},.Bad_Region}
+    return region_of(image.width,image.height,region)
+}
+
+// The region of an image of that size; zero: all of it.
+region_of :: proc(width,height:int,region:Region) -> (resolved:Region,error:Error) {
+    if width<=0 || height<=0 {return {},.Empty}
+    if region.w==0 && region.h==0 && region.x==0 && region.y==0 {return {0,0,width,height},.None}
+    if region.x<0 || region.y<0 || region.w<=0 || region.h<=0 || region.x+region.w>width || region.y+region.h>height {return {},.Bad_Region}
     return region,.None
 }
 

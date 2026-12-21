@@ -16,7 +16,7 @@
 
 // every: list every tile of rays and block (render.Renderer.direct_every).
 // skip_rays: 1 under HWRT where direct_rays.comp is not dispatched.
-struct Params_Block { uint every; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint every; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; uint traced; uint pad4; uint pad5; uint pad6; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_points : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -46,7 +46,11 @@ uint maps_point(int2 p) {
     }
     float2 uv = (float2(source) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(source, uv, depth);
-    float3 normal = gbuffer_normal(source);
+    float4 texel = gbuffer_normal_texel(source);
+    float3 normal = gbuffer_normal_unpack(texel);
+    // What a thin surface that lets light through takes from its other side asks for samples too.
+    bool thin = direct_thin(gbuffer_bits_unpack(texel));
+    float3 weighed = thin ? float3(0.0) : normal;
     float3 swayed = pixel_rest(source, depth);
     float3 origin = offset_origin(pixel.position - swayed, normal, view_bias(pixel.distance));
     float across = float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth));
@@ -57,9 +61,10 @@ uint maps_point(int2 p) {
     float sun = direct_sun_weight(pixel.position, normal);
     float sun_part = -1.0, sun_wide = 0.0;
     Sun_Pick pick;
-    if (sun > 0.0 && !sun_map_covers(depth_nested(depth))) {
+    bool covers = sun_map_covers(depth_nested(depth));
+    if (direct_sun_sampled(covers, thin, params.traced) && direct_sun_weight(pixel.position, weighed) > 0.0) {
         rest = true;
-    } else if (sun > 0.0) {
+    } else if (covers && sun > 0.0) {
         sun_part = 1.0;
         if (sun_pick(pixel.position, pick)) {
             Shadow_Map m = sun_level(pick.level);
@@ -86,7 +91,7 @@ uint maps_point(int2 p) {
         uint4 row = direct_cell(pixel.position);
         uint count = direct_items(row);
         for (uint i = 0u; i < count; i++) {
-            if (direct_item_weight(row, direct_item(row, i), pixel.position, normal) > 0.0) {
+            if (direct_item_weight(row, direct_item(row, i), pixel.position, weighed) > 0.0) {
                 rest = true;
                 break;
             }

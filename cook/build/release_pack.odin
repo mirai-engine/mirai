@@ -1,5 +1,6 @@
 package build
 
+import "base:runtime"
 import "core:mem"
 import "core:os"
 import "core:path/filepath"
@@ -9,13 +10,16 @@ import "core:unicode/utf8"
 import "mirai:kai"
 import "mirai:project"
 import "mirai:std/blake3"
+import "mirai:std/compressor/data"
 import "mirai:std/serial"
+import "mirai:store"
 
 Release_Pack_Info :: struct {
     entry_path: string, // Owned by the caller's allocator.
     file_count: int,
     uncompressed_bytes, archive_bytes: i64,
-    digest: blake3.Hash,
+    digest: blake3.Hash, // of the archive's bytes, when one was written
+    tree: blake3.Hash,   // of its tree, which the installed files rebuild
 }
 
 Release_Pack_Error :: enum {
@@ -80,29 +84,81 @@ release_saves_dir :: proc(root,game_id:string,allocator:=context.allocator) -> s
     return project.path(root,game_id,"saves",allocator=allocator)
 }
 
-@(private)
-Release_Stream :: struct {
-    hash: blake3.Hasher,
-    output: ^serial.Atomic_File,
-}
-
-// The same stream feeds a fingerprint, an archive, or a staged install.
-@(private)
-release_emit :: proc(s:^Release_Stream,data:[]u8) -> bool {
-    return blake3.update(&s.hash,data) && (s.output==nil || serial.file_atomic_write(s.output,data))
-}
+// Bytes of a tree an archive may claim, read whole into memory.
+@(private) RELEASE_TREE_MAX :: 256<<20
+@(private) RELEASE_READ :: 1<<20
 
 @(private)
-release_transfer :: proc(s:^Release_Stream,file:^os.File,size:i64,content:^blake3.Hasher=nil) -> bool {
-    buffer:[64<<10]u8
-    for remaining:=size;remaining>0; {
-        chunk:=buffer[:min(i64(len(buffer)),remaining)]
-        n,err:=os.read_full(file,chunk)
-        if err!=nil || n!=len(chunk) || !release_emit(s,chunk) {return false}
-        if content!=nil && !blake3.update(content,chunk) {return false}
-        remaining-=i64(n)
+Release_Out :: struct {
+    hash:blake3.Hasher,
+    file:serial.Atomic_File,
+    bytes:i64,
+}
+
+@(private)
+release_put :: proc(o:^Release_Out,data:[]u8) -> bool {
+    o.bytes+=i64(len(data))
+    return blake3.update(&o.hash,data) && serial.file_atomic_write(&o.file,data)
+}
+
+@(private)
+release_append :: proc(b:^[dynamic]u8,data:[]u8) -> bool {
+    _,e:=append(b,..data)
+    return e==nil
+}
+
+// Cuts a file, or bytes in memory, into the store's content-defined chunks.
+@(private)
+Release_Cutter :: struct {
+    chunker:store.Chunker,
+    buffer:[]u8, // RELEASE_READ bytes
+    file:^os.File,
+    left:i64,
+    bytes:[]u8,
+    done:bool,
+}
+
+@(private)
+cutter_init :: proc(c:^Release_Cutter) -> bool {
+    if store.chunker_init(&c.chunker)!=.None {return false}
+    buffer,e:=make([]u8,RELEASE_READ)
+    c.buffer=buffer
+    return e==nil
+}
+
+@(private)
+cutter_destroy :: proc(c:^Release_Cutter) {
+    store.chunker_destroy(&c.chunker)
+    delete(c.buffer)
+}
+
+@(private)
+cutter_start :: proc(c:^Release_Cutter,file:^os.File,size:i64,bytes:[]u8) {
+    store.chunker_reset(&c.chunker)
+    c.file,c.left,c.bytes,c.done=file,size,bytes,false
+}
+
+// The next chunk, valid until the next call. failed: the file is shorter than its size.
+@(private)
+cutter_next :: proc(c:^Release_Cutter) -> (chunk:[]u8,ok,failed:bool) {
+    for {
+        if chunk,ok=store.chunker_next(&c.chunker);ok {return chunk,true,false}
+        if c.done {return nil,false,false}
+        piece:=c.bytes
+        if c.file!=nil {
+            piece=c.buffer[:min(c.left,i64(len(c.buffer)))]
+            if len(piece)>0 {
+                if n,e:=os.read_full(c.file,piece);e!=nil || n!=len(piece) {return nil,false,true}
+            }
+            c.left-=i64(len(piece))
+        }
+        if len(piece)>0 && store.chunker_feed(&c.chunker,piece)!=.None {return nil,false,true}
+        c.bytes=nil
+        if c.file==nil || c.left==0 {
+            store.chunker_end(&c.chunker)
+            c.done=true
+        }
     }
-    return true
 }
 
 @(private)
@@ -141,7 +197,7 @@ release_build :: proc(
         }
         if play!="" && (strings.equal_fold(name,"mirai.play") ||
                         strings.equal_fold(name,PLAY_SOURCE)) {return {},.Unsafe_Path}
-        record:=kai.Release_Record{u16le(len(name)),u16le(executable),u64le(f.size)}
+        record:=kai.Release_Record{u16le(len(name)),u16le(executable),0,u64le(f.size)}
         if _,ae:=append(&files,Item{name,record});ae!=nil {return {},.Out_Of_Memory}
         if f.size<0 || f.size>max(i64)-info.uncompressed_bytes {return {},.Limit}
         info.uncompressed_bytes+=f.size
@@ -150,7 +206,7 @@ release_build :: proc(
     if installed && !(found_play && found_source) {return {},.Corrupt}
     if play!="" {
         if i64(len(play))>max(i64)-info.uncompressed_bytes {return {},.Limit}
-        item:=Item{"mirai.play",{len("mirai.play"),0,u64le(len(play))}}
+        item:=Item{"mirai.play",{len("mirai.play"),0,0,u64le(len(play))}}
         if _,e:=append(&files,item);e!=nil {return {},.Out_Of_Memory}
         info.uncompressed_bytes+=i64(len(play))
     }
@@ -164,7 +220,7 @@ release_build :: proc(
         name:=project.executable_name(&m,buffer[:])
         wanted=strings.concatenate({name,windows?".exe":""},a)
     }
-    header:=kai.Release_Header{kai.RELEASE_MAGIC,1,u32le(len(files)),0}
+    header:=kai.Release_Header{magic=kai.RELEASE_MAGIC,version=kai.RELEASE_FORMAT,files=u32le(len(files))}
     for &f,i in files {
         // A Windows staging directory cannot carry the Unix entry's execute bit.
         when ODIN_OS==.Windows {
@@ -177,8 +233,26 @@ release_build :: proc(
     }
     if info.entry_path=="" {return {},.Invalid_Entry}
     info.file_count=len(files)
-    stream:Release_Stream
-    out:serial.Atomic_File
+    root_path :: proc(root:string,name:string) -> string {
+        return project.path(root,name,allocator=context.temp_allocator)
+    }
+    // Opens what an item holds: Play's template in memory or the file of the same size.
+    open_item :: proc(c:^Release_Cutter,root,name,play:string,size:u64le) -> (^os.File,bool) {
+        if play!="" && name=="mirai.play" {
+            cutter_start(c,nil,0,transmute([]u8)play)
+            return nil,true
+        }
+        file,e:=os.open(root_path(root,name))
+        if e!=nil {return nil,false}
+        actual,se:=os.file_size(file)
+        if se!=nil || actual!=i64(size) {
+            os.close(file)
+            return nil,false
+        }
+        cutter_start(c,file,actual,nil)
+        return file,true
+    }
+    info.file_count=len(files)
     if archive!="" {
         if strings.contains(archive,"\x00") {return {},.Unsafe_Path}
         target:=project.path_absolute(archive,a)
@@ -186,31 +260,95 @@ release_build :: proc(
            project.path_same(target[:len(root)],root) {
             return {},.Unsafe_Path
         }
-        opened,e:=serial.file_atomic_begin(archive)
-        if e!=.None {return {},.IO}
-        out=opened
-        stream.output=&out
     }
-    defer if out.file!=nil {serial.file_atomic_abort(&out)}
-    // The receipt covers file records only. Adding the receipt and Play changes the header.
-    if !omit_receipt && !release_emit(&stream,mem.ptr_to_bytes(&header)) {return {},.IO}
+    cutter:Release_Cutter
+    defer cutter_destroy(&cutter)
+    if !cutter_init(&cutter) {return {},.Out_Of_Memory}
+    records:[dynamic]u8
+    addresses:[dynamic]store.Hash
+    first:[dynamic]bool
+    seen:map[store.Hash]struct{}
+    defer {
+        delete(records)
+        delete(addresses)
+        delete(first)
+        delete(seen)
+    }
     for &f in files {
-        if !release_emit(&stream,mem.ptr_to_bytes(&f.record)) ||
-           !release_emit(&stream,transmute([]u8)f.name) {return {},.IO}
-        if play!="" && f.name=="mirai.play" {
-            if !release_emit(&stream,transmute([]u8)play) {return {},.IO}
-            continue
+        at:=len(records)
+        if !release_append(&records,mem.ptr_to_bytes(&f.record)) ||
+           !release_append(&records,transmute([]u8)f.name) {return {},.Out_Of_Memory}
+        file,opened:=open_item(&cutter,root,f.name,play,f.record.size)
+        if !opened {return {},.IO}
+        defer if file!=nil {os.close(file)}
+        count:=0
+        for {
+            chunk,ok,failed:=cutter_next(&cutter)
+            if failed {return {},.IO}
+            if !ok {break}
+            c:=kai.Release_Chunk{store.address_of_bytes(chunk),u32le(len(chunk))}
+            _,known:=seen[c.address]
+            if !release_append(&records,mem.ptr_to_bytes(&c)) {return {},.Out_Of_Memory}
+            if _,e:=append(&addresses,c.address);e!=nil {return {},.Out_Of_Memory}
+            if _,e:=append(&first,!known);e!=nil {return {},.Out_Of_Memory}
+            if _,e:=map_insert(&seen,c.address,struct{}{});e!=nil {return {},.Out_Of_Memory}
+            count+=1
         }
-        file,e:=os.open(project.path(root,f.name,allocator=a))
-        if e!=nil {return {},.IO}
-        defer os.close(file)
-        size,se:=os.file_size(file)
-        if se!=nil || size!=i64(f.record.size) {return {},.IO}
-        if !release_transfer(&stream,file,size) {return {},.IO}
+        f.record.chunks=u32le(count)
+        copy(records[at:],mem.ptr_to_bytes(&f.record))
     }
-    if out.file!=nil && serial.file_atomic_commit(&out)!=.None {return {},.IO}
-    info.archive_bytes=i64(stream.hash.length)
-    info.digest=blake3.final(&stream.hash)
+    if len(seen)>int(max(u32)) {return {},.Limit}
+    header.chunks=u32le(len(seen))
+    header.tree=u64le(size_of(kai.Release_Header)+len(records))
+    // The receipt covers file records only. Adding the receipt and Play changes the header.
+    tree:blake3.Hasher
+    if !omit_receipt {blake3.update(&tree,mem.ptr_to_bytes(&header))}
+    blake3.update(&tree,records[:])
+    info.tree=blake3.final(&tree)
+    if archive=="" {return}
+    out:Release_Out
+    opened,e:=serial.file_atomic_begin(archive)
+    if e!=.None {return {},.IO}
+    out.file=opened
+    defer if out.file.file!=nil {serial.file_atomic_abort(&out.file)}
+    if !release_put(&out,mem.ptr_to_bytes(&header)) || !release_put(&out,records[:]) {return {},.IO}
+    frames:=make([dynamic]kai.Release_Frame,0,len(seen))
+    defer delete(frames)
+    encoder:data.Encoder
+    if data.encoder_init(&encoder)!=.None {return {},.Out_Of_Memory}
+    defer data.encoder_destroy(&encoder)
+    scratch,se:=make([]u8,data.bound(store.CHUNK_MAX))
+    if se!=nil {return {},.Out_Of_Memory}
+    defer delete(scratch)
+    k:=0
+    for f in files {
+        file,opened:=open_item(&cutter,root,f.name,play,f.record.size)
+        if !opened {return {},.IO}
+        defer if file!=nil {os.close(file)}
+        for {
+            chunk,ok,failed:=cutter_next(&cutter)
+            if failed {return {},.IO}
+            if !ok {break}
+            // A file that changed between the passes.
+            if k>=len(addresses) || store.address_of_bytes(chunk)!=addresses[k] {return {},.IO}
+            if first[k] {
+                frame:=kai.Release_Frame{store.CODEC_NONE,u32le(len(chunk))}
+                stored:=chunk
+                // The hub reads the catalog files while verifying the archive.
+                if f.name!=kai.RELEASE_COVER && f.name!=kai.RELEASE_ABOUT {
+                    n,ee:=data.encode(&encoder,.Ultra,chunk,scratch)
+                    if ee==.None && n>0 && n<len(chunk) {frame,stored={store.CODEC_MDC3,u32le(n)},scratch[:n]}
+                }
+                if !release_put(&out,stored) {return {},.IO}
+                if _,ae:=append(&frames,frame);ae!=nil {return {},.Out_Of_Memory}
+            }
+            k+=1
+        }
+    }
+    if k!=len(addresses) || !release_put(&out,mem.slice_to_bytes(frames[:])) {return {},.IO}
+    info.archive_bytes=out.bytes
+    info.digest=blake3.final(&out.hash)
+    if serial.file_atomic_commit(&out.file)!=.None {return {},.IO}
     return
 }
 
@@ -229,124 +367,306 @@ release_pack_dir :: proc(
     return info,.None
 }
 
+// The tree of a shipped folder, as an archive of it signs it.
 release_inputs_fingerprint :: proc(
     shipped_dir:string,entry_path:="",play:="",windows:=ODIN_OS==.Windows,
 ) -> (blake3.Hash,bool) {
     info,error:=release_build(shipped_dir,"",entry_path,play,windows)
-    return info.digest,error==.None
+    return info.tree,error==.None
+}
+
+// Where the bytes of an archive come from: its file, a download or the ranges fetched of one.
+@(private)
+Release_Source :: struct {
+    data:rawptr,
+    read:proc(data:rawptr,offset:i64,out:[]u8) -> bool,
+    size:i64,
 }
 
 @(private)
-release_read :: proc(s:^Release_Stream,file:^os.File,buf:[]u8) -> bool {
-    n,e:=os.read_full(file,buf)
-    return e==nil && n==len(buf) && blake3.update(&s.hash,buf)
+release_file_read :: proc(data:rawptr,offset:i64,out:[]u8) -> bool {
+    n,e:=os.read_at((^os.File)(data),out,offset)
+    return e==nil && n==len(out)
 }
 
 @(private)
-release_scan :: proc(
-    file:^os.File,digest:blake3.Hash,stage:string,limit:i64,count:int,proof:^Game_Proof=nil,
-) -> Release_Pack_Error {
-    s:Release_Stream
+Release_File :: struct {
+    path:string, // in the plan's tree
+    record:kai.Release_Record,
+    tree:[2]int,   // its record, path and chunks in the tree
+    chunks:[2]int, // into the plan's chunks
+}
+
+@(private)
+Release_Frame_At :: struct {
+    address:store.Hash,
+    offset:i64,
+    stored,raw:u32,
+    codec:u8,
+}
+
+// What an archive holds, checked against its signed tree before any frame is read.
+@(private)
+Release_Plan :: struct {
+    tree:[]u8,
+    entry:int,
+    files:[]Release_File,
+    chunks:[dynamic]kai.Release_Chunk,
+    frame_of:[dynamic]u32, // per chunk
+    frames:[dynamic]Release_Frame_At,
+}
+
+@(private)
+release_plan_destroy :: proc(p:^Release_Plan) {
+    delete(p.tree)
+    delete(p.files)
+    delete(p.chunks)
+    delete(p.frame_of)
+    delete(p.frames)
+    p^={}
+}
+
+// limit bounds the bytes of the files and count their number.
+@(private)
+release_plan :: proc(src:Release_Source,tree:blake3.Hash,limit:i64,count:int) ->
+    (p:Release_Plan,error:Release_Pack_Error) {
+    defer if error!=.None {release_plan_destroy(&p)}
     h:kai.Release_Header
-    if !release_read(&s,file,mem.ptr_to_bytes(&h)) {return .Corrupt}
-    if h.magic!=kai.RELEASE_MAGIC {return .Bad_Magic}
-    if h.version!=1 {return .Version_Mismatch}
-    if h.entry>=h.files {return .Invalid_Entry}
-    if limit<0 || int(h.files)>count {return .Limit}
-    size,se:=os.file_size(file)
-    if se!=nil || size<0 {return .IO}
+    if src.size<size_of(h) || !src.read(src.data,0,mem.ptr_to_bytes(&h)) {return p,.Corrupt}
+    if h.magic!=kai.RELEASE_MAGIC {return p,.Bad_Magic}
+    if h.version!=kai.RELEASE_FORMAT {return p,.Version_Mismatch}
+    if h.entry>=h.files {return p,.Invalid_Entry}
+    if limit<0 || i64(h.files)>i64(count) {return p,.Limit}
+    table:=i64(h.chunks)*size_of(kai.Release_Frame)
+    if u64(h.tree)<size_of(h) || u64(h.tree)>RELEASE_TREE_MAX || i64(h.tree)>src.size-table {
+        return p,.Corrupt
+    }
+    e:runtime.Allocator_Error
+    if p.tree,e=make([]u8,int(h.tree));e!=nil {return p,.Out_Of_Memory}
+    if !src.read(src.data,0,p.tree) {return p,.IO}
+    if blake3.hash(p.tree)!=tree {return p,.Digest_Mismatch}
+    if p.files,e=make([]Release_File,int(h.files));e!=nil {return p,.Out_Of_Memory}
+    chunks,frame_of,frames:=&p.chunks,&p.frame_of,&p.frames
+    index:map[store.Hash]u32
+    defer delete(index)
+    r:=kai.Reader{data=p.tree,at=size_of(h)}
     remaining:=limit
-    names:[2][RELEASE_PATH_MAX]u8
     previous:string
-    for i in 0..<int(h.files) {
-        r:kai.Release_Record
-        if !release_read(&s,file,mem.ptr_to_bytes(&r)) || r.executable>1 {return .Corrupt}
-        if i==int(h.entry) && r.executable!=1 {return .Invalid_Entry}
-        if r.length==0 || r.length>RELEASE_PATH_MAX {return .Unsafe_Path}
-        buf:=names[i%2][:int(r.length)]
-        if !release_read(&s,file,buf) {return .Corrupt}
-        path:=string(buf)
-        release_path_check(path) or_return
-        if path<=previous {return .Unsafe_Path}
-        previous=path
-        if u64(r.size)>u64(remaining) {return .Limit}
-        if s.hash.length>u64(size) || u64(r.size)>u64(size)-s.hash.length {return .Corrupt}
-        remaining-=i64(r.size)
-        content:^blake3.Hasher
-        if proof!=nil {
-            if i==int(h.entry) {proof.entry=strings.clone(path,context.temp_allocator)}
-            if path!=GAME_RECEIPT && path!="mirai.play" {
-                content=&proof.hash
-                if !blake3.update(content,mem.ptr_to_bytes(&r)) ||
-                   !blake3.update(content,buf) {return .Limit}
-            }
-            if path==GAME_RECEIPT || path==project.PROJECT_FILE || path=="mirai.play" {
-                if r.size>1<<20 {return .Limit}
-                data,err:=make([]u8,int(r.size),context.temp_allocator)
-                if err!=nil {return .Out_Of_Memory}
-                if !release_read(&s,file,data) {return .Corrupt}
-                if content!=nil && !blake3.update(content,data) {return .Limit}
-                switch path {
-                case GAME_RECEIPT: proof.receipt=string(data)
-                case project.PROJECT_FILE: proof.manifest=string(data)
-                case "mirai.play": proof.play=string(data)
+    for &f,i in p.files {
+        start:=r.at
+        f.record=kai.read_value(&r,kai.Release_Record)
+        if r.short || f.record.executable>1 {return p,.Corrupt}
+        if i==int(h.entry) && f.record.executable!=1 {return p,.Invalid_Entry}
+        if f.record.length==0 || f.record.length>RELEASE_PATH_MAX {return p,.Unsafe_Path}
+        f.path=string(kai.read_bytes(&r,int(f.record.length)))
+        if r.short {return p,.Corrupt}
+        release_path_check(f.path) or_return
+        if f.path<=previous {return p,.Unsafe_Path}
+        previous=f.path
+        if u64(f.record.size)>u64(remaining) {return p,.Limit}
+        remaining-=i64(f.record.size)
+        f.chunks[0]=len(chunks^)
+        sum:u64
+        for _ in 0..<int(f.record.chunks) {
+            c:=kai.read_value(&r,kai.Release_Chunk)
+            if r.short || c.size==0 || c.size>store.CHUNK_MAX {return p,.Corrupt}
+            sum+=u64(c.size)
+            if sum>u64(f.record.size) {return p,.Corrupt}
+            k,known:=index[c.address]
+            if !known {
+                k=u32(len(frames^))
+                if _,me:=map_insert(&index,c.address,k);me!=nil {return p,.Out_Of_Memory}
+                if _,ae:=append(frames,Release_Frame_At{address=c.address,raw=u32(c.size)});ae!=nil {
+                    return p,.Out_Of_Memory
                 }
-                continue
+            } else if p.frames[k].raw!=u32(c.size) {return p,.Corrupt}
+            if _,ae:=append(chunks,c);ae!=nil {return p,.Out_Of_Memory}
+            if _,ae:=append(frame_of,k);ae!=nil {return p,.Out_Of_Memory}
+        }
+        if sum!=u64(f.record.size) {return p,.Corrupt}
+        f.chunks[1]=len(chunks^)
+        f.tree={start,r.at}
+    }
+    if r.at!=len(p.tree) || len(frames^)!=int(h.chunks) {return p,.Corrupt}
+    entries,te:=make([]kai.Release_Frame,len(frames^))
+    if te!=nil {return p,.Out_Of_Memory}
+    defer delete(entries)
+    if len(entries)>0 && !src.read(src.data,src.size-table,mem.slice_to_bytes(entries)) {return p,.IO}
+    at:=i64(h.tree)
+    for &frame,k in frames^ {
+        x:=entries[k]
+        switch x.codec {
+        case store.CODEC_NONE: if u32(x.stored)!=frame.raw {return p,.Corrupt}
+        case store.CODEC_MDC3: if x.stored==0 || u32(x.stored)>=frame.raw {return p,.Corrupt}
+        case: return p,.Corrupt
+        }
+        frame.offset,frame.stored,frame.codec=at,u32(x.stored),x.codec
+        at+=i64(x.stored)
+    }
+    if at!=src.size-table {return p,.Corrupt}
+    p.entry=int(h.entry)
+    return p,.None
+}
+
+// Where an installed copy holds a chunk; a wanted chunk no copy holds has no path.
+@(private)
+Release_Local :: struct {path:string,offset:i64}
+
+// Indexes the wanted chunks the files under dirs hold. Each is checked again when read.
+@(private)
+release_local_index :: proc(dirs:[]string,local:^map[store.Hash]Release_Local) {
+    cutter:Release_Cutter
+    defer cutter_destroy(&cutter)
+    if !cutter_init(&cutter) {return}
+    for dir in dirs {
+        walker:=os.walker_create(dir)
+        defer os.walker_destroy(&walker)
+        for f in os.walker_walk(&walker) {
+            if f.type!=.Regular || f.size<=0 {continue}
+            file,e:=os.open(f.fullpath)
+            if e!=nil {continue}
+            defer os.close(file)
+            cutter_start(&cutter,file,f.size,nil)
+            path:string
+            offset:i64
+            for {
+                chunk,ok,_:=cutter_next(&cutter)
+                if !ok {break}
+                address:=store.address_of_bytes(chunk)
+                if l,wanted:=local[address];wanted && l.path=="" {
+                    if path=="" {path=strings.clone(f.fullpath,context.temp_allocator)}
+                    local[address]={path,offset}
+                }
+                offset+=i64(len(chunk))
             }
         }
-        output:serial.Atomic_File
+    }
+}
+
+// Writes the plan's files under stage (or only checks them), each chunk from an installed copy
+// when local holds it, else decoded from its frame, and always checked against its address.
+@(private)
+release_unpack :: proc(p:^Release_Plan,src:Release_Source,local:^map[store.Hash]Release_Local,
+                       stage:string,proof:^Game_Proof=nil) -> (error:Release_Pack_Error) {
+    raw_buffer,re:=make([]u8,store.CHUNK_MAX)
+    stored_buffer,se:=make([]u8,store.CHUNK_MAX)
+    defer {delete(raw_buffer);delete(stored_buffer)}
+    if re!=nil || se!=nil {return .Out_Of_Memory}
+    decoder:data.Decoder
+    if data.decoder_init(&decoder)!=.None {return .Out_Of_Memory}
+    defer data.decoder_destroy(&decoder)
+    held:^os.File
+    held_path:string
+    defer if held!=nil {os.close(held)}
+    for f,i in p.files {
+        kept:[]u8
+        if proof!=nil {
+            if i==p.entry {proof.entry=strings.clone(f.path,context.temp_allocator)}
+            if f.path!=GAME_RECEIPT && f.path!="mirai.play" {
+                if !blake3.update(&proof.hash,p.tree[f.tree[0]:f.tree[1]]) {return .Limit}
+            }
+            if f.path==GAME_RECEIPT || f.path==project.PROJECT_FILE || f.path=="mirai.play" {
+                if f.record.size>1<<20 {return .Limit}
+                e:runtime.Allocator_Error
+                if kept,e=make([]u8,int(f.record.size),context.temp_allocator);e!=nil {return .Out_Of_Memory}
+            }
+        }
+        output:^os.File
+        defer if output!=nil {os.close(output)}
         if stage!="" {
-            to,ae:=strings.concatenate({stage,"/",path},context.temp_allocator)
+            to,ae:=strings.concatenate({stage,"/",f.path},context.temp_allocator)
             if ae!=nil {return .Out_Of_Memory}
             if e:=os.make_directory_all(os.dir(to));e!=nil && e!=.Exist {return .IO}
-            f,e:=os.open(to,{.Write,.Create,.Excl},os.Permissions_Default_File)
+            file,e:=os.open(to,{.Write,.Create,.Excl},os.Permissions_Default_File)
             if e!=nil {return .IO}
-            output.file=f
-            s.output=&output
+            output=file
         }
-        ok:=release_transfer(&s,file,i64(r.size),content)
-        if output.file!=nil {
-            when ODIN_OS!=.Windows {
-                if r.executable==1 && os.fchmod(output.file,os.perm(0o755))!=nil {ok=false}
+        at:=0
+        for k in f.chunks[0]..<f.chunks[1] {
+            c:=p.chunks[k]
+            raw:=raw_buffer[:c.size]
+            found:=false
+            if local!=nil {
+                if l,ok:=local[c.address];ok && l.path!="" {
+                    if held_path!=l.path {
+                        if held!=nil {os.close(held)}
+                        held,_=os.open(l.path)
+                        held_path=l.path
+                    }
+                    if held!=nil {
+                        n,e:=os.read_at(held,raw,l.offset)
+                        found=e==nil && n==len(raw) && store.address_of_bytes(raw)==c.address
+                    }
+                }
             }
-            if os.close(output.file)!=nil {return .IO}
+            if !found {
+                frame:=p.frames[p.frame_of[k]]
+                stored:=stored_buffer[:frame.stored]
+                if !src.read(src.data,frame.offset,stored) {return .IO}
+                if frame.codec==store.CODEC_NONE {copy(raw,stored)}
+                else if data.decode(&decoder,data.MDC3,stored,raw)!=.None {return .Corrupt}
+                if store.address_of_bytes(raw)!=c.address {return .Corrupt}
+            }
+            if kept!=nil {copy(kept[at:],raw)}
+            at+=len(raw)
+            if output!=nil {
+                if n,e:=os.write(output,raw);e!=nil || n!=len(raw) {return .IO}
+            }
         }
-        if !ok {return .IO}
+        if output!=nil {
+            when ODIN_OS!=.Windows {
+                if f.record.executable==1 && os.fchmod(output,os.perm(0o755))!=nil {return .IO}
+            }
+            closed:=os.close(output)
+            output=nil
+            if closed!=nil {return .IO}
+        }
+        if kept!=nil {
+            switch f.path {
+            case GAME_RECEIPT: proof.receipt=string(kept)
+            case project.PROJECT_FILE: proof.manifest=string(kept)
+            case "mirai.play": proof.play=string(kept)
+            }
+        }
     }
-    if s.hash.length!=u64(size) {return .Corrupt}
-    if blake3.final(&s.hash)!=digest {return .Digest_Mismatch}
     return .None
 }
 
-release_verify_archive :: proc(
-    archive_path:string,expected_digest:blake3.Hash,
-) -> Release_Pack_Error {
+// Checks every file of an archive against its tree, then extracts it into dest when given,
+// checking each chunk again so a file changed meanwhile never installs.
+@(private)
+release_archive_read :: proc(archive_path:string,tree:blake3.Hash,limit:i64,count:int,
+                             dest:="",proof:^Game_Proof=nil) -> Release_Pack_Error {
     if archive_path=="" || strings.contains(archive_path,"\x00") {return .Unsafe_Path}
     file,e:=os.open(archive_path)
     if e!=nil {return .IO}
     defer os.close(file)
-    return release_scan(file,expected_digest,"",max(i64),max(int))
-}
-
-release_extract_safe :: proc(
-    archive_path:string,expected_digest:blake3.Hash,dest_dir:string,max_bytes:i64,max_files:int,
-) -> Release_Pack_Error {
-    if dest_dir=="" || strings.contains(dest_dir,"\x00") {return .Unsafe_Path}
-    if archive_path=="" || strings.contains(archive_path,"\x00") {return .Unsafe_Path}
-    file,e:=os.open(archive_path)
-    if e!=nil {return .IO}
-    defer os.close(file)
-    release_scan(file,expected_digest,"",max_bytes,max_files) or_return
-    if _,err:=os.lstat(dest_dir,context.temp_allocator);err!=.Not_Exist {return .Already_Installed}
-    parent:=os.dir(dest_dir)
+    size,se:=os.file_size(file)
+    if se!=nil {return .IO}
+    src:=Release_Source{file,release_file_read,size}
+    p:=release_plan(src,tree,limit,count) or_return
+    defer release_plan_destroy(&p)
+    release_unpack(&p,src,nil,"",proof) or_return
+    if dest=="" {return .None}
+    if _,err:=os.lstat(dest,context.temp_allocator);err!=.Not_Exist {return .Already_Installed}
+    parent:=os.dir(dest)
     if parent=="" {parent="."}
     if err:=os.make_directory_all(parent);err!=nil && err!=.Exist {return .IO}
     stage,err:=os.make_directory_temp(parent,".release-*",context.temp_allocator)
     if err!=nil {return .IO}
     defer os.remove_all(stage)
-    // Rehash what is installed, even if another process changes the open file.
-    if _,seek:=os.seek(file,0,.Start);seek!=nil {return .IO}
-    release_scan(file,expected_digest,stage,max_bytes,max_files) or_return
-    if os.rename(stage,dest_dir)!=nil {return .IO}
+    release_unpack(&p,src,nil,stage) or_return
+    if os.rename(stage,dest)!=nil {return .IO}
     return .None
+}
+
+release_verify_archive :: proc(archive_path:string,tree:blake3.Hash) -> Release_Pack_Error {
+    return release_archive_read(archive_path,tree,max(i64),max(int))
+}
+
+release_extract_safe :: proc(
+    archive_path:string,tree:blake3.Hash,dest_dir:string,max_bytes:i64,max_files:int,
+) -> Release_Pack_Error {
+    if dest_dir=="" || strings.contains(dest_dir,"\x00") {return .Unsafe_Path}
+    return release_archive_read(archive_path,tree,max_bytes,max_files,dest_dir)
 }

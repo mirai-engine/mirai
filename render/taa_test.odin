@@ -154,6 +154,17 @@ taa_smooth_motion_confidence_across_subpixel_speeds :: proc(t: ^testing.T) {
 	taa_expect_clean(t, f.device)
 }
 
+@(private = "file")
+taa_stripes :: proc(r: ^Renderer) -> (Texture_Handle, bool) {
+	// On the +Z face of taa_cube_mesh, V runs horizontally along the camera translation.
+	pattern: [64*64*4]u8
+	for i in 0 ..< 64*64 {
+		shade := u8(135) if (i/64/2)%2 == 0 else u8(195)
+		pattern[i*4+0], pattern[i*4+1], pattern[i*4+2], pattern[i*4+3] = shade, shade, shade, 255
+	}
+	return texture_add(r, {pixels = pattern[:], width = 64, height = 64, srgb = true, name = "taa stripes"})
+}
+
 // Under camera translation, anti-ringing prevents negative or overshooting
 // halos next to bright HDR edges while mid-contrast surface texture retains
 // clear contrast instead of blurring flat.
@@ -169,20 +180,8 @@ taa_translation_sharpness_and_anti_ringing :: proc(t: ^testing.T) {
 	defer fixture_destroy(&f)
 	r := f.renderer
 
-	// Mid-contrast vertical stripe texture (alternating ~0.25 and ~0.55 linear).
-	TEX :: 64
-	texels := make([]u8, TEX * TEX * 4)
-	defer delete(texels)
-	for y in 0 ..< TEX {
-		for x in 0 ..< TEX {
-			bright := ((x / 2) % 2) == 0
-			v := u8(195) if bright else u8(135)
-			i := (y * TEX + x) * 4
-			texels[i], texels[i + 1], texels[i + 2], texels[i + 3] = v, v, v, 255
-		}
-	}
-	stripe_tex, tex_ok := texture_add(r, {pixels = texels, width = TEX, height = TEX, srgb = true, name = "taa stripes"})
-	testing.expect(t, tex_ok, r.error)
+	stripe_tex, tex_ok := taa_stripes(r)
+	if !testing.expect(t, tex_ok, r.error) {return}
 
 	striped_mat := DEFAULT_MATERIAL
 	striped_mat.base_color = {1, 1, 1}
@@ -354,4 +353,149 @@ taa_preserves_thin_wire_disocclusion_reactive_and_shadow_marks :: proc(t: ^testi
 	testing.expectf(t, after_shadow_frames <= 10.5, "direct_marks drops shadow-changed pixel out of still accumulation: %f", after_shadow_frames)
 
 	taa_expect_clean(t, f.device)
+}
+
+// The two references and both light transitions start at the same jitter phase.
+// The left patch is a lit striped wall. The right patch is a row of constant
+// emissive wires that neither the camera nor the changing sun moves.
+@(test)
+taa_follows_a_light_step_without_unsettling_still_detail :: proc(t: ^testing.T) {
+	W :: 192
+	H :: 144
+	P :: int(TAA_JITTER_PHASES)
+	N :: 64 * 16
+	Series :: [P][2][N]f32
+	for lines in ([3]u32{H, H*2/3, H/2}) {
+		f: Fixture
+		settings := DEFAULT_SETTINGS
+		settings.gi_enabled, settings.sun_shadows, settings.taa = false, false, true
+		settings.resolution = lines
+		if !fixture_init(t, &f, W, H, settings) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		tex, ok := taa_stripes(r)
+		if !testing.expect(t, ok, r.error) {return}
+		stripes, emitter := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+		stripes.roughness, stripes.textures[.Base_Color], emitter.unlit = 0.9, tex, true
+		if !testing.expect(t, materials_set(r, {stripes, emitter}), r.error) {return}
+		vertices, indices := taa_cube_mesh()
+		mesh, made := mesh_add(r, vertices[:], indices[:])
+		if !testing.expect(t, made, r.error) {return}
+		wall := taa_trs({-1.55, 0, -0.5}, {2.8, 2.8, 1})
+		// A metre of clear space behind the wires makes a missed sample see a distinct depth.
+		back := taa_trs({1.8, 0, -1.5}, {3.2, 3.2, 1})
+		objects: [10]Instance_Desc
+		objects[0] = {object_id = 1, mesh = mesh, material = 1, transform = wall, tint = {1, 1, 1}}
+		objects[1] = {object_id = 2, mesh = mesh, material = 2, transform = back, emission = {0.02, 0.02, 0.02}}
+		unit := f32(10 * math.tan(f64(25 * math.PI / 180)) / H)
+		for &object, j in objects[2:] {
+			x := (f32(116 + 8*j - W/2) + 0.25*f32(j/4)) * unit
+			width := (0.50 + f32(j%4)*0.25) * unit
+			wire := taa_trs({x, 0, -0.005}, {width, 2, 0.01})
+			object = {object_id = u64(j+3), mesh = mesh, material = 2, transform = wire, emission = {2, 2, 2}}
+		}
+		low := Sun_Desc{direction = {0, 0.3, 1}, color = {1, 1, 1}, illuminance = 1.5*math.PI, enabled = true}
+		high := low
+		high.illuminance *= 4
+		lights := [2]Sun_Desc{low, high}
+		cam := Camera{position = {0, 0, 5}, forward = {0, 0, -1}, up = {0, 1, 0},
+			fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+		if !testing.expect(t, scene_given(r, objects[:], nil, low, {}), r.error) {return}
+		scale := r.scene.light_scale
+		color := make([]f16, W*H*4)
+		defer delete(color)
+		// Static low, static high, rising step, falling step.
+		held := new([4]Series)
+		defer free(held)
+		for level in 0 ..< 2 {
+			scene_set_environment(r, lights[level], {})
+			for frame in 0 ..< 6*P {
+				if frame == 5*P {scene_set_environment(r, lights[1-level], {})}
+				if !testing.expect(t, fixture_frame(&f, {camera = cam, camera_cut = frame == 0}), r.error) {return}
+				if frame < 4*P {continue}
+				if !testing.expect(t, r.scene.light_scale == scale && r.main.turn == u64(frame+1) &&
+					r.main.targets.height == lines && r.main.targets.taa_valid, "scale or history discontinuity") {return}
+				if !testing.expect(t, taa_read_color(t, &f, color)) {return}
+				block := level if frame < 5*P else 2+level
+				for panel in 0 ..< 2 {
+					for i in 0 ..< N {
+						x, y := 16 + panel*96 + i%64, H/2-8 + i/64
+						held[block][frame%P][panel][i] = f32(color[(y*W+x)*4+1])
+					}
+				}
+			}
+		}
+		lag: [2]f64
+		for phase in 0 ..< P/2 {
+			change := f64(0)
+			residual: [2]f64
+			for i in 0 ..< N {
+				change += abs(f64(held[0][phase][0][i] - held[1][phase][0][i]))
+				for level in 0 ..< 2 {
+					residual[level] += abs(f64(held[level+2][phase][0][i] - held[1-level][phase][0][i]))
+				}
+			}
+			if !testing.expect(t, change > 0.03*N, "the light step is measurable") {return}
+			lag += residual / (change * f64(P/2))
+		}
+		// Absolute per-pixel differences, before averaging. A row sum can hide
+		// flicker when two wires brighten and darken in opposite phases.
+		energy, flicker, worst, contrast: [3]f64
+		for k in 0 ..< 3 {
+			block, panel := k%2, k/2
+			for tile in 0 ..< 8 {
+				total, change, edges := f64(0), f64(0), f64(0)
+				for phase in 0 ..< P {
+					for row in 0 ..< 16 {
+						for x in tile*8 ..< tile*8+8 {
+							i := row*64 + x
+							v := f64(held[block][phase][panel][i])
+							total += v
+							change += abs(v - f64(held[block][(phase+P-1)%P][panel][i]))
+							if x > 0 {edges += abs(v - f64(held[block][phase][panel][i-1]))}
+						}
+					}
+				}
+				energy[k] += total
+				flicker[k] += change
+				contrast[k] += edges
+				worst[k] = max(worst[k], change/max(total, 1e-6))
+			}
+			if !testing.expect(t, energy[k] > 0.01*f64(P*N) && contrast[k] > 0.01*energy[k], "visible wall and wire contrast") {return}
+			flicker[k] /= energy[k]
+			contrast[k] /= energy[k]
+			energy[k] /= f64(P*N)
+		}
+		// First half of a jitter cycle after a 4x step, as a fraction of
+		// the step between converged references at each matching phase.
+		testing.expectf(t, lag.x < 0.36 && lag.y < 0.14, "%d lines: rising and falling lag %v", lines, lag)
+		for i in 0 ..< 2 {
+			testing.expectf(t, worst[i] < 0.0012 && contrast[i] > 0.14,
+				"%d lines: wall %d, worst flicker %v, contrast %v", lines, i, worst[i], contrast[i])
+		}
+		testing.expectf(t, flicker[2] < 0.12 && worst[2] < 0.17 && contrast[2] > 0.05,
+			"%d lines: wire flicker %v, worst %v, contrast %v", lines, flicker[2], worst[2], contrast[2])
+		if lines < H {
+			// A blank panel can be perfectly stable. The eight widths sum to seven
+			// output pixels per row. Keep at least 5% of their ideal excess light.
+			dark := f64(objects[1].emission.y * scale)
+			span := f64(objects[2].emission.y * scale) - dark
+			kept := (energy[2] - dark) * 64 / (7 * span)
+			testing.expectf(t, kept > 0.05, "%d lines retained %v of the wires", lines, kept)
+
+			// The foreground is gone. Allow two missed phases, then require clear background.
+			if !testing.expect(t, scene_update(r, 2, nil, true), r.error) {return}
+			for _ in 0 ..< 3 {
+				if !testing.expect(t, fixture_frame(&f, {camera = cam}), r.error) {return}
+			}
+			if !testing.expect(t, taa_read_color(t, &f, color)) {return}
+			residue := f64(0)
+			for i in 0 ..< N {
+				x, y := 112 + i%64, H/2-8 + i/64
+				residue = max(residue, abs(f64(color[(y*W+x)*4+1]) - dark))
+			}
+			testing.expectf(t, residue < 0.005*span, "%d lines left %v after removal", lines, residue)
+		}
+		taa_expect_clean(t, f.device)
+	}
 }

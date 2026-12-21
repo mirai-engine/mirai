@@ -56,15 +56,32 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
     `render/abi`, `asset`, `rhi`) are generated — no `.slang` file may redefine them.
   - Plugin/project constants: `//! mirai constant <NAME> <int|uint|float> <file.odin>` generates
     `include/constants/plugins/<name>.slang` (or `project`).
+- **Half precision (`mhalf`, `include/base.slang`):** colors, directions and BRDF terms a stage
+  holds in registers (the color, direction and term fields of `Shading`) are `mhalf`/`mhalfN`,
+  `half` unless `MIRAI_HALF_PRECISION` is 0; depth, positions, world-space math, alphas a lobe
+  squares, light intensities and sums stay `float`. Assign with an explicit `mhalfN(...)` (Slang
+  warns on implicit narrowing). A half is computed only: no 16-bit buffers, textures, stage
+  inputs/outputs or bit casts (`f32tof16`/`asuint16`; `halves.slang` packs bits without them). Each
+  compiled stage with `Float16` is widened (`rhi.spirv_widen_half`) and the result re-validated, so
+  a stage whose halves do not widen fails the generation by name.
 - **Local memory:** Dynamic-indexed local arrays inflate driver `outside_bytes` across all threads;
   share non-nested scratch via `static` arrays or read from buffers.
 - **Constants vs variants:**
   - `//! constant <name> <DEFINE>` (`native.slang`): specialization boolean (`pipeline_of`, zero
     extra shader compiles; bound resources need stand-ins when off). Mandatory sets build at
-    startup; `optional` sets (`unlayered`, `color`) build on first use.
+    startup; `optional` sets (`unlayered`, `color`) build on first use. `cost` (cull, raster,
+    shadow clusters, translucent) adds the per-mesh count of `profile.cost`; off, the stages bind
+    `Cost_State.stand_in` (`cost_bind`).
   - `//! variant <name> <DEFINE>...`: separate compilation only when device interface changes
     (`hw`, `clip`, `plain`/`layers`/`values`/`impostor`, `batches`, `sharpen`). Non-`hw` bases of
     `hw` stages and `//! software rays` skip Metal codegen (reflection-only cache).
+  - **Deferred (dev):** a project generation for development (`build.shaders_deferred`) runs no
+    compiler for software-ray stages where the last runs of the project (`pipelines.keys`) traced
+    by hardware alone (always on Metal), unless the stage cache or prior output has them. An
+    engine stage keeps the engine's entry without code, others leave the manifest, which names
+    the kind (`deferred`). A software tracer asks for them (`render.renderer_stages_lack`; traced
+    by hardware meanwhile or, on a device without, no scene drawn), and the editor compiles them
+    from then on. Game builds, `--whole`, `--backends all` and the engine generation compile all.
 
 ## Backends of a generation
 
@@ -93,10 +110,12 @@ sets Details card); parameters pack into a fixed reflected block.
   program writes alpha error with `Coverage`.
 - **Dual overloads:** Engine stages import `mirai_dual` only; `PROGRAM_LIBRARY` imports
   `mirai_dual_ops` only in program headers/probes (avoids Slang overload overhead on engine stages).
-- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `overlay`, `mesh`,
-  `particle_sprite`, `preview`, `impostor`, `decal`), `//! per vertex program [only]`, and
-  `//! per sky program`. `Options.unlayered` skips `layers` variants when no project material/
-  program uses layers. Editing one program recompiles only its domain stages.
+- **Stage expansion:** `//! per surface program <uses>` (`opaque`, `blend`, `glass`, `overlay`,
+  `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `glass` is what the glass layers
+  draw, transmissive and blended, with `glass_layer`/`glass_filter` of its own, `blend` additive),
+  `//! per vertex program [only]`, and `//! per sky program`. `Options.unlayered` skips `layers`
+  variants when no project material/program uses layers. Editing one program recompiles only its
+  domain stages.
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses`, `//! use <uses>`, and editor `preview`. Missing runtime use falls back to plain
   stage and reports `Stats.problem` with the `//! use` directive to add.
@@ -119,20 +138,38 @@ runs causal-neighbor RDO pass; BC7 preserves exact alpha extrema and cutoff side
 
 ## Cache and fingerprints
 
-- **Shared cache (`cache.odin`):** `<main checkout>/.mirai/cache/shaders` shared across worktrees/
-  projects (atomic writes, hash-verified reads, 30-day pruning). Project stamps store project-
-  relative paths and content hashes of published outputs + tools (survives moves and coarse
-  timestamps).
+- **Stage cache (`cache.odin`):** compiled stages live in the machine store's `cache-stages`
+  namespace (`STAGES_CACHE`, `cook/cache.entry_put`; `Options.store_root`, default the machine
+  store): one object per digest with its entry and the code of each backend, MDC3-compressed and
+  shared by every checkout and project of the machine. Code is hash-verified on read; hits set
+  their refs again in one commit at the end, and the machine sweep forgets entries unread for
+  14 days ([store caches](../../mirai-store/references/store.md#caches)).
+- **Shared cache folder:** `<main checkout>/.mirai/cache/shaders` keeps reflection, embedded
+  packs, flight locks, `peaks.txt` and the ledger (atomic writes, 30-day pruning). Project stamps
+  store project-relative paths and content hashes of published outputs + tools (survives moves
+  and coarse timestamps). Adding Metal after Vulkan translates the cached, validated SPIR-V and
+  reuses its reflection. Reflection-only entries never supply executable code.
 - **Declaration-level fingerprint (`declarations.odin`):** Hashes tools, flags, ABI,
   `GENERATOR_CONTRACT`, own source, and reachable transitive declarations only (`__LINE__`/
   `__COUNTER__`/raw strings/binary modules hash full file).
 - **Per-stage `extensions.slang`:** Defines only macros referenced by that stage's dependencies
   (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
-- **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` into
-  `Result.refused` without blocking others (engine failures abort). Stripping `//! parameter`
-  comments preserves line numbers so metadata-only edits republish catalog without recompiling.
+- **Refused & metadata edits:** Failing project/plugin programs cache `<fp>.refused.txt` and fail
+  alone ([failures](#failures-of-a-project)). The compiler cache ignores `//! parameter` and
+  `//! use` comments, keeping their newlines. Editing a use republishes the catalog and compiles
+  only newly requested stages missing from the cache.
 - **Memory admission:** `peaks.txt` tracks per-compile peak RAM; jobs admit largest-first against
   free RAM minus `MEMORY_RESERVE` and cross-process `compiling` charges (`BACKFILL_WINDOW`).
+- **One compile per digest:** a miss takes `flights/<digest>.lock` (`stage_flight`) before
+  compiling; a thread or process that waited reads the entry the holder committed instead of
+  compiling it again.
+- **Reused tool facts:** the Slang version (`slang-version.txt`, keyed on its files' size and
+  time), the frame reflection (`<digest>.frame.json`) and refused program probes (taken with
+  conservative reads and derivatives) are cached, so a no-op generation runs no compiler.
+- **Workers:** the default stays one per logical processor; 8 of 16 measured slower.
+- **Stage sizes:** `mirai shaders` lists the largest compiled stages by instructions after
+  inlining every call from the entry point and their `RayQuery` loops (`spirv_size`), and warns
+  above `STAGE_INSTRUCTIONS_BUDGET` or `STAGE_RAY_QUERIES_BUDGET` (reused stages are not parsed).
 
 ## Early stages and cancellation
 
@@ -150,6 +187,25 @@ Matching `generation.json` skips all compilers (`Result.current`, prints `up to 
 Atomic staged directory swap with rollback on failure. Executables embed `SHADERS_INTERFACE`;
 interface-preserving edits hot-reload via `mirai shaders`/`mirai build editor`, while interface
 changes return `Stale` and require rebuilding `render` and restarting the editor.
+
+## Failures of a project
+
+A generation of the engine (`odin`) publishes every stage or none. One of a project fails per unit:
+a refused program, or a stage that does not compile (also through a broken include it takes), is
+listed in `manifest.json` `failed` (`abi.Shader_Failure`) and `Result.failed`, and its siblings
+publish. The failed stage keeps the code the previous output had when `Shader_Entry.abi` (engine
+interface, shared structs, frame layout, its constants and its program's parameters) is unchanged
+(`kept`); an engine stage otherwise runs as the engine builds it; any other is left out. No stamp
+is written, so the next generation reports it again.
+
+- `mirai shaders`, `mirai build editor|game`, `mirai test` exit non-zero on any failure; a game
+  never ships with one.
+- The renderer names the failures (`Shader_Assets.failed`) and stages passes ask for that the
+  shaders lack (`renderer_shaders_missing`) in `Stats.problem`; the host logs them and reports
+  `shaders.failed` (`host.app_shaders_problem`); the editor toolbar shows **Shaders failed**.
+- A headless editor started with such shaders (`render check`, `bench`, `capture`, `play test`,
+  `session start`) exits `EDITOR_SHADERS` before its API opens, or after the frame that found a
+  missing stage; shaders its own session published later only show.
 
 ## Diagnostics
 
@@ -189,14 +245,19 @@ rewrites on change so stage body edits never recompile Odin. Never hand-edit or 
   per-stage `<stem>_params`, `SLOT_<STEM>_<BINDING>`, `<stem>_upload_<binding>`,
   `<stem>_constants_<binding>` with scalar offsets, `pad_<offset>`, and `#assert` layout checks.
 - Cached via `.mirai/shader-cache/bindings/<owner>.digest` under `bindings.lock` (runs in parallel
-  with full shader generation).
+  with full shader generation). The stamp holds the digest of its files, a reach digest of only
+  the declarations its stages and `//! mirai frame|shared` sources reach (`reach_hash`, as stage
+  fingerprints) and that of its output: an edit that reaches nothing bound skips reflection.
+- `mirai shaders` without `--project` writes every engine plugin with `shaders/` and `runtime/`
+  in one `bindings_generate` call over the union of their sources and dependencies.
 
 ### Publication from the editor
 
 `editor/material_programs.odin`: edits via `material.program.{create,edit}`, undo, or revert write
 to disk and trigger background generation (`thumbnail__<Program>.frag` publishes early; program-only
 edits call `program_stages_publish`; idle stages compile last; newer edits cancel in-flight jobs).
-`mirai shaders --project P` delegates to an open editor (`--whole` forces offline). Engine source
+`mirai shaders --project P` delegates to an open editor (`--whole` forces offline and compiles
+deferred stages). Engine source
 edits report `Stale` and require rebuilding the editor.
 
 ### Loading in `host`

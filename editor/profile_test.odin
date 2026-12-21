@@ -1,9 +1,11 @@
 package editor
 
 import "core:fmt"
+import "core:io"
 import "core:mem"
 import vmem "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -12,11 +14,13 @@ import "mirai:editor/api"
 import erender "mirai:engine/render"
 import "mirai:editor/history"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/serial"
+import "mirai:std/x86"
 
 @(private="file")
 MS :: i64(1_000_000)
@@ -258,6 +262,280 @@ the_summary_ranks_zones_by_their_own_time_and_reads_what_bounds_the_frames :: pr
     testing.expect(t,len(summary.notes)>0,"two frames are too few for percentiles")
 }
 
+// profile.samples: a sample counts in the function on top of its stack and
+// once in each function of it, inside the zones open on its thread when it
+// was taken.
+@(test)
+the_samples_of_a_capture_name_the_functions_inside_its_zones :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    // The first zone of a name on a thread, and a time a quarter into it.
+    at :: proc(c:^Profile_Capture,name:string,thread:int) -> i64 {
+        for z in c.zones {
+            if z.thread==thread && c.names[z.name]==name {return z.start_ns+z.ns/4}
+        }
+        return -1
+    }
+    in_a,in_job,in_b,in_worker:=at(&c,"a",0),at(&c,"job",0),at(&c,"b",0),at(&c,"job",1)
+    in_a+=2_000_000 // past the job a holds
+    testing.expect(t,in_a>=0 && in_job>=0 && in_b>=0 && in_worker>=0)
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x10,0x20,0x30)},
+        {ns=in_job,thread=0,frames=stack(0x40,0x20,0x30)},
+        {ns=in_b,thread=0,frames=stack(0x10,0x50,0x30)},
+        {ns=-1_000_000,thread=0,frames=stack(0x60)}, // before the first frame: in no zone
+        {ns=in_worker,thread=1,frames=stack(0x40,0x70,0x70)},
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        switch address {
+        case 0x10: return "hot","hot.odin",7,true
+        case 0x20: return "caller","",0,true
+        case 0x30: return "main","",0,true
+        case 0x40: return "job_fn","",0,true
+        case 0x50: return "other","",0,true
+        case 0x70: return "worker_loop","",0,true
+        }
+        return
+    }
+    find :: proc(out:Api_Profile_Samples,name:string) -> Api_Profile_Function {
+        for f in out.functions {if f.name==name {return f}}
+        return {}
+    }
+    all,error:=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,error=="" && all.samples==4 && all.outside==1)
+    hot:=find(all,"hot")
+    testing.expect(t,hot.self==2 && hot.inclusive==2 && hot.file=="hot.odin" && hot.line==7 && all.functions[0].self==2)
+    testing.expect(t,find(all,"main").self==0 && find(all,"main").inclusive==3 && find(all,"0x60").name=="","outside every zone: counted apart, in no function")
+    testing.expect(t,find(all,"worker_loop").inclusive==1,"a function twice in one stack counts once")
+    testing.expect_value(t,hot.self_ms,profile_ms(2.0/f64(len(c.frames))))
+
+    in_zone,_:=profile_samples_out(&c,"a","",16,symbolize)
+    testing.expect(t,in_zone.samples==2 && find(in_zone,"hot").self==1 && find(in_zone,"job_fn").self==1,"a holds job: both its samples, none of the worker's")
+    jobs,_:=profile_samples_out(&c,"job","",16,symbolize)
+    testing.expect_value(t,jobs.samples,2)
+    workers,_:=profile_samples_out(&c,"","workers",16,symbolize)
+    testing.expect(t,workers.samples==1 && workers.functions[0].name=="job_fn")
+    // Ignored (profile.ignore), a function on top leaves the count with its samples, and the list.
+    ignoring,_:=profile_samples_out(&c,"","",16,symbolize,[]string{"hot"})
+    testing.expect(t,ignoring.samples==2 && ignoring.ignored_samples==2 && find(ignoring,"hot").name=="" && find(ignoring,"job_fn").self==2 && find(ignoring,"job_fn").share==profile_ms(1))
+    // Who calls a function and what it calls, a stack once each.
+    callers,callees,edges_error:=profile_samples_edges(&c,"","","caller",16,symbolize)
+    testing.expect(t,edges_error=="" && len(callers)==1 && callers[0].name=="main" && callers[0].samples==2 && callers[0].share==1)
+    testing.expect(t,len(callees)==2 && callees[0].name=="hot" && callees[0].samples==1 && callees[1].name=="job_fn" && callees[0].share==profile_ms(0.5))
+    root_callers,root_callees,_:=profile_samples_edges(&c,"","","main",16,symbolize)
+    testing.expect(t,len(root_callers)==0 && len(root_callees)==2 && root_callees[0].name=="caller" && root_callees[0].samples==2)
+    _,_,edges_error=profile_samples_edges(&c,"","","nope",16,symbolize)
+    testing.expect(t,edges_error!="")
+    // The call graph of the functions of the stacks with caller.
+    graph:=strings.builder_make(context.temp_allocator)
+    nodes,graph_error:=profile_function_dot(&c,strings.to_writer(&graph),"caller",symbolize)
+    text:=strings.to_string(graph)
+    testing.expectf(t,graph_error=="" && nodes==4 && strings.count(text," -> ")==3,"main, caller, hot and job_fn; main to caller, caller to both:\n%s",text)
+    testing.expect(t,strings.contains(text,"caller\\n2 stacks, 0 on top") && strings.contains(text,`style="filled,bold"`))
+    // A thread by its number, which threads lists with its samples.
+    testing.expect(t,len(all.threads)==2 && all.threads[0]=={0,3} && all.threads[1]=={1,1})
+    one_thread,_:=profile_samples_out(&c,"","1",16,symbolize)
+    testing.expect(t,one_thread.samples==1 && one_thread.functions[0].name=="job_fn")
+    _,error=profile_samples_out(&c,"","-1",16,symbolize)
+    testing.expect(t,error!="")
+    _,error=profile_samples_out(&c,"nope","",16,symbolize)
+    testing.expect(t,error!="")
+    one,_:=profile_samples_out(&c,"","",1,symbolize)
+    testing.expect(t,len(one.functions)==1 && one.functions[0].name==all.functions[0].name,"top 1 lists the first")
+    c.sampled=false
+    _,error=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,error!="" && strings.contains(error,"samples:true"),"a capture without samples says how to record them")
+    c.sampling_failed=true
+    _,error=profile_samples_out(&c,"","",16,symbolize)
+    testing.expect(t,strings.contains(error,"could not start"),"a capture whose sampler did not start says so")
+}
+
+// profile.instructions: the self samples of one function, by the instruction
+// of its code they stopped at, the code decoded as the function runs it.
+@(test)
+the_samples_of_a_function_fall_on_its_instructions :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    in_a:=i64(-1)
+    for z in c.zones {
+        if z.thread==0 && c.names[z.name]=="a" {in_a=z.start_ns+z.ns/4+2_000_000;break}
+    }
+    testing.expect(t,in_a>=0)
+    // f: push rbp; mov rbp, rsp; add eax, 0x1; pop rbp; ret, at 0x1000.
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1004,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1007,0x20)},
+        {ns=in_a,thread=0,frames=stack(0x1002,0x20)}, // inside mov: no start of an instruction
+        {ns=in_a,thread=0,frames=stack(0x20,0x1004)}, // f returned to, not on top
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        if address>=0x1000 && address<0x1009 {return "f","f.odin",int(address-0x1000)+10,true}
+        return "caller","",0,true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) f:=[9]u8{0x55,0x48,0x89,0xE5,0x83,0xC0,0x01,0x5D,0xC3}
+        if address<0x1000 || address>=0x1009 {return}
+        return f[:],0x1000,true
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.outside==1 && out.size==9 && out.file=="f.odin")
+    if !testing.expect_value(t,len(out.instructions),5) {return}
+    texts:=[5]string{"push rbp","mov rbp, rsp","add eax, 0x1","pop rbp","ret"}
+    counts:=[5]int{0,0,2,1,0}
+    offsets:=[5]int{0,1,4,7,8}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.samples,counts[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.line,offsets[i]+10)
+    }
+    testing.expect_value(t,out.instructions[2].share,profile_ms(0.5))
+    // By line: lines 14 and 17 (add and pop), the add's twice.
+    testing.expect(t,len(out.lines)==2 && out.lines[0]=={14,2,profile_ms(0.5)} && out.lines[1].line==17 && out.lines[1].samples==1)
+    hot,_:=profile_instructions_out(&c,"f","","",1,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==1 && hot.instructions[0].text=="add eax, 0x1","top keeps the hottest")
+    _,error=profile_instructions_out(&c,"caller","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no code known for it")
+    _,error=profile_instructions_out(&c,"nope","","",0,symbolize,code_of)
+    testing.expect(t,error!="","no sample stopped in it")
+}
+
+// A function whose cold part the compiler moved away from the rest: its
+// samples count in both pieces, each instruction saying which; a sample in
+// code with no unwind data counts outside.
+@(test)
+the_pieces_of_a_function_are_joined :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    // Hot at 0x3000: add eax, 0x1; ret. Cold at 0x1000, below it: ud2.
+    // 0x5000 is named f too, but no unwind data covers it.
+    c.samples=[]Profile_Stack_Record{
+        {thread=0,frames=stack(0x3000)},
+        {thread=0,frames=stack(0x3003)},
+        {thread=0,frames=stack(0x1000)},
+        {thread=0,frames=stack(0x5000)},
+    }
+    for &sample in c.samples {sample.ns=c.zones[0].start_ns+1}
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        return "f","f.odin",int(address),true
+    }
+    code_of :: proc(address:uintptr) -> (code:[]u8,begin:uintptr,ok:bool) {
+        @(static) hot:=[4]u8{0x83,0xC0,0x01,0xC3}
+        @(static) cold:=[2]u8{0x0F,0x0B}
+        if address>=0x3000 && address<0x3004 {return hot[:],0x3000,true}
+        if address>=0x1000 && address<0x1002 {return cold[:],0x1000,true}
+        return
+    }
+    out,error:=profile_instructions_out(&c,"f","","",0,symbolize,code_of)
+    testing.expect_value(t,error,"")
+    testing.expect(t,out.samples==4 && out.pieces==2 && out.outside==1 && out.size==6)
+    if !testing.expect_value(t,len(out.instructions),3) {return}
+    texts:=[3]string{"ud2","add eax, 0x1","ret"}
+    pieces:=[3]int{0,1,1}
+    offsets:=[3]int{0,0,3}
+    lines:=[3]int{0x1000,0x3000,0x3003}
+    for instruction,i in out.instructions {
+        testing.expect_value(t,instruction.text,texts[i])
+        testing.expect_value(t,instruction.piece,pieces[i])
+        testing.expect_value(t,instruction.offset,offsets[i])
+        testing.expect_value(t,instruction.samples,1)
+        testing.expect_value(t,instruction.line,lines[i])
+    }
+    hot,_:=profile_instructions_out(&c,"f","","",2,symbolize,code_of)
+    testing.expect(t,len(hot.instructions)==2 && hot.instructions[0].piece==0 && hot.instructions[1].piece==1,"top keeps the order of the pieces")
+}
+
+// The code of a function of this process, as profile.instructions reads it:
+// every byte of profile_instructions_out decodes to instructions LLVM wrote,
+// end to end.
+@(test)
+the_code_of_a_function_of_this_process_decodes_end_to_end :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {return}
+    code,begin,ok:=profile_code_of(uintptr(rawptr(profile_instructions_out))+16)
+    if !testing.expect(t,ok,"its module has unwind data for it") {return}
+    testing.expect(t,begin<=uintptr(rawptr(profile_instructions_out)) && len(code)>64)
+    tables,error:=x86.tables_make()
+    if !testing.expect(t,error==nil) {return}
+    defer x86.tables_destroy(tables)
+    at,count:=0,0
+    for at<len(code) {
+        instruction,decoded:=x86.decode(tables,code[at:],u64(begin)+u64(at))
+        if !testing.expectf(t,decoded && instruction.mnemonic!="(bad)","an instruction at +%d: % x",at,code[at:min(at+8,len(code))]) {return}
+        at+=instruction.length
+        count+=1
+    }
+    testing.expect_value(t,at,len(code))
+    testing.expect(t,count>16)
+}
+
+// What is ignored leaves its own time out of the frame the shares divide and
+// out of the lists, and every answer says what it left out.
+@(test)
+what_is_ignored_leaves_its_own_time_out_of_the_totals :: proc(t:^testing.T) {
+    s:Session
+    defer for &c in s.profiles.captures {profile_capture_free(&c)}
+    before,after:=&s.profiles.captures[0],&s.profiles.captures[1]
+    if !testing.expect(t,capture_fixture(before,1,12)) {return}
+    if !testing.expect(t,capture_fixture(after,2,4)) {return}
+    plain:=profile_summary(before,8)
+    testing.expect_value(t,len(plain.ignored),0)
+    testing.expect_value(t,plain.zones[0].share,profile_ms(7/f64(plain.frame.mean_ms)))
+
+    testing.expect(t,profile_ignore(&s.profiles,"pacing",true) && profile_ignore(&s.profiles,"b",true))
+    names:=profile_ignored_names(&s.profiles)
+    summary:=profile_summary(before,8,ignored=names)
+    for z in summary.zones {testing.expectf(t,z.name!="b","b is ignored, yet listed")}
+    for part in summary.parts {testing.expectf(t,part.name!="pacing","pacing is ignored, yet listed")}
+    testing.expect(t,len(summary.ignored)==2 && summary.ignored[0].name=="pacing" && summary.ignored[0].mean_ms==2 && summary.ignored[1].name=="b" && summary.ignored[1].mean_ms==1)
+    // The frame itself is what it took: only the shares leave them out.
+    testing.expect_value(t,summary.frame.mean_ms,plain.frame.mean_ms)
+    whole:=f64(plain.frame.mean_ms)-3
+    a:=summary.zones[0]
+    testing.expect(t,a.name=="a" && a.share==profile_ms(7/whole) && a.total_share==profile_ms(8/whole))
+
+    detail,error:=profile_zone_detail(before,"a","",1,names)
+    testing.expect(t,error=="" && !detail.ignored && detail.share==a.share && detail.total_share==a.total_share)
+    detail,error=profile_zone_detail(before,"b","",1,names)
+    testing.expect(t,error=="" && detail.ignored)
+
+    x,y:=profile_digest(before),profile_digest(after)
+    result:=profile_compare(&x,&y,8,names)
+    for z in result.zones {testing.expectf(t,z.name!="b","b is ignored, yet compared")}
+    testing.expect(t,len(result.ignored)==2 && result.zones[0].name=="a")
+
+    // Taken back, b counts again; a name past the panel's cut is the name it cuts.
+    testing.expect(t,profile_ignore(&s.profiles,"b",false) && !profile_is_ignored(&s.profiles,"b") && profile_is_ignored(&s.profiles,"pacing"))
+    long:="a_zone_whose_name_runs_past_what_the_panel_keeps_of_it"
+    testing.expect(t,profile_ignore(&s.profiles,long,true) && profile_is_ignored(&s.profiles,long[:PROFILER_NAME]) && s.profiles.ignored_count==2)
+    // At most PROFILE_IGNORED at once, and the one past them is refused.
+    names_buffer:[PROFILE_IGNORED][4]u8
+    for i in 0..<PROFILE_IGNORED-2 {
+        names_buffer[i]={'z',u8('a'+i/26),u8('a'+i%26),'x'}
+        testing.expect(t,profile_ignore(&s.profiles,string(names_buffer[i][:]),true))
+    }
+    testing.expect(t,!profile_ignore(&s.profiles,"one more",true) && s.profiles.ignored_count==PROFILE_IGNORED)
+
+    // The method: clear takes all back, include needs a name.
+    params:=Api_Profile_Ignore_Params{clear=true}
+    copy(params.name[:],"editor")
+    profile_answer_expect(t,&s,api_profile_ignore,&params,Api_Profile_Ignore_Params,Api_Profile_Ignore)
+    testing.expect(t,s.profiles.ignored_count==1 && profile_is_ignored(&s.profiles,"editor"))
+}
+
 // A pass keeps the commands it recorded: a frame answers the sum of its
 // passes, and the summary and the panel the most a frame recorded in each.
 @(test)
@@ -268,32 +546,50 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     names:=[]string{"cull","shadows"}
     passes:=[]Profile_Pass_Record{
-        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2}},
-        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1}},
-        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1}},
+        {name=0,ns=MS,commands={dispatches=3,pipeline_binds=2,encoders=1},pressure={threads=1024}},
+        {name=1,ns=MS,commands={indirect_draws=4,indirect_records=12,pipeline_binds=1,render_passes=2},pressure={registers=40}},
+        {name=0,ns=MS,commands={dispatches=5,indirect_dispatches=1,pipeline_binds=1,barriers=4},pressure={threads=512,registers=64}},
     }
     c.pass_names,c.passes=names,passes
-    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
-    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,1,true
-    Case :: struct {pass:string,most:rhi.Pass_Commands}
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured,c.frames[0].submissions=0,2,true,1
+    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured,c.frames[1].submissions=2,1,true,2
+    Case :: struct {pass:string,most:rhi.Pass_Commands,pressure:rhi.Pipeline_Pressure}
     cases:=[]Case{
-        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2}},
-        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1}},
+        {"cull",{dispatches=5,indirect_dispatches=1,pipeline_binds=2,barriers=4,encoders=1},{registers=64,threads=512}},
+        {"shadows",{indirect_draws=4,indirect_records=12,pipeline_binds=1,render_passes=2},{registers=40}},
     }
-    most:=profile_pass_commands(&c)
+    most,pressure:=profile_pass_commands(&c)
     compact:=profile_summary(&c,4)
     detailed:=profile_summary(&c,4,details=true)
     for w,i in cases {
         testing.expect_value(t,most[i],w.most)
-        for pass in compact.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,rhi.Pass_Commands{})}}
-        for pass in detailed.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most)}}
+        testing.expect_value(t,pressure[i],w.pressure)
+        for pass in compact.gpu {if pass.name==w.pass {testing.expect(t,pass.commands=={} && pass.pressure=={})}}
+        for pass in detailed.gpu {if pass.name==w.pass {testing.expect_value(t,pass.commands,w.most);testing.expect_value(t,pass.pressure,w.pressure)}}
+    }
+    // With details the summary has the most a frame recorded over all its
+    // passes, and the most command buffers one submitted.
+    testing.expect_value(t,detailed.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=5,indirect_dispatches=1,pipeline_binds=3,barriers=4,render_passes=2,encoders=1})
+    testing.expect_value(t,detailed.command_buffers,2)
+    testing.expect(t,compact.commands=={} && compact.command_buffers==0)
+    // The analytic bytes the capture kept, in MiB, summed.
+    c.traffic=[]gpu.Pass_Traffic{{name="geometry",stage=.Geometry,read=1<<20,written=3<<20},{name="taa",stage=.Custom,read=2<<20}}
+    c.traffic_views=1
+    traffic:=profile_summary(&c,4,details=true).traffic
+    testing.expect(t,traffic.views==1 && traffic.read_mb==3 && traffic.written_mb==3 && len(traffic.passes)==2 && traffic.passes[1].name=="taa" && traffic.passes[1].read_mb==2)
+    // A system that lowered its clocks for heat while it recorded says so; one that ran cool or does not say, nothing.
+    for state in platform.Thermal_State {
+        c.conditions.thermal=state
+        profile_read(&c)
+        said:=strings.contains(strings.join(c.reading.notes,"\n",context.temp_allocator),"lowers the clocks")
+        testing.expectf(t,said==(state>.Nominal),"%v: %v",state,c.reading.notes)
     }
     // A frame lists every pass as it ran, and what the GPU counted of it.
     c.frames[0].counted=true
     c.frames[0].counts.small_triangles[.Grass]=7
     c.frames[0].counts.shadow.small[.Terrain]=3
     frame:=profile_frame_out(&c,0,2,0)
-    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
+    testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3,render_passes=2,encoders=1})
     if testing.expect_value(t,len(frame.gpu),2) {
         testing.expect_value(t,frame.gpu[0].name,"cull")
         testing.expect_value(t,frame.gpu[1].name,"shadows")
@@ -448,17 +744,165 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     testing.expect(t,compare_of(&free,&free).comparable)
 }
 
+// What an exporter writes, as text.
+@(private="file")
+export_text :: proc(c:^Profile_Capture,write:proc(c:^Profile_Capture,w:io.Writer) -> int) -> (text:string,count:int) {
+    b:=strings.builder_make(context.temp_allocator)
+    count=write(c,strings.to_writer(&b))
+    return strings.to_string(b),count
+}
+
+// The file profile.export writes, as it writes it, is what the exporter makes.
+@(test)
+the_export_writes_the_file_as_it_makes_it :: proc(t:^testing.T) {
+    s:Session
+    defer for &c in s.profiles.captures {profile_capture_free(&c)}
+    c:=&s.profiles.captures[0]
+    if !testing.expect(t,capture_fixture(c,1,12)) {return}
+    folder,_:=os.make_directory_temp("","mirai-export-*",context.temp_allocator)
+    defer os.remove_all(folder)
+    for format in Profile_Export_Format {
+        params:=Api_Profile_Export_Params{id=1,format=format}
+        path:=fmt.tprintf("%s/out",folder)
+        copy(params.path[:],path)
+        method:=api.Method{params_id=Api_Profile_Export_Params,result_id=Api_Profile_Export}
+        result:Api_Profile_Export
+        call:=api.Call{method=&method,params=&params,result=&result,allocator=context.temp_allocator}
+        api_profile_export(&s,&call)
+        if !testing.expectf(t,!call.failed,"%v: %s",format,call.error.message) {continue}
+        written,_:=os.read_entire_file(path,context.temp_allocator)
+        writers:=[Profile_Export_Format]proc(c:^Profile_Capture,w:io.Writer) -> int{.Chrome=profile_trace,.Folded=profile_folded,.Dot=profile_dot}
+        text,count:=export_text(c,writers[format])
+        testing.expectf(t,string(written)==text && result.bytes==len(text) && result.events==count,"%v: %d bytes written, %d made",format,result.bytes,len(text))
+    }
+}
+
 @(test)
 a_capture_exports_as_a_trace_event_file :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,4)) {return}
     defer profile_capture_free(&c)
-    text,events:=profile_trace(&c)
+    text,events:=export_text(&c,profile_trace)
     // Two thread names, two events per frame and every zone that is not a frame.
     testing.expect_value(t,events,2+2*2+len(c.zones))
     testing.expect(t,strings.contains(text,`"name":"a","ph":"X","pid":1,"tid":0`))
     testing.expect(t,strings.contains(text,`"args":{"name":"worker 1"}`))
     testing.expect(t,strings.has_suffix(text,"]}\n"))
+}
+
+// profile.zone follows the zones around and inside one as many levels as asked,
+// and each inside names the zone it is right inside.
+@(test)
+a_zone_answers_the_levels_around_and_inside_it :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    near,error:=profile_zone_detail(&c,"editor","main")
+    testing.expect(t,error=="" && len(near.children)==2 && near.children[0].name=="a" && near.children[0].parent=="editor" && near.children[0].depth==1 && near.children[1].name=="b")
+    testing.expect_value(t,len(near.parents),0) // a part of the frame: the frame zone bounds the frames and is none
+    deep,_:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect(t,len(deep.children)==3 && deep.children[2].name=="job" && deep.children[2].parent=="a" && deep.children[2].depth==2 && deep.children[2].total_ms==1)
+    job,_:=profile_zone_detail(&c,"job","main",3)
+    testing.expect(t,len(job.parents)==2 && job.parents[0].name=="a" && job.parents[0].depth==1 && job.parents[1].name=="editor" && job.parents[1].depth==2 && job.parents[0].calls_per_frame==1)
+}
+
+// The call graph of a capture: a box a zone and kind of thread, an arrow a
+// zone right inside another, and those that carry little of the frame dotted.
+@(test)
+a_capture_exports_as_a_call_graph :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    text,nodes:=export_text(&c,profile_dot)
+    testing.expect_value(t,nodes,6) // editor, a, b, job, pacing; the job of the worker apart
+    testing.expect_value(t,strings.count(text," -> "),3) // editor to a and b, a to job
+    testing.expect(t,strings.has_prefix(text,"digraph \"capture 1\" {\n") && strings.has_suffix(text,"}\n"))
+    testing.expect(t,strings.contains(text,"subgraph cluster_main {") && strings.contains(text,"subgraph cluster_workers {"))
+    testing.expect(t,strings.contains(text,"a\\nself 7.000 ms, total 8.000 ms"),"a takes 7 ms of its own and 8 in all a frame")
+    testing.expectf(t,strings.count(text,"style=dotted")==2,"b and the job inside a carry 1 ms a frame each:\n%s",text)
+    // What the DOT writes is the graph the Call graph of the profiler draws.
+    g:=profile_zone_graph(&c,nil)
+    testing.expect(t,len(g.nodes)==6 && len(g.edges)==3)
+    testing.expect(t,!g.nodes[0].worker && g.nodes[5].worker,"the zones of the main thread first")
+    for n in g.nodes {
+        if n.name=="a" && !n.worker {testing.expect(t,abs(n.ms-8)<1e-6 && abs(n.self_ms-7)<1e-6 && n.heat>0)}
+    }
+    // A name keeps its quotes inside the label.
+    c.names[c.zones[0].name]=`say "hi"`
+    text,_=export_text(&c,profile_dot)
+    testing.expect(t,strings.contains(text,`say \"hi\"`))
+}
+
+// A sampled capture exports the functions under the zones: each sample inside
+// a zone adds the period under that zone's path, and the zone keeps the rest.
+@(test)
+a_sampled_capture_exports_its_functions_under_the_zones :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=vmem.arena_allocator(&c.arena)
+    // Two samples a quarter into the first a of the main thread, one in a worker's job, one in no zone.
+    in_a,in_worker:=i64(-1),i64(-1)
+    for z in c.zones {
+        if z.thread==0 && c.names[z.name]=="a" && in_a<0 {in_a=z.start_ns+z.ns*3/4}
+        if z.thread==1 && c.names[z.name]=="job" && in_worker<0 {in_worker=z.start_ns+z.ns/2}
+    }
+    stack :: proc(frames:..uintptr) -> []uintptr {return slice.clone(frames)}
+    c.samples=[]Profile_Stack_Record{
+        {ns=in_a,thread=0,frames=stack(0x10,0x20)},
+        {ns=in_a+1,thread=0,frames=stack(0x10,0x20)},
+        {ns=in_worker,thread=1,frames=stack(0x30)},
+        {ns=-5_000_000,thread=0,frames=stack(0x40)},
+    }
+    c.sampled,c.sample_period_us=true,1000
+    symbolize :: proc(address:uintptr,returned:bool) -> (name,file:string,line:int,ok:bool) {
+        switch address {
+        case 0x10: return "hot","",0,true
+        case 0x20: return "caller","",0,true
+        case 0x30: return "work;er","",0,true
+        }
+        return
+    }
+    b:=strings.builder_make(context.temp_allocator)
+    paths:=profile_folded_sampled(&c,strings.to_writer(&b),symbolize)
+    text:=strings.to_string(b)
+    testing.expect_value(t,paths,8)
+    testing.expectf(t,strings.contains(text,"main;editor;a;caller;hot 2000000\n"),"two samples of 1 ms under a, outermost first:\n%s",text)
+    testing.expectf(t,strings.contains(text,"main;editor;a 4000000\n"),"a keeps its 6 ms less the 2 its samples took:\n%s",text)
+    testing.expectf(t,strings.contains(text,"worker 1;job;work_er 1000000\n") && strings.contains(text,"worker 1;job 3000000\n"),"%s",text)
+    testing.expect(t,!strings.contains(text,"0x40"),"a sample in no zone is left out")
+    plain,_:=export_text(&c,profile_folded)
+    testing.expect(t,strings.contains(plain,"main;editor;a 6000000\n") && !strings.contains(plain,"hot"),"without symbols, the zones alone")
+}
+
+@(test)
+a_capture_exports_as_folded_stacks :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,4)) {return}
+    defer profile_capture_free(&c)
+    // Per frame: editor 6 ms holds a 4 ms (holding job 1 ms) and b 1 ms; pacing 2 ms; a worker job 2 ms.
+    // Self times summed over the two frames, in ns.
+    text,paths:=export_text(&c,profile_folded)
+    testing.expect_value(t,paths,6)
+    testing.expect_value(t,text,
+        "main;editor 2000000\n"+
+        "main;editor;a 6000000\n"+
+        "main;editor;a;job 2000000\n"+
+        "main;editor;b 2000000\n"+
+        "main;pacing 4000000\n"+
+        "worker 1;job 4000000\n")
+
+    // Without its parent a zone still lands under the outer zone that held it.
+    kept:=make([dynamic]Profile_Zone_Record,context.temp_allocator)
+    for zone in c.zones {
+        if c.names[zone.name]!="a" {append(&kept,zone)}
+    }
+    all:=c.zones
+    c.zones=kept[:]
+    lost,_:=export_text(&c,profile_folded)
+    c.zones=all
+    testing.expect(t,strings.contains(lost,"main;editor;?;job 2000000\n"),lost)
+    testing.expect(t,!strings.contains(lost,";a"),lost)
 }
 
 @(test)
@@ -762,7 +1206,8 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     if !testing.expect(t,capture_fixture(&c,1,12)) {return}
     defer profile_capture_free(&c)
     context.allocator=context.temp_allocator
-    c.memory=true
+    c.memory,c.sampled=true,true
+    c.conditions.samples,c.conditions.frame_only=true,true
     digest:=profile_digest(&c)
     digest.run={engine="abc",project="123",camera={position={9,8,7},fov_deg=30},tick_before=70}
     path,error:=profile_baseline_save(root,"before",digest)
@@ -772,7 +1217,25 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     loaded,load_error:=profile_baseline_load(root,"before")
     if !testing.expect_value(t,load_error,"") {return}
     testing.expect_value(t,loaded.run,digest.run)
-    testing.expect(t,loaded.memory && loaded.version==PROFILE_BASELINE_VERSION)
+    testing.expect(t,loaded.memory && loaded.sampled && loaded.conditions.frame_only && loaded.version==PROFILE_BASELINE_VERSION)
+    detailed:=digest
+    detailed.conditions.frame_only=false
+    mismatch:=profile_compare(&loaded,&detailed,8)
+    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid && mismatch.mean_ms=={})
+    testing.expect(t,len(mismatch.differences)==1 && mismatch.differences[0].field=="frame_only" && mismatch.differences[0].blocking)
+    unsampled:=digest
+    unsampled.sampled=false
+    mismatch=profile_compare(&loaded,&unsampled,8)
+    testing.expect(t,!mismatch.comparable && mismatch.verdict==.Invalid && mismatch.mean_ms=={})
+    testing.expect(t,len(mismatch.differences)==1 && mismatch.differences[0].field=="samples" &&
+                   mismatch.differences[0].blocking)
+    // The sampler was requested but could not start on one platform.
+    unavailable:=unsampled
+    unsampled.conditions.samples=false
+    testing.expect(t,!profile_compare(&unavailable,&unsampled,8).comparable)
+    unsampled.conditions.frame_only=false
+    both:=profile_compare(&loaded,&unsampled,8)
+    testing.expect(t,!both.comparable && len(both.differences)==2)
     plain:=digest
     plain.memory=false
     plain.mean_ms*=0.8
@@ -942,6 +1405,7 @@ a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testi
         {.Vsync,proc(c:^Profile_Capture) {c.conditions.vsync=true},`"vsync":false`},
         {.Frame_Limit,proc(c:^Profile_Capture) {c.conditions.frame_limit=60},`"frame_limit":0`},
         {.Validation,proc(c:^Profile_Capture) {c.conditions.validation=true},"--validation"},
+        {.Asset_Error,proc(c:^Profile_Capture) {c.asset_problem="1 invalid asset. prop.mesh"},"prop.mesh"},
         {.Stand_Ins,proc(c:^Profile_Capture) {c.conditions.pending={assets=2}},"stand-ins"},
     }
     for k in cases {
@@ -1296,4 +1760,127 @@ profile_memory_compares_only_matching_cpu_measures_per_frame :: proc(t:^testing.
         "delta_cpu_bytes","cpu_growth"}) {
         testing.expect_value(t,api.json_member(string(text),field),"")
     }
+}
+
+// A reload of the code after a capture began: its addresses may hold other
+// code, so its samples are not named.
+@(test)
+a_capture_begun_before_a_reload_is_not_named :: proc(t:^testing.T) {
+    s:=new(Session)
+    defer free(s)
+    c:Profile_Capture
+    c.run.library_generation=s.library_generation
+    testing.expect(t,!profile_code_reloaded(s,&c))
+    s.library_generation+=1
+    testing.expect(t,profile_code_reloaded(s,&c))
+}
+
+// The Functions section of the profiler keeps, of the function opened, the
+// hottest instructions profile.instructions gives, or why it gave none.
+@(test)
+the_instructions_of_a_function_opened_are_kept :: proc(t:^testing.T) {
+    p:=new(Live_Profiler)
+    defer free(p)
+    out:=Api_Profile_Instructions{samples=5,outside=1,pieces=2}
+    list:=make([]Api_Profile_Instruction,PROFILER_INSTRUCTIONS+3,context.temp_allocator)
+    for &instruction,i in list {instruction={piece=i%2,offset=i*4,text="add eax, 0x1",samples=1,line=10+i}}
+    out.instructions=list
+    profiler_instructions_take(p,out,2,"")
+    testing.expect_value(t,p.instruction_count,PROFILER_INSTRUCTIONS)
+    cold:=Api_Profile_Instructions{samples=1,instructions=[]Api_Profile_Instruction{{text="push rbp"},{offset=1,text="ret",samples=1}}}
+    profiler_instructions_take(p,cold,2,"")
+    testing.expect(t,p.instruction_count==1 && p.instructions[0].offset==1,"an instruction no sample stopped at is left out")
+    profiler_instructions_take(p,out,2,"")
+    testing.expect(t,p.instruction_samples==5 && p.instruction_outside==1 && p.instruction_pieces==2 && p.instruction_error_length==0)
+    third:=p.instructions[2]
+    testing.expect(t,string(third.text[:third.length])=="add eax, 0x1" && third.offset==8 && third.piece==0 && third.line==12)
+    profiler_instructions_take(p,{},2,"No sample of capture 1 stopped in \"f\"")
+    testing.expect(t,p.instruction_count==0 && string(p.instruction_error[:p.instruction_error_length])=="No sample of capture 1 stopped in \"f\"","why it gave none replaces them")
+}
+
+// profile.ignore leaves its zones out of the levels of profile.zone and of the
+// call graph: what an ignored zone holds hangs from the zone around it.
+@(test)
+the_zone_graph_leaves_out_what_is_ignored :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    ignored:=[]string{"a"}
+    deep,error:=profile_zone_detail(&c,"editor","main",2,ignored)
+    testing.expect_value(t,error,"")
+    testing.expect_value(t,deep.left_out,1)
+    names:=make([dynamic]string,context.temp_allocator)
+    for child in deep.children {
+        append(&names,child.name)
+        if child.name=="job" {testing.expect(t,child.parent=="editor" && child.depth==2,"the job inside a hangs from editor")}
+    }
+    has_a:=false
+    for name in names {has_a||=name=="a"}
+    testing.expectf(t,len(deep.children)==2 && !has_a,"children: %v",names[:])
+    job,_:=profile_zone_detail(&c,"job","main",3,ignored)
+    testing.expect(t,job.left_out==1 && len(job.parents)==1 && job.parents[0].name=="editor" && job.parents[0].depth==2)
+    b:=strings.builder_make(context.temp_allocator)
+    nodes,left_out:=profile_dot_ignoring(&c,strings.to_writer(&b),ignored)
+    text:=strings.to_string(b)
+    testing.expect(t,nodes==5 && left_out==1,"editor, b, job, pacing and the job of the worker")
+    testing.expectf(t,strings.count(text," -> ")==2 && strings.contains(text,"less 1 zones left out (profile.ignore)"),"editor to b and to job:\n%s",text)
+}
+
+// A zone that measures a loop function says where that function is, as the
+// build wrote it in its core.Step_Info: in profile.summary, profile.zone and
+// the args of the Chrome export. A zone of no loop function says nothing.
+@(test)
+a_zone_of_a_loop_function_says_where_it_is :: proc(t:^testing.T) {
+    steps:=[]core.Step_Info{{name="a",game=true,file="game/a.odin",line=12},{name="b",plugin="nav",file="plugins/nav/b.odin",line=7}}
+    owner:=profile_zone_owner(steps,"a")
+    testing.expect(t,owner.owner==.Game && owner.file=="game/a.odin" && owner.line==12)
+    testing.expect(t,profile_zone_owner(steps,"b")=={.Plugin,"nav","plugins/nav/b.odin",7})
+    testing.expect(t,profile_zone_owner(steps,"editor")==Profile_Zone_Owner{})
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    for name,i in c.names {if name=="a" {c.owners[i]=owner}}
+    summary:=profile_summary(&c,16)
+    found:=false
+    for zone in summary.zones {
+        if zone.name=="a" {found=true;testing.expect(t,zone.file=="game/a.odin" && zone.line==12)}
+        if zone.name=="b" {testing.expect(t,zone.file=="" && zone.line==0)}
+    }
+    testing.expect(t,found)
+    detail,error:=profile_zone_detail(&c,"a","")
+    testing.expect(t,error=="" && detail.file=="game/a.odin" && detail.line==12)
+    text,_:=export_text(&c,profile_trace)
+    testing.expect(t,strings.contains(text,`"name":"a","ph":"X"`) && strings.contains(text,`"args":{"file":"game/a.odin","line":12}}`))
+    testing.expect_value(t,strings.count(text,`"file":`),strings.count(text,`"name":"a","ph":"X"`))
+}
+
+// A zone two levels inside another with none between them (a lost zone):
+// it hangs from the zone open above it, not from one of an earlier branch.
+@(test)
+a_zone_after_a_lost_one_hangs_from_the_zone_around_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    recording:=recording_fixture(4)
+    zones:=make([dynamic]base.Profile_Zone)
+    append(&zones,..recording.zones)
+    // In frame 5, after a ended (at 5 ms) and before b began: depth 3 under editor.
+    append(&zones,zone_at("late",5,0,3,6*MS+MS/5,MS/5))
+    recording.zones=zones[:]
+    c:=Profile_Capture{id=1,state=.Done,requested=2}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,recording,nil)
+    }
+    deep,error:=profile_zone_detail(&c,"editor","main",2)
+    testing.expect_value(t,error,"")
+    found:=false
+    for child in deep.children {
+        if child.name!="late" {continue}
+        found=true
+        testing.expectf(t,child.parent=="editor","late hangs from %q",child.parent)
+    }
+    testing.expect(t,found)
+    around,_:=profile_zone_detail(&c,"late","main",2)
+    testing.expectf(t,len(around.parents)==1 && around.parents[0].name=="editor" && around.parents[0].depth==2,"%v",around.parents)
 }

@@ -46,6 +46,30 @@ struct Nested_View {
 };
 #endif
 
+// A body of a medium the sun and other light reach points through
+// (render.frame_media): water under its surface, or a dry room that takes it
+// out of itself.
+struct Media_Body {
+    float4 to_box[3]; // rows: from the place of the frame to its box, whose sides are 1
+    float4 surface;   // x the height of its still surface; y 1 for a plane, everything under that height, which the box bounds only sideways; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+    float4 loss;      // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+};
+
+// The bodies of media of a frame and what the light of the sun under them
+// is gathered and spread by (sun_through.slang).
+struct Media_Frame {
+    uint4 counts;           // x bodies, in priority order; y 1 + the body the pattern lies under, z 1 + the body of the band, 0 none; w MEDIA_SHAFTS_EVEN
+    uint4 pattern_textures; // in the texture table: of the pattern its planes 0 to 3 (rgba) and 4 (r), of what scales it over a square the same
+    float4 pattern_map;     // x texels a metre, yz the texel of the origin, w its strength: what it changes of the sun by 1 + (pattern - 1) strength
+    float4 pattern_varied;  // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
+    float4 pattern_depths;  // m under the surface of its planes 0 to 3
+    float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0
+    float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
+    float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
+    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal
+    Media_Body bodies[MEDIA_BODIES];
+};
+
 struct Frame_Data {
     float4x4 view;                 // it and the view_proj ones take a point from the eye: camera_position, prev_eye for prev_view_proj (view_clip of scene.slang)
     float4x4 proj;
@@ -77,6 +101,7 @@ struct Frame_Data {
     float3 ground;          // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (mirai_ground_color)
     float4 jitter;            // xy current TAA jitter in render pixels, zw previous
     float4 texturing;         // x = mip bias of rasterized material textures
+    float4 screen;            // xy what the view draws of its targets at the internal resolution, resolution over their size (screen_uv of scene.slang); zw the resolution the frame before drew
     float4 time; // current, previous simulation time in seconds
     // The ray of the pixel at uv: a point at linear depth d along it is
     // (eye_origin + eye_du * uv.x + eye_dv * uv.y) + d * (ray_origin + ray_du * uv.x + ray_dv * uv.y),
@@ -109,17 +134,21 @@ struct Frame_Data {
     float4 volume_second;    // xyz second center, w 1 when active
     float4 volume_center;    // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
-    float4 detail_footprint; // xy the footprint of a pixel of that eye, as footprint; zw 0
+    float4 detail_footprint; // xy as footprint, zw mean extinction (1/m) and its reach (m)
     float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
     uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
-    uint4 moved;             // what casts shadows and changed since the frame before (occluder_changed of trace.slang): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits
+    uint4 moved;             // what casts shadows and changed since the frame before (occluder_changed of trace.slang): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits, w scattering changes
     float4 moved_boxes[OCCLUDER_CHANGES_MAX * 2]; // low (w: the instance, as bits; OCCLUDERS_MANY: several), then high, relative to the origin
     uint4 moved_lights[LIGHT_MOVES_MAX / 4];
+    float4 scatter_changes[LIGHT_MOVES_MAX];
     float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+    float4 light_grid;       // minimum corner of the first cell, metres per side
+    uint4 light_cells;       // xyz grid dimensions, w number of cells with a shadow table
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
     uint4 vertex_programs[VERTEX_PROGRAM_TABLE]; // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_slot of scene.slang); w 0
     uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none
     uint4 sun_map_rows[SUN_MAP_ROWS];
+    Media_Frame media;       // the bodies of media of the frame (render.frame_media), relative to the origin
 #ifdef MIRAI_FRAME_NESTED
     Nested_View nested[NESTED_VIEW_CAPACITY]; // nested[i - 1] for the pixels whose view index is i
 #endif
@@ -144,8 +173,8 @@ struct Frame_Data {
 #define RASTER_FADE_SHIFT 16u
 
 // Probe.cell.w flags: traced for its cell and seeing out of geometry; inside
-// geometry; chosen to be traced this frame (ddgi_select.comp, until
-// ddgi_relocate.comp); what is kept of its rays is what they found from where
+// geometry; marked before its chosen update (ddgi_select.comp);
+// what is kept of its rays is what they found from where
 // it is (probe_hits.slang); the times it moved in its cell, PROBE_MOVE each;
 // and one of its rays met what changes with nothing that says so (a program
 // that reads the time, the gate or a light of an extension), which keeps it
@@ -154,7 +183,7 @@ struct Frame_Data {
 // was (ddgi_relocate.comp).
 #define PROBE_VALID 1
 #define PROBE_BURIED 2
-#define PROBE_CHOSEN 4
+#define PROBE_MARKED 4
 #define PROBE_KEPT 8
 #define PROBE_MOVE 16
 #define PROBE_MOVES 0x70

@@ -6,7 +6,7 @@
 set -e
 CDPATH=
 case "$0" in
-    */*) cd -- "${0%/*}"; root="$PWD"; cd -- "$OLDPWD" ;;
+    */*) cd -P -- "${0%/*}"; root="$PWD"; cd -- "$OLDPWD" ;;
     *) root="$PWD" ;;
 esac
 case "${OS:-}" in

@@ -107,9 +107,7 @@ plugins_git_free :: proc(s:^Session) {
 
 // The row of a plugin from git besides its switch: update and remove.
 @(private)
-plugins_git_row_actions :: proc(s:^Session,index:int) {
-    list:=&s.settings_plugins
-    name:=base.text_get(list.names[index][:])
+plugins_git_row_actions :: proc(s:^Session,name:string) {
     ctx:=s.gui.ctx
     ui.id_push(ctx,ui.id(ctx,fmt.tprintf("git %s",name)))
     defer ui.id_pop(ctx)
@@ -172,7 +170,7 @@ settings_plugins_git :: proc(s:^Session) {
         entry:=&catalog.plugins[i]
         name:=base.text_get(entry.name[:])
         installed:=false
-        for k in 0..<s.settings_plugins.count {installed|=base.text_get(s.settings_plugins.names[k][:])==name}
+        for &row in s.settings_plugins {installed|=base.text_get(row.name[:])==name}
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")+12),gap=8,align_y=.Center}) {
             plugin_icon_draw(s,&pg.catalog_icons[i],plugin_icon_catalog(s,name),20)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {

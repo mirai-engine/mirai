@@ -19,6 +19,7 @@ view_exposure_release :: proc(r:^Renderer,view:^View_State) {
     for b in view.exposure_readback {if b!=0 {rhi.buffer_destroy(r.device,b)}}
     if view.exposure!=0 {rhi.buffer_destroy(r.device,view.exposure)}
     if view.exposure_histogram!=0 {rhi.buffer_destroy(r.device,view.exposure_histogram)}
+    view.exposure,view.exposure_histogram,view.exposure_readback=0,0,{}
 }
 
 // An entry of the texture table for what a camera sees: a view of a frame
@@ -136,7 +137,7 @@ texture_views_count :: proc(r:^Renderer) {
             heap_count+=1
             bytes+=rhi.heap_size(r.device,r.transients[at-1].heap)
         }
-        base,glass:=targets_textures(&state.targets),glass_textures(&state.targets)
+        base:=targets_textures(&state.targets)
         for texture in base {bytes+=rhi.texture_bytes(r.device,texture)}
         for texture in targets_frame(&state.targets.frame) {
             if texture==0 || slice.contains(counted[:count],texture) {continue}
@@ -144,7 +145,7 @@ texture_views_count :: proc(r:^Renderer) {
             count+=1
             bytes+=rhi.texture_bytes(r.device,texture)
         }
-        for texture in glass {bytes+=rhi.texture_bytes(r.device,texture)}
+        bytes+=rhi.texture_bytes(r.device,state.targets.glass_zbuffer)
         bytes+=rhi.texture_bytes(r.device,state.wide)
         for resource in state.resources {
             if !resource.owned {continue}
@@ -189,9 +190,6 @@ texture_views_prepare :: proc(r:^Renderer,views:[]Frame_View) -> bool {
             return false
         }
     }
-    for &state in r.texture_views {
-        if state.texture!=0 && !ensure_glass_targets(r,&state.targets) {return false}
-    }
     for view in views {
         if view.texture==0 || view.disabled || view.wide==.None {continue}
         state:=texture_view_find(r,view.texture)
@@ -229,7 +227,7 @@ destroy_view_targets :: proc(r:^Renderer) {
 
 @(private)
 view_glass_buffers :: proc(r:^Renderer,view:^View_State) -> bool {
-    if view.glass_dispatch==0 {view.glass_dispatch=rhi.buffer_create(r.device,{size=16,usage={.Storage,.Indirect},name="glass dispatch"})}
+    if view.glass_dispatch==0 {view.glass_dispatch=rhi.buffer_create(r.device,{size=GLASS_DISPATCH_SIZE,usage={.Storage,.Indirect},name="glass dispatch"})}
     return view.glass_dispatch!=0
 }
 
@@ -277,13 +275,12 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         index+=1
         t:=&state.targets
         width,height:=u32(view.rect.z),u32(view.rect.w)
-        if t.output_width!=width || t.output_height!=height || t.width!=render_extent(width,scale) || t.height!=render_extent(height,scale) ||
-           t.resolved_width!=resolved_extent(width,t.width,pixel_density(r)) || t.resolved_height!=resolved_extent(height,t.height,pixel_density(r)) {
+        if t.output_width!=width || t.output_height!=height || t.full_width!=render_extent(width,scale) || t.full_height!=render_extent(height,scale) ||
+           t.resolved_width!=resolved_extent(width,t.full_width,pixel_density(r)) || t.resolved_height!=resolved_extent(height,t.full_height,pixel_density(r)) {
             rhi.device_wait_idle(r.device)
             destroy_targets(r,t,shadows=true)
         }
         if t.ldr==0 && !create_targets(r,state,width,height,scale,pixel_density(r)) {return false}
-        if !ensure_glass_targets(r,t) {return false}
         if !view_glass_buffers(r,state) {set_error(r,"view buffers: %s",rhi.device_error(r.device));return false}
     }
     return texture_views_prepare(r,views)

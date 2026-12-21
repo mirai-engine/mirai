@@ -7,6 +7,7 @@ import "core:strings"
 import "mirai:core"
 import "mirai:editor/kit"
 import "mirai:host"
+import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
@@ -29,6 +30,10 @@ PROFILER_ZONES :: 128   // zones of the main thread by name; those past them cou
 PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
 PROFILER_THREADS :: 64  // rings read
 PROFILER_NAME :: 40     // bytes kept of the name of a zone
+PROFILER_FUNCTIONS :: 12 // functions of a sampled capture listed
+PROFILER_FUNCTION_NAME :: PROFILE_FUNCTION_NAME // bytes of the name of a function: whole, as profile.instructions takes it
+PROFILER_INSTRUCTIONS :: 16 // the hottest instructions of the function opened, in the order of its code
+PROFILER_FILTER :: 64   // bytes of the filter of the zones and the passes
 PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
 PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
@@ -48,11 +53,11 @@ PROFILER_BUDGET_SHORT :: [Profiler_Budget]string{.Fps_60="16.7 ms",.Fps_120="8.3
 
 // The sections of the breakdown, each in one tab but Allocations, which the
 // zones and the counters both show, and Timeline, which the passes and the
-// zones do. Timeline and Capture_Memory are of a capture alone.
-Profiler_Section :: enum u8 {Timeline,Passes,Frame_Bar,Main,Workers,Allocations,Gpu_Memory,Process,Capture_Memory,Scene,Draw,Loads}
+// zones do. Timeline, Graph and Capture_Memory are of a capture alone.
+Profiler_Section :: enum u8 {Timeline,Passes,Frame_Bar,Main,Graph,Workers,Allocations,Gpu_Memory,Process,Capture_Memory,Scene,Draw,Loads}
 Profiler_Sections :: bit_set[Profiler_Section;u16]
-PROFILER_TAB_SECTIONS :: [Profiler_Tab]Profiler_Sections{.Gpu={.Timeline,.Passes},.Cpu={.Frame_Bar,.Timeline,.Main,.Workers,.Allocations,.Loads},.Counters={.Gpu_Memory,.Process,.Capture_Memory,.Scene,.Draw,.Allocations}}
-PROFILER_CAPTURE_SECTIONS :: Profiler_Sections{.Timeline,.Capture_Memory}
+PROFILER_TAB_SECTIONS :: [Profiler_Tab]Profiler_Sections{.Gpu={.Timeline,.Passes},.Cpu={.Frame_Bar,.Timeline,.Main,.Graph,.Workers,.Allocations,.Loads},.Counters={.Gpu_Memory,.Process,.Capture_Memory,.Scene,.Draw,.Allocations}}
+PROFILER_CAPTURE_SECTIONS :: Profiler_Sections{.Timeline,.Graph,.Capture_Memory}
 PROFILER_TAB_NAMES :: [Profiler_Tab]string{.Gpu="GPU Passes",.Cpu="CPU Zones",.Counters="Memory & Counters"}
 
 // What a card brings into view when it is chosen: its tab and the sections of it that are about the card.
@@ -60,13 +65,15 @@ Profiler_Focus :: struct {tab:Profiler_Tab,sections:Profiler_Sections}
 PROFILER_FOCUS :: [Profiler_Card]Profiler_Focus{
     .None={},
     .Frame={.Cpu,{.Frame_Bar,.Timeline,.Main,.Workers,.Loads}},
-    .Cpu={.Cpu,{.Frame_Bar,.Timeline,.Main}},
+    .Cpu={.Cpu,{.Frame_Bar,.Timeline,.Main,.Graph}},
     .Gpu={.Gpu,{.Timeline,.Passes}},
     .Memory={.Counters,{.Gpu_Memory,.Process,.Capture_Memory,.Allocations}},
     .Scene={.Counters,{.Scene,.Draw}},
     .Workers={.Cpu,{.Timeline,.Workers,.Allocations}},
 }
 PROFILER_CARD_NAMES :: [Profiler_Card]string{.None="",.Frame="Frame",.Cpu="CPU",.Gpu="GPU",.Memory="Memory",.Scene="Scene",.Workers="Workers"}
+
+Profiler_Menu :: enum u8 {Zone,Pass,Part,Function}
 
 // What a click on its title folds: a folded one takes its title alone.
 Profiler_Fold :: enum u8 {Capture,Frame,Timeline}
@@ -153,6 +160,35 @@ Profiler_Sample :: struct {
     allocations,allocated_bytes:u64,
 }
 
+Profiler_Function :: struct {
+    name:[PROFILER_FUNCTION_NAME]u8,
+    length:u16,
+    cut:bool, // its name was longer than name: it is shown cut, and cannot be opened by it
+    place:[PROFILER_NAME]u8, // file:line
+    place_length:u8,
+    self,inclusive:int,
+    self_ms:f32,
+}
+
+PROFILER_RELATIVES :: 3 // callers, and callees, of the function open shown
+
+// A caller or a callee of the function open, as profile.samples gives them.
+Profiler_Relative :: struct {
+    name:[PROFILER_NAME]u8,
+    length:u8,
+    callee:bool,
+    samples:int,
+    share:f32,
+}
+
+// An instruction of the function opened in Functions, as profile.instructions gives it.
+Profiler_Instruction :: struct {
+    text:[64]u8,
+    length:u8,
+    piece,offset,line:int,
+    samples:int,
+}
+
 Profiler_Zone :: struct {
     name:[PROFILER_NAME]u8,
     length:u8,
@@ -162,6 +198,8 @@ Profiler_Zone :: struct {
     owner:Profile_Owner,
     plugin:[24]u8,
     plugin_length:u8,
+    place:[PROFILER_NAME]u8, // file:line of the loop function it measures; the end when it is long
+    place_length:u8,
 }
 
 Profiler_Pass :: struct {
@@ -203,6 +241,7 @@ Profiler_Overview :: struct {
 Live_Profiler :: struct {
     frames:f64, // requested recording length, zero for the history length
     timing_only:bool,
+    stacks:bool, // Record samples the stacks of the threads too (profile.capture samples:true)
     paused:bool,
     selected:int,       // paused: the frame shown, of those kept, the oldest at 0
     capture:int,        // id of the Profile_Capture shown frozen; 0: the live history
@@ -225,9 +264,42 @@ Live_Profiler :: struct {
     zones:[PROFILER_ZONES]Profiler_Zone,
     zone_count:int,
     zone_seen:[PROFILER_ZONES]bool, // it ended since the last part did: that part is its own
+    // Of the capture shown when it sampled stacks: its functions as profile.samples gives them, read once.
+    functions_capture:int,
+    functions_thread:Profiler_Thread,       // what Functions lists: the samples of these threads
+    functions_thread_read:Profiler_Thread,  // and those the rows were read for
+    functions_zone:[PROFILER_NAME]u8,       // only the samples inside this zone (profile.samples zone); empty: all
+    functions_zone_length:int,
+    functions_read_key:u64,                 // of the zone and the names ignored the rows were read for
+    functions:[PROFILER_FUNCTIONS]Profiler_Function,
+    function_count:int,
+    function_samples:int,
+    function_open:int, // 1 + the row whose instructions are shown under it; 0: none
+    // Of the function open: read once it opens.
+    instructions_of:int, // function_open they were read for; 0: not read
+    instructions:[PROFILER_INSTRUCTIONS]Profiler_Instruction,
+    instruction_count:int,
+    instruction_samples,instruction_outside,instruction_pieces:int,
+    instruction_error:[128]u8,
+    instruction_error_length:u8,
+    // Of the function open too: who calls it and what it calls (profile.samples function).
+    relatives:[2*PROFILER_RELATIVES]Profiler_Relative,
+    relative_count:int,
+    function_lost:int,
+    function_stopped_us:f32,
+    functions_error:[192]u8, // why profile.samples gave none
+    functions_error_length:u8,
     part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
     category_open:bit_set[Profiler_Category;u16],
-    workers:int,           // threads that ran jobs in the frames kept
+    filter:[PROFILER_FILTER]u8, // the zones and passes listed are those whose names hold it, their parts and categories open
+    filter_length:int,
+    menu:Profiler_Menu, // the kind of row a right click opened the menu of
+    menu_index:int,     // of passes, zones or PROFILE_PARTS
+    // Of the frame shown, what Profiles.ignored leaves out: read each time the panel builds.
+    zone_ignored:[PROFILER_ZONES]bool,
+    part_ignored:[len(PROFILE_PARTS)]bool,
+    whole_ms:f32, // the frame less the own time of what is ignored: what shares divide
+    workers:int,          // threads that ran jobs in the frames kept
     // The live feed.
     cursors:[PROFILER_THREADS]u64, // of host.profile_read, one per ring
     child_ns:[PROFILE_DEPTH_MAX]i64, // of the main thread: what the zones inside an open one took, by depth
@@ -429,6 +501,16 @@ profiler_zone_name :: proc "contextless" (z:^Profiler_Zone) -> string {return st
 @(private)
 profiler_pass_name :: proc "contextless" (pass:^Profiler_Pass) -> string {return string(pass.name[:pass.length])}
 
+// file:line in at most size bytes: the end that fits, from a folder on, so the file and its line stay.
+@(private)
+profiler_place_text :: proc(file:string,line,size:int) -> string {
+    place:=fmt.tprintf("%s:%d",file,line)
+    if len(place)<=size {return place}
+    cut:=len(place)-(size-3)
+    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+    return fmt.tprintf("...%s",place[cut:])
+}
+
 // The row of a zone of the main thread by its name, made the first time it is seen; -1 when no row is left.
 @(private)
 profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile_Zone_Owner) -> int {
@@ -445,6 +527,7 @@ profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile
     zone^={hash=hash,depth=u8(min(depth,255)),part=-1,owner=owner.owner}
     zone.length=u8(copy(zone.name[:],name))
     zone.plugin_length=u8(copy(zone.plugin[:],owner.plugin))
+    if owner.file!="" {zone.place_length=u8(copy(zone.place[:],profiler_place_text(owner.file,owner.line,len(zone.place))))}
     p.zone_count+=1
     return p.zone_count-1
 }
@@ -678,7 +761,7 @@ profiler_record_toggle :: proc(s:^Session) {
         host.profile_stop(s.app)
         return
     }
-    c,error:=profile_begin(s,profiler_frames(p),"profiler",memory=!p.timing_only)
+    c,error:=profile_begin(s,profiler_frames(p),"profiler",memory=!p.timing_only,samples=p.stacks)
     if error!="" {
         notify(s,error)
         return
@@ -780,7 +863,7 @@ profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,first:=0) {
             if zone.depth>1 {p.zones[at].part=i8(part)}
         }
         for pass in c.passes[f.pass_first:][:f.pass_count] {
-            sample.counters.commands=profile_commands_add(sample.counters.commands,pass.commands,most=false)
+            sample.counters.commands=rhi.pass_commands_add(sample.counters.commands,pass.commands,most=false)
             sample.pass_ms[profiler_pass_index(p,c.pass_names[pass.name])]+=f32(f64(pass.ns)/1e6)
         }
         if sample.frame_ms>p.samples[slowest].frame_ms {slowest=i}
@@ -839,7 +922,7 @@ profiler_read :: proc(p:^Live_Profiler,c:^Profile_Capture) {
     f:=&c.frames[frame]
     for pass in c.passes[f.pass_first:][:f.pass_count] {
         row:=&p.passes[profiler_pass_index(p,c.pass_names[pass.name])]
-        row.commands=profile_commands_add(row.commands,pass.commands,most=false)
+        row.commands=rhi.pass_commands_add(row.commands,pass.commands,most=false)
     }
 }
 
@@ -1242,9 +1325,11 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row),gap=6,align_y=.Center}) {
             if p.frames==0 {p.frames=PROFILER_HISTORY}
             recording:=s.profiles.recording!=0
-            ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(60),decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
-            ui.label(ctx,"frames",small,ui.tone(ctx,"text_muted"))
+            ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(56),unit="fr",decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
             if ui.button(ctx,ui.id(ctx,"profiler_memory"),{label="Memory",active=!p.timing_only,variant="toggle",size=small,disabled=recording,tip="Sample memory during recording"}).clicked {p.timing_only=!p.timing_only}
+            when platform.SAMPLER_SUPPORTED {
+                if ui.button(ctx,ui.id(ctx,"profiler_stacks"),{label="Stacks",active=p.stacks,variant="toggle",size=small,disabled=recording,tip="Sample the stacks of the threads every ms during recording: Functions says where the time went"}).clicked {p.stacks=!p.stacks}
+            }
             ui.spacer(ctx)
             profiler_capture_menu(s,row)
         }
@@ -1272,13 +1357,22 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
             profiler_frame_reading(s,capture)
         } else {profiler_notice(s)}
         profiler_tabs(s,width)
+        profiler_ignored_read(s)
         shown,hidden:=profiler_sections(p,l.profiler_tab,capture==nil || capture.memory)
         profiler_focus_row(s,hidden)
+        if l.profiler_tab!=.Counters {
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=6,align_y=.Center}) {
+                ui.text_field(ctx,ui.id(ctx,"profiler_filter"),p.filter[:],&p.filter_length,{placeholder="Filter passes" if l.profiler_tab==.Gpu else "Filter zones",live=true,keep_caret=true,height=24})
+                if l.profiler_tab==.Cpu && ui.button(ctx,ui.id(ctx,"profiler_shares"),{label="%",variant="toggle",active=l.profiler_shares,height=24,size=small,
+                    tip="Self and Total as shares of the frame, less what is ignored, instead of ms"}).clicked {l.profiler_shares=!l.profiler_shares}
+            }
+        }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=1,padding={0,0,0,10}}) {
             if .Frame_Bar in shown {profiler_frame_bar(s)}
             if .Timeline in shown && capture!=nil {profiler_timeline_rows(s,capture)}
             if .Passes in shown {profiler_gpu_rows(s)}
             if .Main in shown {profiler_zone_rows(s)}
+            if .Graph in shown && capture!=nil {profiler_graph_rows(s,capture)}
             if .Workers in shown {profiler_worker_rows(s)}
             if .Gpu_Memory in shown {profiler_memory_rows(s)}
             if .Process in shown {profiler_process_rows(s)}
@@ -1871,6 +1965,8 @@ Profiler_Row :: struct {
     foldable,open:bool,
     over:string,     // frozen: what it took over its usual time; "": nothing to say
     tip:string,      // what it says more under the pointer
+    right:^bool,     // set when a right click went down on it
+    mono:bool,       // its name is code: in the monospaced font
 }
 
 // A row of the breakdown: a bar from its left edge behind its name and its
@@ -1881,8 +1977,12 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
     if r.foldable {
         it:=ui.interact(ctx,id,{.Focusable})
         clicked,hot=it.clicked,it.hot
-    } else if r.tip!="" && ui.interact(ctx,id,{}).hot {
-        ui.tooltip(ctx,r.tip)
+        if r.right!=nil {r.right^=it.right}
+        if hot && r.tip!="" {ui.tooltip(ctx,r.tip)}
+    } else if r.tip!="" {
+        it:=ui.interact(ctx,id,{})
+        if it.hot {ui.tooltip(ctx,r.tip)}
+        if r.right!=nil {r.right^=it.right}
     }
     small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
     if ui.box(ctx,{id=id if r.foldable || r.tip!="" else 0,width=ui.GROW,height=ui.fixed(PROFILER_ROW),direction=.Stack,fill=ui.tone(ctx,"chip") if hot else {},radius=4}) {
@@ -1896,7 +1996,8 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
             if r.swatch {
                 if ui.box(ctx,{width=ui.fixed(8),height=ui.fixed(8),fill=r.color,radius=2}) {}
             }
-            ui.label(ctx,r.name,small,ui.tone(ctx,"text_muted" if r.idle else "text_body"),0,font=ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR,fade=true)
+            font:=u8(ui.FONT_MONO if r.mono else ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR)
+            ui.label(ctx,r.name,small,ui.tone(ctx,"text_muted" if r.idle else "text_body"),0,font=font,fade=true)
             if r.note!="" {ui.label(ctx,r.note,caption,ui.tone(ctx,"text_muted"))}
             if r.over!="" {ui.label(ctx,r.over,caption,ui.tone(ctx,"profile_warn"),font=ui.FONT_MONO)}
             profiler_cell(ctx,r.value,44,small,ui.tone(ctx,"text"),ui.FONT_MONO)
@@ -1962,7 +2063,7 @@ profiler_share_text :: proc(part,whole:f32) -> string {
 // of an indirect draw empty.
 @(private)
 profiler_commands_detail :: proc(c:rhi.Pass_Commands) -> string {
-    return fmt.tprintf("draws %d, indirect draws %d with %d records, dispatches %d, indirect dispatches %d, pipeline binds %d",c.draws,c.indirect_draws,c.indirect_records,c.dispatches,c.indirect_dispatches,c.pipeline_binds)
+    return fmt.tprintf("draws %d, indirect draws %d with %d records, dispatches %d, indirect dispatches %d, pipeline binds %d, barriers %d",c.draws,c.indirect_draws,c.indirect_records,c.dispatches,c.indirect_dispatches,c.pipeline_binds,c.barriers)
 }
 
 // What a pass sent to the GPU: its draws, or its dispatches.
@@ -1984,12 +2085,15 @@ profiler_gpu_rows :: proc(s:^Session) {
     p:=s.profiler
     ctx:=s.gui.ctx
     shown:=&p.shown
+    filter:=profiler_filter_text(p)
     totals,usual:[Profiler_Category]f32
     counts:[Profiler_Category]int
+    matched:bit_set[Profiler_Category;u16]
     for &pass,i in p.passes[:p.pass_count] {
         totals[pass.category]+=shown.pass_ms[i]
         usual[pass.category]+=p.usual.pass_ms[i]
         counts[pass.category]+=1
+        if profiler_filter_shows(filter,false,profiler_pass_name(&pass)) {matched+={pass.category}}
     }
     kit.section(ctx,"GPU passes",fmt.tprintf("%s ms",profiler_ms_text(shown.gpu_ms)))
     if p.pass_count==0 {
@@ -2008,8 +2112,13 @@ profiler_gpu_rows :: proc(s:^Session) {
     largest:=max(totals[order[0]],1e-6)
     names,colors:=PROFILER_CATEGORY_NAMES,PROFILER_CATEGORY_COLORS
     profiler_columns(ctx,"Pass","ms","% GPU")
+    any:=false
     for category in order[:count] {
-        open:=category in p.category_open
+        // A category the filter names lists all its passes; else those it names.
+        whole:=profiler_filter_shows(filter,false,names[category])
+        if !whole && category not_in matched {continue}
+        any=true
+        open:=category in p.category_open || filter!=""
         if profiler_row(ctx,ui.id(ctx,"profiler_category",int(category)+1),{name=names[category],value=profiler_ms_text(totals[category]),share=profiler_share_text(totals[category],shown.gpu_ms),
             bar=totals[category]/largest,color=colors[category],swatch=true,foldable=true,open=open,over=profiler_over_text(p,totals[category],usual[category])}) {
             p.category_open~={category}
@@ -2018,7 +2127,7 @@ profiler_gpu_rows :: proc(s:^Session) {
         passes:[PROFILER_PASSES]int
         listed:=0
         for &pass,i in p.passes[:p.pass_count] {
-            if pass.category!=category {continue}
+            if pass.category!=category || !profiler_filter_shows(filter,whole,profiler_pass_name(&pass)) {continue}
             at:=listed
             for at>0 && shown.pass_ms[passes[at-1]]<shown.pass_ms[i] {passes[at]=passes[at-1];at-=1}
             passes[at]=i
@@ -2026,9 +2135,136 @@ profiler_gpu_rows :: proc(s:^Session) {
         }
         for i in passes[:listed] {
             pass:=&p.passes[i]
-            profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
-                bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=fmt.tprintf("%s: %s",profiler_pass_name(pass),profiler_commands_detail(pass.commands))})
+            right:bool
+            profiler_row(ctx,ui.id(ctx,"profiler_pass",i+1),{right=&right,name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
+                bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i]),tip=profiler_pass_text(p,i)})
+            if right {profiler_row_menu_open(p,ctx,.Pass,i)}
         }
+    }
+    if !any {profiler_filter_none(ctx,"No pass matches the filter")}
+    profiler_row_menu(s)
+}
+
+@(private)
+profiler_row_menu_open :: proc(p:^Live_Profiler,ctx:^ui.Context,menu:Profiler_Menu,index:int) {
+    p.menu,p.menu_index=menu,index
+    ui.popup_open(ctx,ui.id(ctx,"profiler_row_menu"),{ctx.pointer.x,ctx.pointer.y,0,0})
+}
+
+// What a right click on a zone, a part or a pass offers: the row as a line
+// of text on the clipboard, for an issue or an agent, the filter set to its
+// name, and for a zone or a part, leaving its own time out of the totals of
+// the panel and of the answers (profile.ignore) or taking it back.
+@(private)
+profiler_row_menu :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    if ui.popup(ctx,ui.id(ctx,"profiler_row_menu"),{min_width=180}) {
+        parts:=PROFILE_PARTS
+        count:=[Profiler_Menu]int{.Zone=p.zone_count,.Pass=p.pass_count,.Part=len(parts),.Function=p.function_count}
+        if p.menu_index>=count[p.menu] {ui.popup_close(ctx);return}
+        name,text:string
+        switch p.menu {
+        case .Zone: name,text=profiler_zone_name(&p.zones[p.menu_index]),profiler_zone_text(p,p.menu_index)
+        case .Pass: name,text=profiler_pass_name(&p.passes[p.menu_index]),profiler_pass_text(p,p.menu_index)
+        case .Part: name,text=parts[p.menu_index],profiler_part_text(p,p.menu_index)
+        case .Function:
+            f:=&p.functions[p.menu_index]
+            name,text=string(f.name[:f.length]),profiler_function_text(p,p.menu_index)
+        }
+        if ui.menu_item(ctx,ui.id(ctx,"profiler_row_copy"),"Copy",{icon=.Copy}) {
+            if s.app==nil || !platform.clipboard_set(s.app.platform,text) {notify(s,"The row does not fit in the clipboard")}
+        }
+        if ui.menu_item(ctx,ui.id(ctx,"profiler_row_filter"),"Filter to this name",{icon=.Filter}) {
+            p.filter_length=copy(p.filter[:],name)
+        }
+        if p.menu==.Zone {
+            // Functions lists the samples taken inside it (profile.samples zone).
+            if ui.menu_item(ctx,ui.id(ctx,"profiler_row_functions"),"Functions inside it",{icon=.Filter}) {
+                p.functions_zone_length=copy(p.functions_zone[:],name)
+            }
+        }
+        if p.menu!=.Pass {
+            ignored:=profile_is_ignored(&s.profiles,name)
+            if ui.menu_item(ctx,ui.id(ctx,"profiler_row_ignore"),"Include in totals" if ignored else "Ignore in totals",{icon=.Eye if ignored else .Eye_Off}) {
+                if !profile_ignore(&s.profiles,name,!ignored) {notify(s,fmt.tprintf("At most %d names are left out of the totals at once",PROFILE_IGNORED))}
+            }
+        }
+    }
+}
+
+// Of the frame shown, the zones and parts Profiles.ignored names, and the
+// frame less their own time: a part's own time is what the zones right
+// inside it did not take.
+@(private)
+profiler_ignored_read :: proc(s:^Session) {
+    p:=s.profiler
+    shown:=&p.shown
+    parts:=PROFILE_PARTS
+    p.whole_ms=shown.frame_ms
+    for &zone,i in p.zones[:p.zone_count] {
+        p.zone_ignored[i]=s.profiles.ignored_count>0 && profile_is_ignored(&s.profiles,profiler_zone_name(&zone))
+        if p.zone_ignored[i] {p.whole_ms-=shown.zone_self[i]}
+    }
+    for name,part in parts {
+        p.part_ignored[part]=s.profiles.ignored_count>0 && profile_is_ignored(&s.profiles,name)
+        if p.part_ignored[part] {p.whole_ms-=profiler_part_self(p,part)}
+    }
+}
+
+// What a part took besides the zones right inside it.
+@(private)
+profiler_part_self :: proc "contextless" (p:^Live_Profiler,part:int) -> f32 {
+    own:=p.shown.part_ms[part]
+    for &zone,i in p.zones[:p.zone_count] {
+        if int(zone.part)==part && zone.depth==2 {own-=p.shown.zone_total[i]}
+    }
+    return max(own,0)
+}
+
+// A part of the frame shown as a line of text: its time and its share.
+@(private)
+profiler_part_text :: proc(p:^Live_Profiler,part:int) -> string {
+    parts:=PROFILE_PARTS
+    ms:=p.shown.part_ms[part]
+    return fmt.tprintf("%s: %s ms%s %s",parts[part],profiler_ms_text(ms),profiler_share_suffix(ms,p.whole_ms),profiler_whole_text(p))
+}
+
+// What the shares of the main thread divide: the frame, less what is ignored.
+@(private)
+profiler_whole_text :: proc "contextless" (p:^Live_Profiler) -> string {
+    if p.whole_ms!=p.shown.frame_ms {return "of the frame less what is ignored"}
+    return "of the frame"
+}
+
+// A time of the main thread as its column shows it: ms, or its share of the whole.
+@(private)
+profiler_time_text :: proc(p:^Live_Profiler,shares:bool,ms:f32) -> string {
+    if !shares {return profiler_ms_text(ms)}
+    text:=profiler_share_text(ms,p.whole_ms)
+    return text if text!="" else "-"
+}
+
+// A pass of the frame shown as a line of text: its time, its share of the GPU and what it sent.
+@(private)
+profiler_pass_text :: proc(p:^Live_Profiler,i:int) -> string {
+    pass:=&p.passes[i]
+    ms:=p.shown.pass_ms[i]
+    return fmt.tprintf("%s: %s ms%s of the GPU; %s",profiler_pass_name(pass),profiler_ms_text(ms),profiler_share_suffix(ms,p.shown.gpu_ms),profiler_commands_detail(pass.commands))
+}
+
+// The filter of the zones and the passes; empty: all of them.
+@(private)
+profiler_filter_text :: proc "contextless" (p:^Live_Profiler) -> string {return string(p.filter[:p.filter_length])}
+
+// Whether a row of name shows under filter: whole, its part or category matched it.
+@(private)
+profiler_filter_shows :: proc(filter:string,whole:bool,name:string) -> bool {return filter=="" || whole || base.contains_fold(name,filter)}
+
+@(private)
+profiler_filter_none :: proc(ctx:^ui.Context,text:string) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROFILER_ROW),padding={22,0,6,0},align_y=.Center}) {
+        ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
     }
 }
 
@@ -2089,51 +2325,284 @@ profiler_zone_rows :: proc(s:^Session) {
         for at:=i;at>0 && shown.part_ms[order[at-1]]<shown.part_ms[order[at]];at-=1 {order[at-1],order[at]=order[at],order[at-1]}
     }
     largest:=max(shown.part_ms[order[0]],1e-6)
+    shares:=s.gui.layout.profiler_shares
     profiler_columns(ctx,"Zone","Self","Total")
+    if s.profiles.ignored_count>0 {
+        caption:=ui.metric(ctx,"font_caption")
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=6,padding={22,0,6,0},align_y=.Center}) {
+            count:=s.profiles.ignored_count
+            ui.label(ctx,fmt.tprintf("%d %s left out of the totals",count,"name" if count==1 else "names"),caption,ui.tone(ctx,"text_faint"),0)
+            if ui.button(ctx,ui.id(ctx,"profiler_include_all"),{label="Include all",variant="ghost",height=20,size=caption}).clicked {profile_include_all(&s.profiles)}
+        }
+    }
     cpu,series:=ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_series")
+    filter:=profiler_filter_text(p)
+    renderer:=[?]string{"prepare","gpu wait","image wait","record","submit"}
+    any:=false
     for part in order {
         total:=shown.part_ms[part]
         children:=part==PROFILER_PART_RENDER
         for &zone in p.zones[:p.zone_count] {children||=int(zone.part)==part}
         if total<=0 && !children {continue}
-        open:=p.part_open[part]
-        pacing:=part==PROFILER_PART_PACING
-        if profiler_row(ctx,ui.id(ctx,"profiler_part",part+1),{name=parts[part],note="the frame limit or the display" if pacing else "",value="",share=profiler_ms_text(total),bar=total/largest,color=cpu,idle=pacing,
-            foldable=children,open=open,over=profiler_over_text(p,total,p.usual.part_ms[part])}) {
-            p.part_open[part]=!open
+        // A part the filter names lists all it holds; else the rows of it the filter names.
+        whole:=profiler_filter_shows(filter,false,parts[part])
+        matched:=whole
+        for &zone,i in p.zones[:p.zone_count] {matched||=int(zone.part)==part && shown.zone_total[i]>0 && profiler_filter_shows(filter,false,profiler_zone_name(&zone))}
+        if part==PROFILER_PART_RENDER {
+            for name in renderer {matched||=profiler_filter_shows(filter,false,name)}
         }
+        if !matched {continue}
+        any=true
+        open:=p.part_open[part] || filter!=""
+        pacing:=part==PROFILER_PART_PACING
+        left:=p.part_ignored[part]
+        right:bool
+        if profiler_row(ctx,ui.id(ctx,"profiler_part",part+1),{right=&right,name=parts[part],note="ignored in totals" if left else "the frame limit or the display" if pacing else "",value="",share=profiler_time_text(p,shares,total),bar=total/largest,color=cpu,idle=pacing || left,
+            foldable=children,open=open,over="" if left else profiler_over_text(p,total,p.usual.part_ms[part]),tip="" if children else profiler_part_text(p,part)}) {
+            p.part_open[part]=!p.part_open[part]
+        }
+        if right {profiler_row_menu_open(p,ctx,.Part,part)}
         if !open || !children {continue}
         if part==PROFILER_PART_RENDER {
             // Not zones: what the renderer measures of its own frame.
-            profiler_row(ctx,0,{name="prepare",value="",share=profiler_ms_text(shown.prepare_ms),bar=shown.prepare_ms/largest,color=series,indent=2})
             slot:=max(shown.wait_ms-shown.image_ms,0)
-            profiler_row(ctx,0,{name="gpu wait",note="a frame slot of the GPU",value="",share=profiler_ms_text(slot),bar=slot/largest,color=series,indent=2,idle=true})
-            if shown.image_ms>0 {
-                profiler_row(ctx,0,{name="image wait",note="an image of the display",value="",share=profiler_ms_text(shown.image_ms),bar=shown.image_ms/largest,color=series,indent=2,idle=true})
+            rows:=[len(renderer)]Profiler_Row{
+                {name=renderer[0],share=profiler_time_text(p,shares,shown.prepare_ms),bar=shown.prepare_ms/largest},
+                {name=renderer[1],note="a frame slot of the GPU",share=profiler_time_text(p,shares,slot),bar=slot/largest,idle=true},
+                {name=renderer[2],note="an image of the display",share=profiler_time_text(p,shares,shown.image_ms),bar=shown.image_ms/largest,idle=true},
+                {name=renderer[3],share=profiler_time_text(p,shares,shown.record_ms),bar=shown.record_ms/largest},
+                {name=renderer[4],share=profiler_time_text(p,shares,shown.end_ms),bar=shown.end_ms/largest},
             }
-            profiler_row(ctx,0,{name="record",value="",share=profiler_ms_text(shown.record_ms),bar=shown.record_ms/largest,color=series,indent=2})
-            profiler_row(ctx,0,{name="submit",value="",share=profiler_ms_text(shown.end_ms),bar=shown.end_ms/largest,color=series,indent=2})
+            for &r,k in rows {
+                if k==2 && shown.image_ms<=0 || !profiler_filter_shows(filter,whole,r.name) {continue}
+                r.color,r.indent=series,2
+                profiler_row(ctx,0,r)
+            }
         }
-        profiler_zones_of(p,ctx,part,largest)
+        profiler_zones_of(p,ctx,part,largest,"" if whole else filter,shares)
     }
     // The zones under none of the parts.
-    stray:=false
-    for &zone,i in p.zones[:p.zone_count] {stray||=zone.part<0 && shown.zone_total[i]>0}
+    stray,whole:=false,profiler_filter_shows(filter,false,"other")
+    for &zone,i in p.zones[:p.zone_count] {stray||=zone.part<0 && shown.zone_total[i]>0 && profiler_filter_shows(filter,whole,profiler_zone_name(&zone))}
     if stray {
-        open:=p.part_open[len(PROFILE_PARTS)]
-        if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!open}
-        if open {profiler_zones_of(p,ctx,-1,largest)}
+        any=true
+        open:=p.part_open[len(PROFILE_PARTS)] || filter!=""
+        if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!p.part_open[len(PROFILE_PARTS)]}
+        if open {profiler_zones_of(p,ctx,-1,largest,"" if whole else filter,shares)}
+    }
+    if !any {profiler_filter_none(ctx,"No zone matches the filter")}
+    profiler_row_menu(s)
+    if c:=profile_find(s,p.capture);p.capture!=0 && c!=nil && (c.sampled || c.sampling_failed) {profiler_function_rows(s,c)}
+}
+
+// The threads whose samples Functions lists.
+Profiler_Thread :: enum u8 {Both,Main,Workers}
+PROFILER_THREAD_NAMES :: [Profiler_Thread]string{.Both="",.Main="main",.Workers="workers"}
+
+// The functions the stacks a capture sampled spent their time in, the most
+// first, as profile.samples gives them for the whole capture.
+@(private)
+profiler_function_rows :: proc(s:^Session,c:^Profile_Capture) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    // Named once a capture: names taken before a reload of the code stay right.
+    if p.functions_capture!=c.id && profile_code_reloaded(s,c) {
+        kit.section(ctx,"Functions","")
+        ui.label(ctx,"The code was reloaded after this capture began: capture again to name its functions",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
+    // The rows are read again when the capture, the threads, the zone or what is ignored changes.
+    zone:=string(p.functions_zone[:p.functions_zone_length])
+    ignored:=profile_ignored_names(&s.profiles)
+    key:=base.hash64(transmute([]u8)zone)
+    for name in ignored {key=base.hash64(transmute([]u8)name,key)}
+    if p.functions_capture!=c.id || p.functions_thread_read!=p.functions_thread || p.functions_read_key!=key {
+        p.functions_capture,p.functions_thread_read,p.functions_read_key,p.function_count,p.function_samples=c.id,p.functions_thread,key,0,0
+        p.function_lost,p.function_stopped_us,p.functions_error_length=0,0,0
+        threads:=PROFILER_THREAD_NAMES
+        p.function_open,p.instructions_of=0,0
+        symbols:platform.Sampler_Symbols
+        context.user_ptr=profile_symbols_open(&symbols)
+        out,error:=profile_samples_out(c,zone,threads[p.functions_thread],PROFILER_FUNCTIONS,profile_symbolize,ignored)
+        platform.sampler_symbols_close(&symbols)
+        context.user_ptr=nil
+        p.functions_error_length=u8(copy(p.functions_error[:],error))
+        if error=="" {
+            p.function_samples,p.function_lost,p.function_stopped_us=out.samples,out.lost,out.stopped_us
+            for f in out.functions {
+                row:=&p.functions[p.function_count]
+                row.length=u16(copy(row.name[:],f.name))
+                row.cut=len(f.name)>len(row.name)
+                place:=fmt.tprintf("%s:%d",f.file,f.line) if f.file!="" else ""
+                if len(place)>len(row.place) {
+                    // The end that fits, from a folder on: the file and its line.
+                    cut:=len(place)-(len(row.place)-3)
+                    for cut<len(place) && place[cut-1]!='/' && place[cut-1]!='\\' {cut+=1}
+                    place=fmt.tprintf("...%s",place[cut:])
+                }
+                row.place_length=u8(copy(row.place[:],place))
+                row.self,row.inclusive,row.self_ms=f.self,f.inclusive,f.self_ms
+                p.function_count+=1
+            }
+        }
+    }
+    // What sampling lost and what it cost the threads, as profile.samples says them.
+    cost:=fmt.tprintf(", %d lost",p.function_lost) if p.function_lost>0 else ""
+    if p.function_stopped_us>0 {cost=fmt.tprintf("%s, %.0f µs stopped each",cost,p.function_stopped_us)}
+    kit.section(ctx,"Functions",fmt.tprintf("%d samples%s",p.function_samples,cost))
+    small:=ui.metric(ctx,"font_small")
+    if zone!="" {
+        // Inside one zone, which the menu of a zone picked: a click takes all back.
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=6,align_y=.Center}) {
+            ui.label(ctx,fmt.tprintf("Inside %s",zone),small,ui.tone(ctx,"text_muted"),0,fade=true)
+            if ui.button(ctx,ui.id(ctx,"profiler_functions_all"),{label="All",size=small,tip="The samples of the whole capture"}).clicked {p.functions_zone_length=0}
+        }
+    }
+    if p.functions_error_length>0 && (!c.sampled || zone!="") {
+        ui.label(ctx,string(p.functions_error[:p.functions_error_length]),small,ui.tone(ctx,"text_faint"),0)
+        return
+    }
+    // Of which threads: both, the main one or the workers, as profile.samples thread.
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=4,align_y=.Center}) {
+        labels:=[Profiler_Thread]string{.Both="Both",.Main="Main",.Workers="Workers"}
+        for label,thread in labels {
+            if ui.button(ctx,ui.id(ctx,"profiler_functions_thread",int(thread)),{label=label,active=p.functions_thread==thread,variant="toggle",size=small}).clicked {p.functions_thread=thread}
+        }
+    }
+    if p.function_count==0 {
+        ui.label(ctx,"No sample named a function",small,ui.tone(ctx,"text_faint"))
+        return
+    }
+    profiler_columns(ctx,"Function","ms","Self")
+    largest:=f32(max(p.functions[0].self,1))
+    filter:=profiler_filter_text(p)
+    shown:=0
+    for &f,i in p.functions[:p.function_count] {
+        name:=string(f.name[:f.length])
+        if !profiler_filter_shows(filter,false,name) {continue}
+        shown+=1
+        open:=p.function_open==i+1
+        right:bool
+        // Open: its instructions under it; a function with no self sample has none.
+        if profiler_row(ctx,ui.id(ctx,"profiler_function",i+1),{right=&right,name=name,value=profiler_ms_text(f.self_ms),share=profiler_share_text(f32(f.self),f32(p.function_samples)),
+            bar=f32(f.self)/largest,color=ui.tone(ctx,"profile_series"),foldable=f.self>0,open=open,tip=profiler_function_text(p,i)}) {
+            p.function_open=0 if open else i+1
+        }
+        if right {profiler_row_menu_open(p,ctx,.Function,i)}
+        if p.function_open==i+1 {profiler_instruction_rows(s,c,i)}
+    }
+    if shown==0 {profiler_filter_none(ctx,"No function matches the filter")}
+}
+
+// A function of Functions as a line of text: its tooltip and what Copy takes.
+@(private)
+profiler_function_text :: proc(p:^Live_Profiler,i:int) -> string {
+    f:=&p.functions[i]
+    place:=string(f.place[:f.place_length])
+    return fmt.tprintf("%s: %d samples on top (%s ms a frame, %s), %d with what it calls%s%s",string(f.name[:f.length]),f.self,profiler_ms_text(f.self_ms),
+        profiler_share_text(f32(f.self),f32(p.function_samples)),f.inclusive,"; " if place!="" else "",place)
+}
+
+// The hottest instructions of the function of row index, under it: where in
+// its code its self samples stopped.
+@(private)
+profiler_instruction_rows :: proc(s:^Session,c:^Profile_Capture,index:int) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    f:=&p.functions[index]
+    if p.instructions_of!=index+1 {
+        p.instructions_of=index+1
+        if profile_code_reloaded(s,c) {
+            profiler_instructions_take(p,{},f.self_ms,profile_code_reloaded_text(c))
+        } else {
+            symbols:platform.Sampler_Symbols
+            context.user_ptr=profile_symbols_open(&symbols)
+            // Of the threads the function list is of.
+            threads:=PROFILER_THREAD_NAMES
+            out,error:=profile_instructions_out(c,string(f.name[:f.length]),"",threads[p.functions_thread],PROFILER_INSTRUCTIONS,profile_symbolize,profile_code_of)
+            platform.sampler_symbols_close(&symbols)
+            context.user_ptr=nil
+            if f.cut {error=fmt.tprintf("Its name is longer than %d bytes, all profile.instructions takes",PROFILER_FUNCTION_NAME)}
+            profiler_instructions_take(p,out,f.self_ms,error)
+            p.relative_count=0
+            if !f.cut {
+                context.user_ptr=profile_symbols_open(&symbols)
+                callers,callees,_:=profile_samples_edges(c,"",threads[p.functions_thread],string(f.name[:f.length]),PROFILER_RELATIVES,profile_symbolize)
+                platform.sampler_symbols_close(&symbols)
+                context.user_ptr=nil
+                for list,k in ([2][]Api_Profile_Edge{callers,callees}) {
+                    for e in list {
+                        r:=&p.relatives[p.relative_count]
+                        r.length=u8(copy(r.name[:],e.name))
+                        r.callee,r.samples,r.share=k==1,e.samples,e.share
+                        p.relative_count+=1
+                    }
+                }
+            }
+        }
+    }
+    small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
+    // Who calls it and what it calls, before where its own time went.
+    for &r,i in p.relatives[:p.relative_count] {
+        name:=string(r.name[:r.length])
+        profiler_row(ctx,ui.id(ctx,"profiler_relative",i+1),{name=name,note="it calls" if r.callee else "calls it",indent=2,
+            share=profiler_share_text(r.share,1),bar=r.share,color=ui.tone(ctx,"text_faint"),
+            tip=fmt.tprintf("%s %s in %d of the stacks with it",name,"is called by it" if r.callee else "calls it",r.samples)})
+    }
+    if p.instruction_error_length>0 {
+        if ui.box(ctx,{width=ui.GROW,padding={32,2,6,4}}) {
+            ui.label(ctx,string(p.instruction_error[:p.instruction_error_length]),caption,ui.tone(ctx,"text_faint"),0)
+        }
+        return
+    }
+    largest:=1
+    for instruction in p.instructions[:p.instruction_count] {largest=max(largest,instruction.samples)}
+    for &instruction,i in p.instructions[:p.instruction_count] {
+        text:=string(instruction.text[:instruction.length])
+        at:=fmt.tprintf("+0x%x",instruction.offset) if p.instruction_pieces<=1 else fmt.tprintf("%d+0x%x",instruction.piece,instruction.offset)
+        share:=f32(instruction.samples)/f32(max(p.instruction_samples,1))
+        line:=fmt.tprintf(", line %d",instruction.line) if instruction.line>0 else ""
+        profiler_row(ctx,ui.id(ctx,"profiler_instruction",i+1),{name=text,note=at,mono=true,indent=2,
+            value=profiler_ms_text(f.self_ms*share),share=profiler_share_text(f32(instruction.samples),f32(p.instruction_samples)),
+            bar=f32(instruction.samples)/f32(largest),color=ui.tone(ctx,"profile_series"),
+            tip=fmt.tprintf("%s at %s%s: %d of the %d samples of the function that stopped in it",text,at,line,instruction.samples,p.instruction_samples)})
+    }
+    if p.instruction_outside>0 {
+        if ui.box(ctx,{width=ui.GROW,padding={32,2,6,4}}) {
+            ui.label(ctx,fmt.tprintf("%d samples between instruction starts or in code without unwind data",p.instruction_outside),small,ui.tone(ctx,"text_faint"),0)
+        }
+    }
+}
+
+// Keeps what profile.instructions gave for the function open, or why it gave
+// nothing: the hottest PROFILER_INSTRUCTIONS, in the order of the code, and
+// only those a sample stopped at (a top larger than them fills up with cold ones).
+profiler_instructions_take :: proc(p:^Live_Profiler,out:Api_Profile_Instructions,self_ms:f32,error:string) {
+    p.instruction_count,p.instruction_error_length=0,0
+    p.instruction_samples,p.instruction_outside,p.instruction_pieces=out.samples,out.outside,out.pieces
+    if error!="" {
+        p.instruction_error_length=u8(copy(p.instruction_error[:],error))
+        return
+    }
+    for instruction in out.instructions {
+        if p.instruction_count==PROFILER_INSTRUCTIONS {break}
+        if instruction.samples==0 {continue}
+        row:=&p.instructions[p.instruction_count]
+        row.length=u8(copy(row.text[:],instruction.text))
+        row.piece,row.offset,row.line,row.samples=instruction.piece,instruction.offset,instruction.line,instruction.samples
+        p.instruction_count+=1
     }
 }
 
 // The rows of the zones that ran under a part in the frame shown, by their
 // own time, the most first: what the zones inside one took counts in them
-// alone, so the rows of a part never sum to more than it.
+// alone, so the rows of a part never sum to more than it. A filter leaves
+// out those whose names do not hold it.
 @(private)
-profiler_zone_order :: proc "contextless" (p:^Live_Profiler,part:int,zones:^[PROFILER_ZONES]int) -> (listed:int) {
+profiler_zone_order :: proc(p:^Live_Profiler,part:int,zones:^[PROFILER_ZONES]int,filter:="") -> (listed:int) {
     shown:=&p.shown
     for &zone,i in p.zones[:p.zone_count] {
-        if int(zone.part)!=part || shown.zone_total[i]<=0 {continue}
+        if int(zone.part)!=part || shown.zone_total[i]<=0 || !profiler_filter_shows(filter,false,profiler_zone_name(&zone)) {continue}
         at:=listed
         for at>0 && shown.zone_self[zones[at-1]]<shown.zone_self[i] {zones[at]=zones[at-1];at-=1}
         zones[at]=i
@@ -2143,21 +2612,47 @@ profiler_zone_order :: proc "contextless" (p:^Live_Profiler,part:int,zones:^[PRO
 }
 
 @(private)
-profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32) {
+profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32,filter:string,shares:=false) {
     shown:=&p.shown
     zones:[PROFILER_ZONES]int
-    listed:=profiler_zone_order(p,part,&zones)
+    listed:=profiler_zone_order(p,part,&zones,filter)
     series:=ui.tone(ctx,"profile_series")
     for i in zones[:listed] {
         zone:=&p.zones[i]
         name:=profiler_zone_name(zone)
         // A wait for a job counter is no work of the zone around it.
         idle:=name==jobs.WAIT_ZONE
-        profiler_row(ctx,0,{name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),
-            value="" if idle else profiler_ms_text(shown.zone_self[i]),share=profiler_ms_text(shown.zone_total[i]),
-            bar=(shown.zone_total[i] if idle else shown.zone_self[i])/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),idle=idle,
-            over="" if idle else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
+        // Ignored, it shows apart as a wait does, and says so where its own time was.
+        left:=p.zone_ignored[i]
+        right:bool
+        profiler_row(ctx,ui.id(ctx,"profiler_zone",i+1),{right=&right,name=name,note="a job counter" if idle else profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length])),tip=profiler_zone_text(p,i),
+            value="ignored" if left else "" if idle else profiler_time_text(p,shares,shown.zone_self[i]),share=profiler_time_text(p,shares,shown.zone_total[i]),
+            bar=(shown.zone_total[i] if idle else shown.zone_self[i])/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),idle=idle || left,
+            over="" if idle || left else profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
+        if right {profiler_row_menu_open(p,ctx,.Zone,i)}
     }
+}
+
+// A zone of the frame shown as a line of text: its own and whole time, each
+// with its share of the frame less what is ignored, as the share and
+// total_share of profile.summary.
+@(private)
+profiler_zone_text :: proc(p:^Live_Profiler,i:int) -> string {
+    zone:=&p.zones[i]
+    shown:=&p.shown
+    owner:=profiler_owner_name(zone.owner,string(zone.plugin[:zone.plugin_length]))
+    ignored:=" (ignored in totals)" if p.zone_ignored[i] else ""
+    place:=string(zone.place[:zone.place_length])
+    return fmt.tprintf("%s%s%s: self %s ms%s; total %s ms%s %s%s",profiler_zone_name(zone),fmt.tprintf(" (%s)",owner) if owner!="" else "",ignored,
+        profiler_ms_text(shown.zone_self[i]),profiler_share_suffix(shown.zone_self[i],p.whole_ms),profiler_ms_text(shown.zone_total[i]),profiler_share_suffix(shown.zone_total[i],p.whole_ms),profiler_whole_text(p),
+        fmt.tprintf("; %s",place) if place!="" else "")
+}
+
+// ", 12.5%" of whole; nothing when there is no whole to share.
+@(private)
+profiler_share_suffix :: proc(part,whole:f32) -> string {
+    text:=profiler_share_text(part,whole)
+    return fmt.tprintf(", %s",text) if text!="" else ""
 }
 
 // The other threads of the job system: what each spent in jobs in the frame shown.

@@ -313,7 +313,10 @@ mesh :: proc(w:^Writer,path:string,buffer:^geom.Mesh_Buffer,materials:..base.Ass
     }
     indices:=make([]u32,len(buffer.indices),scratch)
     copy(indices,buffer.indices[:])
-    if !asset.mesh_tangents(&vertices,indices) {check(w,path,.Out_Of_Memory,loc);return made}
+    if len(materials)>asset.MESH_MAX_SLOTS {check(w,path,.Invalid,loc);return made}
+    faces:=buffer.materials[:] if len(materials)>0 else nil
+    for slot in faces {if int(slot)>=len(materials) {check(w,path,.Invalid,loc);return made}}
+    if !asset.mesh_tangents(&vertices,indices,slots=faces) {check(w,path,.Out_Of_Memory,loc);return made}
     desc:=asset.Mesh_Desc{id=made}
     if len(materials)>0 {
         slots:=make([]asset.Material_Slot,len(materials),scratch)

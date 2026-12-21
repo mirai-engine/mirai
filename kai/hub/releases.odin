@@ -305,7 +305,10 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if x.version!=kai.RELEASE_VERSION {return settle(se,id,.Missing)}
     target:=kai.read_value(r,kai.Release_Target)
     offset:=i64(kai.read_value(r,i64le))
-    if !whole(r) || version=={} || offset<0 {return settle(se,id,.Invalid_Argument)}
+    size:=i64(kai.read_value(r,u32le))
+    if !whole(r) || version=={} || offset<0 || size<=0 || size>kai.FRAME_FILL {
+        return settle(se,id,.Invalid_Argument)
+    }
     owners:=&se.release_access.objects
     if owners^=={} {
         keys,oe:=authority.release_objects(b,&x)
@@ -315,7 +318,7 @@ request_release :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     for &a,i in x.artifacts[:x.artifact_count] {
         if a.target!=target {continue}
         if offset>=i64(a.size) {return settle(se,id,.Invalid_Argument)}
-        bytes,me:=make([]u8,int(min(i64(a.size)-offset,kai.FRAME_FILL)),context.temp_allocator)
+        bytes,me:=make([]u8,int(min(i64(a.size)-offset,size)),context.temp_allocator)
         if me!=nil {return settle(se,id,.Out_Of_Memory)}
         key:=Object_Key{owners[i],a.digest}
         if sv.objects.get(sv.objects.data,key,offset,bytes)!=.None {return settle(se,id,.Io)}

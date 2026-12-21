@@ -64,7 +64,7 @@ watch_ask :: proc(s:^editor.Session,v:^Vfx_Editor) {
     if w.world==nil || s.app==nil || s.app.renderer==nil {return}
     w.sync=host.app_world_storage(s.app,w.world,vfx.Particle_Sync)
     if w.sync==nil {return}
-    if w.emitter!=0 || w.pool {erender.frame_pass(s.app.renderer,.Simulate,watch_pass,v)}
+    if w.emitter!=0 || w.pool {erender.frame_node(s.app.renderer,{stage=.Simulate,name="vfx watch",record=watch_pass,user=v})}
     watch_take(s,w)
 }
 

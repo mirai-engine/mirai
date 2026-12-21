@@ -50,6 +50,7 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 }
 
 @(private) Game_Status :: struct {health:f32,hits:i32,message:[32]u8 `mirai:"text"`}
+@(private) Hud_Readings :: struct {energy,capacity,rounds:f32,armed:bool}
 @(private) Shell :: struct {page:enum u8 {Menu,Pause,Playing}}
 @(private) Game_Mark :: struct {
     seen:i32 `mirai:"transient,hidden"`,
@@ -62,6 +63,7 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 Game_World :: struct {
     using world:Test_World,
     shell:Shell,
+    hud:Hud_Readings `mirai:"game"`,
     transforms:core.Table(core.Transform),
     hidden:core.Table(erender.Hidden),
     disabled:core.Table(core.Disabled),
@@ -138,7 +140,7 @@ selector_paths_offer_transient_enum_choices_and_omit_hidden_fields :: proc(t:^te
     if !opened {return}
     id,why:=asset.registry_resolve(&p.registry,"menu/shell.ui",".ui")
     if !testing.expect(t,why=="",why) {return}
-    result,problem:=ui_paths(p.assets,&info,id,"settings_quality","Value","Mark")
+    result,problem:=ui_paths(p.assets,&info,id,"settings_quality_row","Value","Mark")
     if !testing.expect(t,problem=="",problem) || !testing.expect_value(t,len(result.entries),1) {return}
     entry:=result.entries[0]
     testing.expect_value(t,entry.path,"Mark.quality")
@@ -893,45 +895,46 @@ a_patch_adds_a_local_page_and_updates_its_links_atomically :: proc(t:^testing.T)
     list,_:=ui_describe("",p.assets)
     testing.expect(t,slice.contains(list.widgets,"menu/nested.ui") && !slice.contains(list.widgets,shell))
     added,problem:=ui_write(&p,shell,`[
-        {"node":"Pause","insert":{"kind":"Box","name":"Sound","tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
+        {"node":"Pause","insert":{"kind":"Box","name":"Keys","tracks":[120,"grow"],"row_tracks":[32,"grow"],"children":[
             {"name":"return","kind":"Button","back":true,"row_span":2}]}},
-        {"node":"pause","insert":{"name":"audio","kind":"button","set":{"$page":"Sound"},"text":"Sound"}},
-        {"node":"audio","move":"pause","before":"pause_quit"},
-        {"node":"audio","set":{"text":"Audio"}},
-        {"node":"Sound","set":{"padding":8}},
-        {"node":"Sound","rename":"Audio"}
+        {"node":"pause","insert":{"name":"shortcut_button","kind":"button","set":{"$page":"Keys"},"text":"Keys"}},
+        {"node":"shortcut_button","move":"pause","before":"pause_quit"},
+        {"node":"shortcut_button","set":{"text":"Shortcuts"}},
+        {"node":"Keys","set":{"padding":8}},
+        {"node":"Keys","rename":"Shortcuts"}
     ]`,patch=true)
     if !testing.expect(t,problem=="",problem) {return}
     testing.expect_value(t,added.made,3)
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
-    testing.expect_value(t,ui_read(&p,shell,&out,"audio"),"")
+    testing.expect_value(t,ui_read(&p,shell,&out,"shortcut_button"),"")
     doc:=string(serial.writer_bytes(&out))
-    testing.expectf(t,strings.contains(doc,`"$page":"Audio"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
+    testing.expect(t,strings.contains(doc,`"text":"Shortcuts"`),doc)
+    testing.expectf(t,strings.contains(doc,`"$page":"Shortcuts"`) && !strings.contains(doc,"pause_quit"),"%s",doc)
     serial.writer_reset(&out)
-    testing.expect_value(t,ui_read(&p,shell,&out,"Audio"),"")
+    testing.expect_value(t,ui_read(&p,shell,&out,"Shortcuts"),"")
     testing.expect(t,strings.contains(string(serial.writer_bytes(&out)),`"tracks":[120,"grow"]`))
     for part in ([?]string{`"row_tracks":[32,"grow"]`,`"row_span":2`,`"name":"return"`}) {
         testing.expectf(t,strings.contains(string(serial.writer_bytes(&out)),part),"%s",string(serial.writer_bytes(&out)))
     }
-    matches,why:=asset_search(p.assets,"Audio","ui","$page")
+    matches,why:=asset_search(p.assets,"Shortcuts","ui","$page")
     testing.expect(t,why=="",why)
-    testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="audio" && !matches.truncated)
-    skipped,skip_error:=asset_search(p.assets,"Audio","ui","$page",1)
+    testing.expect(t,len(matches.matches)==1 && matches.matches[0].node=="shortcut_button" && !matches.truncated)
+    skipped,skip_error:=asset_search(p.assets,"Shortcuts","ui","$page",1)
     testing.expect(t,skip_error=="" && len(skipped.matches)==0 && skipped.next_offset==0)
     before:=slice.clone(file_bytes(&p,shell),context.temp_allocator)
     for patch in ([?]string{
-        `[{"node":"audio","set":{"text":"changed"}},{"node":"Audio","remove":true}]`,
-        `{"node":"Audio","move":"return"}`,
-        `{"node":"Audio","rename":"PauseHome"}`,
-        `{"node":"audio","set":{"children":[]}}`,
-        `{"node":"audio","set":{"back":true}}`,
-        `{"node":"audio","set":{"nonexistent":"hidden"}}`,
+        `[{"node":"shortcut_button","set":{"text":"changed"}},{"node":"Shortcuts","remove":true}]`,
+        `{"node":"Shortcuts","move":"return"}`,
+        `{"node":"Shortcuts","rename":"PauseHome"}`,
+        `{"node":"shortcut_button","set":{"children":[]}}`,
+        `{"node":"shortcut_button","set":{"back":true}}`,
+        `{"node":"shortcut_button","set":{"nonexistent":"hidden"}}`,
     }) {
         _,bad:=ui_write(&p,shell,patch,patch=true)
         testing.expectf(t,bad!="" && slice.equal(before,file_bytes(&p,shell)),"refuse %s, got %s",patch,bad)
     }
-    removed,why2:=ui_write(&p,shell,`[{"node":"audio","remove":true},{"node":"Audio","remove":true}]`,patch=true)
+    removed,why2:=ui_write(&p,shell,`[{"node":"shortcut_button","remove":true},{"node":"Shortcuts","remove":true}]`,patch=true)
     testing.expect(t,why2=="",why2)
     testing.expect_value(t,removed.removed,3)
 }

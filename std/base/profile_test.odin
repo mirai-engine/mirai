@@ -102,3 +102,26 @@ profile_read_since_drains_each_zone_once_and_counts_what_was_lost :: proc(t:^tes
     testing.expect_value(t,count,0)
     testing.expect_value(t,next,u64(7))
 }
+
+@(test)
+an_allocation_finds_the_ring_of_its_thread_in_each_profile :: proc(t:^testing.T) {
+    when !PROFILE_COMPILED {return}
+    a,b:Profile
+    if !testing.expect(t,profile_init(&a,{threads=3,zones_per_thread=8}) && profile_init(&b,{threads=2,zones_per_thread=8})) {return}
+    defer {profile_destroy(&a);profile_destroy(&b)}
+    id:=sync.current_thread_id()
+    a.thread_ids[2],b.thread_ids[0]=id,id
+    in_a,in_b:=profile_begin(&a,2,"a"),profile_begin(&b,0,"b")
+    for _ in 0..<3 {profile_allocation(&a,5,2);profile_allocation(&b,7,2)}
+    testing.expect(t,a.threads[2].own.allocated_bytes==15 && b.threads[0].own.allocated_bytes==21)
+    // The original hint is stale after rebinding.
+    a.thread_ids[2],a.thread_ids[1]=0,id
+    moved:=profile_begin(&a,1,"moved")
+    profile_allocation(&a,11,2)
+    testing.expect(t,a.threads[1].own.allocated_bytes==11 && a.threads[2].own.allocated_bytes==15)
+    // Unbound, nothing is counted.
+    a.thread_ids[1]=0
+    profile_allocation(&a,13,-1)
+    testing.expect(t,a.threads[1].own.allocated_bytes==11)
+    profile_end(moved);profile_end(in_b);profile_end(in_a)
+}

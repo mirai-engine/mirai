@@ -3,6 +3,7 @@ package project
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import "mirai:std/base"
 
 // The checkouts of one repository of the engine are one engine on this
 // machine. Its main checkout keeps what belongs to the machine: the file of
@@ -31,7 +32,7 @@ shared_root :: proc(root:string,allocator:=context.allocator) -> string {
     // A bare repository has no main checkout.
     if os.base(common)!=".git" {return own}
     main:=os.dir(common)
-    if !os.is_dir(main) {return own}
+    if !base.is_folder(main) {return own}
     delete(own,allocator)
     return forward_slashes(main,allocator)
 }

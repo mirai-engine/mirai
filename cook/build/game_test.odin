@@ -110,6 +110,10 @@ a_game_ships_the_settings_of_the_engine_and_of_its_project_merged :: proc(t:^tes
     testing.expect(t,os.write_entire_file(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator),project.manifest_text(&m,context.temp_allocator))==nil)
     testing.expect(t,os.write_entire_file(project.settings_file(.Project,root,engine,context.temp_allocator),`{"Graphics": {"vsync": false}}`)==nil)
     testing.expect(t,os.write_entire_file(project.settings_file(.Engine,root,engine,context.temp_allocator),`{"version": 3, "Graphics": {"vsync": true, "scale": 2}, "Net": {"port": 9}}`)==nil)
+    // The pipelines its runs bound: the game makes them first.
+    keys:="mirai pipeline keys 1\n1 Cull any -\n"
+    testing.expect(t,base.make_directory_all(project.cache_path(root,"",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.write_entire_file(project.cache_path(root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),keys)==nil)
     p,open_error:=project.open(root,engine)
     defer project.close(&p)
     if !testing.expect_value(t,open_error.code,project.Error_Code.None) {return}
@@ -134,6 +138,8 @@ a_game_ships_the_settings_of_the_engine_and_of_its_project_merged :: proc(t:^tes
     // Without materials it draws no optional feature: the player starts without them.
     features,features_error:=os.read_entire_file(project.path(ship,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,features_error==nil && len(features)==0,"a game ships what its assets draw of the optional features of the renderer")
+    shipped_keys,keys_error:=os.read_entire_file(project.cache_path(ship,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),context.temp_allocator)
+    testing.expect(t,keys_error==nil && string(shipped_keys)==keys,"a game ships the pipeline keys of its project")
 }
 
 // Exercise the real publish, reuse and ship paths with a tiny executable whose

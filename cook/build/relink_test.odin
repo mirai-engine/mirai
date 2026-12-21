@@ -1,5 +1,7 @@
 package build
 
+import "base:intrinsics"
+import "core:dynlib"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -9,11 +11,15 @@ import "core:testing"
 import "mirai:project"
 import "mirai:std/base"
 
-// A change inside a procedure of a plugin library renames it, and what links
-// against it links its objects again against the new name instead of
-// compiling; a change of what it declares compiles them.
+// A change inside a procedure of a plugin library keeps its name: it alone
+// compiles, nothing links again, and a program that runs it takes the new one
+// in place as host.plugin_libraries_take does, by the build the list beside
+// the library of the project gives it, and calls it through what links
+// against it. A change of what it
+// declares that another library does not name renames both, and that one
+// links its objects again against the new name; one that it names compiles both.
 @(test)
-a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing.T) {
+a_change_inside_a_procedure_keeps_the_names_and_is_taken_in_place :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     repository:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
     compiler,found:=compiler_find(repository,context.temp_allocator)
@@ -33,12 +39,15 @@ a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing
     p,error:=project.open(game,engine)
     if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
     testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    // What the editor loads: the plugin libraries it links are listed beside it.
+    editor:=project.project_library(p.root,"editor")
 
-    Built :: struct {compiled,relinked:int,middle:string,base:string}
-    build :: proc(t:^testing.T,p:^project.Project,compiler,prefix:string) -> (built:Built,ok:bool) {
+    Built :: struct {compiled,relinked:int,middle,base,list:string}
+    build :: proc(t:^testing.T,p:^project.Project,compiler,prefix,editor:string) -> (built:Built,ok:bool) {
         job:=plugin_job(p,compiler)
-        defer virtual.arena_destroy(&job.arena)
+        defer plugin_job_end(job)
         job.prefix=prefix
+        job.published=editor
         if !testing.expect_value(t,job_plugins_plan(job,p,{project=p,target=.Editor,dev=true,engine=.Dev}),Failure.None) {return}
         job.plugin_cache=false
         job_plugins_start(job)
@@ -51,6 +60,9 @@ a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing
             if !testing.expectf(t,job.result.status==.Running,"%s builds: %v %s",job.plugins[compile.library].path,job.result.diagnostics,job.result.text) {return}
             job_plugins_start(job)
         }
+        if !testing.expect(t,job_plugins_list(job),"the list of the plugin libraries is written") {return}
+        list,_:=os.read_entire_file(project.library_plugins_file(editor),context.temp_allocator)
+        built.list=string(list)
         built.relinked=job.result.plugins_relinked
         for &lib in job.plugins {
             if lib.path=="middle/runtime" {built.middle=strings.clone(lib.library)}
@@ -58,25 +70,64 @@ a_change_inside_a_procedure_links_what_links_against_it_again :: proc(t:^testing
         }
         return built,true
     }
-    first,first_ok:=build(t,&p,compiler,"play-a")
+    first,first_ok:=build(t,&p,compiler,"play-a",editor)
     if !first_ok {return}
     testing.expect_value(t,first.compiled,2)
 
+    // A program runs both, and each says the build the list gives it.
+    when ODIN_OS==.Windows {_,_=dynlib.load_library(project.path(plugins_libraries_folder(p.root),project.library_file(first.base)))}
+    middle,loaded:=dynlib.load_library(first.middle)
+    if !testing.expectf(t,loaded,"the library loads: %s",dynlib.last_error()) {return}
+    address,exported:=dynlib.symbol_address(middle,"plugins.middle.runtime.twice")
+    if !testing.expect(t,exported,"it exports twice") {return}
+    twice:=cast(proc() -> i32)address
+    testing.expect_value(t,twice(),42)
+    build_of :: proc(library:dynlib.Library) -> string {
+        address,found:=dynlib.symbol_address(library,project.LIBRARY_BUILD)
+        return fmt.tprintf("%x",(cast(project.Library_Build)address)()) if found else ""
+    }
+    running,_:=dynlib.load_library(project.path(plugins_libraries_folder(p.root),project.library_file(first.base)))
+    testing.expectf(t,build_of(running)!="" && strings.contains(first.list,fmt.tprintf("%s %s plugins base_thing/runtime\n",first.base,build_of(running))),"the list gives the build it runs: %s",first.list)
+
     testing.expect(t,os.write_entire_file(project.path(folder,base_source),"package base_thing\n\nanswer :: proc() -> i32 {return 22}\n")==nil)
-    inside,inside_ok:=build(t,&p,compiler,"play-b")
+    inside,inside_ok:=build(t,&p,compiler,"play-b",editor)
     if !inside_ok {return}
     testing.expect_value(t,inside.compiled,1)
-    testing.expect_value(t,inside.relinked,1)
-    testing.expect(t,inside.base!=first.base && inside.middle!=first.middle,"both are renamed, so a program that loaded them loads both again")
-    data,read_error:=os.read_entire_file(inside.middle,context.temp_allocator)
-    if testing.expect(t,read_error==nil,inside.middle) {
-        testing.expect(t,strings.contains(string(data),inside.base),"the library linked again imports the new name of the one it links against")
+    testing.expect_value(t,inside.relinked,0)
+    testing.expect(t,inside.base==first.base && inside.middle==first.middle,"both keep their names")
+    testing.expect(t,inside.list!=first.list && !strings.contains(inside.list,build_of(running)),"the list gives another build")
+    // A copy of the one built again loads beside it, and its table goes over the one every caller reaches.
+    copy:=project.path(folder,project.library_file("base-copy"))
+    testing.expect_value(t,os.copy_file(copy,project.path(plugins_libraries_folder(p.root),project.library_file(inside.base))),nil)
+    again,again_loaded:=dynlib.load_library(copy)
+    if !testing.expectf(t,again_loaded,"the copy loads: %s",dynlib.last_error()) {return}
+    testing.expect(t,strings.contains(inside.list,fmt.tprintf("%s %s ",inside.base,build_of(again))),"the list gives the build of the new one")
+    old,has_old:=dynlib.symbol_address(running,"plugins.base_thing.runtime"+project.LIBRARY_SLOTS)
+    new,has_new:=dynlib.symbol_address(again,"plugins.base_thing.runtime"+project.LIBRARY_SLOTS)
+    if !testing.expect(t,has_old && has_new,"both have a table") {return}
+    tables:=[2][]rawptr{}
+    keys:[2]u64
+    tables[0],keys[0]=(cast(project.Library_Slots)old)()
+    tables[1],keys[1]=(cast(project.Library_Slots)new)()
+    if !testing.expect(t,keys[0]==keys[1] && len(tables[0])==len(tables[1]) && len(tables[0])>0,"the tables are of the same declarations") {return}
+    for value,slot in tables[1] {intrinsics.atomic_store(&tables[0][slot],value)}
+    testing.expect_value(t,twice(),44)
+
+    testing.expect(t,os.write_entire_file(project.path(folder,base_source),"package base_thing\n\nanswer :: proc() -> i32 {return 22}\n\nmore :: proc() -> i32 {return 1}\n")==nil)
+    unnamed,unnamed_ok:=build(t,&p,compiler,"play-c",editor)
+    if !unnamed_ok {return}
+    testing.expect_value(t,unnamed.compiled,1)
+    testing.expect_value(t,unnamed.relinked,1)
+    testing.expect(t,unnamed.base!=first.base && unnamed.middle!=first.middle,"both are renamed, so a program that loaded them loads both again")
+    data,read_error:=os.read_entire_file(unnamed.middle,context.temp_allocator)
+    if testing.expect(t,read_error==nil,unnamed.middle) {
+        testing.expect(t,strings.contains(string(data),unnamed.base),"the library linked again imports the new name of the one it links against")
         testing.expect(t,!strings.contains(string(data),first.base),"and not the old one")
     }
 
     testing.expect(t,os.write_entire_file(project.path(folder,base_source),"package base_thing\n\nanswer :: proc() -> i64 {return 22}\n")==nil)
     testing.expect(t,os.write_entire_file(project.path(folder,"engine/plugins/middle/runtime/middle.odin"),"package middle\n\nimport base_thing \"plugins:base_thing/runtime\"\n\ntwice :: proc() -> i64 {return 2*base_thing.answer()}\n")==nil)
-    declared,declared_ok:=build(t,&p,compiler,"play-c")
+    declared,declared_ok:=build(t,&p,compiler,"play-d",editor)
     if !declared_ok {return}
     testing.expect_value(t,declared.compiled,2)
     testing.expect_value(t,declared.relinked,0)
@@ -121,42 +172,58 @@ frame :: proc() {editor_world.frame()}
 `},
         {"game/.mirai/gen/editor_world/world.odin",`package editor_world
 
+import "mirai:core"
 import "project:game"
 import "project:game/support"
 
 frame :: proc() -> support.Value {
     counter:game.Counter
     game.tick(&counter)
-    return support.Value(counter.value)+game.BONUS
+    return support.Value(counter.value)+game.BONUS+support.Value(core.Value(0))
 }
 `},
     })
     p,error:=project.open(game,engine)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     defer project.close(&p)
-    decl:=engine_paths(engine,.Dev).decl
-    if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
+    paths:=engine_paths(engine,.Dev)
+    if !testing.expect(t,base.make_directory_all(project.path(paths.decl,"core"))==nil) {return}
     desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true}
     Case :: struct {
         value_type:string,
         increment,capacity,bonus:int,
         extra:string,
         relink,unchanged:bool,
+        engine:string, // what the engine declares, with an index from the first case that does
+        used:u64,      // the hash the index of the engine gives the one the world uses
     }
+    previous:string
     for c,at in ([]Case{
-        {"i32",1,2,3,"",false,false},
-        {"i32",2,2,3,"",true,false},
-        {"i32",2,2,3,"UNUSED :: 1\n",true,false},
-        {"i32",2,2,3,"UNUSED :: 2\n",true,false},
-        {"i32",2,2,4,"UNUSED :: 2\n",false,false},
-        {"i32",2,3,4,"UNUSED :: 2\n",false,false},
-        {"i64",2,3,4,"UNUSED :: 2\n",false,false},
-        {"i64",2,3,4,"UNUSED :: 2\n",false,true},
-        {"i64",2,3,4,"when true {UNUSED :: 3}\n",false,false},
-        {"i64",2,3,4,"when true {UNUSED :: 4}\n",false,false},
+        {"i32",1,2,3,"",false,false,"",0},
+        {"i32",2,2,3,"",false,true,"",0},
+        {"i32",2,2,3,"UNUSED :: 1\n",true,false,"",0},
+        {"i32",2,2,3,"UNUSED :: 2\n",true,false,"",0},
+        {"i32",2,2,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i32",2,3,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 2\n",false,true,"",0},
+        {"i64",2,3,4,"when true {UNUSED :: 3}\n",false,false,"",0},
+        {"i64",2,3,4,"when true {UNUSED :: 4}\n",false,false,"",0},
+        {"i64",2,3,4,"UNUSED :: 5\n",false,false,"Value :: i32\nOther :: 1\n",7},
+        {"i64",2,3,4,"UNUSED :: 5\n",true,false,"Value :: i32\nOther :: 2\n",7},
+        {"i64",2,3,4,"UNUSED :: 5\n",false,false,"Value :: i64\nOther :: 2\n",8},
+        {"i64",2,3,4,"UNUSED :: 5\n",true,false,"Value :: i64\nOther :: 3\n",8},
     }) {
-        if at>0 && !c.unchanged {
-            text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
+        decl:=strings.concatenate({"package core\n\n",c.engine if c.engine!="" else "Value :: i32\n"})
+        if !testing.expect(t,os.write_entire_file(project.path(paths.decl,"core/value.odin"),decl)==nil) {return}
+        if c.engine!="" {
+            index:=fmt.tprintf("mirai:core.Value %x\n",c.used)
+            if !testing.expect(t,os.write_entire_file(paths.declared,index)==nil) {return}
+        }
+        text:=step(c.value_type,c.increment,c.capacity,c.bonus,c.extra)
+        written:=at==0 || text!=previous
+        previous=text
+        if at>0 && written {
             if !testing.expect(t,os.write_entire_file(project.path(folder,source),text)==nil) {return}
         }
         job:=target_job(&p,compiler,fmt.tprintf("editor-test-%d",at))
@@ -168,7 +235,7 @@ frame :: proc() -> support.Value {
         if !testing.expectf(t,result.status!=.Failed,"%v: %v %s",
             result.failure,result.diagnostics,result.text) {return}
         testing.expect_value(t,result.status,.Up_To_Date if c.unchanged else .Built)
-        testing.expect_value(t,result.plugins_built,0 if c.unchanged else 1)
+        testing.expect_value(t,result.plugins_built,1 if written else 0)
         testing.expect_value(t,result.plugins_relinked,0)
         testing.expectf(t,result.relinked==c.relink,"step %d: relink = %v",at,result.relinked)
         if c.relink {

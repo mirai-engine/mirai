@@ -781,6 +781,19 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,!work_room(&data) && work_slot(&data,false,false)==nil)
     slots[1].urgent=true
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
+
+    // Only one background build fits. A read may end during scheduling, before
+    // work_due starts its levels. Only the finished levels free that place.
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=1,allocator=runtime.heap_allocator()})) {return}
+    defer jobs.system_destroy(&js)
+    data.jobs=&js
+    slots[0].background,slots[0].patient,slots[0].reads=true,true,true
+    slots[0].ok=true
+    testing.expect(t,work_slot(&data,false,true)==nil)
+    testing.expect(t,work_slot(&data,false,false)!=nil)
+    slots[0].reads=false
+    testing.expect(t,work_slot(&data,false,true)!=nil)
 }
 
 // A body that moves over a streamed Volume stands on its chunks in the call

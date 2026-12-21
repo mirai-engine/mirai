@@ -7,7 +7,6 @@ import "core:os"
 import "core:slice"
 import "mirai:cook/textures"
 import "mirai:asset"
-import "mirai:cook/cache"
 import "mirai:core"
 import erender "mirai:engine/render"
 import "mirai:host"
@@ -54,7 +53,7 @@ THUMBNAIL_SHAPE_TINT :: [4]f32{0.7,0.7,0.7,1}
 // geometry, the reduction or how a provider draws its image changed.
 THUMBNAIL_RENDERER :: 3
 THUMBNAIL_LOADS :: 8
-THUMBNAIL_NAMESPACE :: cache.NAMESPACE_PREFIX+"thumbnails" // <key as 16 hexadecimal digits>: the preview, as its file holds it
+THUMBNAIL_NAMESPACE :: store.CACHE_PREFIX+"thumbnails" // <key as 16 hexadecimal digits>: the preview, as its file holds it
 
 // What a preview is drawn from. Its bytes are its signature.
 Thumbnail_Subject :: struct {

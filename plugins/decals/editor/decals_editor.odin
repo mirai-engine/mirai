@@ -15,7 +15,6 @@ GIZMO_COLOR :: [4]f32{0.96,0.67,0.47,0.9}
 Decals_Cards :: struct {provider:editor.Card_Provider}
 
 decals_cards_default :: proc() -> (cards:Decals_Cards) {
-    cards.provider.count=1
     cards.provider.cards[0]={
         recipe="decal",group="Logic",color={245,170,120,255},component=decals.Decal,surface=true,
         // A surface, and what comes down onto it.

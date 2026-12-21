@@ -22,6 +22,14 @@ holds the common contracts and what cannot be seen from a single function.
 `copy_directory_all` merges the source into the destination. Set `skip_identical` to compare
 file contents in bounded chunks and leave identical files untouched.
 
+## Listings of sources (`folders.odin`)
+
+Every scan of sources or assets lists with `source_list` (one folder, `folder_list` entries) or
+walks with `source_walk` (over an `os.Walker`): both leave out hidden names (`name_hidden`: a `.`
+prefix, so `.git`, `.DS_Store` and the `._x` metadata macOS copies beside each file) and links
+or devices, and never enter a hidden folder. A scan that follows links filters with
+`name_hidden` alone. Listings of caches, outputs and Kai workspaces list every name.
+
 ## Allocators (`alloc.odin`)
 
 - All operate over a fixed block, expose `runtime.Allocator` and count in `Alloc_Stats`. A request

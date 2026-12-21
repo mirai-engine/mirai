@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:project"
+import "mirai:std/base"
 
 // What lies below the API of a plugin: its runtime and editor parts reach the
 // renderer through engine/render and the editor, and only their tests import these.
@@ -54,6 +55,7 @@ plugin_api_lint_folder :: proc(folder:string) -> bool {
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
     clean:=true
     for entry in entries {
+        if base.name_hidden(entry.name) {continue}
         if entry.type==.Directory {
             if !plugin_api_lint_folder(entry.fullpath) {clean=false}
             continue

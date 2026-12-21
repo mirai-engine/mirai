@@ -17,7 +17,7 @@ import "mirai:rhi"
 // it is made, the stage itself draws those materials as their rows. The
 // resolve of the visibility target draws the pixels of one program
 // (resolve_programs_draw); a draw of the clusters of an instance, the clusters
-// of the materials of one program (instance_programs_draw).
+// of the materials of one program (instance_programs, cluster_draws.odin).
 
 PROGRAM_GRAPHICS_CAPACITY :: 4096 // pipelines of raster stages of programs at once, a power of two: past them a program draws as its rows
 PROGRAM_MISSES :: 32 // programs drawn as what their stages were not compiled for, kept until the shaders are loaded again
@@ -135,10 +135,11 @@ program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32)
 // The pipeline of a Surface program for the stage of `spared`, a variant of
 // the stage of `base` with constants that only spare work: that of base while
 // the one of spared is made, which a frame asks for as it asks for any other
-// (pipeline_of, `optional`).
+// (pipeline_of, `optional`). While base is not made (renderer_init left it to
+// the threads, pipeline_deferrable) that of spared is needed as any other.
 @(private)
 program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
-	if spared == base {return program_graphics(r, base, program)}
+	if spared == base || base^ == 0 {return program_graphics(r, spared, program)}
 	if program == 0 || program == GPU_NONE {return spared^}
 	if made := program_graphics(r, spared, program, spare = true); made != spared^ {return made}
 	return program_graphics(r, base, program)
@@ -149,14 +150,16 @@ program_spared :: proc(r: ^Renderer, base, spared: ^rhi.Pipeline, program: u32) 
 // of the engine the program was compiled for, of its points and of its
 // vertices. What a program was not compiled for is not asked for: a draw
 // that needs it says so (program_missing). only: of those programs alone.
-// False when builds has no memory: what is in builds is listed, and nothing
-// else (pipeline_unlisted).
+// stages false: those of the raster stages are left out (the keys of a list
+// name them, pipeline_keys_listed). False when builds has no memory: what is
+// in builds is listed, and nothing else (pipeline_unlisted).
 @(private)
-programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
+programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipeline_Rays], builds: ^[dynamic]Pipeline_Build, only: ^[POINTS_PROGRAM_WORDS]u64 = nil, stages := true) -> bool {
 	info := rhi.device_info(r.device)
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || only != nil && !program_bit_has(only, program.id) {continue}
 		for item in list.items[:list.count] {
+			if !stages {break}
 			// Not those that count the cost of what a frame draws, which a request asks for.
 			if !item.graphics || !item.required && !item.clip || item.target == nil || item.rays not_in wanted || !pipeline_possible(info, item) {continue}
 			code := program_stage(r, item.desc.fragment, program.id, report = false)
@@ -190,15 +193,17 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 	return true
 }
 
-// The stages the materials of a row are drawn with on the camera: count of ids.
+// The stages the materials of a row are drawn with on the camera: count of
+// ids. Glass and the lit blends are drawn in the glass layers.
 @(private)
-row_stages :: proc "contextless" (row: Gpu_Material_Row) -> (ids: [3]Pipeline_Id, count: int) {
+row_stages :: proc "contextless" (row: Gpu_Material_Row, compact := false) -> (ids: [3]Pipeline_Id, count: int) {
 	switch {
-	case alpha_blended(row.alpha_mode) && row.transmission > 0: return {.Glass_Layer, .Glass_Filter, .Translucent}, 3
+	case alpha_blended(row.alpha_mode) && (row.transmission > 0 || row.alpha_mode == u32(asset.Alpha_Mode.Blend)):
+		return {.Glass_Layer, .Glass_Filter, .Glass_Overflow}, 3
 	case alpha_blended(row.alpha_mode):                         return {0 = .Translucent}, 1
 	case row.alpha_mode == u32(asset.Alpha_Mode.Decal):         return {0 = .Decal, 1 = .Decal_Emissive}, 2
 	}
-	return {.Resolve, .Resolve_Plain, .Resolve_Layers}, 3
+	return {.Resolve, .Resolve_Plain, .Resolve_Compact if compact else .Resolve_Layers}, 3
 }
 
 // The Surface programs of the rows of the scene that a feature left for later
@@ -223,11 +228,12 @@ programs_ask :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.programs_arrived = false
 	if !r.pipelines_async || r.ui_only {return}
+	compact := layers_format(gbuffer_needs(s, nil) + r.gbuffer_asked) == .R32_Uint
 	for row in s.materials {
 		if row.program_id == 0 || row.program_id == GPU_NONE {continue}
-		ids, count := row_stages(row)
+		ids, count := row_stages(row, compact)
 		for id in ids[:count] {
-			target := pipeline_of(r, id)
+			target := pipeline_of(r, id, waits = false)
 			feature, optional := pipeline_feature(id)
 			if target^ != 0 || optional && feature in r.features_making {program_graphics(r, target, row.program_id, early = true)}
 		}
@@ -467,8 +473,8 @@ ui_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rhi.Pipe
 
 // The Surface programs of the blended materials of an instance, each once in
 // order of id, 0 for those without one: the draws of the passes of its blended
-// triangles, whose vertices (gbuffer.vert, blended) collapse the clusters of
-// the other materials.
+// triangles, each of the clusters of the materials of its program
+// (cluster_draws.odin).
 @(private)
 instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: [asset.MESH_MAX_SLOTS]u32, count: int) {
 	inst := scene_row(s, instance)
@@ -491,44 +497,29 @@ instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: 
 	return
 }
 
-// Draws the clusters of an instance for a pass whose stage has its pipeline
-// in target: those of its materials without a program with that pipeline,
-// and those of each Surface program of its materials with the stage of the
-// program. Each draw names its program to gbuffer.vert, which collapses the
-// clusters of the others. blended: only the program of a blended material is
-// drawn with its stage (the highlight, whose stage reads the coverage of the
-// others from their mask maps alone), as gbuffer.vert takes it.
+// The Surface programs of the materials of a scene instance, each once in
+// order of id, 0 first for those without one: a draw of the instance by
+// itself for each (cluster_draws.odin), with the stage of its program.
+// blended: 0 too for a material that does not blend (the highlight, whose
+// stage reads the coverage of the others from their mask maps alone).
 @(private)
-instance_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rhi.Pipeline,
-	instance: u32, level0: bool, blended := false, plain_constants: rhi.Transient = {}) {
-	s := &r.scene
+instance_programs :: proc(s: ^Scene_State, instance: u32, blended := false) -> (programs: [asset.MESH_MAX_SLOTS + 1]u32, count: int) {
 	inst := &s.instances[instance]
 	mesh := inst.meta.x & INSTANCE_MESH_MASK
 	if int(mesh) >= len(s.meshes) {return}
 	m := &s.meshes[mesh]
-	program_of :: proc(s: ^Scene_State, inst: ^Gpu_Instance, packed: u32, blended: bool) -> u32 {
-		row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
-		if int(row) >= len(s.materials) {return 0}
-		material := &s.materials[row]
-		return 0 if blended && !alpha_blended(material.alpha_mode) else material.program_id
-	}
 	slots := s.indices[m.slot_word:][:m.slot_count]
-	plain := len(slots) == 0
-	for packed in slots {plain ||= program_of(s, inst, packed, blended) == 0}
-	if plain {
-		rhi.cmd_bind_pipeline(cmd, target^)
-		instance_clusters_draw(r, cmd, instance, level0, 0, plain_constants)
+	if len(slots) == 0 {return {}, 1}
+	for packed in slots {
+		row := instance_row(packed, inst.meta.y, instance_slots(s, inst.material_values))
+		program := u32(0)
+		if int(row) < len(s.materials) && !(blended && !alpha_blended(s.materials[row].alpha_mode)) {program = s.materials[row].program_id}
+		at := 0
+		for at < count && programs[at] < program {at += 1}
+		if at < count && programs[at] == program {continue}
+		copy(programs[at + 1:count + 1], programs[at:count])
+		programs[at] = program
+		count += 1
 	}
-	// The programs of its materials, in order of id, each once.
-	last := u32(0)
-	for {
-		next := max(u32)
-		for packed in slots {
-			if program := program_of(s, inst, packed, blended); program > last && program < next {next = program}
-		}
-		if next == max(u32) {return}
-		rhi.cmd_bind_pipeline(cmd, program_graphics(r, target, next))
-		instance_clusters_draw(r, cmd, instance, level0, next)
-		last = next
-	}
+	return
 }

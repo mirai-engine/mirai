@@ -19,7 +19,10 @@
   transform/material/visibility edits never rebuild BLAS. `ray_cut_always` is cut 0 (or coarsest
   root cut for streamed meshes); HW builds finer cuts on demand and drops them after `RAY_CUT_KEEP`
   idle frames (pinning traced streamed levels). Batches trace `ray_cut_always`. Ray classes separate
-  `RAY_GLASS`, `RAY_SHADOW_ONLY`, `RAY_UNSHADOWED`, and `RAY_SMALL`.
+  `RAY_SOLID`, `RAY_SHADOW_ONLY`, `RAY_UNSHADOWED`, and `RAY_SMALL`.
+  Native builds retain batch rows in the TLAS input buffer. A dispatch rewrites the span from
+  the first changed batch to the last, including batches shifted by a resize. A new buffer or
+  a lost membership list requires a full write.
 - **Active-tracer-only:** HW RT skips software BVH/TLAS (`tlas_off`); `tracer_settle` builds only
   active tracer pipelines (`_hw` stages use inline ray queries -> Vulkan/Metal;
   [RHI](rhi.md#hardware-ray-tracing)).
@@ -32,18 +35,31 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
 
 ## Contact occlusion
 
-`shaders/contact.comp.slang` (`pass_contact`): tight contact darkening probes miss.
+`shaders/contact.comp.slang` (`pass_contact`): tight contact darkening probes miss, in one point
+kernel with the probe light of each point of the direct light.
 
 - **Screen horizon (every level):** Per 2x2 or 1x1 point, `contact_horizon` searches linear depth
   along 2 lines rotated by 4x4 pattern (12 taps within 0.6 m near / 6% view height), seeing what
-  casts no rays (e.g., non-traced grass). `contact_pixels.comp` filters; `contact_light.comp`
-  evaluates diffuse/specular probe light.
+  casts no rays (e.g., non-traced grass). Each 16x16 group also searches its 3-point border into
+  groupshared and takes the bilateral mean of the 4x4 points around each, which hold every turn.
 - **Rays (`Settings.detail_rays`, Ultra light probes):** Adds short hemisphere rays (skipping thin
   transmissive surfaces via `trace_past_thin`, full-range sky rays beyond volume) and takes darker
   of rays and horizon.
-- **Back side:** For transmitting surfaces (`pass_lets_through`), `contact_light.comp` +
-  `contact_pixels.comp` evaluate and filter back-side probe irradiance into lazy
-  `Targets.contact_back`.
+- **Probe light:** The same kernel reads diffuse/specular (and coat) probe light at the point and
+  writes `Targets.contact` at points (RG32: occluded irradiance, specular, `light_pack`).
+- **Specular occlusion:** The horizon also leans a bent normal off its highest taps, meaned over
+  the 4x4 points like the occlusion. The specular and coat light keep the share of their lobe cone
+  (at least `PROBE_GLOSS_ROUGHNESS` wide) inside the open cone around the bent normal, relative to
+  its share in the open hemisphere (`specular_cone_occlusion`). Open ground keeps it whole.
+  Creases and interiors lose the probe light that leaks past near walls. It only darkens, so it
+  adds no reflection.
+  `composite.comp` takes the 2x2 points on its surface with the weights of the direct points
+  (`direct_surface`, nearest fallback). `Indirect` runs before `World`: it reads the atlases with
+  the place they hold (`Ddgi_State.prev_corners`, `ddgi_hold`), so the probes of the frame before.
+- **Back side and coat:** In views with layers (`pass_lets_through`), the kernel also writes the
+  back-side irradiance and the light around the coat into lazy `Targets.contact_back` (RG32 at
+  points, both packed). `composite.comp` reads the probes at a pixel only without contact
+  occlusion.
 - **Small instances (< `SMALL_INSTANCE_REACH`):** `RAY_SMALL` — seen by contact and direct light,
   skipped by `MIRAI_TRACE_PROBES` (moves never wake probes).
 
@@ -56,11 +72,18 @@ for `PROBE_AWAKE`. `render/blackout.odin` warms > 50% volume flux changes over
   budget/hit cache; `ddgi_transfer.comp` preserves continuing tiles on resize; toroidal scroll).
 - **Ray passes:** `ddgi_trace` resolves materials (including Surface program resumes), finishes
   sky and back faces, and hands packed surface hits to `ddgi_light` through `Probe_Work`.
+  Physical emission passes through the coat at the ray's angle, using the mesh tangent for
+  mapped coat normals. Exposure-relative emission stays out of indirect lighting.
   Both reuse the selected ray dispatch. Lighting traces shadows only for hits that need new
-  direct light and gathers bounces for all surface hits.
+  direct light and gathers bounces for all surface hits. `ddgi_distance` computes the normalized
+  distance and its square once per ray and shares both across the probe's texels.
 - **Kept hits (`Probe_Hits`):** Probes trace `probe_rays` fixed Fibonacci rays and cache hits;
   `probe_changes_list` retraces only rays crossing moved geometry, relights hits in changed light
-  spheres, and re-reads bounces otherwise. Time-reading Surface programs (`ctx.time`/`frame.time`),
+  spheres, and re-reads bounces otherwise. Moving casters only affect paths to lamps with
+  shadows. Changes to the medium still affect all lamps, including those without shadows.
+  A global relight already covers all incident light changes. Only geometry changes need
+  entries in the hit history for that update.
+  Time-reading Surface programs (`ctx.time`/`frame.time`),
   extension gates, and extension lights are never cached. Volume rays see swaying batches at rest.
 - **Convergence & priority (`ddgi_select.comp`):** Newly marked, untraced probes go first.
   While scrolling, visible corrections at least two frames old can claim up to an eighth

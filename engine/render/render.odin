@@ -504,6 +504,7 @@ Render_Sync :: struct {
     world:core.World_Id, // the one the scene of the renderer holds
     drawn:core.Entity_Map(Drawn), // by entity whose mesh the renderer draws
     mesh_users:map[base.Asset_Id][dynamic]core.Entity, // the entities drawn with each mesh asset
+    changed_materials:map[base.Asset_Id]bool, // scratch for a batch of asset changes
     arriving:map[base.Asset_Id][dynamic]core.Entity,   // the entities that wait for their mesh to arrive (host.assets_mesh_shown)
     seen:Sync_Seen,
     changed:[dynamic]core.Entity, // scratch: what may come, go or be made again in the frame
@@ -532,6 +533,7 @@ Render_Sync :: struct {
     postprocess:View_Postprocess, // what the main view gave the renderer of its effects
     outline_styles:Outline_Styles, // the last ones applied
     graphics:Graphics_Settings, // the last ones applied
+    graphics_budget_ms:f32, // the cap's GPU budget before any measurement override
     graphics_applied:bool,
     paced:bool, // app.paced when they were applied: a window given later takes their pacing
     synced:bool,
@@ -935,10 +937,15 @@ render_sync :: proc(
             for e in users {instance_changed(sync,e)}
             continue
         }
-        // A material with other values: what derives a row from it derives it again.
-        for e in sync.deriving {
-            if static,has_mesh:=mesh_of(meshes,generated,e);has_mesh && instance_shows(a,static,entity_slots(t,e),change.id) {instance_changed(sync,e)}
+        if !whole && !reloaded && len(sync.deriving)>0 {
+            if _,err:=map_insert(&sync.changed_materials,change.id,true);err!=nil {sync_fail(sync,r);return}
         }
+    }
+    if len(sync.changed_materials)>0 {
+        for e in sync.deriving {
+            if instance_shows(a,t,e,sync.changed_materials) {instance_changed(sync,e)}
+        }
+        clear(&sync.changed_materials)
     }
 
     // What is no longer drawn goes first, so that what follows finds every instance where it stays.
@@ -1146,6 +1153,7 @@ sync_forget :: proc(sync:^Render_Sync,r:^gpu.Renderer) {
     core.entity_map_clear(&sync.drawn)
     for _,users in sync.mesh_users {delete(users)}
     clear(&sync.mesh_users)
+    clear(&sync.changed_materials)
     for _,waiting in sync.arriving {delete(waiting)}
     clear(&sync.arriving)
     clear(&sync.changed);clear(&sync.lerping);clear(&sync.deriving);clear(&sync.replaced)
@@ -1643,18 +1651,25 @@ draw_offset_apply :: proc(shown:mm.Transform,offsets:^core.Table(Draw_Offset,$A)
     return shown
 }
 
-// Whether a mesh shows a material: in a slot, or as a layer of the material
-// of its first slot.
+// The same slots and layer source as mesh_instance, before any rows are derived.
 @(private)
-instance_shows :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slots,material:base.Asset_Id) -> bool {
+instance_shows :: proc(a:^host.Assets,t:Sync_Tables,e:core.Entity,changed:map[base.Asset_Id]bool) -> bool {
+    static,has_mesh:=mesh_of(t.meshes,t.generated,e)
+    if !has_mesh {return false}
+    slots:=entity_slots(t,e)
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):nil
     for slot in 0..<(mesh!=nil?max(int(mesh.slot_count),1):1) {
-        if slot_material(static,slots,mesh,slot)==material {return true}
+        if changed[slot_material(static,slots,mesh,slot)] {return true}
     }
-    owner:=host.assets_material(a,slot_material(static,slots,mesh,0))
-    if owner==nil {return false}
-    for overlay in owner.overlays[:owner.overlay_count] {
-        if overlay.material==material {return true}
+    values:=appearance_of(t.values,t.generated,e)
+    layers:=values.overlays[:min(int(values.overlay_count),len(values.overlays))]
+    if !values.own_overlays {
+        owner:=host.assets_material(a,slot_material(static,slots,mesh,0))
+        if owner==nil {return false}
+        layers=owner.overlays[:owner.overlay_count]
+    }
+    for overlay in layers {
+        if overlay.enabled && changed[overlay.material] {return true}
     }
     return false
 }
@@ -1898,10 +1913,13 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
             push(sync,&sync.draw_roots,e)
         }
     }
+    // Presentation roots also cover descendants whose own world row did not change.
+    // Changed rows already used this frame's pose. Interpolated rows follow below.
     for e in sync.under[first:] {
-        if at:=instance_of(sync,e);at>=0 {
-            if world,found:=core.get(t.worlds,e);found {place(sync,t,world,at,frame)}
-        }
+        at:=instance_of(sync,e)
+        if at<0 || sync.drawn.values[at].lerp {continue}
+        row:=core.row_of(t.worlds,e)
+        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
     }
     #reverse for e,i in sync.lerping {
         at:=instance_of(sync,e)
@@ -1909,8 +1927,8 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
             unordered_remove(&sync.lerping,i)
             continue
         }
-        world,_:=core.get(t.worlds,e)
-        place(sync,t,world,at,frame)
+        row:=core.row_of(t.worlds,e)
+        if row>=0 && !core.changed(t.worlds,c,row) {place(sync,t,core.at(t.worlds,row),at,frame)}
     }
 }
 
@@ -2141,6 +2159,8 @@ render_release :: proc(sync:^Render_Sync,id:core.World_Id,renderer:^Renderer) {
 render_sync_free :: proc(sync:^Render_Sync) {
     for _,users in sync.mesh_users {delete(users)}
     delete(sync.mesh_users)
+    delete(sync.changed_materials)
+    sync.changed_materials=nil
     for _,waiting in sync.arriving {delete(waiting)}
     delete(sync.arriving)
     sync.mesh_users=nil

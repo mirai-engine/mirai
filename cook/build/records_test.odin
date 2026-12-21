@@ -4,6 +4,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:project"
@@ -310,7 +311,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     if !testing.expect(t,os.write_entire_file(project.path(folder,"project.mirai"),`{
   "name": "Audit",
   "version": "0.1.0",
-  "plugins": ["abilities","animation","behavior","cinematics","cloth","decals","deform","destruct","echo","fog","foliage","fsr","hair_strands","imprint","inventory","lens","locomotion","modular","monitors","multiplayer","navigation","paint","pcg","physics","physics_cache","playtest","portals","previews","prompts_kenney","ragdoll","shapes","spawn","streaming","t3","terrain","terrain_debris","tracy","ui_controls","ui_inspector","vehicles","vfx","water"]
+  "plugins": ["abilities","animation","behavior","cinematics","cloth","decals","deform","destruct","echo","fog","foliage","fsr","hair_strands","imprint","inventory","lens","locomotion","modular","monitors","multiplayer","navigation","paint","pcg","physics","physics_cache","playtest","portals","previews","prompts_kenney","ragdoll","shapes","spawn","streaming","t3","terrain","tracy","ui_controls","ui_inspector","vehicles","vfx","water"]
 }`)==nil) {return}
     p,problem:=project.open(folder,root)
     if !testing.expectf(t,problem.code==.None,"%v",problem) {return}
@@ -330,7 +331,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
         {"decals","Decal",`"writes": ["Color", "Normal"]`},
         {"shapes","Shape",`"point_count": 4`},
         {"terrain","Terrain_Dust",`"channel": "dust"`},
-        {"terrain_debris","Terrain_Debris",`"pieces_per_tick": 8`},
+        {"terrain","Terrain_Debris",`"pieces_per_tick": 8`},
         {"pcg_shapes","Pcg_Shapes_Output",`"form": "Shape"`},
         {"pcg_terrain","Pcg_Terrain_Stamp",`"smooth": 8`},
     }
@@ -469,4 +470,43 @@ CONST_EVAL_DEFAULT :: Const_Eval{
     }
     testing.expect(t,found,"Const_Eval found in schema")
     testing.expect(t,unavailable,"selector through an unknown alias has no offline default")
+}
+
+// The world is generated from the sources once: while no source, folder or
+// manifest it reads changes, the next generation is the one kept, and one
+// that changed says what. A source written within the settling window keeps
+// no generation.
+@(test)
+the_world_is_generated_again_only_when_what_it_reads_changed :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    f:Records_Fixture
+    if !records_fixture(t,&f,"package game\n@(component) Hunter :: struct {speed:f32}\n") {return}
+    game_file:=project.path(f.game,"game.odin")
+    core_file:=project.path(f.p.engine_root,"core","core.odin")
+    old:=time.time_add(time.now(),-time.Minute)
+    for file in ([]string{game_file,core_file}) {testing.expect(t,os.change_times(file,old,old)==nil)}
+    first,written:=world_write_files(&f.p)
+    if !testing.expectf(t,written,"%v",first.errors) {return}
+    testing.expect_value(t,first.reparsed,"no generation kept")
+    again:=world_generate(&f.p,context.temp_allocator)
+    testing.expect_value(t,again.reparsed,"")
+    testing.expect(t,again.editor_world==first.editor_world && again.game_world==first.game_world && string(again.schema)==string(first.schema))
+    later:=time.time_add(old,time.Second)
+    testing.expect(t,os.write_entire_file(game_file,"package game\n@(component) Hunter :: struct {speed:f32,range:f32}\n")==nil && os.change_times(game_file,later,later)==nil)
+    changed:=world_generate(&f.p,context.temp_allocator)
+    testing.expect_value(t,changed.reparsed,"game changed")
+    testing.expect(t,len(changed.errors)==0)
+    testing.expect_value(t,generate(&f.p,.Editor),strings.concatenate({changed.editor_world,changed.editor_main}))
+    testing.expect_value(t,world_generate(&f.p).reparsed,"game changed")
+    _=generate(&f.p,.Editor,update_cache=true)
+    cached:=world_generate(&f.p,schema=true)
+    testing.expect_value(t,cached.reparsed,"")
+    testing.expect(t,len(cached.schema)>0 && string(cached.schema)!=string(first.schema))
+    testing.expect(t,os.write_entire_file(game_file,"package game\n@(component) Hunter :: struct {speed:f32}\n")==nil)
+    _=generate(&f.p,.Editor)
+    testing.expect(t,base.is_file(world_cache_file(f.p.root)),"a read-only query leaves the cache alone")
+    _,written=world_write_files(&f.p)
+    testing.expect(t,written)
+    fresh:=world_generate(&f.p,context.temp_allocator)
+    testing.expect_value(t,fresh.reparsed,"no generation kept")
 }

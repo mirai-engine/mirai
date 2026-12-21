@@ -23,11 +23,12 @@ PIPELINE_RECORD_NAME :: 88     // bytes of the name of one, cut past them
 // Who asked for a pipeline first.
 Pipeline_Asker :: enum u8 {
 	Frame,    // a pass of a frame: to draw, or to spare work with it (needed says which)
-	Ahead,    // ahead of the frames that draw with it: what arrived in the scene will need it (programs_ask)
+	Ahead,    // ahead of the frames that draw with it: what arrived in the scene will need it (programs_ask), or what a list of keys holds (pipeline_keys_ahead)
 	Readback, // a draw read back at once, which waits for it (a thumbnail)
 	Start,    // renderer_init: what the renderer starts with
 	Feature,  // the first frame or call that needed a feature left for later (renderer_feature)
 	Tracer,   // a change of the tracer of the rays (renderer_apply_settings)
+	Deferred, // renderer_init with a list of keys: a generic stage no run bound, made behind the frames (pipeline_keys.odin)
 }
 
 Pipeline_Record_State :: enum u8 {

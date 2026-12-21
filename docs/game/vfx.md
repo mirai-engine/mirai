@@ -72,7 +72,7 @@ first with `trigger` `Trail`, `sub_count` 1; a program may set `particle.ribbon`
 
 ## Pitfalls
 
-- Nothing draws without `"vfx"` in `plugins` of `project.mirai`. Bad requests report
+- Particles need an active `vfx` plugin. Select it directly or through `water`. Bad requests report
   `vfx.request`, a full pool `vfx.capacity` (`engine.diagnostics`).
 - `destroy_when_done` never fires with `loop` on, unless the emitter is stopped.
 - `render.particle_zombie_layer` identifies an active layer with no births or visible pixels.

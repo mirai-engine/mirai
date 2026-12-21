@@ -291,8 +291,8 @@ foliage_micro :: proc(
     used:=false
     for t in m.tiles {used||=t.used}
     if !used {return}
-    if len(m.jobs)>0 {render.frame_pass(app.renderer,.Simulate,foliage_micro_generate,m)}
-    render.frame_pass(app.renderer,.Instances,foliage_micro_fill,m)
+    if len(m.jobs)>0 {render.frame_node(app.renderer,{stage=.Simulate,name="foliage micro generate",record=foliage_micro_generate,user=m})}
+    render.frame_node(app.renderer,{stage=.Instances,name="foliage micro fill",record=foliage_micro_fill,user=m})
 }
 
 // The hash of what the tiles are chosen from: the sources, the

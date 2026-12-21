@@ -62,7 +62,6 @@ LUMA_HISTORY :: render.Render_Resource.Custom13
 LUMA_INSTABILITY :: render.Render_Resource.Custom14
 INTERNAL :: render.Render_Resource.Custom15
 INPUT_EXPOSURE :: render.Render_Resource.Custom16
-COMPOSITION_MASK :: render.Render_Resource.Custom17
 
 // The passes dispatch whole groups of 8, so the targets at the size of the
 // view are a multiple of 8 on each side; the shaders clamp to the render size.
@@ -77,8 +76,8 @@ FSR_RESOURCES :: [?]render.Render_Resource_Desc{
     {id=SPD_MIPS,format=.RG16_Float,shift=1,align=32,mips=render.RENDER_MIPS_ALL},
     {id=SPD_ATOMIC,format=.R32_Uint,size=.Fixed,width=1,height=1},
     {id=FRAME_INFO,format=.RGBA32_Float,size=.Fixed,width=1,height=1,kept=true},
-    {id=FARTHEST_DEPTH_MIP1,format=.R16_Float,shift=1},
-    {id=SHADING_CHANGE,format=.R8_Unorm,shift=1},
+    {id=FARTHEST_DEPTH_MIP1,format=.R16_Float,shift=1,align=32}, // SPD stores whole 32x32 tiles
+    {id=SHADING_CHANGE,format=.R8_Unorm,shift=1,align=4}, // half of MaxRenderSize
     {id=DILATED_REACTIVE,format=.RGBA8_Unorm,align=8},
     {id=NEW_LOCKS,format=.R8_Unorm,size=.Output,kept=true},
     {id=ACCUMULATION,format=.R8_Unorm,align=8,history=true},
@@ -86,7 +85,6 @@ FSR_RESOURCES :: [?]render.Render_Resource_Desc{
     {id=LUMA_INSTABILITY,format=.R16_Float,align=8},
     {id=INTERNAL,format=.RGBA16_Float,size=.Output,history=true},
     {id=INPUT_EXPOSURE,format=.RG32_Float,size=.Fixed,width=1,height=1},
-    {id=COMPOSITION_MASK,format=.R8_Unorm,align=8,kept=true}, // FSR's transparency and composition mask, which stays zero
 }
 
 // Offers FSR 3.1 in each frame, and while the graphics settings name it draws
@@ -99,12 +97,23 @@ fsr_render :: proc(state:^Fsr_Runtime,graphics:render.Graphics_Settings,settings
     render.antialiasing_offer(app.renderer,FSR3_NAME,FSR3_LABEL)
     technique:=graphics.antialiasing
     if base.text_get(technique[:])!=FSR3_NAME {return}
+    ready,generate:=fsr_pipelines(state,app,render.graphics_generates(graphics,app))
+    if !ready {return}
+    sharpness:=FSR_SHARPNESS
+    state.sharpness=sharpness[settings.sharpness] if settings.sharpness<=max(Fsr_Sharpness) else 0
+    storage:Fsr_Resolve
+    render.resolve(app.renderer,fsr_resolve(state,&storage,generate))
+}
+
+@(private)
+fsr_pipelines :: proc(state:^Fsr_Runtime,app:^host.App,want_generation:bool) -> (ready,generate:bool) {
     shaders:=FSR_SHADERS
+    ready=true
     for &pipeline,pass in state.pipelines {
         pipeline=render.stage_pipeline(app.renderer,{stage=.Custom,shader=shaders[pass],name=shaders[pass]})
-        if pipeline==0 {return}
+        ready&&=pipeline!=0
     }
-    generate:=render.graphics_generates(graphics,app)
+    generate=want_generation
     if generate {
         shaders:=FG_SHADERS
         for &pipeline,pass in state.framegen {
@@ -112,19 +121,24 @@ fsr_render :: proc(state:^Fsr_Runtime,graphics:render.Graphics_Settings,settings
             generate&&=pipeline!=0
         }
     }
-    sharpness:=FSR_SHARPNESS
-    state.sharpness=sharpness[settings.sharpness] if settings.sharpness<=max(Fsr_Sharpness) else 0
-    handle,_:=render.pipeline(app.renderer,fsr_pipeline(state,generate))
-    if handle!=0 {render.pipeline_main(app.renderer,handle)}
+    return
 }
 
 Use :: render.Render_Use
 
-// The standard Full pipeline, with the passes of FSR 3.1 in place of the
-// Resolve stage and, with generate, those that generate a frame after the
-// Output stage.
-fsr_pipeline :: proc(state:^Fsr_Runtime,generate:bool) -> render.Render_Pipeline_Desc {
-    @(static,rodata) exposure_uses:=[?]Use{{.Exposure,.Read,false},{INPUT_EXPOSURE,.Write,false},{FRAME_INFO,.Write,false},{RECONSTRUCTED_DEPTH,.Write,false},{SPD_ATOMIC,.Write,false}}
+// The renderer copies the descriptions on registration. All four combinations
+// of sharpening and frame generation fit in the same caller-owned storage.
+Fsr_Resolve :: struct {
+    passes:[9]render.Render_Pass_Desc,
+    after_output:[3]render.Render_Pass_Desc,
+    resources:[len(FSR_RESOURCES)+len(FG_RESOURCES)]render.Render_Resource_Desc,
+}
+
+fsr_resolve :: proc(state:^Fsr_Runtime,storage:^Fsr_Resolve,generate:bool) -> render.Resolve_Desc {
+    @(static,rodata) exposure_uses:=[?]Use{
+        {INPUT_EXPOSURE,.Write,false},{FRAME_INFO,.Write,false},
+        {RECONSTRUCTED_DEPTH,.Write,false},{SPD_ATOMIC,.Write,false},
+    }
     @(static,rodata) prepare_inputs_uses:=[?]Use{
         {.Motion,.Read,false},{.Depth,.Read,false},{.Display,.Read,false},
         {DILATED_MOTION,.Write,false},{DILATED_DEPTH,.Write,false},{RECONSTRUCTED_DEPTH,.Write,false},{FARTHEST_DEPTH,.Write,false},{LUMA,.Write,false},
@@ -140,7 +154,7 @@ fsr_pipeline :: proc(state:^Fsr_Runtime,generate:bool) -> render.Render_Pipeline
     @(static,rodata) shading_change_uses:=[?]Use{{SPD_MIPS,.Read,false},{SHADING_CHANGE,.Write,false}}
     @(static,rodata) prepare_reactivity_uses:=[?]Use{
         {RECONSTRUCTED_DEPTH,.Read,false},{DILATED_MOTION,.Read,false},{DILATED_DEPTH,.Read,false},{.Reactive,.Read,false},
-        {COMPOSITION_MASK,.Read,false},{ACCUMULATION,.Read,true},{SHADING_CHANGE,.Read,false},{LUMA,.Read,false},{INPUT_EXPOSURE,.Read,false},
+        {.Composition,.Read,false},{ACCUMULATION,.Read,true},{SHADING_CHANGE,.Read,false},{LUMA,.Read,false},{INPUT_EXPOSURE,.Read,false},
         {DILATED_REACTIVE,.Write,false},{NEW_LOCKS,.Write,false},{ACCUMULATION,.Write,false},
     }
     @(static,rodata) luma_instability_uses:=[?]Use{
@@ -161,33 +175,29 @@ fsr_pipeline :: proc(state:^Fsr_Runtime,generate:bool) -> render.Render_Pipeline
     @(static,rodata) rcas_uses:=[?]Use{{INPUT_EXPOSURE,.Read,false},{INTERNAL,.Read,false},{.Taa,.Write,false}}
     @(static,rodata) resources:=FSR_RESOURCES
 
-    passes:=make([dynamic]render.Render_Pass_Desc,context.temp_allocator)
     sharpen:=state.sharpness>0
-    for pass in render.standard_pipeline_passes(.Full) {
-        if pass.stage!=.Resolve {append(&passes,pass);continue}
-        append(&passes,
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 exposure",uses=exposure_uses[:],record=fsr_exposure_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 prepare inputs",uses=prepare_inputs_uses[:],record=fsr_prepare_inputs_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 luma pyramid",uses=luma_pyramid_uses[:],record=fsr_luma_pyramid_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 shading change pyramid",uses=shading_change_pyramid_uses[:],record=fsr_shading_change_pyramid_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 shading change",uses=shading_change_uses[:],record=fsr_shading_change_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 prepare reactivity",uses=prepare_reactivity_uses[:],record=fsr_prepare_reactivity_record,user=state},
-            render.Render_Pass_Desc{stage=.Custom,name="fsr3 luma instability",uses=luma_instability_uses[:],record=fsr_luma_instability_record,user=state},
-        )
-        if sharpen {
-            append(&passes,
-                render.Render_Pass_Desc{stage=.Custom,name="fsr3 accumulate",uses=accumulate_sharpen_uses[:],record=fsr_accumulate_record,user=state},
-                render.Render_Pass_Desc{stage=.Custom,name="fsr3 rcas",uses=rcas_uses[:],record=fsr_rcas_record,user=state},
-            )
-        } else {
-            append(&passes,render.Render_Pass_Desc{stage=.Custom,name="fsr3 accumulate",uses=accumulate_uses[:],record=fsr_accumulate_record,user=state})
-        }
+    storage.passes={
+        {stage=.Custom,name="fsr3 exposure",uses=exposure_uses[:],record=fsr_exposure_record,user=state},
+        {stage=.Custom,name="fsr3 prepare inputs",uses=prepare_inputs_uses[:],record=fsr_prepare_inputs_record,user=state},
+        {stage=.Custom,name="fsr3 luma pyramid",uses=luma_pyramid_uses[:],record=fsr_luma_pyramid_record,user=state},
+        {stage=.Custom,name="fsr3 shading change pyramid",uses=shading_change_pyramid_uses[:],record=fsr_shading_change_pyramid_record,user=state},
+        {stage=.Custom,name="fsr3 shading change",uses=shading_change_uses[:],record=fsr_shading_change_record,user=state},
+        {stage=.Custom,name="fsr3 prepare reactivity",uses=prepare_reactivity_uses[:],record=fsr_prepare_reactivity_record,user=state},
+        {stage=.Custom,name="fsr3 luma instability",uses=luma_instability_uses[:],record=fsr_luma_instability_record,user=state},
+        {stage=.Custom,name="fsr3 accumulate",uses=accumulate_sharpen_uses[:] if sharpen else accumulate_uses[:],record=fsr_accumulate_record,user=state},
+        {stage=.Custom,name="fsr3 rcas",uses=rcas_uses[:],record=fsr_rcas_record,user=state},
     }
-    if !generate {return {passes=passes[:],resources=resources[:],jitter=.Upscale}}
-    all:=make([dynamic]render.Render_Resource_Desc,context.temp_allocator)
-    append(&all,..resources[:])
-    fg_append(&passes,&all,state)
-    return {passes=passes[:],resources=all[:],jitter=.Upscale}
+    count:=len(storage.passes) if sharpen else len(storage.passes)-1
+    desc:=render.Resolve_Desc{passes=storage.passes[:count],resources=resources[:]}
+    if generate {
+        @(static,rodata) fg_resources:=FG_RESOURCES
+        copy(storage.resources[:],resources[:])
+        copy(storage.resources[len(resources):],fg_resources[:])
+        storage.after_output=fg_passes(state)
+        desc.resources=storage.resources[:]
+        desc.after_output=storage.after_output[:]
+    }
+    return desc
 }
 
 // cbFSR3Upscaler of ffx_fsr3upscaler_callbacks_hlsl.h, as Fsr3UpscalerConstants
@@ -209,7 +219,7 @@ Fsr3_Constants :: struct {
     tan_half_fov:                      f32,
     jitter_phase_count:                f32,
     delta_time:                        f32,
-    delta_pre_exposure:                f32,
+    exposure_pad:                      f32,
     view_space_to_meters_factor:       f32,
     frame_index:                       f32,
     velocity_factor:                   f32,
@@ -244,12 +254,16 @@ FSR3_SPD_MAX_MIPS :: 12
 // with the exposure of the view.
 fsr3_constants :: proc(s:^render.Pass) -> Fsr3_Constants {
     depth,tan_half_fov:=fsr3_view_depth(s)
+    // What the frame draws of the resources at the render size, made at the
+    // most it draws (dynamic resolution), and what the frame before drew.
     size:=[2]i32{i32(s.width),i32(s.height)}
+    previous:=[2]i32{i32(s.previous_width),i32(s.previous_height)} if s.previous_width>0 && s.previous_height>0 else size
+    made:=[2]i32{i32(max(s.target_width,s.width)),i32(max(s.target_height,s.height))}
     output:=[2]i32{i32(s.output_width),i32(s.output_height)}
     return {
-        render_size=size,previous_frame_render_size=size,
+        render_size=size,previous_frame_render_size=previous,
         upscale_size=output,previous_frame_upscale_size=output,
-        max_render_size={(size.x+7)/8*8,(size.y+7)/8*8},max_upscale_size=output,
+        max_render_size={(made.x+7)/8*8,(made.y+7)/8*8},max_upscale_size=output,
         device_to_view_depth=depth,
         jitter={s.jitter.x,s.jitter.y},previous_frame_jitter={s.previous_jitter.x,s.previous_jitter.y},
         // The motion of the G-buffer is an offset in UV already.
@@ -258,7 +272,7 @@ fsr3_constants :: proc(s:^render.Pass) -> Fsr3_Constants {
         tan_half_fov=tan_half_fov,
         jitter_phase_count=f32(max(s.jitter_phases,1)),
         delta_time=clamp(s.delta_time,0,1),
-        delta_pre_exposure=1,view_space_to_meters_factor=1,
+        view_space_to_meters_factor=1,
         frame_index=f32(s.history_frames),
         velocity_factor=1,reactiveness_scale=1,shading_change_scale=1,
         accumulation_added_per_frame=FSR3_ACCUMULATION_ADDED_PER_FRAME,
@@ -278,7 +292,8 @@ fsr3_view_depth :: proc(s:^render.Pass) -> (device_to_view_depth:[4]f32,tan_half
     f_q:=f_max/(f_min-f_max)
     depth:=[2]f32{-f_q,f_q*f_min} if camera.far>0 else [2]f32{-math.F32_EPSILON,f_max}
     fov_y:=camera.fov_y if camera.fov_y>0 else 60
-    aspect:=f32(s.width)/f32(s.height)
+    // The shape of the targets, which the projection of the view takes (render.Targets.full_width).
+    aspect:=f32(max(s.target_width,s.width))/f32(max(s.target_height,s.height))
     cot_half_fov:=1/math.tan(fov_y*math.PI/360)
     a,b:=cot_half_fov/aspect,cot_half_fov
     return {depth.x,depth.y,1/a,1/b},math.tan(fov_y*math.PI/360)*aspect
@@ -313,6 +328,9 @@ fsr_begin :: proc(s:^render.Pass,state:^Fsr_Runtime,pass:Fsr_Pass) -> bool {
 
 @(private)
 fsr_exposure_record :: proc(s:^render.Pass,user:rawptr) {
+    // Both FSR and frame interpolation invert the perspective depth of near and far.
+    // Decline before any dispatch so the view can use its current spatial resolve.
+    if s.camera.projection!=.Perspective {return}
     state:=cast(^Fsr_Runtime)user
     // The depth the frame reconstructs starts at the far plane, and SPD counts its groups from zero.
     render.pass_clear(s,RECONSTRUCTED_DEPTH)
@@ -321,7 +339,6 @@ fsr_exposure_record :: proc(s:^render.Pass,user:rawptr) {
     Params :: struct {reset:u32,pad:[3]u32}
     params:=Params{reset=0 if s.history else 1}
     if !render.pass_params(s,&params,size_of(params)) {return}
-    render.pass_resource(s,2,.Exposure)
     render.pass_resource(s,3,INPUT_EXPOSURE)
     render.pass_resource(s,4,FRAME_INFO)
     render.pass_dispatch(s,1,1)
@@ -384,7 +401,7 @@ fsr_prepare_reactivity_record :: proc(s:^render.Pass,user:rawptr) {
     render.pass_resource(s,3,DILATED_MOTION)
     render.pass_resource(s,4,DILATED_DEPTH)
     render.pass_resource(s,5,.Reactive)
-    render.pass_resource(s,6,COMPOSITION_MASK)
+    render.pass_resource(s,6,.Composition)
     render.pass_resource(s,7,ACCUMULATION,previous=true)
     render.pass_resource(s,8,SHADING_CHANGE)
     render.pass_resource(s,9,LUMA)
@@ -426,6 +443,7 @@ fsr_accumulate_record :: proc(s:^render.Pass,user:rawptr) {
     if state.sharpness<=0 {render.pass_resource(s,12,.Taa)}
     render.pass_resource(s,13,NEW_LOCKS)
     render.pass_dispatch(s,groups(s.output_width,8),groups(s.output_height,8))
+    if state.sharpness<=0 {render.pass_resolved(s)}
 }
 
 @(private)
@@ -438,4 +456,5 @@ fsr_rcas_record :: proc(s:^render.Pass,user:rawptr) {
     render.pass_resource(s,3,INTERNAL)
     render.pass_resource(s,4,.Taa)
     render.pass_dispatch(s,groups(s.output_width,16),groups(s.output_height,16))
+    render.pass_resolved(s)
 }

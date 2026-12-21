@@ -83,10 +83,16 @@ gpu_fixture_destroy :: proc(f: ^Gpu_Fixture) {
 // `time` seconds, and the pixels of the last.
 @(private = "file")
 view_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, sun: [3]f32, frames: int, illuminance := f32(3), time := f32(0)) -> (pixels: []u8, ok: bool) {
-	for _ in 0 ..< frames {
+	// The remaining light after switching off the sun can take more than
+	// the requested frames to reach the whole probe volume.
+	for i := 0; i < frames || (illuminance == 0 && gpu.renderer_gi_settling(&f.renderer)); i += 1 {
+		if i >= frames + 64 {
+			testing.expect(t, false, "the probes did not settle after the sun went out")
+			return
+		}
 		test_world_settle(&f.world)
 		trample_draw(&f.resident, core.read(&f.world.benders), core.read(&f.world.volumes), core.read(&f.world.worlds), core.FRAME_TIME_DEFAULT, {}, &f.renderer)
-		render.frame_pass(&f.renderer, .Mask, foliage_wind_record, &f.resident)
+		render.frame_node(&f.renderer,{stage=.Mask,name="foliage wind",record=foliage_wind_record,user=&f.resident})
 		// Wide enough that the levels of the sun near the eye are not its coarsest.
 		floor := gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {600, 1, 600}}), tint = {0.05, 0.05, 0.05}}
 		gpu.scene_set_environment(&f.renderer, {direction = -sun, color = {1, 1, 1}, illuminance = illuminance, indirect = 1, scattering = 1, enabled = illuminance > 0}, {sky = {0.4, 0.5, 0.6}})
@@ -302,14 +308,9 @@ a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
 	}
 }
 
-// A canopy of leaves closer together than the wind sways them, of one
-// plant standing at the origin, under the sun in the maps that follow what
-// sways (near the eye), under the sun in the maps that keep it at rest (past
-// the reach), under the sun traced (the view is orthographic: no maps) and
-// in the light of the probes alone: each leaf seen in the wind is lit as the
-// same leaf is still, the share of leaves the others shade is the same and
-// none is darker than it is still, as what hides a point swayed is what
-// hides it at rest.
+// The wind moves the leaves farther than their spacing. Compare each visible
+// leaf to itself across moving and static shadow maps, traced sunlight and
+// probe lighting, with and without contact occlusion.
 @(test)
 a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -338,15 +339,22 @@ a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
 		camera:      gpu.Camera,
 		illuminance: f32,
 		frames:      int,
+		contact:     bool,
 	}{
-		{"sun in the maps near the eye", near, 3, 12},
-		{"sun in the maps past the reach", {position = {0, 3, 40}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 6.5, near = 0.05, far = 200, exposure = gpu.UNIT_EXPOSURE}, 3, 12},
-		{"sun traced", {position = {0, 3, 10}, forward = {0, 0, -1}, up = {0, 1, 0}, projection = .Orthographic, height = 4, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}, 3, 12},
-		{"probes", near, 0, 32},
+		{"sun in the maps near the eye", near, 3, 12, true},
+		{"sun in the maps past the reach", {position = {0, 3, 40}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 6.5, near = 0.05, far = 200, exposure = gpu.UNIT_EXPOSURE}, 3, 12, true},
+		{"sun traced", {position = {0, 3, 10}, forward = {0, 0, -1}, up = {0, 1, 0}, projection = .Orthographic, height = 4, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}, 3, 12, true},
+		{"probes", near, 0, 32, true},
+		{"probes without contact", near, 0, 32, false},
 	}
 	sun := [3]f32{-1, -0.6, -0.4}
 	lean := 20 * sway_amount({wind = wind}) * gust_at_origin()
 	for c in cases {
+		settings := f.renderer.settings
+		if settings.contact_occlusion != c.contact {
+			settings.contact_occlusion = c.contact
+			if !testing.expect(t, gpu.renderer_apply_settings(&f.renderer, settings), f.renderer.error) {return}
+		}
 		lights: [2][CANOPY_LEAVES]i32
 		for speed, k in ([2]f32{0, 20}) {
 			if !wind_blow(t, f, speed) {return}
@@ -373,7 +381,10 @@ CANOPY_LEAVES :: 400
 // light, reflections and contact occlusion).
 @(private = "file")
 canopy_cost :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera) -> (resolve, lighting: f64) {
-	LIGHTING :: [?]string{"direct maps", "direct rays", "direct samples", "direct points", "direct spread", "direct pixels", "reflect", "contact", "contact light", "contact pixels"}
+	LIGHTING :: [?]string{
+		"direct tiles", "direct maps", "direct rays", "direct samples", "direct points",
+		"direct spread", "direct classify", "direct pixels", "shade", "contact", "composite",
+	}
 	// The device writes the timestamps of each pass only while asked to.
 	rhi.timestamps_want(f.device, true)
 	defer rhi.timestamps_want(f.device, false)

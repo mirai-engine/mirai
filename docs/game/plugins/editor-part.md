@@ -18,7 +18,6 @@ import heal "project:plugins/heal/runtime"
 Heal_Cards :: struct {provider:editor.Card_Provider}
 
 heal_cards_default :: proc() -> (cards:Heal_Cards) {
-    cards.provider.count = 1
     cards.provider.cards[0] = {recipe="healer", group="Logic", color={120,214,140,255},
         component=heal.Health,
         drawing=ui.icon_drawing(ui.icon_part(.Loop, {{-6,-6},{6,-6},{6,6},{-6,6}}))}

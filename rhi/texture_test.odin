@@ -57,6 +57,19 @@ a_texture_copy_takes_two_textures_that_hold_the_same_bytes :: proc(t: ^testing.T
 	}
 }
 
+@(test)
+access_log_folds_repeated_accesses_and_reports_the_first_loss :: proc(t: ^testing.T) {
+	cmd := new(Command_List)
+	defer free(cmd)
+	log: Access_Log
+	cmd_access_log(cmd, &log)
+	for i in 0 ..< ACCESS_LOG_CAPACITY {access_note(cmd, Texture(i + 1), 0, false)}
+	access_note(cmd, 1, 0, true)
+	testing.expect(t, !log.overflow && log.count == len(log.entries) && log.entries[0].write)
+	access_note(cmd, 0, 1, false)
+	testing.expect(t, log.overflow && log.count == len(log.entries))
+}
+
 // Destroying textures looks at the table entries that name them: one entry for
 // a texture in one, the whole table only for one in several, none for one out
 // of it. Destroying N textures visits slots in proportion to N, not to N times
@@ -136,5 +149,24 @@ texture_staging_validates_each_level_before_recording :: proc(t: ^testing.T) {
 	for size in ([3]u64{0, u64(max(int)), max(u64)}) {
 		cmd, staging := immediate_upload_begin(d, size)
 		testing.expect(t, cmd == nil && staging.ptr == nil && staging.buffer == 0)
+	}
+}
+
+// A render pass draws the corner of its attachments its area names: all of
+// them without one, never past them.
+@(test)
+a_render_pass_draws_the_corner_its_area_names :: proc(t: ^testing.T) {
+	Case :: struct {
+		area, extent, drawn: [2]u32,
+	}
+	cases := []Case {
+		{{0, 0}, {1920, 1080}, {1920, 1080}},
+		{{960, 540}, {1920, 1080}, {960, 540}},
+		{{960, 0}, {1920, 1080}, {1920, 1080}},
+		{{4096, 540}, {1920, 1080}, {1920, 540}},
+		{{1920, 1080}, {1920, 1080}, {1920, 1080}},
+	}
+	for c in cases {
+		testing.expectf(t, pass_area(c.area, c.extent) == c.drawn, "%v over %v: %v", c.area, c.extent, pass_area(c.area, c.extent))
 	}
 }

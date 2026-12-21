@@ -199,6 +199,34 @@ module and offset; if `MIRAI_CRASH_REPORT` names a file, there too.
   whoever opens it (`Crash_Events`), not to the package: the handler finds the file through the
   variable.
 
+## Sampling
+
+`platform/sampler*.odin` samples the stacks of threads of this process for the profiler
+(`profile.capture samples:true`). A thread of its own, started and stopped with the capture,
+writes `Stack_Sample`s (clock, slot, up to `SAMPLE_FRAMES` addresses) into a buffer the caller
+owns; past its end they count in `lost`. It records addresses only; naming them is the reader's.
+
+- **Windows x64:** every period (1 ms) each thread is suspended, its registers read and its used
+  stack copied (up to `SAMPLE_STACK_MAX`), then resumed; the copy is unwound afterwards with
+  `RtlLookupFunctionEntry`/`RtlVirtualUnwind`. Nothing that can take a lock the stopped thread
+  holds runs while it is stopped (no allocation, unwinder or DbgHelp). A thread that ran nothing
+  since its last sample (`QueryThreadCycleTime`) repeats it without a stop (`repeated`).
+- **Linux x86-64:** `perf_event_open` per thread on `TASK_CLOCK`: the kernel copies rip, rsp, rbp
+  and the top 32 KiB of the stack into a ring the sampler drains, so no thread stops. The copies
+  are unwound with the `.eh_frame` of their modules (`cfi.odin`), named from their `.symtab`
+  (`elf.odin`) and given lines from `.debug_line`, DWARF 2 to 5 (`dwarf_line.odin`); compressed
+  sections are not read. The module list is read again when the loader's load and unload counts
+  change. Every reader stays inside the bytes of its file: they are hostile input.
+- Elsewhere (`SAMPLER_SUPPORTED` false: macOS, ARM64) `sampler_start` returns false.
+- **Names:** `Sampler_Symbols` is one opening per reader (Windows: a DbgHelp session on a handle
+  of its own, used by one thread); `sampler_symbol` gives procedure, file and line, or module and
+  offset without symbols. `sampler_function` gives the code range of a procedure from its unwind
+  data, `sampler_module` the module of an address.
+- **What a sample means:** Windows samples each thread every period whatever it does, so a
+  waiting thread has samples; Linux samples the time a thread runs. Stopping a thread costs about
+  10-30 us a sample on Windows (`stopped_ns`); with more busy threads than cores a stop waits for
+  the thread to get one, so rounds slow down. Frames without unwind data end the stack.
+
 ## File watching
 
 Polling the same on the three systems, with a shortcut where the system notifies.

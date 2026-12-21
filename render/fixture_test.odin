@@ -171,3 +171,10 @@ moved_grid :: proc(t: ^testing.T, r: ^Renderer) -> (source: Mesh_Handle, pieces:
 	ok = testing.expect(t, pieces != nil && pieces.vertex.declared && pieces.vertex.reach_offset >= 0, "the tests have the Pieces program, whose reach is a parameter")
 	return
 }
+
+// A readback consumes the separate image just as a custom pass would.
+@(private)
+fixture_read_direct :: proc(r: ^Renderer, pipeline: Render_Pipeline_Handle = 0) {
+	_, plan := view_plan(r, pipeline, true)
+	plan.custom_uses += {.Direct}
+}

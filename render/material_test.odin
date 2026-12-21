@@ -421,6 +421,18 @@ material_normal_map_tilts_towards_its_axes :: proc(t: ^testing.T) {
 	scene_given(r, {{object_id = 1, mesh = quad, transform = Mat4(1), material = 1, tint = {1, 1, 1}}}, nil, {}, {})
 	frames(t, &f, below, 2)
 	testing.expectf(t, read_depth(t, &f, below, {0.2, 0, 0.1}) == 0, "a one-sided sheet shows nothing from behind")
+	// Keep the same visible coat. Editing only its map must switch the resolve both ways.
+	for with_map, i in ([3]bool{false, true, false}) {
+		paint := DEFAULT_MATERIAL
+		paint.coat.weight = 0.25
+		if with_map {paint.textures[.Normal] = right_texture}
+		testing.expect(t, materials_update(r, {paint}, {1}))
+		frames(t, &f, OVERHEAD, 1)
+		if i == 0 {renderer_pipelines_wait(r, all = true)}
+		frames(t, &f, OVERHEAD, 1)
+		x := read_normal(t, &f, OVERHEAD, {0.2, 0, 0.1}).x
+		testing.expectf(t, abs(x - (0.5 if with_map else 0.0)) < 0.03, "step %d: normal x %v", i, x)
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -468,6 +480,54 @@ material_gloss_adds_a_highlight_and_metal_tints_it :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(glossy_mirror.r - glossy_mirror.b) < 8, "the highlight of a dielectric has the color of the light: %v", glossy_mirror)
 	testing.expectf(t, metal_mirror.r > metal_mirror.b + 60, "the highlight of a metal has its color: %v", metal_mirror)
 	testing.expectf(t, metal_aside.g < matte_aside.g / 2, "a metal has no diffuse reflection: %v against %v", metal_aside, matte_aside)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The same emitter seen through the coat head-on and along it. Rotating the
+// mesh turns its tangent from +X to +Z, so the coat tilts towards +Z.
+@(test)
+probe_rays_see_instance_emission_through_the_mapped_coat :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.probe_grid, settings.probe_cascades, settings.probe_rays = 6, 1, 64
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	texel := [4]u8{230, 128, 204, 255}
+	texture, ok := texture_add(r, {pixels = texel[:], width = 1, height = 1, normal_map = true})
+	if !testing.expect(t, ok, r.error) {return}
+	coat := DEFAULT_MATERIAL
+	coat.textures[.Coat_Normal] = texture
+	coat.coat.weight, coat.coat.ior, coat.coat.color = 1, 1.25, {0.0625, 1, 1}
+	materials_set(r, {coat})
+	m := Mat4(1)
+	m[0, 0], m[2, 2], m[0, 2], m[2, 0] = 0, 0, -20, 20
+	lamp := Instance_Desc{object_id = 1, mesh = ground_quad(r), material = 1,
+	                      transform = m, tint = {1, 1, 1}, emission = {1, 1, 1}}
+	if !testing.expect(t, scene_given(r, {lamp}, nil, {}, {}), r.error) {return}
+	if !testing.expect(t, fixture_frame(&f, {camera = OVERHEAD}), r.error) {return}
+	rhi.device_wait_idle(f.device)
+	chosen: [1]u32
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.ddgi.chosen, 0, chosen[:])) {return}
+	if !testing.expect(t, chosen[0] > 0 && chosen[0] <= r.probe_hits.budget) {return}
+	work := make([]Gpu_Probe_Work, chosen[0] * r.probe_hits.rays, context.temp_allocator)
+	if !testing.expect(t, rhi.buffer_read_slice(f.device, r.probe_hits.work, 0, work)) {return}
+	// Red transmits 1/4 at normal incidence and about 1/10 at grazing.
+	front, grazing, wrong: int
+	for hit in work {
+		if hit.action != 2 || hit.emission.g <= 0 {continue} // PROBE_LIGHT
+		mu := -linalg.dot(hit.arrived, Vec3{0, 0.6, 0.8})
+		ratio := hit.emission.r / hit.emission.g
+		if mu > 0.95 {
+			front += 1
+			if !(ratio > 0.23 && ratio < 0.26) {wrong += 1}
+		} else if mu < -0.1 {
+			grazing += 1
+			if !(ratio > 0.09 && ratio < 0.11) {wrong += 1}
+		}
+	}
+	testing.expectf(t, front > 0 && grazing > 0 && wrong == 0,
+		"wrong coat transmission at %d hits among %d front and %d grazing", wrong, front, grazing)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1036,7 +1096,7 @@ material_program_pipelines_are_made_with_the_renderer :: proc(t: ^testing.T) {
 	if !testing.expect(t, programs[0] != nil && programs[1] != nil, "the tests have the Grid and Pieces programs") {return}
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
 	for program in programs {
-		for id in ([]Pipeline_Id{.Resolve, .Resolve_Plain, .Resolve_Layers}) {
+		for id in ([]Pipeline_Id{.Resolve, .Resolve_Plain, .Resolve_Layers, .Resolve_Compact}) {
 			testing.expectf(t, program_graphics(r, &r.pipelines[id], program.id) != r.pipelines[id], "the pipeline of %s for %v is made before a frame draws with it", program.name, id)
 		}
 		testing.expectf(t, r.points.stages.pipelines[program.id] != 0, "and that of its points")
@@ -1166,6 +1226,138 @@ material_program_resolve_shades_each_pixel_once :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Both halves start coated. A program without layers draws one bare half,
+// which keeps the old payload but clears its bit. Giving the program a
+// coat switches both draws to the layer attachment and back on removal.
+@(test)
+material_resolve_writes_layers_only_at_pixels_that_hold_them :: proc(t: ^testing.T) {
+	Side :: 64
+	f: Fixture
+	if !fixture_init(t, &f, Side, Side, material_settings(), programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	gloss := program_find(r, "Gloss", .Surface)
+	if !testing.expect(t, gloss != nil) {return}
+	a, b := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	a.coat.weight, b.coat.weight = 0.25, 0.75
+	bare := DEFAULT_MATERIAL
+	bare.program_id, bare.custom_params = gloss.id, program_defaults(gloss)
+	coated_program := bare
+	coated_program.coat = a.coat
+	camera := OVERHEAD
+	camera.position.x = 0.03
+	if !testing.expect(t, materials_set(r, {a, a}), r.error) {return}
+	mesh := halves_quad(r, 1, 2)
+	if !testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = scale_matrix(3), tint = {1, 1, 1}}}, nil, {}, {}), r.error) {return}
+	payload, previous, first: [Side * Side][4]u32
+	normal: [Side * Side][4]f16
+	for pair, i in ([5][2]Material_Desc{{a, a}, {bare, b}, {b, bare}, {coated_program, a}, {bare, b}}) {
+		if !testing.expect(t, materials_set(r, {pair[0], pair[1]}), r.error) {return}
+		frames(t, &f, camera, 2)
+		testing.expect_value(t, .Program_Layers in gbuffer_needs(&r.scene, nil), i == 3)
+		testing.expect_value(t, r.scene.active_opaque_count > 0, i != 0)
+		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, payload[:])), rhi.device_error(f.device)) {return}
+		if !testing.expect(t, rhi.texture_read(f.device, r.targets.normal, mem.slice_data_cast([]u8, normal[:])), rhi.device_error(f.device)) {return}
+		coated, wrong := 0, 0
+		for n, p in normal {
+			bits := transmute(asset.Material_Layers)u32(f32(n.w))
+			held := .Coat in bits
+			if held {coated += 1}
+			if i != 0 && i != 3 && (previous[p] != payload[p]) != held {wrong += 1}
+		}
+		full := i == 0 || i == 3
+		testing.expectf(t, full && coated == len(payload) ||
+		                   !full && abs(coated - len(payload) / 2) <= 2 * Side,
+		                   "frame %d: %d pixels with coat", i, coated)
+		testing.expectf(t, wrong == 0, "frame %d: %d layer writes disagree with their bits", i, wrong)
+		if i == 0 {first = payload}
+		previous = payload
+	}
+	// Another world with only the bare program can return the shared layer target.
+	scene_world(r, 2, true)
+	if !testing.expect(t, materials_set(r, {bare, bare}), r.error) {return}
+	frames(t, &f, camera, 2)
+	testing.expect(t, r.targets.layers == 0)
+	scene_world(r, 3, true)
+	if !testing.expect(t, materials_set(r, {a, a}), r.error) {return}
+	frames(t, &f, camera, 2)
+	testing.expect(t, r.targets.layers != 0)
+	if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, payload[:])), rhi.device_error(f.device)) {return}
+	testing.expect(t, payload == first, "a new world with the same coat reconstructs its layers")
+	// A custom dielectric needs both its own reflectance and a transmission payload.
+	sheet := bare
+	sheet.specular_factor, sheet.specular_color = 0.5, {0.5, 1, 0.25}
+	sheet.diffuse_transmission = {weight = 0.625, color = {0.25, 0.5, 0.75}}
+	scene_world(r, 4, true)
+	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
+	frames(t, &f, camera, 2)
+	target := r.targets.layers
+	if !testing.expect(t, target != 0 && rhi.texture_desc(f.device, target).format == .R32_Uint) {return}
+	compact: [Side * Side]u32
+	if !testing.expect(t, rhi.texture_read(f.device, target, mem.slice_data_cast([]u8, compact[:])), rhi.device_error(f.device)) {return}
+	pixel := [2]int{Side / 2, Side / 2}
+	f0 := read_reflectance(t, f.device, r, r.targets.surface, pixel)
+	testing.expect(t, compact[pixel.y * Side + pixel.x] != 0 && abs(f0.x - 0.01) < 0.001)
+	away := camera
+	away.position.x += 100
+	frames(t, &f, away, 1)
+	testing.expect(t, r.targets.layers == target)
+	// A second, unprogrammed row with a coat forces all draws onto the wider attachment.
+	if !testing.expect(t, materials_set(r, {sheet, a}), r.error) {return}
+	frames(t, &f, camera, 2)
+	wide := r.targets.layers
+	if !testing.expect(t, wide != 0 && rhi.texture_desc(f.device, wide).format == .RGBA32_Uint) {return}
+	if !testing.expect(t, materials_set(r, {sheet, sheet}), r.error) {return}
+	frames(t, &f, camera, 2)
+	testing.expect_value(t, r.targets.layers, target)
+	testing.expect_value(t, rhi.texture_desc(f.device, r.targets.layers).format, rhi.Format.R32_Uint)
+	testing.expect(t, read_reflectance(t, f.device, r, r.targets.surface, pixel) == f0)
+	if rhi.texture_desc(f.device, r.targets.layers).format == .R32_Uint {
+		restored: [Side * Side]u32
+		if !testing.expect(t, rhi.texture_read(f.device, r.targets.layers, mem.slice_data_cast([]u8, restored[:])), rhi.device_error(f.device)) {return}
+		testing.expect(t, compact == restored, "the same sheet returns to the same single word per pixel")
+	}
+	// Views with matching layouts still share the attachment.
+	scene_world(r, 5, true)
+	views := [2]Frame_View{
+		{camera = camera, rect = {0, 0, Side / 2, Side}},
+		{camera = camera, rect = {Side / 2, 0, Side / 2, Side}},
+	}
+	for expected, i in ([2]rhi.Format{.R32_Uint, .RGBA32_Uint}) {
+		if i == 1 && !testing.expect(t, materials_set(r, {sheet, a}), r.error) {return}
+		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
+		layers := r.views[0].targets.layers
+		if !testing.expect(t, layers != 0 && r.views[1].targets.layers == layers) {return}
+		testing.expect_value(t, rhi.texture_desc(f.device, layers).format, expected)
+	}
+	// Cameras of the same size see different writers. The coat at x=100
+	// must not widen the sheet, even when its view records first.
+	other := scale_matrix(3)
+	other[0,3] = 100
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = mesh, transform = scale_matrix(3), material = 1, tint = {1, 1, 1}},
+		{object_id = 2, mesh = mesh, transform = other, material = 2, tint = {1, 1, 1}},
+	}, nil, {}, {}), r.error) {return}
+	shared: [2]rhi.Texture
+	for turn in 0 ..< 4 {
+		k := turn % 2
+		views[k].camera, views[1-k].camera = camera, away
+		if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
+		for view, i in r.views[:2] {
+			expected := rhi.Format.R32_Uint if i == k else rhi.Format.RGBA32_Uint
+			testing.expect_value(t, rhi.texture_desc(f.device, view.targets.layers).format, expected)
+			if turn == 0 {shared[i] = view.targets.layers}
+			testing.expect_value(t, view.targets.layers, shared[(i+k)%2])
+		}
+	}
+	scene_world(r, 6, true)
+	if !testing.expect(t, materials_set(r, {bare, bare}), r.error) {return}
+	if !testing.expect(t, renderer_frame(r, {views = views[:]}), r.error) {return}
+	for view in r.views[:2] {testing.expect(t, view.targets.layers == 0)}
+	for texture in shared {testing.expect(t, rhi.texture_desc(f.device, texture).width == 0)}
+	testing.expect(t, rhi.device_validation_errors(f.device) == 0, rhi.device_validation_message(f.device))
+}
+
 // Where two halves of a square meet, each of its own material, a quad holds
 // two triangles that do not continue one another: a program that samples by
 // a plain uv evaluates such quads again, once per triangle, for derivatives
@@ -1278,6 +1470,17 @@ material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see :: pr
 	frames(t, &f, above, 1)
 	still := target_at(t, &f, r.targets.motion, above, now)
 	testing.expectf(t, abs(still.x) < 0.01 && abs(still.y) < 0.01, "a piece that stopped draws no motion: %v", still)
+	// The vertex returns to its pivot while the instance moves 1.125 m.
+	// Together they move right 0.75 m across a view 2 * 5 * tan(30°) wide.
+	shift := placed(1, 1)
+	shift[0, 3] = 1.125
+	if !testing.expect(t, scene_move(r, {1}, {shift})) {return}
+	materials_update(r, {pieces_material(t, pieces, 1)}, {1})
+	frames(t, &f, above, 1)
+	both := target_at(t, &f, r.targets.motion, above, {1.125, 1, 0})
+	expected := -0.75 / (10 * math.tan(f32(math.PI / 6)))
+	testing.expectf(t, abs(both.x - expected) < 0.005 && abs(both.y) < 0.005,
+	                "motion with both the vertex and instance moving, got %v, expected %v along X", both, expected)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -1662,8 +1865,11 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	second := screen_color(t, &f, above, {0, 1, 0})
 	testing.expectf(t, first.r > first.b + 30, "the red sheet, nearer the camera, is drawn over the blue one: %v", first)
 	testing.expectf(t, abs(first.r - second.r) < 4 && abs(first.b - second.b) < 4, "the order of the instances does not matter: %v and %v", first, second)
+	// Seen from below, sheets that show both of their sides.
 	from_below := Camera{position = {0, -5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	sun.direction = {0, -1, 0}
+	red.two_sided, blue.two_sided = true, true
+	materials_set(r, {red, blue})
 	scene_given(r, {glass, lower}, nil, sun, {})
 	below := screen_color(t, &f, from_below, {0, 0.5, 0})
 	testing.expectf(t, below.b > below.r + 30, "from the other side the blue sheet is the near one: %v", below)
@@ -1677,8 +1883,9 @@ material_blend_shows_the_scene_through_and_casts_no_shadow :: proc(t: ^testing.T
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// An additive surface adds its light to the scene behind it by its opacity
-// and hides none of it, lit or unlit: it is out of the G-buffer and casts no
+// An additive surface adds its emission to the scene behind it by its
+// opacity and hides none of it: the lights of the scene do not light it, so
+// one without emission adds nothing. It is out of the G-buffer and casts no
 // shadow, lets no light through as glass and marks its coverage for TAA.
 @(test)
 material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
@@ -1710,7 +1917,7 @@ material_additive_adds_light_and_hides_nothing :: proc(t: ^testing.T) {
 	testing.expectf(t, bare.r > 40 && bare.r < 200, "the floor is lit below white: %v", bare)
 
 	Case :: struct {mode: asset.Alpha_Mode, row: Material_Handle, adds: [3]bool}
-	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {true, false, false}}, {.Blend, 1, {false, true, false}}}
+	cases := [?]Case{{.Additive, 1, {false, true, false}}, {.Additive, 2, {false, false, false}}, {.Blend, 1, {false, true, false}}}
 	for c in cases {
 		glow.alpha_mode, lit.alpha_mode = c.mode, c.mode
 		materials_set(r, {glow, lit})
@@ -1770,6 +1977,7 @@ material_glass_casts_no_shadow_in_rays :: proc(t:^testing.T) {
     if !fixture_init(t,&f,64,64,material_settings(), reference = {.Lights}) {return}
     defer fixture_destroy(&f)
     r:=f.renderer
+    fixture_read_direct(r)
     glass:=DEFAULT_MATERIAL;glass.alpha_mode=.Blend;glass.base_color={1,0,0};glass.opacity=0.9
     materials_set(r,{glass})
     quad:=ground_quad(r)
@@ -1971,6 +2179,31 @@ material_slots_instance_palette_preserves_triangle_partition_and_geometry :: pro
     testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
     a=read_albedo(t,&f,OVERHEAD,at(0));b=read_albedo(t,&f,OVERHEAD,at(SLOTS-1))
     testing.expectf(t,a[0]>150 && a[0]<220 && a[2]<10 && b[2]>150 && b[2]<220 && b[0]<10,"Its tint, in the pool with its slots, multiplies both: %v, %v",a,b)
+    // Two instance rows after the slot palette. The resolve needs their different
+    // offsets even though every cluster has the same program depth.
+    rough,smooth:=red,blue
+    rough.roughness=0.7
+    smooth.roughness=0.25
+    instance_material_values_hold(r,&wide.material_values,1,red,rough)
+    instance_material_values_hold(r,&wide.material_values,3,blue,smooth)
+    scene_given(r,{wide},nil,{},{})
+    testing.expect(t,fixture_frame(&f, {camera = OVERHEAD}),r.error)
+    for k in ([2]int{0,SLOTS-1}) {
+        got:=read_normal(t,&f,OVERHEAD,at(k)).w
+        want:=rough.roughness if k==0 else smooth.roughness
+        testing.expectf(t,abs(got-want)<0.01,"slot %d: roughness %v, want %v",k,got,want)
+    }
+    rhi.device_wait_idle(f.device)
+    state:[1]Gpu_Cull_State
+    if !testing.expect(t,rhi.buffer_read_slice(f.device,r.scene.cull_state_buffer,0,state[:])) {return}
+    count:=min(state[0].listed[0]+state[0].listed[1],r.scene.cull_capacity[.Visible])
+    entries:=make([]Gpu_Visible_Cluster,count,context.temp_allocator)
+    if !testing.expect(t,count>0 && rhi.buffer_read_slice(f.device,r.scene.visible_buffer,0,entries)) {return}
+    for entry in entries {
+        offset:=u32(INSTANCE_VALUES_HEADER+SLOTS)+u32(entry.material==3)*INSTANCE_ROW_WORDS
+        testing.expect_value(t,entry.program>>18,offset)
+        testing.expect_value(t,entry.program&0xffff,u32(0))
+    }
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
@@ -2027,6 +2260,21 @@ material_independent_uv1_bindings_rotation_and_specular_reach_gbuffer :: proc(t:
     testing.expectf(t,near_bytes(read_albedo(t,&f,OVERHEAD,at),{255,0,0,0},4),"Only the base map rotates by pi: %v",read_albedo(t,&f,OVERHEAD,at))
     emission=read_half_target(t,&f,r.targets.emission,at)
     testing.expect(t,emission.x>0.95 && emission.z<0.01,"Other map transforms remain unchanged")
+
+    // A coat selects the sparse resolve. Its simple variant must also keep the second UV set.
+    material.coat.weight=1
+    material.maps.emission.uv_set=1
+    testing.expect(t,materials_update(r,{material},{1}))
+    frames(t,&f,OVERHEAD,2)
+    simple:=false
+    for v in r.variants[:r.variant_count] {
+        if v.id==.Resolve_Sparse && VIS_RESOLVE_FRAG_BASE in v.constants && v.pipeline!=0 {
+            simple ||= rhi.pipeline_bound(r.device,v.pipeline)!={}
+        }
+    }
+    testing.expect(t,simple,"a mapped emitter alone keeps the simple resolve")
+    emission=read_half_target(t,&f,r.targets.emission,at)
+    testing.expectf(t,emission.x<0.01 && emission.z>0.95,"Emission takes blue from UV1: %v",emission)
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
@@ -2037,6 +2285,7 @@ material_without_specular_keeps_the_whole_diffuse_lobe :: proc(t:^testing.T) {
     if !fixture_init(t,&f,64,64,settings) {return}
     defer fixture_destroy(&f)
     r:=f.renderer
+    fixture_read_direct(r)
     material:=DEFAULT_MATERIAL
     material.base_color={1,1,1};material.roughness=1;material.specular_factor=0
     materials_set(r,{material})
@@ -2077,11 +2326,11 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     floor:=Instance_Desc{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}
     other:=Instance_Desc{object_id=2,mesh=mesh,transform=offscreen,material=2,tint={1,1,1}}
     scene_given(r,{floor,other},nil,{direction={0,1,0},color={1,1,1},illuminance=1 * math.PI,enabled=true,indirect=1,scattering=1},{})
-    testing.expect_value(t,len(r.scene.reflective),1)
+    testing.expect_value(t,len(r.scene.writers),1)
     camera_needs_reflectance :: proc(r:^Renderer,camera:Camera)->bool {
         view,proj,_:=camera_matrices(camera,1)
-        reflectance,_,_,_:=reflectance_in_frustum(r,transmute([6]Vec4)mm.frustum_from_matrix(proj*view))
-        return reflectance
+        frame:=Gpu_Frame{frustum=transmute([6]Vec4)mm.frustum_from_matrix(proj*view),layers=LAYERS_ALL}
+        return .Reflectance in gbuffer_needs(&r.scene,&frame)
     }
     testing.expect(t,!camera_needs_reflectance(r,OVERHEAD),"An off-camera reflective surface uses the plain G-buffer")
     frames(t, &f,OVERHEAD,2)
@@ -2103,12 +2352,12 @@ material_reflectance_target_follows_frustum_and_preserves_plain_shading :: proc(
     for value,i in returned {max_error=max(max_error,abs(f32(value)-f32(baseline[i])))}
     testing.expectf(t,max_error<.001,"Returning to the plain path preserves every output channel: maximum error %g",max_error)
     materials_set(r,{plain,DEFAULT_MATERIAL})
-    testing.expect(t,len(r.scene.reflective)==0,"A material edit updates the cached classification")
+    testing.expect(t,len(r.scene.writers)==0,"A material edit updates the cached classification")
     materials_set(r,{plain,reflective});other.hidden=true
     scene_given(r,{floor,other},nil,{},{})
-    testing.expect(t,len(r.scene.reflective)==0,"Hidden instances never require stored reflectance")
+    testing.expect(t,len(r.scene.writers)==0,"Hidden instances never require stored reflectance")
     meshes_clear(r)
-    testing.expect(t,len(r.scene.reflective)==0,"Scene geometry reset clears the cached references")
+    testing.expect(t,len(r.scene.writers)==0,"Scene geometry reset clears the cached references")
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
@@ -2128,10 +2377,10 @@ material_gbuffer_stage_surfaces_ask_for_their_targets :: proc(t:^testing.T) {
     mesh:=ground_quad(r)
     scene_given(r,{{object_id=1,mesh=mesh,transform=scale_matrix(4),material=1,tint={1,1,1}}},nil,{direction={0,1,0},color={1,1,1},illuminance=math.PI,enabled=true,indirect=1,scattering=1},{})
     Seen :: struct {reflectance,layered:bool}
-    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={s.pass.reflectance,s.pass.layered}}
+    record :: proc(s:^Stage_Pass,user:rawptr) {(^Seen)(user)^={.Reflectance in s.pass.gbuffer,.Layers in s.pass.gbuffer}}
     drawn :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Handle) -> (seen:Seen) {
         r:=f.renderer
-        testing.expect(t,frame_pass(r,.Gbuffer,record,rawptr(&seen)))
+        testing.expect(t,frame_node(r,{stage=.Gbuffer,name="record",record=record,user=rawptr(&seen)}))
         if material!=0 {frame_gbuffer_mesh(r,mesh,material)}
         frames(t,f,OVERHEAD,1)
         return
@@ -2251,6 +2500,7 @@ sky_albedo :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Ha
 @(private = "file")
 light_albedo :: proc(t:^testing.T,f:^Fixture,mesh:Mesh_Handle,material:Material_Handle,camera:Camera) -> Vec3 {
     r:=f.renderer
+    fixture_read_direct(r)
     SIDE :: 12
     sum:Vec3
     for i in 0..<SIDE*SIDE {
@@ -2313,6 +2563,7 @@ diffuse_transmission_lets_the_light_of_the_other_side_through :: proc(t:^testing
     if !fixture_init(t,&f,32,32,layer_settings()) {return}
     defer fixture_destroy(&f)
     r:=f.renderer
+    fixture_read_direct(r)
     leaf:=DEFAULT_MATERIAL
     leaf.base_color={1,1,1}
     leaf.roughness=0.5
@@ -2361,6 +2612,7 @@ diffuse_transmission_wraps_upward_normals_and_scatters_forward :: proc(t: ^testi
 	if !fixture_init(t, &f, 32, 32, layer_settings()) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	// Black base with zero specular isolates pure transmission on upward normals.
 	leaf := DEFAULT_MATERIAL
 	leaf.base_color = {0, 0, 0}
@@ -2409,6 +2661,7 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
     if !fixture_init(t,&f,32,32,settings) {return}
     defer fixture_destroy(&f)
     r:=f.renderer
+    fixture_read_direct(r)
     card :: proc(weight:f32,two_sided:=true) -> Material_Desc {
         m:=DEFAULT_MATERIAL
         m.base_color={1,1,1}
@@ -2466,6 +2719,195 @@ diffuse_transmission_lets_the_sun_through_the_leaves_in_its_way :: proc(t:^testi
     testing.expectf(t,rhi.device_validation_errors(f.device)==0,"validation: %s",rhi.device_validation_message(f.device))
 }
 
+// The other side of a thin card that lets light through takes a shadowed lamp
+// or the sun below it from its points (direct_thin): what the card lets
+// through of it, by its wrapped diffuse and forward scattering, and that share
+// once more through a card between, whose rays go through it; an opaque card
+// between leaves none. The sun through a card goes by the rays of the points
+// where the maps hold it too (detail_rays), so the card between dims it as for
+// the lamp.
+@(test)
+diffuse_transmission_takes_its_other_side_from_its_points :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 32, 32, layer_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	fixture_read_direct(r)
+	card :: proc(weight: f32) -> Material_Desc {
+		m := DEFAULT_MATERIAL
+		m.base_color = {1, 1, 1}
+		m.roughness = 0.5
+		m.alpha_mode = .Mask
+		m.two_sided = true
+		m.diffuse_transmission = {weight = weight, color = {1, 1, 1}}
+		return m
+	}
+	materials_set(r, {card(0.5), card(0)})
+	quad := ground_quad(r)
+	table := dfg_table(t, &f)
+	// What a card lets through: its weight in the 6 bits of the G-buffer under
+	// its specular lobe; the seen one sends it up as light from right below.
+	share := math.round(f32(0.5) * 63) / 63 * (1 - dielectric_albedo(table, 1, 0.5, 0.04))
+	// between: the material of a card 0.3 m below the one seen; 0, none.
+	// light: what reaches the card's other side, Lambert-normalized.
+	Case :: struct {what: string, sun: bool, between: Material_Handle, light: f32}
+	cases := [?]Case{
+		{"a lamp below", false, 0, 4}, {"a lamp below a card", false, 1, 4}, {"a lamp below an opaque card", false, 2, 4},
+		{"the sun below", true, 0, 1}, {"the sun below a card", true, 1, 1}, {"the sun below an opaque card", true, 2, 1},
+	}
+	for c, i in cases {
+		instances: [2]Instance_Desc
+		instances[0] = {object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
+		below := scale_matrix(12)
+		below[1, 3] = -0.3
+		instances[1] = {object_id = 2, mesh = quad, transform = below, material = c.between, tint = {1, 1, 1}}
+		// 4π cd 1 m below: 4π lux.
+		lamp := []Light_Desc{{position = {0, -1, 0}, color = {1, 1, 1}, intensity = 4 * math.PI, range = 30, indirect = 1, scattering = 1}}
+		sun := Sun_Desc{direction = {0, -1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+		scene_world(r, u64(i + 1), true)
+		scene_given(r, instances[:1 if c.between == 0 else 2], nil if c.sun else lamp, sun if c.sun else {}, {})
+		frames(t, &f, OVERHEAD, 4)
+		// In nits: the light scale of the scene follows its strongest light.
+		seen := target_at(t, &f, r.targets.direct, OVERHEAD, {}).y / r.scene.light_scale
+		expected := 0 if c.between == 2 else c.light * share * transmission_factor(-1, -1) * (share if c.between == 1 else 1)
+		testing.expectf(t, abs(seen - expected) <= 0.1 * expected + 1e-3, "%s: %v, expected %v", c.what, seen, expected)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A coated black floor under a white sky shows only what its coat reflects of
+// the sky, and the same whether the coat takes that light from the probe volume
+// at each pixel, without contact occlusion, or from the points of
+// contact.comp, at each roughness of the coat; the floor without coat
+// shows none.
+@(test)
+material_coat_takes_the_same_light_from_its_points :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := layer_settings()
+	settings.gi_enabled = true
+	settings.direct_half_resolution = false
+	if !fixture_init(t, &f, 64, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	black := DEFAULT_MATERIAL
+	black.base_color, black.specular_factor = {0, 0, 0}, 0
+	smooth, rough := black, black
+	smooth.coat.weight, smooth.coat.roughness = 1, 0.1
+	rough.coat.weight, rough.coat.roughness = 1, 0.5
+	materials_set(r, {black, smooth, rough})
+	quad := ground_quad(r)
+	seen :: proc(t: ^testing.T, f: ^Fixture, quad: Mesh_Handle, material: Material_Handle, points: bool, world: u64) -> f32 {
+		r := f.renderer
+		r.settings.contact_occlusion = points
+		scene_world(r, world, true)
+		scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(12), material = material, tint = {1, 1, 1}}}, nil, {}, {sky = {1, 1, 1}})
+		frames(t, f, OBLIQUE, 16)
+		return target_at(t, f, r.targets.display, OBLIQUE, {}).y
+	}
+	Case :: struct {what: string, material: Material_Handle}
+	cases := []Case{{"a smooth coat", 2}, {"a rough coat", 3}}
+	for c, i in cases {
+		pixels := seen(t, &f, quad, c.material, false, u64(2 * i + 1))
+		points := seen(t, &f, quad, c.material, true, u64(2 * i + 2))
+		testing.expectf(t, pixels > 0.02, "%s reflects the sky: %v", c.what, pixels)
+		testing.expectf(t, abs(points - pixels) <= 0.05 * pixels, "%s from its points %v, from the probes at each pixel %v", c.what, points, pixels)
+	}
+	bare := seen(t, &f, quad, 1, true, 5)
+	testing.expectf(t, bare < 0.005, "the floor without coat shows no sky: %v", bare)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The light of the probe volume a pixel takes from the 2x2 points of
+// contact.comp around it, darkened at each point by the mean contact
+// occlusion of the 4x4 around it, is what each pixel reads of the probes where
+// nothing stands near (open ground, the top of a ball), and darker on the
+// ground beside the ball resting on it, at half and full resolution, with a
+// coat and without.
+@(test)
+render_contact_points_give_the_light_of_the_pixels :: proc(t: ^testing.T) {
+	Case :: struct {what: string, half: bool, coat: f32}
+	cases := []Case{{"half resolution", true, 0}, {"full resolution", false, 0}, {"half resolution, coated", true, 1}}
+	places := [?]Vec3{{-1.2, 0, 0.6}, {0, 0.64, 0.32}, {0.42, 0, 0.1}}
+	for c in cases {
+		f: Fixture
+		settings := layer_settings()
+		settings.gi_enabled = true
+		settings.direct_half_resolution = c.half
+		if !fixture_init(t, &f, 96, 96, settings) {return}
+		r := f.renderer
+		grey := DEFAULT_MATERIAL
+		grey.base_color, grey.roughness = {0.6, 0.6, 0.6}, 0.7
+		grey.coat.weight, grey.coat.roughness = c.coat, 0.3
+		materials_set(r, {grey})
+		quad, ball := ground_quad(r), unit_sphere(r)
+		ball_at := scale_matrix(0.4)
+		ball_at[1, 3] = 0.4
+		scene_world(r, 1, true)
+		scene_given(r, {
+			{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+			{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
+		}, nil, {}, {sky = {1, 1, 1}})
+		seen: [2][len(places)]Vec3
+		for occluded, k in ([2]bool{false, true}) {
+			r.settings.contact_occlusion = occluded
+			frames(t, &f, OBLIQUE, 16)
+			for place, i in places {seen[k][i] = target_at(t, &f, r.targets.display, OBLIQUE, place)}
+		}
+		for place, i in places[:2] {
+			pixels, points := seen[0][i], seen[1][i]
+			testing.expectf(t, pixels.y > 0.01, "%s: %v is lit: %v", c.what, place, pixels)
+			testing.expectf(t, linalg.length(points - pixels) <= 0.06 * linalg.length(pixels) + 0.002, "%s at %v: from the points %v, from the pixels %v", c.what, place, points, pixels)
+		}
+		testing.expectf(t, seen[1][2].y < seen[0][2].y * 0.95, "%s: contact darkens the ground beside the ball: %v against %v", c.what, seen[1][2], seen[0][2])
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s, validation: %s", c.what, rhi.device_validation_message(f.device))
+		fixture_destroy(&f)
+	}
+}
+
+// The light around the specular lobe of a point of contact.comp keeps the
+// share of the cone of the lobe that the cone its horizon leaves open takes
+// in: beside a ball, the ground before it, which a lobe sees it from, loses
+// some of the light the sky gave it without the ball, smooth or rough, and
+// is never brighter; open ground away from it shows what it showed.
+@(test)
+render_specular_cone_hides_what_stands_near_from_the_lobe :: proc(t: ^testing.T) {
+	Case :: struct {what: string, roughness, before_most: f32}
+	cases := []Case{{"smooth", 0.2, 0.9}, {"rough", 0.8, 0.8}}
+	// Open ground and the ground before the ball, towards the eye.
+	places := [?]Vec3{{-1.2, 0, 0.6}, {0, 0, 0.5}}
+	for c in cases {
+		f: Fixture
+		settings := layer_settings()
+		settings.gi_enabled = true
+		if !fixture_init(t, &f, 96, 96, settings) {return}
+		r := f.renderer
+		metal := DEFAULT_MATERIAL
+		metal.base_color, metal.metallic, metal.roughness = {0.9, 0.9, 0.9}, 1, c.roughness
+		materials_set(r, {metal})
+		quad, ball := ground_quad(r), unit_sphere(r)
+		ball_at := scale_matrix(0.4)
+		ball_at[1, 3] = 0.4
+		instances := []Instance_Desc {
+			{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}},
+			{object_id = 2, mesh = ball, transform = ball_at, material = 1, tint = {1, 1, 1}},
+		}
+		seen: [2][len(places)]Vec3
+		for count, k in ([2]int{1, 2}) {
+			scene_world(r, u64(k + 1), true)
+			scene_given(r, instances[:count], nil, {}, {sky = {1, 1, 1}})
+			frames(t, &f, OBLIQUE, 16)
+			for place, i in places {seen[k][i] = target_at(t, &f, r.targets.display, OBLIQUE, place)}
+		}
+		without, with := seen[0], seen[1]
+		testing.expectf(t, without[0].y > 0.01 && without[1].y > 0.01, "%s: the ground is lit: %v", c.what, without)
+		testing.expectf(t, linalg.length(with[0] - without[0]) <= 0.02 * linalg.length(without[0]) + 0.002, "%s: open ground shows %v beside the ball, %v without it", c.what, with[0], without[0])
+		kept := with[1].y / max(without[1].y, 1e-6)
+		testing.expectf(t, kept < c.before_most, "%s: the ground before the ball keeps %v of the light it had without it, at most %v", c.what, kept, c.before_most)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s, validation: %s", c.what, rhi.device_validation_message(f.device))
+		fixture_destroy(&f)
+	}
+}
+
 // Screen-space directional sun contact shadows ground shadowless foliage cards
 // (absent from shadow maps and shadow rays) onto the terrain behind them while
 // leaving open flat terrain free of self-shadowing artifacts.
@@ -2475,6 +2917,7 @@ sun_contact_shadow_grounds_unshadowed_foliage_and_avoids_flat_acne :: proc(t: ^t
 	if !fixture_init(t, &f, 128, 128, layer_settings()) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	matte := DEFAULT_MATERIAL
 	matte.base_color = {1, 1, 1}
 	matte.roughness = 0.9
@@ -2532,12 +2975,19 @@ contact_occlusion_shades_under_canopy_foliage_partially :: proc(t: ^testing.T) {
 	quad := ground_quad(r)
 	// View the ground center from an oblique angle underneath the canopy cards.
 	cam := Camera{position = {0, 0.15, 1.5}, forward = {0, -0.15, -1.5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	// The contact occlusion: the light around the ground with it over the light without it.
 	measure :: proc(t: ^testing.T, f: ^Fixture, instances: []Instance_Desc, cam: Camera, world_id: u64) -> f32 {
 		r := f.renderer
 		scene_world(r, world_id, true)
 		scene_given(r, instances, nil, {}, {sky = {1, 1, 1}})
-		frames(t, f, cam, 4)
-		return target_at(t, f, r.targets.contact_rays, cam, {}).x
+		light: [2]f32
+		for occluded, k in ([2]bool{true, false}) {
+			r.settings.contact_occlusion = occluded
+			frames(t, f, cam, 16, .Indirect)
+			light[k] = target_at(t, f, r.targets.display, cam, {}).y
+		}
+		r.settings.contact_occlusion = true
+		return light[0] / max(light[1], 1e-6)
 	}
 	floor := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(12), material = 1, tint = {1, 1, 1}}
 	layer_a := scale_matrix(2); layer_a[1, 3] = 0.25
@@ -2614,6 +3064,7 @@ material_anisotropy_turns_with_its_object :: proc(t:^testing.T) {
     if !fixture_init(t,&f,32,32,layer_settings()) {return}
     defer fixture_destroy(&f)
     r:=f.renderer
+    fixture_read_direct(r)
     brushed:=DEFAULT_MATERIAL
     brushed.base_color={1,1,1}
     brushed.metallic=1

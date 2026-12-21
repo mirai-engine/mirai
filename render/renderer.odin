@@ -24,6 +24,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:reflect"
 import "core:slice"
 import "core:sync"
@@ -47,9 +48,13 @@ SOFTWARE_TRACER :: rhi.SHADER_FORMAT != .Msl
 Settings :: struct {
 	gi_enabled:           bool,
 	trace_mode:           Trace_Mode,
-	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: the step below the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
+	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: render_scale of the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
+	render_scale:         f32,    // of the lines of points views span, the share the automatic resolution draws, RENDER_SCALE_MIN to 1
+	media:                Media_Quality, // the size of the cells of the media of a view (media_grid)
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
 	geometry_detail:      f32,    // the error a level of a chain may have, in metres per metre between the eye and the chain, the same in every view and wherever it looks (cut.slang); 0: always the finest
+	frame_budget_ms:      f32,    // the time on the GPU a frame of the window should take: past it the views draw less of their targets (dynamic_resolution.odin), while the image is resolved in time (taa). 0: they draw all of them
+	dynamic_least:        f32,    // under a frame budget, the least share of each side of their targets the views draw, DYNAMIC_LEAST_MIN to 1; DYNAMIC_SHOWN_LEAST of what they are shown at is the least of all (dynamic_resolution_least)
 	probe_spacing:        f32,    // metres between the probes of the first cascade; each next one doubles it
 	probe_grid:           u32,    // probes of a cascade along x and z (half that along y), even, 4 to PROBE_GRID_MAX
 	probe_cascades:       u32,    // cascades of probes around the camera, 1 to VOLUME_CASCADES_MAX
@@ -65,7 +70,7 @@ Settings :: struct {
 	sun_shadows:           bool, // rays go to the sun; off, it lights everything it faces
 	local_shadows:         bool, // local lights trace shadows. Off puts them in the shadowless lists.
 	contact_shadows:       bool, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (direct_filter.comp)
-	sun_distance:          f32,  // metres from the eye, across its light, the shadows of the sun reach in a view with its levels (shadow_sun_levels): every level is drawn again each frame, so what they hold is what a frame costs; past them the sun reaches a point whole. 0: as far as the scene and the camera
+	sun_distance:          f32,  // metres from the eye, across its light, the shadows of the sun reach in a view with its levels (shadow_sun_levels): every level is drawn again each frame, so what they hold is what a frame costs, and the atlas of a view holds as many as reach it (shadow_atlas_shape); past them the sun reaches a point whole. 0: as far as the scene and the camera
 	glass_layers:          u32,  // nearest blended surfaces of a pixel lit once per pixel with refraction (1 to GLASS_LAYERS_MAX); the ones behind are drawn forward
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
@@ -73,7 +78,7 @@ Settings :: struct {
 	contact_occlusion:    bool, // the light of the probe volume is darkened where surfaces meet (contact.comp) and gathered at the points of the direct light; off, each pixel takes the volume as it is (composite.comp)
 	subsurface:           bool, // the light under a surface with a subsurface spreads across the view (subsurface.comp); off, no pass of it runs and it is lit as its base
 	subsurface_coarse:    bool, // the spread takes half the taps over the same width
-	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays, which take the color of what it crosses; off, the depth of the view alone and the maps of the sun (direct_filter.comp), at a cost that does not grow with the scene
+	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays at its points, which take what it crosses; off, the depth of the view alone and the maps of the sun (direct_filter.comp), at a cost that does not grow with the scene
 }
 
 // Outlines drawn after tonemapping around instances with an outline level:
@@ -98,7 +103,7 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 }
 
 DEFAULT_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, geometry_detail = 0.008,
+	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, render_scale = 1, media = MEDIA_QUALITY_DEFAULT, taa = true, geometry_detail = 0.008,
 	probe_spacing = 1.0, probe_grid = 16, probe_cascades = 6, probe_rays = 128, probe_budget = 640,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 8, direct_samples = 15,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
@@ -118,7 +123,7 @@ DIRECT_SAMPLES_MAX :: u32(127)
 
 // Conservative budgets for software rasterizers (lavapipe, SwiftShader).
 CPU_DEVICE_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, resolution = 360, taa = true, geometry_detail = 0.008,
+	gi_enabled = true, trace_mode = .Auto, resolution = 360, render_scale = 1, media = {pixels = 16, slices = 64, far_slices = 16, megabytes = 16}, taa = true, geometry_detail = 0.008,
 	probe_spacing = 1.5, probe_grid = 12, probe_cascades = 3, probe_rays = 64, probe_budget = 64,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 4, direct_samples = 7,
 	local_shadows = true, contact_shadows = true, contact_occlusion = true, subsurface = true,
@@ -195,7 +200,7 @@ Exposure :: struct {
 // either; they differ in its colors (display.md#display-transform).
 Display_Transform :: enum u8 {
 	PBR_Neutral, // Khronos PBR Neutral: the colors of materials as authored up to their highlights, which roll off toward white
-	AgX,         // Sobotka's AgX: bright saturated light keeps its hue and more of its chroma on its way to white; midtones lose contrast and chroma
+	AgX,         // AgX as Blender shows it by default: highlights roll off to white over more stops, bright saturated light keeping its hue on its way there; midtones lose contrast and chroma
 }
 
 // From dim interiors to snow under the sun.
@@ -207,6 +212,8 @@ DYNAMIC_LIGHTS_MAX :: abi.DYNAMIC_LIGHTS_MAX
 // The linear light the display shows for a card its meter takes as average,
 // exposed with EXPOSURE_BIAS: the gray the brightness of scenes is calibrated to.
 DISPLAY_GRAY :: f32(0.20894)
+// The input of the AgX curve the card takes (agx of display.slang).
+AGX_CARD :: abi.AGX_CARD
 // What PBR Neutral takes from a midtone (pbr_neutral of display.slang).
 DISPLAY_NEUTRAL_OFFSET :: f32(0.04)
 // EV a view is exposed above what its meter or its camera gives, a bias of the
@@ -237,6 +244,18 @@ Ui_Vertex :: struct {
 UI_MATERIAL_PREVIEW_BIT :: u32(1) << 31
 UI_MATERIAL_THUMBNAIL :: u32(2)
 
+// What a pose traced by hardware asks of its deformable BLAS in a frame:
+// its first build, a refit over the moved vertices, or a build again every
+// SKIN_REBUILD_INTERVAL refits (pose_blas_select).
+Pose_Blas :: enum u8 {New, Refit, Rebuilt}
+
+// Native ray structure operations recorded in the frame.
+Ray_Builds :: struct {
+	pose_blas: [Pose_Blas]u32,
+	tlas:      u32,
+	tlas_refit: u32,
+}
+
 Stats :: struct {
 	frame:             u64,
 	views_reused:      u64, // submitted frames that composed the UI over a kept view
@@ -248,6 +267,7 @@ Stats :: struct {
 	render_height:     u32,
 	instances:         u32,
 	tlas_instances:    u32, // entries of the structure rays walk: of the native TLAS, or references of the software tree
+	ray_builds:        Ray_Builds, // of the last frame: the native builds the renderer asked of the device
 	visible_instances: u32,
 	culled_instances:  u32, // outside the frustum
 	occluded_instances: u32, // hidden by the depth pyramid
@@ -315,7 +335,7 @@ Stats :: struct {
 	generated:         bool, // the frame drew an image the window shows before its own (frame generation)
 	shadow:                 Shadow_Stats, // of the frame two frames ago: what the maps of its views drew
 	shadow_rows:            [abi.SHADOW_SUN_MAPS]Shadow_Map_Stats, // and of them what each level of the sun drew in the last view that drew maps
-	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of its last view
+	light_lists:            Light_List_Stats, // of the frame two frames ago: the lists of the lights without shadows of the cells of the grid
 	ui_vertices_dropped:    u32, // of the last frame: UI vertices beyond the capacity
 	ui_shapes_dropped:      u32,
 	ui_layers_dropped:      u32,
@@ -330,28 +350,32 @@ Stats :: struct {
 // (`//! constant`) make the pipelines a frame asks for (pipeline_of).
 Pipeline_Id :: enum {
 	Postprocess_Copy, Postprocess_Hdr, Postprocess_Ldr, Cull, Cull_Clusters, Cull_Bins,
-	Cull_Stats_Fold, Bc_Reassemble, Mesh_Draws, Tlas_Batches,
+	Cull_Stats_Fold, Bc_Reassemble, Cluster_Draws, Tlas_Batches,
 	Raster_Round, Raster_Programs, Raster_Vertices, Raster_Vertices_Shadow, Raster_Starts, Raster_Triangles, // what the raster of the visibility target draws of the visible clusters, and the maps of the shadows of theirs, a round at a time (raster_lists.slang)
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
 	Cost_Pixels, Translucent_Cost,
 	Light_Grid_Count, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
-	Light_Lists, // the lists of the lights without shadows of the tiles of a view (light_lists.comp)
-	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
+	Direct_Classify, // the classes of the tiles of the pixels of a view for direct_filter (direct_classify.comp)
+	Dynamic_Lights, // the grid of the lights extensions write on the GPU (dynamic_lights.comp)
+	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter, Shade,
 	Ddgi_Trace, Ddgi_Light, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
+	Ddgi_Transfer, Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Composite, Subsurface, Temporal_Sheet, Temporal_Mask, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent,
-	Decal_Draws, Decal, Decal_Emissive, // the decals of the scene (decals.odin): their draws, and their pass without and with the emission target
-	Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // the cull of the maps of the shadows by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
-	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Levels, Glass_Inside, Translucent_Draws,
+	Decal, Decal_Emissive, // the decals of the scene (decals.odin): their pass without and with the emission target
+	Shadow_Receivers, Shadow_Maps, Shadow_Clusters, Shadow_Map, Shadow_Map_Tested, // what the receivers of a view read of the maps of the sun, the cull of the maps by batch and instance and by cluster, the draws of the triangles their lists hold, those of masked materials apart
+	Glass_Layer, Glass_Layer_Layers, Glass_Filter, Glass, Glass_Light, Glass_Mapped, Glass_Points, Glass_Levels, Glass_Inside,
+	Glass_Overflow, // what lies past the glass layers, lit, where the layers draw the lit blends (translucent.frag with lit)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
 	// The raster of the visibility target by raster bin (RASTER_BIN_*), then the same of a view with a clip plane.
 	Visibility, Visibility_Two_Sided, Visibility_Tested, Visibility_Tested_Two_Sided,
 	Visibility_Clip, Visibility_Two_Sided_Clip, Visibility_Tested_Clip, Visibility_Tested_Two_Sided_Clip,
-	Program_Depth, // the depth of the Surface program of each pixel, which its resolve tests
+	Program_Depth, Program_Depth_Plain, Program_Depth_Layers, // the depth of the Surface program of each pixel, which its resolve tests, in the pass of each Resolve*
 	Resolve, Resolve_Plain, Resolve_Layers, // the G-buffer from the visibility target: with the reflectance target, without it, with the layers target
+	Resolve_Sparse, // only the draw of rows without a Surface program writes layers
+	Program_Depth_Compact, Resolve_Compact, Resolve_Nested_Compact,
 	Resolve_Nested, Resolve_Nested_Plain, Resolve_Nested_Layers, // the same of the nested views of a view
 	Rest, // where the vertex hook moved each pixel from where it rests (rest.comp)
 	Ui_World, Ui_Program, Ui_Program_World, Ui_Thumbnail, Ui_Thumbnail_World,
@@ -399,7 +423,10 @@ Frame_Targets :: struct {
 	program_depth:           rhi.Texture, // the depth of the Surface program of each pixel, which its resolve tests (vis_classify.frag)
 	albedo:                  rhi.Texture,
 	surface:                 rhi.Texture, // evaluated F0 as sRGB, encoded F90 in alpha; made when the scene first needs it
-	layers:                  rhi.Texture, // the layers of the materials (gbuffer.slang); made when the scene first needs it
+	using layer_targets: struct {
+		layers:                  rhi.Texture, // material layers at the width the view needs (gbuffer.slang)
+		other_layers:            rhi.Texture, // the other width, once the view has needed both
+	},
 	instance:                rhi.Texture, // R32 uint: the instance that drew each pixel + 1, while the shaders ask for it (Frame_Layout.instance_ids)
 	rest:                    rhi.Texture, // RG32 uint: where the vertex hook moved each pixel from where it rests (gbuffer.slang), while a batch gives it values
 	post_hdr,post_ldr:        [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
@@ -409,16 +436,15 @@ Frame_Targets :: struct {
 	linear_depth:            rhi.Texture,
 	direct:                  rhi.Texture,
 	display:                 rhi.Texture, // composite output shown by tonemap (debug views)
-	scene_copy:              rhi.Texture, // a copy of display that a pass reads while it writes display: what a layer of glass is drawn over, with the levels that blur it (glass_levels.comp), and what distortion displaces (distortion.odin); made while glass is in the scene or the view distorts
+	scene_copy:              rhi.Texture, // a copy of display that a pass reads while it writes display: what a layer of glass is drawn over, with the levels that blur it (glass_levels.comp), and what distortion displaces (distortion.odin); made on first refraction or distortion
 	distortion:              rhi.Texture, // RGBA16 float: how far the Blend stage displaces each pixel of display, in uv, and the depth of what displaces it by weight (pass_distortion_begin); made while the view distorts
+	distortion_source:       rhi.Texture, // while a wet layer still needs the original scene copy
 	subsurface:              [2]rhi.Texture, // of the pixels with a subsurface, the light to spread and that light spread across the view (subsurface.comp); made when the view first shows one
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
-		contact_rays:            rhi.Texture, // at each point, its contact occlusion, linear depth and normal (contact.comp)
-		contact_points:          [3]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance (contact_light.comp)
-		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
-		contact_back:            rhi.Texture, // RGBA16 float: the back-side irradiance at each pixel; made when the view first shows what lets light through
+		contact:                 rhi.Texture, // RG32 float: the irradiance of the probe volume by the contact occlusion and the light around the specular lobe at each point, packed (contact.comp)
+		contact_back:            rhi.Texture, // RG32 float: the back-side irradiance and the light around the coat, as contact; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
 	using decal_targets: struct {
@@ -436,13 +462,12 @@ Frame_Targets :: struct {
 		direct_sun_points:       rhi.Texture, // the same of the part of the sun
 		direct_spread:           rhi.Texture, // those parts spread along the rows (direct_spread.comp)
 		direct_marks:            rhi.Texture, // 1 where a sample of the direct light met what changed, for TAA
-		light_lists:             rhi.Texture, // the lists of the lights without shadows of the tiles of the view, made with the first of them (light_lists.odin)
 	},
 }
 
 Targets :: struct {
-	width, height:           u32, // internal 3D resolution
-	half_width, half_height: u32,
+	width, height:           u32, // internal 3D resolution: what this frame draws of the targets, from their top-left corner (dynamic resolution, Renderer.dynamic_resolution)
+	full_width, full_height: u32, // what the targets at the internal resolution are made at: the most a frame draws of them
 	output_width:            u32, // window resolution (LDR + UI)
 	output_height:           u32,
 	resolved_width:          u32, // what TAA resolves the image to and Post works at: a pixel per point of the output, never under the scene's size; the tonemap takes it to the output, under the UI of the output's pixels
@@ -454,7 +479,7 @@ Targets :: struct {
 	hiz:                     [2]rhi.Texture, // depth pyramids: this frame / last frame
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid holds last frame's depth
-	contact_scale:           u32, // the pixels across a point of contact_points
+	contact_scale:           u32, // the pixels across a point of contact
 	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
 	generated:               rhi.Texture, // the image shown before ldr, while the pipeline generates frames: made with the first one
@@ -468,12 +493,18 @@ Targets :: struct {
 	gi_given:                rhi.Texture, // what a custom pass writes as Gi in place of the Indirect stage (Render_Resource.Gi); made when one first does
 	needs_clear:             bool,
 	glass:                   [GLASS_LAYERS_MAX]Glass_Layer,
+	glass_count:             int,  // of those, the ones backed (transient_key): the most the view drew
+	glass_materials:         bool, // the layers back the material layers of blended instances (Glass_Layer.layers)
+	glass_wet:               bool, // the view has composited effects behind a water surface
+	glass_effect:            rhi.Texture, // filtered background during blending, then the effect alone
 	glass_zbuffer:           rhi.Texture,
+	glass_points:            rhi.Texture, // the light of a layer of glass at one point of each 2x2 pixels (glass_points.comp)
+	glass_probes:            rhi.Texture, // the light of the probe volume at those points (glass_probes_texel), made with the layers
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
 	direct_scale:            u32, // the pixels across a point of the direct targets
-	direct_tiles:            rhi.Buffer, // the tiles of points the passes of the direct light take after direct_maps.comp (DIRECT_TILES_REGIONS)
+	direct_tiles:            rhi.Buffer, // point tiles for shadows, then pixel tiles for each material class
 	reactive:                rhi.Texture, // the share of each pixel the Blend stage and additive materials drew over: TAA keeps less of its history there
-	reactive_discard:        rhi.Texture, // discard attachment for translucent_forward when nothing writes reactive
+	composition:             rhi.Texture, // RG8, total coverage and the nearest sheet's share
 	reactive_drawn:          bool,        // reactive was drawn in since it was last cleared
 	aerial:                  rhi.Texture, // the aerial perspective of an atmosphere (air.odin), made when the sky first is one
 	aerial_key:              Air_Aerial_Key, // what it was computed for
@@ -514,6 +545,11 @@ Renderer_Desc :: struct {
 	// launcher): it makes the pipelines of the UI alone (pipeline_ui), traces
 	// no rays, has no features and every frame is Frame_Desc.ui_only.
 	ui_only:               bool,
+	// The texts of the lists of pipeline keys the runs of the project bound
+	// (pipeline_keys.odin, renderer_pipeline_keys): it starts with those and
+	// leaves the generic stages no key holds to the threads. None that is a
+	// list: it starts with every stage, as it always did.
+	pipeline_keys:         []string,
 }
 
 // The optional parts of the renderer (abi.Render_Feature).
@@ -601,12 +637,14 @@ View_State :: struct {
 	pipeline:Render_Pipeline_Handle, // the one it was last drawn with
 	resources:[CUSTOM_RESOURCE_CAPACITY]View_Resource, // of that pipeline
 	resources_size:[6]u32, // the sizes of the targets the resources were made for
-	resources_made:bool, // some resource of that pipeline was made in this frame: those with history hold nothing of the frame before
+	resources_ready, resources_generate:bool,
 	resources_frames:u32, // the frames drawn since its resources hold a history
-	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture
+	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture_shape
 	prev_view_proj:Mat4, // from prev_eye, as Gpu_Frame.prev_view_proj
 	prev_eye:Vec3,
 	prev_jitter:Vec2,
+	prev_slot:u8, // the local view of the previous camera
+	prev_resolution:Vec2, // what the frame before drew of the targets at the internal resolution, pixels
 	has_previous:bool,
 	generated:bool, // the frame being recorded generated the image shown before its own (Targets.generated)
 	frames:u64, // it was drawn: the turn of its histories
@@ -667,6 +705,11 @@ Renderer :: struct {
 	program_miss_count: int,
 	program_problem: string, // the last program drawn as what its stages were not compiled for, in program_problem_buffer
 	program_problem_buffer: [512]u8,
+	stages_missing: string, // the stages passes asked for that the shaders in use lack, in stages_missing_buffer, until the shaders are loaded again
+	stages_missing_buffer: [256]u8,
+	stages_wanted:  abi.Deferred_Stages, // of those the shaders in use left without code, what a call or a frame asked for since they were loaded (renderer_stages_lack)
+	tracer_deferred: bool, // rays are traced by hardware while those of software that settings ask for come (tracer_lacking)
+	tracer_waiting:  bool, // no tracer while they come, on a device without hardware rays: frames draw their UI alone
 	program_problem_names: [96]u8,
 	shader_codes:    [Shader_Id]rhi.Shader_Code,
 	shader_assets:   Shader_Assets,
@@ -687,8 +730,10 @@ Renderer :: struct {
 	dummy_uint:      rhi.Texture, // in place of a one-channel uint texture (instance ids, the lists of the lights) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
 	dummy_rest:      rhi.Texture, // in place of the rest target (RG32 uint) while there is none
+	dummy_back:      rhi.Texture, // in place of contact_back (RG32 float storage) while no layers are drawn
 	dummy_volume:    rhi.Texture, // in place of a volume (the aerial perspective) while there is none
 	dfg:             rhi.Texture, // the split-sum table of the specular lobe, in the entry DFG_TEXTURE of the texture table
+	ltc:             rhi.Texture, // the inverse transforms of the GGX lobe (ltc_build), in the entry LTC_TEXTURE of the texture table
 	air:             Air_State,   // the tables of the air of an atmosphere (air.odin)
 	font:            rhi.Texture,
 	font_size:       [2]int,
@@ -758,11 +803,22 @@ Renderer :: struct {
 	shared_targets:  [SHARED_TARGET_CAPACITY]Shared_Target, // the targets of a frame of the views (targets_frame)
 	transients:      [TRANSIENT_HEAP_CAPACITY]Transient_Heap, // the heaps of the targets of a frame the stages of the views share (targets.odin)
 	shadow_state:    rhi.Buffer, // Gpu_Cull_State for the sun levels
-	passes:          [FRAME_PASS_CAPACITY]Frame_Pass, // what extensions record in the next frame
-	pass_count:      int,
+	shadow_receivers: rhi.Buffer, // what the receivers of the view being drawn read of its sun levels (abi.SHADOW_RECEIVER_WORDS, shadow_receivers_record)
+	nodes:           [FRAME_NODE_CAPACITY]Frame_Node, // what extensions record in the next frame (frame_node)
+	node_count:      int,
+	node_stages:     bit_set[Frame_Stage],
+	node_uses:       bit_set[Render_Resource],
+	lit_writes:      bit_set[Render_Resource],
+	blend_reads_depth: bool, // some Blend node can draw behind a glass layer
+	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
+	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
 	eye_taken:       Vec3, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,
+	media:           [MEDIA_BODIES]Media_Body, // frame_media of the next frame
+	media_count:     int,
+	media_pattern:   Media_Pattern,
+	media_band:      Media_Band,
 	frame_eye:       Vec3, // Frame_Desc.camera.position of the frame drawn: the views drawn from it are in that medium
 	plans:           [RENDER_PIPELINE_CAPACITY]Render_Plan, // of the pipelines asked for
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
@@ -775,13 +831,16 @@ Renderer :: struct {
 	view_textures_made: u64,
 	frame_layout:    Frame_Layout, // of the constants of a view in the shaders in use
 	stage_pipelines: [STAGE_PIPELINE_CAPACITY]Stage_Pipeline, // of the stages of extensions, from the shaders in use
+	extension_keys:  [EXTENSION_KEYS]Extension_Key, // of rows of stage_pipelines, as a list of keys writes them (pipeline_keys.odin)
+	extension_key_count: int,
+	pipeline_keys:   [dynamic]Pipeline_Key, // of the list it started with, for the features left for later (feature_ask); none once the shaders change
 	extension_buffers: [EXTENSION_BUFFER_CAPACITY]Extension_Buffer, // of pass_buffer, by world
 	counters:        Extension_Counters, // of pass_counters
 	readbacks:       [EXTENSION_READBACK_CAPACITY]Extension_Readback, // of pass_readback, by world
-	gbuffer_asked:   bit_set[Gbuffer_Target], // of frame_gbuffer_mesh for the next frame
+	gbuffer_asked:   Gbuffer_Needs, // of frame_gbuffer_mesh for the next frame
 	decal_emission_asked: bool, // of frame_decal_emission for the next frame
 	dynamic_lights:  Dynamic_Lights, // of frame_dynamic_lights and pass_dynamic_lights_copy
-	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_indices
+	quad_indices:    rhi.Buffer, // the six of a quad, for the draws of pass_quad_indices
 	scene:           Scene_State,
 	textures:        Texture_State,
 	budget:          Residency_Budget,
@@ -806,6 +865,7 @@ Renderer :: struct {
 	tlas_buffer:     [512]u8,  // of tlas_problem
 	tlas_problem:    string,   // the native TLAS that was not built; "" when it was
 	reload_stop:     ^bool, // a candidate of a reload makes no more pipelines once it is set (renderer_shader_reload_begin)
+	dynamic_resolution: Dynamic_Resolution, // what the views of the window draw of their targets (Settings.frame_budget_ms)
 }
 
 @(private)
@@ -846,17 +906,19 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.point_sampler = rhi.sampler_create(device, {filter = .Nearest, mip_filter = .Nearest, name = "point clamp"})
 	r.material_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = MATERIAL_ANISOTROPY, name = "material"})
 	r.dummy_buffer = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "dummy"})
+	r.cost.stand_in = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "cost stand-in"})
 	r.frame_layout = frame_layout_of(&r.shader_assets)
 	r.dummy_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy"})
 	r.dummy_layers = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy layers"})
 	r.dummy_uint = rhi.texture_create(device, {width = 1, height = 1, format = .R32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy uint"})
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
 	r.dummy_rest = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Uint, usage = {.Sampled, .Storage}, name = "dummy rest"})
+	r.dummy_back = rhi.texture_create(device, {width = 1, height = 1, format = .RG32_Float, usage = {.Sampled, .Storage}, name = "dummy back"})
 	r.dummy_volume = rhi.texture_create(device, {width = 1, height = 1, depth = 2, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "dummy volume"})
 	r.stats_buffer = rhi.buffer_create(device, {size = size_of(Gpu_Cull_Stats), usage = {.Storage}, name = "cull stats"})
 	// Also the counts of a cull no frame reads (the nested views).
 	r.scratch_buffer = rhi.buffer_create(device, {size = u64(max(256, size_of(Gpu_Cull_Stats))), usage = {.Storage}, name = "scratch"})
-	r.glass_dispatch = rhi.buffer_create(device, {size = 16, usage = {.Storage, .Indirect}, name = "glass dispatch"})
+	r.glass_dispatch = rhi.buffer_create(device, {size = GLASS_DISPATCH_SIZE, usage = {.Storage, .Indirect}, name = "glass dispatch"})
 	r.dispatch_start = rhi.buffer_create(device, {size = 16, usage = {.Storage}, name = "dispatch start"})
 	r.light_changes = rhi.buffer_create(device, {size = LIGHT_CHANGES_MAX * size_of(Vec4), usage = {.Storage}, name = "light changes"})
 	feedback := textures_feedback_reserve(r, rhi.TEXTURE_TABLE_FIRST)
@@ -870,7 +932,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.ui_shape_buffers {b=rhi.buffer_create(device,{size=u64(r.ui_shape_capacity*size_of(Ui_Shape)),usage={.Storage},memory=.Upload,name="ui shapes"})}
 	r.debug_capacity = desc.debug_vertex_capacity if desc.debug_vertex_capacity > 0 else DEBUG_VERTEX_CAPACITY
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
-	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
+	if r.ui_shape_buffers[0]==0 || r.ui_shape_buffers[1]==0 || r.ui_buffers[0] == 0 || r.ui_buffers[1] == 0 || r.debug_buffers[0] == 0 || r.debug_buffers[1] == 0 || r.linear_sampler == 0 || r.point_sampler == 0 || r.material_sampler == 0 || r.dummy_buffer == 0 || r.cost.stand_in == 0 || r.dummy_texture == 0 || r.dummy_layers == 0 || r.dummy_uint == 0 || r.dummy_views == 0 || r.dummy_rest == 0 || r.dummy_back == 0 || r.dummy_volume == 0 || r.stats_buffer == 0 || r.scratch_buffer == 0 || r.glass_dispatch == 0 || r.dispatch_start == 0 || r.light_changes == 0 || !feedback {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -883,6 +945,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	white := [4]u8{255, 255, 255, 255}
 	if !renderer_set_font(r, white[:], 1, 1) {return false}
 	if !extension_counters_init(r) || !ui_offscreen_init(r) {return false}
+	if !rhi.words_shader_set(device, &r.shader_codes[.Buffer_Words_Comp]) {set_error(r, "fills and copies of buffers: %s", rhi.device_error(device)); return false}
 	if info.features.ray_query && !r.ui_only {
 		verified, note := hardware_rt_self_test(r)
 		r.hardware_rt_verified = verified
@@ -894,14 +957,22 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 			return false
 		}
 	}
-	created := create_pipelines(r, {.Any, tracer_wanted(r, r.settings)}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started)
+	start_keys: Maybe([]Pipeline_Key)
+	extensions := make([dynamic]Stage_Pipeline_Desc, context.temp_allocator)
+	deferred := make([dynamic]Pipeline_Build, context.temp_allocator)
+	if !r.ui_only {
+		keys, listed, _ := pipeline_keys_resolve(r, desc.pipeline_keys, r.allocator, &extensions)
+		if listed {start_keys, r.pipeline_keys = keys[:], keys} else {delete(keys)}
+	}
+	tracer := tracer_wanted(r, r.settings)
+	ahead := Start_Ahead{extensions = extensions[:], tracer = tracer}
+	created := create_pipelines(r, {.Any, tracer}, programs = !r.ui_only, progress = desc.on_pipelines, progress_user = desc.on_pipelines_user, started = &r.pipelines_started, keys = start_keys, later = &deferred, ahead = &ahead if start_keys != nil else nil)
 	startup_screen_destroy(r)
 	if !created || !pipelines_init(r) {return false}
-	if !r.ui_only && !dfg_build(r) {return false}
-	hardware, made := tracer_settle(r, r.settings, retry = false)
-	if !made {return false}
-	r.hardware_rt = hardware
+	if !r.ui_only && (!dfg_build(r) || !ltc_build(r)) {return false}
+	if !pipeline_ahead_settle(r, &ahead) {return false}
 	r.scene.tlas_off = r.hardware_rt
+	pipelines_deferred_ask(r, deferred[:])
 	r.window_width = max(width, 1)
 	r.window_height = max(height, 1)
 	if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), pixel_density(r), true) {return false}
@@ -916,6 +987,8 @@ renderer_destroy :: proc(r: ^Renderer) {
 	if d == nil {return}
 	rhi.device_wait_idle(d)
 	pipeline_thread_destroy(r)
+	delete(r.pipeline_keys)
+	r.pipeline_keys = nil
 	scene_destroy(r)
 	extension_buffers_destroy(r)
 	extension_counters_destroy(r)
@@ -945,9 +1018,9 @@ renderer_destroy :: proc(r: ^Renderer) {
 	for b in r.font_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for b in r.stats_readback {if b != 0 {rhi.buffer_destroy(d, b)}}
 	cost_destroy(r)
-	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state}) {if b != 0 {rhi.buffer_destroy(d, b)}}
+	for b in ([]rhi.Buffer{r.stats_buffer, r.scratch_buffer, r.glass_dispatch, r.dispatch_start, r.dummy_buffer, r.shadow_state, r.shadow_receivers}) {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.light_changes != 0 {rhi.buffer_destroy(d, r.light_changes)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_layers, r.dummy_uint, r.dummy_views, r.dummy_rest, r.dummy_back, r.dummy_volume, r.dfg, r.ltc, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}
@@ -1006,6 +1079,7 @@ Pipeline_Make :: struct {
 	target:   ^rhi.Pipeline,
 	shaders:  [2]Shader_Id,
 	constants: rhi.Shader_Constants,
+	fixed:    rhi.Shader_Constants, // of a compute one, those its shader is made with as this stage, besides those of a variant (the stages that count the cost)
 	name:     string, // of a compute one
 	rays:     Pipeline_Rays,
 	clip:     bool, // it needs a device that clips by a plane
@@ -1036,9 +1110,9 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	list.count = 0
 	// A stage that traces rays has a shader for each tracer (`//! variant hw`),
 	// whose pipelines are kept as variants; one that only a tracer runs, in r.pipelines.
-	compute :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, shader: Shader_Id, rays := Pipeline_Rays.Any, required := true, twin := false, constants := rhi.Shader_Constants{}) {
+	compute :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, shader: Shader_Id, rays := Pipeline_Rays.Any, required := true, twin := false, constants := rhi.Shader_Constants{}, fixed := rhi.Shader_Constants{}) {
 		pipeline_listed(list, {id = id, target = pipeline_slot(r, id, rays if twin else .Any, constants), shaders = {shader, shader}, constants = constants,
-			name = reflect.enum_string(id), rays = rays, required = required && constants == {}})
+			fixed = fixed, name = reflect.enum_string(id), rays = rays, required = required && constants == {}})
 	}
 	traced :: proc(list: ^Pipeline_List, r: ^Renderer, id: Pipeline_Id, software, hardware: Shader_Id) {
 		compute(list, r, id, software, .Software, twin = true)
@@ -1059,29 +1133,32 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Cull_Bins, .Cull_Bins_Comp)
 	compute(list, r, .Cull_Stats_Fold, .Cull_Stats_Fold_Comp)
 	compute(list, r, .Bc_Reassemble, .Bc_Reassemble_Comp)
-	compute(list, r, .Mesh_Draws, .Mesh_Draws_Comp)
+	compute(list, r, .Cluster_Draws, .Cluster_Draws_Comp)
 	compute(list, r, .Raster_Round, .Raster_Round_Comp)
 	compute(list, r, .Raster_Programs, .Raster_Programs_Comp)
 	compute(list, r, .Raster_Vertices, .Raster_Vertices_Comp)
 	compute(list, r, .Raster_Vertices_Shadow, .Raster_Vertices_Shadow_Comp)
 	compute(list, r, .Raster_Starts, .Raster_Starts_Comp)
 	compute(list, r, .Raster_Triangles, .Raster_Triangles_Comp)
-	compute(list, r, .Cull_Cost, .Cull_Cost_Comp, required = false)
-	compute(list, r, .Raster_Vertices_Cost, .Raster_Vertices_Cost_Comp, required = false)
-	compute(list, r, .Raster_Vertices_Shadow_Cost, .Raster_Vertices_Shadow_Cost_Comp, required = false)
-	compute(list, r, .Shadow_Clusters_Cost, .Shadow_Clusters_Cost_Comp, required = false)
+	// Those that count the cost: the stages with their constant cost.
+	compute(list, r, .Cull_Cost, .Cull_Comp, required = false, fixed = {CULL_COMP_COST})
+	compute(list, r, .Raster_Vertices_Cost, .Raster_Vertices_Comp, required = false, fixed = {RASTER_VERTICES_COMP_COST})
+	compute(list, r, .Raster_Vertices_Shadow_Cost, .Raster_Vertices_Shadow_Comp, required = false, fixed = {RASTER_VERTICES_COMP_COST})
+	compute(list, r, .Shadow_Clusters_Cost, .Shadow_Clusters_Comp, required = false, fixed = {SHADOW_CLUSTERS_COMP_COST})
 	compute(list, r, .Cost_Pixels, .Cost_Pixels_Comp, required = false)
 	compute(list, r, .Tlas_Batches, .Tlas_Batches_Comp, .Hardware)
 	compute(list, r, .Light_Grid_Count, .Light_Grid_Comp)
 	compute(list, r, .Light_Grid_Fill, .Light_Grid_Fill_Comp)
 	compute(list, r, .Light_Grid_Weights, .Light_Grid_Weights_Comp)
-	compute(list, r, .Light_Lists, .Light_Lists_Comp)
+	compute(list, r, .Direct_Classify, .Direct_Classify_Comp)
+	compute(list, r, .Dynamic_Lights, .Dynamic_Lights_Comp)
 	compute(list, r, .Direct_Maps, .Direct_Maps_Comp)
 	compute(list, r, .Direct_Rays, .Direct_Rays_Comp, .Software)
 	traced(list, r, .Direct_Samples, .Direct_Samples_Comp, .Direct_Samples_Hw_Comp)
 	compute(list, r, .Direct_Points, .Direct_Points_Comp)
 	compute(list, r, .Direct_Spread, .Direct_Spread_Comp)
-	traced(list, r, .Direct_Filter, .Direct_Filter_Comp, .Direct_Filter_Hw_Comp)
+	compute(list, r, .Direct_Filter, .Direct_Filter_Comp)
+	compute(list, r, .Shade, .Direct_Filter_Shade_Comp)
 	traced(list, r, .Ddgi_Trace, .Ddgi_Trace_Comp, .Ddgi_Trace_Hw_Comp)
 	traced(list, r, .Ddgi_Light, .Ddgi_Light_Comp, .Ddgi_Light_Hw_Comp)
 	traced(list, r, .Ground_Bake, .Ground_Bake_Comp, .Ground_Bake_Hw_Comp)
@@ -1094,8 +1171,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Ddgi_Touch, .Ddgi_Touch_Comp)
 	compute(list, r, .Ddgi_Mark, .Ddgi_Mark_Comp)
 	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
-	compute(list, r, .Contact_Light, .Contact_Light_Comp)
-	compute(list, r, .Contact_Pixels, .Contact_Pixels_Comp)
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Composite, .Composite_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
@@ -1109,8 +1184,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Air_Sky, .Air_Sky_Comp)
 	compute(list, r, .Air_Aerial, .Air_Aerial_Comp)
 	compute(list, r, .Glass_Levels, .Glass_Levels_Comp)
-	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp)
-	compute(list, r, .Translucent_Draws, .Translucent_Draws_Comp, constants = {TRANSLUCENT_DRAWS_COMP_CELLS})
 	compute(list, r, .Points, .Points_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
 	compute(list, r, .Pose_Bounds, .Pose_Bounds_Comp)
@@ -1136,10 +1209,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 			cull = .None if bin & RASTER_BIN_TWO_SIDED != 0 else .Back, name = "visibility",
 		})
 	}
-	graphics(list, r, .Program_Depth, {
-		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Vis_Classify_Frag],
-		depth_format = .D16_Unorm, depth_test = true, depth_write = true, depth_compare = .Always, name = "program depth",
-	})
 	// The G-buffer each program resolves where the program depth is its own.
 	gbuffer := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Vis_Resolve_Vert], fragment = &r.shader_codes[.Vis_Resolve_Frag],
@@ -1152,14 +1221,32 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	layered := gbuffer
 	layered.fragment, layered.name = &r.shader_codes[.Vis_Resolve_Layers_Frag], "resolve with layers"
 	layered.color_formats[6], layered.color_count = .RGBA32_Uint, 7
+	compact := layered
+	compact.color_formats[6], compact.name = .R32_Uint, "resolve with compact layers"
+	// The program depth is drawn first in the pass of the resolve, into none of its targets.
+	Classify :: struct {id: Pipeline_Id, desc: ^rhi.Graphics_Pipeline_Desc}
+	for classify in ([]Classify{{.Program_Depth, &gbuffer}, {.Program_Depth_Plain, &plain},
+	                           {.Program_Depth_Layers, &layered}, {.Program_Depth_Compact, &compact}}) {
+		desc := gbuffer_ids(classify.desc^, ids)
+		desc.vertex, desc.fragment, desc.name = &r.shader_codes[.Fullscreen_Vert], &r.shader_codes[.Vis_Classify_Frag], "program depth"
+		desc.depth_write, desc.depth_compare = true, .Always
+		for &blend in desc.blend[:desc.color_count] {blend = .Keep}
+		graphics(list, r, classify.id, desc)
+	}
 	graphics(list, r, .Resolve, gbuffer_ids(gbuffer, ids))
 	graphics(list, r, .Resolve_Plain, gbuffer_ids(plain, ids))
 	graphics(list, r, .Resolve_Layers, gbuffer_ids(layered, ids))
+	graphics(list, r, .Resolve_Compact, gbuffer_ids(compact, ids))
+	sparse := gbuffer
+	sparse.fragment, sparse.name = &r.shader_codes[.Vis_Resolve_Sparse_Frag], "resolve with sparse layers"
+	graphics(list, r, .Resolve_Sparse, gbuffer_ids(sparse, ids))
 	for &desc in ([]^rhi.Graphics_Pipeline_Desc{&gbuffer, &plain, &layered}) {desc.fragment_constants = {VIS_RESOLVE_FRAG_NESTED}}
 	gbuffer.name, plain.name, layered.name = "resolve of a nested view", "resolve of a nested view, without reflectance", "resolve of a nested view, with layers"
 	graphics(list, r, .Resolve_Nested, gbuffer_ids(gbuffer, ids))
 	graphics(list, r, .Resolve_Nested_Plain, gbuffer_ids(plain, ids))
 	graphics(list, r, .Resolve_Nested_Layers, gbuffer_ids(layered, ids))
+	compact.fragment_constants, compact.name = layered.fragment_constants, "nested resolve with compact layers"
+	graphics(list, r, .Resolve_Nested_Compact, gbuffer_ids(compact, ids))
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Always, name = "nested view pixels",
@@ -1169,39 +1256,43 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 		color_formats = {0 = .RGBA8_Srgb}, color_count = 1, name = "reflectance of a view before its nested views",
 	})
 	compute(list, r, .Glass, .Glass_Comp)
+	compute(list, r, .Glass_Mapped, .Glass_Light_Mapped_Comp)
 	traced(list, r, .Glass_Light, .Glass_Light_Comp, .Glass_Light_Hw_Comp)
+	traced(list, r, .Glass_Points, .Glass_Points_Comp, .Glass_Points_Hw_Comp)
 	compute(list, r, .Glass_Inside, .Glass_Inside_Comp)
 	graphics(list, r, .Glass_Layer, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Frag],
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer",
 	})
 	graphics(list, r, .Glass_Layer_Layers, {
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Layer_Layers_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG32_Uint, 4 = .R32_Float, 5 = .RGBA8_Srgb, 6 = .RGBA32_Uint}, color_count = 7,
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
 		name = "glass layer with layers",
 	})
 	translucent := rhi.Graphics_Pipeline_Desc{
-		vertex = &r.shader_codes[.Gbuffer_Vert], vertex_constants = {GBUFFER_VERT_BLENDED}, fragment = &r.shader_codes[.Glass_Filter_Frag],
-		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm}, color_count = 2, blend = {0 = .Multiply, 1 = .Additive},
+		vertex = &r.shader_codes[.Gbuffer_Vert], fragment = &r.shader_codes[.Glass_Filter_Frag],
+		color_formats = {0 = .RGBA16_Float, 1 = .R8_Unorm, 2 = .RG8_Unorm}, color_count = 3,
+		blend = {0 = .Multiply, 1 = .Additive, 2 = .Premultiplied},
 		depth_format = .D32_Float, depth_test = true, depth_compare = .Greater_Equal,
 		cull = .None, name = "translucent",
 	}
 	graphics(list, r, .Glass_Filter, translucent)
-	translucent.vertex, translucent.vertex_constants = &r.shader_codes[.Translucent_Vert], {}
-	for counting in ([]bool{false, true}) {
-		shaders := [2]Shader_Id{.Translucent_Frag, .Translucent_Hw_Frag}
-		if counting {shaders = {.Translucent_Cost_Frag, .Translucent_Cost_Hw_Frag}}
-		for rays, index in ([2]Pipeline_Rays{.Software, .Hardware}) {
-			translucent.fragment = &r.shader_codes[shaders[index]]
-			// Overflow glass emits zero alpha, so this adds its light too.
-			translucent.blend = {0 = .Premultiplied, 1 = .Additive}
-			graphics(list, r, .Translucent_Cost if counting else .Translucent, translucent, rays = rays, required = !counting)
-		}
-	}
-	compute(list, r, .Decal_Draws, .Decal_Draws_Comp)
+	translucent.vertex = &r.shader_codes[.Translucent_Vert]
+	// The stage itself sends emission alone (the additive blends), and what
+	// lies past the layers is lit with the glass (Glass_Overflow): a program
+	// compiles no lighting for its additive blends. Overflow glass emits zero
+	// alpha, so the target adds its light too.
+	translucent.fragment = &r.shader_codes[.Translucent_Frag]
+	translucent.blend = {0 = .Premultiplied, 1 = .Additive, 2 = .Premultiplied}
+	graphics(list, r, .Translucent, translucent)
+	overflow := translucent
+	overflow.fragment_constants, overflow.name = {TRANSLUCENT_FRAG_LIT}, "glass overflow"
+	graphics(list, r, .Glass_Overflow, overflow)
+	translucent.fragment_constants = {TRANSLUCENT_FRAG_COST}
+	graphics(list, r, .Translucent_Cost, translucent, required = false)
 	decal := rhi.Graphics_Pipeline_Desc{
 		vertex = &r.shader_codes[.Decal_Vert], fragment = &r.shader_codes[.Decal_Frag],
 		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA8_Unorm}, color_count = 3,
@@ -1230,8 +1321,18 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 		vertex = &r.shader_codes[.Vis_Raster_Shadow_Tested_Vert], fragment = &r.shader_codes[.Shadow_Map_Tested_Frag],
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None, name = "shadow maps of masked materials",
 	})
+	compute(list, r, .Shadow_Receivers, .Shadow_Receivers_Comp)
 	compute(list, r, .Shadow_Maps, .Shadow_Maps_Comp)
 	compute(list, r, .Shadow_Clusters, .Shadow_Clusters_Comp)
+	graphics(list, r, .Temporal_Sheet, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Temporal_Sheet_Frag],
+		color_formats = {0 = .RG16_Float}, color_count = 1, depth_format = .D32_Float,
+		depth_test = true, depth_write = true, depth_compare = .Always, name = "temporal sheet",
+	})
+	graphics(list, r, .Temporal_Mask, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Temporal_Mask_Frag],
+		color_formats = {0 = .R8_Unorm}, color_count = 1, blend = {0 = .Premultiplied}, name = "temporal mask",
+	})
 	graphics(list, r, .Tonemap, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Tonemap_Frag],
 		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "tonemap",
@@ -1331,9 +1432,13 @@ pipeline_slot :: proc(r: ^Renderer, id: Pipeline_Id, rays: Pipeline_Rays, consta
 // in renderer_pipelines_pending), else without those of `lacking` (what the
 // pass shows without them is a stand-in, which counts), or skips, with
 // Stats.problem. One the device refused holds 0 until the shaders change, and
-// the refusal is reported once.
+// the refusal is reported once. A generic one renderer_init left to the
+// threads (pipeline_deferrable) is waited for where a pass would take it, or,
+// when the pass falls back to it, the variant it asked for, which the driver
+// makes sooner; waits false: neither is, nor is a variant marked needed
+// (who only looks).
 @(private)
-pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constants = {}, optional: rhi.Shader_Constants = {}, lacking: rhi.Shader_Constants = {}) -> ^rhi.Pipeline {
+pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constants = {}, optional: rhi.Shader_Constants = {}, lacking: rhi.Shader_Constants = {}, waits := true) -> ^rhi.Pipeline {
 	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	if constants == {} && r.pipelines[id] != 0 {return &r.pipelines[id]}
 	spare := constants & optional != {}
@@ -1343,9 +1448,8 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 		// Asked for and not there, every frame until it is, or for good once
 		// refused: the stage the pass takes meanwhile, without listing the
 		// stages to find it.
-		if v.state == .Refused || v.state == .Asked && pipeline_asked(r, &v.pipeline, needed = !spare) {
-			if spare {return pipeline_of(r, id, constants - optional, lacking = lacking)}
-			if constants & lacking != {} {return pipeline_of(r, id, constants - lacking)}
+		if v.state == .Refused || v.state == .Asked && pipeline_asked(r, &v.pipeline, needed = !spare && waits) {
+			if spare || constants & lacking != {} {return pipeline_stand_in(r, id, &v.pipeline, constants, optional, lacking, waits)}
 		}
 		break
 	}
@@ -1359,12 +1463,22 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 			break
 		}
 		v := variant_of(r, target)
-		if v == nil {return target}
+		if v == nil {
+			if target^ != 0 || !waits || !pipeline_deferrable(id) {return target}
+			// Left to the threads at the start, or dropped by them since (the
+			// shaders of programs changed): made now.
+			if pipeline_asked(r, target, needed = true) {renderer_pipelines_wait(r, target)}
+			else {
+				graphics, compute := pipeline_desc(r, item)
+				pipeline_make(r, target, graphics, compute, now = true, asker = .Deferred)
+			}
+			return target
+		}
 		if v.state == .None {
 			graphics, compute := pipeline_desc(r, item, constants)
 			if pipeline_make(r, target, graphics, compute, spare = spare) {v.state = .Asked}
 		}
-		if v.state == .Asked && target^ == 0 && !pipeline_asked(r, target, needed = !spare) {
+		if v.state == .Asked && target^ == 0 && !pipeline_asked(r, target, needed = !spare && waits) {
 			v.state = .Refused
 			names: [rhi.MAX_SHADER_CONSTANTS]string
 			count := 0
@@ -1375,12 +1489,30 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 			set_error(r, "%s", r.pipeline_problem)
 		}
 		if target^ != 0 {return target}
-		if spare {return pipeline_of(r, id, constants - optional, lacking = lacking)}
-		if constants & lacking != {} {return pipeline_of(r, id, constants - lacking)}
+		if spare || constants & lacking != {} {return pipeline_stand_in(r, id, target, constants, optional, lacking, waits)}
+		if constants == {} && waits && v.state == .Asked && pipeline_asked(r, target, needed = true) {
+			renderer_pipelines_wait(r, target)
+			if target^ != 0 {return target}
+		}
 		if v.state == .Asked {r.pipeline_waiting = pipeline_name(r, item)}
 		return target
 	}
 	return &r.pipelines[id]
+}
+
+// The stage a pass takes while the variant of target, a stage with
+// constants, is made: without those of optional when it spares work with
+// them, else without those of lacking. When that one is a generic the
+// threads have not made yet (pipeline_deferrable), the variant is waited for
+// instead, unless waits is false.
+@(private = "file")
+pipeline_stand_in :: proc(r: ^Renderer, id: Pipeline_Id, target: ^rhi.Pipeline, constants, optional, lacking: rhi.Shader_Constants, waits: bool) -> ^rhi.Pipeline {
+	spare := constants & optional != {}
+	fewer := constants - optional if spare else constants - lacking
+	stand_in := pipeline_of(r, id, fewer, lacking = lacking if spare else {}, waits = false)
+	if stand_in^ != 0 || !waits {return stand_in}
+	if pipeline_asked(r, target, needed = true) {renderer_pipelines_wait(r, target)}
+	return target if target^ != 0 else pipeline_of(r, id, fewer, lacking = lacking if spare else {})
 }
 
 // The variant whose pipeline is kept in target; nil for one kept elsewhere.
@@ -1399,7 +1531,7 @@ pipeline_desc :: proc(r: ^Renderer, item: Pipeline_Make, constants: rhi.Shader_C
 		graphics.fragment_constants += constants
 		return
 	}
-	return {}, {shader = &r.shader_codes[item.shaders[0]], constants = item.constants + constants, name = item.name}
+	return {}, {shader = &r.shader_codes[item.shaders[0]], constants = item.fixed + item.constants + constants, name = item.name}
 }
 
 // The pipelines of a renderer and their variants.
@@ -1411,6 +1543,31 @@ pipelines_destroy :: proc(r: ^Renderer) {
 	r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
 }
 
+// Whether the stages of a pipeline have code in the shaders in use (an absent
+// stage has none to need): a shipped game has none of those of the tools, and
+// a generation for development leaves some for when they are asked for
+// (renderer_stages_lack). pipeline_make makes none without.
+@(private)
+pipeline_coded :: proc "contextless" (graphics: rhi.Graphics_Pipeline_Desc, compute: rhi.Compute_Pipeline_Desc) -> bool {
+	for code in ([3]^rhi.Shader_Code{compute.shader, graphics.vertex, graphics.fragment}) {
+		if code == nil {continue}
+		when rhi.SHADER_FORMAT == .Msl {if len(code.msl) == 0 {return false}} else {if len(code.spirv) == 0 {return false}}
+	}
+	return true
+}
+
+// Of kinds, those the shaders in use left without code (abi.Deferred_Stage),
+// which are asked for: an editor generates them then (renderer_stages_wanted).
+renderer_stages_lack :: proc(r: ^Renderer, kinds: abi.Deferred_Stages) -> abi.Deferred_Stages {
+	lack := r.shader_assets.deferred & kinds
+	r.stages_wanted += lack
+	return lack
+}
+
+// What calls and frames asked for since the shaders in use were loaded of
+// what they left without code.
+renderer_stages_wanted :: proc(r: ^Renderer) -> abi.Deferred_Stages {return r.stages_wanted}
+
 @(private)
 pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 	return (item.rays != .Hardware || info.features.ray_query) && (item.rays != .Software || SOFTWARE_TRACER) && (!item.clip || info.features.clip_distance)
@@ -1421,27 +1578,33 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 // rays wanted, those of the feature alone or every one not left for later,
 // with those of the stages of the Surface programs when `programs`, of the
 // programs of `only` alone when it is given. One the threads were asked for
-// and have not put in place is not among them. False without memory
-// for them: what is in builds is listed, and nothing else
-// (pipeline_unlisted).
+// and have not put in place is not among them. With keys (pipeline_keys.odin)
+// the stages of programs are those of the keys, with the variants they hold,
+// and the generic pipelines of the stages pipeline_deferrable names that no
+// key holds go into deferred instead. False without memory for them: what is
+// in builds and deferred is listed, and nothing else (pipeline_unlisted).
 @(private)
 pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build, wanted: bit_set[Pipeline_Rays], programs: bool, feature: Maybe(Render_Feature),
-	only: ^[POINTS_PROGRAM_WORDS]u64 = nil) -> bool {
+	only: ^[POINTS_PROGRAM_WORDS]u64 = nil, keys: Maybe([]Pipeline_Key) = nil, deferred: ^[dynamic]Pipeline_Build = nil) -> bool {
 	pipelines_list(r, list)
 	info := rhi.device_info(r.device)
 	for &item in list.items[:list.count] {
 		of, optional := pipeline_feature(item.id)
 		if pipeline_later(r, item.id) || feature != nil && (!optional || of != feature.?) {item.target = nil}
 	}
+	listed, keyed := keys.?
 	for item in list.items[:list.count] {
 		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
 		graphics, compute := pipeline_desc(r, item)
-		if _, error := append(builds, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
+		into := builds
+		if keyed && deferred != nil && item.constants == {} && pipeline_deferrable(item.id) && !pipeline_stage_listed(listed, item.id, pipeline_item_rays(r, item), {}) {into = deferred}
+		if _, error := append(into, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
 			return false
 		}
 		if v := variant_of(r, item.target); v != nil {v.state = .Asked}
 	}
-	return !programs || programs_listed(r, list, wanted, builds, only)
+	if keyed && !pipeline_keys_listed(r, list, builds, wanted, listed) {return false}
+	return !programs || programs_listed(r, list, wanted, builds, only, stages = !keyed || feature != nil)
 }
 
 // Makes the pipelines of r of the rays wanted that it lacks and the device
@@ -1460,9 +1623,13 @@ pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pi
 // the features left for later are not made (pipeline_later); feature: those
 // of that one alone. started: how many it was to make. One the threads still
 // make (feature_ask) is left to them: it is not refused, and no call waits
-// here for the compiles of the threads.
+// here for the compiles of the threads. ahead: what a start with a list asks
+// of the threads once each of its own is taken (pipeline_ahead_ask), which
+// then share with these the compiles at once (Pipeline_Thread.memory): the
+// last of the start leave cores to them, and none is oversubscribed.
 @(private)
-create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start) -> bool {
+create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start,
+	keys: Maybe([]Pipeline_Key) = nil, later: ^[dynamic]Pipeline_Build = nil, ahead: ^Start_Ahead = nil) -> bool {
 	who := Pipeline_Asker.Feature if feature != nil else asker
 	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), r.allocator)
@@ -1471,6 +1638,10 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		return false
 	}
 	defer delete(builds)
+	own: [dynamic]Pipeline_Build
+	own.allocator = r.allocator
+	defer delete(own)
+	deferred := later if later != nil else &own
 	if progress != nil && feature == nil && r.pipelines[.Ui] == 0 {
 		pipelines_list(r, &list)
 		for item in list.items[:list.count] {
@@ -1479,9 +1650,11 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			pipeline_make(r, item.target, graphics, compute, now = true, asker = who, feature = feature)
 		}
 	}
-	if !pipeline_builds(r, &list, &builds, wanted, programs, feature) {
+	if !pipeline_builds(r, &list, &builds, wanted, programs, feature, keys = keys, deferred = deferred) {
 		set_error(r, "pipelines: out of memory for their list")
 		#reverse for build in builds {pipeline_unlisted(r, build.target)}
+		#reverse for build in deferred {pipeline_unlisted(r, build.target)}
+		clear(deferred)
 		return false
 	}
 	info := rhi.device_info(r.device)
@@ -1490,45 +1663,51 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 	// Threads of their own, owned by this call: a reload makes them on a
 	// thread that is not the owner of r.jobs. Each takes the costliest build
 	// left once there is room for it (Pipeline_Memory); this one watches what
-	// they take and reports.
+	// they take and reports. With ahead they take room from the memory of
+	// the threads of the renderer, under its lock.
 	Work :: struct {
 		r:      ^Renderer,
 		builds: []Pipeline_Build,
 		next:   int, // the build taken next (lock)
 		made:   int, // atomic
-		lock:   sync.Mutex,
-		room:   sync.Cond, // a compile ended or what they take was sampled
-		memory: Pipeline_Memory, // lock
+		lock:   ^sync.Mutex,
+		room:   ^sync.Cond, // a compile ended or what they take was sampled
+		memory: ^Pipeline_Memory, // lock
 		ended:  sync.Sema, // a thread ended
 		asker:   Pipeline_Asker, // as the record of each says
 		feature: Maybe(Render_Feature),
 	}
-	work := Work{r = r, builds = builds[:], memory = pipeline_memory_init(len(builds)), asker = who, feature = feature}
+	own_lock: sync.Mutex
+	own_room: sync.Cond
+	own_memory := pipeline_memory_init(len(builds))
+	work := Work{r = r, builds = builds[:], lock = &own_lock, room = &own_room, memory = &own_memory, asker = who, feature = feature}
+	shared := r.pipeline_thread if ahead != nil else nil
+	if shared != nil {work.lock, work.room, work.memory = &shared.mutex, &shared.asked, &shared.memory}
 	run :: proc(work: ^Work) {
 		r := work.r
-		sync.mutex_lock(&work.lock)
+		sync.mutex_lock(work.lock)
 		for work.next < len(work.builds) && !(r.reload_stop != nil && sync.atomic_load(r.reload_stop)) {
-			if !pipeline_memory_take(&work.memory, work.builds[work.next].cost) {
-				sync.cond_wait_with_timeout(&work.room, &work.lock, PIPELINE_MEMORY_POLL)
+			if !pipeline_memory_take(work.memory, work.builds[work.next].cost) {
+				sync.cond_wait_with_timeout(work.room, work.lock, PIPELINE_MEMORY_POLL)
 				continue
 			}
 			build := work.builds[work.next]
 			work.next += 1
-			sync.mutex_unlock(&work.lock)
+			sync.mutex_unlock(work.lock)
 			started := time.tick_now()
 			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = work.asker, feature = work.feature)
 			took := time.tick_since(started)
 			sync.atomic_add(&work.made, 1)
-			sync.mutex_lock(&work.lock)
-			pipeline_memory_end(&work.memory, build.cost, took)
-			sync.cond_broadcast(&work.room)
+			sync.mutex_lock(work.lock)
+			pipeline_memory_end(work.memory, build.cost, took)
+			sync.cond_broadcast(work.room)
 		}
-		sync.mutex_unlock(&work.lock)
+		sync.mutex_unlock(work.lock)
 		sync.sema_post(&work.ended, 1)
 	}
 	threads: [PIPELINE_THREADS_MAX]^thread.Thread
 	count := 0
-	for _ in 0 ..< (work.memory.cores if len(builds) > 0 else 0) {
+	for _ in 0 ..< min(work.memory.cores, len(builds)) {
 		threads[count] = thread.create_and_start_with_poly_data(&work, run)
 		if threads[count] == nil {break}
 		count += 1
@@ -1539,22 +1718,50 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			ended += 1
 			continue
 		}
-		sync.mutex_lock(&work.lock)
-		pipeline_memory_watch(&work.memory)
-		sync.cond_broadcast(&work.room)
-		sync.mutex_unlock(&work.lock)
+		sync.mutex_lock(work.lock)
+		pipeline_memory_watch(work.memory)
+		sync.cond_broadcast(work.room)
+		taken := work.next == len(work.builds)
+		sync.mutex_unlock(work.lock)
+		if shared != nil && taken {pipeline_ahead_ask(r, ahead)}
 		if progress != nil {progress(progress_user, sync.atomic_load(&work.made), len(builds))}
 	}
 	for worker in threads[:count] {
 		thread.join(worker)
 		thread.destroy(worker)
 	}
+	// Left for later: of the threads, by whoever passed them, or now.
+	if later == nil {pipelines_deferred_ask(r, deferred[:])}
 	for item in list.items[:list.count] {
 		if item.rays == .Hardware || item.rays not_in wanted || !item.required || !pipeline_possible(info, item) || item.target == nil || item.target^ != 0 || pipeline_asked(r, item.target) {continue}
+		left := false
+		for build in deferred {left ||= build.target == item.target}
+		if left {continue}
 		set_error(r, "pipeline %s: %s", pipeline_name(r, item), rhi.device_error(r.device))
 		return false
 	}
 	return true
+}
+
+// Whether target is the variant of a generic a list of keys left for later
+// that the threads were not asked for yet (renderer_init asks after the tracer
+// is settled).
+@(private)
+pipeline_deferred :: proc(r: ^Renderer, target: ^rhi.Pipeline) -> bool {
+	v := variant_of(r, target)
+	return v != nil && v.state == .Asked && v.constants == {} && target^ == 0 && pipeline_deferrable(v.id)
+}
+
+// The generic pipelines a list of keys left for later (pipeline_builds), of
+// the threads behind every other job (pipeline_job_next); without a job free,
+// now.
+@(private)
+pipelines_deferred_ask :: proc(r: ^Renderer, deferred: []Pipeline_Build) {
+	for build in deferred {
+		if !pipeline_make(r, build.target, build.graphics, build.compute, early = true, asker = .Deferred) {
+			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = .Deferred)
+		}
+	}
 }
 
 // Bytes of the code of the shaders of a pipeline: the driver takes longer with more.
@@ -1591,7 +1798,8 @@ tracer_missing :: proc(r: ^Renderer, tracer: Pipeline_Rays) -> string {
 	info := rhi.device_info(r.device)
 	for item in list.items[:list.count] {
 		if item.rays != tracer || !item.required || pipeline_later(r, item.id) || !pipeline_possible(info, item) || item.target != nil && item.target^ != 0 {continue}
-		if of, optional := pipeline_feature(item.id); r.pipeline_thread != nil && (optional && of in r.features_making & r.features_short || item.target != nil && pipeline_asked(r, item.target)) {continue}
+		// Asked of the threads: by a feature, or left for later by the start (pipelines_deferred_ask).
+		if of, optional := pipeline_feature(item.id); r.pipeline_thread != nil && (optional && of in r.features_making & r.features_short || item.target != nil && (pipeline_asked(r, item.target) || pipeline_deferred(r, item.target))) {continue}
 		return pipeline_name(r, item)
 	}
 	return ""
@@ -1606,11 +1814,11 @@ pipeline_feature :: proc "contextless" (id: Pipeline_Id) -> (feature: Render_Fea
 	case .Debug_Views, .Cull_Cost, .Raster_Vertices_Cost, .Raster_Vertices_Shadow_Cost, .Shadow_Clusters_Cost, .Cost_Pixels,
 	     .Translucent_Cost:
 		return .Debug, true
-	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Levels, .Glass_Inside:
+	case .Glass_Layer, .Glass_Layer_Layers, .Glass_Filter, .Glass, .Glass_Light, .Glass_Mapped, .Glass_Points, .Glass_Levels, .Glass_Inside, .Glass_Overflow:
 		return .Glass, true
-	case .Decal_Draws, .Decal, .Decal_Emissive:
+	case .Decal, .Decal_Emissive:
 		return .Decals, true
-	case .Resolve_Nested, .Resolve_Nested_Plain, .Resolve_Nested_Layers, .Nested_Prime, .Nested_Reflectance:
+	case .Resolve_Nested, .Resolve_Nested_Plain, .Resolve_Nested_Layers, .Resolve_Nested_Compact, .Nested_Prime, .Nested_Reflectance:
 		return .Nested, true
 	case .Distortion:
 		return .Distortion, true
@@ -1675,7 +1883,9 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) ->
 		if now || !threads {
 			r.features_tried += {feature}
 			r.later -= {feature}
-			create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)
+			keys: Maybe([]Pipeline_Key)
+			if len(r.pipeline_keys) > 0 {keys = r.pipeline_keys[:]}
+			create_pipelines(r, {.Any, tracer}, programs = true, feature = feature, keys = keys)
 		} else if feature_ask(r, feature) {
 			return false
 		}
@@ -1718,7 +1928,10 @@ feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bo
 	list: Pipeline_List
 	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), context.temp_allocator)
 	only := feature_programs(r, feature)
-	listed := no_builds == nil && pipeline_builds(r, &list, &builds, {.Any, .Hardware if r.hardware_rt else .Software}, true, feature, &only)
+	wanted := bit_set[Pipeline_Rays]{.Any, .Hardware if r.hardware_rt else .Software}
+	listed := no_builds == nil && pipeline_builds(r, &list, &builds, wanted, true, feature, &only)
+	// What the runs bound of it (pipeline_keys.odin) comes with it.
+	listed &&= len(r.pipeline_keys) == 0 || pipeline_keys_listed(r, &list, &builds, wanted, r.pipeline_keys[:])
 	listed &&= feature != .Decals || resolve_decals_listed(r, &list, &builds)
 	asked := 0
 	if listed {
@@ -1770,12 +1983,16 @@ pipeline_unlisted :: proc(r: ^Renderer, target: ^rhi.Pipeline) {
 @(private)
 resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build) -> bool {
 	s := &r.scene
+	needs := gbuffer_needs(s, nil) + r.gbuffer_asked
+	compact := layers_format(needs) == .R32_Uint
 	pipelines_list(r, list)
 	for item in list.items[:list.count] {
 		#partial switch item.id {
 		case .Resolve_Plain:
-		case .Resolve:        if len(s.reflective) == 0 && len(s.batch.reflective) == 0 {continue}
-		case .Resolve_Layers: if !scene_layered(s) {continue}
+		case .Resolve:        if .Reflectance not_in needs {continue}
+		case .Resolve_Layers:  if compact || .Layers not_in needs {continue}
+		case .Resolve_Compact: if !compact {continue}
+		case .Resolve_Sparse: if .Program_Layers in needs || .Layers not_in needs {continue}
 		case:                 continue
 		}
 		target := pipeline_slot(r, item.id, .Any, {VIS_RESOLVE_FRAG_DECALS}) if item.target == &r.pipelines[item.id] else nil
@@ -1784,6 +2001,7 @@ resolve_decals_listed :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dyna
 		graphics, _ := pipeline_desc(r, item, v.constants)
 		if _, error := append(builds, Pipeline_Build{target = target, graphics = graphics, cost = pipeline_cost(graphics, {})}); error != nil {return false}
 		v.state = .Asked
+		if item.id == .Resolve_Sparse {continue}
 		for program in renderer_programs(r) {
 			if program.domain != .Surface || !program_bit_has(&s.active_opaque_programs, program.id) {continue}
 			entry, found := program_graphics_entry(r, target, program.id)
@@ -1829,6 +2047,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 @(private)
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
 	if r.ui_only {return false, true}
+	r.tracer_deferred, r.tracer_waiting = false, false
 	if tracer_wanted(r, settings) == .Hardware {
 		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
 		missing := tracer_missing(r, .Hardware)
@@ -1841,10 +2060,33 @@ tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardwar
 		return false, false
 	}
 	if tracer_missing(r, .Software) == "" {return false, true}
+	if hardware, lacking := tracer_lacking(r, rhi.device_info(r.device).features.ray_query && r.hardware_rt_verified); lacking {return hardware, true}
 	if !create_pipelines(r, {.Software}, programs = true, asker = .Tracer) || tracer_missing(r, .Software) != "" {
 		set_error(r, "the pipeline %s of rays traced by software was not made (%s). Freeing GPU memory or a newer GPU driver may make it", tracer_missing(r, .Software), rhi.device_error(r.device))
 		return false, false
 	}
+	return false, true
+}
+
+// While the stages of rays traced by software that settings ask for have no
+// code (a generation for development left them, as the runs of the project
+// traced by hardware): they are asked for (renderer_stages_lack), and until a
+// reload brings them (renderer_publish_shader_reload) rays are traced by
+// hardware where the device can, with the same image, and otherwise frames
+// draw their UI and no scene (tracer_waiting). lacking false: they have code.
+@(private)
+tracer_lacking :: proc(r: ^Renderer, hardware_possible: bool) -> (hardware, lacking: bool) {
+	if renderer_stages_lack(r, {.Software_Rays}) == {} {return false, false}
+	if hardware_possible {
+		if tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
+		if tracer_missing(r, .Hardware) == "" {
+			r.tracer_deferred = true
+			r.hardware_rt_note = "the stages of rays traced by software are being compiled: rays are traced by hardware until they are"
+			return true, true
+		}
+	}
+	r.tracer_waiting = true
+	r.hardware_rt_note = "the stages of rays traced by software are being compiled: frames draw no scene until they are"
 	return false, true
 }
 
@@ -1856,11 +2098,15 @@ renderer_shaders_idle :: proc(r: ^Renderer) -> (idle: [Shader_Id]bool) {
 	list: Pipeline_List
 	pipelines_list(r, &list)
 	busy: [Shader_Id]bool
-	running :: proc(r: ^Renderer, pipeline: rhi.Pipeline, rays: Pipeline_Rays) -> bool {
-		return pipeline != 0 && !(rays == .Software && r.hardware_rt) && !(rays == .Hardware && !r.hardware_rt)
+	// A keyed variant can draw while the generic pipeline is still queued.
+	variants: [Pipeline_Id]bit_set[Pipeline_Rays]
+	for v in r.variants[:r.variant_count] {
+		if v.pipeline != 0 {variants[v.id] += {v.rays}}
 	}
+	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	for item in list.items[:list.count] {
-		used := item.target != nil && running(r, item.target^, item.rays)
+		made := item.target != nil && item.target^ != 0 || pipeline_item_rays(r, item) in variants[item.id]
+		used := made && (item.rays == .Any || item.rays == tracer)
 		for id in item.shaders {
 			if used {busy[id] = true} else {idle[id] = true}
 		}
@@ -1873,7 +2119,7 @@ renderer_shaders_idle :: proc(r: ^Renderer) -> (idle: [Shader_Id]bool) {
 @(private)
 pipeline_uses_clip_distance :: proc(id:Pipeline_Id)->bool {
     #partial switch id {
-    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Resolve_Nested,.Resolve_Nested_Plain,.Resolve_Nested_Layers,.Nested_Prime,.Nested_Reflectance: return true
+    case .Visibility_Clip,.Visibility_Two_Sided_Clip,.Visibility_Tested_Clip,.Visibility_Tested_Two_Sided_Clip,.Resolve_Nested,.Resolve_Nested_Plain,.Resolve_Nested_Layers,.Resolve_Nested_Compact,.Nested_Prime,.Nested_Reflectance: return true
     }
     return false
 }
@@ -1990,17 +2236,15 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if volume || gathered {world_light_destroy(r)}
 	traced := old.sun_shadows != settings.sun_shadows || local
 	layers := old.glass_layers != settings.glass_layers
-	resolution := old.resolution != settings.resolution
+	resolution := old.resolution != settings.resolution || old.render_scale != settings.render_scale
 	// The targets of a pass turned off go.
-	uncontacted := old.contact_occlusion && !settings.contact_occlusion
 	unscattered := old.subsurface && !settings.subsurface
 	// Targets a frame in flight may still read.
-	if layers || resolution || uncontacted || unscattered {rhi.device_wait_idle(r.device)}
+	if layers || resolution || unscattered {rhi.device_wait_idle(r.device)}
 	for view in views_all(r) {
 		t := &view.targets
 		if traced {t.taa_valid = false}
 		if layers {destroy_glass_targets(r, t)}
-		if uncontacted {destroy_gi_targets(r, t)}
 		if unscattered {shared_targets_release(r, t.subsurface[:])}
 	}
 	if hardware != r.hardware_rt {
@@ -2086,8 +2330,8 @@ targets_frame :: proc(group: ^$T) -> []rhi.Texture {
 	return ([^]rhi.Texture)(group)[:size_of(T) / size_of(rhi.Texture)]
 }
 
-// The other textures of the targets of a view but those of its glass
-// (glass_textures), made or not: its own, which what frees them and what
+// The other textures of the targets of a view but the depth of its glass
+// (glass_zbuffer), made or not: its own, which what frees them and what
 // counts their memory read from this one list.
 @(private)
 TARGET_TEXTURES :: 32
@@ -2095,7 +2339,7 @@ TARGET_TEXTURES :: 32
 targets_textures :: proc(t: ^Targets) -> (all: [TARGET_TEXTURES]rhi.Texture) {
 	fixed := [?]rhi.Texture{
 		t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.ldr, t.generated,
-		t.highlight, t.highlight_depth, t.highlight_filtered, t.gi_given, t.reactive, t.reactive_discard, t.aerial, t.ui_blur[0], t.ui_blur[1],
+		t.highlight, t.highlight_depth, t.highlight_filtered, t.gi_given, t.reactive, t.aerial, t.ui_blur[0], t.ui_blur[1],
 		t.shadow_atlas.depth,
 	}
 	#assert(len(fixed) + UI_LAYER_DEPTH_CAPACITY <= TARGET_TEXTURES)
@@ -2211,14 +2455,33 @@ ensure_generated_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 // (specular_pack in brdf.slang). It exists while a surface needs it.
 @(private)
 ensure_surface_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.surface, t.width, t.height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
+	return target(r, nil, &t.surface, t.full_width, t.full_height, .RGBA8_Srgb, {.Color_Target, .Sampled}, "surface reflectance", shared = true)
 }
 
-// The seventh target of the G-buffer: the layers of the materials of each
-// pixel (gbuffer_layers_pack). It exists while a surface needs it.
+// Only the ordinary rows can write layers as a sparse RGBA32 storage image.
+// An attachment also written by Surface programs can fit in a single word.
 @(private)
-ensure_layers_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.layers, t.width, t.height, .RGBA32_Uint, {.Color_Target, .Sampled}, "material layers", shared = true)
+layers_format :: proc "contextless" (needs: Gbuffer_Needs) -> rhi.Format {
+	return .R32_Uint if {.Layers, .Program_Layers} <= needs && .Wide not_in needs else .RGBA32_Uint
+}
+
+@(private)
+release_layer_targets :: proc(r: ^Renderer, t: ^Targets) {
+	shared_targets_release(r, targets_frame(&t.layer_targets))
+	// Let the next transient key drop the back channel unless this world needs it.
+	t.contact_back = 0
+}
+
+@(private)
+ensure_layers_target :: proc(p: ^Pass) -> bool {
+	r, t := p.r, p.t
+	format := layers_format(p.gbuffer)
+	if t.layers != 0 && rhi.texture_desc(r.device, t.layers).format == format {return true}
+	usage := rhi.Texture_Usage{.Color_Target, .Sampled}
+	if format == .RGBA32_Uint {usage += {.Storage}}
+	if !target(r, nil, &t.other_layers, t.full_width, t.full_height, format, usage, "material layers", shared = true) {return false}
+	t.layers, t.other_layers = t.other_layers, t.layers
+	return true
 }
 
 // A pipeline of the G-buffer with the target of the instance ids after its
@@ -2232,52 +2495,35 @@ gbuffer_ids :: proc(desc: rhi.Graphics_Pipeline_Desc, ids: bool) -> rhi.Graphics
 
 @(private)
 ensure_instance_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.instance, t.width, t.height, .R32_Uint, {.Color_Target, .Sampled}, "instance ids", shared = true)
+	return target(r, nil, &t.instance, t.full_width, t.full_height, .R32_Uint, {.Color_Target, .Sampled}, "instance ids", shared = true)
 }
 
 // Where the vertex hook moved each pixel from where it rests, which the
 // resolve writes while a batch gives the hook values (gbuffer.slang).
 @(private)
 ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	return target(r, nil, &t.rest, t.width, t.height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
+	return target(r, nil, &t.rest, t.full_width, t.full_height, .RG32_Uint, {.Storage, .Sampled}, "rest", shared = true)
 }
 
-// The targets of the contact occlusion, which the next frame that needs them
-// makes again.
-@(private)
-destroy_gi_targets :: proc(r: ^Renderer, t: ^Targets) {
-	shared_targets_release(r, targets_frame(&t.contact_targets))
-	t.contact_scale = 0
-}
-
-@(private)
-destroy_direct_targets :: proc(r: ^Renderer, t: ^Targets) {
-	shared_targets_release(r, targets_frame(&t.direct_targets))
-	if t.direct_tiles != 0 {rhi.buffer_destroy(r.device, t.direct_tiles)}
-	t.direct_tiles = 0
-	t.direct_scale = 0
-}
-
-// The targets of the direct light of a view from samples (direct_samples.slang),
-// made again when the pixels across a point change.
+// The tile list follows the number of points. The full-size change mask
+// survives a change of scale, and is cleared on first allocation.
 @(private)
 ensure_direct_targets :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Targets, scale: u32) -> bool {
-	if t.direct_points != 0 && t.direct_scale == scale {return transient_targets(r, t)}
-	if t.direct_points != 0 {
-		rhi.device_wait_idle(r.device)
-		destroy_direct_targets(r, t)
+	if t.direct_scale != scale && t.direct_tiles != 0 {
+		rhi.buffer_destroy(r.device, t.direct_tiles)
+		t.direct_tiles = 0
 	}
 	t.direct_scale = scale
-	width, height := (t.width + scale - 1) / scale, (t.height + scale - 1) / scale
-	ok := transient_targets(r, t)
-	ok &&= target(r, cmd, &t.direct_points, width, height, .RGBA16_Float, {.Sampled, .Storage}, "direct points", shared = true)
-	ok &&= target(r, cmd, &t.direct_marks, t.width, t.height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true)
+	width, height := (t.full_width + scale - 1) / scale, (t.full_height + scale - 1) / scale
+	if !target(r, cmd, &t.direct_marks, t.full_width, t.full_height, .R8_Unorm, HISTORY_USAGE, "direct marks", true, true) {return false}
 	if t.direct_tiles == 0 {
-		words := DIRECT_TILES_HEADER + DIRECT_TILES_REGIONS * direct_tile_count(width, height)
+		points := DIRECT_TILES_REGIONS * direct_tile_count(width, height)
+		pixels := min(direct_tile_count(t.full_width, t.full_height), DIRECT_TILE_LIMIT)
+		words := DIRECT_TILES_HEADER + max(points, 2 * pixels)
 		t.direct_tiles = rhi.buffer_create(r.device, {size = u64(words) * size_of(u32), usage = {.Storage, .Indirect}, name = "direct tiles"})
 		if t.direct_tiles == 0 {set_error(r, "direct tiles: %s", rhi.device_error(r.device)); return false}
 	}
-	return ok
+	return true
 }
 
 // The tiles of DIRECT_TILE points a side across points of the direct light.
@@ -2325,35 +2571,27 @@ ui_layer_targets :: proc(r: ^Renderer, layers, blur: []rhi.Texture, width, heigh
 // device pixels the views span from top to bottom.
 @(private)
 window_render_scale :: proc(r: ^Renderer, height: f32) -> f32 {
-	return views_render_scale(r.settings.resolution, height, pixel_density(r))
+	return views_render_scale(r.settings.resolution, height, pixel_density(r), r.settings.render_scale)
 }
 
 // Of the device pixels of views that span `height` of them, what a target of
 // lines draws the scene at; 0 lines, automatic: resolution_auto of the points
-// they span.
-views_render_scale :: proc "contextless" (lines: u32, height, density: f32) -> f32 {
+// they span at share.
+views_render_scale :: proc "contextless" (lines: u32, height, density: f32, share: f32) -> f32 {
 	if height <= 0 {return 1 / density}
-	target := f32(lines) if lines != 0 else f32(resolution_auto(height / density))
+	target := f32(lines) if lines != 0 else f32(resolution_auto(height / density, share))
 	return min(max(target / height, RENDER_SCALE_MIN / density), 1 / density)
 }
 
 // The lines of Settings.resolution a pixel per point always reaches: views draw those they span.
 RESOLUTION_NATIVE :: u32(16384)
-// The targets of lines the settings offer, in their order.
-RESOLUTION_STEPS :: [?]u32{720, 900, 1080, 1440, 2160}
-// Of the lines views span, what the automatic resolution draws at most: one
-// step of RESOLUTION_STEPS below them (2160 -> 1440, 1440 -> 1080, 1080 -> 900,
-// 900 -> 720), for any lines between.
-RESOLUTION_AUTO_SHARE :: f32(0.85)
 
 // The lines the automatic resolution draws views that span `points` lines
-// of points: the largest step at most RESOLUTION_AUTO_SHARE of them; under
-// the first, the first, a pixel per point where the views span fewer lines.
-resolution_auto :: proc "contextless" (points: f32) -> u32 {
-	steps := RESOLUTION_STEPS
-	lines := steps[0]
-	for step in steps {if f32(step) <= RESOLUTION_AUTO_SHARE * points {lines = step}}
-	return lines
+// of points: share of them (Settings.render_scale), within RENDER_SCALE_MIN
+// and 1; a share that is not a number is 1.
+resolution_auto :: proc "contextless" (points: f32, share: f32) -> u32 {
+	share := clamp(share, RENDER_SCALE_MIN, 1) if share == share else 1
+	return max(u32(points * share + 0.5), 1)
 }
 
 // The least of a pixel per point the views of the window are drawn at.
@@ -2361,8 +2599,8 @@ RENDER_SCALE_MIN :: f32(0.25)
 
 // The device pixels views that span `shown` of them together draw the scene
 // at, width and height, for a target of lines (Settings.resolution).
-views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32) -> [2]u32 {
-	scale := views_render_scale(lines, f32(shown.y), density)
+views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32, share: f32) -> [2]u32 {
+	scale := views_render_scale(lines, f32(shown.y), density, share)
 	return {render_extent(shown.x, scale), render_extent(shown.y, scale)}
 }
 
@@ -2371,11 +2609,30 @@ views_render_size :: proc "contextless" (lines: u32, shown: [2]u32, density: f32
 // frame lays them out.
 renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 	shown = r.views_span if r.views_span.x > 0 && r.views_span.y > 0 else {r.window_width, r.window_height}
-	return views_render_size(r.settings.resolution, shown, pixel_density(r)), shown
+	t := &r.main.targets
+	if r.view_count == 1 {t = &r.views[0].targets}
+	if t.output_width == shown.x && t.output_height == shown.y && t.width > 0 && t.height > 0 {
+		return {t.width, t.height}, shown
+	}
+	// Before layout, or for tiles that span only part of the window, the
+	// span has no target of its own. All tiles draw the same share. A capture
+	// draws the full targets even while the controller remembers a smaller scale.
+	rendered = views_render_size(r.settings.resolution, shown, pixel_density(r), r.settings.render_scale)
+	if r.view_count > 1 && (t.width < t.full_width || t.height < t.full_height) {
+		scale := r.dynamic_resolution.scale
+		rendered = {drawn_extent(rendered.x, scale), drawn_extent(rendered.y, scale)}
+	}
+	return
 }
 
 @(private)
 render_extent :: proc "contextless" (output: u32, scale: f32) -> u32 {return max(u32(f32(output) * scale + 0.5), 8)}
+
+// Of the targets of a view at the internal resolution, the share of their
+// width and height a frame draws (Gpu_Frame.screen): 1 but under dynamic resolution.
+target_share :: proc "contextless" (t: ^Targets) -> [2]f32 {
+	return {f32(t.width) / f32(max(t.full_width, 1)), f32(t.height) / f32(max(t.full_height, 1))}
+}
 
 // Of a side of `output` device pixels drawn at `rendered`, what the image is
 // resolved at: a pixel per point, never under what is drawn nor over the output;
@@ -2400,12 +2657,11 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, 
 	d := r.device
 	t.output_width = width
 	t.output_height = height
-	t.width = render_extent(width, scale)
-	t.height = render_extent(height, scale)
-	t.resolved_width = resolved_extent(width, t.width, density)
-	t.resolved_height = resolved_extent(height, t.height, density)
-	t.half_width = max((t.width + 1) / 2, 1)
-	t.half_height = max((t.height + 1) / 2, 1)
+	t.full_width = render_extent(width, scale)
+	t.full_height = render_extent(height, scale)
+	t.width, t.height = t.full_width, t.full_height
+	t.resolved_width = resolved_extent(width, t.full_width, density)
+	t.resolved_height = resolved_extent(height, t.full_height, density)
 	t.ldr = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}, name = "ldr"})
 	if t.ldr == 0 {set_error(r, "render targets: %s", rhi.device_error(d)); return false}
 	if main {return ui_layer_targets(r, t.ui_layers[:], t.ui_blur[:], t.output_width, t.output_height)}
@@ -2419,41 +2675,35 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, 
 scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	t := &v.targets
 	d := r.device
-	if t.taa[0] != 0 {return true}
+	if t.reactive != 0 && t.hiz[0] != 0 && t.hiz[1] != 0 {return true}
 	full :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: rhi.Format, usage: rhi.Texture_Usage, name: string) -> bool {
-		return target(r, nil, texture, t.width, t.height, format, usage, name, shared = true)
+		return target(r, nil, texture, t.full_width, t.full_height, format, usage, name, shared = true)
 	}
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
 	// sRGB keeps dark base colors free of banding in 8 bits; its alpha (metallic) stays linear.
-	ok &&= full(r, t, &t.visibility, .R32_Uint, attachment, "visibility")
-	ok &&= full(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target}, "program depth")
+	ok &&= full(r, t, &t.program_depth, .D16_Unorm, {.Depth_Target, .Transient}, "program depth") // lives within the pass of the resolve
 	ok &&= full(r, t, &t.albedo, .RGBA8_Srgb, attachment, "gbuffer albedo")
 	ok &&= full(r, t, &t.normal, .RGBA16_Float, attachment, "gbuffer normal")
 	ok &&= full(r, t, &t.emission, .RGBA16_Float, attachment, "gbuffer emission")
 	ok &&= full(r, t, &t.motion, .RG16_Float, attachment, "gbuffer motion")
 	ok &&= full(r, t, &t.linear_depth, .R32_Float, attachment, "gbuffer depth")
-	ok &&= full(r, t, &t.direct, .RGBA16_Float, {.Sampled, .Storage}, "direct light")
 	ok &&= full(r, t, &t.display, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "display") // copied into scene_copy
 	if !ok {return false}
-	for i in 0 ..< 2 {t.taa[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .RGBA16_Float, usage = HISTORY_USAGE, name = "taa history"})}
-	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .R16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
-	t.taa_valid = false
 	// Level 0 covers the view in texels of 2x2 pixels, each level above it
 	// those of the one below, to a single texel (hiz.comp): levels of powers
 	// of two hold each of them.
 	side := [2]u32{1, 1}
-	for &extent, axis in side {for extent < (([2]u32{t.width, t.height}[axis] + 1) / 2) {extent *= 2}}
+	for &extent, axis in side {for extent < (([2]u32{t.full_width, t.full_height}[axis] + 1) / 2) {extent *= 2}}
 	levels: u32 = 1
 	for (max(side.x, side.y) >> levels) > 0 && levels < rhi.MAX_TEXTURE_MIPS {levels += 1}
 	t.hiz_levels = levels
-	for i in 0 ..< 2 {t.hiz[i] = rhi.texture_create(d, {width = side.x, height = side.y, mip_levels = levels, format = .R32_Float, usage = {.Sampled, .Storage}, name = "depth pyramid"})}
+	for i in 0 ..< 2 {if t.hiz[i] != 0 {continue}; t.hiz[i] = rhi.texture_create(d, {width = side.x, height = side.y, mip_levels = levels, format = .R32_Float, usage = {.Sampled, .Storage}, name = "depth pyramid"})}
 	t.hiz_valid = false
-	t.reactive = rhi.texture_create(d, {width = t.width, height = t.height, format = .R8_Unorm, usage = attachment, name = "blended coverage"})
-	t.reactive_discard = rhi.texture_create(d, {width = t.width, height = t.height, format = .R8_Unorm, usage = {.Color_Target}, name = "blended coverage discard"})
+	if !target(r, nil, &t.reactive, t.full_width, t.full_height, .R8_Unorm, attachment + {.Storage}, "blended coverage") {return false}
 	t.needs_clear = true
 	v.has_previous = false
-	all := []rhi.Texture{t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.reactive, t.reactive_discard}
+	all := []rhi.Texture{t.hiz[0], t.hiz[1], t.reactive}
 	for tex in all {if tex == 0 {set_error(r, "render targets: %s", rhi.device_error(d)); return false}}
 	return true
 }
@@ -2464,11 +2714,11 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 @(private)
 main_scene_release :: proc(r: ^Renderer) {
 	t := &r.main.targets
-	if t.taa[0] == 0 && t.depth == 0 {return}
+	if t.depth == 0 {return}
 	kept := t^
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = 0, 0, {}, {}
 	destroy_targets(r, t)
-	t.width, t.height, t.half_width, t.half_height = kept.width, kept.height, kept.half_width, kept.half_height
+	t.width, t.height, t.full_width, t.full_height = kept.width, kept.height, kept.full_width, kept.full_height
 	t.resolved_width, t.resolved_height = kept.resolved_width, kept.resolved_height
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = kept.ldr, kept.generated, kept.ui_layers, kept.ui_blur
 	r.main.has_previous = false
@@ -2684,43 +2934,41 @@ upscale_jitter_phases :: proc "contextless" (width, output_width: u32) -> u32 {
 	return max(u32(8 * ratio * ratio), 1)
 }
 
-// Whether some instance of the scene has a material with layers: a ray may
-// hit it wherever it is.
+// The same camera layer, owner and fade test for ordinary and blended instances.
+// Viewmodels have no layer and use the box placed for their own camera.
 @(private)
-scene_layered :: proc(s: ^Scene_State) -> bool {
-	for entry in s.reflective {if entry.layered {return true}}
-	for entry in s.batch.reflective {if entry.layered {return true}}
-	return false
+instance_view_box :: proc(s: ^Scene_State, f: ^Gpu_Frame, index: u32) -> (box: mm.Aabb, draws: bool) {
+	inst := &s.instances[index]
+	if instance_values_fade(s, inst.material_values) >= 1 {return}
+	if inst.meta.x & INSTANCE_VIEWMODEL != 0 {return viewmodel_drawn(s, f, index)}
+	flags := inst.meta.w
+	layers := flags >> INSTANCE_LAYERS_SHIFT
+	owner := f.own & 0xff
+	own := owner != 0 && flags & INSTANCE_FLAG_OWNED != 0 && (flags >> INSTANCE_OWNER_SHIFT) & 3 == owner - 1
+	if layers & f.layers & LAYERS_ALL == 0 || own && (layers & (f.layers >> 16) != 0 || f.own >> 16 == 65535) {return}
+	return {inst.bounds_min.xyz, inst.bounds_max.xyz}, true
 }
 
+// A nil frame asks what to prewarm for the entire scene. The attachments of
+// a draw depend only on its visible writers. Ray hits keep the world tables.
 @(private)
-// Whether some instance in the frustum needs the reflectance target, whether
-// one needs the layers target too, and whether one has a subsurface.
-reflectance_in_frustum :: proc(r: ^Renderer, planes: [6]Vec4) -> (reflectance, layered, transmits, subsurface: bool) {
-	frustum := transmute(mm.Frustum)planes
-	known :: proc "contextless" (entry: Reflective_Instance, reflectance, layered, transmits, subsurface: bool) -> bool {
-		return reflectance && (layered || !entry.layered) && (transmits || !entry.transmits) && (subsurface || !entry.subsurface)
-	}
-	for entry in r.scene.reflective {
-		if known(entry, reflectance, layered, transmits, subsurface) {continue}
-		inst := &r.scene.instances[entry.instance]
-		if mm.frustum_overlaps_aabb(frustum, {inst.bounds_min.xyz, inst.bounds_max.xyz}) {
-			reflectance = true
-			layered ||= entry.layered
-			transmits ||= entry.transmits
-			subsurface ||= entry.subsurface
+gbuffer_needs :: proc(s: ^Scene_State, f: ^Gpu_Frame) -> (needs: Gbuffer_Needs) {
+	for entry in s.writers {
+		if entry.needs <= needs {continue}
+		if f != nil {
+			box, draws := instance_view_box(s, f, entry.instance)
+			if !draws || !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, box) {continue}
 		}
+		needs += entry.needs
 	}
-	for entry in r.scene.batch.reflective {
-		if known(entry, reflectance, layered, transmits, subsurface) {continue}
-		box := &r.scene.batch.boxes[entry.instance]
-		if mm.frustum_overlaps_aabb(frustum, box^) {
-			reflectance = true
-			layered ||= entry.layered
-			transmits ||= entry.transmits
-			subsurface ||= entry.subsurface
+	for entry in s.batch.writers {
+		if entry.needs <= needs {continue}
+		if f != nil {
+			layers := s.batch.rows[entry.instance].meta.w >> INSTANCE_LAYERS_SHIFT
+			if layers & f.layers & LAYERS_ALL == 0 ||
+			   !mm.frustum_overlaps_aabb(transmute(mm.Frustum)f.frustum, s.batch.boxes[entry.instance]) {continue}
 		}
+		needs += entry.needs
 	}
 	return
 }
-

@@ -143,7 +143,7 @@ float water_surface_at(Water_Body b, float2 xz, out float3 normal) {
         float far = dot(miss, miss);
         if (far < best) { best = far; height = w.offset.y; normal = w.normal; }
         float det = w.j[0][0] * w.j[1][1] - w.j[0][1] * w.j[1][0];
-        if (k == 3 || !(abs(det) > 1e-6)) break;
+        if (far == 0.0 || k == 3 || !(abs(det) > 1e-6)) break;
         p -= float2(w.j[1][1] * miss.x - w.j[0][1] * miss.y, w.j[0][0] * miss.y - w.j[1][0] * miss.x) / det;
     }
     return b.surface.x + height;

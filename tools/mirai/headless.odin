@@ -9,6 +9,17 @@ import "mirai:editor/api"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
+MEASURE_SETTLE_CHUNK :: 10 // frames between looks at pending work
+
+// The jobs for which a view still draws stand-ins, reported by engine.status.
+Measure_Pending :: struct {programs,pipelines,assets:int}
+
+// A measurement needs the compiled stages even when the editor can open without them.
+measure_build_editor :: proc(root,folder:string,mode:Build_Mode) -> int {
+    code,_,shaders_failed:=build_project(root,.Editor,{folder},mode)
+    return code!=0?code:shaders_failed?1:0
+}
+
 // An editor that mirai bench or mirai render opens headless to measure, and
 // closes. tool and label name it in messages.
 Headless_Editor :: struct {
@@ -17,19 +28,28 @@ Headless_Editor :: struct {
     project:string,
     tool,label:string,
     rendered:[2]int, // what its view draws the scene at, as headless_fit read it back
+    scale_refused:bool, // it exited at once, too old for --render-scale: it measures nothing at that scale
 }
 
 // The exit code of an editor that does not understand its arguments (editor.EDITOR_USAGE).
 HEADLESS_EDITOR_USAGE :: 2
 
 // The arguments of a headless editor of project of size with its API on port.
-// native draws its views at the lines they span, whatever the settings of the
-// machine say, in memory alone: an editor older than --native-resolution
-// draws at its default, Native, and refuses it (headless_open).
-headless_command :: proc(editor,project:string,port:int,size:[2]int,native:bool) -> [dynamic]string {
+// scale: the percent of the lines its views span they draw the scene at,
+// whatever the settings of the machine say, in memory alone; 100 is Native
+// (--native-resolution), 0 what the settings say. An editor older than
+// --native-resolution draws at its default, Native, and refuses it
+// (headless_open).
+headless_command :: proc(editor,project,checkout:string,port:int,size:[2]int,scale:int) -> [dynamic]string {
     command:=make([dynamic]string,context.temp_allocator)
-    append(&command,editor,"--project",project,"--headless","--api-port",fmt.tprintf("%d",port),"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y))
-    if native {append(&command,"--native-resolution")}
+    // Otherwise the caller's MIRAI_ROOT overrides the checkout of the editor.
+    append(&command,editor,"--project",project,"--engine",checkout,"--headless")
+    append(&command,"--api-port",fmt.tprintf("%d",port),"--width",fmt.tprintf("%d",size.x),
+           "--height",fmt.tprintf("%d",size.y))
+    switch {
+    case scale>=100: append(&command,"--native-resolution")
+    case scale>0:    append(&command,"--render-scale",fmt.tprintf("%d",scale))
+    }
     return command
 }
 
@@ -37,7 +57,7 @@ headless_command :: proc(editor,project:string,port:int,size:[2]int,native:bool)
 // from port, which moves past it, and waits for the API. It holds the GPU turn
 // given (charged charge), or takes one. On failure the editor may still run:
 // headless_close ends it.
-headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0),native:=true) -> bool {
+headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0),scale:=100) -> bool {
     for session_answers(port^) {port^+=1}
     turn:workspace.Lock
     charge:=charge
@@ -49,7 +69,7 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
         if !turned {return false}
     }
     defer workspace.lock_release(&turn)
-    command:=headless_command(editor,project,port^,size,native)
+    command:=headless_command(editor,project,checkout,port^,size,scale)
     append(&command,..gpu_turn_args(&turn))
     process,error:=detached_logged(command[:],log,checkout,gpu_turn_inherit(&turn))
     if error!=nil {fmt.eprintfln("mirai %s: could not open %s: %v",tool,editor,error);return false}
@@ -61,9 +81,14 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
     for !session_answers(e.port) {
         if state,_:=subprocess.wait(&process,0);state.exited {
             // Its turn ended with it: the next open takes one.
-            if native && state.exit_code==HEADLESS_EDITOR_USAGE {
+            if scale>=100 && state.exit_code==HEADLESS_EDITOR_USAGE {
                 fmt.eprintfln("mirai %s: the editor of %s is older than --native-resolution: it opens again at its default resolution",tool,label)
-                return headless_open(e,tool,label,editor,project,checkout,log,size,port,nil,charge,false)
+                return headless_open(e,tool,label,editor,project,checkout,log,size,port,nil,charge,0)
+            }
+            if scale>0 && state.exit_code==HEADLESS_EDITOR_USAGE {
+                fmt.eprintfln("mirai %s: the editor of %s is older than --render-scale: it does not measure at %d %%",tool,label,scale)
+                e.scale_refused=true
+                return false
             }
             fmt.eprintfln("mirai %s: the editor of %s exited before opening the API (exit code %d); see %s",tool,label,state.exit_code,log)
             return false
@@ -74,15 +99,17 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
     return true
 }
 
-// Opens the editor as headless_open does so that its view renders size:
-// at a window of size first and, when the panels and the bars take part of it,
-// once more at a window larger by what they take.
-headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0)) -> bool {
+// Opens the editor as headless_open does so that its view renders size, or
+// at a scale under 100 spans it and renders that share of it: at a window of
+// size first and, when the panels and the bars take part of it, once more at
+// a window larger by what they take.
+headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0),scale:=100) -> bool {
     window:=size
     for attempt in 0..<2 {
-        if !headless_open(e,tool,label,editor,project,checkout,log,window,port,given if attempt==0 else nil,charge) {return false}
+        if !headless_open(e,tool,label,editor,project,checkout,log,window,port,given if attempt==0 else nil,charge,scale) {return false}
         rendered,shown,said:=view_sizes(e.port)
-        fitted,problem:=view_window(size,window,rendered,shown,said)
+        // Scaled, it spans the size asked and renders less: fitted as Native would be.
+        fitted,problem:=view_window(size,window,rendered if scale>=100 else shown,shown,said)
         if problem!="" {fmt.eprintfln("mirai %s: %s %s",tool,label,problem);return false}
         if fitted==window {
             e.rendered=rendered
@@ -140,7 +167,7 @@ Camera_Set :: struct {
     exposure:string,
     ev100:f64 `mirai:"optional"`,
 }
-Profile_Capture :: struct {frames:int,advance:bool,label:string,top:int}
+Profile_Capture :: struct {frames:int,advance:bool,label:string,top:int,details:bool}
 
 // One call. A build older than the caller does not take every field of params:
 // the call goes again without each one its error names, which dropped lists.

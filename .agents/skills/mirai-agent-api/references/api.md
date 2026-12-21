@@ -48,7 +48,8 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
   with pid); unresponsive headless needs `stop --force`. `restart` keeps prior mode/args.
 - **Sizes**: `--size WxH` (start, restart) is what the view renders, the one meaning of a size every
   measuring command takes (`bench compare`, `bench flight`). It implies `--native-resolution` unless
-  `--no-native-resolution` keeps the configured resolution. The tool opens a window of that size,
+  `--no-native-resolution` keeps the configured resolution or the editor argument `--render-scale
+  P` draws P % of it (the view then spans the size). The tool opens a window of that size,
   reads `graphics.status` after a frame and, when panels and bars take part of it, opens once more
   in a window larger by what they take (`headless_fit`, `session_fit`). A Render resolution under H
   lines, a build whose `graphics.status` has no `rendered`, or a reused session of another size
@@ -89,6 +90,9 @@ validation errors or SSIM < `--threshold`.
   RPC `ui:true` captures the entire editor window.
 - `--preset Low|Medium|High|Ultra` applies to the image only. Check `preset` and, when
   `settling` is true, `settling_reason` for GI probes, exposure or textures still pending.
+- `--hdr` (Scene only) also writes the image before the tonemap (linear Rec.709, exposed,
+  unclipped) as `x.exr` beside `x.png` (RPC `capture` `hdr:true`, answer `exr`), for
+  `mirai image diff --metric flip`.
 - The default `--of Scene` resets the window clock (`seconds=0`). `--repeat` reloads and compares
   against `REPEAT_SSIM`. `--view` sets and restores `editor.view_mode.list` (`collision` has no
   lines). `--frames 0` waits for texture streaming.

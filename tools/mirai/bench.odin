@@ -10,14 +10,16 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
+import "mirai:cook/migrate"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 
-BENCH_USAGE :: "bench compare [project] [--base main|<ref>|<checkout>] [--scene S] [--camera x,y,z,tx,ty,tz[,fov]] [--size WxH] [--pairs N] [--frames N] [--warmup N] [--release] [--out folder]"
+BENCH_USAGE :: "bench compare [project] [--base main|<ref>|<checkout>] [--scene S] [--camera x,y,z,tx,ty,tz[,fov]] [--size WxH] [--scale P] [--pairs N] [--frames N] [--warmup N] [--release] [--out folder]"
 
 // mirai bench compare: the cost of the frames of a project in this checkout
 // against --base, both built alike (dev unless --release) and measured alone among the checkouts
@@ -43,7 +45,8 @@ BENCH_SIZE :: [2]int{1920,1080} // pixels the views render
 Bench_Options :: struct {
     folder,base,scene,out:string,
     camera:[]f64, // position and target, and the vertical fov in degrees when there is a seventh
-    size:[2]int,  // pixels the view of each editor renders
+    size:[2]int,  // pixels the view of each editor renders, at scale 100
+    scale:int,    // percent of the lines of the view it draws the scene at: 100 Native (--scale)
     pairs,frames,warmup:int,
     release:bool, // both builds at --release; dev otherwise, as a render check
 }
@@ -78,9 +81,20 @@ Bench_Summary :: struct {
     parts:[]struct {name:string,mean_ms:f64},
     gpu:[]Bench_Pass,
     zones:[]struct {name,thread:string,self_ms:f64},
+    commands:rhi.Pass_Commands, // the most a frame recorded over all its passes
+    command_buffers:int,
+    traffic:Bench_Traffic,
 }
 
 Bench_Pass :: struct {name:string,mean_ms:f64}
+
+// What the passes of the last frame of a capture read and write by what they
+// declare (profile.capture: traffic), in MiB: analytic.
+Bench_Traffic :: struct {
+    views:int,
+    read_mb,written_mb:f64,
+    passes:[]struct {name:string,read_mb,written_mb:f64},
+}
 
 // A zero count or duration is evidence only if the editor actually sent it.
 bench_summary :: proc(text:string) -> (s:Bench_Summary,problem:string) {
@@ -149,6 +163,7 @@ Bench_Report :: struct {
     scene:string,
     camera:[]f64,
     size:[2]int,
+    scale:int,
     rendered:[2][2]int, // what head and base said their view rendered once they settled
     pairs,frames,warmup:int,
     captures:[dynamic]Bench_Capture, // in the order they were measured
@@ -168,7 +183,7 @@ cmd_bench :: proc(root:string,args:[]string) -> int {
 
 // The options of mirai bench compare; error says what is wrong with them.
 bench_options :: proc(args:[]string) -> (o:Bench_Options,error:string) {
-    o={folder=".",base="main",size=BENCH_SIZE,pairs=BENCH_PAIRS,frames=BENCH_FRAMES,warmup=BENCH_WARMUP}
+    o={folder=".",base="main",size=BENCH_SIZE,scale=100,pairs=BENCH_PAIRS,frames=BENCH_FRAMES,warmup=BENCH_WARMUP}
     folder_given:=false
     for i:=0;i<len(args);i+=1 {
         option:=args[i]
@@ -179,7 +194,7 @@ bench_options :: proc(args:[]string) -> (o:Bench_Options,error:string) {
         }
         if option=="--release" {o.release=true;continue}
         switch option {
-        case "--base","--scene","--out","--camera","--size","--pairs","--frames","--warmup":
+        case "--base","--scene","--out","--camera","--size","--scale","--pairs","--frames","--warmup":
         case: return o,fmt.tprintf("there is no option %s",option)
         }
         if i+1>=len(args) || args[i+1]=="" {return o,fmt.tprintf("%s needs a value",option)}
@@ -204,6 +219,10 @@ bench_options :: proc(args:[]string) -> (o:Bench_Options,error:string) {
             size,ok:=render_size_parse(value)
             if !ok || size.x<64 || size.y<64 || size.x>4096 || size.y>4096 {return o,fmt.tprintf("--size is WxH, each between 64 and 4096, not '%s'",value)}
             o.size=size
+        case "--scale":
+            scales,problem:=render_scales_parse(value)
+            if problem!="" || len(scales)!=1 {return o,fmt.tprintf("--scale is one percent of the lines of the view, from 25 to 100, not '%s'",value)}
+            o.scale=scales[0]
         case "--pairs","--frames","--warmup":
             number,ok:=strconv.parse_int(value,10)
             switch {
@@ -242,9 +261,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
         return 2
     }
     folder:=project.path_absolute(o.folder)
-    relative,rel_error:=filepath.rel(root,folder,context.temp_allocator)
-    inside:=rel_error==nil && !strings.has_prefix(relative,"..")
-    relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+    relative,inside:=measure_project_path(root,folder)
     out:=o.out
     if out=="" {out=join(root,"bin","bench",render_stamp(true))}
     out=project.path_absolute(out)
@@ -260,10 +277,10 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     // engine is the one of the base checkout in the base.
     prepared:=time.tick_now()
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
-    report:=Bench_Report{release=o.release,project=inside?relative:folder,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
+    report:=Bench_Report{release=o.release,project=relative,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,scale=o.scale,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
     head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
-    if problem:=session_mirror(folder,head.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
-    if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
+    if problem:=bench_mirror(root,folder,head.project,head=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    if code:=measure_build_editor(root,head.project,mode);code!=0 {return code}
     head.editor=project_engine_paths(root,head.project,mode).editor_program
     base:=Bench_Build{name="base",checkout=project.path_absolute(o.base)}
     what:=base.checkout
@@ -276,7 +293,11 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     base.project=join(base.checkout,relative) if inside else bench_copy(base.checkout,folder)
     if !inside {
-        if problem:=session_mirror(folder,base.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+        if problem:=measure_checkout_problem(base.checkout,folder,head.checkout);problem!="" {
+            fmt.eprintfln("mirai bench: %s",problem)
+            return 2
+        }
+        if problem:=bench_mirror(base.checkout,folder,base.project,head=false);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     }
     built:bool
     if base.editor,built=render_base_build(base.checkout,what,base.project,o.release);!built {return 1}
@@ -301,7 +322,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     port:=RENDER_PORT
     for &e,i in editors {
         b:=report.runs[i]
-        if !headless_fit(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port,&turns[i],charges[i]) {return 1}
+        if !headless_fit(&e,"bench",b.name,b.editor,b.project,b.checkout,join(out,fmt.tprintf("%s.log",b.name)),o.size,&port,&turns[i],charges[i],o.scale) {return 1}
     }
     measure:=measure_lock(root,"bench compare")
     defer workspace.lock_release(&measure)
@@ -315,7 +336,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
         if !bench_prepare(&e,o) {return 1}
         report.rendered[i],_,_=view_sizes(e.port)
     }
-    if problem:=bench_sizes_problem(o.size,report.rendered);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    if problem:=bench_sizes_problem(o.size,report.rendered,o.scale);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     summaries:[2][dynamic]Bench_Summary
     first:map[string]string
     report.comparable=true
@@ -379,6 +400,41 @@ bench_settings_isolate :: proc() {
     if _,found:=os.lookup_env(project.SETTINGS_NO_MACHINE_ENV,context.temp_allocator);!found {_=os.set_env(project.SETTINGS_NO_MACHINE_ENV,"1")}
 }
 
+// An engine project follows its checkout. Both builds of an external game
+// instead start with the same files, identified by the game's absolute path.
+measure_project_path :: proc(root,folder:string) -> (name:string,inside:bool) {
+    if !path_inside(folder,root) {return folder,false}
+    relative,error:=filepath.rel(root,folder,context.temp_allocator)
+    if error!=nil {return folder,false}
+    relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
+    return relative,true
+}
+
+// Check the destination before creating anything. A mistaken --base . can name the game.
+measure_checkout_problem :: proc(checkout,game:string,other:="") -> string {
+    if project.path_same(checkout,other) {return "the two builds need separate checkouts for their project copies"}
+    if project.path_same(checkout,game) || path_inside(checkout,game) {
+        return "the engine checkout cannot be the game or a folder inside it"
+    }
+    if !project.engine_root_is(checkout) || !os.is_file(join(checkout,"mirai")) {
+        return fmt.tprintf("%s is not an engine checkout with a mirai launcher",checkout)
+    }
+    return ""
+}
+
+// Brings the project at folder into the copy that an engine measures. The
+// copy of the head has assets of its own, brought to the asset versions of its
+// engine (cook/migrate), so that a comparison spans a change of asset version
+// the base still reads; the copy of the base shares the project's assets.
+bench_mirror :: proc(root,folder,copy:string,head:bool) -> (problem:string) {
+    if problem=session_mirror(folder,copy,read_only_assets=!head);problem!="" || !head {return}
+    p,error:=project.open(copy,root)
+    if error.code!=.None {return project_error_text(copy,error)}
+    defer project.close(&p)
+    _,problem=migrate.run(&p)
+    return
+}
+
 // <checkout>/.mirai/bench/<name>-<hash of its path>: the copy of the project
 // at folder that the engine of checkout measures, kept from one comparison to
 // the next so that what it built stays (session_mirror).
@@ -389,8 +445,9 @@ bench_copy :: proc(checkout,folder:string) -> string {
 
 // What is wrong with a comparison whose editors, head and base, rendered
 // rendered when size was asked; "" when both rendered it.
-bench_sizes_problem :: proc(size:[2]int,rendered:[2][2]int) -> string {
+bench_sizes_problem :: proc(size:[2]int,rendered:[2][2]int,scale:=100) -> string {
     if rendered[0]==size && rendered[1]==size {return ""}
+    if scale<100 && rendered[0]==rendered[1] && rendered[0].x>0 && rendered[0].x<size.x {return ""}
     if rendered[0]!=rendered[1] {return fmt.tprintf("head renders %dx%d and base %dx%d: they do not measure the same pixels",rendered[0].x,rendered[0].y,rendered[1].x,rendered[1].y)}
     return fmt.tprintf("both render %dx%d, not the %dx%d asked",rendered[0].x,rendered[0].y,size.x,size.y)
 }
@@ -426,7 +483,7 @@ Bench_Capture_Params :: struct {frames:int,advance,allow_limited,memory:bool,lab
 @(private="file")
 bench_capture :: proc(e:^Headless_Editor,o:Bench_Options,label:string) -> (text:string,ok:bool) {
     if !headless_step(e,BENCH_RESUME) {return}
-    return bench_call(e,"profile.capture",Profile_Capture{o.frames,true,label,64})
+    return bench_call(e,"profile.capture",Profile_Capture{frames=o.frames,advance=true,label=label,top=64,details=true})
 }
 
 // Compare the drawn view independently of the spelling and order of its JSON fields.
@@ -476,6 +533,25 @@ bench_conditions :: proc(
             values[key]=api.json_compact(m.value)
         }
     }
+    // A memory sample can list just its top pass. Whole-frame timing reports only "frame".
+    passes:=len(s.gpu)>0
+    for p in s.gpu {
+        if p.name=="" || p.name=="frame" {passes=false;break}
+    }
+    if !passes {
+        reject(report,label,"missing named GPU passes")
+    } else if mode,sent:=values["conditions.frame_only"];sent && mode!="false" {
+        reject(report,label,"conditions.frame_only conflicts with named GPU passes")
+    } else {
+        values["conditions.frame_only"]="false"
+    }
+    if mode,sent:=values["conditions.samples"];sent && mode!="false" {
+        reject(report,label,"conditions.samples must be false for a timing comparison")
+    } else {
+        values["conditions.samples"]="false"
+    }
+    // Unknown and an absent sensor both give no reading. Keep every measured state distinct.
+    if "conditions.thermal" not_in values {values["conditions.thermal"]=`"Unknown"`}
     for key in ([?]string{
         "conditions.optimization","conditions.debug","conditions.write_checks",
         "conditions.validation","conditions.device_type","conditions.refresh_hz",
@@ -545,6 +621,7 @@ bench_rows :: proc(head,base:[]Bench_Summary) -> []Bench_Row {
                 s.frame.longest_block.ms)
             put(&rows,&index,pairs,.Counts,"frames over 16.667 ms","",run,pair,
                 f64(s.frame.over_budget))
+            for count in bench_counts(s) {put(&rows,&index,pairs,.Counts,count.name,"",run,pair,count.value)}
             put(&rows,&index,pairs,.Frame,"CPU of the main thread","",run,pair,s.frame.cpu_ms)
             put(&rows,&index,pairs,.Frame,"GPU","",run,pair,s.frame.gpu_ms)
             for part in s.parts {put(&rows,&index,pairs,.Parts,part.name,"",run,pair,part.mean_ms)}
@@ -553,6 +630,19 @@ bench_rows :: proc(head,base:[]Bench_Summary) -> []Bench_Row {
         }
     }
     return rows[:]
+}
+
+// The counts of a capture that are the same on any machine for the same
+// frames: what its frames recorded and what their passes declare they read
+// and write.
+bench_counts :: proc(s:Bench_Summary) -> [10]struct {name:string,value:f64} {
+    c:=s.commands
+    return {
+        {"draws and indirect records",f64(c.draws+c.indirect_records)},{"dispatches",f64(c.dispatches+c.indirect_dispatches)},
+        {"pipeline binds",f64(c.pipeline_binds)},{"barriers",f64(c.barriers)},{"render passes",f64(c.render_passes)},
+        {"encoders",f64(c.encoders)},{"command buffers",f64(s.command_buffers)},
+        {"MiB read, analytic",s.traffic.read_mb},{"MiB written, analytic",s.traffic.written_mb},{"views",f64(s.traffic.views)},
+    }
 }
 
 @(private="file")

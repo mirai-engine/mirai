@@ -86,6 +86,23 @@ a_document_written_back_leaves_the_file_as_it_was :: proc(t:^testing.T) {
 }
 
 @(test)
+a_noop_keeps_source_spacing_but_spaces_inside_text_are_an_edit :: proc(t:^testing.T) {
+    r:Test_Source
+    if !document_of(t,&r,`{"nodes":[{"kind":"Text","text":"One two"}]}`) {return}
+    pretty:=string(r.bytes)
+    original:=strings.concatenate({" \t",compact(r.bytes)," "},context.temp_allocator)
+    for ending in ([]string{"\r\n",""}) {
+        source:=strings.concatenate({original,ending},context.temp_allocator)
+        r.bytes=transmute([]u8)source
+        if !document_of(t,&r,pretty) {return}
+        want:=source if ending!="" else strings.concatenate({source,"\n"},context.temp_allocator)
+        testing.expect_value(t,string(r.bytes),want)
+    }
+    if !document_of(t,&r,`{"nodes":[{"kind":"Text","text":"One  two"}]}`) {return}
+    testing.expect(t,strings.contains(string(r.bytes),`"text": "One  two"`))
+}
+
+@(test)
 a_document_of_a_node_changes_that_node_alone :: proc(t:^testing.T) {
     r:Test_Source
     if !document_of(t,&r,SAMPLE) {return}

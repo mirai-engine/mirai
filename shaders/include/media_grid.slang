@@ -1,4 +1,4 @@
-// The media of a view (render.MEDIA_TEXTURE): a volume along its frustum
+// The media of a view (render.Render_Resource.Media): a volume along its frustum
 // whose cells hold, from the eye to their far side, the light the media turn
 // towards the eye (rgb) and what they let through (a). Slices of about
 // scale / slices metres near the eye grow with the distance to `distance`;
@@ -6,6 +6,7 @@
 // `reach`, and the last goes on without end. Needs scene.slang.
 #ifndef MEDIA_GRID_SLANG
 #define MEDIA_GRID_SLANG
+#include "bspline.slang"
 
 // render.Media_Grid.
 struct Media_Grid {
@@ -46,7 +47,15 @@ float media_cell_depth(Media_Grid g, float s) {
 // of uv, and what they let through: a cell holds them up to its far side.
 float4 media_seen(Texture3D<float4> media, Media_Grid g, float2 uv, float depth, bool empty) {
     float s = media_seen_slice(g, depth, empty);
-    float4 f = media.SampleLevel(linear_sampler, float3(uv, max(s - 0.5, 0.5) / float(g.cells.z + g.cells.w)), 0.0);
+    // Continuous slopes across columns keep bright shafts from outlining
+    // the lattice. Keep depth linear so no later slice leaks through a wall.
+    float z = max(s - 0.5, 0.5) / float(g.cells.z + g.cells.w);
+    float2 a, b, low, high;
+    bspline_taps(uv, float2(g.cells.xy), a, b, low, high);
+    float4 f = low.y * (low.x * media.SampleLevel(linear_sampler, float3(a, z), 0.0)
+                     + high.x * media.SampleLevel(linear_sampler, float3(b.x, a.y, z), 0.0))
+             + high.y * (low.x * media.SampleLevel(linear_sampler, float3(a.x, b.y, z), 0.0)
+                      + high.x * media.SampleLevel(linear_sampler, float3(b, z), 0.0));
     return s < 1.0 ? lerp(float4(0.0, 0.0, 0.0, 1.0), f, s) : f;
 }
 
@@ -65,13 +74,26 @@ float4 media_seen_from(Texture3D<float4> media, Media_Grid g, float2 uv, float f
     return float4(max(seen.rgb - front.rgb, 0.0) * through, min(seen.a * through, 1.0));
 }
 
-// Those from `from` to a place of the frame (relative to its origin) seen from
-// the eye; none in a view without media or for a place off the view.
-float4 media_over(Texture3D<float4> media, Media_Grid g, float3 position, float from) {
-    if (g.valid == 0u) return float4(0.0, 0.0, 0.0, 1.0);
-    float4 clip = view_clip_unjittered(position);
-    if (!(clip.w > 0.0)) return float4(0.0, 0.0, 0.0, 1.0);
-    float2 uv = saturate(clip.xy / clip.w * float2(0.5, -0.5) + 0.5);
-    return media_seen_from(media, g, uv, from, view_depth(position), false);
+struct Media_Between { float3 sent; float3 kept; };
+
+// The grid has already filtered the scattered light through water. Its alpha only
+// accounts for fog. Behind a window only the wet distance from the fragment
+// to the pane remains. The glass pass handles the segment in front of it.
+Media_Between media_over(Texture3D<float4> media, Media_Grid g, float3 position, float from, float water_from = 0.0) {
+    Media_Between result = {float3(0.0), float3(1.0)};
+    if (g.valid != 0u) {
+        float4 clip = view_clip_unjittered(position);
+        if (!(clip.w > 0.0)) return result;
+        float2 uv = saturate(clip.xy / clip.w * float2(0.5, -0.5) + 0.5);
+        float4 fog = media_seen_from(media, g, uv, from, view_depth(position), false);
+        result.sent = fog.rgb;
+        result.kept = fog.aaa;
+    }
+    if (frame.media.counts.x != 0u && (from == 0.0 || water_from > 0.0)) {
+        float path = eye_distance(position);
+        if (water_from > 0.0) path *= saturate(1.0 - water_from / max(view_depth(position), 1e-6));
+        result.kept *= medium_through(position, to_eye(position), path);
+    }
+    return result;
 }
 #endif

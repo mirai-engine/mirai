@@ -1,16 +1,13 @@
 #include "native.slang"
 // The vertices of the decals (decal.frag): of a draw of an entry of the
-// decals of the scene (decal_draws.comp), the clusters of its slot in the cut
-// of the view, the others collapsed. The surfaces under a decal were drawn at
-// their own detail and their own triangles: its clip depth comes nearer the
-// eye by DECAL_SLACK pixels of footprint, more as it turns away from the eye,
-// and the place its fragment evaluates stays where it is.
+// decals of the scene, the clusters of its slot the cut of the view takes
+// that show (cluster_draws.comp, CLUSTER_PICK_DECAL). The surfaces under a
+// decal were drawn at their own detail and their own triangles: its clip
+// depth comes nearer the eye by DECAL_SLACK pixels of footprint, more as it
+// turns away from the eye, and the place its fragment evaluates stays where
+// it is.
 #define MIRAI_RASTER_STILL
-#include "gbuffer_vertex.slang"
-#include "gbuffer_build.slang"
-
-// Of each entry, its instance and the slot of its mesh (render.Scene_State.decals).
-[[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<uint2> entries : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
+#include "gbuffer_draw.slang"
 
 #define DECAL_SLACK 2.0
 // The facing below which the slack grows no more.
@@ -18,18 +15,12 @@
 
 [shader("vertex")]
 Gbuffer_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_VulkanInstanceID) {
-    Gbuffer_Vertex output = (Gbuffer_Vertex)0;
-    uint2 entry = entries[instance_id];
-    Instance inst = scene_instance(entry.x);
+    Instance inst = scene_instance(instance_id);
     Mesh mesh = meshes[instance_mesh(inst)];
-    uint ordinal = vertex_id >> DRAW_VERTEX_BITS;
-    Cluster c = mesh_cluster(mesh, ordinal);
-    if (cluster_slot(c) != entry.y || !cluster_in_cut(inst, instance_scale(inst), mesh, c)) {
-        // Outside the volume of the view: the triangle has no area to raster.
-        output.position = float4(2.0, 2.0, 2.0, 1.0);
-        return output;
-    }
-    output = gbuffer_vertex_build(entry.x, inst, mesh, c, vertex_id & ((1u << DRAW_VERTEX_BITS) - 1u), true);
+    Cluster c;
+    uint local;
+    if (!draw_cluster_vertex(mesh, vertex_id, c, local)) return draw_vertex_none();
+    Gbuffer_Vertex output = gbuffer_vertex_build(instance_id, inst, mesh, c, local, true);
     if (instance_mirrored(inst)) output.out_flags |= RASTER_FLAG_TURNED;
     float3 eye = frame.camera_position.xyz;
     float3 offset = output.out_world - eye;

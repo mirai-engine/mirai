@@ -21,6 +21,7 @@
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
 //! mirai constant MESH_CHOICE_SHIFT uint ../runtime/gpu.odin
 //! mirai constant SUN_SHIFT uint ../runtime/gpu.odin
+//! mirai constant LAMPS_SHIFT uint ../runtime/gpu.odin
 //! mirai constant PARTICLE_MESHES uint ../runtime/effect/effect.odin
 // Particles: the pool, the emitters and what the passes share. Layouts are
 // those of gpu.odin of the vfx plugin (sizes asserted there).
@@ -37,7 +38,7 @@ struct Particle {
     uint color;                     // rgba8 of the square root of the linear color
     uint light;                     // rgb with a shared exponent: the light it receives
     uint emitter;                   // slot
-    uint flags;                     // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; at SUN_SHIFT, the sun reaches a lit Mesh particle; above RIBBON_SHIFT, the ribbon it joins
+    uint flags;                     // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; at SUN_SHIFT, the sun reaches a lit Mesh particle; from LAMPS_SHIFT, what of the lights with shadows does not; above RIBBON_SHIFT, the ribbon it joins
 };
 
 #define PARTICLE_SPAWNS 8u
@@ -78,7 +79,7 @@ struct Particle_Emitter {
     float birth_limit;
     uint ribbon_axis;     // PARTICLE_RIBBON_AXIS_*
     float4 beam;
-    uint4 mesh_handles;   // and the meshes, whose indices the frame lists (render.frame_mesh_whole)
+    uint4 mesh_handles;   // and the meshes
     float4 scale;         // of every particle; w metres a ribbon repeats its texture over (0: once over its length)
     uint4 ribbons[2];     // the ribbon each group of births joins
     float4 light;         // of its Particle_Light: color (0: that of each particle), intensity (cd)
@@ -184,10 +185,6 @@ struct Particle_Event {
 #define PARTICLE_STAGE_CELLS 2u
 #define PARTICLE_BIRTH_BYTES 96u
 
-// render.Glass_Side: the side of glass a Blend pass draws (Stage_Pass.glass).
-#define PARTICLE_PASS_BEHIND_GLASS 1u
-#define PARTICLE_PASS_FRONT_OF_GLASS 2u
-
 #ifdef PARTICLES_WRITABLE
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<Particle> particles : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<Particle_State> particle_states : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -239,8 +236,7 @@ uint particle_frame_lights() { return particle_frame.Load(24u); }
 // The lights the particles give, in particle_queue from LIGHTS_AT as the
 // renderer copies them (render.frame_dynamic_lights): a header of
 // PARTICLE_LIGHT_WORDS words, its first how many lights were given (also
-// those past the most the frame shows), then the box of what they reach,
-// low corner and high (dynamic_light_order); then each light, a Light.
+// those past the most the frame shows); then each light, a Light.
 #define PARTICLE_LIGHTS_WORD (LIGHTS_AT / 4u)
 #define PARTICLE_LIGHT_WORDS 20u
 
@@ -370,18 +366,13 @@ Particle_Birth particle_birth_at(uint at) {
 // the first cell of its region is among its cells, which wrap in place, and the lowest
 // corner of that cell relative to the origin of the frame. Cells are of the world: a place
 // is found from that corner, not from the cell, which far from the centre would lose it.
-struct Particle_Grid_Row {
-    uint3 cells; uint layers;
-    int3 first; float cell_size;
-    int3 previous; uint parity;
-    uint offset; uint splat; uint moved; uint pad;
-    uint3 phase;
-    float3 corner;
-};
+#define MEDIA_FIELD_BYTES particle_world_bytes
+#include "media_field.slang"
+#undef MEDIA_FIELD_BYTES
 #define PARTICLE_GRID_ROW_BYTES 96u
 
-Particle_Grid_Row particle_grid_row_at(uint at) {
-    Particle_Grid_Row g;
+Field_Grid particle_grid_row_at(uint at) {
+    Field_Grid g;
     uint4 a = particle_frame.Load4(at), b = particle_frame.Load4(at + 16u), c = particle_frame.Load4(at + 32u), d = particle_frame.Load4(at + 48u);
     g.cells = a.xyz; g.layers = a.w;
     g.first = int3(b.xyz); g.cell_size = asfloat(b.w);
@@ -393,7 +384,7 @@ Particle_Grid_Row particle_grid_row_at(uint at) {
 }
 
 // The middle of a cell of the world, relative to the origin of the frame.
-float3 particle_grid_middle(Particle_Grid_Row g, int3 index) {
+float3 particle_grid_middle(Field_Grid g, int3 index) {
     return g.corner + (float3(index - g.first) + 0.5) * g.cell_size;
 }
 
@@ -451,9 +442,9 @@ Particle_Resource particle_resource(uint slot, uint row) {
     return r;
 }
 // The grid of a resource of an emitter; false without one.
-bool particle_grid_of(uint slot, uint resource, out Particle_Grid_Row g) {
+bool particle_grid_of(uint slot, uint resource, out Field_Grid g) {
     Particle_Resource r = particle_resource(slot, 1u + resource);
-    g = (Particle_Grid_Row)0;
+    g = (Field_Grid)0;
     if (r.kind != PARTICLE_RESOURCE_GRID) return false;
     g = particle_grid_row_at(r.mesh);
     return true;
@@ -911,6 +902,14 @@ bool particle_light_due(uint index, Particle p) {
     return (p.flags & 1u) == 0u || ((index + frame.frame_index) & 1u) == 0u;
 }
 
+// Of the light of the lights with shadows that reach a lit particle shaded
+// by its normal, the share their rays find reaches its centre
+// (particle_light.comp): particle_sprite.frag weighs what it takes of them
+// per fragment by it, as the fog weighs them by the rays at fewer points.
+#define PARTICLE_LAMPS_MASK 7u
+float particle_lamps_seen(Particle p) { return 1.0 - float((p.flags >> LAMPS_SHIFT) & PARTICLE_LAMPS_MASK) / float(PARTICLE_LAMPS_MASK); }
+uint particle_lamps_pack(float seen) { return uint(round(saturate(1.0 - seen) * float(PARTICLE_LAMPS_MASK))) << LAMPS_SHIFT; }
+
 // Whether a lit particle shades directional sun and local lights per fragment
 // by its surface normal (SUN_SHIFT, particle_sprite.frag) instead of at its
 // centre as an omnidirectional puff: meshes, ribbons, beams and horizontal
@@ -940,7 +939,7 @@ struct Particle_Varyings {
     [[vk::location(0)]] float4 color : TEXCOORD0;
     [[vk::location(1)]] float4 light : TEXCOORD1;   // w: the share of the sun the fragment shades by its normal (particle_shaded)
     [[vk::location(2)]] float4 uv : TEXCOORD2;      // two frames of the flipbook, or the uv sets of a mesh
-    [[vk::location(3)]] float3 blend_depth_life : TEXCOORD3; // between the frames, the view depth, and the share of its life the particle lived
+    [[vk::location(3)]] float4 blend_depth_life : TEXCOORD3; // between the frames, the view depth, the share of its life the particle lived, and of the lights with shadows the share that reaches it (particle_lamps_seen)
     [[vk::location(4)]] nointerpolation float4 particle : TEXCOORD4; // its seed, random value, radius, and of what it draws the share it covers
     [[vk::location(5)]] float3 world : TEXCOORD5;
     [[vk::location(6)]] nointerpolation float4 data0 : TEXCOORD6; // what the particle gives its material

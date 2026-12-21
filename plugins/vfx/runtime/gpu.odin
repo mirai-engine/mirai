@@ -73,6 +73,7 @@ Emitter_Desc :: struct {
     using spec:^Emitter_Info,
     curl:^Curl_Table,
     id:u64,              // stable while the emitter lives
+    seed_id:u64,         // persistent layer identity for births, zero to use the handle
     look:u64,            // what its values were resolved from: another one writes its row and parameters again
     generation:u32,      // another one starts its range empty
     capacity:u32,        // particles alive at once
@@ -132,13 +133,15 @@ Gpu_Particle :: struct {
     color:u32,          // rgba8 of the mix it started with
     light:u32,          // rgb with a shared exponent: the light it receives
     emitter:u32,        // slot
-    flags:u32,          // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment of a ribbon it starts; at SUN_SHIFT, whether the sun reaches a lit Mesh particle; above RIBBON_SHIFT, the ribbon it joins (0: that of its emitter)
+    flags:u32,          // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment of a ribbon it starts; at SUN_SHIFT, whether the sun reaches a lit Mesh particle; from LAMPS_SHIFT, what of the lights with shadows does not; above RIBBON_SHIFT, the ribbon it joins (0: that of its emitter)
 }
 #assert(size_of(Gpu_Particle)==64)
 RIBBON_SHIFT :: 11
 RIBBON_PIECES_SHIFT :: 3 // 4 bits
 MESH_CHOICE_SHIFT :: 1 // 2 bits: which of the meshes of its emitter a Mesh particle shows (PARTICLE_MESHES of them)
 SUN_SHIFT :: 7 // 1 bit: the sun reaches a lit Mesh particle, which shades it by its normal; its light is the rest
+LAMPS_SHIFT :: 8 // 3 bits: in sevenths, what of the light of the lights with shadows that reach a lit particle shaded by its normal their rays find hidden
+#assert(SUN_SHIFT<LAMPS_SHIFT && LAMPS_SHIFT+3<=RIBBON_SHIFT)
 
 Gpu_Emitter :: struct {
     world,previous:[3][4]f32,
@@ -172,7 +175,7 @@ Gpu_Emitter :: struct {
     birth_limit:f32,
     ribbon_axis:u32,    // effect.Particle_Ribbon_Axis
     beam:[4]f32,
-    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes, whose indices the frame lists (erender.frame_mesh_whole)
+    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes
     scale:[4]f32,       // of every particle (effect.particle_scale); w: metres a ribbon repeats its texture over, 0 once over its length
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
@@ -990,7 +993,7 @@ pool_rows_write :: proc(sync:^Particle_Sync,pass:^erender.Pass) -> bool {
 emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     d,m:=&s.desc,&s.desc.info
     event:=m.trigger if d.event_target!=0 else .None
-    g.random.x,g.random.z=u32(base.hash_combine(d.id,0x7061727469636c65)),min(m.sub_count,EVENT_SPAWN_MAX)
+    g.random.x,g.random.z=particle_seed(d),min(m.sub_count,EVENT_SPAWN_MAX)
     g.program={d.program.id,capacity,u32(m.medium),u32(ATTRIBUTES_AT)}
     g.emitter_uid={u32(s.uid),u32(s.uid>>32)}
     g.shape={m.shape_size.x,m.shape_size.y,m.shape_size.z,m.shape_angle}
@@ -1266,10 +1269,10 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         pool.regroup=false
     }
     world_textures_make(sync,app.renderer)
-    if pool.made && pool.stateful_count>0 {erender.frame_pass(app.renderer,.Geometry,particles_shift,sync)}
-    erender.frame_pass(app.renderer,.Simulate,particles_simulate,sync)
-    if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_pass(app.renderer,.Mask,world_textures_frame,sync)}
-    erender.frame_pass(app.renderer,.Gbuffer,particles_meshes,sync)
+    if pool.made && pool.stateful_count>0 {erender.frame_node(app.renderer,{stage=.Geometry,name="particles shift",record=particles_shift,user=sync})}
+    erender.frame_node(app.renderer,{stage=.Simulate,name="particles simulate",uses={{resource=.Opaque_Depth},{resource=.Normal},{resource=.Shadow_Atlas}},record=particles_simulate,user=sync})
+    if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_node(app.renderer,{stage=.Mask,name="vfx world textures",record=world_textures_frame,user=sync})}
+    erender.frame_node(app.renderer,{stage=.Gbuffer,name="particles meshes",record=particles_meshes,user=sync})
     // The G-buffer of each view needs the targets those meshes write.
     for at in pool.meshed[:pool.mesh_count] {
         s:=&pool.slots[at]
@@ -1278,9 +1281,9 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
             erender.frame_gbuffer_mesh(app.renderer,choice.handle,s.desc.material)
         }
     }
-    erender.frame_pass(app.renderer,.Blend,particles_volumes,sync)
-    erender.frame_pass(app.renderer,.Blend,particles_sprites,sync)
-    if pool.views {erender.frame_pass(app.renderer,.Effect,particles_sprites,sync)}
+    if sync.grids.volume_cells>0 {erender.frame_node(app.renderer,{stage=.Blend,name="particles volumes",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_volumes,user=sync})}
+    if pool.sprites {erender.frame_node(app.renderer,{stage=.Blend,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
+    if pool.views {erender.frame_node(app.renderer,{stage=.Effect,name="particles sprites",uses={{resource=.Opaque_Depth},{resource=.Water_Depth},{resource=.Media}},record=particles_sprites,user=sync})}
     return true
 }
 
@@ -1327,7 +1330,10 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
     if pool.stateful_count>0 {
         simulate_slots(sync,pass,&params)
     } else {pool.origin=pass.origin}
-    volumes_light(sync,pass,&params)
+    if pool.volume_count>0 {
+        local:=!erender.pass_media_requested(pass) && volumes_light(sync,pass,pool.volumes_at,sync.grids.volume_cells,pool.volume_count)
+        for &entry in sync.grids.entries {entry.lit=local && entry.has_volume}
+    }
     world_textures_write(sync,pass)
     pool_drawn(pool)
 }
@@ -1336,8 +1342,8 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
 simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Params) {
     pool,p:=&sync.pool,&sync.pipelines
     params:=input^
-    erender.pass_surface_read(pass,7,.Linear_Depth)
-    erender.pass_surface_read(pass,8,.Normal)
+    erender.pass_resource(pass,7,.Opaque_Depth)
+    erender.pass_resource(pass,8,.Normal)
     // An interval of the profiler per kind of pass, each to the next mark: those of the first
     // step, then the steps after it together.
     erender.pass_timestamp(pass,"particle begin")
@@ -1385,7 +1391,11 @@ simulate_slots :: proc(sync:^Particle_Sync,pass:^erender.Pass,input:^Simulate_Pa
     if pool.lit {
         survivors:=params
         survivors.parity~=1
+        erender.pass_timestamp(pass,"particle light")
+        erender.pass_resource(pass,7,.Shadow_Atlas)
         particle_work(sync,pass,&survivors,all,.Lit,p.light,0)
+        erender.pass_resource(pass,7,.Opaque_Depth)
+        erender.pass_timestamp(pass,"particle show")
     }
     // Late events join the surviving particles before the draw list is built.
     params.step=pool.steps
@@ -1768,13 +1778,13 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
 @(private)
 sprites_bind :: proc(pass:^erender.Pass,sync:^Particle_Sync) -> (state:erender.Buffer_Desc) {
     pool:=&sync.pool
-    erender.pass_indices(pass,.Quad)
+    erender.pass_quad_indices(pass)
     erender.pass_buffer(pass,0,pool_buffer(pool,.Particles))
     pool_bind_frame(pass,sync)
     erender.pass_buffer(pass,3,pool_buffer(pool,.Lists))
     erender.pass_buffer(pass,9,pool_buffer(pool,.Data))
-    erender.pass_surface_read(pass,7,.Linear_Depth)
-    erender.pass_surface_read(pass,8,.Glass_Depth)
+    erender.pass_resource(pass,7,.Opaque_Depth)
+    erender.pass_resource(pass,8,.Water_Depth)
     state=pool_buffer(pool,.State)
     erender.pass_buffer(pass,2,state)
     return
@@ -1811,7 +1821,9 @@ sprites_draw :: proc(pass:^erender.Pass,state:erender.Buffer_Desc,slot:u32,s:^Po
 particles_meshes :: proc(pass:^erender.Pass,user:rawptr) {
     sync:=cast(^Particle_Sync)user
     pool:=&sync.pool
-    if pass.world!=sync.world || !pool_drawable(pass,sync) || !pool.meshes {return}
+    if pass.world!=sync.world || !pool_drawable(pass,sync) {return}
+    if pool.volume_count>0 && erender.pass_media_requested(pass) {volumes_offer(sync,pass)}
+    if !pool.meshes {return}
     pipeline:=erender.pass_gbuffer_pipeline(pass,"particle_mesh","particle meshes")
     if pipeline==0 {return}
     shown:=draw_list(pool,pass,true)

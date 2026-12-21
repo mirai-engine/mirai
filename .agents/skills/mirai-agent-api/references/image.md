@@ -1,6 +1,7 @@
 # Comparing images (`mirai image`)
 
-`mirai image` measures PNG captures without opening the editor and writes JSON to stdout. Code in
+`mirai image` measures PNG captures (and, with FLIP, the OpenEXRs of their linear image) without
+opening the editor and writes JSON to stdout. Code in
 `cook/image` and `tools/mirai/image.odin` (each subcommand, with its `*_USAGE`); `mirai capture`
 uses the same measures ([capture](api.md#mirai-capture)) and `capture` the same crop
 ([region](methods.md#editor-and-viewport)).
@@ -13,8 +14,16 @@ uses the same measures ([capture](api.md#mirai-capture)) and `capture` the same 
     (`DEFAULT_PIXEL_THRESHOLD`). `--out`: gray difference map (maximum error per channel times
     `DIFF_GAIN`).
 - With `--threshold`, it exits with 1 if the metric does not meet it (ssim and psnr: lower fails;
-  mae and rmse: higher fails) and with 0 if it does. Default metric: ssim. Typical done criterion:
-  `--metric ssim --threshold 0.95` over the adjusted region.
+  mae, rmse and flip: higher fails) and with 0 if it does. Default metric: ssim. Typical done
+  criterion: `--metric ssim --threshold 0.95` over the adjusted region.
+- `--metric flip`: FLIP (`cook/image/flip.odin`, a port of NVIDIA's reference that gives its
+  published values), the difference a person sees flipping between the two at `FLIP_PPD`; the first
+  image is the reference. Two PNGs: LDR-FLIP; two `.exr` (`mirai capture --hdr`): HDR-FLIP over
+  the exposures the reference spans, through ACES. Prints `flip` (`mean`, `p50`, `p95`, `p99`,
+  `max`, 0 same to 1 green against blue; HDR adds `start_exposure`, `stop_exposure`,
+  `exposures`); `--out` writes the error map in magma. The value is `mean`. It reads uncompressed
+  or ZIP scanline OpenEXRs of half or float R, G, B, and refuses NaN or infinity
+  (`Not_Finite`) and more than `FLIP_MAX_PIXELS` (compare a `--region`).
 - `mirai image mottle <moving.png> <settled.png>`: the light blotches that the first capture has
   against the second, of the same settled view.
   - The relative difference of its light, smoothed to `MOTTLE_FINE` of the height, minus its mean

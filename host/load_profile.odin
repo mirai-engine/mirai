@@ -525,6 +525,7 @@ load_close :: proc(app:^App,r:^Load_Record,state:Load_State) {
         load_steps_add(app)
         load_functions_keep(app,r)
     }
+    if state==.Done && app.renderer!=nil && !app.renderer.ui_only {pipeline_keys_write(app)}
 }
 
 // The time of the loop functions starts counting for the current record.

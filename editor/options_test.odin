@@ -13,20 +13,28 @@ import "mirai:std/base"
 headless_display_options_survive_restart_and_are_refused_for_a_window :: proc(t:^testing.T) {
     o,ok:=options_read({"--headless","--density","1.25"})
     testing.expect(t,ok && o.density==1.25)
-    o,ok=options_read({"--headless","--native-resolution"})
-    testing.expect(t,ok && o.native_resolution)
-    o,ok=options_read({"--headless"})
-    testing.expect(t,ok && !o.native_resolution)
+    Scale :: struct {args:[]string,scale:int}
+    for c in ([]Scale{
+        {{"--headless","--native-resolution"},100},
+        {{"--headless","--render-scale","67"},67},
+        {{"--headless","--render-scale","100","--native-resolution"},100},
+        {{"--headless"},0},
+    }) {
+        o,ok=options_read(c.args)
+        testing.expectf(t,ok && o.render_scale==c.scale,"%v: %v, scale %d",c.args,ok,o.render_scale)
+    }
     for args in ([][]string{
         {"--headless","--density","1.5","--frames","3"},
         {"--headless","--native-resolution","--frames","3"},
+        {"--headless","--render-scale","67","--frames","3"},
     }) {
         kept:=options_passed(args)
         testing.expectf(t,slice.equal(kept,args[:len(args)-2]),"restart with %v kept %v",args,kept)
     }
     for args in ([][]string{
-        {"--density","1.25"},{"--native-resolution"},
+        {"--density","1.25"},{"--native-resolution"},{"--render-scale","67"},
         {"--headless","--density","9"},{"--headless","--density","high"},
+        {"--headless","--render-scale","20"},{"--headless","--render-scale","67","--native-resolution"},
     }) {
         _,accepted:=options_read(args)
         testing.expectf(t,!accepted,"accepted %v",args)

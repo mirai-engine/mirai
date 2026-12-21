@@ -463,7 +463,7 @@ ddc_namespace :: proc(org:kai.Org_Id,toolchain:store.Hash) -> string {
     scope:=struct #packed {org:kai.Org_Id,toolchain:store.Hash}{org,toolchain}
     digest:=store.address_of_bytes(mem.ptr_to_bytes(&scope))
     buf:[64]u8
-    return strings.concatenate({"cache-ddc-",store.hex(digest,&buf)},context.temp_allocator)
+    return strings.concatenate({store.CACHE_PREFIX+"ddc-",store.hex(digest,&buf)},context.temp_allocator)
 }
 
 @(private)

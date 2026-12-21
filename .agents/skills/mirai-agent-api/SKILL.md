@@ -29,7 +29,7 @@ it rules.
   [profiling](references/methods.md#profiling), [scene](references/methods.md#scene),
   [Play](references/methods.md#play), [simulation](references/methods.md#simulation) and
   [assets](references/methods.md#components-and-assets).
-- Offline PNG diff, SSIM, mottle, stats, crop and zoom:
+- Offline PNG diff, SSIM, FLIP (and HDR-FLIP of `--hdr` OpenEXRs), mottle, stats, crop and zoom:
   [`mirai image`](references/image.md#comparing-images-mirai-image).
 - Player testing, scenarios and assertions: [testing like a player](#testing-like-a-player) and
   [scenarios](../../../docs/game/testing/scenario.md).

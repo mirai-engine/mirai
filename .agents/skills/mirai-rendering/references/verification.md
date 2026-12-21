@@ -59,10 +59,24 @@ Pass/skin micro-benchmarks (no validation, idle GPU, no frame limit):
 
 ## Render check
 
-`mirai render check demo` runs `demo/render_check.mirai` in a windowless dev editor against `main`
-(or `--base <ref|report.json|none>`), taking the `mirai measure` turn. Required once at
-integration/close for any global image, light, GI, shadow, TAA, exposure, tonemap, or pass-cost
-change (never inside parallel subagents):
+Run `mirai render check <project>` once at integration for global image, light, GI, shadow, TAA,
+exposure, tonemap or pass-cost changes. Only the integrator runs it. The windowless dev editors
+compare against `main` by default (`--base <ref|checkout|report.json|none>`), taking the
+`mirai measure` turn for cost measurements.
+
+- **External games:** From an engine checkout, run `./mirai render check /path/to/game`.
+  The installed CLI lacks the source history needed for comparisons. Each checkout builds a
+  separate copy. The head migrates its copy. Pick a base that can read the source assets or
+  use `--base none` to check the current build alone. An open editor may keep the original.
+  Each copy must be free for writing. The game changes independently of engine commits, so
+  the check measures a base checkout again each time.
+- **Cameras:** A project's `render_check.mirai` defines the full check. Without it, the check
+  uses the named views and scene size in `captures.mirai`, fitting the window around the scene.
+  It waits at least the camera plan's frame count. Reference SSIM thresholds belong to
+  `mirai capture`. The check compares the two builds by FLIP.
+- **Streaming:** When an Edit view first draws stand-ins, the check waits for assets, programs
+  and pipelines, then reopens the scene before starting the fixed take. The report records
+  the extra frames as `preload_frames`. Play scripts run once.
 
 - **Mode selection:**
   - *No GPU input/work change* (asset storage, UI, tools): skip render check; use `mirai capture`.
@@ -79,12 +93,33 @@ change (never inside parallel subagents):
   Editors ignore machine presets (`project.SETTINGS_NO_MACHINE_ENV`).
 - **Metrics & verdicts (`tools/mirai/render.odin`):** Median/p95 frame/GPU/CPU/pass times, still
   luma MAE + worst block (boiling), mean luminance vs base and art-direction `luma`, trail/mottle,
-  and side-by-side diffs. Cost regressions auto-repeat in fresh alternating sessions before failing
-  (exit 1 on regression or unmeasured view). `mirai render compare <base.json> <report.json>`
-  re-evaluates saved reports.
+  and side-by-side diffs.
+- **Visual gate (FLIP):** each view starts the clock of the window at 0 (`engine.step` `seconds`),
+  so waves and paused games show the same time in both builds; after its captures it is captured
+  alone with `hdr`
+  (`<view>-scene.png` and `.exr`) and compared with the base by HDR-FLIP (LDR-FLIP of the PNGs
+  when a build wrote no EXR). Verdicts `flip` (mean) and `flip_p99` (error 1 % of pixels pass)
+  fail past `RENDER_FLIP_MEAN` / `RENDER_FLIP_P99`, or a view's own `"flip": {"mean": M, "p99":
+  P}` in `render_check.mirai` (raise it only for views whose GI or particles differ between two
+  captures of one build); a failing view writes `<view>-<WxH>-flip.png` (magma) beside the report.
+  Cost regressions auto-repeat in fresh alternating sessions before failing (exit 1 on regression or
+  unmeasured view). `mirai render compare <base.json> <report.json>` re-evaluates saved reports.
 - **Saved base & flags:** Clean base runs cache in `RENDER_SAVED` (quality permanent; cost valid
   for `RENDER_SAVED_COST_HOURS` as filter, `--fresh-base` bypasses). `--fast` caps capture/profile
   frames (`RENDER_FAST_FRAMES` 60) while keeping full GI/TAA settle (for batch integration);
   `--views a,b`, `--sizes`, `--quality`, `--rerun <report.json>`, `--out <dir>` (default
   `bin/render-check/<date>`).
+- **Scales (`--scales 100,67`):** each view at each percent of the lines it spans (100 Native, the
+  default; 25 to 100), an editor per scale (`--render-scale`, in memory), judged against the base
+  at the same scale; the table prints `1440x900 67%` and a *By scale* block sets the frame, the GPU
+  and the costliest passes of each scale side by side with their ratio to the first. `mirai bench
+  compare --scale 67` measures one scale.
+- **Deterministic metrics (`metrics` of each measure in `report.json`):** the most a frame
+  recorded over its passes (`commands`: draws, indirect records, dispatches, binds, barriers,
+  render passes, Metal encoders), `command_buffers`, analytic `traffic` and per pass `commands`
+  and `pressure`, printed under *Counts of a frame* against the base. Traffic uses the same
+  target map as access validation. It counts declared resource footprints, not physical bus
+  transfers. Equal command counts can still hide changes in shader work. `thermal` is what macOS
+  said of its heat; past Nominal the check warns (Serious/Critical also keep the run from being
+  saved as a base).
 - Tool unit tests: `mirai test tools/mirai render_test.odin --no-gpu`.

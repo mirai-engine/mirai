@@ -215,6 +215,39 @@ texture_feedback_asks_nothing_for_unseen_or_covered_surfaces :: proc(t: ^testing
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A tail with a single mip still needs feedback if a finer source level exists.
+@(test)
+texture_feedback_only_reads_back_through_the_last_stream :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 160, 120, feedback_settings(), programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	res := &r.textures.residency
+	tail, whole := noise_texture(t, r, 256, 256, 8)
+	defer texture_data_destroy(&whole)
+	fixed := texture_levels_from(whole, 0, count = 1)
+	_, ok := texture_add_data(r, fixed, "one level")
+	if !testing.expect(t, ok, r.error) {return}
+	frame := Frame_Desc{camera = {position = {0, 0, 3}, forward = {0, 0, -1}, up = {0, 1, 0},
+		fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}}
+	slot := int(rhi.frame_number(r.device) % rhi.MAX_FRAMES_IN_FLIGHT)
+	testing.expect(t, renderer_frame(r, frame), r.error)
+	testing.expect(t, res.recording && textures_feedback_pending(r))
+	testing.expect_value(t, res.written[slot], int(tail))
+	testing.expect(t, texture_remove(r, tail))
+	testing.expect(t, !textures_feedback_pending(r) && res.written == {})
+	for capture in ([]bool{false, true}) {
+		frame.offscreen, frame.streamed = capture, capture
+		testing.expect(t, renderer_frame(r, frame), r.error)
+		testing.expect(t, !res.recording && !textures_feedback_pending(r))
+	}
+	restored, added := texture_add_data(r, whole, "whole")
+	if !testing.expect(t, added, r.error) {return}
+	testing.expect_value(t, restored, tail)
+	testing.expect(t, renderer_frame(r, frame), r.error)
+	testing.expect(t, res.recording && textures_feedback_pending(r))
+}
+
 // The resolve of the rows and that of each Surface program record what they
 // sample in one window frame of TEXTURE_FEEDBACK_TURNS, and in every frame
 // that waits for its textures: after a jump a texture asks for its finer

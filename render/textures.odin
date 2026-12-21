@@ -342,8 +342,15 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	state.sizes[index]={data.width,data.height}
 	state.stored[index]=bytes
 	texture_stream_set(&state.residency.streams[index], data, first)
-	state.residency.retarget, state.residency.added = true, true
+	state.residency.retarget = true
 	streamed := state.residency.streams[index].levels > 0
+	// A fixed image can change the picture, but has no levels to ask the GPU about.
+	if streamed {
+		state.residency.stream_end = max(state.residency.stream_end, index + 1)
+		state.residency.added = true
+	} else {
+		r.demand = {}
+	}
 	state.partial[index]=first>0 && !streamed
 	if state.partial[index] {state.reduced += 1}
 	state.count = max(state.count, index + 1)

@@ -120,6 +120,7 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",catalog
     if e!=nil {return .Out_Of_Memory}
     defer delete(buffer)
     h:blake3.Hasher
+    files:[2]kai.Catalog_File
     for offset:i64=0;offset<size; {
         bytes:=buffer[:min(i64(len(buffer)),size-offset)]
         if staged!="" {
@@ -127,16 +128,25 @@ object_verify :: proc(s:^Object_Store,key:Object_Key,size:i64,staged:="",catalog
         } else {
             s.get(s.data,key,offset,bytes) or_return
         }
-        if offset==0 && catalog!=nil {
+        if catalog!=nil {
             for target,i in ([2]^[]u8{&catalog.cover,&catalog.about}) {
-                if len(target^)>0 {continue}
                 path:=i==0?kai.RELEASE_COVER:kai.RELEASE_ABOUT
-                data:=kai.release_catalog_file(bytes,path)
-                if len(data)==0 {continue}
-                buf,err:=make([]u8,len(data),context.temp_allocator)
-                if err!=nil {return .Out_Of_Memory}
-                copy(buf,data)
-                target^=buf
+                file:=&files[i]
+                if offset==0 && len(target^)==0 {
+                    file^=kai.release_catalog_file(bytes,path)
+                    if file.offset>size-i64(file.size) {file^={}}
+                }
+                if file.size==0 {continue}
+                start:=max(offset,file.offset)
+                end:=min(offset+i64(len(bytes)),file.offset+i64(file.size))
+                if start>=end {continue}
+                if start==file.offset {
+                    buf,err:=make([]u8,file.size,context.temp_allocator)
+                    if err!=nil {return .Out_Of_Memory}
+                    target^=buf
+                }
+                copy(target^[start-file.offset:],bytes[start-offset:end-offset])
+                if end==file.offset+i64(file.size) && !kai.catalog_file_valid(path,target^) {target^=nil}
             }
         }
         blake3.update(&h,bytes)

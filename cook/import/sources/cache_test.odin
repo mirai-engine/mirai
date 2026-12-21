@@ -11,6 +11,7 @@ import importer "mirai:cook/import"
 import "mirai:cook/prefab"
 import "mirai:cook/textures"
 import "mirai:std/base"
+import "mirai:store"
 
 @(test)
 sources_are_known_by_their_content :: proc(t:^testing.T) {
@@ -267,4 +268,38 @@ an_import_takes_a_mesh_that_another_import_built_from_the_mesh_cache :: proc(t:^
     testing.expect_value(t,colliders(t,&types,rebuilt_path),0)
     last,_:=os.read_entire_file(rebuilt_path,context.temp_allocator)
     testing.expect(t,string(last)==string(built))
+}
+
+// The meshes of a model that the store lacks are asked of the source of the
+// cache in one fetch, not one each, and what it gives is what is written.
+@(test)
+an_import_asks_the_source_once_for_all_the_meshes_of_a_model :: proc(t:^testing.T) {
+    root,_:=test_project(t,"mesh-cache-batch")
+    other,_:=test_project(t,"mesh-cache-batch-peer")
+    if root=="" || other=="" {return}
+    kept:=test_store(t,fmt.tprintf("%s/store",root))
+    peer:=test_store(t,fmt.tprintf("%s/store",other))
+    if kept==nil || peer==nil {return}
+    options:=importer.Import_Options{world=prefab.import_world(t),store=kept}
+    report,error:=import_test(t,copy_in(root,FIXTURES,"multiple.obj"),options)
+    importer.report_destroy(&report)
+    if !testing.expectf(t,error.code==.None,"%v %s",error.code,error.message) {return}
+    if !testing.expect_value(t,len(cached_refs(kept,importer.MESH_CACHE)),2) {return}
+
+    Counted :: struct {source:cache.Source,calls,names:int}
+    counted:=Counted{source=cache.store_source(kept)}
+    fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]cache.Fetch_Status) {
+        c:=(^Counted)(user)
+        c.calls+=1
+        c.names+=len(names)
+        c.source.fetch(c.source.user,into,namespace,names,status)
+    }
+    asked:=options
+    asked.store=peer
+    asked.cache_source={fetch=fetch,user=&counted}
+    report,error=import_test(t,copy_in(other,FIXTURES,"multiple.obj"),asked)
+    defer importer.report_destroy(&report)
+    testing.expectf(t,error.code==.None,"%v %s",error.code,error.message)
+    testing.expectf(t,counted.calls==1 && counted.names==2,"one fetch for both meshes: %v",counted)
+    testing.expect_value(t,len(cached_refs(peer,importer.MESH_CACHE)),2)
 }

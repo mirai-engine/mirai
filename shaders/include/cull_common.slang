@@ -6,6 +6,7 @@
 #ifndef MIRAI_CULL_COMMON_SLANG
 #define MIRAI_CULL_COMMON_SLANG
 #include "pyramid.slang"
+#include "batch_cull.slang"
 
 struct Params_Block {
     uint phase;
@@ -47,29 +48,9 @@ void box_before(Instance inst, float3 low, float3 high, out float3 before_low, o
     box_transformed(back, low, high, before_low, before_high);
 }
 
-#ifdef MIRAI_HOOK_VERTEX
-#include <extension_vertex.slang>
-#endif
-
-// How far what moves an instance of a batch takes a point of it no higher
-// than `top` in the world from where it rests: the vertex hook as it moves
-// the instance now (mirai_batch_reach), never past the reach its batch was
-// given, and the function vertex of its programs; batch_reach holds both at
-// their most.
-float batch_moved_reach(Instance row, Instance inst, float top) {
-    float reach = batch_reach(row);
-#ifdef MIRAI_HOOK_VERTEX
-    float3 pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
-    float4 moved = mirai_batch_instance(pivot, batch_vertex(row), frame.time.x);
-    float hooked = any(moved != 0.0) ? mirai_batch_reach(moved, top - pivot.y) : 0.0;
-    reach = min(reach, hooked + batch_programmed_reach(row));
-#endif
-    return reach;
-}
-
 // True when the box is entirely behind the farthest depth the pyramid of the
-// pass holds over its footprint (pyramid.slang).
-bool occluded(float3 bmin, float3 bmax, float4x4 view_proj, float3 eye) {
-    return pyramid_hides(hiz, params.hiz_levels, bmin, bmax, view_proj, eye);
+// pass holds over its footprint (pyramid.slang), drawn at resolution.
+bool occluded(float3 bmin, float3 bmax, float4x4 view_proj, float3 eye, float2 resolution) {
+    return pyramid_hides(hiz, params.hiz_levels, bmin, bmax, view_proj, eye, resolution);
 }
 #endif

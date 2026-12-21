@@ -55,7 +55,9 @@ layer, `PARTICLE_EFFECT_PARAMETERS` total), and `hidden` primary fields.
 - `particles_tick` (`fixed`, game+editor) advances clocks (`time.dt` in Play, `frame.dt` in Edit;
   mode change restarts) and applies `Particle_Requests` (`start`, `stop`, `restart`, `pause`,
   `resume`, `burst`, `request_value*`; invalid requests report `vfx.request`). `PARTICLE_BIRTHS`
-  merges oldest groups on overflow.
+  merges oldest groups on overflow. In Edit and Play, each layer uses its emitter's persistent
+  ID for repeatable births. Emitters without an ID use their entity handle. The handle always
+  owns the pool slot.
 - `particles_sync` (`render`, after `render_sync`) updates `Particle_Sync` (`life="world_host"`).
   Rejected `Particle_Settings.capacity` keeps the old pool and reports `vfx.capacity`. Sub-effect
   capacity reserves 1/live particle (or `TRAILS_PER_SECOND` x sub life for `Trail`).
@@ -144,9 +146,18 @@ height clamped by `VIEW_NEAR`; leaving last writer clears once.
 
 ## Volumes
 
-`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`) treats layer 0 as
-density (`x`) and glow (`y`). Lit once/frame via `shaders/include/media.slang` (no temporal
-history) and raymarched in `Blend` before sprites in half-cell steps cut at scene/glass depth.
+`Particle_Volume` reads density (`x`) and glow (`y`) from layer 0 of a 3D `Particle_Grid`.
+A flat grid reports `vfx.volume`. For each perspective or orthographic view, `volumes_offer`
+compares the particle cell size with the widest column and longest slice crossing the box.
+If neither exceeds the cell size and the box fits between the clipping planes within the
+near grid, `Gbuffer` offers it to [fog](../../mirai-plugins/references/render-plugins.md#fog)
+via `pass_media_field`.
+
+Without a media writer, `Simulate` lights all volumes together. Otherwise the first view needing
+a local march lights that grid once for the world that frame. `Blend` skips only fields that
+`Lit` applied on its side of glass. Fine grids, custom projections and surplus fields keep their
+local march before sprites in half-cell steps clipped at scene and glass depth. Both paths use
+`engine/render/shaders/media_field.slang` for trilinear sampling and sun self-shadowing.
 
 ## Channels
 
@@ -225,7 +236,7 @@ unrequested effects.
 | --- | --- | --- |
 | `Simulate` (step) | `begin` / `emit` / `stage` / `simulate` | Init ranges; spawn step/channel/event births; program stages & grid swaps; forces, curl, drag, `World` `trace_ray`, events |
 | `Simulate` (frame) | `surface` / `stage` clear / `light` / `volume light` / `finish` | Posed surface CDFs; clear entered grid cells; half-rate particle lighting before late births; light volumes (`_hw`); indirect draws & tiled sort |
-| `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites/ribbons/beams & blended `Mesh` (`particle_mesh_blend.vert`), `.Glass_Depth` split; then `Distort` (`particle_distort.frag`) |
+| `Blend` (view) | `volumes` / `sprites` / `distortion` | Raymarch volumes; draw sorted sprites/ribbons/beams & blended `Mesh` (`particle_mesh_blend.vert`), `.Water_Depth` split; then `Distort` (`particle_distort.frag`) |
 | `Effect` / `Gbuffer` | `effects` / `meshes` | UI effect views; opaque/masked `Mesh` particles |
 
 - Surface programs on sprites/blended meshes read `ctx.particle_color`, `ctx.particle_life`,
@@ -234,7 +245,11 @@ unrequested effects.
   material's mode.
 - Lit sprites/blended meshes sample half-rate center `lit` RGBE; blended meshes and sprites with a
   normal map, Surface program, or diffuse transmission shade per-fragment (`particle_shaded`) with
-  traced `SUN_SHIFT` sun visibility and `shading_back`.
+  `SUN_SHIFT` sun visibility and `shading_back`. `particle_light` reads near-view sun visibility
+  from the view's sun maps (`sun_shadow_seen`, drawn before `Simulate`) and traces a ray only
+  in views without maps. Near the view it also traces the cut of shadowed lamps against the same
+  cut unshadowed (as fog does): puffs scale their lamps by that share; shaded particles keep it
+  in `LAMPS_SHIFT` (3 bits) and weigh the lamps each fragment walks by it.
 
 ### Distortion
 
@@ -255,8 +270,8 @@ length). `ribbon_axis` `Emitter_Up` widens along pose +Y, else camera-facing.
 ## Mesh particles
 
 Opaque/masked meshes draw in `Gbuffer` via `particle_mesh.vert` (1 draw/mesh/program); blended and
-`.Distort` meshes draw in `Blend` via `particle_mesh_blend.vert`. `frame_mesh_whole` keeps level-0
-pages resident. Motion vectors use previous emitter pose (and re-evaluated previous age for
+`.Distort` meshes draw in `Blend` via `particle_mesh_blend.vert`; a streamed mesh draws its
+always-resident root. Motion vectors use previous emitter pose (and re-evaluated previous age for
 stateless meshes; 0 elapsed when paused).
 
 ## Verification

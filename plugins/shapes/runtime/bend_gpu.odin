@@ -68,7 +68,7 @@ shapes_bend_render :: proc(
     for &bent in state.bent {
         if bent.valid && bent.seen!=state.frame {bent_drop(app.renderer,poses,&bent)}
     }
-    if state.job_count>0 {render.frame_pass(app.renderer,.Geometry,bend_record,state)}
+    if state.job_count>0 {render.frame_node(app.renderer,{stage=.Geometry,name="shapes bend",record=bend_record,user=state})}
 }
 
 // The copy of the mesh of e, made when there is none or its mesh changed,

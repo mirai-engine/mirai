@@ -251,7 +251,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
 // cook/kai as the editor does, and the orgs it shares it with on their
 // servers. A change is named by @ (the working copy), @- (its parent), a
 // bookmark, a shared bookmark, a person@device head or a prefix of its id.
-cmd_kai :: proc(_:string,args:[]string) -> int {
+cmd_kai :: proc(engine_root:string,args:[]string) -> int {
     if len(args)==0 {return kai_usage()}
     verb:=args[0]
     store_root,rest,store_ok:=store_take(args[1:])
@@ -280,7 +280,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     case "clone": return kai_clone(&t,positionals,a.only[:])
     case "sandbox": return kai_sandbox(verb,&s,&a)
     case "workspace":
-        if positionals[0]=="prune" {return kai_prune(&s)}
+        if positionals[0]=="prune" {return kai_prune(&s,engine_root)}
         if positionals[0]!="only" {return kai_sandbox(verb,&s,&a)}
     }
     root:=project.path_absolute(a.folder,context.temp_allocator)
@@ -1229,14 +1229,14 @@ kai_split :: proc(w:^vcs.Workspace,change,message:string,paths:[]string) -> int 
 
 // Prunes the operation log of every repository of the store and sweeps it.
 @(private="file")
-kai_prune :: proc(s:^store.Store) -> int {
-    result,pe:=ka.prune(s,time.now()._nsec)
+kai_prune :: proc(s:^store.Store,engine_root:string) -> int {
+    result,pe:=ka.prune(s,time.now()._nsec,engine_root)
     if pe!=.None {return kai_failed("workspace prune",pe)}
     if result.busy {
         fmt.println("Another process writes the store: the sweep runs again later.")
         return 0
     }
-    fmt.printfln("Operations older than %d days pruned from every repository of %s; the sweep freed %d bytes. Undo does not go past this prune.",vcs.OP_RETENTION/i64(24*time.Hour),s.root,result.bytes)
+    fmt.printfln("Operations older than %d days pruned from every repository of %s and expired cache results forgotten; the sweep freed %d bytes. Undo does not go past this prune.",vcs.OP_RETENTION/i64(24*time.Hour),s.root,result.bytes)
     return 0
 }
 

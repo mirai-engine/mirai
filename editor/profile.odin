@@ -29,6 +29,7 @@ PROFILE_PARTS :: [?]string{"platform","watch","game","editor","audio","render","
 // hundred ms, and lowers it again after a second or two without frames: a
 // capture that advances records once the frames that ran back to back up to
 // it stopped getting faster.
+PROFILE_IGNORED :: 16 // zones and parts left out of the totals at once
 PROFILE_RECENT :: 1024                      // frames the API ran last that are kept to tell
 PROFILE_SETTLE_SPAN :: time.Second          // of those frames, longer than a step of the clock
 PROFILE_SETTLE_FRAMES :: 8                  // at least, when they take longer
@@ -43,6 +44,8 @@ Profile_Conditions :: struct {
     debug:bool,
     write_checks:bool,   // MIRAI_CHECK_WRITES: every function of the loops checks what it writes
     validation:bool,     // of the graphics API
+    samples:bool,        // CPU stack sampling was requested, even if unavailable
+    frame_only:bool,     // one GPU interval for the frame, without timing individual passes
     backend,device,device_type:string,
     mode:string,
     headless,manual:bool,
@@ -58,6 +61,7 @@ Profile_Conditions :: struct {
     entities:int,
     workers:int,         // threads of the job system besides the main one
     pending:host.App_Pending, // what the frames drew stand-ins for when the recording began or ended (view_pending)
+    thermal:platform.Thermal_State, // the hottest the system said it ran when the recording began or ended (macOS); past Nominal it lowers the clocks
 }
 
 // Identifies the run separately from the settings that must match across builds.
@@ -67,6 +71,7 @@ Profile_Run :: struct {
     camera:Record_Manifest_Camera,
     tick_before:u64,
     resized:bool,
+    library_generation:int, // of the code of this session when it began: a reload after it moves the code its samples name
 }
 
 Profile_Frame_Record :: struct {
@@ -75,6 +80,7 @@ Profile_Frame_Record :: struct {
     pacing_ns:i64,
     wait_ms,gpu_ms:f32, // the wait for a frame slot, and the sum of its own GPU passes
     gpu_measured:bool,  // every submission of the frame gave back its passes
+    submissions:int,    // of the frame to the GPU whose passes came back, a command buffer each
     render_prepare_ms,render_record_ms,render_end_ms:f32,
     drawn:bool,
     generated:bool,     // it drew an image shown before its own
@@ -126,6 +132,14 @@ Profile_Pass_Record :: struct {
     name:int,
     start_ns,ns:i64, // where it ran on the GPU, on the clock of the zones
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
+}
+
+// A stack sample: when, on which ring, and its addresses, the innermost first.
+Profile_Stack_Record :: struct {
+    ns:i64, // on the clock of the zones of its capture
+    thread:int,
+    frames:[]uintptr,
 }
 
 Profile_Capture :: struct {
@@ -148,26 +162,98 @@ Profile_Capture :: struct {
     lost_passes:u64,
     largest_sources:[]Profile_Allocation, // capture-wide, limited to the API maximum
     source_count:int,
+    samples:[]Profile_Stack_Record, // stacks of the threads with rings, when it asked for them (profile.samples)
+    sampled:bool,                   // it asked for them and the sampler ran
+    sampling_failed:bool,           // it asked for them and the sampler could not start
+    samples_lost:int,
+    sample_period_us:int,
+    sample_stopped_ns:i64, // the sampler's cost, summed over the samples: threads stopped
+    sample_unwind_ns:i64,  // and unwinding, on the sampler's thread
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
+    traffic:[]gpu.Pass_Traffic, // what the passes of the views of the last frame read and write by what they declare (gpu.renderer_traffic)
+    traffic_views:int,
+    asset_problem:string, // a load failed during this recording
     reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
 
 Profiles :: struct {
+    graph:^Profiler_Graph, // allocated on the first call graph, stable through frame_end
     baseline:^Profile_Memory_Snapshot,
     captures:[PROFILE_CAPTURES]Profile_Capture,
     next_id:int,
     recording:int, // id of the capture being recorded; 0: none
     recent:[PROFILE_RECENT]Profile_Sample, // a ring, the newest at (recent_count-1)%PROFILE_RECENT
     recent_count:int,
+    // The zones and parts of the main thread left out of the totals of the
+    // panel and of the answers, by their names cut as the panel cuts them.
+    ignored:[PROFILE_IGNORED][PROFILER_NAME]u8,
+    ignored_length:[PROFILE_IGNORED]u8,
+    ignored_count:int,
+    ignored_revision:u64,
+}
+
+// A name as the panel keeps it: its first PROFILER_NAME bytes.
+@(private)
+profile_ignored_key :: proc "contextless" (name:string) -> string {return name[:min(len(name),PROFILER_NAME)]}
+
+// Whether name is left out of the totals.
+profile_is_ignored :: proc(p:^Profiles,name:string) -> bool {
+    key:=profile_ignored_key(name)
+    for i in 0..<p.ignored_count {
+        if string(p.ignored[i][:p.ignored_length[i]])==key {return true}
+    }
+    return false
+}
+
+// Leaves name out of the totals, or takes it back; false when PROFILE_IGNORED are left out already.
+profile_ignore :: proc(p:^Profiles,name:string,ignore:bool) -> bool {
+    key:=profile_ignored_key(name)
+    for i in 0..<p.ignored_count {
+        if string(p.ignored[i][:p.ignored_length[i]])!=key {continue}
+        if !ignore {
+            last:=p.ignored_count-1
+            p.ignored[i],p.ignored_length[i]=p.ignored[last],p.ignored_length[last]
+            p.ignored_count=last
+            p.ignored_revision+=1
+        }
+        return true
+    }
+    if !ignore || key=="" {return true}
+    if p.ignored_count==PROFILE_IGNORED {return false}
+    p.ignored_length[p.ignored_count]=u8(copy(p.ignored[p.ignored_count][:],key))
+    p.ignored_count+=1
+    p.ignored_revision+=1
+    return true
+}
+
+profile_include_all :: proc(p:^Profiles) {
+    if p.ignored_count==0 {return}
+    p.ignored_count=0
+    p.ignored_revision+=1
+}
+
+// The names left out of the totals, in the temporary allocator.
+profile_ignored_names :: proc(p:^Profiles) -> []string {
+    names:=make([]string,p.ignored_count,context.temp_allocator)
+    for &name,i in names {name=strings.clone(string(p.ignored[i][:p.ignored_length[i]]),context.temp_allocator)}
+    return names
+}
+
+// Whether name is one of names, cut as the panel cuts it.
+profile_name_in :: proc "contextless" (names:[]string,name:string) -> bool {
+    key:=profile_ignored_key(name)
+    for other in names {if other==key {return true}}
+    return false
 }
 
 profiles_destroy :: proc(s:^Session) {
+    if pg:=s.profiles.graph;pg!=nil {free(pg,pg.owner)}
     profile_snapshot_free(s.profiles.baseline)
     for &c in s.profiles.captures {profile_capture_free(&c)}
     s.profiles={}
@@ -199,10 +285,11 @@ profile_find :: proc(s:^Session,id:int) -> ^Profile_Capture {
 
 // Starts recording frames into a new capture, which replaces the oldest when
 // all are taken. Fails while another records.
-profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^Profile_Capture,error:string) {
+profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false,samples:=false,frame_only:=false) -> (c:^Profile_Capture,error:string) {
     profile_collect(s)
     ps:=&s.profiles
     if ps.recording!=0 {return nil,fmt.tprintf("Capture %d is still recording; profile.stop ends it",ps.recording)}
+    if problem:=host.assets_load_problem(s.app.assets);problem!="" {return nil,problem}
     for &slot in ps.captures {
         if slot.id==0 {c=&slot;break}
         if c==nil || slot.id<c.id {c=&slot}
@@ -215,8 +302,9 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     context.allocator=vmem.arena_allocator(&c.arena)
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
+    c.conditions.samples,c.conditions.frame_only=samples,frame_only
     c.run=profile_run(s)
-    if !host.profile_start(s.app,frames,memory) {
+    if !host.profile_start(s.app,frames,memory=memory,samples=samples,frame_only=frame_only) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
     }
@@ -240,8 +328,23 @@ profile_collect :: proc(s:^Session) {
     // What the last frames asked for and found being made, as what the first ones found.
     end:=view_pending(s)
     c.conditions.pending={max(c.conditions.pending.programs,end.programs),max(c.conditions.pending.pipelines,end.pipelines),max(c.conditions.pending.assets,end.assets)}
+    c.conditions.thermal=max(c.conditions.thermal,platform.thermal_state())
     context.allocator=vmem.arena_allocator(&c.arena)
+    c.asset_problem=strings.clone(host.assets_load_problem(s.app.assets))
+    profile_traffic_keep(c,s.app.renderer)
     profile_build(c,recording,s.app)
+}
+
+// What the passes of the last frame read and write, kept with the capture:
+// the frames of a capture draw the same views, so the last one says it of all.
+@(private)
+profile_traffic_keep :: proc(c:^Profile_Capture,r:^gpu.Renderer) {
+    if r==nil {return}
+    traffic:[gpu.RENDER_PASS_CAPACITY*2]gpu.Pass_Traffic
+    count,views:=gpu.renderer_traffic(r,traffic[:])
+    c.traffic=make([]gpu.Pass_Traffic,count)
+    for pass,i in traffic[:count] {c.traffic[i]=pass;c.traffic[i].name=strings.clone(pass.name)}
+    c.traffic_views=views
 }
 
 @(private)
@@ -273,6 +376,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     c.document,c.entities=strings.clone(current.document),current.entities
     c.workers=max(jobs.worker_count(&app.jobs)-1,0)
     c.pending=view_pending(s)
+    c.thermal=platform.thermal_state()
     return
 }
 
@@ -280,6 +384,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
 profile_run :: proc(s:^Session) -> (run:Profile_Run) {
     if s.engine_stamp!="" {run.engine=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.engine_stamp))}
     if s.library_stamp!="" {run.project=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.library_stamp))}
+    run.library_generation=s.library_generation
     if d:=s.app.device;d!=nil {run.pipeline_store=fmt.aprint(rhi.device_stats(d).pipeline_store)}
     if r:=run_find(s,0);r!=nil {
         if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {run.tick_before=t.tick}
@@ -303,6 +408,21 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for zone in recording.zones {epoch=min(epoch,zone.start)}
     }
     c.after_ns-=epoch
+    // Stacks on the clock of the zones, moved as they are to the first frame.
+    c.sampled=recording.samples_asked && !recording.samples_failed
+    c.sampling_failed=recording.samples_asked && recording.samples_failed
+    c.samples_lost,c.sample_period_us=max(recording.samples_lost,0),recording.sample_period_us
+    c.sample_stopped_ns,c.sample_unwind_ns=recording.sample_stopped_ns,recording.sample_unwind_ns
+    if app!=nil && len(recording.samples)>0 {
+        c.samples=make([]Profile_Stack_Record,len(recording.samples))
+        for &sample,i in recording.samples {
+            c.samples[i]={
+                ns=base.profile_clock_ns(&app.profiler.profile,sample.clock)-epoch,
+                thread=int(sample.slot),
+                frames=slice.clone(sample.frames[:sample.depth]),
+            }
+        }
+    }
 
     // Zones end inner first, so what the children of a zone took is known when it ends.
     selfs:=make([]i64,len(recording.zones),context.temp_allocator)
@@ -407,6 +527,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for name,i in names {
             c.owners[i]=profile_zone_owner(app.info.steps,name)
             c.owners[i].plugin=strings.clone(c.owners[i].plugin)
+            c.owners[i].file=strings.clone(c.owners[i].file) // the library that wrote it can be reloaded
         }
     }
     // Renderer stats describe the last submission, even when a frame drew several views.
@@ -433,7 +554,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             append(&pass_names,strings.clone(host.profile_pass_name(app,pass.name)))
             pass_ids[pass.name]=index
         }
-        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
+        c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands,pass.pressure}
     }
     c.pass_names=pass_names[:]
     camera:=recording.first_camera
@@ -455,6 +576,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if prior<i && recording.frames[prior].device_first<=n {record.waited_frame=prior}
         }
         record.wait_ms,record.gpu_ms,record.gpu_measured=frame.render_wait_ms,frame.gpu_ms,host.profile_gpu_measured(frame)
+        record.submissions=int(frame.gpu_submissions)
         record.render_prepare_ms,record.render_record_ms,record.render_end_ms=frame.render_prepare_ms,frame.render_record_ms,frame.render_end_ms
         record.drawn=frame.drawn
         record.generated,record.presented,record.intervals=frame.generated,int(frame.presented),int(frame.intervals)
@@ -682,22 +804,32 @@ profile_passes_by_name :: proc(c:^Profile_Capture,allocator:=context.temp_alloca
     return values
 }
 
-// Of each pass by name, the most commands of each kind a frame recorded in it.
-profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> []rhi.Pass_Commands {
-    most:=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+// Of each pass by name, the most commands of each kind a frame recorded in
+// it and the worst that its pipelines asked of a core.
+profile_pass_commands :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> (most:[]rhi.Pass_Commands,pressure:[]rhi.Pipeline_Pressure) {
+    most=make([]rhi.Pass_Commands,len(c.pass_names),allocator)
+    pressure=make([]rhi.Pipeline_Pressure,len(c.pass_names),allocator)
     for frame in c.frames {
-        for pass in c.passes[frame.pass_first:][:frame.pass_count] {most[pass.name]=profile_commands_add(most[pass.name],pass.commands,most=true)}
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {
+            most[pass.name]=rhi.pass_commands_add(most[pass.name],pass.commands,most=true)
+            pressure[pass.name]=rhi.pipeline_pressure_worst(pressure[pass.name],pass.pressure)
+        }
     }
-    return most
+    return
 }
 
-// The sum of two counts of commands, or the most of each.
-profile_commands_add :: proc "contextless" (a,b:rhi.Pass_Commands,most:bool) -> rhi.Pass_Commands {
-    #assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
-    x,y:=transmute([6]u32)a,transmute([6]u32)b
-    for &v,i in x {v=max(v,y[i]) if most else v+y[i]}
-    return transmute(rhi.Pass_Commands)x
+// Of the frames, the most commands of each kind one recorded over all its
+// passes, and the most command buffers one submitted.
+profile_frame_commands :: proc(c:^Profile_Capture) -> (most:rhi.Pass_Commands,command_buffers:int) {
+    for frame in c.frames {
+        sum:rhi.Pass_Commands
+        for pass in c.passes[frame.pass_first:][:frame.pass_count] {sum=rhi.pass_commands_add(sum,pass.commands)}
+        most=rhi.pass_commands_add(most,sum,most=true)
+        command_buffers=max(command_buffers,frame.submissions)
+    }
+    return
 }
+
 
 profile_gpu_frames :: proc(c:^Profile_Capture) -> (measured:int) {
     for frame in c.frames {if frame.gpu_measured {measured+=1}}
@@ -715,14 +847,15 @@ profile_gpu_ms :: proc(c:^Profile_Capture,allocator:=context.temp_allocator) -> 
 // a plugin or the engine. A zone that measures no loop function (a part of
 // the frame, a job) has none: zero.
 Profile_Owner :: enum u8 {Game=1,Plugin,Engine}
-Profile_Zone_Owner :: struct {owner:Profile_Owner,plugin:string}
+// file and line: where its procedure is (core.Step_Info), when the build wrote it.
+Profile_Zone_Owner :: struct {owner:Profile_Owner,plugin:string,file:string,line:int}
 
 profile_zone_owner :: proc(steps:[]core.Step_Info,name:string) -> Profile_Zone_Owner {
     for step in steps {
         if step.name!=name {continue}
-        if step.game {return {owner=.Game}}
-        if step.plugin!="" {return {.Plugin,step.plugin}}
-        return {owner=.Engine}
+        if step.game {return {owner=.Game,file=step.file,line=step.line}}
+        if step.plugin!="" {return {.Plugin,step.plugin,step.file,step.line}}
+        return {owner=.Engine,file=step.file,line=step.line}
     }
     return {}
 }

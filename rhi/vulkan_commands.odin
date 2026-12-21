@@ -22,6 +22,7 @@ Slot_Binding :: struct {
 	mip:     i32,
 	sampler: Sampler,
 	accel:   Accel,
+	atomic:  bool, // of a buffer: cmd_bind_buffer
 }
 
 @(private)
@@ -62,6 +63,7 @@ Command_List :: struct {
 	in_render_pass:  bool,
 	pipeline:        Pipeline,
 	slots:           [MAX_BINDING_SLOTS]Slot_Binding,
+	access_log:      ^Access_Log, // cmd_access_log
 	dirty:           bool,
 	image_barriers:  [MAX_PENDING_IMAGE_BARRIERS]vk.ImageMemoryBarrier2,
 	image_count:     int,
@@ -96,218 +98,110 @@ vk_list_reset :: proc(c: ^Command_List) {
 // ---------------------------------------------------------------- hazards
 
 @(private)
-Access_Info :: struct {
-	stages: vk.PipelineStageFlags2,
-	access: vk.AccessFlags2,
-}
-
-// The shader stages an access of an explicit barrier may run in: any.
-@(private)
-ANY_SHADER :: Shader_Stages{.Vertex, .Fragment, .Compute}
-
-// stages: those of the shaders that make a shader access (a dispatch, or the
-// stages of a draw that bind the resource); the others ignore them.
-@(private)
-vk_access_info :: proc(a: Access, stages: Shader_Stages) -> Access_Info {
-	shader: vk.PipelineStageFlags2
-	if .Vertex in stages {shader += {.VERTEX_SHADER}}
-	if .Fragment in stages {shader += {.FRAGMENT_SHADER}}
-	if .Compute in stages {shader += {.COMPUTE_SHADER}}
-	switch a {
-	case .None:              return {}
-	case .Shader_Read:       return {shader, {.SHADER_READ, .UNIFORM_READ}}
-	case .Shader_Write:      return {shader, {.SHADER_READ, .SHADER_WRITE}}
-	case .Index_Read:        return {{.INDEX_INPUT}, {.INDEX_READ}}
-	case .Indirect_Read:     return {{.DRAW_INDIRECT}, {.INDIRECT_COMMAND_READ}}
-	case .Color_Target:      return {{.COLOR_ATTACHMENT_OUTPUT}, {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}}
-	case .Depth_Target:      return {{.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS}, {.DEPTH_STENCIL_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_WRITE}}
-	case .Depth_Read:        return {shader, {.SHADER_READ}}
-	case .Transfer_Read:     return {{.ALL_TRANSFER}, {.TRANSFER_READ}}
-	case .Transfer_Write:    return {{.ALL_TRANSFER}, {.TRANSFER_WRITE}}
-	case .Accel_Build_Input: return {{.ACCELERATION_STRUCTURE_BUILD_KHR}, {.SHADER_READ, .ACCELERATION_STRUCTURE_READ_KHR}}
-	case .Accel_Build_Write: return {{.ACCELERATION_STRUCTURE_BUILD_KHR}, {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR}}
-	case .Accel_Read:        return {shader, {.ACCELERATION_STRUCTURE_READ_KHR}}
-	case .Present:           return {{.BOTTOM_OF_PIPE}, {}}
-	case .Host_Read:         return {{.HOST}, {.HOST_READ}}
-	}
-	return {}
+vk_stage_flags2 :: proc "contextless" (stages: Gpu_Stages) -> (flags: vk.PipelineStageFlags2) {
+	if .Vertex in stages {flags += {.VERTEX_SHADER}}
+	if .Fragment in stages {flags += {.FRAGMENT_SHADER}}
+	if .Compute in stages {flags += {.COMPUTE_SHADER}}
+	if .Index in stages {flags += {.INDEX_INPUT}}
+	if .Indirect in stages {flags += {.DRAW_INDIRECT}}
+	if .Color in stages {flags += {.COLOR_ATTACHMENT_OUTPUT}}
+	if .Depth in stages {flags += {.EARLY_FRAGMENT_TESTS, .LATE_FRAGMENT_TESTS}}
+	if .Transfer in stages {flags += {.ALL_TRANSFER}}
+	if .Accel_Build in stages {flags += {.ACCELERATION_STRUCTURE_BUILD_KHR}}
+	if .Host in stages {flags += {.HOST}}
+	if .Present in stages {flags += {.BOTTOM_OF_PIPE}}
+	return
 }
 
 @(private)
-vk_layout_for :: proc(t: ^Vk_Texture, layout: vk.ImageLayout, a: Access) -> vk.ImageLayout {
-	#partial switch a {
-	case .Shader_Read, .Depth_Read:
-		return .GENERAL if .Storage in t.desc.usage else .SHADER_READ_ONLY_OPTIMAL
-	case .Shader_Write:   return .GENERAL
-	case .Color_Target:   return .COLOR_ATTACHMENT_OPTIMAL
-	case .Depth_Target:   return .DEPTH_ATTACHMENT_OPTIMAL
-	case .Transfer_Read:  return .TRANSFER_SRC_OPTIMAL
-	case .Transfer_Write: return .TRANSFER_DST_OPTIMAL
-	case .Present:        return .PRESENT_SRC_KHR
+vk_access_flags2 :: proc "contextless" (accesses: bit_set[Access; u16]) -> (flags: vk.AccessFlags2) {
+	for a in accesses {
+		switch a {
+		case .None, .Present:
+		case .Shader_Read:                         flags += {.SHADER_READ, .UNIFORM_READ}
+		case .Shader_Write, .Shader_Atomic:        flags += {.SHADER_READ, .SHADER_WRITE}
+		case .Index_Read:                          flags += {.INDEX_READ}
+		case .Indirect_Read:                       flags += {.INDIRECT_COMMAND_READ}
+		case .Color_Target:                        flags += {.COLOR_ATTACHMENT_READ, .COLOR_ATTACHMENT_WRITE}
+		case .Depth_Target:                        flags += {.DEPTH_STENCIL_ATTACHMENT_READ, .DEPTH_STENCIL_ATTACHMENT_WRITE}
+		case .Depth_Read:                          flags += {.SHADER_READ}
+		case .Transfer_Read:                       flags += {.TRANSFER_READ}
+		case .Transfer_Write:                      flags += {.TRANSFER_WRITE}
+		case .Accel_Build_Input:                   flags += {.SHADER_READ, .ACCELERATION_STRUCTURE_READ_KHR}
+		case .Accel_Build_Write:                   flags += {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR}
+		case .Accel_Read:                          flags += {.ACCELERATION_STRUCTURE_READ_KHR}
+		case .Host_Read:                           flags += {.HOST_READ}
+		}
 	}
-	return layout
+	return
+}
+
+@(private)
+vk_image_layout :: proc "contextless" (layout: Layout) -> vk.ImageLayout {
+	switch layout {
+	case .Undefined:    return .UNDEFINED
+	case .General:      return .GENERAL
+	case .Read_Only:    return .SHADER_READ_ONLY_OPTIMAL
+	case .Color_Target: return .COLOR_ATTACHMENT_OPTIMAL
+	case .Depth_Target: return .DEPTH_ATTACHMENT_OPTIMAL
+	case .Transfer_Src: return .TRANSFER_SRC_OPTIMAL
+	case .Transfer_Dst: return .TRANSFER_DST_OPTIMAL
+	case .Present:      return .PRESENT_SRC_KHR
+	}
+	return .UNDEFINED
 }
 
 @(private)
 WRITE_ACCESS :: vk.AccessFlags2{.SHADER_WRITE, .SHADER_STORAGE_WRITE, .COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE, .TRANSFER_WRITE, .HOST_WRITE, .MEMORY_WRITE, .ACCELERATION_STRUCTURE_WRITE_KHR}
 
-// Source scope of a dependency: the stages of the last write (or layout
-// transition), plus those of every read since when the access must wait for
-// them, with only write bits in the access mask. Reads need an execution
-// dependency only.
+// A source scope makes only the memory of writes available.
 @(private)
-vk_source_info :: proc(h: Vk_Hazard, after_reads: bool) -> Access_Info {
-	info := Access_Info{h.write_stages, vk_access_info(h.write, {}).access & WRITE_ACCESS}
-	if after_reads {info.stages += h.read_stages}
-	return info
-}
-
-// A read the state already made visible to the stages it runs in.
-@(private)
-vk_read_visible :: proc(h: Vk_Hazard, access: Access, dst: Access_Info) -> bool {
-	return access in h.reads && dst.stages <= h.read_stages
-}
-
-cmd_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access) {
-	vk_barrier_buffer(c, buffer, access, ANY_SHADER)
+vk_source_access :: proc "contextless" (src: Hazard_Scope) -> vk.AccessFlags2 {
+	return vk_access_flags2(src.accesses) & WRITE_ACCESS
 }
 
 @(private)
-vk_barrier_buffer :: proc(c: ^Command_List, buffer: Buffer, access: Access, stages: Shader_Stages) {
-	b := pool_get(&c.device.buffers, base.Handle(buffer))
-	if b == nil {return}
-	assert(!c.in_render_pass, "rhi: buffer barriers must be recorded outside render passes")
-	h := &b.hazard
-	dst := vk_access_info(access, stages)
-	if access_is_write(access) {
-		if h.write != .None || h.reads != {} {vk_queue_memory_barrier(c, vk_source_info(h^, true), dst)}
-		h^ = {write = access, write_stages = dst.stages}
-		return
-	}
-	if vk_read_visible(h^, access, dst) {return}
-	if h.write != .None {vk_queue_memory_barrier(c, vk_source_info(h^, false), dst)}
-	h.reads += {access}
-	h.read_stages += dst.stages
-}
-
-@(private)
-vk_queue_memory_barrier :: proc(c: ^Command_List, src, dst: Access_Info) {
+hazard_memory :: proc(c: ^Command_List, src, dst: Hazard_Scope) {
 	if !c.memory_pending {
 		c.memory_barrier = {sType = .MEMORY_BARRIER_2}
 		c.memory_pending = true
 	}
-	c.memory_barrier.srcStageMask += src.stages if src.stages != {} else {.ALL_COMMANDS}
-	c.memory_barrier.srcAccessMask += src.access
-	c.memory_barrier.dstStageMask += dst.stages
-	c.memory_barrier.dstAccessMask += dst.access
-}
-
-// mip: the one mip the access reaches, or -1 for all of them.
-cmd_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, mip: i32 = -1) {
-	vk_barrier_texture(c, texture, access, mip, ANY_SHADER)
+	c.memory_barrier.srcStageMask += vk_stage_flags2(src.stages) if src.stages != {} else {.ALL_COMMANDS}
+	c.memory_barrier.srcAccessMask += vk_source_access(src)
+	c.memory_barrier.dstStageMask += vk_stage_flags2(dst.stages)
+	c.memory_barrier.dstAccessMask += vk_access_flags2(dst.accesses)
 }
 
 @(private)
-vk_barrier_texture :: proc(c: ^Command_List, texture: Texture, access: Access, mip: i32, stages: Shader_Stages) {
-	t := pool_get(&c.device.textures, base.Handle(texture))
-	if t == nil || mip >= i32(t.desc.mip_levels) {return}
-	if mip < 0 {vk_barrier_levels(c, t, access, 0, t.desc.mip_levels, stages)} else {vk_barrier_levels(c, t, access, u32(mip), 1, stages)}
-}
-
-// Brings mips [first, first + count) to an access with one barrier for each
-// run of mips in one state: a texture used whole takes one.
-@(private)
-vk_barrier_levels :: proc(c: ^Command_List, t: ^Vk_Texture, access: Access, first, count: u32, stages: Shader_Stages = {}) {
-	if t.desc.heap != 0 && !t.held {vk_alias_take(c, t, vk_access_info(access, stages))}
-	for at := first; at < first + count; {
-		run := at + 1
-		for run < first + count && t.levels[run] == t.levels[at] {run += 1}
-		level := vk_barrier_level(c, t, t.levels[at], access, stages, at, run - at)
-		for &l in t.levels[at:run] {l = level}
-		at = run
-	}
-}
-
-// A texture of a heap takes its range from the textures that overlap it,
-// before its access dst: what they held is gone, and its mips start
-// undefined after every access to them, whose writes a memory barrier
-// makes available to it.
-@(private)
-vk_alias_take :: proc(c: ^Command_List, t: ^Vk_Texture, dst: Access_Info) {
-	d := c.device
-	heap := pool_get(&d.heaps, base.Handle(t.desc.heap))
-	if heap == nil {return}
-	src: Access_Info
-	for handle in heap.textures[:heap.count] {
-		other := pool_get(&d.textures, base.Handle(handle))
-		if other == nil || other == t || !other.held || other.desc.offset >= t.desc.offset + t.placed || t.desc.offset >= other.desc.offset + other.placed {continue}
-		for &level in other.levels[:other.desc.mip_levels] {
-			before := vk_source_info(level.hazard, true)
-			src.stages += before.stages
-			src.access += before.access
-			level = {layout = .UNDEFINED}
-		}
-		other.held = false
-	}
-	t.held = true
-	for &level in t.levels[:t.desc.mip_levels] {level = {layout = .UNDEFINED, hazard = {write_stages = src.stages}}}
-	if src.access != {} {vk_queue_memory_barrier(c, src, dst)}
-}
-
-// The barrier a run of mips in state `level` needs for an access, and their state after it.
-@(private)
-vk_barrier_level :: proc(c: ^Command_List, t: ^Vk_Texture, level: Vk_Level, access: Access, stages: Shader_Stages, first, count: u32) -> Vk_Level {
-	level := level
-	h := &level.hazard
-	new_layout := vk_layout_for(t, level.layout, access)
-	layout_change := new_layout != level.layout
-	dst := vk_access_info(access, stages)
-	if !layout_change {
-		if access_is_write(access) {
-			if h.write == .None && h.reads == {} {h^ = {write = access, write_stages = dst.stages}; return level}
-		} else if h.write == .None || vk_read_visible(h^, access, dst) {
-			h.reads += {access}
-			h.read_stages += dst.stages
-			return level
-		}
-	}
-	assert(!c.in_render_pass, "rhi: texture transitions must be recorded outside render passes")
+hazard_image :: proc(c: ^Command_List, t: ^Vk_Texture, old, new: Layout, src, dst: Hazard_Scope, first, count: u32) {
 	// Barriers of one batch are not ordered among themselves: a second one
 	// of the same mips waits for the first in a batch of its own.
 	for pending in c.image_barriers[:c.image_count] {
 		r := pending.subresourceRange
 		if pending.image == t.image && r.baseMipLevel < first + count && first < r.baseMipLevel + r.levelCount {vk_flush_barriers(c); break}
 	}
-	src := vk_source_info(h^, access_is_write(access) || layout_change)
 	if c.image_count == MAX_PENDING_IMAGE_BARRIERS {vk_flush_barriers(c)}
 	c.image_barriers[c.image_count] = {
 		sType = .IMAGE_MEMORY_BARRIER_2,
 		// First use (UNDEFINED, e.g. a freshly acquired swapchain image) chains
 		// with the acquire semaphore wait, which covers ALL_COMMANDS.
-		srcStageMask = src.stages if src.stages != {} else {.ALL_COMMANDS},
-		srcAccessMask = src.access,
-		dstStageMask = dst.stages if dst.stages != {} else {.BOTTOM_OF_PIPE},
-		dstAccessMask = dst.access,
-		oldLayout = level.layout,
-		newLayout = new_layout,
+		srcStageMask = vk_stage_flags2(src.stages) if src.stages != {} else {.ALL_COMMANDS},
+		srcAccessMask = vk_source_access(src),
+		dstStageMask = vk_stage_flags2(dst.stages) if dst.stages != {} else {.BOTTOM_OF_PIPE},
+		dstAccessMask = vk_access_flags2(dst.accesses),
+		oldLayout = vk_image_layout(old),
+		newLayout = vk_image_layout(new),
 		srcQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
 		dstQueueFamilyIndex = vk.QUEUE_FAMILY_IGNORED,
 		image = t.image,
 		subresourceRange = {aspectMask = t.aspect, baseMipLevel = first, levelCount = count, layerCount = max(t.desc.layers, 1)},
 	}
 	c.image_count += 1
-	level.layout = new_layout
-	if access_is_write(access) {
-		h^ = {write = access, write_stages = dst.stages}
-	} else if layout_change {
-		// The layout transition is a write made visible to this reader; later
-		// readers chain from this reader's stages.
-		h^ = {write = access, write_stages = dst.stages, reads = {access}, read_stages = dst.stages}
-	} else {
-		h.reads += {access}
-		h.read_stages += dst.stages
-	}
-	return level
+}
+
+@(private)
+hazard_accel_read :: proc(c: ^Command_List, accel: Accel, stages: Shader_Stages) {
+	if a := pool_get(&c.device.accels, base.Handle(accel)); a != nil {hazard_buffer(c, a.buffer, .Accel_Read, stages)}
 }
 
 @(private)
@@ -322,10 +216,19 @@ vk_flush_barriers :: proc(c: ^Command_List) {
 		info.imageMemoryBarrierCount = u32(c.image_count)
 		info.pImageMemoryBarriers = &c.image_barriers[0]
 	}
-	c.timed_work = true
+	vk_count(c, .Barrier)
 	c.device.dvk.CmdPipelineBarrier2(c.cmd, &info)
 	c.image_count = 0
 	c.memory_pending = false
+}
+
+// The native command buffer of the list, for a platform service that records
+// into it: its VkCommandBuffer, the barriers asked for so far recorded. The
+// hazard tracker knows nothing of what the service records. Outside a render pass.
+cmd_native :: proc(c: ^Command_List) -> rawptr {
+	assert(!c.in_render_pass, "rhi: native commands inside a render pass")
+	vk_flush_barriers(c)
+	return rawptr(c.cmd)
 }
 
 // ---------------------------------------------------------------- render passes
@@ -333,6 +236,7 @@ vk_flush_barriers :: proc(c: ^Command_List) {
 cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 	d := c.device
 	assert(!c.in_render_pass, "rhi: nested render pass")
+	access_note_pass(c, desc)
 	c.in_render_pass = true
 	c.pass = desc^
 	c.pass_failed = false
@@ -346,9 +250,17 @@ cmd_begin_render_pass :: proc(c: ^Command_List, desc: ^Render_Pass_Desc) {
 		if i == desc.color_count && texture == 0 {break}
 		size: [2]u32
 		inside: bool
-		if t := pool_get(&d.textures, base.Handle(texture)); t != nil {size, inside = attachment_extent(t.desc, mip, layer)}
-		if !inside {
-			set_error(d, "render pass %s: its %s target is not a texture or has no mip %d or layer %d", desc.name, "depth" if i == desc.color_count else "color", mip, layer)
+		problem: string
+		if t := pool_get(&d.textures, base.Handle(texture)); t != nil {
+			size, inside = attachment_extent(t.desc, mip, layer)
+			load, store := desc.depth.load, desc.depth.store
+			if i < desc.color_count {load, store = desc.colors[i].load, desc.colors[i].store}
+			problem = attachment_problem(t.desc, load, store)
+		}
+		kind := "depth" if i == desc.color_count else "color"
+		if !inside {set_error(d, "render pass %s: its %s target is not a texture or has no mip %d or layer %d", desc.name, kind, mip, layer)}
+		if problem != "" {set_error(d, "render pass %s: its %s target: %s", desc.name, kind, problem)}
+		if !inside || problem != "" {
 			c.pass_failed = true
 			return
 		}
@@ -381,11 +293,12 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		// A resource the pass writes takes one barrier, which covers its reads
 		// in the pass and makes what it leaves visible to the readers after it.
 		if .Shader_Write in u.access {
-			if u.texture != 0 {vk_barrier_texture(c, u.texture, .Shader_Write, u.mip, u.stages)} else {vk_barrier_buffer(c, u.buffer, .Shader_Write, u.stages)}
+			if u.texture != 0 {hazard_texture(c, u.texture, .Shader_Write, u.mip, u.stages)} else {hazard_buffer(c, u.buffer, .Shader_Write, u.stages)}
 			continue
 		}
+		if .Shader_Atomic in u.access {hazard_buffer(c, u.buffer, .Shader_Atomic, u.stages); continue}
 		for access in u.access {
-			if u.texture != 0 {vk_barrier_texture(c, u.texture, access, u.mip, u.stages)} else {vk_barrier_buffer(c, u.buffer, access, u.stages)}
+			if u.texture != 0 {hazard_texture(c, u.texture, access, u.mip, u.stages)} else {hazard_buffer(c, u.buffer, access, u.stages)}
 		}
 	}
 	colors: [MAX_COLOR_TARGETS]vk.RenderingAttachmentInfo
@@ -422,10 +335,11 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		pDepthAttachment = &depth_info if has_depth else nil,
 	}
 	if desc.name != "" {vk_label_push(c, desc.name)}
-	c.timed_work = true
+	vk_count(c, .Render_Pass)
 	d.dvk.CmdBeginRendering(c.cmd, &info)
-	vk_viewport(c, 0, 0, f32(c.pass_extent.x), f32(c.pass_extent.y))
-	vk_scissor(c, 0, 0, c.pass_extent.x, c.pass_extent.y)
+	area := pass_area(desc.area, c.pass_extent)
+	vk_viewport(c, 0, 0, f32(area.x), f32(area.y))
+	vk_scissor(c, 0, 0, area.x, area.y)
 	c.pipeline, c.slots, c.dirty = c.pass_pipeline, c.pass_slots, true
 	for &command in c.commands[:c.command_count] {
 		switch command.kind {
@@ -433,6 +347,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			c.pipeline = command.pipeline
 			if p := grow_pool_get(&d.pipelines, base.Handle(command.pipeline)); p != nil {
 				vk_count(c, .Pipeline_Bind)
+				vk_pressure(c, p.pressure)
 				vk_pipeline_bind(c, p)
 				vk_mark(c, .Pipeline, vk_pipeline_name(p))
 			}
@@ -535,7 +450,7 @@ vk_pass_draw :: proc(c: ^Command_List) -> bool {
 		s := c.slots[i]
 		switch slot.kind {
 		case .Uniform_Buffer, .Storage_Buffer: vk_pass_use(c, 0, s.buffer, .Shader_Read, stages = slot.stages)
-		case .Storage_Buffer_RW:               vk_pass_use(c, 0, s.buffer, .Shader_Write, stages = slot.stages)
+		case .Storage_Buffer_RW:               vk_pass_use(c, 0, s.buffer, .Shader_Atomic if s.atomic else .Shader_Write, stages = slot.stages)
 		case .Sampled_Texture:                 vk_pass_use(c, s.texture, 0, .Shader_Read, s.mip, slot.stages)
 		case .Storage_Texture:                 vk_pass_use(c, s.texture, 0, .Shader_Write, s.mip, slot.stages)
 		case .Sampler, .Texture_Table:
@@ -599,6 +514,7 @@ cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	c.dirty = true
 	if c.in_render_pass {vk_pass_record(c, {kind = .Pipeline, pipeline = bound})} else if p != nil {
 		vk_count(c, .Pipeline_Bind)
+		vk_pressure(c, p.pressure)
 		vk_pipeline_bind(c, p)
 		vk_mark(c, .Pipeline, vk_pipeline_name(p))
 	}
@@ -621,11 +537,14 @@ vk_slot_set :: proc(c: ^Command_List, slot: u32, binding: Slot_Binding) {
 	if c.in_render_pass {vk_pass_record(c, {kind = .Slot, slot = slot, binding = binding})}
 }
 
-cmd_bind_buffer :: proc(c: ^Command_List, slot: u32, buffer: Buffer, offset: u64 = 0, size: u64 = 0) {
+// atomic: the shaders of the slot update the buffer only with atomics, so
+// it needs no barrier against the atomic updates of the dispatches and draws
+// before it (Access.Shader_Atomic).
+cmd_bind_buffer :: proc(c: ^Command_List, slot: u32, buffer: Buffer, offset: u64 = 0, size: u64 = 0, atomic := false) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || !binding_slot_valid(slot, .Storage_Buffer) {set_error(c.device, "invalid buffer binding at slot %d", slot); return}
 	range := size if size > 0 else b.size - offset
-	vk_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range})
+	vk_slot_set(c, slot, {set = true, buffer = buffer, offset = offset, range = range, atomic = atomic})
 }
 
 cmd_bind_transient :: proc(c: ^Command_List, slot: u32, t: Transient) {
@@ -674,74 +593,6 @@ cmd_bind_accel :: proc(c: ^Command_List, slot: u32, accel: Accel) {
 	vk_slot_set(c, slot, {set = true, accel = accel})
 }
 
-// A resource a slot of the bound compute pipeline writes: its write barrier
-// already covers reads of the same buffer or texture mip(s) by other slots.
-@(private)
-Vk_Slot_Write :: struct {
-	buffer:  Buffer,
-	texture: Texture,
-	mip:     i32,
-}
-
-// Transitions every resource bound to the current compute pipeline to the
-// access its binding kind implies. Writes go first and suppress matching reads
-// so a resource bound to both slots stays dirty for later readers.
-@(private)
-vk_auto_transitions :: proc(c: ^Command_List) {
-	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
-	d := c.device
-	used := p.used_slots[:p.used_count]
-	writes: [MAX_BINDING_SLOTS]Vk_Slot_Write = ---
-	write_count := 0
-	for i in used {
-		if !c.slots[i].set {continue}
-		s := c.slots[i]
-		#partial switch p.slots[i].kind {
-		case .Storage_Buffer_RW:
-			vk_barrier_buffer(c, s.buffer, .Shader_Write, {.Compute})
-			writes[write_count] = {buffer = s.buffer}
-			write_count += 1
-		case .Storage_Texture:
-			vk_barrier_texture(c, s.texture, .Shader_Write, s.mip, {.Compute})
-			writes[write_count] = {texture = s.texture, mip = s.mip}
-			write_count += 1
-		}
-	}
-	written := writes[:write_count]
-	for i in used {
-		if !c.slots[i].set {continue}
-		s := c.slots[i]
-		#partial switch p.slots[i].kind {
-		case .Uniform_Buffer, .Storage_Buffer:
-			covered := false
-			for w in written {if w.buffer != 0 && w.buffer == s.buffer {covered = true; break}}
-			if !covered {vk_barrier_buffer(c, s.buffer, .Shader_Read, {.Compute})}
-		case .Sampled_Texture:
-			// A mip a slot writes keeps the state of that write even when it is in
-			// the mips read: marking it read now would take the write, which the
-			// dispatch has not made yet, for one made visible to the next reader.
-			t := pool_get(&d.textures, base.Handle(s.texture))
-			if t == nil {continue}
-			first, end := u32(max(s.mip, 0)), u32(s.mip + 1) if s.mip >= 0 else t.desc.mip_levels
-			for at := first; at < end; {
-				if vk_mip_written(written, s.texture, at) {at += 1; continue}
-				run := at + 1
-				for run < end && !vk_mip_written(written, s.texture, run) {run += 1}
-				vk_barrier_levels(c, t, .Shader_Read, at, run - at, {.Compute})
-				at = run
-			}
-		case .Accel:
-			if a := pool_get(&d.accels, base.Handle(s.accel)); a != nil {vk_barrier_buffer(c, a.buffer, .Accel_Read, {.Compute})}
-		}
-	}
-}
-
-@(private)
-vk_mip_written :: proc(written: []Vk_Slot_Write, texture: Texture, mip: u32) -> bool {
-	for w in written {if w.texture == texture && (w.mip < 0 || u32(w.mip) == mip) {return true}}
-	return false
-}
-
 @(private)
 vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) -> bool {
 	p := grow_pool_get(&c.device.pipelines, base.Handle(c.pipeline)) // by handle: the pool may grow while bound
@@ -751,8 +602,9 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 		set_error(d, "pipeline %s cannot be used %s a render pass", vk_pipeline_name(p), "outside" if p.bind_point == .GRAPHICS else "inside")
 		return false
 	}
+	access_note_bound(c)
 	if bind_point == .COMPUTE {
-		vk_auto_transitions(c)
+		hazard_dispatch(c)
 		vk_flush_barriers(c)
 	}
 	if !c.dirty {return true}
@@ -787,12 +639,12 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 			view := t.view
 			if s.mip >= 0 && t.desc.mip_levels > 1 {view = t.mip_views[s.mip]}
 			layout := t.levels[max(s.mip, 0)].layout
-			if slot.kind == .Storage_Texture {layout = .GENERAL}
-			if layout != .GENERAL && layout != .SHADER_READ_ONLY_OPTIMAL && layout != .DEPTH_READ_ONLY_OPTIMAL {
+			if slot.kind == .Storage_Texture {layout = .General}
+			if layout != .General && layout != .Read_Only {
 				set_error(d, "pipeline %s: slot %d texture is not readable (missing barrier before the pass)", vk_pipeline_name(p), i)
 				return false
 			}
-			images[i] = {imageView = view, imageLayout = layout}
+			images[i] = {imageView = view, imageLayout = vk_image_layout(layout)}
 			w.pImageInfo = &images[i]
 		case .Sampler:
 			sampler := pool_get(&d.samplers, base.Handle(s.sampler))
@@ -880,7 +732,15 @@ cmd_dispatch_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64) {
 
 // ---------------------------------------------------------------- copies
 
+// Vulkan fills and copies buffers with its transfer commands, which keep the
+// order of the list as they are: the shader is checked, and not kept.
+words_shader_set :: proc(d: ^Device, code: ^Shader_Code) -> bool {
+	if problem := words_shader_problem(code); problem != "" {set_error(d, "%s", problem); return false}
+	return true
+}
+
 cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buffer, dst_offset: u64, size: u64) {
+	access_note(c, 0, src, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	s := pool_get(&d.buffers, base.Handle(src))
@@ -898,6 +758,7 @@ cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buf
 // so the byte goes into all four of each. Words of other values are written
 // with buffer_upload or from a shader.
 cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64, value: u8) {
+	access_note(c, 0, buffer, true)
 	assert(!c.in_render_pass)
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil || size == 0 {return}
@@ -911,6 +772,7 @@ cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64
 // Copies tightly packed rows from a buffer into one mip of a texture, layer
 // after layer.
 cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Texture, mip: u32 = 0, region := Texture_Region{}) {
+	access_note(c, 0, src, false); access_note(c, dst, 0, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	b := pool_get(&d.buffers, base.Handle(src))
@@ -919,7 +781,7 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 	area, inside := texture_region_resolve(t.desc, mip, region)
 	if !inside {return}
 	cmd_barrier_buffer(c, src, .Transfer_Read)
-	vk_barrier_levels(c, t, .Transfer_Write, mip, 1)
+	hazard_levels(c, t, .Transfer_Write, mip, 1)
 	vk_flush_barriers(c)
 	region := vk.BufferImageCopy{
 		bufferOffset = vk.DeviceSize(src_offset),
@@ -933,12 +795,13 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 
 // Copies mip 0 into a buffer as tightly packed rows, slice after slice of a 3D texture.
 cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, dst_offset: u64) {
+	access_note(c, src, 0, false); access_note(c, 0, dst, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	t := pool_get(&d.textures, base.Handle(src))
 	b := pool_get(&d.buffers, base.Handle(dst))
 	if b == nil || t == nil {return}
-	vk_barrier_levels(c, t, .Transfer_Read, 0, 1)
+	hazard_levels(c, t, .Transfer_Read, 0, 1)
 	cmd_barrier_buffer(c, dst, .Transfer_Write)
 	vk_flush_barriers(c)
 	region := vk.BufferImageCopy{
@@ -955,6 +818,7 @@ cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, 
 // the sRGB encodings of the two. What it copies between: texture_copy_problem;
 // neither is the image of the swapchain.
 cmd_copy_texture :: proc(c: ^Command_List, src: Texture, dst: Texture, src_mip: u32 = 0, dst_mip: u32 = 0, mips: u32 = 1) {
+	access_note(c, src, 0, false); access_note(c, dst, 0, true)
 	assert(!c.in_render_pass)
 	d := c.device
 	s := pool_get(&d.textures, base.Handle(src))
@@ -962,8 +826,8 @@ cmd_copy_texture :: proc(c: ^Command_List, src: Texture, dst: Texture, src_mip: 
 	if s == nil || t == nil {return}
 	if src == dst || s.swapchain || t.swapchain {set_error(d, "cmd_copy_texture: it copies between two textures of the device, not the image of the swapchain"); return}
 	if problem := texture_copy_problem(s.desc, t.desc, src_mip, dst_mip, mips); problem != "" {set_error(d, "cmd_copy_texture: %s", problem); return}
-	vk_barrier_levels(c, s, .Transfer_Read, src_mip, mips)
-	vk_barrier_levels(c, t, .Transfer_Write, dst_mip, mips)
+	hazard_levels(c, s, .Transfer_Read, src_mip, mips)
+	hazard_levels(c, t, .Transfer_Write, dst_mip, mips)
 	vk_flush_barriers(c)
 	regions: [MAX_TEXTURE_MIPS]vk.ImageCopy
 	for &region, k in regions[:mips] {
@@ -1014,6 +878,12 @@ cmd_timestamp :: proc(c: ^Command_List, name: string) {
 vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
 	c.timed_work = true
 	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
+}
+
+// Keeps what a pipeline bound asks of a core in the pass it is bound in.
+@(private)
+vk_pressure :: proc(c: ^Command_List, pressure: Pipeline_Pressure) {
+	if !c.immediate {frame_passes_pressure(&c.device.frames[c.device.slot].recorded, pressure)}
 }
 
 @(private)

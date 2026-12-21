@@ -210,6 +210,25 @@ without fading during editing. Transform uses a narrower label column for its th
 - `scroll.odin`: caller-owned offset, virtualized `list_begin`/`rows_begin`, innermost-scrollable
   wheel routing (horizontal fallback, Ctrl/Cmd+wheel `zoom`), focus auto-scroll, `Scroll.bar`.
 
+### Graph
+
+`graph(ctx, id, width, height, ^Graph, ^Graph_View)` (`graph.odin`) draws nodes and arrows that
+the pointer pans, zooms and selects. It returns `Graph_Event` (`clicked`, `double`, `right` as
+node+1). The caller keeps `Graph.nodes`/`edges` (strings live until the frame ends) and the view.
+It calls `graph_changed` when they change and `graph_fit` to show all of it, however small.
+`Graph_View.layout` (`graph_layout.odin`):
+
+- `Horizontal`/`Vertical`: layers by longest path, as Graphviz dot. With `focus` (node+1) they
+  count from it: users before, uses after, as Sourcetrail. Barycenter sweeps keep the order with
+  the fewest crossings, nodes center on their neighbors, and cycle edges draw back as `back`.
+- `Free`: forces as Obsidian's graph view; it cools to still, and a dragged node warms it again.
+
+A graph too big to read whole first shows its focus, or the start of its layers, at a readable
+zoom. Edge labels show while there are few edges, else those of the hovered node.
+Switching layouts eases each node to its new place. Arranging uses `context.temp_allocator`
+only when the graph or layout changes; a frame allocates nothing. The graph is a `.Scroll` widget
+without content, so the wheel over it zooms and leaves any scroll area around it still.
+
 ### Sheet
 
 Context default look loaded from a `.ui` style sheet (`context_sheet_set`, `tone`, `metric`,

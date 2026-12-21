@@ -21,6 +21,8 @@ View_Inspection :: struct {
 	mode:   Debug_View,
 	record: Stage_Proc,
 	user:   rawptr,
+	uses:   [RENDER_USE_CAPACITY]Render_Use, // all record binds (pass_resource), as a node declares them (node_uses_valid)
+	use_count: int,
 	postprocess: Postprocess_Inspect,
 }
 

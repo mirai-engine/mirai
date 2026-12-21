@@ -197,7 +197,7 @@ ai_code_walk :: proc(s:^Session,m:^Ai,folder,relative:string,out:^[dynamic]Ai_Co
     if error!=nil {return}
     names:=project.FOLDER_NAMES
     for entry in entries {
-        if entry.name=="" || entry.name[0]=='.' {continue}
+        if entry.name=="" || base.name_hidden(entry.name) {continue}
         path:=relative==""?entry.name:fmt.tprintf("%s/%s",relative,entry.name)
         if entry.type==.Directory {
             if depth==0 && entry.name==names[.Assets] {continue}

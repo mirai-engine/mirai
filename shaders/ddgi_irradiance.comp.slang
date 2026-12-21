@@ -93,6 +93,21 @@ groupshared uint tile_light;
 groupshared uint tile_moved;
 groupshared uint tile_peak;
 
+// The alpha of each decoded ray is its share of sky.
+float4 probe_lobe<let NARROW : bool>(float3 dir, uint rays) {
+    float4 sum = float4(0.0);
+    float weight = 0.0;
+    for (uint r = 0u; r < rays; r++) {
+        float w = dot(dir, ray_dirs[r]);
+        if (NARROW ? w < 0.8 : !(w > 0.0)) continue;
+        if (NARROW) w = pow(w, PROBE_GLOSS_POWER);
+        sum += ray_values[r] * w;
+        weight += w;
+    }
+    return weight > (NARROW ? 1e-6 : 1e-4) ?
+        float4(finite_or_zero(sum.rgb / weight), sum.a / weight) : float4(0.0);
+}
+
 // The light a texel takes: `blend` of the way from what it held (`stored`,
 // as the atlas keeps it, and decoded) to `fresh`, or all the way in each
 // channel where that step is less than the half float of the atlas holds:
@@ -111,8 +126,8 @@ float4 probe_neighbor(int3 cell, uint cascade, int3 step, uint self_index, float
     int3 corner = probe_corner_cell(cascade);
     if (any(other_cell < corner) || any(other_cell >= corner + int3(frame.volume_counts.xyz))) return float4(0.0, 0.0, 0.0, -1.0);
     uint other = probe_slot(cascade, other_cell);
-    Probe probe = probes[other];
-    if (!probe_holds(probe, other_cell) || (probe.cell.w & PROBE_BURIED) != 0) return float4(0.0, 0.0, 0.0, -1.0);
+    int4 probe = probes[other].cell;
+    if (!probe_holds(probe, other_cell) || (probe.w & PROBE_BURIED) != 0) return float4(0.0, 0.0, 0.0, -1.0);
     uint per_row = frame.volume_atlas.x;
     int2 tile = int2(int(other % per_row), int(other / per_row));
     float2 oct = oct_encode(dir) * 0.5 + 0.5;
@@ -147,7 +162,8 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     GroupMemoryBarrierWithGroupSync();
     for (uint r = local_index; r < rays; r += (MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         float4 ray_value = ray_data.Load(int3(int2(r, slot), 0));
-        ray_values[r] = float4(probe_light_decode(ray_value.rgb), ray_value.a);
+        float sky = ray_value.a >= params.max_distance ? 1.0 : 0.0;
+        ray_values[r] = float4(probe_light_decode(ray_value.rgb), sky);
         // A ray that met the inside of geometry has no direction: no texel weighs it.
         ray_dirs[r] = ray_value.a < 0.0 ? float3(0.0) : probe_ray_direction(probe, r, params.rays_per_probe);
         if (ray_value.a < 0.0) InterlockedAdd(backfaces, 1u);
@@ -155,7 +171,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     GroupMemoryBarrierWithGroupSync();
     uint cascade;
     int3 cell = probe_slot_cell(probe, cascade);
-    Probe state = probes[probe];
+    int4 state = probes[probe].cell;
     bool held = probe_holds(state, cell);
     bool buried = backfaces * 4u > rays;
     // Buried, it keeps what it had.
@@ -166,40 +182,12 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     int2 origin = int2(int(probe % per_row), int(probe / per_row)) * TILE;
     bool interior = all(local >= int2(1)) && all(local < int2(TILE - 1));
     float light = 0.0, moved = 0.0;
-    float4 stored = irradiance[origin + local];
+    float4 stored = interior ? kept.Load(int3(origin + local, 0)) : float4(0.0);
     float4 before = float4(probe_light_decode(stored.rgb), stored.a);
-    int2 gloss_origin = int2(probe_gloss_origin(float2(origin / TILE), probe_gloss_under()));
-    int across = GLOSS - 2;
-    for (int j = int(local_index); j < across * across; j += THREADS) {
-        int2 inside = int2(j % across, j / across);
-        float3 lobe_dir = oct_decode(((float2(inside) + 0.5) / float(across)) * 2.0 - 1.0);
-        float4 narrow_sum = float4(0.0);
-        float narrow_weight = 0.0;
-        for (uint r = 0u; r < rays; r++) {
-            // Past this cosine a ray weighs nothing against those of the lobe.
-            float along = dot(lobe_dir, ray_dirs[r]);
-            if (along < 0.8) continue;
-            float4 sample_value = ray_values[r];
-            float n = pow(along, PROBE_GLOSS_POWER);
-            narrow_sum += float4(sample_value.rgb, sample_value.a >= params.max_distance ? 1.0 : 0.0) * n;
-            narrow_weight += n;
-        }
-        gloss_values[(inside.y + 1) * GLOSS + inside.x + 1] = narrow_weight > 1e-6 ? float4(finite_or_zero(narrow_sum.rgb / narrow_weight), narrow_sum.a / narrow_weight) : float4(0.0);
-    }
     if (interior) {
         float2 oct = ((float2(local - 1) + 0.5) / float(TILE - 2)) * 2.0 - 1.0;
         float3 texel_dir = oct_decode(oct);
-        // With the light, the share of it that comes from the sky: of the rays that meet nothing.
-        float4 sum = float4(0.0);
-        float weight_sum = 0.0;
-        for (uint r = 0u; r < rays; r++) {
-            float w = dot(texel_dir, ray_dirs[r]);
-            if (!(w > 0.0)) continue;
-            float4 sample_value = ray_values[r];
-            sum += float4(sample_value.rgb, sample_value.a >= params.max_distance ? 1.0 : 0.0) * w;
-            weight_sum += w;
-        }
-        float4 value = weight_sum > 1e-4 ? float4(finite_or_zero(sum.rgb / weight_sum), sum.a / weight_sum) : float4(0.0);
+        float4 value = probe_lobe<false>(texel_dir, rays);
         float3 self = probe_world_position(probe);
         float filter_weight = 1.0;
         int3 steps[6] = {int3(1, 0, 0), int3(-1, 0, 0), int3(0, 1, 0), int3(0, -1, 0), int3(0, 0, 1), int3(0, 0, -1)};
@@ -225,15 +213,22 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     }
     GroupMemoryBarrierWithGroupSync();
     float share = float(tile_moved) / max(float(tile_light), 1.0);
-    float noise = asfloat(state.frames.w);
-    // Kept awake by a change of the scene, not by its own light moving (frame + 1).
-    bool marked = state.frames.z > params.frame_number;
+    float noise = asfloat(probes[probe].hits.w);
+    bool marked = (state.w & PROBE_MARKED) != 0;
     bool change = !held || marked || share > max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise);
     if (interior && !change) tile_values[local.y][local.x] = probe_blend(stored, before, tile_values[local.y][local.x], PROBE_BLEND);
+    int2 gloss_origin = int2(probe_gloss_origin(float2(origin / TILE), probe_gloss_under()));
+    int across = GLOSS - 2;
     for (int j = int(local_index); j < across * across; j += THREADS) {
-        int2 at = int2(j % across, j / across) + 1;
-        float4 held_narrow = irradiance[gloss_origin + at];
-        if (!change) gloss_values[at.y * GLOSS + at.x] = probe_blend(held_narrow, float4(probe_light_decode(held_narrow.rgb), held_narrow.a), gloss_values[at.y * GLOSS + at.x], PROBE_BLEND);
+        int2 inside = int2(j % across, j / across);
+        int2 at = inside + 1;
+        float3 dir = oct_decode(((float2(inside) + 0.5) / float(across)) * 2.0 - 1.0);
+        float4 fresh = probe_lobe<true>(dir, rays);
+        if (!change) {
+            float4 old = irradiance[gloss_origin + at];
+            fresh = probe_blend(old, float4(probe_light_decode(old.rgb), old.a), fresh, PROBE_BLEND);
+        }
+        gloss_values[at.y * GLOSS + at.x] = fresh;
     }
     GroupMemoryBarrierWithGroupSync();
     int2 source = interior ? local : probe_tile_interior(local, TILE);
@@ -252,7 +247,7 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
     if (held && !marked && (share <= 0.5 * PROBE_SETTLED || seen <= PROBE_UNSEEN)) chosen[chosen_traced(slot)] |= CHOSEN_STILL;
     if (held && share <= max(PROBE_SETTLED, PROBE_NOISE_CHANGE * noise)) return;
     bool passing = (chosen[chosen_traced(slot)] & CHOSEN_PASSING) != 0u;
-    if (!passing || !held || marked) probes[probe].frames.z = max(probes[probe].frames.z, params.frame_number + 1u);
+    if (!passing || !held || marked) InterlockedMax(probes[probe].frames.z, params.frame_number + 1u);
     // What the probes beside it read of it moved: they are traced again next
     // frame, and a change spreads through the volume while it moves them.
     int3 corner = probe_corner_cell(cascade);
@@ -261,8 +256,8 @@ void main(uint3 group_id : SV_GroupID, uint3 local_id : SV_GroupThreadID, uint l
         int3 other_cell = cell + steps[k];
         if (any(other_cell < corner) || any(other_cell >= corner + int3(frame.volume_counts.xyz))) continue;
         uint other = probe_slot(cascade, other_cell);
-        Probe beside = probes[other];
-        if (!probe_holds(beside, other_cell) || (passing && (beside.cell.w & PROBE_PASSING) != 0)) continue;
+        int4 beside = probes[other].cell;
+        if (!probe_holds(beside, other_cell) || (passing && (beside.w & PROBE_PASSING) != 0)) continue;
         InterlockedMax(probes[other].frames.z, params.frame_number + 1u);
     }
 }

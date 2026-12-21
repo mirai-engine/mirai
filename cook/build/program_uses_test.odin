@@ -49,7 +49,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
         testing.expect_value(t,asset.material_save(path,types,{id=id,info=info,overlays=overlays}),asset.Error.None)
     }
     assets:=project.path(root,"assets",allocator=context.temp_allocator)
-    material(t,&types,project.path(assets,"glass.mat",allocator=context.temp_allocator),GLASS,"Glass",.Blend)
+    material(t,&types,project.path(assets,"glass.mat",allocator=context.temp_allocator),GLASS,"Glass",.Opaque,transmission=1)
     material(t,&types,project.path(assets,"stone.mat",allocator=context.temp_allocator),STONE,"Stone",.Opaque,{{id=1,material=MOSS,enabled=true}})
     material(t,&types,project.path(assets,"moss.mat",allocator=context.temp_allocator),MOSS,"Moss",.Mask)
     material(t,&types,project.path(assets,"ember.mat",allocator=context.temp_allocator),EMBER,"Ember",.Opaque)
@@ -58,7 +58,8 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     material(t,&types,project.path(assets,"rune.mat",allocator=context.temp_allocator),RUNE,"Rune",.Opaque)
     material(t,&types,project.path(assets,"tile.mat",allocator=context.temp_allocator),TILE,"Tile",.Opaque)
     // One entity lays rune over a cube; another shows tile blended; a third
-    // shows stone in its twelfth slot alone, blended there.
+    // shows stone in its twelfth slot alone, blended there: the glass layers
+    // draw a blend (abi.material_features).
     scene:asset.Scene
     testing.expect_value(t,asset.scene_init(&scene,&types,{1,8},context.temp_allocator),asset.Error.None)
     // The components of engine/render, with fields the cook does not read.
@@ -115,7 +116,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
     testing.expect(t,!layered,"no material draws layers")
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Glass}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Glass}},{"Tile",{.Opaque,.Glass}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

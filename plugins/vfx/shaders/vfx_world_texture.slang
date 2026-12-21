@@ -7,6 +7,7 @@
 // writes: vfx_world_texture_uv("fluid", ctx.uv0).
 #ifndef VFX_WORLD_TEXTURE_SLANG
 #define VFX_WORLD_TEXTURE_SLANG
+#include "bspline.slang"
 #define vfx_world_texture(name, position) vfx_world_texture_named(uint(getStringHash(name)), position)
 #define vfx_world_texture_uv(name, uv) vfx_world_texture_uv_named(uint(getStringHash(name)), uv)
 
@@ -18,17 +19,8 @@ float4 vfx_world_texture_smooth(uint texture, float2 uv) {
 #else
     if (!material_has(texture)) return float4(0.0);
     float2 size = float2(texture_size(material_textures[mirai_nonuniform(texture)], 0));
-    float2 st = uv * size - 0.5;
-    float2 cell = floor(st);
-    float2 f = st - cell;
-    float2 f2 = f * f, f3 = f2 * f;
-    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
-    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
-    float2 w3 = f3 / 6.0;
-    float2 g0 = w0 + w1, g1 = w2 + w3;
-    float2 near = (cell - 0.5 + w1 / g0) / size;
-    float2 far = (cell + 1.5 + w3 / g1) / size;
+    float2 near, far, g0, g1;
+    bspline_taps(uv, size, near, far, g0, g1);
     return g0.y * (g0.x * mirai_sample_texture_level(texture, near, 0.0) + g1.x * mirai_sample_texture_level(texture, float2(far.x, near.y), 0.0))
         + g1.y * (g0.x * mirai_sample_texture_level(texture, float2(near.x, far.y), 0.0) + g1.x * mirai_sample_texture_level(texture, far, 0.0));
 #endif

@@ -154,14 +154,6 @@ header_owner_set :: proc(data:[]u8,owner:base.Asset_Id) -> Error {
     return .None
 }
 
-// Writes owner into the header of the asset file at path, whole or not at all.
-file_owner_set :: proc(path:string,owner:base.Asset_Id) -> Error {
-    data,read_error:=serial.file_read(path,context.temp_allocator)
-    if read_error!=.None {return read_error==.Not_Found?.Not_Found:.IO}
-    header_owner_set(data,owner) or_return
-    return serial.file_write_atomic(path,data)==.None?.None:.IO
-}
-
 // One entry of the directory, checked against the file: inside it, aligned,
 // and with a decompressed size the pieces its stored bytes hold can make.
 @(private)

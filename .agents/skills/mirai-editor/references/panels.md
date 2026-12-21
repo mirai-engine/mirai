@@ -24,6 +24,28 @@ The entire editor UI runs in one `ui.Context` per frame (`Editor_Ui.ctx`); `shel
   timeline. Lists both UI Record captures and agent `profile.capture` runs, displaying the exact
   same [reading](../../mirai-agent-api/references/methods.md#profiling) as `profile.summary` and
   `profile.frames` (0-based frame indices, losses, worst frame cause, waits, memory notice).
+  *Stacks* beside Memory samples the threads' stacks every ms while recording; such a capture adds
+  Functions under CPU Zones: functions by self samples (ms and share; inclusive samples and
+  `file:line` in the tip) of both threads, the main one or the workers, with the samples lost and
+  how long a thread stood still each, as
+  [`profile.samples`](../../mirai-agent-api/references/methods.md#profiling) gives them.
+  Clicking a function opens, under it, the first 3 functions that call it and that it calls (by
+  stacks shared, as `profile.samples function` gives them), then its hottest instructions (up to 16,
+  in the order of the code: disassembly, offset, ms and share of its self samples; the line in the
+  tip), as `profile.instructions` gives them.
+  CPU Zones, GPU Passes and Functions filter rows by name; a row's tip gives its share of the
+  frame as `share`/`total_share`, and `%` (`Layout.profiler_shares`) shows CPU Zones in shares.
+  Right click copies a row, filters to its name or, for a zone, part or function, toggles *Ignore
+  in totals*: the same list as `profile.ignore`, which drops its own time from every share and an
+  ignored function from Functions. A zone's menu also has *Functions inside it*: Functions lists
+  the samples taken inside that zone (`profile.samples zone`) until *All* takes the whole capture
+  back.
+  A capture's CPU Zones end with *Call graph* (`profiler_graph.odin`): the graph the Dot export
+  writes, drawn with [`ui.graph`](../../mirai-ui/references/ui.md#graph). It shows the 64 hottest
+  zones, or with Stacks the functions around the open one (callers above it). Nodes and edges
+  are colored by heat. *Expand* opens it in its own window over the editor (Escape closes it).
+  With stacks, double-click a main thread zone to see its functions or a function to center it.
+  Choosing a capture without stacks returns the graph to *Zones* automatically.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, stays open across selection changes).
   Floating (default) or Docked (`Layout` preference, stays visible when empty to avoid viewport
@@ -200,7 +222,11 @@ machine `settings.mirai` (no undo; project overrides win on reload).
 File > Project settings lists `@(storage,life="setting")` by origin (Project, Engine, Plugins,
 Game), editing only the Project layer (Engine layer is edited via Graphics/preferences/`settings.set
 {layer:"engine"}`). Project section edits `project.mirai` (Build/Plugins changes trigger rebuild/
-restart). Input section (`input_settings.odin`) edits `Input_Settings` per action immediately.
+restart). The plugin picker and new project dialog list explicit choices and available plugins.
+Settings groups enabled engine plugins first. Search opens matching sections. Dependencies
+and automatic integrations stay out of the picker. Installed Git repositories
+retain their update and removal actions. The Input section in `input_settings.odin` updates
+`Input_Settings` immediately for each action.
 
 ## Project panels
 

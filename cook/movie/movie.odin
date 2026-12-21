@@ -12,6 +12,10 @@ Error :: enum u8 {
     Invalid,      // a size or a buffer that do not agree
     Out_Of_Memory,
     Write_Failed,
+    Unreadable,   // the file cannot be read
+    Malformed,    // not an OpenEXR, or one cut short or inconsistent
+    Unsupported,  // an OpenEXR this reader does not take
+    Too_Large,    // past EXR_MAX_SIDE or EXR_MAX_PIXELS
 }
 
 error_message :: proc(error:Error) -> string {
@@ -20,6 +24,10 @@ error_message :: proc(error:Error) -> string {
     case .Invalid:       return "the size of the image and its pixels do not agree"
     case .Out_Of_Memory: return "out of memory"
     case .Write_Failed:  return "the file could not be written"
+    case .Unreadable:    return "the file could not be read: check the path and its permissions"
+    case .Malformed:     return "not a valid OpenEXR file, or one cut short"
+    case .Unsupported:   return "an OpenEXR this reader does not take: it reads scanline images of half or float R, G and B channels, uncompressed or ZIP compressed"
+    case .Too_Large:     return "the image is too large to read"
     }
     return ""
 }

@@ -1,10 +1,98 @@
 package fog
 
-import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
+
+@(test)
+only_continuous_fog_around_the_eye_occludes :: proc(t:^testing.T) {
+    state:=Fog_Gpu{}
+    pose:=mm.Transform{position={80,-5,0},rotation=1,scale=1}
+    place:=volume.box({100,100,100})
+    fog:=Fog_Volume{density=1,zone={blend=4}}
+    volume_gpu(&state,fog,place,pose,nil)
+    v:=fog_visibility(pose.position,&state)
+    testing.expect_value(t,v,render.Media_Visibility{loss=1,reach=98,opaque=32})
+    state.volumes[0].start.x=3
+    testing.expect_value(t,fog_visibility(pose.position,&state),render.Media_Visibility{loss=0.25,reach=98})
+    state.volumes[0].start.x=0
+    testing.expect_value(t,fog_visibility({155,-5,0},&state).opaque,f32(0))
+    state.volumes[0].params.x=1
+    mist:=fog_visibility(pose.position,&state)
+    testing.expect_value(t,mist.opaque,f32(0))
+    testing.expect_value(t,mist.loss,v.loss)
+    state.volumes[0].params.x=0
+    volume_gpu(&state,{},volume.box({5,5,5}),{position={100,-5,0},rotation=1,scale=1},nil)
+    gap:=fog_visibility(pose.position,&state)
+    testing.expect_value(t,gap.reach,f32(15))
+    testing.expect_value(t,gap.opaque,f32(0))
+    testing.expect_value(t,fog_visibility({100,-5,0},&state),render.Media_Visibility{})
+    state.count=1
+    testing.expect(t,medium_gpu(&state,{box={position=pose.position,rotation=1,scale=100},
+        density=8,glass=true,shade={0.9,0.5,0.25}}))
+    testing.expect_value(t,fog_visibility(pose.position,&state),
+                         render.Media_Visibility{loss=1.25,reach=88.4,opaque=32})
+    testing.expect(t,medium_gpu(&state,{box=pose,dry=true}))
+    testing.expect_value(t,fog_visibility(pose.position,&state),render.Media_Visibility{})
+}
+
+@(test)
+fog_fields_keep_their_grid_and_only_replace_the_march_where_applied :: proc(t:^testing.T) {
+    pass:render.Pass
+    view:type_of(pass.pass^)
+    pass.pass,pass.stage=&view,.Gbuffer
+    buffer:=render.Buffer_Desc{"fields",16+2*2*2*2*3*16}
+    field:=render.Media_Field{id=4,cells={2,2,2},layers=3,phase={1,0,1},offset=16,parity=4,
+        corner={1,-2,3},cell_size=0.5,density=2,albedo={0.25,0.5,1},anisotropy=-0.35,emission={4,0,1}}
+    v:=field_gpu(field)
+    testing.expect_value(t,v.medium,[4]f32{0.5,1,2,2})
+    testing.expect_value(t,v.params.y,field.anisotropy)
+    testing.expect_value(t,v.glow.rgb,field.emission)
+    testing.expect_value(t,v.cells[0],[4]i32{2,2,2,3})
+    testing.expect_value(t,v.cells[1],[4]i32{1,0,1,4})
+    testing.expect_value(t,v.cells[2].x,i32(16))
+    testing.expect_value(t,v.within[0],[4]f32{1,-2,3,0.5})
+    short:=buffer
+    short.size-=4
+    testing.expect(t,!render.pass_media_field(&pass,short,field),"both copies must fit")
+    bad:=field
+    bad.cells=max(u32)
+    testing.expect(t,!render.pass_media_field(&pass,buffer,bad),"a cell count must not wrap")
+    bad=field
+    bad.phase.y=bad.cells.y
+    testing.expect(t,!render.pass_media_field(&pass,buffer,bad),"phase outside the grid")
+    testing.expect(t,render.pass_media_field(&pass,buffer,field))
+    testing.expect(t,!render.pass_media_field(&pass,buffer,field),"duplicate")
+    field.id+=1
+    testing.expect(t,render.pass_media_field(&pass,buffer,field))
+    pass.stage,pass.glass=.Blend,.Behind
+    _,absent:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(absent),0)
+    pass.stage=.Lit
+    testing.expect(t,!render.pass_media_fields_applied(&pass,1),"only a writer can take fields")
+    pass.uses={{resource=.Media,access=.Write}}
+    testing.expect(t,!render.pass_media_fields_applied(&pass,3))
+    testing.expect(t,render.pass_media_fields_applied(&pass,1))
+    pass.stage=.Blend
+    _,behind:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(behind),1)
+    if len(behind)>0 {testing.expect_value(t,behind[0].id,u32(4))}
+    pass.glass=.Front
+    _,pending:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(pending),0)
+    pass.stage=.Lit
+    testing.expect(t,!render.pass_media_fields_applied(&pass,2),"only what was integrated behind glass")
+    testing.expect(t,render.pass_media_fields_applied(&pass,1))
+    pass.stage=.Blend
+    _,front:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(front),1)
+    other:type_of(view)
+    pass.pass=&other
+    _,empty:=render.pass_media_fields(&pass)
+    testing.expect_value(t,len(empty),0)
+}
 
 // The shaders get the volumes relative to the origin the renderer draws from:
 // the base of a volume and its box move by it, and what it is made of does not.
@@ -15,11 +103,11 @@ fog_volumes_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
     state.volumes[0]={volume=volume.gpu_volume(volume.box({10,5,10}),pose,{}),medium={0.1,0.1,0.1,0.1},params={0,0.5,0.2,245}}
     state.count=1
     origin:=[3]f32{-17408,0,9216}
-    got:=volumes_relative(&state,origin,{})[0]
+    got:=volumes_relative(&state,origin)[0]
     testing.expect_value(t,got.params,[4]f32{0,0.5,0.2,245})
     testing.expect_value(t,got.medium,state.volumes[0].medium)
     testing.expect_value(t,got.volume,volume.gpu_volume_relative(state.volumes[0].volume,origin))
-    far:=volumes_relative(&state,{0,1024,0},{})[0]
+    far:=volumes_relative(&state,{0,1024,0})[0]
     testing.expect_value(t,far.params.w,f32(245-1024))
 }
 
@@ -66,7 +154,7 @@ a_fog_gives_the_shaders_where_it_begins_from_the_eye :: proc(t:^testing.T) {
 fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     state:Fog_Gpu
     box:=mm.Transform{position={3,-2,1},rotation=1,scale={4,2,6}}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.5,color={1,1,1},carved=true,sun_only=true,shade={0.25,0.25,0.25}}))
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.5,color={1,1,1},carved=true,sun_only=true,glass=true,shade={0.25,0.25,0.25}}))
     testing.expect(t,medium_gpu(&state,{box=box,priority=1,dry=true}))
     testing.expect(t,!medium_gpu(&state,{box={rotation=1,scale={1,0,1}},density=1}))
     testing.expect_value(t,state.count,2)
@@ -74,65 +162,15 @@ fog_media_are_boxes_that_add_to_the_volumes :: proc(t:^testing.T) {
     testing.expect_value(t,water.volume.shape.xyz,[3]f32{2,1,3})
     testing.expect_value(t,water.volume.kind,[4]u32{1,1,0,0})
     testing.expect_value(t,water.params.w,f32(-3))
-    testing.expect_value(t,water.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY),0.25,0})
+    testing.expect_value(t,water.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY|CARVE_GLASS),0.25,0})
+    testing.expect_value(t,water.shade,[4]f32{0.25,0.25,0.25,0})
     testing.expect_value(t,dry.medium,[4]f32{})
     testing.expect_value(t,dry.carve,[4]f32{1,f32(CARVE_DRY),0,0})
-    testing.expect(t,state.shade && state.dry==1<<1)
-}
-
-// A medium under the surface of water takes each colour of the sun as its own shade says, and keeps the index
-// of that surface, which bends and reflects the sun, the height of it where the sun enters (relative to the
-// origin the renderer draws from, as its box).
-@(test)
-fog_media_under_a_surface_keep_their_colours_and_their_surface :: proc(t:^testing.T) {
-    state:Fog_Gpu
-    box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
-    shade:=[3]f32{0.3,0.09,0.07}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.15,color={1,1,1},carved=true,sun_only=true,shade=shade,top_ior=1.333,surface=0.5,
-        diffuse_share=0.78}))
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.15,color={1,1,1},sun_only=true,shade=shade}))
-    under,plain:=state.volumes[0],state.volumes[1]
-    testing.expect_value(t,under.shade,[4]f32{0.3,0.09,0.07,0.5})
-    testing.expect_value(t,under.carve,[4]f32{0,f32(CARVE_CARVED|CARVE_SUN_ONLY|CARVE_SURFACE),0.3,1.333})
-    testing.expect_value(t,under.glow.w,f32(0.78))
-    testing.expect_value(t,plain.shade,[4]f32{0.3,0.09,0.07,0})
-    testing.expect_value(t,plain.carve.y,f32(CARVE_SUN_ONLY))
-    relative:=volumes_relative(&state,{0,8,0},{})
-    testing.expect_value(t,relative[0].shade.w,relative[0].params.w+0.5-state.volumes[0].params.w)
-    testing.expect_value(t,relative[1].shade.w,f32(0))
-    // Clear water (no shade) still bends and reflects the sun; a surface not finite leaves the light entering
-    // at the top of the box.
-    clear:Fog_Gpu
-    nan:=f32(0)
-    nan=nan/nan
-    testing.expect(t,medium_gpu(&clear,{box=box,density=0.15,color={1,1,1},sun_only=true,top_ior=1.333,surface=nan}))
-    testing.expect(t,clear.shade,"a surface with an index shades with no absorption")
-    testing.expect_value(t,clear.volumes[0].carve,[4]f32{0,f32(CARVE_SUN_ONLY),0,1.333})
-    testing.expect_value(t,clear.volumes[0].shade,[4]f32{})
-}
-
-// What the sun and the sky let into a medium under a surface is computed once a frame for the shaders: the sun
-// bent by Snell's law and let in as 1 - R of Fresnel, none of a sun at or under the horizon, the sky as the
-// hemispherical transmittance; without a surface the sun as it is.
-@(test)
-fog_media_take_the_sun_and_the_sky_through_their_surface_once_a_frame :: proc(t:^testing.T) {
-    state:Fog_Gpu
-    box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true,top_ior=1.333,surface=0}))
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},sun_only=true}))
-    sun:=linalg.normalize([3]f32{0.6,0.5,0})
-    v:=volumes_relative(&state,{},sun)
-    testing.expectf(t,abs(v[0].start.y-0.9333)<3e-4,"the sky through water: %v",v[0].start.y)
-    testing.expect_value(t,v[1].start.y,f32(1))
-    testing.expectf(t,abs(v[0].light.w-(1-mm.fresnel_dielectric(sun.y,1.333)))<1e-6,"the sun through water: %v",v[0].light.w)
-    // Snell: sin of the bent sun from the vertical is that of the sun over 1.333, and it stays in its plane.
-    bent:=v[0].light.xyz
-    testing.expectf(t,abs(linalg.length(bent.xz)-linalg.length(sun.xz)/1.333)<1e-5 && bent.y>sun.y && bent.z==0,"bent: %v",bent)
-    testing.expect_value(t,v[1].light,[4]f32{sun.x,sun.y,sun.z,1})
-    // A sun on the horizon or under it lets nothing into the water.
-    for below in ([2][3]f32{{1,0,0},{0.8,-0.6,0}}) {
-        testing.expect_value(t,volumes_relative(&state,{},below)[0].light.w,f32(0))
-    }
+    // Without glass a shade takes nothing.
+    testing.expect(t,medium_gpu(&state,{box=box,density=0.2,shade={0.3,0.3,0.3}}))
+    testing.expect_value(t,state.volumes[2].shade,[4]f32{})
+    testing.expect_value(t,state.volumes[2].carve.z,f32(0))
+    testing.expect_value(t,state.dry,u32(0b010))
 }
 
 // A layer of the wisps is where the world and the time put it, whatever the
@@ -160,65 +198,5 @@ fog_wisps_stay_in_the_world_whatever_the_origin :: proc(t:^testing.T) {
         later:=at(later_cell,later_within,place,{-179200,0,90112},size)
         moved:=f64(drift.x)*f64(shares[k])+f64(changes[k].x)*1.5
         testing.expectf(t,abs((a.x-later.x)*size-moved)<1e-3,"layer %d moves %v m in a second along x",k,(a.x-later.x)*size)
-    }
-}
-
-// What the light of the fog reads a sun pattern by, from the origin of the render: the texel of the origin on
-// the grid of the texture, on the grid of its turned reading (which repeats every 5 repeats of the texture,
-// so that the turned reading of the world is the same from any origin), and the origin in turns of its
-// patches; its strength, and its one layer or -1.
-@(test)
-a_sun_pattern_reads_the_same_world_from_any_origin :: proc(t:^testing.T) {
-    p:=Sun_Pattern{texture={width=256,height=256,layers=5},depths={1.5,3,6,12,24},side=8,surface=2,ior=1.333,strength=0.7,patches=280}
-    for origin in ([][3]f32{{0,0,0},{-17408,0,9216},{1024,512,-3072}}) {
-        at,_,_,varied,look,_:=pattern_params(p,origin,{0,1,0})
-        world:=[2]f64{f64(origin.x),f64(origin.z)}/8*256
-        for axis in 0..<2 {
-            plain:=world[axis]-f64(at[1+axis])
-            testing.expectf(t,abs(plain-256*math.round(plain/256))<1e-3,"%v: the texel of the origin is on the grid of the texture: %v",origin,at)
-            turned:=world[axis]-f64(varied[axis])
-            testing.expectf(t,abs(turned-1280*math.round(turned/1280))<1e-3 && varied[axis]>=0 && varied[axis]<1280,"%v: and on the grid of its turned reading: %v",origin,varied)
-            patch:=f64(axis==0?origin.x:origin.z)/280-f64(varied[2+axis])
-            testing.expectf(t,abs(patch-math.round(patch))<1e-4,"%v: the origin in turns of the patches: %v",origin,varied)
-        }
-        testing.expect_value(t,look,[4]f32{0.7,0,0,0})
-    }
-    p.patches=0
-    _,_,_,varied,_,_:=pattern_params(p,{1024,0,0},{0,1,0})
-    testing.expect_value(t,varied,[4]f32{})
-}
-
-// A sun pattern repeats over a square of the world, read by the texels of its width both ways: a medium whose
-// pattern is not square takes none (the next medium with a square one does), and the light reads how many
-// layers the local texture that scales it has, so a layer it lacks scales nothing.
-@(test)
-a_sun_pattern_is_square_and_its_local_layers_are_known :: proc(t:^testing.T) {
-    state:Fog_Gpu
-    state.pattern_volume=-1
-    box:=mm.Transform{position={0,-3,0},rotation=1,scale={8,4,8}}
-    pattern:=Sun_Pattern{texture={name="pattern",width=256,height=128,layers=5},depths={1,2,4,8,16},side=8,surface=0,ior=1.333,strength=1}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},carved=true,sun_only=true,top_ior=1.333,pattern=pattern}))
-    testing.expect_value(t,state.pattern_volume,i32(-1))
-    pattern.texture.height=256
-    pattern.local={name="local",width=64,height=64,layers=1}
-    testing.expect(t,medium_gpu(&state,{box=box,density=0.1,color={1,1,1},carved=true,sun_only=true,top_ior=1.333,pattern=pattern}))
-    testing.expect_value(t,state.pattern_volume,i32(1))
-    _,_,_,_,_,crossing:=pattern_params(state.pattern,{},{0,1,0})
-    testing.expect_value(t,crossing.zw,[2]f32{256,1})
-}
-
-// Single-frame history stays HISTORY for cells updated every frame (including local-lit
-// cells under Every_Fourth), while turn-skipped cells use HISTORY^turns.
-@(test)
-fog_history_weights_match_every_frame_and_turn_rates :: proc(t:^testing.T) {
-    for turns in ([2]u32{1,4}) {
-        params:=Gpu_Params{history=math.pow(HISTORY,f32(turns)),turns=turns,history_frame=HISTORY}
-        testing.expect_value(t,params.history_frame,HISTORY)
-        testing.expectf(t,abs(params.history-math.pow(HISTORY,f32(turns)))<1e-6,"turns=%d: history=%v",turns,params.history)
-        if turns==1 {
-            testing.expect_value(t,params.history,params.history_frame)
-        } else {
-            testing.expect(t,params.history<params.history_frame)
-        }
     }
 }

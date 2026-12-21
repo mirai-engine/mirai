@@ -151,10 +151,14 @@ identity_load :: proc(s:^store.Store) -> (identity:vcs.Identity,error:vcs.Error)
     return vcs.machine_identity(s)
 }
 
+// What the shared results are made by: the versions of the engine and of the
+// formats, never the host, since a mesh or a texture cooks to the same format
+// on every platform (a block encoder of another GPU may give other bits, both
+// valid; the first result of a key stands).
 toolchain_hash :: proc() -> store.Hash {
-    scope:=fmt.tprintf("%s/%s/%d/%d/%d/%d/%d/%d/%d/%d",project.ENGINE_PLATFORM,
-        project.ENGINE_VERSION,size_of(int),store.NODE_VERSION,asset.HEADER_SIZE,asset.VERSION,
-        asset.STREAM_VERSION,asset.MESH_VERSION,asset.TEXTURE_VERSION,cache.RESULTS_VERSION)
+    scope:=fmt.tprintf("%s/%d/%d/%d/%d/%d/%d/%d",project.ENGINE_VERSION,store.NODE_VERSION,
+        asset.HEADER_SIZE,asset.VERSION,asset.STREAM_VERSION,asset.MESH_VERSION,
+        asset.TEXTURE_VERSION,cache.RESULTS_VERSION)
     return store.address_of_bytes(transmute([]u8)scope)
 }
 

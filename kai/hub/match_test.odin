@@ -70,27 +70,61 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     }
     owner,host:=kai.identity_make(),kai.identity_make()
     if !testing.expect_value(t,remote.session_open(&p,rig_name(&sv),owner),kai.Error.None) {return}
-    bytes:=transmute([]u8)rig_noise(kai.RELEASE_CHUNK+13)
-    header:=kai.Release_Header{kai.RELEASE_MAGIC,1,2,1}
+    about :: "A public game."
     png :: "\x89PNG\r\n\x1a\nauto"
-    art_file:=kai.Release_Record{len(kai.RELEASE_COVER),0,len(png)}
+    content:=transmute([]u8)rig_noise(kai.RELEASE_CHUNK+13)
+    tree:=size_of(kai.Release_Header)+3*(size_of(kai.Release_Record)+size_of(kai.Release_Chunk))+
+          len(kai.RELEASE_ABOUT)+len(kai.RELEASE_COVER)+1
+    bytes:=make([]u8,tree+len(about)+len(png)+len(content)+3*size_of(kai.Release_Frame),context.temp_allocator)
+    header:=kai.Release_Header{kai.RELEASE_MAGIC,kai.RELEASE_FORMAT,3,2,3,u64le(tree)}
+    description:=kai.Release_Record{len(kai.RELEASE_ABOUT),0,1,len(about)}
+    text_chunk:=kai.Release_Chunk{store.address_of_bytes(transmute([]u8)string(about)),len(about)}
+    art_file:=kai.Release_Record{len(kai.RELEASE_COVER),0,1,len(png)}
+    art_chunk:=kai.Release_Chunk{store.address_of_bytes(transmute([]u8)string(png)),len(png)}
+    entry:=kai.Release_Record{1,1,1,u64le(len(content))}
+    entry_chunk:=kai.Release_Chunk{store.address_of_bytes(content),u32le(len(content))}
+    frames:=[3]kai.Release_Frame{{0,len(about)},{0,len(png)},{0,u32le(len(content))}}
     at:=copy(bytes,mem.ptr_to_bytes(&header))
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&description))
+    at+=copy(bytes[at:],kai.RELEASE_ABOUT)
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&text_chunk))
     at+=copy(bytes[at:],mem.ptr_to_bytes(&art_file))
     at+=copy(bytes[at:],kai.RELEASE_COVER)
-    at+=copy(bytes[at:],png)
-    entry:=kai.Release_Record{1,1,u64le(len(bytes)-at-size_of(kai.Release_Record)-1)}
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&art_chunk))
     at+=copy(bytes[at:],mem.ptr_to_bytes(&entry))
-    bytes[at]='a'
+    at+=copy(bytes[at:],"a")
+    at+=copy(bytes[at:],mem.ptr_to_bytes(&entry_chunk))
+    at+=copy(bytes[at:],about)
+    at+=copy(bytes[at:],png)
+    at+=copy(bytes[at:],content)
+    copy(bytes[at:],mem.slice_to_bytes(frames[:]))
+    // The tree can put the cover across the first read boundary or all data beyond it.
+    for split in ([2]int{(1<<20)-len(about)-4,(1<<20)+17}) {
+        large:=make([]u8,split+len(bytes)-tree,context.temp_allocator)
+        padded:=header
+        padded.tree=u64le(split)
+        copy(large[:tree],bytes[:tree])
+        copy(large,mem.ptr_to_bytes(&padded))
+        copy(large[split:],bytes[tree:])
+        stage:=fmt.tprintf("%s/catalog-boundary",sv.root)
+        if !testing.expect(t,os.write_entire_file(stage,large)==nil) {return}
+        assets:Catalog_Assets
+        key:=Object_Key{digest=store.address_of_bytes(large)}
+        testing.expect_value(t,object_verify(nil,key,i64(len(large)),staged=stage,catalog=&assets),kai.Error.None)
+        testing.expect(t,string(assets.cover)==png && string(assets.about)==about)
+        os.remove(stage)
+    }
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
+    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     game:=fmt.tprintf("/api/v1/games/%s",id_text(m.game_id))
     art:=fmt.tprintf("%s/catalog",sv.root)
     for page in ([]string{"/api/v1/games",game}) {
-        testing.expect(t,strings.contains(play_request(t,&sv,page),"iVBORw0KGgphdXRv"))
+        body:=play_request(t,&sv,page)
+        testing.expect(t,strings.contains(body,"iVBORw0KGgphdXRv") && strings.contains(body,about))
     }
     cover:=fmt.tprintf("%s/%s.png",art,id_text(m.game_id))
     testing.expect(t,os.write_entire_file(cover,transmute([]u8)string("\x89PNG\r\n\x1a\n"))==nil)
@@ -258,7 +292,7 @@ match_announce_capacity_and_expiry :: proc(t:^testing.T) {
     host:=kai.identity_make()
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1}}
+    m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1},tree={0=3}}
     testing.expect_value(t,kai.release_manifest_sign(&m,&host),kai.Error.None)
     testing.expect_value(t,authority.release_publish(sv.backing,host.key,&m,{{0=1}}),
                          authority.Error.None)
@@ -390,7 +424,7 @@ public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T
                     digest:store.Hash,index:int,stamp:i64) {
         m:=kai.Release_Manifest{game_id={0=u8(index)},release_id={0=1},created_at=i64le(stamp),
             engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
+        m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
         testing.expect_value(t,kai.release_manifest_sign(&m,owner),kai.Error.None)
         testing.expect_value(t,remote.release_publish(p,&m,{bytes}),kai.Error.None)
     }

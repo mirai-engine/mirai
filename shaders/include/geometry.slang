@@ -268,11 +268,11 @@ float3 block_place(Cluster_Block b, uint vertex, float along) {
     return lerp(here, next, along);
 }
 // Its normal, `along` of its way to the one of the next level, and its tangent.
-void block_frame(Cluster_Block b, uint vertex, float along, out float3 normal, out float4 tangent) {
+void block_frame(Cluster_Block b, uint vertex, float along, out float3 normal, out float4 tangent, bool tangents = true) {
     uint at = b.attributes + vertex * chain_attribute_words(b.flags);
     uint packed = vertex_words[at], next_tangent = vertex_words[at + 1u];
     normal = unpack_normal(packed);
-    tangent = unpack_tangent_angle(packed, next_tangent >> 16u);
+    tangent = tangents ? unpack_tangent_angle(packed, next_tangent >> 16u) : float4(0.0);
     if (along > 0.0) {
         float2 far = float2(float(int(next_tangent << 24u) >> 24), float(int(next_tangent << 16u) >> 24)) / 127.0;
         normal = normalize(lerp(normal, oct_decode(max(far, float2(-1.0))), along));
@@ -316,7 +316,8 @@ float4 block_tangent_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint 
 }
 // A vertex of a level: posed at posed_word (by its number less first_vertex),
 // or at rest with INVALID, `along` of its way to the next level.
-Mesh_Point level_point(Cluster_Block b, uint vertex, uint posed_word, uint first_vertex = 0u, float along = 0.0) {
+// tangents: false leaves the tangent out, for materials that read none.
+Mesh_Point level_point(Cluster_Block b, uint vertex, uint posed_word, uint first_vertex = 0u, float along = 0.0, bool tangents = true) {
     Mesh_Point p;
     p.uv = block_level_uv(b, vertex, 0u, along);
     p.uv1 = (b.flags & CHAIN_FLAG_UV1) != 0u ? block_level_uv(b, vertex, 1u, along) : p.uv;
@@ -326,20 +327,21 @@ Mesh_Point level_point(Cluster_Block b, uint vertex, uint posed_word, uint first
         uint at = b.surfaces + vertex * SURFACE_WORDS;
         p.surface = uint2(vertex_words[at] | MESH_SURFACE_SET, vertex_words[at + 1u]);
     }
+    p.tangent = float4(0.0);
     if (posed_word != INVALID) {
         Posed_Vertex posed = posed_load(posed_word, b.first_number + vertex - first_vertex);
         p.position = posed.position;
         p.normal = unpack_normal(posed.normal);
-        p.tangent = unpack_tangent(posed.tangent);
+        if (tangents) p.tangent = unpack_tangent(posed.tangent);
     } else {
         p.position = block_place(b, vertex, along);
-        block_frame(b, vertex, along, p.normal, p.tangent);
+        block_frame(b, vertex, along, p.normal, p.tangent, tangents);
     }
     return p;
 }
 // Of a vertex of a cluster.
-Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u, float along = 0.0) {
-    return level_point(b, block_vertex(b, local), posed_word, first_vertex, along);
+Mesh_Point block_point_at(Mesh mesh, Cluster c, Cluster_Block b, uint local, uint posed_word, uint first_vertex = 0u, float along = 0.0, bool tangents = true) {
+    return level_point(b, block_vertex(b, local), posed_word, first_vertex, along, tangents);
 }
 // A vertex of a mesh at rest by its number, for what walks the vertices
 // without their clusters; false where the pools do not hold its level.

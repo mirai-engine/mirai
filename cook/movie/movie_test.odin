@@ -1,7 +1,7 @@
 package movie
 
 import "core:c"
-import "core:compress/deflate"
+import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:testing"
@@ -28,48 +28,66 @@ an_exr_keeps_each_channel_as_a_half_beyond_one :: proc(t:^testing.T) {
     width,height:=37,21
     pixels:=gradient(width,height,40)
     pixels[0]=1e9
-    out,error:=exr_encode(pixels,width,height,context.temp_allocator)
-    testing.expect_value(t,error,Error.None)
-    testing.expect(t,len(out)>8 && out[0]==0x76 && out[1]==0x2f && out[2]==0x31 && out[3]==0x01)
-    // The offset table follows the header: two blocks of 16 lines.
-    header:=0
-    for i in 8..<len(out)-1 {
-        if string(out[i:][:min(len("screenWindowWidth"),len(out)-i)])=="screenWindowWidth" {header=i;break}
-    }
-    testing.expect(t,header>0)
-    table:=header+len("screenWindowWidth")+1+len("float")+1+4+4+1
-    seen:=0
-    for block in 0..<2 {
-        offset:=0
-        for i in 0..<8 {offset|=int(out[table+block*8+i])<<(uint(i)*8)}
-        y:=int(out[offset])|int(out[offset+1])<<8
-        size:=int(out[offset+4])|int(out[offset+5])<<8|int(out[offset+6])<<16
-        lines:=min(16,height-y)
-        n:=lines*width*3*2
-        raw:=make([]u8,n,context.temp_allocator)
-        if size<n {
-            unpacked:[dynamic]u8
-            defer delete(unpacked)
-            testing.expect(t,deflate.decompress_zlib(&unpacked,out[offset+8:][:size])==nil)
-            packed:=unpacked[:]
-            testing.expect_value(t,len(packed),n)
-            for i in 1..<n {packed[i]=u8(int(packed[i-1])+int(packed[i])-128)}
-            half_of:=(n+1)/2
-            for i in 0..<n {raw[i]=i%2==0?packed[i/2]:packed[half_of+i/2]}
-        } else {copy(raw,out[offset+8:][:n])}
-        for line in 0..<lines {
-            for channel,index in ([3]int{2,1,0}) {
-                for x in 0..<width {
-                    at:=(line*width*3+index*width+x)*2
-                    value:=f32(transmute(f16)(u16(raw[at])|u16(raw[at+1])<<8))
-                    wanted:=min(pixels[((y+line)*width+x)*4+channel],EXR_HALF_MAX)
-                    if abs(value-wanted)>abs(wanted)*1e-3+1e-4 {testing.expectf(t,false,"pixel %d,%d channel %d is %f, not %f",x,y+line,channel,value,wanted);return}
-                    seen+=1
-                }
+    pixels[5]=f32(math.nan_f32())
+    // A smooth image ZIP compresses; noise it stores as is: both paths of the reader.
+    noisy:=gradient(width,height,1)
+    seed:=u32(12345)
+    for &value in noisy {seed=seed*1664525+1013904223;value=f32(seed>>8)/f32(1<<24)*3}
+    for source in ([2][]f32{pixels,noisy}) {
+        out,error:=exr_encode(source,width,height,context.temp_allocator)
+        testing.expect_value(t,error,Error.None)
+        decoded,w,h,decode_error:=exr_decode(out[:],context.temp_allocator)
+        if !testing.expect_value(t,decode_error,Error.None) {return}
+        testing.expect_value(t,w,width)
+        testing.expect_value(t,h,height)
+        for i in 0..<width*height {
+            for channel in 0..<3 {
+                value,wanted:=decoded[i*4+channel],source[i*4+channel]
+                if math.is_nan(wanted) {wanted=0}
+                wanted=min(wanted,EXR_HALF_MAX)
+                if abs(value-wanted)>abs(wanted)*1e-3+1e-4 {testing.expectf(t,false,"pixel %d channel %d is %f, not %f",i,channel,value,wanted);return}
             }
+            testing.expect_value(t,decoded[i*4+3],f32(1))
         }
     }
-    testing.expect_value(t,seen,width*height*3)
+}
+
+// Each hostile file is refused with its reason and without reading past its end.
+@(test)
+an_exr_that_is_cut_short_or_out_of_bounds_is_refused :: proc(t:^testing.T) {
+    width,height:=20,40
+    good,_:=exr_encode(gradient(width,height,2),width,height,context.temp_allocator)
+    find :: proc(bytes:[]u8,name:string) -> int {
+        for i in 0..<len(bytes)-len(name) {
+            if string(bytes[i:][:len(name)])==name {return i}
+        }
+        return -1
+    }
+    // The four numbers of the box of dataWindow, after its name, type and size.
+    window:=find(good[:],"dataWindow")+len("dataWindow")+1+len("box2i")+1+4
+    compression:=find(good[:],"compression")+2*(len("compression")+1)+4
+    Case :: struct {name:string,edit:proc(bytes:[]u8,window,compression:int) -> []u8,wanted:Error}
+    cases:=[]Case{
+        {"empty",proc(b:[]u8,w,c:int) -> []u8 {return b[:0]},.Malformed},
+        {"bad magic",proc(b:[]u8,w,c:int) -> []u8 {b[0]=0;return b},.Malformed},
+        {"header cut",proc(b:[]u8,w,c:int) -> []u8 {return b[:w]},.Malformed},
+        {"pixels cut",proc(b:[]u8,w,c:int) -> []u8 {return b[:len(b)-40]},.Malformed},
+        {"tiled",proc(b:[]u8,w,c:int) -> []u8 {b[5]|=0x02;return b},.Unsupported},
+        {"PIZ",proc(b:[]u8,w,c:int) -> []u8 {b[c]=4;return b},.Unsupported},
+        {"huge",proc(b:[]u8,w,c:int) -> []u8 {b[w+8],b[w+9],b[w+10],b[w+11]=0xff,0xff,0xff,0x7f;return b},.Too_Large},
+        {"inverted",proc(b:[]u8,w,c:int) -> []u8 {b[w+8],b[w+9],b[w+10],b[w+11]=0,0,0,0x80;return b},.Malformed},
+        {"offset past the end",proc(b:[]u8,w,c:int) -> []u8 {
+            table:=find(b,"screenWindowWidth")+len("screenWindowWidth")+1+len("float")+1+4+4+1
+            b[table+6]=0x7f
+            return b
+        },.Malformed},
+    }
+    for c in cases {
+        bytes:=make([]u8,len(good),context.temp_allocator)
+        copy(bytes,good[:])
+        _,_,_,error:=exr_decode(c.edit(bytes,window,compression),context.temp_allocator)
+        testing.expectf(t,error==c.wanted,"%s: %v, not %v",c.name,error,c.wanted)
+    }
 }
 
 @(test)

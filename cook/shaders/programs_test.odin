@@ -403,9 +403,10 @@ reflections :: proc(catalog:Catalog,probes:=true) -> (runs:int) {
 // A Surface program has coverage when it sets alpha, whatever it reads it
 // from: not when it keeps the alpha of the default material or of the
 // standard model it builds on. A masked material whose program has it is an
-// error of the material.
+// error of the material. After coverage, the opaque resolve only samples
+// the maps its program needs.
 @(test)
-the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) {
+surface_programs_declare_coverage_and_resolve_only_the_maps_they_use :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
     Case :: struct {name,body:string,coverage:bool}
@@ -443,6 +444,90 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
     testing.expect_value(t,f.runner.runs,0)
     mapped,_:=program_named(warm,"Mapped")
     testing.expect(t,mapped.coverage)
+
+    // Isolate evaluation after the normal map. A classified program only needs
+    // the material sampler for its own samples or an explicit standard surface.
+    defer runner_close(&f.runner)
+    fixture_write(t,f.project,"sample.frag.slang",`#include "native.slang"
+#define MATERIAL_GRADIENTS
+#include "material_raster.slang"
+[shader("fragment")] float4 main(float4 pixel:SV_Position):SV_Target {
+    Mirai_Surface_Context ctx=(Mirai_Surface_Context)0;
+    float3 n=float3(0,1,0);
+    Material_Sample s=material_sample(material_row(uint(pixel.x)),ctx,float3(1),float3(0),n);
+    return float4(s.base_color,s.alpha);
+}`)
+    a:=context.temp_allocator
+    include:=path_join(f.output,"include",allocator=a)
+    output:=path_join(f.output,"sample.spv",allocator=a)
+    for c in ([]struct{name:string,samples:bool}{
+        {"",true},          // row alone
+        {"Folded",false},   // default surface
+        {"Built",true},     // standard surface
+        {"Untouched",true}, // parameter texture
+    }) {
+        command:=make([dynamic]string,a)
+        append(&command,f.slangc,path_join(f.project,"sample.frag.slang",allocator=a))
+        append(&command,..SLANG_FLAGS)
+        append(&command,..SLANG_OPTIMIZATION)
+        if c.name!="" {append(&command,"-I",path_join(include,SURFACE_FOLDER,c.name,allocator=a))}
+        append(&command,"-I",include,"-I",path_join(path_clean(ENGINE_ROOT,a),"shaders/include",allocator=a))
+        append(&command,..SPIRV_FLAGS)
+        append(&command,"-o",output)
+        said,ran:=slang_run(&f.runner,command[:],a)
+        if !testing.expect(t,ran,said) {return}
+        code,err:=os.read_entire_file(output,a)
+        samples:=abi.Program_Read(0) in spirv_reads(code,abi.SLOT_MATERIAL_SAMPLER)
+        testing.expectf(t,err==nil && samples==c.samples,"%q reads the material sampler: %v",c.name,samples)
+    }
+}
+
+// Keep only the corner tangent live. Without a tangent consumer even its
+// vertex pool read must fold away, for both packed and posed vertices.
+@(test)
+resolve_decodes_tangents_only_for_materials_that_read_them :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    defer runner_close(&f.runner)
+    a:=context.temp_allocator
+    root:=path_clean(ENGINE_ROOT,a)
+    _,problem:=programs_generate(&f.runner,root,"",f.output,f.slangc,f.version,f.cache,allocator=a)
+    if !testing.expect(t,problem=="",problem) {return}
+    fixture_write(t,f.project,"corner.frag.slang",`#include "native.slang"
+#define MATERIAL_GRADIENTS
+#include "gbuffer_build.slang"
+[shader("fragment")] float4 main(float4 pixel:SV_Position):SV_Target {
+    Material m=(Material)0;
+    m.textures[MATERIAL_MAP_NORMAL]=INVALID;
+    m.textures[MATERIAL_MAP_COAT_NORMAL]=INVALID;
+    FEATURES
+    Gbuffer_Cluster k=(Gbuffer_Cluster)0;
+    k.posed=POSE;
+    return gbuffer_corner_place((Instance)0,(Mesh)0,(Cluster)0,(Cluster_Block)0,k,
+                                uint(pixel.x),material_tangents(m)).v.tangent;
+}`)
+    output:=path_join(f.output,"corner.spv",allocator=a)
+    for c in ([]struct{features,pose:string,reads:bool}{
+        {"","INVALID",false},
+        {"m.layers=MATERIAL_LAYER_COAT;","0u",false},
+        {"m.textures[MATERIAL_MAP_NORMAL]=0u;","INVALID",true},
+        {"m.layers=MATERIAL_LAYER_COAT;m.textures[MATERIAL_MAP_COAT_NORMAL]=0u;","0u",true},
+        {"m.layers=MATERIAL_LAYER_ANISOTROPY;","INVALID",true},
+        {"m.program_id=1u;","0u",true},
+    }) {
+        command:=make([dynamic]string,a)
+        append(&command,f.slangc,path_join(f.project,"corner.frag.slang",allocator=a))
+        append(&command,..SLANG_FLAGS)
+        append(&command,..PROBE_OPTIMIZATION)
+        append(&command,"-I",path_join(f.output,"include",allocator=a),"-I",path_join(root,"shaders/include",allocator=a))
+        append(&command,..SPIRV_FLAGS)
+        append(&command,fmt.tprintf("-DFEATURES=%s",c.features),fmt.tprintf("-DPOSE=%s",c.pose),"-o",output)
+        said,ran:=slang_run(&f.runner,command[:],a)
+        if !testing.expect(t,ran,said) {return}
+        code,err:=os.read_entire_file(output,a)
+        reads:=abi.Program_Read(0) in spirv_reads(code,abi.SLOT_VERTICES)
+        testing.expectf(t,err==nil && reads==c.reads,"%q pose %s reads tangents: %v",c.features,c.pose,reads)
+    }
 }
 
 // The probe of a Surface program says whether its evaluation takes
@@ -450,7 +535,8 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
 // plain uv or a derivative of its own does; one by a dual uv, by the
 // footprint of the point or by the standard model of its material does not.
 // And what it and its function vertex read of their contexts, a read behind a
-// branch a parameter turns off included; the cache keeps both.
+// branch a parameter turns off included; the cache keeps both, also of a probe
+// the compiler refuses.
 @(test)
 the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:^testing.T) {
     f:Programs_Fixture
@@ -477,6 +563,9 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
         {"Framed","s.emission=float3(ctx.particle_frame);","",false,{.Particle},{}},
         {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",false,{},{.Time}},
         {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",false,{},{.Place}},
+        // What only the stages declare refuses the probe, which the cache keeps: it takes
+        // derivatives and reads everything.
+        {"Staged","s.base_color=p.tint*staged_value(p.map);","",true,~abi.Program_Reads{},{}},
     }
     for c in cases {
         vertex,line:="",""
@@ -484,8 +573,9 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
             line="//! vertex reach 0.1\n"
             vertex=fmt.tprintf("Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {{Mirai_Vertex v=mirai_vertex_default(ctx);%sreturn v;}} ",c.vertex)
         }
-        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,c.name,vertex,c.body))
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%s%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,line,"#include \"staged_value.slang\"\n" if c.name=="Staged" else "",c.name,vertex,c.body))
     }
+    fixture_write(t,f.project,"shaders/staged_value.slang","float staged_value(uint map) {\n#ifdef MIRAI_MATERIAL_REFLECTION\n    return 0.0;\n#else\n    return material_has(map)?1.0:0.0;\n#endif\n}\n")
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
     f.runner.runs=0
@@ -524,6 +614,10 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
     }
     framed_catalog,framed_problem:=programs_of(&f)
     testing.expect_value(t,framed_problem,"")
+    // Again, the frame and the programs come from the cache: nothing is compiled.
+    f.runner.runs=0
+    _,framed_problem=programs_of(&f)
+    testing.expect(t,framed_problem=="" && f.runner.runs==0,"the reflection of the frame of the extensions is kept")
     for c in framed {
         own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
         said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)
@@ -893,6 +987,8 @@ programs_mark_only_gi_affecting_surface_programs_for_probes :: proc(t:^testing.T
         {"NormalSpecOnly","mirai_surface_standard(ctx)","s.normal=normalize(ctx.normal+p.v);s.specular_factor=p.v.x;",false},
         {"BaseColor","mirai_surface_standard(ctx)","s.base_color=p.v;",true},
         {"Emission","mirai_surface_standard(ctx)","s.emission=p.v;",true},
+        {"CoatNormal","mirai_surface_standard(ctx)","s.coat_normal=normalize(p.v);",true},
+        {"CoatIor","mirai_surface_standard(ctx)","s.coat_ior=p.v.x;",true},
         {"Metallic","mirai_surface_standard(ctx)","s.metallic=p.v.x;",true},
         {"Unlit","mirai_surface_standard(ctx)","s.unlit=true;",true},
         {"Transmission","mirai_surface_standard(ctx)","s.diffuse_transmission_weight=p.v.x;",true},

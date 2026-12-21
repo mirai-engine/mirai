@@ -8,13 +8,14 @@ Pool_Range :: struct {
     offset,size:u64,
 }
 
-// Where the rows of an emitter are in the buffers of its pool: the first
+// Where the rows of an emitter are in the buffers of its pool: the last
 // count of its particles, their Attributes (stride bytes each; no size
 // without a program that keeps them) and its counters. local: their places
 // are its own or of an effect view, not relative to Pool.origin; local_space:
 // its own, in the axes of transform, where it is this frame.
 Emitter_Ranges :: struct {
     particles,attributes,state:Pool_Range,
+    first:u32, // first sampled slot relative to the emitter
     stride:u32,
     local,local_space:bool,
     transform:matrix[4,4]f32,
@@ -27,8 +28,12 @@ emitter_ranges :: proc(pool:^Pool,id:u64,count:u32) -> (r:Emitter_Ranges,ok:bool
     s:=&pool.slots[at]
     if s.stateless {return {},false}
     n:=u64(min(s.capacity,max(count,1)))
-    r.particles={pool_buffer(pool,.Particles),u64(s.offset)*size_of(Gpu_Particle),n*size_of(Gpu_Particle)}
-    r.attributes={pool_buffer(pool,.Data),pool_data_bytes(pool.capacity)+u64(s.attributes),n*u64(s.stride)}
+    // The free list starts in ascending order and births pop from its end.
+    r.first=s.capacity-u32(n)
+    particles:=(u64(s.offset)+u64(r.first))*size_of(Gpu_Particle)
+    attributes:=pool_data_bytes(pool.capacity)+u64(s.attributes)+u64(r.first)*u64(s.stride)
+    r.particles={pool_buffer(pool,.Particles),particles,n*size_of(Gpu_Particle)}
+    r.attributes={pool_buffer(pool,.Data),attributes,n*u64(s.stride)}
     r.state={pool_buffer(pool,.State),u64(at)*size_of(Gpu_State),size_of(Gpu_State)}
     r.stride=s.stride
     r.local=s.desc.info.local_space || s.desc.view!=0

@@ -59,7 +59,7 @@ Api_Timing :: struct {
 Api_Pass_Timing :: struct {
     name:[32]u8 `mirai:"text"`,
     ms:f32,
-    commands:rhi.Pass_Commands `mirai:"optional,label=Draws, indirect draws and their records, dispatches and pipeline binds the pass recorded; included when detail is true"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=Draws, indirect draws and their records, dispatches, pipeline binds and barriers the pass recorded; included when detail is true"`,
 }
 
 API_COUNTERS :: gpu.EXTENSION_COUNTER_CAPACITY
@@ -107,6 +107,7 @@ Api_Status :: struct {
     instances,visible_instances,lights:int,
     light_sets:int `mirai:"optional,label=Sets of lights the renderer took: lights that came, went or changed kind; each builds the light tree again"`,
     tlas_instances:int `mirai:"optional,label=Entries of the structure rays walk"`,
+    ray_builds:Api_Ray_Builds `mirai:"optional,label=Native ray structure builds the renderer asked of the device in the last frame"`,
     visible_triangles:int `mirai:"label=Of the instances that passed culling two frames ago"`,
     raster_vertices:int `mirai:"optional,label=Vertices the raster of the visibility target drew of them, 16 bytes each"`,
     raster_triangles:int `mirai:"optional,label=Triangles it drew of them, those that may show, 16 bytes each"`,
@@ -119,14 +120,15 @@ Api_Status :: struct {
     tested_kinds:Api_Kinds `mirai:"optional,label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
     rastered_triangles:Api_Kind_Counts `mirai:"optional,label=Of the triangles of the clusters drawn two frames ago, by kind, those the raster drew: they cover a pixel center and face the eye"`,
     small_triangles:Api_Kind_Counts `mirai:"optional,label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
-    commands:rhi.Pass_Commands `mirai:"optional,label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
+    commands:rhi.Pass_Commands `mirai:"optional,label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds, binds that changed the pipeline and barriers"`,
     pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
     transient:Api_Transient `mirai:"optional,label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
     probes_traced:int `mirai:"optional,label=Two frames ago"`,
     probe_rays_traced:int `mirai:"optional,label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
     probe_hits_lit:int `mirai:"optional,label=Hits they took the direct light of"`,
-    light_lists:Api_Light_Lists `mirai:"optional,label=The lists of the lights without shadows of the tiles of the last view two frames ago"`,
+    light_grid:Api_Light_Grid `mirai:"optional,label=Current world light grid on the CPU"`,
+    light_lists:Api_Light_Lists `mirai:"optional,label=Shadowless light lists on the GPU two frames ago"`,
     shadow_maps:Api_Shadow_Maps `mirai:"optional,label=What the shadow maps of the views of a frame drew, two frames ago"`,
     gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=Top 5 costliest GPU passes by default; all passes in frame order when detail is true"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,optional,label=What the passes of extensions counted two frames ago by name"`,
@@ -182,11 +184,18 @@ api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
     return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Grass])}
 }
 
+Api_Light_Grid :: struct {
+    size:[3]u32 `mirai:"label=Cells along each world axis including empty cells"`,
+    cell_m:f32 `mirai:"label=Length of a cell edge in metres"`,
+    words:int `mirai:"label=32-bit words available for list headers and entries"`,
+    placements:u64 `mirai:"label=CPU placements since scene initialization including empty grids"`,
+}
+
 Api_Light_Lists :: struct {
-    cells:int `mirai:"label=Tiles with a surface in them"`,
+    cells:int `mirai:"label=Cells with a list or a tree walk"`,
     entries:int `mirai:"label=Lights and groups in all of them"`,
     longest:int `mirai:"label=Of the longest list"`,
-    walked:int `mirai:"label=Tiles with more to list than a list holds, whose pixels walk the tree of the lights each by itself"`,
+    walked:int `mirai:"label=Cells whose lists did not fit and require a tree walk at shading time"`,
 }
 
 Api_Shadow_Maps :: struct {
@@ -218,6 +227,14 @@ Api_Textures :: struct {
     streamed:int `mirai:"label=Ranges of levels given to textures since the assets loaded"`,
 }
 
+Api_Ray_Builds :: struct {
+    pose_blas_new:int `mirai:"label=BLASes of poses built for the first time"`,
+    pose_blas_refit:int `mirai:"label=BLASes of poses refit over their moved vertices"`,
+    pose_blas_rebuilt:int `mirai:"label=BLASes of poses built again after their refits, a few a frame"`,
+    tlas_builds:int `mirai:"label=Full TLAS builds"`,
+    tlas_refits:int `mirai:"label=TLAS updates that reuse the previous tree"`,
+}
+
 Api_Geometry :: struct {
     bytes:u64 `mirai:"label=GPU memory of the pools of the geometry of the renderer"`,
     free_bytes:u64 `mirai:"label=Of those pools: the free ranges between their meshes, that a mesh of their size or less takes"`,
@@ -234,6 +251,7 @@ Api_Geometry :: struct {
 Api_Step_Params :: struct {
     frames:int `mirai:"optional,min=1,max=3600"`,
     dt:f32 `mirai:"optional,min=0.0001,max=0.25,unit=s"`,
+    seconds:f64 `mirai:"optional,min=-1,max=1e9,unit=s,label=The clock of the window when the frames start, which the renderer draws by (a paused game too); below 0 it goes on: a view stepped the same frames from the same seconds draws the same time whatever ran before"`,
 }
 Api_Step_Result :: struct {frame:u64,dt:f32}
 
@@ -468,7 +486,7 @@ Api_Build_Test_Result :: struct {
 
 @(private)
 api_methods_register :: proc(s:^Session,st:^Api_State) {
-    step_default:=Api_Step_Params{frames=1,dt=HEADLESS_DT}
+    step_default:=Api_Step_Params{frames=1,dt=HEADLESS_DT,seconds=-1}
     play_step_default:=Api_Play_Step_Params{focus=-1,trace={every=1},drive={within=API_DRIVE_WITHIN}}
     build_default:=Api_Build_Params{seconds=API_BUILD_SECONDS}
     pause_default:=Api_Pause_Params{paused=true}
@@ -643,8 +661,12 @@ api_status :: proc(s:^Session,call:^api.Call) {
         r.cpu.render_prepare_ms,r.cpu.render_begin_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         if detail {
+            grid,placements:=gpu.renderer_light_grid(renderer)
+            r.light_grid={grid.size,grid.cell,grid.words,placements}
             r.light_sets=int(stats.light_sets)
             r.tlas_instances=int(stats.tlas_instances)
+            rb:=stats.ray_builds
+            r.ray_builds={int(rb.pose_blas[.New]),int(rb.pose_blas[.Refit]),int(rb.pose_blas[.Rebuilt]),int(rb.tlas),int(rb.tlas_refit)}
             for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
             r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
             r.visible_kinds=api_kinds(stats.visible_kinds)
@@ -721,6 +743,7 @@ api_status :: proc(s:^Session,call:^api.Call) {
 api_step :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Step_Params)
     if !api_manual_required(s,call) {return}
+    if params.seconds>=0 {s.app.seconds=params.seconds}
     api_frames(s,params.frames,params.dt)
     api.call_result(call,Api_Step_Result)^={s.frame,params.dt}
 }
@@ -1214,9 +1237,9 @@ api_capture_size :: proc "contextless" (window:[2]i32,width,height:int) -> [2]i3
 // viewport. The pixels are of the allocator of the application. wait: as
 // app_capture_world, for the world alone.
 @(private)
-api_capture_image :: proc(s:^Session,ui:bool,size:[2]i32,generated:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
+api_capture_image :: proc(s:^Session,ui:bool,size:[2]i32,generated:=false,wait:=time.Duration(0),debug:[]gpu.Debug_Lines=nil,wide:^[]f32=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
     if ui {return host.app_capture_pixels(s.app,s.app.allocator,generated)}
-    return host.app_capture_world(s.app,shown_world(s).data,API_CAPTURE_SETTLE,size,s.editor_world,s.app.allocator,wait,debug)
+    return host.app_capture_world(s.app,shown_world(s).data,API_CAPTURE_SETTLE,size,s.editor_world,s.app.allocator,wait,debug,wide)
 }
 
 // ---------------------------------------------------------------- play

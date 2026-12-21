@@ -90,6 +90,7 @@ Profile_Pass :: struct {
     name:int, // into the names of the pass of the Profiler
     start_ns,end_ns:i64, // on the clock of the zones
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
 }
 
 // A GPU pass of the frames whose timings came back last, by name: the sum of
@@ -99,6 +100,7 @@ Profile_Live_Pass :: struct {
     name_length:u8,
     ms:f32,
     commands:rhi.Pass_Commands,
+    pressure:rhi.Pipeline_Pressure,
 }
 
 // The GPU passes of the submissions that came back in the last frame that got
@@ -125,6 +127,7 @@ Profiler :: struct {
     recording:bool,
     starting:bool,    // wait for the next frame boundary, even when started inside a live zone
     memory:bool,      // the recording samples the memory at the end of each frame, in the zone memory
+    frame_only:bool,  // the recording times the GPU by whole frame, not by pass, so Metal keeps its encoders merged
     memory_world:rawptr, // the World of the frame that ran last
     late:int,         // >0: the frames asked for were recorded and the recording waits for the GPU times of the last ones, this many frames at most
     requested:u8,     // frames profile_request keeps the zones and the GPU passes on
@@ -150,6 +153,23 @@ Profiler :: struct {
     frame_zone:base.Profile_Scope,
     presented:rhi.Present_Stats, // as the frame before left them
     live:Profile_Live,
+    // Stacks of the threads with rings, while a recording that asks for them runs.
+    sampler:platform.Sampler,
+    stack_samples:[]platform.Stack_Sample, // PROFILE_SAMPLES_MAX, reserved by the first recording that samples
+    sampled:[platform.SAMPLER_THREADS]platform.Sampler_Thread, // what the sampler reads while it samples
+    sampling:bool,
+    samples_asked:bool,   // the recording asked for stacks
+    sampling_failed:bool, // and the sampler could not start
+}
+
+PROFILE_SAMPLES_MAX :: 65536 // a recording's stack samples: 17 threads at 1 kHz for nearly 4 s
+PROFILE_SAMPLE_PERIOD_US :: 1000
+
+// A stack sample of a recording, its time in nanoseconds as the zones'.
+Profile_Stack_Sample :: struct {
+    ns:i64,
+    thread:int, // ring
+    frames:[]uintptr, // the innermost first
 }
 
 // What a recording left, until the next profile_start. Zones of the main
@@ -163,17 +183,24 @@ Profile_Recording :: struct {
     lost:u64,
     lost_passes:u64, // pass timings omitted across all frames, separate from lost CPU zones
     complete:bool, // it reached the frames asked for
+    samples:[]platform.Stack_Sample, // of profile_start with samples; times on base.profile_clock
+    samples_asked:bool,  // profile_start asked for them
+    samples_failed:bool, // and the sampler could not start: no samples, whatever lost says
+    samples_lost:int,    // that found no room
+    sample_period_us:int,
+    sample_stopped_ns:i64, // summed over the samples: their threads stood still this long
+    sample_unwind_ns:i64,  // summed: unwinding them, after the threads ran again
 }
 
-// Starts recording the next frames, at most PROFILE_FRAMES_MAX, and with
-// memory what they hold at their end. False while another recording runs,
-// or when the memory cannot be reserved.
-profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
+// Records the next frames up to PROFILE_FRAMES_MAX. Memory records usage after each frame.
+// CPU stack sampling and whole-frame GPU timing are independent and opt-in.
+// False while another recording runs, or when the memory cannot be reserved.
+profile_start :: proc(app:^App,frames:int,memory:=false,samples:=false,frame_only:=false) -> bool {
     p:=&app.profiler
     if !base.PROFILE_COMPILED || p.recording || frames<=0 {return false}
     if !p.reserved && !profile_reserve(app) {return false}
     p.wanted=min(frames,PROFILE_FRAMES_MAX)
-    p.memory=memory
+    p.memory,p.frame_only=memory,frame_only
     p.first_camera={}
     p.camera_recorded=false
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
@@ -181,7 +208,32 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     p.lost_passes=0
     p.pass_name_count=0
     p.recording,p.starting=true,true
+    // sampler_start zeroes what the sampler counts, before its thread runs.
+    p.sampling=samples && profile_sampler_start(app)
+    p.sampling_failed=samples && !p.sampling
+    if !p.sampling {p.sampler.count,p.sampler.lost,p.sampler.stopped_ns,p.sampler.unwind_ns=0,0,0,0}
+    p.samples_asked=samples
     return true
+}
+
+// The threads with rings, sampled at PROFILE_SAMPLE_PERIOD_US on the clock of the zones.
+@(private)
+profile_sampler_start :: proc(app:^App) -> bool {
+    if !platform.SAMPLER_SUPPORTED {return false}
+    p:=&app.profiler
+    if p.stack_samples==nil {
+        buffer,error:=make([]platform.Stack_Sample,PROFILE_SAMPLES_MAX,app.allocator)
+        if error!=nil {return false}
+        p.stack_samples=buffer
+    }
+    count:=0
+    for id,ring in p.profile.thread_ids {
+        if id==0 || count==len(p.sampled) {continue}
+        p.sampled[count]={os_id=id,slot=ring}
+        count+=1
+    }
+    clock :: proc "contextless" (data:rawptr) -> i64 {return base.profile_now((^base.Profile)(data))}
+    return platform.sampler_start(&p.sampler,{threads=p.sampled[:count],period_us=PROFILE_SAMPLE_PERIOD_US,samples=p.stack_samples,clock=clock,clock_data=&p.profile})
 }
 
 // Ends a recording before its last frame. Between frames.
@@ -198,7 +250,9 @@ profile_stop :: proc(app:^App) {
         }
     }
     base.profile_set_enabled(&p.profile,false)
-    p.recording,p.starting,p.late=false,false,0
+    if p.sampling {platform.sampler_stop(&p.sampler)}
+    p.sampling=false
+    p.recording,p.starting,p.late,p.frame_only=false,false,0,false
 }
 
 profile_recording :: proc(app:^App) -> Profile_Recording {
@@ -208,6 +262,10 @@ profile_recording :: proc(app:^App) -> Profile_Recording {
         frames=p.frames[:p.frame_count],zones=p.zones[:p.zone_count],passes=p.passes[:p.pass_count],
         threads=len(p.cursors),lost=p.lost,lost_passes=p.lost_passes,
         complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
+        samples=p.stack_samples[:p.sampler.count] if !p.sampling && p.stack_samples!=nil else nil,
+        samples_asked=p.samples_asked,samples_failed=p.sampling_failed,
+        samples_lost=p.sampler.lost,sample_period_us=PROFILE_SAMPLE_PERIOD_US,
+        sample_stopped_ns=p.sampler.stopped_ns,sample_unwind_ns=p.sampler.unwind_ns,
     }
 }
 
@@ -341,10 +399,16 @@ profile_frame_close :: proc(app:^App) {
     p.frame_zone={}
 }
 
-// Whether the frame about to be drawn records the GPU time of each pass.
+// Whether the frame about to be drawn records the GPU time of each pass. A
+// frame_only recording keeps the one interval of the whole frame, also for a
+// live reader of the same frames.
+profile_gpu_passes :: proc "contextless" (app:^App) -> bool {
+    return profile_active(app) && !(app.profiler.recording && app.profiler.frame_only)
+}
+
 @(private)
 profile_gpu_want :: proc(app:^App) {
-    if app.device!=nil {rhi.timestamps_want(app.device,profile_active(app))}
+    if app.device!=nil {rhi.timestamps_want(app.device,profile_gpu_passes(app))}
 }
 
 // Closes the frame, keeps what the renderer measured and drains the rings.
@@ -419,6 +483,8 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
         render.renderer_gpu_clear(r)
     }
     if p.frame_count<p.wanted {return}
+    // The frames asked for are in: the frames that wait for the GPU are not sampled.
+    if p.sampling {platform.sampler_stop(&p.sampler);p.sampling=false}
     // The last frames get their GPU passes once the GPU reused their slots: a
     // later batch, or none within PROFILE_GPU_LATE frames, ends the wait.
     waiting:=false
@@ -457,13 +523,11 @@ profile_live_keep :: proc "contextless" (live:^Profile_Live,submissions:[]render
             }
             pass:=&live.passes[at]
             pass.ms+=timing.ms
-            a,b:=transmute([6]u32)pass.commands,transmute([6]u32)timing.commands
-            for &v,i in a {v+=b[i]}
-            pass.commands=transmute(rhi.Pass_Commands)a
+            pass.commands=rhi.pass_commands_add(pass.commands,timing.commands)
+            pass.pressure=rhi.pipeline_pressure_worst(pass.pressure,timing.pressure)
         }
     }
 }
-#assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
 
 // The memory now: of the World that ran last in the frame, of the process and
 // of the device. It reads the process and asks the driver, so whoever shows
@@ -495,7 +559,7 @@ profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i6
                 p.lost_passes+=1
                 continue
             }
-            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands}
+            p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands,timing.pressure}
             p.pass_count+=1
         }
         f.pass_count=p.pass_count-f.pass_first
@@ -586,6 +650,9 @@ profile_buffers_free :: proc(app:^App) {
     delete(p.passes,app.allocator)
     delete(p.pass_names,app.allocator)
     delete(p.pass_name_lengths,app.allocator)
+    if p.sampling {platform.sampler_stop(&p.sampler);p.sampling=false}
+    delete(p.stack_samples,app.allocator)
+    p.stack_samples=nil
     p.frames,p.zones,p.cursors,p.passes=nil,nil,nil,nil
     p.pass_names,p.pass_name_lengths=nil,nil
 }

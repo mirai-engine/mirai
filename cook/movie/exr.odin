@@ -1,5 +1,8 @@
 package movie
 
+import "base:runtime"
+import "core:compress"
+import "core:compress/deflate"
 import "core:math"
 import "core:os"
 
@@ -105,4 +108,171 @@ exr_encode :: proc(pixels:[]f32,width,height:int,allocator:=context.allocator) -
 exr_half :: proc "contextless" (v:f32) -> f16 {
     if math.is_nan(v) {return 0}
     return f16(clamp(v,-EXR_HALF_MAX,EXR_HALF_MAX))
+}
+
+// The largest image exr_decode takes: a side, and pixels in all.
+EXR_MAX_SIDE :: 16384
+EXR_MAX_PIXELS :: 8192*8192
+
+exr_read :: proc(path:string,allocator:=context.allocator) -> (pixels:[]f32,width,height:int,error:Error) {
+    bytes,read_error:=os.read_entire_file(path,allocator)
+    if read_error!=nil {return nil,0,0,.Unreadable}
+    defer delete(bytes,allocator)
+    return exr_decode(bytes,allocator)
+}
+
+// An OpenEXR scanline image of half or float channels, uncompressed or ZIP
+// compressed (one line or 16 a block), as RGBA 32-bit float rows from the
+// top: R, G and B from the channels of those names, alpha 1. A value that is
+// not finite stays as it is.
+exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,width,height:int,error:Error) {
+    Reader :: struct {bytes:[]u8,at:int,failed:bool}
+    take :: proc(r:^Reader,n:int) -> []u8 {
+        if n<0 || r.at+n>len(r.bytes) {r.failed=true;return nil}
+        part:=r.bytes[r.at:][:n]
+        r.at+=n
+        return part
+    }
+    u32_of :: proc(r:^Reader) -> u32 {
+        b:=take(r,4)
+        if b==nil {return 0}
+        return u32(b[0])|u32(b[1])<<8|u32(b[2])<<16|u32(b[3])<<24
+    }
+    text :: proc(r:^Reader) -> string {
+        for i in r.at..<min(len(r.bytes),r.at+256) {
+            if r.bytes[i]==0 {
+                s:=string(r.bytes[r.at:i])
+                r.at=i+1
+                return s
+            }
+        }
+        r.failed=true
+        return ""
+    }
+    Channel :: struct {name:string,type:u32,offset:int}
+    r:=Reader{bytes=bytes}
+    if u32_of(&r)!=0x01312f76 {return nil,0,0,.Malformed}
+    version:=u32_of(&r)
+    if r.failed || version&0xff!=2 {return nil,0,0,.Malformed}
+    if version&(0x200|0x800|0x1000)!=0 {return nil,0,0,.Unsupported} // tiled, deep or multipart
+    channels:[16]Channel
+    count:=0
+    compression:=-1
+    window:[4]i32
+    has_window:=false
+    for {
+        name:=text(&r)
+        if r.failed {return nil,0,0,.Malformed}
+        if name=="" {break}
+        type:=text(&r)
+        size:=int(u32_of(&r))
+        value:=take(&r,size)
+        if r.failed {return nil,0,0,.Malformed}
+        v:=Reader{bytes=value}
+        switch {
+        case name=="channels" && type=="chlist":
+            for {
+                channel:=text(&v)
+                if v.failed {return nil,0,0,.Malformed}
+                if channel=="" {break}
+                pixel_type:=u32_of(&v)
+                _=take(&v,4)
+                x_sampling,y_sampling:=u32_of(&v),u32_of(&v)
+                if v.failed || pixel_type>2 {return nil,0,0,.Malformed}
+                if x_sampling!=1 || y_sampling!=1 || pixel_type==0 {return nil,0,0,.Unsupported}
+                if count==len(channels) {return nil,0,0,.Unsupported}
+                channels[count]={name=channel,type=pixel_type}
+                count+=1
+            }
+        case name=="compression" && type=="compression":
+            if len(value)!=1 {return nil,0,0,.Malformed}
+            compression=int(value[0])
+        case name=="dataWindow" && type=="box2i":
+            for &corner in window {corner=i32(u32_of(&v))}
+            if v.failed {return nil,0,0,.Malformed}
+            has_window=true
+        }
+    }
+    if !has_window || count==0 || compression<0 {return nil,0,0,.Malformed}
+    if compression!=0 && compression!=2 && compression!=3 {return nil,0,0,.Unsupported}
+    w64,h64:=i64(window[2])-i64(window[0])+1,i64(window[3])-i64(window[1])+1
+    if w64<=0 || h64<=0 {return nil,0,0,.Malformed}
+    if w64>EXR_MAX_SIDE || h64>EXR_MAX_SIDE || w64*h64>EXR_MAX_PIXELS {return nil,0,0,.Too_Large}
+    width,height=int(w64),int(h64)
+    // Where R, G and B are in a line: the channels in the order of the file, each a run of width samples.
+    line:=0
+    places:=[3]int{-1,-1,-1}
+    for &channel in channels[:count] {
+        channel.offset=line
+        line+=width*(channel.type==1?2:4)
+        for wanted,i in ([3]string{"R","G","B"}) {
+            if channel.name==wanted {places[i]=int(channel.offset)}
+        }
+    }
+    if places[0]<0 || places[1]<0 || places[2]<0 {return nil,0,0,.Unsupported}
+    lines:=compression==3?EXR_BLOCK_LINES:1
+    blocks:=(height+lines-1)/lines
+    table:=take(&r,blocks*8)
+    if r.failed {return nil,0,0,.Malformed}
+    alloc_error:runtime.Allocator_Error
+    if pixels,alloc_error=make([]f32,width*height*4,allocator);alloc_error!=nil {return nil,0,0,.Out_Of_Memory}
+    raw,raw_error:=make([]u8,lines*line,allocator)
+    defer delete(raw,allocator)
+    unpacked:=make([dynamic]u8,allocator)
+    defer delete(unpacked)
+    if raw_error!=nil {delete(pixels,allocator);return nil,0,0,.Out_Of_Memory}
+    fail :: proc(pixels:[]f32,allocator:runtime.Allocator,error:Error) -> ([]f32,int,int,Error) {
+        delete(pixels,allocator)
+        return nil,0,0,error
+    }
+    channel_types:[3]u32
+    for place,i in places {
+        for channel in channels[:count] {
+            if channel.offset==place {channel_types[i]=channel.type}
+        }
+    }
+    for block in 0..<blocks {
+        offset:u64
+        for i in 0..<8 {offset|=u64(table[block*8+i])<<(u64(i)*8)}
+        if offset>u64(len(bytes)) {return fail(pixels,allocator,.Malformed)}
+        c:=Reader{bytes=bytes,at=int(offset)}
+        y:=i64(i32(u32_of(&c)))-i64(window[1])
+        size:=int(u32_of(&c))
+        data:=take(&c,size)
+        if c.failed || y<0 || y>=h64 || y%i64(lines)!=0 {return fail(pixels,allocator,.Malformed)}
+        first:=int(y)
+        n:=min(lines,height-first)*line
+        switch {
+        case size==n:
+            copy(raw,data)
+        case compression==0 || size>n:
+            return fail(pixels,allocator,.Malformed)
+        case:
+            clear(&unpacked)
+            if deflate.decompress_zlib(&unpacked,data,n,compress.Options{max_output_size=n})!=nil || len(unpacked)!=n {return fail(pixels,allocator,.Malformed)}
+            packed:=unpacked[:]
+            for i in 1..<n {packed[i]=u8(int(packed[i-1])+int(packed[i])-128)}
+            half_of:=(n+1)/2
+            for i in 0..<n {raw[i]=i%2==0?packed[i/2]:packed[half_of+i/2]}
+        }
+        for row in 0..<n/line {
+            source:=raw[row*line:][:line]
+            target:=pixels[(first+row)*width*4:][:width*4]
+            for place,channel in places {
+                if channel_types[channel]==1 {
+                    for x in 0..<width {
+                        at:=place+x*2
+                        target[x*4+channel]=f32(transmute(f16)(u16(source[at])|u16(source[at+1])<<8))
+                    }
+                } else {
+                    for x in 0..<width {
+                        at:=place+x*4
+                        target[x*4+channel]=transmute(f32)(u32(source[at])|u32(source[at+1])<<8|u32(source[at+2])<<16|u32(source[at+3])<<24)
+                    }
+                }
+            }
+            for x in 0..<width {target[x*4+3]=1}
+        }
+    }
+    return pixels,width,height,.None
 }

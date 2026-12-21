@@ -108,9 +108,9 @@ micro_frames :: proc(t: ^testing.T, g: ^Micro_Gpu, frames: int, camera: gpu.Came
 	problems: core.Problems
 	for _ in 0 ..< frames {
 		micro_jobs_of(f, &problems)
-		if len(f.micro.jobs) > 0 {render.frame_pass(&g.renderer, .Simulate, foliage_micro_generate, &f.micro)}
-		render.frame_pass(&g.renderer, .Instances, foliage_micro_fill, &f.micro)
-		if read {render.frame_pass(&g.renderer, .Instances, micro_batch_read, &f.micro)}
+		if len(f.micro.jobs) > 0 {render.frame_node(&g.renderer,{stage=.Simulate,name="foliage micro generate",record=foliage_micro_generate,user=&f.micro})}
+		render.frame_node(&g.renderer,{stage=.Instances,name="foliage micro fill",record=foliage_micro_fill,user=&f.micro})
+		if read {render.frame_node(&g.renderer,{stage=.Instances,name="micro batch read",record=micro_batch_read,user=&f.micro})}
 		instances := [2]gpu.Instance_Desc {
 			{object_id = 1, mesh = g.cube, transform = mm.transform_matrix({{4, -0.5, 4}, mm.QUAT_IDENTITY, {60, 1, 60}}), tint = {0.05, 0.05, 0.05}},
 			{object_id = 2, mesh = g.cube, transform = mm.transform_matrix({{4, 3, 4}, mm.QUAT_IDENTITY, {12, 0.5, 12}}), tint = {0.05, 0.05, 0.05}},

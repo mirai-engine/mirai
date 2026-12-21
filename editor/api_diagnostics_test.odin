@@ -251,6 +251,9 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     renderer.stats.rastered_triangles[.Static]=5000
     renderer.stats.small_triangles[.Static]=120
     renderer.stats.shadow.maps=2
+    renderer.scene.light_grid={size={4,5,6},cell=1.5,words=700}
+    renderer.scene.light_grid_placed=12
+    renderer.stats.light_lists={cells=50,entries=75,longest=8,walked=3}
     renderer.stats.cull_dropped[.Tests]=4
     counter:gpu.Extension_Counter
     base.text_set(counter.name[:],"custom")
@@ -304,7 +307,7 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     testing.expect_value(t,compact["gpu_ms"].(json.Float),4.5)
     gm:=compact["gpu_memory"].(json.Object)
     testing.expect_value(t,int(gm["host_memory"].(json.Float)),3)
-    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","shadow_maps","counters","cull_dropped"}) {
+    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","light_grid","light_lists","shadow_maps","counters","cull_dropped"}) {
         testing.expectf(t,heavy not_in compact,"compact engine.status must omit %s",heavy)
     }
     compact_gpu:=compact["gpu_timings"].(json.Array)
@@ -320,9 +323,18 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     for v,i in ([8]u64{1e6,8e6,2e6,7e6,3e6,6e6,4e6,5e6}) {app.step_ns[i]=v}
     app.stats.frames=20
     detailed:=run_status(t,state,method,`{"detail":true}`)
-    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","shadow_maps","counters","cull_dropped"}) {
+    for heavy in ([]string{"tested_kinds","visible_kinds","rastered_triangles","small_triangles","light_grid","light_lists","shadow_maps","counters","cull_dropped"}) {
         testing.expectf(t,heavy in detailed,"detail engine.status must include %s",heavy)
     }
+    if grid,ok:=detailed["light_grid"].(json.Object); testing.expect(t,ok) {
+        testing.expect_value(t,int(grid["placements"].(json.Float)),12)
+        testing.expect_value(t,grid["cell_m"].(json.Float),1.5)
+        testing.expect_value(t,int(grid["words"].(json.Float)),700)
+        for n,i in ([3]int{4,5,6}) {testing.expect_value(t,int(grid["size"].(json.Array)[i].(json.Float)),n)}
+    }
+    lists:=detailed["light_lists"].(json.Object)
+    testing.expect_value(t,int(lists["cells"].(json.Float)),50)
+    testing.expect_value(t,int(lists["walked"].(json.Float)),3)
     detailed_gpu:=detailed["gpu_timings"].(json.Array)
     if testing.expect_value(t,len(detailed_gpu),8) {
         testing.expect_value(t,detailed_gpu[0].(json.Object)["name"].(json.String),"pass0")

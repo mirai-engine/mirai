@@ -611,3 +611,21 @@ when ODIN_OS == .Linux || ODIN_OS == .Windows {
 		testing.expect(t, trace == Trace{2, 1, 2})
 	}
 }
+
+// The stages of a pipeline count each slot they share once and the texture
+// table never: one past MAX_PIPELINE_BINDINGS is what a Vulkan device may refuse.
+@(test)
+pipeline_bindings_count_shared_slots_once_and_leave_the_table_out :: proc(t: ^testing.T) {
+	vertex, fragment: [MAX_PIPELINE_BINDINGS]Binding_Info
+	for i in 0 ..< MAX_PIPELINE_BINDINGS {
+		vertex[i] = {slot = u32(i), kind = .Storage_Buffer if i < MAX_BUFFER_BINDING_SLOTS else .Sampled_Texture}
+		fragment[i] = vertex[i]
+	}
+	fragment[0] = {slot = TEXTURE_TABLE_SLOT, kind = .Texture_Table}
+	a := Shader_Code{name = "a.vert", bindings = vertex[:]}
+	b := Shader_Code{name = "b.frag", bindings = fragment[:]}
+	testing.expect_value(t, pipeline_bindings(&a, &b), MAX_PIPELINE_BINDINGS)
+	fragment[0] = {slot = MAX_PIPELINE_BINDINGS, kind = .Sampled_Texture}
+	testing.expect_value(t, pipeline_bindings(&a, &b), MAX_PIPELINE_BINDINGS + 1)
+	testing.expect_value(t, pipeline_bindings(&b, nil), MAX_PIPELINE_BINDINGS)
+}

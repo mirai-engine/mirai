@@ -45,7 +45,7 @@ play_noise_landing_and_admission :: proc(t:^testing.T) {
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
         engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest}
+    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
     testing.expect_value(t,kai.release_manifest_sign(&m,&owner.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&owner,&m,{bytes}),kai.Error.None) {return}
 

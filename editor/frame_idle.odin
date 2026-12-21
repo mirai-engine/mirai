@@ -114,6 +114,7 @@ Editor_Ui_State :: struct {
     assets,structure,registry,shaders,content,thumbnails,console:u64,
     font:u32,
     library,recording,profiles:int,
+    ignored_revision:u64,
     paused:bool,
     sample,capture:int,
     fps:f32,
@@ -202,6 +203,7 @@ editor_ui_state :: proc(s:^Session,w:core.World_Ref) -> (k:Editor_Ui_State,live:
         sync.mutex_unlock(&c.mutex)
     }
     k.font,k.shaders,k.fps=app.ui_font.revision,app.shaders.identity,math.round(app.stats.fps)
+    k.ignored_revision=s.profiles.ignored_revision
     k.library,k.recording,k.profiles=s.library_generation,s.profiles.recording,s.profiles.next_id
     if p:=s.profiler;p!=nil {k.paused,k.sample,k.capture=p.paused,p.selected,p.capture}
     live||=profiler_shown(s) && !k.paused

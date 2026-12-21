@@ -670,7 +670,7 @@ levels_evict :: proc(r: ^Renderer, bytes: u64, keep: ^Mesh_Stream) -> bool {
 		for handle in s.levels.streamed {
 			m := s.meshes[handle]
 			stream := m.stream
-			if stream == keep || mesh_whole(r, m) || m.pose_refs > 0 {continue}
+			if stream == keep || m.pose_refs > 0 {continue}
 			for c, k in stream.geometry.chains {
 				if stream.finest[k] >= stream.roots[k] || stream.wanted[k] <= stream.finest[k] || stream.asked[k] + LEVEL_KEEP > r.frame + 1 {continue}
 				if level_traced(r, m, c.first_level + stream.finest[k]) || level_loading(&s.levels, stream, c.first_level + stream.finest[k]) {continue}
@@ -692,12 +692,6 @@ level_loading :: proc "contextless" (st: ^Levels_State, stream: ^Mesh_Stream, le
 	return false
 }
 
-// Whether an extension drew the mesh whole within the frames a level in use keeps.
-@(private)
-mesh_whole :: #force_inline proc "contextless" (r: ^Renderer, m: Mesh_Record) -> bool {
-	return m.whole > 0 && r.frame + 1 - m.whole <= LEVEL_KEEP
-}
-
 // The levels of the ray cuts instances want that are not in the pools, to
 // the CPU's asks: rays trace a cut once all its levels are there.
 @(private = "file")
@@ -715,7 +709,7 @@ levels_ray_asks :: proc(r: ^Renderer) {
 				}
 			}
 		}
-		if mesh_whole(r, m) || m.pose_refs > 0 {mesh_ask_whole(s, m)}
+		if m.pose_refs > 0 {mesh_ask_whole(s, m)}
 	}
 }
 

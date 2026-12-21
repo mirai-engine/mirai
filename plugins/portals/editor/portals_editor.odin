@@ -24,7 +24,6 @@ portals_cards_default :: proc() -> (cards:Portals_Cards) {
         rim[i]={4.6*math.cos(angle),6.8*math.sin(angle)}
         inside[i]={2.3*math.cos(angle),4.4*math.sin(angle)}
     }
-    cards.provider.count=2
     cards.provider.cards[0]={
         recipe="portal",group="Logic",color={190,150,255,255},component=portals.Portal,
         drawing=ui.icon_drawing(ui.icon_part(.Loop,rim[:],1.4),ui.icon_part(.Fill,inside[:],shade=60)),

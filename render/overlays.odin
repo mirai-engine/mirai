@@ -39,31 +39,46 @@ overlay_pass :: proc(p:^Pass) {
     s,t:=&r.scene,p.t
     if s.overlay_count==0 {return}
     rhi.cmd_timestamp(cmd,"overlays")
-    pass:=rhi.Render_Pass_Desc{color_count=1,name="surface overlays"}
-    pass.colors[0]={texture=t.display,load=.Load,store=.Store}
-    pass.depth={texture=t.depth,load=.Load,store=.Store}
-    rhi.cmd_bind_index_buffer(cmd,s.mesh_draws)
-    rhi.cmd_begin_render_pass(cmd,&pass)
-    Params :: struct {material,blend,light_budget,pad:u32}
-    for layers,index in s.overlays {
+    // The instances the view draws with a layer, an entry each: the clusters of the cut the G-buffer drew.
+    entries:=make([dynamic]Cluster_Entry,0,s.overlay_count,context.temp_allocator)
+    for &layers,index in s.overlays {
         if index>=int(instance_count) {break}
         inst:=&s.instances[index]
         // Mixed transparent meshes are currently excluded too: they require
         // interleaving overlays with the glass layer resolve rather than Equal.
-        if inst.meta.w & (INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)!=0 {continue}
-        if viewmodel_elsewhere(&p.frame,inst) {continue}
-        for layer_index in 0..<int(layers.count) {layer:=layers.entries[layer_index]
-            if !layer.enabled || int(layer.blend)>int(max(asset.Overlay_Blend)) {continue}
+        if inst.meta.w & (INSTANCE_FLAG_HIDDEN|INSTANCE_FLAG_TRANSLUCENT)!=0 || viewmodel_elsewhere(&p.frame,inst) {continue}
+        drawn:=false
+        for layer in layers.entries[:layers.count] {drawn||=overlay_layer_drawn(layer)}
+        if drawn {append(&entries,Cluster_Entry{instance=u32(index),filter=GPU_NONE,room=cluster_room(s,inst.meta.x&INSTANCE_MESH_MASK)})}
+    }
+    rows:=cluster_rows(p,len(entries))
+    for entry in entries {cluster_entry_add(&rows,entry.instance,entry.filter,entry.room)}
+    first,listed:=cluster_draws_record(p,rows,.Cut,true)
+    if !listed {return}
+    pass:=rhi.Render_Pass_Desc{color_count=1,name="surface overlays",area={t.width,t.height}}
+    pass.colors[0]={texture=t.display,load=.Load,store=.Store}
+    pass.depth={texture=t.depth,load=.Load,store=.Store}
+    cluster_draws_bind(r,cmd)
+    rhi.cmd_begin_render_pass(cmd,&pass)
+    Params :: struct {material,blend,light_budget,pad:u32}
+    for entry,e in entries {
+        layers:=s.overlays[entry.instance]
+        for layer in layers.entries[:layers.count] {
+            if !overlay_layer_drawn(layer) {continue}
             params:=Params{material=u32(layer.material),blend=u32(layer.blend),light_budget=r.settings.light_budget}
-            // The stage of the program of the material of the overlay, over every cluster.
+            // The stage of the program of the material of the overlay.
             target:=pipeline_of(r,overlay_pipeline_id(layer.blend))
             program:=s.materials[layer.material].program_id if int(layer.material)<len(s.materials) else 0
             rhi.cmd_bind_pipeline(cmd,program_graphics(r,target,program));set_params(cmd,&params)
-            // The clusters of the cut the G-buffer drew: the vertex shader takes the same as the cull.
-            instance_clusters_draw(r,cmd,u32(index),false,GPU_NONE)
+            cluster_draws_draw(r,cmd,first+u32(e),1)
         }
     }
     rhi.cmd_end_render_pass(cmd)
+}
+
+@(private="file")
+overlay_layer_drawn :: proc "contextless" (layer:Overlay_Desc) -> bool {
+    return layer.enabled && int(layer.blend)<=int(max(asset.Overlay_Blend))
 }
 
 // Material edits can move the base between opaque and transparent without

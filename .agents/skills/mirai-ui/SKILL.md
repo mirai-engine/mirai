@@ -15,6 +15,7 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   [ids and layout](references/ui.md#ids-and-layout), [text](references/ui.md#text),
   [draw list](references/ui.md#draw-list), [font](references/ui.md#font),
   [interaction](references/ui.md#interaction), [widgets](references/ui.md#widgets),
+  [graph](references/ui.md#graph),
   [sheet](references/ui.md#sheet), [game interfaces](references/ui.md#game-interfaces),
   [data tree](references/ui.md#data-tree), [world panels](references/ui.md#world-panels),
   [known limits](references/ui.md#known-limits).
@@ -24,8 +25,9 @@ description: Create and modify Mirai interfaces with the `ui` package (layout, f
   - Drawing/fonts: `draw.odin`, `composition.odin`, `paint.odin`, `font.odin`, `font_kerning.odin`
     (`third_party/freetype`; `shaders/ui.frag.slang` uses atlas coverage as alpha).
   - Widgets/styles: `interact.odin`, `widgets.odin`, `text_edit.odin`, `number.odin`, `popup.odin`,
-    `scroll.odin`, `color.odin`, `icons.odin`, `markdown.odin`, `style.odin`; editor-only kit and
-    theme loader live in `editor/kit` (`assets/editor/theme.ui`).
+    `scroll.odin`, `color.odin`, `icons.odin`, `markdown.odin`, `style.odin`, `graph.odin`,
+    `graph_layout.odin`; editor-only kit and theme loader live in `editor/kit`
+    (`assets/editor/theme.ui`).
   - Game & data trees: `game.odin`, `anim.odin`, `world.odin`, `prompt.odin`, `game_source.odin`,
     `tree.odin`, `tree_widgets.odin`, `tree_bind.odin`, `tree_data.odin`, `component.odin`,
     `tree_link.odin`, `tree_names.odin`, `doc_load.odin` (resolution via `host/uitree`).

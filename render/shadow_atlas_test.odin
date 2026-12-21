@@ -37,7 +37,8 @@ shadow_rounds_hold_across_readbacks_after_a_spike :: proc(t: ^testing.T) {
 // The levels of the sun, as the frame plans them around an eye.
 @(private = "file")
 levels_around :: proc(toward, eye, origin: Vec3, far: f32 = 0, distance: f32 = 0) -> (maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, levels: int) {
-	levels = shadow_sun_levels(maps[:], toward, eye, origin, far, distance, {-4000, -50, -4000}, {4000, 300, 4000}, true)
+	columns, rows := shadow_atlas_shape(SHADOW_SUN_LEVELS)
+	levels = shadow_sun_levels(maps[:], toward, eye, origin, far, distance, {-4000, -50, -4000}, {4000, 300, 4000}, true, columns, rows)
 	return
 }
 
@@ -80,7 +81,8 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 				z := linalg.dot(corner - m.origin, m.forward)
 				testing.expectf(t, m.near < z && z < m.far, "%s, level %d: its depths %v to %v hold the corner of the scene at %v", c.name, k, m.near, m.far, z)
 			}
-			testing.expectf(t, m.rect.z == abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= abi.SHADOW_ATLAS && m.rect.y + m.rect.z <= abi.SHADOW_ATLAS_HEIGHT, "%s, level %d: its square of the atlas %v", c.name, k, m.rect)
+			width, height := m.rect.w & 0xFFFF, m.rect.w >> 16
+			testing.expectf(t, m.rect.z == abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= width && m.rect.y + m.rect.z <= height, "%s, level %d: its square of the atlas %v", c.name, k, m.rect)
 		}
 	}
 	// The same eye in the world from two origins: the same places in the same texels.
@@ -107,7 +109,7 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 	}
 	// A scene no farther than a level reaches takes no level past it.
 	near: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
-	count := shadow_sun_levels(near[:], toward, {0, 2, 0}, {}, 3000, 0, {-20, 0, -20}, {20, 6, 20}, true)
+	count := shadow_sun_levels(near[:], toward, {0, 2, 0}, {}, 3000, 0, {-20, 0, -20}, {20, 6, 20}, true, 4, 3)
 	testing.expectf(t, count >= 3 && count < SHADOW_SUN_LEVELS && SHADOW_SUN_FIRST * f32(u32(1) << u32(count - 1)) >= 20, "a scene 20 m around takes %d levels", count)
 	// Nor does a view whose sun casts no farther: the last level holds that distance.
 	for distance in ([]f32{64, 128, 256, 1024}) {
@@ -119,48 +121,83 @@ the_levels_of_the_sun_lie_on_texels_of_the_world_around_the_eye :: proc(t: ^test
 	}
 }
 
+// The atlas of a view holds the levels its shadows reach, by the quality of
+// its shadows, in the fewest squares: Medium 32 MiB, not the 48 every level takes.
 @(test)
-only_sun_levels_occupy_the_shadow_atlas :: proc(t: ^testing.T) {
-	testing.expect_value(t, abi.SHADOW_ATLAS * abi.SHADOW_ATLAS_HEIGHT * 4, u32(48 << 20))
-	testing.expect_value(t, abi.SHADOW_ATLAS * abi.SHADOW_ATLAS_HEIGHT, abi.SHADOW_SUN_MAPS * abi.SHADOW_SUN_SIDE * abi.SHADOW_SUN_SIDE)
-}
-
-@(test)
-forward_blends_need_rays_only_for_reaching_lights_or_an_unmapped_sun :: proc(t: ^testing.T) {
-	leaf := Gpu_Light_Node{power_reach = {1, 1, 1, 5}, flags = GPU_LIGHT_NODE_LEAF | 1 << GPU_LIGHT_NODE_COUNT_SHIFT}
-	near := mm.Aabb{{4, -1, -1}, {6, 1, 1}}
-	far := mm.Aabb{{6, -1, -1}, {8, 1, 1}}
-	away := leaf
-	away.center_radius.x = 20
-	root := Gpu_Light_Node{power_reach = {2, 2, 2, 25}, flags = 2 << GPU_LIGHT_NODE_COUNT_SHIFT}
-	outside := mm.Frustum{}
-	outside.planes[.Left] = {{1, 0, 0}, -5.5}
-	testing.expect(t, !shadowed_lights_reach({leaf}, outside, &near))
-	for &c in ([]struct {tree: []Gpu_Light_Node, box: mm.Aabb, sun: f32, levels: u32, skip: bool}{
-		{nil, near, 0, 0, true},
-		{{LIGHT_NODE_NONE, leaf}, near, SUN_UNSHADOWED, 0, true},
-		{{away, leaf}, near, 1, 0, false},
-		{{away, leaf}, near, 1, 4, true},
-		{{root, away, leaf}, near, 1, 4, false},
-		{{root, away, leaf}, far, 1, 4, true},
-		{{leaf}, near, 0, 0, false},
+the_shadow_atlas_holds_the_levels_the_quality_reaches :: proc(t: ^testing.T) {
+	for c in ([]struct {distance: f32, levels: int, columns, rows: u32, mebibytes: u32}{
+		{128, 6, 3, 2, 24},   // Low
+		{512, 8, 4, 2, 32},   // Medium
+		{1024, 9, 3, 3, 36},  // High
+		{2048, 10, 5, 2, 40}, // Ultra
+		{0, 12, 4, 3, 48},    // as far as the scene and the camera
+		{4, 1, 1, 1, 4},
+		{5, 2, 2, 1, 8},
 	}) {
-		local := shadowed_lights_reach(c.tree, {}, &c.box)
-		testing.expect_value(t, translucent_no_rays(local, c.sun, c.levels), c.skip)
+		levels := shadow_sun_level_count(c.distance)
+		columns, rows := shadow_atlas_shape(levels)
+		bytes := columns * rows * abi.SHADOW_SUN_SIDE * abi.SHADOW_SUN_SIDE * 4
+		testing.expectf(t, levels == c.levels && columns == c.columns && rows == c.rows && bytes == c.mebibytes << 20,
+			"%v m: %d levels in %dx%d squares, %d MiB", c.distance, levels, columns, rows, bytes >> 20)
+		// The levels that distance takes fill the squares, each in its own.
+		maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
+		n := shadow_sun_levels(maps[:], {0.3, 1, 0.2}, {0.5, 2, 0.5}, {}, 0, c.distance, {-4000, -50, -4000}, {4000, 300, 4000}, true, columns, rows)
+		testing.expectf(t, n == c.levels, "%v m: %d levels drawn", c.distance, n)
+		for m, k in maps[:n] {
+			width, height := m.rect.w & 0xFFFF, m.rect.w >> 16
+			testing.expectf(t, width == columns * abi.SHADOW_SUN_SIDE && height == rows * abi.SHADOW_SUN_SIDE && m.rect.x + m.rect.z <= width && m.rect.y + m.rect.z <= height,
+				"%v m, level %d: square %v of an atlas %dx%d", c.distance, k, m.rect, width, height)
+			for o in maps[:k] {testing.expectf(t, o.rect.xy != m.rect.xy, "%v m, level %d: a square of its own", c.distance, k)}
+		}
 	}
 }
 
+// A box of glass or of a forward blend marks on each level the squares its
+// footprint across the light covers, grown by the taps of its points, and
+// none on a level it lies off.
 @(test)
-forward_program_variants_keep_their_tracer_and_shadow_constants :: proc(t: ^testing.T) {
-	r := new(Renderer)
-	defer free(r)
-	for rays in ([2]Pipeline_Rays{.Software, .Hardware}) {
-		target := pipeline_slot(r, .Translucent, rays, {TRANSLUCENT_FRAG_NO_RAYS})
-		desc, ok := pipeline_desc_of(r, target)
-		testing.expect(t, ok)
-		shader := Shader_Id.Translucent_Hw_Frag if rays == .Hardware else .Translucent_Frag
-		testing.expect(t, desc.fragment == &r.shader_codes[shader])
-		testing.expect(t, TRANSLUCENT_FRAG_NO_RAYS in desc.fragment_constants)
+a_blended_box_marks_the_squares_of_the_levels_it_covers :: proc(t: ^testing.T) {
+	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
+	columns, rows := shadow_atlas_shape(SHADOW_SUN_LEVELS)
+	// The sun straight down: right is x and up is -z or z, a level is a square of x and z around the eye.
+	n := shadow_sun_levels(maps[:], {0, 1, 0}, {0, 2, 0}, {}, 0, 0, {-4000, -50, -4000}, {4000, 300, 4000}, true, columns, rows)
+	if !testing.expect(t, n == SHADOW_SUN_LEVELS) {return}
+	marked :: proc(words: ^[abi.SHADOW_RECEIVER_RAYS]u32, k: int) -> (count: int) {
+		for w in words[k * abi.SHADOW_RECEIVER_LEVEL:][:abi.SHADOW_RECEIVER_LEVEL] {
+			for bit in 0 ..< u32(32) {if w & (1 << bit) != 0 {count += 1}}
+		}
+		return
+	}
+	{
+		words: [abi.SHADOW_RECEIVER_RAYS]u32
+		shadow_receivers_box(&words, maps[:n-1], {-9000, -1, -9000}, {9000, 1, 9000})
+		testing.expect(t, shadow_receivers_full(words[:], n-1))
+		testing.expect(t, !shadow_receivers_full(words[:], n))
+		for i in 0 ..< (n-1) * abi.SHADOW_RECEIVER_LEVEL {
+			words[i] &~= 1 << 31
+			testing.expect(t, !shadow_receivers_full(words[:], n-1))
+			words[i] = max(u32)
+		}
+	}
+	for c in ([]struct {name: string, low, high: Vec3, finest, most: int}{
+		// 1 m around the eye, grown by its taps and the slack to 3.6 m: up to 9x9 squares of 0.5 m of the finest level.
+		{"a pane at the eye", {-0.5, 0, -0.5}, {0.5, 3, 0.5}, 0, 81},
+		// 100 m away: off the levels narrower than it, a square or so of the coarser.
+		{"a pane far away", {100, 0, 100}, {101, 3, 101}, 5, 9},
+		// Past the widest level.
+		{"a pane past every level", {9000, 0, 9000}, {9001, 3, 9001}, SHADOW_SUN_LEVELS, 0},
+		{"no box", {1, 1, 1}, {-1, -1, -1}, SHADOW_SUN_LEVELS, 0},
+	}) {
+		words: [abi.SHADOW_RECEIVER_RAYS]u32
+		shadow_receivers_box(&words, maps[:n], c.low, c.high)
+		for k in 0 ..< n {
+			count := marked(&words, k)
+			if k < c.finest {
+				testing.expectf(t, count == 0, "%s: level %d marks %d squares", c.name, k, count)
+			} else {
+				testing.expectf(t, count >= 1 && count <= c.most, "%s: level %d marks %d squares, not 1 to %d", c.name, k, count, c.most)
+			}
+		}
 	}
 }
 
@@ -190,7 +227,7 @@ the_extruded_view_retains_offscreen_casters_only_along_the_sun :: proc(t: ^testi
 sun_levels_have_ordered_depth_even_outside_the_camera_interval :: proc(t: ^testing.T) {
 	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
 	for z in ([]f32{-100, -5, 0, 5, 100}) {
-		n := shadow_sun_levels(maps[:], {0,0,1}, {}, {}, 10, 0, {-1,-1,z}, {1,1,z+1}, true)
+		n := shadow_sun_levels(maps[:], {0,0,1}, {}, {}, 10, 0, {-1,-1,z}, {1,1,z+1}, true, 4, 3)
 		for m in maps[:n] {testing.expect(t, m.near < m.far && m.near >= -10 && m.far <= 10)}
 	}
 }

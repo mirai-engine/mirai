@@ -19,9 +19,10 @@
 - **Waves**: uploads CPU-evaluated `wave_terms` (f64 phase reduction from pass origin, interpolated
   physics time) to `water_waves.slang` (`water_sheet` in `Geometry` displaces prisms and wavy
   planes; fades waves shorter than 4 ring cells). `Water_Surface` (`water_surface.slang`)
-  perturbs normals with `water.slang` detail trains matching caustics. The pixel footprint along
+  perturbs normals with `water.slang` detail trains. The pixel footprint along
   each wave band filters its slope. Unresolved slope covariance widens and orients the GGX
-  lobe. The same two tile orientations as the caustics vary the analytic surface.
+  lobe. Open water bends directional crests over a long repeat. Rivers and the caustic atlas
+  keep the short periodic trains. Roughness sets the lobe width independently of normal detail.
 - **Spectral ocean** (`ocean.odin`): first `Fluid_Waves.model == Fourier` plane per world
   (up to `OCEAN_WORLDS`; additional Fourier planes draw flat; full math in
   [oceanography](../../../../docs/oceanography/oceanography.md) and summary in [waves](waves.md)).
@@ -41,18 +42,23 @@
   fresh after a frame without it. Nested views (portals) are not considered.
 - Glass integrates absorption and sky scattering along the view from either side. The fluid
   supplies a [fog medium](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)
-  below its troughs for sun shafts and local lights that scatter. `water_light.comp` applies
-  refraction, attenuation, caustics and forward scatter to direct sunlight. The alpha of
-  `Direct` holds the visibility of the sun. Emission travels only on the outgoing path.
-  The `medium` hook integrates light from lamps and probe rays through the priority-ordered
-  intervals of water and air. It uses the mean water level to keep cached hits stable.
-  Submerged eyes report surface-to-eye diffuse loss via `frame_eye_medium` for auto-exposure.
-- **Caustics, shafts, Fresnel & Atlas**: `water_caustics.comp` (`Lit`) projects detail trains (or
-  spectral cascade `CAUSTIC_CASCADE` = 29.3 m) onto 5 depth layers (1.5, 3, 6, 12, 24 m), blurred
-  over sun disc + finer-cascade slope variance (`Water_Settings.caustics_sharp` disables disc blur;
-  `light_unrippled` skips iWave ripple refraction; `shafts_unpatterned` disables patterned fog
-  shafts via `fog.Sun_Pattern`). Exact Fresnel gates sun/sky transmission (`Medium.top_ior`);
-  `Water.atlas` adds unshadowed Atlas scatter (off by default: double-counts volume scatter).
+  below its troughs for sun shafts and local lights that scatter. Each frame it publishes its
+  bodies, caustic pattern and band of waves through
+  [`render.frame_media`](../../mirai-rendering/references/views.md#extension-hooks-and-constants)
+  (`media_publish`): the engine's `sun_through` refracts, attenuates, patterns and forward-scatters
+  the sun for everything it lights under the water (opaques, glass, blends, particles, fog and dry
+  cabins), and `medium_through` takes lamps and probe rays through the mean surface. Emission
+  travels only on the outgoing path. Submerged eyes report surface-to-eye diffuse loss via
+  `frame_eye_medium` for auto-exposure.
+- **Caustics, band, Fresnel & Atlas**: `water_caustics.comp` (`Simulate`, "water under") projects
+  detail trains (or spectral cascade `CAUSTIC_CASCADE` = 29.3 m) onto 5 depth planes (1.5, 3, 6,
+  12, 24 m; RGBA16F planes 0-3 plus one for the deepest), blurred over sun disc + finer-cascade
+  slope variance (`Water_Settings.caustics_sharp` disables disc blur; `light_unrippled` skips the
+  iWave ripple focus; `shafts_unpatterned` makes the fog shafts even). `water_band.comp` writes the
+  displaced surface of the first plane with waves over 256² texels of 0.5 m around the camera when
+  the view sees its band, so points within reach of the still surface see the real waves.
+  Exact Fresnel gates sun/sky transmission; `Water.atlas` adds unshadowed Atlas scatter (off by
+  default: double-counts volume scatter).
 - **Waterline, eye & dry boxes**: `water_over` (`Blend`) draws the lens waterline when the near
   plane crosses a surface. `frame_solid_top` passes each water surface's wave height and
   higher-priority dry cuts (`Solid_Cuts`, extended 1 mm behind fitted walls) to glass and fog using

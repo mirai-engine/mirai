@@ -3,6 +3,7 @@ package fsr
 import "core:fmt"
 import "core:math"
 import "core:path/filepath"
+import "core:slice"
 import "core:testing"
 import render "mirai:engine/render"
 import "mirai:host"
@@ -118,6 +119,16 @@ frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, index: int, fsr, generate: bool) {
 		graphics := render.GRAPHICS_SETTINGS_DEFAULT
 		base.text_set(graphics.antialiasing[:], FSR3_NAME)
 		graphics.frame_generation = generate
+		if generate {
+			// This fixture draws individual frames without running the host FPS meter.
+			graphics.vsync, graphics.frame_limit = false, 0
+			f.app.stats.fps = 2 * render.FRAME_GENERATION_BASE_MIN
+			testing.expect(t, render.graphics_generates(graphics, f.app))
+		}
+		if f.window && index == 0 {
+			fsr_pipelines(&f.fsr, f.app, generate)
+			gpu.renderer_pipelines_wait(f.renderer, all = true)
+		}
 		fsr_render(&f.fsr, graphics, FSR_SETTINGS_DEFAULT, f.app)
 		testing.expect(t, f.fsr.pipelines[.Accumulate_Sharpen] != 0 && (!generate || f.fsr.framegen[.Fi_Interpolation] != 0), "the shaders of the plugin have the stages of FSR 3.1")
 	}
@@ -164,6 +175,139 @@ difference :: proc(a, b: Image) -> f32 {
 @(private = "file")
 expect_clean :: proc(t: ^testing.T, d: ^rhi.Device) {
 	testing.expectf(t, rhi.device_validation_errors(d) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(d), rhi.device_validation_message(d))
+}
+
+// The manual exposure compensates the change in render units immediately. Only
+// the ratio of those units converts the previous radiance and luma to this frame.
+@(test)
+fsr_converts_the_history_to_the_current_light_units :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := f.renderer
+	if !testing.expect(t, gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = box({0, 0, -6}, {20, 20, 0.2}), tint = 1},
+	}, true), r.error) {return}
+	if ready, _ := fsr_pipelines(&f.fsr, f.app, false); !testing.expect(t, ready) {return}
+	storage: Fsr_Resolve
+	desc := fsr_resolve(&f.fsr, &storage, false)
+	resources := FSR_RESOURCES
+	for &resource in resources {
+		if resource.id == INPUT_EXPOSURE {resource.kept = true}
+	}
+	desc.resources = resources[:]
+	previous := f32(1)
+	for power, i in ([5]f32{1, 64, 64, 1, 64}) {
+		cut := i == 0 || i == 4
+		gpu.scene_set_environment(r, {direction = {0, 0, 1}, color = 1,
+			illuminance = power * math.PI, enabled = true}, {})
+		handle, why := render.resolve(r, desc)
+		if !testing.expect(t, handle != 0, why) {return}
+		if !testing.expect(t, gpu.renderer_frame(r, {camera = CAMERA, camera_cut = cut}), r.error) {
+			return
+		}
+		rhi.device_wait_idle(f.device)
+		scale := r.scene.light_scale
+		testing.expect_value(t, scale, 1 / power)
+		testing.expect_value(t, r.main.resources_frames, u32(1 if cut else i + 1))
+		exposure: [2]f32
+		at := int(INPUT_EXPOSURE) - int(render.Render_Resource.Custom0)
+		texture := r.main.resources[at].textures[0]
+		if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(exposure[:]))) {
+			return
+		}
+		testing.expect_value(t, exposure.y, 1 if cut else scale / previous)
+		want := gpu.exposure_of_ev100(CAMERA.exposure.ev100)
+		testing.expectf(t, abs(exposure.x * scale - want) < 1e-5,
+			"frame %d exposure %v at scale %v, expected %v per nit", i, exposure, scale, want)
+		previous = scale
+	}
+	expect_clean(t, f.device)
+}
+
+// The opacity of a stationary blend reaches FSR's composition channel. An
+// opaque edge has two depth extrema, and a pixel entering from offscreen has
+// no previous motion sample. Use odd input dimensions to exercise partial groups.
+@(test)
+fsr_prepares_coverage_depth_edges_and_motion_at_the_screen_boundary :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	draw_at(t, f, HEIGHT - 3, true)
+	r := f.renderer
+	blend := gpu.DEFAULT_MATERIAL
+	blend.alpha_mode, blend.opacity = .Blend, 0.7
+	if !testing.expect(t, gpu.materials_set(r, {blend}), r.error) {return}
+	if !testing.expect(t, gpu.scene_update(r, 0, {
+		{object_id = 1, mesh = f.cube, transform = box({0, 0, -6}, {20, 20, 0.2}), tint = {1, 1, 1}},
+		{object_id = 2, mesh = f.cube, transform = box({0, 0, -4}, {1.5, 1.5, 0.2}), tint = {1, 0, 0}},
+		{object_id = 3, mesh = f.cube, transform = box({0, 0, -3}, {0.55, 0.55, 0.1}), material = 1, tint = {0, 1, 0}},
+	}, true), r.error) {return}
+
+	if ready, _ := fsr_pipelines(&f.fsr, f.app, false); !testing.expect(t, ready) {return}
+	storage: Fsr_Resolve
+	desc := fsr_resolve(&f.fsr, &storage, false)
+	// Keep these intermediates available for readback after the last pass.
+	resources := FSR_RESOURCES
+	for &resource in resources {
+		if resource.id == FARTHEST_DEPTH || resource.id == DILATED_REACTIVE {resource.kept = true}
+	}
+	desc.resources = resources[:]
+	texture :: proc(r: ^gpu.Renderer, resource: render.Render_Resource) -> rhi.Texture {
+		return r.main.resources[int(resource) - int(render.Render_Resource.Custom0)].textures[0]
+	}
+	mask := make([][4]u8, WIDTH * HEIGHT, context.temp_allocator)
+	camera := CAMERA
+	for i in 0 ..< 3 {
+		if i == 2 {camera.position.x += 0.5}
+		handle, why := render.resolve(r, desc)
+		if !testing.expect(t, handle != 0, why) {return}
+		if !testing.expect(t, gpu.renderer_frame(r, {camera = camera, camera_cut = i == 0}), r.error) {return}
+		if i == 0 {continue}
+		rhi.device_wait_idle(f.device)
+		target := &r.main.targets
+		w, h := int(target.width), int(target.height)
+		stride := (int(target.full_width) + 7) / 8 * 8
+		if !testing.expect(t, w % 8 != 0 && h == HEIGHT - 3 && stride * h <= len(mask)) {return}
+		if !testing.expect(t, rhi.texture_read(f.device, texture(r, DILATED_REACTIVE), slice.to_bytes(mask))) {return}
+		edge := mask[h / 2 * stride + w - 2][0]
+		if i == 2 {
+			testing.expectf(t, edge == 255, "offscreen reprojection has reactivity %d", edge)
+			continue
+		}
+		testing.expectf(t, edge == 0, "stationary wall has reactivity %d", edge)
+		center := mask[h / 2 * stride + w / 2][0]
+		testing.expectf(t, abs(int(center) - 179) <= 2, "70%% composition has reactivity %d", center)
+		depth := make([]f32, WIDTH * HEIGHT, context.temp_allocator)
+		farthest := make([]f16, WIDTH * HEIGHT, context.temp_allocator)
+		if !testing.expect(t, rhi.texture_read(f.device, target.linear_depth, slice.to_bytes(depth))) {return}
+		if !testing.expect(t, rhi.texture_read(f.device, texture(r, FARTHEST_DEPTH), slice.to_bytes(farthest))) {return}
+		found := false
+		for x in w / 2 ..< w - 1 {
+			at := h / 2 * int(target.full_width) + x
+			if depth[at] <= 0 || depth[at + 1] - depth[at] < 1 {continue}
+			far := f32(farthest[h / 2 * stride + x])
+			testing.expectf(t, abs(far - depth[at + 1]) < 0.02, "farthest at edge %.3f, expected %.3f", far, depth[at + 1])
+			found = true
+			break
+		}
+		testing.expect(t, found, "the foreground ends against the wall")
+	}
+	// The same wall seen with linear depth must avoid the perspective inversion.
+	camera.projection, camera.height = .Orthographic, 5
+	_, custom, _ := gpu.camera_matrices(camera, f32(WIDTH) / HEIGHT)
+	for i in 0 ..< 3 {
+		if i == 1 {camera.projection, camera.custom = .Custom, custom}
+		if i == 2 {camera = CAMERA}
+		handle, why := render.resolve(r, desc)
+		if !testing.expect(t, handle != 0, why) {return}
+		if !testing.expect(t, gpu.renderer_frame(r, {camera = camera}), r.error) {return}
+		testing.expect(t, r.main.has_previous)
+		testing.expect_value(t, r.main.resources_frames, u32(1 if i == 2 else 0))
+	}
+	expect_clean(t, f.device)
 }
 
 // Thin bright bars at an angle, thinner than a pixel of the image drawn at

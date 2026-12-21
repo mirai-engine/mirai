@@ -115,6 +115,12 @@ Stateless_Look :: struct {
 }
 
 @(private)
+particle_seed :: proc "contextless" (d:^Emitter_Desc) -> u32 {
+    id:=d.seed_id!=0?d.seed_id:d.id
+    return u32(base.hash_combine(id,0x7061727469636c65))
+}
+
+@(private)
 particle_hash :: proc "contextless" (v:u32) -> u32 {
     state:=v*747796405+2891336453
     word:=((state>>((state>>28)+4))~state)*277803737
@@ -333,7 +339,7 @@ stateless_eval :: proc(d:^Emitter_Desc,instance_id:u32) -> (p:Gpu_Particle,look:
     }
     if !found {return}
     m:=&d.info
-    seed:=particle_hash(u32(base.hash_combine(d.id,0x7061727469636c65))*9781+birth*26699)
+    seed:=particle_hash(particle_seed(d)*9781+birth*26699)
     p.seed=particle_hash(seed~0x9e3779b9)
     local,direction:=stateless_shape(m,&seed)
     center:=[3]f32{d.transform[0,3],d.transform[1,3],d.transform[2,3]}

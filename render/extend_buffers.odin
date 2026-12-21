@@ -157,14 +157,9 @@ pass_dispatch_indirect :: proc(s: ^Stage_Pass, desc: Extension_Buffer_Desc, offs
 	if entry := extension_buffer_find(s.pass.r, s.world, desc); entry != nil {rhi.cmd_dispatch_indirect(s.pass.cmd, entry.buffer, offset)}
 }
 
-// The indices a pass draws with: the six of a quad (0 1 2, 2 1 3), or those
-// of the meshes drawn whole this frame (frame_mesh_whole; Gpu_Mesh.draw_first
-// says where those of a mesh start, CLUSTER_DRAW_VERTICES a cluster).
-Pass_Indices :: enum u8 {Quad, Meshes}
-
-pass_indices :: proc(s: ^Stage_Pass, indices: Pass_Indices) {
-	buffer := s.pass.r.quad_indices if indices == .Quad else s.pass.r.scene.mesh_draws
-	if buffer != 0 {rhi.cmd_bind_index_buffer(s.pass.cmd, buffer, 0)}
+// The indices a pass draws quads with, six a quad: 0 1 2, 2 1 3.
+pass_quad_indices :: proc(s: ^Stage_Pass) {
+	if buffer := s.pass.r.quad_indices; buffer != 0 {rhi.cmd_bind_index_buffer(s.pass.cmd, buffer, 0)}
 }
 
 // Draws with the arguments of an indexed draw (index count, instance count,

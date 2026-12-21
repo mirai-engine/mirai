@@ -1,0 +1,6 @@
+{
+  "name": "metalfx",
+  "version": "0.1.0",
+  "dependencies": [],
+  "parts": ["Runtime"]
+}

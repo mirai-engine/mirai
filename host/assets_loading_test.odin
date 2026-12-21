@@ -2,6 +2,7 @@ package host
 
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -165,6 +166,125 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     testing.expect(t,assets_refresh(&a,{"small.mesh"}))
     assets_take(&a,&work.prepared[1])
     testing.expect(t,!assets_loaded(&a,SMALL))
+}
+
+@(test)
+missing_and_wrong_kind_meshes_report_even_after_another_error :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"mesh-reference")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    material:=base.Asset_Id{1,2}
+    missing:=base.Asset_Id{3,4}
+    if !testing.expect_value(t,asset.material_save(fmt.tprintf("%s/stone.mat",root),&types,
+        {id=material,info=asset.MATERIAL_DEFAULTS}),asset.Error.None) {return}
+    report :: proc(data:rawptr,level:log.Level,text:string,options:log.Options,location:=#caller_location) {
+        if level==.Warning {base.text_set((^[512]u8)(data)[:],text)}
+    }
+    for id in ([2]base.Asset_Id{missing,material}) {
+        a:Assets
+        if !testing.expect(t,assets_init(&a,{root=root,capacity=8,error_capacity=2})) {return}
+        defer assets_destroy(&a)
+        testing.expect(t,assets_mesh_shown(&a,{})==nil)
+        if id==material {testing.expect(t,!assets_material(&a,material).failed)}
+        testing.expect_value(t,assets_load_problem(&a),"")
+        append(&a.errors,Assets_Error{{7,8},.Texture,.Corrupt,.Hash})
+        testing.expect(t,assets_material(&a,{5,6}).failed)
+        testing.expect(t,strings.contains(assets_load_problem(&a),"1 invalid asset"))
+        buffer:[512]u8
+        context.logger=log.Logger{report,&buffer,.Debug,nil}
+        mesh:=assets_mesh_shown(&a,id)
+        testing.expect(t,mesh!=nil && mesh.failed)
+        expected:="stone.mat is not a mesh" if id==material else "Missing mesh"
+        problem:=assets_load_problem(&a)
+        testing.expect(t,strings.contains(problem,expected),problem)
+        testing.expect(t,strings.contains(base.text_get(buffer[:]),expected))
+        testing.expect_value(t,a.errors[0].id,id)
+        testing.expect_value(t,a.stats.errors_dropped,1)
+        testing.expect(t,strings.contains(problem,"2 invalid assets"),problem)
+        if id==missing {
+            vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
+            testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/repaired.mesh",root),&types,id,
+                vertices[:],{0,2,1}),asset.Error.None)
+            testing.expect(t,assets_refresh(&a,{"repaired.mesh"}) && assets_reload(&a,id))
+            testing.expect(t,!assets_mesh_shown(&a,id).failed)
+            testing.expect(t,strings.contains(assets_load_problem(&a),"hash"))
+        }
+    }
+}
+
+@(test)
+mesh_failures_survive_a_full_log_until_each_reference_recovers :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"mesh-errors")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    first,second,third:=base.Asset_Id{2,3},base.Asset_Id{3,4},base.Asset_Id{4,5}
+    vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
+    testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/third.mesh",root),&types,third,vertices[:],{0,2,1}),asset.Error.None)
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=2,error_capacity=1})) {return}
+    defer assets_destroy(&a)
+    testing.expect(t,assets_mesh(&a,first).failed && assets_mesh(&a,second).failed)
+    testing.expect(t,strings.contains(assets_load_problem(&a),"2 invalid assets"))
+    testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/first.mesh",root),&types,first,vertices[:],{0,2,1}),asset.Error.None)
+    testing.expect(t,assets_refresh(&a,{"first.mesh"}) && assets_reload(&a,first))
+    testing.expect(t,assets_mesh(&a,second).failed && strings.contains(assets_load_problem(&a),"Missing mesh"))
+    testing.expect(t,assets_mesh(&a,third).failed && !assets_loaded(&a,third))
+    scope:=assets_scope_create(&a)
+    testing.expect(t,assets_scope_set(&a,scope,{third}))
+    testing.expect_value(t,assets_collect(&a),2)
+    testing.expect(t,strings.contains(assets_load_problem(&a),"No room to load mesh third.mesh"))
+    testing.expect(t,!assets_mesh(&a,third).failed)
+    testing.expect_value(t,assets_load_problem(&a),"")
+    testing.expect(t,!assets_mesh(&a,first).failed && assets_mesh(&a,second).failed)
+    testing.expect(t,strings.contains(assets_load_problem(&a),"No room"))
+    testing.expect_value(t,assets_collect(&a),1)
+    testing.expect_value(t,assets_load_problem(&a),"")
+    assets_scope_destroy(&a,scope)
+}
+
+@(test)
+outdated_mesh_loads_report_the_path_count_and_versions :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"stale-mesh")
+    if root=="" {return}
+    ids:=[2]base.Asset_Id{{1,3},{4,5}}
+    for id,i in ids {
+        doc:asset.Document
+        asset.document_init(&doc,asset.KIND_MESH,id)
+        defer asset.document_destroy(&doc)
+        doc.kind_version=asset.MESH_VERSION-1
+        path:=fmt.tprintf("%s/model%d.mesh",root,i)
+        if !testing.expect_value(t,asset.document_save(&doc,path),asset.Error.None) {return}
+    }
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8})) {return}
+    defer assets_destroy(&a)
+    prepared:Assets_Prepared
+    found:bool
+    prepared.source,found=assets_source(&a,ids[0],context.allocator)
+    if !testing.expect(t,found) {return}
+    defer assets_prepared_free(&prepared)
+    assets_prepare(&prepared,assets_limits(&a),&a.types)
+    testing.expect_value(t,assets_load_problem(&a),"")
+    testing.expect_value(t,assets_take(&a,&prepared),Assets_Take.Taken)
+    testing.expect(t,strings.contains(assets_load_problem(&a),"1 invalid asset"))
+    for id in ids {
+        mesh:=assets_mesh(&a,id)
+        if !testing.expect(t,mesh!=nil && mesh.failed) {return}
+    }
+    problem:=assets_load_problem(&a)
+    expected:=fmt.tprintf("mesh version mismatch: expected v%d, got v%d",asset.MESH_VERSION,asset.MESH_VERSION-1)
+    for part in ([]string{"2 invalid assets","model0.mesh",expected,"mirai migrate"}) {
+        testing.expect(t,strings.contains(problem,part),problem)
+    }
+    // A stale file copied over a packed game can disagree with its current index.
+    record,listed:=asset.registry_find(&a.registry,ids[0])
+    if !testing.expect(t,listed) {return}
+    record.kind_version=asset.MESH_VERSION
+    a.indexed=true
+    packed:=assets_load_problem(&a)
+    for part in ([]string{"model0.mesh",expected,"Rebuild the game"}) {
+        testing.expect(t,strings.contains(packed,part),packed)
+    }
 }
 
 // A load waits while the geometry of a mesh it took over frames goes to the

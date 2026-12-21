@@ -1140,8 +1140,10 @@ prompt_names_resolve_glyphs_and_hold_seconds_from_the_same_action :: proc(t:^tes
 captured_pointer_clicks_a_world_button_once :: proc(t:^testing.T) {
     app:=new(host.App)
     defer free(app)
-    app.platform=new(platform.Platform)
-    defer free(app.platform)
+    p,err:=platform.create({headless=true})
+    if !testing.expect_value(t,err,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app.platform=p
     app.density=1
     gui:=new(Gui)
     defer free(gui)
@@ -1157,7 +1159,8 @@ captured_pointer_clicks_a_world_button_once :: proc(t:^testing.T) {
     for c in ([]struct{relative,scripted,keyboard:bool,clicks:int}{
         {true,false,true,1},{false,true,true,1},{false,false,true,0},{true,false,false,0},
     }) {
-        platform.window_set_relative_mouse(app.platform,c.relative)
+        platform.window_set_relative_mouse(p,c.relative)
+        testing.expect_value(t,platform.window_relative_mouse(p),c.relative)
         ctx:ui.Context
         testing.expect(t,ui.context_init(&ctx,{no_font=true}))
         defer ui.context_destroy(&ctx)

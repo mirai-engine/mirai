@@ -42,10 +42,10 @@ mesh came with; for one slot of 32, `materials[slot]` of an optional `render.Mat
 
 A mesh that must be seen and not stop light (a sky dome, a card of glow, a shell around a lamp)
 turns off `Mesh_Renderer.shadows`. A surface that only adds light (a slash, a hologram, a shield,
-a preview of what a build places) takes a material of `alpha_mode` `Additive`: its light, by its
-`opacity`, adds to what is behind it, which it never darkens; it casts no shadow, is never glass
-and needs no order among others. One entity takes it with
-`render.material_value(&values,"alpha_mode",f32(asset.Alpha_Mode.Additive))`. A `Mesh_Renderer`
+a preview of what a build places) takes a material of `alpha_mode` `Additive`: its emission, by
+its `opacity`, adds to what is behind it, which it never darkens; the lights of the scene do not
+light it, it casts no shadow, is never glass and needs no order among others. One entity takes it
+with `render.material_value(&values,"alpha_mode",f32(asset.Alpha_Mode.Additive))`. A `Mesh_Renderer`
 starts from `render.MESH_RENDERER_DEFAULT`, a cube that casts shadows, or a literal names its
 `shape` and `shadows`.
 

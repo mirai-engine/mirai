@@ -1,6 +1,6 @@
 //! mirai surface Water_Surface
 // The water plugin draws it in the glass of water it makes for a surface without a material.
-//! use blend
+//! use glass
 //! parameter tint {"default":[1,1,1],"min":0,"max":1,"color":true}
 //! parameter roughness {"default":0.02,"min":0,"max":1}
 //! parameter detail {"default":1,"min":0,"max":4}
@@ -17,7 +17,7 @@ namespace Water_Surface {
 // none on a sheet, whose vertices take them.
 struct Parameters {float3 tint;float roughness;float detail;float wakes;float wake_step;float foam_roughness;uint ripple_map;uint ripple_corner;};
 // The surface of the water of the plugin water: a glass the small waves bend
-// (water.slang, the same the caustics follow). tint filters what is seen
+// (water.slang, in the same bands as the caustics). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
 // the vertex color being 0 says its red and green carry (river.odin): two
 // copies of them carried by the flow half a turn apart, each faded out as it
@@ -29,11 +29,12 @@ static const float FLOW_REACH = 8.0; // m/s, water.FLOW_REACH
 static const float FLOW_TURN = 2.0;  // s a copy drifts before it starts again
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
-    float2 place=water_detail_place(ctx.world_position.xz,ctx.origin);
+    s.specular_ior=1.333; // water.WATER_IOR, also used for refraction
     float2 dx=ctx.position_dx.xz, dy=ctx.position_dy.xz;
     float2 detail;
     float3 covariance;
     if (ctx.vertex_color.b < 0.5) {
+        float2 place=water_detail_place(ctx.world_position.xz,ctx.origin);
         float2 flow=(ctx.vertex_color.rg*2.0-1.0)*FLOW_REACH;
         float a=frac(ctx.time/FLOW_TURN), b=frac(ctx.time/FLOW_TURN+0.5);
         float3 other;
@@ -43,23 +44,14 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         detail=lerp(first,second,blend);
         covariance=lerp(covariance,other,blend);
     } else {
-        float choice=water_patch(ctx.world_position.xz,ctx.origin);
-        detail=0.0;
-        covariance=0.0;
-        if (choice<1.0) detail=water_detail(place,ctx.time,dx,dy,covariance);
-        if (choice>0.0) {
-            // Rotate the slopes and their covariance back to world space.
-            float3 c;
-            float2 tilted=water_detail(sun_pattern_turn(place),ctx.time,
-                                       sun_pattern_turn(dx),sun_pattern_turn(dy),c);
-            float2 x=sun_pattern_turn(float2(1,0)), z=sun_pattern_turn(float2(0,1));
-            float2 cx=float2(dot(c.xz,x),dot(c.zy,x)), cz=float2(dot(c.xz,z),dot(c.zy,z));
-            float3 other=float3(dot(x,cx),dot(z,cz),dot(x,cz));
-            // Preserve mean square slope through the transition.
-            float2 w=normalize(float2(1.0-choice,choice));
-            detail=w.x*detail+w.y*float2(dot(tilted,x),dot(tilted,z));
-            covariance=lerp(covariance,other,w.y*w.y);
-        }
+        // Bend the crests continuously instead of crossing two straight wave fields.
+        float2 place=ctx.world_position.xz + origin_wrap(ctx.origin,float3(WATER_SURFACE_SIZE)).xz;
+        float frequency=6.2831853/WATER_SURFACE_SIZE;
+        float2 phase=place.yx*frequency;
+        float2 large=phase*float2(17,23), small=phase*float2(91,119);
+        float2 bend=0.85*sin(large)+0.13*sin(small);
+        float2 shear=frequency*(0.85*float2(17,23)*cos(large)+0.13*float2(91,119)*cos(small));
+        detail=water_detail(place+bend,ctx.time,dx+shear*dx.yx,dy+shear*dy.yx,covariance,false);
     }
     float2 slope=detail*p.detail;
     float4 wake=vfx_world_texture("water_wakes",ctx.world_position);

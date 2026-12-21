@@ -73,10 +73,12 @@ the_display_shows_the_card_it_is_exposed_for_as_the_display_gray :: proc(t: ^tes
 }
 
 // AgX shows the card a view is exposed for as DISPLAY_GRAY too, the same
-// frame after frame under a manual exposure, and keeps more of the chroma of
-// bright saturated light than PBR Neutral, which takes more of its midtones.
+// frame after frame under a manual exposure; it shows what Godot's AgX shows
+// (tonemap_agx for an SDR display, with Blender's white and contrast) of what
+// enters its curve, the card as AGX_CARD; and it darkens a midtone that PBR
+// Neutral shows as authored.
 @(test)
-agx_shows_the_card_as_the_display_gray_and_keeps_bright_light_saturated :: proc(t: ^testing.T) {
+agx_shows_the_card_as_the_display_gray_and_what_godot_shows :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
 	f: Fixture
@@ -95,14 +97,31 @@ agx_shows_the_card_as_the_display_gray_and_keeps_bright_light_saturated :: proc(
 		if !ok {return}
 		testing.expectf(t, again == gray, "a manual exposure shows the same each frame: %v, then %v", gray, again)
 	}
-	red := Vec3{5, 0.2, 0.1}
-	bright, lit := seen(t, r, red)
+	// What enters Godot's curve and the linear Rec.709 it shows, clamped to the display.
+	reference := [?]struct {godot, shown: Vec3}{
+		{{0.18, 0.18, 0.18}, {0.18, 0.18, 0.18}},
+		{{0.02, 0.02, 0.02}, {0.0139, 0.0139, 0.0139}},
+		{{0.05, 0.05, 0.05}, {0.0424, 0.0424, 0.0424}},
+		{{0.5, 0.5, 0.5}, {0.4145, 0.4145, 0.4145}},
+		{{1, 1, 1}, {0.5961, 0.5961, 0.5961}},
+		{{2, 2, 2}, {0.7528, 0.7528, 0.7528}},
+		{{4, 4, 4}, {0.8660, 0.8660, 0.8660}},
+		{{16.29, 16.29, 16.29}, {1, 1, 1}},
+		{{1, 0.1, 0.05}, {0.6932, 0.1514, 0.0713}},
+		{{4, 0.2, 0.1}, {1, 0.4362, 0.3047}},
+		{{0.05, 0.2, 1}, {0.0825, 0.2721, 0.6513}},
+		{{0.2, 0.6, 0.1}, {0.2519, 0.4431, 0.1284}},
+		{{0.3, 0.2, 0.1}, {0.2884, 0.1935, 0.0990}},
+	}
+	for c in reference {
+		shown, ok := seen(t, r, c.godot * (card / AGX_CARD))
+		if !ok {return}
+		for k in 0 ..< 3 {testing.expectf(t, abs(shown[k] - c.shown[k]) <= 0.01 + 0.02 * c.shown[k], "Godot's AgX shows %v as %v, this one as %v", c.godot, c.shown, shown)}
+	}
 	authored, mid := seen(t, r, {0.5, 0.3, 0.2})
 	scene_set_display(r, .PBR_Neutral)
-	neutral, shown := seen(t, r, red)
 	neutral_mid, shown_mid := seen(t, r, {0.5, 0.3, 0.2})
-	if !lit || !mid || !shown || !shown_mid {return}
-	testing.expectf(t, bright.x > 0.9 && bright.y / bright.x < neutral.y / neutral.x - 0.05, "bright red keeps its chroma: AgX %v, PBR Neutral %v", bright, neutral)
+	if !mid || !shown_mid {return}
 	testing.expectf(t, authored.x < neutral_mid.x - 0.05, "a midtone of AgX is darker than as authored: AgX %v, PBR Neutral %v", authored, neutral_mid)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

@@ -32,7 +32,7 @@ import "mirai:std/base"
 // With Declare_Desc.slots an export calls its procedure through a table of
 // its package, filled as the library loads: a program takes a newer build of
 // the library by loading it beside the one it runs and copying its tables
-// over the ones every caller reaches (host.engine_library_swap). The
+// over the ones every caller reaches (host.library_swap). The
 // declarations are the same either way.
 
 Declare_Desc :: struct {
@@ -45,7 +45,7 @@ Declare_Desc :: struct {
     staged:string,     // the collection the stage is compiled as, through which its packages import each other while every other package is its declarations. "": they import each other as written
     names:bool,        // each package writes DECLARED_NAMES
     slots:bool,        // the exports call through the table of their package (project.LIBRARY_SLOTS)
-    definition:string, // Windows: the module definition it writes, with the library and what it exports, which its import library is made from before it compiles. "": none
+    definition:string, // the module definition it writes, with what it exports (and the library on Windows), which its stub is made from before it compiles (plugin_stubs_make). "": none
     defines:[]string,  // NAME=value, what the library is compiled with: the declarations write the value each #config takes
     parsed:^Parsed,    // what the build read already; nil: every package is read here
 }
@@ -130,17 +130,16 @@ declare :: proc(desc:Declare_Desc) -> (errors:[]string,changed:Declare_Changed) 
     d.desc=desc
     d.exports=make(map[string]bool,context.temp_allocator)
     for path in desc.packages {declare_package(&d,path)}
-    when ODIN_OS==.Windows {
-        if desc.definition!="" {
-            // What another branch of a when exports only puts in the import library a name nothing that compiles here calls.
-            links,_:=slice.map_keys(d.exports,context.temp_allocator)
-            slice.sort(links)
-            text:=strings.builder_make(context.temp_allocator)
-            fmt.sbprintfln(&text,"LIBRARY %q\nEXPORTS",strings.concatenate({filepath.stem(desc.library),".dll"},context.temp_allocator))
-            for link in links {fmt.sbprintfln(&text,"    %q",link)}
-            changed:bool
-            write(&d,desc.definition,strings.to_string(text),&changed)
-        }
+    if desc.definition!="" {
+        // What another branch of a when exports only puts in the stub a name nothing that compiles here calls.
+        links,_:=slice.map_keys(d.exports,context.temp_allocator)
+        slice.sort(links)
+        text:=strings.builder_make(context.temp_allocator)
+        when ODIN_OS==.Windows {fmt.sbprintfln(&text,"LIBRARY %q",strings.concatenate({filepath.stem(desc.library),".dll"},context.temp_allocator))}
+        fmt.sbprintln(&text,"EXPORTS")
+        for link in links {fmt.sbprintfln(&text,"    %q",link)}
+        changed:bool
+        write(&d,desc.definition,strings.to_string(text),&changed)
     }
     return d.errors[:],d.changed
 }

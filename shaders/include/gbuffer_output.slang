@@ -15,14 +15,14 @@ struct Stage_Output {
 #ifndef MIRAI_GBUFFER_PLAIN
     [[vk::location(5)]] float4 g_specular : SV_Target5;
 #endif
-#ifdef MIRAI_GBUFFER_LAYERS
+#if defined(MIRAI_GBUFFER_LAYERS) && !defined(MIRAI_SPARSE_LAYERS)
     [[vk::location(6)]] uint4 g_layers : SV_Target6;
 #endif
 #ifdef MIRAI_INSTANCE_IDS
     // The instance index that drew the pixel, + 1: 0 for a surface of the Gbuffer stage of an
     // extension. An instance of a batch writes its index past those of the scene
     // (scene.slang). It goes after the last target of the variant.
-#if defined(MIRAI_GBUFFER_LAYERS)
+#if defined(MIRAI_GBUFFER_LAYERS) && !defined(MIRAI_SPARSE_LAYERS)
     [[vk::location(7)]] uint g_instance : SV_Target7;
 #elif defined(MIRAI_GBUFFER_PLAIN)
     [[vk::location(5)]] uint g_instance : SV_Target5;
@@ -42,7 +42,9 @@ Stage_Output gbuffer_output(Raster_Input input, Fragment f) {
         (f.values.f90 <= f.values.metallic ? GBUFFER_SPECULAR_NONE : 0u);
 #ifdef MIRAI_GBUFFER_LAYERS
     bits |= layers.bits;
+#ifndef MIRAI_SPARSE_LAYERS
     output.g_layers = gbuffer_layers_pack(layers);
+#endif
 #endif
 #ifndef MIRAI_GBUFFER_PLAIN
     output.g_specular = specular_pack(f.values.f0, f.values.f90);

@@ -49,8 +49,7 @@ above its meter/camera so PBR Neutral (less `DISPLAY_NEUTRAL_OFFSET`) maps a mid
 
 `Material_Info.emission_mode = Relative` (default for unlit and glTF): `emission / frame.exposure`
 in render units (`GBUFFER_EMISSION_RELATIVE`). Value `1` matches a white card before bias; does not
-illuminate GI (`hit_emission` = 0, visible in reflections/glass via
-`MIRAI_HITS_SHOW_RELATIVE_EMISSION`) and is excluded from auto-exposure.
+illuminate GI (`hit_emission` = 0) and is excluded from auto-exposure.
 
 ## Display transform
 
@@ -62,7 +61,10 @@ screen pattern and the inverse triangular CDF. Black and white stay exact. Both 
 - **PBR Neutral** (`pbr_neutral`, default): preserves authored material colors up to 0.76 and rolls
   highlights toward white (bleaches bright saturated emitters). Always used by previews, thumbnails,
   and UI studio (`display_encode`).
-- **AgX** (`agx`): inset/outset primaries preserving hue and chroma on bright saturated lights
-  (fire, neon, magic, sunsets), with slightly darker/desaturated midtones.
+- **AgX** (`agx`): Blender's default AgX in Godot's SDR form (Rec.2020 inset, allenwp curve with
+  contrast 1.25 and white 6.5 stops over gray, outset with its purity restored). Highlights roll
+  off over more stops and bright saturated lights (fire, neon, magic, sunsets) keep their hue
+  toward white, with slightly darker/desaturated midtones. The card enters the curve as
+  `AGX_CARD`.
 - **Grading & HDR:** Built-in PostProcess `ColorGrade` grades shadows/midtones/highlights over
   either transform. Swapchain is SDR sRGB (HDR PQ/scRGB pending, issue #53).

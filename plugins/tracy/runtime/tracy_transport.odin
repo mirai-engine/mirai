@@ -34,7 +34,13 @@ TRACY_OVERFLOW_NAME :: "(more zone names than the client keeps)"
 Source_Entry :: struct {
 	id:   u64,
 	name: string,
+	file: string, // where the code of the zone is, once tracy_client_locate_source said; "" until then
+	line: u32,
 }
+
+// The server asks for the file of a source location as a string by the
+// pointer the location gives: the id of the source with this bit.
+TRACY_SOURCE_FILE_BIT :: u64(1) << 62
 
 Tracy_Client :: struct {
 	allocator: runtime.Allocator,
@@ -356,12 +362,14 @@ tracy_client_find_source :: proc(client: ^Tracy_Client, id: u64) -> (Source_Entr
 tracy_client_handle_query :: proc(client: ^Tracy_Client, query_type: u8, ptr: u64) {
 	#partial switch Server_Query(query_type) {
 	case .String:
-		entry, _ := tracy_client_find_source(client, ptr)
-		tracy_client_emit_string(client, .String_Data, ptr, entry.name)
+		entry, _ := tracy_client_find_source(client, ptr &~ TRACY_SOURCE_FILE_BIT)
+		tracy_client_emit_string(client, .String_Data, ptr, entry.file if ptr & TRACY_SOURCE_FILE_BIT != 0 else entry.name)
 	case .Source_Location:
-		_, found := tracy_client_find_source(client, ptr)
+		entry, found := tracy_client_find_source(client, ptr)
 		buffer: [1 + SOURCE_LOCATION_SIZE]u8
-		written, ok := write_source_location(buffer[:], Source_Location{name = found ? ptr : 0})
+		location := Source_Location{name = found ? ptr : 0}
+		if found && entry.file != "" {location.file, location.line = ptr | TRACY_SOURCE_FILE_BIT, entry.line}
+		written, ok := write_source_location(buffer[:], location)
 		if ok && client.queue_len + written <= len(client.queue) {
 			copy(client.queue[client.queue_len:], buffer[:written])
 			client.queue_len += written
@@ -470,6 +478,19 @@ tracy_client_register_source :: proc(client: ^Tracy_Client, name: string) -> u64
 	client.source_slots[empty] = u16(client.source_count + 1)
 	client.source_count += 1
 	return id
+}
+
+// Gives the source of id the file and line of its code, copied into the pool of
+// names; false when the pool has no room left or id is no source.
+tracy_client_locate_source :: proc(client: ^Tracy_Client, id: u64, file: string, line: int) -> bool {
+	if id == 0 || id > u64(client.source_count) || file == "" {return false}
+	if client.source_text_used + len(file) > len(client.source_text) {return false}
+	offset := client.source_text_used
+	copy(client.source_text[offset:offset + len(file)], file)
+	client.source_text_used += len(file)
+	entry := &client.sources[id - 1]
+	entry.file, entry.line = string(client.source_text[offset:offset + len(file)]), u32(max(line, 0))
+	return true
 }
 
 // Switches the server's thread stream. The server resets its time reference

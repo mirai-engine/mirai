@@ -667,10 +667,12 @@ skin_weights_quantize :: proc "contextless" (weights:[8]f32) -> (bytes:[8]u8) {
 
 // Gives the vertices of a mesh, which come without tangents, the MikkTSpace
 // tangents of their corners (geom.corner_tangents over uv): a vertex whose
-// corners take different tangents is repeated, with its skin when skin has
-// one per vertex. indices are rewritten in place. False without memory or
-// for indices outside the vertices.
-mesh_tangents :: proc(vertices:^[dynamic]Vertex,indices:[]u32,skin:^[dynamic]Skin_Vertex=nil) -> bool {
+// corners take different tangents or material slots is repeated, with its
+// skin when skin has one per vertex. slots, if given, are per triangle.
+// Rewrites indices in place. False without memory or for invalid input.
+mesh_tangents :: proc(vertices:^[dynamic]Vertex,indices:[]u32,skin:^[dynamic]Skin_Vertex=nil,slots:[]u32=nil) -> bool {
+    if len(slots)>0 && len(indices)!=3*len(slots) {return false}
+    for slot in slots {if slot>=MESH_MAX_SLOTS {return false}}
     scratch:=context.temp_allocator
     count:=len(vertices)
     for index in indices {if int(index)>=count {return false}}
@@ -678,7 +680,7 @@ mesh_tangents :: proc(vertices:^[dynamic]Vertex,indices:[]u32,skin:^[dynamic]Ski
     normals:=make([][3]f32,count,scratch)
     uvs:=make([][2]f32,count,scratch)
     corners:=make([][4]f32,len(indices),scratch)
-    Key :: struct {vertex:u32,tangent:u32}
+    Key :: struct {vertex,tangent,slot:u32}
     known:=make(map[Key]u32,count,scratch)
     defer {delete(positions,scratch);delete(normals,scratch);delete(uvs,scratch);delete(corners,scratch);delete(known)}
     if count>0 && (positions==nil || normals==nil || uvs==nil) || len(indices)>0 && corners==nil {return false}
@@ -687,7 +689,8 @@ mesh_tangents :: proc(vertices:^[dynamic]Vertex,indices:[]u32,skin:^[dynamic]Ski
     skinned:=skin!=nil && len(skin)==count
     for &index,at in indices {
         packed:=mm.tangent_pack(corners[at].xyz,corners[at].w)
-        key:=Key{index,packed}
+        slot:=slots[at/3] if len(slots)>0 else vertices[index].material
+        key:=Key{index,packed,slot}
         if found,seen:=known[key];seen {
             index=found
             continue
@@ -701,6 +704,7 @@ mesh_tangents :: proc(vertices:^[dynamic]Vertex,indices:[]u32,skin:^[dynamic]Ski
             if no_vertex!=nil || no_skin!=nil {return false}
         }
         vertices[target].tangent=packed
+        vertices[target].material=slot
         known[key]=target
         index=target
     }

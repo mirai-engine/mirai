@@ -52,6 +52,9 @@ session_options_take_their_flags_and_leave_the_rest_to_the_editor :: proc(t:^tes
     testing.expect(t,problem=="" && len(options.editor_args)==0,problem)
     _,problem=session_options({"--size","1440x900","--no-native-resolution","--native-resolution"})
     testing.expect(t,problem!="")
+    // A render scale chooses the resolution itself: the view spans --size.
+    options,problem=session_options({"--size","1440x900","--render-scale","67"})
+    testing.expect(t,problem=="" && slice.equal(options.editor_args,[]string{"--render-scale","67"}),problem)
     for wrong in ([][]string{{"--size","1920"},{"--size","10x10"},{"--size","1920x1080","--width","800"}}) {
         _,problem=session_options(wrong)
         testing.expectf(t,problem!="","%v is refused",wrong)

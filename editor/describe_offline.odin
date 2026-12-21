@@ -150,7 +150,7 @@ describe_search :: proc(server:^api.Server,query:string,allocator:runtime.Alloca
         }
         // What the plugins the project does not use would add, from their sources: the world has none of it.
         for &plugin,i in opened.plugins {
-            if slice.contains(opened.active,i) {continue}
+            if plugin.manifest.automatic || slice.contains(opened.active,i) {continue}
             name:=base.text_get(plugin.manifest.name[:])
             found:=make([dynamic]string,context.temp_allocator)
             if i<len(cache.inactive) {

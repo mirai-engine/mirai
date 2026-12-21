@@ -66,57 +66,59 @@ public Material_Layers material_layers_none() {
 // A surface point as the lights see it. shading_make fills the fields below
 // roughness, which every light it adds shares; shading_layers the ones of
 // the layers over the base (OpenPBR), which a point without them leaves zero.
+// Its colors, directions and terms are mhalf (base.slang); its position, the
+// alphas a lobe squares, the indices and the anisotropy of a medium stay float.
 public struct Shading {
     public float3 position;
-    public float3 normal;     // zero: a point lit from every side alike, which only has a diffuse reflectance
-    public float3 view;       // towards the eye or the origin of the ray
-    public float3 diffuse;    // diffuse reflectance
-    public float3 f0;         // specular reflectance at normal incidence; zero for a diffuse-only point
-    public float3 f90;        // grazing reflectance; specular factor can remove the lobe
+    public mhalf3 normal;    // zero: a point lit from every side alike, which only has a diffuse reflectance
+    public mhalf3 view;      // towards the eye or the origin of the ray
+    public mhalf3 diffuse;   // diffuse reflectance
+    public mhalf3 f0;        // specular reflectance at normal incidence; zero for a diffuse-only point
+    public mhalf3 f90;       // grazing reflectance; specular factor can remove the lobe
     public float eta;         // over 0: its index over that of the side of the view, and the base reflects as Fresnel
                               // says for it (fresnel_dielectric) times f0 over the F0 of that index, at most 1; 0:
                               // Schlick from f0
-    public float roughness; // perceptual
+    public mhalf roughness; // perceptual
     public bool glossy;       // it has a specular lobe
     public float alpha;       // of the lobe for direct light
-    public float nov;
-    public float2 dfg;        // the split sum of the lobe (dfg_lookup); zero without a specular lobe
-    public float3 energy;     // what the light that bounces between microfacets adds to the lobe
-    public float3 mirror;     // the view reflected about the normal, bent along an anisotropic lobe
+    public mhalf nov;
+    public mhalf2 dfg;       // the split sum of the lobe (dfg_lookup); zero without a specular lobe
+    public mhalf3 energy;    // what the light that bounces between microfacets adds to the lobe
+    public mhalf3 mirror;    // the view reflected about the normal, bent along an anisotropic lobe
     public uint layers;       // MATERIAL_LAYER_*
     // The anisotropic lobe of the base: its alphas along the tangent and the bitangent.
-    public float3 tangent;
-    public float3 bitangent;
+    public mhalf3 tangent;
+    public mhalf3 bitangent;
     public float alpha_t;
     public float alpha_b;
     // The coat.
-    public float coat;           // the share of the surface it covers
-    public float3 coat_normal;
-    public float coat_roughness;
+    public mhalf coat;          // the share of the surface it covers
+    public mhalf3 coat_normal;
+    public mhalf coat_roughness;
     public float coat_alpha;     // of its lobe for direct light
-    public float coat_nov;
-    public float coat_f0;
+    public mhalf coat_nov;
+    public mhalf coat_f0;
     public float coat_eta;
-    public float2 coat_dfg;
-    public float coat_energy;
-    public float3 coat_mirror;
-    public float3 coat_color;
-    public float3 below_coat;    // weight * (1 - E) * darkening * transmission towards the view: what the base under it sends out
-    public float3 coat_through;  // its mean transmission towards the light around (indirect_compose)
+    public mhalf2 coat_dfg;
+    public mhalf coat_energy;
+    public mhalf3 coat_mirror;
+    public mhalf3 coat_color;
+    public mhalf3 below_coat;   // weight * (1 - E) * darkening * transmission towards the view: what the base under it sends out
+    public mhalf3 coat_through; // its mean transmission towards the light around (indirect_compose)
     // The fuzz.
-    public float fuzz;           // weight * its albedo at the view: the share of the light under it it takes
-    public float3 fuzz_color;    // weight * color * that albedo: what it reflects of light from everywhere
-    public float3 fuzz_normal;
-    public float3 fuzz_x;        // the frame of its lobe: in the plane of the view and its normal
+    public mhalf fuzz;          // weight * its albedo at the view: the share of the light under it it takes
+    public mhalf3 fuzz_color;   // weight * color * that albedo: what it reflects of light from everywhere
+    public mhalf3 fuzz_normal;
+    public mhalf3 fuzz_x;       // the frame of its lobe: in the plane of the view and its normal
     public float2 fuzz_ltc;      // the inverse transform of its lobe (aInv, bInv)
     // The diffuse transmission: what it sends towards its viewer of light
     // that reaches its other side, as a Lambert reflector facing that side
     // would (shading_back), the layers over it included.
-    public float3 transmit;
+    public mhalf3 transmit;
     // A stylized point (MATERIAL_LAYER_STYLIZED), diffuse alone: the width of
     // its terminator in the cosine, and what it takes of the light around.
-    public float softness;
-    public float3 shade;
+    public mhalf softness;
+    public mhalf3 shade;
     // A point of a medium (shading_medium), whose normal is zero: it sends
     // towards view what the phase function of its anisotropy (media_phase)
     // gives of the light from each direction, and nothing of a lobe.
@@ -290,23 +292,23 @@ public float3 bounce_albedo(float3 base_color, float metallic) {
 public Shading shading_make(float3 position, float3 normal, float3 view, float3 diffuse, float3 f0, float3 f90, float roughness) {
     Shading s = (Shading)0;
     s.position = position;
-    s.normal = normal;
-    s.view = view;
-    s.diffuse = diffuse;
-    s.f0 = f0;
-    s.f90 = f90;
-    s.roughness = roughness;
+    s.normal = mhalf3(normal);
+    s.view = mhalf3(view);
+    s.diffuse = mhalf3(diffuse);
+    s.f0 = mhalf3(f0);
+    s.f90 = mhalf3(f90);
+    s.roughness = mhalf(roughness);
     s.glossy = max(max(f0.r, max(f0.g, f0.b)), max(f90.r, max(f90.g, f90.b))) > 0.0 && dot(normal, normal) > 0.5;
     float lobe = max(roughness, MIN_DIRECT_ROUGHNESS);
     s.alpha = lobe * lobe;
-    s.nov = max(dot(normal, view), 1e-4);
-    s.dfg = s.glossy ? dfg_lookup(s.nov, roughness) : float2(0.0);
+    s.nov = mhalf(max(dot(normal, view), 1e-4));
+    s.dfg = mhalf2(s.glossy ? dfg_lookup(s.nov, roughness) : float2(0.0));
     // A single-scattering lobe loses the light that bounces between
     // microfacets; rough metals get it back (Kulla and Conty, as in Filament).
-    s.energy = s.glossy ? 1.0 + f0 * (1.0 / max(s.dfg.x + s.dfg.y, 1e-3) - 1.0) : float3(1.0);
-    s.mirror = reflect(-view, normal);
-    s.coat_color = float3(1.0);
-    s.coat_through = float3(1.0);
+    s.energy = mhalf3(s.glossy ? 1.0 + f0 * (1.0 / max(s.dfg.x + s.dfg.y, 1e-3) - 1.0) : float3(1.0));
+    s.mirror = mhalf3(reflect(-view, normal));
+    s.coat_color = mhalf3(1.0);
+    s.coat_through = mhalf3(1.0);
     return s;
 }
 
@@ -385,22 +387,22 @@ public float2 fuzz_ltc(float x, float y) {
 public void shading_layers(inout Shading s, Material_Layers layers, float metallic) {
     s.layers = layers.bits;
     if ((layers.bits & MATERIAL_LAYER_UNLIT) != 0u) {
-        s.diffuse = float3(0.0);
-        s.f0 = float3(0.0);
-        s.f90 = float3(0.0);
+        s.diffuse = mhalf3(0.0);
+        s.f0 = mhalf3(0.0);
+        s.f90 = mhalf3(0.0);
         s.glossy = false;
-        s.dfg = float2(0.0);
-        s.energy = float3(1.0);
+        s.dfg = mhalf2(0.0);
+        s.energy = mhalf3(1.0);
         return;
     }
     if ((layers.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
-        s.f0 = float3(0.0);
-        s.f90 = float3(0.0);
+        s.f0 = mhalf3(0.0);
+        s.f90 = mhalf3(0.0);
         s.glossy = false;
-        s.dfg = float2(0.0);
-        s.energy = float3(1.0);
-        s.softness = saturate(layers.stylized_softness);
-        s.shade = saturate(layers.stylized_shade);
+        s.dfg = mhalf2(0.0);
+        s.energy = mhalf3(1.0);
+        s.softness = mhalf(saturate(layers.stylized_softness));
+        s.shade = mhalf3(saturate(layers.stylized_shade));
         return;
     }
     if ((layers.bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u && layers.diffuse_transmission > 0.0) {
@@ -409,15 +411,15 @@ public void shading_layers(inout Shading s, Material_Layers layers, float metall
         // is reflected (KHR_materials_diffuse_transmission): light from there
         // crosses the specular interface as the diffuse lobe does.
         float weight = saturate(layers.diffuse_transmission);
-        s.transmit = weight * saturate(layers.diffuse_transmission_color) * (1.0 - metallic);
-        s.diffuse *= 1.0 - weight;
+        s.transmit = mhalf3(weight * saturate(layers.diffuse_transmission_color) * (1.0 - metallic));
+        s.diffuse *= mhalf(1.0 - weight);
     } else {
         s.layers &= ~MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
     }
     if ((layers.bits & MATERIAL_LAYER_ANISOTROPY) != 0u && s.glossy && layers.anisotropy > 0.0) {
         // OpenPBR: the mean square of the two alphas is that of the lobe.
         float a = saturate(layers.anisotropy);
-        s.tangent = normalize(layers.tangent - s.normal * dot(s.normal, layers.tangent));
+        s.tangent = mhalf3(normalize(layers.tangent - s.normal * dot(s.normal, layers.tangent)));
         s.bitangent = cross(s.normal, s.tangent);
         s.alpha_t = s.alpha * sqrt(2.0 / (1.0 + (1.0 - a) * (1.0 - a)));
         s.alpha_b = max((1.0 - a) * s.alpha_t, 1e-4);
@@ -431,30 +433,30 @@ public void shading_layers(inout Shading s, Material_Layers layers, float metall
             float t = rough2 * s.alpha_t / s.alpha, b = rough2 * s.alpha_b / s.alpha;
             roughness = sqrt(sqrt((t * t * across.x * across.x + b * b * across.y * across.y) / spread));
         }
-        s.dfg = dfg_lookup(s.nov, saturate(roughness));
-        s.energy = 1.0 + s.f0 * (1.0 / max(s.dfg.x + s.dfg.y, 1e-3) - 1.0);
+        s.dfg = mhalf2(dfg_lookup(s.nov, saturate(roughness)));
+        s.energy = mhalf3(1.0 + s.f0 * (1.0 / max(s.dfg.x + s.dfg.y, 1e-3) - 1.0));
         // The light around it comes from a reflection bent towards the
         // direction it stretches along (Revie 2011, as in Filament).
         float3 grooves = cross(s.bitangent, s.view);
         float3 bent = normalize(lerp(s.normal, cross(grooves, s.bitangent), a * saturate(5.0 * s.roughness)));
-        s.mirror = reflect(-s.view, bent);
+        s.mirror = mhalf3(reflect(-s.view, bent));
     } else {
         s.layers &= ~MATERIAL_LAYER_ANISOTROPY;
     }
     if ((layers.bits & MATERIAL_LAYER_COAT) != 0u && layers.coat > 0.0) {
-        s.coat = saturate(layers.coat);
-        s.coat_normal = layers.coat_normal;
-        s.coat_roughness = clamp(layers.coat_roughness, MIN_ROUGHNESS, 1.0);
+        s.coat = mhalf(saturate(layers.coat));
+        s.coat_normal = mhalf3(layers.coat_normal);
+        s.coat_roughness = mhalf(clamp(layers.coat_roughness, MIN_ROUGHNESS, 1.0));
         float lobe = max(s.coat_roughness, MIN_DIRECT_ROUGHNESS);
         s.coat_alpha = lobe * lobe;
-        s.coat_nov = max(dot(s.coat_normal, s.view), 1e-4);
+        s.coat_nov = mhalf(max(dot(s.coat_normal, s.view), 1e-4));
         s.coat_eta = max(layers.coat_ior, 1.0 + 1e-3);
         float ratio = (s.coat_eta - 1.0) / (s.coat_eta + 1.0);
-        s.coat_f0 = ratio * ratio;
-        s.coat_dfg = dfg_lookup(s.coat_nov, s.coat_roughness);
-        s.coat_energy = 1.0 + s.coat_f0 * (1.0 / max(s.coat_dfg.x + s.coat_dfg.y, 1e-3) - 1.0);
+        s.coat_f0 = mhalf(ratio * ratio);
+        s.coat_dfg = mhalf2(dfg_lookup(s.coat_nov, s.coat_roughness));
+        s.coat_energy = mhalf(1.0 + s.coat_f0 * (1.0 / max(s.coat_dfg.x + s.coat_dfg.y, 1e-3) - 1.0));
         s.coat_mirror = reflect(-s.view, s.coat_normal);
-        s.coat_color = saturate(layers.coat_color);
+        s.coat_color = mhalf3(saturate(layers.coat_color));
         float albedo = (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy;
         // Darkening (OpenPBR): light the base sends up is partly reflected
         // back down by the inside of the coat, and the base takes some of it
@@ -468,11 +470,11 @@ public void shading_layers(inout Shading s, Material_Layers layers, float metall
         float rough_k = 1.0 - (1.0 - dielectric_internal_albedo(s.coat_eta)) / (s.coat_eta * s.coat_eta);
         float k = lerp(smooth_k, saturate(rough_k), rough_base);
         float3 darkening = (1.0 - k) / max(1.0 - base_albedo * k, float3(1e-4));
-        s.below_coat = s.coat * (1.0 - albedo) * darkening * coat_transmission(s.coat_color, s.coat_nov, s.coat_eta);
+        s.below_coat = mhalf3(s.coat * (1.0 - albedo) * darkening * coat_transmission(s.coat_color, s.coat_nov, s.coat_eta));
         // The mean of 1 / mu inside the coat over light from everywhere, by
         // the cosine: 2 eta^2 (1 - sqrt(1 - 1 / eta^2)).
         float path = 2.0 * s.coat_eta * s.coat_eta * (1.0 - sqrt(1.0 - 1.0 / (s.coat_eta * s.coat_eta)));
-        s.coat_through = pow(max(s.coat_color, float3(1e-4)), float3(0.5 * path));
+        s.coat_through = mhalf3(pow(max(s.coat_color, float3(1e-4)), float3(0.5 * path)));
     } else {
         s.layers &= ~MATERIAL_LAYER_COAT;
     }
@@ -482,22 +484,22 @@ public void shading_layers(inout Shading s, Material_Layers layers, float metall
         float mu = clamp(dot(s.fuzz_normal, s.view), 1e-4, 1.0);
         float roughness = clamp(layers.fuzz_roughness, 0.01, 1.0);
         float albedo = saturate(fuzz_albedo(mu, roughness));
-        s.fuzz = saturate(layers.fuzz) * albedo;
-        s.fuzz_color = s.fuzz * saturate(layers.fuzz_color);
+        s.fuzz = mhalf(saturate(layers.fuzz) * albedo);
+        s.fuzz_color = mhalf3(s.fuzz * saturate(layers.fuzz_color));
         s.fuzz_ltc = fuzz_ltc(mu, roughness);
         float3 x = s.view - s.fuzz_normal * mu;
         float3 y_axis;
-        if (dot(x, x) > 1e-10) s.fuzz_x = normalize(x);
-        else make_basis(s.fuzz_normal, s.fuzz_x, y_axis);
+        if (dot(x, x) > 1e-10) s.fuzz_x = mhalf3(normalize(x));
+        else {float3 x_axis; make_basis(s.fuzz_normal, x_axis, y_axis); s.fuzz_x = mhalf3(x_axis);}
     } else {
         s.layers &= ~MATERIAL_LAYER_FUZZ;
     }
     // What the base lets through reaches the viewer under its specular lobe,
     // the coat and the fuzz.
     if ((s.layers & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u) {
-        s.transmit *= base_diffuse_share(s);
-        if (s.coat > 0.0) s.transmit *= (1.0 - s.coat) + s.below_coat * s.coat_through;
-        if (s.fuzz > 0.0) s.transmit *= 1.0 - s.fuzz;
+        s.transmit *= mhalf(base_diffuse_share(s));
+        if (s.coat > 0.0) s.transmit *= mhalf3((1.0 - s.coat) + s.below_coat * s.coat_through);
+        if (s.fuzz > 0.0) s.transmit *= mhalf(1.0 - s.fuzz);
     }
 }
 
@@ -591,17 +593,22 @@ public float ggx_anisotropic(Shading s, float3 h, float3 light) {
 
 // Where the highlight of a specular lobe comes from for one light, what of
 // its energy it keeps there and the color of the light there over the
-// color its diffuse light took (a rectangle with an image).
+// color its diffuse light took (a rectangle with an image). For a rectangle
+// lit through the transformed cosine of the lobe (ltc_rect), `area` is what
+// of the albedo of the lobe its light reflects per unit of its irradiance,
+// in place of the lobe at towards; below 0, none.
 public struct Highlight {
     public float3 towards;
     public float keep;
     public float3 tint;
+    public float area;
 };
 public Highlight highlight_at(float3 towards) {
     Highlight h;
     h.towards = towards;
     h.keep = 1.0;
     h.tint = float3(1.0);
+    h.area = -1.0;
     return h;
 }
 
@@ -632,6 +639,10 @@ public void sphere_highlights(Shading s, float3 center, float radius, out Highli
     }
 }
 
+// What the lobe of the coat reflects of light that comes evenly from around
+// it, its weight included.
+public float3 coat_reflectance(Shading s) { return float3(s.coat * (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy); }
+
 // What a stylized point takes of a light from `light` (unit) over what Lambert
 // does, whose cosine is part of the irradiance: it rises across the cosine
 // from 0 to its softness, and past it the point is lit whole. A softness of 1
@@ -646,8 +657,10 @@ public float stylized_terminator(Shading s, float3 light) {
 // per unit of Lambert-normalized irradiance from `light` (unit, towards the
 // center of the light): its specular lobes take theirs from where their
 // highlights are. The fuzz, a wide lobe, is part of the diffuse one. A
-// stylized point has its diffuse lobe alone, across its terminator.
-public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
+// stylized point has its diffuse lobe alone, across its terminator. AREA
+// compiles the lobes lit through `area` (ltc_rect) in, for the stages that
+// light rectangles so; the others leave it false and keep the lobe alone.
+public void shading_lobes<let AREA : bool>(Shading s, float3 light, Highlight base, Highlight coat, out float3 diffuse, out float3 specular) {
     diffuse = s.diffuse;
     specular = float3(0.0);
     if (s.transmission) {
@@ -666,7 +679,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.normal, base.towards));
         float3 fresnel = shading_fresnel(s, saturate(dot(s.view, h)));
         float lobe = (s.layers & MATERIAL_LAYER_ANISOTROPY) != 0u ? ggx_anisotropic(s, h, base.towards) : ggx_distribution(s.normal, h, s.alpha) * ggx_visibility(nol, s.nov, s.alpha);
-        specular = fresnel * (lobe * base.keep * PI) * s.energy * base.tint;
+        specular = (AREA && base.area >= 0.0 ? environment_reflectance(s) * base.area : fresnel * (lobe * base.keep * PI) * s.energy) * base.tint;
     }
     if (s.layers == 0u) return;
     if (s.coat > 0.0) {
@@ -677,7 +690,7 @@ public void shading_lobes(Shading s, float3 light, Highlight base, Highlight coa
         float nol = saturate(dot(s.coat_normal, coat.towards));
         float fresnel = s.coat_f0 + (1.0 - s.coat_f0) * pow(1.0 - saturate(dot(s.view, h)), 5.0);
         float lobe = ggx_distribution(s.coat_normal, h, s.coat_alpha) * ggx_visibility(nol, s.coat_nov, s.coat_alpha);
-        specular += coat.tint * (s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy);
+        specular += coat.tint * (AREA && coat.area >= 0.0 ? coat_reflectance(s) * coat.area : float3(s.coat * fresnel * lobe * coat.keep * PI * s.coat_energy));
     }
     if (s.fuzz > 0.0) {
         diffuse = diffuse * (1.0 - s.fuzz) + fuzz_response(s, light);
@@ -702,7 +715,7 @@ public float3 shading_response(Shading s, float3 light, float distance = 0.0, fl
     Highlight base = highlight_at(light), coat = highlight_at(light);
     if (radius > 0.0 && distance > 0.0) sphere_highlights(s, light * distance, radius, base, coat);
     float3 diffuse, specular;
-    shading_lobes(s, light, base, coat, diffuse, specular);
+    shading_lobes<false>(s, light, base, coat, diffuse, specular);
     return diffuse + specular;
 }
 
@@ -719,9 +732,32 @@ public float specular_occlusion(float nov, float roughness, float occlusion) {
     return saturate(pow(nov + occlusion, exp2(-16.0 * alpha - 1.0)) - 1.0 + occlusion);
 }
 
-// What the lobe of the coat reflects of light that comes evenly from around
-// it, its weight included.
-public float3 coat_reflectance(Shading s) { return float3(s.coat * (s.coat_f0 * s.coat_dfg.x + s.coat_dfg.y) * s.coat_energy); }
+// What of the whole sphere, over 2 pi, two spherical caps of cosines a and b
+// share with their axes at cosine `apart`: all of the narrower while it lies
+// within the other, none once they part, smoothly between (Oat and Sander
+// 2006, as Jimenez et al. 2016 take it).
+public float caps_overlap(float a, float b, float apart) {
+    float r1 = acos(saturate(a)), r2 = acos(saturate(b)), d = acos(clamp(apart, -1.0, 1.0));
+    float delta = abs(r1 - r2);
+    float inner = 1.0 - max(a, b);
+    if (d <= delta) return inner;
+    if (d >= r1 + r2) return 0.0;
+    float x = 1.0 - saturate((d - delta) / (r1 + r2 - delta));
+    return x * x * (3.0 - 2.0 * x) * inner;
+}
+
+// What the light around a specular lobe of a perceptual roughness, about
+// `reflected`, keeps where what stands near leaves open only a cone about
+// `bent`, as wide as its cosine-weighted `visibility` says: the share of the
+// cone of the lobe within it, over its share within the hemisphere of
+// `normal`, so that what nothing hides keeps it whole (the cones of Jimenez
+// et al. 2016).
+public float specular_cone_occlusion(float3 normal, float3 bent, float visibility, float3 reflected, float roughness) {
+    float lobe = exp2(-3.321928 * roughness * roughness);
+    float open = caps_overlap(0.0, lobe, dot(normal, reflected));
+    if (!(open > 0.0)) return 1.0;
+    return saturate(caps_overlap(sqrt(saturate(1.0 - visibility)), lobe, dot(bent, reflected)) / open);
+}
 
 // What a point reflects of light that comes evenly from around it as its
 // specular lobes (the base and the coat), roughly.

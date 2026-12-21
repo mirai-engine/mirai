@@ -9,6 +9,7 @@ import "core:time"
 import "core:time/datetime"
 import "core:time/timezone"
 import "mirai:asset"
+import "mirai:cook/cache"
 import "mirai:project"
 import "mirai:store"
 import vcs "mirai:kai"
@@ -481,13 +482,20 @@ op_find :: proc(r:^vcs.Repo,text:string) -> (op:store.Hash,error:vcs.Error) {
 }
 
 // Prunes the operation log of every repository of s at now (ns), then sweeps
-// the store with what Kai holds live (asset.store_sweep):
-// what only the operations past the retention reached is reclaimed.
-prune :: proc(s:^store.Store,now:i64) -> (result:store.Sweep_Result,error:vcs.Error) {
+// the store (sweep): what only the operations past the retention reached is
+// reclaimed too.
+prune :: proc(s:^store.Store,now:i64,engine_root:string) -> (result:store.Sweep_Result,error:vcs.Error) {
     vcs.store_prune(s,now) or_return
+    return sweep(s,engine_root)
+}
+
+// Sweeps the store with what Kai holds live (asset.store_sweep), forgetting
+// the results of its caches as the engine at engine_root sets
+// (cache.machine_policy): what only those results reached is reclaimed.
+sweep :: proc(s:^store.Store,engine_root:string) -> (result:store.Sweep_Result,error:vcs.Error) {
     live:=make([dynamic]store.Hash,context.temp_allocator)
     vcs.store_live(s,&live) or_return
-    swept,e:=asset.store_sweep(s,live[:])
+    swept,e:=asset.store_sweep(s,live[:],cache=cache.machine_policy(engine_root))
     return swept,vcs.store_error(e)
 }
 

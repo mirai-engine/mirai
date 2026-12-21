@@ -234,7 +234,7 @@ Batch_Record :: struct {
 	reserved_values:        u32,  // material values before the first draw
 	slot, groups:           u32,  // while prepared or drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
-	reflective, layered, transmits, subsurface: bool, // while drawn: Reflective_Instance of its materials
+	needs:                  Gbuffer_Needs, // targets of its opaque materials and decals
 	// While drawn: some of its slots blend (Blend, Additive) without
 	// transmission, which the forward pass draws an instance at a time, sorted
 	// with the other blended instances of each view (batches_translucent) as
@@ -263,8 +263,9 @@ Batch_State :: struct {
 	hw:              [dynamic]Batch_Hw,          // the batches drawn that rays meet, whose instances a native TLAS holds
 	reserved_rays:   int,                        // ray instances with slots but no row yet
 	hw_count:        int,                        // those instances
-	reflective:      [dynamic]Reflective_Instance, // batches drawn whose materials need the reflectance target, by their index there
-	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, reflective and counts
+	hw_buffer:       rhi.Buffer,                 // where the last dispatch wrote their TLAS rows
+	writers:         [dynamic]Gbuffer_Writer, // drawn batches that affect the resolve or G-buffer layout
+	owners:          [Batch_List][dynamic]u32,   // the record of each entry of traced, hw, writers and counts
 	groups:          Pool_Range,                 // the group table in the u32 pool, a word each group of slots, with room to grow
 	slots:           u32,                        // instance slots: past the last one held
 	slots_free:      [dynamic]Pool_Range,        // groups of slots below them that no batch holds
@@ -299,12 +300,13 @@ Batch_Hw :: struct {
 	slot:   u32,
 	count:  u32,
 	mask:   u8,
+	dirty:  bool, // placement can change without a change in TLAS membership
 	tested: u32, // Gpu_Instance.tested of its rows
 }
 
 // The lists of the batches drawn that rays and targets read.
 @(private)
-Batch_List :: enum u8 {Traced, Hw, Reflective, Counts}
+Batch_List :: enum u8 {Traced, Hw, Writers, Counts}
 
 @(private)
 batches_init :: proc(r: ^Renderer) {
@@ -320,7 +322,7 @@ batches_init :: proc(r: ^Renderer) {
 	b.boxes = make([dynamic]mm.Aabb, a)
 	b.traced = make([dynamic]u32, a)
 	b.hw = make([dynamic]Batch_Hw, a)
-	b.reflective = make([dynamic]Reflective_Instance, a)
+	b.writers = make([dynamic]Gbuffer_Writer, a)
 	for &owners in b.owners {owners = make([dynamic]u32, a)}
 	b.winds = make([dynamic]f32, a)
 	b.counts = make([dynamic]u32, a)
@@ -331,7 +333,7 @@ batches_init :: proc(r: ^Renderer) {
 batches_destroy :: proc(r: ^Renderer) {
 	b := &r.scene.batch
 	delete(b.records);delete(b.free);delete(b.queue);delete(b.dirty);delete(b.slots_free);delete(b.drawn);delete(b.rows);delete(b.boxes)
-	delete(b.traced);delete(b.hw);delete(b.reflective);delete(b.winds);delete(b.counts);delete(b.visible)
+	delete(b.traced);delete(b.hw);delete(b.writers);delete(b.winds);delete(b.counts);delete(b.visible)
 	for owners in b.owners {delete(owners)}
 	b^ = {}
 }
@@ -765,7 +767,7 @@ batch_table_room :: proc(s: ^Scene_State) -> bool {
 	       reserve(&b.rows, n) == nil && reserve(&b.drawn, n) == nil &&
 	       reserve(&b.boxes, n) == nil && reserve(&b.dirty, n) == nil &&
 	       reserve(&b.slots_free, n) == nil && reserve(&b.traced, n) == nil &&
-	       reserve(&b.hw, n) == nil && reserve(&b.reflective, n) == nil &&
+	       reserve(&b.hw, n) == nil && reserve(&b.writers, n) == nil &&
 	       reserve(&b.counts, n) == nil
 }
 
@@ -991,7 +993,7 @@ batches_clear :: proc(s: ^Scene_State) {
 	clear(&b.free)
 	#reverse for _, i in b.records {append(&b.free, u32(i))}
 	clear(&b.queue);clear(&b.dirty);clear(&b.drawn);clear(&b.rows);clear(&b.boxes);clear(&b.slots_free)
-	clear(&b.traced);clear(&b.hw);clear(&b.reflective);clear(&b.counts)
+	clear(&b.traced);clear(&b.hw);clear(&b.writers);clear(&b.counts)
 	for &owners in b.owners {clear(&owners)}
 	b.groups, b.slots, b.hw_count, b.reserved_rays = {}, 0, 0, 0
 	b.hooks, b.hooked, b.blended = 0, false, 0
@@ -1145,7 +1147,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
 		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
-		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
+		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT) | (INSTANCE_FLAG_GLASS if a.translucent.lit_blend else 0), material, u32(desc.object_id), flags},
 		bounds_min = low,
 		tested = a.tested,
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
@@ -1159,11 +1161,12 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	b.boxes[k] = {low, high}
 	if !b.bounds_stale {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, low), linalg.max(b.bounds_max, high)}
 	record.classes, record.tested = classes, a.tested
-	record.reflective, record.layered, record.transmits, record.subsurface = a.reflectance && !a.glass && layers != 0, a.layered, a.transmits, a.subsurface
-	// Its blends are drawn forward; glass, which needs the layers of a solid, is not.
+	record.needs = a.needs if layers != 0 else {}
+	// Its blends are drawn as those of an instance; glass, which needs the layers of a solid, is not.
 	record.blended = a.translucent.forward && layers != 0 && !record.filled
 	record.translucent = a.translucent
-	record.translucent.glass, record.translucent.medium, record.translucent.layered, record.translucent.transmits = false, 0, false, false
+	record.translucent.mesh = u32(desc.mesh)
+	record.translucent.glass, record.translucent.medium = false, 0
 	batch_hooked(b, record, desc.vertex != {})
 	batch_programmed(b, record, programmed)
 	batch_lists(b, u32(index), r.hardware_rt)
@@ -1214,9 +1217,11 @@ batch_lists :: proc(b: ^Batch_State, index: u32, hardware: bool) {
 	ray := drawn && record.classes != 0
 	batch_listed(b, &b.traced, .Traced, index, k, ray && record.tree_nodes > 0)
 	if at := record.listed[.Hw]; at > 0 {b.hw_count -= int(b.hw[at - 1].count)}
-	batch_listed(b, &b.hw, .Hw, index, Batch_Hw{record = index, slot = record.slot, count = record.count, mask = u8(record.classes), tested = record.tested}, ray && hardware)
+	hw := Batch_Hw{record = index, slot = record.slot, count = record.count,
+	               mask = u8(record.classes), tested = record.tested, dirty = true}
+	batch_listed(b, &b.hw, .Hw, index, hw, ray && hardware)
 	if ray && hardware {b.hw_count += int(record.count)}
-	batch_listed(b, &b.reflective, .Reflective, index, Reflective_Instance{k, record.layered, record.transmits, record.subsurface}, drawn && record.reflective)
+	batch_listed(b, &b.writers, .Writers, index, Gbuffer_Writer{k, record.needs}, drawn && record.needs != {})
 	batch_listed(b, &b.counts, .Counts, index, record.words - 1, drawn && record.filled)
 }
 
@@ -1424,7 +1429,7 @@ bits :: #force_inline proc "contextless" (v: u32) -> f32 {return transmute(f32)v
 // The box of a reference of the software TLAS: an instance, or past them a batch drawn.
 @(private)
 tlas_item :: proc "contextless" (s: ^Scene_State, ref: u32) -> ^mm.Aabb {
-	index := int(ref &~ TLAS_REF_GLASS)
+	index := int(ref)
 	if index < len(s.tlas_items) {return &s.tlas_items[index]}
 	return &s.batch.boxes[index - len(s.instances)]
 }
@@ -1472,14 +1477,76 @@ Gpu_Tlas_Batch :: struct {
 @(private)
 Tlas_Batches_Params :: struct {jobs, first, total, pad: u32}
 
+// One key per CPU instance or GPU batch. Batch starts and the total instance
+// count fix each run length. The RHI checks the total and native BLAS table.
+@(private)
+Tlas_Member :: struct {first, custom, source, mask_flags: u32}
+
+@(private)
+tlas_member_same :: #force_inline proc "contextless" (previous: []Tlas_Member, i: int,
+                                                      key: Tlas_Member) -> bool {
+	if i >= len(previous) {return false}
+	if previous[i] == key {return true}
+	previous[i] = key
+	return false
+}
+
+@(private)
+tlas_batch_member :: proc(r: ^Renderer, hw: Batch_Hw, at: u32) -> Tlas_Member {
+	s := &r.scene
+	desc := &s.batch.records[hw.record].desc
+	mesh := &s.meshes[desc.mesh]
+	blas := mesh.rays[ray_cut_always(mesh^)].blas
+	if desc.pose != 0 {
+		if p := pose_get(s, desc.pose); p != nil && p.blas != 0 {blas = p.blas}
+	}
+	return {at, u32(len(s.instances)) + hw.slot, rhi.accel_id(r.device, blas),
+	        tlas_mask_flags(hw.mask, hw.tested, mesh.tested)}
+}
+
+// The neutral TLAS buffer survives native builds. Keep one dispatch covering
+// the changed batches, including any whose starts shifted after a resize.
+// A failed build clears tlas_members, forcing a full write on the next try.
+@(private)
+tlas_batch_changes :: proc(r: ^Renderer, same_count: bool) -> (
+	start: int, params: Tlas_Batches_Params, same: bool,
+) {
+	s := &r.scene
+	scene := len(s.hw_instances)
+	retained := same_count && s.batch.hw_buffer == s.tlas_instance_buffer
+	at := u32(scene)
+	same = true
+	for &hw, k in s.batch.hw {
+		key := tlas_batch_member(r, hw, at)
+		match := tlas_member_same(s.tlas_members[:], scene + k, key)
+		same &&= match
+		if !retained || hw.dirty || !match {
+			if params.jobs == 0 {start, params.first = k, at}
+			params.jobs = u32(k - start + 1)
+			params.total = at + hw.count - params.first
+			hw.dirty = false
+		}
+		at += hw.count
+	}
+	return
+}
+
 // The instances of the native TLAS in its buffer: those of the scene, each
 // with the BLAS of the cut its rays trace, from the CPU; then those of the
 // batches drawn that rays meet, written on the GPU from their places in the
-// pool. How many, or -1 when they could not be written.
+// pool. How many (-1 on failure) and whether the ordered members match.
 @(private)
-tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
+tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> (int, bool) {
 	s := &r.scene
 	d := r.device
+	scene := len(s.hw_instances)
+	total := scene + s.batch.hw_count
+	if total > int(s.tlas_capacity) || s.tlas_instance_buffer == 0 {return -1, false}
+	n := scene + len(s.batch.hw)
+	same_count := len(s.tlas_members) == n
+	if !same_count && resize(&s.tlas_members, n) != nil {clear(&s.tlas_members)}
+	same := same_count
+	members := s.tlas_members[:]
 	for &h, i in s.hw_instances {
 		blas: rhi.Accel
 		if i < len(s.instance_pose) && s.instance_pose[i] != 0 {
@@ -1490,41 +1557,43 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 			blas = rays[mesh >> INSTANCE_RAY_SHIFT & 3].blas
 			if blas == 0 {blas = rays[ray_cut_always(s.meshes[mesh & INSTANCE_MESH_MASK])].blas}
 		}
-		h.blas = rhi.accel_id(d, blas)
+		built: bool
+		h.blas, built = rhi.accel_id(d, blas)
+		// The instance still names the same mesh when only its ray cut changes.
+		// Upload the new BLAS id, but rebuild only if its activity or mesh changes.
+		source := s.instances[i].meta.x & INSTANCE_MESH_MASK if built else GPU_NONE
+		same = tlas_member_same(members, i, {GPU_NONE, h.custom_index, source, h.mask_flags}) && same
 	}
-	scene := len(s.hw_instances)
-	total := scene + s.batch.hw_count
-	if total > int(s.tlas_capacity) || s.tlas_instance_buffer == 0 {return -1}
-	if !upload_transient(r, cmd, s.hw_instances[:], s.tlas_instance_buffer) {return -1}
-	if len(s.batch.hw) == 0 {return scene}
-	jobs := rhi.frame_alloc(d, u64(len(s.batch.hw)) * size_of(Gpu_Tlas_Batch), 16)
-	if jobs.ptr == nil {return -1}
-	rows := ([^]Gpu_Tlas_Batch)(jobs.ptr)[:len(s.batch.hw)]
-	first := u32(len(s.instances))
-	at := u32(scene)
-	for hw, k in s.batch.hw {
+	if !upload_transient(r, cmd, s.hw_instances[:], s.tlas_instance_buffer) {return -1, false}
+	if len(s.batch.hw) == 0 {return scene, same}
+	start, params, batches_same := tlas_batch_changes(r, same_count)
+	same &&= batches_same
+	if params.jobs == 0 {return total, same}
+	jobs := rhi.frame_alloc(d, u64(params.jobs) * size_of(Gpu_Tlas_Batch), 16)
+	if jobs.ptr == nil {return -1, false}
+	rows := ([^]Gpu_Tlas_Batch)(jobs.ptr)[:params.jobs]
+	at := params.first
+	for hw, k in s.batch.hw[start:][:params.jobs] {
 		record := &s.batch.records[hw.record]
 		offset := batch_offset(r, record)
-		batch_blas := s.meshes[record.desc.mesh].rays[ray_cut_always(s.meshes[record.desc.mesh])].blas
-		if record.desc.pose != 0 {
-			if p := pose_get(s, record.desc.pose); p != nil && p.blas != 0 {batch_blas = p.blas}
-		}
-		rows[k] = {
-			words = record.words, first = at, custom = first + hw.slot, blas = rhi.accel_id(d, batch_blas),
-			mask_flags = tlas_mask_flags(hw.mask, hw.tested, s.meshes[record.desc.mesh].tested), anchor = {offset.x, offset.y, offset.z, 0},
+		key := members[scene + start + k] if len(members) == n else tlas_batch_member(r, hw, at)
+		rows[k] = Gpu_Tlas_Batch{
+			words = record.words, first = key.first, custom = key.custom,
+			blas = key.source, mask_flags = key.mask_flags,
+			anchor = {offset.x, offset.y, offset.z, 0},
 			basis = batch_basis_rows(&record.desc),
 		}
-		at += record.count
+		at += hw.count
 	}
-	params := Tlas_Batches_Params{jobs = u32(len(rows)), first = u32(scene), total = u32(s.batch.hw_count)}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Tlas_Batches])
 	rhi.cmd_bind_transient(cmd, SLOT_PASS0, jobs)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.tlas_instance_buffer)
 	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
 	set_params(cmd, &params)
-	batch_groups := groups(u32(s.batch.hw_count), 64)
+	batch_groups := groups(params.total, 64)
 	rhi.cmd_dispatch(cmd, min(batch_groups, rhi.TLAS_DISPATCH_X), (batch_groups + rhi.TLAS_DISPATCH_X - 1) / rhi.TLAS_DISPATCH_X)
-	return total
+	s.batch.hw_buffer = s.tlas_instance_buffer
+	return total, same
 }
 
 // What a batch is, as whoever goes through the batches reads it.

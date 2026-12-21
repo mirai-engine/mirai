@@ -10,6 +10,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "mirai:asset"
+import "mirai:cook/cache"
 import "mirai:cook/textures"
 import "mirai:project"
 import anim "mirai:std/anim"
@@ -680,8 +681,25 @@ model_plan :: proc(w:^Writer,model:^Imported_Model,plan:^Model_Write) {
         }
     }
     for &settled,i in plan.settled {settled=parts[plan.first_mesh+i].given || plan.kept_meshes[i]}
+    meshes_lookup(w.options,plan)
     plan.writes=make([]Texture_Write,len(jobs),context.temp_allocator)
     plan.meshes=make([]Mesh_Write,len(model.meshes),context.temp_allocator)
+}
+
+// Looks the mesh cache up once for the meshes of a planned model it builds,
+// asking the source of the cache in one fetch for those the store lacks: the
+// builds then read the store alone (mesh_build).
+@(private="file")
+meshes_lookup :: proc(options:Import_Options,plan:^Model_Write) {
+    c:=import_cache(options)
+    if c.store==nil || c.source.fetch==nil || options.rebuild {return}
+    keys:=make([dynamic]u64,0,len(plan.model.meshes),context.temp_allocator)
+    for &mesh,i in plan.model.meshes {
+        if !plan.settled[i] {append(&keys,mesh_cache_key(mesh_content_hash(&mesh),plan.chosen))}
+    }
+    if len(keys)==0 {return}
+    here:=make([]bool,len(keys),context.temp_allocator)
+    cache.lookup(c,MESH_CACHE,keys[:],MESH_CACHE_VERSION,here)
 }
 
 // Builds the textures and the meshes of a planned model and writes them to
@@ -728,6 +746,8 @@ mesh_build :: proc(w:^Writer,plan:^Model_Write,i:int,worker:jobs.Worker_Ref) {
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     options:=w.options
     options.worker=worker
+    // meshes_lookup asked the source for every mesh: a miss now is built.
+    options.cache_source.fetch=nil
     cooked:Cooked_Mesh
     mesh_cook(mesh,plan.chosen,options,&cooked,context.allocator)
     defer mem.dynamic_arena_destroy(&cooked.arena)

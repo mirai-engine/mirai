@@ -28,24 +28,27 @@ Render_Stage :: enum u8 {
 	Output,       // PostProcess stack, tonemap, selection outline and what is drawn over the image
 }
 
-// What the passes of a pipeline read and write. Custom0 to Custom47 are made
-// by the pipeline that declares them, for each view drawn with it. Where the
-// linear depth is empty (nothing drawn), Albedo, Normal, Emission and
-// Reflectance hold nothing defined; the motion there is 0.
+// What the passes of a pipeline and the nodes of extensions (frame_node) read
+// and write. Custom0 to Custom47 are made by the pipeline that declares them,
+// for each view drawn with it. Where the linear depth is empty (nothing
+// drawn), Albedo, Normal, Emission and Reflectance hold nothing defined; the
+// motion there is 0. Those after Custom47 are of nodes alone (pass_resource).
 Render_Resource :: enum u8 {
+	None,
 	Depth,        // the depth buffer, reversed (1 nearest): stages write it, a custom pass reads it
 	Exposure,     // the buffer of the exposure of the view (Gpu_Exposure), as the Output stage of the frame before left it
 	Albedo,       // base color, metallic in alpha
 	Normal,       // world normal, roughness in alpha
 	Emission,     // emission, occlusion in alpha
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
-	Linear_Depth, // distance along the view; negative in a nested view
+	Opaque_Depth, // distance along the view to the opaque scene; negative in a nested view: what fog, absorption, refraction and occlusion measure against
 	Reflectance,  // F0 and F90 of surfaces that reflect unlike the default
 	Hiz,          // the depth pyramid
-	Reactive,     // the share of each pixel the Blend stage and additive materials drew over; zero without them
+	Reactive,     // light or color changes the motion of a pixel cannot explain (R8)
+	Composition,  // RG8, accumulated transparent coverage and the nearest sheet's contribution
 	Highlight,    // the selection mask
 	Direct,       // reflected direct light
-	Gi,           // the light of the probe volume at each pixel: around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
+	Gi,           // the light of the probe volume at each point of the direct light (a point for each scale x scale pixels): around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
 	Probes,       // the irradiance of the probe volume, shared by every view
 	Display,      // the image before temporal resolve
 	Taa,          // the resolved image at output size, kept for the next frame
@@ -57,8 +60,25 @@ Render_Resource :: enum u8 {
 	Custom24, Custom25, Custom26, Custom27, Custom28, Custom29, Custom30, Custom31,
 	Custom32, Custom33, Custom34, Custom35, Custom36, Custom37, Custom38, Custom39,
 	Custom40, Custom41, Custom42, Custom43, Custom44, Custom45, Custom46, Custom47,
+	Instance,     // the instance that drew each pixel + 1 (R32 uint; 0: none, or a surface of the Gbuffer stage) while the shaders in use ask for it (`//! mirai needs instance_ids`); 0 everywhere without
+	Water_Depth,  // from Lit on, the linear depth of the nearest layer of water or glass (0 where there is none; nothing without them in view): a pass of Lit or Blend behind it draws only behind, one in front only in front; what depth of field focuses on
+	Shadow_Atlas, // the depth of the shadow maps of the view
+	Image,        // Lit and Inspect: the image of the view to read and write (rgba16f), as pass_resource tells; Post: the image so far, to read
+	Image_Next,   // Post: the next image, to write, which is the image from then on (pass_resource)
+	Media,        // the media of the view (media.odin), which the extension that has media writes in Lit
+	Nested_Views, // indices of extra cameras, written by Mask nodes that call pass_nested_add
+	Glass,        // the layers of glass of the view but the depth of the nearest (Water_Depth): the stages alone
+	Glass_Dispatch, // indirect work for glass, from culling
+	Meter,          // exposure histogram
+	Change,       // 1 where the light changed without motion (a moving shadow caster), for a temporal resolve: the stages alone
+	Visibility, Decals, Direct_Work, Light_Points, Glass_Points, Post_Hdr, Post_Ldr,
+	Extension0, Extension1, Extension2, Extension3, Extension4, Extension5, Extension6, Extension7,
+	Extension8, Extension9, Extension10, Extension11, Extension12, Extension13, Extension14, Extension15,
+	Extension16, Extension17, Extension18, Extension19, Extension20, Extension21, Extension22, Extension23,
+	Extension24, Extension25, Extension26, Extension27, Extension28, Extension29, Extension30, Extension31,
 }
 
+// Write: the pass or node writes it, and may read what it wrote.
 Render_Access :: enum u8 {Read, Write}
 
 Render_Use :: struct {
@@ -128,7 +148,7 @@ Standard_Pipeline :: enum u8 {
 
 RENDER_PIPELINE_CAPACITY :: 16
 RENDER_PASS_CAPACITY :: 40
-RENDER_USE_CAPACITY :: 16
+RENDER_USE_CAPACITY :: 24
 CUSTOM_RESOURCE_CAPACITY :: 48
 RENDER_PASS_NAME_CAPACITY :: 32
 
@@ -142,6 +162,17 @@ Plan_Pass :: struct {
 	use_count: int,
 	name:      [RENDER_PASS_NAME_CAPACITY]u8,
 	name_size: int,
+	late:      bool, // part of frame generation
+	temporal:  bool, // belongs to a custom resolve or frame generation
+	writes:    bit_set[Render_Resource],
+}
+
+@(private)
+Lifetime :: struct {first, last: i8} // inclusive positions in execution order, -1 when unused
+
+@(private)
+overlap :: proc "contextless" (a, b: Lifetime) -> bool {
+	return a.first <= b.last && b.first <= a.last
 }
 
 @(private)
@@ -161,8 +192,12 @@ Render_Plan :: struct {
 	gi_given:    bool, // a custom pass writes Gi
 	resources:   [CUSTOM_RESOURCE_CAPACITY]Render_Resource_Desc,
 	declared:    bit_set[0 ..< CUSTOM_RESOURCE_CAPACITY],
-	first_use:   [CUSTOM_RESOURCE_CAPACITY]i8, // the place in order of the first and last pass that uses each resource; -1: none
-	last_use:    [CUSTOM_RESOURCE_CAPACITY]i8,
+	lifetime:    [Render_Resource]Lifetime,
+	owner:       [CUSTOM_RESOURCE_CAPACITY]u8, // the resource whose allocation each one uses
+	custom_uses: bit_set[Render_Resource],
+	custom_previous: bit_set[Render_Resource],
+	resolve_inputs: bit_set[Render_Resource], // inputs of the passes producing the temporal outputs
+	output:      i8, // position in execution order
 }
 
 @(private)
@@ -174,59 +209,70 @@ plan_pass_name :: proc(pass: ^Plan_Pass) -> string {
 @(private)
 custom_index :: proc "contextless" (id: Render_Resource) -> int {return int(id) - int(Render_Resource.Custom0)}
 
+// Of Custom0 to Custom47.
+@(private)
+custom_resource :: proc "contextless" (id: Render_Resource) -> bool {return id >= .Custom0 && id <= .Custom47}
+
 // The resources with a copy of the previous frame.
 @(private)
 builtin_history :: proc "contextless" (id: Render_Resource) -> bool {return id == .Taa || id == .Hiz}
 
 // What the stages of the renderer read and write.
 @(private)
-stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
+stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) -> bool {
 	use :: proc(pass: ^Plan_Pass, resource: Render_Resource, access: Render_Access, previous := false, optional := false) {
+		if pass.use_count >= len(pass.uses) {pass.use_count = len(pass.uses) + 1; return}
 		pass.uses[pass.use_count] = {resource, access, previous}
 		pass.optional[pass.use_count] = optional
 		pass.use_count += 1
 	}
 	reads :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Read)}}
 	writes :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Write)}}
+	optional :: proc(pass: ^Plan_Pass, resources: ..Render_Resource) {for resource in resources {use(pass, resource, .Read, optional = true)}}
 	#partial switch stage {
 	case .Geometry:
 		use(pass, .Hiz, .Read, previous = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance, .Hiz, .Highlight)
+		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Hiz, .Highlight, .Shadow_Atlas, .Glass_Dispatch, .Visibility, .Decals)
 	case .Nested:
-		reads(pass, .Depth, .Motion, .Linear_Depth)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance)
+		reads(pass, .Depth, .Motion, .Opaque_Depth, .Exposure)
+		use(pass, .Hiz, .Read, previous = true, optional = true)
+		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Opaque_Depth, .Reflectance, .Instance, .Visibility, .Decals)
 	case .Direct:
-		reads(pass, .Normal, .Linear_Depth, .Albedo, .Motion)
-		use(pass, .Reflectance, .Read, optional = true)
-		writes(pass, .Direct)
+		reads(pass, .Normal, .Opaque_Depth, .Albedo, .Motion)
+		optional(pass, .Reflectance, .Shadow_Atlas)
+		writes(pass, .Direct, .Change, .Direct_Work, .Light_Points)
 	case .World:
+		optional(pass, .Normal, .Opaque_Depth)
 		writes(pass, .Probes)
 	case .Indirect:
-		reads(pass, .Normal, .Linear_Depth, .Motion)
-		use(pass, .Probes, .Read, optional = true)
+		reads(pass, .Normal, .Opaque_Depth, .Motion, .Exposure)
+		optional(pass, .Reflectance, .Probes)
 		writes(pass, .Gi)
 	case .Composite:
-		reads(pass, .Albedo, .Normal, .Emission, .Linear_Depth, .Motion, .Direct)
-		for resource in ([]Render_Resource{.Reflectance, .Gi, .Probes}) {use(pass, resource, .Read, optional = true)}
-		writes(pass, .Display)
+		reads(pass, .Albedo, .Normal, .Emission, .Opaque_Depth, .Motion, .Direct)
+		optional(pass, .Reflectance, .Gi, .Probes, .Instance, .Shadow_Atlas, .Light_Points)
+		// The light of subsurfaces spread across the view is direct light.
+		writes(pass, .Display, .Direct, .Change)
 	case .Lit:
-		reads(pass, .Linear_Depth, .Display)
-		writes(pass, .Display)
+		reads(pass, .Opaque_Depth, .Display)
+		optional(pass, .Depth, .Normal, .Reflectance, .Albedo, .Emission, .Hiz)
+		// With glass in view its layers are drawn first, which the Lit stage runs on each side of.
+		writes(pass, .Display, .Glass, .Water_Depth, .Reactive)
 	case .Transparency:
-		reads(pass, .Depth, .Linear_Depth, .Normal, .Direct, .Display)
-		use(pass, .Probes, .Read, optional = true)
-		writes(pass, .Depth, .Display, .Reactive)
+		reads(pass, .Depth, .Opaque_Depth, .Normal, .Display)
+		optional(pass, .Probes, .Media, .Shadow_Atlas, .Reflectance, .Glass, .Water_Depth, .Albedo, .Emission, .Hiz, .Change)
+		writes(pass, .Depth, .Motion, .Display, .Reactive, .Composition, .Glass, .Water_Depth, .Glass_Dispatch, .Glass_Points)
 	case .Resolve:
-		reads(pass, .Display, .Motion, .Linear_Depth)
-		use(pass, .Reactive, .Read, optional = true)
+		reads(pass, .Display, .Motion, .Opaque_Depth)
+		optional(pass, .Reactive, .Composition, .Change, .Water_Depth)
 		use(pass, .Taa, .Read, previous = true, optional = true)
 		writes(pass, .Taa)
 	case .Output:
-		reads(pass, .Display, .Linear_Depth, .Motion, .Normal, .Emission, .Albedo)
-		use(pass, .Taa, .Read, optional = true)
-		use(pass, .Highlight, .Read, optional = true)
-		writes(pass, .Ldr)
+		reads(pass, .Display, .Opaque_Depth, .Motion, .Normal)
+		optional(pass, .Taa, .Highlight, .Water_Depth)
+		writes(pass, .Ldr, .Exposure, .Meter, .Post_Hdr, .Post_Ldr)
 	}
+	return pass.use_count <= len(pass.uses)
 }
 
 // Of the resources of the renderer, those a pass of a pipeline may write: the
@@ -295,6 +341,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	output_at := -1
 	for &pass, at in desc.passes {
 		target := &plan.passes[at]
+		if pass.stage > max(Render_Stage) {return fail(buffer, "render pipeline: pass %d has an unknown stage", at)}
 		target.stage = pass.stage
 		if pass.stage != .Custom {
 			if pass.stage in seen {return fail(buffer, "render pipeline: pass %d is a second %v stage; a pipeline has each stage once", at, pass.stage)}
@@ -303,7 +350,9 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			}
 			seen += {pass.stage}
 			if pass.stage == .Output {output_at = at}
-			stage_contract(pass.stage, target)
+			if !stage_contract(pass.stage, target) {
+				return fail(buffer, "render pipeline: stage %v exceeds the capacity of %d uses", pass.stage, RENDER_USE_CAPACITY)
+			}
 			continue
 		}
 		if pass.record == nil {return fail(buffer, "render pipeline: custom pass %d (%s) has no record procedure", at, pass.name)}
@@ -314,11 +363,12 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			return fail(buffer, "render pipeline: custom pass %s declares %d uses; it needs between 1 and %d", pass.name, len(pass.uses), RENDER_USE_CAPACITY)
 		}
 		for use in pass.uses {
-			if int(use.resource) > int(Render_Resource.Custom47) {return fail(buffer, "render pipeline: custom pass %s uses an unknown resource", pass.name)}
+			if use.access > max(Render_Access) {return fail(buffer, "render pipeline: custom pass %s has unknown access", pass.name)}
+			if use.resource == .None || int(use.resource) > int(Render_Resource.Custom47) {return fail(buffer, "render pipeline: custom pass %s uses an unknown resource", pass.name)}
 			if use.resource >= .Custom0 && custom_index(use.resource) not_in plan.declared {
 				return fail(buffer, "render pipeline: custom pass %s uses %v, which the pipeline does not declare in resources", pass.name, use.resource)
 			}
-			if use.resource == .Depth && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Depth, which only stages write; read it, or write Linear_Depth in a resource of its own", pass.name)}
+			if use.resource == .Depth && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Depth, which only stages write; read it, or write Opaque_Depth in a resource of its own", pass.name)}
 			if use.resource == .Exposure && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Exposure, which the Output stage measures; read it", pass.name)}
 			if use.access == .Write && !custom_writable(use.resource) {
 				return fail(buffer, "render pipeline: custom pass %s writes %v, which a custom pass can only read; it may write Direct, Gi, Display, Taa, Generated or a resource of its own", pass.name, use.resource)
@@ -357,54 +407,114 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	for &pass, at in plan.passes[:plan.pass_count] {
 		for use, u in pass.uses[:pass.use_count] {
 			if use.access != .Read || use.previous || use.resource == .Probes || use.resource == .Exposure || pass.optional[u] {continue}
-			if use.resource >= .Custom0 && plan.resources[custom_index(use.resource)].kept {continue}
+			if custom_resource(use.resource) && plan.resources[custom_index(use.resource)].kept {continue}
 			if plan_writer(plan, use.resource, at) < 0 {
 				return fail(buffer, "render pipeline: pass %d (%s) reads %v, which no pass before it writes; declare a pass that writes it earlier", at, plan_pass_name(&pass), use.resource)
 			}
 		}
 	}
-	// The passes something reads from, back from the output.
-	needed: bit_set[0 ..< RENDER_PASS_CAPACITY]
-	for at := plan.pass_count - 1; at >= 0; at -= 1 {
-		pass := &plan.passes[at]
-		writes_generated := false
-		for use in pass.uses[:pass.use_count] {writes_generated ||= use.resource == .Generated && use.access == .Write}
-		if pass.stage != .Output && !writes_generated && at not_in needed {continue}
-		needed += {at}
-		for use in pass.uses[:pass.use_count] {
-			if use.access != .Read {continue}
-			writer := plan_writer(plan, use.resource, plan.pass_count if use.previous else at)
-			if writer >= 0 {needed += {writer}}
-		}
-	}
-	// A pass that writes a resource with history is needed when a later frame reads it.
+	// A previous-frame edge can point forward. Follow each producer once,
+	// including its own inputs, even when it is part of a history cycle.
+	Pass_Set :: bit_set[0 ..< RENDER_PASS_CAPACITY]
+	needed: Pass_Set
+	pending := Pass_Set{output_at}
 	for &pass, at in plan.passes[:plan.pass_count] {
-		if at not_in needed {continue}
 		for use in pass.uses[:pass.use_count] {
-			kept := use.resource >= .Custom0 && plan.resources[custom_index(use.resource)].kept
-			if use.access == .Read && (use.previous || kept) {
-				if writer := plan_writer(plan, use.resource, plan.pass_count); writer >= 0 {needed += {writer}}
+			if use.access == .Write {pass.writes += {use.resource}}
+		}
+		if .Generated in pass.writes {pending += {at}}
+	}
+	for pending != {} {
+		batch := pending
+		needed += batch
+		pending = {}
+		for at in batch {
+			pass := &plan.passes[at]
+			for use in pass.uses[:pass.use_count] {
+				if use.access != .Read {continue}
+				kept := custom_resource(use.resource) && plan.resources[custom_index(use.resource)].kept
+				if !use.previous {
+					if writer := plan_writer(plan, use.resource, at); writer >= 0 {pending += {writer}}
+				}
+				if use.previous || kept {
+					if writer := plan_writer(plan, use.resource, plan.pass_count); writer >= 0 {pending += {writer}}
+				}
 			}
 		}
+		pending -= needed
 	}
-	for &index in plan.first_use {index = -1}
-	for &index in plan.last_use {index = -1}
 	for &pass, at in plan.passes[:plan.pass_count] {
 		if at not_in needed {continue}
-		place := i8(plan.order_count)
+		if at == output_at {plan.output = i8(plan.order_count)}
+		pass.late = at > output_at
 		plan.order[plan.order_count] = u8(at)
 		plan.order_count += 1
 		plan.stages += {pass.stage}
-		for use in pass.uses[:pass.use_count] {
-			plan.generates ||= use.resource == .Generated && use.access == .Write
-			plan.gi_given ||= pass.stage == .Custom && use.resource == .Gi && use.access == .Write
+		plan.generates ||= .Generated in pass.writes
+		if pass.stage == .Custom {
+			for use in pass.uses[:pass.use_count] {
+				plan.custom_uses += {use.resource}
+				if use.previous {plan.custom_previous += {use.resource}}
+			}
+			if .Gi in pass.writes {
+				if .Indirect in seen {return fail(buffer, "render pipeline: custom pass %s writes Gi and the pipeline has the Indirect stage, which writes it too; leave the Indirect stage out to give Gi", plan_pass_name(&pass))}
+				plan.gi_given = true
+			}
 		}
-		if plan.gi_given && .Indirect in seen {return fail(buffer, "render pipeline: custom pass %s writes Gi and the pipeline has the Indirect stage, which writes it too; leave the Indirect stage out to give Gi", plan_pass_name(&pass))}
+	}
+	// Follow the private inputs of both temporal writers. An adjacent pass
+	// producing Display or lighting remains an independent part of the scene.
+	for place := plan.order_count - 1; place >= 0; place -= 1 {
+		at := plan.order[place]
+		pass := &plan.passes[at]
+		if pass.stage != .Custom {continue}
+		pass.temporal ||= pass.late || .Taa in pass.writes
+		if !pass.temporal {continue}
 		for use in pass.uses[:pass.use_count] {
-			if use.resource < .Custom0 {continue}
-			index := custom_index(use.resource)
-			if plan.first_use[index] < 0 {plan.first_use[index] = place}
-			plan.last_use[index] = place
+			if use.access != .Read {continue}
+			if !custom_resource(use.resource) {plan.resolve_inputs += {use.resource}; continue}
+			if use.previous {continue}
+			if writer := plan_writer(plan, use.resource, int(at)); writer >= 0 {
+				plan.passes[writer].temporal = true
+			}
+		}
+	}
+	for &life in plan.lifetime {life = {-1, -1}}
+	for index, place in plan.order[:plan.order_count] {
+		pass := &plan.passes[index]
+		if pass.stage == exposure_meter_stage(plan) {
+			if pass.use_count >= len(pass.uses) {
+				return fail(buffer, "render pipeline: stage %v has no room for the exposure meter", pass.stage)
+			}
+			pass.uses[pass.use_count] = {resource = .Meter, access = .Write}
+			pass.writes += {.Meter}
+			pass.use_count += 1
+		}
+		for use in pass.uses[:pass.use_count] {
+			life := &plan.lifetime[use.resource]
+			if life.first < 0 {life.first = i8(place)}
+			life.last = i8(place)
+		}
+	}
+	// Descriptions with the same extent and format can share a handle,
+	// including when their declaration order differs from their use order.
+	for index in plan.declared {
+		desc := plan.resources[index]
+		life := plan.lifetime[desc.id]
+		plan.owner[index] = u8(index)
+		if life.first < 0 || desc.kept || desc.history {continue}
+		for prior in 0 ..< index {
+			if prior not_in plan.declared || plan.owner[prior] != u8(prior) {continue}
+			other := plan.resources[prior]
+			start := plan.lifetime[other.id].first
+			other.id = desc.id
+			if start < 0 || other != desc || (start > plan.output) != (life.first > plan.output) {continue}
+			free := true
+			for sharer in prior ..< index {
+				if sharer not_in plan.declared || plan.owner[sharer] != u8(prior) {continue}
+				if overlap(plan.lifetime[plan.resources[sharer].id], life) {free = false; break}
+			}
+			if free {plan.owner[index] = u8(prior); break}
 		}
 	}
 	return true, ""
@@ -492,8 +602,9 @@ renderer_pipeline :: proc(r: ^Renderer, desc: Render_Pipeline_Desc) -> (Render_P
 // The passes of a standard pipeline.
 standard_pipeline_passes :: proc(kind: Standard_Pipeline) -> []Render_Pass_Desc {
 	@(static, rodata) full := [?]Render_Pass_Desc{
-		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},
-		{stage = .Indirect}, {stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
+		// Indirect reads the probes before the update of the frame, which waits on no part of it.
+		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .Indirect},
+		{stage = .World}, {stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
 	}
 	@(static, rodata) light := [?]Render_Pass_Desc{
 		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},
@@ -527,6 +638,51 @@ renderer_main_pipeline :: proc(r: ^Renderer, pipeline: Render_Pipeline_Handle) -
 	return true
 }
 
+// The passes replacing Resolve in a window, and optionally generating the image
+// between frames. The last pass of each chain confirms its result with pass_resolved.
+Resolve_Desc :: struct {
+	passes, after_output: []Render_Pass_Desc,
+	resources:            []Render_Resource_Desc,
+}
+
+renderer_resolve :: proc(r: ^Renderer, desc: Resolve_Desc) -> (Render_Pipeline_Handle, string) {
+	if r.main_pipeline != 0 {return 0, "the window already has a pipeline for this frame"}
+	standard := standard_pipeline_passes(.Full)
+	passes: [RENDER_PASS_CAPACITY]Render_Pass_Desc
+	room := len(passes) - len(standard) + 1
+	if len(desc.passes) == 0 || len(desc.passes) > room || len(desc.after_output) > room - len(desc.passes) {
+		return 0, fmt.bprintf(r.error_buffer[:], "resolve needs at least one pass and at most %d including frame generation", room)
+	}
+	for chain, k in ([2][]Render_Pass_Desc{desc.passes, desc.after_output}) {
+		target: Render_Resource = .Taa if k == 0 else .Generated
+		for &pass, at in chain {
+			if pass.stage != .Custom {return 0, "resolve accepts only custom passes"}
+			writes := 0
+			for use in pass.uses {
+				if use.access != .Write || custom_resource(use.resource) {continue}
+				if use.resource != target {return 0, "resolve passes can only write their own resources and the final image"}
+				writes += 1
+			}
+			if writes != (1 if at == len(chain) - 1 else 0) {
+				return 0, fmt.bprintf(r.error_buffer[:], "only the final pass must write %v, once", target)
+			}
+		}
+	}
+	count := 0
+	for pass in standard {
+		if pass.stage == .Resolve {
+			count += copy(passes[count:], desc.passes)
+		} else {
+			passes[count] = pass
+			count += 1
+		}
+	}
+	count += copy(passes[count:], desc.after_output)
+	handle, problem := renderer_pipeline(r, {passes = passes[:count], resources = desc.resources, jitter = .Upscale})
+	if handle != 0 {renderer_main_pipeline(r, handle)}
+	return handle, problem
+}
+
 // The plan a view is drawn with: its own, or the main one of the frame for a
 // view of the window, or Full.
 @(private)
@@ -536,6 +692,36 @@ view_plan :: proc(r: ^Renderer, pipeline: Render_Pipeline_Handle, window: bool) 
 	if plan := plan_find(r, handle); plan != nil {return handle, plan}
 	handle = r.standard_pipelines[.Full]
 	return handle, plan_find(r, handle)
+}
+
+// A provider that never samples the previous output needs just one image.
+@(private)
+taa_output :: proc "contextless" (t: ^Targets, at: int) -> rhi.Texture {
+	return t.taa[at if t.taa[1] != 0 else 0]
+}
+
+@(private)
+resolve_targets :: proc(p: ^Pass) -> bool {
+	r, t, plan := p.r, p.t, p.plan
+	native := .Resolve in plan.stages && r.settings.taa
+	pair := native || .Taa in plan.custom_previous
+	output := pair || .Taa in plan.custom_uses
+	for i in 0 ..< 2 {
+		if pair || i == 0 && output {
+			if !target(r, p.cmd, &t.taa[i], t.resolved_width, t.resolved_height, .RGBA16_Float, HISTORY_USAGE, "taa output", clear = pair) {return false}
+		} else if t.taa[i] != 0 {
+			rhi.texture_destroy(r.device, t.taa[i])
+			t.taa[i] = 0
+		}
+		if native {
+			if !target(r, p.cmd, &t.taa_frames[i], t.resolved_width, t.resolved_height, .R16_Float, HISTORY_USAGE, "taa frames", clear = true) {return false}
+		} else if t.taa_frames[i] != 0 && (t.taa_frames[1] != 0 || !output) {
+			rhi.texture_destroy(r.device, t.taa_frames[i])
+			t.taa_frames[i] = 0
+		}
+	}
+	if !native {t.taa_valid = false}
+	return true
 }
 
 // The resources of a pipeline in a view: two of each with history.
@@ -549,6 +735,7 @@ View_Resource :: struct {
 
 @(private)
 view_resources_free :: proc(r: ^Renderer, view: ^View_State) {
+	view.resources_ready = false
 	for &resource in view.resources {
 		if resource.owned {
 			for texture in resource.textures {if texture != 0 {rhi.texture_destroy(r.device, texture)}}
@@ -561,41 +748,32 @@ view_resources_free :: proc(r: ^Renderer, view: ^View_State) {
 // Draws a view with a pipeline from now on: one that changes starts its
 // histories again and makes the resources of the new one.
 @(private)
-view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pipeline_Handle, plan: ^Render_Plan) -> bool {
+view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pipeline_Handle, plan: ^Render_Plan, generate: bool) -> (ok: bool) {
 	t := &view.targets
-	size := [6]u32{t.width, t.height, t.resolved_width, t.resolved_height, t.output_width, t.output_height}
-	view.resources_made = false
-	if view.pipeline != handle || view.resources_size != size {
+	size := [6]u32{t.full_width, t.full_height, t.resolved_width, t.resolved_height, t.output_width, t.output_height}
+	if view.pipeline != handle || view.resources_size != size || view.resources_generate != generate {
 		view_resources_free(r, view)
-		if view.pipeline != handle && view.pipeline != 0 {view_camera_cut(view)}
-		view.pipeline, view.resources_size = handle, size
+		if view.pipeline != 0 && view.has_previous {view_camera_cut(view)}
+		view.pipeline, view.resources_size, view.resources_generate = handle, size, generate
 	}
-	for index in 0 ..< CUSTOM_RESOURCE_CAPACITY {
-		if index not_in plan.declared || plan.first_use[index] < 0 {continue}
-		resource := &view.resources[index]
-		if resource.textures[0] != 0 || resource.buffers[0] != 0 {continue}
+	if view.resources_ready && view.has_previous && view.resources_frames > 0 {return true}
+	defer if !ok {view_resources_free(r, view)}
+	for index in plan.declared {
 		desc := plan.resources[index]
-		if !desc.history && !desc.kept {
-			// The memory of an earlier resource of the same kind whose last use comes before this one's first.
-			for prior in 0 ..< index {
-				other := plan.resources[prior]
-				other.id = desc.id
-				if prior not_in plan.declared || other != desc || plan.first_use[prior] < 0 || plan.last_use[prior] >= plan.first_use[index] {continue}
-				if plan_late(plan, plan.first_use[prior]) != plan_late(plan, plan.first_use[index]) {continue}
-				free := true
-				for sharer in 0 ..< index {
-					if view.resources[sharer].textures != view.resources[prior].textures || view.resources[sharer].buffers != view.resources[prior].buffers {continue}
-					if plan.first_use[sharer] <= plan.last_use[index] && plan.first_use[index] <= plan.last_use[sharer] {free = false; break}
-				}
-				if !free {continue}
-				resource.textures, resource.buffers = view.resources[prior].textures, view.resources[prior].buffers
-				break
-			}
-			if resource.textures[0] != 0 || resource.buffers[0] != 0 {continue}
+		first := plan.lifetime[desc.id].first
+		late := first > plan.output
+		if first < 0 || late && !generate {continue}
+		resource := &view.resources[index]
+		if view.resources_ready {
+			resource.needs_clear = desc.history || desc.kept
+			continue
+		}
+		if owner := plan.owner[index]; owner != u8(index) {
+			resource.textures, resource.buffers = view.resources[owner].textures, view.resources[owner].buffers
+			continue
 		}
 		resource.owned, resource.needs_clear = true, desc.history || desc.kept
-		view.resources_made = true
-		width, height := resource_size(t, desc, plan_late(plan, plan.first_use[index]))
+		width, height := resource_size(t, desc, late)
 		for at in 0 ..< (2 if desc.history else 1) {
 			if bytes := u64(desc.bytes) if desc.bytes > 0 else u64(desc.pixel_bytes) * u64(width) * u64(height); bytes > 0 {
 				resource.buffers[at] = rhi.buffer_create(r.device, {size = bytes, usage = {.Storage, .Transfer_Dst}, name = "pipeline buffer"})
@@ -609,35 +787,18 @@ view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pi
 			if resource.textures[at] == 0 {set_error(r, "pipeline texture %v: %s", desc.id, rhi.device_error(r.device)); return false}
 		}
 	}
-	if !view.has_previous {
-		// After a cut what the resources kept from the frame before is not of this view.
-		for index in 0 ..< CUSTOM_RESOURCE_CAPACITY {
-			desc := plan.resources[index]
-			if index in plan.declared && (desc.history || desc.kept) && view.resources[index].owned {view.resources[index].needs_clear = true}
-		}
-	}
-	if view.resources_made || !view.has_previous {view.resources_frames = 0}
+	view.resources_ready = true
+	view.resources_frames = 0
 	return true
 }
 
-// Whether a place in the order of a plan comes after its Output stage: the
-// passes there generate a frame, from the image at the size the view is shown
-// at; those before it resolve the image at the resolved size.
-@(private)
-plan_late :: proc "contextless" (plan: ^Render_Plan, place: i8) -> bool {
-	for at, output in plan.order[:plan.order_count] {
-		if plan.passes[at].stage == .Output {return int(place) > output}
-	}
-	return false
-}
-
 // The size of a resource of a pipeline in a view, in pixels. late: the
-// passes that use it come after the Output stage (plan_late).
+// passes that use it come after the Output stage.
 @(private)
 resource_size :: proc "contextless" (t: ^Targets, desc: Render_Resource_Desc, late := false) -> (width, height: u32) {
 	width, height = desc.width, desc.height
 	switch desc.size {
-	case .Full:   width, height = t.width, t.height
+	case .Full:   width, height = t.full_width, t.full_height
 	case .Output:
 		width, height = t.resolved_width, t.resolved_height
 		if late {width, height = t.output_width, t.output_height}
@@ -660,104 +821,120 @@ mip_count :: proc "contextless" (width, height: u32) -> u32 {
 	return levels
 }
 
-// A resource of a view in the pass being recorded.
+// A resource of a view in the pass being recorded; one the view does not
+// hold now that a stage may read anyway is the dummy texture.
 @(private)
 pass_resource_of :: proc(p: ^Pass, resource: Render_Resource, previous: bool) -> (rhi.Texture, rhi.Buffer) {
-	t := p.t
-	at := p.previous if previous else p.current
+	texture, buffer := view_resource(p.r, p.view, p.plan, resource, p.previous if previous else p.current, p.gi)
+	#partial switch resource {
+	case .Reflectance, .Highlight, .Probes: texture = texture_or_dummy(p.r, texture)
+	}
+	return texture, buffer
+}
+
+// A resource of a pipeline in a view, of the copy `at` of those with
+// history; gi: what holds Gi in the frame. Zeros: the view does not hold it.
+@(private)
+view_resource :: proc(r: ^Renderer, view: ^View_State, plan: ^Render_Plan, resource: Render_Resource, at: int, gi: rhi.Texture) -> (rhi.Texture, rhi.Buffer) {
+	t := &view.targets
+	at := at
 	#partial switch resource {
 	case .Depth:        return t.depth, 0
-	case .Exposure:     return 0, p.view.exposure
+	case .Exposure:     return 0, view.exposure
 	case .Albedo:       return t.albedo, 0
 	case .Normal:       return t.normal, 0
 	case .Emission:     return t.emission, 0
 	case .Motion:       return t.motion, 0
-	case .Linear_Depth: return t.linear_depth, 0
-	case .Reflectance:  return texture_or_dummy(p.r, t.surface), 0
+	case .Opaque_Depth: return t.linear_depth, 0
+	case .Reflectance:  return t.surface, 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0
-	case .Highlight:    return texture_or_dummy(p.r, t.highlight), 0
+	case .Composition:  return t.composition, 0
+	case .Highlight:    return t.highlight, 0
 	case .Direct:       return t.direct, 0
-	case .Gi:           return p.gi, 0
-	case .Probes:       return texture_or_dummy(p.r, p.r.ddgi.irradiance if p.r.ddgi.valid else 0), 0
+	case .Gi:           return gi, 0
+	case .Probes:       return r.ddgi.irradiance if r.ddgi.valid else 0, 0
 	case .Display:      return t.display, 0
-	case .Taa:          return t.taa[at], 0
+	case .Taa:          return taa_output(t, at), 0
 	case .Ldr:          return t.ldr, 0
 	case .Generated:    return t.generated, 0
 	}
-	if resource < .Custom0 {return 0, 0}
+	if !custom_resource(resource) {return 0, 0}
 	index := custom_index(resource)
-	if !p.plan.resources[index].history {at = 0}
-	own := &p.view.resources[index]
+	if !plan.resources[index].history {at = 0}
+	own := &view.resources[index]
 	return own.textures[at], own.buffers[at]
 }
 
 // A pass of a pipeline: its resources with history are cleared the first time.
 @(private)
-custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
-	for index in 0 ..< CUSTOM_RESOURCE_CAPACITY {
-		resource := &p.view.resources[index]
-		if !resource.needs_clear {continue}
-		for texture in resource.textures {if texture != 0 {clear_textures(p.cmd, texture)}}
-		for buffer in resource.buffers {if buffer != 0 {rhi.cmd_fill_buffer(p.cmd, buffer, 0, rhi.buffer_size(p.r.device, buffer), 0)}}
-		resource.needs_clear = false
+custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) -> bool {
+	if p.view.resources_frames == 0 {
+		for index in p.plan.declared {
+			resource := &p.view.resources[index]
+			if !resource.needs_clear {continue}
+			for texture in resource.textures {if texture != 0 {clear_textures(p.cmd, texture)}}
+			for buffer in resource.buffers {if buffer != 0 {rhi.cmd_fill_buffer(p.cmd, buffer, 0, rhi.buffer_size(p.r.device, buffer), 0)}}
+			resource.needs_clear = false
+		}
 	}
-	for use in pass.uses[:pass.use_count] {
-		if use.resource == .Exposure && !view_exposure_buffers(p.r, p.cmd, p.view) {return}
-	}
-	name := string(pass.name[:pass.name_size])
-	rhi.cmd_timestamp(p.cmd, name)
-	late := false
-	for at, place in p.plan.order[:p.plan.order_count] {
-		if &p.plan.passes[at] == pass {late = plan_late(p.plan, i8(place))}
-	}
-	shown := [2]u32{p.t.output_width, p.t.output_height} if late else {p.t.resolved_width, p.t.resolved_height}
-	s := Stage_Pass{
-		stage = .Custom, pass = p, width = p.t.width, height = p.t.height, eye = p.frame.eye, view_projection = p.unjittered, uses = pass.uses[:pass.use_count],
-		origin = p.r.origin,
-		output_width = shown.x, output_height = shown.y,
-		jitter = p.jitter, previous_jitter = p.view.prev_jitter, jitter_phases = p.jitter_phases,
-		camera = p.camera, delta_time = p.r.delta_time,
-	}
-	if p.view.has_previous && !p.view.resources_made {s.history, s.history_frames = true, p.view.resources_frames}
+	s := stage_pass(p, .Custom)
+	s.name, s.uses = string(pass.name[:pass.name_size]), pass.uses[:pass.use_count]
+	if pass.late {s.output_width, s.output_height = p.t.output_width, p.t.output_height}
+	rhi.cmd_timestamp(p.cmd, s.name)
 	pass.record(&s, pass.user)
 	bind_scene_table(p)
-	// A pass in place of the Resolve stage, an upscaler, writes Taa: the
-	// Output stage then finishes its image.
-	writes: bit_set[Render_Resource]
-	for use in pass.uses[:pass.use_count] {if use.access == .Write {writes += {use.resource}}}
-	if .Taa in writes {p.shown = p.t.taa[p.current]} else if .Display in writes {p.shown = p.t.display}
+	if s.failed {return false}
+	if .Taa in pass.writes || .Generated in pass.writes {
+		if !s.resolved {return false}
+		if .Taa in pass.writes {p.shown = taa_output(p.t, p.current)}
+	} else {
+		if pass.temporal && !s.dispatched {return false}
+		if .Display in pass.writes {p.shown = p.t.display}
+	}
+	return true
 }
 
-// Binds a resource a pass of a pipeline declared at a slot of the pass
-// (CUSTOM_PASS_SLOTS): a texture it reads, or one or a buffer it writes; of
-// a texture with mips, one of them to write, or all of them to read (-1).
-// False when the pass did not declare it that way.
-pass_resource :: proc(s: ^Stage_Pass, slot: u32, resource: Render_Resource, previous := false, mip: i32 = -1) -> bool {
-	binding, ok := pass_slot(s, slot)
-	if s.stage != .Custom || !ok {return false}
-	if _, use := custom_pass_use(s, resource, previous); use {
-		texture, buffer := pass_resource_of(s.pass, resource, previous)
-		if texture != 0 {rhi.cmd_bind_texture(s.pass.cmd, binding, texture, mip); return true}
-		if buffer != 0 {rhi.cmd_bind_buffer(s.pass.cmd, binding, buffer); return true}
-	}
-	return false
+// Call only after encoding the complete output, including a native resolve.
+// A declined pass leaves the current scene visible and invalidates its history.
+pass_resolved :: proc(s: ^Stage_Pass) {
+	if s.stage != .Custom || s.pass == nil || s.failed {return}
+	s.resolved = s.output_bound && s.dispatched
+	if !s.resolved {s.failed = true}
 }
 
-// How the pass declared a resource.
-@(private)
-custom_pass_use :: proc(s: ^Stage_Pass, resource: Render_Resource, previous: bool) -> (Render_Access, bool) {
-	for use in s.uses {
-		if use.resource == resource && use.previous == previous {return use.access, true}
-	}
-	return .Read, false
+// For a platform service that records a pass of a pipeline itself (MetalFX):
+// the native command buffer of the frame, with no encoder open
+// (rhi.cmd_native); nil outside a Custom pass. The renderer binds its tables
+// again after the pass.
+pass_native :: proc(s: ^Stage_Pass) -> rawptr {
+	if s.stage != .Custom || s.pass == nil {return nil}
+	command := rhi.cmd_native(s.pass.cmd)
+	s.dispatched ||= command != nil
+	return command
 }
+
+// The native object of a texture the pass declares (rhi.texture_native); nil
+// for one it does not declare, a buffer or none.
+pass_native_texture :: proc(s: ^Stage_Pass, resource: Render_Resource, previous := false) -> rawptr {
+	if s.stage != .Custom || s.pass == nil {return nil}
+	access, used := pass_use(s, resource, previous)
+	if !used {s.failed = true; return nil}
+	texture, _ := pass_resource_of(s.pass, resource, previous)
+	object := rhi.texture_native(s.pass.r.device, texture) if texture != 0 else nil
+	s.output_bound ||= object != nil && access == .Write && (resource == .Taa || resource == .Generated)
+	return object
+}
+
+// The native device of the renderer, for a platform service (rhi.device_native).
+renderer_native_device :: proc(r: ^Renderer) -> rawptr {return rhi.device_native(r.device)}
 
 // Zeroes a resource of the pipeline the pass declares it writes: a texture's
 // first mip, or a buffer. False for another.
-pass_clear :: proc(s: ^Stage_Pass, resource: Render_Resource) -> bool {
-	access, used := custom_pass_use(s, resource, false)
-	if s.stage != .Custom || resource < .Custom0 || !used || access != .Write {return false}
+pass_clear :: proc(s: ^Stage_Pass, resource: Render_Resource) -> (success: bool) {
+	defer if !success && s.stage == .Custom {s.failed = true}
+	_, used := pass_use(s, resource, false, write = true)
+	if s.stage != .Custom || resource < .Custom0 || !used {return false}
 	texture, buffer := pass_resource_of(s.pass, resource, false)
 	if texture != 0 {clear_textures(s.pass.cmd, texture)}
 	if buffer != 0 {rhi.cmd_fill_buffer(s.pass.cmd, buffer, 0, rhi.buffer_size(s.pass.r.device, buffer), 0)}
@@ -768,11 +945,14 @@ pass_clear :: proc(s: ^Stage_Pass, resource: Render_Resource) -> bool {
 // the memory of the frame: what it then keeps, as the weights of a network,
 // is written once, while !history. False when they do not fit in the buffer
 // or in the memory of the frame.
-pass_resource_write :: proc(s: ^Stage_Pass, resource: Render_Resource, offset: u64, data: rawptr, size: int) -> bool {
-	access, used := custom_pass_use(s, resource, false)
-	if s.stage != .Custom || resource < .Custom0 || !used || access != .Write || data == nil || size <= 0 {return false}
+pass_resource_write :: proc(s: ^Stage_Pass, resource: Render_Resource, offset: u64, data: rawptr, size: int) -> (success: bool) {
+	defer if !success && s.stage == .Custom {s.failed = true}
+	_, used := pass_use(s, resource, false, write = true)
+	if s.stage != .Custom || resource < .Custom0 || !used || data == nil || size <= 0 {return false}
 	_, buffer := pass_resource_of(s.pass, resource, false)
-	if buffer == 0 || offset + u64(size) > rhi.buffer_size(s.pass.r.device, buffer) {return false}
+	if buffer == 0 {return false}
+	bytes := rhi.buffer_size(s.pass.r.device, buffer)
+	if offset > bytes || u64(size) > bytes - offset {return false}
 	rows := rhi.frame_alloc(s.pass.r.device, u64(size), 16)
 	if rows.ptr == nil {return false}
 	mem.copy(rows.ptr, data, size)

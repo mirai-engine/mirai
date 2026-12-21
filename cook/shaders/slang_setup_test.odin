@@ -147,3 +147,25 @@ a_slang_version_is_the_pinned_one_or_a_later_one :: proc(t:^testing.T) {
             "%q should compare as %v against %s",c.version,c.accepted,PINNED)
     }
 }
+
+// The version of the compiler is asked once for the files it is made of: a later generation
+// reads it from the shared cache, until a file of its folder or of the lib beside it changes.
+@(test)
+slang_version_is_asked_again_only_when_its_files_change :: proc(t:^testing.T) {
+    when ODIN_OS==.Windows {return}
+    root:=base.test_folder(t,"slang-version")
+    if root=="" {return}
+    slangc:=path_join(root,"slang/bin/slangc",allocator=context.temp_allocator)
+    fixture_write(t,root,"slang/bin/slangc","#!/bin/sh\necho "+SLANG_VERSION+"\n")
+    fixture_write(t,root,"slang/lib/libslang.txt","library")
+    runner:Runner
+    if _,made:=tool_run(&runner,{system_tool("chmod"),"+x",slangc},context.temp_allocator);!made {return}
+    Case :: struct {name,change:string,runs:int}
+    cases:=[]Case{{"first","",1},{"same files","",0},{"another library","slang/lib/libslang.txt",1},{"same again","",0}}
+    for c in cases {
+        if c.change!="" {fixture_write(t,root,c.change,"another library")}
+        runner.runs=0
+        version,ok:=slang_version_cached(root,slangc,&runner,context.temp_allocator)
+        testing.expectf(t,ok && version==SLANG_VERSION && runner.runs==c.runs,"%s: %s, %d runs and not %d",c.name,version,runner.runs,c.runs)
+    }
+}

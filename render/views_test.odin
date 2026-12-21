@@ -53,12 +53,12 @@ the_settled_editor_view_is_kept_only_while_its_inputs_stay_still :: proc(t:^test
         proc(r:^Renderer,f:^Frame_Desc) {r.scene.lights_changed=true},
         proc(r:^Renderer,f:^Frame_Desc) {r.scene.materials_dirty=true},
         proc(r:^Renderer,f:^Frame_Desc) {r.scene.programmed_rows=1},
-        proc(r:^Renderer,f:^Frame_Desc) {r.pass_count=1},
+        proc(r:^Renderer,f:^Frame_Desc) {r.node_count=1},
         proc(r:^Renderer,f:^Frame_Desc) {r.views[0].has_previous=false},
     }) {
         r.demand=settled
         r.scene.touched_count,r.scene.lights_changed,r.scene.materials_dirty,r.scene.programmed_rows=0,false,false,0
-        r.pass_count=0
+        r.node_count=0
         changed:=f
         views:=[1]Frame_View{f.views[0]}
         changed.views=views[:]

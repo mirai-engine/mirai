@@ -31,7 +31,7 @@ tool_find :: proc(root:string,tool:Tool,allocator:=context.allocator) -> (path:s
             if configured,found:=os.lookup_env(variable,context.temp_allocator);found && configured!="" {return path_clean(configured,allocator),true}
         }
         candidate:=path_join(workspace.deps_folder(root,context.temp_allocator),"slang/bin",executable,allocator=context.temp_allocator)
-        if os.is_file(candidate) {return strings.clone(candidate,allocator),true}
+        if base.is_file(candidate) {return strings.clone(candidate,allocator),true}
     } else {
         // In a folder one, two or three levels below .deps, the shallowest first.
         deps:=workspace.deps_folder(root,context.temp_allocator)
@@ -44,13 +44,13 @@ tool_find :: proc(root:string,tool:Tool,allocator:=context.allocator) -> (path:s
                 if err!=nil {continue}
                 for entry in entries {
                     child:=path_join(directory,entry.name,allocator=context.temp_allocator)
-                    if os.is_directory(child) {append(&next,child)}
+                    if base.is_folder(child) {append(&next,child)}
                 }
             }
             slice.sort_by(next[:],path_less)
             for directory in next {
                 candidate:=path_join(directory,executable,allocator=context.temp_allocator)
-                if os.is_file(candidate) {return strings.clone(candidate,allocator),true}
+                if base.is_file(candidate) {return strings.clone(candidate,allocator),true}
             }
             level=next
         }
@@ -60,7 +60,7 @@ tool_find :: proc(root:string,tool:Tool,allocator:=context.allocator) -> (path:s
     for directory in directories {
         if directory=="" {continue}
         candidate:=path_clean(path_join(directory,executable,allocator=context.temp_allocator),context.temp_allocator)
-        if os.is_file(candidate) {return strings.clone(candidate,allocator),true}
+        if base.is_file(candidate) {return strings.clone(candidate,allocator),true}
     }
     return "",false
 }

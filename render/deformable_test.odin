@@ -238,6 +238,18 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 		job, queued = pose_bounds_job(q, 0)
 		testing.expectf(t, q.dirty && queued && job.rest == 0 && pose_traced(r, q, {eye}), "frame %d: a deformed pose is measured and traced", frame)
 	}
+	inst := &s.instances[q.first_instance]
+	inst.meta.w |= INSTANCE_FLAG_BLENDED
+	q.retrace = true
+	testing.expect(t, !pose_traced(r, q, {eye}) && q.behind && !q.retrace)
+	pose_settled(q)
+	_, queued = pose_bounds_job(q, 0)
+	testing.expect(t, !queued && !pose_traced(r, q, {eye}))
+	append(&s.batch.rows, Gpu_Instance{pose_slot = q.header_word})
+	testing.expect(t, pose_traced(r, q, {eye}), "a batch shares the deformed vertices")
+	pop(&s.batch.rows)
+	inst.meta.w &~= INSTANCE_FLAG_BLENDED
+	testing.expect(t, pose_traced(r, q, {eye}), "a solid needs them even without another move")
 	testing.expect(t, pose_remove(r, deformed))
 }
 
@@ -321,4 +333,32 @@ the_rows_of_a_skin_that_goes_are_not_uploaded :: proc(t: ^testing.T) {
 	if !testing.expect(t, made) {return}
 	meshes_clear(r)
 	testing.expect_value(t, len(s.skin_joints.free) + len(s.skin_influences.free) + len(s.morph_ranges.free) + len(s.morph_deltas.free) + len(s.morph_weights.free), 0)
+}
+
+// A pose traced by hardware asks for its first build, then refits, then a
+// build again after SKIN_REBUILD_INTERVAL refits while the frame has
+// rebuilds left; the counts of a frame are what it asked.
+@(test)
+a_pose_blas_is_built_refit_and_built_again_as_counted :: proc(t: ^testing.T) {
+	Case :: struct {fresh, rebuilds_left: bool, refits, refits_after: int, op: Pose_Blas}
+	cases := []Case{
+		{fresh = true, rebuilds_left = true, refits = 0, refits_after = 1, op = .New},
+		{fresh = true, rebuilds_left = false, refits = SKIN_REBUILD_INTERVAL, refits_after = SKIN_REBUILD_INTERVAL + 1, op = .New},
+		{rebuilds_left = true, refits = SKIN_REBUILD_INTERVAL - 1, refits_after = SKIN_REBUILD_INTERVAL, op = .Refit},
+		{rebuilds_left = true, refits = SKIN_REBUILD_INTERVAL, refits_after = 0, op = .Rebuilt},
+		{rebuilds_left = false, refits = SKIN_REBUILD_INTERVAL, refits_after = SKIN_REBUILD_INTERVAL + 1, op = .Refit},
+	}
+	for c in cases {
+		p := Pose_Slot{refits = c.refits}
+		testing.expect_value(t, pose_blas_select(&p, c.fresh, c.rebuilds_left), c.op)
+		testing.expect_value(t, p.refits, c.refits_after)
+	}
+	// A frame of poses all due rebuilds only as many as it allows; the rest refit.
+	poses: [SKIN_REBUILDS_PER_FRAME + 3]Pose_Slot
+	selected: [Pose_Blas]u32
+	for &p in poses {
+		p.refits = SKIN_REBUILD_INTERVAL
+		selected[pose_blas_select(&p, false, selected[.Rebuilt] < SKIN_REBUILDS_PER_FRAME)] += 1
+	}
+	testing.expect_value(t, selected, [Pose_Blas]u32{.New = 0, .Refit = 3, .Rebuilt = SKIN_REBUILDS_PER_FRAME})
 }

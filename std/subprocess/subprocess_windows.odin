@@ -115,10 +115,11 @@ _exited :: proc(process:^Process,timeout:time.Duration) -> os.Error {
     return last_error()
 }
 
-// Its handle keeps an exited child readable.
-_exit_peak :: proc(process:^Process) -> i64 {
-    _,peak,_:=handle_memory(win.HANDLE(process.handle))
-    return peak
+// Its handle keeps an exited child readable. Its processor time is the one
+// os.process_wait gives.
+_exit_usage :: proc(process:^Process) -> (peak:i64,cpu:time.Duration) {
+    _,peak,_=handle_memory(win.HANDLE(process.handle))
+    return
 }
 
 _memory_held :: proc(pid:int) -> (now,peak:i64,ok:bool) {

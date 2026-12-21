@@ -1,5 +1,5 @@
 #include "native.slang"
-//! per surface program blend
+//! per surface program glass
 // What a blended surface behind the per-pixel glass layers leaves of the
 // scene behind it, multiplied into the color target; translucent.frag then
 // adds the light of the surface. It adds nothing to the reactive target of
@@ -13,6 +13,7 @@
 struct Stage_Output {
     [[vk::location(0)]] float4 out_filter : SV_Target0;
     [[vk::location(1)]] float out_reactive : SV_Target1;
+    [[vk::location(2)]] float4 out_composition : SV_Target2;
 };
 [shader("fragment")]
 Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool front_facing : SV_IsFrontFace) {
@@ -25,5 +26,7 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     Fragment f = fragment_evaluate(input, opaque);
     output.out_filter = float4(glass_filter(f.material, fragment_glass(f, input.in_world)), 1.0);
     output.out_reactive = 0.0;
+    float covered = 1.0 - luminance(saturate(output.out_filter.rgb));
+    output.out_composition = float4(covered, 0.0, 0.0, covered);
     return output;
 }

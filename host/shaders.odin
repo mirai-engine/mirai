@@ -1,6 +1,7 @@
 package host
 
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:path/filepath"
@@ -8,6 +9,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "mirai:core"
 import "mirai:project"
 import render "mirai:render"
 import "mirai:std/base"
@@ -67,6 +69,36 @@ App_Shaders :: struct {
     loads:[dynamic]^Shaders_Load, // in the order they were asked for
     requested:u64,       // ticket of the last load asked for
     published:u64,       // ticket of the load the renderer runs; 0: the one it started with
+    reported:u64,        // of what app_shaders_problem said when it was last reported; 0: nothing
+    reported_world:rawptr, // the World it was reported to
+}
+
+// What the shaders the renderer runs do without, as a person reads it: the
+// programs and stages that failed when they were generated, and the stages
+// passes asked for that they lack; "" when nothing is missing. In temporary
+// memory.
+app_shaders_problem :: proc(app:^App) -> string {
+    failed,missing:=render.renderer_shaders_missing(app.renderer)
+    switch {
+    case failed!="" && missing!="": return fmt.tprintf("these shaders failed to generate: %s; and passes are skipped for these stages, which the shaders in use lack: %s",failed,missing)
+    case failed!="": return fmt.tprintf("these shaders failed to generate, and the frames run without them: %s",failed)
+    case missing!="": return fmt.tprintf("passes are skipped for these stages, which the shaders in use lack: %s",missing)
+    }
+    return ""
+}
+
+// The problem of the shaders goes to the log and to the problems of the
+// World shown, once each time it changes: it lasts while they run.
+@(private)
+app_shaders_report :: proc(app:^App) {
+    sh:=&app.shaders
+    failed,missing:=render.renderer_shaders_missing(app.renderer)
+    hash:=base.hash64(transmute([]u8)failed)~base.hash64(transmute([]u8)missing)*31 if failed!="" || missing!="" else 0
+    if hash==sh.reported && app.world==sh.reported_world {return}
+    problem:=app_shaders_problem(app)
+    if hash!=sh.reported && problem!="" {log.errorf("shaders: %s",problem)}
+    sh.reported,sh.reported_world=hash,app.world
+    if problem!="" && app.world!=nil {core.report(app_world_storage(app,app.world,core.Problems),core.NONE,"shaders.failed","%s. Fix their sources: the next generation takes them",problem)}
 }
 
 @(private)
@@ -316,6 +348,7 @@ app_shaders_watch :: proc(app:^App) {
     sh:=&app.shaders
     if app.renderer==nil {return}
     if len(sh.loads)>0 {app_shaders_poll(app)}
+    app_shaders_report(app)
     if sh.root=="" {return}
     sh.frames+=1
     if sh.frames<SHADERS_POLL_FRAMES {return}

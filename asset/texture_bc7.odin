@@ -207,11 +207,6 @@ BC7_ANCHORS_3 := [64][2]u8{
     {5,15},{10,15},{8,15},{13,15},{15,3},{12,15},{3,15},{3,8},
 }
 
-// A value between two endpoints, as every BC7 decoder interpolates it.
-bc7_interpolate :: proc "contextless" (e0,e1,weight:u32) -> u32 {
-    return (e0*(64-weight)+e1*weight+32)>>6
-}
-
 // Texels of a BC7 block, row by row. A block of no mode (its first byte
 // zero) decodes as transparent black, as the specification asks.
 texture_bc7_block_decode :: proc "contextless" (block:[16]u8) -> (texels:[16][4]u8) {

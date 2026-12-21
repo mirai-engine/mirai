@@ -90,7 +90,8 @@
       "name": "portal_lab",
       "scene": "portals/portal_lab.scene",
       "position": [-1, 1.7, 4.5],
-      "target": [-0.5, 1.4, -5.5]
+      "target": [-0.5, 1.4, -5.5],
+      "flip": {"mean": 0.06}
     },
     {
       "name": "sky_sunset",

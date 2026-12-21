@@ -15,7 +15,8 @@ The declaring package supplies the procedures by name.
   [plugin libraries](projects.md#plugin-libraries). Loaded by `mirai-editor` and `mirai-player`
   (`mirai play`, `player.start`). `Size`/`Speed`/`Aggressive` compile as one LLVM module
   (cross-package `#force_inline`); `Minimal`/`None` use `-use-separate-modules`
-  (`library_optimization_append`).
+  (`library_optimization_append`). In dev it compiles at `-o:none`: it is tables and glue whose
+  hot loops are in the engine and plugin libraries, which stay at `-o:minimal`.
 - **`Game`:** Standalone `main` calling `host.player_run` over `gen/shipped_world` (no
   `development` plugins), compiling engine + plugins + game from source (`-o:speed` with
   `--release`, else `-o:minimal`) into `.mirai/game` or `--out`. `Desc.server` builds the
@@ -53,7 +54,22 @@ worktree):
 
 - `deps_folder(root)`: `<root>/.deps`, else main checkout's `.deps`.
 - `cache_folder(root, name)`: `<main>/.mirai/cache/<name>` (FreeType keyed by `<library>.key`,
-  engine/plugin/project libraries, shader stages). New worktrees copy nothing.
+  shader reflection, locks). New worktrees copy nothing.
+
+### Machine caches
+
+Engine, plugin and project libraries and compiled shader stages live in the machine store
+(`cook/cache.entry_put`, `cook/build/machine_cache.odin`; `Desc.store_root`,
+`Engine_Desc.store_root`, `shaders.Options.store_root`, default `store.default_root`). An entry is
+one object under `cache-engine`, `cache-plugins`, `cache-targets` or `cache-stages` holding its
+files back to back, names and sizes in the object's meta, MDC3-compressed and deduplicated by
+chunk. A hit decodes the library into a temporary file beside its destination and renames it into
+place: a library always loads from a file of its own, never a link to or clone of the store.
+Retired cache folders (`engine-libraries`, `plugins`, `targets`, `shaders/stages`) are removed
+when an engine build sees them. The one collection is the machine sweep
+([store caches](../../mirai-store/references/store.md#caches)): a build closing its store sweeps it
+with Kai's live set (`cook/kai.sweep`) at most once a day (the `swept` file in the store's machine
+root); `MIRAI_CACHE_SWEEP=0` leaves it to `mirai kai workspace prune`.
 
 ### Turns between processes
 
@@ -119,30 +135,38 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
 
 ## Fingerprint
 
-`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash compiler size+mtime
-(or size + `engine.mirai` for [installed engines](projects.md#installed-engine)), flags except
-`-thread-count:N`, engine-relative paths, and CR-stripped contents of `.odin` (excluding
-`*_test.odin` except for test executables) and `#load` files.
+`<target>.sources.json` and `<target>.stamp` (`cook/build/compiler.odin`) hash the compiler's
+identity, flags except `-thread-count:N`, engine-relative paths, and CR-stripped contents of
+`.odin` (excluding `*_test.odin` except for test executables) and `#load` files.
+
+- **Compiler identity** (`cook/build/compiler_identity.odin`): the content of the compiler, of the
+  shared libraries beside it and in its `libs/`, and on macOS of the libraries outside the system
+  that its Mach-O header loads (the LLVM it links). `<root>/.mirai/build/compiler.identity` keeps
+  it while the size, mtime and inode of those files match. A rebuilt compiler of another date and
+  the same bytes keeps every stamp.
+- Engine libraries, plugin libraries and targets compile with `-path-prefix-map:<folder>=.` for the
+  engine root and the project, so binaries, locations and debug info name sources relative to
+  them and never the checkout's path. Test executables keep absolute paths for `#directory`.
 
 - If a source mutates after compile start, no stamp is saved.
 - Each game, server or `--out` folder keeps its own `.mirai/cache/game.stamp` (source fingerprint,
   executable name, size and modification time) and `.mirai/cache/game.cook` (per-asset keys).
   The project's last compile record locates a candidate for copying. The build checks that
   candidate's own stamp before copying it and stamps the destination after publishing.
-- The shared plugin cache includes the project's game, editor and plugin libraries. A checkout
+- The plugin cache includes the project's game, editor and plugin libraries. A checkout
   rebuilds declarations from its own sources before taking a matching local binary. It keys on
   compiler, flags, sources, referenced declarations and linked libraries. A build with debug
   info on platforms other than Windows keeps its libraries within the project. A relinked
   library is stored only when it is the project's: a folder that took the previous one from the
   cache has no objects to link.
 - **Project library cache** (`cook/build/target_cache.odin`): every stamped build of the `Editor`
-  library, compiled or relinked, stores it in
-  `<main>/.mirai/cache/targets/<target>-<key>-<fingerprint>/` (`TARGET_CACHE_ENTRIES` LRU).
+  library, compiled or relinked, stores it with its objects and source list as the entry
+  `<target>-<key>-<fingerprint>` of `cache-targets`.
   The key hashes compiler, flags and the names of the linked
   plugin libraries. The entry lists the sources its compile read as `<project>/...`, `<root>/...`
   or relative to `.deps`, the compiler folder or `ODIN_ROOT`. A folder whose own files under
   those names give the entry's fingerprint copies the library before any relink, with its own
-  source list and stamp (`Result.restored`, "copied from the shared cache"). A matching local
+  source list and stamp (`Result.restored`, "copied from the cache"). A matching local
   link record keeps its objects. Otherwise the build restores the cached objects in a fresh
   project-local folder and rebases the linker command to that folder, project and engine.
   - Location independence: the generated world names sources relative to the project or the
@@ -153,8 +177,10 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   - Not cached: `Game`, builds with `-debug`, and builds that read a source outside those
     folders. Test executables compile and run in every folder. Entries never leave the machine.
 - An editor relink keeps the full fingerprint for currency. For object reuse it follows the
-  project declarations that the generated editor and World name, including dependencies.
-  An unused constant in an existing file can change without recompiling the editor. A new
+  declarations of the engine, its plugins and the project that the generated editor and World
+  name, including dependencies (`World_Declarations`; the engine's only while its
+  `engine.declared` index stands). An unused constant in an existing file, or a new procedure of
+  the engine, can change without recompiling the editor. A new
   file, altered imports, unresolved names or an incomplete index keep conservative checks.
 - `build_state_copy` in `cook/build/copy.odin` clones or copies build products into a fresh
   project, rebasing source lists, stamps and linker records. The target owns its objects.
@@ -165,6 +191,21 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.
   Nothing mutates a parsed file. `target_state` hashes what the last build read before it parses:
   an edit is stale without parsing. `engine_sources` hands the texts it read to `fingerprint`.
+- **Stat rows instead of reads:** `fingerprint` takes the hash of a listed source from
+  `<root>/.mirai/build/sources.index` (engine root and project each keep one;
+  `cook/build/source_hashes.odin`, a `kai.Stat_Index`) while its size, mtime and inode match, and
+  reads only the others. A plugin build or currency check opens both indexes and identifies
+  the compiler once for all its libraries. Only a build writes the collected rows.
+  The world generator keeps its last output in
+  `<project>/.mirai/build/world.cache` (`cook/build/world_cache.odin`), keyed by the running
+  program's file, the manifests and the listing of every folder it walks (each non-test `.odin`
+  by name, size, mtime and inode); an unchanged key skips the parse, and a changed one sets
+  `Generated.reparsed` (`World generated from the sources: <reason>.` in `mirai build` and `mirai
+  generate`). Each plugin library keeps what its sources name and load in `<id>.names` beside its
+  stamp, keyed the same way. Rows and generations whose files were written within
+  `kai.SETTLED_NANOSECONDS` are not kept. `target_state` reads caches without changing them.
+  The build command requests `update_cache` so the first build after the sources settle can
+  refill these caches, including the world schema, even when the target is current.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders
@@ -222,12 +263,15 @@ The macOS binary has an ad hoc signature. Apple notarization is separate.
 
 `Game` output (`Desc.output` or `.mirai/game`) receives: executable, `project.mirai`, `icon`,
 merged `settings.mirai`, cooked `assets/` (project + `assets/plugins/<name>/`), compiled `shaders/`
-(no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and `render_features`.
+(no Slang sources), SDL3 if needed, `.mirai/cache` scene capacities and pipeline keys, and
+`render_features`.
 Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plugin.mirai`.
 `mirai play` copies nothing.
 
-- `shaders/` leaves out the code of `abi.TOOL_STAGES` (the manifest keeps their entries without
-  files) and their program stages; the renderer never starts with Previews or Debug in a player.
+- `shaders/` holds the catalog, a one-line manifest and the code of every kept stage as one MDC3
+  `stages.lz` (`abi.SHADER_PACK`, Ultra, the format of the embedded engine pack), never a file per
+  stage. It leaves out the code of `abi.TOOL_STAGES` (the manifest keeps their entries without
+  code) and their program stages; the renderer never starts with Previews or Debug in a player.
 - `render_features` lists what every material of the project draws of Glass and Decals, with the
   values scenes give it (`program_uses`, `abi.material_features`); the player starts without the
   others and makes them in the frame that first needs one (a material made at run time). `Decal`
@@ -238,11 +282,11 @@ Replaces `assets/` cleanly (no raw sources); skips code, `cook.mirai`, and `plug
 - A game without `.mirai/shaders/manifest.json` runs the shaders embedded in its executable, and
   still leaves the pipelines of Previews and Debug for later (`Renderer_Desc.later`).
 - `.mirai/cache/game.stamp` and `game.cook` are the builder's receipts. A shipped player
-  reads the bundled scene capacities and writes new marks to the player's data folder so
-  installed files keep their signed hashes. The game never reads the receipts and they name
-  nothing outside the folder. Keep the entire output for Kai. The builder also writes
-  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and
-  package digest. Publishing rejects missing receipts and changed files.
+  reads the bundled scene capacities and pipeline keys and writes new ones to the player's data
+  folder so installed files keep their signed hashes. The game never reads the receipts and they
+  name nothing outside the folder. Keep the entire output for Kai. The builder also writes
+  `.mirai/cache/game.inputs` with the target, mode, engine version, project fingerprint and package
+  digest. Publishing rejects missing receipts and changed files.
 
 ## Dedicated server
 

@@ -62,9 +62,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         path = head.aux[4] & 0xffffu;
         bounce = head.aux[4] >> 16u;
         Material_Point point = point_load(head.point);
-        s = surface_from_hit(hit_point(point.instance, point.primitive, point.bary, point.footprint), point_record_given(head.point), point_record_load(head.point));
         float2 kept = point_kept(head.point);
         direction = unpack_normal(asuint(kept.x));
+        s = surface_from_hit(hit_point(point.instance, point.primitive, point.bary, point.footprint),
+                             direction, point_record_given(head.point), point_record_load(head.point));
         t = kept.y;
         instance = point.instance;
         waiting = true;
@@ -123,7 +124,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
                     if (head_append(head)) break;
                 }
             }
-            s = surface_from_hit(met, false, (Mirai_Surface)0);
+            s = surface_from_hit(met, direction, false, (Mirai_Surface)0);
         }
         waiting = false;
         // The ray arrived at the side of its triangle: an interpolated normal can

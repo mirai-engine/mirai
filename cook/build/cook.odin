@@ -462,7 +462,7 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     if stale && asset.registry_scan(&cooked)!=.None {cook_fail(&report,.Write_Failed,desc.output,allocator);return}
     if !asset.registry_save(&cooked,index) {cook_fail(&report,.Write_Failed,asset.REGISTRY_INDEX,allocator);return}
     keys_write(&work)
-    if info,stat_error:=os.stat(index,temp);stat_error==nil {report.output_bytes+=info.size}
+    if info,stat_error:=base.file_state(index);stat_error==nil {report.output_bytes+=i64(info.size)}
     return
 }
 
@@ -621,7 +621,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
         asset.asset_close(&check)
         if !valid {return .Verify_Failed,work_text(work,"%s",file.path)}
     }
-    if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {entry.bytes=info.size}
+    if info,stat_error:=base.file_state(target);stat_error==nil {entry.bytes=i64(info.size)}
     return .None,""
 }
 
@@ -721,8 +721,8 @@ keys_reuse :: proc(work:^Cook_Work) {
 @(private="file")
 output_kept :: proc(work:^Cook_Work,path:string,key:u64) -> (old:Cook_Key,kept:bool) {
     old=work.previous[path] or_return
-    info,error:=os.stat(fmt.tprintf("%s/%s",work.desc.output,path),context.temp_allocator)
-    return old,old.key==key && error==nil && info.type==.Regular && info.size==old.bytes && time.time_to_unix_nano(info.modification_time)==old.time
+    info,error:=base.file_state(fmt.tprintf("%s/%s",work.desc.output,path))
+    return old,old.key==key && error==nil && info.kind==.File && i64(info.size)==old.bytes && time.time_to_unix_nano(info.modified)==old.time
 }
 
 @(private="file")
@@ -736,11 +736,11 @@ keys_write :: proc(work:^Cook_Work) {
     serial.write_varint(&w,COOK_KEYS_VERSION)
     serial.write_varint(&w,u64(len(work.order)+len(work.made_keys)))
     entry :: proc(w:^serial.Writer,work:^Cook_Work,path:string,key:u64,flags:u8) {
-        info,_:=os.stat(fmt.tprintf("%s/%s",work.desc.output,path),context.temp_allocator)
+        info,_:=base.file_state(fmt.tprintf("%s/%s",work.desc.output,path))
         serial.write_string(w,path)
         serial.write_u64(w,key)
-        serial.write_varint(w,u64(max(info.size,0)))
-        serial.write_u64(w,u64(time.time_to_unix_nano(info.modification_time)))
+        serial.write_varint(w,info.size)
+        serial.write_u64(w,u64(time.time_to_unix_nano(info.modified)))
         serial.write_u8(w,flags)
     }
     for order in work.order {
@@ -798,7 +798,7 @@ far_meshes_cook :: proc(work:^Cook_Work,reached,left:[]bool,allocator:runtime.Al
             if asset.asset_load(&check,target,context.temp_allocator)!=.None || !asset.blob_verify_hash(&check.blob) || check.blob.header.id!=mesh {fw.errors[at]=.Verify_Failed}
             asset.asset_close(&check)
             fw.entries[at]={path=strings.clone(path,fw.work.allocator),id=mesh,kind=asset.KIND_MESH}
-            if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {fw.entries[at].bytes=info.size}
+            if info,stat_error:=base.file_state(target);stat_error==nil {fw.entries[at].bytes=i64(info.size)}
         }
     }
     jobs.parallel_for(work.on.system,work.on.worker,len(scenes),1,each,&fw)
@@ -1154,7 +1154,7 @@ retargets_cook :: proc(work:^Cook_Work,reached,left:[]bool,declared:[][2]base.As
             asset.asset_close(&check)
             rw.entries[at].id,rw.entries[at].kind=id,asset.KIND_ANIMATION
             rw.entries[at].source_bytes=record.size
-            if info,stat_error:=os.stat(target,context.temp_allocator);stat_error==nil {rw.entries[at].bytes=info.size}
+            if info,stat_error:=base.file_state(target);stat_error==nil {rw.entries[at].bytes=i64(info.size)}
         }
     }
     jobs.parallel_for(work.on.system,work.on.worker,len(pairs),1,each,&rw)

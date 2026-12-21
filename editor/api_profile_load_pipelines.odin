@@ -12,7 +12,7 @@ import "mirai:render/abi"
 
 Api_Profile_Load_Variant :: struct {
     name:string `mirai:"label=Its stage, or the shader of its program, then its constants"`,
-    asker:render.Pipeline_Asker `mirai:"label=Who asked first: Frame a pass that needed it to draw; Ahead what arrived in the scene, before a draw needed it; Readback a draw read back at once; Start the start of the renderer; Feature the first frame that needed a feature left for later; Tracer a change of the tracer of the rays"`,
+    asker:render.Pipeline_Asker `mirai:"label=Who asked first: Frame a pass that needed it to draw; Ahead what arrived in the scene, before a draw needed it; Readback a draw read back at once; Start the start of the renderer; Feature the first frame that needed a feature left for later; Tracer a change of the tracer of the rays; Deferred a generic stage no run bound, made after the start behind the frames"`,
     feature:string `mirai:"label=The optional feature it is made for (glass, decals, previews, debug); empty for none"`,
     state:render.Pipeline_Record_State,
     cache_hit:bool `mirai:"label=The driver confirmed it came from the pipelines kept across runs; false is a compile, or a backend that confirms none"`,

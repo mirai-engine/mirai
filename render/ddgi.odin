@@ -29,10 +29,9 @@ IRRADIANCE_TILE :: 8
 DISTANCE_TILE   :: abi.DISTANCE_TILE
 VOLUME_CASCADES_MAX :: abi.VOLUME_CASCADES_MAX
 PROBE_GRID_MAX :: 32
-// Buckets of the priority of the probes, and the words of the histogram: the
-// count of each, how many of each are taken and how many were (ddgi_select.comp).
+// Each priority has a total, quota, cutoff and counts by range (ddgi_select.comp).
 PROBE_BUCKETS :: abi.PROBE_BUCKETS
-PROBE_HISTOGRAM_WORDS :: 3 * PROBE_BUCKETS
+PROBE_HISTOGRAM_WORDS :: (3 + abi.PROBE_RANGES) * PROBE_BUCKETS
 // The indirect dispatches of the update passes, in words: the trace, the
 // passes per probe and the passes per 32 probes.
 PROBE_DISPATCH_WORDS :: 12
@@ -101,10 +100,13 @@ Ddgi_State :: struct {
 	centers:            [2]Vec3,
 	other:              Vec3, // requested center of a distant view this frame
 	requested:          bool,
-	prev_center:        Vec3, // set 0 before ddgi_place, for warm handoff when stepping backwards into a distant view
-	prev_corners:       [VOLUME_CASCADES_MAX]Vec4,
-	prev_cells:         [VOLUME_CASCADES_MAX][4]i32,
-	has_prev:           bool,
+	// The place of the cascades the atlases hold, of their last update: what
+	// a pass that reads them before the update of a frame reads them with
+	// (pass_contact), and what a distant view stepped back into takes again.
+	prev_centers:       [2]Vec3,
+	prev_corners:       [2 * VOLUME_CASCADES_MAX]Vec4,
+	prev_cells:         [2 * VOLUME_CASCADES_MAX][4]i32,
+	prev_cascades:      u32, // 0: the atlases hold no update yet
 	counts:             [3]u32, // probes of a cascade along each axis
 	cascades:           u32,
 	spacing:            f32,    // of the first cascade
@@ -209,6 +211,7 @@ ddgi_ensure :: proc(r: ^Renderer) -> bool {
 		return false
 	}
 	g.needs_clear = .All
+	g.prev_cascades = 0
 	g.valid = true
 	return true
 }
@@ -304,9 +307,12 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 		count^ += 1
 		return true
 	}
+	// A global relight covers every older hit. Keep only changes that can move
+	// the hit itself, so redundant light paths cannot evict geometry history.
+	relit := r.ddgi.lit_everywhere == stamp
 	seen, lit = true, true
 	for box in moved.boxes[:moved.count] {
-		if !box.probes_see && !box.medium {continue}
+		if !box.probes_see && (!box.medium || relit) {continue}
 		kind := u32(abi.PROBE_CHANGE_CASTER if box.probes_see else abi.PROBE_CHANGE_MEDIUM)
 		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = kind, stamp = stamp})
 	}
@@ -323,14 +329,18 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	if !seen {return false, false}
 	boxes := count
 	for sphere, i in changes.spheres[:changes.count] {
+		if relit {break}
 		low, high := changes.boxes[i][0].xyz, changes.boxes[i][1].xyz
-		if !changes.all && !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {
+		if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {
 			lit &&= add(&fresh, &count, {kind = abi.PROBE_CHANGE_LIGHT, stamp = stamp, light = sphere})
 		}
 	}
 	shadows: for box in moved.boxes[:moved.count] {
+		if relit {break}
 		if !box.probes_see && !box.medium {continue}
-		for light in s.lights {
+		for light, i in s.lights {
+			// A shadowless lamp still sees changes in the medium along its path.
+			if !box.medium && (!r.settings.local_shadows || s.light_shadowless[i]) {continue}
 			// The box is within the reach of the light: the rays to it of what it lights may cross the box.
 			reach := light.position_range.w
 			nearest := linalg.clamp(light.position_range.xyz, box.low, box.high)
@@ -385,14 +395,6 @@ ddgi_place :: proc(r: ^Renderer, focus: Vec3, views: []Frame_View) {
 	center := focus - Vec3{0, g.spacing, 0}
 	if g.cascades > g.levels {
 		g.primary = 1 if linalg.length2(center - g.centers[1]) < linalg.length2(center - g.centers[0]) else 0
-		g.has_prev = false
-	} else if g.needs_clear != .All {
-		g.prev_center = g.centers[0]
-		copy(g.prev_corners[:g.levels], g.corners[:g.levels])
-		copy(g.prev_cells[:g.levels], g.cells[:g.levels])
-		g.has_prev = true
-	} else {
-		g.has_prev = false
 	}
 	g.requested, g.moved = false, false
 	ddgi_grid(r, g.primary, center)
@@ -432,7 +434,9 @@ ddgi_resize :: proc(p: ^Pass) -> bool {
 	count := g.counts[0] * g.counts[1] * g.counts[2] * g.levels
 	next: Ddgi_Atlas
 	if !ddgi_atlas_make(r, &next, 2 * count if g.requested else count) {return false}
-	keep_secondary := g.requested && g.cascades == g.levels && g.has_prev && linalg.length2(g.other - g.prev_center) < linalg.length2(g.centers[0] - g.prev_center)
+	// One focus held before, not cleared since: where its cascades stood.
+	held := g.prev_cascades == g.levels && g.needs_clear != .All
+	keep_secondary := g.requested && g.cascades == g.levels && held && linalg.length2(g.other - g.prev_centers[0]) < linalg.length2(g.centers[0] - g.prev_centers[0])
 	first := u32(0) if keep_secondary else g.primary * count
 	dst_first := count if keep_secondary else u32(0)
 	bytes := u64(count) * size_of(Gpu_Probe)
@@ -452,7 +456,7 @@ ddgi_resize :: proc(p: ^Pass) -> bool {
 		rhi.cmd_dispatch(cmd, groups(next.per_row * DISTANCE_TILE, 8), groups(groups(count, next.per_row) * DISTANCE_TILE, 8))
 	}
 	if keep_secondary {
-		g.centers[1] = g.prev_center
+		g.centers[1] = g.prev_centers[0]
 		copy(g.corners[g.levels:2 * g.levels], g.prev_corners[:g.levels])
 		copy(g.cells[g.levels:2 * g.levels], g.prev_cells[:g.levels])
 		r.probe_hits.clear = true
@@ -486,21 +490,46 @@ ddgi_focus_views :: proc(p: ^Pass) -> bool {
 	return true
 }
 
+// The constants of the probe volume of a view: with the place of the
+// cascades this frame, or `held`, the one the atlases hold (prev_corners),
+// none before their first update.
 @(private)
-ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame) {
+ddgi_frame_constants :: proc(r: ^Renderer, f: ^Gpu_Frame, held := false) {
 	g := &r.ddgi
 	if !g.valid {return}
-	f.volume_cascades = g.corners
-	f.volume_cells = g.cells
-	f.volume_center.xyz = g.centers[0]
+	centers, cascades := g.centers, g.cascades
+	f.volume_cascades, f.volume_cells = g.corners, g.cells
+	if held {
+		centers, cascades = g.prev_centers, g.prev_cascades
+		f.volume_cascades, f.volume_cells = g.prev_corners, g.prev_cells
+	}
+	f.volume_center.xyz = centers[0]
 	f.volume_split, f.volume_second = {}, {}
-	if g.cascades > g.levels {
-		f.volume_second.xyz, f.volume_second.w = g.centers[1], 1
-		n := g.centers[1] - g.centers[0]
-		f.volume_split = {n.x, n.y, n.z, -linalg.dot(n, (g.centers[0] + g.centers[1]) * 0.5)}
+	if cascades > g.levels {
+		f.volume_second.xyz, f.volume_second.w = centers[1], 1
+		n := centers[1] - centers[0]
+		f.volume_split = {n.x, n.y, n.z, -linalg.dot(n, (centers[0] + centers[1]) * 0.5)}
 	}
 	f.volume_counts = {g.counts[0], g.counts[1], g.counts[2], g.levels}
 	f.volume_atlas = {g.per_row, IRRADIANCE_TILE, DISTANCE_TILE, ddgi_rows(&g.atlas) * IRRADIANCE_TILE}
+	// Nothing to read, nor cascades to be beyond.
+	if held && cascades == 0 {f.volume_atlas, f.volume_counts.w = {}, 0}
+}
+
+// The rendering origin moved by d: the cascades and the place the atlases
+// hold stay where they are in the world.
+@(private)
+ddgi_origin_moved :: proc "contextless" (g: ^Ddgi_State, d: Vec3) {
+	for &corner in g.corners[:g.cascades] {corner.xyz -= d}
+	for &center in g.centers {center -= d}
+	for &corner in g.prev_corners[:g.prev_cascades] {corner.xyz -= d}
+	for &center in g.prev_centers {center -= d}
+}
+
+// The atlases hold the place of the cascades of this update.
+@(private)
+ddgi_hold :: proc "contextless" (g: ^Ddgi_State) {
+	g.prev_centers, g.prev_corners, g.prev_cells, g.prev_cascades = g.centers, g.corners, g.cells, g.cascades
 }
 
 // The probes of the frame: marked by the changes the scene lists and the
@@ -515,7 +544,8 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	h := &r.probe_hits
 	settings := &r.settings
 	reset_light := g.needs_clear == .Light
-	if g.needs_clear == .All {clear_textures(cmd, g.irradiance, g.kept, g.distance)}
+	fresh := g.needs_clear == .All
+	if fresh {clear_textures(cmd, g.irradiance, g.kept, g.distance)}
 	g.needs_clear = .None
 	frame_number := u32(r.light_frame)
 	// Frames a change keeps the probes it reaches traced: until the bounces
@@ -544,7 +574,9 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 			h.dirty = false
 		}
 	}
-	if changes.count > 0 && !changes.all {
+	// A new volume has no earlier samples for local scene changes to invalidate.
+	if !fresh && changes.count > 0 && !changes.all {
+		if !upload_transient(r, cmd, changes.spheres[:changes.count], r.light_changes) {return false}
 		Params :: struct {count, frame_number, total, awake: u32}
 		params := Params{count = u32(changes.count), frame_number = frame_number, total = g.total, awake = awake}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ddgi_Touch])
@@ -604,6 +636,7 @@ ddgi_update :: proc(p: ^Pass, warm := false) -> bool {
 	points_rounds(p, batch, trace, &update, 1, .Gi)
 	rhi.cmd_timestamp(cmd, "ddgi light")
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Ddgi_Light)^)
+	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_LISTS, light_grid_lists(r))
 	set_params(cmd, &update)
 	rhi.cmd_dispatch_indirect(cmd, g.dispatch, 0)
 	for pipeline, i in ([2]Pipeline_Id{.Ddgi_Irradiance, .Ddgi_Distance}) {

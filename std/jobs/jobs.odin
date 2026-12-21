@@ -398,6 +398,8 @@ temp_note :: proc "contextless" (w:^Worker,arena:^runtime.Arena,used:uint) {
 @(private)
 worker_main :: proc(t:^thread.Thread) {
     w:=cast(^Worker)t.data
+    // Allocation attribution checks this hint against the current OS thread.
+    when base.PROFILE_COMPILED {context.user_index=w.index}
     js:=w.system
     runtime.init_global_temporary_allocator(js.temp_bytes,js.allocator)
     defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)

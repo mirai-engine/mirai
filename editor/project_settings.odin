@@ -80,13 +80,18 @@ project_manifest_store :: proc(s:^Session,m:^project.Manifest) -> (message:strin
     if read_error.code!=.None {return project.error_text(s.project_root,read_error,context.temp_allocator),false}
     rebuild:=written.plugins!=m.plugins || written.sources!=m.sources || written.build!=m.build
     if written.plugins!=m.plugins {
-        if problem:=project_plugins_check(s,m);problem!="" {return problem,false}
+        opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
+        if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator),false}
+        if problem:=project_plugins_check(&opened,m);problem!="" {return problem,false}
     }
     if error:=project.manifest_write(file,m);error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator),false}
     p:=&s.settings_project
     if p.loaded {
         // What the dialog shows follows the file, except the fields it is editing.
-        if !p.unsaved {p.manifest=m^}
+        if p.unsaved {
+            // These lists are edited outside the form, even while it holds a field.
+            p.manifest.plugins,p.manifest.sources=m.plugins,m.sources
+        } else {p.manifest=m^}
         p.written=m^
     }
     settings_plugins_load(s)
@@ -97,9 +102,7 @@ project_manifest_store :: proc(s:^Session,m:^project.Manifest) -> (message:strin
 // Whether the plugins a manifest names make a project: each exists, none is
 // automatic, their dependencies are found and they work with this engine.
 @(private)
-project_plugins_check :: proc(s:^Session,m:^project.Manifest) -> string {
-    opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
-    if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator)}
+project_plugins_check :: proc(opened:^project.Project,m:^project.Manifest) -> string {
     wanted:=make([dynamic]string,context.temp_allocator)
     for &entry in m.plugins {
         name:=base.text_get(entry[:])
@@ -111,15 +114,8 @@ project_plugins_check :: proc(s:^Session,m:^project.Manifest) -> string {
         }
         append(&wanted,name)
     }
-    order,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
-    if order_error.code!=.None {return project.error_text(s.project_root,order_error,context.temp_allocator)}
-    for index in order {
-        plugin:=&opened.plugins[index]
-        if engine_error:=project.plugin_engine_check(&plugin.manifest);engine_error.code!=.None {
-            engine_error.plugin,engine_error.origin=plugin.manifest.name,plugin.origin
-            return project.error_text(s.project_root,engine_error,context.temp_allocator)
-        }
-    }
+    _,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
+    if order_error.code!=.None {return project.error_text(opened.root,order_error,context.temp_allocator)}
     return ""
 }
 
@@ -149,35 +145,28 @@ project_plugins_switch :: proc(s:^Session,m:^project.Manifest,on,off:[]string) -
     count:=0
     for &named in m.plugins {
         name:=base.text_get(named[:])
-        if name=="" || slice.contains(off,name) || slice.contains(on,name) {continue}
+        if name=="" || slice.contains(off,name) {continue}
         kept[count]=named
         count+=1
     }
     for name in on {
-        if count>=project.MAX_PLUGINS {return fmt.tprintf("A project names at most %d plugins",project.MAX_PLUGINS)}
-        if !base.text_set(kept[count][:],name) {return fmt.tprintf("%s is not a plugin name",name)}
+        entry:project.Name
+        if !base.text_set(entry[:],name) {return fmt.tprintf("%s is not a plugin name",name)}
+        if slice.contains(kept[:count],entry) {continue}
+        if count==len(kept) {return fmt.tprintf("A project names at most %d plugins",project.MAX_PLUGINS)}
+        kept[count]=entry
         count+=1
     }
     m.plugins=kept
     if len(off)==0 {return ""}
     opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
     if error.code!=.None {return project.error_text(s.project_root,error,context.temp_allocator)}
-    wanted:=make([dynamic]string,context.temp_allocator)
-    for &named in m.plugins {
-        if name:=base.text_get(named[:]);name!="" {append(&wanted,name)}
-    }
-    order,order_error:=project.plugins_order(opened.plugins,wanted[:],context.temp_allocator)
-    if order_error.code!=.None {return ""}
     for name in off {
         index,found:=project.plugin_find(opened.plugins,name)
         if !found {return fmt.tprintf("%s is not a plugin of the project or of the engine: they are %s",name,project_plugin_names(opened.plugins))}
-        if !slice.contains(order,index) {continue}
-        for other in order {
-            for &dependency in opened.plugins[other].manifest.dependencies {
-                if base.text_get(dependency[:])==name {
-                    return fmt.tprintf("%s is needed by %s, which stays active: deactivate %s too",name,base.text_get(opened.plugins[other].manifest.name[:]),base.text_get(opened.plugins[other].manifest.name[:]))
-                }
-            }
+        if owner:=plugin_required_by(opened.plugins,m.plugins[:],index);owner!={} {
+            by:=base.text_get(owner[:])
+            return fmt.tprintf("%s is needed by %s, which stays active: deactivate %s too",name,by,by)
         }
     }
     return ""
@@ -214,13 +203,45 @@ settings_project_card :: proc(s:^Session,title,needle:string,every:bool) {
     if c.changed {p.unsaved=true}
 }
 
+// Explain the switch with a choice the user can actually turn off.
+@(private)
+plugin_required_by :: proc(plugins:[]project.Plugin,selected:[]project.Name,i:int) -> project.Name {
+    name:=base.text_get(plugins[i].manifest.name[:])
+    for &owner in selected {
+        if owner=={} || owner==plugins[i].manifest.name {continue}
+        at,found:=project.plugin_find(plugins,base.text_get(owner[:]))
+        if found && project.plugin_reaches(plugins,at,name,false) {return owner}
+    }
+    return {}
+}
+
+@(private)
+Plugin_Choice :: struct {
+    active,named,hidden:bool,
+    needed_by:project.Name,
+}
+
+@(private)
+plugin_choice :: proc(p:^project.Project,i:int) -> (c:Plugin_Choice) {
+    plugin:=&p.plugins[i].manifest
+    c.active=slice.contains(p.active,i)
+    c.named=slice.contains(p.manifest.plugins[:],plugin.name)
+    c.hidden=plugin.automatic || c.active && !c.named
+    if c.active && !plugin.automatic {c.needed_by=plugin_required_by(p.plugins,p.manifest.plugins[:],i)}
+    return
+}
+
 // ---------------------------------------------------------------- API
+
+Api_Project_Get_Params :: struct {
+    detail:bool `mirai:"optional,label=Include dependencies and automatic integrations"`,
+}
 
 Api_Project_Plugin :: struct {
     name:project.Name `mirai:"text"`,
     active:bool,
     named:bool `mirai:"label=project.mirai names it; an active one that is not named is a dependency or automatic"`,
-    needed_by:project.Name `mirai:"text,label=An active plugin that depends on it; empty: none"`,
+    needed_by:project.Name `mirai:"text,label=A selected plugin that requires it; empty: none"`,
     automatic:bool `mirai:"label=Active exactly when its dependencies are: it cannot be activated by name"`,
     development:bool `mirai:"label=A tool for making the game: never in a published game"`,
     origin:string `mirai:"label=project or engine"`,
@@ -230,14 +251,14 @@ Api_Project_Plugin :: struct {
 Api_Project :: struct {
     file:string `mirai:"label=The project.mirai it reads and writes"`,
     manifest:project.Manifest `mirai:"label=project.mirai"`,
-    plugins:[]Api_Project_Plugin `mirai:"label=Every plugin the project can see"`,
+    plugins:[]Api_Project_Plugin `mirai:"label=Plugin choices or the complete list with detail"`,
 }
 
 // What project.set writes.
 Api_Project_Changed :: struct {
     building:bool `mirai:"label=A build of the project still runs: the plugins or the options of the build changed and its wait ran out"`,
     build_error:string `mirai:"label=Empty; or the first error of the build the change started and that failed"`,
-    active_plugins:[]string `mirai:"label=The plugins on after the change; project.get gives the manifest and every plugin"`,
+    selected_plugins:[]string `mirai:"label=Plugins selected in project.mirai after this change"`,
 }
 
 Api_Project_Set_Params_Window_Mode :: enum u8 {Maximized,Fullscreen,Windowed}
@@ -268,15 +289,12 @@ Api_Project_Set_Params :: struct {
 
 @(private)
 project_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="project.get",summary="project.mirai (name, version, identifier, icon, thumbnail, description, start scene, window and build) and every plugin the project can see, active or not.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
+    api_register(s,st,{name="project.get",params=type_info_of(Api_Project_Get_Params),summary="The project manifest, including thumbnail and description, and plugin choices. Set detail to include dependencies and automatic integrations.",result=type_info_of(Api_Project),flags={.Read_Only},run=api_project_get})
     api_register(s,st,{name="project.set",params=type_info_of(Api_Project_Set_Params),summary="Changes the fields of project.mirai it names and activates or deactivates plugins; a change of the plugins or of build starts a build, which restarts the editor, and answers when it ends, with build_error when it failed.",result=type_info_of(Api_Project_Changed),run=api_project_set})
 }
 
 @(private)
-api_project_get :: proc(s:^Session,call:^api.Call) {api_project_write(s,call)}
-
-@(private)
-api_project_write :: proc(s:^Session,call:^api.Call) {
+api_project_get :: proc(s:^Session,call:^api.Call) {
     if !s.has_project {
         api.call_fail(call,api.SERVER_ERROR,"There is no project: open a folder with a project.mirai")
         return
@@ -290,19 +308,20 @@ api_project_write :: proc(s:^Session,call:^api.Call) {
     r:=api.call_result(call,Api_Project)
     r.file=file
     r.manifest=opened.manifest
+    detail:=api.call_params(call,Api_Project_Get_Params).detail
     plugins:=make([]Api_Project_Plugin,len(opened.plugins),call.allocator)
+    count:=0
     for &plugin,i in opened.plugins {
-        name:=base.text_get(plugin.manifest.name[:])
-        shown:=&plugins[i]
-        shown^={name=plugin.manifest.name,active=slice.contains(opened.active,i),automatic=plugin.manifest.automatic,development=plugin.manifest.development,origin=plugin.origin==.Engine?"engine":"project",version=plugin.manifest.version}
-        for index in opened.active {
-            for &dependency in opened.plugins[index].manifest.dependencies {
-                if base.text_get(dependency[:])==name {shown.needed_by=opened.plugins[index].manifest.name}
-            }
+        c:=plugin_choice(&opened,i)
+        if c.hidden && !detail {continue}
+        plugins[count]={
+            name=plugin.manifest.name,active=c.active,named=c.named,needed_by=c.needed_by,
+            automatic=plugin.manifest.automatic,development=plugin.manifest.development,
+            origin=plugin.origin==.Engine?"engine":"project",version=plugin.manifest.version,
         }
-        for &entry in opened.manifest.plugins {shown.named|=base.text_get(entry[:])==name}
+        count+=1
     }
-    r.plugins=plugins
+    r.plugins=plugins[:count]
 }
 
 // Nothing is written unless all of it is valid.
@@ -388,16 +407,18 @@ api_project_build_state :: proc(s:^Session) -> (building:bool,error:string) {
     return false,""
 }
 
-// What project.set answers: whether a build still runs, what failed and which plugins are on.
+// A build can restart the editor before the reply. Read the current selection from disk.
 @(private)
 api_project_set_write :: proc(s:^Session,call:^api.Call,building:bool,build_error:string) {
-    opened,error:=project.open(s.project_root,s.engine_root,context.temp_allocator)
+    file:=project.path(s.project_root,project.PROJECT_FILE,allocator=context.temp_allocator)
+    manifest,error:=project.manifest_read(file)
     if error.code!=.None {
         api.call_fail(call,api.SERVER_ERROR,project.error_text(s.project_root,error,context.temp_allocator))
         return
     }
-    active:=make([]string,len(opened.active),call.allocator)
-    for index,i in opened.active {active[i]=strings.clone(base.text_get(opened.plugins[index].manifest.name[:]),call.allocator)}
-    api.call_result(call,Api_Project_Changed)^={building,build_error,active}
+    selected:=make([dynamic]string,0,len(manifest.plugins),call.allocator)
+    for &name in manifest.plugins {
+        if name!={} {append(&selected,strings.clone(base.text_get(name[:]),call.allocator))}
+    }
+    api.call_result(call,Api_Project_Changed)^={building,build_error,selected[:]}
 }
-

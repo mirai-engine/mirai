@@ -11,7 +11,8 @@
 // texels around the point decides, so a background texel beside a silhouette
 // does not make what is in front of the silhouette blink as the jitter moves.
 bool overlay_occluded(Texture2D<float4> scene_depth, float2 uv, float depth) {
-    int2 size = texture_size(scene_depth, 0);
+    // What the frame draws of the depth (frame.resolution), its targets made at the most it draws.
+    int2 size = int2(frame.resolution);
     float2 scene_p = uv * float2(size) + frame.jitter.xy;
     int2 base = int2(floor(scene_p - 0.5));
     float visible = 0.0;

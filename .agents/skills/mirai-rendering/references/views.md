@@ -23,11 +23,14 @@
 
 ### Pass of a view
 
-Each view records through an explicit `Pass` (`render/frame.odin`). Technique targets allocate
-lazily. Within-frame transient targets share across same-size views, and single-stage transients
-(`Transient_Stage`: decals, direct intermediates, contact rays/light, post stack) alias one
-`rhi.Heap` per `(size, scale)` sized to the largest stage (`render/targets.odin`). Persistent
-histories, LDR, coverage, and highlight are per view.
+Each view records through a `Pass` in `render/frame.odin`. The pipeline gives each resource its
+first and last live pass. `render/targets.odin` filters unused variants and packs aligned textures
+in a heap shared by views of the same dimensions and requirements. Targets with overlapping
+lifetimes cannot share bytes, including uses in the same pass. A direct-light reader keeps the
+intermediate alive. Only a view with Transparency backs glass layers, on its first visible draw.
+The heap keeps the most layers the view drew. They live as `Glass` (Lit..Transparency), the
+nearest depth as `Water_Depth` (on to Output). Glass z, histories, LDR, reactive coverage and
+highlight belong to the view. Views share the scene copy used by refraction and distortion.
 
 ## Cameras and layers
 
@@ -79,6 +82,8 @@ pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lig
 - **Encoding:** Negative linear depth + `1 + index` in R8 views target (allocated lazily when
   `FRAME_FLAG_NESTED` is set; zero cost when unused). Decode only via `depth.slang`
   (`depth_empty`/`distance`/`nested`/`same_side`) and `pixel.slang` (`pixel_at`).
+- A `Mask` node that calls `pass_nested_add` or `pass_nested_faces` declares a write to
+  `Nested_Views`. Other mask nodes keep the normal pose culling and target sizes.
 - **Order:** Main G-buffer + HiZ -> `Mask` stage seals opening depth -> per nested view cull,
   masked depth, visibility + `nested` resolve.
 - **Limits:** Glass, `Blend`, overlays, grid, and outlines skip nested pixels; main-view blends
@@ -86,25 +91,30 @@ pixels (`Features.clip_distance` required), sharing G-buffer, histories, and lig
 
 ## Render pipelines
 
-Views run compiled `Render_Pipeline_Desc` (`render/pipeline.odin`, `erender.pipeline`; cached by
-hash up to `RENDER_PIPELINE_CAPACITY` = 16; `Standard_Pipeline` provides `Full` and `Light`;
-switching cuts histories):
+The renderer compiles `Render_Pipeline_Desc` in `render/pipeline.odin`. Plugins can select
+`pipeline_standard` for a secondary view. The window uses the full pipeline unless a temporal
+provider registers a resolve for this frame. Changing the active pipeline cuts history.
 
-- **Compile rules:** Every non-optional read needs a prior writer; stages appear once; `Geometry`,
-  `Composite`, and `Output` are required; `Custom` writes compute-writable resources only;
-  previous-frame reads require `history`; `Depth`/`Exposure` are read-only; unread passes prune
-  unless keeping `history`/`kept`; writing `Taa` without `Resolve` requires `jitter = .Upscale` or
-  `.None`; post-`Output` passes write `Generated`/custom only.
-- **Overrides & custom resources:** `Output` reads last written image (`Taa` replaces `Resolve`);
-  custom `Direct`/`Gi` override `Direct`/`Indirect`. `Custom0..Custom47` alias memory when
-  non-`history`/`kept` lifetimes are disjoint (`CUSTOM_PASS_SLOTS` = 24 via `custom_slots.slang`).
-  `Reactive` is zero without `Blend` passes or additive materials.
+- `stage_contract` declares the built-in stages. Compilation validates writers, prunes unused
+  passes and derives lifetimes and temporal inputs from the remaining order. Previous-frame
+  reads require a history. Custom resources can share memory across disjoint lifetimes.
+- `view_bindings` maps physical targets to logical resources for validation and traffic reports.
+  A missing declaration or a truncated access log fails validation. An extension must declare
+  its bindings even when it ignores a failed bind.
 
 ### Antialiasing techniques
 
-Plugins call `antialiasing_offer(renderer, name, label)` each frame and set `pipeline_main` when
-`Graphics_Settings.antialiasing` matches (missing plugin/shaders fall back to TAA;
-[`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
+Offer the technique with `antialiasing_offer` each frame. When selected, register one
+`resolve(renderer, desc)` with its resources, custom passes and optional frame generation.
+The last pass of each chain binds and writes `Taa` or `Generated`, then calls `pass_resolved`.
+Only a confirmed output can be shown. A failed resolve breaks history and uses the current
+image, resampling it spatially when needed. Frame generation then skips that frame.
+
+Native TAA owns two images and two counters. A provider that keeps its own history needs only
+one output unless it reads the previous `Taa`. With resolve off, the renderer allocates neither.
+For refraction, `temporal_sheet` keeps motion and depth behind glass until the nearest sheet
+contributes at least half. TAA evaluates the rule in its filter. Provider inputs use the same
+rule in a separate pass when they request motion or depth.
 
 ### Frame generation
 
@@ -112,16 +122,50 @@ Post-`Output` `Custom` passes read pre-overlay `Ldr` and write output-sized `Gen
 presenting window views only (never texture views, captures, or headless) when `history` is valid.
 `overlays_pass` draws UI/lines/panels onto both `Ldr` and `Generated`; RHI presents via
 [paced presentation](rhi.md#paced-presentation). Controlled by `Graphics_Settings.frame_generation`
-(disabled by `graphics_generates` if VSync/cap drops base FPS below `FRAME_GENERATION_BASE_MIN`;
+(disabled by `graphics_generates` if VSync/cap drops base FPS below `FRAME_GENERATION_BASE_MIN`
+or the measured base FPS, `graphics_base_fps`, is under it, 90% of it while generating;
 `graphics_effective` reports active state and refusal reason).
 
 ## Extension stages
 
 Plugins access rendering strictly through `engine/render` (`extend.odin`, nil-safe headless),
-requesting passes each frame in `@(step="render")` via `frame_pass(renderer, stage, record, user)`
-(max `FRAME_PASS_CAPACITY` = 32, deduped). `Stage_Pass` provides dimensions, eye, unjittered
-view-projection, world key, origin, frame/time/dt, glass side, texture, camera, jitter, and
-history validity.
+requesting nodes each frame in `@(step="render")` via `frame_node(renderer, {stage, name, uses,
+record, user})` (max `FRAME_NODE_CAPACITY` = 32, deduped by stage, record and user; recorded in
+the order asked). `uses` (at most `RENDER_USE_CAPACITY` = 24 `Render_Use`) declares everything
+the node binds; `node_uses_valid` rejects what a stage may not declare. `Stage_Pass` provides
+dimensions, eye, unjittered view-projection, world key, origin, frame/time/dt, glass side,
+texture, camera, jitter, history validity and the uses of the node.
+
+A `Lit` node writing `Media` can supply `visibility(eye, user)`. Before culling, the renderer
+uses its mean loss and reach to relax geometric detail by at most one extra pixel per pixel of
+allowed error. A positive `opaque` distance must cover every ray. The renderer rounds it up
+to a media cell boundary and limits the camera frustum only. Refraction and an enclosing
+medium disable that limit. Inspections, orthographic and nested views skip the hint. Dry
+rooms and clearings bound the fog estimate. Wisps alone never discard an instance.
+
+`pass_resource(pass, slot, resource, previous, mip)` is the one binding call, over
+`Render_Resource` tokens: surfaces (`Depth`, `Albedo`, `Normal`, `Emission`, `Motion`,
+`Opaque_Depth`, `Direct`, `Instance`, `Water_Depth`, `Shadow_Atlas`), the stage image (`Image`;
+`Image_Next` in `Post`), `Media`, `Reactive` (R8 shading response), `Composition` (RG8 total
+coverage and nearest sheet contribution for temporal providers) and
+`Extension0`..`Extension31` from `resource_declare(renderer, name)` (idempotent by name,
+renderer-wide: the same name is the same texture for every plugin, which is how one plugin reads
+another's). `Water_Depth` is read-only. `Lit` splits at the nearest glass or lit blend.
+`Blend` runs behind each layer up to the next layer, then in front of the nearest.
+`blend_depth.slang` uses the bound layer depth and the other peel in `SLOT_GLASS_DEPTH` to
+place each fragment in one interval. `Effect` has no glass.
+`Post` reads no `Albedo`/`Emission`. A bind the
+node did not declare is refused and sets the renderer error; so does `pass_media` without a
+declared `Media`.
+Recording order is unchanged by uses (M1 of the render graph); they are the data a later scheduler
+orders by.
+
+Core stages declare their uses in `stage_contract` with the same tokens (`Glass` and `Change`
+are core-only). In development builds (`USES_CHECKED`, `render/uses.odin`) the RHI logs each
+texture a core stage binds, attaches, copies or barriers, and a texture of a token the stage does
+not declare (or a target private to another stage) sets the renderer error, shown by
+`engine.status` as `renderer_problem`. Not checked: buffers, the bindless texture table,
+acceleration structures and node records (checked by `pass_resource`).
 
 ## Stages in frame order
 
@@ -130,20 +174,21 @@ history validity.
 | `Geometry` | 1x/frame / `Geometry` | Deformable vertices: `pass_vertices_begin`, `pass_deformable`, `pass_dispatch`. |
 | `Instances` | Per view pre-cull / `Geometry` | GPU-filled batches: `pass_batch_target` + `batch_instance_write` (`batch_instance.slang`). |
 | `Decal` | Per view / `Geometry` | Pre-resolve after scene decals: `pass_decal_targets`, `pass_decal_begin`, `frame_decal_emission`. |
-| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, `pass_surface_read`, `pass_dynamic_lights_copy`. |
+| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, surfaces via `pass_resource`, `pass_dynamic_lights_copy`. |
 | `Gbuffer` | Per view / `Geometry` | Custom lit geometry (`frame_gbuffer_mesh`, `pass_gbuffer_begin`/`pipeline`, `pass_depth_pyramid`, `pass_rest_write`). |
 | `Mask` | Per view / `Nested` | Nested views: `pass_nested_add`/`faces`, `pass_mask_begin`..`pass_end`. |
-| `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`pass_image_bind`), `Behind`/`Front` around glass. |
+| `Lit` | Per view (no inspect) / `Lit` | RW `rgba16f` opaque image (`Image`, declared `Write`), `Behind`/`Front` around glass. |
 | `Blend` | Per view (no inspect) / `Transparency` | Forward blend (`pass_blend_begin`, TAA coverage) & distortion (`pass_distortion_begin`), `Behind`/`Front`. |
-| `Post` | Per view (no inspect) / `Output` | Output-size resolved image (`pass_image_write` ping-pong, never in-place). |
+| `Blended` | Per view (no inspect) / `Transparency` | Render-size image after every blend, before the resolve: RW `Image` in place (`Write`), which TAA or a pipeline's resolve reads. |
+| `Post` | Per view (no inspect) / `Output` | Output-size resolved image: read `Image`, then bind `Image_Next` to write the next (ping-pong, never in-place). |
 | `Effect` | Per `effect_views` | Offscreen UI effects (`pass_blend_begin`, empty depth). |
-| `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots (rejected by `frame_pass`). |
-| `Inspect` | `View_Inspection` | Debug `rgba16f` [0,1] overlay via `pass_image_bind` (rejected by `frame_pass`). |
+| `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots (rejected by `frame_node`). |
+| `Inspect` | `View_Inspection` | Debug `rgba16f` [0,1] overlay via `Image` (`View_Inspection.uses`; rejected by `frame_node`). |
 
 ## Restrictions of the `pass_*`
 
 - `pass_params` and `pass_upload` return `false` on frame-memory exhaustion (skip draw).
-- `pass_surface_read(..., .Instance)` returns `instance + 1` only when shaders declare
+- `pass_resource(..., .Instance)` returns `instance + 1` only when shaders declare
   `//! mirai needs instance_ids` (else 0).
 - Single writers: `instance_wet_set` -> `water`; `colors_load`/`instance_colors_set` -> `paint`.
 - Renderer rebinds scene tables after each stage; plugins own no GPU objects (`pass_timestamp`
@@ -151,8 +196,8 @@ history validity.
 
 | Resource | API & capacity | Lifecycle & rules |
 | --- | --- | --- |
-| View texture | `pass_texture` / `_sample` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array, 3D, mips, `history` (`kept` false on cut/first/skip); freed after 1 idle frame. |
-| View media | `MEDIA_TEXTURE`, `pass_media`, `view_media`, `media_over` | Written in `Lit` by `fog`; sampled by `Blend` and forward blends (`SLOT_MEDIA`). |
+| View texture | `resource_declare` + `pass_texture_shape` (node declares it `Write`), bound by `pass_resource` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array, 3D, mips, `history` (`kept` false on cut/first/skip); freed after 1 idle frame; `pass_resource` is false while no node made it this frame. |
+| View media | `Render_Resource.Media`, `pass_media`, `view_media`, `media_over` | Made in `Lit` by `fog`; sampled by `Blend` and forward blends (`SLOT_MEDIA`). |
 | World buffer | `pass_buffer` / `_write` / `_fill` / `_held` (64) | Persists per `world` until `buffer_release` in `release`; supports indirect args. |
 | Dynamic texture | `texture_add_dynamic` / `pass_texture_copy` ([dynamic](scene.md#dynamic-textures)) | Plugin-owned; transaction to create/resize; `texture_remove` in `release`. |
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |
@@ -166,22 +211,29 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
 
 - `//! mirai frame <Struct> <name>` (no engine types; separate file from hooks; written via
   `pass_extension_data`), `//! mirai needs nested_views|instance_ids`, `//! mirai constant`, and
-  `//! mirai hook ray|lights|probes|medium|vertex`. Lights aggregate. Each other hook has at
+  `//! mirai hook ray|lights|probes|vertex`. Lights aggregate. Each other hook has at
   most one provider per generation.
-- A `medium` function returns RGB transmission along a known segment. Its parameters are
-  `float3 origin` in pass space, unit `float3 direction`, `float reach` in metres (FLT_MAX for
-  the sky), and `bool ambient` for local sky estimates where probes lack coverage. Write the
-  medium data before lighting via `Mask`. The hook runs on local lights and DDGI, including
-  cached hits and each side of a gate. It issues no visibility query. If transmission changes,
-  call `frame_medium_changed` with the combined old and new world bounds, or omit them for a
-  change everywhere. This refreshes lighting without invalidating the geometric hits.
+- **Media the light crosses** (`frame_media`, once a frame before the frame): up to
+  `MEDIA_BODIES` (8) bodies in priority order (`Media_Body`: box rows from the world, still height,
+  plane, `ior` (0 a dry room that takes the water out), RGB `loss` 1/m, `diffuse_share`), the sun
+  pattern under one of them (`Media_Pattern`: 5 depth planes in two RGBA16F storage textures, side,
+  strength, patches, focus square, `shafts_even`) and the band of the waves of one plane around the
+  camera (`Media_Band`: displaced height and normal, side, reach). `sun_through` (one walk through
+  the bodies, Fresnel at each surface left, pattern under the surface of its body, the band's
+  displaced surface within reach of the still height, the mean surface elsewhere) lights opaques,
+  glass, blends, particles, fog and dry cabins; `medium_through` takes lamps and probe rays (mean
+  surface). If transmission changes, call `frame_medium_changed` with the combined old and new
+  world bounds, or omit them for a change everywhere. This refreshes lighting without
+  invalidating the geometric hits.
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,
-  three-part batch vertex hook `<instance> <vertex> <reach>` (runs before per-material
-  `//! vertex`, raster + swaying maps only, rays see rest; `reach(moved, height)` bounds the
-  displacement the camera culls grow boxes by, capped by `Batch_Desc.reach`), and
-  `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
+  two-part batch vertex hook (runs before per-material `//! vertex`, raster + swaying maps only,
+  rays see rest), and `mirai_extension_light_count`/`Extension_Light` (hard-ray lights in direct).
+- A vertex hook can define `MIRAI_BATCH_REACH` as a function of pivot, batch vertex parameters,
+  box top (origin-relative y) and declared growth in metres. Return a conservative displacement
+  bound for this view. Instance and cluster culls can tighten the view and sun boxes, except
+  where a Surface vertex program moves the input. The batch keeps its full bound.
 
 ## Batches
 

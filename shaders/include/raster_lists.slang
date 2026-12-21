@@ -67,9 +67,11 @@ uint raster_bits_before(uint word, uint index, uint at) {
 // device may move a corner as it places it on its grid, and a little more
 // for the rounding of the positions here. small: one in front of the eye and
 // not all past a side whose box spans less than a pixel each way, which shows
-// or not.
-bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 window, float2 resolution, float margin, out bool small) {
+// or not. pixels: first and last candidate indices, or the whole window
+// where the bounds are uncertain.
+bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 window, float2 resolution, float margin, out bool small, out float4 pixels) {
     const float SLACK = 1e-4;
+    pixels = float4(window.xy, window.zw - 1.0);
     small = false;
     float3 x = float3(a.x, b.x, c.x), y = float3(a.y, b.y, c.y), w = float3(a.w, b.w, c.w);
     float3 reach_x = SLACK * (abs(x) + abs(w)), reach_y = SLACK * (abs(y) + abs(w));
@@ -84,6 +86,7 @@ bool raster_triangle_shows(float4 a, float4 b, float4 c, bool two_sided, float4 
     if (any(abs(low) > 1e6) || any(abs(high) > 1e6)) return true;
     float2 first = ceil(max(low - margin, window.xy) - 0.5), last = floor(min(high + margin, window.zw) - 0.5);
     if (any(last < first)) return false;
+    pixels = float4(first, last);
     if (two_sided) return true;
     float2 size = high - low;
     float area = (px.y - px.x) * (py.z - py.x) - (py.y - py.x) * (px.z - px.x);

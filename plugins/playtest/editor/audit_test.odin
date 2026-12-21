@@ -153,6 +153,28 @@ a_mesh_drawn_far_from_its_size_is_flagged :: proc(t:^testing.T) {
 }
 
 @(test)
+audit_rejects_invalid_assets_until_repaired :: proc(t:^testing.T) {
+    assets:=host.Assets{errors=make([dynamic]host.Assets_Error,context.temp_allocator)}
+    app:=host.App{assets=&assets}
+    session:=editor.Session{app=&app}
+    for c in ([]struct{problem:host.Assets_Problem,detail:asset.Error,text:string}{
+        {.Corrupt,.Hash,"hash"},{.Missing,.Not_Found,"Missing mesh"},{.Wrong_Kind,.Invalid,"not a mesh"},{},
+    }) {
+        failed:=c.text!=""
+        if failed {append(&assets.errors,host.Assets_Error{id={1,2},kind=.Mesh,problem=c.problem,detail=c.detail})}
+        a:=Audit{s=&session,allocator=context.temp_allocator}
+        a.flags=make([dynamic]Audit_Flag,a.allocator)
+        result:=audit_finish(&a)
+        testing.expect_value(t,result.passed,!failed)
+        if failed && testing.expect_value(t,len(result.flags),1) {
+            testing.expect_value(t,result.flags[0].code,"asset.invalid")
+            testing.expect(t,strings.contains(result.flags[0].message,c.text))
+        }
+        clear(&assets.errors)
+    }
+}
+
+@(test)
 audit_counts_all_findings_and_keeps_the_most_severe :: proc(t:^testing.T) {
     Case :: struct {info,warnings,spills,truncated:int}
     for c in ([]Case{

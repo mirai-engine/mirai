@@ -1,10 +1,14 @@
 package cache
 
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
 
@@ -148,4 +152,69 @@ hostile_names_are_refused_and_any_key_is_kept_without_a_crash :: proc(t:^testing
     testing.expect(t,!put({},NAME,1,1,bytes) && !load({},NAME,1,1,&file) && !has({},NAME,1,1),"without a store nothing is kept")
     _=put(c,NAME,9,9,nil)
     testing.expect(t,!load(c,NAME,9,9,&file),"bytes that are no asset are no result")
+}
+
+// A hit sets its ref again once it is store.CACHE_TOUCH old, so the sweep of
+// the machine keeps what is read: a load for its own, a lookup for all its
+// hits in one commit.
+@(test)
+a_hit_sets_a_stale_ref_again :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    folder:=base.test_folder(t,"cache-touch")
+    if folder=="" {return}
+    s,ok:=store_at(t,folder)
+    if !ok {return}
+    VERSION :: 2
+    keys:=[]u64{20,21,22}
+    namespace_buffer:[store.NAME_MAX]u8
+    namespace:=folder_namespace(NAME,&namespace_buffer)
+    old:=time.time_add(time.now(),-2*store.CACHE_TOUCH)
+    // Set long ago: a ref set since would stand over it.
+    for key in keys {
+        object,error:=asset.object_put(&s,result_bytes(&types,key,VERSION,u8(key)))
+        testing.expect_value(t,error,asset.Error.None)
+        name:[REF_BYTES]u8
+        testing.expect_value(t,store.ref_set(&s,namespace,ref_name(key,VERSION,&name),object,old),store.Error.None)
+    }
+    set_at :: proc(s:^store.Store,namespace:string,key:u64) -> i64 {
+        name:[REF_BYTES]u8
+        _,at,_:=store.ref_get_time(s,namespace,ref_name(key,VERSION,&name))
+        return at
+    }
+    file:asset.Asset
+    if testing.expect(t,load({store=&s},NAME,20,VERSION,&file,context.temp_allocator)) {asset.asset_close(&file)}
+    testing.expect(t,set_at(&s,namespace,20)>old._nsec && set_at(&s,namespace,21)==old._nsec,"a load sets its own ref")
+    found:=make([]bool,len(keys),context.temp_allocator)
+    lookup({store=&s},NAME,keys,VERSION,found)
+    testing.expect(t,slice.equal(found,[]bool{true,true,true}))
+    a,b,c:=set_at(&s,namespace,20),set_at(&s,namespace,21),set_at(&s,namespace,22)
+    testing.expect(t,b>old._nsec && b==c && a<b,"a lookup sets its stale hits at once and leaves a fresh one")
+}
+
+// The file of the engine sets what the sweep of the machine keeps of its
+// caches; without one, or with one that does not read, it keeps the default.
+@(test)
+the_machine_sets_what_its_caches_keep :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    folder:=base.test_folder(t,"cache-machine")
+    if folder=="" {return}
+    engine:=fmt.tprintf("%s/engine",folder)
+    file:=project.settings_file(.Engine,"",engine,context.temp_allocator)
+    testing.expect(t,os.make_directory_all(filepath.dir(file))==nil)
+    fallback:=policy_of(CACHE_SETTINGS_DEFAULT)
+    testing.expect(t,fallback.ttl==store.CACHE_TTL && fallback.budget==asset.MACHINE_CACHE_BUDGET)
+    cases:=[?]struct{text:string,policy:store.Cache_Policy}{
+        {"",fallback},
+        {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"unused_days": 30, "budget_gib": 5}}}}`,project.SETTINGS_VERSION),{30*24*time.Hour,5<<30}},
+        {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"budget_gib": 0}}}}`,project.SETTINGS_VERSION),{store.CACHE_TTL,0}},
+        {fmt.tprintf(`{{"version": %d, "Cache_Settings": {{"unused_days": 0}}}}`,project.SETTINGS_VERSION),{0,asset.MACHINE_CACHE_BUDGET}},
+        {`not settings`,fallback},
+    }
+    for c in cases {
+        os.remove(file)
+        if c.text!="" {testing.expect(t,os.write_entire_file(file,c.text)==nil)}
+        got:=machine_policy(engine)
+        testing.expectf(t,got==c.policy,"%q: %v, not %v",c.text,got,c.policy)
+    }
 }

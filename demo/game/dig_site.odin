@@ -13,7 +13,7 @@ import terrain "plugins:terrain/runtime"
 // start of a Play, a ball every `interval` seconds from the surface down, and Use
 // digs a ball where the player looks. What each dig takes (terrain.Terrain_Digs)
 // goes to an inventory of cubic metres by material, and the ore drops that
-// terrain_debris spawns are picked up by walking over them: the rules of a
+// Terrain_Debris spawns are picked up by walking over them: the rules of a
 // mining game are of the game, not of the engine.
 
 DIG_MATERIALS :: 8

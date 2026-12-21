@@ -123,14 +123,13 @@ records_owners :: proc(p:^project.Project) -> []Records_Owner {
 records_sources_read :: proc(owner:Records_Owner,at:int,sources:^[dynamic]Records_Source,errors:^[dynamic]string,allocator:=context.allocator) {
     paths:=make([dynamic]string,context.temp_allocator)
     walk :: proc(folder,relative:string,paths:^[dynamic]string) {
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=base.source_list(folder,context.temp_allocator)
         if error!=nil {return}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+        slice.sort_by(entries,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_prefix(entry.name,".") {continue}
             path:=relative=="" ? entry.name : fmt.tprintf("%s/%s",relative,entry.name)
-            if entry.type==.Directory {
-                walk(entry.fullpath,path,paths)
+            if entry.kind==.Folder {
+                walk(fmt.tprintf("%s/%s",folder,entry.name),path,paths)
             } else if strings.has_suffix(entry.name,".records") {
                 append(paths,path)
             }

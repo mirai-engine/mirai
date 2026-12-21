@@ -70,14 +70,16 @@ FfxFloat32 ComputeDisocclusions(FfxFloat32x2 fUv, FfxFloat32x2 fMotionVector, Ff
 
 FfxFloat32 ComputeMotionDivergence(FfxFloat32x2 fUv, FfxFloat32x2 fMotionVector, FfxFloat32 fCurrentDepthSample)
 {
-    const FfxInt32x2 iPxReprojectedPos = FfxInt32x2((fUv + fMotionVector) * RenderSize());
+    // Mirai: a still pixel has no divergence and an offscreen one has no history.
+    const FfxFloat32 f4KVelocity = Get4KVelocity(fMotionVector);
+    if (f4KVelocity == 0.0f) return 0.0f;
+    const FfxFloat32x2 fPreviousUv = fUv + fMotionVector;
+    if (any(fPreviousUv < 0.0f) || any(fPreviousUv >= 1.0f)) return 1.0f;
+    const FfxInt32x2 iPxReprojectedPos = FfxInt32x2(fPreviousUv * RenderSize());
     const FfxFloat32 fReprojectedDepth = LoadDilatedDepth(iPxReprojectedPos);
     const FfxFloat32x2 fReprojectedMotionVector = LoadDilatedMotionVector(iPxReprojectedPos);
 
     const FfxFloat32 fReprojectedVelocity = Get4KVelocity(fReprojectedMotionVector);
-    const FfxFloat32 f4KVelocity = Get4KVelocity(fMotionVector);
-
-    const FfxFloat32 fMaxLen = max(length(fMotionVector), length(fReprojectedMotionVector));
 
     const FfxFloat32 fNucleusDepthInMeters = GetViewSpaceDepthInMeters(fReprojectedDepth);
     const FfxFloat32 fCurrentDepthInMeters = GetViewSpaceDepthInMeters(fCurrentDepthSample);

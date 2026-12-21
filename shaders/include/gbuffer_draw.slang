@@ -1,42 +1,45 @@
-// A draw of the clusters of an instance of the scene (gbuffer.vert for glass,
-// overlays and the highlight; translucent.vert for the forward blends),
-// indexed by where the frame listed its mesh (render/mesh_draws.odin): the
-// instance of the draw is that of the scene and the vertex its cluster
-// << DRAW_VERTEX_BITS | the vertex in it. The highlight draws the finest
-// level of each chain the pools hold as it is, the others the level the cut
-// of its chain takes, and the clusters of the other levels are collapsed, as
-// the cull leaves them out.
+// A draw of the clusters of an instance of the scene that a pass lists for
+// itself (render/cluster_draws.odin: gbuffer.vert for glass, overlays and the
+// highlight; translucent.vert for the forward blends; decal.vert): of the
+// cluster of each run of CLUSTER_DRAW_VERTICES vertices, the corners of its
+// triangles in order, then nothing past them. The instance of the draw is
+// that of the scene. The list holds only the clusters the draw takes, of the
+// materials of one Surface program (cluster_draws.comp).
 #ifndef MIRAI_GBUFFER_DRAW_SLANG
 #define MIRAI_GBUFFER_DRAW_SLANG
 #include "gbuffer_vertex.slang"
-// The Surface program whose clusters a draw of an instance draws
-// (render.instance_clusters_draw): 0 those without one, INVALID all of them.
-// The highlight takes only the program of a blended material: the coverage of
-// another is its mask map, which the stage without a program reads.
-struct Draw_Block { uint program; uint pad0; uint pad1; uint pad2; };
-[[vk::binding(SLOT_DRAW, 0)]] ConstantBuffer<Draw_Block> draw : register(MIRAI_REGISTER(b, SLOT_DRAW), space0);
 #include "gbuffer_build.slang"
+// The clusters the draws take, among those of the mesh of their instance.
+[[vk::binding(SLOT_DRAW_CLUSTERS, 0)]] StructuredBuffer<uint> draw_clusters : register(MIRAI_REGISTER(t, SLOT_DRAW_CLUSTERS), space0);
 
-// highlight: the mask of the editor's highlight; blended: the blended
-// triangles alone, the clusters of the other materials of the mesh collapsed.
-Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight, bool blended) {
+// The cluster of a vertex of a draw, and the vertex of it: false past the
+// triangles of the cluster.
+bool draw_cluster_vertex(Mesh mesh, uint vertex_id, out Cluster c, out uint local) {
+    c = mesh_cluster(mesh, draw_clusters[vertex_id / CLUSTER_DRAW_VERTICES]);
+    uint corner = vertex_id % CLUSTER_DRAW_VERTICES;
+    local = 0u;
+    if (corner / 3u >= cluster_triangle_count(c)) return false;
+    local = cluster_corner(mesh, c, corner);
+    return true;
+}
+
+// Outside the volume of the view: the triangle has no area to raster.
+Gbuffer_Vertex draw_vertex_none() {
     Gbuffer_Vertex output = (Gbuffer_Vertex)0;
+    output.position = float4(2.0, 2.0, 2.0, 1.0);
+    return output;
+}
+
+// highlight: the mask of the editor's highlight, which draws level 0 as it
+// is, out of any cut.
+Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight) {
     Instance inst = scene_instance(index);
     Mesh mesh = meshes[instance_mesh(inst)];
-    uint ordinal = vertex_id >> DRAW_VERTEX_BITS;
-    Cluster c = mesh_cluster(mesh, ordinal);
-    bool drawn = highlight ? cluster_finest_resident(mesh, c) : cluster_in_cut(inst, instance_scale(inst), mesh, c);
-    Material m = materials[material_of(inst, cluster_material(mesh, c))].shared;
-    uint program = highlight && !material_blended(m) ? 0u : m.program_id;
-    drawn = drawn && (draw.program == INVALID || program == draw.program) && (!blended || material_blended(m));
-    if (!drawn) {
-        // Outside the volume of the view: the triangle has no area to raster.
-        output.position = float4(2.0, 2.0, 2.0, 1.0);
-        return output;
-    }
-    // The highlight draws its level as it is.
-    output = gbuffer_vertex_build(index, inst, mesh, c, vertex_id & ((1u << DRAW_VERTEX_BITS) - 1u), !highlight);
-    // The list has the triangles of the mesh in its own order, which an instance that mirrors it turns.
+    Cluster c;
+    uint local;
+    if (!draw_cluster_vertex(mesh, vertex_id, c, local)) return draw_vertex_none();
+    Gbuffer_Vertex output = gbuffer_vertex_build(index, inst, mesh, c, local, !highlight);
+    // The clusters have their triangles in the order of the mesh, which an instance that mirrors it turns.
     if (instance_mirrored(inst)) output.out_flags |= RASTER_FLAG_TURNED;
     return output;
 }

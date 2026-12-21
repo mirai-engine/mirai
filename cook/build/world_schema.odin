@@ -6,7 +6,6 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:odin/ast"
 import "core:odin/tokenizer"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import "mirai:asset"
@@ -160,7 +159,7 @@ world_schema_bytes :: proc(g:^Generator) -> []u8 {
     w:serial.Writer
     serial.writer_init(&w)
     p:=project.Project{root=g.root,engine_root=g.engine_root}
-    if os.is_file(project.path(g.root,project.PROJECT_FILE,allocator=context.temp_allocator)) {
+    if base.is_file(project.path(g.root,project.PROJECT_FILE,allocator=context.temp_allocator)) {
         error:project.Error
         p,error=project.open(g.root,g.engine_root,context.temp_allocator)
         if error.code!=.None {return nil}

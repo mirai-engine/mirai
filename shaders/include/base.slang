@@ -13,6 +13,31 @@ public static const float INV_PI = 0.31830988618379;
 public static const float FLT_MAX = 3.402823e+38;
 public static const uint INVALID = 0xFFFFFFFFu;
 
+// The precision of the colors, normals and terms of a BRDF a stage holds in
+// its registers: half floats, which take half the registers of a float on the
+// GPUs that run them. Depth, positions, world-space math, distances, light
+// intensities and sums stay float. A half is only computed: buffers, textures
+// and what passes between stages stay float, and its bits are never taken
+// (cook/shaders refuses a stage that does). A device that runs no half float
+// runs the same code with every half a float (rhi.Features.fp16,
+// rhi/shader_half.odin); MIRAI_HALF_PRECISION 0 makes them float in the source.
+#ifndef MIRAI_HALF_PRECISION
+#define MIRAI_HALF_PRECISION 1
+#endif
+#if MIRAI_HALF_PRECISION
+public typealias mhalf = half;
+public typealias mhalf2 = half2;
+public typealias mhalf3 = half3;
+public typealias mhalf4 = half4;
+#else
+public typealias mhalf = float;
+public typealias mhalf2 = float2;
+public typealias mhalf3 = float3;
+public typealias mhalf4 = float4;
+#endif
+// Past this a half is infinite: what a half holds is clamped below it first.
+public static const float MHALF_MAX = 65504.0;
+
 
 // The air of an atmosphere (render.Gpu_Air), in metres. Its density falls
 // with altitude: Rayleigh and Mie by e every scale height, ozone as a tent
@@ -134,8 +159,6 @@ public struct Mesh {
     public float4 bounds_min;   // object space
     public float4 bounds_max;
     public Mesh_Ray rays[MESH_RAY_LEVELS];
-    public uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    public uint pad5; public uint pad6; public uint pad7;
 };
 
 

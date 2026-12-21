@@ -4,7 +4,7 @@ description: The Mirai plugin system - manifests (`plugin.mirai`), the runtime a
   dependencies and order, plugins from git and the catalog (`cook/install`, `mirai plugin`) - and
   the tool, physics add-on and renderer plugins `paint`, `physics_cache`, `ragdoll`, `playtest`,
   `previews`, `tracy`, `ui_inspector`, `instruments`, `prompts_kenney`, `decals`, `deform`, `cloth`,
-  `hair_strands`, `monitors`, `portals` (also mirrors), `fog`, `fsr` and `lens`.
+  `hair_strands`, `monitors`, `portals` (also mirrors), `fog`, `fsr`, `metalfx` and `lens`.
   Use when creating, changing, splitting, installing or publishing a plugin, when a plugin must
   extend the engine or integrate with the project world, or when working on one of those plugins.
   The plugins of terrain, vegetation, water, particles, navigation and AI are in `mirai-world`.
@@ -71,13 +71,14 @@ project world. Layout, manifests and build:
 - `tracy` (development, client in Odin):
   [Tracy at runtime](references/profiling.md#tracy-runtime)
 - `decals`, `deform`, `cloth`, `hair_strands`, `monitors`, `portals` (portals and mirrors), `fog`,
-  `fsr`, `lens` and plugins that extend the renderer: [decals](references/render-plugins.md#decals),
-  [deform](references/render-plugins.md#deform), [cloth](references/render-plugins.md#cloth),
+  `fsr`, `metalfx`, `lens` and plugins that extend the renderer:
+  [decals](references/render-plugins.md#decals), [deform](references/render-plugins.md#deform),
+  [cloth](references/render-plugins.md#cloth),
   [hair_strands](references/render-plugins.md#hair-strands),
-  [monitors](references/render-plugins.md#monitors),
-  [portals and mirrors](references/render-plugins.md#portals),
-  [fog](references/render-plugins.md#fog), [fsr](references/render-plugins.md#fsr) and [renderer
-  extensions](../mirai-rendering/references/views.md#extension-stages)
+  [monitors](references/render-plugins.md#monitors), [portals and
+  mirrors](references/render-plugins.md#portals), [fog](references/render-plugins.md#fog),
+  [fsr](references/render-plugins.md#fsr), [metalfx](references/render-plugins.md#metalfx) and
+  [renderer extensions](../mirai-rendering/references/views.md#extension-stages)
 - `prompts_kenney` (Kenney prompt pack and how it is regenerated):
   [plugins.md](references/plugins.md#first-party-plugins)
 - `abilities` (attacks, combos, dashes and reactions as rows of game data: sheets with timeline

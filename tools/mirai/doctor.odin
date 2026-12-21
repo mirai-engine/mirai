@@ -129,9 +129,6 @@ cmd_doctor :: proc(root:string,args:[]string) -> int {
         }
     }
     if !built {fmt.println("  warn   engine binaries: not built -> mirai build engine")}
-    if entries,cache_error:=os.read_all_directory_by_path(workspace.cache_folder(root,"engine",context.temp_allocator),context.temp_allocator);cache_error==nil {
-        fmt.printfln("  info   shared engine cache: %d builds",len(entries))
-    }
     self,_:=os.get_executable_path(context.allocator)
     state,printed,_,error:=subprocess.exec({command={self,"doctor","--probe-gpu"}},context.allocator)
     gpu:=strings.trim_space(string(printed))

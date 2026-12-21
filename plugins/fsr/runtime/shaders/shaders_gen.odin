@@ -20,7 +20,7 @@ CbFSR3Upscaler :: struct {
     fTanHalfFOV:f32,
     fJitterSequenceLength:f32,
     fDeltaTime:f32,
-    fDeltaPreExposure:f32,
+    fExposurePad:f32,
     fViewSpaceToMetersFactor:f32,
     fFrameIndex:f32,
     fVelocityFactor:f32,
@@ -45,7 +45,7 @@ CbFSR3Upscaler :: struct {
 #assert(offset_of(CbFSR3Upscaler,fTanHalfFOV)==104)
 #assert(offset_of(CbFSR3Upscaler,fJitterSequenceLength)==108)
 #assert(offset_of(CbFSR3Upscaler,fDeltaTime)==112)
-#assert(offset_of(CbFSR3Upscaler,fDeltaPreExposure)==116)
+#assert(offset_of(CbFSR3Upscaler,fExposurePad)==116)
 #assert(offset_of(CbFSR3Upscaler,fViewSpaceToMetersFactor)==120)
 #assert(offset_of(CbFSR3Upscaler,fFrameIndex)==124)
 #assert(offset_of(CbFSR3Upscaler,fVelocityFactor)==128)
@@ -61,20 +61,6 @@ Params :: struct {
 #assert(size_of(Params)==16)
 #assert(offset_of(Params,reset)==0)
 #assert(offset_of(Params,pad)==4)
-
-Exposure_State :: struct {
-    ev100:f32,
-    exposure:f32,
-    source:u32,
-    generation:u32,
-    target:f32,
-}
-#assert(size_of(Exposure_State)==20)
-#assert(offset_of(Exposure_State,ev100)==0)
-#assert(offset_of(Exposure_State,exposure)==4)
-#assert(offset_of(Exposure_State,source)==8)
-#assert(offset_of(Exposure_State,generation)==12)
-#assert(offset_of(Exposure_State,target)==16)
 
 CbFI :: struct {
     renderSize:[2]i32,
@@ -215,8 +201,6 @@ fsr3_exposure_params :: proc(pass:^mirai_render.Pass,params:Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_FSR3_EXPOSURE_EXPOSURE :: 2 // StructuredBuffer
-fsr3_exposure_upload_exposure :: proc(pass:^mirai_render.Pass,rows:[]Exposure_State) -> bool {return mirai_render.pass_upload(pass,SLOT_FSR3_EXPOSURE_EXPOSURE,raw_data(rows),len(rows)*size_of(Exposure_State))}
 SLOT_FSR3_EXPOSURE_FSR_EXPOSURE :: 3 // RWTexture2D
 SLOT_FSR3_EXPOSURE_FRAME_INFO :: 4 // RWTexture2D
 

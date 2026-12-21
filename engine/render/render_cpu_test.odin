@@ -4,6 +4,35 @@ import "core:testing"
 import "mirai:core"
 import gpu "mirai:render"
 
+@(test)
+a_simulated_mesh_moves_once_per_draw_even_between_ticks :: proc(t:^testing.T) {
+    sync:Render_Sync
+    defer render_sync_free(&sync)
+    worlds:core.Table(core.World_Transform)
+    defer core.table_destroy(&worlds)
+    draws:Draw_Transforms
+    defer draw_transforms_free(&draws)
+    e:=core.entity_make(1,1)
+    core.entity_map_put(&sync.drawn,e,{})
+    core.table_append(&worlds,e,{previous={rotation=1,scale=1},transform={position={8,0,0},rotation=1,scale=1}})
+    seen:core.Seen
+    tables:=Sync_Tables{worlds=core.read(&worlds),draws=core.ref(&draws)}
+    for want,i in ([5]f32{2,4,20,8,8}) {
+        if i==2 {core.entity_map_put(&draws.roots,e,{transform={position={20,0,0},rotation=1,scale=1}})}
+        if i==3 {core.entity_map_remove(&draws.roots,e)}
+        if i==4 {
+            world:=core.edit(&worlds,e)
+            world.previous=world.transform
+        }
+        instances_moved(&sync,tables,core.changes(&worlds,&seen),{alpha=min(f32(i+1)/4,1)})
+        if testing.expect_value(t,len(sync.moved),1) {
+            testing.expect_value(t,sync.moved_transforms[0][0,3],want)
+        }
+    }
+    instances_moved(&sync,tables,core.changes(&worlds,&seen),core.FRAME_TIME_DEFAULT)
+    testing.expect(t,len(sync.moved)==0 && len(sync.lerping)==0)
+}
+
 // The editor's Highlight outlines an entity in place of the Outline the game gives it.
 @(test)
 the_editor_outlines_an_entity_in_place_of_the_game :: proc(t:^testing.T) {

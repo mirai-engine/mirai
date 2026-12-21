@@ -149,7 +149,7 @@ body :: proc(parts:..[]u8) -> []u8 {
 
 // What a sweep of a cache forgets goes by the time of each key's ref, which a
 // hit sets again, so a restart keeps it: at the quota, the oldest go until the
-// cache is down to CACHE_LOW percent of it, and what nobody asked for within
+// cache is down to store.CACHE_LOW percent of it, and what nobody asked for within
 // --cache-ttl goes whatever the quota.
 @(test)
 cache_eviction_survives_restart :: proc(t:^testing.T) {

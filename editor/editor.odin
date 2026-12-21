@@ -43,6 +43,7 @@ EDITOR_SCENE :: 3   // the scene asked for could not be opened
 EDITOR_CAPTURE :: 4 // the capture could not be written
 EDITOR_API :: 5     // headless and manual, without the API it is driven by
 EDITOR_GPU_LOST :: 7 // the GPU stopped working again right after the editor started again for it
+EDITOR_SHADERS :: 8  // headless, it started with shaders that failed to generate or lack a stage a pass asks for: what it measured would not be the project
 
 ASSETS_FOLDER :: "assets"
 TOAST_SECONDS :: f32(2.5)
@@ -101,7 +102,7 @@ Run :: struct {
 @(private)
 USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidden] [--no-gpu] [--frames <n>] [--capture <png>] [--validation]
      [--width <points>] [--height <points>] [--density <x>] [--engine <folder>] [--api-port <port>] [--no-api]
-     [--share [port]] [--join <invitation>] [--name <name>] [--preferences] [--store <folder>] [--native-resolution]
+     [--share [port]] [--join <invitation>] [--name <name>] [--preferences] [--store <folder>] [--native-resolution | --render-scale <percent>]
   --api-port    port of the agent API (JSON-RPC and MCP); 7940 if missing, or a free one when it is taken; 0: a free one, never 7940
   --no-api      without the agent API
   --share       shares the scene with other editors; port 7950 if missing. Prints the invitation code
@@ -115,6 +116,8 @@ USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidd
   --density     with --headless: pixels per UI point (1.25, 1.5...), like on a scaled screen; 1 if missing
   --native-resolution with --headless: the views draw the scene at the lines they span, whatever the
                 settings say; no settings file changes
+  --render-scale with --headless: the views draw the scene at this percent (25 to 100) of the lines they
+                span, whatever the settings say; 100 is --native-resolution; no settings file changes
   --frames      ends after n frames
   --capture     writes the last frame as a PNG at the end
   --validation  turns on the validation of the graphics API
@@ -135,7 +138,7 @@ Options :: struct {
     density:f32,     // headless: pixels per point; 0: 1
     headless,no_gpu,validation,hidden:bool,
     preferences:bool, // a headless editor keeps the preferences of the editor too
-    native_resolution:bool, // headless: the engine layer it keeps in memory draws at Native (settings_native_resolution)
+    render_scale:int, // headless: the percent of the lines the views span they draw at, whatever the settings (settings_apply_scale); 100: Native; 0: as the settings say
     api_port:int,    // of the agent API; 0: the default one
     api_port_any:bool, // --api-port 0: a free one the system picks, never the default, which stays the user's editor's
     no_api:bool,
@@ -197,6 +200,7 @@ Session :: struct {
     program:string,      // the executable it started from, as named then, with forward slashes: a build that moves the running binaries aside (build.engine_unlock) leaves the new ones there
     engine_stamp:string, // of the binaries of the engine it runs (build.engine_stamp_of): a build of the engine afterwards changes the one beside them
     library_stamp:string, // of the library of the project it loaded last (build.target_stamp_of)
+    plugins_stamp:u64,    // of the list of the plugin libraries it runs the builds of (plugins_stamp_here)
     assets_root:string,
     // The machine store whose caches imports keep their built textures and
     // meshes in (--store, else the machine's); its root is "" when the
@@ -209,8 +213,8 @@ Session :: struct {
     settings_layer:project.Settings_Layer, // the one the settings dialog edits
     settings_engine:[]project.Setting,     // the settings dialog: the values of the code and of the file of the engine (settings.odin)
     settings_machine:string,               // the engine layer an editor no person drives keeps in place of its file (machine_kept); "": the file
-    native_resolution:bool,                // --native-resolution: headless views draw at Native over any settings layer; cleared by editor.show
-    settings_plugins:Settings_Plugins,     // the settings dialog: the plugins the project can activate (settings.odin)
+    render_scale:int,                      // --render-scale (100: --native-resolution): headless views draw at that share of their lines over any settings layer; 0: none; cleared by editor.show
+    settings_plugins:[dynamic]Settings_Plugin,     // the settings dialog: the plugins the project can activate (settings.odin)
     settings_project:Settings_Project,     // the settings dialog: project.mirai as it edits it (project_settings.odin)
     plugins_git:Plugins_Git,               // plugins from git and the catalog: what git does for them (plugins_git.odin)
     settings_dialog:Settings_Dialog,       // what the settings dialog shows: its category, section and search
@@ -220,6 +224,7 @@ Session :: struct {
     gpu:Gpu_Turn,           // the turn of the GPU it holds and what it learns of the card (gpu_turn.odin)
     ready_ns:u64,           // platform.clock_ns when open finished
     gpu_failure:Gpu_Failure_Reaction, // what the editor did once its GPU stopped working (gpu_failure.odin)
+    shaders_failed:bool,    // headless, it ends with EDITOR_SHADERS (shaders_failure_react)
     open_path:[1024]u8,open_length:int,
     open_confirmed:bool, // the scene of open_path replaces the open one: the question was answered
     open_shown:bool,     // a frame drew the tab of open_path loading: the open runs at the end of the next
@@ -500,6 +505,7 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     s.program=strings.clone(forward)
     s.engine_stamp=engine_stamp_here(s)
     s.library_stamp=library_stamp_here(s)
+    s.plugins_stamp=plugins_stamp_here(s)
     s.assets_root=strings.clone(assets)
     if store_box!=nil {
         s.store_box=store_box
@@ -508,9 +514,9 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
     }
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}
-    s.headless,s.hidden,s.native_resolution=options.headless,options.hidden,options.native_resolution
+    s.headless,s.hidden,s.render_scale=options.headless,options.hidden,options.render_scale
     s.no_gpu=options.no_gpu
-    if s.native_resolution {settings_apply_native(s,settings_all(s))}
+    if s.render_scale>0 {settings_apply_scale(s,settings_all(s))}
     s.frames=options.frames
     s.capture=strings.clone(options.capture)
     s.gpu_lost_before=strings.clone(options.gpu_lost)
@@ -564,6 +570,10 @@ open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_W
         if options.select!="" {
             if deferred {s.start_select=strings.clone(options.select)} else {select_ids(s,options.select)}
         }
+    }
+    if options.headless && shaders_failure_react(s) {
+        close(s,owner)
+        return nil,EDITOR_SHADERS
     }
     // A headless editor is driven through its API: one that cannot open it ends.
     if !services_open(s,options,owner) && (options.headless || s.live!=nil) {
@@ -630,6 +640,7 @@ editor_frame :: proc(s:^Session,interactive:bool) -> bool {
     host.app_frame_end(app,on_demand=interactive && s.mode==.Edit && !play_plugin_active(s))
     between_frames(s)
     gpu_failure_react(s)
+    shaders_failure_react(s)
     services_poll(s)
     if s.frames>0 && int(s.frame)>=s.frames {s.quit=true}
     return !s.quit
@@ -675,6 +686,7 @@ close :: proc(s:^Session,owner:^Editor_Window=nil) -> int {
         code=EDITOR_CAPTURE
     }
     if s.gpu_failure==.Ended {code=EDITOR_GPU_LOST}
+    if s.shaders_failed {code=EDITOR_SHADERS}
     runs_stop(s)
     tools_release(s)
     preferences_close(s)
@@ -1462,7 +1474,13 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         case "--headless":   o.headless=true
         case "--hidden":     o.hidden=true
         case "--preferences": o.preferences=true
-        case "--native-resolution": o.native_resolution=true
+        case "--native-resolution":
+            if o.render_scale!=0 && o.render_scale!=100 {return o,false}
+            o.render_scale=100
+        case "--render-scale":
+            scale:=number(args,&i) or_return
+            if scale<25 || scale>100 || o.render_scale!=0 && o.render_scale!=scale {return o,false}
+            o.render_scale=scale
         case "--no-gpu":     o.no_gpu=true
         case "--validation": o.validation=true
         case "--api-port":
@@ -1487,7 +1505,7 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         case:                return o,false
         }
     }
-    if !o.headless && (o.no_gpu || o.density>0 || o.native_resolution) {return o,false}
+    if !o.headless && (o.no_gpu || o.density>0 || o.render_scale>0) {return o,false}
     if o.reopen.device!={} {
         if !o.built || o.documents=="" || o.join!="" || o.share!=0 || o.gpu_lost!="" {return o,false}
         o.share=int(o.reopen.port)
@@ -1503,7 +1521,7 @@ options_passed :: proc(args:[]string) -> []string {
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
         case "--validation","--no-api","--headless","--no-gpu","--hidden","--preferences","--native-resolution": append(&kept,args[i])
-        case "--engine","--width","--height","--density","--api-port","--name","--store":
+        case "--engine","--width","--height","--density","--api-port","--name","--store","--render-scale":
             if i+1<len(args) {append(&kept,args[i],args[i+1])}
             i+=1
         case "--project","--scene","--documents","--gpu-lost","--gpu-turn","--view","--select","--frames","--capture","--join","--resume-live":

@@ -3,6 +3,7 @@ package streaming
 import "base:runtime"
 import "core:testing"
 import "mirai:core"
+import scene "mirai:engine/scene"
 
 // An allocator that serves `remaining` requests of its owner and refuses the rest.
 @(private)
@@ -26,11 +27,16 @@ what_moves_without_memory_to_follow_it_stays_where_it_hangs_with_a_problem :: pr
     w:Streaming_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
+    // A section without a box isolates the allocation for tracking the movers.
+    section:=core.create(&w.entities)
+    core.add(&w.references,section,scene.Scene_Reference{scene={1,1},loaded={1,1}})
+    core.add(&w.worlds,section,core.World_Transform{transform={rotation=1,scale=1}})
     movers:[2]core.Entity
     for &mover,at in movers {
         // The second has a far index: other entities come before it.
         if at==1 {for _ in 0..<40 {core.create(&w.entities)}}
         mover=core.create(&w.entities)
+        core.add(&w.parents,mover,core.Parent{section,i32(at)})
         core.add(&w.motions,mover,core.Motion{awake=true})
         core.add(&w.transforms,mover,core.Transform{{f32(at),0,0},1,{1,1,1}})
         core.add(&w.worlds,mover,core.World_Transform{transform={position={f32(at),0,0},rotation=1,scale=1}})
@@ -53,11 +59,16 @@ what_moves_without_memory_to_follow_it_stays_where_it_hangs_with_a_problem :: pr
             streaming_crossings(core.read(&w.motions),core.read(&w.references),core.read(&w.worlds),core.read(&w.roaming),core.read(&w.carried),core.ref(&w.hierarchy),&w.parents,&w.transforms,&w.places,&w.members,&crossings,&problems)
             context.allocator=owner
             limit.remaining=max(int)
+            test_world_settle(&w)
+            parent,_:=core.get(&w.parents,mover)
+            testing.expect_value(t,parent.entity,section)
             if followed=index<len(crossings.homes) && crossings.homes[index].entity==mover;followed {
                 testing.expectf(t,problems.count==0,"mover %d with %d requests served is followed with a problem",at,served)
+                testing.expect_value(t,crossings.homes[index].section,section)
                 break
             }
             refused=true
+            testing.expect(t,core.problem_find(&problems,mover,"streaming.memory")!=nil)
             testing.expectf(t,problems.count==1 && len(crossings.homes)==0,"mover %d with %d requests served: %d problems, %d followed",at,served,problems.count,len(crossings.homes))
         }
         testing.expectf(t,followed && refused,"mover %d: left with a problem without memory, and followed with it",at)

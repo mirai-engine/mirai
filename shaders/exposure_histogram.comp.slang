@@ -43,7 +43,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     GroupMemoryBarrierWithGroupSync();
     int2 p = int2((float2(dispatch_id.xy) + 0.5) * params.step);
     float nits = 0.0;
-    if (all(dispatch_id.xy < params.grid) && all(p < texture_size(image, 0))) {
+    if (all(dispatch_id.xy < params.grid) && all(p < int2(frame.resolution))) {
         bool sky = depth_empty(g_depth.Load(int3(p, 0)).r);
         if (sky && frame.background.w <= 0.5 && frame.eye.w > 0.5) InterlockedAdd(counts[EXPOSURE_SKY], 1u);
         if (!sky) {

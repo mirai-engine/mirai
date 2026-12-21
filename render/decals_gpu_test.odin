@@ -314,7 +314,7 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	r := f.renderer
 	gray := DEFAULT_MATERIAL
 	gray.base_color = {0.6, 0.5, 0.4}
-	materials_set(r, {gray, decal_material({1, 0, 0}, 1, {.Color, .Emission})})
+	materials_set(r, {gray, decal_material({1, 0, 0}, 1, {.Color, .Emission}), decal_material({1, 0, 0}, 1, {.Color})})
 	quad := decal_quad(r)
 	ground := Instance_Desc{object_id = 1, mesh = quad, transform = decal_placed({}, {20, 1, 20}), material = 1, tint = 1}
 	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
@@ -333,12 +333,33 @@ a_scene_without_decals_draws_no_decal_pass_and_the_same_image :: proc(t: ^testin
 	before, drawn := image(t, &f)
 	testing.expect(t, !drawn && decal_memory(r) == 0, "no decal pass, no memory for decals")
 	decal := Instance_Desc{object_id = 2, mesh = quad, transform = decal_placed({0.3, 0, 0}, {1, 1, 1}), material = 2, tint = 1}
+	far := decal
+	far.transform[0, 3] = 200
+	testing.expect(t, scene_given(r, {ground, far}, nil, sun, {}), r.error)
+	outside, drawn_far := image(t, &f)
+	testing.expect(t, !drawn_far && slice.equal(outside, before) && r.targets.decal_color == 0,
+	               "a decal outside the view asks for no pass or attachments")
+	color := decal
+	color.object_id, color.material = 3, 3
+	testing.expect(t, scene_given(r, {ground, far, color}, nil, sun, {}), r.error)
+	painted, drawn_color := image(t, &f)
+	testing.expect(t, drawn_color && r.targets.decal_emission == 0 && !slice.equal(painted, before),
+	               "an unseen emitter adds no target to a color decal")
 	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
 	with, drawn_with := image(t, &f)
 	testing.expect(t, drawn_with && r.targets.decal_emission != 0 && decal_memory(r) == 0 && !slice.equal(with, before), "a decal that emits has its pass and the emission target, in the heap")
+	reserved := r.targets.decal_emission
+	testing.expect(t, scene_given(r, {ground, far}, nil, sun, {}), r.error)
+	away, drawn_away := image(t, &f)
+	testing.expect(t, !drawn_away && slice.equal(away, before) && r.targets.decal_emission == reserved,
+	               "leaving the frustum stops the pass without rebuilding the heap")
+	testing.expect(t, scene_given(r, {ground, decal}, nil, sun, {}), r.error)
+	again, drawn_again := image(t, &f)
+	testing.expect(t, drawn_again && slice.equal(again, with) && r.targets.decal_emission == reserved)
 	testing.expect(t, scene_given(r, {ground}, nil, sun, {}), r.error)
 	after, drawn_after := image(t, &f)
-	testing.expect(t, !drawn_after && decal_memory(r) == 0 && slice.equal(after, before), "without decals again: the image of before, byte for byte")
+	testing.expect(t, !drawn_after && r.targets.decal_color == 0 && r.targets.decal_emission == 0 &&
+	               slice.equal(after, before), "removing the last decal releases the targets and restores the original image")
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

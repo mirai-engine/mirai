@@ -2,6 +2,7 @@ package editor
 
 import "core:mem"
 import "core:testing"
+import "mirai:cook/movie"
 import erender "mirai:engine/render"
 import "mirai:host"
 import gpu "mirai:render"
@@ -55,6 +56,11 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
     defer delete(with_ui,app.allocator)
     alone,width,height,read:=api_capture_image(&session,false,{128,96})
     defer delete(alone,app.allocator)
+    // With the image before its tonemap, which an OpenEXR keeps: the same 8-bit image beside it.
+    linear:[]f32
+    wide,_,_,wide_read:=api_capture_image(&session,false,{128,96},wide=&linear)
+    defer delete(wide,app.allocator)
+    defer delete(linear,app.allocator)
     sized,sized_width,sized_height,sized_read:=api_capture_image(&session,false,api_capture_size(app.drawable,64,0))
     defer delete(sized,app.allocator)
     if !testing.expect(t,ui_read && read && sized_read,app.renderer.error) {return}
@@ -73,6 +79,23 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
     testing.expect_value(t,count(alone,outline_pixel),0)
     testing.expectf(t,count(alone,cube_pixel)>200,"the world is drawn through the camera: %d pixels",count(alone,cube_pixel))
     testing.expectf(t,count(sized,cube_pixel)>50,"and at the size asked for: %d pixels",count(sized,cube_pixel))
+    if testing.expect(t,wide_read && len(linear)==128*96*4,"the wide image comes with the capture") {
+        testing.expect(t,mem.compare(wide,alone)==0,"keeping the wide image leaves the 8-bit one as it is")
+        green:=0
+        for i in 0..<128*96 {
+            c:=linear[i*4:][:3]
+            if !testing.expectf(t,c[0]>=0 && c[1]>=0 && c[2]>=0 && c[0]<1e4 && c[1]<1e4 && c[2]<1e4,"pixel %d is linear light: %v",i,c) {break}
+            if cube_pixel(at(alone,128,i%128,i/128)) && c[1]>c[0] && c[1]>c[2] {green+=1}
+        }
+        testing.expectf(t,green==count(alone,cube_pixel),"the cube is green before the tonemap too: %d of %d",green,count(alone,cube_pixel))
+        bytes,encoded:=movie.exr_encode(linear,128,96,context.temp_allocator)
+        decoded,w,h,decoded_error:=movie.exr_decode(bytes[:],context.temp_allocator)
+        if testing.expect(t,encoded==.None && decoded_error==.None && w==128 && h==96,"the OpenEXR reads back") {
+            worst:f32
+            for v,i in linear {if i%4!=3 {worst=max(worst,abs(decoded[i]-v)/max(abs(v),1e-3))}}
+            testing.expectf(t,worst<1e-3,"the OpenEXR keeps each channel to a half: %f",worst)
+        }
+    }
     host.app_camera_set(app,{position={0,1.2,4},forward={0,0,1},up={0,1,0},fov_y=40,near=0.05,far=100,exposure=gpu.UNIT_EXPOSURE},true)
     away,_,_,away_read:=api_capture_image(&session,false,{64,48})
     defer delete(away,app.allocator)

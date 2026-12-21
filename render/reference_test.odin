@@ -27,9 +27,9 @@ GI_REFERENCE_BOUNCES :: u32(32)
 REFERENCE_LIGHTS_GROUP :: u32(64)
 
 @(private = "file", rodata)
-REFERENCE_LIGHTS_USES := [?]Render_Use{{.Normal, .Read, false}, {.Linear_Depth, .Read, false}, {.Albedo, .Read, false}, {.Direct, .Write, false}}
+REFERENCE_LIGHTS_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Albedo, .Read, false}, {.Direct, .Write, false}}
 @(private = "file", rodata)
-REFERENCE_GI_USES := [?]Render_Use{{.Normal, .Read, false}, {.Linear_Depth, .Read, false}, {.Gi, .Write, false}}
+REFERENCE_GI_USES := [?]Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Gi, .Write, false}}
 
 // The pipeline of Full with the references of which in place of its stages.
 reference_pipeline :: proc(r: ^Renderer, which: Reference_Set, gi: ^Reference_Gi) -> Render_Pipeline_Handle {

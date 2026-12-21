@@ -4,6 +4,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "mirai:std/base"
 import "mirai:ui"
 
 // A folder of prompt images, as packs come (Kenney, Xelu and others): the
@@ -251,29 +252,27 @@ prompts_folder :: proc(folder:string,allocator:=context.allocator) -> (entries:[
     Found :: struct {entry:Prompts_Entry,noise,words:int,size:i64}
     found:=make([dynamic]Found,context.temp_allocator)
     walk :: proc(folder,relative:string,found:^[dynamic]Found,skipped:^int) {
-        handle,error:=os.open(folder)
-        if error!=nil {return}
-        defer os.close(handle)
-        infos,read_error:=os.read_dir(handle,-1,context.temp_allocator)
+        infos,read_error:=base.source_list(folder,context.temp_allocator)
         if read_error!=nil {return}
-        slice.sort_by(infos,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+        slice.sort_by(infos,proc(a,b:base.Folder_Entry) -> bool {return a.name<b.name})
         extensions:=PROMPTS_IMAGE_EXTENSIONS
         for info in infos {
             inner:=info.name if relative=="" else strings.concatenate({relative,"/",info.name},context.temp_allocator)
-            if info.type==.Directory {
-                walk(info.fullpath,inner,found,skipped)
+            path:=strings.concatenate({folder,"/",info.name},context.temp_allocator)
+            if info.kind==.Folder {
+                walk(path,inner,found,skipped)
                 continue
             }
             if !slice.contains(extensions[:],strings.to_lower(filepath.ext(info.name),context.temp_allocator)) {continue}
             family,input,key,noise,ok:=prompts_name_entry(inner)
             if !ok {skipped^+=1;continue}
-            entry:=Prompts_Entry{family=family,input=input,key=key,image=info.fullpath}
+            entry:=Prompts_Entry{family=family,input=input,key=key,image=path}
             at:=-1
             for &f,i in found {if f.entry.family==family && f.entry.input==input && f.entry.key==key {at=i;break}}
-            better:=Found{entry,noise,len(prompts_words(filepath.stem(info.name))),info.size}
+            better:=Found{entry,noise,len(prompts_words(filepath.stem(info.name))),i64(info.size)}
             if at<0 {
                 append(found,better)
-            } else if was:=found[at];noise<was.noise || noise==was.noise && (better.words<was.words || better.words==was.words && info.size>was.size) {
+            } else if was:=found[at];noise<was.noise || noise==was.noise && (better.words<was.words || better.words==was.words && i64(info.size)>was.size) {
                 found[at]=better
             }
         }

@@ -13,10 +13,12 @@ import "mirai:std/base"
 // renderer nor the RHI: all it does to a frame is here.
 //
 // In its render step of each frame it asks for the pipelines of its stages
-// (stage_pipeline) and for its passes (frame_pass). The procedure of a pass
-// records it with the pass_ procedures, through the Pass it is given. The
-// renderer keeps the pipelines, the textures of each view a pass asks for
-// (pass_texture) and the buffers of each world (pass_buffer), and the rows of
+// (stage_pipeline) and for its nodes (frame_node), each with all it reads and
+// writes. The procedure of a node records its passes with the pass_
+// procedures, through the Pass it is given, and binds what it declared alone
+// (pass_resource). The renderer keeps the pipelines, the textures of each view
+// a node makes (resource_declare, pass_texture_shape) and the buffers of each
+// world (pass_buffer), and the rows of
 // a pass go in the memory of the frame (pass_upload, pass_rows_upload): a
 // plugin owns nothing of the GPU. It lets go of the buffers of a world when
 // the world goes (buffer_release).
@@ -32,9 +34,9 @@ EXTENSION_TEXTURE_CAPACITY :: gpu.EXTENSION_TEXTURE_CAPACITY
 Buffer_Desc :: gpu.Extension_Buffer_Desc
 EXTENSION_BUFFER_CAPACITY :: gpu.EXTENSION_BUFFER_CAPACITY
 Pass_Rows :: gpu.Pass_Rows
-Pass_Indices :: gpu.Pass_Indices
 Glass_Side :: gpu.Glass_Side
-Surface_Source :: gpu.Surface_Source
+Node_Desc :: gpu.Node_Desc
+Media_Visibility :: gpu.Media_Visibility
 Decal_Targets :: gpu.Decal_Targets
 Blend_Mode :: rhi.Blend_Mode
 Program :: gpu.Program
@@ -67,42 +69,37 @@ light_image :: gpu.light_image   // the w of the size of a light: the texture it
 light_spot_bits :: gpu.light_spot_bits // the z of the size of a spot: the right of the texture it projects and the share of its angle it shines whole within
 
 Render_Pipeline :: gpu.Render_Pipeline_Handle
-Render_Pipeline_Desc :: gpu.Render_Pipeline_Desc
+Resolve_Desc :: gpu.Resolve_Desc
 Render_Pass_Desc :: gpu.Render_Pass_Desc
 Render_Stage :: gpu.Render_Stage
 Render_Resource :: gpu.Render_Resource
 Render_Resource_Desc :: gpu.Render_Resource_Desc
 Render_Use :: gpu.Render_Use
+VIEW_CAPACITY :: gpu.VIEW_CAPACITY
+MAX_FRAMES_IN_FLIGHT :: rhi.MAX_FRAMES_IN_FLIGHT
+RENDER_USE_CAPACITY :: gpu.RENDER_USE_CAPACITY
 Render_Access :: gpu.Render_Access
 Render_Size :: gpu.Render_Size
-Render_Jitter :: gpu.Render_Jitter
 RENDER_MIPS_ALL :: gpu.RENDER_MIPS_ALL
 CUSTOM_PASS_SLOTS :: gpu.CUSTOM_PASS_SLOTS
 Pass_Camera :: gpu.Camera // what Pass.camera holds: the camera of the view a pass is for
 Standard_Pipeline :: gpu.Standard_Pipeline
 Format :: rhi.Format
 
-// The pipeline of a description, which a view is drawn with: the stages of
-// the renderer and passes of the plugin's own, in order. The renderer compiles
-// it the first time it is asked for and keeps it while some frame asks for it:
-// ask in each frame that uses it. 0 and the reason when it is wrong.
-pipeline :: proc(renderer:^Renderer,desc:Render_Pipeline_Desc) -> (Render_Pipeline,string) {
-    if renderer==nil {return 0,"render pipeline: there is no renderer"}
-    return gpu.renderer_pipeline(renderer,desc)
+// Install a temporal resolve for the window views. Confirm its output only
+// after the pass has recorded the write to Taa or Generated.
+resolve :: proc(renderer:^Renderer,desc:Resolve_Desc) -> (Render_Pipeline,string) {
+    if renderer==nil {return 0,"resolve: there is no renderer"}
+    return gpu.renderer_resolve(renderer,desc)
 }
+pass_resolved :: gpu.pass_resolved
 
-// The passes of a standard pipeline, to build one of a plugin's own from.
-standard_pipeline_passes :: gpu.standard_pipeline_passes
+// The number of the next frame recorded by this renderer, as in Pass.frame.
+renderer_frame_number :: proc(renderer:^Renderer) -> u64 {return renderer.frame if renderer!=nil else 0}
 
 // One of the pipelines the renderer always has.
 pipeline_standard :: proc(renderer:^Renderer,kind:Standard_Pipeline) -> Render_Pipeline {
     return renderer!=nil?gpu.renderer_standard_pipeline(renderer,kind):0
-}
-
-// The pipeline of the views of the window in the next frame. False for a
-// pipeline the renderer does not have.
-pipeline_main :: proc(renderer:^Renderer,pipeline:Render_Pipeline) -> bool {
-    return renderer!=nil && gpu.renderer_main_pipeline(renderer,pipeline)
 }
 
 // Places of the world for the GPU of a pass, relative to its origin
@@ -139,6 +136,11 @@ pass_resource :: gpu.pass_resource
 pass_constants :: gpu.pass_constants
 pass_clear :: gpu.pass_clear
 pass_resource_write :: gpu.pass_resource_write
+// A platform service of a plugin that records a pass itself, as MetalFX: the
+// native command buffer and textures of the pass, and the native device.
+pass_native :: gpu.pass_native
+pass_native_texture :: gpu.pass_native_texture
+renderer_native_device :: proc(renderer:^Renderer) -> rawptr {return gpu.renderer_native_device(renderer) if renderer!=nil else nil}
 
 Antialiasing_Desc :: gpu.Antialiasing_Desc
 ANTIALIASING_NAME_BYTES :: gpu.ANTIALIASING_NAME_BYTES
@@ -147,9 +149,8 @@ ANTIALIASING_TAA :: gpu.ANTIALIASING_TAA
 
 // Offers a technique of antialiasing for the next frame, a choice of
 // Graphics_Settings.antialiasing: a plugin offers it in every frame it can
-// resolve it, and draws the views of the window with a pipeline whose pass
-// stands in place of the Resolve stage while the setting names it. False
-// without room, or for a name the renderer has or another plugin offered.
+// resolve it, then calls resolve if selected. False without room or for a
+// name the renderer has or another plugin offered.
 antialiasing_offer :: proc(renderer:^Renderer,name,label:string) -> bool {
     return renderer!=nil && gpu.antialiasing_offer(renderer,name,label)
 }
@@ -159,12 +160,21 @@ antialiasing_offered :: proc(renderer:^Renderer) -> []Antialiasing_Desc {
     return renderer!=nil?gpu.renderer_antialiasing(renderer):nil
 }
 
-// Asks the next frame to call `record` at a stage: every view for Decal,
-// Mask and Lit, once for Geometry. False without room for another pass, and for
-// Inspect: the pass of a mode of inspection goes in the view that shows it,
-// which the editor names (editor.view_mode_declare).
-frame_pass :: proc(renderer:^Renderer,stage:Stage,record:Stage_Proc,user:rawptr=nil) -> bool {
-    return renderer!=nil && gpu.frame_pass(renderer,stage,record,user)
+// Asks the next frame to call `record` at a stage with what it reads and
+// writes (Node_Desc.uses): every view for Instances, Gbuffer, Decal, Mask,
+// Lit, Blend and Post, once for Geometry and Simulate. False without room for
+// another node, for uses it may not declare, and for Inspect: the pass of a
+// mode of inspection goes in the view that shows it, which the editor names
+// (editor.view_mode_declare).
+frame_node :: proc(renderer:^Renderer,desc:Node_Desc) -> bool {
+    return renderer!=nil && gpu.frame_node(renderer,desc)
+}
+
+// The resource of the textures plugins keep in each view under a name, the
+// same for each plugin that declares it: one writes it, another reads it.
+// None without a renderer or room for another name.
+resource_declare :: proc(renderer:^Renderer,name:string) -> Render_Resource {
+    return renderer!=nil?gpu.resource_declare(renderer,name):.None
 }
 
 // Tells the next frame that the eye of its camera (that of the View of the
@@ -176,9 +186,23 @@ frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
     if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
 }
 
-// Relight cached hits when the medium hook changes. The optional
-// world-space bounds enclose both the old and new positions.
+// Relight cached hits when the bodies of media (frame_media) change. The
+// optional world-space bounds enclose both the old and new positions.
 frame_medium_changed :: gpu.frame_medium_changed
+
+// The bodies of media of the next frame, highest priority first (water under its surface, the dry rooms that
+// take it out of where they are), the pattern the sun takes under the surface of one (its caustics) and the
+// band where the waves of a plane displace its surface around the camera: what every surface, medium and
+// particle the sun lights takes of it, and the rays of lamps and probes on their way (render.frame_media).
+// Ask in each frame they last.
+MEDIA_BODIES :: gpu.MEDIA_BODIES
+MEDIA_PATTERN_PLANES :: gpu.MEDIA_PATTERN_PLANES
+Media_Body :: gpu.Media_Body
+Media_Pattern :: gpu.Media_Pattern
+Media_Band :: gpu.Media_Band
+frame_media :: proc(renderer:^Renderer,bodies:[]Media_Body,pattern:Media_Pattern={},band:Media_Band={}) {
+    if renderer!=nil {gpu.frame_media(renderer,bodies,pattern,band)}
+}
 
 // The height of the surface of a solid of glass over an eye of the next frame, as the plugin that shapes it
 // knows it (water on its waves): a pass whose camera is at that eye takes it to be in it while under that
@@ -206,11 +230,7 @@ pass_nested_add :: gpu.pass_nested_add
 pass_mask_begin :: gpu.pass_mask_begin
 pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
-pass_surface_read :: gpu.pass_surface_read
-pass_image_bind :: gpu.pass_image_bind
-pass_image_write :: gpu.pass_image_write
-pass_texture :: gpu.pass_texture
-pass_texture_sample :: gpu.pass_texture_sample
+pass_texture_shape :: gpu.pass_texture_shape
 pass_vertices_begin :: gpu.pass_vertices_begin
 pass_deformable :: gpu.pass_deformable
 pass_pose_dirty :: gpu.pass_pose_dirty
@@ -238,7 +258,7 @@ pass_buffer_fill :: gpu.pass_buffer_fill
 pass_dispatch_indirect :: gpu.pass_dispatch_indirect
 pass_draw_indexed_indirect :: gpu.pass_draw_indexed_indirect
 pass_draw_indirect :: gpu.pass_draw_indirect
-pass_indices :: gpu.pass_indices
+pass_quad_indices :: gpu.pass_quad_indices
 pass_rows_upload :: gpu.pass_rows_upload
 pass_rows :: gpu.pass_rows
 pass_counters :: gpu.pass_counters
@@ -261,12 +281,6 @@ frame_dynamic_lights :: proc(renderer:^Renderer,capacity:u32) {
 }
 DYNAMIC_LIGHTS_MAX :: gpu.DYNAMIC_LIGHTS_MAX
 pass_dynamic_lights_copy :: gpu.pass_dynamic_lights_copy
-// Tells the frame that the plugin draws every cluster of level 0 of a mesh
-// (the meshes of particles): a mesh that streams loads its pages and keeps
-// them. Ask in each frame that draws it.
-frame_mesh_whole :: proc(renderer:^Renderer,mesh:Mesh_Handle) {
-    if renderer!=nil {gpu.frame_mesh_whole(renderer,mesh)}
-}
 pass_gbuffer_pipeline :: gpu.pass_gbuffer_pipeline
 pass_material_program :: gpu.pass_material_program
 material_program :: gpu.material_program

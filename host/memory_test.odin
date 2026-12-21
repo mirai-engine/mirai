@@ -157,7 +157,7 @@ stable_ticks_allocate_nothing_and_unloading_returns_to_the_warm_footprint :: pro
         defer app_destroy(app)
         warm:i64
         for cycle in 0..<6 {
-            if !testing.expect(t,profile_start(app,66,true)) {return}
+            if !testing.expect(t,profile_start(app,66,memory=true)) {return}
             load_open(app,.Scene,"m")
             app_frame_begin(app)
             doc:=cast(^Memory_World)app_world_create(app)

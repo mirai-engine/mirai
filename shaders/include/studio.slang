@@ -30,7 +30,7 @@ float preview_alpha(Material material, Material_Sample values) { return material
 Shading preview_surface(float3 position, float3 normal, float3 view, Material material, Material_Sample values) {
     Shading surface = shading_surface(position, normal, view, values.base_color, values.metallic, values.roughness, values.f0, values.f90);
     shading_layers(surface, values.layers, values.metallic);
-    surface.diffuse *= 1.0 - material.transmission;
+    surface.diffuse *= mhalf(1.0 - material.transmission);
     return surface;
 }
 

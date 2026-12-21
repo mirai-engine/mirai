@@ -8,10 +8,15 @@
 // cover the point) the sun using deterministic 3x3-stratified rays capped at
 // params.rays per light. Under HWRT, traces directly without
 // direct_rays.comp or the blockers texture. Under SWRT, tests blockers gathered
-// by direct_rays.comp in shared memory.
+// by direct_rays.comp in shared memory. A thin surface that lets light through
+// (direct_thin) takes the lights of both of its sides: the light of each is
+// also that of its other side (shading_back), and a ray towards that side
+// leaves from there through the thin surfaces in the way, each leaving what
+// the surface lets through (trace_shadow).
 #define GBUFFER_ALBEDO SLOT_PASS3
 #define GBUFFER_NORMAL SLOT_PASS0
 #define DIRECT_TILES_SLOT SLOT_PASS4
+#define MIRAI_RECT_LOBES
 #include "lighting.slang"
 #include "gbuffer.slang"
 #include <extension_hooks.slang>
@@ -21,7 +26,7 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; float3 grid_origin; float grid_cell; uint3 grid_size; uint cells; };
+struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uint hard; uint skip_rays; uint rays; uint pad3; uint traced; uint pad4; uint pad5; uint pad6; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_samples : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);
@@ -99,36 +104,49 @@ uint2 list_all() {
 }
 #endif
 
-float direct_hit(float3 o, float3 w, float reach, uint2 mask) {
-#ifdef MIRAI_HW_RT
-    Hit found = trace_ray_impl(o, w, 0.0, reach, true, BLEND_PASSES, RAY_SHADOWS);
-    return found.instance != INVALID ? found.t : -1.0;
-#else
-    trace_steps = 0u;
-    float3 inv = safe_inverse(w);
-    for (uint word = 0u; word < 2u; word++) {
-        uint bits = mask[word];
-        while (bits != 0u) {
-            uint i = word * 32u + firstbitlow(bits);
-            bits &= bits - 1u;
-            float4 sphere = list_spheres[i];
-            float3 to = sphere.xyz - o;
-            float3 off = to - w * clamp(dot(to, w), 0.0, reach);
-            if (dot(off, off) > sphere.w * sphere.w) continue;
-            float3 lo = (list_lo[i].xyz - o) * inv;
-            float3 hi = (list_hi[i].xyz - o) * inv;
-            if (max(max(min(lo.x, hi.x), min(lo.y, hi.y)), max(min(lo.z, hi.z), 0.0)) > min(min(max(lo.x, hi.x), max(lo.y, hi.y)), min(max(lo.z, hi.z), reach))) continue;
-            float4 inverse[3] = {list_inverse[i * 3u], list_inverse[i * 3u + 1u], list_inverse[i * 3u + 2u]};
-            Hit hit;
-            hit.t = reach;
-            hit.instance = INVALID;
-            hit.primitive = INVALID;
-            hit.bary = float2(0.0);
-            if (trace_blas(list_mesh[i], list_pose[i], transform_point(inverse, o), transform_vector(inverse, w), 0.0, hit, list_ids[i], true, list_tested[i], BLEND_PASSES)) return hit.t;
+// How far along a ray of a sample what stops it is, below 0 where nothing
+// does. thin: the ray of the other side of a thin surface, which goes through
+// the thin surfaces in the way each leaving `each`, and `through` what of the
+// light gets there. The software tracer tests the likely blockers the rays of
+// the points met (direct_rays.comp), which hold what stops a ray, not each
+// thin surface it crosses: a thin ray goes through the whole scene.
+float direct_hit(float3 o, float3 w, float reach, uint2 mask, bool thin, float3 each, out float through) {
+    through = 1.0;
+#ifndef MIRAI_HW_RT
+    if (!thin) {
+        trace_steps = 0u;
+        float3 inv = safe_inverse(w);
+        for (uint word = 0u; word < 2u; word++) {
+            uint bits = mask[word];
+            while (bits != 0u) {
+                uint i = word * 32u + firstbitlow(bits);
+                bits &= bits - 1u;
+                float4 sphere = list_spheres[i];
+                float3 to = sphere.xyz - o;
+                float3 off = to - w * clamp(dot(to, w), 0.0, reach);
+                if (dot(off, off) > sphere.w * sphere.w) continue;
+                float3 lo = (list_lo[i].xyz - o) * inv;
+                float3 hi = (list_hi[i].xyz - o) * inv;
+                if (max(max(min(lo.x, hi.x), min(lo.y, hi.y)), max(min(lo.z, hi.z), 0.0)) > min(min(max(lo.x, hi.x), max(lo.y, hi.y)), min(max(lo.z, hi.z), reach))) continue;
+                float4 inverse[3] = {list_inverse[i * 3u], list_inverse[i * 3u + 1u], list_inverse[i * 3u + 2u]};
+                Hit hit;
+                hit.t = reach;
+                hit.instance = INVALID;
+                hit.primitive = INVALID;
+                hit.bary = float2(0.0);
+                if (trace_blas(list_mesh[i], list_pose[i], transform_point(inverse, o), transform_vector(inverse, w), 0.0, hit, list_ids[i], true, list_tested[i], BLEND_PASSES)) return hit.t;
+            }
         }
+        return -1.0;
     }
-    return -1.0;
 #endif
+    ray_through = float3(1.0);
+    ray_through_each = each;
+    ray_through_crossed = 0u;
+    ray_through_instance = INVALID;
+    Hit found = trace_ray_impl(o, w, 0.0, reach, true, thin ? BLEND_PASSES | BLEND_THIN : BLEND_PASSES, RAY_SHADOWS);
+    through = luminance(ray_through);
+    return found.instance != INVALID ? found.t : -1.0;
 }
 
 [shader("compute")]
@@ -183,11 +201,16 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     float2 uv = (float2(source) + 0.5) * frame.inv_resolution;
     Pixel pixel = pixel_at(source, uv, depth);
     float3 normal = gbuffer_normal(source);
-    Shading s = gbuffer_shading(direct_point_gbuffer(source, scale), pixel);
+    Gbuffer_Pixel g = direct_point_gbuffer(source, scale);
+    Shading s = gbuffer_shading(g, pixel);
     float3 reflectance = max(s.diffuse + specular_albedo(s), float3(0.02));
     float3 swayed = pixel_rest(source, depth);
     float3 rest = pixel.position - swayed;
     float3 origin = offset_origin(rest, normal, view_bias(pixel.distance));
+    bool thin = !MIRAI_GBUFFER_NO_LAYERS && direct_thin(g.bits);
+    float3 weighed = thin ? float3(0.0) : normal;
+    Shading back = shading_back(s);
+    float3 behind = offset_origin(rest, -normal, view_bias(pixel.distance));
     bool changes = frame.moved.x > 0u;
     float spin = direct_spin(p);
     float width = float(scale) * (frame.footprint.x + frame.footprint.y * depth_distance(depth));
@@ -201,14 +224,14 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 #endif
     uint4 row = direct_cell(pixel.position);
     uint count = direct_items(row);
-    bool sun_given = sun_map_covers(depth_nested(depth));
-    float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, normal);
+    bool sun_given = !direct_sun_sampled(sun_map_covers(depth_nested(depth)), thin, params.traced);
+    float sun = sun_given ? 0.0 : direct_sun_weight(pixel.position, weighed);
     float sun_part = -1.0, sun_wide = 0.0;
     float total = sun;
     float least = 3.402823e38;
     for (uint i = 0u; i < count; i++) {
         uint item = direct_item(row, i);
-        float w = direct_item_weight(row, item, pixel.position, normal);
+        float w = direct_item_weight(row, item, pixel.position, weighed);
         uint bits = asuint(w) >> 16u;
         if (bits != 0u) least = min(least, item == DIRECT_CELL_TABLE ? 0.0 : asfloat(bits << 16u));
         if ((i & 1u) == 0u) samples_weights[(i >> 1u) * GROUP_SIZE + index] = bits;
@@ -250,36 +273,45 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
             if (k == first || !(w > 0.0)) break;
             float factor = total / (float(m) * w);
             bool whole = w >= step;
-            if (item != DIRECT_CELL_TABLE) {
-                bool of_sun = item == INVALID;
-                float3 radiance = float3(0.0), axis;
-                float far, spread;
-                if (of_sun) {
-                    axis = frame.sun_direction.xyz;
-                    far = 1e5;
-                    spread = params.sun_radius;
-                } else {
-                    Light chosen = lights[item];
-                    radiance = light_radiance(chosen, s, axis, far);
+            // A light the samples take whole, or of the table of the cell
+            // (DIRECT_CELL_TABLE) a light for each sample, drawn by its chance
+            // with one ray: one call in the source of their lobes and of their
+            // rays, as a second would be a second copy of them.
+            bool table = item == DIRECT_CELL_TABLE;
+            bool of_sun = item == INVALID;
+            uint run = k - first;
+            uint rays = table ? 1u : min(run, params.rays);
+            for (uint q = first; q < (table ? k : first + 1u); q++) {
+                uint light = item;
+                float scale = whole ? 1.0 : float(run) * factor;
+                if (table) {
+                    float chance;
+                    light = direct_table_draw(row, (float(q - first) + direct_start(place)) / float(run), chance);
+                    scale = factor / max(chance, 1e-6);
+                }
+                float3 radiance = float3(0.0), axis = frame.sun_direction.xyz;
+                float far = 1e5, spread = params.sun_radius;
+                if (!of_sun) {
+                    Light chosen = lights[light];
+                    [loop]
+                    for (uint side = 0u; side < (thin ? 2u : 1u); side++) radiance += light_radiance(chosen, thin && side != 0u ? back : s, axis, far);
                     float3 toward = chosen.position_range.xyz - rest;
                     far = length(toward);
                     axis = toward / max(far, 1e-6);
                     spread = light_extent(chosen) / max(far, 1e-4);
                 }
-                float3 share = radiance * (whole ? 1.0 : float(k - first) * factor);
+                float3 share = radiance * scale;
                 if (!of_sun && !(luminance(share) > cutoff)) continue;
                 open += share;
-                if (changes && !of_sun && light_moved(item)) marked = true;
-                if (changes && !marked) marked = occluder_changed_in_cone(origin, axis, far, spread);
-                uint run = k - first;
-                uint rays = min(run, params.rays);
-                bool traced_here = traced >= first && traced < k;
-                uint traced_j = traced_here ? ((traced - first) * rays) / run : INVALID;
+                if (changes && !table && !of_sun && light_moved(light)) marked = true;
+                if (changes && !table && !marked) marked = occluder_changed_in_cone(origin, axis, far, spread);
+                bool traced_here = table ? q == traced : traced >= first && traced < k;
+                uint traced_j = !traced_here ? INVALID : table ? 0u : ((traced - first) * rays) / run;
 #ifdef MIRAI_HW_RT
                 uint2 mask = uint2(0u);
 #else
-                uint2 mask = list_cone(origin, axis, far, spread);
-                if (all(mask == 0u) && (!traced_here || traced_open)) {
+                uint2 mask = table ? list_all() : list_cone(origin, axis, far, spread);
+                if (!table && !thin && all(mask == 0u) && (!traced_here || traced_open)) {
                     if (of_sun) sun_part = 1.0;
                     lit += share;
                     continue;
@@ -289,18 +321,22 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                 for (uint j = 0u; j < rays; j++) {
                     float3 direction;
                     float reach;
-                    direct_ray(item, origin, direct_point(place, rays, j), spin, params.sun_radius, direction, reach);
-                    if (!(dot(direction, normal) > 0.0)) continue;
+                    direct_ray(light, origin, table ? direct_point(place, m, q) : direct_point(place, rays, j), spin, params.sun_radius, direction, reach);
+                    if (table && changes && !marked) marked = light_moved(light) || (q != traced && occluder_changed(origin, direction, reach, INVALID, reach));
+                    bool turned = !(dot(direction, normal) > 0.0);
+                    if (turned && !thin && !table) continue;
+                    bool other = thin && turned;
                     met += 1.0;
-                    if (j == traced_j) {
+                    if (j == traced_j && !other) {
                         if (traced_open) seen += 1.0;
                         continue;
                     }
-                    float near = direct_hit(origin, direction, reach, mask);
+                    float through;
+                    float near = direct_hit(other ? behind : origin, direction, reach, mask, other, s.transmit, through);
                     if (near < 0.0) {
-                        seen += 1.0;
+                        seen += through;
                     } else {
-                        hidden_wide += direct_penumbra(item, reach, near, params.sun_radius);
+                        hidden_wide += direct_penumbra(light, reach, near, params.sun_radius);
                         hidden += 1.0;
                     }
                 }
@@ -313,30 +349,6 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
                 wide += unit * hidden_wide;
                 hid += unit * hidden;
                 lit += share * (met > 0.0 ? seen / met : 1.0);
-            } else {
-#ifdef MIRAI_HW_RT
-                uint2 mask = uint2(0u);
-#else
-                uint2 mask = list_all();
-#endif
-                for (uint q = first; q < k; q++) {
-                    float chance;
-                    uint light = direct_table_draw(row, (float(q - first) + direct_start(place)) / float(k - first), chance);
-                    float3 direction, toward;
-                    float reach, distance;
-                    float3 add = light_radiance(lights[light], s, toward, distance) * (factor / max(chance, 1e-6));
-                    if (!(luminance(add) > cutoff)) continue;
-                    open += add;
-                    direct_ray(light, origin, direct_point(place, m, q), spin, params.sun_radius, direction, reach);
-                    if (changes && !marked) marked = light_moved(light) || (q != traced && occluder_changed(origin, direction, reach, INVALID, reach));
-                    float near = q == traced ? -1.0 : direct_hit(origin, direction, reach, mask);
-                    if (near >= 0.0) {
-                        wide += luminance(add) * direct_penumbra(light, reach, near, params.sun_radius);
-                        hid += luminance(add);
-                    } else if (q != traced || traced_open) {
-                        lit += add;
-                    }
-                }
             }
         }
     }
@@ -345,10 +357,16 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
     // same 3x3 pattern, 2-segment portal rays, and zero per-frame jitter.
     uint ext_count = mirai_extension_light_count();
     uint ext_rays = min(m, params.rays);
-    for (uint ei = 0u; ei < ext_count; ei++) {
+    // Each from each side of a thin surface: what the light of the other is
+    // there, and its rays from there.
+    uint ext_sides = thin ? 2u : 1u;
+    for (uint at = 0u; at < ext_count * ext_sides; at++) {
+        uint ei = at / ext_sides;
+        bool other = thin && at % ext_sides != 0u;
+        float3 from_side = other ? behind : origin, side_normal = other ? -normal : normal;
         Extension_Light ext;
-        if (!mirai_extension_light(ei, origin, normal, float2(-1.0, 0.0), ext)) continue;
-        float3 radiance = extension_radiance(s, ext);
+        if (!mirai_extension_light(ei, from_side, side_normal, float2(-1.0, 0.0), ext)) continue;
+        float3 radiance = extension_radiance(other ? back : s, ext);
         if (!(luminance(radiance) > light_cutoff())) continue;
         open += radiance;
         if (ext.reach <= 0.0 && ext.beyond_reach <= 0.0) {
@@ -358,7 +376,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         if (changes && !marked) {
             float total_reach = ext.reach + ext.beyond_reach;
             float cone = ext.radius / max(total_reach, 1e-4);
-            marked = occluder_changed_in_cone(origin, ext.direction, ext.reach, cone);
+            marked = occluder_changed_in_cone(from_side, ext.direction, ext.reach, cone);
             if (!marked && ext.beyond_reach > 0.0) {
                 marked = occluder_changed_in_cone(ext.beyond_origin, ext.beyond_direction, ext.beyond_reach, cone);
             }
@@ -366,12 +384,12 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         float seen = 0.0, met = 0.0, hidden = 0.0, hidden_wide = 0.0;
         for (uint j = 0u; j < ext_rays; j++) {
             Extension_Light sample_ext;
-            if (!mirai_extension_light(ei, origin, normal, float2(direct_point(place, ext_rays, j), spin), sample_ext)) sample_ext = ext;
-            if (!(dot(sample_ext.direction, normal) > 0.0)) continue;
+            if (!mirai_extension_light(ei, from_side, side_normal, float2(direct_point(place, ext_rays, j), spin), sample_ext)) sample_ext = ext;
+            if (!(dot(sample_ext.direction, side_normal) > 0.0)) continue;
             met += 1.0;
             float near = -1.0;
             float total_reach = sample_ext.reach + sample_ext.beyond_reach;
-            float3 from = origin, direction = sample_ext.direction;
+            float3 from = from_side, direction = sample_ext.direction;
             float reach = sample_ext.reach;
             [loop]
             for (uint segment = 0u; segment < 2u; segment++) {

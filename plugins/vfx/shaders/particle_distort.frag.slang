@@ -27,7 +27,8 @@ Stage_Output main(Particle_Varyings input) {
     Stage_Output output;
     int2 pixel = int2(input.position.xy);
     float depth = input.blend_depth_life.y;
-    if (!particle_glass_side(params.pass, pixel, depth)) discard;
+    float unused;
+    if (!blend_side(params.pass, pixel, depth, unused)) discard;
     Material m = material_row(input.given_material.y);
     uint kind = particle_emitters[params.emitter].kinds.y;
     bool band = kind == PARTICLE_RENDER_RIBBON || kind == PARTICLE_RENDER_BEAM;

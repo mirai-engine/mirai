@@ -2,6 +2,7 @@ package base
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:testing"
 
 @(test)
@@ -69,4 +70,44 @@ a_folder_lists_its_files_and_folders_with_their_size_and_time :: proc(t:^testing
     testing.expect(t,error!=nil && len(empty)==0,"a missing folder is an error")
     _,error=folder_list(fmt.tprintf("%s/seven.bin",root),context.temp_allocator)
     testing.expect(t,error!=nil,"a file is not a folder")
+}
+
+// A copied project carries what is not a source: macOS metadata ("._x" beside
+// each file, ".DS_Store"), hidden folders and links. Every scan of sources and
+// assets lists through source_list and source_walk, which leave them out.
+@(test)
+a_listing_of_sources_leaves_out_hidden_names_and_links :: proc(t:^testing.T) {
+    root:=test_folder(t,"source_list")
+    if root=="" {return}
+    at :: proc(root,name:string) -> string {return fmt.tprintf("%s/%s",root,name)}
+    for folder in ([]string{"inner",".trash","inner/.git"}) {testing.expect(t,make_directory_all(at(root,folder))==nil)}
+    for name in ([]string{"fog.comp.slang","._fog.comp.slang",".DS_Store","inner/a.mat","inner/._a.mat",".trash/old.slang","inner/.git/HEAD"}) {
+        testing.expect(t,os.write_entire_file(at(root,name),transmute([]u8)string(name))==nil)
+    }
+    when ODIN_OS!=.Windows {testing.expect(t,os.symlink(at(root,"inner"),at(root,"link"))==nil)}
+    Case :: struct {listed:string,walked:bool,want:[]string}
+    cases:=[]Case{
+        {listed=root,want={"fog.comp.slang","inner"}},
+        {listed=at(root,"inner"),want={"a.mat"}},
+        {listed=root,walked=true,want={"fog.comp.slang","inner","inner/a.mat"}},
+    }
+    for c in cases {
+        found:=make([dynamic]string,context.temp_allocator)
+        if c.walked {
+            w:=os.walker_create(c.listed)
+            defer os.walker_destroy(&w)
+            for info in source_walk(&w) {
+                relative,_:=os.get_relative_path(c.listed,info.fullpath,context.temp_allocator)
+                for &b in transmute([]u8)relative {if b=='\\' {b='/'}}
+                append(&found,relative)
+            }
+        } else {
+            entries,error:=source_list(c.listed,context.temp_allocator)
+            testing.expect_value(t,error,nil)
+            for e in entries {append(&found,e.name)}
+        }
+        slice.sort(found[:])
+        testing.expectf(t,len(found)==len(c.want),"%v: %v",c,found)
+        for name,i in c.want {if i<len(found) {testing.expectf(t,found[i]==name,"%v: %v",c,found)}}
+    }
 }

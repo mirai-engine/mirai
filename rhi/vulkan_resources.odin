@@ -312,6 +312,8 @@ vk_image_info :: proc "contextless" (desc: Texture_Desc) -> vk.ImageCreateInfo {
 	if .Storage in desc.usage {usage += {.STORAGE}}
 	if .Color_Target in desc.usage {usage += {.COLOR_ATTACHMENT}}
 	if .Depth_Target in desc.usage {usage += {.DEPTH_STENCIL_ATTACHMENT}}
+	// A transient attachment takes no usage but that of an attachment.
+	if .Transient in desc.usage {usage = usage - {.TRANSFER_DST, .TRANSFER_SRC} + {.TRANSIENT_ATTACHMENT}}
 	info := vk.ImageCreateInfo{
 		sType = .IMAGE_CREATE_INFO, imageType = .D3 if desc.depth > 1 else .D2, format = vk_format(desc.format),
 		extent = {max(desc.width, 1), max(desc.height, 1), max(desc.depth, 1)},
@@ -423,6 +425,16 @@ texture_desc :: proc(d: ^Device, texture: Texture) -> Texture_Desc {
 	t := pool_get(&d.textures, base.Handle(texture))
 	return t.desc if t != nil else {}
 }
+
+// The native object of a texture, for a platform service that records into a
+// command list (cmd_native): its VkImage; nil for none.
+texture_native :: proc(d: ^Device, texture: Texture) -> rawptr {
+	t := pool_get(&d.textures, base.Handle(texture))
+	return rawptr(uintptr(t.image)) if t != nil else nil
+}
+
+// The native device, for a platform service: its VkDevice.
+device_native :: proc(d: ^Device) -> rawptr {return rawptr(d.handle)}
 
 sampler_create :: proc(d: ^Device, desc: Sampler_Desc) -> Sampler {
 	if !device_room(d, &d.samplers, "samplers") {return 0}
@@ -551,7 +563,7 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	}
 	shown := texture if texture != 0 else d.table_default
 	t := pool_get(&d.textures, base.Handle(shown))
-	if t == nil || !table_usage(t.desc.usage) || t.levels[0].layout != vk_table_layout(t) {
+	if t == nil || !table_usage(t.desc.usage) || vk_image_layout(t.levels[0].layout) != vk_table_layout(t) {
 		set_error(d, "texture table entry %d needs an uploaded texture with table-compatible usage", index)
 		return false
 	}
@@ -616,6 +628,15 @@ vk_stage_flags :: proc "contextless" (stages: Shader_Stages) -> vk.ShaderStageFl
 	return flags
 }
 
+// The key of a pipeline in the store of the device: the pipelines of its code
+// run as float (Features.fp16 false) are others than those of its code as it is.
+@(private)
+vk_pipeline_key :: proc(d: ^Device, key: u64) -> u64 {
+	if d.info.features.fp16 {return key}
+	salted := key
+	return base.hash64(([^]u8)(&salted)[:size_of(salted)], 0x6670_3332) // "fp32"
+}
+
 @(private)
 vk_shader_module :: proc(d: ^Device, code: ^Shader_Code) -> vk.ShaderModule {
 	if len(code.spirv) == 0 || len(code.spirv) % 4 != 0 {set_error(d, "shader %s has no SPIR-V", code.name); return 0}
@@ -632,7 +653,15 @@ vk_shader_module :: proc(d: ^Device, code: ^Shader_Code) -> vk.ShaderModule {
 		mem.copy(raw_data(aligned), raw_data(code.spirv), len(code.spirv))
 		words = raw_data(aligned)
 	}
-	info := vk.ShaderModuleCreateInfo{sType = .SHADER_MODULE_CREATE_INFO, codeSize = len(code.spirv), pCode = words}
+	size := len(code.spirv)
+	// A device without half floats runs the halves of the code as floats.
+	if !d.info.features.fp16 && spirv_declares_half(words[:size / 4]) {
+		widened, problem := spirv_widen_half(words[:size / 4], d.allocator)
+		if problem != "" {set_error(d, "shader %s computes in half floats, which this device runs as float, and %s", code.name, problem); return 0}
+		delete(aligned, d.allocator)
+		aligned, words, size = widened, raw_data(widened), len(widened) * 4
+	}
+	info := vk.ShaderModuleCreateInfo{sType = .SHADER_MODULE_CREATE_INFO, codeSize = size, pCode = words}
 	module: vk.ShaderModule
 	if !vk_check(d, d.dvk.CreateShaderModule(d.handle, &info, nil, &module), "vkCreateShaderModule") {return 0}
 	return module
@@ -653,6 +682,7 @@ Vk_Module :: struct {
 @(private)
 vk_module_take :: proc(d: ^Device, code: ^Shader_Code) -> (module: vk.ShaderModule, key: u64) {
 	id := base.hash128(code.spirv)
+	if !d.info.features.fp16 {id[0] = vk_pipeline_key(d, id[0])} // a module of its halves widened
 	sync.guard(&d.module_lock)
 	if m := base.hash_map_ptr(&d.modules, id[0]); m != nil && m.id == id {
 		m.refs += 1
@@ -683,6 +713,10 @@ vk_module_release :: proc(d: ^Device, module: vk.ShaderModule, key: u64) {
 
 @(private)
 vk_merge_bindings :: proc(d: ^Device, p: ^Vk_Pipeline, stages: Shader_Stages, codes: ..^Shader_Code) -> bool {
+	if n := pipeline_bindings(..codes); n > MAX_PIPELINE_BINDINGS {
+		set_error(d, "shader %s and the stages with it use %d binding slots besides the texture table, past %d", codes[0].name if codes[0] != nil else "", n, MAX_PIPELINE_BINDINGS)
+		return false
+	}
 	for code in codes {
 		if code == nil {continue}
 		for b in code.bindings {
@@ -852,7 +886,8 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 			pSpecializationInfo = vk_specialization(&specialization, desc.shader, desc.constants)},
 		layout = p.layout,
 	}
-	key := pipeline_key_compute(desc)
+	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
+	key := vk_pipeline_key(d, pipeline_key_compute(desc))
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateComputePipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
@@ -862,6 +897,7 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	vk_pipeline_cache_close(d, key, cache, batch, created, p.kept, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
+	p.pressure = vk_pipeline_pressure(d, p.handle)
 	return vk_pipeline_add(d, &p)
 }
 
@@ -919,6 +955,7 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		a.colorWriteMask = {.R, .G, .B, .A}
 		switch desc.blend[i] {
 		case .Opaque:
+		case .Keep: a.colorWriteMask = {}
 		case .Alpha:
 			a^ = {blendEnable = true, srcColorBlendFactor = .SRC_ALPHA, dstColorBlendFactor = .ONE_MINUS_SRC_ALPHA, colorBlendOp = .ADD,
 				srcAlphaBlendFactor = .ONE, dstAlphaBlendFactor = .ONE_MINUS_SRC_ALPHA, alphaBlendOp = .ADD, colorWriteMask = {.R, .G, .B, .A}}
@@ -952,7 +989,8 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		pRasterizationState = &raster, pMultisampleState = &multisample, pDepthStencilState = &depth,
 		pColorBlendState = &blend, pDynamicState = &dynamic_info, layout = p.layout,
 	}
-	key := pipeline_key_graphics(desc)
+	if d.pipeline_statistics {info.flags += {.CAPTURE_STATISTICS_KHR}}
+	key := vk_pipeline_key(d, pipeline_key_graphics(desc))
 	cache, batch := vk_pipeline_cache_open(d, key)
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateGraphicsPipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
@@ -962,7 +1000,51 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	vk_pipeline_cache_close(d, key, cache, batch, created, p.kept, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
+	p.pressure = vk_pipeline_pressure(d, p.handle)
 	return vk_pipeline_add(d, &p)
+}
+
+// The registers a thread of the pipeline takes, the most of its stages, as
+// the statistics of the driver name them: "Register Count" (NVIDIA), "VGPRs"
+// (AMD) or another with "register" in its name. Zero without statistics.
+@(private)
+vk_pipeline_pressure :: proc(d: ^Device, pipeline: vk.Pipeline) -> (pressure: Pipeline_Pressure) {
+	if !d.pipeline_statistics || d.dvk.GetPipelineExecutablePropertiesKHR == nil || d.dvk.GetPipelineExecutableStatisticsKHR == nil {return}
+	info := vk.PipelineInfoKHR{sType = .PIPELINE_INFO_KHR, pipeline = pipeline}
+	executables: [4]vk.PipelineExecutablePropertiesKHR
+	count := u32(len(executables))
+	for &e in executables {e.sType = .PIPELINE_EXECUTABLE_PROPERTIES_KHR}
+	if result := d.dvk.GetPipelineExecutablePropertiesKHR(d.handle, &info, &count, &executables[0]); result != .SUCCESS && result != .INCOMPLETE {return}
+	for index in 0 ..< min(count, u32(len(executables))) {
+		executable := vk.PipelineExecutableInfoKHR{sType = .PIPELINE_EXECUTABLE_INFO_KHR, pipeline = pipeline, executableIndex = index}
+		statistics: [32]vk.PipelineExecutableStatisticKHR
+		for &statistic in statistics {statistic.sType = .PIPELINE_EXECUTABLE_STATISTIC_KHR}
+		found := u32(len(statistics))
+		if result := d.dvk.GetPipelineExecutableStatisticsKHR(d.handle, &executable, &found, &statistics[0]); result != .SUCCESS && result != .INCOMPLETE {continue}
+		for &statistic in statistics[:min(found, u32(len(statistics)))] {
+			if !vk_statistic_registers(string(cstring(&statistic.name[0]))) {continue}
+			value: u64
+			#partial switch statistic.format {
+			case .UINT64:  value = statistic.value.u64
+			case .INT64:   value = u64(max(statistic.value.i64, 0))
+			case .FLOAT64: value = u64(max(statistic.value.f64, 0))
+			case:          continue
+			}
+			pressure.registers = max(pressure.registers, u16(min(value, u64(max(u16)))))
+		}
+	}
+	return
+}
+
+// Whether a statistic of the driver counts the registers a thread holds, not those it spilled.
+@(private)
+vk_statistic_registers :: proc(name: string) -> bool {
+	if name == "VGPRs" {return true}
+	lower: [64]u8
+	n := min(len(name), len(lower))
+	for i in 0 ..< n {lower[i] = name[i] + 32 if name[i] >= 'A' && name[i] <= 'Z' else name[i]}
+	text := string(lower[:n])
+	return strings.contains(text, "register") && !strings.contains(text, "spill")
 }
 
 // Whether the driver confirmed that a pipeline came from those the device
@@ -984,7 +1066,7 @@ pipeline_bound :: proc(d: ^Device, pipeline: Pipeline) -> time.Tick {
 // compiling it, so who asks for it need not go on without it meanwhile.
 pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {
 	if d.kept_forgotten {return false}
-	return pipeline_store_has(&d.pipelines_kept, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics))
+	return pipeline_store_has(&d.pipelines_kept, vk_pipeline_key(d, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics)))
 }
 
 // Makes pipeline_desc_kept say no, as with a device that keeps none (a first

@@ -9,10 +9,12 @@
 // cull_bins.comp sorts them by into the visible list the draws of the phase
 // read, an instance of a draw a cluster. Phase 0 tests against last frame's
 // pyramid and lists the clusters it hides as candidates of phase 1; phase 1
-// against this frame's. A posed mesh has no boxes of its clusters: the
-// instance stands for them. Blended clusters are the glass passes'. A cluster
+// against this frame's. A cluster of a pose is tested by the box and cone
+// pose_bounds.comp measured of it as posed, where it has them; the instance
+// stands for the others. Blended clusters are the glass passes'. A cluster
 // of a material with a Surface program turns on the resolve of that program.
 #include "cut.slang"
+#include "visibility.slang"
 #include "cull_common.slang"
 #define MIRAI_GROUP_X CULL_TEST_GROUP
 #define MIRAI_GROUP_Y 1
@@ -22,8 +24,8 @@
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint2> cluster_candidates : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 // The visible clusters of both phases as the cull lists them: the instance,
 // the cluster as a word of the index pool, its raster bin and depth bucket
-// (cull_listed_word) and the Surface program its pixels are resolved by (0:
-// its row).
+// (cull_listed_word) and the program and row properties for the resolve
+// (visible_program_word).
 [[vk::binding(SLOT_PASS6, 0)]] RWStructuredBuffer<uint4> listed : register(MIRAI_REGISTER(u, SLOT_PASS6), space0);
 // The draws of the resolve of each Surface program (render.Gpu_Draw): a
 // cluster of a program gives the draw of the program its instance.
@@ -67,7 +69,9 @@ uint4 cluster_pixels(float3 low, float3 high, bool boxed) {
 void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low, float3 high, bool boxed) {
     uint phase = min(params.phase, 1u);
     Instance inst = scene_instance(index);
-    Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
+    uint row = material_of(inst, cluster_material(mesh, c));
+    uint given = material_given(inst.material_values, row);
+    Material m = material_row_at(row, inst.material_values, given);
     uint base = phase == 0u ? 0u : min(cull_state[CULL_LISTED], params.visible_capacity);
     uint first = 0u;
     uint listing = WaveActiveCountBits(true);
@@ -75,7 +79,6 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     uint slot = WaveReadLaneFirst(first) + WavePrefixCountBits(true);
     if (base + slot >= params.visible_capacity) {
         InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_VISIBLE], 1u);
-        InterlockedAdd(stats[0].dropped[CULL_LIST_VISIBLE], 1u);
         return;
     }
     uint bin = (m.two_sided != 0u ? RASTER_BIN_TWO_SIDED : 0u) | (m.alpha_mode == ALPHA_MASK || instance_fade(index, inst) > 0.0 ? RASTER_BIN_TESTED : 0u);
@@ -86,7 +89,8 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
         bucket = depth_bucket(low, high);
         InterlockedAdd(depth_buckets[cull_depth_word(phase, bin & RASTER_BIN_TWO_SIDED, bucket)], 1u);
     }
-    listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), program);
+    uint word = visible_program_word(program, m, inst.material_values, given);
+    listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), word);
     for (uint b = 0u; b < RASTER_BINS; b++) {
         uint binned = WaveActiveCountBits(bin == b);
         if (WaveIsFirstLane() && binned != 0u) InterlockedAdd(cull_state[CULL_BIN_COUNTS + phase * RASTER_BINS + b], binned);
@@ -148,38 +152,43 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
     bool boxed = !posed || posed_bounds(pose_at(inst.pose_slot), ordinal, pose);
     if (!posed) cluster_world_box(inst, mesh, c, low, high);
     else if (boxed) instance_world_box(inst, pose.low, pose.high, low, high);
-    // What the vertex hook moves of an instance of a batch stays in its box grown by how far it moves it.
+    // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
+    float cone_padding = 0.0;
     if (!posed && instance_batched(index)) {
-        float reach = batch_moved_reach(batch_row(batch_of(index)), inst, high.y);
+        Instance row = batch_row(batch_of(index));
+        float reach = batch_cull_reach(row, inst, high.y, batch_reach(row));
+        // The positional bound says nothing about how the normals turn.
+        cone_padding = batch_reach(row) - reach;
         low -= reach;
         high += reach;
     }
     if (MIRAI_CULL_CANDIDATES) {
-        if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) return;
+        if (boxed && occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution)) return;
     } else {
         float scale = instance_scale(inst);
         Material m = material_row(material_of(inst, cluster_material(mesh, c)), inst.material_values);
         if (material_apart(m)) return;
         if (boxed) {
-            bool away = m.two_sided == 0u && (posed ? pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) : cluster_backfacing(inst, scale, c, low, high));
+            bool away = m.two_sided == 0u && (posed ?
+                pose.cone && cone_backfacing(inst, scale, pose.axis, pose.cutoff, low, high) :
+                cluster_backfacing(inst, scale, c, low - cone_padding, high + cone_padding));
             if (!frustum_visible(low, high) || away) return;
             if (params.occlusion != 0u) {
                 if (params.phase == 0u) {
                     float3 before_low, before_high;
                     box_before(inst, low, high, before_low, before_high);
-                    if (occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz)) {
+                    if (occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz, frame.screen.zw)) {
                         uint slot;
                         InterlockedAdd(cull_state[CULL_CANDIDATE_COUNT], 1u, slot);
                         if (slot < params.candidate_capacity) {
                             cluster_candidates[slot] = uint2(index, ordinal);
                             InterlockedMax(cull_state[CULL_CANDIDATE_DISPATCH], slot / MIRAI_GROUP_X + 1u);
                         } else {
-                            InterlockedAdd(cull_state[CULL_DROPPED + 2u], 1u);
-                            InterlockedAdd(stats[0].dropped[2], 1u);
+                            InterlockedAdd(cull_state[CULL_DROPPED + CULL_LIST_CANDIDATES], 1u);
                         }
                         return;
                     }
-                } else if (occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) {
+                } else if (occluded(low, high, frame.view_proj_unjittered, frame.camera_position.xyz, frame.resolution)) {
                     return;
                 }
             }

@@ -20,7 +20,7 @@ Mesh_Builder :: struct {
     slots:[dynamic]Imported_Slot,
     slot_indices:[dynamic][dynamic]u32,
     lookup:map[Vertex_Key]u32,
-    has_uv1:bool, // the mesh has a second set of texture coordinates of its own
+    streams:asset.Mesh_Flags, // vertex colors and independent second coordinates
     untangent:bool, // some corner came without a tangent
     faces:u32,      // triangles added
     // What builder_morph made, in the out allocator of the reader, and the
@@ -129,7 +129,11 @@ builder_triangle :: proc(b:^Mesh_Builder,slot:int,corners:[3]Corner,skin:[3]asse
         uv:[2]f32
         if corner.has_uv {uv=space_uv(space,corner.uv)}
         uv1:=uv
-        if corner.has_uv1 {uv1=space_uv(space,corner.uv1)}
+        if corner.has_uv1 {
+            uv1=space_uv(space,corner.uv1)
+            if uv1!=uv {b.streams+={.Has_Uv1}}
+        }
+        if corner.color!=WHITE {b.streams+={.Has_Colors}}
         position,normal:=corner.position,corner.normal
         if !basis.identity {position,normal=space_point(basis,position),space_direction(basis,normal)}
         vertex:=asset.Vertex{position=position,normal=mm.normal_pack(normal),uv=uv,color=corner.color,material=u32(slot),uv1=uv1}
@@ -365,7 +369,7 @@ builder_morph_tangents :: proc(b:^Mesh_Builder,mesh:Imported_Mesh,deltas:[]asset
 builder_finish :: proc(b:^Mesh_Builder,name:string) -> Imported_Mesh {
     r:=b.r
     builder_tangents(b)
-    mesh:=Imported_Mesh{name=own(r,name),skeleton=-1}
+    mesh:=Imported_Mesh{name=own(r,name),skeleton=-1,flags=b.streams}
     total:=0
     for indices in b.slot_indices {total+=len(indices)}
     all_indices:=make([]u32,total,r.out)
@@ -383,10 +387,6 @@ builder_finish :: proc(b:^Mesh_Builder,name:string) -> Imported_Mesh {
     mesh.skin=own_slice(r,b.skin[:])
     mesh.submeshes=own_slice(r,submeshes[:])
     mesh.slots=own_slice(r,b.slots[:])
-    for vertex in b.vertices {
-        if vertex.color!=WHITE {mesh.flags+={.Has_Colors};break}
-    }
-    if b.has_uv1 {mesh.flags+={.Has_Uv1}}
     mesh.bounds_min,mesh.bounds_max=asset.mesh_bounds(mesh.vertices)
     return mesh
 }

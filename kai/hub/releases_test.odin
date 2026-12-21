@@ -47,7 +47,7 @@ release_pilot :: proc(t:^testing.T) {
                             net_version=1,visibility=.Public,artifact_count=1}
     base.text_set(m.engine_version[:],"0.2.0")
     a:=&m.artifacts[0]
-    a.size,a.digest,a.revision=i64le(size),digest,digest
+    a.size,a.digest,a.revision,a.tree=i64le(size),digest,digest,digest
     base.text_set(a.entry[:],"bin/play")
     if !testing.expect_value(t,kai.release_manifest_sign(&m,&owner),kai.Error.None) {return}
     testing.expect_value(t,remote.release_commit(&p,&m),kai.Error.Missing)
@@ -183,7 +183,7 @@ release_add_windows :: proc(t:^testing.T,sv:^Server,owner:^remote.Session,
     digest:=store.address_of_bytes(windows)
     m.release_id,m.artifact_count={0=9},2
     m.artifacts[1]={target=.Windows_X86_64,entry={0='b'},size=i64le(len(windows)),
-                    digest=digest,revision=m.artifacts[0].revision}
+                    digest=digest,revision=m.artifacts[0].revision,tree=digest}
     testing.expect_value(t,kai.release_manifest_sign(m,&other.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&other,m,{nil,windows}),kai.Error.None) {
         return false
@@ -219,7 +219,7 @@ release_reuse_requires_exact_current_game_artifact :: proc(t:^testing.T) {
     digest:=store.address_of_bytes(bytes)
     m:=kai.Release_Manifest{game_id={0=1},release_id={0=2},created_at=1,
                             engine_version={0='1'},net_version=1,artifact_count=1}
-    m.artifacts[0]={entry={0='a'},digest=digest,revision=digest,size=3}
+    m.artifacts[0]={entry={0='a'},digest=digest,revision=digest,tree=digest,size=3}
     testing.expect_value(t,kai.release_manifest_sign(&m,&p.identity),kai.Error.None)
     if !testing.expect_value(t,remote.release_publish(&p,&m,{bytes}),kai.Error.None) {return}
     // Beginning an upload with another game's digest cannot claim its sealed bytes.

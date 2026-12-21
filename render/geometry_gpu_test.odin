@@ -50,6 +50,44 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	built := 0
 	for ray in m.rays[1:m.ray_count] {if ray.blas != 0 {built += 1}}
 	testing.expectf(t, built == 1, "only the cut wanted has its BLAS: %d", built)
+	// With both variants resident, change only the camera. Trace the same world-space
+	// rays into both cuts, once after a complete build and once after a refit.
+	{
+		pipeline := rhi.pipeline_create_compute(device, {shader = &r.shader_codes[.Rt_Selftest_Comp], name = "ray cut test"})
+		if !testing.expect(t, pipeline != 0) {return}
+		defer rhi.pipeline_destroy(device, pipeline)
+		rays: [16]Vec4
+		for i in 0 ..< 8 {
+			rays[i*2] = {1.12 + f32(i), 4, -393.68 + f32(i) * 0.27, 10}
+			rays[i*2+1] = {0, -1, 0, 0}
+		}
+		input := rhi.buffer_create(device, {size = size_of(rays), usage = {.Storage}, name = "cut rays"})
+		output := rhi.buffer_create(device, {size = 8 * size_of(Vec4), usage = {.Storage}, name = "cut hits"})
+		defer if input != 0 {rhi.buffer_destroy(device, input)}
+		defer if output != 0 {rhi.buffer_destroy(device, output)}
+		if !testing.expect(t, input != 0 && output != 0 && rhi.buffer_upload_slice(device, input, 0, rays[:])) {return}
+		hits: [6][8]Vec4
+		for close, step in ([6]bool{false, false, true, true, true, false}) {
+			view := camera
+			if close {view.position = {6, 0.5, -394}}
+			if step % 3 == 0 {clear(&r.scene.tlas_members)}
+			r.scene.tlas_dirty = true
+			if !testing.expect(t, renderer_frame(r, {camera = view}), r.error) {return}
+			testing.expect_value(t, r.scene.instances[0].meta.x >> INSTANCE_RAY_SHIFT & 3, u32(0) if close else cut)
+			testing.expect_value(t, r.stats.ray_builds.tlas_refit, u32(step % 3 == 2))
+			cmd := rhi.immediate_begin(device)
+			if !testing.expect(t, cmd != nil) {return}
+			rhi.cmd_bind_pipeline(cmd, pipeline)
+			rhi.cmd_bind_accel(cmd, SLOT_TLAS, r.scene.tlas)
+			rhi.cmd_bind_buffer(cmd, 19, input)
+			rhi.cmd_bind_buffer(cmd, 20, output)
+			rhi.cmd_dispatch(cmd, 1)
+			if !testing.expect(t, rhi.immediate_end(device, cmd) && rhi.buffer_read_slice(device, output, 0, hits[step][:])) {return}
+			for h in hits[step] {testing.expect(t, h.x > 3 && h.x < 5 && h.y == 0)}
+		}
+		testing.expect(t, hits[0] != hits[3], "the rays distinguish both cuts")
+		testing.expect(t, hits[2] == hits[3] && hits[5] == hits[0], "refits see the same hits as fresh builds")
+	}
 	// Without instances nothing wants it: it stays a while, then goes.
 	scene_given(r, nil, nil, {}, {})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
@@ -282,13 +320,13 @@ test_sheets :: proc(t: ^testing.T, r: ^Renderer) -> bool {
 }
 
 // The lists that grow, grow to what the frame needs most: those of the cull
-// to the view of the frame that counted most, not the last one; the indices
-// of the meshes drawn whole to what the frame drew of them.
+// to the view of the frame that counted most, not the last one; the clusters
+// of the instances drawn by themselves to what a view listed of them.
 @(test)
 gpu_cull_lists_grow_to_the_view_of_the_frame_that_needs_most :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
-	Case :: enum {Views, Meshes_Drawn_Whole}
+	Case :: enum {Views, Drawn_By_Themselves}
 	for c in Case {
 		f: Fixture
 		if !fixture_init(t, &f, 128, 128, settings) {return}
@@ -306,28 +344,29 @@ gpu_cull_lists_grow_to_the_view_of_the_frame_that_needs_most :: proc(t: ^testing
 			views := [2]Frame_View{{camera = SHEETS_CAMERA, rect = {0, 0, 128, 128}}, {camera = away, rect = {0, 0, 128, 128}}}
 			for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA, views = views[:]}), r.error)}
 			testing.expectf(t, r.scene.cull_wanted[.Raster_Triangles] == (SHEETS_SHOWN + 2) / 3, "the list asks for a third of the first view: %d of %d", r.scene.cull_wanted[.Raster_Triangles], SHEETS_SHOWN)
-		case .Meshes_Drawn_Whole:
-			// The highlighted sheets draw their mesh whole, which the list first has no room for.
+		case .Drawn_By_Themselves:
+			// The highlighted sheets list room for every cluster of their mesh, which the list first has no room for.
 			for &instance in instances {instance.highlight = 1}
 			if !testing.expect(t, scene_given(r, instances[:], nil, {}, {}), r.error) {return}
-			needed := r.scene.meshes[sheet].cluster_count * CLUSTER_DRAW_VERTICES
+			needed := u32(len(instances)) * r.scene.meshes[sheet].cluster_count
 			testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)
-			r.scene.mesh_draws_capacity, r.scene.mesh_draws_wanted = needed - 1, 0
+			r.scene.draw_clusters_capacity, r.scene.draw_clusters_wanted = needed - 1, 0
 			testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)
-			testing.expect(t, !r.scene.meshes[sheet].draw_listed, "a mesh the list has no room for is not drawn")
+			testing.expectf(t, r.scene.draw_clusters_wanted == needed, "the list asks for what the view listed: %d of %d", r.scene.draw_clusters_wanted, needed)
 			for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = SHEETS_CAMERA}), r.error)}
-			testing.expectf(t, r.scene.mesh_draws_wanted == needed && r.scene.meshes[sheet].draw_listed, "the list asks for what the frame drew: %d of %d", r.scene.mesh_draws_wanted, needed)
+			testing.expectf(t, r.scene.draw_clusters_capacity >= needed, "the list grew to it: %d of %d", r.scene.draw_clusters_capacity, needed)
 		}
 		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%v: validation: %s", c, rhi.device_validation_message(f.device))
 	}
 }
 
-// A frame that draws a mesh whole for the first time, for a first
+// A frame that draws an instance by itself for the first time, for a first
 // translucent, a first overlay and a first highlight, allocates nothing and
-// takes nothing of the pools: its indices go to the list the renderer keeps. Other meshes go through the same
-// first, so that the pipelines they ask for are made before.
+// takes nothing of the pools: its clusters go to the list the renderer keeps.
+// Other meshes go through the same first, so that the pipelines they ask for
+// are made before.
 @(test)
-gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T) {
+gpu_instances_drawn_by_themselves_for_the_first_time_allocate_nothing :: proc(t: ^testing.T) {
 	settings := DEFAULT_SETTINGS
 	settings.gi_enabled, settings.taa = false, false
 	f: Fixture
@@ -338,7 +377,7 @@ gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T
 	glass.alpha_mode, glass.opacity = .Blend, 0.5
 	glow.emission, glow.opacity = {1, 0, 0}, 0.5
 	materials_set(r, {glass, glow})
-	// A mesh each, so that each change draws one whole for the first time.
+	// A mesh each, so that each change draws one by itself for the first time.
 	instances: [6]Instance_Desc
 	for &instance, i in instances {
 		sheet, made := test_sheet(t, r)
@@ -379,7 +418,7 @@ gpu_meshes_drawn_whole_for_the_first_time_allocate_nothing :: proc(t: ^testing.T
 			settle(t, &f)
 		}
 	}
-	for instance in instances {testing.expectf(t, r.scene.meshes[instance.mesh].draw_listed, "the mesh of %d is drawn whole", instance.object_id)}
+	testing.expectf(t, r.scene.draw_clusters_wanted <= r.scene.draw_clusters_capacity, "the list holds what the view listed: %d of %d", r.scene.draw_clusters_wanted, r.scene.draw_clusters_capacity)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -426,6 +465,65 @@ gpu_triangles_past_their_list_are_drawn_in_the_rounds_after :: proc(t: ^testing.
 	r.scene.cull_wanted[.Raster_Triangles], r.scene.raster_share[1] = 0, SIDE * SIDE + 1
 	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, r.scene.cull_wanted[.Raster_Triangles] == THIRD, "the list asks for a third of the triangles that show, of what was left out too: %d", r.scene.cull_wanted[.Raster_Triangles])
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// The nested eye sees one sheet per round. It shares the main eye's lists
+// and shadow maps, but the main eye sees just one sheet for the whole frame.
+@(test)
+gpu_nested_rounds_keep_depth_and_grow_the_raster_lists :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r, device := f.renderer, f.device
+	camera := Camera{position = {0, 1, 5}, forward = {0, 0, -1}, up = {0, 1, 0},
+	                 fov_y = 60, near = 0.05, far = 50, exposure = UNIT_EXPOSURE}
+	sun := Sun_Desc{direction = {1, 1, 1}, color = 1, illuminance = 1, enabled = true}
+	sheet := sheet_mesh(r)
+	shift := 100
+	planes: [5]Instance_Desc
+	planes[0] = {object_id = 1, mesh = sheet, transform = standing({0, 1, -5}, 30, 20)}
+	for i in 1 ..< len(planes) {
+		at := Vec3{f32(shift), 1, f32(2 - i)}
+		planes[i] = {object_id = u64(i + 1), mesh = sheet, transform = standing(at, 24, 16)}
+	}
+	if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+	r.scene.raster_share[1] = 2
+	for count in ([3]int{3, 4, 0}) {
+		scene := planes[:count + 1] if count > 0 else nil
+		if !testing.expect(t, scene_given(r, scene, nil, sun, {}), r.error) {return}
+		for frame in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT + 2 {
+			if !testing.expect(t, nested_right_half(r, &shift), r.error) {return}
+			if !testing.expect(t, fixture_frame(&f, {camera = camera}), r.error) {return}
+			rhi.device_wait_idle(device)
+			stats: [1]Gpu_Cull_Stats
+			if !testing.expect(t, rhi.buffer_read_slice(device, r.stats_buffer, 0, stats[:])) {return}
+			s := &stats[0]
+			testing.expect_value(t, s.most_raster_need[1], u32(2 * count))
+			testing.expect_value(t, s.views_shadow, s.shadow)
+			if count == 0 {
+				testing.expect(t, s.most_dropped == {} && s.shadow.maps == 0 && s.raster == {})
+				break
+			}
+			testing.expect(t, s.shadow.maps > 0 && s.visible_instances == 1 && s.raster[1] == 2)
+			dropped := s.most_dropped[.Raster_Triangles]
+			if count == 4 && frame == 0 {testing.expect_value(t, dropped, u32(2))}
+			if count == 4 && dropped != 0 && frame < rhi.MAX_FRAMES_IN_FLIGHT + 1 {continue}
+			testing.expect_value(t, dropped, u32(0))
+			depth: [48][64]f32
+			if !testing.expect(t, rhi.texture_read(device, r.targets.linear_depth, mem.slice_data_cast([]u8, depth[:]))) {return}
+			testing.expectf(t, abs(depth[24][12] - 10) < 0.01 && abs(depth[24][48] + 4) < 0.01,
+			                "%d sheets, frame %d: main depth %v, nearest nested depth %v",
+			                count, frame, depth[24][12], depth[24][48])
+		}
+		if count == 3 {testing.expect_value(t, r.scene.raster_share[1], u32(2))}
+		if count == 4 {
+			testing.expect_value(t, r.scene.cull_wanted[.Raster_Triangles], u32(3))
+			testing.expect(t, r.scene.raster_share[1] > 2)
+		}
+	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 

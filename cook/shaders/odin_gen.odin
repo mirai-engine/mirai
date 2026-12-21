@@ -29,7 +29,7 @@ import "mirai:std/jobs"
 //   - of each stage (name.comp.slang, .vert, .frag): its ConstantBuffer at
 //     SLOT_PARAMS as <Stem>_Params with <stem>_params, each binding at
 //     SLOT_PASS0..9 as SLOT_<STEM>_<BINDING> (the slot pass_upload and
-//     pass_texture take), a read-only StructuredBuffer of them with
+//     pass_resource take), a read-only StructuredBuffer of them with
 //     <stem>_upload_<binding> and a ConstantBuffer with <stem>_constants_<binding>.
 //
 // Every struct has the offsets and the size Slang gives it in the layout the
@@ -482,16 +482,74 @@ reflections_run :: proc(r:^Reflection_Jobs,workers:int) {
     jobs.system_destroy(&js)
 }
 
-// A target with sources can legitimately emit no package. Only an absent
-// file matches that case. Check emitted bytes even when the inputs match.
+// The stamp of a target: "<files> <reach> <output>". files: of every file the bindings may
+// read (the sources of its folder, its includes and those of the engine), which a build checks
+// before it reflects anything; reach: of what its sources reach of them once the includes of a
+// generation are written (bindings_reach); output: of the file, "-" without one.
 @(private)
-bindings_current :: proc(stamp,file,digest:string) -> bool {
-    kept,unread:=os.read_entire_file(stamp,context.temp_allocator)
-    if unread!=nil {return false}
+Bindings_Stamp :: struct {files,reach,output:string}
+
+@(private)
+bindings_stamp_read :: proc(stamp:string) -> (kept:Bindings_Stamp,ok:bool) {
+    data,unread:=os.read_entire_file(stamp,context.temp_allocator)
+    if unread!=nil {return}
+    words:=strings.fields(string(data),context.temp_allocator)
+    if len(words)!=3 {return}
+    return {words[0],words[1],words[2]},true
+}
+
+// The hash of the file as the stamp names it. A target with sources can legitimately emit no
+// package: only an absent file matches that case. Emitted bytes are checked even when the
+// inputs match.
+@(private)
+bindings_output :: proc(file:string) -> (output:string,ok:bool) {
     data,error:=os.read_entire_file(file,context.temp_allocator)
-    if error!=nil && error!=.Not_Exist {return false}
-    output:=sha_of(data,context.temp_allocator) if error==nil else "-"
-    return string(kept)==fmt.tprintf("%s %s",digest,output)
+    if error!=nil && error!=.Not_Exist {return}
+    return sha_of(data,context.temp_allocator) if error==nil else "-",true
+}
+
+// The sources of a target the bindings reflect: its stages and those that declare frame and
+// shared structs. Another source (a program, a helper) counts by what they reach of it and, for
+// a program, by what the catalog reflects of it: an edit of the body of a program reflects
+// nothing.
+@(private)
+bindings_roots :: proc(sources:[]string,files:^Sources) -> []string {
+    roots:=make([dynamic]string,context.temp_allocator)
+    for path in sources {
+        _,_,is_stage:=stage_of(path_name(path))
+        declared,_:=declared_structs(string(sources_file(files,path).data),path,context.temp_allocator)
+        if is_stage || len(declared)>0 {append(&roots,path)}
+    }
+    return roots[:]
+}
+
+// What the bindings of a target are made from once the includes of a generation are written:
+// the configuration, what its sources reach of every file they include (declarations.odin),
+// generated or not, and the programs of the catalog they declare. An edit no source of the
+// target reaches leaves it as it was.
+@(private)
+bindings_reach :: proc(
+    configuration,label:string,sources:[]string,programs:[]abi.Program,includes:[]string,
+    owners:[]Extension_Folder,bases:[]Base,files:^Sources,
+) -> string {
+    paths:=make([dynamic]string,context.temp_allocator)
+    seen:=make(map[string]bool,context.temp_allocator)
+    for source in sources {
+        for dep in dependencies(source,includes,context.temp_allocator,files,owners=owners) {
+            if seen[dep] {continue}
+            seen[dep]=true
+            append(&paths,dep)
+        }
+    }
+    names:=make([]string,len(paths),context.temp_allocator)
+    for path,i in paths {names[i]=stable_name(path,bases,context.temp_allocator)}
+    hash:Sha256
+    sha_begin(&hash)
+    sha_text(&hash,configuration)
+    sha_text(&hash,label)
+    reach_hash(&hash,paths[:],names,sources,files)
+    for program in programs {sha_text(&hash,fmt.tprintf("%s %v %s %v\n",program.name,program.domain,program.source,program.parameters))}
+    return sha_hex(&hash,context.temp_allocator)
 }
 
 // Writes the bindings of each target when what they are made from changed: the sources of its
@@ -523,16 +581,16 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     compiler,available:=tool_state(slangc)
     files:Sources
     sources_init(&files,context.temp_allocator)
+    configuration:=strings.concatenate({
+        BINDINGS_VERSION,"\x00",SLANG_VERSION,"\x00",fmt.tprint(compiler),"\x00",
+        strings.join(SLANG_FLAGS,"\x00",context.temp_allocator),"\x00",
+        strings.join(SLANG_REFLECTION,"\x00",context.temp_allocator),"\x00",
+        strings.join(SPIRV_FLAGS,"\x00",context.temp_allocator),"\x00",
+        shared_constants(),"\x00",material_schema(),
+    },context.temp_allocator)
     engine:Sha256
     sha_begin(&engine)
-    sha_text(&engine,BINDINGS_VERSION)
-    sha_text(&engine,SLANG_VERSION)
-    sha_text(&engine,fmt.tprint(compiler))
-    for flags in ([][]string{SLANG_FLAGS,SLANG_REFLECTION,SPIRV_FLAGS}) {
-        sha_text(&engine,strings.join(flags,"\x00",context.temp_allocator))
-    }
-    sha_text(&engine,shared_constants())
-    sha_text(&engine,material_schema())
+    sha_text(&engine,configuration)
     for folder in ENGINE_INCLUDES {
         for path in sources_below(&files,path_join(root,folder,allocator=context.temp_allocator)) {
             sha_text(&engine,path[len(root):])
@@ -552,7 +610,13 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     for folder in ENGINE_INCLUDES {append(&search_dirs,path_join(root,folder,allocator=context.temp_allocator))}
     for owner in owners {append(&search_dirs,owner.folder)}
 
-    Pending :: struct {target:Bindings_Target,folder,file,stamp,digest:string,bindings:Bindings,declared:[]Declared_Struct,sources:[]string}
+    Pending :: struct {
+        target:Bindings_Target,
+        folder,file,stamp,digest,reach,label:string,
+        kept:Bindings_Stamp,
+        bindings:Bindings,declared:[]Declared_Struct,sources:[]string,
+        same:bool, // what its sources reach is as the stamp has it: only the stamp is written
+    }
     pending:=make([dynamic]Pending,context.temp_allocator)
     out:=make([dynamic]string,allocator)
     for target in targets {
@@ -584,7 +648,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         }
         // Without sources there is nothing to bind, and nothing to reflect.
         if len(slang_sources)==0 {
-            if os.is_file(file) {
+            if base.is_file(file) {
                 if os.remove(file)!=nil {return out[:],fmt.aprintf("could not remove %s",file,allocator=allocator)}
                 os.remove(path_parent(file))
                 append(&out,strings.clone(file,allocator))
@@ -603,8 +667,9 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             }
         }
         own:=sha_hex(&digest,context.temp_allocator)
-        if available && bindings_current(stamp,file,own) {continue}
-        append(&pending,Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,sources=slang_sources[:]})
+        kept,stamped:=bindings_stamp_read(stamp)
+        if output,read:=bindings_output(file);available && stamped && read && kept.files==own && kept.output==output {continue}
+        append(&pending,Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,label=label,kept=kept,sources=slang_sources[:]})
     }
     if len(pending)==0 {return out[:],""}
 
@@ -624,11 +689,32 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     reflection_cache:=path_join(workspace.cache_folder(root,CACHE_NAME,context.temp_allocator),CACHE_REFLECTION,allocator=context.temp_allocator)
     catalog,catalog_error:=programs_generate(&runner,root,project,temporary,slangc,version,reflection_cache,options.sources,context.temp_allocator,&files,workers)
     if catalog_error!="" {return out[:],strings.clone(catalog_error,allocator)}
-    includes:=active_include_dirs(&files,root,project,path_join(temporary,"include",allocator=context.temp_allocator),options.sources,context.temp_allocator)
+    generated:=path_join(temporary,"include",allocator=context.temp_allocator)
+    includes:=active_include_dirs(&files,root,project,generated,options.sources,context.temp_allocator)
+    // An edit of an include that the sources of a target do not reach (an engine include, a
+    // plugin it does not use) reflects nothing.
+    bases:=make([dynamic]Base,context.temp_allocator)
+    append(&bases,Base{"generated/include",generated})
+    if project!="" {append(&bases,Base{"project",project})}
+    for source in options.sources {append(&bases,Base{strings.concatenate({"plugins/",source.name},context.temp_allocator),path_clean(source.folder,context.temp_allocator)})}
+    append(&bases,Base{"engine",root})
+    for &p in pending {
+        prefix:=strings.concatenate({p.label,"/"},context.temp_allocator)
+        programs:=make([dynamic]abi.Program,context.temp_allocator)
+        for program in catalog.programs {
+            if (program.domain==.Surface || program.domain==.Postprocess) && strings.has_prefix(program.source,prefix) {append(&programs,program)}
+        }
+        p.reach=bindings_reach(configuration,p.label,bindings_roots(p.sources,&files),programs[:],includes,owners,bases[:],&files)
+        output,read:=bindings_output(p.file)
+        if !read || p.kept.reach!=p.reach || p.kept.output!=output {continue}
+        p.same=true
+        if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %s %s",p.digest,p.reach,output)) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
+    }
 
     reflections:=make([dynamic]Reflection_Job,context.temp_allocator)
     for &p,index in pending {
-        label:=strings.concatenate({"plugins/",p.target.plugin},context.temp_allocator) if p.target.plugin!="" else "project"
+        if p.same {continue}
+        label:=p.label
         p.bindings.package_name=bindings_package(p.target.plugin,context.temp_allocator)
         p.bindings.label=label
         p.bindings.structs=make([dynamic]Bound_Struct,context.temp_allocator)
@@ -706,12 +792,15 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     reflections_run(&run,workers)
     defer {for &job in reflections {virtual.arena_destroy(&job.arena)}}
 
-    for &p,index in pending {
+    // A target whose sources do not compile keeps the bindings it had; the others are written.
+    problems:=make([dynamic]string,context.temp_allocator)
+    targets_loop: for &p,index in pending {
+        if p.same {continue}
         b:=&p.bindings
         // The structs of the frame and shared lines first: the stages name them by those names.
         for &job in reflections {
             if job.target!=index || job.stage>=0 {continue}
-            if job.problem!="" {return out[:],fmt.aprintf("the frame and shared structs of %s do not compile:\n%s",b.label,job.problem,allocator=allocator)}
+            if job.problem!="" {append(&problems,fmt.tprintf("the frame and shared structs of %s do not compile:\n%s",b.label,job.problem));continue targets_loop}
             parameters,_:=job.data["parameters"].(json.Array)
             for each,i in p.declared {
                 for entry in parameters {
@@ -720,7 +809,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
                     type,_:=parameter["type"].(json.Object)
                     element,_:=type["elementType" if each.frame!="" else "resultType"].(json.Object)
                     name,_,_,invalid:=reflected_struct(b,element,ada_case(each.type,context.temp_allocator),context.temp_allocator)
-                    if invalid!="" {return out[:],fmt.aprintf("%s: %s",b.label,invalid,allocator=allocator)}
+                    if invalid!="" {append(&problems,fmt.tprintf("%s: %s",b.label,invalid));continue targets_loop}
                     if each.frame!="" {append(&b.frames,Bound_Frame{each.frame,name})}
                 }
             }
@@ -728,14 +817,14 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         for &job in reflections {
             if job.target!=index || job.stage<0 {continue}
             stage:=&b.stages[job.stage]
-            if job.problem!="" {return out[:],fmt.aprintf("%s/%s does not compile:\n%s",b.label,stage.source,job.problem,allocator=allocator)}
-            if invalid:=stage_bindings(b,stage,job.data,context.temp_allocator);invalid!="" {return out[:],fmt.aprintf("%s/%s",b.label,invalid,allocator=allocator)}
+            if job.problem!="" {append(&problems,fmt.tprintf("%s/%s does not compile:\n%s",b.label,stage.source,job.problem));continue targets_loop}
+            if invalid:=stage_bindings(b,stage,job.data,context.temp_allocator);invalid!="" {append(&problems,fmt.tprintf("%s/%s",b.label,invalid));continue targets_loop}
         }
         bound:=len(b.structs)>0 || len(b.programs)>0 || len(b.frames)>0
         for stage in b.stages {bound||=stage.params!="" || len(stage.slots)>0}
         output:="-"
         if !bound {
-            if os.is_file(p.file) {
+            if base.is_file(p.file) {
                 if os.remove(p.file)!=nil {return out[:],fmt.aprintf("could not remove %s",p.file,allocator=allocator)}
                 os.remove(path_parent(p.file))
                 append(&out,strings.clone(p.file,allocator))
@@ -749,7 +838,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
                 append(&out,strings.clone(p.file,allocator))
             }
         }
-        if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %s",p.digest,output)) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
+        if !write_file_atomic(p.stamp,transmute([]u8)fmt.tprintf("%s %s %s",p.digest,p.reach,output)) {return out[:],fmt.aprintf("could not write %s",p.stamp,allocator=allocator)}
     }
-    return out[:],""
+    return out[:],strings.join(problems[:],"\n",allocator)
 }

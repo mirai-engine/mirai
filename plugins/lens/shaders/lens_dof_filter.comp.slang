@@ -11,11 +11,10 @@
 void main(uint3 id : SV_DispatchThreadID) {
     int2 p = int2(id.xy);
     if (any(p >= int2(lens.target.xy))) return;
-    float2 uv = (float2(p) + 0.5) * lens.target.zw;
-    float2 o = 0.5 * lens.target.zw;
-    float4 sum = bokeh.SampleLevel(linear_sampler, uv + float2(-o.x, -o.y), 0.0)
-        + bokeh.SampleLevel(linear_sampler, uv + float2(o.x, -o.y), 0.0)
-        + bokeh.SampleLevel(linear_sampler, uv + float2(-o.x, o.y), 0.0)
-        + bokeh.SampleLevel(linear_sampler, uv + float2(o.x, o.y), 0.0);
+    float2 at = float2(p) + 0.5;
+    float4 sum = bokeh.SampleLevel(linear_sampler, lens_layer_uv(at + float2(-0.5, -0.5)), 0.0)
+        + bokeh.SampleLevel(linear_sampler, lens_layer_uv(at + float2(0.5, -0.5)), 0.0)
+        + bokeh.SampleLevel(linear_sampler, lens_layer_uv(at + float2(-0.5, 0.5)), 0.0)
+        + bokeh.SampleLevel(linear_sampler, lens_layer_uv(at + float2(0.5, 0.5)), 0.0);
     layer[p] = sum * 0.25;
 }

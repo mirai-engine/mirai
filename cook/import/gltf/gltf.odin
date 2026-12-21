@@ -23,7 +23,7 @@ import mm "mirai:std/math"
 FORMAT :: importer.Format{
     name="glTF",
     extensions={0=".gltf",1=".glb"},
-    version=2,
+    version=3,
     space=importer.GLTF_SPACE,
     sniff=sniff,
     read=read,
@@ -810,7 +810,6 @@ gltf_primitive :: proc(g:^Gltf,builder:^importer.Mesh_Builder,primitive:cg.primi
     r:=g.r
     count:=int(a.positions.count)
     skinned:=a.joints!=nil && len(pose.joints)>0
-    if a.uvs1!=nil {builder.has_uv1=true}
     index_count:=count
     if primitive.indices!=nil {index_count=int(primitive.indices.count)}
     if primitive.type==.triangles && index_count%3!=0 {return importer.fail(r,.Malformed,"a glTF triangle index count is not a multiple of three")}

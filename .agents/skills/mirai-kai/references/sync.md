@@ -7,8 +7,8 @@ Play have separate endpoints. Clients open TCP sessions on demand. See `kai/nois
 
 ## The connection
 
-- Wave 5 uses Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/19`
-  (`NOISE_PROLOGUE`) and banner `KAI0019` followed by LF (`WIRE_BANNER`, eight bytes).
+- Wave 5 uses Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256), prologue `kai/20`
+  (`NOISE_PROLOGUE`) and banner `KAI0020` followed by LF (`WIRE_BANNER`, eight bytes).
   The banner precedes handshake message 1 so wire mismatches fail
   immediately with `Error.Version` ("update Mirai") on both ends.
 - Mutual Ed25519 device-key authentication over the handshake hash; clients dial `host:port#<key>`
@@ -137,11 +137,14 @@ events) via TCP simultaneous open (`conn_meet` reusing the watch socket's port w
 - The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
   Set `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` to disable serving. Direct TCP uses
   pinned keys, a 1.5 s peer lookup and transfer budget, and a 64 MiB limit per peer session.
+- Keys hold the engine and format versions, never the host platform: meshes and textures cook to
+  the same format on every host (GPU block encoders may differ in bits; the first write wins), so
+  macOS and Linux machines share results.
 - Verify chunks and the full object before installing a cache ref. Reject executable headers.
   `cook/kai/shared.odin` accepts only matching mesh and texture IDs, kinds and versions,
   and rejects code and shader chunks. Treat rejected results as misses.
 - The hosted store maps 32-byte keys to immutable first-write-wins objects per org. Ref
-  timestamps update at most hourly (`CACHE_TOUCH`) for TTL/LRU eviction. Member and token
+  timestamps update at most hourly (`store.CACHE_TOUCH`) for TTL/LRU eviction. Member and token
   permissions still apply within the [plan limits](server.md#org-plans-and-billing).
 - `kai/cache` (`Client`) keeps separate read/write sessions (`GIVE_QUEUE` 256, `drain` on close)
   and backs off exponentially (`BACKOFF_MIN` 1 s .. `BACKOFF_MAX` 2 min) during outages so local

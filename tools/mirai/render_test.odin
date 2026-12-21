@@ -1,15 +1,18 @@
 package main
 
+import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import img "mirai:cook/image"
+import "mirai:cook/movie"
 import "mirai:std/base"
 
 @(private="file")
 measured :: proc(view:string,frame_ms,stability,luma:f64,luma_target:=0.0) -> Render_Measure {
-    return {view=view,size={1440,900},render={1440,900},frame_ms=frame_ms,stability=stability,stability_worst=stability,luma=luma,luma_target=luma_target}
+    return {view=view,size={1440,900},scale=100,render={1440,900},frame_ms=frame_ms,stability=stability,stability_worst=stability,luma=luma,luma_target=luma_target}
 }
 
 @(private="file")
@@ -157,6 +160,76 @@ render_plan_load_refuses_a_camera_without_a_target :: proc(t:^testing.T) {
     testing.expect(t,loaded && len(plan.views)==1 && plan.views[0].name=="b" && plan.sizes[0]==[2]int{800,600})
 }
 
+@(test)
+render_checks_use_the_named_cameras_unless_a_render_plan_is_present :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"render-named")
+    if folder=="" {return}
+    cameras:=`{"size":[1440,900],"frames":960,"views":[
+        {"name":"tower","scene":"levels/map.scene","threshold":0.995},
+        {"name":"meadow","scene":"levels/map.scene","position":[1,2,3],"target":[4,5,6],"fov":58.72,"threshold":0.995}]}`
+    if !testing.expect(t,os.write_entire_file(join(folder,CAPTURE_PLAN_FILE),cameras)==nil) {return}
+    plan,ok:=render_plan_load(folder,"meadow","")
+    if !testing.expect(t,ok && plan.fit && len(plan.views)==1 && len(plan.sizes)==1) {return}
+    v:=plan.views[0]
+    testing.expect(t,v.name=="meadow" && v.scene=="levels/map.scene" && v.position[1]==2 && v.target[2]==6 && v.fov==58.72)
+    testing.expect(t,plan.sizes[0]==[2]int{1440,900} && plan.warmup+plan.frames==960)
+    window:=plan
+    window.fit=false
+    testing.expect(t,render_base_key("demo","M4",window,v,plan.sizes[0],100)!=render_base_key("demo","M4",plan,v,plan.sizes[0],100))
+    path:=join(folder,RENDER_PLAN_FILE)
+    testing.expect(t,os.write_entire_file(path,`{}`)==nil)
+    _,ok=render_plan_load(folder,"","")
+    testing.expect(t,!ok,"an invalid render plan cannot be hidden by the named cameras")
+}
+
+@(test)
+render_preload_restarts_only_a_view_that_needed_stand_ins :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    status :: proc(assets,programs,pipelines:int) -> string {
+        return fmt.tprintf(`{{"pending":{{"assets":%d,"programs":%d,"pipelines":%d}}}}`,assets,programs,pipelines)
+    }
+    ready:=status(0,0,0)
+    for c in ([]struct {text:string,frames:int,prior:bool,step:int,clear,failed:bool}{
+        {ready,0,false,0,true,false},
+        {status(301,0,0),0,false,10,false,false},
+        {ready,10,false,10,true,false},
+        {status(0,1,0),20,true,10,false,false},
+        {status(0,0,2),30,false,10,false,false},
+        {ready,40,false,5,true,false},
+        {ready,45,true,0,true,false},
+        {status(1,0,0),45,false,0,false,true},
+        {"{}",0,false,0,false,true},
+        {status(0,-1,0),0,false,0,false,true},
+    }) {
+        step,clear,problem:=render_load_step(c.text,c.frames,45,c.prior)
+        testing.expectf(t,step==c.step && clear==c.clear && (problem!="")==c.failed,
+                        "%v at frame %d: %d %v %s",c.text,c.frames,step,clear,problem)
+    }
+}
+
+@(test)
+render_projects_follow_the_checkout_only_when_inside_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"render-external")
+    if folder=="" {return}
+    root:=join(folder,"engine")
+    game:=join(folder,"engine-games","Dreamscape")
+    id,inside:=measure_project_path(root,game)
+    testing.expect(t,!inside && id==game)
+    if !testing.expect(t,base.make_directory_all(game)==nil) {return}
+    for checkout in ([]string{game,join(game,"assets"),root}) {
+        _,built:=render_other_checkout("base",checkout,id,false)
+        testing.expect(t,!built && !os.exists(join(checkout,".mirai")))
+    }
+    if !testing.expect(t,base.make_directory_all(join(root,"tools","mirai"))==nil) {return}
+    for name in ([2]string{"AGENTS.md","mirai"}) {testing.expect(t,os.write_entire_file(join(root,name),"")==nil)}
+    testing.expect_value(t,measure_checkout_problem(root,game),"")
+    testing.expect(t,measure_checkout_problem(root,game,root)!="")
+    id,inside=measure_project_path(root,join(root,"templates","game"))
+    testing.expect(t,inside && id=="templates/game")
+}
+
 // The options of a check, and those that cannot go together, refused with
 // what is wrong.
 @(test)
@@ -180,7 +253,7 @@ render_options_parse_reads_the_flags_and_refuses_what_cannot_go_together :: proc
     small:=Render_Plan{sizes={{1440,900}},warmup=20,frames=10,interval=5,captures=2}
     testing.expect_value(t,render_plan_fast(small).warmup,20)
     testing.expect_value(t,render_plan_fast(small).frames,10)
-    testing.expect(t,render_base_key("demo","RTX 3070",fast,{name="night"},{1440,900})!=render_base_key("demo","RTX 3070",full,{name="night"},{1440,900}),"--fast keeps separate saved-base keys")
+    testing.expect(t,render_base_key("demo","RTX 3070",fast,{name="night"},{1440,900},100)!=render_base_key("demo","RTX 3070",full,{name="night"},{1440,900},100),"--fast keeps separate saved-base keys")
 }
 
 // A saved base serves the check that would measure the same images: the key
@@ -190,16 +263,17 @@ render_base_key_names_what_a_measure_depends_on :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     view:=Render_View{name="night",scene="scenes/night.scene",position={0,1,2},target={0,0,0},play={{repeat=2,step=`{"for":1}`}}}
     plan:=Render_Plan{sizes={{1440,900}},warmup=600,frames=180,interval=60,captures=3,views={view}}
-    key:=render_base_key("demo","RTX 3070",plan,view,{1440,900})
+    key:=render_base_key("demo","RTX 3070",plan,view,{1440,900},100)
     moved:=view
     moved.position={0,1,3}
     longer:=plan
     longer.frames=240
-    testing.expect(t,render_base_key("demo","RX 7900",plan,view,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,moved,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{3072,1728})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",longer,view,{1440,900})!=key)
-    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},true)!=key,"a dev build does not serve a --release one")
+    testing.expect(t,render_base_key("demo","RX 7900",plan,view,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,moved,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{3072,1728},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",longer,view,{1440,900},100)!=key)
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},67)!=key,"a scale is another measure")
+    testing.expect(t,render_base_key("demo","RTX 3070",plan,view,{1440,900},100,true)!=key,"a dev build does not serve a --release one")
 }
 
 // The quality of a saved base serves any check; its cost, only a check that
@@ -251,10 +325,10 @@ render_judge_repeats_a_cost_past_the_limit_and_judges_the_repeat :: proc(t:^test
     append(&report.runs,head,base)
     render_judge(&report)
     repeat:=render_repeat_list(report)
-    testing.expectf(t,len(repeat)==1 && repeat[0]==Render_Key{"showcase",{1440,900}},"%v",repeat)
-    sub:=render_plan_only({views={{name="showcase"},{name="boils"}}},repeat,{1440,900})
+    testing.expectf(t,len(repeat)==1 && repeat[0]==Render_Key{"showcase",{1440,900},100},"%v",repeat)
+    sub:=render_plan_only({views={{name="showcase"},{name="boils"}}},repeat,{1440,900},100)
     testing.expect(t,len(sub.views)==1 && sub.views[0].name=="showcase")
-    testing.expect_value(t,len(render_plan_only({views={{name="showcase"}}},repeat,{3072,1728}).views),0)
+    testing.expect_value(t,len(render_plan_only({views={{name="showcase"}}},repeat,{3072,1728},100).views),0)
 
     append(&report.runs[0].repeats,measured("showcase",2.15,0.04,0.1))
     append(&report.runs[1].repeats,measured("showcase",2.1,0.04,0.1))
@@ -326,7 +400,7 @@ render_flagged_lists_what_a_report_marked :: proc(t:^testing.T) {
     append(&head.measures,measured("fine",2,0.04,0.1),measured("slower",2.5,0.04,0.1),broken)
     append(&report.runs,head)
     append(&report.verdicts,Render_Verdict{view="slower",size={1440,900},metric="cost",failed=true},Render_Verdict{view="fine",size={1440,900},metric="cost"},Render_Verdict{view="slower",size={1440,900},metric="stability",failed=true})
-    views,sizes:=render_flagged(report)
+    views,sizes,_:=render_flagged(report)
     testing.expectf(t,len(views)==2 && views[0]=="slower" && views[1]=="broken","%v",views)
     testing.expectf(t,len(sizes)==2 && sizes[0]==[2]int{1440,900} && sizes[1]==[2]int{3072,1728},"%v",sizes)
 }
@@ -485,9 +559,98 @@ render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T
 // flag is opened without it.
 @(test)
 headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T) {
-    native:=headless_command("editor","demo",7990,{1440,900},true)
+    native:=headless_command("editor","demo","base",7990,{1440,900},100)
+    args:=strings.join(native[:]," ",context.temp_allocator)
+    testing.expect(t,strings.contains(args," --engine base "),args)
     testing.expect(t,slice.contains(native[:],"--native-resolution") && slice.contains(native[:],"--headless"),strings.join(native[:]," ",context.temp_allocator))
-    older:=headless_command("editor","demo",7990,{1440,900},false)
+    older:=headless_command("editor","demo","base",7990,{1440,900},0)
     testing.expect(t,!slice.contains(older[:],"--native-resolution"))
     testing.expect_value(t,len(native),len(older)+1)
+    scaled:=headless_command("editor","demo","base",7990,{1440,900},67)
+    testing.expect_value(t,strings.join(scaled[len(older):]," ",context.temp_allocator),"--render-scale 67")
+}
+
+// The scene alone of each view against that of the base: HDR-FLIP where both
+// kept the image before the tonemap, FLIP of the PNGs where one did not, a
+// view past a limit of its own fails with its error map beside the report,
+// and one without a capture in the base is not compared.
+@(test)
+render_flip_judges_the_scene_of_each_view_against_the_base :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"render-flip")
+    if folder=="" {return}
+    // FLIP workers allocate concurrently. The test thread's temporary arena is local to it.
+    arena:virtual.Arena
+    if !testing.expect(t,virtual.arena_init_growing(&arena)==nil) {return}
+    defer virtual.arena_destroy(&arena)
+    context.allocator=virtual.arena_allocator(&arena)
+    W,H :: 64,48
+    write :: proc(t:^testing.T,folder,name:string,scale:f32,exr:bool) -> string {
+        pixels:=make([]u8,W*H*4)
+        linear:=make([]f32,W*H*4)
+        for y in 0..<H {
+            for x in 0..<W {
+                at:=(y*W+x)*4
+                v:=[3]f32{f32(x)/W,f32(y)/H,0.5}*scale
+                for c in 0..<3 {linear[at+c],pixels[at+c]=v[c],u8(min(v[c],1)*255)}
+                linear[at+3],pixels[at+3]=1,255
+            }
+        }
+        png:=join(folder,fmt.tprintf("%s.png",name))
+        testing.expect_value(t,img.image_write(png,{pixels=pixels,width=W,height=H}),img.Error.None)
+        if exr {testing.expect_value(t,movie.exr_write(join(folder,fmt.tprintf("%s.exr",name)),linear,W,H),movie.Error.None)}
+        return png
+    }
+    scene :: proc(view,image:string,limit:=Render_Flip_Limit{RENDER_FLIP_MEAN,RENDER_FLIP_P99}) -> Render_Measure {
+        m:=measured(view,2,0.04,0.1)
+        m.scene_image,m.flip.limit=image,limit
+        if view=="png" || view=="missing" {m.scale=67}
+        return m
+    }
+    report:Render_Report
+    head:=Render_Run{name="head"}
+    before:=Render_Run{name="base"}
+    reference:=write(t,folder,"reference",1,true)
+    append(&before.measures,scene("same",reference),scene("darker",reference),scene("lenient",reference),scene("png",write(t,folder,"png-base",1,false)),scene("missing",""))
+    append(&head.measures,scene("same",write(t,folder,"same",1,true)),scene("darker",write(t,folder,"darker",0.6,true)),scene("lenient",write(t,folder,"lenient",0.6,true),{0.5,0.9}),scene("png",write(t,folder,"png-head",0.6,true)),scene("missing",reference))
+    append(&report.runs,head,before)
+    render_flip(&report,folder)
+    render_judge(&report)
+    Case :: struct {view,metric:string,failed:bool,note:string}
+    cases:=[]Case{
+        {"same","flip",false,"HDR"},
+        {"same","flip_p99",false,"HDR"},
+        {"darker","flip",true,"HDR, error map "},
+        {"darker","flip_p99",true,"HDR, error map "},
+        {"lenient","flip",false,"HDR"},
+        {"png","flip",true,"LDR, error map "},
+        {"png","flip_p99",true,"LDR, error map "},
+        {"missing","flip",false,"the base has no capture of the scene alone"},
+    }
+    for c in cases {
+        v,found:=judged(report,c.view,c.metric)
+        expected_scale:=67 if c.view=="png" || c.view=="missing" else 100
+        testing.expectf(t,found && v.scale==expected_scale && v.failed==c.failed && strings.has_prefix(v.note,c.note),"%s %s: %v",c.view,c.metric,v)
+    }
+    same,_:=judged(report,"same","flip")
+    testing.expectf(t,same.head==0 && same.base==RENDER_FLIP_MEAN,"identical scenes: %v",same)
+    testing.expect(t,os.is_file(join(folder,"darker-1440x900-flip.png")) && os.is_file(join(folder,"png-1440x900-67-flip.png")),"the error maps of the views that failed")
+    testing.expect(t,!os.is_file(join(folder,"same-1440x900-flip.png")) && !os.is_file(join(folder,"lenient-1440x900-flip.png")),"no error map of the views that passed")
+    testing.expect_value(t,report.regressions,4)
+    _,_,scales:=render_flagged(report)
+    testing.expectf(t,slice.equal(scales,[]int{100,67}),"FLIP rerun scales: %v",scales)
+    lines:=render_summary(report)
+    testing.expectf(t,strings.contains(lines[0],"REGRESSION darker 1440x900: FLIP mean") && strings.contains(lines[0],"error map"),"%v",lines)
+
+    // An unreadable capture of a measured scene must leave the check incomplete.
+    report.runs[0].measures[0].scene_image=join(folder,"unreadable.png")
+    render_flip(&report,folder)
+    render_judge(&report)
+    testing.expect_value(t,report.failed_views,1)
+    testing.expect(t,strings.contains(report.runs[0].measures[0].failure,"unreadable.png"))
+
+    // The limits of a view come from the plan.
+    write_plan :: proc(t:^testing.T,folder,text:string) {testing.expect(t,os.write_entire_file(join(folder,RENDER_PLAN_FILE),text)==nil)}
+    write_plan(t,folder,`{"sizes":[[1440,900]],"warmup":10,"frames":10,"interval":5,"captures":2,"views":[{"name":"water","scene":"w.scene","flip":{"mean":0.05}}]}`)
+    plan,loaded:=render_plan_load(folder,"","")
+    testing.expect(t,loaded && plan.views[0].flip==Render_Flip_Limit{0.05,0})
 }

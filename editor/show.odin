@@ -91,7 +91,7 @@ restart_args_windowed :: proc(s:^Session) {
         case "--headless","--hidden","--preferences","--no-gpu","--native-resolution":
             delete(s.args[i])
             continue
-        case "--width","--height","--density":
+        case "--width","--height","--density","--render-scale":
             delete(s.args[i])
             if i+1<len(s.args) {delete(s.args[i+1])}
             i+=1

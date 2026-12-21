@@ -84,8 +84,9 @@ Graphics_Status :: struct {
     vsync:bool,
     frame_generation:bool `mirai:"label=Asked for: only a technique that offers it (FSR 3.1) generates frames"`,
     generated:bool `mirai:"label=The last frame drew an image shown before its own"`,
-    frame_generation_note:string `mirai:"label=Why none is generated though asked for: the cap of the frames shown or the antialiasing or the window; empty when one is or none is asked for"`,
-    resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Auto: a step below those they span; 16384, Native: those they span"`,
+    frame_generation_note:string `mirai:"label=Why none is generated though asked for: the cap of the frames shown, the frames a second of the game, the antialiasing or the window; empty when one is or none is asked for"`,
+    resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Auto: render_scale of those they span; 16384, Native: those they span"`,
+    render_scale:u32 `mirai:"label=Of the lines the views span, the percentage Auto draws: the preset sets it"`,
     antialiasing:[24]u8 `mirai:"text,label=The technique of the setting: off or taa or one a plugin offers"`,
     antialiasing_note:string `mirai:"label=Why another technique resolves the image; empty when the one of the setting does"`,
     ray_tracing:[16]u8 `mirai:"text,label=Asked for: Auto or Software or Hardware"`,
@@ -218,7 +219,7 @@ api_import_status_answer :: proc(s:^Session,call:^api.Call) {
 api_graphics_fill :: proc(s:^Session,result:^Graphics_Status,g:^erender.Graphics_Settings,allocator:=context.temp_allocator) {
     if g==nil {return}
     base.text_set(result.preset[:],graphics_quality_label(erender.graphics_quality_of(g^)))
-    result.frame_limit,result.vsync,result.resolution=g.frame_limit,g.vsync,g.resolution
+    result.frame_limit,result.vsync,result.resolution,result.render_scale=g.frame_limit,g.vsync,g.resolution,g.render_scale
     result.frame_generation=g.frame_generation
     effective:=erender.graphics_effective(g^,s.app)
     result.frame_generation_note=api.clone_text(allocator,effective.frame_generation_note)

@@ -12,19 +12,27 @@ import "mirai:rhi"
 // a view that turns, an eye that jumps and a sun that turns cost what a still
 // one costs. A level does not turn with the view and moves by whole texels of
 // its own, which lie on the world, so that its texels hold the same places
-// while the eye moves.
+// while the eye moves. Of a level the frame draws only the casters whose
+// footprint covers a square some receiver of the view reads this frame, by
+// its depth (shadow_receivers_record), and of a level none reads, none. The
+// atlas holds as many levels as the settings of the view reach
+// (shadow_atlas_shape).
 SHADOW_SUN_LEVELS :: abi.SHADOW_SUN_MAPS
 SHADOW_MAP_ROWS :: abi.SHADOW_MAP_ROWS
 // The half width of the first level of the sun, metres: each level after it
 // is twice as wide, a texel of its map as many times wider, and a point takes
 // the first whose square holds it by how far from the eye it lies across the
-// light (sun_pick of shadow_maps.slang). What lies wholly within the square
-// of a level is drawn into none of the coarser ones, whose points lie past it
-// (shadow_map_draws of shadow_cull.slang): a caster is drawn into the
-// level or two around where it stands, not into every one that holds it.
+// light (sun_pick of shadow_maps.slang). A coarser level skips a caster,
+// cluster or placed triangle whose entire footprint lies inside a finer
+// level beyond the filter margin (shadow_inside_inner in shadow_cull.slang).
 SHADOW_SUN_FIRST :: f32(4)
 // Metres along the light a level of the sun holds past the scene, each way.
 SHADOW_SUN_MARGIN :: f32(4)
+// Texels of a level around a point of glass or of a forward blend its taps
+// read at most (shadow_filter_reach of shadow_maps.slang, and one), and the
+// metres what draws them may move past their box (waves, the vertex hook).
+SHADOW_RECEIVER_REACH :: f32(37)
+SHADOW_RECEIVER_SLACK :: f32(1)
 
 Gpu_Shadow_Map :: struct {
 	origin:  Vec3,
@@ -36,7 +44,8 @@ Gpu_Shadow_Map :: struct {
 	forward: Vec3,
 	pad1:    u32,
 	span:    Vec4,
-	// First column and row of the atlas, side in texels, unused.
+	// First column and row of the atlas, side in texels, the width and
+	// height of the atlas in texels, 16 bits each.
 	rect:    [4]u32,
 }
 #assert(size_of(Gpu_Shadow_Map) == SHADOW_MAP_ROWS * 16)
@@ -44,6 +53,29 @@ Gpu_Shadow_Map :: struct {
 Shadow_Atlas :: struct {
 	depth:  rhi.Texture,
 	levels: u32,
+}
+
+// The levels of the sun the atlas of a view holds: as many as reach
+// `distance` (Settings.sun_distance; 0: every one).
+@(private)
+shadow_sun_level_count :: proc "contextless" (distance: f32) -> int {
+	if !(distance > 0) {return SHADOW_SUN_LEVELS}
+	for k in 0 ..< SHADOW_SUN_LEVELS {
+		if SHADOW_SUN_FIRST * f32(u32(1) << u32(k)) >= distance {return k + 1}
+	}
+	return SHADOW_SUN_LEVELS
+}
+
+// The columns and rows of squares of SHADOW_SUN_SIDE an atlas of that many
+// levels takes: the fewest squares that hold them, then the most square.
+@(private)
+shadow_atlas_shape :: proc "contextless" (levels: int) -> (columns, rows: u32) {
+	n := u32(clamp(levels, 1, SHADOW_SUN_LEVELS))
+	for r in u32(1) ..= n {
+		c := (n + r - 1) / r
+		if columns == 0 || c * r < columns * rows || c * r == columns * rows && max(c, r) < max(columns, rows) {columns, rows = c, r}
+	}
+	return
 }
 
 // The levels of the sun around the eye, into maps from its first: level k is
@@ -57,9 +89,10 @@ Shadow_Atlas :: struct {
 // at the nearest depth, where it hides them as well. As many levels as reach
 // as far as the scene from the eye, the camera and `distance`
 // (Settings.sun_distance; 0: no nearer than those): past the last the sun
-// reaches a point whole.
+// reaches a point whole. Level k takes square k of an atlas of `columns` by
+// `rows` of them, row by row, and no more levels than those.
 @(private)
-shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec3, camera_far, distance: f32, scene_low, scene_high: Vec3, has_bounds: bool) -> (levels: int) {
+shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec3, camera_far, distance: f32, scene_low, scene_high: Vec3, has_bounds: bool, columns, rows: u32) -> (levels: int) {
 	axis := -linalg.normalize(toward)
 	reference := Vec3{0, 1, 0} if abs(axis.y) < 0.99 else Vec3{1, 0, 0}
 	sr := linalg.normalize(linalg.cross(reference, axis))
@@ -95,14 +128,15 @@ shadow_sun_levels :: proc(maps: []Gpu_Shadow_Map, toward: Vec3, eye, origin: Vec
 	}
 	if camera_far > 0 {extent = min(extent, camera_far)}
 	if distance > 0 {extent = min(extent, distance)}
-	for k in 0 ..< min(SHADOW_SUN_LEVELS, len(maps)) {
+	atlas := columns * abi.SHADOW_SUN_SIDE | rows * abi.SHADOW_SUN_SIDE << 16
+	for k in 0 ..< min(SHADOW_SUN_LEVELS, len(maps), int(columns * rows)) {
 		radius := SHADOW_SUN_FIRST * f32(u32(1) << u32(k))
 		texel := 2 * radius / SIDE
 		x, y := math.floor(place.x / texel + 0.5) * texel, math.floor(place.y / texel + 0.5) * texel
 		maps[k] = {
 			origin = from, right = sr, up = su, forward = axis, near = near, far = far,
 			span = {x - radius, y - radius, x + radius, y + radius},
-			rect = {u32(k) % (abi.SHADOW_ATLAS / abi.SHADOW_SUN_SIDE) * abi.SHADOW_SUN_SIDE, u32(k) / (abi.SHADOW_ATLAS / abi.SHADOW_SUN_SIDE) * abi.SHADOW_SUN_SIDE, abi.SHADOW_SUN_SIDE, 0},
+			rect = {u32(k) % columns * abi.SHADOW_SUN_SIDE, u32(k) / columns * abi.SHADOW_SUN_SIDE, abi.SHADOW_SUN_SIDE, atlas},
 		}
 		levels = k + 1
 		if radius >= extent {break}
@@ -147,6 +181,105 @@ Shadow_Params :: struct {
 	planes:                                                      [12]Vec4,
 }
 
+// shadow_receivers.comp Params_Block.
+@(private)
+Receiver_Params :: struct {
+	phase, air, level, pad0: u32,
+	top:                     f32,
+	pad1:                    [3]f32,
+}
+
+// The level of the depth pyramid the rays of the air of a view are read from:
+// texels of 32 pixels, and with those around them, 96.
+SHADOW_RECEIVER_PYRAMID :: u32(4)
+
+// The squares of the levels of the sun a box of the world (relative to the
+// origin) covers on their axes, grown by what the taps of a point of it read
+// and by SHADOW_RECEIVER_SLACK: what glass and forward blends read of them.
+@(private)
+shadow_receivers_box :: proc "contextless" (words: ^[abi.SHADOW_RECEIVER_RAYS]u32, maps: []Gpu_Shadow_Map, low, high: Vec3) {
+	TILES :: abi.SHADOW_RECEIVER_TILES
+	middle, half := (low + high) * 0.5, (high - low) * 0.5
+	if !(half.x >= 0 && half.y >= 0 && half.z >= 0) {return}
+	for m, k in maps {
+		at := Vec2{linalg.dot(middle - m.origin, m.right), linalg.dot(middle - m.origin, m.up)}
+		across := Vec2{linalg.dot(half, Vec3{abs(m.right.x), abs(m.right.y), abs(m.right.z)}), linalg.dot(half, Vec3{abs(m.up.x), abs(m.up.y), abs(m.up.z)})}
+		width := m.span.z - m.span.x
+		grow := SHADOW_RECEIVER_REACH * width / f32(m.rect.z) + SHADOW_RECEIVER_SLACK
+		scale := f32(TILES) / width
+		a := (at - across - grow - m.span.xy) * scale
+		b := (at + across + grow - m.span.xy) * scale
+		if !(b.x >= 0 && b.y >= 0 && a.x < f32(TILES) && a.y < f32(TILES)) {continue}
+		first := [2]u32{u32(clamp(a.x, 0, TILES - 1)), u32(clamp(a.y, 0, TILES - 1))}
+		last := [2]u32{u32(clamp(b.x, 0, TILES - 1)), u32(clamp(b.y, 0, TILES - 1))}
+		for y in first.y ..= last.y {
+			words[u32(k) * abi.SHADOW_RECEIVER_LEVEL + y / 2] |= ((u32(2) << last.x) - (u32(1) << first.x)) << ((y & 1) * TILES)
+		}
+	}
+}
+
+// Gbuffer nodes can add surfaces after the maps. Extensions that sample
+// the atlas can also light points away from opaque depth, such as fog.
+@(private)
+shadow_receivers_air :: proc(p: ^Pass) -> bool {
+	return stage_asked(p.r, .Gbuffer) || .Shadow_Atlas in p.r.node_uses || .Shadow_Atlas in p.plan.custom_uses
+}
+
+// Depth and air only add bits to the squares marked by forward surfaces.
+@(private)
+shadow_receivers_full :: proc "contextless" (words: []u32, levels: int) -> bool {
+	for word in words[:levels * abi.SHADOW_RECEIVER_LEVEL] {
+		if word != max(u32) {return false}
+	}
+	return true
+}
+
+// What the receivers of the view read of its levels this frame
+// (shadow_receivers.comp), which the cull of the maps draws the casters of
+// alone: the squares the points of its surfaces read, by the depth of this
+// frame; those of the boxes of its glass and forward blends; and with
+// something lit through the air (shadow_receivers_air), those along its rays
+// below the top of what casts. False when the transient ring has no room
+// for them.
+@(private)
+shadow_receivers_record :: proc(p: ^Pass, maps: []Gpu_Shadow_Map) -> bool {
+	r, cmd, t := p.r, p.cmd, p.t
+	s := &r.scene
+	SIZE :: u64(abi.SHADOW_RECEIVER_WORDS * size_of(u32))
+	RAYS :: u64(abi.SHADOW_RECEIVER_RAYS * size_of(u32))
+	words: [abi.SHADOW_RECEIVER_RAYS]u32
+	for &entry in p.translucent {shadow_receivers_box(&words, maps, entry.box.min, entry.box.max)}
+	if shadow_receivers_full(words[:], len(maps)) {
+		rhi.cmd_fill_buffer(cmd, r.shadow_receivers, 0, RAYS, max(u8))
+		return true
+	}
+	if !upload_transient(r, cmd, words[:], r.shadow_receivers) {return false}
+	rhi.cmd_fill_buffer(cmd, r.shadow_receivers, RAYS, SIZE - RAYS, 0)
+	air := shadow_receivers_air(p)
+	low, high := scene_box(r)
+	moved: f32
+	for index in s.batch.drawn {
+		record := &s.batch.records[index]
+		moved = max(moved, record.desc.reach + record.desc.sway * record.scale)
+	}
+	params := Receiver_Params{air = u32(air), level = min(SHADOW_RECEIVER_PYRAMID, t.hiz_levels - 1), top = high.y + moved + SHADOW_SUN_MARGIN if low.y <= high.y else math.F32_MAX}
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shadow_Receivers])
+	set_params(cmd, &params)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.depth)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, r.shadow_receivers)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.hiz[p.current], i32(params.level))
+	rhi.cmd_dispatch(cmd, groups(t.width, 16), groups(t.height, 16))
+	if !air {return true}
+	side := u32(2) << params.level
+	params.phase = 1
+	set_params(cmd, &params)
+	rhi.cmd_dispatch(cmd, groups(groups(t.width, side), 16), groups(groups(t.height, side), 16))
+	params.phase = 2
+	set_params(cmd, &params)
+	rhi.cmd_dispatch(cmd, u32(len(maps)), 1)
+	return true
+}
+
 // Bridge two readback intervals after a spike. Multiple views and captures
 // of the same frame share the deadline.
 @(private)
@@ -178,12 +311,14 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	sun := s.sun
 	if !sun.enabled || !r.settings.sun_shadows || sun.shadowless || p.camera.projection == .Orthographic {return false}
 	maps: [SHADOW_SUN_LEVELS]Gpu_Shadow_Map
+	columns, rows := shadow_atlas_shape(shadow_sun_level_count(r.settings.sun_distance))
 	a.levels = u32(shadow_sun_levels(maps[:], sun.direction, p.frame.camera_position.xyz, r.origin,
-	                                p.camera.far, r.settings.sun_distance, s.bounds_min, s.bounds_max, s.has_bounds))
+	                                p.camera.far, r.settings.sun_distance, s.bounds_min, s.bounds_max, s.has_bounds, columns, rows))
 	if a.levels == 0 {return false}
-	good := target(r, cmd, &a.depth, abi.SHADOW_ATLAS, abi.SHADOW_ATLAS_HEIGHT, .D32_Float, {.Depth_Target, .Sampled}, "shadow atlas")
+	good := target(r, cmd, &a.depth, columns * abi.SHADOW_SUN_SIDE, rows * abi.SHADOW_SUN_SIDE, .D32_Float, {.Depth_Target, .Sampled}, "shadow atlas")
 	state_ok, _ := ensure_buffer(r, &r.shadow_state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Dst}, "shadow map state")
-	if !good || !state_ok || s.shadow_groups == 0 || s.shadow_tests == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
+	receivers_ok, _ := ensure_buffer(r, &r.shadow_receivers, abi.SHADOW_RECEIVER_WORDS * size_of(u32), {.Storage, .Transfer_Dst}, "shadow receivers")
+	if !good || !state_ok || !receivers_ok || s.shadow_groups == 0 || s.shadow_tests == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
 		return false
 	}
 	// What the passes after this one read of the maps (sun_shadow_seen): the
@@ -212,6 +347,8 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		group_capacity = s.cull_capacity[.Shadow_Groups], test_capacity = s.cull_capacity[.Shadow_Tests], entry_capacity = s.cull_capacity[.Shadow_Entries],
 	}
 	params.plane_count = shadow_caster_planes(p.frame.frustum, sun.direction, &params.planes)
+	rhi.cmd_timestamp(cmd, "shadow receivers")
+	if !shadow_receivers_record(p, maps[:a.levels]) {set_error(r, "transient ring exhausted with the receivers of the shadow maps"); return true}
 	rhi.cmd_timestamp(cmd, "shadow cull")
 	bind :: proc(p: ^Pass, pipeline: Pipeline_Id, params: ^Shadow_Params) {
 		r, cmd := p.r, p.cmd
@@ -221,6 +358,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.shadow_tests)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.shadow_state)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, r.stats_buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, r.shadow_receivers)
 	}
 	if batches := u32(len(s.batch.drawn)) * a.levels; batches > 0 {
 		params.phase = abi.CULL_PHASE_BATCHES
@@ -236,7 +374,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	bind(p, .Shadow_Clusters_Cost if p.cost != 0 else .Shadow_Clusters, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.shadow_entries)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, s.shadow_raster_entries)
-	if p.cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, p.cost)}
+	cost_bind(r, cmd, SLOT_PASS8, p.cost)
 	rhi.cmd_dispatch_indirect(cmd, r.shadow_state, u64(offset_of(Gpu_Cull_State, test_dispatch)))
 	// Only large shadow draws need extra rounds. Each consumes the entries
 	// the preceding one left pending, preserving the depth it drew.
@@ -264,10 +402,4 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		rhi.cmd_end_render_pass(cmd)
 	}
 	return true
-}
-
-@(private)
-destroy_shadow_atlas :: proc(r: ^Renderer, t: ^Targets) {
-	if t.shadow_atlas.depth != 0 {rhi.texture_destroy(r.device, t.shadow_atlas.depth)}
-	t.shadow_atlas = {}
 }

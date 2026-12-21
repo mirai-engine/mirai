@@ -18,10 +18,10 @@ struct Params_Block { uint grid; uint layer; uint packed; uint pad; };
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
-    Particle_Grid_Row g = particle_grid_row_at(params.grid);
+    Field_Grid g = particle_grid_row_at(params.grid);
     if (id.x >= g.cells.x || id.y >= g.cells.z) return;
     uint at = id.x + g.cells.x * id.y;
-    float4 v = asfloat(particle_world_bytes.Load4(particle_grid_address(g, particle_grid_copy(g), at, params.layer)));
+    float4 v = asfloat(particle_world_bytes.Load4(field_grid_address(g, field_grid_copy(g), at, params.layer)));
     uint first = (params.packed + 15u) & ~15u;
     particle_world_bytes.Store2(first + at * 8u, half_bits(v));
 }

@@ -41,6 +41,14 @@ Devices: `LICENSE.txt` in this folder and the header of each file.
     type of their elements, which are not those of the textures (`R8_UINT`, `R16G16_SINT`).
   - In `ffx_fsr3upscaler_callbacks_hlsl.h`, the new locks the accumulation reads and writes in
     place declare their format (`r8`), that of the texture (`R8_UNORM`).
+    DeltaPreExposure reads the ratio of the current to previous render units per nit from
+    the second component of the input exposure. The fourth component of frame info keeps
+    the previous scale for the view. The constant block retains its original byte offsets.
+  - In `ffx_fsr3upscaler_prepare_inputs.h`, depth loads stay within the drawn rectangle and the
+    farthest sample uses the minimum reversed depth over all nine neighbors.
+  - In `ffx_fsr3upscaler_prepare_reactivity.h`, motion divergence is zero for a stationary
+    sample and one when reprojection leaves the frame. Neither case samples the previous
+    location or divides by zero.
   - In `ffx_opticalflow_common.h`, `QSad` without `msad4` unpacks each byte of its three words
     once for its four sums, instead of shifting the words and unpacking them again for each: the
     same sums, in fewer operations of the search that takes most of the optical flow.

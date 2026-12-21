@@ -11,6 +11,7 @@ import "core:time"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:std/base"
 
 TEST_USAGE :: "test <package|dir/...|...|--native> [test|file.odin...] [<package|dir/...>...] [--no-gpu] [--failed] [--verbose] [--quiet] [--timeout S] [--release] [-flag...]"
 TEST_LIST_USAGE :: "test <package|dir/...|...|--native> [file.odin...] --list [--no-gpu]"
@@ -152,7 +153,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     for p,i in packages {
         if p.nothing || p.owner!="" {continue}
         files:=package_parse(p.folder)
-        package_flags:=test_flags(root,p.folder,release,flags[:])
+        package_flags:=test_flags(root,p,release,flags[:])
         // What it compiles reads the test worlds of the package and of those it imports.
         if !test_imports_check(root,p.folder,files) || !package_test_shaders(root,p.folder) {
             builds[i].failure=.Generate
@@ -295,9 +296,9 @@ test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) ->
     walker:=os.walker_create(folder)
     defer os.walker_destroy(&walker)
     start:=len(packages)
-    for info in os.walker_walk(&walker) {
+    for info in base.source_walk(&walker) {
         if info.type==.Directory {
-            if strings.has_prefix(info.name,".") || info.name=="bin" || info.name=="assets" ||
+            if info.name=="bin" || info.name=="assets" ||
                info.name=="node_modules" || info.name=="__pycache__" ||
                info.name=="build" && os.base(os.dir(info.fullpath))=="shaders" {
                 os.walker_skip_dir(&walker)
@@ -323,12 +324,21 @@ test_subtree :: proc(root,working,arg:string,packages:^[dynamic]Test_Package) ->
 
 // The flags of the test build of a package of the engine after the package:
 // those of every build of the tool, the optimization, the collections and those of the call.
-@(private="file")
-test_flags :: proc(root,folder:string,release:bool,flags:[]string) -> []string {
-    command:=odin_command(root,"build",folder)
+@(private)
+test_flags :: proc(root:string,p:Test_Package,release:bool,flags:[]string) -> []string {
+    command:=odin_command(root,"build",p.folder)
     append(&command,release?"-o:speed":"-o:minimal")
     package_collections(&command,root,"",flags)
     append(&command,..flags)
+    // Cocoa video must start on the main thread, even for a hidden window.
+    // A one-worker pool still runs the test on a worker.
+    when ODIN_OS==.Darwin {
+        if p.gpu && p.folder==join(root,"host") {
+            given:=false
+            for flag in command {given||=strings.has_prefix(flag,"-define:ODIN_TEST_INLINE=")}
+            if !given {append(&command,"-define:ODIN_TEST_INLINE=true")}
+        }
+    }
     return command[3:]
 }
 

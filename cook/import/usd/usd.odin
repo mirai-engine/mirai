@@ -19,7 +19,7 @@ import "mirai:std/subprocess"
 FORMAT :: importer.Format{
     name="USD",
     extensions={0=".usd",1=".usda",2=".usdc"},
-    version=1,
+    version=2,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom},
     sniff=sniff,
     read=read,
@@ -598,7 +598,6 @@ usd_mesh :: proc(r:^importer.Reader,prim:Usd_Prim,material:int) -> (row:int,has_
     importer.builder_init(&builder,r)
     label:=r.materials[material].name if material>=0 else ""
     slot:=importer.builder_slot(&builder,1,label,material) or_return
-    builder.has_uv1=len(uvs1)>0
     default_color:=[3]f32{1,1,1} if material>=0 else {0.8,0.8,0.8}
     polygon:=make([dynamic][3]f32,context.temp_allocator)
     triangles:=make([dynamic][3]int,context.temp_allocator)

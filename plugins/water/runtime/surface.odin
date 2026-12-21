@@ -215,7 +215,7 @@ sheets_release :: proc(state:^Water_Gpu,renderer:^render.Renderer) {
         }
         writing||=sheet.write
     }
-    if writing && renderer!=nil {render.frame_pass(renderer,.Geometry,sheet_record,state)}
+    if writing && renderer!=nil {render.frame_node(renderer,{stage=.Geometry,name="water sheet",record=sheet_record,user=state})}
 }
 
 @(private)

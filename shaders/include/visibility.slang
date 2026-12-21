@@ -19,13 +19,25 @@
 struct Visible_Cluster {
     uint instance;
     uint cluster;
-    uint program;
+    uint program; // visible_program_word for a view, map level for shadows
     uint material;
     uint vertices;
     uint triangles;
     uint level;
     float along;
 };
+
+// A program depth fits in 16 bits. Above it, the two decisions the corners
+// need before shading and the word offset of an instance override (0 absent).
+static const uint VISIBLE_TANGENTS = 1u << 16u;
+static const uint VISIBLE_TWO_SIDED = 1u << 17u;
+static const uint VISIBLE_OVERRIDE_SHIFT = 18u;
+uint visible_program_word(uint program, Material m, uint block, uint given) {
+    uint offset = given == 0u ? 0u : given - block;
+    return program | (material_tangents(m) ? VISIBLE_TANGENTS : 0u)
+        | (m.two_sided != 0u ? VISIBLE_TWO_SIDED : 0u) | (offset << VISIBLE_OVERRIDE_SHIFT);
+}
+uint visible_program_id(uint word) { return word & 0xffffu; }
 
 // Where the streams of a visible cluster start in the vertex pool.
 Cluster_Block visible_block(Mesh mesh, Cluster c, Visible_Cluster v) {

@@ -146,10 +146,7 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 	}
 	mtl_set_label(t.handle, desc.name)
 	texture := Texture(pool_add(&d.textures, t))
-	if heap != nil {
-		heap.textures[heap.count] = texture
-		heap.count += 1
-	}
+	if heap != nil {heap.count += 1}
 	return texture
 }
 
@@ -178,7 +175,7 @@ mtl_texture_descriptor :: proc(desc: Texture_Desc) -> (td: ^MTL.TextureDescripto
 	if layers > 1 {MTL.TextureDescriptor_setArrayLength(td, NS.UInteger(layers / 6 if desc.cube else layers))}
 	MTL.TextureDescriptor_setMipmapLevelCount(td, NS.UInteger(max(desc.mip_levels, 1)))
 	MTL.TextureDescriptor_setUsage(td, usage)
-	MTL.TextureDescriptor_setStorageMode(td, .Private)
+	MTL.TextureDescriptor_setStorageMode(td, .Memoryless if .Transient in desc.usage else .Private)
 	return
 }
 
@@ -228,12 +225,7 @@ texture_destroy :: proc(d: ^Device, texture: Texture) {
 	for index in from ..< to {if d.table_textures[index] == texture {texture_table_set(d, u32(index), 0)}}
 	t, _ := pool_remove(&d.textures, base.Handle(texture))
 	if heap := pool_get(&d.heaps, base.Handle(t.desc.heap)); heap != nil {
-		for placed, i in heap.textures[:heap.count] {
-			if placed != texture {continue}
-			heap.textures[i] = heap.textures[heap.count - 1]
-			heap.count -= 1
-			break
-		}
+		heap.count -= 1
 	}
 	for v in t.mip_views {mtl_defer(d, v)}
 	mtl_defer(d, t.encoded)
@@ -343,6 +335,16 @@ texture_desc :: proc(d: ^Device, texture: Texture) -> Texture_Desc {
 	return t.desc if t != nil else {}
 }
 
+// The native object of a texture, for a platform service that records into a
+// command list (cmd_native): its MTLTexture; nil for none.
+texture_native :: proc(d: ^Device, texture: Texture) -> rawptr {
+	t := pool_get(&d.textures, base.Handle(texture))
+	return t.handle if t != nil else nil
+}
+
+// The native device, for a platform service: its MTLDevice.
+device_native :: proc(d: ^Device) -> rawptr {return d.device}
+
 // Metal has no min/max reduction samplers: Reduction.Min/Max create an ordinary
 // filtering sampler, so shaders that need a min/max pyramid must gather and
 // reduce texels themselves on this backend.
@@ -405,6 +407,7 @@ texture_table_set :: proc(d: ^Device, index: u32, texture: Texture) -> bool {
 	d.table_views[index] = t.handle
 	table_changed(&d.table_changes, index)
 	mtl_table_resident(d)
+	if texture != 0 && t.written != 0 {mtl_fresh_add(d, nil, texture, t)}
 	return true
 }
 
@@ -529,6 +532,10 @@ mtl_shader_release :: proc(d:^Device,handle:base.Handle) {
 
 @(private)
 mtl_merge_bindings :: proc(d: ^Device, p: ^Mtl_Pipeline, codes: ..^Shader_Code) -> bool {
+	if n := pipeline_bindings(..codes); n > MAX_PIPELINE_BINDINGS {
+		set_error(d, "shader %s and the stages with it use %d binding slots besides the texture table, past %d", codes[0].name if codes[0] != nil else "", n, MAX_PIPELINE_BINDINGS)
+		return false
+	}
 	for code in codes {
 		if code == nil {continue}
 		for b in code.bindings {
@@ -541,6 +548,12 @@ mtl_merge_bindings :: proc(d: ^Device, p: ^Mtl_Pipeline, codes: ..^Shader_Code) 
 			slot.stages += {code.stage}
 			p.slot_mask += {int(b.slot)}
 		}
+	}
+	p.used_count = 0
+	for slot, i in p.slots {
+		if !slot.used {continue}
+		p.used_slots[p.used_count] = u8(i)
+		p.used_count += 1
 	}
 	return true
 }
@@ -576,10 +589,12 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	pipeline_counted(d, present_now_ns() - started, false)
 	p.compute = state
 	threads := p.threadgroup.width * p.threadgroup.height * p.threadgroup.depth
-	if limit := MTL.ComputePipelineState_maxTotalThreadsPerThreadgroup(state); NS.UInteger(threads) > limit {
+	limit := MTL.ComputePipelineState_maxTotalThreadsPerThreadgroup(state)
+	if NS.UInteger(threads) > limit {
 		set_error(d, "compute pipeline %s: threadgroup of %d threads exceeds the limit of %d", desc.name, threads, limit)
 		return 0
 	}
+	p.pressure.threads = u16(min(limit, NS.UInteger(max(u16))))
 	pipeline := mtl_pipeline_add(d, p)
 	ready = pipeline != 0
 	return pipeline
@@ -628,6 +643,10 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 		switch desc.blend[i] {
 		case .Opaque:
 			MTL.RenderPipelineColorAttachmentDescriptor_setBlendingEnabled(a, false)
+			continue
+		case .Keep:
+			MTL.RenderPipelineColorAttachmentDescriptor_setBlendingEnabled(a, false)
+			MTL.RenderPipelineColorAttachmentDescriptor_setWriteMask(a, {})
 			continue
 		case .Alpha:         src_rgb, dst_rgb, src_alpha, dst_alpha = .SourceAlpha, .OneMinusSourceAlpha, .One, .OneMinusSourceAlpha
 		case .Premultiplied: src_rgb, dst_rgb, src_alpha, dst_alpha = .One, .OneMinusSourceAlpha, .One, .OneMinusSourceAlpha

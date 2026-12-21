@@ -195,7 +195,7 @@ portals_render :: proc(
             gate_lights_add(&gates,erender.rect_desc(world,core.at(rects,row),assets),.Rect)
         }
     }
-    erender.frame_pass(renderer,.Mask,portals_record,state)
+    erender.frame_node(renderer,{stage=.Mask,name="portals",uses={{resource=.Nested_Views,access=.Write}},record=portals_record,user=state})
 }
 
 // The constants of the portals for a view whose places are relative to

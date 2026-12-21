@@ -2,6 +2,7 @@ package cache
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:store"
@@ -13,8 +14,10 @@ import "mirai:store"
 // key and the version of what built it; the ref (cache-<name>,
 // <key>-<version>) names it (folder_namespace, ref_name), so a builder that gives
 // other bytes misses every earlier result. A ref whose object is not here
-// whole or does not read is a miss. The store owns space and checks its
-// chunks (its scrub): the cache removes nothing.
+// whole or does not read is a miss. A hit sets its ref again at most every
+// store.CACHE_TOUCH, so the sweep of the machine's store (asset.store_sweep)
+// forgets what was not read longest (store.cache_expiring, by the policy the
+// machine sets: machine_policy).
 
 // What a source did with a ref it was asked for.
 Fetch_Status :: enum u8 {
@@ -88,13 +91,21 @@ lookup :: proc(c:Cache,name:string,keys:[]u64,version:u64,here:[]bool) {
     if !ok {return}
     lacking:=make([dynamic]string,context.temp_allocator)
     at:=make([dynamic]int,context.temp_allocator)
+    // The hits whose refs are stale are set again in one commit.
+    touched:=make([dynamic]store.Ref_Set,context.temp_allocator)
+    now:=time.now()
     for key,k in keys {
         name_buffer:[REF_BYTES]u8
         ref:=strings.clone(ref_name(key,version,&name_buffer),context.temp_allocator)
-        if here[k]=has_here(c.store,namespace,ref);here[k] {continue}
+        if object,set,error:=store.ref_get_time(c.store,namespace,ref);error==.None && asset.object_whole(c.store,object) {
+            here[k]=true
+            if store.cache_stale(set,now) {append(&touched,store.Ref_Set{namespace,ref,object})}
+            continue
+        }
         if _,no_room:=append(&lacking,ref);no_room!=nil {return}
         if _,no_room:=append(&at,k);no_room!=nil {return}
     }
+    if len(touched)>0 {store.refs_set(c.store,touched[:],now)}
     if len(lacking)==0 || c.source.fetch==nil {return}
     status:=make([]Fetch_Status,len(lacking),context.temp_allocator)
     c.source.fetch(c.source.user,c.store,namespace,lacking[:],status)
@@ -128,13 +139,12 @@ Org_Cache_Close :: #type proc(source:Source) -> (taken,given:int)
 
 @(private)
 REF_BYTES :: 33 // <key>-<version>, each 16 hex digits
-NAMESPACE_PREFIX :: "cache-" // and the name of a folder of the cache
 
 // The namespace of the refs of the folder name, in buffer; "" for a name that
 // does not fit.
 folder_namespace :: proc(name:string,buffer:^[store.NAME_MAX]u8) -> string {
-    if len(NAMESPACE_PREFIX)+len(name)>store.NAME_MAX {return ""}
-    n:=copy(buffer[:],NAMESPACE_PREFIX)
+    if len(store.CACHE_PREFIX)+len(name)>store.NAME_MAX {return ""}
+    n:=copy(buffer[:],store.CACHE_PREFIX)
     n+=copy(buffer[n:],name)
     return string(buffer[:n])
 }
@@ -171,13 +181,13 @@ source_fetch :: proc(source:Source,into:^store.Store,namespace,name:string) -> F
 
 @(private)
 has_here :: proc(s:^store.Store,namespace,ref:string) -> bool {
-    object,error:=store.ref_get(s,namespace,ref)
+    object,error:=store.cache_get(s,namespace,ref)
     return error==.None && asset.object_whole(s,object)
 }
 
 @(private)
 load_here :: proc(s:^store.Store,namespace,ref:string,key,version:u64,file:^asset.Asset,allocator:=context.allocator) -> bool {
-    object,error:=store.ref_get(s,namespace,ref)
+    object,error:=store.cache_get(s,namespace,ref)
     if error!=.None {return false}
     if asset.asset_open_object(file,s,object,allocator)!=.None {return false}
     if file.blob.header.id==id(key,version) && asset.asset_object_settle(file)==.None {return true}

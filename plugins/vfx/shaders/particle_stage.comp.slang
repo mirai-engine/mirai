@@ -57,16 +57,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         if ((particle_emitters[slot].range.w & PARTICLE_FLAG_ACTIVE) == 0u || particle_emitters[slot].program.x == 0u) return;
         Particle_Stage stage = particle_stage_of(slot, params.stage);
         if (stage.kind != PARTICLE_STAGE_CELLS || params.iteration >= stage.iterations) return;
-        Particle_Grid_Row g;
+        Field_Grid g;
         if (!particle_grid_of(slot, stage.row - 1u, g) || work.item >= g.cells.x * g.cells.y * g.cells.z) return;
         uint3 along = uint3(work.item % g.cells.x, (work.item / g.cells.x) % g.cells.y, work.item / (g.cells.x * g.cells.y));
         int3 index = g.first + int3(along);
         uint at;
-        if (!particle_grid_cell(g, index, at)) return;
+        if (!field_grid_cell(g, index, at)) return;
         // What the stage does not leave stays as it was.
-        uint copy = particle_grid_copy(g);
+        uint copy = field_grid_copy(g);
         for (uint layer = 0u; layer < g.layers; layer++) {
-            particle_world_bytes.Store4(particle_grid_address(g, copy ^ 1u, at, layer), particle_world_bytes.Load4(particle_grid_address(g, copy, at, layer)));
+            particle_world_bytes.Store4(field_grid_address(g, copy ^ 1u, at, layer), particle_world_bytes.Load4(field_grid_address(g, copy, at, layer)));
         }
         float4 packed[16];
         particle_parameters(slot, packed);
@@ -93,9 +93,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         uint written = stage.writes;
         if (stage.kind == PARTICLE_STAGE_CELLS) written |= 1u << (stage.row - 1u);
         for (uint resource = 0u; resource < PARTICLE_RESOURCES - 1u; resource++) {
-            Particle_Grid_Row g;
+            Field_Grid g;
             if ((written & (1u << resource)) == 0u || !particle_grid_of(slot, resource, g)) continue;
-            particle_world_bytes.Store(g.parity, particle_grid_copy(g) ^ 1u);
+            particle_world_bytes.Store(g.parity, field_grid_copy(g) ^ 1u);
         }
         return;
     }
@@ -107,19 +107,19 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         Particle_Stage stage = particle_stage_of(slot, params.stage);
         if (stage.kind == PARTICLE_STAGE_NONE || params.iteration >= max(stage.iterations, 1u)) return;
         for (uint resource = 0u; resource < PARTICLE_RESOURCES - 1u; resource++) {
-            Particle_Grid_Row g;
+            Field_Grid g;
             if ((stage.writes & (1u << resource)) == 0u || !particle_grid_of(slot, resource, g) || work.item >= g.cells.x * g.cells.y * g.cells.z) continue;
-            uint copy = particle_grid_copy(g);
+            uint copy = field_grid_copy(g);
             bool zero = (stage.clears & (1u << resource)) != 0u;
             for (uint layer = 0u; layer < g.layers; layer++) {
                 uint at = work.item;
-                particle_world_bytes.Store4(particle_grid_address(g, copy ^ 1u, at, layer), zero ? uint4(0u) : particle_world_bytes.Load4(particle_grid_address(g, copy, at, layer)));
+                particle_world_bytes.Store4(field_grid_address(g, copy ^ 1u, at, layer), zero ? uint4(0u) : particle_world_bytes.Load4(field_grid_address(g, copy, at, layer)));
             }
         }
         return;
     }
     case 3u: {
-        Particle_Grid_Row g = particle_grid_row_at(params.stage);
+        Field_Grid g = particle_grid_row_at(params.stage);
         if (g.moved == 0u || id.x >= g.cells.x * g.cells.y * g.cells.z) return;
         uint3 along = uint3(id.x % g.cells.x, (id.x / g.cells.x) % g.cells.y, id.x / (g.cells.x * g.cells.y));
         int3 index = g.first + int3(along);
@@ -131,10 +131,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
             kept = kept && from >= 0 && from < int(g.cells[axis]);
         }
         uint at;
-        if (kept || !particle_grid_cell(g, index, at)) return;
+        if (kept || !field_grid_cell(g, index, at)) return;
         for (uint layer = 0u; layer < g.layers; layer++) {
-            particle_world_bytes.Store4(particle_grid_address(g, 0u, at, layer), uint4(0u));
-            particle_world_bytes.Store4(particle_grid_address(g, 1u, at, layer), uint4(0u));
+            particle_world_bytes.Store4(field_grid_address(g, 0u, at, layer), uint4(0u));
+            particle_world_bytes.Store4(field_grid_address(g, 1u, at, layer), uint4(0u));
         }
         return;
     }

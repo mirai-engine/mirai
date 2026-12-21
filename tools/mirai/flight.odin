@@ -37,7 +37,6 @@ FLIGHT_FOLDER :: "tests/flights"
 FLIGHT_EXTENSION :: ".mirai"
 FLIGHT_FRAMES_MAX :: 36000 // of a segment
 FLIGHT_CHUNK :: 100        // frames of a capture while flying or still; editor.input takes them in one call
-FLIGHT_SETTLE_CHUNK :: 10  // frames between two looks at what is pending while a view settles
 FLIGHT_PAGE :: 16          // frames profile.frames gives at once
 FLIGHT_TOP :: 64           // passes of a summary
 FLIGHT_THRESHOLDS :: [?]f64{base.PROFILE_BUDGET_MS,1000.0/30,50,100} // ms
@@ -85,7 +84,7 @@ Flight_Frame :: struct {
 
 // What engine.status says at the end of a segment.
 Flight_Status :: struct {
-    pending:struct {programs,pipelines,assets:int},
+    pending:Measure_Pending,
     textures:struct {pending:int},
     validation_errors:int,
     renderer_problem:string,
@@ -552,7 +551,7 @@ flight_segment :: proc(e:^Flight_Editor,run:^Flight_Run,s:Flight_Segment) -> boo
     total:=s.settle>0?s.settle:s.frames
     calm:=-1 // frames when nothing was pending at the last look
     for done:=0;done<total; {
-        n:=min(s.settle>0?FLIGHT_SETTLE_CHUNK:FLIGHT_CHUNK,total-done)
+        n:=min(s.settle>0?MEASURE_SETTLE_CHUNK:FLIGHT_CHUNK,total-done)
         events:=make([]Flight_Event,n,context.temp_allocator)
         for &event in events {
             switch {
@@ -660,7 +659,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     scratch_sweep_say(folder,"bench")
     copy,copy_lock,copy_problem:=session_copy(folder,read_only_assets=true)
     if copy_problem!="" {fmt.eprintfln("mirai bench: %s",copy_problem);return 1}
-    if code,_,_:=build_project(root,.Editor,{copy},mode);code!=0 {
+    if code:=measure_build_editor(root,copy,mode);code!=0 {
         workspace.lock_release(&copy_lock)
         session_copy_remove(copy,"bench flight")
         return code
@@ -794,7 +793,7 @@ flight_markdown :: proc(run:Flight_Run) -> string {
     fmt.sbprintfln(&b,"## %s: flight `%s` at `%s`",run.project,name,run.commit)
     strings.write_byte(&b,'\n')
     device:=run.device!=""?run.device:"an unnamed GPU"
-    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until no programs, pipelines, assets or texture levels are pending, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
+    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until no programs, pipelines, assets or texture levels are pending, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),MEASURE_SETTLE_CHUNK),BENCH_LINE)
 
     if !run.comparable {
         zones,passes,transfers,measured:=u64(0),u64(0),u64(0),0

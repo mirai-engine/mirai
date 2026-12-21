@@ -127,9 +127,10 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
     if options.size!={} && (slice.contains(editor_args[:],"--width") || slice.contains(editor_args[:],"--height")) {
         return {},"--size is what the view renders, and --width and --height the window it is in: give one or the other"
     }
-    native:=slice.contains(editor_args[:],"--native-resolution")
+    // --render-scale chooses the resolution too: the view spans --size and draws that share of it.
+    native:=slice.contains(editor_args[:],"--native-resolution") || slice.contains(editor_args[:],"--render-scale")
     if no_native && (options.size=={} || native) {
-        return {},"--no-native-resolution requires --size and conflicts with --native-resolution"
+        return {},"--no-native-resolution requires --size and conflicts with --native-resolution and --render-scale"
     }
     if options.size!={} && !native && !no_native {append(&editor_args,"--native-resolution")}
     options.editor_args=editor_args[:]
@@ -338,7 +339,7 @@ session_open :: proc(root,folder:string,mode:Build_Mode,no_build:bool,timeout:in
         }
         if !session_reusable(root,folder,mode,file,"session") {return {},1,true}
         if size=={} {return file,0,true}
-        if rendered,_,_:=view_sizes(file.port);rendered!=size {
+        if rendered,shown,_:=view_sizes(file.port);rendered!=size && shown!=size {
             fmt.eprintfln("mirai session: the open session (pid %d) renders %dx%d; mirai session restart %s --size %dx%d opens it again at that size",file.pid,rendered.x,rendered.y,folder,size.x,size.y)
             return {},1,true
         }
@@ -372,6 +373,8 @@ session_fit :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_args:[
         append(&args,"--width",fmt.tprintf("%d",window.x),"--height",fmt.tprintf("%d",window.y))
         if file,code=session_launch(root,folder,mode,timeout,args[:]);code!=0 {return}
         rendered,shown,said:=view_sizes(file.port)
+        // Scaled, it spans size and renders less: fitted as Native would be.
+        if slice.contains(editor_args,"--render-scale") {rendered=shown}
         fitted,problem:=view_window(size,window,rendered,shown,said)
         if problem=="" && fitted==window {return file,0}
         session_close(folder,file,true,"session start")
@@ -600,6 +603,11 @@ session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock
 // otherwise a folder of its own, whichever of both it was before. folder is
 // only read; problem says what failed.
 session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:string) {
+    // The source may be open. Only the destination is written, even before a migration.
+    writer,taken,holder,failed:=workspace.lock_take(workspace.writer_path(copy),"mirai project copy")
+    if failed {return fmt.tprintf("cannot create the workspace lock in %s",copy)}
+    if !taken {return fmt.tprintf("the project copy %s is in use by %s",copy,holder)}
+    defer workspace.lock_release(&writer)
     fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
     assets:=project.FOLDER_NAMES[.Assets]

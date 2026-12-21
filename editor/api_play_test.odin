@@ -1784,6 +1784,60 @@ editor_input_refuses_what_no_frame_takes :: proc(t:^testing.T) {
     testing.expect_value(t,f.s.frame,u64(0))
 }
 
+// engine.step from given seconds starts the clock of the window there
+// whatever frames ran before, with a game paused too: the renderer draws what
+// moves by itself (waves) by it, so two builds show a view at the same time.
+// Without them the clock goes on.
+@(test)
+engine_step_from_seconds_starts_the_clock_there_whatever_ran_before :: proc(t:^testing.T) {
+    f:=probe_open(t);if f==nil {return}
+    viewport_init(&f.viewport);defer viewport_free(&f.viewport)
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx=&ctx
+    defer delete(f.gui.draws)
+    projects:Projects
+    processes:Player_Processes
+    thumbnails:Thumbnails
+    importer_state:Importer
+    kai_state:Kai
+    play_history:Play_History
+    panels:Project_Panels
+    f.s.projects,f.s.processes,f.s.thumbnails,f.s.importer=&projects,&processes,&thumbnails,&importer_state
+    f.s.kai,f.s.play_history,f.s.panels=&kai_state,&play_history,&panels
+    f.editor.session=&f.s
+    f.s.headless=true
+    f.app.density,f.app.drawable=1,{1440,900}
+    f.p.input.frame.window.size,f.p.input.frame.window.pixel_size,f.p.input.frame.window.density={1440,900},{1440,900},1
+    f.info.loops[.Editor][.Input]=probe_editor_input
+    f.info.loops[.Editor][.Frame]=probe_editor_frame
+    f.info.loops[.Editor][.Ui]=probe_editor_ui
+    error,_:=probe_call(f,"play.step",`{"for":2}`)
+    if !testing.expect_value(t,error.code,0) {return}
+    cases:=[?]struct{name,before,from:string,same:bool}{
+        {"from zero",`{"frames":7}`,`{"frames":3,"seconds":0}`,true},
+        {"from zero after more",`{"frames":19}`,`{"frames":3,"seconds":0}`,true},
+        {"from 5 s",`{"frames":2}`,`{"frames":3,"seconds":5}`,true},
+        {"going on",`{"frames":4}`,`{"frames":3}`,false},
+    }
+    for c in cases {
+        times:[2]f64
+        for &shown in times {
+            if error,_=probe_call(f,"engine.step",c.before);!testing.expectf(t,error.code==0,"%s: %v",c.name,error) {return}
+            if error,_=probe_call(f,"engine.step",c.from);!testing.expectf(t,error.code==0,"%s: %v",c.name,error) {return}
+            shown=f.app.seconds
+        }
+        testing.expectf(t,(times[0]==times[1])==c.same,"%s: %v",c.name,times)
+    }
+    error,_=probe_call(f,"engine.step",`{"frames":3,"seconds":5}`)
+    testing.expectf(t,error.code==0 && abs(f.app.seconds-(5+3*f64(HEADLESS_DT)))<1e-6,"three frames from 5 s end at %v",f.app.seconds)
+    clock:=core.world_storage_of(run_ref(&f.s,run_find(&f.s,0)),core.Time)
+    testing.expect(t,clock!=nil && clock.tick==2,"the paused game ran no tick of its own")
+    error,_=probe_call(f,"engine.step",`{"seconds":-2}`)
+    testing.expect_value(t,error.code,api.INVALID_PARAMS)
+}
+
 @(private="file")
 probe_editor_input :: proc(data,shared,editor,app:rawptr) {
     s:=(cast(^Probe_Editor)editor).session

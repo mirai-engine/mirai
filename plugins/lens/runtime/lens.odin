@@ -14,9 +14,11 @@ import volume "mirai:engine/volume"
 // takes them from the Lens of its camera or, without one, from the
 // Lens_Volume where it is; aperture and shutter are those of the Exposure the
 // view takes, so the image keeps the depth of field and the blur of the
-// exposure it shows. The passes run on the resolved image of each view,
-// before the PostProcess stack and the tonemap (the Post stage), and cost
-// nothing while every effect is off.
+// exposure it shows. The depth of field runs on the image of each view at
+// the size it is drawn at, before the temporal resolve (the Blended stage),
+// which resolves the edges of its blur with the rest; the others on the
+// resolved image, before the PostProcess stack and the tonemap (the Post
+// stage). They cost nothing while every effect is off.
 
 // The largest radius of a circle of confusion, as a share of the height of
 // the image: what is further off focus blurs as much.
@@ -38,12 +40,24 @@ BLOOM_LEVELS :: 7
 // is the 13 samples of Jimenez 2014 over the one before; the first weighs
 // each box by how dark it is (Karis), so a single bright pixel neither
 // flickers nor dominates. In render units before exposure, as the image the
-// lens read. It is there only in a frame whose lens has bloom: a pass reads
-// it with render.pass_texture_sample(pass, slot, blurred(pass.output_width,
-// pass.output_height)), which is false without it, and samples the level it
-// wants (lod).
-blurred :: proc "contextless" (width,height:u32) -> render.Pass_Texture_Desc {
-    return {name="lens blur",format=.RGBA16_Float,width=(width+1)/2,height=(height+1)/2,mips=BLOOM_LEVELS}
+// lens read. It is there only in a frame whose lens has bloom: a node of the
+// Post stage after the lens declares that it reads the resource of BLURRED
+// (render.resource_declare) and binds it (render.pass_resource), which is
+// false without it, and samples the level it wants (lod).
+BLURRED :: "lens blur"
+
+@(private)
+blurred :: proc "contextless" (state:^Lens_Gpu,width,height:u32) -> render.Pass_Texture_Desc {
+    return {resource=state.textures[.Blur],format=.RGBA16_Float,width=(width+1)/2,height=(height+1)/2,mips=BLOOM_LEVELS}
+}
+
+// The textures the lens keeps in each view.
+@(private)
+Lens_Texture :: enum u8 {Dof, Dof_Tiles, Bokeh, Tiles, Neighbors, Bloom, Blur}
+
+@(private)
+LENS_TEXTURE_NAMES :: [Lens_Texture]string{
+    .Dof="lens dof",.Dof_Tiles="lens dof tiles",.Bokeh="lens bokeh",.Tiles="lens tiles",.Neighbors="lens neighbors",.Bloom="lens bloom",.Blur=BLURRED,
 }
 
 @(component,description="How the camera of its entity makes its image besides exposing it: depth of field focused at a distance with the aperture of its Exposure, motion blur over its shutter time, bloom, vignette, distortion and color fringes. It replaces the Lens_Volume where the camera is.")
@@ -106,6 +120,7 @@ LENS_SHADERS :: [Lens_Pass]string{
 Lens_Gpu :: struct {
     pipelines:[Lens_Pass]render.Pipeline,
     views:[1+len(camera.Local_Views{}.items)]View_Lens,
+    textures:[Lens_Texture]render.Render_Resource, // of the renderer of the frame (render.resource_declare)
 }
 
 // lens.slang Lens_Params.
@@ -145,7 +160,23 @@ lens_render :: proc(
         // 0 while the shaders in use have no lens: a generation made without the plugin.
         if pipeline==0 {return}
     }
-    render.frame_pass(renderer,.Post,lens_record,state)
+    lens_node(renderer,state)
+}
+
+// The nodes of the lens in the next frame, with the textures they keep: the
+// depth of field before the temporal resolve, the rest after it.
+@(private)
+lens_node :: proc(renderer:^render.Renderer,state:^Lens_Gpu) -> bool {
+    names:=LENS_TEXTURE_NAMES
+    for &texture,at in state.textures {
+        texture=render.resource_declare(renderer,names[at])
+        if texture==.None {return false}
+    }
+    t:=state.textures
+    focus:=[?]render.Render_Use{{resource=.Image,access=.Write},{resource=.Opaque_Depth},{resource=t[.Dof],access=.Write},{resource=t[.Dof_Tiles],access=.Write},{resource=t[.Bokeh],access=.Write}}
+    if !render.frame_node(renderer,{stage=.Blended,name="lens focus",uses=focus[:],record=lens_focus_record,user=state}) {return false}
+    uses:=[?]render.Render_Use{{resource=.Image},{resource=.Image_Next,access=.Write},{resource=.Opaque_Depth},{resource=.Motion},{resource=t[.Tiles],access=.Write},{resource=t[.Neighbors],access=.Write},{resource=t[.Bloom],access=.Write},{resource=t[.Blur],access=.Write}}
+    return render.frame_node(renderer,{stage=.Post,name="lens",uses=uses[:],record=lens_record,user=state})
 }
 
 // How a view looks through its lens: its camera's own, or the one of where it is.
@@ -199,50 +230,62 @@ lens_record :: proc(pass:^render.Pass,user:rawptr) {
     width,height:=pass.output_width,pass.output_height
     if width<2 || height<2 {return}
     params:=Gpu_Params{image=sizes(width,height)}
-    if l.depth_of_field && pass.camera.projection==.Perspective {
-        radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
-        // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
-        widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
-        if widest>=0.5 && !lens_dof(pass,state,&params,radius,widest,l.focus) {return}
-    }
     if l.motion_blur && v.shutter>0 && pass.delta_time>0 {
         if !lens_motion(pass,state,&params,v.shutter/pass.delta_time) {return}
     }
     if final_used(l) {lens_final(pass,state,&params,l)}
 }
 
-// Depth of field: a layer of half the size gathers what each pixel sees off
-// focus, behind it and in front, and the image takes it where its own circle
-// of confusion is wider than a pixel or what is in front blurs over it.
+// Depth of field, before the temporal resolve, over the image at the size the
+// view draws: a layer of half the size gathers what each pixel sees off
+// focus, behind it and in front, and the image takes it in place where its
+// own circle of confusion is wider than a pixel or what is in front blurs
+// over it. Its textures are of half the size the targets are made at, so
+// that dynamic resolution makes none again.
 @(private)
-lens_dof :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,radius,widest,focus:f32) -> bool {
-    width,height:=pass.output_width,pass.output_height
+lens_focus_record :: proc(pass:^render.Pass,user:rawptr) {
+    state:=cast(^Lens_Gpu)user
+    slot:=int(pass.camera.slot)
+    if slot>=len(state.views) || !state.views[slot].used {return}
+    v:=state.views[slot]
+    l:=v.lens
+    width,height:=pass.width,pass.height
+    if !l.depth_of_field || pass.camera.projection!=.Perspective || width<2 || height<2 {return}
+    radius:=coc_infinity(pass.camera.fov_y,l.sensor,max(v.aperture,0.5),l.focus,height)
+    // What is nearest, at the near plane, blurs most: past the focus by focus/near - 1 times what is infinitely far.
+    widest:=min(radius*max(1,l.focus/max(pass.camera.near,0.01)-1),COC_MAX*f32(height))
+    if widest<0.5 {return}
+    params:=Gpu_Params{image=sizes(width,height),dof={radius,l.focus,widest,0}}
     half_width,half_height:=(width+1)/2,(height+1)/2
-    tiles_x,tiles_y:=(half_width+DOF_TILE-1)/DOF_TILE,(half_height+DOF_TILE-1)/DOF_TILE
-    params.dof={radius,focus,widest,0}
-    layer:=render.Pass_Texture_Desc{name="lens dof",format=.RGBA16_Float,width=half_width,height=half_height}
-    tiles:=render.Pass_Texture_Desc{name="lens dof tiles",format=.R16_Float,width=tiles_x,height=tiles_y}
-    bokeh:=render.Pass_Texture_Desc{name="lens bokeh",format=.RGBA16_Float,width=half_width,height=half_height}
-    params.target=sizes(half_width,half_height)
+    made_width,made_height:=(max(pass.target_width,width)+1)/2,(max(pass.target_height,height)+1)/2
+    tiles_x,tiles_y:=(made_width+DOF_TILE-1)/DOF_TILE,(made_height+DOF_TILE-1)/DOF_TILE
+    layer:=render.Pass_Texture_Desc{resource=state.textures[.Dof],format=.RGBA16_Float,width=made_width,height=made_height}
+    tiles:=render.Pass_Texture_Desc{resource=state.textures[.Dof_Tiles],format=.R16_Float,width=tiles_x,height=tiles_y}
+    bokeh:=render.Pass_Texture_Desc{resource=state.textures[.Bokeh],format=.RGBA16_Float,width=made_width,height=made_height}
+    // xy what is drawn of the layers, zw a texel of them.
+    params.target={f32(half_width),f32(half_height),1/f32(made_width),1/f32(made_height)}
     render.pass_timestamp(pass,"lens dof")
-    render.pass_image_bind(pass,0)
-    render.pass_surface_read(pass,1,.Linear_Depth)
-    if ok,_:=render.pass_texture(pass,2,layer);!ok {return false}
-    if !dispatch(pass,state.pipelines[.Dof_Prefilter],params,groups(half_width),groups(half_height)) {return false}
-    render.pass_texture(pass,0,layer)
-    if ok,_:=render.pass_texture(pass,1,tiles);!ok {return false}
-    if !dispatch(pass,state.pipelines[.Dof_Tiles],params,tiles_x,tiles_y) {return false}
-    if ok,_:=render.pass_texture(pass,1,bokeh);!ok {return false}
-    render.pass_texture(pass,2,tiles)
-    if !dispatch(pass,state.pipelines[.Dof_Bokeh],params,groups(half_width),groups(half_height)) {return false}
-    render.pass_texture(pass,0,bokeh)
-    render.pass_texture(pass,1,layer)
-    if !dispatch(pass,state.pipelines[.Dof_Filter],params,groups(half_width),groups(half_height)) {return false}
-    if !render.pass_image_write(pass,0,1) {return false}
-    render.pass_texture(pass,2,layer)
-    render.pass_surface_read(pass,3,.Linear_Depth)
+    for desc in ([]render.Pass_Texture_Desc{layer,tiles,bokeh}) {
+        if ok,_:=render.pass_texture_shape(pass,desc);!ok {return}
+    }
+    render.pass_resource(pass,0,.Image)
+    render.pass_resource(pass,1,.Opaque_Depth)
+    render.pass_resource(pass,2,layer.resource)
+    if !dispatch(pass,state.pipelines[.Dof_Prefilter],&params,groups(half_width),groups(half_height)) {return}
+    render.pass_resource(pass,0,layer.resource)
+    render.pass_resource(pass,1,tiles.resource)
+    if !dispatch(pass,state.pipelines[.Dof_Tiles],&params,(half_width+DOF_TILE-1)/DOF_TILE,(half_height+DOF_TILE-1)/DOF_TILE) {return}
+    render.pass_resource(pass,1,bokeh.resource)
+    render.pass_resource(pass,2,tiles.resource)
+    if !dispatch(pass,state.pipelines[.Dof_Bokeh],&params,groups(half_width),groups(half_height)) {return}
+    render.pass_resource(pass,0,bokeh.resource)
+    render.pass_resource(pass,1,layer.resource)
+    if !dispatch(pass,state.pipelines[.Dof_Filter],&params,groups(half_width),groups(half_height)) {return}
+    render.pass_resource(pass,1,.Image)
+    render.pass_resource(pass,2,layer.resource)
+    render.pass_resource(pass,3,.Opaque_Depth)
     params.target=params.image
-    return dispatch(pass,state.pipelines[.Dof_Apply],params,groups(width),groups(height))
+    dispatch(pass,state.pipelines[.Dof_Apply],&params,groups(width),groups(height))
 }
 
 // Motion blur: the largest motion of each tile and of the tiles around it
@@ -254,21 +297,25 @@ lens_motion :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,share:f
     tile:=max(u32(math.ceil(MOTION_MAX*f32(height))),8)
     tiles_x,tiles_y:=(width+tile-1)/tile,(height+tile-1)/tile
     params.motion={share,f32(tile),f32(tiles_x),f32(tiles_y)}
-    tiles:=render.Pass_Texture_Desc{name="lens tiles",format=.RG16_Float,width=tiles_x,height=tiles_y}
-    neighbors:=render.Pass_Texture_Desc{name="lens neighbors",format=.RG16_Float,width=tiles_x,height=tiles_y}
+    tiles:=render.Pass_Texture_Desc{resource=state.textures[.Tiles],format=.RG16_Float,width=tiles_x,height=tiles_y}
+    neighbors:=render.Pass_Texture_Desc{resource=state.textures[.Neighbors],format=.RG16_Float,width=tiles_x,height=tiles_y}
     params.target=sizes(tiles_x,tiles_y)
     render.pass_timestamp(pass,"lens motion")
-    render.pass_surface_read(pass,0,.Motion)
-    render.pass_surface_read(pass,1,.Linear_Depth)
-    if ok,_:=render.pass_texture(pass,2,tiles);!ok {return false}
+    for desc in ([]render.Pass_Texture_Desc{tiles,neighbors}) {
+        if ok,_:=render.pass_texture_shape(pass,desc);!ok {return false}
+    }
+    render.pass_resource(pass,0,.Motion)
+    render.pass_resource(pass,1,.Opaque_Depth)
+    render.pass_resource(pass,2,tiles.resource)
     if !dispatch(pass,state.pipelines[.Motion_Tiles],params,tiles_x,tiles_y) {return false}
-    render.pass_texture(pass,0,tiles)
-    if ok,_:=render.pass_texture(pass,1,neighbors);!ok {return false}
+    render.pass_resource(pass,0,tiles.resource)
+    render.pass_resource(pass,1,neighbors.resource)
     if !dispatch(pass,state.pipelines[.Motion_Neighbors],params,groups(tiles_x),groups(tiles_y)) {return false}
-    if !render.pass_image_write(pass,0,1) {return false}
-    render.pass_surface_read(pass,2,.Motion)
-    render.pass_surface_read(pass,3,.Linear_Depth)
-    render.pass_texture(pass,4,neighbors)
+    render.pass_resource(pass,0,.Image)
+    if !render.pass_resource(pass,1,.Image_Next) {return false}
+    render.pass_resource(pass,2,.Motion)
+    render.pass_resource(pass,3,.Opaque_Depth)
+    render.pass_resource(pass,4,neighbors.resource)
     params.target=params.image
     return dispatch(pass,state.pipelines[.Motion_Blur],params,groups(width),groups(height))
 }
@@ -281,8 +328,8 @@ lens_motion :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,share:f
 lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) {
     width,height:=pass.output_width,pass.output_height
     half_width,half_height:=(width+1)/2,(height+1)/2
-    chain:=blurred(width,height)
-    bloom:=render.Pass_Texture_Desc{name="lens bloom",format=.RGBA16_Float,width=half_width,height=half_height,mips=BLOOM_LEVELS-1}
+    chain:=blurred(state,width,height)
+    bloom:=render.Pass_Texture_Desc{resource=state.textures[.Bloom],format=.RGBA16_Float,width=half_width,height=half_height,mips=BLOOM_LEVELS-1}
     levels:=u32(0)
     if l.bloom>0 {
         levels=BLOOM_LEVELS
@@ -290,9 +337,14 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
             if half_width>>level==0 && half_height>>level==0 {levels=level;break}
         }
         render.pass_timestamp(pass,"lens bloom")
+        if ok,_:=render.pass_texture_shape(pass,chain);!ok {return}
+        // The chain up has a level less than the one down: with one level, none.
+        if levels>1 {
+            if ok,_:=render.pass_texture_shape(pass,bloom);!ok {return}
+        }
         for level in 0..<levels {
-            if level==0 {render.pass_image_bind(pass,0)} else {render.pass_texture(pass,0,chain,mip=i32(level-1))}
-            if ok,_:=render.pass_texture(pass,1,chain,mip=i32(level));!ok {return}
+            if level==0 {render.pass_resource(pass,0,.Image)} else {render.pass_resource(pass,0,chain.resource,mip=i32(level-1))}
+            if !render.pass_resource(pass,1,chain.resource,mip=i32(level)) {return}
             w,h:=max(half_width>>level,1),max(half_height>>level,1)
             params.target=sizes(w,h)
             params.level={level,level==0?1:0,0,0}
@@ -300,9 +352,9 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
         }
         for level:=int(levels)-2;level>=0;level-=1 {
             // The widest level is the last of the chain down, the others what the bloom added up.
-            render.pass_texture(pass,0,chain if level==int(levels)-2 else bloom,mip=i32(level+1))
-            if ok,_:=render.pass_texture(pass,1,bloom,mip=i32(level));!ok {return}
-            render.pass_texture(pass,2,chain,mip=i32(level))
+            render.pass_resource(pass,0,chain.resource if level==int(levels)-2 else bloom.resource,mip=i32(level+1))
+            if !render.pass_resource(pass,1,bloom.resource,mip=i32(level)) {return}
+            render.pass_resource(pass,2,chain.resource,mip=i32(level))
             w,h:=max(half_width>>u32(level),1),max(half_height>>u32(level),1)
             params.target=sizes(w,h)
             params.level={u32(level),0,0,0}
@@ -318,11 +370,12 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
     render.pass_timestamp(pass,"lens")
     // Without bloom the chains are not there: its slot reads the image, which the pass leaves alone.
     switch {
-    case levels>1: render.pass_texture(pass,2,bloom,mip=0)
-    case levels==1: render.pass_texture(pass,2,chain,mip=0)
-    case: render.pass_image_bind(pass,2)
+    case levels>1: render.pass_resource(pass,2,bloom.resource,mip=0)
+    case levels==1: render.pass_resource(pass,2,chain.resource,mip=0)
+    case: render.pass_resource(pass,2,.Image)
     }
-    if !render.pass_image_write(pass,0,1) {return}
+    render.pass_resource(pass,0,.Image)
+    if !render.pass_resource(pass,1,.Image_Next) {return}
     dispatch(pass,state.pipelines[.Final],params,groups(width),groups(height))
 }
 

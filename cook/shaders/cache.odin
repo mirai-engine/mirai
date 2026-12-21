@@ -11,10 +11,12 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "core:unicode/utf8"
+import "mirai:cook/cache"
 import "mirai:cook/workspace"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 // What a generation read of the file system, each path once: the bytes of a
 // source with the line endings of the repository, the paths an include was
@@ -31,7 +33,7 @@ Sources :: struct {
 Source_File :: struct {
     data: []u8,
     hash: string, // of data; "" for a path that is not a file
-    compilation_hash:string, // parameter metadata does not change code or reflected layout
+    compilation_hash:string, // authoring metadata does not change code or reflected layout
     macros:Extension_Features, // the macros of extensions.slang its text names
     declarations:[]Declaration, // of the text the compilation hash is of (declarations.odin)
     found:bool,
@@ -74,7 +76,7 @@ source_record :: proc(path:string,data:[]u8,allocator:runtime.Allocator) -> (fil
     return
 }
 
-// Only complete parameter annotations in line comments are authoring data.
+// A use selects stages. It changes neither their source nor the reflected layout.
 // Keep newlines for __LINE__; unfamiliar raw strings and continued physical
 // lines retain the full source rather than risk interpreting their contents.
 @(private)
@@ -89,7 +91,13 @@ compilation_source_bytes :: proc(path:string,data:[]u8,allocator:=context.alloca
         if i==start && state==.Code {
             end:=i
             for end<len(data) && data[end]!='\n' {end+=1}
-            if _,_,annotation:=parameter_metadata(string(data[i:end]));annotation {
+            line:=string(data[i:end])
+            _,_,annotation:=parameter_metadata(line)
+            if strings.has_prefix(line,"//!") {
+                words:=strings.fields(line,context.temp_allocator)
+                annotation||=len(words)>=3 && words[0]=="//!" && words[1]=="use"
+            }
+            if annotation {
                 i=end
                 if i<len(data) {append(&out,'\n');i+=1}
                 start=i
@@ -124,18 +132,18 @@ listing_read :: proc(directory:string,recursive:bool,allocator:runtime.Allocator
     listing.directory,listing.recursive=strings.clone(directory,allocator),recursive
     found:=make([dynamic]string,allocator)
     collect :: proc(directory:string,recursive:bool,found:^[dynamic]string) {
-        entries,err:=os.read_all_directory_by_path(directory,context.temp_allocator)
+        entries,err:=base.source_list(directory,context.temp_allocator)
         if err!=nil {return}
         for entry in entries {
             path:=path_join(directory,entry.name,allocator=found.allocator)
-            if entry.type==.Directory {
+            if entry.kind==.Folder {
                 if recursive {collect(path,recursive,found)}
             } else {
                 append(found,path)
             }
         }
     }
-    if !os.is_directory(directory) {return}
+    if !base.is_folder(directory) {return}
     collect(directory,recursive,&found)
     slice.sort_by(found[:],path_less)
     hash:Sha256
@@ -328,7 +336,6 @@ fingerprint :: proc(
     source:string,include_dirs:[]string,bases:[]Base,configuration:[]u8,
     allocator:=context.allocator,sources:^Sources=nil,
 ) -> string {
-    Named :: struct {name,path:string,file:Source_File}
     local:Sources
     s:=sources
     if s==nil {
@@ -337,17 +344,31 @@ fingerprint :: proc(
     }
     root:=path_clean(source,context.temp_allocator)
     paths:=dependencies(root,include_dirs,context.temp_allocator,s)
-    named:=make([]Named,len(paths),context.temp_allocator)
-    for path,i in paths {
-        named[i]={stable_name(path,bases,context.temp_allocator),path,sources_file(s,path)}
-    }
-    slice.sort_by(named,proc(a,b:Named) -> bool {return a.name<b.name if a.name!=b.name else a.path<b.path})
+    names:=make([]string,len(paths),context.temp_allocator)
+    for path,i in paths {names[i]=stable_name(path,bases,context.temp_allocator)}
     hash:Sha256
     sha_begin(&hash)
     sha_bytes(&hash,configuration)
+    reach_hash(&hash,paths,names,{root},s)
+    return sha_hex(&hash,allocator)
+}
+
+// Hashes into hash, by name and in the order of the names, what roots reach
+// of each of paths (names: of each path): a root whole, and of the others
+// the unnamed declarations, main and each named one a name it takes names, until
+// no name is new (declarations.odin). A file the scan cannot read in
+// declarations (a binary module) is taken whole.
+@(private)
+reach_hash :: proc(hash:^Sha256,paths,names:[]string,roots:[]string,s:^Sources) {
+    Named :: struct {name,path:string,root:bool,file:Source_File}
+    named:=make([]Named,len(paths),context.temp_allocator)
+    for path,i in paths {
+        root:=false
+        for each in roots {root||=each==path}
+        named[i]={names[i],path,root,sources_file(s,path)}
+    }
+    slice.sort_by(named,proc(a,b:Named) -> bool {return a.name<b.name if a.name!=b.name else a.path<b.path})
     zero:=[1]u8{0}
-    // What the shader takes: the unnamed declarations and its own source, then
-    // each named one a name it takes names, until no name is new.
     taken:=make([][]bool,len(named),context.temp_allocator)
     by_name:=make(map[string][dynamic][2]int,context.temp_allocator)
     reached:=make(map[string]bool,context.temp_allocator)
@@ -364,7 +385,7 @@ fingerprint :: proc(
     for entry,f in named {
         taken[f]=make([]bool,len(entry.file.declarations),context.temp_allocator)
         for declaration,d in entry.file.declarations {
-            if declaration.name=="" || entry.path==root {continue}
+            if declaration.name=="" || entry.root {continue}
             list:=by_name[declaration.name] or_else make([dynamic][2]int,context.temp_allocator)
             append(&list,[2]int{f,d})
             by_name[declaration.name]=list
@@ -372,28 +393,32 @@ fingerprint :: proc(
     }
     for entry,f in named {
         for declaration,d in entry.file.declarations {
-            if declaration.name=="" || entry.path==root {take(taken,declaration,{f,d},&reached,&pending)}
+            if declaration.name=="" || entry.root {take(taken,declaration,{f,d},&reached,&pending)}
         }
+    }
+    // A stage is compiled from main (-entry), which a source it includes may define.
+    if !reached["main"] {
+        reached["main"]=true
+        append(&pending,"main")
     }
     for len(pending)>0 {
         name:=pop(&pending)
         for at in by_name[name] {take(taken,named[at[0]].file.declarations[at[1]],at,&reached,&pending)}
     }
     for entry,f in named {
-        sha_text(&hash,entry.name)
-        sha_bytes(&hash,zero[:])
+        sha_text(hash,entry.name)
+        sha_bytes(hash,zero[:])
         if entry.file.declarations==nil {
-            sha_text(&hash,entry.file.compilation_hash)
-            sha_bytes(&hash,zero[:])
+            sha_text(hash,entry.file.compilation_hash)
+            sha_bytes(hash,zero[:])
             continue
         }
         for declaration,d in entry.file.declarations {
             if !taken[f][d] {continue}
-            sha_text(&hash,declaration.hash)
-            sha_bytes(&hash,zero[:])
+            sha_text(hash,declaration.hash)
+            sha_bytes(hash,zero[:])
         }
     }
-    return sha_hex(&hash,allocator)
 }
 
 // What one compiled stage is: an entry of the manifest of a generation and of
@@ -430,14 +455,6 @@ shader_valid :: proc(shader:Shader) -> bool {
         if constant=="" {return false}
     }
     return true
-}
-
-// The entry a file holds, in allocator; false when it holds none.
-@(private)
-shader_read :: proc(path:string,allocator:=context.allocator) -> (shader:Shader,ok:bool) {
-    data,error:=os.read_entire_file(path,context.temp_allocator)
-    if error!=nil || serial.text_decode(string(data),&shader,allocator)!="" {return}
-    return shader,shader_valid(shader)
 }
 
 // The code of an entry a generation of these backends has: the rest is not named.
@@ -480,26 +497,24 @@ artifacts_stage :: proc(files:[Backend][]u8,names:[Backend]string,staging:string
 // what it was made from, so branches, worktrees and projects find the work of
 // the others and never replace it:
 //
-//   stages/<digest>.json, .spv, .metal    a compiled stage: its entry and its code
-//   stages/<digest>.reflected.json        a stage compiled only to be reflected
-//                                         (reflected_only): its entry, without code
 //   reflection/<digest>.json              the Parameters of a program
 //   reflection/<digest>.attributes.json   the Attributes of a Vfx program
 //   embedded/<digest>.<edit|ship>.spv.lz, .metal.lz
 //                                         the code render embeds (embedded_pack)
+//   flights/<digest>.lock                 held while a stage of the digest compiles (stage_flight)
 //   peaks.txt                             the bytes the last compilation of each stage
 //                                         held at its peak, by its name (Peaks,
 //                                         charge_of, job_key)
 //   compiling                             the compilations that run (ledger_update)
 //
-// Each file is written whole and renamed into place, the entry of a stage
-// last; a reader takes an entry only when every hash it names matches, and
-// anything else is a miss, compiled and stored again. A use touches the entry.
+// Each file is written whole and renamed into place; anything a reader cannot
+// take is a miss, made and stored again. A use touches the entry. The stages
+// compiled are in the machine store (STAGES_CACHE).
 CACHE_NAME :: "shaders"
 @(private)
 CACHE_UNUSED_DAYS :: 30
 @(private)
-CACHE_STAGES :: "stages"
+CACHE_FLIGHTS :: "flights"
 @(private)
 CACHE_REFLECTION :: "reflection"
 @(private)
@@ -609,54 +624,114 @@ peaks_write :: proc(peaks:^Peaks,now:time.Time) {
     for key in keys {fmt.sbprintf(&text,"%d %d %s\n",entries[key].bytes,entries[key].day,key)}
     if write_file_atomic(peaks.path,text.buf[:]) {clear(&peaks.noted)}
 }
-@(private)
-CODE_EXTENSIONS :: [Backend]string{.Vulkan=".spv",.Metal=".metal"}
 
-// The file of the entry of a digest for a generation of these backends: one
-// that takes no code has its own, so an entry compiled only to be reflected
-// is never taken or completed by one that takes code.
+// The cache of the machine store that keeps the stages compiled, for every
+// checkout and project of the machine (cache.entry_put). An entry is named by
+// the digest of what its stage was made from, and one compiled only to be
+// reflected also by REFLECTED, so it is never taken or completed by one that
+// takes code. It holds the stage's entry (STAGE_FILE) and the code of each
+// backend it was compiled for (CODE_FILES), which the entry names by its hash:
+// code that is not what its hash says is a miss. An entry of a digest keeps
+// the code of the backends it has and a later one lacks: a backend compiles
+// the same alone or with the other.
+STAGES_CACHE :: "stages"
 @(private)
-cache_stage_path :: proc(shared,digest:string,backends:Backends) -> string {
-    name:=strings.concatenate({digest,REFLECTED if reflected_only(backends) else "",".json"},context.temp_allocator)
-    return path_join(shared,CACHE_STAGES,name,allocator=context.temp_allocator)
+STAGE_FILE :: "stage.json"
+@(private)
+CODE_FILES :: [Backend]string{.Vulkan="spv",.Metal="metal"}
+
+// The stages a generation took from the cache whose refs are set again when
+// it ends, in one commit (cache.entry_used).
+@(private)
+Stage_Uses :: struct {
+    lock:sync.Mutex,
+    sets:[dynamic]store.Ref_Set,
 }
 
-// The entry of a digest in the shared cache with the code of every backend
-// asked for, each file what its hash says; false otherwise.
+// Opens the store of root (the machine's when "") that keeps the stages the
+// generation compiles; without it, every stage compiles.
 @(private)
-cache_stage_read :: proc(shared,digest:string,backends:Backends,allocator:=context.allocator) -> (entry:Shader,files:[Backend][]u8,ok:bool) {
-    folder:=path_join(shared,CACHE_STAGES,allocator=context.temp_allocator)
-    path:=cache_stage_path(shared,digest,backends)
-    stored,valid:=shader_read(path,allocator)
-    if !valid {return}
-    code,found:=artifacts_read(stored,digest,folder,backends)
-    if !found {return}
-    cache_touch(path)
-    entry=stored
-    return entry,code,true
+stages_open :: proc(g:^Generation,root:string,scratch:runtime.Allocator) {
+    g.uses.sets=make([dynamic]store.Ref_Set,scratch)
+    at:=root if root!="" else store.default_root(context.temp_allocator)
+    if at=="" {return}
+    if opened,error:=store.open(at,runtime.heap_allocator());error==.None {g.store=opened}
 }
 
-// Stores a stage in the shared cache. An entry of its digest keeps the code
-// of the backends it has and this one lacks: a backend compiles the same alone
-// or with the other. A failure only costs a later compilation.
+// Sets again the refs of the stages the generation took, in one commit, and
+// closes the store.
 @(private)
-cache_stage_write :: proc(shared:string,shader:Shader,files:[Backend][]u8,backends:Backends) -> bool {
-    if shader.fingerprint=="" {return false}
-    folder:=path_join(shared,CACHE_STAGES,allocator=context.temp_allocator)
-    path:=cache_stage_path(shared,shader.fingerprint,backends)
+stages_close :: proc(g:^Generation) {
+    if g.store.state==nil {return}
+    if len(g.uses.sets)>0 {_=store.refs_set(&g.store,g.uses.sets[:])}
+    store.close(&g.store)
+}
+
+// The ref of the entry of a digest for a generation of these backends.
+@(private)
+stage_ref :: proc(digest:string,backends:Backends) -> string {
+    return strings.concatenate({digest,REFLECTED if reflected_only(backends) else ""},context.temp_allocator)
+}
+
+// The entry of a digest in the cache, of a generation of backends, and the
+// code it has, each what its hash says; have: the backends it has code of.
+// used, when every backend wanted has code: the entry was read.
+@(private)
+stage_entry_read :: proc(s:^store.Store,digest:string,backends,wanted:Backends,allocator:runtime.Allocator,used:^Stage_Uses=nil) -> (entry:Shader,code:[Backend][]u8,have:Backends,ok:bool) {
+    e:=cache.entry_open(s,STAGES_CACHE,stage_ref(digest,backends),allocator) or_return
+    defer cache.entry_close(&e)
+    text:=cache.entry_read(&e,STAGE_FILE,context.temp_allocator) or_return
+    if serial.text_decode(string(text),&entry,allocator)!="" || !shader_valid(entry) || entry.fingerprint!=digest {return}
+    names:=CODE_FILES
+    hashes:=[Backend]string{.Vulkan=entry.spv_hash,.Metal=entry.msl_hash}
+    for backend in Backend {
+        if hashes[backend]=="" {continue}
+        // Code that is not what its hash says is not had: the other backend's still serves.
+        bytes,read:=cache.entry_read(&e,names[backend],context.temp_allocator)
+        if !read || sha_of(bytes,context.temp_allocator)!=hashes[backend] {continue}
+        code[backend]=bytes
+        have+={backend}
+    }
+    if used!=nil && wanted<=have {
+        sync.guard(&used.lock)
+        cache.entry_used(&e,&used.sets)
+    }
+    return entry,code,have,true
+}
+
+// The entry of a digest in the cache with the code of every backend asked
+// for; false otherwise.
+@(private)
+cache_stage_read :: proc(s:^store.Store,digest:string,backends:Backends,allocator:=context.allocator,used:^Stage_Uses=nil) -> (entry:Shader,files:[Backend][]u8,ok:bool) {
+    have:Backends
+    entry,files,have=stage_entry_read(s,digest,backends,backends,allocator,used) or_return
+    return entry,files,backends<=have
+}
+
+// Stores a stage in the cache, with the code of the backends an entry of its
+// digest has and this one lacks, set at now. A failure only costs a later
+// compilation.
+@(private)
+cache_stage_write :: proc(s:^store.Store,shader:Shader,files:[Backend][]u8,backends:Backends,now:Maybe(time.Time)=nil) -> bool {
+    if s==nil || shader.fingerprint=="" {return false}
     entry:=shader_trim(shader,backends)
-    if previous,valid:=shader_read(path,context.temp_allocator);valid && previous.fingerprint==shader.fingerprint {
-        if .Vulkan not_in backends {entry.spv,entry.spv_hash=previous.spv,previous.spv_hash}
-        if .Metal not_in backends {entry.msl,entry.msl_hash,entry.entry=previous.msl,previous.msl_hash,previous.entry}
+    code:=files
+    if previous,kept,have,found:=stage_entry_read(s,shader.fingerprint,backends,{},context.temp_allocator);found {
+        if .Vulkan in (have-backends) {entry.spv,entry.spv_hash,code[.Vulkan]=previous.spv,previous.spv_hash,kept[.Vulkan]}
+        if .Metal in (have-backends) {entry.msl,entry.msl_hash,entry.entry,code[.Metal]=previous.msl,previous.msl_hash,previous.entry,kept[.Metal]}
     }
-    extensions:=CODE_EXTENSIONS
-    for backend in backends {
-        name:=strings.concatenate({shader.fingerprint,extensions[backend]},context.temp_allocator)
-        if !write_file_atomic(path_join(folder,name,allocator=context.temp_allocator),files[backend]) {return false}
-        if backend==.Vulkan {entry.spv=name} else {entry.msl=name}
-    }
+    names:=CODE_FILES
+    if .Vulkan in backends {entry.spv=names[.Vulkan]}
+    if .Metal in backends {entry.msl=names[.Metal]}
     text,encoded:=serial.text_encode(entry,.Pretty,context.temp_allocator)
-    return encoded && write_file_atomic(path,text)
+    if !encoded {return false}
+    parts:=make([dynamic]cache.Entry_File,0,len(Backend)+1,context.temp_allocator)
+    append(&parts,cache.Entry_File{STAGE_FILE,text})
+    hashes:=[Backend]string{.Vulkan=entry.spv_hash,.Metal=entry.msl_hash}
+    for backend in Backend {
+        if hashes[backend]!="" {append(&parts,cache.Entry_File{names[backend],code[backend]})}
+    }
+    return cache.entry_put(s,STAGES_CACHE,stage_ref(shader.fingerprint,backends),parts[:],now)
 }
 
 // Marks an entry of the shared cache as used now.
@@ -693,7 +768,7 @@ cache_prune :: proc(shared:string,now:time.Time,budget:=CACHE_PRUNE_BUDGET) -> (
         return name[:end] if end>=0 else name
     }
     completed=true
-    folders: for folder in ([]string{CACHE_STAGES,CACHE_REFLECTION,CACHE_EMBEDDED}) {
+    folders: for folder in ([]string{CACHE_REFLECTION,CACHE_EMBEDDED}) {
         if budget>0 && time.tick_since(started)>=budget {completed=false;break}
         arena:virtual.Arena
         if virtual.arena_init_growing(&arena)!=nil {return false}

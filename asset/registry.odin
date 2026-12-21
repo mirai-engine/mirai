@@ -205,7 +205,7 @@ registry_mount_guest :: proc(r:^Registry,folder,prefix:string) -> (refused:int,e
         if registry_under(path,prefix) {return 0,.Invalid}
     }
     if r.store==nil && r.root!="" && os.exists(strings.concatenate({r.root,"/",prefix},context.temp_allocator)) {return 0,.Invalid}
-    if !os.is_directory(folder) {return 0,.Not_Found}
+    if !base.is_folder(folder) {return 0,.Not_Found}
     if !registry_mount_add(r,folder,prefix,true) {return 0,.Out_Of_Memory}
     r.revision+=1
     mount:=r.mounts[len(r.mounts)-1]
@@ -504,11 +504,11 @@ registry_scan :: proc(r:^Registry) -> Error {
     if r.store!=nil {
         if error:=registry_store_populate(r,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     } else {
-        if !os.is_directory(r.root) {return .Not_Found}
+        if !base.is_folder(r.root) {return .Not_Found}
         if error:=registry_walk(r,{folder=r.root},known,previous[:],previous_dependencies[:]);error!=.None {return error}
     }
     for mount in r.mounts {
-        if !os.is_directory(mount.folder) {continue}
+        if !base.is_folder(mount.folder) {continue}
         if error:=registry_walk(r,mount,known,previous[:],previous_dependencies[:]);error!=.None {return error}
     }
     indexed:=registry_index(r)
@@ -564,13 +564,9 @@ registry_walk :: proc(r:^Registry,folder:Registry_Mount,known:map[string]u32,pre
     relative:=make([dynamic]u8,context.temp_allocator)
     walker:=os.walker_create(root)
     defer os.walker_destroy(&walker)
-    for info in os.walker_walk(&walker) {
+    for info in base.source_walk(&walker) {
         directory:=info.type==.Directory
-        if strings.has_prefix(info.name,".") {
-            if directory {os.walker_skip_dir(&walker)}
-            continue
-        }
-        if !directory && (info.type!=.Regular || strings.has_suffix(info.name,".tmp")) || len(info.fullpath)<=len(root) {continue}
+        if !directory && strings.has_suffix(info.name,".tmp") || len(info.fullpath)<=len(root) {continue}
         clear(&relative)
         if folder.prefix!="" {append(&relative,folder.prefix)}
         append(&relative,info.fullpath[len(root):])
@@ -608,15 +604,6 @@ dependencies_unique :: proc(dependencies:^[dynamic]base.Asset_Id,first:int) -> i
     }
     base.truncate(dependencies,first+unique)
     return unique
-}
-
-@(private="file")
-registry_dependencies_add :: proc(r:^Registry,file:^Registry_File,ids:[]base.Asset_Id) -> Error {
-    first:=len(r.dependencies)
-    if len(ids)>REGISTRY_MAX_DEPENDENCIES {return .None}
-    if _,no_room:=append(&r.dependencies,..ids);no_room!=nil {return .Out_Of_Memory}
-    file.dependency_count=u32(dependencies_unique(&r.dependencies,first))
-    return .None
 }
 
 // Gives every file with the id of an older one an id of its own, in memory:
@@ -746,7 +733,7 @@ registry_copy_id :: proc(r:^Registry,id:base.Asset_Id,path:string) -> base.Asset
 // time did not change is not opened. A path held in memory keeps what memory
 // says, and names a scan leaves out are ignored.
 registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
-    if r.store==nil && !os.is_directory(r.root) {return .Not_Found}
+    if r.store==nil && !base.is_folder(r.root) {return .Not_Found}
     changed,exhausted:=false,false
     r.stats.opened,r.stats.reused=0,0
     gone:=make([dynamic]base.Asset_Id,context.temp_allocator)
@@ -804,8 +791,8 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
             continue
         }
         full:=registry_file_path(r,path,context.temp_allocator)
-        info,stat_error:=os.stat(full,context.temp_allocator)
-        present:=stat_error==nil && info.type==.Regular
+        info,stat_error:=base.file_state(full)
+        present:=stat_error==nil && info.kind==.File
         if !present {
             if !known {continue}
             if !changed {r.revision+=1;changed=true}
@@ -817,7 +804,7 @@ registry_refresh :: proc(r:^Registry,paths:[]string) -> Error {
             r.stats.files-=1
             continue
         }
-        file:=Registry_File{size=info.size,time=time.time_to_unix_nano(info.modification_time)}
+        file:=Registry_File{size=i64(info.size),time=time.time_to_unix_nano(info.modified)}
         if known && !forgot && r.files[at].size==file.size && r.files[at].time==file.time {
             r.stats.reused+=1
             continue
@@ -1033,7 +1020,7 @@ registry_load :: proc(r:^Registry,path:string) -> Error {
     state:=registry_cache_read(path,&r.files,&r.dependencies,r.allocator)
     r.stats.files,r.stats.reused=len(r.files),len(r.files)
     for mount in r.mounts {
-        if mount.guest && os.is_directory(mount.folder) {registry_walk(r,mount,nil,nil,nil)}
+        if mount.guest && base.is_folder(mount.folder) {registry_walk(r,mount,nil,nil,nil)}
     }
     indexed:=registry_index(r)
     slice.sort(r.folders[:])

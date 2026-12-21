@@ -2,9 +2,10 @@
 name: mirai-std
 description: Mirai standard library for games, with the packages `std/base`, `std/jobs`, `std/math`,
   `std/anim` (clips, poses, motion matching, inertialization, IK), `std/ai` (A*, tiled navmesh,
-  avoidance, minds, considerations), `std/input`, `std/geom`, `std/spatial`, `std/subprocess` and
-  `std/diff` (line diff of texts and three-way merge). Use when changing, extending or consuming
-  any of those packages; enemies and NPCs that decide are in `mirai-world`.
+  avoidance, minds, considerations), `std/input`, `std/geom`, `std/spatial`, `std/subprocess`,
+  `std/diff` (line diff of texts and three-way merge) and `std/x86` (x86-64 decoder). Use when
+  changing, extending or consuming any of those packages; enemies and NPCs that decide are in
+  `mirai-world`.
 ---
 
 # Mirai standard library
@@ -12,8 +13,10 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 ## Map
 
 - `std/base`: budgeted allocators, handles, fixed-capacity containers, hashing, identities, radix
-  sort and profile zones — [allocators](references/base.md#allocators-allocodin),
-  [containers](references/base.md#containers).
+  sort, listings of sources and profile zones —
+  [allocators](references/base.md#allocators-allocodin),
+  [containers](references/base.md#containers),
+  [listings](references/base.md#listings-of-sources-foldersodin).
 - `std/jobs`: work-stealing scheduler, `.Frame`/`.Background` classes, `parallel_for`, temp memory
   and single-threaded mode — [workers](references/jobs.md#workers),
   [classes](references/jobs.md#classes).
@@ -48,6 +51,9 @@ description: Mirai standard library for games, with the packages `std/base`, `st
   ([Kai drivers](../mirai-kai/references/model.md#drivers-and-diff)).
 - `std/serial` & `std/ui_format`: [serial](../mirai-assets/references/serial.md#stdserial),
   [interface](../mirai-assets/references/kinds.md#interface).
+- `std/x86`: a decoder of x86-64 instructions in 64-bit mode (legacy, VEX, EVEX, x87), for the
+  instructions a profiler names; `tables_make` builds its opcode tables once, `decode` and
+  `format` allocate nothing. Compared with LLVM's disassembler (`x86_test.odin`).
 
 ## Workflow
 
@@ -96,6 +102,9 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 
 - Escape literal braces in `fmt.*printf`/`sbprintf` as `{{`/`}}`; prefer `strings.write_string`
   for code/JSON/Slang generation.
+- State paths that a command walks with `base.file_state`, `base.is_file`, `base.is_folder` and
+  `base.file_modified`: `os.stat` and the procedures over it open each path on macOS
+  ([workaround](../../../docs/ODIN_WORKAROUNDS.md)).
 
 ## Verification
 

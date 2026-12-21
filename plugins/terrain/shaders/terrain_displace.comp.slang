@@ -104,12 +104,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         float2 size = float2(float(params.map_size & 0xffffu), float(params.map_size >> 16u));
         mix = terrain_weights_at(params.control, size, point.uv * size);
     } else {
-        for (int i = 0; i < 4; i++) { mix.layers[i] = 0u; mix.weights[i] = i == 0 ? 1.0 : 0.0; }
+        mix.layers = uint4(0u);
+        mix.weights = float4(1.0, 0.0, 0.0, 0.0);
     }
     float3 local_normal = unpack_normal(v.normal);
     float3 world = float3(dot(params.row0.xyz, v.position) + params.row0.w, dot(params.row1.xyz, v.position) + params.row1.w, dot(params.row2.xyz, v.position) + params.row2.w);
     float3 normal = normalize(float3(dot(params.row0.xyz, local_normal), dot(params.row1.xyz, local_normal), dot(params.row2.xyz, local_normal)));
-    float4 shown = terrain_heaviest(float4(mix.weights[0], mix.weights[1], mix.weights[2], mix.weights[3]));
+    float4 shown = terrain_heaviest(mix.weights);
     float4 heights = float4(0.0);
     float4 height_blend = float4(0.0);
     for (uint i = 0u; i < 4u; i++) {

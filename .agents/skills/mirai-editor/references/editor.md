@@ -236,8 +236,11 @@ engine/project builds in place.
 - **Auto-build on Play:** compiles first if `game/`, `editor/`, `plugins/`, or manifest changed
   (`code_fingerprint` vs `Build_State.sources`, `Build_State.play`); shaders publish separately.
   Failed builds keep editor running and show diagnostics.
-- **`library_reload` (`editor/reload.odin`):** runs when idle, compares `core.world_layout_hash`
-  (loaded libraries stay until exit):
+- **`library_reload` (`editor/reload.odin`):** runs when idle. Engine libraries built again
+  swap in place (`engine_take`), and so do plugin, `game/` and `editor/` libraries rebuilt
+  under their names (`plugins_take`, `Session.plugins_stamp` vs `.mirai/editor.plugins`): a
+  gameplay body edit builds one library, no project library, and needs no layout check. A new
+  project library compares `core.world_layout_hash` (loaded libraries stay until exit):
   - **Same layout:** swaps `Session.info` in place; worlds, history, and Play continue.
   - **Different layout:** stops networked Play, Watch and previews, confirms open gesture,
     migrates worlds (`host.app_worlds_migrate`, `core.place_migrate`) and histories/records/sections
@@ -252,7 +255,8 @@ engine/project builds in place.
 
 `editor/gpu_failure.odin`. On `host.app_gpu_failure`, restarts with `--gpu-lost <text>` (work stays
 in files). Failing again within `GPU_FAILURE_AGAIN_NS` exits `EDITOR_GPU_LOST`. Test with
-`engine.gpu_lose`.
+`engine.gpu_lose`. A headless editor whose starting shaders failed or lack a stage exits
+`EDITOR_SHADERS` ([failures](../../mirai-rendering/references/shaders.md#failures-of-a-project)).
 
 ## Commands and shortcuts
 

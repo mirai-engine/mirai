@@ -351,7 +351,7 @@ project's world through
 Numbered layers; a package only imports lower layers.
 
 - **0** `std/*`: standard library (base, blake3, math, serial, jobs, spatial, geom, anim, ai, input,
-  subprocess, ui_format, compressor/data, diff). It does not depend on the engine.
+  subprocess, ui_format, compressor/data, diff, x86). It does not depend on the engine.
   `std/ui_format` is what the structure of a `.ui` is judged by (node kinds, override fields,
   limits), which `ui` builds and `asset` checks without importing each other.
 - **1** `project`: `project.mirai` and `plugin.mirai` manifests, the layout of a project.
@@ -378,7 +378,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, Wave 5 prologue `kai/19`, banner `KAI0019` plus LF, and chunk transfers).
+  connection over TCP, Wave 5 prologue `kai/20`, banner `KAI0020` plus LF, and chunk transfers).
   It imports `std/*`, `store`, `net` (non-blocking connect and datagram size) and `core:`, never
   `core`, `asset`, `project`, `host`, `engine/*`, `cook/*` or `editor`. Kai gets a driver and a
   filter from `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). Only `cook/*`, `editor`

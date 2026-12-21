@@ -42,7 +42,10 @@ float chain_wanted(Mesh mesh, Chain c, Instance inst, float scale, float grown, 
     float3 eye = transform_point(inst.world_inv, frame.detail_eye.xyz) * grown;
     float3 away = eye - clamp(eye, c.bounds_min, c.bounds_max);
     float near = length(transform_vector(inst.world, away)) / max(scale, 1e-9) - reach;
-    float allowed = k * max(near, 1e-9);
+    // Past one optical depth of the media the eye looks through
+    // (Frame_Data.detail_footprint.zw), by at most twice as much.
+    float optical = min(max(near, 0.0) * scale, frame.detail_footprint.w) * frame.detail_footprint.z;
+    float allowed = k * max(near, 1e-9) * (1.0 + saturate((optical - 1.0) * 0.5));
     float here = 0.0;
     for (uint j = 1u; j <= last; j++) {
         float next = level_error(mesh, c.first_level + j);

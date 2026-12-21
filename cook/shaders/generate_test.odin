@@ -9,9 +9,13 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "mirai:cook/cache"
 import engine_project "mirai:project"
+import "mirai:render/abi"
+import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:store"
 
 @(private="file")
 FILL :: `#include "native.slang"
@@ -130,8 +134,18 @@ mini_make :: proc(t:^testing.T,mini:^Mini) -> bool {
     mini.output=path_join(mini.root,"shaders/build",allocator=context.temp_allocator)
     // Each Surface program is drawn as an opaque material: compiled for the stages of that use.
     options.root,options.odin,options.workers,options.every=mini.root,true,2,{.Opaque}
+    options.store_root=path_join(mini.root,"store",allocator=context.temp_allocator)
     mini.options=options
     return true
+}
+
+// The refs of the stages the store of the fixture keeps.
+@(private="file")
+mini_stages :: proc(t:^testing.T,mini:^Mini) -> []store.Ref {
+    s,error:=store.open(mini.options.store_root,context.temp_allocator)
+    if !testing.expect_value(t,error,store.Error.None) {return nil}
+    defer store.close(&s)
+    return cache.entries_of(&s,STAGES_CACHE,"")
 }
 
 @(private="file")
@@ -162,6 +176,9 @@ files_in :: proc(folder:string) -> []os.File_Info {
 generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.T) {
     mini:Mini
     if !mini_make(t,&mini) {return}
+    // Hidden names are no sources: macOS metadata of a copied file and a hidden folder.
+    fixture_write(t,mini.root,"shaders/._fill.comp.slang","\x00\x05\x16\x07\x00\x02\x00\x00")
+    fixture_write(t,mini.root,"shaders/.trash/old.comp.slang","this is not Slang\n")
     first:=mini_generate(t,&mini,mini.options)
     testing.expect_value(t,first.error,"")
     if first.error!="" {return}
@@ -238,12 +255,12 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
     testing.expect_value(t,fourth.compiled,0)
     testing.expect_value(t,fourth.reused,6)
     testing.expect(t,os.is_file(path_join(mini.output,strings.concatenate({"point.vert",HOST_CODE},context.temp_allocator),allocator=context.temp_allocator)))
-    // The cache of the checkout keeps the stamp alone; the shared one, an
-    // entry and its code per digest: the six stages and the first color.frag.
+    // The cache of the checkout keeps the stamp alone; the store, an entry
+    // with its code per digest: the six stages and the first color.frag.
     own:=files_in(path_join(mini.root,".mirai/shader-cache",allocator=context.temp_allocator))
     testing.expect(t,len(own)==1 && own[0].name==STAMP_FILE,"the cache of a checkout holds its stamp")
-    stages:=files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
-    testing.expectf(t,len(stages)==14,"seven entries, each with the code of this system: %d files",len(stages))
+    stages:=mini_stages(t,&mini)
+    testing.expectf(t,len(stages)==7,"seven entries: %d",len(stages))
 
     // A stage binds another buffer: the engine binds what its table says, so the table and what names it are others.
     bound,_:=strings.replace(POINT,"struct Stage_Output","[[vk::binding(1, 0)]] StructuredBuffer<Corner> others : register(t1, space0);\nstruct Stage_Output",1,context.temp_allocator)
@@ -252,6 +269,29 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
     fifth:=mini_generate(t,&mini,mini.options)
     testing.expect_value(t,fifth.error,"")
     testing.expect(t,fifth.engine!=first.engine && mini_read(&mini,"render/shaders_gen.odin")!=table,"a binding is what the stage shares with the engine")
+}
+
+@(test)
+adding_metal_translates_the_cached_vulkan_stages :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    options:=mini.options
+    options.backends={.Vulkan}
+    first:=mini_generate(t,&mini,options)
+    if !testing.expect(t,first.error=="" && first.compiled>0,first.error) {return}
+    options.backends={.Vulkan,.Metal}
+    both:=mini_generate(t,&mini,options)
+    if !testing.expect(t,both.error=="",both.error) {return}
+    testing.expect_value(t,both.engine,first.engine)
+    testing.expect_value(t,both.stages_cpu,0)
+    metal:=mini_read(&mini,"shaders/build/fill.comp.metal")
+    testing.expect(t,len(metal)>0)
+    os.remove_all(mini.options.store_root)
+    os.remove_all(mini.output)
+    fresh:=mini_generate(t,&mini,options)
+    testing.expect_value(t,fresh.error,"")
+    testing.expect_value(t,fresh.engine,both.engine)
+    testing.expect(t,mini_read(&mini,"shaders/build/fill.comp.metal")==metal)
 }
 
 @(test)
@@ -286,6 +326,122 @@ generation_that_fails_keeps_the_previous_one_whole :: proc(t:^testing.T) {
     twice:=mini_generate(t,&mini,mini.options)
     testing.expect(t,strings.contains(twice.error,"point.vert") && strings.contains(twice.error,"twice"),twice.error)
     testing.expect(t,mini_read(&mini,"shaders/build/manifest.json")==published,"nothing is published of it")
+}
+
+// A stage that computes in half floats, and one that takes their bits.
+@(private="file")
+HALVES :: `#include "native.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {half3 v = half3(data[id.x], 0.5, 2.0); data[id.x] = float(dot(v, v) * half(0.25));}
+`
+@(private="file")
+HALF_BITS :: `#include "native.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<uint> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {data[id.x] = f32tof16(asfloat(data[id.x]));}
+`
+
+// The code of a stage with half floats keeps them, since a device without
+// them widens it (rhi.spirv_widen_half) to code the generation checked; one
+// whose halves do not widen, as their bits, fails by name.
+@(test)
+generation_keeps_half_floats_only_where_they_widen :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/halves.comp.slang",HALVES)
+    first:=mini_generate(t,&mini,mini.options)
+    testing.expect_value(t,first.error,"")
+    if first.error!="" {return}
+    code:=mini_read(&mini,strings.concatenate({"shaders/build/halves.comp",HOST_CODE},context.temp_allocator))
+    when ODIN_OS==.Darwin {
+        testing.expect(t,strings.contains(code,"half"),"the Metal code computes in half")
+    } else {
+        words:=slice.reinterpret([]u32,transmute([]u8)code)
+        testing.expect(t,rhi.spirv_declares_half(words),"the SPIR-V computes in half")
+        _,problem:=rhi.spirv_widen_half(words,context.temp_allocator)
+        testing.expect_value(t,problem,"")
+    }
+    fixture_write(t,mini.root,"shaders/halves.comp.slang",HALF_BITS)
+    bits:=mini_generate(t,&mini,mini.options)
+    testing.expect(t,strings.contains(bits.error,"halves.comp") && strings.contains(bits.error,"bits of a 16-bit float"),bits.error)
+}
+
+// A stage of a project that a plugin adds, which writes what an include of the project gives.
+@(private="file")
+EXTENSION_STAGE :: `#include "native.slang"
+#include "lib.slang"
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {data[id.x] = lib_value();}
+`
+
+// A generation of a project does without what fails, and the manifest says so:
+// a stage that fails leaves its siblings; one whose include fails fails with it;
+// a stage that ran keeps its code while it binds and lays out as the generation
+// does, and goes when it does not.
+@(test)
+generation_of_a_project_does_without_what_fails :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    engine:=mini_generate(t,&mini,mini.options)
+    if !testing.expect_value(t,engine.error,"") {return}
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    options:=mini.options
+    options.project,options.odin=project,false
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    LIB :: "float lib_value() {return 1.0;}\n"
+    ALONE :: "#include \"native.slang\"\n[[vk::binding(0, 0)]] RWStructuredBuffer<float> data : register(u0, space0);\n[shader(\"compute\")]\n[numthreads(64, 1, 1)]\nvoid main(uint3 id : SV_DispatchThreadID) {data[id.x] = 2.0;}\n"
+    Step :: struct {
+        files:[][2]string, // written into the shaders/ of the project before it generates; removed when empty
+        published:[]string, // the extension stages of the manifest
+        failed:[]string,  // its failures, by name
+        kept:[]bool,      // of each failure
+    }
+    steps:=[]Step{
+        {files={{"lib.slang",LIB},{"uses.comp.slang",EXTENSION_STAGE},{"alone.comp.slang",ALONE}},
+            published={"alone.comp","uses.comp"}},
+        // A broken stage fails alone.
+        {files={{"broken.comp.slang","this is not Slang\n"}},
+            published={"alone.comp","uses.comp"},failed={"broken.comp"},kept={false}},
+        // A broken include fails what includes it, which keeps the code it had: it binds as before.
+        {files={{"lib.slang","float lib_value() {return ;\n"}},
+            published={"alone.comp","uses.comp"},failed={"broken.comp","uses.comp"},kept={false,true}},
+        // With another constant its code would not bind as the last one does: it goes.
+        {files={{"uses.comp.slang",strings.concatenate({"//! constant half MIRAI_HALF\n",EXTENSION_STAGE},context.temp_allocator)}},
+            published={"alone.comp"},failed={"broken.comp","uses.comp"},kept={false,false}},
+        {files={{"lib.slang",LIB},{"broken.comp.slang",""}},
+            published={"alone.comp","uses.comp"}},
+    }
+    for step,at in steps {
+        for file in step.files {
+            relative:=strings.concatenate({"shaders/",file[0]},context.temp_allocator)
+            if file[1]=="" {os.remove(path_join(project,relative,allocator=context.temp_allocator))} else {fixture_write(t,project,relative,file[1])}
+        }
+        result:=mini_generate(t,&mini,options)
+        if !testing.expectf(t,result.error=="","step %d: %s",at,result.error) {return}
+        testing.expectf(t,(result.failed=="")==(len(step.failed)==0),"step %d: %q",at,result.failed)
+        text,_:=os.read_entire_file(path_join(output,"manifest.json",allocator=context.temp_allocator),context.temp_allocator)
+        manifest:abi.Shader_Manifest
+        if !testing.expect_value(t,serial.text_decode(string(text),&manifest,context.temp_allocator),"") {return}
+        published:=make([dynamic]string,context.temp_allocator)
+        for entry in manifest.extensions {
+            append(&published,strings.trim_suffix(entry.name,HOST_CODE))
+            testing.expectf(t,entry.abi!="" && os.is_file(path_join(output,entry.spv if HOST_CODE==".spv" else entry.msl,allocator=context.temp_allocator)),"step %d: %s has its code",at,entry.name)
+        }
+        slice.sort(published[:])
+        testing.expectf(t,slice.equal(published[:],step.published),"step %d: published %v",at,published)
+        slice.sort_by(manifest.failed,proc(a,b:abi.Shader_Failure) -> bool {return a.name<b.name})
+        testing.expectf(t,len(manifest.failed)==len(step.failed),"step %d: failed %v",at,manifest.failed)
+        for f,i in manifest.failed {
+            if i>=len(step.failed) {break}
+            testing.expectf(t,f.name==step.failed[i] && f.kept==step.kept[i] && f.problem!="","step %d: %v",at,f)
+        }
+        testing.expectf(t,current(options)==(len(step.failed)==0),"step %d: a generation with failures is looked at again",at)
+    }
 }
 
 @(test)
@@ -495,7 +651,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     options.backends={.Metal}
     options.output=path_join(mini.root,"metal-only",allocator=context.temp_allocator)
     options.cache=path_join(mini.root,"metal-cache",allocator=context.temp_allocator)
-    os.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
+    os.remove_all(mini.options.store_root)
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
     testing.expect_value(t,alone.compiled,8+surfaces)
@@ -520,7 +676,7 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     testing.expect_value(t,string(reflected),string(taken))
     testing.expect(t,!strings.contains(manifest,"trace.comp.metal"))
     apart:=false
-    for file in files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator)) {apart||=strings.has_suffix(file.name,REFLECTED+".json")}
+    for x in mini_stages(t,&mini) {apart||=strings.has_suffix(x.name,REFLECTED)}
     testing.expect(t,apart,"what was compiled only to be reflected is kept apart in the shared cache")
 }
 
@@ -738,6 +894,15 @@ stage_per_surface_program_is_compiled_for_each_program_and_only_that_program_rea
     testing.expect(t,published(output,"shade__Tint_glow.frag",host) && !published(output,"shade__Tint.frag",host),"the program of the project has the stage of what its source declares alone")
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))==mini_read(&mini,strings.concatenate({"shaders/build/shade.frag",host},context.temp_allocator)),"the stage without a program is the engine's")
 
+    // Extending the declared uses only requires the additional variant.
+    fixture_write(t,project,"shaders/tint.slang",
+        strings.concatenate({"//! use preview opaque\n",tint_program("1.0")},context.temp_allocator))
+    more:=mini_generate(t,&mini,options)
+    testing.expect_value(t,more.error,"")
+    testing.expect_value(t,more.compiled,1)
+    testing.expect(t,published(output,"shade__Tint_glow.frag",host) &&
+        published(output,"shade__Tint.frag",host))
+
     fixture_write(t,project,"shaders/tint.slang",strings.concatenate({"//! use preview\n",tint_program("0.5")},context.temp_allocator))
     edited:=mini_generate(t,&mini,options)
     testing.expect_value(t,edited.error,"")
@@ -784,6 +949,56 @@ stage_per_surface_program_leaves_out_its_layers_while_no_material_draws_them :: 
             testing.expectf(t,published(output,fmt.tprintf("shade__%s.frag",program),host),"%s: %s has its stage",c.name,program)
             testing.expectf(t,published(output,fmt.tprintf("shade__%s_layers.frag",program),host)!=c.unlayered,"%s: %s has its layers: %v",c.name,program,!c.unlayered)
         }
+    }
+}
+
+// A stage of rays traced by software: the source itself of one with the
+// variant hw, whatever that defines.
+@(private="file")
+SHADE_RAYS :: "//! per surface program opaque\n//! variant hw MIRAI_TEST_HW=1\n" + SHADE
+
+// A generation of a project for development (Options.deferred) leaves
+// without code the stages it compiles only when asked for: those of a
+// program are not in its manifest, which names their kind, while one the
+// shared cache holds is taken all the same. Asked for, they compile once, and
+// a generation that defers them again takes them from the cache.
+@(test)
+generation_of_a_project_defers_the_stages_of_software_rays_until_asked_for :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_RAYS)
+    engine_options:=mini.options
+    engine_options.odin=false
+    // SPIR-V on every system: Metal gets no code of the stages of software rays.
+    engine_options.backends={.Vulkan}
+    engine:=mini_generate(t,&mini,engine_options)
+    testing.expect_value(t,engine.error,"")
+    if engine.error!="" {return}
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
+    options:=engine_options
+    options.project=project
+    Case :: struct {name:string,deferred:abi.Deferred_Stages,compiled,left:int,lacks:bool}
+    for c in ([]Case{
+        {"for development",{.Software_Rays},1,1,true},
+        {"asked for",{},1,0,false},
+        {"for development once compiled",{.Software_Rays},0,0,false},
+    }) {
+        options.deferred=c.deferred
+        result:=mini_generate(t,&mini,options)
+        testing.expectf(t,result.error=="" && !result.current,"%s: generated (%s)",c.name,result.error)
+        testing.expectf(t,result.compiled==c.compiled && result.deferred==c.left,"%s: %d compiled and %d left, %d and %d expected",c.name,result.compiled,result.deferred,c.compiled,c.left)
+        testing.expectf(t,os.is_file(path_join(output,"shade.frag.spv",allocator=context.temp_allocator)),"%s: the stage of the engine is taken from the cache",c.name)
+        testing.expectf(t,os.is_file(path_join(output,"shade__Tint_hw.frag.spv",allocator=context.temp_allocator)),"%s: the program has its stage of rays traced by hardware",c.name)
+        coded:=os.is_file(path_join(output,"shade__Tint.frag.spv",allocator=context.temp_allocator))
+        testing.expectf(t,coded!=c.lacks,"%s: the program has its stage of software rays: %v",c.name,coded)
+        manifest:abi.Shader_Manifest
+        decoded:=serial.text_decode(mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/",abi.SHADER_MANIFEST},context.temp_allocator)),&manifest,context.temp_allocator)
+        testing.expectf(t,decoded=="","%s: the manifest reads (%s)",c.name,decoded)
+        listed:=false
+        for entry in manifest.program_stages {listed||=entry.name=="shade__Tint.frag"}
+        testing.expectf(t,listed!=c.lacks && (abi.deferred_stages_parse(manifest.deferred)=={.Software_Rays})==c.lacks,"%s: the manifest lists the stage %v and names its kind %v",c.name,listed,manifest.deferred)
     }
 }
 
@@ -1042,6 +1257,8 @@ frame_fields_and_nested_views_reach_only_the_stages_that_read_them :: proc(t:^te
         return string(data)
     }
     testing.expect(t,code(path_join(game,PROJECT_OUTPUT,allocator=context.temp_allocator),"frame.comp")==code(mini.output,"frame.comp"))
+    // What the reflection of the frame reads (and keeps) apart leaves the generation current.
+    testing.expect(t,current(options),"the generation with frame fields stays current")
 }
 
 @(test)
@@ -1159,8 +1376,8 @@ Stage_Output main() { Stage_Output o; o.out_color = float4(1.0, 1.0, 1.0, 1.0); 
 
 // With publish_active the generation of the stages in use is published as the
 // output once they compile, before the idle ones: an idle stage that fails
-// leaves it there, the stages in use new and the idle one as it was, and the
-// next generation is not current.
+// fails alone, the stages in use new and the idle one as it was, and the next
+// generation is not current.
 @(test)
 stages_in_use_are_published_before_the_idle_ones_compile :: proc(t:^testing.T) {
     mini:Mini
@@ -1195,10 +1412,10 @@ stages_in_use_are_published_before_the_idle_ones_compile :: proc(t:^testing.T) {
     options.publish_active=true
     options.progress=&progress
     failed:=mini_generate(t,&mini,options)
-    testing.expect(t,failed.error!="","the idle stage does not compile")
+    testing.expect(t,failed.error=="" && strings.contains(failed.failed,"glow.frag"),"the idle stage does not compile")
     testing.expect(t,sync.atomic_load(&progress.published),"the stages in use were published first")
     testing.expect(t,len(code(output,"shade__Tint.frag"))>0 && code(output,"shade__Tint.frag")!=shade,"the output has the stage in use of the program as it changed")
-    testing.expect(t,code(output,"glow.frag")==glow,"and the idle stage as it was")
+    testing.expectf(t,code(output,"glow.frag")==glow,"and the idle stage as it was: %s",failed.failed)
     testing.expect(t,manifest_read(output,context.temp_allocator).catalog!="","the output loads alone")
     testing.expect(t,!current(options),"a generation that failed is not current")
 
@@ -1231,4 +1448,40 @@ cancelled_generation_publishes_nothing :: proc(t:^testing.T) {
     for entry in leftovers {testing.expectf(t,!strings.has_prefix(entry.name,".mirai-shaders-"),"the staging folder %s is removed",entry.name)}
     next:=mini_generate(t,&mini,mini.options)
     testing.expect(t,next.error=="" && !next.cancelled && next.compiled==1,"the next generation runs as usual")
+}
+
+@(test)
+only_the_draw_of_rows_without_a_program_compiles_sparse_layers :: proc(t:^testing.T) {
+    path:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders","vis_resolve.frag.slang",allocator=context.temp_allocator)
+    data,error:=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect(t,error==nil) {return}
+    text:=string(data)
+    marked,only,problem:=surface_stage_marked(text)
+    testing.expect(t,marked && !only && problem=="",problem)
+    for name in ([3]string{"","plain","layers"}) {
+        testing.expect_value(t,surface_variant_uses(text,name),abi.Program_Uses{.Opaque})
+    }
+    testing.expect_value(t,surface_variant_uses(text,"sparse"),abi.Program_Uses{})
+}
+
+// The stages of the engine the rows of blended materials draw with are
+// compiled for what draws them (render.row_stages): the layers of glass and
+// their filter for glass alone, the forward blend and the selection mask for
+// every blend, glass too, whose overflow is drawn forward.
+@(test)
+the_layers_of_glass_are_compiled_for_glass_alone :: proc(t:^testing.T) {
+    Case :: struct {source:string,uses:abi.Program_Uses}
+    for c in ([]Case{
+        {"glass_layer.frag.slang",{.Glass}},
+        {"glass_filter.frag.slang",{.Glass}},
+        {"translucent.frag.slang",{.Blend,.Glass}},
+        {"highlight.frag.slang",{.Blend,.Glass}},
+    }) {
+        data,error:=os.read_entire_file(path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders",c.source,allocator=context.temp_allocator),context.temp_allocator)
+        if !testing.expectf(t,error==nil,"%s reads",c.source) {continue}
+        for variant in variants(string(data),context.temp_allocator) {
+            uses:=surface_variant_uses(string(data),variant.name)
+            testing.expectf(t,uses==c.uses,"%s %s: %v, not %v",c.source,variant.name,uses,c.uses)
+        }
+    }
 }

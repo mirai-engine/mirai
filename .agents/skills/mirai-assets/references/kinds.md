@@ -32,7 +32,8 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 - **Blocks**: `level_data` holds a block per level, which `mesh_level_block` decodes
   according to `mesh_level_layout`. Each vertex has its own position and contraction
   target, normal, tangent and UVs. Optional streams carry uv1, color and surface.
-  Local indices are 16 bits. `mesh_decode` returns all finest levels, whereas
+  Import stores a second UV stream only when at least one transformed corner differs from
+  the first set. Local indices are 16 bits. `mesh_decode` returns all finest levels, whereas
   `mesh_level_decode` appends one level of one chain.
 - **Builders**: `mesh_chains_make` takes a `Mesh_Source` (vertices with tangent and slot
   index), indices and a boolean for building intermediate levels. `mesh_tangents` runs

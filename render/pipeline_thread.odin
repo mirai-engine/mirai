@@ -42,7 +42,14 @@ Pipeline_Job :: struct {
 	feature:  Render_Feature, // with featured: the feature it is made for (feature_ask)
 	featured: bool,
 	rays:     Pipeline_Rays, // the tracer it is made for (pipeline_rays): a feature waits for none of the tracer the rays are not traced by
+	last:     bool, // asked by Pipeline_Asker.Deferred: after every other no frame needs
+	// The name of the pipeline, kept here: what the asker named it by may be
+	// gone when a thread makes it (a plugin library loaded again).
+	name:      [PIPELINE_JOB_NAME]u8,
+	name_size: u8,
 }
+@(private)
+PIPELINE_JOB_NAME :: 64
 @(private)
 Pipeline_Job_State :: enum u8 {Free, Asked, Making, Made}
 
@@ -221,13 +228,19 @@ pipeline_thread_run :: proc(t: ^Pipeline_Thread) {
 
 // The job a thread takes next, -1 for none: the one a frame needed last, the
 // first of them, so what the view left waits behind what it shows now and
-// what no frame needed comes after both.
+// what no frame needed comes after both. A generic left for later that no
+// frame needed starts only while no other job waits or is in the driver.
 @(private)
 pipeline_job_next :: proc(jobs: []Pipeline_Job) -> int {
 	next := -1
+	others := false
 	for candidate, i in jobs {
-		if candidate.state == .Asked && (next < 0 || candidate.needed > jobs[next].needed) {next = i}
+		later := candidate.last && candidate.needed == 0
+		others ||= !later && (candidate.state == .Asked || candidate.state == .Making)
+		if candidate.state != .Asked {continue}
+		if next < 0 || candidate.needed > jobs[next].needed || candidate.needed == jobs[next].needed && !later && jobs[next].last {next = i}
 	}
+	if next >= 0 && jobs[next].last && jobs[next].needed == 0 && others {return -1}
 	return next
 }
 
@@ -273,9 +286,11 @@ pipeline_thread_destroy :: proc(r: ^Renderer) {
 @(private)
 pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, now := false, early := false, spare := false,
 	asker: Maybe(Pipeline_Asker) = nil, feature: Maybe(Render_Feature) = nil) -> bool {
+	// A stage without code makes none: its pass goes without, as without the pipeline.
+	if !pipeline_coded(graphics, compute) {return true}
 	t := r.pipeline_thread
 	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
-	needed := !early && !spare && who != .Start && who != .Tracer
+	needed := !early && !spare && who != .Start && who != .Tracer && who != .Deferred
 	kept_sync := t != nil && !now && !early && r.pipelines_async && !spare && !t.kept_unhealthy && rhi.pipeline_desc_kept(r.device, graphics, compute)
 	if t == nil || now || !early && (!r.pipelines_async || kept_sync) {
 		record := pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = true)
@@ -299,7 +314,10 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 		job = {owner = owner, graphics = graphics, compute = compute, state = .Asked, needed = r.frame + 1 if needed else 0, cost = pipeline_cost(graphics, compute),
 			record = pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = false)}
 		job.feature, job.featured = feature.?
-		job.rays = pipeline_rays(r, owner)
+		job.rays, job.last = pipeline_rays(r, owner), who == .Deferred
+		job.name_size = u8(copy(job.name[:], compute.name if compute.shader != nil else graphics.name))
+		job.compute.name = string(job.name[:job.name_size])
+		job.graphics.name = job.compute.name
 		sync.atomic_add(&t.busy, 1)
 		sync.cond_broadcast(&t.asked)
 		return true

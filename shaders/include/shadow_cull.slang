@@ -23,6 +23,9 @@ struct Params_Block {
 // what it would hide.
 #define SHADOW_CASTER_TEXELS 1.0
 
+// The width and height of the atlas a map lies in, texels.
+float2 shadow_atlas_size(Shadow_Map m) { return float2(m.rect.w & 0xFFFFu, m.rect.w >> 16u); }
+
 // Move a projected point to the square of the map in the atlas.
 // inside: how far it lies within
 // each side of that square, which the clip distances of a draw keep its
@@ -30,7 +33,7 @@ struct Params_Block {
 float4 shadow_atlas_clip(Shadow_Map m, float4 clip, out float4 inside) {
     inside = float4(clip.x + clip.w, clip.w - clip.x, clip.y + clip.w, clip.w - clip.y);
     // From -1 to 1 over the map to its square of the atlas, row 0 on top.
-    float2 atlas = float2(SHADOW_ATLAS, SHADOW_ATLAS_HEIGHT);
+    float2 atlas = shadow_atlas_size(m);
     float2 side = float(m.rect.z) / atlas;
     float2 corner = float2(m.rect.xy) / atlas;
     return float4((2.0 * corner.x + side.x) * clip.w - clip.w + side.x * clip.x,
@@ -40,7 +43,7 @@ float4 shadow_atlas_clip(Shadow_Map m, float4 clip, out float4 inside) {
 // The square of a map as pixels of the atlas from its lower left corner: the
 // first column and row, then one past the last (raster_triangle_shows).
 float4 shadow_atlas_window(Shadow_Map m) {
-    float bottom = float(SHADOW_ATLAS_HEIGHT) - float(m.rect.y + m.rect.z);
+    float bottom = shadow_atlas_size(m).y - float(m.rect.y + m.rect.z);
     return float4(float(m.rect.x), bottom, float(m.rect.x + m.rect.z), bottom + float(m.rect.z));
 }
 
@@ -55,20 +58,50 @@ bool shadow_unseen_by_view(float3 center, float3 half_size, float reach) {
     return false;
 }
 
-// A level draws only the ring its receivers sample. Project the box once
-// for the square, the footprint and the inner hole. A long box parallel to
-// the sun can be smaller than a texel. A caster beyond the near plane still
-// shadows the map at its nearest depth.
-bool shadow_map_draws(Shadow_Map m, float3 low, float3 high) {
+#ifdef SHADOW_RECEIVERS_SLOT
+// The squares of each level of the sun the receivers of the view read
+// (shadow_receivers.comp), and the farthest its rays reach around the eye.
+[[vk::binding(SHADOW_RECEIVERS_SLOT, 0)]] StructuredBuffer<uint> shadow_receivers : register(MIRAI_REGISTER(t, SHADOW_RECEIVERS_SLOT), space0);
+#endif
+
+// Whether a receiver of the view reads a square of level `level` that a
+// footprint on its axes, from its low to its high corner, covers: what a
+// caster hides lies in its footprint, along the light.
+bool shadow_received(uint level, Shadow_Map m, float2 low, float2 high) {
+#ifdef SHADOW_RECEIVERS_SLOT
+    int2 first, last;
+    if (!shadow_receiver_tiles(m, low, high, first, last)) return false;
+    for (int y = first.y; y <= last.y; y++) {
+        if ((shadow_receivers[shadow_receiver_word(level, y)] & shadow_receiver_row(first, last, y)) != 0u) return true;
+    }
+    return false;
+#else
+    return true;
+#endif
+}
+
+// The whole footprint on the map axes lies inside the finer levels.
+bool shadow_inside_inner(Shadow_Map m, float2 center, float2 extent) {
+    float2 eye = shadow_map_local(m, frame.camera_position.xyz).xy;
+    return all(abs(center - eye) + extent < sun_level_inner(m));
+}
+
+// A level draws only the ring its receivers sample, and of it the squares
+// they read. Project the box once for the square, the footprint and the
+// inner hole. A long box parallel to the sun can be smaller than a texel. A
+// caster beyond the near plane still shadows the map at its nearest depth.
+bool shadow_map_draws(uint level, Shadow_Map m, float3 low, float3 high, bool tightened = false) {
     float3 center = 0.5 * (low + high), half_size = 0.5 * (high - low);
     float3 c = shadow_map_local(m, center);
     float2 e = float2(dot(half_size, abs(m.right)), dot(half_size, abs(m.up)));
     if (any(c.xy + e < m.span.xy) || any(c.xy - e > m.span.zw)) return false;
     if (c.z - dot(half_size, abs(m.forward)) > m.far) return false;
     float texel = shadow_map_texel(m);
-    if (2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
-    float2 eye = shadow_map_local(m, frame.camera_position.xyz).xy;
-    if (all(abs(c.xy - eye) + e < sun_level_inner(m))) return false;
+    // Motion over half a texel already passed the size test. Tighten only
+    // the overlap tests, never drop a small caster as its wind fades.
+    if (!tightened && 2.0 * max(e.x, e.y) < SHADOW_CASTER_TEXELS * texel) return false;
+    if (shadow_inside_inner(m, c.xy, e)) return false;
+    if (!shadow_received(level, m, c.xy - e, c.xy + e)) return false;
     return !shadow_unseen_by_view(center, half_size, shadow_filter_reach(m));
 }
 

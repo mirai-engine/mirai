@@ -83,6 +83,9 @@ Ocean_Textures :: struct {
     corner:render.Texture_Handle,               // RGBA8 2 x 1: the lowest texel of the world of the grid, x and z as i32
     ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the water of the frame that has them (ripples_record)
     ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
+    caustics:[2]render.Texture_Handle,          // RGBA16F caustic_texels^2: the caustic pattern, planes 0 to 3 and 4 (render.Media_Pattern)
+    focus:[2]render.Texture_Handle,             // RGBA16F RIPPLE_FOCUS_TEXELS^2: the focus of the ripples at the depths of those planes
+    band:render.Texture_Handle,                 // RGBA16F BAND_TEXELS^2: the band of the waves around the camera (render.Media_Band)
     renderer:^render.Renderer,                  // the textures are of
     pipelines:[5]render.Pipeline,               // spectrum, transform, resolve, foam, levels
 }
@@ -161,6 +164,9 @@ ocean_textures_free :: proc(t:^Ocean_Textures) {
         if t.corner!=0 {render.texture_remove(t.renderer,t.corner)}
         if t.ripples!=0 {render.texture_remove(t.renderer,t.ripples)}
         if t.ripples_corner!=0 {render.texture_remove(t.renderer,t.ripples_corner)}
+        for texture in t.caustics {if texture!=0 {render.texture_remove(t.renderer,texture)}}
+        for texture in t.focus {if texture!=0 {render.texture_remove(t.renderer,texture)}}
+        if t.band!=0 {render.texture_remove(t.renderer,t.band)}
     }
     t^={}
 }
@@ -376,5 +382,5 @@ ocean_draw :: proc(o:^Water_Ocean,renderer:^render.Renderer) -> bool {
         render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_mips",name="water ocean mips"}),
     }
     for p in t.pipelines {if p==0 {return false}}
-    return render.frame_pass(renderer,.Geometry,ocean_record,o)
+    return render.frame_node(renderer,{stage=.Geometry,name="water ocean",record=ocean_record,user=o})
 }

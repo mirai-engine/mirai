@@ -3,6 +3,7 @@
 #ifndef MIRAI_BILLBOARDS_SLANG
 #define MIRAI_BILLBOARDS_SLANG
 #include "depth.slang"
+#include "media_grid.slang"
 
 // A quad, as render.Billboard_Gpu: 80 bytes.
 struct Billboard {
@@ -24,7 +25,7 @@ struct Ribbon_Point {
 
 // The draws of both: the side of glass the pass draws (render.Glass_Side)
 // and how many quads or points there are.
-struct Billboard_Params { uint pass; uint count; uint pad0; uint pad1; };
+struct Billboard_Params { uint pass; uint count; uint pad0; uint pad1; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Billboard_Params> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 struct Billboard_Varyings {

@@ -23,6 +23,20 @@ probe_work_fits_the_storage_binding :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_fresh_scene_chooses_units_after_its_own_lights_are_known :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.scene.lights_scale = 1
+	for key in ([3]f32{1024, 256, 0}) {
+		r.scene.light_key = key
+		scene_world(r, 1, true)
+		scene_set_environment(r, {}, {sky = {512, 512, 512}})
+		if !testing.expect(t, scene_lights_settle(r)) {return}
+		testing.expect_value(t, r.scene.light_scale, f32(1.0 / 512))
+	}
+}
+
+@(test)
 only_large_drops_in_scene_flux_discard_the_probe_light :: proc(t: ^testing.T) {
 	Case :: struct {
 		name: string,
@@ -280,4 +294,81 @@ turning_an_instance_never_changes_whether_it_is_small :: proc(t: ^testing.T) {
 			testing.expectf(t, small == c.small, "%s at %v rad: small %v", c.name, angle, small)
 		}
 	}
+}
+
+// A moving wall can only interrupt a lamp that casts shadows. A medium
+// changes transmission even along paths with no geometry test.
+@(test)
+probe_changes_keep_only_lamp_paths_the_motion_can_affect :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	for i in 0 ..< 2 {
+		if !testing.expect(t, scene_light_update(r, u32(i), {
+			position = {f32(i), 3, 0}, color = {1, 1, 1}, intensity = 30,
+			range = 14, indirect = 1, shadowless = i == 1,
+		})) {return}
+	}
+	for tc in ([5]struct {local, caster, medium: bool, lamps: int}{
+		{true,  true,  false, 1},
+		{false, true,  false, 0},
+		{true,  false, true,  2},
+		{false, false, true,  2},
+		{true,  true,  true,  2},
+	}) {
+		r.settings.local_shadows = tc.local
+		r.scene.changes, r.scene.occluders = {}, {}
+		r.probe_hits.listed_count = 0
+		occluder_changed(&r.scene, 1, {-1, -1, -1}, {1, 1, 1}, tc.caster, tc.medium)
+		seen, lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
+		testing.expect(t, seen && lit)
+		list := r.probe_hits.listed[:r.probe_hits.listed_count]
+		if !testing.expectf(t, len(list) == 1 + tc.lamps, "paths %v: %d entries", tc, len(list)) {continue}
+		testing.expect(t, list[0].kind == (abi.PROBE_CHANGE_CASTER if tc.caster else abi.PROBE_CHANGE_MEDIUM))
+		for change, i in list[1:] {
+			testing.expect(t, change.kind == abi.PROBE_CHANGE_SHADOW)
+			testing.expect_value(t, change.light, r.scene.lights[i].position_range)
+		}
+	}
+}
+
+@(test)
+global_relighting_keeps_geometry_in_the_probe_change_history :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	r.settings.local_shadows = true
+	s, h := &r.scene, &r.probe_hits
+	if !testing.expect(t, scene_light_update(r, 0, {
+		position = {0, 3, 0}, color = {1, 1, 1}, intensity = 30, range = 14, indirect = 1,
+	})) {return}
+	s.changes, s.occluders = {}, {}
+	occluder_changed(s, 1, {-1, -1, -1}, {1, 1, 1}, true)
+	occluder_changed(s, 2, {-2, -2, -2}, {2, 2, 2}, false, true)
+	scene_changed_seen(s, {3, 3, 3}, {4, 4, 4}, 1)
+	scene_changed_near(s, {0, 3, 0}, 14)
+
+	// Two slots remain. Only the moving caster and the other changed surface need them.
+	h.listed_count = len(h.listed) - 2
+	for &change in h.listed[:h.listed_count] {change = {kind = abi.PROBE_CHANGE_SEEN, stamp = 1}}
+	r.ddgi.lit_everywhere = 2
+	seen, lit := probe_changes_list(r, &s.changes, &s.occluders, 2)
+	testing.expect(t, seen && lit)
+	testing.expect_value(t, h.lost, u32(0))
+	testing.expect_value(t, h.listed_count, len(h.listed))
+	testing.expect_value(t, h.listed[0].kind, u32(abi.PROBE_CHANGE_CASTER))
+	testing.expect_value(t, h.listed[1].kind, u32(abi.PROBE_CHANGE_SEEN))
+	testing.expect_value(t, h.listed[1].stamp, u32(2))
+	testing.expect_value(t, h.listed[2].stamp, u32(1))
+
+	// The next update must still check local light paths.
+	seen, lit = probe_changes_list(r, &s.changes, &s.occluders, 3)
+	testing.expect(t, seen && lit)
+	testing.expect_value(t, h.lost, u32(1))
+	testing.expect_value(t, h.listed[5].stamp, u32(3))
+	testing.expect_value(t, h.listed[6].stamp, u32(2))
 }

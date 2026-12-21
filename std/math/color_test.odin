@@ -249,6 +249,58 @@ packed_normals_match_the_legacy_vertex :: proc(t:^testing.T) {
     testing.expect(t,test_close3(octahedral_decode(octahedral_encode(linalg.normalize(Vec3{1,-2,-3}))),linalg.normalize(Vec3{1,-2,-3}),1e-5))
 }
 
+// The frame of a mesh vertex (frame_pack): the normal within 0.08 degrees
+// of the one it was, axes exact, and the tangent within half a step of its
+// angle (0.36 degrees) of the one it was, across the normal it decodes to.
+@(test)
+frames_keep_normals_and_tangents_within_their_steps :: proc(t:^testing.T) {
+    NORMAL_DEGREES :: 0.082
+    TANGENT_DEGREES :: 0.36+NORMAL_DEGREES
+    degrees :: proc(a,b:Vec3) -> f32 {return math.to_degrees(math.acos(clamp(linalg.dot(linalg.normalize(a),linalg.normalize(b)),-1,1)))}
+    Case :: struct {normal,tangent:Vec3,sign:f32,exact:bool}
+    fixed:=[]Case{
+        {{0,0,1},{1,0,0},1,true},
+        {{0,0,-1},{1,0,0},-1,true},
+        {{1,0,0},{0,1,0},1,true},
+        {{-1,0,0},{0,0,1},-1,true},
+        {{0,1,0},{0,0,-1},1,true},
+        {{0,-1,0},{1,0,0},1,true},
+        {{1,1,1},{1,-1,0},1,false},
+        {{1,1,-1},{-1,1,0},-1,false}, // the folded half
+        {{0.3,-0.2,-1e-4},{0,0,1},1,false}, // at the fold
+        {{3,0,4},{4,0,-3},1,false},       // not unit length
+    }
+    cases:=make([dynamic]Case,context.temp_allocator)
+    append(&cases,..fixed)
+    rng:=rng_make(16)
+    for _ in 0..<20000 {
+        n:=random_unit_vec3(&rng)
+        along:=linalg.normalize(linalg.cross(n,random_unit_vec3(&rng)))
+        append(&cases,Case{n,along,-1 if len(cases)%2==0 else 1,false})
+    }
+    worst_normal,worst_tangent:f32
+    for c,at in cases {
+        frame:=frame_pack(c.normal,c.tangent,c.sign)
+        normal,tangent,sign:=frame_unpack(frame)
+        testing.expectf(t,frame_normal(frame)==normal && sign==c.sign,"case %d keeps the sign of its bitangent",at)
+        n:=linalg.normalize(c.normal)
+        if c.exact {testing.expectf(t,normal==n,"case %d: an axis is exact, %v",at,normal)}
+        // The tangent it was, across the normal it decodes to.
+        across:=c.tangent-normal*linalg.dot(c.tangent,normal)
+        worst_normal=max(worst_normal,degrees(normal,n))
+        worst_tangent=max(worst_tangent,degrees(tangent,across))
+        testing.expectf(t,abs(linalg.dot(tangent,normal))<1e-5,"case %d: the tangent is across the normal",at)
+    }
+    testing.expectf(t,worst_normal<=NORMAL_DEGREES,"normals within %v degrees: %v",NORMAL_DEGREES,worst_normal)
+    testing.expectf(t,worst_tangent<=TANGENT_DEGREES,"tangents within %v degrees: %v",TANGENT_DEGREES,worst_tangent)
+    testing.expect_value(t,frame_pack({},{1,0,0},1)&0x3fffff,frame_pack({0,0,1},{1,0,0},1)&0x3fffff)
+    // Hostile bits decode to unit vectors.
+    for frame in ([]u32{0,max(u32),0x7ff,0x7ff<<11,0x3fffff}) {
+        normal,tangent,_:=frame_unpack(frame)
+        testing.expectf(t,abs(linalg.length(normal)-1)<1e-5 && abs(linalg.length(tangent)-1)<1e-5,"%x decodes to unit vectors",frame)
+    }
+}
+
 @(test)
 packed_tangents_keep_their_direction_and_the_sign_of_the_bitangent :: proc(t:^testing.T) {
     for sign in ([]f32{1,-1}) {

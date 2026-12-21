@@ -2,6 +2,7 @@ package project
 
 import "core:os"
 import "core:path/filepath"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // An engine is a checkout of its repository, which builds its binaries from
@@ -25,7 +26,7 @@ Engine_Manifest :: struct {
 
 // Whether root is an installed engine.
 engine_installed :: proc(root:string) -> bool {
-    return root!="" && os.is_file(path(root,ENGINE_FILE,allocator=context.temp_allocator))
+    return root!="" && base.is_file(path(root,ENGINE_FILE,allocator=context.temp_allocator))
 }
 
 // Whether folder is the root of an engine: an installed one, or a checkout
@@ -33,7 +34,7 @@ engine_installed :: proc(root:string) -> bool {
 engine_root_is :: proc(folder:string) -> bool {
     if folder=="" {return false}
     if engine_installed(folder) {return true}
-    return os.is_file(path(folder,"AGENTS.md",allocator=context.temp_allocator)) && os.is_dir(path(folder,"tools/mirai",allocator=context.temp_allocator))
+    return base.is_file(path(folder,"AGENTS.md",allocator=context.temp_allocator)) && base.is_folder(path(folder,"tools/mirai",allocator=context.temp_allocator))
 }
 
 // The root of the engine a program belongs to: the one given, MIRAI_ROOT,

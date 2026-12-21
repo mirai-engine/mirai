@@ -33,27 +33,27 @@ FG_SHADERS :: [Fg_Pass]string{
 
 // The resources of the passes, with the formats ffx_opticalflow.cpp and
 // ffx_frameinterpolation.cpp give them; FSR 3.1 upscaling takes Custom0 to
-// Custom17. The passes dispatch whole groups that store past the sizes AMD
+// Custom16. The passes dispatch whole groups that store past the sizes AMD
 // gives, which D3D12 drops: the sizes are rounded up so those stores land
 // inside. Those the shaders sample by UV keep the size of the view.
-OF_INPUT :: render.Render_Resource.Custom18                  // the luma of the image and its levels; the previous copy, that of the frame before
-OF_SEARCH :: render.Render_Resource.Custom19                 // the motion of the blocks of each level, searched from what the coarser one carries down
-OF_FILTERED :: render.Render_Resource.Custom20               // that motion filtered
-OF_VECTOR :: render.Render_Resource.Custom21                 // the optical flow of the finest level, in pixels of the display
-OF_SCD_HISTOGRAM :: render.Render_Resource.Custom22
-OF_SCD_PREVIOUS_HISTOGRAM :: render.Render_Resource.Custom23
-OF_SCD_TEMP :: render.Render_Resource.Custom24
-OF_SCD_OUTPUT :: render.Render_Resource.Custom25             // the scene change of this frame and those of the frames before
-FI_INTERPOLATED_DEPTH :: render.Render_Resource.Custom26     // the depth of the frame in between, reconstructed
-FI_GAME_X :: render.Render_Resource.Custom27                 // the field of the motion of the game at the frame in between
-FI_GAME_Y :: render.Render_Resource.Custom28
-FI_FLOW_X :: render.Render_Resource.Custom29                 // the field of the optical flow at the frame in between
-FI_FLOW_Y :: render.Render_Resource.Custom30
-FI_DISOCCLUSION :: render.Render_Resource.Custom31
-FI_PYRAMID :: render.Render_Resource.Custom32                // the inpainting pyramid, of the vector field and then of the image
-FI_COUNTERS :: render.Render_Resource.Custom33               // the atomic of SPD and the frames since the last reset
-FI_PREVIOUS_SOURCE :: render.Render_Resource.Custom34        // the final image of the frame before
-FI_DISTORTION :: render.Render_Resource.Custom35             // the default distortion field: none
+OF_INPUT :: render.Render_Resource.Custom17                  // the luma of the image and its levels; the previous copy, that of the frame before
+OF_SEARCH :: render.Render_Resource.Custom18                 // the motion of the blocks of each level, searched from what the coarser one carries down
+OF_FILTERED :: render.Render_Resource.Custom19               // that motion filtered
+OF_VECTOR :: render.Render_Resource.Custom20                 // the optical flow of the finest level, in pixels of the display
+OF_SCD_HISTOGRAM :: render.Render_Resource.Custom21
+OF_SCD_PREVIOUS_HISTOGRAM :: render.Render_Resource.Custom22
+OF_SCD_TEMP :: render.Render_Resource.Custom23
+OF_SCD_OUTPUT :: render.Render_Resource.Custom24             // the scene change of this frame and those of the frames before
+FI_INTERPOLATED_DEPTH :: render.Render_Resource.Custom25     // the depth of the frame in between, reconstructed
+FI_GAME_X :: render.Render_Resource.Custom26                 // the field of the motion of the game at the frame in between
+FI_GAME_Y :: render.Render_Resource.Custom27
+FI_FLOW_X :: render.Render_Resource.Custom28                 // the field of the optical flow at the frame in between
+FI_FLOW_Y :: render.Render_Resource.Custom29
+FI_DISOCCLUSION :: render.Render_Resource.Custom30
+FI_PYRAMID :: render.Render_Resource.Custom31                // the inpainting pyramid, of the vector field and then of the image
+FI_COUNTERS :: render.Render_Resource.Custom32               // the atomic of SPD and the frames since the last reset
+FI_PREVIOUS_SOURCE :: render.Render_Resource.Custom33        // the final image of the frame before
+FI_DISTORTION :: render.Render_Resource.Custom34             // the default distortion field: none
 
 // advancedAlgorithmIterations, OpticalFlowMaxPyramidLevels and the scene
 // change histograms of ffx_opticalflow.cpp.
@@ -90,8 +90,8 @@ FG_RESOURCES :: [?]render.Render_Resource_Desc{
     {id=FI_DISTORTION,format=.RG8_Unorm,size=.Fixed,width=1,height=1,kept=true},
 }
 
-// The passes that generate a frame after the Output stage, and their resources.
-fg_append :: proc(passes:^[dynamic]render.Render_Pass_Desc,resources:^[dynamic]render.Render_Resource_Desc,state:^Fsr_Runtime) {
+// The passes that generate a frame after the Output stage.
+fg_passes :: proc(state:^Fsr_Runtime) -> [3]render.Render_Pass_Desc {
     @(static,rodata) optical_flow_uses:=[?]Use{
         {.Ldr,.Read,false},{OF_INPUT,.Read,true},{OF_INPUT,.Write,false},{OF_SEARCH,.Write,false},{OF_FILTERED,.Write,false},{OF_VECTOR,.Write,false},
         {OF_SCD_HISTOGRAM,.Write,false},{OF_SCD_PREVIOUS_HISTOGRAM,.Write,false},{OF_SCD_TEMP,.Write,false},{OF_SCD_OUTPUT,.Write,false},
@@ -107,13 +107,11 @@ fg_append :: proc(passes:^[dynamic]render.Render_Pass_Desc,resources:^[dynamic]r
         {OF_SCD_OUTPUT,.Read,false},{.Ldr,.Read,false},{FI_COUNTERS,.Write,false},{FI_PYRAMID,.Write,false},{.Generated,.Write,false},
         {FI_PREVIOUS_SOURCE,.Write,false},
     }
-    @(static,rodata) fg_resources:=FG_RESOURCES
-    append(resources,..fg_resources[:])
-    append(passes,
-        render.Render_Pass_Desc{stage=.Custom,name="fsr3 optical flow",uses=optical_flow_uses[:],record=fg_optical_flow_record,user=state},
-        render.Render_Pass_Desc{stage=.Custom,name="fsr3 fi fields",uses=fields_uses[:],record=fg_fields_record,user=state},
-        render.Render_Pass_Desc{stage=.Custom,name="fsr3 fi interpolate",uses=interpolate_uses[:],record=fg_interpolate_record,user=state},
-    )
+    return {
+        {stage=.Custom,name="fsr3 optical flow",uses=optical_flow_uses[:],record=fg_optical_flow_record,user=state},
+        {stage=.Custom,name="fsr3 fi fields",uses=fields_uses[:],record=fg_fields_record,user=state},
+        {stage=.Custom,name="fsr3 fi interpolate",uses=interpolate_uses[:],record=fg_interpolate_record,user=state},
+    }
 }
 
 // OpticalflowConstants of ffx_opticalflow_private.h, as cbOF of
@@ -193,8 +191,8 @@ fi_constants :: proc(s:^render.Pass) -> Fi_Constants {
         upscaler_target_size=display,reset=0 if s.history else 1,
         device_to_view_depth=depth,delta_time=s.delta_time*1000,distortion_field_size={1,1},
         optical_flow_scale={1/f32(display.x),1/f32(display.y)},optical_flow_block_size=FG_OF_BLOCK,
-        // The size of the resources at the render size.
-        max_render_size={(size.x+7)/8*8,(size.y+7)/8*8},
+        // The size of the resources at the render size, made at the most the view draws.
+        max_render_size={(i32(max(s.target_width,s.width))+7)/8*8,(i32(max(s.target_height,s.height))+7)/8*8},
         interpolation_rect_size=display,back_buffer_transfer_function=FG_TRANSFER_SRGB,
         tan_half_fov=tan_half_fov,jitter={s.jitter.x,s.jitter.y},motion_vector_scale={1,1},
     }
@@ -409,4 +407,5 @@ fg_interpolate_record :: proc(s:^render.Pass,user:rawptr) {
     render.pass_resource(s,2,.Ldr)
     render.pass_resource(s,3,FI_PREVIOUS_SOURCE)
     render.pass_dispatch(s,groups_x,groups_y)
+    render.pass_resolved(s)
 }

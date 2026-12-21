@@ -9,6 +9,8 @@ import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
+import "mirai:render/abi"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 SHADERS_EDITOR_MS :: 610_000 // the 600 s build.start waits by default, and the answer
@@ -55,9 +57,11 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         return 1
     }
     if options.project!="" {
-        opened,sources,uses,targets,layered,ok:=project_shader_sources(options.project,root,"mirai shaders")
+        opened,sources,uses,targets,layered,deferred,ok:=project_shader_sources(options.project,root,"mirai shaders")
         if !ok {return 1}
         options.project,options.sources,options.uses,options.unlayered,bindings=opened,sources,uses,!layered,targets
+        // --whole and a check of every backend compile what development leaves for when it is asked for.
+        if !whole && options.backends!={.Vulkan,.Metal} {options.deferred=deferred}
         if !whole && options.output=="" && options.cache=="" && options.backends=={} {
             if file,alive:=session_find(opened);alive {return shaders_publish_editor(opened,file.port,root)}
         }
@@ -66,6 +70,8 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
     defer shaders.result_destroy(&result)
     if result.warnings!="" {fmt.eprint(result.warnings)}
     if result.error!="" {fmt.eprintln(result.error);return 1}
+    failed:=result.failed!=""
+    if failed {fmt.eprintfln("mirai shaders: these failed, and the others were published:\n%s",result.failed)}
     if options.project!="" {
         written,problem:=shaders.bindings_generate(options,bindings,context.temp_allocator)
         for file in written {fmt.printfln("shaders: %s written",file)}
@@ -77,13 +83,29 @@ cmd_shaders :: proc(root:string,args:[]string) -> int {
         fmt.printfln("shaders: up to date (%d Slang programs, %d tests, %d material programs)",result.shaders,result.tests,result.programs)
     } else {
         fmt.printfln("shaders: %d Slang programs, %d tests, %d material programs (%d compiled, %d reused)",result.shaders,result.tests,result.programs,result.compiled,result.reused)
+        if result.deferred>0 {
+            names:=abi.DEFERRED_STAGE_NAMES
+            kinds:=make([dynamic]string,context.temp_allocator)
+            for kind in result.left {append(&kinds,names[kind])}
+            fmt.printfln("shaders: %d stages (%s) left without code until something asks for them; --whole compiles them",result.deferred,strings.join(kinds[:],", ",context.temp_allocator))
+        }
         fmt.printfln("shaders: programs reflected in %.1f s, stages compiled in %.1f s added up, at most %d at once",result.reflection,result.compiling,result.at_once)
         fmt.printfln("shaders: %.1f s of processor time in the compilers and tools, %.1f s of it Slang compiling the stages",result.cpu,result.stages_cpu)
         for each in result.slowest {
             if each.seconds>0 {fmt.printfln("  %.1f s  %.1f s of processor  %s",each.seconds,each.cpu,each.name)}
         }
+        if result.largest[0].name!="" {
+            fmt.printfln("shaders: what the largest stages compiled ask of a driver: instructions with their calls inlined, ray queries (budget %dk and %d)",shaders.STAGE_INSTRUCTIONS_BUDGET/1000,shaders.STAGE_RAY_QUERIES_BUDGET)
+            for each in result.largest {
+                if each.name=="" {break}
+                fmt.printfln("  %6.1fk  %d  %s%s",f64(each.instructions)/1000,each.ray_queries,each.name,"  over the budget" if shaders.stage_size_over(each) else "")
+            }
+        }
+        if result.over_budget>0 {
+            fmt.printfln("shaders: %d of the stages compiled are over the budget: the driver takes seconds to compile each, so lighting they copy belongs in a stage they share",result.over_budget)
+        }
     }
-    return 0
+    return 1 if failed else 0
 }
 
 // The open editor of the project publishes its shaders, the stages its
@@ -108,19 +130,20 @@ shaders_publish_editor :: proc(folder:string,port:int,root:string) -> int {
 
 // The root of the project in folder, the folders of programs its build passes besides its own
 // shaders/ (build.shader_sources), what its assets draw its programs as (build.shaders_uses),
-// where the Odin bindings of its sources go (build.shader_bindings) and whether one draws layers;
-// ok is false, after saying why, when it does not open.
+// where the Odin bindings of its sources go (build.shader_bindings), whether one draws layers and
+// what a generation for development leaves without code (build.shaders_deferred); ok is false,
+// after saying why, when it does not open.
 @(private="file")
 project_shader_sources :: proc(folder,root,who:string) -> (
     project_root:string,sources:[]shaders.Source,uses:[]shaders.Program_Uses_Of,
-    bindings:[]shaders.Bindings_Target,layered,ok:bool,
+    bindings:[]shaders.Bindings_Target,layered:bool,deferred:abi.Deferred_Stages,ok:bool,
 ) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {fmt.eprintfln("%s: could not open the project %s",who,folder);return}
     sources,_=build.shader_sources(&p,context.temp_allocator)
     problem:string
     if uses,_,layered,problem=build.shaders_uses(&p,nil,context.temp_allocator);problem!="" {fmt.eprintfln("%s: %s",who,problem);return}
-    return p.root,sources,uses,build.shader_bindings(&p,sources,context.temp_allocator),layered,true
+    return p.root,sources,uses,build.shader_bindings(&p,sources,context.temp_allocator),layered,build.shaders_deferred(&p),true
 }
 
 // Checks a program as material.program.check does: the rules of the check and
@@ -141,7 +164,7 @@ shaders_check :: proc(root:string,args:[]string) -> int {
     options:=shaders.Check_Options{root=root,path=path}
     if folder!="" {
         ok:bool
-        options.project,options.sources,_,_,_,ok=project_shader_sources(folder,root,"mirai shaders check")
+        options.project,options.sources,_,_,_,_,ok=project_shader_sources(folder,root,"mirai shaders check")
         if !ok {return 1}
     }
     result:=shaders.program_check(options)
@@ -171,27 +194,31 @@ engine_shaders :: proc(root:string,turn_held:=false,backends:shaders.Backends={}
     return engine_shaders_report(result)
 }
 
-// The Odin bindings of each plugin of the engine with Slang sources and a runtime part, against
-// the shaders of the plugins it depends on, as a project that activates it writes them: those of
-// a plugin no project in this checkout builds do not drift. False, after saying why, when one
-// could not be written.
+// The Odin bindings of each plugin of the engine with Slang sources and a runtime part, as a
+// project that activates it writes them, in one reflection of all of them: those of a plugin no
+// project in this checkout builds do not drift. False, after saying why, when one could not be
+// written.
 @(private="file")
 engine_plugin_bindings :: proc(root:string) -> bool {
     plugins:=join(root,"plugins")
     entries,error:=os.read_all_directory_by_path(plugins,context.temp_allocator)
     if error!=nil {return true}
+    sources:=make([dynamic]shaders.Source,context.temp_allocator)
+    targets:=make([dynamic]shaders.Bindings_Target,context.temp_allocator)
     for entry in entries {
         source:=join(plugins,entry.name,"shaders")
         code:=join(plugins,entry.name,"runtime")
-        if !os.is_dir(source) || !os.is_dir(code) {continue}
-        sources:=make([dynamic]shaders.Source,context.temp_allocator)
-        append(&sources,shaders.Source{name=entry.name,folder=source})
+        if !base.is_folder(source) || !base.is_folder(code) {continue}
+        known:=false
+        for each in sources {known||=each.name==entry.name}
+        if !known {append(&sources,shaders.Source{name=entry.name,folder=source})}
         dependency_shaders(plugins,entry.name,&sources)
-        target:=[]shaders.Bindings_Target{{plugin=entry.name,folder=join(code,shaders.BINDINGS_FOLDER)}}
-        written,problem:=shaders.bindings_generate({root=root,sources=sources[:]},target,context.temp_allocator)
-        for file in written {fmt.printfln("shaders: %s written",file)}
-        if problem!="" {fmt.eprintfln("mirai shaders: the Odin bindings of plugins/%s: %s",entry.name,problem);return false}
+        append(&targets,shaders.Bindings_Target{plugin=entry.name,folder=join(code,shaders.BINDINGS_FOLDER)})
     }
+    if len(targets)==0 {return true}
+    written,problem:=shaders.bindings_generate({root=root,sources=sources[:]},targets[:],context.temp_allocator)
+    for file in written {fmt.printfln("shaders: %s written",file)}
+    if problem!="" {fmt.eprintfln("mirai shaders: the Odin bindings of the plugins: %s",problem);return false}
     return true
 }
 
@@ -255,7 +282,7 @@ package_test_shaders :: proc(root,folder:string) -> bool {
         name=rest
         if slash:=strings.index_byte(rest,'/');slash>=0 {name=rest[:slash]}
         folder_shaders:=join(plugins,name,"shaders")
-        if !os.is_dir(folder_shaders) {return true}
+        if !base.is_folder(folder_shaders) {return true}
         append(&sources,shaders.Source{name=name,folder=folder_shaders})
         dependency_shaders(plugins,name,&sources,tests=true)
     } else if inside(absolute,engine) {
@@ -277,10 +304,11 @@ package_test_shaders :: proc(root,folder:string) -> bool {
     lock:=shaders_lock(root)
     defer workspace.lock_release(&lock)
     // The tests draw their programs every way.
-    result:=shaders.generate({root=root,sources=sources[:],output=output,cache=fmt.tprintf("%s-stamp",output),every={.Opaque,.Blend,.Overlay,.Particle_Sprite,.Mesh,.Preview,.Impostor}})
+    result:=shaders.generate({root=root,sources=sources[:],output=output,cache=fmt.tprintf("%s-stamp",output),every={.Opaque,.Blend,.Glass,.Overlay,.Particle_Sprite,.Mesh,.Preview,.Impostor}})
     defer shaders.result_destroy(&result)
     if result.warnings!="" {fmt.eprint(result.warnings)}
     if result.error!="" {fmt.eprintfln("mirai test: the shaders of the tests of %s could not be generated: %s",name,result.error);return false}
+    if result.failed!="" {fmt.eprintfln("mirai test: these shaders of the tests of %s failed:\n%s",name,result.failed);return false}
     return true
 }
 
@@ -296,7 +324,7 @@ dependency_shaders :: proc(plugins,name:string,sources:^[dynamic]shaders.Source,
             known:=other==""
             for source in sources {known||=source.name==other}
             if known {continue}
-            if folder:=join(plugins,other,"shaders");os.is_dir(folder) {append(sources,shaders.Source{name=other,folder=folder})}
+            if folder:=join(plugins,other,"shaders");base.is_folder(folder) {append(sources,shaders.Source{name=other,folder=folder})}
             dependency_shaders(plugins,other,sources)
         }
     }

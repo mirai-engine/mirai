@@ -10,7 +10,8 @@
 #include "common.slang"
 #include "depth.slang"
 
-struct Params_Block { float2 size; float2 inv_size; };
+// size: what the view draws of its targets; uv_scale: that over their size.
+struct Params_Block { float2 size; float2 inv_size; float2 uv_scale; float2 pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_LINEAR_SAMPLER, 0)]] SamplerState linear_sampler : register(MIRAI_REGISTER(s, SLOT_LINEAR_SAMPLER), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> scene_copy : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -45,7 +46,7 @@ Stage_Output main(Stage_Input input, float4 pixel_position : SV_Position) {
     float distorter = given.z / max(given.w, 1e-6);
     float there = linear_depth.Load(int3(int2(uv * params.size), 0)).r;
     if (!depth_empty(there) && depth_distance(there) < distorter * (1.0 - DISTORTION_FRONT)) discard;
-    output.out_color = scene_copy.SampleLevel(linear_sampler, uv, 0.0);
+    output.out_color = scene_copy.SampleLevel(linear_sampler, uv * params.uv_scale, 0.0);
     output.out_coverage = float4(saturate(shift / DISTORTION_REACTIVE_PIXELS), 0.0, 0.0, 0.0);
     return output;
 }

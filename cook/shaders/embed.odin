@@ -90,18 +90,37 @@ embedded_pack :: proc(g:^Generation,groups:[2][]Job,backend:Backend,ship:bool,al
             return embedded_whole(sizes,stored,allocator),shipped==1,""
         }
     }
+    written,compressed:=stages_compress(raw[:],packed,ship)
+    if !compressed {return nil,false,strings.clone("could not compress the shaders to embed",allocator)}
+    // A failure to store only costs packing it again.
+    write_file_atomic(entries[int(ship)],packed[:written])
+    return embedded_whole(sizes,packed[:written],allocator),ship,""
+}
+
+// raw as one stream in packed (asset.pack_bound(len(raw)) bytes) with the
+// profile Ultra when ship, else Fast; its pieces compress at once on a job
+// system of its own.
+@(private="file")
+stages_compress :: proc(raw,packed:[]u8,ship:bool) -> (written:int,ok:bool) {
     encoder:asset.Stream_Encoder
-    if asset.stream_encoder_init(&encoder)!=.None {return nil,false,strings.clone("out of memory to embed the shaders",allocator)}
+    if asset.stream_encoder_init(&encoder)!=.None {return}
     defer asset.stream_encoder_destroy(&encoder)
-    profile:=data.Profile.Ultra if ship else .Fast
-    // Its pieces compress at once on a job system of its own.
     js:jobs.Job_System
     on:jobs.Worker_Ref
     if len(raw)>asset.PACK_PIECE && jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {on={&js,jobs.OWNER,nil}}
     defer if on.system!=nil {jobs.system_destroy(&js)}
-    written,pack_error:=asset.pack(&encoder,profile,.Compressed,raw[:],packed,on)
-    if pack_error!=.None {return nil,false,strings.clone("could not compress the shaders to embed",allocator)}
-    // A failure to store only costs packing it again.
-    write_file_atomic(entries[int(ship)],packed[:written])
-    return embedded_whole(sizes,packed[:written],allocator),ship,""
+    pack_error:asset.Error
+    written,pack_error=asset.pack(&encoder,data.Profile.Ultra if ship else .Fast,.Compressed,raw,packed,on)
+    return written,pack_error==.None
+}
+
+// The code of the stages a game ships, as the engine embeds its own (and as
+// render reads abi.SHADER_PACK): codes one after the other, sizes the size of
+// each (0 for a stage without code), packed with the profile Ultra.
+stages_pack :: proc(sizes:[]int,codes:[]u8,allocator:=context.allocator) -> (file:[]u8,ok:bool) {
+    if len(codes)==0 {return embedded_whole(sizes,nil,allocator),true}
+    packed:=make([]u8,asset.pack_bound(len(codes)))
+    defer delete(packed)
+    written:=stages_compress(codes,packed,true) or_return
+    return embedded_whole(sizes,packed[:written],allocator),true
 }

@@ -119,6 +119,7 @@ the_sun_through_the_air_gives_its_illuminance_overhead_and_reddens_low :: proc(t
 	if !air_fixture(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	// A white floor, the camera above it looking down.
 	floor := Instance_Desc{object_id = 1, mesh = f.square, transform = linalg.matrix4_rotate_f32(-math.PI / 2, {1, 0, 0}) * linalg.matrix4_scale_f32({40, 40, 1}), material = 1, tint = {1, 1, 1}}
 	down := Camera{position = {0, 3, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 40, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
@@ -143,6 +144,7 @@ the_air_hazes_what_is_far_and_not_what_is_near :: proc(t: ^testing.T) {
 	if !air_fixture(t, &f) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
+	fixture_read_direct(r)
 	sun := sun_at(40)
 	sun.direction.z = 0.5
 	// A wall across the view at a distance, as wide as the view sees there.

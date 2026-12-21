@@ -70,7 +70,10 @@ mirai rpc --project . project.set plugins.water=true
 
 ## Pitfalls
 
-- A plugin not in `plugins` is inactive; its components in a scene are skipped without failing.
+- Select the features the game needs directly. Their dependencies and integrations follow
+  automatically. The picker and `project.get` show your choices. If a feature is missing, use
+  `mirai rpc --project . project.get detail=true` to see all plugins and their activation state.
+- A scene skips the components of inactive plugins.
 - A plugin imports only itself, its `dependencies` and theirs; others are rejected.
 - A component declared in `editor/` lives in the editor world and is gone in Play.
 - A library step runs in the `game` loop; `loops="game editor"` adds the editor.

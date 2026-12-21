@@ -38,7 +38,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 	{
 		full: Render_Plan
 		plan_compile(&full, {passes = standard_pipeline_passes(.Full)}, buffer[:])
-		want := []Render_Use{{.Normal, .Read, false}, {.Linear_Depth, .Read, false}, {.Motion, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
+		want := []Render_Use{{.Normal, .Read, false}, {.Opaque_Depth, .Read, false}, {.Motion, .Read, false}, {.Exposure, .Read, false}, {.Reflectance, .Read, false}, {.Probes, .Read, false}, {.Gi, .Write, false}}
 		for &pass in full.passes[:full.pass_count] {
 			if pass.stage == .Indirect {testing.expectf(t, slice.equal(pass.uses[:pass.use_count], want), "the Indirect stage uses %v", pass.uses[:pass.use_count])}
 		}
@@ -58,7 +58,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 		testing.expect(t, ok, error)
 		testing.expect_value(t, plan.order_count, 4)
 		testing.expect(t, .Custom not_in plan.stages)
-		testing.expect_value(t, plan.first_use[0], i8(-1))
+		testing.expect_value(t, plan.lifetime[.Custom0].first, i8(-1))
 	}
 	// Optional reads: a pipeline without reflections, screen GI or temporal resolve.
 	{
@@ -141,8 +141,43 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 }
 
 @(test)
+history_edges_keep_their_producers_and_live_ranges_choose_the_owners :: proc(t: ^testing.T) {
+	for kept in ([2]bool{false, true}) {
+		passes := []Render_Pass_Desc{
+			{stage = .Geometry}, {stage = .Direct}, {stage = .Composite},
+			{stage = .Custom, name = "previous", record = nothing, uses = {{.Display, .Read, false}, {.Custom1, .Read, !kept}, {.Display, .Write, false}}},
+			{stage = .Custom, name = "source", record = nothing, uses = {{.Display, .Read, false}, {.Custom3, .Write, false}}},
+			{stage = .Custom, name = "expand", record = nothing, uses = {{.Custom3, .Read, false}, {.Custom2, .Write, false}}},
+			{stage = .Custom, name = "reduce", record = nothing, uses = {{.Custom2, .Read, false}, {.Custom0, .Write, false}}},
+			{stage = .Custom, name = "store", record = nothing, uses = {{.Custom0, .Read, false}, {.Custom1, .Write, false}}},
+			{stage = .Output},
+		}
+		resources := []Render_Resource_Desc{
+			{id = .Custom3, bytes = 16}, {id = .Custom2, bytes = 16},
+			{id = .Custom1, bytes = 16, history = !kept, kept = kept}, {id = .Custom0, bytes = 16},
+		}
+		plan: Render_Plan
+		buffer: [512]u8
+		ok, error := plan_compile(&plan, {passes = passes, resources = resources}, buffer[:])
+		if !testing.expect(t, ok, error) {continue}
+		testing.expect_value(t, plan.order_count, len(passes))
+		testing.expect_value(t, plan.lifetime[.Custom3], Lifetime{4, 5})
+		testing.expect_value(t, plan.lifetime[.Custom0], Lifetime{6, 7})
+		testing.expect_value(t, plan.lifetime[.Custom1], Lifetime{3, 7})
+		testing.expect_value(t, plan.owner[3], plan.owner[0])
+		testing.expect_value(t, plan.owner[1], u8(1))
+		testing.expect_value(t, plan.owner[2], u8(2))
+		testing.expect_value(t, plan.lifetime[.Meter], Lifetime{2, 8})
+		testing.expect_value(t, plan.lifetime[.Light_Points], Lifetime{1, 2})
+		testing.expect_value(t, plan.lifetime[.Direct_Work], Lifetime{1, 1})
+		testing.expect_value(t, plan.lifetime[.Glass_Points], Lifetime{-1, -1})
+	}
+}
+
+@(test)
 pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing.T) {
-	targets := Targets{width = 1001, height = 563, resolved_width = 1920, resolved_height = 1080, output_width = 3840, output_height = 2160}
+	// A frame of dynamic resolution draws a share of the targets: the resources follow those as allocated.
+	targets := Targets{full_width = 1001, full_height = 563, width = 640, height = 360, resolved_width = 1920, resolved_height = 1080, output_width = 3840, output_height = 2160}
 	w, h := resource_size(&targets, {size = .Full, shift = 1, align = 32})
 	testing.expect_value(t, w, u32(512))
 	testing.expect_value(t, h, u32(288))
@@ -165,10 +200,12 @@ pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing
 	for c in ([]Resolved{{1698, 720, 2, 849}, {2896, 1228, 2, 1448}, {1080, 900, 1, 1080}, {2160, 1440, 1, 2160}, {1800, 1000, 2, 1000}, {100, 50, 0.5, 100}}) {
 		testing.expectf(t, resolved_extent(c.output, c.rendered, c.density) == c.resolved, "%v: %d", c, resolved_extent(c.output, c.rendered, c.density))
 	}
-	// Automatic lines: a step below the lines of points spanned.
-	Auto :: struct {points: f32, lines: u32}
-	for c in ([]Auto{{2160, 1440}, {1440, 1080}, {1080, 900}, {900, 720}, {849, 720}, {1600, 1080}, {600, 720}}) {
-		testing.expectf(t, resolution_auto(c.points) == c.lines, "%v: %d", c, resolution_auto(c.points))
+	// Automatic lines: the share of the lines of points spanned, within
+	// RENDER_SCALE_MIN and 1; a share that is not a number is 1.
+	Auto :: struct {points, share: f32, lines: u32}
+	nan := transmute(f32)u32(0x7fc00000)
+	for c in ([]Auto{{1440, 0.5, 720}, {1440, 0.67, 965}, {900, 0.77, 693}, {849, 1, 849}, {1080, 0, 270}, {1080, 2, 1080}, {1080, nan, 1080}, {1, 0.25, 1}}) {
+		testing.expectf(t, resolution_auto(c.points, c.share) == c.lines, "%v: %d", c, resolution_auto(c.points, c.share))
 	}
 	testing.expect_value(t, upscale_jitter_phases(1280, 1920), u32(18))
 	testing.expect_value(t, upscale_jitter_phases(1920, 1920), u32(8))
@@ -304,6 +341,19 @@ pipeline_jobs_go_by_need_and_count_while_the_last_frame_went_without :: proc(t: 
 	testing.expect_value(t, renderer_pipelines_pending(r), 1)
 	r.frame += 1
 	testing.expect_value(t, renderer_pipelines_pending(r), 0)
+
+	// A job keeps the name it was asked by: what named it (a plugin library
+	// loaded again) may be gone when a thread makes it.
+	{
+		code := rhi.Shader_Code{name = "fog_lit"}
+		when rhi.SHADER_FORMAT == .Msl {code.msl = "kernel"} else {code.spirv = {3, 2, 35, 7}}
+		asked := [?]u8{'f', 'o', 'g', ' ', 'l', 'i', 't'}
+		testing.expect(t, pipeline_make(r, &owners[1], compute = {shader = &code, name = string(asked[:])}))
+		asked = {}
+		testing.expect_value(t, threads.jobs[0].compute.name, "fog lit")
+		threads.jobs = {}
+		threads.busy = 0
+	}
 
 	// Without scratch space a feature stays retryable. Only a visible
 	// request fails the frame and reports the reason to a readback.
@@ -528,4 +578,138 @@ ui_pipelines_isolate_previews_and_programs :: proc(t: ^testing.T) {
 	}
 	r.ui_only = true
 	testing.expect(t, pipeline_later(r, .Ui_Thumbnail) && !pipeline_later(r, .Ui))
+}
+
+@(test)
+core_stages_check_view_buffers_and_the_last_extension_history :: proc(t: ^testing.T) {
+	when !USES_CHECKED {return}
+	r := new(Renderer)
+	defer free(r)
+	cmd := new(rhi.Command_List)
+	defer free(cmd)
+	p := Pass{r = r, cmd = cmd, view = &r.main, t = &r.main.targets, previous = 1}
+	p.view.exposure, p.t.direct_tiles = 1, 2
+	for &e, i in p.view.extension_textures {
+		e.resource, e.history = .Extension0, true
+		e.textures = {rhi.Texture(2*i + 1), rhi.Texture(2*i + 2)}
+	}
+	stage := Plan_Pass{stage = .Indirect}
+	testing.expect(t, stage_contract(stage.stage, &stage))
+	full := Plan_Pass{use_count = RENDER_USE_CAPACITY}
+	testing.expect(t, !stage_contract(.Transparency, &full))
+	for a in ([]rhi.Access_Entry{
+		{buffer = p.view.exposure}, {buffer = p.view.exposure, write = true},
+		{buffer = p.t.direct_tiles}, {texture = rhi.Texture(2*EXTENSION_TEXTURE_CAPACITY)},
+	}) {
+		r.error = ""
+		uses_check_begin(&p)
+		r.use_log.entries[0], r.use_log.count = a, 1
+		want := a.buffer == p.view.exposure && !a.write
+		testing.expect_value(t, uses_check_end(&p, &stage), want)
+		testing.expect_value(t, r.error == "", want)
+		testing.expect(t, cmd.access_log == nil)
+	}
+}
+
+// A node declares all it reads and writes, and its passes bind those alone:
+// what a stage may declare, the names of the textures extensions share, and
+// a bind or a texture the node did not declare refused with an error.
+@(test)
+frame_nodes_bind_only_what_they_declare :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	shared := resource_declare(r, "test shared")
+	testing.expect(t, shared == .Extension0 && resource_declare(r, "test shared") == shared && resource_declare(r, "test other") == .Extension1)
+	testing.expect_value(t, resource_declare(r, ""), Render_Resource.None)
+	Case :: struct {stage: Frame_Stage, use: Render_Use, valid: bool}
+	cases := [?]Case{
+		{.Lit, {resource = .Opaque_Depth}, true},
+		{.Gbuffer, {resource = .Shadow_Atlas}, true},
+		{.Lit, {resource = .Normal, access = .Write}, false},
+		{.Lit, {resource = .Direct, previous = true}, false},
+		{.Lit, {resource = .Image, access = .Write}, true},
+		{.Inspect, {resource = .Image}, true},
+		{.Post, {resource = .Image}, true},
+		{.Post, {resource = .Image, access = .Write}, false},
+		{.Blend, {resource = .Image}, false},
+		{.Blended, {resource = .Image, access = .Write}, true},
+		{.Blended, {resource = .Image_Next, access = .Write}, false},
+		{.Blended, {resource = .Opaque_Depth}, true},
+		{.Post, {resource = .Image_Next, access = .Write}, true},
+		{.Lit, {resource = .Image_Next, access = .Write}, false},
+		{.Lit, {resource = .Media, access = .Write}, true},
+		{.Lit, {resource = .Media, access = Render_Access(255)}, false},
+		{.Blend, {resource = shared, previous = true}, true},
+		{.Post, {resource = .Extension2}, false},
+		{.Lit, {resource = .Taa}, false},
+		{.Lit, {resource = .Custom0}, false},
+		{.Lit, {resource = .None}, false},
+		{.Post, {resource = .Albedo}, false},
+		{.Post, {resource = .Emission}, false},
+		{.Lit, {resource = .Albedo}, true},
+		{.Blend, {resource = .Water_Depth}, true},
+		{.Post, {resource = .Water_Depth}, false},
+		{.Gbuffer, {resource = .Water_Depth}, false},
+		{.Post, {resource = .Reactive}, true},
+		{.Blend, {resource = .Reactive}, false},
+		{.Lit, {resource = .Glass}, false},
+		{.Post, {resource = .Change}, false},
+		{.Mask, {resource = .Nested_Views, access = .Write}, true},
+		{.Mask, {resource = .Nested_Views}, false},
+		{.Mask, {resource = .Nested_Views, access = .Write, previous = true}, false},
+		{.Gbuffer, {resource = .Nested_Views, access = .Write}, false},
+	}
+	record :: proc(s: ^Stage_Pass, user: rawptr) {}
+	for c in cases {
+		r.error = ""
+		testing.expectf(t, node_uses_valid(r, c.stage, "test", {c.use}) == c.valid, "%v %v", c.stage, c.use)
+		testing.expectf(t, (r.error != "") == !c.valid, "%v %v: error %q", c.stage, c.use, r.error)
+		testing.expect_value(t, frame_node(r, {stage = c.stage, uses = {c.use}, record = record}), c.valid && c.stage != .Inspect)
+		r.node_count = 0
+	}
+	bound :: proc(eye: Vec3, user: rawptr) -> Media_Visibility {return {}}
+	node := Node_Desc{stage = .Lit, name = "fog", record = record, visibility = bound}
+	r.error = ""
+	testing.expect(t, !frame_node(r, node) && strings.contains(r.error, "Media"))
+	node.uses = {{resource = .Media, access = .Read}}
+	testing.expect(t, !frame_node(r, node))
+	node.uses[0].access = .Write
+	testing.expect(t, frame_node(r, node) && r.nodes[0].visibility == bound)
+	r.node_count = 0
+	far := media_opaque_depth(156, {far_slices = 16})
+	testing.expect(t, far > 185 && far < 186)
+	testing.expect_value(t, media_opaque_depth(MEDIA_FAR_REACH + 1, MEDIA_QUALITY_DEFAULT), f32(0))
+	many: [RENDER_USE_CAPACITY + 1]Render_Use
+	for &use in many {use.resource = .Opaque_Depth}
+	testing.expect(t, node_uses_valid(r, .Lit, "test", many[:RENDER_USE_CAPACITY]) && !node_uses_valid(r, .Lit, "test", many[:]))
+	// Asked again, a node is asked once; its uses are kept.
+	uses := []Render_Use{{resource = .Image, access = .Write}, {resource = shared, access = .Write}}
+	testing.expect(t, frame_node(r, {stage = .Lit, name = "test node", uses = uses, record = record}) && frame_node(r, {stage = .Lit, record = record}))
+	testing.expect(t, r.node_count == 1 && r.nodes[0].use_count == 2 && string(r.nodes[0].name[:r.nodes[0].name_size]) == "test node")
+	testing.expect(t, !frame_node(r, {stage = .Lit}) && !frame_node(r, {stage = .Custom, record = record}) && !frame_node(r, {stage = .Inspect, record = record}))
+	for _ in 1 ..< FRAME_NODE_CAPACITY {testing.expect(t, frame_node(r, {stage = .Blend, record = record, user = rawptr(uintptr(r.node_count))}))}
+	testing.expect(t, !frame_node(r, {stage = .Blend, record = record, user = r}))
+	// The binds of its passes: what it did not declare is an error, what it did binds nothing without a view.
+	p := Pass{r = r}
+	s := Stage_Pass{stage = .Lit, pass = &p, uses = r.nodes[0].uses[:r.nodes[0].use_count], name = "test node"}
+	mask := Stage_Pass{stage = .Mask, pass = &p, name = "mask without cameras"}
+	r.error = ""
+	testing.expect(t, pass_nested_add(&mask, {}) == 0 && p.invalid_access && strings.contains(r.error, mask.name))
+	p.invalid_access = false
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 0, .Image) && r.error == "")
+	testing.expect(t, !pass_resource(&s, 0, .Albedo) && strings.contains(r.error, "test node"))
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 0, shared, previous = true) && r.error != "")
+	r.error = ""
+	testing.expect(t, !pass_resource(&s, 10, .Image) && r.error == "", "past the slots of the stage")
+	ok, _ := pass_texture_shape(&s, {resource = shared, format = .R32_Float, width = 4, height = 4})
+	testing.expect(t, !ok && r.error == "", "no view")
+	ok, _ = pass_texture_shape(&s, {resource = .Media, format = .R32_Float, width = 4, height = 4})
+	testing.expect(t, !ok && r.error != "", "Media is not declared")
+	// Its names fill Extension0 to Extension31.
+	for at in 2 ..< EXTENSION_RESOURCE_CAPACITY {testing.expect(t, resource_declare(r, fmt.tprintf("test %d", at)) == Render_Resource(int(Render_Resource.Extension0) + at))}
+	r.error = ""
+	testing.expect(t, resource_declare(r, "test past") == .None && r.error != "")
+	testing.expect_value(t, resource_declare(r, "test shared"), shared)
 }

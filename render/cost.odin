@@ -5,11 +5,12 @@ import "mirai:render/abi"
 
 // What a frame of the first view of the window costs by mesh and by material,
 // counted only in the first frame after a request (renderer_cost_ask) that
-// culls it against the pyramid of the frame before: the variants
-// `cost` of the cull, of the raster rounds and of the cull of the maps add to
-// it where they count the totals of the frame (cost.slang). The visibility
-// target supplies opaque pixels and the forward light pass counts translucent
-// fragments. Only the requested frame runs these counts.
+// culls it against the pyramid of the frame before: the cull, the raster
+// rounds and the cull of the maps with their constant `cost` add to it where
+// they count the totals of the frame (cost.slang). The visibility target
+// supplies opaque pixels and the forward light pass counts translucent
+// fragments. Only the requested frame runs these counts; the pipelines of
+// the others, with the constant off, bind a stand-in and count nothing.
 Cost_Row :: struct {
 	instances:        u32, // that passed the cull of the view; of a mesh alone
 	clusters:         u32, // the view listed for its raster
@@ -52,6 +53,7 @@ Cost_Phase :: enum u8 {None, Asked, Recorded, Ready}
 Cost_State :: struct {
 	phase:             Cost_Phase,
 	buffer, readback:  rhi.Buffer,
+	stand_in:          rhi.Buffer, // bound where the stages count nothing (their constant cost off): none writes it
 	meshes, materials: u32,   // rows of each the request counts
 	words:             []u32, // what was read back
 	frame:             u64,   // of the renderer that counted
@@ -144,6 +146,14 @@ cost_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	c.phase, c.number, c.frame = .Recorded, rhi.frame_number(r.device), r.frame
 }
 
+// Binds at slot what a view counts into, or the stand-in for one that counts
+// nothing. Only atomics add to the count, so the passes that count need no
+// barrier between them.
+@(private)
+cost_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: u32, cost: rhi.Buffer) {
+	rhi.cmd_bind_buffer(cmd, slot, cost if cost != 0 else r.cost.stand_in, atomic = true)
+}
+
 // The pixels of the visibility target each mesh and material owns (cost_pixels.comp).
 @(private)
 cost_pixels :: proc(p: ^Pass) {
@@ -158,53 +168,27 @@ cost_pixels :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
-// Only shadow-casting lights reaching a visible blend need rays. With no sun or
-// an unshadowed sun the view also needs no fallback ray.
-@(private)
-translucent_no_rays :: proc "contextless" (local: bool, sun: f32, levels: u32) -> bool {
-	return !local && (sun != 1 || levels != 0)
-}
-
 // The stages of the passes of translucent_forward: the filter of the glass
-// beyond the layers and its light, then the forward blends; nil for a pass not
-// drawn. Those of translucent.frag take the constants that spare work:
-// unlayered where nothing in sight they draw has layers, unlisted where the
-// frame has no shadowless lights, and quiet off a program's feedback turn.
+// beyond the layers and its light (Glass_Overflow, made with the glass), then
+// the additive blends, which the stage itself draws by their emission alone;
+// nil for a pass not drawn. Counting, the stage that counts, lit past the layers.
 @(private)
-translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]Translucent_Stage) {
+translucent_forward_pipelines :: proc(p: ^Pass, overflow: bool) -> (stages: [3]^rhi.Pipeline) {
 	r := p.r
 	counting := p.cost != 0
-	if counting {rhi.cmd_bind_buffer(p.cmd, SLOT_PASS7, p.cost)}
-	shadowless := lights_listed(p.frame)
-	fewer := rhi.Shader_Constants{}
-	if translucent_no_rays(p.local_blend_shadows, p.frame.sun_direction.w, p.frame.sun_maps.x) {
-		fewer += {TRANSLUCENT_FRAG_NO_RAYS}
-	}
-	if !shadowless {fewer += {TRANSLUCENT_FRAG_UNLISTED}}
-	spared :: proc(r: ^Renderer, id: Pipeline_Id, layered: bool, common: rhi.Shader_Constants) -> Translucent_Stage {
-		fewer := common
-		if !layered {fewer += {TRANSLUCENT_FRAG_UNLAYERED}}
-		// Translucent programs are large enough that a separate +quiet variant doubles
-		// cold driver compile time for negligible runtime savings over the base path.
-		target := pipeline_of(r, id, fewer, optional = fewer)
-		return {pipeline_of(r, id), target, target}
-	}
-	id := Pipeline_Id.Translucent_Cost if counting else .Translucent
+	cost_bind(r, p.cmd, SLOT_PASS7, p.cost)
 	if overflow {
-		filter := &r.pipelines[.Glass_Filter]
-		stages[0] = {filter, filter, filter}
-		stages[1] = spared(r, id, p.glass_material_layers, fewer)
+		stages[0] = &r.pipelines[.Glass_Filter]
+		stages[1] = pipeline_of(r, .Translucent_Cost, {TRANSLUCENT_FRAG_LIT}, lacking = {TRANSLUCENT_FRAG_LIT}) if counting else pipeline_of(r, .Glass_Overflow)
 	}
-	if p.draw_forward {
-		stages[2] = spared(r, id, p.forward_material_layers, fewer)
-	}
+	if p.draw_forward {stages[2] = pipeline_of(r, .Translucent_Cost if counting else .Translucent)}
 	return
 }
 
 @(private)
 cost_destroy :: proc(r: ^Renderer) {
 	c := &r.cost
-	for b in ([]rhi.Buffer{c.buffer, c.readback}) {if b != 0 {rhi.buffer_destroy(r.device, b)}}
+	for b in ([]rhi.Buffer{c.buffer, c.readback, c.stand_in}) {if b != 0 {rhi.buffer_destroy(r.device, b)}}
 	delete(c.words, r.allocator)
 	c^ = {}
 }

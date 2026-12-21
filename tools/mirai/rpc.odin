@@ -438,6 +438,15 @@ rpc_describe :: proc(connection:Connection,args:[]string) -> int {
     case rpc_describe_is_plugin(listing,name):
         params=fmt.tprintf(`{{"plugin":%s}}`,serial.text_quote(name))
     case:
+        // The index omits implicit plugins. An exact name can still request their card.
+        if project.name_valid(name) {
+            card,problem,ok:=describe_call(&target,fmt.tprintf(`{{"plugin":%s}}`,serial.text_quote(name)))
+            if ok {
+                fmt.print(rpc_describe_text(card,name))
+                return 0
+            }
+            if problem.code!=api.INVALID_PARAMS {return rpc_fail(problem)}
+        }
         prefix:=false
         for method in methods {
             if strings.has_prefix(method,name) {prefix=true;break}

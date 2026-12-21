@@ -76,6 +76,6 @@ field of `Audio_Volumes` ([audio](../audio.md)); language and interface scale ar
   with `ray_tracing_note`, `scaler` with `antialiasing_note`, `generated` with
   `frame_generation_note`), as the Graphics popup does under each row. `ray_tracing` is `Auto`,
   `Software` (Vulkan) or `Hardware`; frame generation needs a frame limit and a VSync refresh
-  of 120 or more, or neither.
+  of 120 or more, or neither, and 60 frames a second of the game's own.
 - A settings file names no preset: `Graphics_Settings` holds the fields of one, which
   `graphics_preset` of `settings.set` or `render.graphics_preset_apply` write.

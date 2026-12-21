@@ -55,7 +55,7 @@ layers_run :: proc(t: ^testing.T, r: ^gpu.Renderer, run: ^Layers_Run) -> (result
 	for _ in 0 ..< 8 {
 		run.pipeline = render.stage_pipeline(r, {stage = .Geometry, shader = "terrain_layers_test", name = "terrain layers test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(r)}
-		render.frame_pass(r, .Geometry, layers_run_record, run)
+		render.frame_node(r,{stage=.Geometry,name="layers run",record=layers_run_record,user=run})
 		if !testing.expect(t, gpu.renderer_frame(r, {}), r.error) {return}
 		if data, _, read := render.readback(r, WORLD, run.name); read && len(data) == 2 * SIDE * SIDE * size_of([4]f32) {
 			results = make([][4]f32, 2 * SIDE * SIDE, context.temp_allocator)
@@ -274,6 +274,16 @@ terrain_layers_blend_two_at_a_time_without_a_step :: proc(t: ^testing.T) {
 		x := int(c.weight * SIDE)
 		red := results[2 * x].r
 		testing.expectf(t, red >= c.shows[0] && red <= c.shows[1], "%v: red shows %v where it weighs %v", c, red, (f32(x) + 0.5) / SIDE)
+		// The same two last in the palette, after two that weigh nothing, show the same.
+		last := new(Layers_Run)
+		defer free(last)
+		last^ = run^
+		last.params.kind, last.name, last.done = 3, fmt.tprintf("terrain layers heights last %d", i), false
+		moved, read_moved := layers_run(t, r, last)
+		if !read_moved {continue}
+		differs: f32
+		for v, at in moved {for k in 0 ..< 4 {differs = max(differs, abs(v[k] - results[at][k]))}}
+		testing.expectf(t, differs < 1e-5, "%v: the layers last in the palette show as the first: %v apart", c, differs)
 	}
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

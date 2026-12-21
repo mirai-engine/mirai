@@ -76,10 +76,6 @@ void light_give(uint slot, Particle p, Particle_Look look) {
     if (at >= min(particle_frame_lights(), DYNAMIC_LIGHTS_MAX)) return;
     float3 position = particle_world(slot, p.position);
     float3 color = min(look.light_color, float3(65504.0));
-    for (uint i = 0u; i < 3u; i++) {
-        InterlockedMin(particle_queue[PARTICLE_LIGHTS_WORD + 1u + i], dynamic_light_order(position[i] - range));
-        InterlockedMax(particle_queue[PARTICLE_LIGHTS_WORD + 4u + i], dynamic_light_order(position[i] + range));
-    }
     uint word = PARTICLE_LIGHTS_WORD + (1u + at) * PARTICLE_LIGHT_WORDS;
     uint radius = asuint(max(look.light_radius, LIGHT_RADIUS_MIN));
     uint4 rows[5] = {

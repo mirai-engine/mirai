@@ -20,6 +20,8 @@ $$
 - **Total reflection.** $R = 1$ if $\sin^2\theta_t\ge1$. Seen from below, this is Snell's window
   of $48.6°$ for $n = 1.333$.
 - **Transmission.** $T = 1 - R$ ([T] 61).
+- **Water at normal incidence.** The two built-in water surfaces use the same index for
+  reflection and refraction. For water in air, $F_0=((1.333-1)/(1.333+1))^2$ is about 0.0204.
 - **Schlick.** $F = F_0 + (F_{90} - F_0)(1 - \cos\theta)^5$ is what opaque surfaces reflect by,
   and the split-sum table of every lobe is built with it.
 
@@ -103,7 +105,8 @@ uses the sky visibility of the probes and the radiance of the sky in the reflect
 
 ## Caustics ([T] §7.2.1)
 
-$I\cdot A$ is constant along a beam. The code is `water_caustics.comp.slang`.
+$I\cdot A$ is constant along a beam. `water_photons.comp.slang` projects the light.
+`water_caustics.comp.slang` integrates it over the solar disc.
 
 **Landing points.** The sun is refracted through the surface: cascade 2 of the ocean, or the
 detail waves. It lands on planes at $d\in\{1.5, 3, 6, 12, 24\}$ m:
@@ -112,12 +115,18 @@ $$
 \mathbf L(\mathbf x) = \mathbf x + \mathbf t_{xz}\,\frac{d}{\max(-t_y, 0.2)} .
 $$
 
-**Intensity.** It is the inverse of the landing area:
+**Intensity.** Each of the $256^2$ surface samples sends an equal share of the incident light.
+The lookup point is the crossing of a flat refracted ray, so the stored offset subtracts the
+flat ray's displacement. Each landing splits 32768 integer units among the four surrounding
+texels by bilinear weight. The shares sum exactly, including across the seam of the repeat.
+Folded beams add at the same receiver. For a receiver of side $N$ texels, its irradiance is
 
 $$
-I = \mathrm{clamp}\Big(\frac1{\max(|\det\partial\mathbf L/\partial\mathbf x|, 10^{-3})},
-0, 6\Big) .
+I = \frac{N^2}{256^2}\frac{\sum_i w_i}{32768}.
 $$
+
+The 8 m detail repeat uses $N=64$, or 16 surface samples per receiver texel on a flat sheet.
+The larger ocean repeat and the point sun use $N=256$.
 
 **Blur.** $I$ is averaged over the sun's disc. Under the ocean, it is also averaged over the
 spreading of the cascades finer than the pattern. The two add in quadrature, with
@@ -128,8 +137,8 @@ r = \sqrt{r_\odot^2 + r_f^2},\qquad r_\odot = w\tan(\theta_\odot/n),\qquad
 r_f = 2w\Big(1 - \frac1n\Big)\sqrt{S/2}
 $$
 
-- **Samples.** 13 samples, or one if $r$ does not pass a texel or with `caustics_sharp` (a quality
-  setting: a point sun, sparing about 0.05 ms).
+- **Samples.** Average 13 bilinear readings even for a disc narrower than a texel. A point sun
+  (`caustics_sharp`) takes one reading. The stored intensity is capped at 6 after this average.
 - **Between planes.** The pattern is interpolated in $\log_2$ of the depth. Above 1.5 m it is
   interpolated linearly from 1.
 - **Applied.** As $L_\odot[1 + (P\,F_{rip} - 1)\kappa]$, with $\kappa$ = `Water.caustics`.
@@ -152,8 +161,8 @@ c = \mathrm{smoothstep}\big(-0.6, 0.6,\ \sin(2\pi(21q_x + 9q_z)) +
 \sin(2\pi(-8q_x + 20q_z))\big),\qquad \mathbf q = \mathbf x/p .
 $$
 
-- **Shared code.** The floor and the sun shafts take it from the same functions
-  (`fog_pattern.slang`).
+- **Shared code.** Everything the sun lights under the water takes it from the same function
+  (`sun_through` in `shaders/include/sun_through.slang`).
 
 **Focus of the ripples [E].** $F_{rip} = A_{waves}/A_{both}$ is the ratio of the landing areas of
 a half-cell patch: with the slopes of the waves alone, and with the waves plus the ripples.

@@ -1,6 +1,5 @@
 package hub
 
-import "core:slice"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
@@ -295,44 +294,19 @@ sweep_store :: proc(s:^store.Store,live:[]store.Hash,options:store.Sweep_Options
 
 // Sweeps the cache of an org with its gate exclusive: no key is set between
 // the check that its output is whole and the write (Cache_Put) while keys are
-// forgotten and what none names is reclaimed. A key whose ref is older than
-// --cache-ttl goes; at --pro-cache-quota, the oldest go until the outputs of the
-// rest are CACHE_LOW percent of it.
+// forgotten and what none names is reclaimed. What goes is what
+// store.cache_expiring says, by --cache-ttl and --pro-cache-quota; drop: every key.
 @(private)
 sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept,drop:bool) {
     s:=&k.s
     sync.rw_mutex_lock(&k.gate.lock)
     defer sync.rw_mutex_unlock(&k.gate.lock)
-    refs,e:=store.ref_list(s,CACHE_NAMESPACE,context.temp_allocator)
+    refs,e:=store.cache_refs(s,{CACHE_NAMESPACE})
     if e!=.None {return}
-    slice.sort_by(refs,proc(a,b:store.Ref) -> bool {return a.time<b.time})
-    ttl:=sv.options.cache_ttl>0?sv.options.cache_ttl:CACHE_TTL_DAYS*24*time.Hour
-    cut:=at._nsec-i64(ttl)
-    // At the quota, what the outputs read as says what stays: the packs keep
-    // what was forgotten until a sweep rewrites them.
-    keep:=max(u64)
-    sizes:=make([]u64,len(refs),context.temp_allocator)
+    n:=len(refs)
     if !drop {
-        if usage,ue:=store.usage(s);ue==.None && usage.bytes>=sv.options.pro_cache_quota {
-            total:u64
-            for x,i in refs {
-                if object,oe:=store.object_open(s,x.hash);oe==.None {
-                    sizes[i]=store.object_size(&object)
-                    store.object_close(&object)
-                }
-                total+=sizes[i]
-            }
-            quota:=u64(sv.options.pro_cache_quota)
-            if total>=quota {keep=quota/100*CACHE_LOW+quota%100*CACHE_LOW/100}
-        }
-    }
-    left:u64
-    for size in sizes {left+=size}
-    n:=0
-    for x,i in refs {
-        if !drop && x.time>=cut && left<=keep {break}
-        left-=sizes[i]
-        n+=1
+        ttl:=sv.options.cache_ttl>0?sv.options.cache_ttl:store.CACHE_TTL
+        n=store.cache_expiring(s,refs,at,{ttl=ttl,budget=u64(sv.options.pro_cache_quota)})
     }
     swept.outputs+=cache_forget(sv,o,s,refs[:n])
     // Only a writable cache needs to protect uploads awaiting a key.

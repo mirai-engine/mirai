@@ -87,8 +87,8 @@ a_batch_the_gpu_fills_draws_what_the_instances_stage_of_the_view_writes :: proc(
 		fill.written = c.written
 		for _ in 0 ..< 4 {
 			if c.pass {
-				testing.expect(t, frame_pass(r, .Instances, fill_record, &fill))
-				testing.expect(t, frame_pass(r, .Gbuffer, fill_record, &fill))
+				testing.expect(t, frame_node(r, {stage = .Instances, name = "fill_record", record = fill_record, user = &fill}))
+				testing.expect(t, frame_node(r, {stage = .Gbuffer, name = "fill_record", record = fill_record, user = &fill}))
 			}
 			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 		}

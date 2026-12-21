@@ -77,6 +77,8 @@ Sealed MPAK files separate repository metadata and data by org and repo, and DDC
 On a blank node, `pack_rebuild_index` lists one prefix, range-reads each footer and trailer,
 and checks the version, kind, digest, sorted hashes and contiguous offsets. It needs no payload
 reads to rebuild the index. `pack_read_chunk` checks BLAKE3 on each subsequent range read.
+Compaction reads the live chunks of a pack in merged ranges (dead gaps up to 1 MiB read through,
+16 MiB per read) and checks each chunk's BLAKE3.
 This restores chunk locations only. The pack helpers do not migrate local repositories or
 recover refs, accounts or membership. Restore the matching checkpoint before serving traffic.
 
@@ -185,18 +187,22 @@ live:
   reclamation (`Swept.incomplete`, `store.Sweep_Options.whole`).
 - Device heads retire once reachable from a bookmark or `DEPARTED_DAYS` (30) after leaving the org;
   member heads never expire by age. Unlisted leftover repos are deleted whole.
-- Cache sweep (exclusive cache gate) expires keys past `--cache-ttl` (`CACHE_TTL_DAYS` = 14) and
-  evicts oldest keys down to `CACHE_LOW` (85%) of `--cache-quota`.
+- Cache sweep (exclusive cache gate) applies the shared
+  [cache policy](../../mirai-store/references/store.md#caches): keys past `--cache-ttl`
+  (`store.CACHE_TTL`, 14 days) go, and at `--pro-cache-quota` the oldest go down to
+  `store.CACHE_LOW` (85%) of it.
 - `--reclaim` runs an immediate full-reclaim sweep at startup and on every cycle (respecting
   `store.GRACE` for chunks written by a prior process).
 
 ## Deployment
 
-Upgrade the Kai hub and clients together for release manifest v2. Back up the store first.
-The server preserves authenticated history. A v1 package lacks a signed build revision and
-cannot be reused, installed or selected for rollback by v2. Republish all three targets with
-the same game ID and publisher account to advance an old channel. Check the game ID in
-`project.mirai` before publishing.
+Upgrade the Kai hub, launcher and publishing clients together for wire `kai/20`, manifest v3
+and MREL v2 archives. Verify the description and cover in Explore and install a signed release
+before reopening publishing. Back up the store before upgrading. The server preserves
+authenticated history. A v1 or v2 manifest lacks a signed
+tree and cannot be reused, installed or selected for rollback by v3. Republish all three
+targets with the same game ID and publisher account to advance an old channel. Check the game
+ID in `project.mirai` before publishing.
 
 - Build on Linux x86-64 with `mirai build kai` for `bin/mirai-kai`. Both Linux targets link
   embedded SQLite statically. For an org document v3 to v4 cutover follow the

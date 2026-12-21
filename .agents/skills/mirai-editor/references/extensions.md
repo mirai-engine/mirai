@@ -156,7 +156,6 @@ constants: `label`, `color`, `icon` (`editor.asset_kind_color`, `asset_icon`, `a
 Decals_Cards :: struct {provider: editor.Card_Provider}
 
 decals_cards_default :: proc() -> (cards: Decals_Cards) {
-    cards.provider.count = 1
     cards.provider.cards[0] = {
         recipe = "decal", group = "Logic", color = {245, 170, 120, 255},
         component = decals.Decal, surface = true,
@@ -173,7 +172,8 @@ Declare each frame in `frame` before `ui` with `editor.view_mode_declare(s, View
 
 - Unique non-core `name`, default `group` `Plugins`, non-empty `reason` disables mode.
 - `record` runs in [`Inspect`](../../mirai-rendering/references/views.md#extension-stages) over the
-  lit image; lines-only modes check `editor.view_mode_current` with a no-op `record`. Example:
+  lit image and binds only what `uses` declares (as a node does, e.g. `{resource = .Image, access =
+  .Write}`); lines-only modes check `editor.view_mode_current` with a no-op `record`. Example:
   `plugins/portals/editor/view_mode.odin`.
 - Set `overlay = true` for an independent per-tab toggle. After declaring it, query
   `editor.view_overlay_enabled(s, name)` before submitting debug geometry, or supply a `record`
@@ -189,6 +189,7 @@ portals_view_mode :: proc(s: ^editor.Session, m: ^Portals_View_Mode, r: ^erender
     editor.view_mode_declare(s, {
         name = "nested", label = "Nested views", group = "Advanced",
         icon = .Split, reason = reason, record = portals_nested_record, user = m,
+        uses = {{resource = .Image, access = .Write}},
     })
 }
 ```

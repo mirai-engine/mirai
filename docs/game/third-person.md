@@ -12,7 +12,7 @@ pause, settings and HUD. Follow these steps; then [rules-test.md](third-person/r
 
 ## 1. Plugins and settings
 
-`project.mirai`: add `"terrain","foliage","water","fog"` to the `plugins` the game already has.
+Add `"terrain","foliage","water"` to `plugins` in `project.mirai`. Water activates fog.
 Remove a plugin only after its imports are gone from `game/` and `tools/`. `settings.mirai` stays:
 `Spawn_Settings.prefab` names the player prefab, of which each player gets a body at the
 `Spawn_Point` (its `players` on), with no spawn or camera code. A sunny scene needs no exposure

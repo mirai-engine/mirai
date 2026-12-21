@@ -47,6 +47,7 @@ uint texel_pack(float3 color, float cover) { return record_unorm8x4(float4(srgb_
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint local : SV_GroupIndex) {
     uint texel = dispatch_id.x;
+    const float3 up = float3(0.0, 1.0, 0.0);
     if (params.level != 0u) {
         uint side = GROUND_TEXELS >> params.level;
         if (texel >= side * side) return;
@@ -66,7 +67,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         if (!point_record_given(head.point)) return;
         Material_Point point = point_load(head.point);
         Hit_Point waited = hit_point(point.instance, point.primitive, point.bary, point.footprint);
-        texels[head.owner] = texel_pack(surface_from_hit(waited, true, point_record_load(head.point)).base_color, 1.0);
+        texels[head.owner] = texel_pack(surface_from_hit(waited, up, true, point_record_load(head.point)).base_color, 1.0);
         return;
     }
     if (texel >= GROUND_TEXELS * GROUND_TEXELS) return;
@@ -77,7 +78,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
     Hit found;
     float t_min = 0.0;
     for (uint pass = 0u; pass < GROUND_PASSES; pass++) {
-        found = trace_ray_impl(float3(place.x, params.bottom, place.y), float3(0.0, 1.0, 0.0), t_min, params.height, false, BLEND_PASSES, RAY_SEEN);
+        found = trace_ray_impl(float3(place.x, params.bottom, place.y), up, t_min, params.height, false, BLEND_PASSES, RAY_SEEN);
         if (found.instance == INVALID || found.instance == params.instance) break;
         t_min = found.t + 1e-3;
     }
@@ -89,5 +90,5 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uin
         if (index != INVALID) head_append(point_head(index, INVALID, texel));
         return;
     }
-    texels[texel] = texel_pack(surface_from_hit(met, false, (Mirai_Surface)0).base_color, 1.0);
+    texels[texel] = texel_pack(surface_from_hit(met, up, false, (Mirai_Surface)0).base_color, 1.0);
 }

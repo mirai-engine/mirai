@@ -1,6 +1,10 @@
 package render
 
 import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:strconv"
+import "core:strings"
 import "mirai:core"
 import "mirai:host"
 import "mirai:platform"
@@ -60,10 +64,16 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 // as the layers scattered on the GPU and the filler, at no cost of its own;
 // what collides or stands tall is drawn as at Low.
 Foliage_Quality :: enum u8 {Off,Low,Medium,High,Ultra}
+// The size of the cells a fog lights along the view (GRAPHICS_FOG_CELLS):
+// what its light costs follows their count, which also falls with the
+// render resolution.
+Volumetric_Fog :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,life="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: the step of gpu.RESOLUTION_STEPS below those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: render_scale of those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it: lines chosen win over the scale of a preset
+    render_scale:u32 `mirai:"min=25,max=100,unit=%,graphics=Render scale,choices=50|67|77|100"`, // of the lines the views span, the share Auto draws (gpu.Settings.render_scale)
+    dynamic_resolution:bool `mirai:"graphics=Dynamic resolution"`, // while the frames are capped (frame_limit, VSync) and the image is resolved in time, the views draw fewer of those lines when the GPU takes longer than a frame of the cap, down to a share of them by the preset (GRAPHICS_DYNAMIC_LEAST), and the TAA takes them to the size they are shown at; no preset changes it
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
@@ -73,6 +83,7 @@ Graphics_Settings :: struct {
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
     subsurface:Subsurface `mirai:"graphics=Subsurface"`,
+    volumetric_fog:Volumetric_Fog `mirai:"graphics=Volumetric fog"`,
     shadows:Shadows `mirai:"section=Shadows,graphics=Shadows"`,
     contact_shadows:bool `mirai:"graphics=Contact shadows"`, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (gpu.Settings.contact_shadows)
     textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
@@ -87,11 +98,11 @@ Graphics_Settings :: struct {
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the levels of the meshes out of their roots, past which the finest of those far away go; 0: a share of the device's (gpu.geometry_memory)
 }
 
-// Without a device: the High preset. The views draw a step of lines below
-// those they span (Auto), on any display, and the TAA takes them to it.
+// Without a device: the High preset. The views draw 77 % of the lines they
+// span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
-    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,
+    render_scale=77,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
+    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -101,17 +112,57 @@ GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
 Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // Of each preset only the fields of the quality count: graphics_preset_apply.
 // The technique of antialiasing and the resolution are not of them: a preset
-// leaves them where they are.
+// leaves them where they are, and its render scale draws while the
+// resolution is Auto. The lower presets save per pixel too: fewer pixels,
+// fewer samples of the direct light, coarser subsurface and fog cells, and
+// at Low no contact occlusion pass.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
-    .Medium={indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
-    .High  ={indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
-    .Ultra ={indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
+    .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
+    .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
+    .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
+}
+
+// Under dynamic resolution, of each side of what the render scale of the
+// preset the settings are at draws, the least share the views come to: a
+// higher preset keeps more of its pixels, as it asks for a faster GPU. Custom
+// settings take that of Medium. None draws under 67 % of each side of what the
+// views show, but to keep 1920x1080 (gpu.dynamic_resolution_least).
+GRAPHICS_DYNAMIC_LEAST :: [Graphics_Quality]f32{.Low=0.5,.Medium=0.6,.High=0.65,.Ultra=0.75,.Custom=0.6}
+// Of a frame of the cap, the time the GPU may take under dynamic resolution:
+// the rest is for what the CPU and the presentation take around it.
+GRAPHICS_DYNAMIC_SHARE :: f32(0.9)
+
+// The time a frame may take on the GPU under dynamic resolution, ms: a share
+// of a frame of what caps the frames shown (graphics_frames_shown); 0, none,
+// without a cap or with dynamic resolution off.
+graphics_frame_budget :: proc(graphics:Graphics_Settings,app:^host.App) -> f32 {
+    if !graphics.dynamic_resolution {return 0}
+    shown,_:=graphics_frames_shown(graphics,app)
+    return 1000*GRAPHICS_DYNAMIC_SHARE/shown if shown>0 else 0
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
 // minimum for FSR 3): fewer judder and lag behind the input.
 FRAME_GENERATION_BASE_MIN :: f32(60)
+// Of FRAME_GENERATION_BASE_MIN, the share a game that generates frames may
+// fall to before it stops: the passes that generate them take some of its own.
+FRAME_GENERATION_BASE_KEEP :: f32(0.9)
+
+// The frames a second of its own the game made over the last half second:
+// those shown less the generated ones; 0 before any is measured.
+graphics_base_fps :: proc(app:^host.App) -> f32 {
+    if app.renderer!=nil && gpu.renderer_stats(app.renderer).generated {return app.stats.fps/2}
+    return app.stats.fps
+}
+
+// The frames a second of its own the game needs to generate frames: fewer
+// while it generates them already.
+@(private)
+graphics_base_needed :: proc(app:^host.App) -> f32 {
+    generating:=app.renderer!=nil && gpu.renderer_stats(app.renderer).generated
+    return FRAME_GENERATION_BASE_MIN*FRAME_GENERATION_BASE_KEEP if generating else FRAME_GENERATION_BASE_MIN
+}
 
 // The frames a second the window shows at most, 0 for no cap, and whether
 // what caps them is VSync on the refresh of the display, not the frame limit.
@@ -123,14 +174,16 @@ graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> (show
     return shown,false
 }
 
-// Whether a technique that generates frames should: the settings ask for it
-// and the frames shown are not capped (by VSync on the refresh of the display,
+// Whether a technique that generates frames should: the settings ask for it,
+// the frames shown are not capped (by VSync on the refresh of the display,
 // or by the frame limit) below twice FRAME_GENERATION_BASE_MIN, which would
-// leave the game fewer of its own.
+// leave the game fewer of its own, and the game makes that many of its own
+// (graphics_base_fps), or nine in ten of them while it generates frames.
 graphics_generates :: proc(graphics:Graphics_Settings,app:^host.App) -> bool {
     if !graphics.frame_generation {return false}
     shown,_:=graphics_frames_shown(graphics,app)
-    return shown==0 || shown>=2*FRAME_GENERATION_BASE_MIN-0.5
+    if shown!=0 && shown<2*FRAME_GENERATION_BASE_MIN-0.5 {return false}
+    return graphics_base_fps(app)>=graphics_base_needed(app)-0.5
 }
 
 // What names a preset (a control, a layer of the settings, the code of a
@@ -141,7 +194,8 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     p:=presets[preset]
     g.indirect_light,g.light_probes,g.contact_occlusion=p.indirect_light,p.light_probes,p.contact_occlusion
     g.light_samples,g.glass_layers=p.light_samples,p.glass_layers
-    g.light_half_resolution,g.subsurface=p.light_half_resolution,p.subsurface
+    g.light_half_resolution,g.subsurface,g.volumetric_fog=p.light_half_resolution,p.subsurface,p.volumetric_fog
+    g.render_scale=p.render_scale
     g.shadows,g.contact_shadows=p.shadows,p.contact_shadows
     g.textures,g.detail,g.foliage=p.textures,p.detail,p.foliage
     g.frame_generation=p.frame_generation
@@ -178,12 +232,72 @@ graphics_preset_sync :: proc(preset:^Graphics_Preset,settings:^Graphics_Settings
     preset.shown,preset.previous,preset.ready=preset.quality,settings^,true
 }
 
-// The default on a device: Medium on a GPU without hardware ray tracing or an
-// integrated one, High on the others.
+// The default on a device: the preset of its class (graphics_gpu_index,
+// GRAPHICS_GPU_INDEX_PRESETS), which sets the render scale Auto draws at, at
+// most Medium without hardware ray tracing. MIRAI_GPU_INDEX=<n> stands for
+// the index of the device, to compare classes on one machine.
 graphics_settings_for_device :: proc(device:rhi.Device_Info) -> Graphics_Settings {
+    index:=graphics_gpu_index(device)
+    if forced,ok:=strconv.parse_f32(os.get_env("MIRAI_GPU_INDEX",context.temp_allocator));ok && forced>0 {index=forced}
     g:=GRAPHICS_SETTINGS_DEFAULT
-    if !device.features.ray_query || device.type==.Integrated {graphics_preset_apply(&g,.Medium)}
+    graphics_preset_apply(&g,graphics_preset_for_index(index,device.features.ray_query))
     return g
+}
+
+// What a GPU of the class of device draws, against the one the High preset is
+// made for, 100: a discrete GPU with hardware ray tracing and 8 GB, as an RTX
+// 3070. Known from what the device says of itself, never measured: dynamic
+// resolution then follows the time its frames take. Apple GPUs by the
+// generation and tier of their name ("Apple M4 Pro"), discrete ones by their
+// memory, the others are a low class.
+graphics_gpu_index :: proc(device:rhi.Device_Info) -> f32 {
+    if index,apple:=graphics_apple_index(device.name);apple {return index}
+    if device.type!=.Discrete {return GRAPHICS_GPU_INDEX_INTEGRATED}
+    if !device.features.ray_query {return GRAPHICS_GPU_INDEX_PLAIN}
+    if device.memory==0 {return 100}
+    gigabytes:=f32(device.memory>>20)/1024
+    return 100*math.pow(clamp(gigabytes,2,32)/8,0.75)
+}
+
+// A discrete GPU without ray queries, and an integrated one that is not Apple's.
+GRAPHICS_GPU_INDEX_PLAIN :: f32(40)
+GRAPHICS_GPU_INDEX_INTEGRATED :: f32(15)
+// The index of the base chip of Apple's first generation (M1), what each
+// generation after it adds, and what its tiers multiply it by.
+GRAPHICS_APPLE_INDEX_FIRST :: f32(15)
+GRAPHICS_APPLE_INDEX_GENERATION :: f32(5)
+GRAPHICS_APPLE_TIERS :: [?]struct{suffix:string,times:f32}{{" Ultra",7.2},{" Max",3.6},{" Pro",1.8}}
+
+// The index of an Apple GPU by its name, "Apple M<generation>[ Pro| Max| Ultra]";
+// false for another name.
+graphics_apple_index :: proc(name:string) -> (index:f32,apple:bool) {
+    PREFIX :: "Apple M"
+    if !strings.has_prefix(name,PREFIX) {return}
+    digits:=0
+    for digits<len(name)-len(PREFIX) && name[len(PREFIX)+digits]>='0' && name[len(PREFIX)+digits]<='9' {digits+=1}
+    generation,ok:=strconv.parse_int(name[len(PREFIX):][:digits])
+    if !ok || generation<1 {return}
+    index=GRAPHICS_APPLE_INDEX_FIRST+GRAPHICS_APPLE_INDEX_GENERATION*f32(min(generation,16)-1)
+    tiers:=GRAPHICS_APPLE_TIERS
+    for tier in tiers {
+        if strings.contains(name[len(PREFIX)+digits:],tier.suffix) {index*=tier.times;break}
+    }
+    return index,true
+}
+
+// The least index of each preset: a device takes the highest it reaches.
+// The steps are 2.5x apart, as the pixels of the render scales of Low and
+// Ultra are 4x and the presets save per pixel too.
+GRAPHICS_GPU_INDEX_PRESETS :: [Graphics_Quality]f32{.Low=0,.Medium=25,.High=60,.Ultra=200,.Custom=max(f32)}
+
+// The preset of a device of that index; without hardware ray tracing at most Medium.
+graphics_preset_for_index :: proc(index:f32,ray_query:bool) -> Graphics_Quality {
+    least:=GRAPHICS_GPU_INDEX_PRESETS
+    preset:=Graphics_Quality.Low
+    for q in Graphics_Quality {
+        if q!=.Custom && index>=least[q] {preset=q}
+    }
+    return min(preset,.Medium) if !ray_query else preset
 }
 
 GRAPHICS_PROBES :: [Light_Probes][2]u32{.Low={128,64},.Medium={256,96},.High={256,128},.Ultra={512,256}} // probes traced per frame, rays of each
@@ -196,6 +310,16 @@ GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra
 // Metres of error a level of a mesh may have for each metre between the eye and
 // it (gpu.Settings.geometry_detail): the same in every view, wherever it looks.
 GRAPHICS_GEOMETRY_DETAIL :: [Detail]f32{.Low=0.017,.Medium=0.012,.High=0.008,.Ultra=0.004}
+// The cells of the fog along a view by its setting: each step has smaller
+// cells, more slices or more memory. Within its megabytes a cell keeps its
+// pixels at any render resolution, so the count falls with it; past them, as
+// at 4K, the cells grow.
+GRAPHICS_FOG_CELLS :: [Volumetric_Fog]gpu.Media_Quality{
+    .Low   ={pixels=16,slices=64,far_slices=16,megabytes=16},
+    .Medium={pixels=16,slices=64,far_slices=16,megabytes=32},
+    .High  ={pixels=12,slices=64,far_slices=32,megabytes=64},
+    .Ultra ={pixels=8,slices=96,far_slices=32,megabytes=128},
+}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
@@ -227,6 +351,11 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s:=settings
     probes,grids,sizes,details,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_GEOMETRY_DETAIL,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
+    s.render_scale=f32(clamp(quality.render_scale,25,100))/100
+    least:=GRAPHICS_DYNAMIC_LEAST
+    s.dynamic_least=least[graphics_quality_of(quality)]
+    fogs:=GRAPHICS_FOG_CELLS
+    s.media=fogs[quality.volumetric_fog] if quality.volumetric_fog<=max(Volumetric_Fog) else fogs[.High]
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
     s.taa=base.text_get(technique[:])!=gpu.ANTIALIASING_OFF
@@ -312,6 +441,8 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
         e.frame_generation_note=fmt.tprintf("Off: VSync at %.0f Hz is under the %.0f frames it needs",shown,needed)
     case shown!=0 && shown<needed-0.5:
         e.frame_generation_note=fmt.tprintf("Off: the frame limit of %.0f is under the %.0f it needs",shown,needed)
+    case graphics_base_fps(app)<graphics_base_needed(app)-0.5:
+        e.frame_generation_note=fmt.tprintf("Off: the game makes %.0f frames a second of its own, under the %.0f it needs",graphics_base_fps(app),graphics_base_needed(app))
     case !offered:
         e.frame_generation_note="Off: the antialiasing generates no frames"
     case:
@@ -339,11 +470,17 @@ graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics
 @(step="render",loops="game editor",before="render_sync")
 graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,app:^host.App) {
     graphics:=settings.ptr^
-    if sync.graphics_applied && sync.graphics==graphics && sync.paced==app.paced {return}
+    // Moving a window can change the VSync cap without changing its settings.
+    budget:=graphics_frame_budget(graphics,app)
+    if sync.graphics_applied && sync.graphics==graphics && sync.paced==app.paced &&
+       sync.graphics_budget_ms==budget {return}
     r:=app.renderer
     if r!=nil && rhi.device_info(r.device).type!=.CPU {
         before:=r.settings
-        gpu.renderer_apply_settings(r,graphics_render_settings(r.settings,graphics,rhi.device_info(r.device)^))
+        s:=graphics_render_settings(r.settings,graphics,rhi.device_info(r.device)^)
+        // MIRAI_DYNRES=0: all of the targets, to compare on one machine.
+        s.frame_budget_ms=0 if os.get_env("MIRAI_DYNRES",context.temp_allocator)=="0" else budget
+        gpu.renderer_apply_settings(r,s)
         // Loaded textures keep the levels they were loaded with until they are loaded again.
         if app.assets!=nil && (r.settings.texture_max_size!=before.texture_max_size || r.settings.texture_pool_megabytes!=before.texture_pool_megabytes) {host.assets_textures_reload(app.assets,before)}
     }
@@ -352,6 +489,6 @@ graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,ap
         if app.device!=nil && pacing.vsync!=platform.pacing(app.platform).vsync {rhi.swapchain_set_vsync(app.device,pacing.vsync)}
         platform.set_pacing(app.platform,pacing)
     }
-    sync.graphics,sync.paced=graphics,app.paced
+    sync.graphics,sync.paced,sync.graphics_budget_ms=graphics,app.paced,budget
     sync.graphics_applied=true
 }

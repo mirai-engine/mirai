@@ -3,7 +3,7 @@
 ## Packs, frames and commits
 
 - Chunks are 1..`CHUNK_MAX` bytes addressed by standard BLAKE3 of their uncompressed bytes. Put
-  frames encode with MDC2 when smaller (recording the codec in the frame); nodes stay uncompressed
+  frames encode with MDC3 when smaller (recording the codec in the frame); nodes stay uncompressed
   so sweep walks them directly. Uncompressed frames return zero-copy slices of the mapped pack.
 - Received frames (`chunk_put_frame`, `receive_begin`/`receive_chunk`/`receive_end`) are decoded
   and verified against their address before keeping; invalid frames are refused.
@@ -51,6 +51,23 @@
   frames for damaged chunks (dropped on next sweep). `Scrub_Options.read_only` writes nothing and
   takes no lock; `unsealed` also checks committed ranges of open packs. Truncated packs error
   without reading past EOF.
+
+## Caches
+
+- Namespaces starting with `store.CACHE_PREFIX` (`cache-`) hold rebuildable results (cook caches,
+  thumbnails, peer DDC, and the libraries and shader stages builds keep: `cook/cache.entry_put`,
+  [machine caches](../../mirai-projects/references/build.md#machine-caches)). A ref's time is when
+  it was set or last read: `cache_get` (and the batched touch of `cook/cache.lookup`) sets a hit
+  again once it is `CACHE_TOUCH` (1 h) old.
+- One policy (`Cache_Policy`, `cache_refs` oldest first, `cache_expiring`, `cache_forget` in one
+  commit that skips refs set again since listing) serves the Kai hub and `asset.store_sweep`: refs
+  older than `ttl` go, and once packs use `budget` bytes and the objects read as that much, the
+  oldest go until the rest are `CACHE_LOW` (85%) of it.
+- The machine sweep (`asset.store_sweep`, run by `mirai kai workspace prune`, `kai.workspace` prune,
+  obliterate reclaims and, at most daily, a build closing its store through `cook/kai.sweep`)
+  defaults to `asset.MACHINE_CACHE` (14 days, 20 GiB). The engine's machine file overrides it:
+  `{"Cache_Settings": {"unused_days": 30, "budget_gib": 50}}` in `.mirai/settings.mirai`
+  (`cook/cache.machine_policy`; 0 disables either rule).
 
 ## Chunking, nodes and hostile input
 

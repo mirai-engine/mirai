@@ -59,6 +59,45 @@ a_mesh_buffer_is_written_as_a_mesh_with_the_colors_of_its_parts :: proc(t:^testi
     testing.expect(t,w.failed && !os.exists(other))
 }
 
+@(test)
+the_triangles_of_a_mesh_buffer_keep_their_materials_at_shared_corners :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"mesh-slots")
+    w:Writer
+    writer_test(&w,"content_test")
+    defer asset.types_destroy(&w.types)
+    m:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&m,context.temp_allocator)
+    append(&m.positions,{0,0,0},{1,0,0},{1,1,0},{0,1,0})
+    append(&m.uvs,{0,0},{1,0},{1,1},{0,1})
+    for _ in 0..<4 {append(&m.normals,{0,0,1})}
+    append(&m.indices,0,1,2,0,2,3)
+    append(&m.materials,1,0)
+    path:=fmt.tprintf("%s/sheet.mesh",folder)
+    mesh(&w,path,&m,{1,1},{2,2})
+    if !testing.expect(t,!w.failed) {return}
+    data,error:=os.read_entire_file(path,context.temp_allocator)
+    if !testing.expect_value(t,error,nil) {return}
+    file:asset.Asset
+    if !testing.expect_value(t,asset.asset_open(&file,data),asset.Error.None) {return}
+    defer asset.asset_close(&file)
+    view,viewed:=asset.mesh_view(&file,&w.types)
+    if !testing.expect_value(t,viewed,asset.Error.None) {return}
+    vertices:[dynamic]asset.Vertex
+    indices:[dynamic]u32
+    if !testing.expect(t,asset.mesh_decode(view.geometry,&vertices,&indices)) {return}
+    counts:[2]u32
+    for k:=0;k<len(indices);k+=3 {
+        slot:=vertices[indices[k]].material
+        if !testing.expect(t,slot<2) {return}
+        counts[slot]+=1
+    }
+    testing.expect_value(t,counts,[2]u32{1,1})
+    m.materials[1]=2
+    other:=fmt.tprintf("%s/bad.mesh",folder)
+    mesh(&w,other,&m,{1,1},{2,2})
+    testing.expect(t,w.failed && !os.exists(other))
+}
+
 // What the writer writes with the codecs of a project is the file the cook's
 // repack writes of it, the same chunks compressed the same way: a mesh and a
 // table of game data.

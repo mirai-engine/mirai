@@ -54,8 +54,17 @@ float light_window(float distance, float range) {
 // size.y is half of it, along axis) or a rectangle that glows on the side its
 // direction_cone faces (size.y and size.z half its width, along axis, and
 // height). Its intensity is what it gives a point far along its axis.
-bool light_is_rect(Light light) { return light.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT); }
-bool light_is_capsule(Light light) { return !light_is_rect(light) && light.size.y > 0.0; }
+#ifndef MIRAI_LIGHTS_COMPACT
+#define MIRAI_LIGHTS_COMPACT false
+#endif
+// A hook can supply shapes outside the scene light table.
+#ifdef MIRAI_HOOK_LIGHTS
+static const bool LIGHTS_SHAPED = true;
+#else
+static const bool LIGHTS_SHAPED = !MIRAI_LIGHTS_COMPACT;
+#endif
+bool light_is_rect(Light light) { return LIGHTS_SHAPED && light.direction_cone.w < 0.5 * (LIGHT_POINT + LIGHT_RECT); }
+bool light_is_capsule(Light light) { return LIGHTS_SHAPED && !light_is_rect(light) && light.size.y > 0.0; }
 
 // The radius of the sphere around its center that holds a light.
 float light_extent(Light light) {
@@ -77,8 +86,6 @@ float rect_irradiance(Light light, float3 position, float3 normal, float distanc
     float3 center = light.position_range.xyz - position;
     float behind = dot(center, facing);
     if (behind >= 0.0) return 0.0;
-    float3 width = light.axis.xyz * light.size.y;
-    float3 height = cross(facing, light.axis.xyz) * light.size.z;
     float area = 4.0 * light.size.y * light.size.z;
     float distance2 = dot(center, center);
     if (dot(normal, normal) < 0.5) {
@@ -86,8 +93,40 @@ float rect_irradiance(Light light, float3 position, float3 normal, float distanc
         return fade * (-behind) * rsqrt(max(distance2, 1e-12)) / (max(distance2, area) + distance_bias_sqr);
     }
     if (area < 1e-4 * distance2) return saturate(dot(normal, center) * rsqrt(distance2)) * (-behind * rsqrt(distance2)) / distance2;
-    float3 corners[4] = {center - width - height, center + width - height, center + width + height, center - width + height};
+    float3 corners[4];
+    rect_corners(light, center, corners);
     return polygon_projected_angle(corners, normal) / area;
+}
+
+// The corners of a rectangle in order around it, from a point that sees its
+// center at `center`.
+void rect_corners(Light light, float3 center, out float3 corners[4]) {
+    float3 width = light.axis.xyz * light.size.y;
+    float3 height = cross(light.direction_cone.xyz, light.axis.xyz) * light.size.z;
+    corners[0] = center - width - height;
+    corners[1] = center + width - height;
+    corners[2] = center + width + height;
+    corners[3] = center - width + height;
+}
+
+// What of the albedo of the GGX lobe of a perceptual roughness, about that
+// normal and seen from `view` at cosine nov, the rectangle of `corners`
+// reflects towards the view, over `seen` (polygon_projected_angle of it
+// about the normal of the irradiance): the rectangle through the inverse of
+// the transformed cosine that stands for the lobe (Heitz et al. 2016, the
+// table of ltc_build in LTC_TEXTURE), where its integral is that of the cosine.
+float ltc_rect(float3 corners[4], float3 normal, float3 view, float nov, float roughness, float seen) {
+    float2 uv = (float2(saturate(roughness), sqrt(saturate(1.0 - nov))) * (LTC_SIZE - 1.0) + 0.5) / LTC_SIZE;
+    float4 m = material_textures[LTC_TEXTURE].SampleLevel(linear_sampler, uv, 0.0);
+    float3x3 inverse = float3x3(m.x, 0.0, m.z, 0.0, 1.0, 0.0, m.y, 0.0, m.w);
+    // The lobe is the same on both sides of the plane of the view and the normal.
+    float3 across = view - normal * dot(view, normal);
+    float3 x = dot(across, across) > 1e-8 ? normalize(across) : normalize(abs(normal.y) < 0.99 ? cross(normal, float3(0.0, 1.0, 0.0)) : cross(normal, float3(1.0, 0.0, 0.0)));
+    float3 y = cross(normal, x);
+    float3 lobe[4];
+    [unroll]
+    for (uint i = 0u; i < 4u; i++) lobe[i] = mul(inverse, float3(dot(corners[i], x), dot(corners[i], y), dot(corners[i], normal)));
+    return polygon_projected_angle(lobe, float3(0.0, 0.0, 1.0)) / seen;
 }
 
 // The irradiance of a capsule of unit intensity: that of its segment, cut
@@ -266,8 +305,9 @@ void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular
     light_lobes_of(light, s, irradiance, direction, distance, diffuse, specular);
 }
 // The same from what light_contribution gave the point: the irradiance, the
-// direction and the distance.
-void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction, float distance, out float3 diffuse, out float3 specular) {
+// direction and the distance. Undamped: a point of a medium takes the phase of
+// its anisotropy whole however near, as group_radiance_of gives it.
+void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction, float distance, out float3 diffuse, out float3 specular, bool damped = true) {
     diffuse = float3(0.0);
     specular = float3(0.0);
     if (!(luminance(irradiance) > 0.0)) return;
@@ -277,7 +317,7 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
 #else
     if (s.medium) {
         // A froxel close to a light subtends a wide angle from it: damp anisotropy toward isotropic.
-        float g = media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
+        float g = damped && media_distance_bias_sqr > 0.0 ? s.anisotropy * distance * rsqrt(distance * distance + media_distance_bias_sqr) : s.anisotropy;
         diffuse = irradiance * media_phase(dot(-s.view, direction), g);
         return;
     }
@@ -286,12 +326,32 @@ void light_lobes_of(Light light, Shading s, float3 irradiance, float3 direction,
         if (light_is_rect(light) || light_is_capsule(light)) {
             base = light_highlight(light, s.position, s.mirror, s.alpha, distance);
             if (s.coat > 0.0) coat = light_highlight(light, s.position, s.coat_mirror, s.coat_alpha, distance);
+            // In the stages that light the G-buffer (MIRAI_RECT_LOBES), a
+            // rectangle lights the lobes through their transformed cosines,
+            // whatever the shape of the highlight it leaves; an anisotropic
+            // base, and the blends, glass, particles, media and probes of the
+            // other stages, from its point nearest the mirror direction.
+#ifdef MIRAI_RECT_LOBES
+            if (light_is_rect(light)) {
+                float3 corners[4];
+                rect_corners(light, light.position_range.xyz - s.position, corners);
+                float seen = polygon_projected_angle(corners, s.normal);
+                if (seen > 0.0) {
+                    if ((s.layers & MATERIAL_LAYER_ANISOTROPY) == 0u) base.area = ltc_rect(corners, s.normal, s.view, s.nov, sqrt(s.alpha), seen);
+                    if (s.coat > 0.0) coat.area = ltc_rect(corners, s.coat_normal, s.view, s.coat_nov, sqrt(s.coat_alpha), seen);
+                }
+            }
+#endif
         } else if (distance > 0.0) {
             sphere_highlights(s, direction * distance, light.size.x, base, coat);
         }
     }
     float3 d, sp;
-    shading_lobes(s, direction, base, coat, d, sp);
+#ifdef MIRAI_RECT_LOBES
+    shading_lobes<true>(s, direction, base, coat, d, sp);
+#else
+    shading_lobes<false>(s, direction, base, coat, d, sp);
+#endif
     diffuse = irradiance * d;
     specular = irradiance * sp;
 #endif
@@ -789,23 +849,39 @@ float3 group_radiance(Light_Node node, Shading s, out float doubt) {
     float3 direction;
     float distance;
     float3 irradiance = group_contribution(node, s.position, s.normal, direction, distance, doubt);
-    // A group can deliver the right irradiance but scatter it at the wrong
-    // angle. Bound the relative slope of the Henyey-Greenstein phase by
-    // 3 |g| / (1 - g²) per radian, over the angular spread of the group.
-    if (s.medium) {
-        float g = abs(s.anisotropy);
-        float angular = node.spread / max(distance, 1e-6);
-        doubt += luminance(irradiance) * angular * (3.0 * g / max(1.0 - g*g, 1e-4));
-    }
+    doubt += group_phase_doubt(node, s, irradiance, distance);
     return group_radiance_of(node, s, irradiance, direction, distance);
+}
+// A group can deliver the right irradiance but scatter it at the wrong
+// angle. Bound the relative slope of the Henyey-Greenstein phase by
+// 3 |g| / (1 - g²) per radian, over the angular spread of the group.
+float group_phase_doubt(Light_Node node, Shading s, float3 irradiance, float distance) {
+    if (!s.medium) return 0.0;
+    float g = abs(s.anisotropy);
+    float angular = node.spread / max(distance, 1e-6);
+    return luminance(irradiance) * angular * (3.0 * g / max(1.0 - g*g, 1e-4));
+}
+// The curvature correction of the irradiance of a group: it holds while the
+// point lies outside the group; an un-opened group left by a cut walk must
+// not diverge near its center.
+float group_bent(Light_Node node, float distance) {
+    float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
+    return 1.0 + bend * bend;
+}
+// A group as the one sphere of light it stands for, for light_lobes_of
+// (undamped), with its irradiance by group_bent: the radiance of
+// group_radiance_of.
+Light group_sphere(Light_Node node) {
+    Light light = (Light)0;
+    light.position_range = float4(node.center_radius.xyz, node.power_reach.w);
+    light.direction_cone.w = LIGHT_POINT;
+    light.size.x = node.spread;
+    return light;
 }
 // The same from what group_contribution gave the point.
 float3 group_radiance_of(Light_Node node, Shading s, float3 irradiance, float3 direction, float distance) {
     if (!(luminance(irradiance) > 0.0)) return float3(0.0);
-    // The curvature correction holds while the point lies outside the group;
-    // an un-opened group left by a cut walk must not diverge near its center.
-    float bend = min(node.spread / max(distance, 1e-6), GROUP_NEAR);
-    irradiance *= (1.0 + bend * bend) * medium_through(s.position, direction, distance);
+    irradiance *= group_bent(node, distance) * medium_through(s.position, direction, distance);
     return irradiance * light_response(s, direction, distance, node.spread);
 }
 
@@ -886,31 +962,64 @@ float3 local_lighting(Shading s, float total, uint root = 0u, uint share = LIGHT
 }
 
 // The lights an extension writes on the GPU each frame
-// (render.frame_dynamic_lights), in the tail of lights: a header, then at
-// most frame.dynamic_lights.y of them. They cast no shadows and form no tree:
-// a point that lies in the box of what they reach takes each that reaches it.
-// The header holds how many there are (its first word), then the low corner
-// of that box and its high one, each coordinate a word that orders as its
-// float does (dynamic_light_order), so that the pass that writes them grows
-// the box with atomic minima and maxima.
-uint dynamic_light_order(float value) {
-    uint bits = asuint(value);
-    return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
+// (render.frame_dynamic_lights), in the tail of lights: a header, whose first
+// word says how many there are, then at most frame.dynamic_lights.y of them.
+// They cast no shadows and form no tree: a grid of the world lists them
+// (dynamic_lights.comp), and a point takes those of its cells that reach it.
+//
+// The grid hashes the cells of levels. The side of a cell of a level is
+// DYNAMIC_LIGHT_CELL times 2^level, and a light takes the cells its sphere
+// meets of the least level whose side holds its range: at most 3 along each
+// axis (DYNAMIC_LIGHT_CELLS). Each of DYNAMIC_LIGHT_BUCKETS buckets lists the
+// lights of the cells that hash to it, a light once. A grid is
+// DYNAMIC_LIGHT_GRID_WORDS words: the buckets (the first of their entries,
+// then how many from bit 16), the entries (a light, and its level from
+// DYNAMIC_ENTRY_LEVEL), the sphere of each light (xyz and range), the levels
+// that hold lights (a bit each) and how many lights. From light
+// frame.dynamic_lights.w of the buffer of the lights, 20 words a light, a word
+// says which of two grids that follow is that of this frame: the other is that
+// of the frame before, for what changed, until dynamic_lights.comp writes the
+// next grid there and turns it.
+static const float DYNAMIC_LIGHT_CELL = 0.25;
+#define DYNAMIC_ENTRY_LEVEL 9u
+#define DYNAMIC_GRID_ENTRIES DYNAMIC_LIGHT_BUCKETS
+#define DYNAMIC_GRID_SPHERES (DYNAMIC_GRID_ENTRIES + DYNAMIC_LIGHTS_MAX * DYNAMIC_LIGHT_CELLS)
+#define DYNAMIC_GRID_LEVELS (DYNAMIC_GRID_SPHERES + 4u * DYNAMIC_LIGHTS_MAX)
+#define DYNAMIC_GRID_COUNT (DYNAMIC_GRID_LEVELS + 1u)
+uint dynamic_grid_at(uint word, uint half) { return 1u + half * DYNAMIC_LIGHT_GRID_WORDS + word; }
+// The level of a light that reaches `range`.
+uint dynamic_light_level(float range) {
+    float sides = range * (1.0 / DYNAMIC_LIGHT_CELL);
+    if (!(sides > 1.0)) return 0u;
+    uint bits = asuint(sides);
+    uint level = (bits >> 23u) - 127u + ((bits & 0x7FFFFFu) != 0u ? 1u : 0u);
+    return min(level, 31u);
 }
-float dynamic_light_value(uint order) {
-    return asfloat((order & 0x80000000u) != 0u ? order & 0x7FFFFFFFu : ~order);
+// The cell of a level that holds a point, as exact as its float is.
+int3 dynamic_cell(float3 position, uint level) {
+    float scale = asfloat((127u - level) << 23u) * (1.0 / DYNAMIC_LIGHT_CELL);
+    return int3(clamp(floor(position * scale), -1e9, 1e9));
 }
+// The first and the last cell of its level a sphere (xyz, range w) takes.
+void dynamic_light_cells(float4 sphere, uint level, out int3 low, out int3 high) {
+    low = dynamic_cell(sphere.xyz - sphere.w, level);
+    high = min(dynamic_cell(sphere.xyz + sphere.w, level), low + 2);
+}
+uint dynamic_bucket(int3 cell, uint level) {
+    uint3 c = asuint(cell);
+    return hash_u32(c.x * 73856093u ^ hash_u32(c.y * 19349663u ^ hash_u32(c.z * 83492791u + level))) & (DYNAMIC_LIGHT_BUCKETS - 1u);
+}
+// The buffer of the lights, which dynamic_lights.comp writes as out_lights.
+#ifdef DYNAMIC_LIGHTS_WRITTEN
+#define DYNAMIC_LIGHTS_BUFFER out_lights
+#else
+#define DYNAMIC_LIGHTS_BUFFER lights
+#endif
 uint dynamic_light_count() {
     if (frame.dynamic_lights.x == 0u) return 0u;
-    return min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
+    return min(asuint(DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
 }
-void dynamic_light_bounds(out float3 low, out float3 high) {
-    Light header = lights[frame.dynamic_lights.x];
-    uint3 a = asuint(header.position_range.yzw), b = asuint(header.color_intensity.xyz);
-    low = float3(dynamic_light_value(a.x), dynamic_light_value(a.y), dynamic_light_value(a.z));
-    high = float3(dynamic_light_value(b.x), dynamic_light_value(b.y), dynamic_light_value(b.z));
-}
-Light dynamic_light(uint k) { return lights[frame.dynamic_lights.z + k]; }
+Light dynamic_light(uint k) { return DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k]; }
 // What of its light a light gives a walk of `share` (LIGHT_SHARE_*).
 float light_share_of(Light light, uint share) {
     if (share == LIGHT_SHARE_ALL) return 1.0;
@@ -920,26 +1029,127 @@ float light_share_of(Light light, uint share) {
 // Whether a frame has lights without shadows: of the scene, or those extensions write.
 bool shadowless_lights_any() { return frame.shadowless_lights != 0u || frame.dynamic_lights.x != 0u; }
 
-// What dynamic light k sends from the point towards its viewer, by `share`.
-float3 dynamic_light_lighting(uint k, Shading s, uint share) {
-    Light light = dynamic_light(k);
+// One unshadowed light, whether placed in the scene or written by an extension.
+float3 lamp_lighting(Light light, Shading s, uint share) {
     float shared = light_share_of(light, share);
-    float3 to = light.position_range.xyz - s.position;
-    if (!(shared > 0.0) || !(dot(to, to) < light.position_range.w * light.position_range.w)) return float3(0.0);
+    if (!(shared > 0.0)) return float3(0.0);
     float3 diffuse, specular;
     light_lobes(light, s, diffuse, specular);
     return (diffuse + specular) * shared;
 }
-// What all the dynamic lights send from the point towards its viewer.
+
+// What dynamic light k sends from the point towards its viewer, by `share`.
+float3 dynamic_light_lighting(uint k, Shading s, uint share) {
+    float4 place = DYNAMIC_LIGHTS_BUFFER[frame.dynamic_lights.z + k].position_range;
+    float3 to = place.xyz - s.position;
+    if (!(dot(to, to) < place.w * place.w)) return float3(0.0);
+    Light light = dynamic_light(k);
+    return lamp_lighting(light, s, share);
+}
+
+// Word `at` from the start of the grids, as the bits of a float of a light.
+uint dynamic_grid_load(uint at) {
+    uint light = frame.dynamic_lights.w + at / 20u, word = at % 20u;
+    float4 words;
+    switch (word >> 2u) {
+    case 0u: words = DYNAMIC_LIGHTS_BUFFER[light].position_range; break;
+    case 1u: words = DYNAMIC_LIGHTS_BUFFER[light].color_intensity; break;
+    case 2u: words = DYNAMIC_LIGHTS_BUFFER[light].direction_cone; break;
+    case 3u: words = DYNAMIC_LIGHTS_BUFFER[light].size; break;
+    default: words = DYNAMIC_LIGHTS_BUFFER[light].axis; break;
+    }
+    return asuint(words[word & 3u]);
+}
+// The grid of this frame, or of the frame before; and a word of a grid.
+uint dynamic_grid_half(bool before = false) { return (dynamic_grid_load(0u) & 1u) ^ (before ? 1u : 0u); }
+uint dynamic_grid_word(uint word, uint half) { return dynamic_grid_load(dynamic_grid_at(word, half)); }
+
+// What the dynamic lights send from the point towards its viewer: of each
+// level that holds lights, those of the bucket of its cell that reach it.
 float3 dynamic_lights_lighting(Shading s, uint share) {
     uint count = dynamic_light_count();
     if (count == 0u) return float3(0.0);
-    float3 low, high;
-    dynamic_light_bounds(low, high);
-    if (any(s.position < low) || any(s.position > high)) return float3(0.0);
+    uint half = dynamic_grid_half();
+    uint levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, half);
     float3 result = float3(0.0);
-    for (uint k = 0u; k < count; k++) result += dynamic_light_lighting(k, s, share);
+    [loop]
+    while (levels != 0u) {
+        uint level = firstbitlow(levels);
+        levels &= levels - 1u;
+        uint bucket = dynamic_grid_word(dynamic_bucket(dynamic_cell(s.position, level), level), half);
+        uint first = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
+        [loop]
+        for (uint i = 0u; i < bucket >> 16u; i++) {
+            uint entry = dynamic_grid_word(first + i, half);
+            uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
+            if (entry >> DYNAMIC_ENTRY_LEVEL == level && k < count) result += dynamic_light_lighting(k, s, share);
+        }
+    }
     return result;
+}
+
+// Whether the sphere (xyz, range w) of a light reaches some point of the box.
+bool dynamic_sphere_meets(float4 sphere, float3 low, float3 high) {
+    float3 to = clamp(sphere.xyz, low, high) - sphere.xyz;
+    return dot(to, to) < sphere.w * sphere.w;
+}
+float4 dynamic_grid_sphere(uint k, uint half) {
+    uint at = DYNAMIC_GRID_SPHERES + 4u * k;
+    return asfloat(uint4(dynamic_grid_word(at, half), dynamic_grid_word(at + 1u, half), dynamic_grid_word(at + 2u, half), dynamic_grid_word(at + 3u, half)));
+}
+// Whether a light of the grid of this frame, or of the frame before, reaches
+// some point of the box (low, high): by the buckets of its cells, or by each
+// light of a level whose cells it holds more than a light takes.
+bool dynamic_lights_reach(float3 low, float3 high, bool before = false) {
+    if (frame.dynamic_lights.x == 0u) return false;
+    uint half = dynamic_grid_half(before);
+    uint count = min(dynamic_grid_word(DYNAMIC_GRID_COUNT, half), DYNAMIC_LIGHTS_MAX);
+    if (count == 0u) return false;
+    uint levels = dynamic_grid_word(DYNAMIC_GRID_LEVELS, half);
+    [loop]
+    while (levels != 0u) {
+        uint level = firstbitlow(levels);
+        levels &= levels - 1u;
+        int3 a = dynamic_cell(low, level), b = dynamic_cell(high, level);
+        int3 span = b - a;
+        if (any(span > 2) || (span.x + 1) * (span.y + 1) * (span.z + 1) > int(DYNAMIC_LIGHT_CELLS)) {
+            [loop]
+            for (uint k = 0u; k < count; k++) {
+                float4 sphere = dynamic_grid_sphere(k, half);
+                if (dynamic_light_level(sphere.w) == level && dynamic_sphere_meets(sphere, low, high)) return true;
+            }
+            continue;
+        }
+        [loop]
+        for (int z = a.z; z <= b.z; z++) {
+            for (int y = a.y; y <= b.y; y++) {
+                for (int x = a.x; x <= b.x; x++) {
+                    uint bucket = dynamic_grid_word(dynamic_bucket(int3(x, y, z), level), half);
+                    uint first = DYNAMIC_GRID_ENTRIES + (bucket & 0xFFFFu);
+                    for (uint i = 0u; i < bucket >> 16u; i++) {
+                        uint entry = dynamic_grid_word(first + i, half);
+                        uint k = entry & ((1u << DYNAMIC_ENTRY_LEVEL) - 1u);
+                        if (entry >> DYNAMIC_ENTRY_LEVEL == level && k < count && dynamic_sphere_meets(dynamic_grid_sphere(k, half), low, high)) return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+// Whether a dynamic light reaches the box now or reached it in the frame
+// before: they move in every frame.
+bool dynamic_lights_moved_near(float3 low, float3 high) {
+    return dynamic_lights_reach(low, high) || dynamic_lights_reach(low, high, true);
+}
+
+// The light the local lights of the scene that cast no shadows send from the
+// point towards its viewer, down their tree (shadowless_lighting).
+float3 shadowless_tree_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
+    uint root = frame.shadowless_lights;
+    if (root == 0u) return float3(0.0);
+    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
+    return local_lighting_of(s, total, root, share);
 }
 
 // The light the local lights that cast no shadows send from the point
@@ -949,11 +1159,7 @@ float3 dynamic_lights_lighting(Shading s, uint share) {
 // lights_estimate sums it, which a group may err against with theirs.
 // `share`: as for local_lighting.
 float3 shadowless_lighting(Shading s, float known, uint share = LIGHT_SHARE_ALL) {
-    float3 result = dynamic_lights_lighting(s, share);
-    uint root = frame.shadowless_lights;
-    if (root == 0u) return result;
-    float total = max(known, 0.0) + lights_estimate(s.position, s.normal, root, share);
-    return result + local_lighting_of(s, total, root, share);
+    return dynamic_lights_lighting(s, share) + shadowless_tree_lighting(s, known, share);
 }
 
 // Whether a node is one of the lights that cast no shadows.
@@ -1225,7 +1431,7 @@ void extension_lobes(Shading s, Extension_Light light, out float3 diffuse, out f
     diffuse = s.diffuse;
     specular = float3(0.0);
 #else
-    shading_lobes(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
+    shading_lobes<false>(s, light.direction, highlight_at(light.direction), highlight_at(light.direction), diffuse, specular);
 #endif
     diffuse *= light.irradiance;
     specular *= light.irradiance;
@@ -1246,7 +1452,7 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 // light through (shading_back, its diffuse what it lets through): where the
 // sun or a light is hidden from it, what of it comes through the thin
 // surfaces that let light through in the way, each taken as one of its kind
-// (trace_through), so that a leaf under leaves gets a share that falls with
+// (trace_shadow), so that a leaf under leaves gets a share that falls with
 // each leaf above, and none under anything else.
 #define LIGHTS_SUN 1u
 #define LIGHTS_LOCAL 2u
@@ -1256,21 +1462,9 @@ float3 extension_radiance(Shading s, Extension_Light light) {
 #define LIGHTS_SCATTERED 16u
 #define LIGHTS_CHANGES 32u
 #define LIGHTS_THROUGH 64u
-
-#ifndef MIRAI_NO_SHADOW_RAYS
-// The share of a light that reaches the other side of a thin surface that
-// the maps see `seen` of (mapped), or that they do not hold: through the thin
-// surfaces that let light through in the way, each leaving `each`
-// (trace_through). With the maps, the ray opens only what they hide and only
-// where it crossed such a surface: where it met nothing, what hides the light
-// from the maps is what the ray passed beside (the edge of a penumbra).
-float3 light_through(float seen, bool mapped, float3 origin, float3 direction, float reach, float3 each) {
-    uint crossed;
-    float3 through = trace_through(origin, direction, reach, each, crossed);
-    if (!mapped) return through;
-    return seen + (1.0 - seen) * (crossed != 0u ? through : float3(0.0));
-}
-#endif
+// LIGHTS_SHADOWED: of the local lights, only those with shadows (the cut),
+// without those that cast none.
+#define LIGHTS_SHADOWED 128u
 
 // Whether any light of a tree that gives some of `share` reaches the sphere
 // (center, radius), without tracing shadow rays.
@@ -1320,11 +1514,7 @@ bool lights_reach_sphere_under(uint root, float3 center, float radius, uint shar
 // Whether any local light that media scatter reaches the sphere (center, radius),
 // without tracing shadow rays.
 bool lights_reach_medium(float3 center, float radius) {
-    if (dynamic_light_count() > 0u) {
-        float3 low, high;
-        dynamic_light_bounds(low, high);
-        if (all(center + radius >= low) && all(center - radius <= high)) return true;
-    }
+    if (dynamic_lights_reach(center - radius, center + radius)) return true;
     if (frame.light_nodes == 0u) return false;
     if (lights_reach_sphere_under(0u, center, radius, LIGHT_SHARE_SCATTERED)) return true;
     return frame.shadowless_lights != 0u && lights_reach_sphere_under(frame.shadowless_lights, center, radius, LIGHT_SHARE_SCATTERED);
@@ -1332,18 +1522,15 @@ bool lights_reach_medium(float3 center, float radius) {
 
 // Whether a light that moved since the frame before (light_moved) reaches
 // the point where it is now. The lights extensions write move in every
-// frame: within the box of what they reach, they did.
-bool lights_moved_near(float3 position) {
+// frame: those that reach it now or reached it then did.
+bool lights_moved_near(float3 position, float radius = 0.0) {
     if ((frame.moved.z & MOVED_LIGHTS_ALL) != 0u) return true;
-    if (dynamic_light_count() > 0u) {
-        float3 low, high;
-        dynamic_light_bounds(low, high);
-        if (all(position >= low) && all(position <= high)) return true;
-    }
+    if (dynamic_lights_moved_near(position - radius, position + radius)) return true;
     for (uint i = 0u; i < frame.moved.y; i++) {
         float4 place = lights[frame.moved_lights[i / 4u][i % 4u]].position_range;
         float3 to = place.xyz - position;
-        if (dot(to, to) < place.w * place.w) return true;
+        float reach = place.w + radius;
+        if (dot(to, to) < reach * reach) return true;
     }
     return false;
 }
@@ -1374,7 +1561,7 @@ uint cut_ray(uint at, float3 origin, float3 normal, uint share, out float3 direc
 // change. It tests every node of the cut, also those whose light it would
 // leave out.
 bool lights_changed(float3 position, float3 normal, float bias, uint budget, uint which) {
-    if (all(frame.moved.xyz == 0u) && dynamic_light_count() == 0u) return false;
+    if (all(frame.moved.xyz == 0u) && frame.dynamic_lights.x == 0u) return false;
     float3 origin = offset_origin(position, normal, bias);
     if ((which & LIGHTS_SUN) != 0u && frame.sun_direction.w > 0.5) {
         if ((frame.moved.z & MOVED_SUN) != 0u || occluder_changed(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), INVALID, FLT_MAX)) return true;
@@ -1397,23 +1584,32 @@ bool lights_changed(float3 position, float3 normal, float bias, uint budget, uin
 // Extensions may cast shadows even when the scene has only a mapped sun.
 #ifdef MIRAI_NO_SHADOW_RAYS
 static const bool SHADOW_RAYS = false;
-#elif defined(MIRAI_FORWARD_BLEND)
-#define SHADOW_RAYS (!MIRAI_TRANSLUCENT_NO_RAYS)
+static const bool EXTENSION_RAYS = false;
 #else
 static const bool SHADOW_RAYS = true;
+static const bool EXTENSION_RAYS = true;
 #endif
 
-// The cut of the lights with shadows and the light of those without that a
-// point of direct_lighting takes: by walking the tree, unless the stage gives
-// what was decided for a cell that holds the point (MIRAI_LIGHTS_GIVEN:
-// translucent.frag, from the grid of the lights and the lists of its
-// instance). point_light_cut gives how many items the cut has, and
-// point_light_item each: a light in the blend grid, a tree node otherwise.
-#ifndef MIRAI_LIGHTS_GIVEN
+// Only forward blends take shadowed lights from the cell. Glass points and
+// probe hits keep the cut of the tree and trace its rays on each lit side.
+#ifndef MIRAI_FORWARD_BLEND
 uint point_light_cut(float3 position, float3 normal, uint budget, uint share) { return light_cut(position, normal, budget, share); }
 uint point_light_item(uint i) { return light_cut_nodes[i]; }
-float3 point_shadowless_lighting(Shading s, float known, uint share) { return shadowless_lighting(s, known, share); }
 #endif
+
+float3 point_shadowless_lighting(Shading s, float known, uint share) {
+#ifdef MIRAI_POINT_LISTS
+    uint list = grid_lights(s.position);
+    return grid_lights_lighting(s, known, list, share);
+#else
+    return shadowless_lighting(s, known, share);
+#endif
+}
+
+bool direct_sun(Shading s, float share, bool patterned, out float3 radiance) {
+    radiance = sun_radiance(s, share, patterned);
+    return luminance(radiance) > light_cutoff();
+}
 
 // The direct light a point reflects towards its viewer: the sun, the local
 // lights and those of extensions, each through its shadow ray. The local
@@ -1431,14 +1627,15 @@ float3 point_shadowless_lighting(Shading s, float known, uint share) { return sh
 //
 // Every shadow ray goes through one traversal in the source: a call more
 // would be another copy of it in every stage.
-float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed = float3(0.0)) {
+float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed, out float3 unoccluded) {
+    unoccluded = float3(0.0);
     // Its rays leave from where the point rests: what they meet rests there.
     float3 rest = s.position - swayed;
     float3 origin = offset_origin(rest, s.normal, bias);
     uint share = (which & LIGHTS_BOUNCED) != 0u ? LIGHT_SHARE_BOUNCED : (which & LIGHTS_SCATTERED) != 0u ? LIGHT_SHARE_SCATTERED : LIGHT_SHARE_ALL;
     bool changes = (which & LIGHTS_CHANGES) != 0u;
     float sun_share = share == LIGHT_SHARE_BOUNCED ? frame.sun_shares.x : share == LIGHT_SHARE_SCATTERED ? frame.sun_shares.y : 1.0;
-    uint local_items = (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
+    uint local_items = !MIRAI_LIGHTS_COMPACT && (which & LIGHTS_LOCAL) != 0u ? point_light_cut(s.position, s.normal, budget, share) : 0u;
     uint items = 1u + local_items;
 #ifdef MIRAI_HOOK_LIGHTS
     if ((which & LIGHTS_EXTENSION) != 0u) items += mirai_extension_light_count();
@@ -1453,9 +1650,8 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         float reach = 0.0;
         float mapped = -1.0;
         if (item == 0u) {
-            radiance = sun_radiance(s, sun_share);
-            if ((which & LIGHTS_BOUNCED) != 0u) radiance *= medium_through(s.position, frame.sun_direction.xyz);
-            if (!(luminance(radiance) > light_cutoff())) continue;
+            // The probes gather the sun under water without its pattern, which a cached hit would keep.
+            if (!direct_sun(s, sun_share, (which & LIGHTS_BOUNCED) == 0u, radiance)) continue;
             direction = frame.sun_direction.xyz;
             reach = sun_reach(origin, direction);
 #ifndef MIRAI_NO_SHADOW_RAYS
@@ -1467,7 +1663,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
         } else if (item <= local_items) {
             uint entry = point_light_item(item - 1u);
             float distance;
-#ifdef MIRAI_LIGHTS_GIVEN
+#ifdef MIRAI_FORWARD_BLEND
             // The blend grid gives individual lights, never internal nodes.
             const bool direct_light = true;
 #else
@@ -1498,14 +1694,18 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #endif
 
         }
-        // The other side of a thin surface: its ray, where the maps hide the light or tell nothing, is that of light_through.
+        // The other side of a thin surface: its ray, where the maps hide the
+        // light or tell nothing, goes through the thin surfaces in the way
+        // (trace_shadow); with the maps, it opens only what they hide and
+        // only where it crossed such a surface: where it met nothing, what
+        // hides the light from the maps is what the ray passed beside (the
+        // edge of a penumbra).
 #ifdef MIRAI_FORWARD_BLEND
         bool thin = false;
 #else
         bool thin = (which & LIGHTS_THROUGH) != 0u && item <= local_items;
 #endif
 #ifdef MIRAI_HOOK_LIGHTS
-        float3 from = origin;
         float3 beyond_origin = float3(0.0), beyond_direction = float3(0.0);
         float beyond_reach = 0.0;
         if (item > local_items) {
@@ -1521,33 +1721,35 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
             beyond_direction = light.beyond_direction;
             beyond_reach = light.beyond_reach;
         }
-        float through = 1.0;
+#endif
+        if (item > 0u && item <= local_items) unoccluded += radiance;
+        float3 through = float3(mapped >= 0.0 ? mapped : 1.0);
 #ifndef MIRAI_NO_SHADOW_RAYS
-        for (uint segment = 0u; segment < 2u && mapped < 0.0 && !thin && (SHADOW_RAYS || item > local_items); segment++) {
-            if (!trace_visible(from, direction, reach, item <= local_items)) through = 0.0;
-            if (segment != 0u || beyond_reach <= 0.0 || through <= 0.0) break;
+        // Every shadow ray of the point in one call: the light of an
+        // extension may go on beyond its gate along a second one.
+        bool traced = (SHADOW_RAYS || item > local_items && EXTENSION_RAYS) && (thin ? mapped < 1.0 : mapped < 0.0);
+        float3 from = origin;
+        [loop]
+        for (uint segment = 0u; segment < 2u && traced; segment++) {
+            uint crossed;
+            float3 got = trace_shadow(from, direction, reach, item <= local_items, thin, s.diffuse, crossed);
+            through = !thin ? got : mapped < 0.0 ? got : mapped + (1.0 - mapped) * (crossed != 0u ? got : float3(0.0));
+#ifdef MIRAI_HOOK_LIGHTS
+            if (segment != 0u || beyond_reach <= 0.0 || !(through.x > 0.0)) break;
             from = beyond_origin;
             direction = beyond_direction;
             reach = beyond_reach;
+#else
+            break;
+#endif
         }
 #endif
-        if (mapped >= 0.0 || thin && SHADOW_RAYS) through = mapped;
+        radiance *= through;
+#ifdef MIRAI_HOOK_LIGHTS
         if (item > local_items) {
-            extension += radiance * through;
+            extension += radiance;
             continue;
         }
-#else
-#ifndef MIRAI_NO_SHADOW_RAYS
-        float through = mapped >= 0.0 ? mapped : !SHADOW_RAYS ? 1.0 : thin ? mapped : float(trace_visible(origin, direction, reach));
-#else
-        float through = mapped >= 0.0 ? mapped : 1.0;
-#endif
-#endif
-#if !defined(MIRAI_NO_SHADOW_RAYS) && !defined(MIRAI_FORWARD_BLEND)
-        if (thin && through < 1.0 && SHADOW_RAYS) radiance *= light_through(through, mapped >= 0.0, origin, direction, reach, s.diffuse);
-        else radiance *= through;
-#else
-        radiance *= through;
 #endif
         if (item == 0u) sun = radiance;
         else local += radiance;
@@ -1559,7 +1761,7 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #ifdef MIRAI_HOOK_LIGHTS
         known += extension;
 #endif
-        if (shadowless_lights_any()) {
+        if (shadowless_lights_any() && (which & LIGHTS_SHADOWED) == 0u) {
             float3 reflectance = s.diffuse;
 #ifndef MIRAI_LAMBERT_LIGHTING
             reflectance += specular_albedo(s);
@@ -1574,6 +1776,17 @@ float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 ex
 #else
     return sun + local;
 #endif
+}
+// A medium takes the visible light and the luminance before occlusion
+// from exactly the same cut and the same evaluations of its lamps.
+float4 medium_lamps(Shading s, uint budget, uint which, inout bool changed) {
+    float3 open;
+    float3 lit = direct_lighting(s, 0.0, budget, LIGHTS_LOCAL | LIGHTS_SHADOWED | which, float2(-1.0, 0.0), changed, float3(0.0), open);
+    return float4(lit, luminance(open));
+}
+float3 direct_lighting(Shading s, float bias, uint budget, uint which, float2 extension_point, inout bool changed, float3 swayed = float3(0.0)) {
+    float3 unused;
+    return direct_lighting(s, bias, budget, which, extension_point, changed, swayed, unused);
 }
 float3 direct_lighting(Shading s, float bias, uint budget, uint which = LIGHTS_ALL, float2 extension_point = float2(-1.0, 0.0), float3 swayed = float3(0.0)) {
     bool changed = false;

@@ -42,8 +42,8 @@ Shaders_Result :: struct {
     compiled,reused:int, // stages run through the compilers, and taken from an earlier build
     seconds:f64,
     message:string,      // Failed: the tool that is missing or what a compiler answered. Otherwise the warnings
-    refused:string,      // the programs left out of the generation and why, one a line
-    diagnostics:[]shaders.Diagnostic, // Failed: what the compiler said of the stage that failed, by its sources
+    failed:string,       // the programs and stages the generation was published without, or with their last code, and why, one a line (shaders.Result.failed)
+    diagnostics:[]shaders.Diagnostic, // what the compiler said of the stage that failed (the first of failed), by its sources
     features:abi.Render_Features, // what the assets of the project draw of the optional features of the renderer (program_uses)
 }
 
@@ -67,7 +67,7 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
     has_slang :: proc(folder:string) -> bool {
         walker:=os.walker_create(folder)
         defer os.walker_destroy(&walker)
-        for info in os.walker_walk(&walker) {
+        for info in base.source_walk(&walker) {
             if info.type==.Regular && strings.has_suffix(info.name,".slang") {return true}
         }
         return false
@@ -95,9 +95,12 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 // the stages only the tools of an editor run (abi.TOOL_STAGES): they are idle
 // too, and once every other stage compiles that generation is published as
 // the output (shaders_published), before the whole one replaces it.
+// wanted: the kinds of stages compiled although a generation for development
+// leaves them for when something asks (shaders_deferred); a shipped game
+// wants all (abi.DEFERRED_ALL).
 shaders_start :: proc(
     p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
-    allocator:=context.allocator,backends:shaders.Backends={},
+    allocator:=context.allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={},
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
     job.allocator=allocator
@@ -111,7 +114,7 @@ shaders_start :: proc(
         sync.atomic_store(&job.done,true)
         return job
     }
-    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a,backends)
+    options,features,status,problem:=shaders_plan(p,previews,len(first)==0 && len(idle)==0,a,backends,wanted)
     job.result.output,job.result.features=options.output,features
     if status==.None {
         if os.remove_all(options.output)!=nil {return finish(job,.Failed,"the generation of an earlier build could not be removed")}
@@ -147,17 +150,18 @@ shaders_start :: proc(
 
 // Whether shaders_start would leave the generation of the project as it is,
 // without compiling, taking a turn or writing anything.
-shaders_current :: proc(p:^project.Project,previews:[]string={}) -> bool {
-    _,_,status,_:=shaders_plan(p,previews,true,context.temp_allocator)
+shaders_current :: proc(p:^project.Project,previews:[]string={},wanted:abi.Deferred_Stages={}) -> bool {
+    _,_,status,_:=shaders_plan(p,previews,true,context.temp_allocator,wanted=wanted)
     return status==.Up_To_Date
 }
 
 // A read-only decision shared by the unlocked currency check and the job that publishes.
 @(private)
-shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator,backends:shaders.Backends={}) -> (
+shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,allocator:runtime.Allocator,backends:shaders.Backends={},wanted:abi.Deferred_Stages={}) -> (
     options:shaders.Options,features:abi.Render_Features,status:Shaders_Status,problem:string,
 ) {
     options.backends=backends
+    options.deferred=shaders_deferred(p)-wanted
     options.output=project.shader_generation(p.root,allocator)
     sources,own:=shader_sources(p,allocator)
     layered:bool
@@ -165,7 +169,7 @@ shaders_plan :: proc(p:^project.Project,previews:[]string,check_current:bool,all
     if problem!="" {return options,features,.Failed,problem}
     if !own && len(sources)==0 {
         manifest:=project.path(options.output,project.SHADERS_MANIFEST,allocator=context.temp_allocator)
-        return options,features,.None if os.is_file(manifest) else .Up_To_Date,""
+        return options,features,.None if base.is_file(manifest) else .Up_To_Date,""
     }
     if p.engine_root=="" {return options,features,.Failed,"the root of the engine is not known"}
     options.root,options.project=strings.clone(p.engine_root,allocator),strings.clone(p.root,allocator)
@@ -193,6 +197,29 @@ shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.all
     return list[:],features,layered,""
 }
 
+// What a generation of the project for development leaves without code
+// until something asks for it (abi.Deferred_Stage): the stages of the rays
+// traced by software when this machine traces them by hardware: always on
+// Metal, and on Vulkan when the last runs of the project bound pipelines of
+// rays traced by hardware and none traced by software
+// (render/pipeline_keys.odin). Without a list of pipelines, the stages of
+// both tracers are compiled.
+shaders_deferred :: proc(p:^project.Project) -> (deferred:abi.Deferred_Stages) {
+    when shaders.HOST_BACKEND==.Metal {return {.Software_Rays}}
+    text,error:=os.read_entire_file(project.cache_path(p.root,project.PIPELINE_KEYS_CACHE,allocator=context.temp_allocator),context.temp_allocator)
+    if error!=nil {return}
+    hardware,software:=false,false
+    rest:=string(text)
+    for line in strings.split_lines_iterator(&rest) {
+        fields:=strings.fields(line,context.temp_allocator)
+        if len(fields)<3 || fields[1]=="extension" {continue}
+        hardware||=fields[2]=="hardware"
+        software||=fields[2]=="software"
+    }
+    if hardware && !software {deferred+={.Software_Rays}}
+    return
+}
+
 @(private)
 shaders_work :: proc(job:^Shaders_Job) {
     a:=virtual.arena_allocator(&job.arena)
@@ -208,7 +235,7 @@ shaders_work :: proc(job:^Shaders_Job) {
     } else {
         r.status=result.changed?.Built:.Up_To_Date
         r.message=strings.trim_space(result.warnings)
-        r.refused=result.refused
+        r.failed,r.diagnostics=result.failed,result.diagnostics
     }
 }
 
@@ -233,7 +260,7 @@ shader_bindings_write :: proc(p:^project.Project,allocator:=context.allocator) -
 // without that Odin part has none.
 shader_bindings :: proc(p:^project.Project,sources:[]shaders.Source,allocator:=context.allocator) -> []shaders.Bindings_Target {
     targets:=make([dynamic]shaders.Bindings_Target,allocator)
-    if game:=project.folder_path(p.root,.Game,context.temp_allocator);os.is_dir(game) {
+    if game:=project.folder_path(p.root,.Game,context.temp_allocator);base.is_folder(game) {
         append(&targets,shaders.Bindings_Target{folder=project.path(game,shaders.BINDINGS_FOLDER,allocator=allocator)})
     }
     parts:=project.PART_NAMES
@@ -242,7 +269,7 @@ shader_bindings :: proc(p:^project.Project,sources:[]shaders.Source,allocator:=c
             plugin:=&p.plugins[index]
             if base.text_get(plugin.manifest.name[:])!=source.name {continue}
             runtime_folder:=project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator)
-            if os.is_dir(runtime_folder) {append(&targets,shaders.Bindings_Target{plugin=strings.clone(source.name,allocator),folder=project.path(runtime_folder,shaders.BINDINGS_FOLDER,allocator=allocator)})}
+            if base.is_folder(runtime_folder) {append(&targets,shaders.Bindings_Target{plugin=strings.clone(source.name,allocator),folder=project.path(runtime_folder,shaders.BINDINGS_FOLDER,allocator=allocator)})}
         }
     }
     return targets[:]
@@ -330,19 +357,20 @@ shipped_stage_excluded :: proc(name:string,tools:map[string]bool,program_stage:b
     return false
 }
 
-// What a shipped game carries of the generation of the project: its catalog,
-// the code of this system and its manifest, which it returns to write beside
-// them. Neither the code of the stages only the tools of an editor run
-// (abi.TOOL_STAGES, _cost and thumbnail stages), whose entries the manifest
-// keeps without it, nor what they were compiled for each Surface program or
-// extension as, which it leaves out.
-// Nothing without a generation, or with one whose manifest does not read.
+// What a shipped game carries of the generation of the project: the copy of
+// its catalog, and its manifest and the code of this system packed
+// (abi.SHADER_PACK), which it returns to write beside it. Neither the code of
+// the stages only the tools of an editor run (abi.TOOL_STAGES, _cost and
+// thumbnail stages), whose entries the manifest keeps without it, nor what
+// they were compiled for each Surface program or extension as, which it
+// leaves out. Nothing without a generation, or with one whose manifest does
+// not read; not ok when the code of a stage it keeps does not read.
 @(private)
-shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator,backend:=shaders.HOST_BACKEND) -> (manifest:[]u8) {
+shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Allocator,backend:=shaders.HOST_BACKEND) -> (manifest,pack:[]u8,ok:bool) {
     built:=project.shader_generation(root,context.temp_allocator)
     text,read_error:=os.read_entire_file(project.path(built,abi.SHADER_MANIFEST,allocator=context.temp_allocator),context.temp_allocator)
     m:abi.Shader_Manifest
-    if read_error!=nil || serial.text_decode(string(text),&m,context.temp_allocator)!="" {return nil}
+    if read_error!=nil || serial.text_decode(string(text),&m,context.temp_allocator)!="" {return nil,nil,true}
     catalog:abi.Shader_Catalog
     if text,error:=os.read_entire_file(project.path(built,abi.SHADER_CATALOG,allocator=context.temp_allocator),context.temp_allocator);error==nil {
         _=serial.text_decode(string(text),&catalog,context.temp_allocator,skip_unknown=true)
@@ -360,32 +388,33 @@ shaders_copies :: proc(copies:^[dynamic]Copy,root,folder:string,a:runtime.Alloca
             }
         }
     }
-    ship :: proc(copies:^[dynamic]Copy,built,folder:string,entry:abi.Shader_Entry,a:runtime.Allocator,backend:shaders.Backend) {
-        file:=entry.msl if backend==.Metal else entry.spv
-        if file=="" {return}
-        append(copies,Copy{from=project.path(built,file,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,file,allocator=a)})
-    }
     for &entry in m.shaders {
-        excluded:=shipped_stage_excluded(entry.name,tools,false)
-        entry=shaders.shader_trim(entry,{} if excluded else {backend})
-        if !excluded {ship(copies,built,folder,entry,a,backend)}
+        entry=shaders.shader_trim(entry,{} if shipped_stage_excluded(entry.name,tools,false) else {backend})
     }
     kept:=make([dynamic]abi.Shader_Entry,0,len(m.program_stages),context.temp_allocator)
     for entry in m.program_stages {
-        if shipped_stage_excluded(entry.name,tools,true) {continue}
-        append(&kept,shaders.shader_trim(entry,{backend}))
-        ship(copies,built,folder,entry,a,backend)
+        if !shipped_stage_excluded(entry.name,tools,true) {append(&kept,shaders.shader_trim(entry,{backend}))}
     }
     m.program_stages=kept[:]
     kept_ext:=make([dynamic]abi.Shader_Entry,0,len(m.extensions),context.temp_allocator)
     for entry in m.extensions {
-        if shipped_stage_excluded(entry.name,tools,false) {continue}
-        append(&kept_ext,shaders.shader_trim(entry,{backend}))
-        ship(copies,built,folder,entry,a,backend)
+        if !shipped_stage_excluded(entry.name,tools,false) {append(&kept_ext,shaders.shader_trim(entry,{backend}))}
     }
     m.extensions=kept_ext[:]
     m.tests=nil
+    // The code of every stage it keeps, in the order of the manifest, as one pack.
+    sizes:=make([dynamic]int,0,len(m.shaders)+len(m.program_stages)+len(m.extensions),context.temp_allocator)
+    codes:=make([dynamic]u8,context.temp_allocator)
+    for group in ([3][]abi.Shader_Entry{m.shaders,m.program_stages,m.extensions}) do for entry in group {
+        file:=entry.msl if backend==.Metal else entry.spv
+        if file=="" {append(&sizes,0);continue}
+        code,error:=os.read_entire_file(project.path(built,file,allocator=context.temp_allocator),context.temp_allocator)
+        if error!=nil || len(code)==0 {return nil,nil,false}
+        append(&sizes,len(code))
+        append(&codes,..code)
+    }
+    pack=shaders.stages_pack(sizes[:],codes[:],a) or_return
     append(copies,Copy{from=project.path(built,abi.SHADER_CATALOG,allocator=a),to=project.path(folder,project.SHADERS_SHIPPED,abi.SHADER_CATALOG,allocator=a)})
-    manifest,_=serial.text_encode(m,.Pretty,a)
-    return
+    manifest,_=serial.text_encode(m,.Line,a)
+    return manifest,pack,true
 }

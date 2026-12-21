@@ -537,8 +537,8 @@ Describe_Result :: struct {
     guides:[][8192]u8 `mirai:"text,optional,label=How to use the methods given: read before using them"`,
     core:[]Describe_Brief `mirai:"optional,label=Without params: the methods used most and what each is for"`,
     others:[]Describe_Group `mirai:"optional,label=Without params: the names of the other methods by plugin"`,
-    active_plugins:[][MAX_NAME]u8 `mirai:"text,optional,label=Without params: the plugins the project uses"`,
-    other_plugins:[][MAX_NAME]u8 `mirai:"text,optional,label=Without params: the plugins it finds and does not use"`,
+    active_plugins:[][MAX_NAME]u8 `mirai:"text,optional,label=Without params: the plugins selected in project.mirai"`,
+    other_plugins:[][MAX_NAME]u8 `mirai:"text,optional,label=Without params: plugins available to select"`,
     more:[256]u8 `mirai:"text,optional,label=Without params: how to ask for the rest"`,
 }
 Describe_Brief :: struct {

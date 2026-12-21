@@ -766,6 +766,12 @@ audit_frame :: proc(a:^Audit,frame_ms,budget:f32,status:^Audit_Status) {
 
 @(private)
 audit_finish :: proc(a:^Audit) -> Api_Audit {
+    if a.s!=nil && a.s.app!=nil {
+        if problem:=host.assets_load_problem(a.s.app.assets);problem!="" {
+            audit_add(a,{severity=.Error,area=.Problems,code="asset.invalid",
+                message=strings.clone(problem,a.allocator)})
+        }
+    }
     n:=a.totals
     return {
         passed=n[.Error]==0,flags=a.flags[:],summary=a.summary,

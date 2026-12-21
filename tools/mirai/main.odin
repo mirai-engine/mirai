@@ -9,6 +9,7 @@ import "mirai:cook/build"
 import "mirai:cook/shaders"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/subprocess"
 
 Command :: struct {name,usage,summary:string,run:proc(root:string,args:[]string)->int}
@@ -216,7 +217,7 @@ executable_publish :: proc(root,staging,final,staged_sources,sources:string) -> 
     if file:=tool_engine_read(root,staged_sources);file!="" {
         fmt.eprintfln("mirai: the tool now reads %s, a package that reaches the shader tables it generates: a new checkout or a merge will not build it. What render and the cook share goes in render/abi, and the cook reads a component from an asset by the names of its fields.",file)
     }
-    if !os.is_file(staging) {
+    if !base.is_file(staging) {
         fmt.eprintfln("mirai: the compiler succeeded and %s is missing.",staging)
         when ODIN_OS==.Windows {fmt.eprintfln("mirai: an antivirus may have quarantined it; exclude %s from real-time scanning.",join(root,"bin"))}
         os.remove(staged_sources)
@@ -279,7 +280,7 @@ check_project :: proc(root,folder:string) -> int {
     game:=join(folder,project.FOLDER_NAMES[.Game])
     clean=lints_run(package_parse(game),alloc_lint_applies(root,game),true) && clean
     // Its content tool, as mirai content builds it; what fails there does not stop the editor building.
-    if tool:=join(opened.root,CONTENT_TOOL);os.is_dir(tool) {
+    if tool:=join(opened.root,CONTENT_TOOL);base.is_folder(tool) {
         checked:=build.job_run({project=&opened,target=.Editor,action=.Check,package_folder=tool,engine=.Dev})
         defer build.job_destroy(checked)
         for d in checked.result.diagnostics {fmt.eprintfln("%s(%d:%d) %v: %s",d.file,d.line,d.column,d.severity,d.message)}

@@ -546,6 +546,7 @@ underwater_probes_receive_the_sky_through_the_water :: proc(t: ^testing.T) {
 @(test)
 the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 	for mode in ([]gpu.Trace_Mode{.Auto, .Software}) {
+		if mode == .Software && !gpu.SOFTWARE_TRACER {continue}
 		f := new(Gpu_Fixture)
 		defer free(f)
 		if !gpu_fixture_init(t, f, trace = mode) {return}
@@ -562,6 +563,22 @@ the_open_water_reflects_the_sky_on_the_air_side :: proc(t: ^testing.T) {
 		delete(pixels)
 		light := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
 		testing.expectf(t, light.r > 0.1 && abs(light.r - light.b) < 0.05 * light.b, "%v, sky reflection %v", mode, light)
+		// F0, before the view angle and the reflection of the sky.
+		surface := f.renderer.main.targets.glass[0].surface
+		texels := make([][4]u8, WIDTH * HEIGHT, context.temp_allocator)
+		if !testing.expect(t, rhi.texture_read(f.device, surface, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
+		centre := texels[HEIGHT / 2 * WIDTH + WIDTH / 2]
+		r := (WATER_IOR - 1) / (WATER_IOR + 1)
+		testing.expectf(t, abs(mm.srgb_to_linear(f32(centre.r) / 255) - r*r) < 0.002, "%v water F0 in sRGB: %v", mode, centre)
+		// A broad reflection still follows the slopes of the surface.
+		program := erender.program_find(&f.assets, SURFACE_PROGRAM, .Surface)
+		if !testing.expect(t, program != nil) {return}
+		detail := erender.program_parameter(program, "detail")
+		if !testing.expect(t, detail != nil) {return}
+		row, made := default_material(&f.assets, Water{roughness = 0.38, opacity = 0.96}, "")
+		if !testing.expect(t, made) {return}
+		desc := host.assets_material_values(&f.assets, row)
+		testing.expect_value(t, gpu.program_parameter_get(&desc.custom_params, detail)[0], f64(1))
 		testing.expect_value(t, rhi.device_validation_errors(f.device), 0)
 	}
 }
@@ -809,7 +826,7 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
 		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
-		erender.frame_pass(&f.renderer, .Geometry, record, rawptr(&read))
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -918,7 +935,7 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_surface_test", name = "water surface test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
-		erender.frame_pass(&f.renderer, .Geometry, surface_run_record, run)
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="surface run",record=surface_run_record,user=run})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -1056,7 +1073,7 @@ the_surface_reflects_as_fresnel_says :: proc(t: ^testing.T) {
 	for _ in 0 ..< 4 {
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_fresnel_test", name = "water fresnel test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
-		erender.frame_pass(&f.renderer, .Geometry, fresnel_run_record, &run)
+		erender.frame_node(&f.renderer,{stage=.Geometry,name="fresnel run",record=fresnel_run_record,user=&run})
 		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
 	}
 	rhi.device_wait_idle(f.device)
@@ -1108,11 +1125,13 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	frame := proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, shown: []gpu.Instance_Desc, settings: Water_Settings) -> (pixels: []u8, ok: bool) {
 		camera := gpu.Camera{position = {-11.8, 26, -2.36}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 		view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
-		for _ in 0 ..< 4 {
+		for i in 0 ..< 4 {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			phys.test_step(&f.world.physics, &f.host, 0)
 			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
+			// The pipelines of the light under the water, ready from the next frame.
+			if i == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, ..shown)
@@ -1142,6 +1161,24 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	defer delete(base_pixels)
 	base := mean(base_pixels, low, high)
 	testing.expectf(t, base > 10 && base < 245, "the floor under the water is lit and not past white: %v", base)
+	// Every depth receives the same incident light. A focus above the cap can lose some.
+	texels := make([][4]f16, CAUSTIC_TEXELS * CAUSTIC_TEXELS, context.temp_allocator)
+	for handle, i in f.state.ocean_textures.caustics {
+		if !testing.expect(t, handle != 0) {return}
+		texture := f.renderer.textures.textures[handle - 1]
+		if !testing.expect(t, rhi.texture_read(f.device, texture, slice.to_bytes(texels)), rhi.device_error(f.device)) {return}
+		for k in 0 ..< min(4, CAUSTIC_PLANES - 4*i) {
+			total, square: f64
+			for p in texels {
+				v := f64(p[k])
+				total += v
+				square += v*v
+			}
+			average := total / f64(len(texels))
+			variance := square / f64(len(texels)) - average*average
+			testing.expectf(t, average > 0.9 && average <= 1.001 && variance > 0.005, "plane %d mean %v variance %v", 4*i+k, average, variance)
+		}
+	}
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
 		{"caustics_sharp", {caustics_sharp = true}, false},
@@ -1361,7 +1398,7 @@ ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camer
 	core.queue_clear(&f.media.queue)
 	phys.test_step(&f.world.physics, &f.host, 0)
 	water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {})
-	erender.frame_pass(&f.renderer, .Geometry, record, rawptr(&read))
+	erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 	host.assets_commit(&f.assets)
 	instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 	append(&instances, ..f.app.extras.instances[:])

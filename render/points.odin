@@ -141,17 +141,17 @@ program_computes_publish :: proc(r: ^Renderer, table: ^Program_Computes, next: [
 	table^ = kept^
 }
 
-// The stage <stem>__<program>[_<variant>].comp of a Surface program; 0 until
-// it is made (pipeline_thread.odin), or when the shaders have none. early: as
-// program_graphics.
+// The stage <stem>__<program>[_<variant>].comp of a Surface program, made
+// with the constants of the table; 0 until it is made (pipeline_thread.odin),
+// or when the shaders have none. early: as program_graphics.
 @(private)
-program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program, stem: string, early := false, variant := "") -> rhi.Pipeline {
+program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program, stem: string, early := false, variant := "", constants := rhi.Shader_Constants{}) -> rhi.Pipeline {
 	if !table.asked[program.id] {
 		table.asked[program.id] = true
 		name: [192]u8
 		if code := program_shader(r, program_compute_name(name[:], stem, program.name, variant)); code != nil {
 			table.codes[program.id] = code
-			table.asked[program.id] = pipeline_make(r, &table.pipelines[program.id], compute = {shader = code, name = code.name}, early = early)
+			table.asked[program.id] = pipeline_make(r, &table.pipelines[program.id], compute = {shader = code, constants = constants, name = code.name}, early = early)
 		} else {
 			program_missing(r, fmt.bprintf(name[:], "%s%s%s.comp", stem, "_" if variant != "" else "", variant), program.id)
 		}
@@ -169,18 +169,20 @@ program_compute_name :: proc(buffer: []u8, stem, program, variant: string) -> st
 
 // The stages of raster_vertices.comp of a Surface program with a function
 // vertex (raster_vertices__<program>[_<variant>].comp): of the view and of the
-// maps of the shadows, and those that count the cost of a frame.
+// maps of the shadows, and the same with their constant cost, which count the
+// cost of a frame.
 Raster_Program :: enum u8 {View, Shadow, Cost, Shadow_Cost}
 
 @(private)
-RASTER_PROGRAM_VARIANTS :: [Raster_Program]string{.View = "", .Shadow = "shadow", .Cost = "cost", .Shadow_Cost = "shadow_cost"}
+RASTER_PROGRAM_VARIANTS :: [Raster_Program]string{.View = "", .Shadow = "shadow", .Cost = "", .Shadow_Cost = "shadow"}
 
 // The stage of a program that places the vertices of the batches its
 // function vertex moves (raster_vertices.comp); 0 until it is made.
 @(private)
 raster_program :: proc(r: ^Renderer, program: Program, stage: Raster_Program, early := false) -> rhi.Pipeline {
 	variants := RASTER_PROGRAM_VARIANTS
-	return program_compute(r, &r.raster_stages[stage], program, "raster_vertices", early, variants[stage])
+	counts := rhi.Shader_Constants{RASTER_VERTICES_COMP_COST} if stage == .Cost || stage == .Shadow_Cost else {}
+	return program_compute(r, &r.raster_stages[stage], program, "raster_vertices", early, variants[stage], counts)
 }
 
 // The stage of a Surface program over its points.

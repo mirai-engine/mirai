@@ -4,30 +4,6 @@ package water_shaders
 
 import mirai_render "mirai:engine/render"
 
-Water_Medium :: struct {
-    to_box:[3][4]f32,
-    loss:[4]f32,
-    surface:[4]f32,
-}
-#assert(size_of(Water_Medium)==80)
-#assert(offset_of(Water_Medium,to_box)==0)
-#assert(offset_of(Water_Medium,loss)==48)
-#assert(offset_of(Water_Medium,surface)==64)
-
-Water_Media_Frame :: struct {
-    count:u32,
-    pad0:u32,
-    pad1:u32,
-    pad2:u32,
-    volumes:[8]Water_Medium,
-}
-#assert(size_of(Water_Media_Frame)==656)
-#assert(offset_of(Water_Media_Frame,count)==0)
-#assert(offset_of(Water_Media_Frame,pad0)==4)
-#assert(offset_of(Water_Media_Frame,pad1)==8)
-#assert(offset_of(Water_Media_Frame,pad2)==12)
-#assert(offset_of(Water_Media_Frame,volumes)==16)
-
 Water_Params :: struct {
     count:u32,
     texels:u32,
@@ -38,8 +14,11 @@ Water_Params :: struct {
     caustic_side:f32,
     flags:u32,
     sun_radius:f32,
+    band_body:i32,
+    band_texel:f32,
+    band_low:[2]f32,
 }
-#assert(size_of(Water_Params)==36)
+#assert(size_of(Water_Params)==52)
 #assert(offset_of(Water_Params,count)==0)
 #assert(offset_of(Water_Params,texels)==4)
 #assert(offset_of(Water_Params,lens)==8)
@@ -49,6 +28,9 @@ Water_Params :: struct {
 #assert(offset_of(Water_Params,caustic_side)==24)
 #assert(offset_of(Water_Params,flags)==28)
 #assert(offset_of(Water_Params,sun_radius)==32)
+#assert(offset_of(Water_Params,band_body)==36)
+#assert(offset_of(Water_Params,band_texel)==40)
+#assert(offset_of(Water_Params,band_low)==44)
 
 Water_Body :: struct {
     to_box:[3][4]f32,
@@ -159,7 +141,7 @@ Water_Ocean_Parameters :: struct {
     atlas_color:[3]f32,
     atlas_bubble:[3]f32,
 }
-WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295, atlas={0.0,0.0,0.0,0.0}, atlas_more={1.0,0.075,1.33,0.0}, atlas_color={0.016,0.0736,0.16}, atlas_bubble={0.0,0.02,0.016}}
+WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, moments={4294967295,4294967295,4294967295,4294967295}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295, atlas={0.0,0.0,0.0,0.0}, atlas_more={1.0,0.075,1.333,0.0}, atlas_color={0.016,0.0736,0.16}, atlas_bubble={0.0,0.02,0.016}}
 WATER_OCEAN_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_OCEAN_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_OCEAN_FOAM :: u64(0xdcf00f790c082dfc) // name_hash("foam")
@@ -254,39 +236,26 @@ water_surface_set :: proc "contextless" (values:^$T,parameters:Water_Surface_Par
     return
 }
 
-// Writes water_media into the constants of the view of a pass. False without them.
-frame_write_water_media :: proc(pass:^mirai_render.Pass,value:Water_Media_Frame) -> bool {
-    data:=mirai_render.pass_extension_data(pass,"water_media")
-    if len(data)<size_of(Water_Media_Frame) {return false}
-    value:=value
-    copy(data,([^]u8)(&value)[:size_of(value)])
-    return true
+// water_band.comp.slang
+water_band_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
 }
+SLOT_WATER_BAND_BAND :: 0 // RWTexture2D
+SLOT_WATER_BAND_BODIES :: 4 // StructuredBuffer
+water_band_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_BAND_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 
 // water_caustics.comp.slang
 water_caustics_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_WATER_CAUSTICS_PATTERN :: 0 // RWTexture2D
+SLOT_WATER_CAUSTICS_PLANES :: 0 // RWTexture2D
+SLOT_WATER_CAUSTICS_DEEPEST :: 1 // RWTexture2D
+SLOT_WATER_CAUSTICS_FLUX :: 2 // StructuredBuffer
+water_caustics_upload_flux :: proc(pass:^mirai_render.Pass,rows:[]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_CAUSTICS_FLUX,raw_data(rows),len(rows)*size_of(u32))}
 SLOT_WATER_CAUSTICS_BODIES :: 4 // StructuredBuffer
 water_caustics_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_CAUSTICS_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
-
-// water_light.comp.slang
-water_light_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
-    params:=params
-    return mirai_render.pass_params(pass,&params,size_of(params))
-}
-SLOT_WATER_LIGHT_IMAGE :: 0 // RWTexture2D
-SLOT_WATER_LIGHT_PATTERN :: 1 // Texture2D
-SLOT_WATER_LIGHT_LINEAR_DEPTH :: 2 // Texture2D
-SLOT_WATER_LIGHT_DIRECT :: 3 // Texture2D
-SLOT_WATER_LIGHT_BODIES :: 4 // StructuredBuffer
-water_light_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_LIGHT_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
-SLOT_WATER_LIGHT_GBUFFER_ALBEDO_TARGET :: 5 // Texture2D
-SLOT_WATER_LIGHT_RIPPLES :: 6 // StructuredBuffer
-water_light_upload_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_LIGHT_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}
-SLOT_WATER_LIGHT_GBUFFER_NORMAL_TARGET :: 7 // Texture2D
 
 // water_ocean_fft.comp.slang
 water_ocean_fft_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
@@ -347,12 +316,22 @@ water_over_frag_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> b
 SLOT_WATER_OVER_FRAG_BODIES :: 4 // StructuredBuffer
 water_over_frag_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OVER_FRAG_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 
+// water_photons.comp.slang
+water_photons_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_PHOTONS_FLUX :: 2 // RWStructuredBuffer
+SLOT_WATER_PHOTONS_BODIES :: 4 // StructuredBuffer
+water_photons_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_PHOTONS_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
+
 // water_ripple_caustics.comp.slang
 water_ripple_caustics_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
     params:=params
     return mirai_render.pass_params(pass,&params,size_of(params))
 }
-SLOT_WATER_RIPPLE_CAUSTICS_FOCUS :: 0 // RWTexture2D
+SLOT_WATER_RIPPLE_CAUSTICS_PLANES :: 0 // RWTexture2D
+SLOT_WATER_RIPPLE_CAUSTICS_DEEPEST :: 1 // RWTexture2D
 SLOT_WATER_RIPPLE_CAUSTICS_BODIES :: 4 // StructuredBuffer
 water_ripple_caustics_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_RIPPLE_CAUSTICS_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 SLOT_WATER_RIPPLE_CAUSTICS_RIPPLES :: 6 // StructuredBuffer

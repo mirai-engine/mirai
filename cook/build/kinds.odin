@@ -69,11 +69,11 @@ kinds_write :: proc(p:^project.Project) -> (errors:[]string) {
 // The name of the package of the Odin sources of a folder.
 @(private)
 package_of :: proc(folder:string) -> (name:string,found:bool) {
-    entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+    entries,error:=base.source_list(folder,context.temp_allocator)
     if error!=nil {return}
     for entry in entries {
-        if !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-        bytes,read:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+        if entry.kind!=.File || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
+        bytes,read:=os.read_entire_file(project.path(folder,entry.name,allocator=context.temp_allocator),context.temp_allocator)
         if read!=nil {continue}
         text:=string(bytes)
         for line in strings.split_lines_iterator(&text) {

@@ -47,11 +47,13 @@ view_exposure_buffers :: proc(r: ^Renderer, cmd: ^rhi.Command_List, view: ^View_
 	view.exposure = rhi.buffer_create(d, {size = size_of(Gpu_Exposure), usage = {.Storage, .Transfer_Src}, name = "exposure"})
 	view.exposure_histogram = rhi.buffer_create(d, {size = (EXPOSURE_BINS + 1) * 4, usage = {.Storage}, name = "exposure histogram"})
 	for &b in view.exposure_readback {b = rhi.buffer_create(d, {size = size_of(Gpu_Exposure), memory = .Readback, name = "exposure readback"})}
-	if view.exposure == 0 || view.exposure_histogram == 0 {
+	made := view.exposure != 0 && view.exposure_histogram != 0
+	for b in view.exposure_readback {made &&= b != 0}
+	if !made {
 		set_error(r, "exposure: %s", rhi.device_error(d))
+		view_exposure_release(r, view)
 		return false
 	}
-	for b in view.exposure_readback {if b == 0 {set_error(r, "exposure: %s", rhi.device_error(d)); return false}}
 	rhi.cmd_fill_buffer(cmd, view.exposure, 0, size_of(Gpu_Exposure), 0)
 	rhi.cmd_fill_buffer(cmd, view.exposure_histogram, 0, (EXPOSURE_BINS + 1) * 4, 0)
 	for b in view.exposure_readback {
@@ -191,16 +193,16 @@ scene_set_exposure :: proc(r: ^Renderer, e: Exposure) {r.scene.exposure = e}
 // Previews, thumbnails and the UI studio keep PBR Neutral.
 scene_set_display :: proc(r: ^Renderer, d: Display_Transform) {r.scene.display = d}
 
-// Meters the light of the image before its temporal resolve (auto) and leaves the exposure
-// of this frame in view.exposure, with a copy for the CPU.
+// Meters the light of the image before its temporal resolve (auto) into the
+// histogram of the view, at the end of the last stage that draws into it
+// (exposure_meter_stage), while the surfaces of the G-buffer are at hand.
 @(private)
-pass_exposure :: proc(p: ^Pass) -> bool {
+exposure_meter :: proc(p: ^Pass) -> bool {
 	r, cmd, view := p.r, p.cmd, p.view
-	if !view_exposure_buffers(r, cmd, view) {return false}
 	e := exposure_of_camera(r, p.camera)
 	scale := r.scene.light_scale if r.scene.light_scale > 0 else 1
-	rhi.cmd_timestamp(cmd, "exposure")
 	if e.mode == .Auto {
+		rhi.cmd_timestamp(cmd, "exposure meter")
 		t := p.t
 		Meter :: struct {light_scale, step: f32, grid: [2]u32}
 		step := max(math.sqrt(f32(t.width) * f32(t.height) / EXPOSURE_SAMPLES), 1)
@@ -215,6 +217,26 @@ pass_exposure :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, view.exposure_histogram)
 		rhi.cmd_dispatch(cmd, groups(meter.grid.x, 16), groups(meter.grid.y, 16))
 	}
+	return true
+}
+
+// Of the stages of a plan, the last that draws into the image before its
+// temporal resolve: where the exposure meters it.
+@(private)
+exposure_meter_stage :: proc "contextless" (plan: ^Render_Plan) -> Render_Stage {
+	if .Transparency in plan.stages {return .Transparency}
+	if .Lit in plan.stages {return .Lit}
+	return .Composite
+}
+
+// Leaves the exposure of this frame in view.exposure, from what
+// exposure_meter counted, with a copy for the CPU.
+@(private)
+pass_exposure :: proc(p: ^Pass) -> bool {
+	r, cmd, view := p.r, p.cmd, p.view
+	e := exposure_of_camera(r, p.camera)
+	scale := r.scene.light_scale if r.scene.light_scale > 0 else 1
+	rhi.cmd_timestamp(cmd, "exposure")
 	Adapt :: struct {manual: u32, ev100, compensation, adaptation: f32, range: [2]f32, dt, light_scale: f32, generation, speed: u32, pad: [2]u32, sky_through: [4]f32}
 	adaptation := f32(0) if exposure_should_snap(r, view) else max(e.adaptation, 0)
 	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = adaptation, range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation, speed = 1 if e.adaptation_mode == .Speed else 0, sky_through = 1}

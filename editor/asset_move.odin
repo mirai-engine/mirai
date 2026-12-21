@@ -457,7 +457,7 @@ asset_source_hits :: proc(root:string,olds:[]string) -> []Asset_Source_Hit {
         if !os.is_dir(start) {continue}
         w:=os.walker_create(start)
         defer os.walker_destroy(&w)
-        for info in os.walker_walk(&w) {
+        for info in base.source_walk(&w) {
             if info.type!=.Regular || !strings.has_suffix(info.name,".odin") {continue}
             data,error:=os.read_entire_file(info.fullpath,context.temp_allocator)
             if error!=nil {continue}

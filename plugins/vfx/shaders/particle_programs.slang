@@ -102,104 +102,29 @@ Mirai_Vfx_Surface mirai_vfx_surface_at(Mirai_Vfx_Context ctx, uint resource, uin
     return particle_surface_at(particle_resource(ctx.emitter, 1u + resource), triangle, barycentric, particle_frame_step().x);
 }
 
-// Where a cell of the world is among those of a grid, which wrap in place; false outside
-// its region. An axis of one cell takes every index.
-bool particle_grid_cell(Particle_Grid_Row g, int3 index, out uint at) {
-    uint3 local = uint3(0u);
-    at = 0u;
-    for (uint axis = 0u; axis < 3u; axis++) {
-        int cells = int(g.cells[axis]);
-        if (cells <= 1) continue;
-        int along = index[axis] - g.first[axis];
-        if (along < 0 || along >= cells) return false;
-        // phase < cells (grid_phase): one wrap at most, without the cost of a remainder.
-        uint wrapped = uint(along) + g.phase[axis];
-        local[axis] = wrapped >= uint(cells) ? wrapped - uint(cells) : wrapped;
-    }
-    at = local.x + g.cells.x * (local.y + g.cells.y * local.z);
-    return true;
-}
-
-// The copy of a grid that holds what the stage before left.
-uint particle_grid_copy(Particle_Grid_Row g) { return particle_world_bytes.Load(g.parity) & 1u; }
-
-uint particle_grid_address(Particle_Grid_Row g, uint copy, uint at, uint layer) {
-    return g.offset + ((copy * g.cells.x * g.cells.y * g.cells.z + at) * g.layers + layer) * 16u;
-}
-
-float4 particle_grid_read(Particle_Grid_Row g, uint copy, int3 index, uint layer) {
-    uint at;
-    if (layer >= g.layers || !particle_grid_cell(g, index, at)) return float4(0.0);
-    return asfloat(particle_world_bytes.Load4(particle_grid_address(g, copy, at, layer)));
-}
-
-// The cell of the world of a point (relative to the origin of the frame), and how far into
-// it the point is, from the middle of the cell before; an axis of one cell takes its cell.
-void particle_grid_corner(Particle_Grid_Row g, float3 position, out int3 low, out float3 along) {
-    float3 u = (position - g.corner) / max(g.cell_size, 1e-6) - 0.5;
-    float3 below = floor(u);
-    low = g.first + int3(below);
-    along = u - below;
-    for (uint axis = 0u; axis < 3u; axis++) {
-        if (g.cells[axis] <= 1u) { low[axis] = g.first[axis]; along[axis] = 0.0; }
-    }
-}
-
 Mirai_Vfx_Grid mirai_vfx_grid(Mirai_Vfx_Context ctx, uint resource) {
     Mirai_Vfx_Grid info = (Mirai_Vfx_Grid)0;
-    Particle_Grid_Row g;
+    Field_Grid g;
     if (!particle_grid_of(ctx.emitter, resource, g)) return info;
     info.cells = int3(g.cells); info.cell_size = g.cell_size; info.first = g.first; info.layers = g.layers; info.corner = g.corner; info.valid = true;
     return info;
 }
 
 float4 mirai_vfx_grid_load(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer) {
-    Particle_Grid_Row g;
+    Field_Grid g;
     if (!particle_grid_of(ctx.emitter, resource, g)) return float4(0.0);
-    return particle_grid_read(g, particle_grid_copy(g), index, layer);
-}
-
-// A layer of a copy of a grid at a point of the world, between its cells.
-// The cells of the world around a point and their trilinear weights, a weight 0 where a cell is
-// out of the grid: worked out once for every layer and buffer a point reads.
-struct Particle_Grid_Corners { uint at[8]; float weight[8]; };
-
-Particle_Grid_Corners particle_grid_corners(Particle_Grid_Row g, float3 position) {
-    Particle_Grid_Corners c;
-    int3 low;
-    float3 along;
-    particle_grid_corner(g, position, low, along);
-    for (uint corner = 0u; corner < 8u; corner++) {
-        uint3 side = uint3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
-        float3 weights = lerp(1.0 - along, along, float3(side));
-        c.weight[corner] = weights.x * weights.y * weights.z;
-        if (!(c.weight[corner] > 0.0) || !particle_grid_cell(g, low + int3(side), c.at[corner])) { c.weight[corner] = 0.0; c.at[corner] = 0u; }
-    }
-    return c;
-}
-
-float4 particle_grid_sample_corners(Particle_Grid_Row g, uint copy, Particle_Grid_Corners c, uint layer) {
-    if (layer >= g.layers) return float4(0.0);
-    float4 sum = float4(0.0);
-    for (uint corner = 0u; corner < 8u; corner++) {
-        if (c.weight[corner] > 0.0) sum += c.weight[corner] * asfloat(particle_world_bytes.Load4(particle_grid_address(g, copy, c.at[corner], layer)));
-    }
-    return sum;
-}
-
-float4 particle_grid_sample_row(Particle_Grid_Row g, uint copy, float3 position, uint layer) {
-    return particle_grid_sample_corners(g, copy, particle_grid_corners(g, position), layer);
+    return field_grid_read(g, field_grid_copy(g), index, layer);
 }
 
 float4 mirai_vfx_grid_sample(Mirai_Vfx_Context ctx, uint resource, float3 position, uint layer) {
-    Particle_Grid_Row g;
+    Field_Grid g;
     if (!particle_grid_of(ctx.emitter, resource, g)) return float4(0.0);
-    return particle_grid_sample_row(g, particle_grid_copy(g), position, layer);
+    return field_grid_sample_row(g, field_grid_copy(g), position, layer);
 }
 
 // What the cells of a volume around a point receive, between them: rgb from around and
 // the local lights, a from the sun.
-float4 particle_volume_light(Particle_Volume_Row v, Particle_Grid_Corners c) {
+float4 particle_volume_light(Particle_Volume_Row v, Field_Corners c) {
     float4 sum = float4(0.0);
     for (uint corner = 0u; corner < 8u; corner++) {
         if (c.weight[corner] > 0.0) sum += c.weight[corner] * asfloat(particle_world_bytes.Load4(v.light + c.at[corner] * 16u));
@@ -208,18 +133,18 @@ float4 particle_volume_light(Particle_Volume_Row v, Particle_Grid_Corners c) {
 }
 
 float4 mirai_vfx_grid_splatted(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer) {
-    Particle_Grid_Row g;
+    Field_Grid g;
     uint at;
-    if (!particle_grid_of(ctx.emitter, resource, g) || layer >= g.layers || !particle_grid_cell(g, index, at)) return float4(0.0);
+    if (!particle_grid_of(ctx.emitter, resource, g) || layer >= g.layers || !field_grid_cell(g, index, at)) return float4(0.0);
     return asfloat(particle_world_bytes.Load4(g.splat + (at * g.layers + layer) * 16u));
 }
 
 void mirai_vfx_grid_store(Mirai_Vfx_Cell cell, uint layer, float4 value) {
 #ifdef PARTICLES_WRITABLE
-    Particle_Grid_Row g;
+    Field_Grid g;
     uint at;
-    if (!particle_grid_of(cell.ctx.emitter, cell.grid, g) || layer >= g.layers || !particle_grid_cell(g, cell.index, at)) return;
-    particle_world_bytes.Store4(particle_grid_address(g, particle_grid_copy(g) ^ 1u, at, layer), asuint(value));
+    if (!particle_grid_of(cell.ctx.emitter, cell.grid, g) || layer >= g.layers || !field_grid_cell(g, cell.index, at)) return;
+    particle_world_bytes.Store4(field_grid_address(g, field_grid_copy(g) ^ 1u, at, layer), asuint(value));
 #endif
 }
 
@@ -239,17 +164,17 @@ void particle_world_add(uint address, float value) {
 
 void mirai_vfx_grid_splat(Mirai_Vfx_Context ctx, uint resource, float3 position, uint layer, float4 value) {
 #ifdef PARTICLES_WRITABLE
-    Particle_Grid_Row g;
+    Field_Grid g;
     if (!particle_grid_of(ctx.emitter, resource, g) || layer >= g.layers) return;
     int3 low;
     float3 along;
-    particle_grid_corner(g, position, low, along);
+    field_grid_corner(g, position, low, along);
     for (uint corner = 0u; corner < 8u; corner++) {
         uint3 side = uint3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
         float3 weights = lerp(1.0 - along, along, float3(side));
         float weight = weights.x * weights.y * weights.z;
         uint at;
-        if (!(weight > 0.0) || !particle_grid_cell(g, low + int3(side), at)) continue;
+        if (!(weight > 0.0) || !field_grid_cell(g, low + int3(side), at)) continue;
         uint address = g.splat + (at * g.layers + layer) * 16u;
         for (uint c = 0u; c < 4u; c++) particle_world_add(address + c * 4u, value[c] * weight);
     }
@@ -282,12 +207,12 @@ uint2 mirai_vfx_particle_id(Mirai_Vfx_Context ctx) {
 // The address of a word of a cell of a grid resource in the copy that the
 // stage leaves; false outside its region.
 bool particle_grid_word(Mirai_Vfx_Context ctx, uint resource, int3 index, uint word, bool written, out uint address) {
-    Particle_Grid_Row g;
+    Field_Grid g;
     uint at;
     address = 0u;
-    if (!particle_grid_of(ctx.emitter, resource, g) || word >= g.layers * 4u || !particle_grid_cell(g, index, at)) return false;
-    uint copy = particle_grid_copy(g) ^ (written ? 1u : 0u);
-    address = particle_grid_address(g, copy, at, word / 4u) + (word % 4u) * 4u;
+    if (!particle_grid_of(ctx.emitter, resource, g) || word >= g.layers * 4u || !field_grid_cell(g, index, at)) return false;
+    uint copy = field_grid_copy(g) ^ (written ? 1u : 0u);
+    address = field_grid_address(g, copy, at, word / 4u) + (word % 4u) * 4u;
     return true;
 }
 

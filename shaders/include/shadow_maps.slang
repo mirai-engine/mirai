@@ -11,7 +11,7 @@ struct Shadow_Map {
     float3 up;
     float3 forward;
     float4 span;   // low and high corners on the map axes, metres
-    uint4 rect;    // first column and row in the atlas, side in texels (0 if absent), padding
+    uint4 rect;    // first column and row in the atlas, side in texels (0 if absent), the width and height of the atlas in texels, 16 bits each
 };
 
 // A map from its SHADOW_MAP_ROWS rows.
@@ -214,8 +214,27 @@ float sun_level_inner(Shadow_Map m) {
     return 0.5 * radius * (1.0 - SHADOW_LEVEL_EDGE) * (1.0 - SHADOW_LEVEL_BAND) - shadow_filter_reach(m);
 }
 
+// The squares of a level (SHADOW_RECEIVER_TILES across, the first at the
+// low corner of its span) a box on its axes covers, from its low to its high
+// corner, first to last; false when it lies off the level.
+bool shadow_receiver_tiles(Shadow_Map m, float2 low, float2 high, out int2 first, out int2 last) {
+    float2 scale = float(SHADOW_RECEIVER_TILES) / (m.span.zw - m.span.xy);
+    float2 a = (low - m.span.xy) * scale, b = (high - m.span.xy) * scale;
+    first = int2(0, 0);
+    last = int2(-1, -1);
+    if (any(b < 0.0) || any(a >= float(SHADOW_RECEIVER_TILES))) return false;
+    first = int2(clamp(floor(a), 0.0, float(SHADOW_RECEIVER_TILES - 1u)));
+    last = int2(clamp(floor(b), 0.0, float(SHADOW_RECEIVER_TILES - 1u)));
+    return true;
+}
+// The word of row y of the squares of a level, and the bits there of its squares first.x to last.x.
+uint shadow_receiver_word(uint level, int y) { return level * SHADOW_RECEIVER_LEVEL + uint(y) / 2u; }
+uint shadow_receiver_row(int2 first, int2 last, int y) {
+    return ((2u << uint(last.x)) - (1u << uint(first.x))) << (uint(y & 1) * SHADOW_RECEIVER_TILES);
+}
+
 #ifdef SUN_SHADOW_SLOT
-// Sun levels of the view (render.Surface_Source.Shadow_Atlas).
+// Sun levels of the view (render.Render_Resource.Shadow_Atlas).
 [[vk::binding(SUN_SHADOW_SLOT, 0)]] Texture2D<float4> view_shadow_atlas : register(MIRAI_REGISTER(t, SUN_SHADOW_SLOT), space0);
 
 // How far along map m the blocker a texel of it holds lies; false past its

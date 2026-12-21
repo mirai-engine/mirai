@@ -33,11 +33,9 @@ Particle_Grid :: struct {
 PARTICLE_GRID_DEFAULT :: Particle_Grid{cells={64,1,64},cell_size=0.25,layers=1}
 
 // The grid of its entity drawn as a medium: in its first layer, x its
-// density and y how much it glows. It is drawn by marching through its
-// region at its resolution, lit by what each of its cells receives (the
-// light of media, shared with fog): the sun through the scene and through
-// the medium towards it, one local light a frame by turns, and the light
-// around. A volume draws a grid with more than one cell along each axis.
+// density and y how much it glows. Each view lights it with its other media
+// if its cells resolve the field, otherwise it marches the grid at its own
+// resolution. A volume draws a grid with more than one cell along each axis.
 @(component)
 Particle_Volume :: struct {
     density:f32 `mirai:"min=0,unit=1/m"`,          // what a unit of density stops in a metre
@@ -128,6 +126,7 @@ Grid_Entry :: struct {
     texture_index:u32,       // the place of its texture in the table, from particles_frame
     packed:u32,              // with has_texture: bytes of its layer as halves among the grids, which its texture copies
     light:u32,               // of a volume: bytes of the light of its cells among the grids
+    lit:bool,                // the cells have been lit for a local march this frame
 }
 
 Grids :: struct {
@@ -147,7 +146,7 @@ grids_free :: proc(g:^Grids) {
     g^={}
 }
 
-// shaders/particles.slang: Particle_Grid_Row.
+// shaders/particles.slang: Field_Grid.
 Gpu_Grid :: struct {
     cells:[3]u32, layers:u32,
     first:[3]i32, cell_size:f32,

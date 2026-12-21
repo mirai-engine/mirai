@@ -348,13 +348,14 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
             f,fe:=os.open(path)
             if !testing.expect(t,fe==nil) {return}
             defer os.close(f)
-            prefix:[1031]u8
-            n,re:=os.read_full(f,prefix[:])
+            buffer:[1031]u8
+            prefix:=buffer[:min(len(buffer),int(info.archive_bytes)-1)]
+            n,re:=os.read_full(f,prefix)
             if !testing.expect(t,re==nil && n==len(prefix)) {return}
             at,sealed,ue:=remote.release_upload_begin(l,store.Hash(info.digest),
                                                       i64(info.archive_bytes))
             if !testing.expect(t,ue==.None && !sealed && at==0) {return}
-            if !testing.expect(t,remote.release_upload_chunk(l,at,prefix[:])==.None) {return}
+            if !testing.expect(t,remote.release_upload_chunk(l,at,prefix)==.None) {return}
         }
         scratch:=project.path(owner,".mirai",allocator=a)
         error:=release_publish_game("",owner,scratch,game,identity,{shipped=ship},&state,target)

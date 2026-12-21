@@ -17,7 +17,10 @@ import "mirai:std/serial"
 
 // A Build takes what was built since the editor loaded it, while the editor
 // runs. The libraries of the engine built again are taken in place when they
-// declare what they did (engine_take). The library of the project: when
+// declare what they did (engine_take), and so are those of plugins and of the
+// game/ and editor/ of the project built again under the name they had
+// (plugins_take): a change inside procedures of the game compiles the game
+// library alone and the next call runs it. The library of the project: when
 // the new one lays its worlds out as the loaded one, its procedures take over
 // the same memory. Otherwise every struct of the worlds migrates, where it
 // is, to the new layout (core.place_migrate, host.app_worlds_migrate): the
@@ -53,9 +56,12 @@ library_reload :: proc(s:^Session) -> Library_Reload {
     if library_busy(s) {return .Wait}
     taken,goes_on:=engine_take(s)
     if !goes_on {return .Restart}
+    plugins,plugins_on:=plugins_take(s)
+    if !plugins_on {return .Restart}
     stamp:=library_stamp_here(s,context.temp_allocator)
     if stamp==s.library_stamp {
-        if taken {s.library_generation+=1}
+        if taken || plugins>0 {s.library_generation+=1}
+        if plugins>0 {notify(s,"Code reloaded")}
         return .Reloaded
     }
     path:=project.project_library(s.project_root,"editor",context.temp_allocator)
@@ -105,6 +111,7 @@ library_take :: proc(s:^Session,library:^host.Project_Library,stamp:string,diffe
     library^={}
     delete(s.library_stamp)
     s.library_stamp=next_stamp
+    s.plugins_stamp=plugins_stamp_here(s)
     log.infof("code reloaded from %s",project.project_library(s.project_root,"editor",context.temp_allocator))
     notify(s,"Code reloaded")
     return .Reloaded
@@ -124,7 +131,7 @@ engine_take :: proc(s:^Session) -> (taken,goes_on:bool) {
     names:=strings.builder_make(context.temp_allocator)
     for library in libraries {
         s.library_generation+=1
-        loaded,error:=host.engine_library_swap(folder,library.file,library.packages)
+        loaded,error:=host.library_swap(folder,library.file,"mirai",library.packages)
         if error!=.None {
             restart=host.library_error_text(error,library.file)
             break
@@ -143,6 +150,36 @@ engine_take :: proc(s:^Session) -> (taken,goes_on:bool) {
     log.infof("engine code reloaded: %s",strings.to_string(names))
     notify(s,"Engine code reloaded")
     return true,true
+}
+
+// Takes in place the libraries of plugins a build left under the names of
+// those this editor runs (host.plugin_libraries_take): their declarations
+// stand, so the library of the project and the worlds stay as they are.
+// goes_on is false, having said why in a line, when the editor has to start
+// again on them.
+@(private)
+plugins_take :: proc(s:^Session) -> (taken:int,goes_on:bool) {
+    now:=plugins_stamp_here(s)
+    if now==s.plugins_stamp {return 0,true}
+    path:=project.project_library(s.project_root,"editor",context.temp_allocator)
+    error:host.Library_Error
+    file:string
+    if taken,error,file=host.plugin_libraries_take(path,s.libraries.allocator);error!=.None {
+        log.infof("a plugin library was built again and the editor restarts on it: %s",host.library_error_text(error,file))
+        return taken,false
+    }
+    s.plugins_stamp=now
+    if taken>0 {log.infof("code reloaded: %d plugin libraries taken in place",taken)}
+    return taken,true
+}
+
+// The hash of the list of the plugin libraries the last build of the library
+// of the project linked (project.library_plugins_file); 0 without one.
+plugins_stamp_here :: proc(s:^Session) -> u64 {
+    path:=project.library_plugins_file(project.project_library(s.project_root,"editor",context.temp_allocator),context.temp_allocator)
+    data,error:=os.read_entire_file(path,context.temp_allocator)
+    if error!=nil {return 0}
+    return base.hash64(data)
 }
 
 // The folder this editor started from, with forward slashes: where the
@@ -171,7 +208,7 @@ library_stamp_here :: proc(s:^Session,allocator:=context.allocator) -> string {
 
 // Whether a build left binaries, of the engine or of the project, that this editor has not loaded.
 library_stale :: proc(s:^Session) -> bool {
-    return s.engine_stamp!="" && engine_stamp_here(s,context.temp_allocator)!=s.engine_stamp || library_stamp_here(s,context.temp_allocator)!=s.library_stamp
+    return s.engine_stamp!="" && engine_stamp_here(s,context.temp_allocator)!=s.engine_stamp || library_stamp_here(s,context.temp_allocator)!=s.library_stamp || plugins_stamp_here(s)!=s.plugins_stamp
 }
 
 // The record mirai session keeps of the editor it opened (api.SESSION_FILE)

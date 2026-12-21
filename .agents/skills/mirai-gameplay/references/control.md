@@ -16,8 +16,9 @@ A **seat** (`Seat{slot, remote, body}`) is a player — local (`seat_local`) or 
 
 `input_seats` (`fixed`, `input`) creates local seats and updates tick actions.
 
-- **Local count**: `Run_Players` (`life="keep"`; Play selector or `--players`, default 1; 0 on a
-  dedicated server unless `--players n`). Reuses scene seats per slot or spawns them at runtime.
+- **Local count** comes from `Run_Players` (`life="keep"`, Play selector or `--players`).
+  See [player defaults](../../mirai-core/references/host.md#the-player). The input system
+  reuses scene seats per slot or spawns them at runtime.
 - **Devices**: keyboard/mouse go to `Seats.focus`; 1 local player gets all gamepads, multiple get
   gamepad `i` -> slot `i`.
 - **State**: `Seat` replicates with game children (`peer`, `player`, `body` stay `local`).

@@ -16,6 +16,7 @@ struct Params_Block { uint volume; uint pass; uint2 pad; Media_Grid media; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+#include "blend_depth.slang"
 [[vk::binding(SLOT_PASS5, 0)]] Texture3D<float4> media : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 
 struct Stage_Output {
@@ -39,10 +40,15 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     float media_from = 0.0;
     if (params.pass != 0u) {
         float layer = glass_depth.Load(int3(pixel, 0)).r;
-        bool front = params.pass == PARTICLE_PASS_FRONT_OF_GLASS;
+        bool front = params.pass == BLEND_FRONT;
         if (layer > 0.0) {
-            if (front) far = min(far, layer); else near = media_from = max(near, layer);
-        } else if (front) discard;
+            if (front) far = min(far, layer);
+            else {
+                near = media_from = max(near, layer);
+                float limit = blend_far(pixel, layer);
+                if (limit > 0.0) far = min(far, limit);
+            }
+        } else if (!front) discard;
     }
     float jitter = float(hash_u32(uint(pixel.x) * 73856093u ^ uint(pixel.y) * 19349663u ^ frame.frame_index * 83492791u) >> 8) / 16777216.0;
     float3 radiance = float3(0.0);
@@ -50,22 +56,22 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
     // Where along the ray the light it sends starts: the media of the view lie between there and the eye.
     float first = -1.0;
     Particle_Volume_Row v = particle_volume_at(params.volume);
-    Particle_Grid_Row g = particle_grid_row_at(v.grid);
+    Field_Grid g = particle_grid_row_at(v.grid);
     float3 lo = g.corner, hi = g.corner + float3(g.cells) * g.cell_size;
     float3 inverse = 1.0 / select(abs(ray) > 1e-12, ray, float3(1e-12));
     float3 a = (lo - origin) * inverse, b = (hi - origin) * inverse;
     float3 enter = min(a, b), leave = max(a, b);
     float t0 = max(max(enter.x, max(enter.y, enter.z)), near), t1 = min(min(leave.x, min(leave.y, leave.z)), far);
     if (!(t1 > t0)) discard;
-    uint copy = particle_grid_copy(g);
+    uint copy = field_grid_copy(g);
     uint steps = min(uint(ceil((t1 - t0) * metres / g.cell_size)), VOLUME_STEPS);
     float step = (t1 - t0) / float(max(steps, 1u));
     float ds = step * metres;
     float sun_phase = media_phase(dot(eye_ray, frame.sun_direction.xyz), v.anisotropy);
     for (uint s = 0u; s < steps && through > 0.01; s++) {
         float3 at = origin + ray * (t0 + (float(s) + jitter) * step);
-        Particle_Grid_Corners corners = particle_grid_corners(g, at);
-        float4 cell = particle_grid_sample_corners(g, copy, corners, 0u);
+        Field_Corners corners = field_grid_corners(g, at);
+        float4 cell = field_grid_sample_corners(g, copy, corners, 0u);
         float density = max(cell.x, 0.0) * v.density;
         float glow = max(cell.y, 0.0);
         // Where the cells around are empty the next one is passed over.
@@ -79,8 +85,8 @@ Stage_Output main(float4 pixel_position : SV_Position, bool front_face : SV_IsFr
         through *= kept;
     }
     if (through >= 0.9999 && all(radiance == 0.0)) discard;
-    float4 medium = first >= 0.0 ? media_over(media, params.media, origin + ray * first, media_from) : float4(0.0, 0.0, 0.0, 1.0);
-    output.out_color = float4(finite_or_zero(radiance * medium.a + medium.rgb * (1.0 - through)), 1.0 - through);
+    Media_Between medium = blend_media(media, params.media, pixel, origin + ray * first, media_from);
+    output.out_color = float4(finite_or_zero(radiance * medium.kept + medium.sent * (1.0 - through)), 1.0 - through);
     output.out_coverage = float4(1.0 - through, 0.0, 0.0, 0.0);
     return output;
 }

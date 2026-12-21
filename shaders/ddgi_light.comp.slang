@@ -3,7 +3,9 @@
 // Shade surfaces after all material programs have resumed. Both sides use
 // Lambert reflectance, including the transmitted light of thin sheets.
 #define MIRAI_LAMBERT_LIGHTING
+#define MIRAI_POINT_LISTS
 #include "probe_work.slang"
+#include "light_lists.slang"
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]

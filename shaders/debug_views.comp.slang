@@ -74,7 +74,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     case DEBUG_SHADOWS: {
         uint width, height;
         source.GetDimensions(width, height);
-        float part = source.Load(int3(p * int2(width, height) / int2(frame.resolution), 0)).a;
+        // The points the view draws of the target, made at the most it draws (frame.screen).
+        float part = source.Load(int3(int2(float2(p) * float2(width, height) * frame.screen.xy / frame.resolution), 0)).a;
         color = float3(part >= 1.5 ? part - 2.0 : part);
         break;
     }

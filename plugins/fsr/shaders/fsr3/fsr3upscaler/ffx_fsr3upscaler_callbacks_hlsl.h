@@ -50,7 +50,7 @@
     FfxFloat32    fJitterSequenceLength;
 
     FfxFloat32    fDeltaTime;
-    FfxFloat32    fDeltaPreExposure;
+    FfxFloat32    fExposurePad;
     FfxFloat32    fViewSpaceToMetersFactor;
     FfxFloat32    fFrameIndex;
 
@@ -135,11 +135,6 @@ FfxFloat32 JitterSequenceLength()
 FfxFloat32 DeltaTime()
 {
     return fDeltaTime;
-}
-
-FfxFloat32 DeltaPreExposure()
-{
-    return fDeltaPreExposure;
 }
 
 FfxFloat32 ViewSpaceToMetersFactor()
@@ -710,6 +705,11 @@ FfxFloat32 SampleDilatedDepth(FfxFloat32x2 fUV)
 
 #if defined(FSR3UPSCALER_BIND_SRV_INPUT_EXPOSURE)
 [[vk::binding(FSR3UPSCALER_BIND_SRV_INPUT_EXPOSURE, 0)]] Texture2D<FfxFloat32x2> r_input_exposure;
+
+FfxFloat32 DeltaPreExposure()
+{
+    return r_input_exposure[FfxUInt32x2(0, 0)].y;
+}
 
 FfxFloat32 Exposure()
 {

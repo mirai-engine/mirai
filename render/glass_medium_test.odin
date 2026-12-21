@@ -1,6 +1,8 @@
 package mirai_render
 
 import "core:testing"
+import "mirai:asset"
+import "mirai:render/abi"
 import "mirai:rhi"
 import mm "mirai:std/math"
 
@@ -22,6 +24,8 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 	append(&r.scene.meshes, Mesh_Record{})
 	defer delete(r.scene.meshes)
 	defer {delete(r.scene.translucent);delete(r.scene.instances);delete(r.scene.instance_keys)}
+	resize(&r.scene.instance_lists, 1)
+	defer delete(r.scene.instance_lists)
 	// A sheet of water whose box reaches from 590 to 601 m (crests over a still surface at 600), in the world.
 	for origin in ([]Vec3{{}, {0, 1024, 0}, {-2048, 0, 3072}}) {
 		clear(&r.scene.translucent);clear(&r.scene.instances);clear(&r.scene.instance_keys)
@@ -84,10 +88,10 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 }
 
 // The raster of the blends leaves out in hardware the back faces fragment_blended
-// would discard: of an instance whose every glass (forward) material shows only
-// its front, turned for one that mirrors its mesh. A thin sheet, a two-sided
-// blend, a slot of either beside one-sided ones and the solid the camera may be
-// in keep both faces.
+// would discard: of an instance whose every material the layers (the forward
+// pass) may draw shows only its front, turned for one that mirrors its mesh. A
+// thin sheet, a two-sided blend, a slot of either beside one-sided ones and the
+// solid the camera may be in keep both faces.
 @(test)
 glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: proc(t: ^testing.T) {
 	solid := DEFAULT_MATERIAL
@@ -108,8 +112,8 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 		{"thin sheet", sheet, sheet, false, true},
 		{"solid beside a sheet", solid, sheet, false, true},
 		{"one-sided blend", blend, blend, true, true},
-		{"two-sided blend", sided_blend, sided_blend, true, false},
-		{"one-sided beside a two-sided blend", blend, sided_blend, true, false},
+		{"two-sided blend", sided_blend, sided_blend, false, false},
+		{"one-sided beside a two-sided blend", blend, sided_blend, false, false},
 		{"solid glass beside a one-sided blend", solid, blend, true, true},
 	}
 	vertices, indices := edit_grid(2, 1)
@@ -152,4 +156,131 @@ glass_raster_leaves_out_back_faces_only_where_every_material_shows_its_front :: 
 	mirror := [3]Vec4{{-2, 0, 0, 1}, {0, 1, 0, 0}, {0, 0, 3, 0}}
 	turned := [3]Vec4{{0, 1, 0, 0}, {-1, 0, 0, 0}, {0, 0, 1, 0}}
 	testing.expect(t, rows_mirrored(mirror) && !rows_mirrored(turned), "a scale of -1 mirrors, a turn does not")
+}
+
+@(test)
+glass_only_stores_private_depth_when_the_peel_can_restart :: proc(t: ^testing.T) {
+	targets := Targets{glass_zbuffer = 17}
+	p := Pass{t = &targets}
+	limit := u32(rhi.MAX_RENDER_PASS_COMMANDS / 3 - asset.MESH_MAX_SLOTS - 1)
+	for c in ([]struct {records: u32, store: rhi.Store_Op}{
+		{6, .Dont_Care}, {limit, .Dont_Care}, {limit + 1, .Store}, {max(u32), .Store},
+	}) {
+		p.draw_cursor = c.records
+		depth := glass_depth_attachment(&p)
+		testing.expect_value(t, depth.texture, targets.glass_zbuffer)
+		testing.expect_value(t, depth.load, rhi.Load_Op.Clear)
+		testing.expect_value(t, depth.clear, f32(0))
+		testing.expect_value(t, depth.store, c.store)
+	}
+}
+
+// The glass layers draw glass and the lit blends, the forward pass the
+// additive ones, which send their emission alone. A lit blend is Glass for the pipelines a game makes first
+// (abi.material_features), an additive one is not.
+@(test)
+the_glass_layers_draw_glass_and_lit_blends :: proc(t: ^testing.T) {
+	glass := DEFAULT_MATERIAL
+	glass.alpha_mode, glass.transmission = .Blend, 1
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode = .Blend
+	additive := DEFAULT_MATERIAL
+	additive.alpha_mode = .Additive
+	opaque := DEFAULT_MATERIAL
+	Case :: struct {
+		name:             string,
+		a, b:             Material_Desc,
+		layers, forward:  bool,
+		refracts:         bool,
+	}
+	cases := []Case{
+		{"glass", glass, glass, true, false, true},
+		{"lit blend", blend, blend, true, false, false},
+		{"additive", additive, additive, false, true, false},
+		{"lit blend beside an additive one", blend, additive, true, true, false},
+		{"glass beside a lit blend", glass, blend, true, false, true},
+		{"opaque beside a lit blend", opaque, blend, true, false, false},
+	}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		materials_set(r, {c.a, c.b})
+		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
+		entry := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE).translucent
+		testing.expectf(t, entry.glass == c.refracts, "%s: refracts %v", c.name, entry.glass)
+		layers, drawn := translucent_in_layers(entry), translucent_in_forward(entry)
+		testing.expectf(t, layers == c.layers && drawn == c.forward, "%s: in the layers %v, forward %v", c.name, layers, drawn)
+	}
+	for mode in asset.Alpha_Mode {
+		info := asset.MATERIAL_DEFAULTS
+		info.alpha_mode = mode
+		wanted := abi.Render_Features{.Decals} if mode == .Decal else {.Glass} if mode == .Blend else {}
+		testing.expectf(t, abi.material_features(info) == wanted, "%v: features %v", mode, abi.material_features(info))
+	}
+}
+
+@(test)
+only_visible_blends_reserve_draws_and_ask_for_back_lighting :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.features_ready = {.Glass}
+	defer delete(r.scene.instances)
+	defer delete(r.scene.translucent)
+	resize(&r.scene.instance_lists, 2)
+	defer delete(r.scene.instance_lists)
+	for layer, i in ([2]u32{1, 2}) {
+		inst: Gpu_Instance
+		inst.meta.w = layer << INSTANCE_LAYERS_SHIFT
+		inst.bounds_min.xyz, inst.bounds_max.xyz = {-1, -1, -1}, {1, 1, 1}
+		append(&r.scene.instances, inst)
+		append(&r.scene.translucent, Translucent{
+			instance = u32(i), slots = 4, multi_program = i == 1,
+			glass = true, layered = i == 1, transmits = i == 1,
+		})
+	}
+	for c in ([]struct {layers: u32, room: int, back: bool}{
+		{1, 1, false}, {2, 4, true}, {3, 5, true}, {0, 0, false}, {1, 1, false},
+	}) {
+		p := Pass{r = r}
+		p.frame.layers = c.layers
+		translucency_in_frustum(&p, &p.frame)
+		testing.expectf(t, p.blend_draw_room == c.room && p.glass_transmits == c.back,
+			"layers %d, draw capacity %d, back %v", c.layers, p.blend_draw_room, p.glass_transmits)
+	}
+}
+
+// The medium can put an exit in place of the surface. It does not ask
+// the lighting pass for the transmission ray of a diffuse back.
+@(test)
+the_sun_maps_answer_for_a_glass_front_on_either_side_of_a_medium :: proc(t: ^testing.T) {
+	Case :: struct {
+		name: string,
+		maps, medium: u32,
+		height: f32,
+		refracts, transmits, mapped, exit: bool,
+	}
+	for c in ([]Case{
+		{"sheet", 1, 0, 0, true, false, true, false},
+		{"unmapped", 0, 0, 0, true, false, false, false},
+		{"back light", 3, 0, 0, true, true, false, false},
+		{"crossing", 3, 1, 0, true, false, true, true},
+		{"at the limit", 3, 1, GLASS_MEDIUM_NEAR, true, false, true, true},
+		{"above dry cuts", 3, 1, GLASS_MEDIUM_NEAR + 0.01, true, false, true, false},
+		{"blends alone", 3, 0, 0, false, false, true, false},
+		{"back under water", 3, 1, -1, true, true, false, true},
+	}) {
+		p := Pass{glass_medium = c.medium, glass_refracts = c.refracts, glass_transmits = c.transmits}
+		p.frame.sun_maps.x = c.maps
+		p.glass_medium_top = 5
+		p.frame.camera_position.y = p.glass_medium_top + c.height
+		testing.expectf(t, glass_mapped(&p) == c.mapped, "%s", c.name)
+		testing.expectf(t, glass_can_exit(&p) == c.exit, "%s: medium exit", c.name)
+	}
 }

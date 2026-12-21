@@ -147,3 +147,38 @@ pack_sweep_liveness :: proc(t:^testing.T) {
     _,_,bad:=pack_seal(c,prefix,.Data,chunks)
     testing.expect_value(t,bad,kai.Error.Corrupt)
 }
+
+// Compaction reads neighbouring live chunks of a pack in one ranged GET.
+@(test)
+pack_sweep_merges_reads :: proc(t:^testing.T) {
+    m:Mock_S3
+    if !testing.expect(t,mock_start(&m)) {return}
+    defer mock_stop(&m)
+    c:=&m.client
+    prefix:=pack_prefix(c,{0=1},{0=2},.Data)
+    texts:=[]string{"c0","c1","c2","c3","c4","c5","c6","c7","c8","c9"}
+    chunks:=make([]Pack_Chunk,len(texts),context.temp_allocator)
+    for text,i in texts {chunks[i]=pack_sample(text)}
+    _,entries,e:=pack_seal(c,prefix,.Data,chunks,context.temp_allocator)
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    live:=make(map[store.Hash]bool,context.temp_allocator)
+    for i in ([]int{0,1,2,7}) {live[entries[i].hash]=true}
+    sync.mutex_lock(&m.lock)
+    before:=m.gets
+    sync.mutex_unlock(&m.lock)
+    testing.expect_value(t,pack_sweep(c,prefix,live,max(i64)),kai.Error.None)
+    sync.mutex_lock(&m.lock)
+    testing.expect_value(t,m.gets-before,2+1) // footer, trailer, one range for four chunks
+    testing.expect(t,m.deletes==1 && m.puts==2)
+    sync.mutex_unlock(&m.lock)
+    index,re:=pack_rebuild_index(c,prefix)
+    if !testing.expect_value(t,re,kai.Error.None) {return}
+    defer delete(index)
+    testing.expect_value(t,len(index),4)
+    for h in live {
+        location,found:=index[h]
+        out:[2]u8
+        testing.expect(t,found && pack_read_chunk(c,pack_key(prefix,location.pack),
+                                                  location.entry,out[:])==.None)
+    }
+}

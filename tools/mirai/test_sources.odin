@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:project"
+import "mirai:std/base"
 
 // A test the sources of a package declare. here: its file builds for this
 // system. device: it reaches the device of the GPU tests (device_mark), told
@@ -20,7 +21,7 @@ test_declared :: proc(folder:string,files:[]string={},device:=false,allocator:=c
     entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
     for entry in entries {
-        if entry.type!=.Regular || !strings.has_suffix(entry.name,".odin") {continue}
+        if entry.type!=.Regular || base.name_hidden(entry.name) || !strings.has_suffix(entry.name,".odin") {continue}
         listed:=len(files)==0 || test_file_among(files,entry.name)
         if !listed && !device {continue}
         data,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)

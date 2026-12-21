@@ -234,7 +234,7 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.redo",summary="Does again the operations undos took back, newest first; nothing is left to redo after any other operation.",params=type_info_of(Api_Kai_Redo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_redo})
     api_register(s,st,{name="kai.resolve",summary="The files of the working copy in conflict, or the one named, an asset with the fields both sides changed apart, as the working copy is recorded now; a file with one way resolves it first: field by field with the conflicts that take theirs, one side whole, or as it was edited by hand (mark); with all, every file takes one side. What it resolves is written and recorded, and what is asked wrong changes nothing.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Conflicts),flags={.Destructive},run=api_kai_resolve})
     api_register(s,st,{name="kai.bookmark",summary="The bookmarks of the workspace, then those the project's org shares and the newest commit each other machine backed up; sets or removes one of the workspace first when asked (kai.publish moves a shared one).",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
-    api_register(s,st,{name="kai.workspace",summary="Upkeep of the machine's store: prune cuts the operation log of every repository to its last 30 days and what the workspaces stand on, then reclaims what nothing reaches any more. Undo does not go past a prune.",params=type_info_of(Api_Kai_Workspace_Params),result=type_info_of(Api_Kai_Pruned),flags={.Destructive},run=api_kai_workspace_upkeep})
+    api_register(s,st,{name="kai.workspace",summary="Upkeep of the machine's store: prune cuts the operation log of every repository to its last 30 days and what the workspaces stand on, forgets the cache results the machine's cache policy expires (14 days unread, 20 GiB by default), then reclaims what nothing reaches any more. Undo does not go past a prune.",params=type_info_of(Api_Kai_Workspace_Params),result=type_info_of(Api_Kai_Pruned),flags={.Destructive},run=api_kai_workspace_upkeep})
     kai_team_api_register(s,st)
 }
 
@@ -544,7 +544,7 @@ api_kai_workspace_upkeep :: proc(s:^Session,call:^api.Call) {
     }
     w:=api_kai_workspace(s,call)
     if w==nil {return}
-    result,e:=ka.prune(w.repo.s,time.now()._nsec)
+    result,e:=ka.prune(w.repo.s,time.now()._nsec,s.engine_root)
     if e!=.None {
         api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e))
         return

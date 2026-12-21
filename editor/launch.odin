@@ -126,7 +126,7 @@ run :: proc(
         else {next,s.live_next=s.live_next,nil}
         if options.frames>0 {options.frames-=int(s.frame)}
         options.headless,options.hidden=s.headless,s.hidden
-        options.native_resolution=s.native_resolution
+        options.render_scale=s.render_scale
     }
     live_dispose(s.live_next)
     s.live_next=nil

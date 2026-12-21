@@ -219,6 +219,46 @@ pack_rebuild_index :: proc(c:^S3_Client,prefix:string,allocator:=context.allocat
     return rebuilt,.None
 }
 
+// Dead bytes read through between live chunks rather than paying another request.
+PACK_READ_SLACK :: 1<<20
+PACK_READ_MOST :: 16<<20
+
+// The live chunks of a pack in few ranged reads, each chunk checked against its hash.
+@(private)
+pack_read_live :: proc(c:^S3_Client,key:string,entries:[]Pack_Entry,live_set:map[store.Hash]bool,
+                       live,count:int) -> (data:[]u8,chunks:[]Pack_Chunk,error:kai.Error) {
+    spans:=make([dynamic][2]i64,0,count,context.temp_allocator)
+    reads:=make([dynamic]kai.Span_Read,context.temp_allocator)
+    data_e,chunks_e:mem.Allocator_Error
+    data,data_e=make([]u8,live,context.allocator)
+    chunks,chunks_e=make([]Pack_Chunk,count,context.allocator)
+    defer if error!=.None {delete(data);delete(chunks)}
+    if data_e!=nil || chunks_e!=nil {return data,chunks,.Out_Of_Memory}
+    for entry in entries {
+        if !live_set[entry.hash] {continue}
+        if _,e:=append(&spans,[2]i64{entry.offset,i64(entry.size)});e!=nil {return data,chunks,.Out_Of_Memory}
+        chunks[len(spans)-1].hash=entry.hash
+    }
+    kai.reads_merge(spans[:],PACK_READ_SLACK,PACK_READ_MOST,&reads) or_return
+    buffer:[dynamic]u8
+    defer delete(buffer)
+    at:=0
+    for r in reads {
+        if r.offset<PACK_HEADER+36 || r.offset>PACK_MAX-r.size-PACK_FOOTER {return data,chunks,.Corrupt}
+        if resize(&buffer,int(r.size))!=nil {return data,chunks,.Out_Of_Memory}
+        _=s3_request(c,"GET",key,r.offset,buffer[:]) or_return
+        for span,i in spans[r.first:][:r.count] {
+            out:=data[at:][:span[1]]
+            copy(out,buffer[span[0]-r.offset:][:span[1]])
+            chunk:=&chunks[r.first+i]
+            if store.Hash(blake3.hash(out))!=chunk.hash {return data,chunks,.Corrupt}
+            chunk.bytes=out
+            at+=len(out)
+        }
+    }
+    return data,chunks,.None
+}
+
 // The caller holds the space's writer lock and supplies its complete live set.
 // The cutoff is an inclusive Unix second. Replace before removing any source.
 pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
@@ -236,21 +276,8 @@ pack_sweep :: proc(c:^S3_Client,prefix:string,live_set:map[store.Hash]bool,
         }
         if live*2>=total {continue}
         if live>0 {
-            data,e:=make([]u8,live,context.allocator)
-            if e!=nil {return .Out_Of_Memory}
-            defer delete(data)
-            chunks,ce:=make([]Pack_Chunk,count,context.allocator)
-            if ce!=nil {return .Out_Of_Memory}
-            defer delete(chunks)
-            at,i:=0,0
-            for entry in entries {
-                if !live_set[entry.hash] {continue}
-                out:=data[at:at+entry.size]
-                pack_read_chunk(c,item.key,entry,out) or_return
-                chunks[i]={entry.hash,out}
-                at+=entry.size
-                i+=1
-            }
+            data,chunks:=pack_read_live(c,item.key,entries,live_set,live,count) or_return
+            defer {delete(data);delete(chunks)}
             _,sealed:=pack_seal(c,prefix,kind,chunks,context.allocator) or_return
             delete(sealed)
         }

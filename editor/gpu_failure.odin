@@ -52,3 +52,20 @@ gpu_failure_notify :: proc(s:^Session) {
     log.warnf("the editor started again because the GPU of the one before stopped working: %s",s.gpu_lost_before)
     notify(s,"The editor started again because the GPU stopped working")
 }
+
+// A headless editor measures, captures and plays the project for whoever
+// drives it: with the shaders it started with failed, or lacking a stage a
+// pass asks for, it would measure frames without them. It ends before its API
+// opens, or after the frame that found it, with EDITOR_SHADERS, naming them.
+// Shaders an edit of its session published fail alone and show (host.app_shaders_problem).
+@(private)
+shaders_failure_react :: proc(s:^Session) -> bool {
+    if !s.headless || s.shaders_failed || s.app==nil || s.app.shaders.reloads>0 {return false}
+    problem:=host.app_shaders_problem(s.app)
+    if problem=="" {return false}
+    s.shaders_failed=true
+    log.errorf("the editor ends: %s",problem)
+    fmt.eprintfln("mirai: the headless editor ends, since what it would measure lacks shaders of the project: %s. Generate them again once their sources are fixed (mirai shaders --project)",problem)
+    s.quit=true
+    return true
+}

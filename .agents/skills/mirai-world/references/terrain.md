@@ -88,7 +88,9 @@ Volumes pack top-4 weights in `uv0`/`uv1`.
   Volumes register none.
 - **`Terrain_Layers` (`terrain_surface.slang`, `terrain_blend.slang`)**: blends top 2–3 layers via
   generated `layers_table` with biplanar projection, whiteout normals, `detile`, `variation`, and
-  `far_tiling`.
+  `far_tiling`. It reads one shown layer at a time into three slots (a fourth never shows) and
+  keeps per-slot values in vectors picked by a mask, never in arrays indexed in a loop: the
+  resolve stage is register bound, and those arrays go to local memory.
 
 ### Volume interior
 
@@ -138,8 +140,8 @@ region,mirror,edit_layer}`. In Edit they run without selection as single undo st
 and per-layer cubic metres/material:
 
 - **Dust (`dust.odin`)**: `Terrain_Dust` emits `core.Births` per material to `vfx` channels.
-- **Pieces & drops**: `terrain_debris` plugin (`Terrain_Debris`, `Debris_Owed`) spawns rigid piece
-  and drop prefabs per cubic metre removed (server/non-client only).
+- **Pieces & drops (`debris.odin`)**: `Terrain_Debris` spawns rigid piece and drop prefabs per
+  cubic metre removed (server/non-client only); `Debris_Owed` keeps what falls short of one.
 
 ## Ground
 

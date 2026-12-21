@@ -25,16 +25,61 @@
 ## Scene resolution
 
 - `Settings.resolution` targets spanned window lines (capped at 1 px/point on Retina and floored at
-  `RENDER_SCALE_MIN`; `RESOLUTION_NATIVE` = full lines; `0` Auto picks largest `RESOLUTION_STEPS`
-  <= 85% of point lines, one step below display). Texture views render at texture size; CPU devices
-  keep 360 lines.
+  `RENDER_SCALE_MIN`; `RESOLUTION_NATIVE` = full lines; `0` Auto draws `Settings.render_scale` of
+  the point lines, `resolution_auto`). Texture views render at texture size; CPU devices keep 360
+  lines.
 - TAA resolves at 1 px/point (`Targets.resolved_width`: Post stage, HDR PostProcess, and TAA
   histories run here; tonemap scales bilinearly to drawable; frame generation uses drawable size;
   UI, panels, lines, and outlines draw at full drawable resolution). G-buffer textures bias mip by
   `log2(render / resolved)`.
 - `Graphics_Settings.resolution` defaults to Auto (0) and is never modified by presets (presets are
-  applied via `graphics_preset_apply`, never stored). Antialiasing techniques have no independent
-  scale.
+  applied via `graphics_preset_apply`, never stored); chosen lines, Native included, win over the
+  preset's `render_scale` (Low 50, Medium 67, High 77, Ultra 100 %). Antialiasing techniques have
+  no independent scale.
+- **Presets scale per-pixel work:** besides the render scale, Medium takes 7 light samples and
+  coarse subsurface, Low also drops the contact occlusion pass.
+- **Default preset by GPU class:** `graphics_settings_for_device` picks the preset of
+  `graphics_gpu_index` against `GRAPHICS_GPU_INDEX_PRESETS` (Medium 25, High 60, Ultra 200):
+  Apple M-series by generation and tier from the device name (M1 15, +5 per generation, Pro x1.8,
+  Max x3.6, Ultra x7.2), discrete GPUs with ray queries by memory (8 GB = 100), discrete without
+  them 40, integrated 15; capped at Medium without ray queries. `MIRAI_GPU_INDEX=<n>` overrides it.
+
+## Dynamic resolution
+
+- `Graphics_Settings.dynamic_resolution` (on by default, no preset changes it) sets
+  `Settings.frame_budget_ms` = 0.9 of a frame of the cap (`graphics_frames_shown`: frame limit or
+  VSync refresh; none uncapped or under `MIRAI_DYNRES=0`) and `Settings.dynamic_least` from
+  `GRAPHICS_DYNAMIC_LEAST` (Low 0.5, Medium 0.6, High 0.65, Ultra 0.75 of each target side).
+  `dynamic_resolution_least` also keeps 67% of each resolved side. A larger output may go
+  lower if the input still covers 1920 by 1080 pixels, matching the longer sides. The stricter
+  floor wins across window views. A smaller explicit target keeps its full size. Medium at
+  1440 by 900 therefore holds 965 by 603 even when over budget.
+- `render/dynamic_resolution.odin`: `dynamic_resolution_next` follows `Stats.gpu_ms` (cost goes
+  with the square of the scale), falls at once past the budget, rises slowly under 0.85 of it.
+  A change of display refresh updates the VSync budget even with unchanged graphics settings.
+  Only rendered window views with a temporal resolve follow it. Captures (`offscreen`) and
+  texture views draw all of their targets. UI-only frames do not adjust the scale. The player
+  reports the window's drawn extent, including the reduction.
+- Targets keep their size (`Targets.full_width/height`); a frame draws the top-left
+  `Targets.width/height` (`Render_Pass_Desc.area` sets viewport and scissor). Shaders read
+  `Gpu_Frame.resolution` (drawn) and `Gpu_Frame.screen` (xy drawn/full share, zw the previous
+  frame's drawn size): samples of screen targets go through `screen_uv`/`screen_uv_inside`
+  (`scene.slang`), loads clamp to `resolution`, the HiZ test of the previous frame takes
+  `screen.zw`. A new pass that samples a screen target by UV must scale it by `screen.xy`.
+- Upscaler plugins read `Pass.target_width/height` (allocated), `previous_width/height` and
+  `target_scale_min` (least share) next to `Pass.width/height` (drawn).
+
+## Media grid
+
+- `media_grid(width, height, Settings.media)` sizes the froxels of a view from its render
+  resolution: a column every `pixels`, square rows, `slices` to `MEDIA_DISTANCE` plus `far_slices`,
+  each clamped (`MEDIA_SIDE_MAX` 512 cells per side). Cells grow until the media fit `megabytes`
+  (`media_grid_bytes`). Every consumer (fog, glass, forward blends, particles) reads the
+  `Media_Grid` uniform; plugins call `stage_media_grid`.
+- `Graphics_Settings.volumetric_fog` picks `GRAPHICS_FOG_CELLS`: Low 16 px 64+16 in 16 MB, Medium
+  the same in 32 MB, High 12 px 64+32 in 64 MB, Ultra 8 px 96+32 in 128 MB. At 4K, Ultra lights
+  240x135 cells (16 px, 119 MB). Medium at 67% of 1440x900 lights 185 k cells (5.4 MB), where
+  every view used to light 1.54 M (45 MB).
 
 ## Inspection modes
 

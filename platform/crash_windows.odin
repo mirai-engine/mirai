@@ -61,7 +61,14 @@ crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
     crash_put(&o,"\n")
     process:=win32.GetCurrentProcess()
     win32.SymSetOptions(win32.SYMOPT_LOAD_LINES|win32.SYMOPT_DEFERRED_LOADS)
-    symbols:=bool(win32.SymInitialize(process,nil,true))
+    // The folders of the modules on the path, as the sampler has them: the PDBs
+    // are beside the modules, not where they were linked.
+    // Their path in pages asked of the system, not of the heap, which a crash
+    // may have broken; nor of the stack, which may be the one that overflowed.
+    room:=win32.VirtualAlloc(nil,SYMBOL_PATH_MAX,win32.MEM_COMMIT|win32.MEM_RESERVE,win32.PAGE_READWRITE)
+    symbol_path:cstring
+    if room!=nil {symbol_path=symbol_path_write(([^]u8)(room)[:SYMBOL_PATH_MAX])}
+    symbols:=bool(win32.SymInitialize(process,symbol_path,true))
     frames:[CRASH_FRAMES]rawptr
     count:=int(win32.RtlCaptureStackBackTrace(0,CRASH_FRAMES,&frames[0],nil))
     // The frames from the handler to the fault are not the program's.
@@ -75,6 +82,7 @@ crash_filter :: proc "system" (info:^win32.EXCEPTION_POINTERS) -> win32.LONG {
     if first==0 {crash_frame(&o,process,symbols,uintptr(record.ExceptionAddress),false)}
     for i in first..<count {crash_frame(&o,process,symbols,uintptr(frames[i]),i>first)}
     if symbols {win32.SymCleanup(process)}
+    if room!=nil {win32.VirtualFree(room,0,win32.MEM_RELEASE)}
     crash_events_report(&o)
     crash_flush(&o)
     if o.count>1 {win32.CloseHandle(o.sinks[1])}

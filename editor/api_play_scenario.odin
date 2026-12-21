@@ -218,7 +218,7 @@ scenario_files :: proc(root,path:string,allocator:=context.allocator) -> (files:
     if error!=nil {return nil,fmt.aprintf("%s could not be read: %s",file,os.error_string(error),allocator=allocator)}
     list:=make([dynamic]string,allocator)
     for entry in entries {
-        if entry.type!=.Directory && strings.has_suffix(entry.name,SCENARIO_EXTENSION) {append(&list,project.path(file,entry.name,allocator=allocator))}
+        if entry.type!=.Directory && !base.name_hidden(entry.name) && strings.has_suffix(entry.name,SCENARIO_EXTENSION) {append(&list,project.path(file,entry.name,allocator=allocator))}
     }
     if len(list)==0 {return nil,fmt.aprintf("%s has no scenarios: write them as %s files there",file,SCENARIO_EXTENSION,allocator=allocator)}
     if len(list)>API_SCENARIO_FILES {return nil,fmt.aprintf("%s has %d scenarios and a call runs %d at most: run its files by parts",file,len(list),API_SCENARIO_FILES,allocator=allocator)}

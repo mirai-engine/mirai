@@ -6,7 +6,6 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:unicode/utf8"
-import "mirai:asset"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:host"
@@ -124,7 +123,10 @@ api_diagnostics :: proc(s:^Session,call:^api.Call) {
         for known in listed[:min(len(listed),API_DIAGNOSTICS_LIMIT)] {
             buffer:[base.ASSET_ID_TEXT]u8
             entry:=Api_Engine_Diagnostics_Result_Asset_Errors{id=strings.clone(base.asset_id_format(known.id,buffer[:]),call.allocator),kind=fmt.tprint(known.kind),problem=fmt.tprint(known.problem),detail=fmt.tprint(known.detail)}
-            if known.detail==.Version {entry.message=api_asset_stale(app.assets,known.id)}
+            if host.assets_load_failure(known) {
+                entry.path=strings.clone(host.assets_name(app.assets,known.id,&buffer),call.allocator)
+                entry.message=strings.clone(host.assets_error_text(app.assets,known),call.allocator)
+            }
             if known.problem==.Coverage {entry.message="a masked material is cut by its mask map, never by its program: the program sets alpha; declare the mask as maps.mask and leave alpha out of the program, or make the material blend"}
             append(&errors,entry)
         }
@@ -199,23 +201,4 @@ api_diagnostics_console :: proc(c:^Console,params:^Api_Diagnostics_Params,alloca
     r.omitted=max(len(entries)-params.limit,0)
     r.serial_,r.counts,r.entries=int(c.serial),serial.Json(strings.to_string(counts)),entries[r.omitted:]
     return
-}
-
-// What to do about an asset of a version this build does not read: which
-// file it is and how to import it again.
-@(private="file")
-api_asset_stale :: proc(a:^host.Assets,id:base.Asset_Id) -> string {
-    record,found:=asset.registry_find(&a.registry,id)
-    if !found {return ""}
-    path:=asset.registry_file_path(&a.registry,record.path,context.temp_allocator)
-    if why:=asset.registry_version_problem(record);why!="" {
-        if .Cooked not_in record.flags || path=="" {return why}
-        return fmt.tprintf("%s: %s",path,asset.file_error_text(.Version,path,&a.types))
-    }
-    data,error:=asset.registry_read(&a.registry,record.path,context.temp_allocator)
-    if error!=.None {return ""}
-    file:asset.Asset
-    if asset.asset_take(&file,data,context.temp_allocator)!=.None {return ""}
-    defer asset.asset_close(&file)
-    return asset.version_message(&file,&a.types,path,allocator=context.temp_allocator)
 }

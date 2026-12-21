@@ -1,28 +1,29 @@
 #include "native.slang"
 // cost: counts by mesh and material too (cost.slang), in the frame of a
 // request alone.
-//! variant cost MIRAI_COST=1
+//! constant cost MIRAI_COST
 // The second pass of the cull of the maps of the shadows (shadow_cull.slang):
 // a thread for each test of a cluster shadow_maps.comp handed over
 // (cut_tests_write), of the level of its chain the views draw. One that the map draws (shadow_map_draws: its box, at rest or posed by the skin
 // this frame, reaches the volume of the map, is wide enough for its texels
-// and, of a level of the sun, casts into the view) goes to the list the lists
+// and, of a level of the sun, covers a square of it a receiver of the view
+// reads and casts into the view) goes to the list the lists
 // of the raster draw into the atlas (raster_lists.slang): in the tested
 // raster bin those of masked materials, which their coverage decides, all of
 // them two-sided, with the slot of the program whose stage places them
 // (batch_program_slot) where the map shows what it moves. One past the room
 // of the list is left out and counted, and the list grows for the frames
 // after.
+#define SHADOW_RECEIVERS_SLOT SLOT_PASS6
 #include "trace.slang"
 #include "cut.slang"
 #include "shadow_maps.slang"
 #include "visibility.slang"
 #include "raster_lists.slang"
 #include "shadow_cull.slang"
+#include "batch_cull.slang"
 #include "cull_stats.slang"
-#ifdef MIRAI_COST
 #include "cost.slang"
-#endif
 #define MIRAI_GROUP_X CULL_TEST_GROUP
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -50,6 +51,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Cluster c = mesh_cluster(mesh, k);
     Shadow_Map m = sun_level(map);
     float3 low, high;
+    bool tightened = false;
     // Its box; of a pose not known yet, that of its instance.
     if (inst.pose_slot == INVALID) {
         cluster_world_box(inst, mesh, c, low, high);
@@ -57,7 +59,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         // now, and what the function vertex of its programs moves, by its
         // reach, where the map draws it so (shadow_map_grown).
         if (instance_batched(instance)) {
-            float grown = shadow_map_grown(m, batch_row(batch_of(instance)));
+            Instance row = batch_row(batch_of(instance));
+            float growth = shadow_map_grown(m, row);
+            float grown = batch_cull_reach(row, inst, high.y, growth);
+            tightened = grown < growth;
             low -= grown;
             high += grown;
         }
@@ -66,7 +71,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (posed_bounds(pose_at(inst.pose_slot), k, pose)) instance_world_box(inst, pose.low, pose.high, low, high);
         else { low = inst.bounds_min.xyz; high = inst.bounds_max.xyz; }
     }
-    if (!shadow_map_draws(m, low, high)) return;
+    if (!shadow_map_draws(map, m, low, high, tightened)) return;
     bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
     uint level = mesh_level_word(mesh, c.level);
     Cluster_Block b = cluster_block_at(mesh, c, level);
@@ -110,7 +115,5 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         InterlockedAdd(stats[0].shadow[SHADOW_STATS_TRIANGLES], triangles);
     }
     WAVE_KEYED_ADD(stats[0].shadow_rows[map * SHADOW_ROW_WORDS + SHADOW_ROW_CLUSTERS], map, 1u);
-#ifdef MIRAI_COST
-    cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
-#endif
+    if (MIRAI_COST) cost_add(instance_mesh(inst), entry.material, COST_SHADOW_CLUSTERS, 1u);
 }

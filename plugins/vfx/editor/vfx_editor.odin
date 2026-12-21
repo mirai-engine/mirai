@@ -75,7 +75,6 @@ VFX_THUMBNAILS_DEFAULT :: Vfx_Thumbnails{provider={kinds={0=effect.PARTICLE_KIND
 Vfx_Cards :: struct {provider:editor.Card_Provider}
 VFX_CARDS_DEFAULT :: Vfx_Cards{provider={
     cards={0={recipe="particles",group="Logic",icon=.Particles,color=PARTICLES_COLOR,component=vfx.Particle_Emitter}},
-    count=1,
 }}
 
 @(storage)

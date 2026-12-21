@@ -265,6 +265,70 @@ material_rows_go_to_the_gpu_alone_and_only_when_their_values_change :: proc(t:^t
 }
 
 @(test)
+material_edits_follow_slots_overlays_and_batches_only_where_they_are_drawn :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	if !testing.expect(t, scene_init(r)) {return}
+	defer scene_destroy(r)
+	s := &r.scene
+	vertices, indices := edit_grid(4, 2)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+	if !testing.expect(t, ok) {return}
+	mats: [24]Material_Desc
+	for &m in mats {m = DEFAULT_MATERIAL}
+	if !testing.expect(t, materials_set(r, mats[:])) {return}
+	a := Instance_Desc{object_id = 1, mesh = mesh, transform = Mat4(1), material = 3}
+	a.slot_materials[0] = 5 // row 4, overriding row 3
+	a.overlays = {count = 1, entries = {0 = {enabled = true, material = 5}}}
+	b := Instance_Desc{object_id = 2, mesh = mesh, transform = Mat4(1), hidden = true}
+	b.transform[0, 3] = 42
+	if !testing.expect(t, scene_update(r, 0, {a, b})) {return}
+	// The same user of several changes is woken once. Unused rows do not
+	// expand the change, even with more than sixteen edits together.
+	s.changes = {}
+	for &m in mats {m.roughness = 0.32}
+	testing.expect(t, materials_set(r, mats[:]))
+	testing.expect(t, !s.changes.all && s.changes.count == 1 && abs(s.changes.spheres[0].x) < 0.001)
+	check :: proc(t: ^testing.T, r: ^Renderer, mats: []Material_Desc, row: u32, count: int) {
+		r.scene.changes = {}
+		mats[row - 1].roughness += 0.01
+		testing.expect(t, materials_update(r, mats, {row}))
+		testing.expect(t, !r.scene.changes.all)
+		testing.expect_value(t, int(r.scene.changes.count), count)
+	}
+	for row in u32(1) ..= 5 {check(t, r, mats[:], row, 1 if row >= 3 else 0)}
+	mats[2].alpha_mode = .Blend
+	s.instances_dirty = false
+	testing.expect(t, materials_update(r, mats[:], {3}))
+	testing.expect(t, !s.instances_dirty && len(s.translucent) == 1 && s.overlay_count == 0)
+	mats[2].alpha_mode = .Opaque
+	testing.expect(t, materials_update(r, mats[:], {3}))
+	testing.expect(t, len(s.translucent) == 0 && s.overlay_count == 1)
+
+	a.object_id, a.slot_materials, a.overlays = 3, {}, {}
+	b.hidden = false
+	testing.expect(t, scene_update(r, 0, {a, b}))
+	check(t, r, mats[:], 3, 1)
+	check(t, r, mats[:], 4, 0)
+	check(t, r, mats[:], 5, 0)
+	check(t, r, mats[:], 1, 1)
+	testing.expect(t, abs(s.changes.spheres[0].x - 42) < 0.001)
+	testing.expect(t, scene_update(r, 1, nil, true))
+	check(t, r, mats[:], 1, 0)
+	testing.expect(t, scene_update(r, 1, {b}))
+	check(t, r, mats[:], 1, 1)
+	_, problem := batch_set(r, 0, 0, {mesh = mesh, material = 6, flags = {.Ray_Visible}}, {batch_instance({10, 0, 0}, 1, 1)})
+	if !testing.expect_value(t, problem, "") {return}
+	check(t, r, mats[:], 6, 1)
+	testing.expect(t, mesh_remove(r, mesh))
+	for row in u32(1) ..= 6 {check(t, r, mats[:], row, 0)}
+	testing.expect_value(t, s.material_link_count, 0)
+}
+
+@(test)
 scene_set_changes_the_light_only_around_what_comes_goes_or_changes :: proc(t:^testing.T) {
     r:=new(Renderer);defer free(r)
     r.allocator=context.allocator
@@ -331,12 +395,18 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     scene_given(r,{original,Instance_Desc{object_id=2,mesh=handle,transform=Mat4(1),tint={0,1,0}}},nil,{},{})
     kept:=r.scene.instances[0]
     r.scene.instances_dirty=false
+    tlas_settle(&r.scene)
+    r.scene.tlas_nodes_dirty,r.scene.tlas_refs_dirty=false,false
+    testing.expect(t,r.scene.hw_instances[1].mask_flags&255!=0)
     replacement:=Instance_Desc{object_id=2,copy_owner=1,mesh=handle,transform=Mat4(1),material=2,tint={0,0,1}}
     r.scene.changes={}
     testing.expect(t,scene_update(r,1,{replacement}))
     testing.expect(t,!r.scene.changes.all && r.scene.changes.count==1,"the light changes around the instance before, not everywhere: the rays of the probes go through the glass it is after")
     testing.expect_value(t,r.scene.instances[0],kept)
     testing.expect(t,!r.scene.instances_dirty && r.scene.instances[1].meta.w&INSTANCE_FLAG_TRANSLUCENT!=0)
+    tlas_settle(&r.scene)
+    testing.expect(t,r.scene.hw_instances[1].mask_flags&255==0,"no scene ray meets an all-blended instance")
+    testing.expect(t,!r.scene.tlas_refs_dirty && !r.scene.tlas_nodes_dirty,"the same boxes keep the software tree")
     testing.expect_value(t,len(r.scene.translucent),1)
     testing.expect_value(t,r.scene.overlay_count,1)
     testing.expect(t,scene_update(r,2,{original}))
@@ -347,6 +417,66 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     testing.expect_value(t,r.scene.overlay_count,1)
     testing.expect(t,mesh_remove(r,handle))
     testing.expect_value(t,r.scene.overlay_count,0)
+}
+
+@(test)
+scene_sparse_edits_keep_the_slots_of_mixed_materials_after_view_sort :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	if !testing.expect(t, scene_init(r)) {return}
+	defer scene_destroy(r)
+	s := &r.scene
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	coat, blend := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	coat.coat.weight = 0.5
+	blend.alpha_mode, blend.opacity = .Blend, 0.5
+	other := coat
+	other.roughness = 0.23
+	if !testing.expect(t, materials_set(r, {coat, blend, other})) {return}
+	mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+	if !testing.expect(t, ok) {return}
+	rows: [8]Instance_Desc
+	for &row, i in rows {
+		row = {object_id = u64(i + 1), mesh = mesh, transform = Mat4(1), layers = u32(i % 2 + 1)}
+		row.transform[0, 3] = f32(i)
+	}
+	if !testing.expect(t, scene_update(r, 0, rows[:])) {return}
+	p := Pass{r = r}
+	frame := Gpu_Frame{layers = 2}
+	testing.expect_value(t, len(glass_visible(&p, &frame)), len(rows)/2)
+	if !testing.expect(t, len(s.writers) == len(rows) && len(s.translucent) == len(rows)) {return}
+	order: [len(rows)]u32
+	for entry, i in s.translucent {order[i] = entry.instance}
+	for &row, i in rows {
+		if i % 2 == 1 {continue}
+		row.slot_materials[0] = 4
+		testing.expect(t, scene_update(r, u32(i), {row}))
+	}
+	for entry, i in s.writers {testing.expect_value(t, entry.instance, u32(i))}
+	for entry, i in s.translucent {testing.expect_value(t, entry.instance, order[i])}
+	// Remove both the sorted prefix and the hidden suffix in a different order.
+	for i in ([len(rows)]u32{1, 6, 3, 0, 7, 2, 5, 4}) {
+		rows[i].hidden = true
+		testing.expect(t, scene_update(r, i, {rows[i]}))
+		for entry in s.writers {testing.expect(t, !rows[entry.instance].hidden)}
+		for entry in s.translucent {testing.expect(t, !rows[entry.instance].hidden)}
+	}
+	testing.expect(t, len(s.writers) == 0 && len(s.translucent) == 0)
+	for &row in rows {row.hidden = false}
+	testing.expect(t, scene_update(r, 0, rows[:]))
+	testing.expect(t, materials_set(r, {coat, coat, other}) && len(s.translucent) == 0)
+	testing.expect(t, materials_set(r, {coat, blend, other}) && len(s.translucent) == len(rows))
+	testing.expect(t, scene_update(r, 3, nil, true))
+	testing.expect(t, len(s.writers) == 3 && len(s.translucent) == 3)
+	testing.expect(t, scene_update(r, 3, rows[3:]))
+	scene_instances_clear(s)
+	testing.expect(t, scene_update(r, 0, rows[:]))
+	testing.expect(t, len(s.writers) == len(rows) && len(s.translucent) == len(rows))
+	testing.expect(t, mesh_remove(r, mesh))
+	testing.expect(t, len(s.writers) == 0 && len(s.translucent) == 0)
 }
 
 @(test)
@@ -699,7 +829,10 @@ occluders_list_what_moved_came_or_went_and_the_lights_that_moved :: proc(t: ^tes
 	s.occluders.boxes[0] = {low = {1, 2, 3}, high = {4, 5, 6}, instance = 7}
 	s.occluders.count = 1
 	frame_occluders(&f, &s.occluders)
-	testing.expect_value(t, f.moved, [4]u32{1, 1, MOVED_SUN, 0})
+	testing.expect_value(t, f.moved, [4]u32{1, 1, MOVED_SUN, 3})
+	testing.expect_value(t, f.scatter_changes[0], Vec4{0, 2, 0, 5})
+	testing.expect_value(t, f.scatter_changes[1], Vec4{4, 2, 0, 5})
+	testing.expect_value(t, f.scatter_changes[2], Vec4{4.5, 2, 0, 5})
 	testing.expect(t, transmute(u32)f.moved_boxes[0][0].w == 7 && f.moved_boxes[0][0].xyz == Vec3{1, 2, 3} && f.moved_boxes[0][1].xyz == Vec3{4, 5, 6} && f.moved_lights[0][0] == 1)
 }
 
@@ -933,8 +1066,8 @@ the_values_of_an_instance_cost_words_of_the_pool_and_no_material_row :: proc(t:^
     // A layer given in place puts it with what has layers, still without a row.
     coat:=rough
     coat.coat.weight=1
-    testing.expect(t,len(s.reflective)==0 && scene_tint(r,{7},{{1,1,1}},{{}},{held(r,coat)}))
-    testing.expect(t,len(s.reflective)==1 && s.reflective[0].instance==u32(7) && s.reflective[0].layered && len(s.materials)==rows)
+    testing.expect(t,len(s.writers)==0 && scene_tint(r,{7},{{1,1,1}},{{}},{held(r,coat)}))
+    testing.expect(t,len(s.writers)==1 && s.writers[0].instance==u32(7) && .Layers in s.writers[0].needs && len(s.materials)==rows)
     // A fade given in place blends no row that is not blended: the raster
     // leaves its pixels out, and rays and the maps of the shadows test every
     // triangle of it.
@@ -1166,6 +1299,10 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 	metal.metallic = 1
 	coated := thin
 	coated.coat.weight = 1
+	paint := DEFAULT_MATERIAL
+	paint.coat.weight = 1
+	brushed := paint
+	brushed.anisotropy.amount = 0.45
 	tinted := thin
 	tinted.specular_color = {0.5, 0.8, 1}
 	dense := thin
@@ -1186,6 +1323,8 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		{"thin", thin, true, false, true},
 		{"thin metal", metal, true, false, true},
 		{"with a coat", coated, true, true, true},
+		{"coat alone", paint, true, true, false},
+		{"brushed paint", brushed, true, true, false},
 		{"with a specular color", tinted, true, true, true},
 		{"with another IOR", dense, true, true, true},
 		{"fuzz alone", fuzzy, true, true, false},
@@ -1206,9 +1345,112 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
 		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
 		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
-		testing.expectf(t, a.reflectance == c.reflectance && a.layered == c.layered && a.transmits == c.transmits,
-			"%s: reflectance %v layered %v transmits %v", c.name, a.reflectance, a.layered, a.transmits)
+		p := Pass{gbuffer = a.needs}
+		only_coat := c.given.coat.weight > 0 && !c.transmits && c.given.anisotropy.amount == 0
+		testing.expect_value(t, .Coat_Only in a.needs, only_coat)
+		testing.expectf(t, pass_coat_only(&p) == only_coat,
+			"%s: only the coat may need a layer, got %v", c.name, p.gbuffer)
+		testing.expectf(t, (.Reflectance in a.needs) == c.reflectance && (.Layers in a.needs) == c.layered && (.Transmission in a.needs) == c.transmits,
+			"%s: G-buffer needs %v", c.name, a.needs)
 	}
+}
+
+@(test)
+resolve_tracks_maps_added_to_and_removed_from_a_live_material :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	append(&r.textures.textures, 1)
+	defer delete(r.textures.textures)
+	r.textures.count = 1
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	paint := DEFAULT_MATERIAL
+	paint.coat.weight = 1
+	testing.expect(t, materials_set(r, {paint}))
+	testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1}}, nil, {}, {}))
+	base := gbuffer_needs(&r.scene, nil)
+	testing.expect(t, .Layers in base)
+	for _, kind in paint.textures {
+		with := paint
+		with.textures[kind] = 1
+		testing.expect(t, materials_update(r, {with}, {1}))
+		testing.expectf(t, (gbuffer_needs(&r.scene, nil) == base) == (kind == .Base_Color || kind == .Mask || kind == .Emission), "%v", kind)
+		testing.expect(t, materials_update(r, {paint}, {1}))
+		testing.expect_value(t, gbuffer_needs(&r.scene, nil), base)
+	}
+}
+
+@(test)
+decal_writers_follow_camera_layers_and_material_edits :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	mesh, ok := edit_add(r, vertices[:], indices[:], {0, 1})
+	if !testing.expect(t, ok) {return}
+	ink := DEFAULT_MATERIAL
+	ink.alpha_mode, ink.decal.writes = .Decal, {.Color}
+	glow := ink
+	glow.decal.writes = {.Emission}
+	if !testing.expect(t, materials_set(r, {ink, glow}), r.error) {return}
+	if !testing.expect(t, scene_given(r, {
+		{object_id = 1, mesh = mesh, transform = Mat4(1), material = 1, layers = 1},
+		{object_id = 2, mesh = mesh, transform = Mat4(1), material = 2, layers = 2},
+	}, nil, {}, {}), r.error) {return}
+	for c in ([]struct{layers: u32, expected: Gbuffer_Needs}{
+		{1, {.Decals}}, {2, {.Decals, .Decal_Emission}}, {3, {.Decals, .Decal_Emission}}, {4, {}},
+	}) {
+		camera := Gpu_Frame{layers = c.layers}
+		testing.expect_value(t, gbuffer_needs(&r.scene, &camera), c.expected)
+	}
+	testing.expect(t, materials_update(r, {ink, ink}, {2}), r.error)
+	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{.Decals})
+	testing.expect(t, materials_update(r, {DEFAULT_MATERIAL, DEFAULT_MATERIAL}, {1, 2}), r.error)
+	testing.expect_value(t, gbuffer_needs(&r.scene, nil), Gbuffer_Needs{})
+}
+
+@(test)
+gbuffer_writers_follow_the_camera_without_changing_the_world_set :: proc(t: ^testing.T) {
+	s := new(Scene_State)
+	defer free(s)
+	defer delete(s.instances)
+	defer delete(s.writers)
+	defer delete(s.batch.rows)
+	defer delete(s.batch.boxes)
+	defer delete(s.batch.writers)
+	sheet := Gbuffer_Needs{.Reflectance, .Layers, .Transmission, .Program_Layers, .Beyond_Coat, .Surface_Maps}
+	coat := Gbuffer_Needs{.Reflectance, .Layers, .Wide, .Coat_Only}
+	append(&s.instances, Gpu_Instance{meta = {0, 0, 0, 1 << INSTANCE_LAYERS_SHIFT | INSTANCE_FLAG_OWNED}})
+	append(&s.writers, Gbuffer_Writer{0, sheet})
+	append(&s.batch.rows, Gpu_Instance{meta = {0, 0, 0, 2 << INSTANCE_LAYERS_SHIFT}})
+	append(&s.batch.boxes, mm.Aabb{})
+	append(&s.batch.writers, Gbuffer_Writer{0, coat})
+	for c in ([]struct{layers, own: u32, expected: Gbuffer_Needs, sparse: bool}{
+		{1, 0, sheet, false}, {2, 0, coat, true}, {3, 0, sheet + coat, false}, {4, 0, {}, false},
+		{3 | 1 << 16, 1, coat, true}, {3 | 1 << 16, 2, sheet + coat, false},
+		{3, 1 | 65535 << 16, coat, true},
+	}) {
+		f := Gpu_Frame{layers = c.layers, own = c.own}
+		p := Pass{gbuffer = gbuffer_needs(s, &f)}
+		testing.expect_value(t, p.gbuffer, c.expected)
+		testing.expect_value(t, resolve_sparse(&p, false), c.sparse)
+		testing.expect(t, !resolve_sparse(&p, true))
+		testing.expect_value(t, gbuffer_layout(&p) == .Compact, c.expected == sheet)
+		testing.expect_value(t, pass_coat_only(&p), c.expected == coat)
+		p.nested_count = 1
+		testing.expect(t, !pass_coat_only(&p))
+	}
+	testing.expect_value(t, gbuffer_needs(s, nil), sheet + coat)
 }
 
 // The slab axes of the mesh of vertices and indices in the box from the origin to {1, 0.1, 1}.

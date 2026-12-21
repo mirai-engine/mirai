@@ -196,6 +196,49 @@ rhi_buffer_round_trip_and_compute :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Each invocation reads what the last invocations of the previous dispatch
+// wrote. No timestamp or copy separates the dispatches.
+@(test)
+rhi_dependent_dispatches_of_one_frame_see_each_others_writes :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	COUNT :: 1 << 16
+	LINKS :: 12
+	buffers: [2]rhi.Buffer
+	for &b in buffers {
+		b = rhi.buffer_create(d, {size = COUNT * size_of(u32), usage = {.Storage}, memory = .GPU, name = "chain"})
+		if !testing.expect(t, b != 0, rhi.device_error(d)) {return}
+	}
+	defer for b in buffers {rhi.buffer_destroy(d, b)}
+	pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("chain.comp"), name = "chain"})
+	if !testing.expect(t, pipeline != 0, rhi.device_error(d)) {return}
+	defer rhi.pipeline_destroy(d, pipeline)
+	Params :: struct {count, rounds, pad0, pad1: u32}
+	for frame in 0 ..< 2 {
+		cmd, ok := rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		// The second frame starts again from what the first left.
+		rhi.cmd_fill_buffer(cmd, buffers[0], 0, COUNT * size_of(u32), 0)
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		for link in 0 ..< LINKS {
+			params := Params{count = COUNT, rounds = 4096}
+			rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+			rhi.cmd_bind_buffer(cmd, 1, buffers[link % 2])
+			rhi.cmd_bind_buffer(cmd, 2, buffers[(link + 1) % 2])
+			rhi.cmd_dispatch(cmd, COUNT / 64)
+		}
+		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+		rhi.device_wait_idle(d)
+		result: [COUNT]u32
+		testing.expect(t, rhi.buffer_read_slice(d, buffers[LINKS % 2], 0, result[:]), rhi.device_error(d))
+		wrong := 0
+		for value in result {if value != LINKS {wrong += 1}}
+		testing.expectf(t, wrong == 0, "frame %d: %d of %d elements missed a write of the chain", frame, wrong, COUNT)
+	}
+	expect_clean(t, d)
+}
+
 // One code serves the pipelines of each set of its constants, which the
 // driver compiles it with; a constant it does not declare makes no pipeline.
 @(test)
@@ -244,6 +287,52 @@ rhi_pipelines_of_one_shader_differ_by_their_constants :: proc(t: ^testing.T) {
 		testing.expect_value(t, rhi.pipeline_create_graphics(d, desc), rhi.Pipeline(0))
 	}
 	rhi.buffer_destroy(d, output)
+	expect_clean(t, d)
+}
+
+// A shader that computes in half floats rounds to halves on a device that
+// runs them (Features.fp16), and keeps floats where they run as float: the
+// code widened at its pipeline, which only Vulkan does: Metal always has them.
+@(test)
+rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	info := rhi.device_info(d)
+	had := info.features.fp16
+	defer info.features.fp16 = had
+	COUNT :: 64
+	buffer := rhi.buffer_create(d, {size = COUNT * size_of(f32), usage = {.Storage}, memory = .GPU, name = "halves"})
+	testing.expect(t, buffer != 0, rhi.device_error(d))
+	// 1 + 2^-12 and 2049 have no half: 1 and 2048 are the nearest.
+	Value :: struct {value, half: f32}
+	values := [3]Value{{1 + 1.0 / 4096, 1}, {2049, 2048}, {3, 3}}
+	for fp16 in ([]bool{true, false}) {
+		if fp16 && !had || !fp16 && ODIN_OS == .Darwin {continue}
+		info.features.fp16 = fp16
+		pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("half.comp"), name = "halves"})
+		testing.expect(t, pipeline != 0, rhi.device_error(d))
+		if pipeline == 0 {return}
+		data: [COUNT]f32
+		for &x, i in data {x = values[i % len(values)].value}
+		testing.expect(t, rhi.buffer_upload_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		cmd, ok := rhi.frame_begin(d)
+		testing.expect(t, ok, rhi.device_error(d))
+		if !ok {return}
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		rhi.cmd_bind_buffer(cmd, 0, buffer)
+		rhi.cmd_dispatch(cmd, 1)
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		testing.expect(t, rhi.buffer_read_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		for x, i in data {
+			v := values[i % len(values)]
+			want := v.half if fp16 else v.value
+			if x != want {testing.expectf(t, false, "fp16 %v, %f: %f, not %f", fp16, v.value, x, want);break}
+		}
+		rhi.pipeline_destroy(d, pipeline)
+	}
+	rhi.buffer_destroy(d, buffer)
 	expect_clean(t, d)
 }
 
@@ -483,6 +572,75 @@ rhi_storage_image_after_upload_and_frames :: proc(t: ^testing.T) {
 	rhi.sampler_destroy(d, sampler)
 	rhi.texture_destroy(d, source)
 	rhi.texture_destroy(d, target)
+	expect_clean(t, d)
+}
+
+// A texture of the table that a dispatch writes is read through the table
+// after that write, in another encoder of its frame (after a copy) or in the
+// same one, and in the frame after it.
+@(test)
+rhi_a_table_read_sees_what_a_dispatch_of_its_frame_wrote :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	SIZE :: 16
+	ENTRY :: 5
+	sources: [2]rhi.Texture
+	for &source, k in sources {
+		source = rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA8_Unorm, usage = {.Sampled}, name = "source"})
+		pixels: [SIZE * SIZE * 4]u8
+		for i in 0 ..< SIZE * SIZE {pixels[i * 4] = 100 if k == 0 else 50; pixels[i * 4 + 3] = 255}
+		testing.expect(t, rhi.texture_upload(d, source, pixels[:], SIZE * 4), rhi.device_error(d))
+	}
+	target := rhi.texture_create(d, {width = SIZE, height = SIZE, format = .RGBA16_Float, usage = {.Storage, .Sampled}, name = "written"})
+	point := rhi.sampler_create(d, {filter = .Nearest, name = "point"})
+	image := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("image.comp"), name = "image"})
+	table := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("table.comp"), name = "table"})
+	queries := rhi.buffer_create(d, {size = 8 * size_of([4]f32), usage = {.Storage}, name = "queries"})
+	results := rhi.buffer_create(d, {size = 8 * size_of([4]f32), usage = {.Storage}, name = "results"})
+	scratch := rhi.buffer_create(d, {size = 64, usage = {.Storage}, name = "scratch"})
+	defer {
+		for source in sources {rhi.texture_destroy(d, source)}
+		rhi.texture_destroy(d, target)
+		rhi.sampler_destroy(d, point)
+		rhi.pipeline_destroy(d, image)
+		rhi.pipeline_destroy(d, table)
+		for b in ([]rhi.Buffer{queries, results, scratch}) {rhi.buffer_destroy(d, b)}
+	}
+	if !testing.expect(t, target != 0 && image != 0 && table != 0 && queries != 0 && results != 0 && scratch != 0, rhi.device_error(d)) {return}
+	input: [8][4]f32
+	for &q in input {q = {0.5, 0.5, ENTRY, 0}}
+	testing.expect(t, rhi.buffer_upload_slice(d, queries, 0, input[:]), rhi.device_error(d))
+	write :: proc(cmd: ^rhi.Command_List, image: rhi.Pipeline, source, target: rhi.Texture, point: rhi.Sampler) {
+		rhi.cmd_bind_pipeline(cmd, image)
+		rhi.cmd_bind_texture(cmd, IMAGE_SOURCE_SLOT, source)
+		rhi.cmd_bind_sampler(cmd, 1, point)
+		rhi.cmd_bind_texture(cmd, 2, target)
+		rhi.cmd_dispatch(cmd, SIZE / 8, SIZE / 8)
+		rhi.cmd_barrier_texture(cmd, target, .Shader_Read)
+	}
+	cmd, ok := rhi.frame_begin(d)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	write(cmd, image, sources[0], target, point)
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	testing.expect(t, rhi.texture_table_set(d, ENTRY, target), rhi.device_error(d))
+	Case :: struct {source: int, copy_between: bool, expected: f32}
+	for c, frame in ([]Case{{1, true, 100.0 / 255}, {0, false, 200.0 / 255}, {1, false, 100.0 / 255}}) {
+		cmd, ok = rhi.frame_begin(d)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		write(cmd, image, sources[c.source], target, point)
+		if c.copy_between {rhi.cmd_fill_buffer(cmd, scratch, 0, 64, 0)}
+		rhi.cmd_bind_pipeline(cmd, table)
+		rhi.cmd_bind_sampler(cmd, 2, point)
+		rhi.cmd_bind_buffer(cmd, 3, queries)
+		rhi.cmd_bind_buffer(cmd, 4, results)
+		rhi.cmd_dispatch(cmd, 1)
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		output: [8][4]f32
+		testing.expect(t, rhi.buffer_read_slice(d, results, 0, output[:]), rhi.device_error(d))
+		testing.expectf(t, abs(output[0].r - c.expected) < 0.01, "frame %d: the table read %v, not what the dispatch wrote (%f)", frame, output[0], c.expected)
+	}
 	expect_clean(t, d)
 }
 
@@ -966,6 +1124,54 @@ rhi_timestamps_report_ordered_nanoseconds :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+// Frames submitted back to back overlap on the GPU, but each moment of it counts
+// in one pass of one frame: the passes of the timed frames, in submission
+// order, never overlap, so they sum to no more than the time the frames span.
+@(test)
+rhi_passes_of_back_to_back_frames_never_overlap :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	if !d.info.features.timestamps {return}
+	SIZE :: 32 << 20
+	buffers: [3]rhi.Buffer
+	for &buffer in buffers {
+		buffer = rhi.buffer_create(d, {size = SIZE, usage = {.Storage, .Transfer_Dst}, name = "overlap"})
+	}
+	defer for buffer in buffers {rhi.buffer_destroy(d, buffer)}
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	FRAMES :: 12
+	Pass :: struct {frame: u64, start, end: i64}
+	passes: [dynamic]Pass
+	defer delete(passes)
+	collected: u64 = max(u64)
+	collect :: proc(t: ^testing.T, d: ^rhi.Device, passes: ^[dynamic]Pass, collected: ^u64) {
+		timings, frame, measured := rhi.frame_timings(d)
+		if !measured || frame == collected^ {return}
+		collected^ = frame
+		for timing in timings {append(passes, Pass{frame, timing.start_ns, timing.end_ns})}
+	}
+	for i in 0 ..< FRAMES + rhi.MAX_FRAMES_IN_FLIGHT {
+		cmd, ok := rhi.frame_begin(d, false)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		collect(t, d, &passes, &collected)
+		// Independent work at the start of a frame may run while the frame before still does.
+		for buffer, k in buffers {
+			rhi.cmd_timestamp(cmd, "fill")
+			rhi.cmd_fill_buffer(cmd, buffer, 0, SIZE, u8(i + k))
+		}
+		rhi.cmd_timestamp(cmd, "end")
+		testing.expect(t, rhi.frame_end(d, cmd))
+	}
+	testing.expectf(t, len(passes) >= FRAMES * len(buffers), "%d passes collected", len(passes))
+	for k in 1 ..< len(passes) {
+		a, b := passes[k - 1], passes[k]
+		testing.expectf(t, b.start >= a.end, "frame %d's pass starts %.3f ms before the one of frame %d ends", b.frame, f64(a.end - b.start) / 1e6, a.frame)
+	}
+	expect_clean(t, d)
+}
+
 @(test)
 rhi_frame_waits_name_only_the_submission_collected_at_begin :: proc(t: ^testing.T) {
 	d := test_device(t)
@@ -1111,17 +1317,80 @@ rhi_passes_count_the_commands_they_record :: proc(t: ^testing.T) {
 	}
 	_, frame, measured := rhi.frame_timings(d)
 	if !testing.expectf(t, measured && frame == counted, "the frame recorded was collected: %d of %d, measured %v", frame, counted, measured) {return}
+	// Metal opens an encoder at each timed pass: "compute" one for its
+	// dispatches, "draw" one for its render pass. Vulkan has none.
+	encoders := u32(1) if rhi.device_info(d).backend == .Metal else 0
 	want := []struct {name: string, commands: rhi.Pass_Commands} {
-		{"compute", {dispatches = 2, indirect_dispatches = 1}},
-		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1}},
+		{"compute", {dispatches = 2, indirect_dispatches = 1, encoders = encoders}},
+		{"draw", {draws = 2, indirect_draws = 2, indirect_records = 5, pipeline_binds = 1, render_passes = 1, encoders = encoders}},
 	}
+	// The three dispatches write the same buffer. Vulkan needs explicit
+	// dependencies. The serial Metal encoder already orders those writes.
 	if testing.expect_value(t, len(timings), len(want)) {
 		for w, i in want {
 			testing.expect_value(t, timings[i].name, w.name)
-			testing.expect_value(t, timings[i].commands, w.commands)
+			commands := timings[i].commands
+			commands.barriers = 0
+			testing.expect_value(t, commands, w.commands)
+		}
+		if rhi.device_info(d).backend == .Metal {
+			testing.expect_value(t, timings[0].commands.barriers, u32(0))
+		} else {
+			testing.expectf(t, timings[0].commands.barriers >= 2, "compute: %d barriers", timings[0].commands.barriers)
 		}
 	}
-	testing.expect_value(t, rhi.frame_commands(d), rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2})
+	// The fills and the first dispatch, before the first pass, open theirs too.
+	frame_commands := rhi.frame_commands(d)
+	if rhi.device_info(d).backend == .Metal {testing.expect_value(t, frame_commands.barriers, u32(0))}
+	testing.expectf(t, frame_commands.encoders >= 3 * encoders, "the frame opened %d encoders", frame_commands.encoders)
+	frame_commands.barriers, frame_commands.encoders = 0, 0
+	testing.expect_value(t, frame_commands, rhi.Pass_Commands{draws = 2, indirect_draws = 2, indirect_records = 5, dispatches = 3, indirect_dispatches = 1, pipeline_binds = 2, render_passes = 1})
+	expect_clean(t, d)
+}
+
+// A pass says what the pipelines bound in it ask of a core: Metal the most
+// threads a group of its compute pipeline may run, Vulkan with
+// pipeline_statistics the registers the driver gave a thread, where it has them.
+@(test)
+rhi_passes_say_what_their_pipelines_ask_of_a_core :: proc(t: ^testing.T) {
+	d, message := rhi.device_create({app_name = "mirai rhi pressure", validation = true, pipeline_statistics = true, upload_bytes_per_frame = 1 << 16})
+	if d == nil {
+		if rhi.gpu_skip_allowed() {fmt.eprintln("rhi pressure skipped:", message)} else {testing.expectf(t, false, "no device: %s", message)}
+		return
+	}
+	defer rhi.device_destroy(d)
+	info := rhi.device_info(d)
+	if !info.features.timestamps {fmt.eprintln("rhi pressure skipped: the device does not support timestamps"); return}
+	fill := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("fill.comp"), name = "fill"})
+	arguments := rhi.buffer_create(d, {size = 256, usage = {.Storage, .Transfer_Dst}, memory = .GPU, name = "arguments"})
+	defer {rhi.pipeline_destroy(d, fill); rhi.buffer_destroy(d, arguments)}
+	if !testing.expect(t, fill != 0 && arguments != 0, rhi.device_error(d)) {return}
+	rhi.timestamps_want(d, true)
+	cmd, ok := rhi.frame_begin(d, false)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_timestamp(cmd, "fill")
+	Params :: struct {count: u32, scale, offset: f32, pad: u32}
+	params := Params{}
+	rhi.cmd_bind_pipeline(cmd, fill)
+	rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+	rhi.cmd_bind_buffer(cmd, 1, arguments)
+	rhi.cmd_bind_buffer(cmd, 2, arguments)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_timestamp(cmd, "empty")
+	rhi.cmd_timestamp(cmd, "end")
+	testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	timings, taken := rhi.frame_timings_take(d, rhi.frame_number(d) - 1)
+	if !testing.expect(t, taken && len(timings) == 2, "the frame gives back its two passes") {return}
+	testing.expect_value(t, timings[1].pressure, rhi.Pipeline_Pressure{})
+	pressure := timings[0].pressure
+	switch {
+	case info.backend == .Metal:
+		testing.expectf(t, pressure.threads >= 64 && pressure.threads <= 1024, "Metal: %v", pressure)
+	case info.features.pipeline_statistics:
+		testing.expectf(t, pressure.registers > 0 && pressure.registers <= 255, "Vulkan with statistics: %v", pressure)
+	case:
+		testing.expect_value(t, pressure, rhi.Pipeline_Pressure{})
+	}
 	expect_clean(t, d)
 }
 
@@ -1251,6 +1520,83 @@ rhi_textures_of_a_heap_share_its_memory_in_turn :: proc(t: ^testing.T) {
 	testing.expect(t, rhi.texture_create(d, past) == 0 && strings.contains(rhi.device_error(d), "go past"), rhi.device_error(d))
 	for texture in ([]rhi.Texture{a, b, copies[0], copies[1]}) {rhi.texture_destroy(d, texture)}
 	rhi.heap_destroy(d, heap)
+	expect_clean(t, d)
+}
+
+// With no copies, timing marks or render passes between kernels, two
+// atomic updates supply the dispatch width. Every link reads the last one
+// before the next alias of the same heap range overwrites it.
+@(test)
+rhi_indirect_dispatches_hand_a_heap_range_back_and_forth :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	W, H :: 16, 8
+	desc := rhi.Texture_Desc{width = W, height = H, format = .RGBA16_Float, usage = {.Storage, .Sampled, .Transfer_Src}}
+	bytes, _ := rhi.texture_placement(d, desc)
+	heap := rhi.heap_create(d, {size = bytes, name = "compute aliases"})
+	if !testing.expect(t, heap != 0, rhi.device_error(d)) {return}
+	defer rhi.heap_destroy(d, heap)
+	seed := rhi.texture_create(d, {width = W, height = H, format = .RGBA8_Unorm, usage = {.Sampled}})
+	point := rhi.sampler_create(d, {filter = .Nearest})
+	image := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("image.comp")})
+	count := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("dispatch_count.comp")})
+	args := rhi.buffer_create(d, {size = 16, usage = {.Storage, .Indirect}, memory = .GPU})
+	defer {
+		rhi.buffer_destroy(d, args)
+		rhi.pipeline_destroy(d, count)
+		rhi.pipeline_destroy(d, image)
+		rhi.sampler_destroy(d, point)
+		rhi.texture_destroy(d, seed)
+	}
+	if !testing.expect(t, seed != 0 && point != 0 && image != 0 && count != 0 && args != 0, rhi.device_error(d)) {return}
+	results: [3]rhi.Texture
+	defer for texture in results {rhi.texture_destroy(d, texture)}
+	for &texture in results {
+		texture = rhi.texture_create(d, desc)
+		if !testing.expect(t, texture != 0, rhi.device_error(d)) {return}
+	}
+	desc.heap = heap
+	a, b := rhi.texture_create(d, desc), rhi.texture_create(d, desc)
+	defer rhi.texture_destroy(d, a)
+	defer rhi.texture_destroy(d, b)
+	if !testing.expect(t, a != 0 && b != 0, rhi.device_error(d)) {return}
+	pixels: [W * H * 4]u8
+	for i in 0 ..< W * H {pixels[4 * i] = 255}
+	input := [4]u32{0, 1, 1, 0xfeed}
+	if !testing.expect(t, rhi.texture_upload(d, seed, pixels[:], W * 4) && rhi.buffer_upload_slice(d, args, 0, input[:]), rhi.device_error(d)) {return}
+	cmd, ok := rhi.frame_begin(d)
+	if !testing.expect(t, ok, rhi.device_error(d)) {return}
+	rhi.cmd_bind_pipeline(cmd, count)
+	rhi.cmd_bind_buffer(cmd, 0, args, atomic = true)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_dispatch(cmd, 1)
+	rhi.cmd_bind_pipeline(cmd, image)
+	rhi.cmd_bind_sampler(cmd, 1, point)
+	source := seed
+	for alias, i in ([3]rhi.Texture{a, b, a}) {
+		for target in ([2]rhi.Texture{alias, results[i]}) {
+			rhi.cmd_bind_texture(cmd, IMAGE_SOURCE_SLOT, source)
+			rhi.cmd_bind_texture(cmd, 2, target)
+			rhi.cmd_dispatch_indirect(cmd, args, 0)
+			source = target
+		}
+	}
+	if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+	rhi.device_wait_idle(d)
+	words: [4]u32
+	testing.expect(t, rhi.buffer_read_slice(d, args, 0, words[:]), rhi.device_error(d))
+	testing.expect_value(t, words, [4]u32{2, 1, 1, 0xfeed})
+	want := f32(1)
+	for texture, i in results {
+		got: [W * H][4]u16
+		if !testing.expect(t, rhi.texture_read(d, texture, mem.slice_to_bytes(got[:])), rhi.device_error(d)) {return}
+		// image.comp doubles the source once into the alias and once out.
+		want *= 4
+		for pixel, p in got {
+			if !testing.expectf(t, half_to_f32(pixel.r) == want, "link %d pixel %d gave %f, want %f", i, p, half_to_f32(pixel.r), want) {break}
+		}
+	}
 	expect_clean(t, d)
 }
 

@@ -13,6 +13,25 @@ import "mirai:std/base"
 import "mirai:std/subprocess"
 
 @(test)
+windowed_host_tests_run_on_the_main_thread_on_macos :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"test-host-video")
+    if root=="" {return}
+    for c in ([]struct{pkg:string,gpu,override,want:bool}{
+        {"host",true,false,ODIN_OS==.Darwin},
+        {"host",false,false,false},
+        {"host",true,true,false},
+        {"render",true,false,false},
+    }) {
+        flags:[]string
+        if c.override {flags=[]string{"-define:ODIN_TEST_INLINE=false"}}
+        result:=test_flags(root,{folder=join(root,c.pkg),gpu=c.gpu},false,flags)
+        testing.expect_value(t,slice.contains(result,"-define:ODIN_TEST_INLINE=true"),c.want)
+        testing.expect_value(t,slice.contains(result,"-define:ODIN_TEST_INLINE=false"),c.override)
+    }
+}
+
+@(test)
 checkout_sources_include_new_packages_and_skip_ignored_and_deleted_files :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     root:=base.test_folder(t,"checkout-sources")

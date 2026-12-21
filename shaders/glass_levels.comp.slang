@@ -28,7 +28,8 @@ float4 fetch(int2 p) {
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 dispatch_id : SV_DispatchThreadID) {
     int2 p = int2(dispatch_id.xy);
-    int2 size = texture_size(target);
+    // Of the level, what the view draws: the targets are made at the most it draws.
+    int2 size = max(params.source_size >> 1, int2(1));
     if (any(p >= size)) return;
     int2 s = p * 2;
     int2 far = int2((params.source_size.x & 1) != 0 && p.x == size.x - 1 ? 2 : 1, (params.source_size.y & 1) != 0 && p.y == size.y - 1 ? 2 : 1);

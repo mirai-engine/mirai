@@ -2,6 +2,7 @@ package water
 
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:engine/input"
@@ -19,17 +20,20 @@ import shaders "plugins:water/runtime/shaders"
 // fluids the physics floats bodies in. Each surface is a solid of the glass
 // of the renderer: a plane, an open grid around the camera on its waves; a
 // box, a lake in its basin, that grid cut at its walls; a river, a ribbon
-// along its path (river.odin). Under a plane and a box, a medium of the fog plugin that takes the light of
-// the sun that crosses it; the dry boxes take both out of where they are, and
-// their floor of air under a surface is a surface of its own. What is under
-// the water takes the light the water lets through on its way down, with the
-// caustics of the sun. A volume draws as WATER_DEFAULT unless its entity has
-// a Water.
+// along its path (river.odin). Under a plane and a box, a medium of the fog
+// plugin that scatters the light that crosses it; the dry boxes take it out of
+// where they are, and their floor of air under a surface is a surface of its
+// own. The bodies, the caustic pattern of the sun and the band of the waves
+// around the camera go to the renderer as the bodies of media of the frame
+// (render.frame_media): everything under the water takes the light it lets
+// through on its way down, with the caustics of the sun. A volume draws as
+// WATER_DEFAULT unless its entity has a Water.
 
 CAPACITY :: 8 // fluids and dry boxes a frame draws: those nearest the view (water_nearest)
 SURFACE_PROGRAM :: "Water_Surface"
 WATER_IOR :: f32(1.333)
-CAUSTIC_TEXELS :: 256 // across the caustic pattern
+CAUSTIC_SAMPLES :: 256 // across one repeat of the surface, water.slang WATER_CAUSTIC_SAMPLES
+CAUSTIC_TEXELS :: 64 // across the 8 m repeat of the detail waves at the receiver
 LENS_WIDTH :: f32(0.01) // m of the surface over and under the near plane where its line shows on the lens
 
 @(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default.")
@@ -64,7 +68,7 @@ Water_Settings :: struct {
     // Quality: each spares GPU time for less of the light under the water; off, the physical side.
     shafts_unpatterned:bool `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
     caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
-    light_unrippled:bool,    // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares about 0.6 ms of the water's light
+    light_unrippled:bool,    // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares the focus of the ripples
 }
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
@@ -85,13 +89,15 @@ Gpu_Body :: struct {
 }
 #assert(size_of(Gpu_Body)==272)
 
-// Light paths use the mean surface. Sort the media once per view.
-#assert(len(shaders.Water_Media_Frame{}.volumes)==CAPACITY)
+// The bodies of the frame for the light that crosses them (render.frame_media): highest priority first, a
+// water before a dry room of the same priority (a room must outrank the water it carves), up to the last water; the caustic pattern of the
+// first water with caustics, with the focus of its ripples, and the band of the waves of the first plane with
+// waves around the camera.
 @(private)
-media_relative :: proc "contextless" (state:^Water_Gpu,origin:[3]f32) -> (out:shaders.Water_Media_Frame) {
+media_publish :: proc(state:^Water_Gpu,renderer:^render.Renderer,shafts_even:bool) {
     order:[CAPACITY]int
     for body,i in state.bodies[:state.count] {
-        // Equal priorities keep the order of water_at. A dry room must
+        // Equal priorities keep the order of the fluids. A dry room must
         // strictly outrank the water it carves.
         j:=i
         for j>0 {
@@ -102,24 +108,38 @@ media_relative :: proc "contextless" (state:^Water_Gpu,origin:[3]f32) -> (out:sh
         }
         order[j]=i
     }
+    bodies:[CAPACITY]render.Media_Body
+    placed:[CAPACITY]int // where each body of the frame goes among them
+    count:=0
     for i,j in order[:state.count] {
-        body:=&state.bodies[i]
-        v:=&out.volumes[j]
-        v.to_box=render.origin_from_world(body.to_box,origin)
-        v.surface={render.origin_point({0,body.surface.x,0},origin).y,body.surface.y,1,0}
-        if body.surface.z==0 {
-            v.loss=body.absorption
-            v.loss.w=body.look.y
-            v.surface.z=mm.fresnel_diffuse_transmittance(body.look.z)
-            out.count=u32(j+1)
+        b:=state.bodies[i]
+        bodies[j]={to_box=b.to_box,still=b.surface.x,plane=b.surface.y>0}
+        placed[i]=j
+        if b.surface.z==0 {
+            bodies[j].ior,bodies[j].loss,bodies[j].diffuse_share=b.look.z,b.absorption.xyz,b.look.y
+            count=j+1
         }
     }
-    return
-}
-
-@(private)
-media_record :: proc(pass:^render.Pass,user:rawptr) {
-    shaders.frame_write_water_media(pass,media_relative(cast(^Water_Gpu)user,pass.origin))
+    pattern:render.Media_Pattern
+    t:=&state.ocean_textures
+    // Only of the textures the frame writes before the light reads them (under_record).
+    if state.caustic && state.pattern_body>=0 && state.pipelines.caustics!=0 && state.pipelines.photons!=0 && t.caustics[0]!=0 && t.caustics[1]!=0 {
+        sides:=phys.SPECTRUM_SIDES
+        b:=state.bodies[state.pattern_body]
+        pattern={body=placed[state.pattern_body],planes=t.caustics,depths=CAUSTIC_DEPTHS,side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:DETAIL_SIZE,
+            strength=b.look.x,shafts_even=shafts_even}
+        // The detail waves read it twice; a cascade of the ocean once.
+        if state.caustic_body<0 {pattern.patches=CAUSTIC_PATCHES}
+        if state.pattern_body==state.ripple_body && state.focused && state.pipelines.focus!=0 {
+            pattern.focus,pattern.focus_low,pattern.focus_side=t.focus,state.ripple_low,b.ripples.y*phys.RIPPLE_CELLS
+        }
+    }
+    band:render.Media_Band
+    if state.band_body>=0 && state.pipelines.band!=0 && t.band!=0 {
+        band={body=placed[state.band_body],texture=t.band,low=state.band_low,side=BAND_TEXELS*BAND_TEXEL,reach=phys.waves_reach(state.waves[state.band_body])}
+        if state.band_body==ocean_body(state) {band.reach=state.bodies[state.band_body].absorption.w}
+    }
+    render.frame_media(renderer,bodies[:count],pattern,band)
 }
 
 RIPPLE_GRID :: phys.RIPPLE_CELLS*phys.RIPPLE_CELLS
@@ -168,7 +188,7 @@ eye_ripple :: proc "contextless" (state:^Water_Gpu,x,z:f32) -> f32 {
     return (at(state,i0,j0)*(1-fu)+at(state,i0+1,j0)*fu)*(1-fv)+(at(state,i0,j0+1)*(1-fu)+at(state,i0+1,j0+1)*fu)*fv
 }
 
-// water_light.comp.slang Water_Params.
+// water.slang Water_Params.
 @(private)
 Gpu_Params :: struct {
     count:u32,
@@ -180,51 +200,38 @@ Gpu_Params :: struct {
     caustic_side:f32,    // m: the repeat of the pattern
     flags:u32,           // WATER_CAUSTICS_SHARP, WATER_LIGHT_UNRIPPLED
     sun_radius:f32,      // radians: the angular radius of the sun over the water (render.sun_radius)
+    band_body:i32,       // the plane whose band of waves water_band.comp writes; -1 none
+    band_texel:f32,      // m across a texel of the band
+    band_low:[2]f32,     // x and z of the lowest corner of its square, relative to the origin of the pass
 }
 
 WATER_CAUSTICS_SHARP :: u32(1) // Gpu_Params.flags: the caustic planes of a point sun (Water_Settings.caustics_sharp)
 WATER_LIGHT_UNRIPPLED :: u32(2) // Gpu_Params.flags: the light under the water does not see the ripples (Water_Settings.light_unrippled)
 CAUSTIC_PLANES :: 5 // layers of the caustic pattern, one a depth (water.slang WATER_CAUSTIC_DEPTHS)
+// Even if the entire repeat focuses onto one texel, its fixed-point sum fits.
+#assert(CAUSTIC_SAMPLES*CAUSTIC_SAMPLES*32768<=max(u32))
+#assert(CAUSTIC_TEXELS>0 && CAUSTIC_TEXELS&(CAUSTIC_TEXELS-1)==0 && CAUSTIC_SAMPLES%CAUSTIC_TEXELS==0)
+#assert(CAUSTIC_SAMPLES&(CAUSTIC_SAMPLES-1)==0)
 CAUSTIC_DEPTHS :: [CAUSTIC_PLANES]f32{1.5,3,6,12,24} // water.slang WATER_CAUSTIC_DEPTHS
 CAUSTIC_PATCHES :: f32(280)                 // m: water.slang WATER_CAUSTIC_PATCHES
 DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the detail waves
 
-// The caustic pattern of the frame (water_caustics.comp), as under_record makes it and the fog reads it.
-caustic_pattern_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
-    return {name="water caustics",format=.R16_Float,width=CAUSTIC_TEXELS,height=CAUSTIC_TEXELS,layers=CAUSTIC_PLANES}
-}
-
 RIPPLE_FOCUS_TEXELS :: 128 // across the focus of the ripples (water_ripple_caustics.comp WATER_RIPPLE_FOCUS_TEXELS)
-
-// The focus of the ripples of the frame at the depths of the caustic pattern (water_ripple_caustics.comp).
-ripple_focus_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
-    return {name="water ripple focus",format=.R16_Float,width=RIPPLE_FOCUS_TEXELS,height=RIPPLE_FOCUS_TEXELS,layers=CAUSTIC_PLANES}
+// The ocean's 29.3 m patch and the point sun keep the full resolution.
+@(private)
+caustic_texels :: proc "contextless" (state:^Water_Gpu) -> u32 {
+    return state.sharp || state.caustic_body>=0?CAUSTIC_SAMPLES:CAUSTIC_TEXELS
 }
 
-// The caustic pattern of a body, for the fog to light the shafts of the sun in it by (§7.2.2), with the focus
-// of its ripples over their grid.
-caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.Sun_Pattern) {
-    #assert(CAUSTIC_PLANES==fog.SUN_PATTERN_LAYERS)
-    sides:=phys.SPECTRUM_SIDES
-    p.texture=caustic_pattern_desc()
-    p.depths=CAUSTIC_DEPTHS
-    p.side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:DETAIL_SIZE
-    p.surface=state.bodies[body].surface.x
-    p.ior=state.bodies[body].look.z
-    p.strength=state.bodies[body].look.x
-    // The detail waves read it twice, as the light under the water does; a cascade of the ocean once.
-    if state.caustic_body<0 {p.patches=CAUSTIC_PATCHES}
-    if body==state.ripple_body && !state.unrippled {
-        p.local,p.local_low,p.local_side=ripple_focus_desc(),state.ripple_low,state.bodies[body].ripples.y*phys.RIPPLE_CELLS
-    }
-    return
-}
+// The band of the waves of a plane around the camera (water_band.comp): BAND_TEXELS a side of BAND_TEXEL m.
+BAND_TEXELS :: 256 // water_band.comp WATER_BAND_TEXELS
+BAND_TEXEL :: f32(0.5)
 
 @(storage,life="host")
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for
-    pipelines:[4]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens, the focus of the ripples
+    pipelines:struct {photons,caustics,band,focus,over:render.Pipeline},
     bodies:[CAPACITY]Gpu_Body,
     boxes:[CAPACITY]mm.Transform,
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
@@ -234,6 +241,11 @@ Water_Gpu :: struct {
     caustic:bool, // some fluid of the frame has caustics
     ior:f32,      // of the first fluid of the frame with caustics
     caustic_body:i32, // that fluid when it is the spectral ocean and its own maps make the pattern; else -1
+    pattern_body:int, // the body of the frame the caustic pattern lies under: the first water with caustics; -1 none
+    band_body:int,    // the plane of the frame whose band of waves the frame writes around the camera; -1 none
+    band_low:[2]f64,  // m: x and z of the lowest corner of that band in the world
+    focused:bool,     // the frame writes the focus of the ripples of ripple_body
+    unbanded:bool,    // MIRAI_WATER_BAND=0, read once (a measurement switch, D5 P2): no band, the mean surface everywhere
     ripples:[RIPPLE_GRID]f32, // the heights of the ripples of the plane ripple_body, row by row from their lowest cell
     ripple_body:int,          // the body of the frame whose ripples those are; -1 none
     ripple_low:[2]f64,        // m: x and z of the lowest corner of their grid in the world
@@ -256,7 +268,7 @@ Water_Gpu :: struct {
     oceans:[OCEAN_WORLDS]Water_Ocean, // of each world, its first plane of the model Fourier (ocean.odin)
     ocean:^Water_Ocean,               // that of the world of the frame; nil without one
     ocean_ready:bool,                 // its maps are written in this frame
-    ocean_textures:Ocean_Textures,    // the oceans copy their maps and foam into
+    ocean_textures:Ocean_Textures,    // the oceans copy their maps and foam into, and the light under the water reads
 }
 
 water_gpu_free :: proc(state:^Water_Gpu) {
@@ -365,12 +377,6 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
         if parameter:=render.program_parameter(program,"roughness");parameter!=nil {
             render.program_parameter_set(&desc.custom_params,parameter,{f64(roughness),0,0,0})
         }
-        if look.roughness>0 {
-            if parameter:=render.program_parameter(program,"detail");parameter!=nil {
-                detail:=max(1-roughness*3,0)
-                render.program_parameter_set(&desc.custom_params,parameter,{f64(detail),0,0,0})
-            }
-        }
         if transmission<1 {
             if parameter:=render.program_parameter(program,"tint");parameter!=nil {
                 render.program_parameter_set(&desc.custom_params,parameter,{f64(surface_tint.r),f64(surface_tint.g),f64(surface_tint.b),0})
@@ -433,12 +439,15 @@ ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),inf
 @(private)
 ripples_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer) -> bool {
     t:=&state.ocean_textures
-    if t.renderer==nil {t.renderer=renderer}
+    if t.renderer==nil {
+        t.renderer=renderer
+        state.unbanded=os.get_env("MIRAI_WATER_BAND",context.temp_allocator)=="0"
+    }
     if t.renderer!=renderer {return false}
     if t.ripples==0 {t.ripples,_=render.texture_add_dynamic(renderer,phys.RIPPLE_CELLS,phys.RIPPLE_CELLS,.RGBA16F,false,"water ripples")}
     if t.ripples_corner==0 {t.ripples_corner,_=render.texture_add_dynamic(renderer,3,1,.RGBA8,false,"water ripples corner")}
     if t.ripples==0 || t.ripples_corner==0 {return false}
-    return render.frame_pass(renderer,.Geometry,ripples_record,state)
+    return render.frame_node(renderer,{stage=.Geometry,name="water ripples",record=ripples_record,user=state})
 }
 
 // The ripples of the frame into their textures, and where their grid is: no cell without them.
@@ -572,6 +581,7 @@ water_render :: proc(
 ) {
     previous,was_wet:=state.count,state.wet
     state.count,state.wet,state.caustic,state.ior,state.caustic_body,state.ripple_body,state.rippled=0,false,false,WATER_IOR,-1,-1,false
+    state.pattern_body,state.band_body,state.focused=-1,-1,false
     state.frame+=1
     // A shader reload retires the renderer's stage pipelines between frames.
     state.sheet_pipeline=0
@@ -677,8 +687,7 @@ water_render :: proc(
         taken:=absorption(look)
         if !dry {
             density,color:=scattering(taken,look.scatter_color)
-            medium={box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,
-                carved=true,shade=taken,diffuse_share=diffuse_share(look),glass=true,top_ior=made.ior,surface=top}
+            medium={box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken}
         }
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
@@ -726,7 +735,7 @@ water_render :: proc(
         }
     }
     state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
-    water_media(state,media,pending[:pending_count],view,!settings.shafts_unpatterned)
+    water_media(state,media,pending[:pending_count],view)
     // The views of several players at this machine are not the view of the frame: each may hold the surface.
     views:=seats.ptr!=nil && seats.local_count>1
     if ocean_body(state)>=0 {
@@ -780,16 +789,23 @@ water_render :: proc(
         sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,lake,seen)
     }
     if state.count==0 {return}
-    if state.wet {render.frame_pass(app.renderer,.Mask,media_record,state)}
-    state.pipelines={
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_caustics",name="water caustics"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_light",name="water light"}),
-        render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_ripple_caustics",name="water ripple focus"}),
+    state.pipelines={}
+    if state.wet {
+        light_prepare(state,app.renderer,view)
+        if state.caustic {
+            state.pipelines.photons=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_photons",name="water photons"})
+            state.pipelines.caustics=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_caustics",name="water caustics"})
+            if state.focused {state.pipelines.focus=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_ripple_caustics",name="water ripple focus"})}
+        }
+        if state.band_body>=0 {state.pipelines.band=render.stage_pipeline(app.renderer,{stage=.Simulate,shader="water_band",name="water band"})}
+        media_publish(state,app.renderer,settings.shafts_unpatterned)
+        if state.caustic || state.band_body>=0 {render.frame_node(app.renderer,{stage=.Simulate,name="water under",record=under_record,user=state})}
     }
-    if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_pass(app.renderer,.Lit,under_record,state)}
     // Over the glass: the line of a surface the near plane may cross.
-    if state.pipelines[2]!=0 && lens!={} {render.frame_pass(app.renderer,.Blend,over_record,state)}
+    if lens!={} {
+        state.pipelines.over=render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha})
+        if state.pipelines.over!=0 {render.frame_node(app.renderer,{stage=.Blend,name="water over",record=over_record,user=state})}
+    }
 }
 
 // The medium a fluid or a dry box of the frame gives the fog, in the order of the fluids, and what
@@ -802,23 +818,57 @@ Body_Medium :: struct {
     caustics:bool, // its water has caustics
 }
 
-// The media of the bodies of the frame into the fog, and the water under_record lights: neither of a water
-// nothing under whose surface shows (water_hidden), and no medium of one that stops no light.
+// The media of the bodies of the frame into the fog, and the water whose caustic pattern the frame makes:
+// neither of a water nothing under whose surface shows (water_hidden), and no medium of one that stops no
+// light.
 @(private)
-water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,view:core.View,shafts_patterned:bool) {
+water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,view:core.View) {
     for b in bodies {
         if !b.medium.dry && b.body>=0 && b.opaque && water_hidden(state,b.body,view) {continue}
-        medium:=b.medium
         if !b.medium.dry && b.body>=0 {
             state.wet=true
             if !state.caustic && b.caustics {
-                state.caustic,state.ior=true,state.bodies[b.body].look.z
+                state.caustic,state.ior,state.pattern_body=true,state.bodies[b.body].look.z,b.body
                 if state.ocean_ready && b.body==ocean_body(state) {state.caustic_body=i32(b.body)}
-                // Its shafts are of the light its caustics gather.
-                if shafts_patterned {medium.pattern=caustic_sun_pattern(state,b.body)}
             }
         }
-        if b.medium.dry || b.medium.density>0 {fog.medium_add(media,medium)}
+        if b.medium.dry || b.medium.density>0 {fog.medium_add(media,b.medium)}
+    }
+}
+
+// The textures the light under the water reads, made the first time, and the band of the waves of the first
+// plane of the frame with waves, around the eye of the view, where the view may see it: none of a plane
+// without the textures.
+@(private)
+light_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer,view:core.View) {
+    t:=&state.ocean_textures
+    if t.renderer==nil {
+        t.renderer=renderer
+        state.unbanded=os.get_env("MIRAI_WATER_BAND",context.temp_allocator)=="0"
+    }
+    if t.renderer!=renderer {return}
+    held :: proc(renderer:^render.Renderer,texture:^render.Texture_Handle,side:u32,name:string) -> bool {
+        if texture^!=0 && render.texture_size(renderer,texture^).x!=side {
+            if !render.texture_remove(renderer,texture^) {return false}
+            texture^=0
+        }
+        if texture^==0 {texture^,_=render.texture_add_dynamic(renderer,side,side,.RGBA16F,false,name,storage=true)}
+        return texture^!=0
+    }
+    side:=caustic_texels(state)
+    if state.caustic && !(held(renderer,&t.caustics[0],side,"water caustics") && held(renderer,&t.caustics[1],side,"water caustics deepest")) {state.caustic=false}
+    state.focused=state.caustic && state.ripple_body>=0 && state.ripple_body==state.pattern_body && !state.unrippled &&
+        held(renderer,&t.focus[0],RIPPLE_FOCUS_TEXELS,"water ripple focus") && held(renderer,&t.focus[1],RIPPLE_FOCUS_TEXELS,"water ripple focus deepest")
+    for b,i in state.bodies[:state.count] {
+        if state.unbanded {break}
+        if b.surface.z!=0 || !(b.surface.y>0) {continue}
+        if !(b.look.w>0 || i==ocean_body(state)) {break}
+        reach:=b.absorption.w if i==ocean_body(state) else phys.waves_reach(state.waves[i])
+        if !band_seen(view,b.surface.x,reach) || !held(renderer,&t.band,BAND_TEXELS,"water band") {break}
+        half:=f64(BAND_TEXELS/2)*f64(BAND_TEXEL)
+        state.band_body=i
+        state.band_low={math.floor(f64(view.position.x)/f64(BAND_TEXEL))*f64(BAND_TEXEL)-half,math.floor(f64(view.position.z)/f64(BAND_TEXEL))*f64(BAND_TEXEL)-half}
+        break
     }
 }
 
@@ -875,45 +925,43 @@ lens_reach :: proc "contextless" (view:core.View) -> f32 {
     return max(f32)
 }
 
-// The light of what is under the water: what the water takes of it on its way
-// down, and the caustics of the sun.
+// What the light under the water reads, once a frame: the caustic pattern, the focus of the ripples at its
+// depths and the band of the waves around the camera.
 @(private)
 under_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Water_Gpu)user
-    // On the opaque scene: nothing of it is in front of glass.
-    if pass.glass==.Front || !(pass.sun_direction.y>0) {return}
-    pattern:=caustic_pattern_desc()
-    // The pattern the surface gives the light of the sun at a depth, which repeats across it; without caustics
-    // the light under the water binds it and reads nothing of it.
-    if ok,_:=render.pass_texture(pass,0,pattern);!ok {return}
-    if state.caustic {
+    if !(pass.sun_direction.y>0) {return}
+    t:=&state.ocean_textures
+    if state.caustic && state.pipelines.caustics!=0 && state.pipelines.photons!=0 {
         render.pass_timestamp(pass,"water caustics")
-        render.pass_pipeline(pass,state.pipelines[0])
+        side:=caustic_texels(state)
+        light:=render.Buffer_Desc{name="water caustic light",size=u64(side)*u64(side)*CAUSTIC_PLANES*size_of(u32)}
+        if ok,_:=render.pass_buffer(pass,2,light);!ok {return}
+        if !render.pass_buffer_fill(pass,light,0,light.size) {return}
+        render.pass_pipeline(pass,state.pipelines.photons)
         if !bodies_bind(pass,state) {return}
-        render.pass_dispatch(pass,(CAUSTIC_TEXELS+7)/8,(CAUSTIC_TEXELS+7)/8,CAUSTIC_PLANES)
+        render.pass_dispatch(pass,(CAUSTIC_SAMPLES+7)/8,(CAUSTIC_SAMPLES+7)/8)
+        render.pass_pipeline(pass,state.pipelines.caustics)
+        if ok,_:=render.pass_buffer(pass,2,light);!ok {return}
+        if !bodies_bind(pass,state) || !render.pass_texture_bind(pass,0,t.caustics[0],0) || !render.pass_texture_bind(pass,1,t.caustics[1],0) {return}
+        render.pass_dispatch(pass,(side+7)/8,(side+7)/8)
+        for texture in t.caustics {render.pass_texture_settle(pass,texture)}
     }
-    // The focus of the ripples at those depths, for the shafts of the fog.
-    still:f32
-    if state.ripple_body>=0 && !state.unrippled && state.pipelines[3]!=0 {
-        if ok,_:=render.pass_texture(pass,0,ripple_focus_desc());ok {
-            render.pass_timestamp(pass,"water ripple focus")
-            render.pass_pipeline(pass,state.pipelines[3])
-            if !bodies_bind(pass,state) || !render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)) {return}
-            render.pass_dispatch(pass,(RIPPLE_FOCUS_TEXELS+7)/8,(RIPPLE_FOCUS_TEXELS+7)/8,CAUSTIC_PLANES)
-        }
+    if state.focused && state.pipelines.focus!=0 {
+        render.pass_timestamp(pass,"water ripple focus")
+        render.pass_pipeline(pass,state.pipelines.focus)
+        if !bodies_bind(pass,state) || !render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)) {return}
+        if !render.pass_texture_bind(pass,0,t.focus[0],0) || !render.pass_texture_bind(pass,1,t.focus[1],0) {return}
+        render.pass_dispatch(pass,(RIPPLE_FOCUS_TEXELS+7)/8,(RIPPLE_FOCUS_TEXELS+7)/8)
+        for texture in t.focus {render.pass_texture_settle(pass,texture)}
     }
-    render.pass_image_bind(pass,0)
-    render.pass_texture_sample(pass,1,pattern)
-    render.pass_surface_read(pass,2,.Linear_Depth)
-    render.pass_surface_read(pass,3,.Direct)
-    render.pass_surface_read(pass,5,.Albedo)
-    render.pass_surface_read(pass,7,.Normal)
-    render.pass_timestamp(pass,"water light")
-    render.pass_pipeline(pass,state.pipelines[1])
-    if !bodies_bind(pass,state) {return}
-    // The ripples of the body that has them (Gpu_Body.ripples), which the light crosses; one value for none.
-    if !(state.ripple_body>=0?render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,6,&still,size_of(still))) {return}
-    render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
+    if state.band_body>=0 && state.pipelines.band!=0 {
+        render.pass_timestamp(pass,"water band")
+        render.pass_pipeline(pass,state.pipelines.band)
+        if !bodies_bind(pass,state) || !render.pass_texture_bind(pass,0,t.band,0) {return}
+        render.pass_dispatch(pass,(BAND_TEXELS+7)/8,(BAND_TEXELS+7)/8)
+        render.pass_texture_settle(pass,t.band)
+    }
 }
 
 @(private)
@@ -921,7 +969,7 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Water_Gpu)user
     if pass.glass==.Behind {return}
     render.pass_blend_begin(pass,"water over")
-    render.pass_pipeline(pass,state.pipelines[2])
+    render.pass_pipeline(pass,state.pipelines.over)
     if bodies_bind(pass,state) {render.pass_draw(pass,3)}
     render.pass_end(pass)
 }
@@ -932,9 +980,11 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
 // its pipeline.
 bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     sides:=phys.SPECTRUM_SIDES
-    params:=Gpu_Params{count=u32(state.count),texels=CAUSTIC_TEXELS,lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
+    params:=Gpu_Params{count=u32(state.count),texels=caustic_texels(state),lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:0,
-        flags=(state.sharp?WATER_CAUSTICS_SHARP:0)|(state.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius}
+        flags=(state.sharp?WATER_CAUSTICS_SHARP:0)|(state.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius,
+        band_body=i32(state.band_body),band_texel=BAND_TEXEL,
+        band_low={f32(state.band_low.x-f64(pass.origin.x)),f32(state.band_low.y-f64(pass.origin.z))}}
     bodies:=bodies_relative(state,pass.origin)
     return render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,state.count*size_of(Gpu_Body))
 }

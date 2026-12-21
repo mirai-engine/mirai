@@ -5,9 +5,11 @@ import "core:math"
 import "core:strconv"
 import "core:strings"
 import img "mirai:cook/image"
+import "mirai:std/jobs"
 import "mirai:std/serial"
 
-// mirai image: compares and describes PNG captures. Results go to stdout as
+// mirai image: compares and describes PNG captures, and compares the
+// OpenEXRs of their linear image by FLIP. Results go to stdout as
 // JSON; what went wrong goes to stderr as "mirai image <subcommand>: <reason>".
 // Exit codes: 0 done or the threshold met, 1 the threshold not met, 2 misuse
 // or an unreadable image.
@@ -15,7 +17,7 @@ import "mirai:std/serial"
 IMAGE_USAGE :: "image <diff|mottle|stats|montage|crop|zoom|pick> [arguments]"
 
 @(private="file")
-DIFF_USAGE :: "mirai image diff <a.png> <b.png> [--metric ssim|psnr|mae|rmse] [--threshold X] [--region x,y,w,h] [--pixel-threshold N] [--out diff.png]"
+DIFF_USAGE :: "mirai image diff <a.png|a.exr> <b.png|b.exr> [--metric ssim|psnr|mae|rmse|flip] [--threshold X] [--region x,y,w,h] [--pixel-threshold N] [--out diff.png]"
 @(private="file")
 MOTTLE_USAGE :: "mirai image mottle <moving.png> <settled.png> [--region x,y,w,h] [--out mottle.png]"
 @(private="file")
@@ -82,7 +84,7 @@ image_options :: proc(command:string,args:[]string,flags:[]string) -> (options:I
         value:=args[at]
         switch arg {
         case "--metric":
-            if value!="ssim" && value!="psnr" && value!="mae" && value!="rmse" {fmt.eprintfln("mirai image %s: --metric is ssim, psnr, mae or rmse, not '%s'",command,value);return {},false}
+            if value!="ssim" && value!="psnr" && value!="mae" && value!="rmse" && value!="flip" {fmt.eprintfln("mirai image %s: --metric is ssim, psnr, mae, rmse or flip, not '%s'",command,value);return {},false}
             options.metric=value
         case "--threshold":
             number,parsed:=strconv.parse_f64(value)
@@ -142,6 +144,8 @@ print_region :: proc(region:img.Region) {
 image_diff_command :: proc(args:[]string) -> int {
     options,ok:=image_options("diff",args,{"--metric","--threshold","--region","--pixel-threshold","--out"})
     if !ok || len(options.files)!=2 {fmt.eprintln("Usage:",DIFF_USAGE);return 2}
+    if options.metric=="flip" {return image_flip_command(options)}
+    if image_is_exr(options.files[0]) || image_is_exr(options.files[1]) {fmt.eprintln("mirai image diff: an OpenEXR is compared by --metric flip");return 2}
     a,loaded_a:=image_load_or_report("diff",options.files[0])
     if !loaded_a {return 2}
     defer img.image_destroy(&a)
@@ -197,6 +201,81 @@ image_diff_command :: proc(args:[]string) -> int {
         fmt.printfln("  \"metric\": \"%s\",\n  \"value\": %s,\n  \"threshold\": %s,\n  \"pass\": %v",options.metric,json_number(value),json_number(options.threshold),met)
     } else {
         fmt.printfln("  \"metric\": \"%s\",\n  \"value\": %s",options.metric,json_number(value))
+    }
+    fmt.println("}")
+    return met?0:1
+}
+
+@(private="file")
+image_is_exr :: proc(path:string) -> bool {return strings.has_suffix(strings.to_lower(path,context.temp_allocator),".exr")}
+
+// FLIP between two sRGB PNGs, or HDR-FLIP between two linear OpenEXRs, the
+// first the reference; --out writes the error map in magma.
+@(private="file")
+image_flip_command :: proc(options:Image_Options) -> int {
+    hdr:=image_is_exr(options.files[0])
+    if hdr!=image_is_exr(options.files[1]) {fmt.eprintln("mirai image diff: FLIP compares two PNGs or two OpenEXRs, not one of each");return 2}
+    js:jobs.Job_System
+    if !jobs.system_init(&js,{threads=jobs.THREADS_AUTO}) {fmt.eprintln("mirai image diff: out of memory");return 2}
+    defer jobs.system_destroy(&js)
+    width,height:int
+    result:img.Image_Flip
+    error:img.Error
+    map_image:img.Image
+    error_map:=options.out!=""?&map_image:nil
+    area:img.Region
+    if hdr {
+        images:[2]img.Image_Wide
+        defer for &image in images {img.image_wide_destroy(&image)}
+        for path,i in options.files {
+            load_error:img.Error
+            if images[i],load_error=img.image_wide_load(path);load_error!=.None {fmt.eprintfln("mirai image diff: %s: %s",path,img.error_message(load_error));return 2}
+        }
+        width,height=images[0].width,images[0].height
+        if images[1].width!=width || images[1].height!=height {
+            fmt.eprintfln("mirai image diff: %s is %dx%d and %s is %dx%d; %s",options.files[0],width,height,options.files[1],images[1].width,images[1].height,img.error_message(.Size_Mismatch))
+            return 2
+        }
+        area,error=img.region_of(width,height,options.region)
+        if error==.None {result,error=img.image_flip_hdr(images[0],images[1],options.region,error_map,&js)}
+    } else {
+        a,loaded_a:=image_load_or_report("diff",options.files[0])
+        if !loaded_a {return 2}
+        defer img.image_destroy(&a)
+        b,loaded_b:=image_load_or_report("diff",options.files[1])
+        if !loaded_b {return 2}
+        defer img.image_destroy(&b)
+        width,height=a.width,a.height
+        if b.width!=width || b.height!=height {
+            fmt.eprintfln("mirai image diff: %s is %dx%d and %s is %dx%d; %s",options.files[0],width,height,options.files[1],b.width,b.height,img.error_message(.Size_Mismatch))
+            return 2
+        }
+        area,error=img.region_of(width,height,options.region)
+        if error==.None {result,error=img.image_flip(a,b,options.region,error_map,&js)}
+    }
+    if error!=.None {fmt.eprintfln("mirai image diff: the images are %dx%d; %s",width,height,img.error_message(error));return 2}
+    if error_map!=nil {
+        defer img.image_destroy(&map_image)
+        if write_error:=img.image_write(options.out,map_image);write_error!=.None {
+            fmt.eprintfln("mirai image diff: %s: %s",options.out,img.error_message(write_error))
+            return 2
+        }
+    }
+    met:=!options.has_threshold || result.mean<=options.threshold
+    fmt.println("{")
+    fmt.printfln("  \"a\": %s,",json_text(options.files[0]))
+    fmt.printfln("  \"b\": %s,",json_text(options.files[1]))
+    fmt.printfln("  \"width\": %d,\n  \"height\": %d,",width,height)
+    print_region(area)
+    fmt.printfln("  \"pixels\": %d,",result.pixels)
+    exposures:=""
+    if hdr {exposures=fmt.tprintf(", \"start_exposure\": %s, \"stop_exposure\": %s, \"exposures\": %d",json_number(result.start_exposure),json_number(result.stop_exposure),result.exposures)}
+    fmt.printfln("  \"flip\": {{\"hdr\": %v, \"mean\": %s, \"p50\": %s, \"p95\": %s, \"p99\": %s, \"max\": %s%s}},",hdr,json_number(result.mean),json_number(result.p50),json_number(result.p95),json_number(result.p99),json_number(result.max),exposures)
+    if options.out!="" {fmt.printfln("  \"flip_map\": %s,",json_text(options.out))}
+    if options.has_threshold {
+        fmt.printfln("  \"metric\": \"flip\",\n  \"value\": %s,\n  \"threshold\": %s,\n  \"pass\": %v",json_number(result.mean),json_number(options.threshold),met)
+    } else {
+        fmt.printfln("  \"metric\": \"flip\",\n  \"value\": %s",json_number(result.mean))
     }
     fmt.println("}")
     return met?0:1

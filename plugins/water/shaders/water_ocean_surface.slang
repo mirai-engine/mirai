@@ -1,7 +1,7 @@
 //! mirai surface Water_Ocean
 // The water plugin draws it in the glass of water it makes for a plane of the
 // model Fourier without a material of its own, and fills the maps.
-//! use blend
+//! use glass
 //! parameter tint {"default":[1,1,1],"min":0,"max":1,"color":true}
 //! parameter roughness {"default":0.02,"min":0,"max":1}
 //! parameter foam {"default":1,"min":0,"max":4}
@@ -15,7 +15,7 @@
 //! parameter ripple_map {"default":4294967295}
 //! parameter ripple_corner {"default":4294967295}
 //! parameter atlas {"default":[0,0,0,0],"min":0}
-//! parameter atlas_more {"default":[1,0.075,1.33,0],"min":0}
+//! parameter atlas_more {"default":[1,0.075,1.333,0],"min":0}
 //! parameter atlas_color {"default":[0.016,0.0736,0.16],"min":0,"max":1,"color":true}
 //! parameter atlas_bubble {"default":[0,0.02,0.016],"min":0,"max":1,"color":true}
 import fresnel;
@@ -77,6 +77,7 @@ float3 atlas_scatter(Mirai_Surface_Context ctx, Parameters p, float3 n, float h)
 // filters the displaced sheet, including when its axes are very unequal.
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
+    s.specular_ior=p.atlas_more.z;
     Mirai_Dual2 grid=mirai_uv0(ctx);
     float2 rest=ctx.object_position.xz+ctx.uv0;
     float4 a=float4(0),b=float4(0);

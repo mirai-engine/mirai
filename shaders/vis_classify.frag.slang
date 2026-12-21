@@ -28,7 +28,7 @@ float main(float4 pixel : SV_Position) : SV_Depth {
     int2 at = int2(pixel.xy);
     uint id = visibility.Load(int3(at, 0));
     if (id == 0u) discard;
-    uint program = visible[visibility_entry(id)].program;
+    uint program = visible_program_id(visible[visibility_entry(id)].program);
     float detail = params.detailed != 0u && program != 0u ? program_details[program] : 0.0;
     if (detail > 0.0) {
         // The point of the pixel from the eye, which the matrices of the view take points from.

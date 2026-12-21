@@ -246,7 +246,7 @@ game_package_name :: proc(folder:string) -> string {
     if error!=nil {return "game"}
     slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
     for entry in entries {
-        if !strings.has_suffix(entry.name,".odin") {continue}
+        if base.name_hidden(entry.name) || !strings.has_suffix(entry.name,".odin") {continue}
         bytes,read_error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
         if read_error!=nil {continue}
         for line in strings.split_lines(string(bytes),context.temp_allocator) {

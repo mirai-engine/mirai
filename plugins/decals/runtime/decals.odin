@@ -114,7 +114,7 @@ decals_render :: proc(
 decals_submit :: proc(state:^Decals_Gpu,renderer:^render.Renderer) {
     if len(state.items)==0 {return}
     if state.emission {render.frame_decal_emission(renderer)}
-    render.frame_pass(renderer,.Decal,decals_record,state)
+    render.frame_node(renderer,{stage=.Decal,name="decals",uses={{resource=.Depth}},record=decals_record,user=state})
 }
 
 @(private)
@@ -157,7 +157,7 @@ decals_record :: proc(pass:^render.Pass,user:rawptr) {
     for item,i in state.items {placed[i]=decal_relative(item,pass.origin)}
     render.pass_decal_begin(pass,"projected decals")
     render.pass_pipeline(pass,pipeline)
-    render.pass_surface_read(pass,1,.Depth)
+    render.pass_resource(pass,1,.Depth)
     render.pass_rows(pass,0,rows)
     render.pass_draw(pass,36,u32(count))
     render.pass_end(pass)

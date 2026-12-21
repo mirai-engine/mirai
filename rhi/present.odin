@@ -77,6 +77,17 @@ Presenter :: struct {
 	// Under mutex.
 	stats:         Present_Stats,
 	presented_ns:  i64, // when the last image went to the display
+	shown_last:    bool, // presented_ns came from the display, not from the CPU
+	record:        []f64, // of present_record, the caller's
+	recorded:      Present_Recorded,
+}
+
+// What present_record gathered. Only display times (Metal presentedTime) count:
+// an image timed when the CPU gave it adds nothing, nor the interval after it.
+Present_Recorded :: struct {
+	written: int, // intervals in ms at the start of the record, in order
+	full:    u64, // intervals shown once the record was full
+	dropped: u64, // images the display never showed: the next one shown spans them
 }
 
 // Presents through the thread from the next frame on, or stops. A frame that
@@ -94,6 +105,17 @@ swapchain_generated_texture :: proc(d: ^Device) -> Texture {
 	p := &d.presenter
 	if !d.in_frame || !p.active || p.pair < 0 {return 0}
 	return p.pairs[p.pair].textures[0]
+}
+
+// Records from now on the interval before each image the display reports it
+// showed, until intervals is full; nil stops. Gives what the record before
+// gathered. The caller keeps intervals until it stops the record.
+present_record :: proc(d: ^Device, intervals: []f64) -> Present_Recorded {
+	p := &d.presenter
+	sync.guard(&p.mutex)
+	before := p.recorded
+	p.record, p.recorded = intervals, {}
+	return before
 }
 
 present_stats :: proc(d: ^Device) -> Present_Stats {
@@ -320,21 +342,36 @@ present_interval :: proc(interval_ns: f64, last_ended_ns: i64, job: Present_Job)
 	return step if interval_ns == 0 else interval_ns * 0.9 + step * 0.1
 }
 
-// latency_ns: of a real image, negative while unknown.
+// latency_ns: of a real image, negative while unknown. now: 0 when the
+// display reports the time later (present_count_shown).
 @(private)
 present_count :: proc(p: ^Presenter, generated: bool, now: i64, latency_ns: i64) {
 	sync.guard(&p.mutex)
-	if p.presented_ns > 0 {
+	if now > 0 {present_interval_add(p, now)}
+	p.stats.presented += 1
+	if generated {p.stats.generated += 1}
+	if latency_ns >= 0 {p.stats.latency_ms = f32(f64(latency_ns) / 1e6)}
+}
+
+// With the mutex held. An image timed out of order (a display time before a
+// swapchain time) adds no interval. shown: now is a display time.
+@(private)
+present_interval_add :: proc(p: ^Presenter, now: i64, shown := false) {
+	if p.presented_ns > 0 && now > p.presented_ns {
 		interval := f64(now - p.presented_ns) / 1e6
 		p.stats.interval_ms = f32(interval)
 		p.stats.intervals += 1
 		p.stats.interval_total_ms += interval
 		p.stats.interval_square += interval * interval
+		if shown && p.shown_last && p.record != nil {
+			if p.recorded.written < len(p.record) {
+				p.record[p.recorded.written] = interval
+				p.recorded.written += 1
+			} else {p.recorded.full += 1}
+		}
 	}
-	p.presented_ns = now
-	p.stats.presented += 1
-	if generated {p.stats.generated += 1}
-	if latency_ns >= 0 {p.stats.latency_ms = f32(f64(latency_ns) / 1e6)}
+	if now >= p.presented_ns {p.shown_last = shown}
+	p.presented_ns = max(p.presented_ns, now)
 }
 
 // Sleeps most of the way and spins the rest, so an image goes within
@@ -350,10 +387,32 @@ present_sleep_until :: proc(target: i64) {
 }
 
 // Counts an image a frame presented without the thread; its latency comes
-// with the timestamps of the frame (present_latency).
+// with the timestamps of the frame (present_latency). timed: the display
+// reports when it showed it (present_count_shown), which times its interval.
 @(private)
-present_count_direct :: proc(d: ^Device) {
-	present_count(&d.presenter, false, present_now_ns(), -1)
+present_count_direct :: proc(d: ^Device, timed := false) {
+	present_count(&d.presenter, false, 0 if timed else present_now_ns(), -1)
+}
+
+// The interval of an image the display reports it showed at shown_ns, on the
+// clock of present_now_ns. One it never showed (0 or less) adds none: the
+// next one shown spans the gap.
+@(private)
+present_count_shown :: proc(p: ^Presenter, shown_ns: i64) {
+	sync.guard(&p.mutex)
+	if shown_ns <= 0 {
+		if p.record != nil {p.recorded.dropped += 1}
+		return
+	}
+	present_interval_add(p, shown_ns, shown = true)
+}
+
+// A display time on another clock (seconds) on the clock of present_now_ns,
+// from both read now; 0 for an image never shown.
+@(private)
+present_shown_ns :: proc "contextless" (shown_s, clock_now_s: f64, now_ns: i64) -> i64 {
+	if !(shown_s > 0) || !(clock_now_s > 0) {return 0}
+	return now_ns - i64((clock_now_s - shown_s) * 1e9 + 0.5)
 }
 
 // The latency of a frame presented without the thread: from its start to
