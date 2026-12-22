@@ -498,6 +498,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         case .Paint:   first,last,installed=install(&s.paint,slot,data)
         }
         if !installed {return}
+        publish_page(data.recording,entry.id,slot.grid,slot.index,slot.block.hash,slot.page,slot.block.returning)
         slot.page=nil
         data.stats.pages_read+=1
         data_pages_arrived(entry,first,last,slot.block.returning)
@@ -647,7 +648,7 @@ pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         return false,false
     }
     before:=source_cost(s)
-    read:=source_region_read(s,low,high,entry)
+    read:=source_region_read(s,low,high,entry,data.recording)
     data.samples=u32(int(data.samples)-before+source_cost(s))
     if data.phase!=nil {data.phase.pages+=1}
     if !read {
@@ -856,7 +857,7 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         }
     }
     before:=source_cost(s)
-    data.stats.pages_left+=u64(source_pages_leave(s))
+    data.stats.pages_left+=u64(source_pages_leave(s,recording=data.recording,id=entry.id))
     data.samples=u32(int(data.samples)-before+source_cost(s))
 }
 
@@ -1011,6 +1012,9 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
             if e==core.NONE {continue}
             owner.chunks[slot]=core.NONE
             if owner.reserved {
+                if p:=data.recording;p!=nil {
+                    if append(&p.draws,Published_Draw{entity=e,source=owner.source,chunk={owner=owner.entity,coord=coord},hide=true})!=1 {p.failed=true}
+                }
                 core.disable(c.chunks,e)
                 piece_hide(c,e)
                 append(&owner.spare,e)
@@ -1067,8 +1071,16 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
     held,_:=render.mesh_of(c.meshes,c.generated,e)
     joined:=depth==0 && chunk.built.join!=0
     if has_old && old.depth==depth && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && core.has(c.generated,e)==generated && !appearance && !created {resident.stats.reused+=1;return}
-    core.add(c.chunks,e,Terrain_Chunk{owner.entity,coord,chunk.revision,chunk.built.lod,depth,joined})
-    if owner.reserved && (created || !has_old) {core.enable(c.chunks,e)}
+    row:=Terrain_Chunk{owner.entity,coord,chunk.revision,chunk.built.lod,depth,joined}
+    enable:=owner.reserved && (created || !has_old)
+    core.add(c.chunks,e,row)
+    if enable {core.enable(c.chunks,e)}
+    draw:^Published_Draw
+    if p:=data.recording;p!=nil {
+        if append(&p.draws,Published_Draw{entity=e,source=owner.source,chunk=row,enable=enable})==1 {
+            draw=&p.draws[len(p.draws)-1]
+        } else {p.failed=true}
+    }
     if chunk.mesh=={} {
         piece_hide(c,e)
         return
@@ -1084,7 +1096,11 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         if core.has(c.looks,e) {core.remove(c.looks,e)}
         origin:=place.position
         if local,ok:=core.get(c.locals,e);ok {origin-=local.position}
-        core.add(c.generated,e,render.Generated_Mesh{renderer=mesh,values=look,origin=origin})
+        value:=render.Generated_Mesh{renderer=mesh,values=look,origin=origin}
+        if draw!=nil {
+            if !draw_hold(resident,draw,value,chunk.maps,source.table) {data.recording.failed=true}
+        }
+        core.add(c.generated,e,value)
     } else {
         if core.has(c.generated,e) {core.remove(c.generated,e)}
         core.add(c.meshes,e,mesh)
@@ -1212,7 +1228,7 @@ layer_report :: proc(problems:^core.Problems,owner:core.Entity,a:^host.Assets,en
 // The pages of a paged source a brush reads and writes, into memory: an edit
 // is applied in its tick wherever it is.
 @(private)
-brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
+brush_pages_read :: proc(entry:^Data_Source,brush:Brush,p:^Publication) -> bool {
     s:=&entry.source
     if !source_paged(s) {return true}
     if brush_check(brush)!=.None {return true}
@@ -1228,20 +1244,20 @@ brush_pages_read :: proc(entry:^Data_Source,brush:Brush) -> bool {
         low[axis],high[axis]=int(clamp(min(center,end)-reach,-1,limit)),int(clamp(max(center,end)+reach,-1,limit))
         if high[axis]<0 {return true}
     }
-    return source_region_read(s,low,high,entry)
+    return source_region_read(s,low,high,entry,p)
 }
 
 @(private)
 terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.World_Transform,.Read),
                       data:^Terrain_Data,requests:^Terrain_Requests,digs:^Terrain_Digs,
-                      app:^host.App,problems:^core.Problems,playing:bool) {
+                      app:^host.App,problems:^core.Problems,playing:bool,p:^Publication=nil) {
     zone:=host.profile_part(app,"terrain edits")
     defer base.profile_end(zone)
     // A brush over an edge two terrains share writes both.
     for asked in core.take(&requests.edits) {spread,count:=edit_spread(asked,data,terrains,worlds);for asked_edit in spread[:count] {
         request,scaled:=edit_resolve(asked_edit,data,terrains,worlds) or_continue
         entry:=request_source(data,terrains,request.owner,"an edit",problems,app.assets) or_continue
-        change:=scaled==.None?data_edit(data,entry,request.brush):Change{error=scaled}
+        change:=scaled==.None?data_edit(data,entry,request.brush,p):Change{error=scaled}
         if change.error!=.None {
             edit_report(problems,request.owner,app.assets,entry,request.brush,change.error)
             continue
@@ -1271,7 +1287,7 @@ terrain_update :: proc(
     view:core.View,camera_views:core.Ref(camera.Camera_Views),worlds:^core.Table(core.World_Transform,.Read),sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),kept:^core.Table(scene.Far_Kept,.Read),physics:phys.Physics_Settings,
     loads:core.Ref(scene.Section_Loads),waits:^scene.Load_Waits,problems:^core.Problems,focus:Terrain_Focus,queries:^core.Ground_Queries,ground:^Terrain_Ground,
     rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),
-    grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),collision_meshes:^phys.Collider_Meshes,
+    grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),collision_meshes:^phys.Collider_Meshes,window:core.Prediction_Window,
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
     if resident==nil || app.assets==nil {return}
@@ -1281,11 +1297,37 @@ terrain_update :: proc(
     }
     data.settings.resident_distance=settings.resident_distance
     if len(data.entries)==0 && len(data.unread)==0 {data.registry=app.assets.registry.revision}
-    // Replay edits on the restored data. Residency and disk writes belong to the live pass.
-    if time.resimulating {
+    live:=resident
+    resident:=resident
+    fixed:=frame.phase==.Fixed
+    p:^Publication
+    if fixed && time.playing && window.slots>0 {
+        context.allocator=app.allocator
+        p=publication_begin(resident,time,window.slots)
+        if p==nil {
+            core.report(problems,core.NONE,"terrain.history","terrain inputs unavailable for tick %d",time.tick)
+        }
+    }
+    if time.resimulating && p==nil {
         terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)
         _=core.take(&requests.saves)
         return
+    }
+    if time.resimulating {
+        h:=&resident.history
+        if h.replay==nil {
+            if replay,err:=new(Terrain_Resident,app.allocator);err==nil {h.replay=replay}
+            else {source_memory(problems,core.NONE,app.assets,{});return}
+        }
+        resident=h.replay
+        // No background reader may outlive a replayed eviction or replacement.
+        data.jobs=nil
+        // A live resident can be many ticks ahead of the restored meshes.
+        data_link_set(data,nil)
+    } else {data.recording=p}
+    defer if data.recording!=nil {
+        data.recording=nil
+        if p.failed {core.report(problems,core.NONE,"terrain.history","out of memory retaining terrain inputs for tick %d",time.tick)}
     }
     // Other data: what the resident of the World it was copied from built for it, or nothing.
     if (!resident.ready || resident.epoch!=data.epoch) && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
@@ -1293,7 +1335,6 @@ terrain_update :: proc(
     resident.pass+=1
     resident.picking=!time.playing
     // What the call does, by its phase: the fixed one is what the simulation reads.
-    fixed:=frame.phase==.Fixed
     whole:=host.profile_part(app,fixed?"terrain fixed":"terrain visual")
     defer base.profile_end(whole)
     data.counts,data.phase=&resident.stats,fixed?&resident.stats.fixed:&resident.stats.visual
@@ -1301,62 +1342,81 @@ terrain_update :: proc(
     data.phase.calls+=1
     // What the jobs of the calls before made shows before the sources change again.
     zone:=host.profile_part(app,"terrain take")
-    works_take(&c,data,resident,frame.phase,physics,problems,terrains)
+    if !time.resimulating {works_take(&c,data,resident,frame.phase,physics,problems,terrains)}
     base.profile_end(zone)
     zone=host.profile_part(app,"terrain sources")
-    // A source is read again when its file changes, on disk or in the memory
-    // of the registry; the revision of an owner is the key of the history of
-    // its editor.
-    if data.registry!=app.assets.registry.revision {
-        data.registry=app.assets.registry.revision
-        clear(&data.unread)
-        for &entry in data.entries {
-            if terrain_stamp(app.assets,entry.id)==entry.stamp {continue}
-            work_wait(data,&entry.source)
-            data_reload(data,&entry,app.assets,problems,terrains)
-        }
-    }
-    // What the jobs read joins the sources; what the loads of sections name is
-    // read in jobs, and they wait for it (scene.Load_Waits): a section joins
-    // with its sources.
-    for i:=len(data.loads)-1;i>=0;i-=1 {
-        if i<len(data.loads) && !jobs.pending(&data.loads[i].counter) {data_load_end(data,data.loads[i],app.assets,problems,terrains)}
-    }
     named:=make([dynamic]base.Asset_Id,context.temp_allocator)
-    scene.loads_waiting(loads.ptr,&named)
-    for id in named {
-        if data_find(data,id)!=nil || slice.contains(data.unread[:],id) {continue}
-        record,found:=asset.registry_find(&app.assets.registry,id)
-        if !found || record.kind!=TERRAIN_KIND {continue}
-        if data_load_begin(data,app.assets,id)!=nil {scene.load_wait(waits,id)} else {data_load(data,app.assets,id,problems,core.NONE)}
-    }
-    for marker,row in terrains.values[:core.count(terrains)] {
-        if marker.source=={} {continue}
-        entry:=data_find(data,marker.source)
-        loaded:=entry==nil
-        // A terrain that no load waited for (the scene that opens, one the editor adds) has its source in this call.
-        if loaded && slice.contains(data.unread[:],marker.source) {continue}
-        if loaded {
-            if load:=data_load_begin(data,app.assets,marker.source);load!=nil {
-                entry=data_load_end(data,load,app.assets,problems,terrains)
-            } else {entry=data_load(data,app.assets,marker.source,problems,terrains.entities[row])}
+    if time.resimulating {
+        if !replay_sources(p,data,waits,terrains) {
+            base.profile_end(zone)
+            source_memory(problems,core.NONE,app.assets,{})
+            return
         }
-        if entry==nil {continue}
-        if loaded {
-            for shared,index in terrains.values[:core.count(terrains)] {if shared.source==marker.source && shared.revision!=entry.source.revision {core.edit_at(terrains,index).revision=entry.source.revision}}
-            continue
-        }
-        if entry.source.revision!=marker.revision {
-            rebound:=marker.revision==0
-            if !rebound {
-                e:=terrains.entities[row]
-                for owner in resident.owners {if owner.entity==e && owner.source!=marker.source {rebound=true;break}}
+        named=p.named
+    } else {
+        // A source is read again when its file changes, on disk or in the memory
+        // of the registry; the revision of an owner is the key of the history of
+        // its editor.
+        if data.registry!=app.assets.registry.revision {
+            data.registry=app.assets.registry.revision
+            clear(&data.unread)
+            for &entry in data.entries {
+                if terrain_stamp(app.assets,entry.id)==entry.stamp {continue}
+                work_wait(data,&entry.source)
+                if data_reload(data,&entry,app.assets,problems,terrains) {publish_source(p,&entry)}
             }
-            if rebound {core.edit_at(terrains,row).revision=entry.source.revision}
+        }
+        // What the jobs read joins the sources; what the loads of sections name is
+        // read in jobs, and they wait for it (scene.Load_Waits): a section joins
+        // with its sources.
+        for i:=len(data.loads)-1;i>=0;i-=1 {
+            if i<len(data.loads) && !jobs.pending(&data.loads[i].counter) {data_load_end(data,data.loads[i],app.assets,problems,terrains)}
+        }
+        scene.loads_waiting(loads.ptr,&named)
+        if p!=nil && append(&p.named,..named[:])!=len(named) {p.failed=true}
+        for id in named {
+            if data_find(data,id)!=nil || slice.contains(data.unread[:],id) {continue}
+            record,found:=asset.registry_find(&app.assets.registry,id)
+            if !found || record.kind!=TERRAIN_KIND {continue}
+            if data_load_begin(data,app.assets,id)!=nil {
+                if p!=nil && append(&p.waiting,id)!=1 {p.failed=true}
+                scene.load_wait(waits,id)
+            } else {data_load(data,app.assets,id,problems,core.NONE)}
+        }
+        for marker,row in terrains.values[:core.count(terrains)] {
+            if marker.source=={} {continue}
+            entry:=data_find(data,marker.source)
+            loaded:=entry==nil
+            // A terrain that no load waited for (the scene that opens, one the editor adds) has its source in this call.
+            if loaded && slice.contains(data.unread[:],marker.source) {continue}
+            if loaded {
+                if load:=data_load_begin(data,app.assets,marker.source);load!=nil {
+                    entry=data_load_end(data,load,app.assets,problems,terrains)
+                } else {entry=data_load(data,app.assets,marker.source,problems,terrains.entities[row])}
+            }
+            if entry==nil {continue}
+            if loaded {
+                for shared,index in terrains.values[:core.count(terrains)] {if shared.source==marker.source && shared.revision!=entry.source.revision {core.edit_at(terrains,index).revision=entry.source.revision}}
+                continue
+            }
+            if entry.source.revision!=marker.revision {
+                rebound:=marker.revision==0
+                if !rebound {
+                    e:=terrains.entities[row]
+                    for owner in resident.owners {if owner.entity==e && owner.source!=marker.source {rebound=true;break}}
+                }
+                if rebound {core.edit_at(terrains,row).revision=entry.source.revision}
+            }
+        }
+        if p!=nil {
+            p.before_edits=len(p.pages)
+            p.registry=data.registry
+            if append(&p.unread,..data.unread[:])!=len(data.unread) {p.failed=true}
         }
     }
     base.profile_end(zone)
-    if !time.playing || fixed {terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing)}
+    if !time.playing || fixed {terrain_edits(terrains,worlds,data,requests,digs,app,problems,time.playing,p)}
+    if data.recording!=nil {p.after_edits=len(p.pages)}
     full:=terrain_chunks_prune(&c,terrains,resident)
     for i:=len(resident.owners)-1;i>=0;i-=1 {
         owner:=&resident.owners[i]
@@ -1412,12 +1472,15 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed,focus)
-        resident_cut(resident,data)
-        stream:=settings.resident_distance>0
-        // Release pages freed by completed Volume nodes or evicted chunks before
-        // scheduling new reads so the next Volume root reuses their sample budget.
-        for &entry in data.entries {pages_leave(data,resident,&entry)}
+        if time.resimulating {
+            replay_pages(data,p.pages[p.after_edits:p.before_draw])
+        } else {
+            resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed,focus)
+            resident_cut(resident,data)
+            // Release pages freed by completed Volume nodes or evicted chunks before
+            // scheduling new reads so the next Volume root reuses their sample budget.
+            for &entry in data.entries {pages_leave(data,resident,&entry)}
+        }
         base.profile_end(zone)
         // What the simulation stands on, whatever shows there: once a tick, from its sources alone, and
         // out of Play, where nothing simulates, in the call that chooses, from what the editor streams around.
@@ -1442,50 +1505,62 @@ terrain_update :: proc(
             }
             base.profile_end(zone)
         }
-        // A piece that is wanted where nothing shows is built in this call.
-        for round:=0;;round+=1 {
-            urgent_left:=false
-            zone=host.profile_part(app,"terrain schedule")
+        if time.resimulating {
+            replay_pages(data,p.pages[p.before_draw:])
             data_pending_spread(data,resident)
-            resident.stats.pending={}
-            for &source in resident.sources {if entry:=data_find(data,source.id);entry!=nil {terrain_schedule(data,resident,entry,&source,frame.phase,stream,problems,terrains,&urgent_left)}}
-            base.profile_end(zone)
-            took:=false
-            zone={}
-            for slot in data.work {
-                if slot.kind==.None {continue}
-                // A build that became urgent while it ran is taken now too.
-                if !slot.urgent {
-                    source:=slot.kind==.Build && slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
-                    if source==nil || slot.index>=len(source.chunks) || !source.chunks[slot.index].urgent {continue}
-                }
-                if !took {zone=host.profile_part(app,"terrain urgent")}
-                work_await(data,data.jobs,&slot.counter)
-                work_take(&c,data,resident,slot,physics,problems,terrains)
-                data.phase.urgent+=1
-                took=true
+            replay_draws(&c,resident,data,p.draws[:])
+            for &owner in resident.owners {
+                marker,ok:=core.get(terrains,owner.entity)
+                owner.solid=ok && marker.solid && !owner.far
             }
-            resident_cut(resident,data)
-            base.profile_end(zone)
-            // Each round may open one more node over a chunk near a viewer (owner_cut).
-            if took {data.phase.rounds+=1}
-            if !took || round>QUAD_DEPTH_MAX {break}
+        } else {
+            if p!=nil {p.before_draw=len(p.pages)}
+            stream:=settings.resident_distance>0
+            // A piece that is wanted where nothing shows is built in this call.
+            for round:=0;;round+=1 {
+                urgent_left:=false
+                zone=host.profile_part(app,"terrain schedule")
+                data_pending_spread(data,resident)
+                resident.stats.pending={}
+                for &source in resident.sources {if entry:=data_find(data,source.id);entry!=nil {terrain_schedule(data,resident,entry,&source,frame.phase,stream,problems,terrains,&urgent_left)}}
+                base.profile_end(zone)
+                took:=false
+                zone={}
+                for slot in data.work {
+                    if slot.kind==.None {continue}
+                    // A build that became urgent while it ran is taken now too.
+                    if !slot.urgent {
+                        source:=slot.kind==.Build && slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
+                        if source==nil || slot.index>=len(source.chunks) || !source.chunks[slot.index].urgent {continue}
+                    }
+                    if !took {zone=host.profile_part(app,"terrain urgent")}
+                    work_await(data,data.jobs,&slot.counter)
+                    work_take(&c,data,resident,slot,physics,problems,terrains)
+                    data.phase.urgent+=1
+                    took=true
+                }
+                resident_cut(resident,data)
+                base.profile_end(zone)
+                // Each round may open one more node over a chunk near a viewer (owner_cut).
+                if took {data.phase.rounds+=1}
+                if !took || round>QUAD_DEPTH_MAX {break}
+            }
+            zone=host.profile_part(app,"terrain show")
+            defer base.profile_end(zone)
+            for &entry in data.entries {pages_leave(data,resident,&entry)}
+            seen:=!shown_touched(terrains,&c,&resident.shown)
+            for marker,row in terrains.values[:core.count(terrains)] {
+                entry:=data_find(data,marker.source)
+                if entry==nil {continue}
+                source:=resident_source_find(resident,marker.source,terrains.entities[row])
+                if source==nil {continue}
+                owner:=resident_owner(resident,terrains.entities[row],entry,problems)
+                if owner==nil {continue}
+                if full {owner.full=true}
+                owner_publish(&c,data,resident,owner,entry,source,marker,physics,problems,seen)
+            }
+            for &source in resident.sources {clear(&source.changed)}
         }
-        zone=host.profile_part(app,"terrain show")
-        defer base.profile_end(zone)
-        for &entry in data.entries {pages_leave(data,resident,&entry)}
-        seen:=!shown_touched(terrains,&c,&resident.shown)
-        for marker,row in terrains.values[:core.count(terrains)] {
-            entry:=data_find(data,marker.source)
-            if entry==nil {continue}
-            source:=resident_source_find(resident,marker.source,terrains.entities[row])
-            if source==nil {continue}
-            owner:=resident_owner(resident,terrains.entities[row],entry,problems)
-            if owner==nil {continue}
-            if full {owner.full=true}
-            owner_publish(&c,data,resident,owner,entry,source,marker,physics,problems,seen)
-        }
-        for &source in resident.sources {clear(&source.changed)}
         for i:=len(resident.owners)-1;i>=0;i-=1 {
             owner:=&resident.owners[i]
             if owner.pass==resident.pass {continue}
@@ -1493,6 +1568,7 @@ terrain_update :: proc(
         }
     }
     for &request in core.take(&requests.saves) {
+        if time.resimulating {continue}
         entry:=request_source(data,terrains,request.owner,"a save",problems,app.assets) or_continue
         work_wait(data,&entry.source)
         path:=base.text_get(request.path[:])
@@ -1534,6 +1610,11 @@ terrain_update :: proc(
     zone=host.profile_part(app,"terrain ground")
     ground_update(ground,resident,data,terrains,colliders,worlds,focus,queries)
     base.profile_end(zone)
+    if time.resimulating {
+        if window.slots==1 {publication_resume(live,data)} else {data_link_set(data,nil)}
+        return
+    }
+    if p!=nil {p.valid=true}
     zone=host.profile_part(app,"terrain commit")
     host.assets_commit(app.assets)
     base.profile_end(zone)

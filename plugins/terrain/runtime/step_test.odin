@@ -703,9 +703,13 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     disk:Source;defer source_destroy(&disk)
     _,loaded:=source_load(&disk,path,&types);testing.expect(t,loaded)
     testing.expect_value(t,source_value(&disk,{2,0,2}) or_else 0,f32(0))
+    // Exercise both a stable live pass and the publication ring after warmup.
+    w.window.slots=4
+    terrain_test_update(w,&resident,&app)
     calls,temps:=allocator.requests,temporary.requests
     version,structure,built:=w.generated.version,assets.structure,resident.stats.built
-    for _ in 0..<10 {terrain_test_update(w,&resident,&app)}
+    for tick in 0..<10 {terrain_test_update(w,&resident,&app,{playing=true,tick=u64(tick)})}
+    w.window.slots=0
     stable_calls,stable_temps:=allocator.requests,temporary.requests
     testing.expect_value(t,stable_calls,calls);testing.expect_value(t,stable_temps,temps)
     testing.expect_value(t,w.generated.version,version);testing.expect_value(t,assets.structure,structure)

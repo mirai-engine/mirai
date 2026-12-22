@@ -192,8 +192,11 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     grounds_take(c,data,resident,physics,problems,terrains)
     // Release the pages only the colliders needed before the visual cut asks for its own.
-    for &source in resident.sources {
-        if source.leave {if entry:=data_find(data,source.id);entry!=nil {pages_leave(data,resident,entry)}}
+    // Replay has the evictions that were chosen with the live drawing jobs.
+    if !time.resimulating {
+        for &source in resident.sources {
+            if source.leave {if entry:=data_find(data,source.id);entry!=nil {pages_leave(data,resident,entry)}}
+        }
     }
     // The coarse grid where nothing collides yet, or what did changed and took no sample in this call:
     // after them, so that no node takes heights twice in a call (the rows of an entity made in it are

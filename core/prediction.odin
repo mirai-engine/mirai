@@ -3,6 +3,10 @@ package core
 import "base:runtime"
 import "core:mem"
 
+// The number of ticks whose external inputs replay drivers need to retain.
+@(storage,life="transient")
+Prediction_Window :: struct {slots:int}
+
 // A history belongs to one live world. The frames hold fixed state and cannot
 // run steps. A single frame (the rollback check) already reuses its own rows.
 // A ring also shares the rows common to many ticks of a stable layout.
@@ -210,6 +214,7 @@ prediction_save :: proc(h:^Prediction_History,index:int,w:World_Ref) -> bool {
         if !prediction_value(&p.storages[k],b,&s) {return false}
         mark^={rev[k],0,true}
     }
+    if window:=world_storage_of(w,Prediction_Window);window!=nil {window.slots=len(h.frames)}
     p.valid=true
     return true
 }

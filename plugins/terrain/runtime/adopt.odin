@@ -107,8 +107,9 @@ resident_sync :: proc(resident:^Terrain_Resident,data:^Terrain_Data,assets:^host
         return false
     }
     link,shares,stats:=resident.link,resident.shares,resident.stats
+    history:=resident.history
     resident_pieces_free(resident)
-    resident^={}
+    resident^={history=history}
     resident.link,resident.shares,resident.stats=link,shares,stats
     resident.stats.meshes=0
     link.serial+=1
@@ -122,6 +123,18 @@ resident_sync :: proc(resident:^Terrain_Resident,data:^Terrain_Data,assets:^host
         if donor.link==named && donor.ready && donor.assets==assets {resident_adopt(resident,donor,data,allocator)}
     }
     return true
+}
+
+@(private)
+shares_room :: proc(donor:^Terrain_Resident,count:int,allocator:runtime.Allocator) -> bool {
+    if donor.shares==nil {
+        shares,error:=new(Piece_Shares,allocator)
+        if error!=nil {return false}
+        shares^={holds=make(map[base.Asset_Id]u32,allocator),holders=1,allocator=allocator}
+        donor.shares=shares
+    }
+    shares:=donor.shares
+    return reserve(&shares.holds,len(shares.holds)+count)==nil
 }
 
 // Takes what donor built and shows for data, as its own: the same meshes and
@@ -149,14 +162,8 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     }
     if count==0 {return}
     lists:=resident.assets.allocator // of the pieces and owners, as resident_source makes them
-    if donor.shares==nil {
-        shares,error:=new(Piece_Shares,allocator)
-        if error!=nil {return}
-        shares^={holds=make(map[base.Asset_Id]u32,allocator),holders=1,allocator=allocator}
-        donor.shares=shares
-    }
+    if !shares_room(donor,count,allocator) || reserve(&resident.places,len(donor.owners))!=nil {return}
     shares:=donor.shares
-    if reserve(&shares.holds,len(shares.holds)+count)!=nil || reserve(&resident.places,len(donor.owners))!=nil {return}
     // Its own pieces are gone: it holds nothing in the shares it had.
     if resident.shares!=shares {
         shares_let_go(resident.shares)

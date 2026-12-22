@@ -81,6 +81,7 @@ Terrain_Data :: struct {
     link_serial:u64 `mirai:"transient"`,
     // Where the call of terrain_update that runs counts what it waits for and
     // takes, and of it the calls of its phase; nil outside it.
+    recording:^Publication,
     counts:^Terrain_Resident_Stats,
     phase:^Terrain_Phase_Stats,
 }
@@ -256,8 +257,9 @@ dig_push :: proc(digs:^Terrain_Digs,owner:core.Entity,entry:^Data_Source,worlds:
 // own. Each terrain keeps a mesh per chunk and node of the quadtree of its
 // source (Resident_Source), at the levels its views ask for; the data of a
 // source is one for every terrain that shows it.
-@(storage,life="world_host")
+@(storage,life="world_host",replay_driver)
 Terrain_Resident :: struct {
+    history:Terrain_History,
     called:u64, // the frame of its last call, plus one
     epoch:u32,
     assets:^host.Assets,
@@ -557,19 +559,34 @@ terrain_data_reset :: proc(data:^Terrain_Data) {
     terrain_data_free(data)
     data.epoch=epoch
 }
+@(private)
+entry_copy :: proc(target,entry:^Data_Source) -> bool {
+    if !data_source_copy(&target.source,&entry.source) || !data_chunks_copy(target,entry) {return false}
+    dst,src:=&target.source,&entry.source
+    if resize(&dst.scratch,len(src.scratch))!=nil {return false}
+    copy(dst.scratch[:],src.scratch[:])
+    dst.dug=src.dug
+    target.ground=entry.ground
+    target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
+    return true
+}
+
 terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     if dst==src {return true}
     work_wait(dst,nil)
+    for slot in dst.work {if slot.kind!=.None {work_release(slot)}}
     dst.ready=false
+    for load in dst.loads {data_load_free(load)}
+    clear(&dst.loads)
+    if resize(&dst.unread,len(src.unread))!=nil {return false}
+    copy(dst.unread[:],src.unread[:])
     if reserve(&dst.entries,max(len(src.entries),int(src.settings.sources)))!=nil {return false}
     for &entry in dst.entries[min(len(dst.entries),len(src.entries)):] {data_entry_free(&entry)}
     if resize(&dst.entries,len(src.entries))!=nil {return false}
     dst.samples=0
     for &entry,i in src.entries {
         target:=&dst.entries[i]
-        if !data_source_copy(&target.source,&entry.source) || !data_chunks_copy(target,&entry) {return false}
-        target.ground=entry.ground
-        target.id,target.stamp,target.change=entry.id,entry.stamp,entry.change
+        if !entry_copy(target,&entry) {return false}
         dst.samples+=u32(source_cost(&target.source))
     }
     epoch:=max(dst.epoch,src.epoch)+1;if epoch==0 {epoch=1}
@@ -587,6 +604,7 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
 terrain_data_swap :: proc(a,b:^Terrain_Data) {
     if a==b {return}
     epoch:=max(a.epoch,b.epoch)+1;if epoch==0 {epoch=1}
+    publication_suspend(a)
     slice.ptr_swap_non_overlapping(a,b,size_of(Terrain_Data))
     a.epoch,b.epoch=epoch,epoch
 }
@@ -695,6 +713,7 @@ data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,proble
         append(&data.unread,load.id)
         return
     }
+    publish_source(data.recording,entry)
     for shared,index in terrains.values[:core.count(terrains)] {if shared.source==entry.id && shared.revision!=entry.source.revision {core.edit_at(terrains,index).revision=entry.source.revision}}
     return
 }
@@ -731,6 +750,8 @@ data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=conte
     if settings.samples==0 {settings.samples=TERRAIN_SETTINGS_DEFAULT.samples}
     entries,error:=make([dynamic]Data_Source,0,int(settings.sources),allocator)
     if error!=nil {return false}
+    for &entry in data.entries {data_entry_free(&entry)}
+    delete(data.entries)
     data.settings,data.entries,data.ready=settings,entries,true
     return true
 }
@@ -817,7 +838,9 @@ data_load :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id,problems:^c
     if _,err:=append(&data.entries,entry);err!=nil {data_entry_free(&entry);source_memory(problems,e,a,id);return nil}
     data.samples+=u32(source_cost(&entry.source))
     data.stats.loads+=1
-    return &data.entries[len(data.entries)-1]
+    result:=&data.entries[len(data.entries)-1]
+    publish_source(data.recording,result)
+    return result
 }
 // Reads a source again; what fails keeps the one read before and is a
 // problem of the first of terrains that shows it. The jobs that read it ended.
@@ -900,6 +923,7 @@ terrain_release :: proc(resident:^Terrain_Resident,allocator:runtime.Allocator) 
 }
 
 terrain_resident_free :: proc(resident:^Terrain_Resident) {
+    history_free(resident)
     resident_pieces_free(resident)
     if resident.link!=nil {
         resident.link.resident=nil

@@ -25,7 +25,7 @@ saved.
 ## Geometry and collision
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
-  (simulation sources, bodies, settings), so every end and every replay has the same.
+  (simulation sources, bodies, settings) and the terrain available locally in that tick.
 - Near what moves it is exact in the same tick, and far away coarse until its turn. What does not
   fit is `terrain.collider_budget` or `terrain.ground_budget`.
 - Different levels of detail share their borders, so there are no cracks.
@@ -84,10 +84,22 @@ and sends the operation with the hash of the region. A client digs ahead and goe
 says otherwise; a different hash brings the pages. Changes of layer are not predicted. Whoever joins
 gets only what differs from the file.
 
+The server decides movement. A client predicts against its own available collision cover.
+Before a source or section is present it contributes no collider. A distant heightfield can
+use coarse ground. Near a moving body the fixed step waits for the required samples within
+the configured budgets. Loading can finish on different ticks on different machines.
+Corrections use the client's recorded availability and the server's corrected state.
+
 ## Jobs, publishing and residency
 
 Meshes are made in jobs, nearest first and with a budget per frame. The pieces a stroke touches
 change together. Only a volume without collision near a body builds at once.
+
+When prediction is active, `Terrain_Resident` retains one publication per prediction slot.
+A replay uses that tick's loaded sources, page arrivals and evictions, section waits and draw
+changes. It runs edits, reserves entities and chooses collision again before physics, even
+for several ticks in one frame. Saves run only on the live pass. Exercise cold starts with
+`mirai play test demo terrain --rollback` and the terrain cache and collision tests.
 
 ## Tree and nodes
 

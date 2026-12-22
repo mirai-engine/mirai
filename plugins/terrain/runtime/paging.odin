@@ -170,9 +170,9 @@ grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) {
 // block, now: what an edit and a chunk that cannot wait need. False when one
 // cannot be read or there is no memory. Each page read marks for entry, if
 // given, the chunks that read it (data_pages_arrived).
-source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> bool {
+source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil,recording:^Publication=nil) -> bool {
     if !source_paged(s) {return true}
-    read :: proc(g:^Grid($T),low,high:[3]int,file:string,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,limit:f32=0) -> bool {
+    read :: proc(g:^Grid($T),recording:^Publication,kind:Grid_Kind,low,high:[3]int,file:string,valid:proc "contextless" (value:T) -> bool,allocator:runtime.Allocator,entry:^Data_Source,limit:f32=0) -> bool {
         if !g.paged {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px:=from.x;px<=to.x; {
@@ -186,6 +186,18 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             id:=grid_page_id(g,{px-1,py,pz})
             if !grid_absent(g,id) {continue}
             returning:=g.blocks[slot].returning
+            // Brush reads happen inside the edit. A corrected brush may
+            // need other pages, but an unchanged one keeps the original block.
+            if recording!=nil && recording.valid {
+                for page in recording.pages[recording.before_edits:recording.after_edits] {
+                    if page.source!=entry.id || page.grid!=kind || page.index!=id {continue}
+                    _,n:=grid_page_extent(g,id)
+                    if page.hash==g.blocks[slot].hash && len(page.values)==n*size_of(T) {
+                        grid_page_install(g,id,mem.slice_data_cast([]T,shared_hold(page.values)))
+                        break
+                    }
+                }
+            }
             if !grid_page_read(g,id,file,valid,allocator) {return false}
             when T==f32 {
                 if limit>0 && !values_within(g.pages[slot].values,limit) {
@@ -195,13 +207,14 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
                 }
             }
             if entry!=nil {
+                publish_page(recording,entry.id,kind,id,g.blocks[slot].hash,mem.slice_to_bytes(g.pages[slot].values),returning)
                 first,last:=grid_page_region(g,id)
                 data_pages_arrived(entry,first,last,returning)
             }
         }}}
         return true
     }
-    return read(&s.field,low,high,s.file,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,low,high,s.file,weights_full,s.allocator,entry) && read(&s.holes,low,high,s.file,hole_valid,s.allocator,entry) && read(&s.paint,low,high,s.file,paint_valid,s.allocator,entry)
+    return read(&s.field,recording,.Field,low,high,s.file,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,recording,.Weights,low,high,s.file,weights_full,s.allocator,entry) && read(&s.holes,recording,.Holes,low,high,s.file,hole_valid,s.allocator,entry) && read(&s.paint,recording,.Paint,low,high,s.file,paint_valid,s.allocator,entry)
 }
 
 // A page makes the ground queryable again. A first arrival also updates meshes
@@ -307,24 +320,29 @@ grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> boo
 // did not mark since the last call, and forgets the marks; returns how many
 // left. Under pressure, stop once enough samples are free.
 @(private)
-source_pages_leave :: proc(s:^Source,need:=max(int),pressure:=false) -> (left:int) {
+source_pages_leave :: proc(s:^Source,need:=max(int),pressure:=false,recording:^Publication=nil,id:=base.Asset_Id{}) -> (left:int) {
     if !source_paged(s) {return}
-    leave :: proc(g:^Grid($T),allocator:runtime.Allocator,need:^int,pressure:bool) -> (left:int) {
+    leave :: proc(g:^Grid($T),recording:^Publication,id:base.Asset_Id,kind:Grid_Kind,allocator:runtime.Allocator,need:^int,pressure:bool) -> (left:int) {
         if !g.paged {return}
         for &page,slot in g.pages {
             kept:=page.kept
             page.kept=false
             if kept || need^<=0 || page.values==nil || grid_id(g,slot)<0 {continue}
             n:=len(page.values)
-            if grid_page_leave(g,slot,allocator) {g.blocks[slot].returning=pressure;left+=1;need^-=n}
+            if grid_page_leave(g,slot,allocator) {
+                publish_page(recording,id,kind,grid_id(g,slot),0,nil,pressure)
+                g.blocks[slot].returning=pressure
+                left+=1
+                need^-=n
+            }
         }
         return
     }
     remaining:=need
-    left+=leave(&s.field,s.allocator,&remaining,pressure)
-    left+=leave(&s.weights,s.allocator,&remaining,pressure)
-    left+=leave(&s.holes,s.allocator,&remaining,pressure)
-    left+=leave(&s.paint,s.allocator,&remaining,pressure)
+    left+=leave(&s.field,recording,id,.Field,s.allocator,&remaining,pressure)
+    left+=leave(&s.weights,recording,id,.Weights,s.allocator,&remaining,pressure)
+    left+=leave(&s.holes,recording,id,.Holes,s.allocator,&remaining,pressure)
+    left+=leave(&s.paint,recording,id,.Paint,s.allocator,&remaining,pressure)
     return
 }
 
@@ -456,7 +474,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
             }
             for region in keep {if region.entry==&other {region_pages_mark(s,region.low,region.high)}}
             before:=source_cost(s)
-            data.stats.pages_left+=u64(source_pages_leave(s,need,pass==0))
+            data.stats.pages_left+=u64(source_pages_leave(s,need,pass==0,data.recording,other.id))
             freed:=before-source_cost(s)
             data.samples-=u32(freed)
             need-=freed

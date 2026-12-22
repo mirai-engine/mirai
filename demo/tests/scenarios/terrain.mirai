@@ -1,0 +1,7 @@
+{
+  "scene": "dig/dig.scene",
+  "steps": [
+    {"name": "load terrain and dig while chunks arrive", "method": "play.step",
+     "params": {"for": 8}}
+  ]
+}

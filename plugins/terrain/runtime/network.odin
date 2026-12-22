@@ -151,10 +151,10 @@ plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
 // of samples, the coarse grid, the errors of its levels and the chunks it
 // marks. terrain_update and terrain_replay edit with it.
 @(private)
-data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush) -> (change:Change) {
+data_edit :: proc(data:^Terrain_Data,entry:^Data_Source,brush:Brush,p:^Publication=nil) -> (change:Change) {
     work_wait(data,&entry.source)
     previous_cost:=source_cost(&entry.source)
-    if !brush_pages_read(entry,brush) {return {error=.Out_Of_Memory}}
+    if !brush_pages_read(entry,brush,p) {return {error=.Out_Of_Memory}}
     data.samples=u32(int(data.samples)-previous_cost+source_cost(&entry.source))
     previous_cost=source_cost(&entry.source)
     change=source_edit(&entry.source,brush)

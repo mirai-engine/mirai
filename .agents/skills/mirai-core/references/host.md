@@ -27,6 +27,8 @@ On failure it returns the error and its cause in the temporary allocator.
   `host.app_prediction_restore` on that same world and `core.prediction_destroy` at shutdown.
   A failed save invalidates the slot. A failed restore leaves the live world intact. The client
   and the single-slot scenario checker share this path. A history slot cannot run a loop.
+  After a successful save, `core.Prediction_Window.slots` gives replay drivers the number
+  of ticks of external inputs to keep. Use the tick to check each ring entry before use.
 
 ```odin
 app, err, cause := host.app_create({

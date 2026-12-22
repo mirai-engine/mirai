@@ -804,3 +804,49 @@ a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc
         w.data.samples-=u32(before_leave-source_cost(&entry.source))
     }
 }
+
+// The next live tick must still be able to publish work started before restore.
+@(test)
+checking_every_tick_finishes_background_builds_and_retains_paged_heights :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{751,752}
+    cover_source(t,root,129,32,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=256})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2})) {return}
+    defer jobs.system_destroy(&app.jobs)
+    w,stage:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    if !terrain_test_world_init(t,&stage) {return}
+    defer terrain_test_world_free(&stage)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    w.settings={heightfields=64,meshes=64,shapes=64}
+    owner:=cover_owner(&w,id)
+    ref:=test_world_ref(&w.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,1)) {return}
+    defer core.prediction_destroy(&history)
+    trace:=make([]u64,core.copy_marks_count(ref.info)+1)
+    defer delete(trace)
+    for tick in 0..<64 {
+        if tick==1 {dig(&w.terrain_requests,{kind=.Raise,center={-15,0,8},radius=5,amount=2},owner)}
+        core.revisions_moved(w.storage_revisions[:])
+        if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
+        for replay in ([2]bool{false,true}) {
+            if replay && !testing.expect(t,core.prediction_restore(&history,0,ref,&stage.w)) {return}
+            core.revisions_moved(w.storage_revisions[:])
+            test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,
+                      time={playing=true,resimulating=replay,tick=u64(tick)})
+            test_world_settle(&w.w)
+            _,diff:=core.world_state_hash_trace(&w.w,ref.info,trace)
+            if replay && !testing.expectf(t,diff=="","tick %d differs at %s",tick,diff) {return}
+        }
+        if core.count(&w.generated)==16 {break}
+    }
+    testing.expect_value(t,core.count(&w.generated),16)
+    testing.expect_value(t,w.problems.count,0)
+}

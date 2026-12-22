@@ -313,6 +313,12 @@ added bit. Structural changes, different owners or flags, and patches over a qua
 rows use an independent table. A single-slot scenario check updates its own image in place.
 Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
 
+A successful save publishes the history length in the transient `core.Prediction_Window`.
+A fixed step that observes asynchronous results can retain those inputs by tick for that
+many slots. Terrain keeps source arrivals, changes to page residency and drawing operations
+in its per-world resident. Both passes choose collision from the simulation before physics.
+A correction can therefore change which ground is needed without using a later visual cut.
+
 `host.app_prediction_restore` stages allocating work before publishing any change. The fixed
 loop then runs with recorded inputs and content availability. A setup step that creates rows
 must rewind its decision with those rows or watch both inputs and outputs for changes. Keep
