@@ -59,7 +59,7 @@ Foliage_Interactions :: struct {
     entries:core.Pool(Interaction_Entry),
     overrides:[dynamic]Foliage_Layer_Interactable,
     overrides_revision:u64,
-    structure:u64, // of host.Assets.structure when prefab Interactables were read
+    registry:u64, // version of the prefab files last read for Interactables
 }
 
 foliage_interactions_destroy :: proc(fi:^Foliage_Interactions) {
@@ -199,8 +199,8 @@ foliage_interactions_update :: proc(
 ) {
     if fi==nil || data.ptr==nil || generated.ptr==nil {return}
     context.allocator=allocator
-    if assets!=nil && fi.structure!=assets.structure {
-        fi.structure=assets.structure
+    if assets!=nil && fi.registry!=assets.registry.revision {
+        fi.registry=assets.registry.revision
         for &owner in fi.owners {owner.loads=0}
     }
     for i:=len(fi.owners)-1;i>=0;i-=1 {

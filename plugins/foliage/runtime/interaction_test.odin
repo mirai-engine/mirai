@@ -5,6 +5,7 @@ import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:host"
 import input "mirai:engine/input"
 import scene "mirai:engine/scene"
 import "mirai:std/base"
@@ -159,6 +160,17 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
     testing.expect(t,focused && st.target==foliage_e && st.instance==id_near,"closer authored plant focused")
     resolved,res_ok:=foliage_interaction_find(core.ref(&w.interactions),st.target,st.instance)
     testing.expect(t,res_ok && resolved.plant=={foliage_e,c0,id_near} && resolved.layer==layer.id && resolved.asset==MUSHROOM)
+
+    // Generated terrain meshes change the draw list between a tick and its
+    // replay. They cannot change the prefab's interaction rules.
+    assets:=new(host.Assets)
+    defer free(assets)
+    before:=core.world_state_hash(w,test_world_info(w))
+    assets.structure+=1
+    foliage_interactions_update(&w.interactions,core.ref(&w.data),core.ref(&generated),
+        core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.kept),
+        assets,context.allocator)
+    testing.expect_value(t,core.world_state_hash(w,test_world_info(w)),before)
 
     // Steady-state hold ticks allocate ZERO bytes and complete interaction!
     tracker:mem.Tracking_Allocator

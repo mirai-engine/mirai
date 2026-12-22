@@ -9,7 +9,8 @@ Plugin `shapes`: solids from a polygon with brushes, ribbons along a `volume.Spl
   the order of its children with its `Shape_Brush`es. A cut before anything solid does nothing
   (`shapes.first_brush`).
 - Mesh and collider are of a derived child that is never saved. A source that fails keeps the
-  previous mesh.
+  previous mesh. Replay reattaches the cached mesh to the restored child or recreates a
+  missing child. Ribbon mesh identity includes the sampled ground points.
 - The bevel is only drawn: collision uses the sharp prism.
 
 ## Static and dynamic

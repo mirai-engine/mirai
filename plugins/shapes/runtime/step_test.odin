@@ -92,13 +92,13 @@ world_settle :: proc(w:^Step_Test) {
 }
 
 @(private="file")
-world_step :: proc(w:^Step_Test) {
+world_step :: proc(w:^Step_Test,replay:=false) {
     world_settle(w)
     ground:=w.ground
     core.events_read(&ground.changed,&w.ground_seen)
     shapes_update(&w.cache,w.app.assets,&w.app.jobs,w.app.allocator,core.commands(&w.rows,test_world_info(&w.rows)),core.read(&w.shapes),core.read(&w.brushes),core.read(&w.parts),core.read(&w.rigids),
         &w.colliders,&w.meshes,&w.tints,core.read(&w.transforms),core.read(&w.parents),core.ref(&w.hierarchy),&w.problems,
-        core.read(&w.splines),core.ref(&ground),test_world_ref(&w.rows),core.read(&w.bends),core.read(&w.elsewhere),{})
+        core.read(&w.splines),core.ref(&ground),test_world_ref(&w.rows),core.read(&w.bends),core.read(&w.elsewhere),{playing=true,resimulating=replay})
     world_settle(w)
 }
 
@@ -140,7 +140,21 @@ a_shape_shows_and_collides_through_one_unsaved_child :: proc(t:^testing.T) {
     body:=core.create(&w.entities)
     core.add(&w.shapes,body,l)
     core.add(&w.rigids,body,physics.RIGID_BODY_DYNAMIC)
+    world_settle(&w)
+    ref:=test_world_ref(&w.rows)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,1)) {return}
+    defer core.prediction_destroy(&history)
+    stage:Step_World
+    if !test_world_init(t,&stage) {return}
+    defer test_world_destroy(&stage)
+    if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
+    core.revisions_moved(w.storage_revisions[:])
     world_step(&w)
+    live:=core.world_state_hash(&w.rows,ref.info)
+    if !testing.expect(t,core.prediction_restore(&history,0,ref,&stage)) {return}
+    world_step(&w,replay=true)
+    testing.expect_value(t,core.world_state_hash(&w.rows,ref.info),live)
     testing.expect_value(t,w.problems.count,0)
     Case :: struct {name:string,shape:core.Entity,kind:physics.Collider_Kind}
     for c in ([]Case{{"static",static,.Mesh},{"body",body,.Hull}}) {
