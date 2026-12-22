@@ -372,3 +372,35 @@ loops_auto_link_explicit_link_connects_without_moving_and_outline_enclosures_flo
     modular_test_tick(f,90)
     testing.expectf(t,modular_test_fill(f,oct_air)==0 && modular_test_breach(f,oct_air)==core.NONE,"sealed outline enclosure drained: %v",modular_test_fill(f,oct_air))
 }
+
+@(test)
+building_a_room_on_a_replayed_tick_repeats_the_hull_and_flood_state :: proc(t:^testing.T) {
+    f:=new(Modular_Test)
+    defer free(f)
+    if !modular_test_init(t,f) {return}
+    defer modular_test_destroy(f)
+    stage:=new(Modular_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    ref:=test_world_ref(&f.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,ref.info,1)) {return}
+    defer core.prediction_destroy(&history)
+    if !testing.expect(t,core.prediction_save(&history,0,ref)) {return}
+    trace:=make([]u64,core.copy_marks_count(ref.info)+1)
+    defer delete(trace)
+    for replay in ([2]bool{false,true}) {
+        if replay && !testing.expect(t,core.prediction_restore(&history,0,ref,stage)) {return}
+        core.revisions_moved(f.storage_revisions[:])
+        f.next_id=0
+        a:=modular_test_room(f,{})
+        b:=modular_test_room(f,{4,0,0})
+        link(&f.asked,a.side,b.side)
+        modular_test_tick(f)
+        if !testing.expect_value(t,len(f.hulls.hull),2) {return}
+        testing.expect_value(t,f.hulls.hull[0],f.hulls.hull[1])
+        _,first:=core.world_state_hash_trace(&f.w,ref.info,trace)
+        if replay {testing.expect_value(t,first,"")}
+    }
+}

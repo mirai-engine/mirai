@@ -88,7 +88,7 @@ seal :: proc(requests:^Modular_Requests,port:core.Entity,sealed:bool) {
 // The hulls of the world, made again when its modules, its ports or its hierarchy change.
 @(storage)
 Modular_State :: struct {
-    seen:u64,                 // of the tables the hulls were made from
+    seen:[3]core.Seen,        // ports, modules and parents used to build the hulls
     hull:[dynamic]i32,        // by row of Module: the row of the module that names its hull
     level:[dynamic]f32,       // by row of Module, of the one that names a hull: the height the fluid reaches in it in this tick
     breach:[dynamic]core.Entity, // by row of Module, of the one that names a hull: the port that lets it in
@@ -259,8 +259,9 @@ modular_flood :: proc(
     volumes:^core.Table(volume.Volume,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,problems:^core.Problems,
 ) {
     if core.count(enclosures)==0 {return}
-    seen:=core.version(ports)+core.layout(ports)+core.version(modules)+core.layout(modules)+core.version(parents)+core.layout(parents)
-    if seen!=state.seen || len(state.hull)!=core.count(modules) || len(state.port_module)!=core.count(ports) {
+    seen:=state.seen
+    changed:=core.touched(ports,&seen[0]) | core.touched(modules,&seen[1]) | core.touched(parents,&seen[2])
+    if changed || len(state.hull)!=core.count(modules) || len(state.port_module)!=core.count(ports) {
         if !hulls_make(state,ports,modules,parents) {
             core.report(problems,core.NONE,"modular.memory","no memory for the hulls of %d modules and %d ports, so no enclosure floods or drains in this tick",core.count(modules),core.count(ports))
             return
