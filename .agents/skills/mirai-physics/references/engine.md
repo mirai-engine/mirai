@@ -145,6 +145,8 @@ inside something gives distance 0 and no normal. `raycast`, `sweep`, `overlap_*`
 
 A library with bodies that are not entities (the trunks of a foliage) makes them with `owned_*`
 (`owned.odin`); breakables with `breakable_*`. Nobody else imports the solver.
+`owned_hulls` can wait for a mesh file on a tick that will be replayed. Foliage uses
+this for both passes so a cache filled by the live pass cannot create extra shapes.
 
 ## For networking and saves
 

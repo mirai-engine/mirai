@@ -14,9 +14,12 @@ draws and collides it ([guide](../../../../docs/game/world/terrain-foliage.md)).
 - **Tiers:** `Macro` and `Meso` are placed on the CPU, collide, and are the same on every machine:
   no fused products nor clocks, and a budget by count. `Micro` is scattered on the GPU, never
   collides and never comes back to the CPU.
-- **Nothing generated is stored.** A point has a stable id by its layer and its order, so lowering
+- **Stable point IDs.** A point has a stable id by its layer and its order, so lowering
   the density only removes the last ones, and the id of a removed layer is never used again. A
   module of a grammar has that of its spline, span and order.
+- During prediction, PCG keeps the placements available before and after its fixed update.
+  Interaction and promotion see the earlier set. Collision sees the published result. Ticks
+  that use the same placements share a copy. Worker scratch stays with the live graph.
 - **Taking out and promoting, never overriding.** What play or the editor removes is a
   `Pcg_Suppressed` row, which replicates, saves and undoes. To change one plant, promote it to an
   entity. There are no transforms over generated points, so nothing can be left orphan.
@@ -61,7 +64,8 @@ rest. `Foliage_Bender` pushes the plants near the player.
 
 One static body per cell ([owned](../../mirai-physics/references/engine.md#owned-bodies)), nearest
 the simulation sources first, the same for every detail and every end. It is copied with the world,
-so Play does not make it again.
+so Play does not make it again. Rollback runs the cell budget again against the restored
+physics state. A prediction window makes mesh hull reads finish in the consuming tick.
 
 ## Play: take out, promote, mark
 

@@ -1,0 +1,6 @@
+{
+  "scene": "forest/forest.scene",
+  "steps": [
+    {"name": "load trees and their colliders", "method": "play.step", "params": {"for": 8}}
+  ]
+}

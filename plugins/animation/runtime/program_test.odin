@@ -266,3 +266,21 @@ of_two_clips_that_cross_fade_only_the_one_coming_in_emits :: proc(t:^testing.T) 
     event:=events.items[0]
     testing.expectf(t,event.clip==base.name_hash("run") && event.serial==7 && event.weight>0 && event.weight<.5,"%v",event)
 }
+
+@(test)
+retiring_generated_geometry_does_not_change_a_clip_asset_kind_check :: proc(t:^testing.T) {
+    assets:=new(host.Assets)
+    defer free(assets)
+    app:=host.App{assets=assets}
+    playing:Playing
+    description:=ANIMATION_DEFAULT
+    description.asset={7,8}
+    program_resolve(&playing,description,&app,nil,0)
+    checked:=playing.program.checked
+    assets.revision+=41
+    program_resolve(&playing,description,&app,nil,0)
+    testing.expect_value(t,playing.program.checked,checked)
+    assets.registry.revision+=1
+    program_resolve(&playing,description,&app,nil,0)
+    testing.expect(t,playing.program.checked!=checked)
+}

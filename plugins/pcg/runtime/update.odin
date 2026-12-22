@@ -21,8 +21,9 @@ import mm "mirai:std/math"
 GENERATE_POINTS :: 1 << 18 // candidate points a frame builds, at least one cell
 CELL_COST_MIN :: 64        // points a cell counts for, however few it scatters
 
-@(storage,life="world_host")
+@(storage,life="world_host",replay_driver)
 Pcg_Generated :: struct {
+    history:Placement_History,
     graphs:[dynamic]Generated_Graph,
     workers:[dynamic]Pcg_Scratch, // by job worker
     spent:int,                    // points built in the frame so far
@@ -57,6 +58,7 @@ Generated_Cell :: struct {
 }
 
 pcg_generated_free :: proc(g:^Pcg_Generated) {
+    placement_history_free(g)
     for &graph in g.graphs {graph_cells_free(&graph)}
     for &w in g.workers {scratch_destroy(&w)}
     delete(g.graphs);delete(g.workers)
@@ -72,7 +74,9 @@ graph_cells_free :: proc(graph:^Generated_Graph) {
 
 generated_graph :: proc "contextless" (g:^Pcg_Generated,e:core.Entity) -> ^Generated_Graph {
     if g==nil {return nil}
-    for &graph in g.graphs {if graph.entity==e {return &graph}}
+    graphs:=g.graphs[:]
+    if view:=g.history.reading;view!=nil {graphs=view.graphs[:]}
+    for &graph in graphs {if graph.entity==e {return &graph}}
     return nil
 }
 
@@ -199,14 +203,27 @@ pcg_update :: proc(
     graphs:^core.Table(Pcg_Graph,.Read),zones:^core.Table(Pcg_Zone,.Read),ids:^core.Table(core.Id,.Read),at:volume.Where,
     time:core.Time,frame:core.Frame_Time,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems,
 ) {
-    if time.resimulating {return}
     g:=generated
+    g.history.reading=nil
+    p:=g.history.active
+    g.history.active=nil
+    if time.resimulating {
+        if p!=nil {g.history.reading=p.after}
+        return
+    }
+    defer if p!=nil && frame.phase==.Fixed {
+        // No call can replace the live result between an immediate check
+        // and its replay. A multi-tick correction can see later generations.
+        if len(g.history.ticks)>1 {p.after=placements_hold(g,problems)}
+        p.valid=p.before!=nil && (len(g.history.ticks)==1 || p.after!=nil)
+    }
     defer if frame.phase!=.Fixed {g.spent=0}
     if g.allocator.procedure==nil {g.allocator=allocator}
     context.allocator=g.allocator
     // The graphs that are gone go with their cells.
     for i:=len(g.graphs)-1;i>=0;i-=1 {
         if core.has(graphs,g.graphs[i].entity) {continue}
+        placements_drop(&g.history.current)
         graph_cells_free(&g.graphs[i])
         unordered_remove(&g.graphs,i)
     }
@@ -248,6 +265,7 @@ pcg_update :: proc(
             graph.pending=true
         }
         if !graph.pending && graph.key==key && graph.ground==owner.revision && graph.wants==owner.cells_revision && graph.suppressed==gone_hash {continue}
+        placements_drop(&g.history.current)
         // The cells it wants, each kept with what it placed.
         if graph.wants!=owner.cells_revision || len(graph.cells)!=len(ground_wanted(owner)) {
             kept:=0

@@ -28,7 +28,9 @@ On failure it returns the error and its cause in the temporary allocator.
   A failed save invalidates the slot. A failed restore leaves the live world intact. The client
   and the single-slot scenario checker share this path. A history slot cannot run a loop.
   After a successful save, `core.Prediction_Window.slots` gives replay drivers the number
-  of ticks of external inputs to keep. Use the tick to check each ring entry before use.
+  of ticks of external inputs to keep. Embed `core.Publication` in each record and call
+  `core.publication_slot` to size the ring, retire overwritten results and validate the
+  exact tick on replay. Set `valid` when all inputs have been recorded.
 
 ```odin
 app, err, cause := host.app_create({

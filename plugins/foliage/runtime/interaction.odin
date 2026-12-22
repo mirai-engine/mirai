@@ -185,7 +185,7 @@ foliage_interaction_query :: proc(
     }
 }
 
-@(step="fixed",stage="apply",before="interaction_step",loops="game",stale="Pcg_Data Pcg_Generated World_Transform")
+@(step="fixed",stage="apply",before="interaction_step",loops="game",stale="Pcg_Data World_Transform")
 foliage_interactions_update :: proc(
     fi:^Foliage_Interactions,
     data:core.Ref(pcg.Pcg_Data),

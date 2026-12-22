@@ -1052,3 +1052,41 @@ ground_layers_canonical_and_reporting :: proc(t:^testing.T) {
         testing.expectf(t,reported==tc.expect_problem,"%s: pcg.layers reported=%v expected=%v",tc.name,reported,tc.expect_problem)
     }
 }
+
+// Placement changes halfway through the tick. A later correction must see
+// both generations, even after another tick replaced the same cell again.
+@(test)
+replay_reads_the_previous_and_published_placements_for_each_tick :: proc(t:^testing.T) {
+    f:Pcg_Test
+    if !test_init(t,&f) {return}
+    defer test_destroy(&f)
+    s:Pcg_Source
+    forest(&s)
+    if !testing.expect_value(t,source_compile(&s).kind,Pcg_Issue_Kind.None) {source_destroy(&s);return}
+    e:=test_graph(&f,&s,{8,8})
+    core.add(&f.volumes,e,volume.box({32,10,32}))
+    test_world_settle(&f.w)
+    first :: proc(g:^Pcg_Generated,e:core.Entity) -> Placed {
+        placed,_,ok:=pcg_cell(g,e,{0,0})
+        return ok && len(placed)>0?placed[0]:Placed{}
+    }
+    values:[4]Placed
+    for replay in ([2]bool{false,true}) {
+        for i in 0..<3 {
+            time:=core.Time{tick=u64(i),playing=true,resimulating=replay}
+            pcg_tick_begin(&f.generated,time,{slots=3},context.allocator,&f.problems)
+            testing.expect_value(t,first(&f.generated,e),values[i])
+            if !replay {
+                core.edit(&f.graphs,e).seed=u32(i+1)
+                test_world_settle(&f.w)
+            }
+            test_step(&f,.Fixed,time)
+            after:=first(&f.generated,e)
+            if !replay {
+                testing.expect(t,after!={} && after!=values[i])
+                values[i+1]=after
+            } else {testing.expect_value(t,after,values[i+1])}
+        }
+    }
+    testing.expect_value(t,f.problems.count,0)
+}

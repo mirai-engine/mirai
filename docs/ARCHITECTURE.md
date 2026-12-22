@@ -314,10 +314,12 @@ rows use an independent table. A single-slot scenario check updates its own imag
 Transient and host lifetimes stay live. Storage copy hooks still own specialized state.
 
 A successful save publishes the history length in the transient `core.Prediction_Window`.
-A fixed step that observes asynchronous results can retain those inputs by tick for that
-many slots. Terrain keeps source arrivals, changes to page residency and drawing operations
-in its per-world resident. Both passes choose collision from the simulation before physics.
-A correction can therefore change which ground is needed without using a later visual cut.
+A fixed step that observes external results can keep them by tick with
+`core.publication_slot`. Each producer owns and releases its payload when the ring turns.
+Terrain records source and page availability, empty leaves and drawing operations.
+Both passes choose collision from the simulation before physics. PCG holds the placements
+seen before generation and the ones available to collision after generation. Unchanged
+placements share a copy between slots. Foliage repeats its per-tick collision budget.
 
 `host.app_prediction_restore` stages allocating work before publishing any change. The fixed
 loop then runs with recorded inputs and content availability. A setup step that creates rows

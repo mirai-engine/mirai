@@ -1303,7 +1303,8 @@ terrain_update :: proc(
     p:^Publication
     if fixed && time.playing && window.slots>0 {
         context.allocator=app.allocator
-        p=publication_begin(resident,time,window.slots)
+        p=core.publication_slot(window,time,&resident.history.ticks,resident,publication_clear,history_free)
+        if p!=nil && p.failed {p=nil}
         if p==nil {
             core.report(problems,core.NONE,"terrain.history","terrain inputs unavailable for tick %d",time.tick)
         }

@@ -7,6 +7,29 @@ import "core:mem"
 @(storage,life="transient")
 Prediction_Window :: struct {slots:int}
 
+// A replay driver owns the payload and releases it before a slot is reused.
+// Set valid only after publishing all the inputs for the tick.
+Publication :: struct {tick:u64,valid:bool}
+
+publication_slot :: proc(window:Prediction_Window,time:Time,ticks:^[dynamic]$T,
+                         owner:^$Owner,clear_slot:proc(owner:^Owner,p:^T),
+                         release:proc(owner:^Owner)) -> ^T {
+    if window.slots<=0 {return nil}
+    if len(ticks)!=window.slots {
+        if time.resimulating {return nil}
+        release(owner)
+        if resize(ticks,window.slots)!=nil {return nil}
+    }
+    p:=&ticks[time.tick%u64(window.slots)]
+    if time.resimulating {
+        if !p.valid || p.tick!=time.tick {return nil}
+    } else {
+        clear_slot(owner,p)
+        p.tick,p.valid=time.tick,false
+    }
+    return p
+}
+
 // A history belongs to one live world. The frames hold fixed state and cannot
 // run steps. A single frame (the rollback check) already reuses its own rows.
 // A ring also shares the rows common to many ticks of a stable layout.

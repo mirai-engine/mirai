@@ -632,3 +632,67 @@ authored_points_expand_look_scale_and_survive_filler_thinning :: proc(t:^testing
 
 @(private="file")
 pcg_lib_id_tail :: proc "contextless" (layer:u32) -> u64 {return u64(layer)<<32|99999}
+
+// The generated cells stay in the host, while the budget cursor and the
+// simulation go back together. A replay must make exactly the same bodies.
+@(test)
+a_fixed_tick_restores_and_recreates_the_colliders_of_generated_cells :: proc(t:^testing.T) {
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=base.test_folder(t,"plants"),capacity=16})) {return}
+    defer host.assets_destroy(&assets)
+    id:=base.Asset_Id{20,21}
+    tree:asset.Scene
+    if !testing.expect_value(t,asset.scene_init(&tree,&assets.types,id),asset.Error.None) {return}
+    defer asset.scene_destroy(&tree)
+    tree.doc.kind=asset.KIND_PREFAB
+    asset.scene_entity_add(&tree,1,0,"Tree")
+    place:=core.TRANSFORM_IDENTITY
+    trunk:=physics.collider_sphere(0.5)
+    asset.scene_set(&tree,1,"Transform",&place)
+    asset.scene_set(&tree,1,"Collider",&trunk)
+    bytes,error:=asset.scene_bytes(&tree)
+    defer delete(bytes)
+    if !testing.expect(t,error==.None &&
+        asset.registry_memory_set(&assets.registry,"tree.prefab",bytes)==.None) {return}
+
+    w:=new(Interaction_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    e:=core.create(&w.entities)
+    core.add(&w.worlds,e,core.World_Transform{transform=mm.TRANSFORM_IDENTITY})
+    core.add(&w.foliages,e,FOLIAGE_DEFAULT)
+    core.add(&w.graphs,e,pcg.Pcg_Graph{source={10,11}})
+    test_world_settle(w)
+    s:pcg.Pcg_Source
+    pcg.source_init(&s)
+    layer:=pcg.source_layer_add(&s,.Authored,.Macro)
+    layer.asset,layer.collides=id,true
+    append(&w.data.entries,pcg.Pcg_Data_Entry{id={10,11},source=s,epoch=1,loads=1})
+    generated:pcg.Pcg_Generated
+    defer pcg.pcg_generated_free(&generated)
+    graph:=graph_add(&generated,e)
+    cell_add(graph,{0,0},{point(layer.id,1,{4,0,3})})
+    cell_add(graph,{1,0},{point(layer.id,2,{35,0,2}),point(layer.id,3,{41,0,2})})
+    original:physics.Physics_State
+    if !testing.expect(t,physics.test_state_make(&original)) {return}
+    defer physics.physics_state_free(&original)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    hashes:[2]u64
+    for i in 0..<2 {
+        fp:Foliage_Physics
+        defer core.value_free(&fp,type_info_of(Foliage_Physics))
+        state:physics.Physics_State
+        if !testing.expect(t,physics.physics_state_copy(&state,&original)) {return}
+        defer physics.physics_state_free(&state)
+        problems:core.Problems
+        foliage_physics(&fp,&state,nil,&app,{},core.ref(&w.data),core.ref(&generated),
+            core.read(&w.foliages),core.read(&w.graphs),core.read(&w.worlds),core.read(&w.kept),
+            {},&assets,{slots=1},&problems)
+        testing.expect_value(t,len(fp.shapes),3)
+        testing.expect_value(t,len(fp.cells),2)
+        testing.expect_value(t,problems.count,0)
+        hashes[i]=physics.state_hash(core.ref(&state))
+    }
+    testing.expect_value(t,hashes[0],hashes[1])
+}

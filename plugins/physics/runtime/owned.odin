@@ -122,7 +122,8 @@ owned_shape_create :: proc(state:^Physics_State,collision:^Collision_Settings,bo
 // or one hull of all its points. A Hull collider of the same mesh without rounding or mirror shares them too.
 // Whoever asks for them gives each to owned_hull_release once its shapes are gone. False, with nothing
 // appended, when the mesh cannot be read, a piece has no volume, or the simulation has no room for them
-// (Physics_Settings.hulls); waiting, while the job reads its file: ask again in a later tick.
+// (Physics_Settings.hulls). A pending job returns waiting unless wait requests
+// its result in this tick, as for a placement that prediction will replay.
 owned_hulls :: proc(state:^Physics_State,meshes:^Collider_Meshes,app:^host.App,mesh:render.Mesh_Renderer,out:^[dynamic]Hull_Handle,wait:=false) -> (ok,waiting:bool) {
     if state==nil || !state.ready {return}
     assets:=app!=nil?app.assets:nil

@@ -225,6 +225,13 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
         shown[x].shown=true
     }
     shown[5].shown=true
+    resident.sources[0].quad.first[1]=len(shown)
+    // The empty leaf has no draw to replay. It still splits an unloaded run.
+    pub:=core.publication_slot({slots=2},{tick=3},&resident.history.ticks,
+                               &resident,publication_clear,history_free)
+    if !testing.expect(t,pub!=nil) {return}
+    publication_empty(pub,&resident,false)
+    pub.valid=true
     test_world_settle(&w)
     q:=ground_step(&w,&resident)
     // Row 0: chunk 2. Row 1: chunk 4, and 6 to 7. Rows 2 and 3: one run each.
@@ -242,6 +249,9 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     defer terrain_ground_free(&previous)
     if !testing.expect(t,terrain_ground_copy(&previous,&w.terrain_ground)) {return}
     previous,w.terrain_ground=w.terrain_ground,previous
+    shown[5].shown=false
+    publication_empty(pub,&resident,true)
+    testing.expect(t,shown[5].shown)
     w.data.epoch+=1
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==0 && len(w.ground_queries.changed.items)==0)

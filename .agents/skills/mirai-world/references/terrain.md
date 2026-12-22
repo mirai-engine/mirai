@@ -97,7 +97,8 @@ change together. Only a volume without collision near a body builds at once.
 
 When prediction is active, `Terrain_Resident` retains one publication per prediction slot.
 A replay uses that tick's loaded sources, page arrivals and evictions, section waits and draw
-changes. It runs edits, reserves entities and chooses collision again before physics, even
+changes. It retains empty leaves even under a coarser cut with no draw for those leaves.
+It runs edits, reserves entities and chooses collision again before physics, even
 for several ticks in one frame. Saves run only on the live pass. Exercise cold starts with
 `mirai play test demo terrain --rollback` and the terrain cache and collision tests.
 

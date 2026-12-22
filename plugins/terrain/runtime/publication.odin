@@ -17,8 +17,8 @@ Terrain_History :: struct {
 
 @(private)
 Publication :: struct {
-    tick:u64,
-    valid,failed:bool,
+    using stamp:core.Publication,
+    failed:bool,
     loaded:[dynamic]Data_Source,
     registry:u64,
     waiting,named,unread:[dynamic]base.Asset_Id,
@@ -96,25 +96,6 @@ history_free :: proc(resident:^Terrain_Resident) {
     }
     delete(h.ticks)
     h^={}
-}
-
-@(private)
-publication_begin :: proc(resident:^Terrain_Resident,time:core.Time,slots:int) -> ^Publication {
-    h:=&resident.history
-    if slots<=0 {return nil}
-    if len(h.ticks)!=slots {
-        if time.resimulating {return nil}
-        history_free(resident)
-        if resize(&h.ticks,slots)!=nil {return nil}
-    }
-    p:=&h.ticks[time.tick%u64(slots)]
-    if time.resimulating {
-        if !p.valid || p.tick!=time.tick || p.failed {return nil}
-    } else {
-        publication_clear(resident,p)
-        p.tick=time.tick
-    }
-    return p
 }
 
 @(private)
