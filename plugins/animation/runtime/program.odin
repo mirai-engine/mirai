@@ -53,11 +53,13 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
     runtime:=&state.program
     runtime.error=.None
     defer {if programmed && !ok && runtime.error==.None {runtime.error=.Invalid_Asset}}
+    // Only a registry change can change the kind of the referenced file.
+    registry:=app.assets.registry.revision+1
     kind:=runtime.kind
-    if runtime.asset!=animation.asset || runtime.checked!=assets_stamp(app.assets) {
+    if runtime.asset!=animation.asset || runtime.checked!=registry {
         record,found:=aa.registry_find(&app.assets.registry,animation.asset)
         kind=record.kind if found else aa.Fourcc(0)
-        runtime.kind,runtime.checked=kind,assets_stamp(app.assets)
+        runtime.kind,runtime.checked=kind,registry
     }
     content:^Character_Content
     if kind==CHARACTER_KIND {content=character_content(characters,app.assets,app.allocator,animation.asset);if content==nil {runtime.error=.Invalid_Asset;return nil,true,false}}
@@ -80,7 +82,7 @@ program_resolve :: proc(state:^Playing,animation:Animation,app:^host.App,charact
         if runtime.matched || runtime.player_count>0 {runtime^={}}
         runtime.match.chooser_query,runtime.match.yaw,runtime.match.chooser_row=query,yaw,-1
         if content!=nil {runtime.revision=content.revision}
-        runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,assets_stamp(app.assets)
+        runtime.kind,runtime.asset,runtime.checked=kind,animation.asset,registry
         return nil,false,true
     }
     programmed=true

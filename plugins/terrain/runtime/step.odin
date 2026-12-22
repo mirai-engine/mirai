@@ -1322,8 +1322,9 @@ terrain_update :: proc(
         resident=h.replay
         // No background reader may outlive a replayed eviction or replacement.
         data.jobs=nil
-        // A live resident can be many ticks ahead of the restored meshes.
-        data_link_set(data,nil)
+        // Only the immediate check has this tick's resident. grounds_recover
+        // verifies each retained mesh against the restored collider rows.
+        data_link_set(data,window.slots==1?live.link:nil)
     } else {data.recording=p}
     defer if data.recording!=nil {
         data.recording=nil
@@ -1608,6 +1609,7 @@ terrain_update :: proc(
     // What the owners wrote as they showed is not a change for the next call.
     _=shown_touched(terrains,&c,&resident.shown)
     zone=host.profile_part(app,"terrain ground")
+    if p!=nil {publication_empty(p,resident,time.resimulating)}
     ground_update(ground,resident,data,terrains,colliders,worlds,focus,queries)
     base.profile_end(zone)
     if time.resimulating {

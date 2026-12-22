@@ -25,6 +25,14 @@ Publication :: struct {
     pages:[dynamic]Published_Page,
     before_edits,after_edits,before_draw:int,
     draws:[dynamic]Published_Draw,
+    empty:[dynamic]Empty_Leaf,
+}
+
+@(private)
+Empty_Leaf :: struct {
+    source:base.Asset_Id,
+    owner:core.Entity,
+    index:int,
 }
 
 @(private)
@@ -63,6 +71,7 @@ publication_clear :: proc(resident:^Terrain_Resident,p:^Publication) {
     clear(&p.unread)
     clear(&p.waiting)
     clear(&p.draws)
+    clear(&p.empty)
     p.before_edits,p.after_edits,p.before_draw=0,0,0
     p.valid,p.failed=false,false
 }
@@ -79,6 +88,7 @@ history_free :: proc(resident:^Terrain_Resident) {
         delete(p.unread)
         delete(p.waiting)
         delete(p.draws)
+        delete(p.empty)
     }
     if h.replay!=nil {
         terrain_resident_free(h.replay)
@@ -214,14 +224,29 @@ replay_draws :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,data:^Terrain_Da
         }
         core.add(c.chunks,e,draw.chunk)
         if draw.enable {core.enable(c.chunks,e)}
-        if source:=resident_source_find(resident,draw.source,owner.entity);source!=nil {
-            // The unloaded-box query also recognises empty chunks outside the cover.
-            if draw.chunk.depth==0 {source.chunks[slot].shown=draw.mesh.renderer.mesh=={}}
-        }
         if draw.mesh.renderer.mesh=={} {piece_hide(c,e);continue}
         if core.has(c.meshes,e) {core.remove(c.meshes,e)}
         if core.has(c.looks,e) {core.remove(c.looks,e)}
         core.add(c.generated,e,draw.mesh)
+    }
+}
+
+// Empty leaves outside collision coverage are known ground even under a
+// coarser visual cut. They need not have a drawing row or a draw this tick.
+@(private)
+publication_empty :: proc(p:^Publication,resident:^Terrain_Resident,replay:bool) {
+    for &source in resident.sources {
+        for &chunk,i in source.chunks[:source.quad.first[1]] {
+            if replay {chunk.shown=false;continue}
+            if chunk.shown && chunk.mesh=={} {
+                if append(&p.empty,Empty_Leaf{source.id,source.owner,i})!=1 {p.failed=true;return}
+            }
+        }
+    }
+    if !replay {return}
+    for leaf in p.empty {
+        source:=resident_source_find(resident,leaf.source,leaf.owner)
+        if source!=nil && leaf.index<source.quad.first[1] {source.chunks[leaf.index].shown=true}
     }
 }
 
@@ -269,6 +294,19 @@ publication_resume :: proc(live:^Terrain_Resident,data:^Terrain_Data) {
         entry:=data_find(data,slot.id)
         if entry==nil {work_release(slot);continue}
         slot.source,slot.epoch=&entry.source,data.epoch
+    }
+    // The checker continues with the replayed rows. Transfer ownership of
+    // newly rebuilt collision meshes so the next tick can reuse them.
+    for &source in live.sources {
+        replay:=resident_source_find(live.history.replay,source.id,source.owner)
+        if replay==nil || replay.quad!=source.quad {continue}
+        for &ground,i in source.grounds {
+            other:=&replay.grounds[i]
+            if ground.entity==core.NONE || ground.entity!=other.entity {continue}
+            if other.mesh=={} || ground.mesh==other.mesh {continue}
+            resident_mesh_release(live,ground.mesh)
+            ground.mesh,other.mesh=other.mesh,{}
+        }
     }
     live.epoch=data.epoch
     live.grounds_full=true

@@ -123,14 +123,14 @@ owned_shape_create :: proc(state:^Physics_State,collision:^Collision_Settings,bo
 // Whoever asks for them gives each to owned_hull_release once its shapes are gone. False, with nothing
 // appended, when the mesh cannot be read, a piece has no volume, or the simulation has no room for them
 // (Physics_Settings.hulls); waiting, while the job reads its file: ask again in a later tick.
-owned_hulls :: proc(state:^Physics_State,meshes:^Collider_Meshes,app:^host.App,mesh:render.Mesh_Renderer,out:^[dynamic]Hull_Handle) -> (ok,waiting:bool) {
+owned_hulls :: proc(state:^Physics_State,meshes:^Collider_Meshes,app:^host.App,mesh:render.Mesh_Renderer,out:^[dynamic]Hull_Handle,wait:=false) -> (ok,waiting:bool) {
     if state==nil || !state.ready {return}
     assets:=app!=nil?app.assets:nil
     points:=make([dynamic]geom.Vec3,context.temp_allocator)
     sizes:=make([dynamic]u32,context.temp_allocator)
     decomposed:=false
     if _,_,is_file:=mesh_file_version(app,mesh.mesh);is_file {
-        inline:=jobs.worker_count(&app.jobs)<=1
+        inline:=wait || jobs.worker_count(&app.jobs)<=1
         file:^Mesh_File
         if file,waiting=mesh_file_of(meshes,app,inline,mesh.mesh,.Hull,false);waiting || file==nil {return}
         if file.pieces {

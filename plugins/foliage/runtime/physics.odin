@@ -111,11 +111,11 @@ placed_hash :: proc(p:pcg.Placed) -> u64 {
 // that cannot be read, no room for hulls, no prefab that reads) and the
 // colliders of prefabs an instance cannot have (a Mesh, a sensor). waiting:
 // a mesh is still being read, and its hulls are not among them.
-type_shapes :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,looks:[]Look,preset:physics.Collision_Preset,assets:^host.Assets,out:^[dynamic]Type_Shape) -> (left_out:int,waiting:bool) {
+type_shapes :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,looks:[]Look,preset:physics.Collision_Preset,assets:^host.Assets,out:^[dynamic]Type_Shape,inline:bool) -> (left_out:int,waiting:bool) {
     // The hulls of what a renderer shows, each a shape of the collider placed as the renderer is.
-    hulls_of :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,renderer:render.Mesh_Renderer,layer:u32,collider:physics.Collider,placement:mm.Mat4,out:^[dynamic]Type_Shape,waiting:^bool) -> bool {
+    hulls_of :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,renderer:render.Mesh_Renderer,layer:u32,collider:physics.Collider,placement:mm.Mat4,out:^[dynamic]Type_Shape,waiting:^bool,inline:bool) -> bool {
         made:=make([dynamic]physics.Hull_Handle,context.temp_allocator)
-        ok,wait:=physics.owned_hulls(state,meshes,app,renderer,&made)
+        ok,wait:=physics.owned_hulls(state,meshes,app,renderer,&made,inline)
         if wait {waiting^=true;return true}
         if !ok {return false}
         for hull in made {
@@ -129,7 +129,7 @@ type_shapes :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^phy
         hull:=physics.collider_hull()
         hull.preset=preset
         if !look.prefab {
-            if !hulls_of(fp,state,meshes,app,{mesh=look.asset},look.layer,hull,1,out,&waiting) {left_out+=1}
+            if !hulls_of(fp,state,meshes,app,{mesh=look.asset},look.layer,hull,1,out,&waiting,inline) {left_out+=1}
             continue
         }
         file:=host.assets_scene(assets,look.asset) if assets!=nil else nil
@@ -140,11 +140,11 @@ type_shapes :: proc(fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^phy
         left_out+=skipped
         for c in colliders {
             if c.collider.kind!=.Hull {append(out,Type_Shape{look.layer,c.collider,c.placement,{}});continue}
-            if !hulls_of(fp,state,meshes,app,c.renderer,look.layer,c.collider,c.placement,out,&waiting) {left_out+=1}
+            if !hulls_of(fp,state,meshes,app,c.renderer,look.layer,c.collider,c.placement,out,&waiting,inline) {left_out+=1}
         }
         if len(colliders)>0 || skipped>0 {continue}
         for part in parts {
-            if !hulls_of(fp,state,meshes,app,part.renderer,look.layer,hull,part.placement,out,&waiting) {left_out+=1}
+            if !hulls_of(fp,state,meshes,app,part.renderer,look.layer,hull,part.placement,out,&waiting,inline) {left_out+=1}
         }
     }
     return
@@ -407,9 +407,10 @@ shape_instance :: proc(state:^physics.Physics_State,body:physics.Body_Handle,sha
 foliage_physics :: proc(
     fp:^Foliage_Physics,state:^physics.Physics_State,meshes:^physics.Collider_Meshes,app:^host.App,collision:core.Ref(physics.Collision_Settings),
     data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),
-    worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),sources:core.Ref(scene.Simulation_Sources),assets:^host.Assets,time:core.Time,problems:^core.Problems,
+    worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),sources:core.Ref(scene.Simulation_Sources),assets:^host.Assets,window:core.Prediction_Window,problems:^core.Problems,
 ) {
-    if !state.ready || data.ptr==nil || time.resimulating {return}
+    // The budget cursor and the bodies it created both rewind with the World.
+    if !state.ready || data.ptr==nil {return}
     // Without settings every preset is the Default category, colliding with all.
     defaults:physics.Collision_Settings
     settings:=collision.ptr if collision.ptr!=nil else &defaults
@@ -460,7 +461,7 @@ foliage_physics :: proc(
             continue
         }
         shapes:=make([dynamic]Type_Shape,context.temp_allocator)
-        left_out,reading:=type_shapes(fp,state,meshes,app,looks[:],f.preset,assets,&shapes)
+        left_out,reading:=type_shapes(fp,state,meshes,app,looks[:],f.preset,assets,&shapes,window.slots>0)
         if reading {
             // Its cells are built once the meshes of its hulls are read.
             owner.pending=true
