@@ -189,8 +189,9 @@ resetting the log.
 
 ## Transform and hierarchy
 
-`Transform` is local and `shared` (owners declare `locks`). `World_Transform` is written only by
-`transforms_propagate`: before it runs, use `world_of`.
+`Transform` is local and `shared` (owners declare `locks`). Propagation writes
+`World_Transform` after simulation and at the end of a tick. Use `world_of` before it runs.
+Structural writes settle by entity handle so sparse and full hierarchy walks agree.
 
 ### Requested places
 

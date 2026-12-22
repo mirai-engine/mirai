@@ -203,6 +203,7 @@ transforms_propagate :: proc(locals:^Table(Transform,.Read),hierarchy:Ref(Hierar
 @(private)
 transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^Table(World_Transform),p:^Propagation,tick:bool) {
     p.pass+=1
+    start:=len(worlds.pending)
     previous_moving:[]Entity
     if tick {
         p.ticks+=1
@@ -252,6 +253,11 @@ transforms_compute :: proc(locals:^Table(Transform,$A),h:Ref(Hierarchy),worlds:^
         for item in p.dirty {
             if p.computed[entity_index(item.entity)]!=p.pass {subtree_compute(locals,h,worlds,p,item.entity,tick)}
         }
+    }
+    // A full walk after restore visits siblings in hierarchy order. Sparse
+    // updates visit only dirty branches. Settle their row changes identically.
+    if len(worlds.pending)-start>1 {
+        slice.sort_by(worlds.pending[start:],proc(a,b:Pending) -> bool {return a.entity<b.entity})
     }
     // What moved the tick before and not in this one stops between two places.
     for e in previous_moving {

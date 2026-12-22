@@ -324,3 +324,37 @@ propagating_what_changed_equals_propagating_all_on_random_hierarchies :: proc(t:
         testing.expect(t,whole)
     }
 }
+
+// A sparse pass sees attachments in creation order. Restoring a structural
+// tick can make the next pass walk the whole hierarchy instead.
+@(test)
+a_replayed_tick_adds_world_transforms_in_the_same_order :: proc(t:^testing.T) {
+    f,stage:Hierarchy_Fixture
+    info:=test_worlds(t,[]^Hierarchy_Fixture{&f,&stage})
+    if info==nil {return}
+    a,b:=create(&f.entities),create(&f.entities)
+    for e in ([]Entity{a,b}) {add(&f.locals,e,TRANSFORM_IDENTITY)}
+    test_world_settle(&f)
+    fixture_propagate(&f,.Fixed)
+    fixture_propagate(&f,.Late)
+    ref:=test_world_ref(&f)
+    history:Prediction_History
+    if !testing.expect(t,prediction_init(&history,info,1)) {return}
+    defer prediction_destroy(&history)
+    if !testing.expect(t,prediction_save(&history,0,ref)) {return}
+    trace:=make([]u64,copy_marks_count(info)+1)
+    defer delete(trace)
+    for replay in ([2]bool{false,true}) {
+        if replay && !testing.expect(t,prediction_restore(&history,0,ref,&stage)) {return}
+        revisions_moved(f.storage_revisions[:])
+        for parent in ([]Entity{b,a,b,b,a}) {
+            child:=create(&f.entities)
+            add(&f.locals,child,TRANSFORM_IDENTITY)
+            add(&f.parents,child,Parent{entity=parent})
+        }
+        test_world_settle(&f)
+        fixture_propagate(&f,.Fixed)
+        _,first:=world_state_hash_trace(&f,info,trace)
+        if replay {testing.expect_value(t,first,"")}
+    }
+}
