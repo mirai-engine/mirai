@@ -91,7 +91,10 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
         if !testing.expect_value(t,se,store.Error.None) {return false}
         defer store.close(&s)
         identity,ie:=kai.machine_identity(&s)
-        return testing.expect(t,ie==.None && remote.session_open(l,server,identity)==.None)
+        if !testing.expect(t,ie==.None && remote.session_open(l,server,identity)==.None) {return false}
+        // The server knows of a session by what it asks.
+        _,me:=online.account_me(l)
+        return testing.expect_value(t,me,kai.Error.None)
     }
     a,b:remote.Session
     if !connect(t,server,third,&a) {return}
