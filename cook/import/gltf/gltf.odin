@@ -23,7 +23,7 @@ import mm "mirai:std/math"
 FORMAT :: importer.Format{
     name="glTF",
     extensions={0=".gltf",1=".glb"},
-    version=4,
+    version=5,
     space=importer.GLTF_SPACE,
     sniff=sniff,
     read=read,

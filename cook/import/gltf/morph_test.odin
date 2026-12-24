@@ -183,3 +183,22 @@ gltf_morph_tangents_are_read_where_the_file_states_the_tangents :: proc(t:^testi
     testing.expect(t,delta.position=={} && delta.tangent==[3]f32{0,.5,0},"a stated tangent takes the tangent delta of the file")
     testing.expect_value(t,mesh.vertices[delta.vertex].position,[3]f32{0,0,0})
 }
+
+// The curve of a morph target is the path of its node and more: the longest
+// path a node has leaves room for it.
+@(test)
+the_morphs_of_a_node_of_a_long_path_have_their_curves :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"morph-long-path")
+    if folder=="" {return}
+    source,_:=os.read_entire_file(morph_fixture(folder),context.temp_allocator)
+    for length in ([]int{430,440,441,500,511,512,700}) {
+        name:=strings.repeat("b",length,context.temp_allocator)
+        text,_:=strings.replace_all(string(source),`{"name":"Blob","mesh"`,fmt.tprintf(`{{"name":"%s","mesh"`,name),context.temp_allocator)
+        text,_=strings.replace_all(text,`"Smile"`,fmt.tprintf(`"%s"`,strings.repeat("s",63,context.temp_allocator)),context.temp_allocator)
+        model,ok:=import_ok(t,write_text(folder,"long.gltf",text))
+        if !ok {continue}
+        defer importer.model_destroy(&model)
+        track:=model.animations[0].tracks[1].target
+        testing.expectf(t,len(track)<asset.NODE_PATH_CAPACITY && strings.has_prefix(track,model.nodes[0].path) && strings.has_prefix(track[len(model.nodes[0].path):],asset.ANIMATION_MORPH_PATH),"%d bytes: %s",length,track)
+    }
+}

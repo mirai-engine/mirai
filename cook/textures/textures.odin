@@ -21,7 +21,7 @@ import mm "mirai:std/math"
 MAX_SOURCE_SIDE :: 1<<15
 MAX_SOURCE_PIXELS :: 1<<28
 // Changes when build would give other bytes for the same image and options.
-BUILD_VERSION :: 14
+BUILD_VERSION :: 15
 
 RDO_LAMBDA_DEFAULT :: 30
 RDO_LAMBDA_MAX :: 100
@@ -119,14 +119,17 @@ source_bytes :: proc "contextless" (source:Source) -> int {
 // Float texels: values of light, above 1 too.
 source_hdr :: proc "contextless" (format:Source_Format) -> bool {return format==.RGBA16F || format==.RGBA32F}
 
-// The texels of an image file: an OpenEXR (movie.exr_decode), with its alpha,
-// and a Radiance .hdr as RGBA32F, a PNG of 16 bits per channel as RGBA16, any
+// The texels of an image file: an OpenEXR (movie.exr_decode), with its alpha
+// and finite, and a Radiance .hdr as RGBA32F, a PNG of 16 bits per channel as RGBA16, any
 // other image stb decodes as RGBA8.
 source_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (source:Source,error:Error) {
     if movie.exr_is(bytes) {
         pixels,width,height,read_error:=movie.exr_decode(bytes,allocator)
         #partial switch read_error {
-        case .None:          return {texels=mem.slice_to_bytes(pixels),width=width,height=height,layers=1,format=.RGBA32F,allocator=allocator},.None
+        case .None:
+            // As the half floats they are stored as: one NaN or infinity would spread to every level below.
+            for &value in pixels {value=0 if value!=value else clamp(value,-movie.EXR_HALF_MAX,movie.EXR_HALF_MAX)}
+            return {texels=mem.slice_to_bytes(pixels),width=width,height=height,layers=1,format=.RGBA32F,allocator=allocator},.None
         case .Too_Large:     return {},.Too_Large
         case .Out_Of_Memory: return {},.Out_Of_Memory
         case:                return {},.Unsupported
@@ -213,7 +216,7 @@ texel_write :: proc "contextless" (texels:[]u8,format:Source_Format,at:int,value
         }
     case .RGBA16F:
         for c in 0..<4 {
-            bits:=transmute(u16)f16(clamp(value[c],-65504,65504))
+            bits:=transmute(u16)f16(clamp(value[c],-movie.EXR_HALF_MAX,movie.EXR_HALF_MAX))
             texels[at*8+c*2],texels[at*8+c*2+1]=u8(bits),u8(bits>>8)
         }
     case .RGBA32F:

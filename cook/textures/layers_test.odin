@@ -1,5 +1,6 @@
 package textures
 
+import "core:slice"
 import "core:testing"
 import "mirai:asset"
 import "mirai:cook/movie"
@@ -71,6 +72,24 @@ images_of_16_bits_and_radiance_keep_what_they_hold :: proc(t:^testing.T) {
     }
     seen,seen_error:=image_decode(exr[:],context.temp_allocator)
     testing.expect(t,seen_error==.None && seen.width==2 && seen.pixels[0]==255 && seen.pixels[1]==137 && seen.pixels[3]==255 && seen.pixels[7]==0,"as 8 bits it is clipped under the sRGB curve")
+    // What is not a finite number counts as the half float it is stored as, in the levels below too.
+    fours:=[16]f32{0..<16=4}
+    whole,_:=movie.exr_encode(fours[:],2,2,true,context.temp_allocator)
+    table:=0
+    for table+16<len(whole) && int(whole[table])|int(whole[table+1])<<8|int(whole[table+2])<<16!=table+8 {table+=1}
+    // Its one block, stored as is: the two lines of A, B, G and R, the first texel NaN, -infinity, infinity and NaN.
+    block:=[20]u16{2=32,4..<20=0x4400}
+    block[4],block[6],block[8],block[10]=0x7e00,0xfc00,0x7c00,0x7e00
+    broken:=make([dynamic]u8,context.temp_allocator)
+    append(&broken,..whole[:table+8]);append(&broken,..slice.to_bytes(block[:]))
+    levels,levels_error:=from_bytes(broken[:],{encoding=.Uncompressed})
+    defer built_destroy(&levels)
+    if testing.expect(t,levels_error==.None && len(levels.mips)==2) {
+        testing.expect_value(t,texel_read(levels.mips[0],.RGBA16F,0,&linear),[4]f32{0,65504,-65504,0})
+        testing.expect_value(t,texel_read(levels.mips[1],.RGBA16F,0,&linear),[4]f32{3,16376,-16376,3})
+    }
+    lost,_:=source_decode(broken[:],context.temp_allocator)
+    testing.expect_value(t,stored_format(lost,{}),asset.Texture_Format.RGBA16F)
     _,cut:=source_decode(exr[:len(exr)-8],context.temp_allocator)
     testing.expect_value(t,cut,Error.Unsupported)
     free_all(context.temp_allocator)

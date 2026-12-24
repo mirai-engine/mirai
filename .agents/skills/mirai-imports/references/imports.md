@@ -170,8 +170,9 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 - Mips are averaged in linear light, normals are normalized again, and `alpha_coverage` keeps the
   leaves far away.
 - `.exr` (`movie.exr_decode`: scanline, half or float RGB with optional A, uncompressed or ZIP) and
-  `.hdr` are floats. With alpha below 1, a negative channel or `--uncompressed` they stay `RGBA16F`,
-  which keeps RGB and alpha above 1; else `BC6H`, which has no alpha.
+  `.hdr` are floats; a NaN of an EXR is 0 and an infinity the largest half. With alpha below 1, a
+  negative channel or `--uncompressed` they stay `RGBA16F`, which keeps RGB and alpha above 1; else
+  `BC6H`, which has no alpha.
 - **A change in the output raises `BUILD_VERSION`.**
 
 ### Heightmaps (`cook/textures/heightmap.odin`)
@@ -205,8 +206,10 @@ Weights of a node that differ from those of the mesh go to `Morph_Weights`.
 ### glTF clips
 
 Tracks, bones and entities name a node by its path (`asset.node_path_join`). Siblings with one name
-are told apart by their order in the file: `Lever`, `Lever (2)`, `Lever (3)`. A path too long for
-`NODE_PATH_CAPACITY` keeps its first ancestors, its parent as `_h<hash>` and its name, in FBX too.
+are told apart by their order in the file: `Lever`, `Lever (2)`, `Lever (3)`. A path longer than
+`NODE_PATH_MAX`, which leaves room for the curves of its morphs, keeps its first ancestors, its
+parent as `_h<hash>` and its name, in FBX too. Names stay as the source has them, spaces at their
+ends included, in the paths and in the entities.
 Morph weights are tracks `<path>/@morph/<target>`.
 
 ## USD
