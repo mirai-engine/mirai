@@ -4,6 +4,7 @@ import inp "mirai:engine/input"
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import phys "plugins:physics/runtime"
 import mm "mirai:std/math"
 
@@ -15,8 +16,12 @@ import mm "mirai:std/math"
 // of each view that sees the opening, rays that go into it go on from the
 // exit, and the lights behind a portal reach this side through it (gpu.odin).
 // What has a Traveler goes through a portal; nothing goes through a mirror.
+// A world has as many portals as it wants: each frame draws the PORTAL_CAPACITY
+// that matter most to its views, and each tick opens the walls of those nearest
+// to its travelers. A portal whose exit is in a section that is not loaded and
+// on leads nowhere: its wall is whole, nothing is seen in it nor goes through.
 
-PORTAL_CAPACITY :: 16
+PORTAL_CAPACITY :: 16 // drawn in a frame, and open to the physics in a tick
 
 @(component,description="An opening that shows the place of another entity and leads to it, or a mirror. It is the unit square of this entity seen from its +Z; its scale is its size.")
 Portal :: struct {
@@ -25,6 +30,8 @@ Portal :: struct {
     ellipse:bool,        // the opening is the ellipse inside the square
     layers:u32,          // the layers of meshes seen through it; 0: every one
     wall:core.Entity,    // the collider the opening is cut into while it leads somewhere; NONE: it stands free
+    exit_section:core.Entity, // the Scene_Reference whose section holds the exit, or the ground around it: the portal leads nowhere until that section is loaded and on; NONE: it waits only for its exit
+    preload:f32 `mirai:"min=0,unit=m"`, // while a Traveler is this near, exit_section and what surrounds the exit stream in, as around a Streaming_Source; 0: nothing loads ahead
 }
 
 // The entity has to be a body or a character of the physics: it is carried by a request to them.
@@ -32,6 +39,11 @@ Portal :: struct {
 Traveler :: struct {
     point:[3]f32 `mirai:"unit=m"`, // in the space of the entity: what has to cross the opening; the eyes of who looks through them
 }
+
+// What a portal keeps loaded holds a Streaming_Source of the portals: it goes
+// with the last traveler near one that leads there.
+@(component,description="Kept loaded by the portals that lead here while a traveler is near one of them.")
+Portal_Preload :: struct {}
 
 Crossing :: struct {
     who,portal:core.Entity,
@@ -99,15 +111,131 @@ reflection :: proc "contextless" (plane:[4]f32) -> (m:mm.Mat4) {
     return
 }
 
+// Where a portal that is no mirror leads: its exit, once it is placed and, with
+// an exit_section, once that section is loaded and on.
+portal_exit :: proc(portal:Portal,worlds:^core.Table(core.World_Transform,$A),sections:^core.Table(scene.Scene_Reference,.Read)) -> (exit:core.World_Transform,ok:bool) {
+    if portal.mirror {return}
+    if portal.exit_section!=core.NONE {
+        if sections==nil {return}
+        section:=core.get(sections,portal.exit_section) or_return
+        if scene.section_state(section)!=.Active || section.scene=={} || section.loaded!=section.scene || section.held {return}
+    }
+    return core.get(worlds,portal.exit)
+}
+
+// How far a point is from the square of an opening, squared.
+opening_distance2 :: proc "contextless" (portal:mm.Transform,p:[3]f32) -> f32 {
+    local:=mm.quat_rotate(conj(portal.rotation),p-portal.position)
+    half:=0.5*[2]f32{abs(portal.scale.x),abs(portal.scale.y)}
+    return linalg.length2(local-[3]f32{clamp(local.x,-half.x,half.x),clamp(local.y,-half.y,half.y),0})
+}
+
+// The rows that rank first of any number of them, the first one first: those
+// not behind before those behind, then the nearest, then the order they came in.
+Ranked :: struct {row:int,distance2:f32,behind:bool}
+Ranking :: struct {
+    items:[PORTAL_CAPACITY]Ranked,
+    count:int,
+}
+
+ranking_add :: proc "contextless" (r:^Ranking,one:Ranked) {
+    at:=r.count
+    for at>0 {
+        before:=r.items[at-1]
+        if before.behind==one.behind?before.distance2<=one.distance2:one.behind {break}
+        at-=1
+    }
+    if at>=len(r.items) {return}
+    r.count=min(r.count+1,len(r.items))
+    copy(r.items[at+1:r.count],r.items[at:])
+    r.items[at]=one
+}
+
+// The portals that lead somewhere, the nearest to any traveler first, wherever
+// the cameras are: a server ranks them as every client does. A traveler that a
+// portal carries in this tick counts also from where it lands.
+portals_nearest :: proc(portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),sections:^core.Table(scene.Scene_Reference,.Read),crossings:[]Crossing) -> (r:Ranking) {
+    for row in 0..<core.count(portals) {
+        placed:=core.get(worlds,core.entity_at(portals,row)) or_continue
+        _=portal_exit(core.at(portals,row),worlds,sections) or_continue
+        nearest:=max(f32)
+        for t in 0..<core.count(travelers) {
+            who:=core.entity_at(travelers,t)
+            world:=core.get(worlds,who) or_continue
+            point:=mm.transform_point(world.transform,core.at(travelers,t).point)
+            nearest=min(nearest,opening_distance2(placed.transform,point))
+            for crossing in crossings {
+                if crossing.who!=who {continue}
+                entrance:=core.get(worlds,crossing.portal) or_continue
+                config:=core.get(portals,crossing.portal) or_continue
+                exit:=portal_exit(config,worlds,sections) or_continue
+                nearest=min(nearest,opening_distance2(placed.transform,mm.transform_point(through_of(entrance.transform,exit.transform),point)))
+            }
+        }
+        ranking_add(&r,{row=row,distance2=nearest})
+    }
+    return
+}
+
+// Whether a traveler of this end is near enough to a portal for what is behind
+// it to load, or, loaded already, to stay.
+@(private)
+portal_preloads :: proc(portal:Portal,placed:mm.Transform,travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),remotes:^core.Table(core.Remote,.Read),loaded:bool) -> bool {
+    if portal.mirror || !(portal.preload>0) {return false}
+    reach:=portal.preload*(loaded?scene.RESIDENT_KEEP:1)
+    for t in 0..<core.count(travelers) {
+        who:=core.entity_at(travelers,t)
+        // Each end streams for the travelers it moves.
+        if !core.owned(remotes,who) {continue}
+        world:=core.get(worlds,who) or_continue
+        if opening_distance2(placed,mm.transform_point(world.transform,core.at(travelers,t).point))<=reach*reach {return true}
+    }
+    return false
+}
+
+// What is behind a portal is there before a traveler reaches it: a
+// Streaming_Source on its exit_section, which loads it, and on its exit once it
+// is placed, which loads the terrain and the foliage around it. A
+// Streaming_Source of the game on either is left as it is. An exit inside a
+// section names none until the section loads (scene.Unresolved_References).
+@(step="fixed",loops="game",stage="input",stale="World_Transform")
+portals_preload :: proc(
+    portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    remotes:^core.Table(core.Remote,.Read),sources:^core.Table(scene.Streaming_Source),preloads:^core.Table(Portal_Preload),
+) {
+    for row in 0..<core.count(portals) {
+        portal:=core.at(portals,row)
+        placed:=core.get(worlds,core.entity_at(portals,row)) or_continue
+        if !portal_preloads(portal,placed.transform,travelers,worlds,remotes,false) {continue}
+        for target in ([2]core.Entity{portal.exit_section,portal.exit}) {
+            if !core.has(worlds,target) || core.raw_row(core.raw(sources),target)>=0 {continue}
+            core.add(sources,target,scene.Streaming_Source{})
+            core.add(preloads,target,Portal_Preload{})
+        }
+    }
+    for held:=core.count(preloads)-1;held>=0;held-=1 {
+        target:=core.entity_at(preloads,held)
+        wanted:=false
+        for row in 0..<core.count(portals) {
+            portal:=core.at(portals,row)
+            if portal.exit!=target && portal.exit_section!=target {continue}
+            placed:=core.get(worlds,core.entity_at(portals,row)) or_continue
+            if portal_preloads(portal,placed.transform,travelers,worlds,remotes,true) {wanted=true;break}
+        }
+        if wanted {continue}
+        core.remove(sources,target)
+        core.remove(preloads,target)
+    }
+}
+
 // The portal that leads somewhere the way from a to b goes into first, where
 // it is, what it carries by and after which share of the way. Mirrors carry
-// nothing.
-portal_way :: proc(portals:^core.Table(Portal,$A),worlds:^core.Table(core.World_Transform,$B),a,b:[3]f32) -> (portal:core.Entity,entrance,through:mm.Transform,share:f32,found:bool) {
+// nothing, nor, without sections, a portal with an exit_section.
+portal_way :: proc(portals:^core.Table(Portal,$A),worlds:^core.Table(core.World_Transform,$B),a,b:[3]f32,sections:^core.Table(scene.Scene_Reference,.Read)=nil) -> (portal:core.Entity,entrance,through:mm.Transform,share:f32,found:bool) {
     share=2
     openings:=core.join(portals,worlds)
     for e,config,placed in core.each_joined(&openings) {
-        if config.mirror {continue}
-        exit:=core.get(worlds,config.exit) or_continue
+        exit:=portal_exit(config,worlds,sections) or_continue
         at,crossed:=crosses(placed.transform,config.ellipse,a,b)
         if !crossed || at>=share {continue}
         portal,entrance,through,share,found=e,placed.transform,through_of(placed.transform,exit.transform),at,true
@@ -128,7 +256,7 @@ portals_travel :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     motions:^core.Table(core.Motion,.Read),characters:^core.Table(phys.Character_State,.Read),
     colliders:^core.Table(phys.Collider,.Read),moves:^core.Table(inp.Move_Input),remotes:^core.Table(core.Remote,.Read),
-    placer:core.Placer,crossings:^Portal_Crossings,
+    placer:core.Placer,crossings:^Portal_Crossings,sections:^core.Table(scene.Scene_Reference,.Read),
 ) {
     if core.count(portals)==0 {return}
     // Only the physics carries an entity: one it does not move stays where it is.
@@ -137,7 +265,7 @@ portals_travel :: proc(
         if world.previous==world.transform {continue}
         walking:=core.has(characters,e)
         point:=traveler.point
-        portal,_,through,_,found:=portal_way(portals,worlds,mm.transform_point(world.previous,point),mm.transform_point(world.transform,point))
+        portal,_,through,_,found:=portal_way(portals,worlds,mm.transform_point(world.previous,point),mm.transform_point(world.transform,point),sections)
         if !found {continue}
         if !walking {
             core.place(placer,e,mm.transform_point(through,world.position),through.rotation*world.rotation,turn=through.rotation)
@@ -221,6 +349,7 @@ way_distance2 :: proc "contextless" (p,a,b:[3]f32) -> f32 {
 portals_view :: proc(
     portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     crossings:core.Ref(Portal_Crossings),last:^Portal_View,view:^core.View,time:core.Time,frame:core.Frame_Time,
+    sections:^core.Table(scene.Scene_Reference,.Read),
 ) {
     view.carried={}
     if last.righting==0 {last.righting=1}
@@ -235,7 +364,7 @@ portals_view :: proc(
         a,b:=mm.transform_point(world.previous,point),mm.transform_point(world.transform,point)
         // The view looks through the eyes of the traveler whose way it is on.
         if way_distance2(view.position,a,b)>RIDE_DISTANCE*RIDE_DISTANCE {continue}
-        _,entrance,through,_,found:=portal_way(portals,worlds,a,b)
+        _,entrance,through,_,found:=portal_way(portals,worlds,a,b,sections)
         // Its eye is on or behind the opening already: it sees what it will see from there.
         if !found || mm.quat_rotate(conj(entrance.rotation),view.position-entrance.position).z>0 {continue}
         view.position=mm.transform_point(through,view.position)
@@ -283,8 +412,8 @@ portals_view :: proc(
         for row in 0..<core.count(portals) {
             config:=core.at(portals,row)
             entrance,placed:=core.get(worlds,core.entity_at(portals,row))
-            exit,has_exit:=core.get(worlds,config.exit)
-            if !placed || !has_exit || config.mirror {continue}
+            exit,has_exit:=portal_exit(config,worlds,sections)
+            if !placed || !has_exit {continue}
             // The view is where the portal takes its last eye, and not near that eye.
             through:=through_of(entrance.transform,exit.transform)
             taken:=linalg.length2(view.position-mm.transform_point(through,last.eye))

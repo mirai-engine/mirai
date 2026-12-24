@@ -132,7 +132,9 @@ Picking locomotion clips by hand with `if` and `play` is never the answer: put t
 - **World poses** are read with `bone_world` and `socket_world`. They are derived each tick and
   never copied or saved.
 - **Events** of blended clips: the clip with the most weight fires its markers, and of two that
-  cross-fade the one coming in. `weight` of the event is the share of that clip.
+  cross-fade the one coming in. `weight` of the event is the share of that clip. Spans are told
+  (`Span_Begin`, `Span_End`) by actions and by clips that play alone, the base of an `Animation`
+  without locomotion and those of `play_clip`; locomotion and the layers of a set tell none.
 - **Root motion** is `None`, `Extract` or `In_Place`; blended clips must have the same root bone.
 - What draws is interpolated between the last two poses; gameplay reads that of the tick.
 

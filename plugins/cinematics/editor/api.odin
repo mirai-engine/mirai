@@ -45,7 +45,7 @@ Inspect_Result :: struct {
     shots:[]Inspect_Marker `mirai:"label=The markers of the clip on cameras"`,
     actions:[]Inspect_Marker `mirai:"label=The markers of the clip on the other actors"`,
     actors:[]Inspect_Actor `mirai:"label=The entities out of the timeline that its clip moves by name"`,
-    view:Inspect_View `mirai:"optional,label=What its seat sees at the time with the scene as it is; absent without a shot in force"`,
+    view:Inspect_View `mirai:"optional,label=What its audience sees at the time with the scene as it is; absent without a shot in force"`,
     preview:Inspect_Preview `mirai:"label=The Tracks tool of the editor on the clip, and the shot view of the Cinematics tool"`,
 }
 
@@ -54,6 +54,7 @@ Control_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=The timeline or one of its actors"`,
     command:anim.Timeline_Command,
     time:f32 `mirai:"optional,min=0,unit=s,label=Where Seek puts the clip"`,
+    fire_events:bool `mirai:"optional,label=Play: Seek tells the markers and spans it passes in their order as playing there does; without it they are passed over"`,
     speed:f32 `mirai:"optional,min=0,max=4,label=Edit: the speed of the preview of the Tracks tool; 0 keeps it"`,
     view:Control_View `mirai:"optional,label=Edit: Shot looks through the shot at the head and Editor gives the viewport its view back"`,
 }
@@ -69,7 +70,7 @@ Control_Result :: struct {
 register :: proc(s:^editor.Session) {
     editor.tool_entry(s,TOOL,"Cinematics",ui.icon_user(u8(editor.User_Icon.Camera)))
     inspect_defaults:=Inspect_Params{time=-1}
-    editor.api_method_register(s,{params=type_info_of(Inspect_Params),result=type_info_of(Inspect_Result),name="cinematics.inspect",summary="A timeline: the clip of its Animation and where it is, its shots and actions (the markers of the clip on its cameras and actors), the actors its clip moves, what its seat sees at a time, and the preview of the editor. animation.asset.inspect reads the keys and markers of the clip.",defaults=&inspect_defaults,flags={.Read_Only},run=api_inspect})
+    editor.api_method_register(s,{params=type_info_of(Inspect_Params),result=type_info_of(Inspect_Result),name="cinematics.inspect",summary="A timeline: the clip of its Animation and where it is, its shots and actions (the markers of the clip on its cameras and actors), the actors its clip moves, what its audience sees at a time, and the preview of the editor. animation.asset.inspect reads the keys and markers of the clip.",defaults=&inspect_defaults,flags={.Read_Only},run=api_inspect})
     editor.api_method_register(s,{params=type_info_of(Control_Params),result=type_info_of(Control_Result),name="cinematics.control",summary="Plays, pauses, resumes, stops or seeks the clip of a timeline: in Edit the head of the Tracks tool in the Cinematics tool, which shows the scene there without changing the document (animation.request with seek for any clip); in Play the running world, as anim.animation_command does.",run=api_control})
 }
 
@@ -155,7 +156,7 @@ api_control :: proc(s:^editor.Session,call:^api.Call) {
         requests:=core.world_storage_of(w,anim.Animation_Requests)
         if requests==nil {api.call_fail(call,api.SERVER_ERROR,"the running world has no animation requests: the project does not use the animation plugin");return}
         waiting:=len(requests.timeline.items)
-        anim.animation_command(requests,timeline,p.command,p.time)
+        anim.animation_command(requests,timeline,p.command,p.time,fire_events=p.fire_events && p.command==.Seek)
         if len(requests.timeline.items)==waiting {api.call_fail(call,api.SERVER_ERROR,"the command could not be queued: the timeline commands of this tick are full (Animation_Settings.requests)");return}
         copy(out.mode[:],"Play")
         out.status,out.time,out.queued=value.status,value.time,true

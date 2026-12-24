@@ -4,7 +4,10 @@ import "core:math"
 import "core:math/linalg"
 import "core:mem"
 import "mirai:core"
+import cam "mirai:engine/camera"
+import inp "mirai:engine/input"
 import erender "mirai:engine/render"
+import scene "mirai:engine/scene"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -91,15 +94,134 @@ gate_through :: proc "contextless" (entrance,exit:mm.Transform,mirror:bool) -> m
     return reflection({normal.x,normal.y,normal.z,-linalg.dot(normal,entrance.position)})
 }
 
-// The portals of the world into the frame: its gates, the lights behind each
-// one but the mirrors, the body of each mirror, and the pass that gives every
-// view its nested views.
-@(step="render",loops="game editor",after="render_sync")
+// The gate of a portal as it is drawn in the frame. False for one that leads
+// nowhere, is hidden or has no size.
+@(private)
+gate_make :: proc(
+    e:core.Entity,portal:Portal,worlds:^core.Table(core.World_Transform,.Read),sections:^core.Table(scene.Scene_Reference,.Read),
+    hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),frame:core.Frame_Time,
+) -> (gate:Gate,ok:bool) {
+    world:=core.get(worlds,e) or_return
+    exit_world:=world
+    if !portal.mirror {exit_world=portal_exit(portal,worlds,sections) or_return}
+    if erender.is_hidden(hidden,parents,e) {return}
+    entrance,exit:=erender.drawn_transform(world,frame),erender.drawn_transform(exit_world,frame)
+    size:=[2]f32{abs(entrance.scale.x),abs(entrance.scale.y)}
+    entrance.scale={size.x,size.y,1}
+    _=mm.transform_inverse_matrix(entrance) or_return
+    if size.x<1e-5 || size.y<1e-5 {return}
+    normal,exit_normal:=mm.quat_rotate(entrance.rotation,[3]f32{0,0,1}),mm.quat_rotate(exit.rotation,[3]f32{0,0,1})
+    gate={
+        entity=e,entrance=entrance,exit=exit,through=gate_through(entrance,exit,portal.mirror),layers=portal.layers,mirror=portal.mirror,
+        plane={normal.x,normal.y,normal.z,-linalg.dot(normal,entrance.position)},
+        exit_plane={exit_normal.x,exit_normal.y,exit_normal.z,-linalg.dot(exit_normal,exit.position)},
+    }
+    gate.previous=gate.through
+    for &corner,i in gate.corners {
+        corner=entrance.position+mm.quat_rotate(entrance.rotation,[3]f32{(i&1!=0?0.5:-0.5)*size.x,(i&2!=0?0.5:-0.5)*size.y,0})
+    }
+    return gate,true
+}
+
+// What a view of the frame sees of the portals: where from, and its frustum relative to there.
+@(private)
+Gate_View :: struct {eye:[3]f32,ortho:bool,frustum:mm.Frustum}
+
+@(private)
+gate_view :: proc "contextless" (view:core.View) -> (v:Gate_View) {
+    v.eye,v.ortho=view.position,view.projection==.Orthographic
+    aspect:=view.size.x/view.size.y if view.size.x>0 && view.size.y>0 else 1
+    near:=view.near if view.near>0 else 0.1
+    lens:mm.Mat4
+    switch view.projection {
+    case .Perspective:  lens=mm.perspective_infinite(view.fov if view.fov>0 else 60*mm.RAD_PER_DEG,aspect,near)
+    case .Orthographic: lens=mm.orthographic(view.height*aspect,view.height,near,view.far if view.far>near else 1e5)
+    case .Custom:       lens=view.custom
+    }
+    // An off-center frustum: the middle of the projection moves by the shift, in halves of the view.
+    if view.projection!=.Custom {for column in 0..<4 {for axis in 0..<2 {lens[axis,column]+=view.shift[axis]*lens[3,column]}}}
+    v.frustum=mm.frustum_from_matrix(lens*mm.view_matrix({},view.rotation))
+    return
+}
+
+// How a gate ranks among those of the frame: one a view looks into, its front
+// toward the eye and its opening in the frustum, before those no view sees,
+// which still carry rays and lights; then the nearest to an eye.
+@(private)
+gate_rank :: proc "contextless" (gate:Gate,views:[]Gate_View) -> (rank:Ranked) {
+    rank={distance2=max(f32),behind=true}
+    radius:=0.5*linalg.length(gate.entrance.scale.xy)
+    for &view in views {
+        from:=gate.entrance.position-view.eye
+        seen:=(view.ortho || linalg.dot(gate.plane.xyz,from)<=0) && mm.frustum_overlaps_sphere(view.frustum,{from,radius})
+        distance2:=opening_distance2(gate.entrance,view.eye)
+        if rank.behind==!seen {rank.distance2=min(rank.distance2,distance2)} else if seen {rank.distance2,rank.behind=distance2,false}
+    }
+    return
+}
+
+// The portals a frame draws, those its views look into first.
+@(private)
+gates_ranked :: proc(
+    portals:^core.Table(Portal,.Read),worlds:^core.Table(core.World_Transform,.Read),sections:^core.Table(scene.Scene_Reference,.Read),
+    hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),frame:core.Frame_Time,views:[]Gate_View,
+) -> (ranking:Ranking) {
+    for row in 0..<core.count(portals) {
+        gate:=gate_make(core.entity_at(portals,row),core.at(portals,row),worlds,sections,hidden,parents,frame) or_continue
+        ranked:=gate_rank(gate,views)
+        ranked.row=row
+        ranking_add(&ranking,ranked)
+    }
+    return
+}
+
+// The slot of each gate, which it keeps from the last frame while it fits among
+// theirs; the others take the first ones free.
+@(private)
+gate_slots :: proc "contextless" (entities:[]core.Entity,last:[]Gate) -> (slots:[PORTAL_CAPACITY]int) {
+    taken:[PORTAL_CAPACITY]bool
+    slots=-1
+    for e,i in entities {
+        for gate,at in last[:min(len(last),len(entities))] {
+            if gate.entity==e {slots[i],taken[at]=at,true}
+        }
+    }
+    free:=0
+    for i in 0..<len(entities) {
+        if slots[i]>=0 {continue}
+        for taken[free] {free+=1}
+        slots[i],taken[free]=free,true
+    }
+    return
+}
+
+// The body of a mirror.
+@(private)
+mirror_body :: proc(gate:Gate,ellipse:bool,material:u32,layers:^core.Table(erender.Layers,.Read),highlights:^core.Table(erender.Highlight,.Read),outlines:^core.Table(erender.Outline,.Read),parents:^core.Table(core.Parent,.Read),assets:^host.Assets,extras:^host.Frame_Extras) {
+    at,size:=gate.entrance,gate.entrance.scale.xy
+    // The cylinder stands along its Y: lying down, its caps are the ellipse.
+    behind:=at.position-gate.plane.xyz*(BODY_BEHIND+0.5*BODY_DEPTH)
+    body:=mm.Transform{behind,at.rotation,{size.x,size.y,BODY_DEPTH}}
+    if ellipse {body={behind,at.rotation*mm.quat_axis_angle({1,0,0},0.5*math.PI),{size.x,BODY_DEPTH,size.y}}}
+    instance,usable:=erender.mesh_instance(assets,{shape=ellipse?.Cylinder:.Cube},mm.transform_matrix(body))
+    if !usable {return}
+    instance.material=erender.Material_Handle(material)
+    instance.object_id,instance.copy_owner=u64(gate.entity),base.name_hash("mirror")
+    instance.highlight=erender.instance_outline(highlights,outlines,parents,gate.entity)
+    if in_layers,exists:=core.get(layers,gate.entity);exists {instance.layers=in_layers.mask}
+    erender.instance_add(extras,instance)
+}
+
+// The portals of the world into the frame: the gates of those that rank first
+// for its views, the lights behind each one but the mirrors, the body of every
+// mirror, and the pass that gives every view its nested views.
+@(step="render",loops="game editor",after="render_sync camera_local_views")
 portals_render :: proc(
-    state:^Portals_Gpu,portals:^core.Table(Portal,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    state:^Portals_Gpu,portals:^core.Table(Portal,.Read),worlds:^core.Table(core.World_Transform,.Read),sections:^core.Table(scene.Scene_Reference,.Read),
     points:^core.Table(erender.Point_Light,.Read),spots:^core.Table(erender.Spot_Light,.Read),rects:^core.Table(erender.Rect_Light,.Read),
     layers:^core.Table(erender.Layers,.Read),highlights:^core.Table(erender.Highlight,.Read),outlines:^core.Table(erender.Outline,.Read),
     hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),assets:^host.Assets,renderer:^erender.Renderer,extras:^host.Frame_Extras,frame:core.Frame_Time,
+    view:core.View,locals:core.Ref(cam.Local_Views),seats:core.Ref(inp.Seats),
 ) {
     state.last=state.gates
     state.last_count=state.count
@@ -111,51 +233,37 @@ portals_render :: proc(
     surface:=host.assets_material_values(assets,0)
     surface.base_color,surface.metallic,surface.roughness={1,1,1},1,0
     material,has_material:=host.assets_material_derive(assets,surface)
+    // With several players at this machine, the frame is their views.
+    views:[inp.LOCAL_CAPACITY]Gate_View
+    view_count:=1
+    views[0]=gate_view(view)
+    if locals.ptr!=nil && seats.ptr!=nil && seats.local_count>1 {
+        view_count=min(seats.local_count,len(views))
+        for &own,i in locals.items[:view_count] {views[i]=gate_view(own)}
+    }
+    for row in 0..<core.count(portals) {
+        portal:=core.at(portals,row)
+        if !portal.mirror || !has_material {continue}
+        gate:=gate_make(core.entity_at(portals,row),portal,worlds,sections,hidden,parents,frame) or_continue
+        mirror_body(gate,portal.ellipse,material,layers,highlights,outlines,parents,assets,extras)
+    }
+    ranking:Ranking
+    if state.pipeline!=0 {ranking=gates_ranked(portals,worlds,sections,hidden,parents,frame,views[:view_count])}
+    entities:[PORTAL_CAPACITY]core.Entity
+    for ranked,i in ranking.items[:ranking.count] {entities[i]=core.entity_at(portals,ranked.row)}
+    slots:=gate_slots(entities[:ranking.count],state.last[:state.last_count])
     exits,throughs:[PORTAL_CAPACITY]mm.Transform
     sizes:[PORTAL_CAPACITY][2]f32
-    for row in 0..<core.count(portals) {
-        if state.count>=PORTAL_CAPACITY {break}
-        e:=core.entity_at(portals,row)
-        portal:=core.at(portals,row)
-        mirror:=portal.mirror
-        world,placed:=core.get(worlds,e)
-        exit_world,has_exit:=core.get(worlds,mirror?e:portal.exit)
-        if !placed || !has_exit || erender.is_hidden(hidden,parents,e) {continue}
-        entrance,exit:=erender.drawn_transform(world,frame),erender.drawn_transform(exit_world,frame)
-        size:=[2]f32{abs(entrance.scale.x),abs(entrance.scale.y)}
-        _,invertible:=mm.transform_inverse_matrix({entrance.position,entrance.rotation,{size.x,size.y,1}})
-        if size.x<1e-5 || size.y<1e-5 || !invertible {continue}
-        normal:=mm.quat_rotate(entrance.rotation,[3]f32{0,0,1})
-        if mirror && has_material {
-            // The cylinder stands along its Y: lying down, its caps are the ellipse.
-            behind:=entrance.position-normal*(BODY_BEHIND+0.5*BODY_DEPTH)
-            body:=mm.Transform{behind,entrance.rotation,{size.x,size.y,BODY_DEPTH}}
-            if portal.ellipse {body={behind,entrance.rotation*mm.quat_axis_angle({1,0,0},0.5*math.PI),{size.x,BODY_DEPTH,size.y}}}
-            if instance,usable:=erender.mesh_instance(assets,{shape=portal.ellipse?.Cylinder:.Cube},mm.transform_matrix(body));usable {
-                instance.material=erender.Material_Handle(material)
-                instance.object_id,instance.copy_owner=u64(e),base.name_hash("mirror")
-                instance.highlight=erender.instance_outline(highlights,outlines,parents,e)
-                if in_layers,exists:=core.get(layers,e);exists {instance.layers=in_layers.mask}
-                erender.instance_add(extras,instance)
-            }
-        }
-        if state.pipeline==0 {continue}
-        exit_normal:=mm.quat_rotate(exit.rotation,[3]f32{0,0,1})
-        gate:=&state.gates[state.count]
-        gate^={
-            entity=e,entrance={entrance.position,entrance.rotation,{size.x,size.y,1}},exit=exit,through=gate_through(entrance,exit,mirror),layers=portal.layers,mirror=mirror,
-            plane={normal.x,normal.y,normal.z,-linalg.dot(normal,entrance.position)},
-            exit_plane={exit_normal.x,exit_normal.y,exit_normal.z,-linalg.dot(exit_normal,exit.position)},
-        }
-        gate.previous=gate.through
-        for last in state.last[:state.last_count] {if last.entity==e {gate.previous=last.through}}
-        for &corner,i in gate.corners {
-            corner=entrance.position+mm.quat_rotate(entrance.rotation,[3]f32{(i&1!=0?0.5:-0.5)*size.x,(i&2!=0?0.5:-0.5)*size.y,0})
-        }
-        state.constants.gates[state.count]={shape={portal.ellipse?1:0,0,0,0}}
-        exits[state.count],throughs[state.count],sizes[state.count]=exit,through_of(entrance,exit),size
-        state.count+=1
+    for ranked,i in ranking.items[:ranking.count] {
+        portal:=core.at(portals,ranked.row)
+        gate,_:=gate_make(entities[i],portal,worlds,sections,hidden,parents,frame)
+        for last in state.last[:state.last_count] {if last.entity==gate.entity {gate.previous=last.through}}
+        slot:=slots[i]
+        state.gates[slot]=gate
+        state.constants.gates[slot]={shape={portal.ellipse?1:0,0,0,0}}
+        exits[slot],throughs[slot],sizes[slot]=gate.exit,through_of(gate.entrance,gate.exit),gate.entrance.scale.xy
     }
+    state.count=ranking.count
     host.assets_commit(assets)
     state.constants.count=u32(state.count)
     if state.count==0 {return}

@@ -103,13 +103,23 @@ by a material `slot`.
 degrees around Y and without scale. `mirror = true` reflects its own plane instead: no `exit`,
 travel, hole or lights.
 
-- **Render.** Each facing portal is a [nested view][nested], up to `PORTAL_CAPACITY`. Reflections,
-  GI and shadows cross one gate; lights of the exit room reach through, up to a cap.
+- **Capacity.** A world has any number. A frame draws the `PORTAL_CAPACITY` that rank first: those
+  its views (of every local player) look into, the nearest first, then the nearest others, whose
+  rays and lights still count. The physics opens the walls nearest to a `Traveler`, never by camera,
+  so a server cuts the same ones.
+- **Render.** Each facing portal drawn is a [nested view][nested]. Reflections, GI and shadows cross
+  one gate; lights of the exit room reach through, up to a cap.
 - **Travel.** In the fixed step, before the camera, a `Traveler` that crossed from the front moves
   with its velocity ([jump][jump]). `Move_Input` turns by itself; aim of your own turns by
   `Crossing.turn`.
+- **Streamed exit.** With `exit_section`, a `Scene_Reference`, the portal leads nowhere (whole wall,
+  nothing seen, no travel) until that section is loaded and on. `preload` puts a `Streaming_Source`
+  on the section and on the exit while a traveler of this end is that near, which brings a `Spatial`
+  section in; one of another rule loads as the game asks. `exit` may be inside the section, and
+  names none until it loads ([references][sections]), or be an anchor outside it. Pass the table of
+  sections to `portal_way` when your own rays go through such portals.
 - **Half crossed.** An active `wall` gets a [hole][cuts] with a rim, and a traveler in it a twin
-  body and a double of its mesh on the exit side.
+  body and, on the exit side, a double of every mesh that hangs from it, posed and with its values.
 - **Limits.** No glass, particles, decals or overlays through a portal, nor a portal inside another.
   Walls are flat and the hole rectangular, also for `ellipse`. A covered portal still costs its
   view.
@@ -208,6 +218,7 @@ frame).
 [vtex]: ../../mirai-rendering/references/views.md#texture-views
 [lights]: ../../mirai-rendering/references/lights.md#local-lights
 [jump]: ../../mirai-physics/references/engine.md
+[sections]: ../../mirai-gameplay/references/libraries.md#scene-references
 [cuts]: ../../mirai-physics/references/physics.md#twins-and-cuts
 [nested]: ../../mirai-rendering/references/views.md#nested-views
 [game]: ../../mirai-gameplay/references/demo.md#portal-game

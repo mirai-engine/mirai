@@ -73,7 +73,7 @@ at entry and exit, including digital directions. Other bindings still work. Save
 controls and context order on surviving seats.
 
 To block actions while a menu is open, use `inp.input_block(seats,owner,seat)` and
-`inp.input_unblock`. A seat whose look is blocked leaves the mouse free and keeps driving its body.
+`inp.input_unblock` (`input_unblock_seat` for one). A blocked look frees the mouse, not the body.
 
 ## Seats and bodies
 

@@ -69,10 +69,10 @@ cam.camera_mode(changes,camera,.Third_Person) // in a fixed step, changes:^cam.C
 - Aim as a second camera: a `cam.Camera_Activation` (its `action`, set in the inspector) on a
   camera that follows the same body; players see through it while they hold the action, and
   `inp.aim(aims,body)` gives the ray of the camera they see through.
-- `cam.camera_override(requests,owner,seat,camera,blend={seconds,ease})` shows another camera (a
-  security feed) until `cam.camera_override_remove(requests,owner)`; asked again with another
-  camera, the view cuts or blends to it. A cutscene does not call it: the markers of its clip on
-  cameras are its shots ([a cutscene](../animation/props.md#a-cutscene)).
+- `cam.camera_override(requests,owner,seat,camera,blend={seconds,ease})` shows a seat another camera
+  (a security feed), until `cam.camera_override_remove(requests,owner)`, or for one of its seats
+  `cam.camera_override_remove_seat(requests,owner,seat)`. A cutscene does not call it: its shots are
+  the markers of its clip on cameras ([a cutscene](../animation/props.md#a-cutscene)).
 - `cam.camera_look(input,camera,yaw,pitch)` in `^cam.Camera_Input` turns an Orbit from code.
 - Holding the view while the look steers a reticle over it: [look-hold.md](look-hold.md).
 

@@ -4,8 +4,11 @@ import "core:math"
 import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
+import inp "mirai:engine/input"
 import erender "mirai:engine/render"
+import scene "mirai:engine/scene"
 import phys "plugins:physics/runtime"
+import "mirai:std/base"
 import mm "mirai:std/math"
 
 @(private="file")
@@ -177,6 +180,18 @@ Lab_World :: struct {
     cuts:core.Table(phys.Collider_Cuts),
     places:core.Places,
     jumps:core.Jumps,
+    portals:core.Table(Portal),
+    travelers:core.Table(Traveler),
+    frames:core.Table(Portal_Frame),
+    rims:core.Table(Portal_Rim),
+    seats:core.Table(inp.Seat),
+    hidden:core.Table(erender.Hidden),
+    sections:core.Table(scene.Scene_Reference),
+    sources:core.Table(scene.Streaming_Source),
+    preloads:core.Table(Portal_Preload),
+    remotes:core.Table(core.Remote),
+    inputs:core.Table(inp.Move_Input),
+    crossings:Portal_Crossings,
 }
 
 @(private="file")
@@ -519,34 +534,217 @@ portals_view_carries_an_eye_that_lands_exact_on_the_plane_during_a_crossing :: p
     w:Lab_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    portals_tbl:core.Table(Portal)
-    travelers_tbl:core.Table(Traveler)
-    crossings:Portal_Crossings
-    defer {
-        core.table_destroy(&portals_tbl)
-        core.table_destroy(&travelers_tbl)
-    }
-    core.table_init(&portals_tbl,"Portal",context.allocator)
-    core.table_init(&travelers_tbl,"Traveler",context.allocator)
-
     a:=core.create(&w.entities)
     b:=core.create(&w.entities)
     player:=core.create(&w.entities)
-    core.add(&portals_tbl,a,Portal{exit=b})
-    core.add(&portals_tbl,b,Portal{exit=a})
+    core.add(&w.portals,a,Portal{exit=b})
+    core.add(&w.portals,b,Portal{exit=a})
     core.add(&w.worlds,a,core.World_Transform{transform={{0,2,0},1,{3,4,1}},previous={{0,2,0},1,{3,4,1}}})
     core.add(&w.worlds,b,core.World_Transform{transform={{50,2,0},mm.quat_axis_angle({0,1,0},math.PI),{3,4,1}},previous={{50,2,0},mm.quat_axis_angle({0,1,0},math.PI),{3,4,1}}})
-    core.add(&travelers_tbl,player,Traveler{point={0,1.6,0}})
+    core.add(&w.travelers,player,Traveler{point={0,1.6,0}})
     core.add(&w.worlds,player,core.World_Transform{
         previous={{0,0,0.05},1,{1,1,1}},
         transform={{0,0,-0.05},1,{1,1,1}},
     })
-    core.table_settle(&portals_tbl,&w.entities)
-    core.table_settle(&travelers_tbl,&w.entities)
-    core.table_settle(&w.worlds,&w.entities)
+    test_world_settle(&w)
 
     last:=PORTAL_VIEW_DEFAULT
     view:=core.View{position={0,1.6,0},rotation=1} // exact z == 0 on entrance plane
-    portals_view(core.read(&portals_tbl),core.read(&travelers_tbl),core.read(&w.worlds),core.ref(&crossings),&last,&view,{},{dt=1.0/60})
+    portals_view(core.read(&w.portals),core.read(&w.travelers),core.read(&w.worlds),core.ref(&w.crossings),&last,&view,{},{dt=1.0/60},core.read(&w.sections))
     testing.expectf(t,near(view.position,{50,1.6,0}),"eye on plane z=0 should carry to exit (50,1.6,0), got %v",view.position)
+}
+
+@(private="file")
+lab_portal :: proc(w:^Lab_World,at:mm.Transform,portal:Portal) -> core.Entity {
+    e:=core.create(&w.entities)
+    core.add(&w.portals,e,portal)
+    core.add(&w.worlds,e,core.World_Transform{transform=at,previous=at})
+    return e
+}
+
+@(private="file")
+lab_move :: proc(w:^Lab_World,e:core.Entity,from,to:[3]f32) {
+    core.add(&w.worlds,e,core.World_Transform{transform={to,1,{1,1,1}},previous={from,1,{1,1,1}}})
+    test_world_settle(w)
+}
+
+// More portals than a frame draws: those a view looks into come first, the
+// nearest first, and then the nearest of the others, whose rays and lights go
+// on; each keeps its slot while it is drawn.
+@(test)
+more_portals_than_fit_rank_by_what_the_views_look_into :: proc(t:^testing.T) {
+    w:=new(Lab_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    COUNT :: 40
+    exit:=core.create(&w.entities)
+    core.add(&w.worlds,exit,core.World_Transform{transform={{0,0,900},1,{1,1,1}}})
+    // Along -Z, one every 2 m, facing +Z: the last of the table is the nearest to the origin.
+    rows:[COUNT]core.Entity
+    for &e,i in rows {e=lab_portal(w,{{0,0,-2*f32(COUNT-i)},1,{1,1,1}},{exit=exit})}
+    test_world_settle(w)
+    back:=mm.quat_axis_angle({0,1,0},math.PI)
+    looks:=core.View{position={0,0,0},rotation=1,fov=1,size={16,9}}
+    Case :: struct {name:string,views:[]core.View,first,seen:int}
+    cases:=[]Case{
+        {"looking at them",{looks},39,PORTAL_CAPACITY},
+        {"from the middle, those ahead before nearer ones behind",{{position={0,0,-61},rotation=1,fov=1,size={16,9}}},9,10},
+        {"looking away, the nearest",{{position={0,0,0},rotation=back,fov=1,size={16,9}}},39,0},
+        {"from behind them, none is looked into",{{position={0,0,-82},rotation=back,fov=1,size={16,9}}},0,0},
+        {"a second player looks at them",{{position={0,0,500},rotation=back,fov=1,size={16,9}},looks},39,PORTAL_CAPACITY},
+        {"orthographic",{{position={0,0,0},rotation=1,height=4,size={16,9},projection=.Orthographic}},39,PORTAL_CAPACITY},
+    }
+    for c in cases {
+        views:[2]Gate_View
+        for view,i in c.views {views[i]=gate_view(view)}
+        ranking:=gates_ranked(core.read(&w.portals),core.read(&w.worlds),core.read(&w.sections),core.read(&w.hidden),core.read(&w.parents),{alpha=1},views[:len(c.views)])
+        if !testing.expect_value(t,ranking.count,PORTAL_CAPACITY) {continue}
+        testing.expectf(t,core.entity_at(&w.portals,ranking.items[0].row)==rows[c.first],"%s: row %d is the first",c.name,ranking.items[0].row)
+        seen:=0
+        for item,i in ranking.items {
+            if !item.behind {seen+=1}
+            if i==0 {continue}
+            before:=ranking.items[i-1]
+            testing.expectf(t,!before.behind && item.behind || before.behind==item.behind && before.distance2<=item.distance2,"%s: %d is after %d",c.name,i,i-1)
+        }
+        testing.expectf(t,seen==c.seen,"%s: %d are looked into, not %d",c.name,seen,c.seen)
+    }
+    // The order changes and two of them change: what stays keeps its slot, and the new ones take those left.
+    last:[PORTAL_CAPACITY]Gate
+    for &gate,i in last {gate.entity=rows[i]}
+    now:[PORTAL_CAPACITY]core.Entity
+    for &e,i in now {e=rows[(i+2)%PORTAL_CAPACITY]}
+    now[3],now[7]=rows[30],rows[31]
+    slots:=gate_slots(now[:],last[:])
+    taken:[PORTAL_CAPACITY]bool
+    for slot,i in slots {
+        testing.expect(t,!taken[slot])
+        taken[slot]=true
+        if i!=3 && i!=7 {testing.expect_value(t,last[slot].entity,now[i])}
+    }
+    // Fewer gates leave no hole among them.
+    slots=gate_slots(now[8:12],last[:])
+    for slot in slots[:4] {testing.expect(t,slot>=0 && slot<4)}
+}
+
+// The walls that open are those near the travelers, whoever looks and from
+// where: here nothing does. The wall of a portal far from them stays whole,
+// and what the last one carries in a tick finds the wall of its exit open.
+@(test)
+the_walls_nearest_to_the_travelers_open_without_any_view :: proc(t:^testing.T) {
+    lab:=new(Lab)
+    defer free(lab)
+    if !lab_init(t,lab) {return}
+    defer lab_destroy(lab)
+    COUNT :: 24
+    doors,walls:[COUNT]core.Entity
+    for i in 0..<COUNT {
+        x:=10*f32(i)
+        walls[i]=lab_box(lab,.Static,{x,0,-0.15},{2,2,0.15})
+        core.add(&lab.worlds,walls[i],core.World_Transform{transform={{x,0,-0.15},1,{1,1,1}}})
+        doors[i]=lab_portal(&lab.w,{{x,0,0},1,{1.2,1.2,1}},{wall=walls[i]})
+    }
+    test_world_settle(&lab.w)
+    for door,i in doors {core.edit(&lab.portals,door).exit=doors[COUNT-1-i]}
+    cube:=lab_box(lab,.Dynamic,{0,50,0},{0.2,0.2,0.2}) // its body is away from every opening
+    core.add(&lab.travelers,cube,Traveler{})
+    lab_settle(lab)
+    tick :: proc(lab:^Lab) {
+        portals_collision(core.commands_of(test_world_ref(&lab.w)),core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),
+            core.ref(&lab.crossings),core.ref(&lab.state),&lab.colliders,&lab.frames,&lab.cuts,&lab.twins,core.read(&lab.sections))
+        test_world_settle(&lab.w)
+    }
+    for c in ([]struct{at:int,first,last:int}{{23,8,23},{0,0,15},{12,4,19}}) {
+        lab_move(&lab.w,cube,{10*f32(c.at),0,1},{10*f32(c.at),0,1})
+        tick(lab)
+        testing.expect_value(t,core.count(&lab.frames),PORTAL_CAPACITY)
+        testing.expect_value(t,core.count(&lab.cuts),PORTAL_CAPACITY)
+        for i in 0..<COUNT {
+            // Of two as far on either side, the first of the table opens.
+            open:=core.has(&lab.cuts,walls[i])
+            testing.expectf(t,open==(i>=c.first && i<=c.last),"a traveler at %d: the wall %d is open: %v",c.at,i,open)
+        }
+    }
+    // At 0 its exit is 23, whose wall is far from it: the tick that carries it opens it.
+    lab_move(&lab.w,cube,{0,0,0.1},{0,0,-0.1})
+    tick(lab)
+    testing.expect(t,!core.has(&lab.cuts,walls[COUNT-1]))
+    core.push(&lab.crossings.queue,Crossing{who=cube,portal=doors[0],turn=1})
+    tick(lab)
+    testing.expect(t,core.has(&lab.cuts,walls[COUNT-1]) && core.has(&lab.cuts,walls[0]))
+    testing.expect_value(t,lab.problems.count,0)
+}
+
+// A portal into a section that streams: the traveler that comes near loads it,
+// goes nowhere until it is on, whatever exit it names, and through it then;
+// far from it again nothing keeps it.
+@(test)
+a_portal_loads_the_section_of_its_exit_and_leads_nowhere_until_it_is_on :: proc(t:^testing.T) {
+    lab:=new(Lab)
+    defer free(lab)
+    if !lab_init(t,lab) {return}
+    defer lab_destroy(lab)
+    ZONE :: base.Asset_Id{0x5e,0xc7}
+    section,exit:=core.create(&lab.entities),core.create(&lab.entities)
+    core.add(&lab.sections,section,scene.Scene_Reference{scene=ZONE,rule=.Spatial,streamed=.Unloaded,extents={20,20,20}})
+    core.add(&lab.worlds,section,core.World_Transform{transform={{500,0,0},1,{1,1,1}}})
+    core.add(&lab.worlds,exit,core.World_Transform{transform={{500,0,5},1,{1,1,1}}})
+    door:=lab_portal(&lab.w,{{0,0,0},1,{2,2,1}},{exit=exit,exit_section=section,preload=20})
+    cube:=lab_box(lab,.Dynamic,{0,0,30},{0.2,0.2,0.2})
+    core.add(&lab.travelers,cube,Traveler{})
+    core.add(&lab.bodies,cube,core.Motion{awake=true})
+    lab_settle(lab)
+    preload :: proc(lab:^Lab) {
+        portals_preload(core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),core.read(&lab.remotes),&lab.sources,&lab.preloads)
+        test_world_settle(&lab.w)
+    }
+    walk :: proc(lab:^Lab,cube:core.Entity,z:f32) {
+        world,_:=core.get(&lab.worlds,cube)
+        lab_move(&lab.w,cube,world.position,{0,0,z})
+    }
+    cross :: proc(lab:^Lab,cube:core.Entity) -> bool {
+        lab_move(&lab.w,cube,{0,0,0.1},{0,0,-0.1})
+        clear(&lab.crossings.items)
+        portals_travel(core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),core.read(&lab.bodies),core.read(&lab.character_states),
+            core.read(&lab.colliders),&lab.inputs,core.read(&lab.remotes),{&lab.transforms,core.read(&lab.parents),&lab.places,&lab.jumps},&lab.crossings,core.read(&lab.sections))
+        return len(lab.crossings.items)==1
+    }
+    for c in ([]struct{name:string,z:f32,kept:bool}{{"far",30,false},{"near",15,true},{"a little farther",25,true},{"far again",31,false},{"near again",19,true}}) {
+        walk(lab,cube,c.z)
+        preload(lab)
+        testing.expectf(t,core.has(&lab.sources,section)==c.kept && core.has(&lab.sources,exit)==c.kept,"%s, the section is kept: %v",c.name,!c.kept)
+    }
+    // The source stands in the box of the section, which the residency of the engine loads and turns on.
+    simulation:scene.Simulation_Sources
+    scene.scene_simulation_sources(&simulation,core.read(&lab.seats),core.read(&lab.sources),core.read(&lab.worlds),core.read(&lab.bodies),&lab.problems)
+    near:=scene.sources_near_of(simulation.items[:simulation.count],mm.transform_matrix({{500,0,0},1,{1,1,1}}),80)
+    testing.expect_value(t,scene.box_near(&near,{-20,-20,-20},{20,20,20}),f32(0))
+    Case :: struct {name:string,streamed:scene.Section_State,loaded:base.Asset_Id,held,on:bool}
+    for c in ([]Case{
+        {"not loaded",.Unloaded,{},false,false},
+        {"asked and loading",.Active,{},false,false},
+        {"loaded and off",.Loaded,ZONE,true,false},
+        {"turning on",.Active,ZONE,true,false},
+        {"on",.Active,ZONE,false,true},
+    }) {
+        reference:=core.edit(&lab.sections,section)
+        reference.streamed,reference.loaded,reference.held=c.streamed,c.loaded,c.held
+        nearest:=portals_nearest(core.read(&lab.portals),core.read(&lab.travelers),core.read(&lab.worlds),core.read(&lab.sections),nil)
+        testing.expectf(t,(nearest.count==1)==c.on,"%s: its wall opens and it is seen through: %v",c.name,!c.on)
+        testing.expectf(t,cross(lab,cube)==c.on,"%s: the traveler goes through: %v",c.name,!c.on)
+    }
+    // An exit inside the section that is not there names nothing: closed too, without exit_section.
+    config:=core.edit(&lab.portals,door)
+    config.exit,config.exit_section=core.NONE,core.NONE
+    testing.expect(t,!cross(lab,cube))
+    // A Streaming_Source of the game is not taken away.
+    config=core.edit(&lab.portals,door)
+    config.exit=exit
+    preload(lab);walk(lab,cube,90);preload(lab)
+    testing.expect_value(t,core.count(&lab.sources),0)
+    core.add(&lab.sources,exit,scene.Streaming_Source{distance=7});test_world_settle(&lab.w)
+    walk(lab,cube,1);preload(lab);walk(lab,cube,90);preload(lab)
+    own,kept:=core.get(&lab.sources,exit)
+    testing.expect(t,kept && own.distance==7)
 }
