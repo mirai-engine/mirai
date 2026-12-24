@@ -11,7 +11,7 @@ import mm "mirai:std/math"
 query_of :: proc(state:^Physics_State) -> (core.World_Query,bool) {
     if state==nil || !state.ready {return {},false}
     return {
-        user=state,probe=query_probe,sweep_drawn=query_sweep_drawn,support=query_support,
+        user=state,probe=query_probe,probe_all=query_probe_all,sweep_drawn=query_sweep_drawn,support=query_support,
         solid=query_solid,fluid=query_fluid,fluids=query_fluids,
     },true
 }
@@ -30,6 +30,36 @@ query_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore
     if radius>0 {
         hit=sweep(state,Sphere{radius},origin,1,direction,length,ignore,filter) or_return
     } else {hit=raycast(state,origin,direction,length,ignore,filter) or_return}
+    return world_hit_of(state,hit),true
+}
+
+// A query that overlaps what probe is blocked by goes through it all. That
+// also meets the sensors, which probe does not.
+@(private)
+query_probe_all :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32,hits:[]core.World_Hit) -> (count:int) {
+    state:=core.ref(cast(^Physics_State)user)
+    if len(hits)==0 || linalg.length(direction)<1e-12 {return}
+    blocked:=QUERY_FILTER_DEFAULT
+    blocked.filter.block=Collision_Layers(mask)
+    through:=blocked
+    through.filter.block,through.filter.overlap,through.include_sensors={},Collision_Layers(mask),true
+    found:[QUERY_HIT_CAPACITY]Hit
+    met:int
+    if radius>0 {
+        met=sweep_all(state,Sphere{radius},origin,1,direction,found[:],length,ignore,through)
+    } else {met=raycast_all(state,origin,direction,found[:],length,ignore,through)}
+    for hit in found[:met] {
+        if count==len(hits) {break}
+        if sim.query_filter_response(blocked,sim.shape_filter(&state.world,hit.shape))!=.Block {continue}
+        hits[count]=world_hit_of(state,hit)
+        count+=1
+    }
+    return
+}
+
+@(private)
+world_hit_of :: proc(state:core.Ref(Physics_State),found:Hit) -> core.World_Hit {
+    hit:=found
     support:=sim.body_transform(&state.world,hit.body)
     // Owned shapes carry instance keys. Only a compound child names a separate entity.
     if owner,owned:=owned_body_of(state.ptr,hit.body);owned {
@@ -41,7 +71,7 @@ query_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore
         point=hit.point,normal=hit.normal,distance=hit.distance,
         entity=hit.entity,collider=hit.collider,
         support=u64(hit.body),support_transform={support.p,support.q,{1,1,1}},
-    },true
+    }
 }
 
 @(private)

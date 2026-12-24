@@ -1,7 +1,9 @@
 package physics
 
+import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
+import volume "mirai:engine/volume"
 import "mirai:host"
 import scene "mirai:engine/scene"
 import sim "plugins:physics/runtime/sim"
@@ -311,5 +313,196 @@ a_body_that_stops_moving_leaves_its_motion_at_rest :: proc(t:^testing.T) {
         motion,kept:=core.get(&f.bodies,box)
         testing.expectf(t,kept,"%v: its Motion row is gone",stop)
         testing.expectf(t,motion.linear=={} && motion.angular=={} && !motion.awake,"%v: Motion %v",stop,motion)
+    }
+}
+
+// The spring of a manipulation takes the force and the stiffness it is asked: too weak it does not lift the
+// body, and stiffer it follows closer. Without them it is the default one, and values out of range are reported.
+@(test)
+a_manipulation_pulls_with_the_force_and_the_stiffness_it_is_asked :: proc(t:^testing.T) {
+    run :: proc(t:^testing.T,max_force,hertz:f32) -> (rose,behind:f32,problems:int) {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        f.gravity={0,-9.81,0}
+        physics_test_box(f,{0,-0.5,0},{20,0.5,20})
+        rigid:=RIGID_BODY_DYNAMIC
+        rigid.mass=10
+        box:=physics_test_box(f,{0,0.25,0},{0.25,0.25,0.25},rigid)
+        for _ in 0..<10 {physics_test_step(f)}
+        for tick in 1..=60 {
+            manipulation_target(&f.requests,box,{f32(tick)*0.05,min(0.25+f32(tick)*0.1,2),0},max_force=max_force,hertz=hertz)
+            physics_test_step(f)
+        }
+        at:=physics_test_pose(f,box).position
+        return at.y-0.25,3-at.x,f.problems.count
+    }
+    default_rose,default_behind,_:=run(t,0,0)
+    testing.expectf(t,default_rose>1.6,"the default lifts it: %v m",default_rose)
+    // Its weight is 98 N.
+    weak,_,_:=run(t,60,0)
+    testing.expectf(t,weak<0.02,"60 N do not lift 10 kg: %v m",weak)
+    same_rose,same_behind,_:=run(t,PULL_WEIGHTS*PULL_GRAVITY*10,PULL_HERTZ)
+    testing.expectf(t,abs(same_rose-default_rose)<1e-4 && abs(same_behind-default_behind)<1e-4,"the default values asked for: %v and %v, not %v and %v",same_rose,same_behind,default_rose,default_behind)
+    _,soft,_:=run(t,0,3)
+    _,stiff,_:=run(t,0,20)
+    testing.expectf(t,stiff<0.6*default_behind && default_behind<0.6*soft,"behind by %v m at 20 Hz, %v by default and %v at 3 Hz",stiff,default_behind,soft)
+    nan:=f32(0)
+    nan/=nan
+    for bad in ([4][2]f32{{-1,0},{0,-1},{nan,0},{0,nan}}) {
+        rose,_,problems:=run(t,bad.x,bad.y)
+        testing.expectf(t,rose<0.02 && problems>0,"%v is refused: it rose %v m with %v problems",bad,rose,problems)
+    }
+}
+
+// A body with its center of mass out of its middle, in motion.
+@(private)
+freeze_test_body :: proc(f:^Physics_Test,position:[3]f32) -> core.Entity {
+    rigid:=RIGID_BODY_DYNAMIC
+    rigid.mass=2
+    e:=physics_test_box(f,position,{0.2,0.4,0.3},rigid)
+    physics_test_settle(f)
+    core.edit(&f.colliders,e).center={0.5,0,0}
+    return e
+}
+
+// Frozen, a body stays where it is, kinematic, whatever pushes it; thawed, it goes on as one that had its
+// velocity and took at once all it was given meanwhile. A set_velocity replaces what it kept. Restored from a
+// copy taken while it was frozen, it goes on the same.
+@(test)
+a_frozen_body_goes_on_with_its_velocity_and_the_impulses_it_took :: proc(t:^testing.T) {
+    for replaced in ([2]bool{false,true}) {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        w:=&f.state.world
+        moving:=[2][3]f32{{1,0,-2},{0,0.5,0.25}}
+        frozen,free_one:=freeze_test_body(f,{}),freeze_test_body(f,{20,0,0})
+        physics_test_step(f,0)
+        a,b:=body_of(core.ref(&f.state),frozen),body_of(core.ref(&f.state),free_one)
+        push :: proc(f:^Physics_Test,e:core.Entity,origin:[3]f32,replaced:bool) {
+            apply_impulse(&f.requests,e,{0,3,0},origin+{1,0.2,0.3})
+            apply_angular_impulse(&f.requests,e,{0.1,0,0.2})
+            if replaced {set_velocity(&f.requests,e,{0,0,4},{0,1,0})}
+            apply_impulse(&f.requests,e,{1,0,0})
+            // Around its center of mass, 0.5 from its origin, which the sphere leaves out.
+            apply_area(&f.requests,volume.sphere(0.3),{position=origin+{0.6,0,0}},2,impulse=true)
+            apply_area(&f.requests,volume.sphere(0.3),{position=origin+{0.5,0.1,0}},1.5,{0,0,1},impulse=true,per_mass=true)
+        }
+        // Asked in the tick of its freeze, a velocity is the one it keeps.
+        set_velocity(&f.requests,frozen,moving[0],moving[1])
+        body_freeze(&f.requests,frozen,true)
+        physics_test_step(f)
+        held:=physics_test_pose(f,frozen)
+        push(f,frozen,held.position,replaced)
+        for tick in 0..<30 {
+            apply_force(&f.requests,frozen,{500,0,0})
+            if tick%10==0 {body_freeze(&f.requests,frozen,true)}
+            physics_test_step(f)
+        }
+        testing.expect_value(t,physics_test_pose(f,frozen),held)
+        testing.expect_value(t,sim.body_type(w,a),Body_Type.Kinematic)
+        motion,_:=core.get(&f.bodies,frozen)
+        testing.expect(t,motion.linear=={} && motion.angular=={},"it is at rest while it is frozen")
+        apart:=physics_test_pose(f,free_one)
+        saved:Physics_State
+        defer physics_state_free(&saved)
+        testing.expect(t,physics_state_copy(&saved,&f.state))
+        thawed:[2][2][3]f32
+        for &velocity,round in thawed {
+            if round==1 {
+                testing.expect(t,physics_state_copy(&f.state,&saved))
+                core.edit(&f.transforms,frozen)^=held
+                core.edit(&f.transforms,free_one)^=apart
+            } else {
+                set_velocity(&f.requests,free_one,moving[0],moving[1])
+                push(f,free_one,{20,0,0},replaced)
+            }
+            body_freeze(&f.requests,frozen,false)
+            physics_test_step(f)
+            velocity={sim.body_linear_velocity(w,a),sim.body_angular_velocity(w,a)}
+            if round==1 {continue}
+            wanted:=[2][3]f32{sim.body_linear_velocity(w,b),sim.body_angular_velocity(w,b)}
+            for v,i in velocity {testing.expectf(t,linalg.distance(v,wanted[i])<1e-3,"replaced %v: thawed it goes at %v, and one never frozen at %v",replaced,velocity,wanted)}
+            testing.expect(t,sim.body_type(w,a)==.Dynamic && sim.body_mass(w,a)==2 && linalg.length(wanted[0])>1)
+        }
+        testing.expect_value(t,thawed[1],thawed[0])
+        physics_test_step(f)
+        testing.expect(t,held_of(&f.state,frozen)==nil && f.problems.count==0,"nothing is held any more")
+    }
+}
+
+// A freeze goes over what steers a body: a manipulation that pulls or follows, a pose target. They have it
+// again once it thaws, and one that let go meanwhile leaves it as it was when it froze.
+@(test)
+a_freeze_goes_over_what_steers_a_body :: proc(t:^testing.T) {
+    Steer :: enum {Pull,Follow,Target,Pull_Let_Go}
+    for steer in Steer {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        e:=physics_test_box(f,{},{0.2,0.2,0.2},RIGID_BODY_DYNAMIC)
+        physics_test_step(f,0)
+        tick :: proc(f:^Physics_Test,e:core.Entity,steer:Steer,x:f32,steered:=true) {
+            switch steer {
+            case .Pull,.Pull_Let_Go: if steered {manipulation_target(&f.requests,e,{x,0,0})}
+            case .Follow:            manipulation_target(&f.requests,e,{x,0,0},follow=true)
+            case .Target:            core.add(&f.replicas,e,core.Pose_Target{follow=true,placed=1,position={x,0,0},rotation=1,scale=1})
+            }
+            physics_test_settle(f)
+            physics_pose_targets(&f.state,core.read(&f.replicas),&f.transforms,core.read(&f.parents),core.read(&f.rigids),core.read(&f.characters))
+            physics_test_step(f)
+        }
+        for i in 1..=20 {tick(f,e,steer,f32(i)*0.05)}
+        body:=body_of(core.ref(&f.state),e)
+        speed:=sim.body_linear_velocity(&f.state.world,body).x
+        body_freeze(&f.requests,e,true)
+        tick(f,e,steer,1)
+        at:=physics_test_pose(f,e).position
+        if steer==.Pull_Let_Go {manipulation_end(&f.requests,e)}
+        for i in 1..=20 {tick(f,e,steer,1+f32(i)*0.05,steer!=.Pull_Let_Go)}
+        testing.expectf(t,physics_test_pose(f,e).position==at,"%v: frozen at %v it went to %v",steer,at,physics_test_pose(f,e).position)
+        testing.expectf(t,f.state.world.joint_count==0,"%v: no spring pulls it",steer)
+        body_freeze(&f.requests,e,false)
+        if steer==.Pull_Let_Go {
+            tick(f,e,steer,0,false)
+            now:=sim.body_linear_velocity(&f.state.world,body).x
+            testing.expectf(t,speed>2 && abs(now-speed)<0.05,"let go meanwhile, it goes on at %v m/s, not %v",now,speed)
+        } else {
+            for _ in 0..<60 {tick(f,e,steer,2)}
+            testing.expectf(t,abs(physics_test_pose(f,e).position.x-2)<0.01,"%v: thawed it heads for its pose again: %v",steer,physics_test_pose(f,e).position)
+        }
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// core.place moves a frozen body, turns what it goes on with as it would turn its velocity, and at_rest ends it.
+@(test)
+a_place_moves_a_frozen_body_and_turns_what_it_kept :: proc(t:^testing.T) {
+    for at_rest in ([2]bool{false,true}) {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        rigid:=RIGID_BODY_DYNAMIC
+        rigid.mass=2
+        e:=physics_test_box(f,{},{0.2,0.2,0.2},rigid)
+        physics_test_step(f,0)
+        set_velocity(&f.requests,e,{3,0,0})
+        body_freeze(&f.requests,e,true)
+        physics_test_step(f)
+        apply_impulse(&f.requests,e,{0,0,2})
+        physics_test_step(f)
+        physics_test_place(f,e,{0,5,0},at_rest=at_rest,turn=mm.quat_axis_angle({0,1,0},0.5*mm.PI))
+        for _ in 0..<5 {physics_test_step(f)}
+        testing.expect_value(t,physics_test_pose(f,e).position,[3]f32{0,5,0})
+        body_freeze(&f.requests,e,false)
+        physics_test_step(f)
+        got:=sim.body_linear_velocity(&f.state.world,body_of(core.ref(&f.state),e))
+        wanted:=at_rest?[3]f32{}:[3]f32{1,0,-3}
+        testing.expectf(t,linalg.distance(got,wanted)<1e-4,"at rest %v: it goes on at %v, not %v",at_rest,got,wanted)
     }
 }

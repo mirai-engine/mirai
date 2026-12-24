@@ -129,7 +129,8 @@ coroutines, and nothing counts down per tick. How to use it: `docs/game/core/wai
 - In a component: `Cooldown` (zero is ready) and `Countdown` (zero is not running;
   `countdown_due` is true on its end tick only). Loose ticks: `deadline`, `due` (0 is due, `NEVER`
   never), `elapsed`.
-- `Own_Pace` entities use `own_time`, and accumulate per tick if their pace varies.
+- `Own_Pace` entities use `own_time`. A rate that varies during the wait is an `Anchored_Clock`,
+  written only when it changes: one step calls `clock_set_rate` before the readers of the tick.
 - A delayed request is `later` + `take_due`; plain `take` refuses those items. Queues are not saved:
   for a wait that must persist, use a component.
 
@@ -169,6 +170,8 @@ coroutines, and nothing counts down per tick. How to use it: `docs/game/core/wai
 physics. Without a provider or a ready simulation it answers empty.
 
 - `probe` sees the tick. `World_Hit.entity` is the body and `collider` the entity with the shape.
+- `probe_all` gives every shape `probe` would stop at, nearest first, into the slice of the caller:
+  none hides the next, so the caller checks sight. It is nil where a provider has only `probe`.
 - `sweep_drawn` sees what the frame draws. Share one fresh `World_Sample` among the casts of a frame
   and drop it when the world or `alpha` changes.
 

@@ -172,7 +172,7 @@ focus_and_driving_wait_for_held_buttons :: proc(t:^testing.T) {
 }
 
 @(test)
-pending_blocks_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
+pending_blocks_keep_one_slot_per_owner_and_seat_even_when_full :: proc(t:^testing.T) {
     seat:=core.entity_make(2,1)
     for owner in ([]core.Entity{core.NONE,core.entity_make(1,1)}) {
         r:Seat_Requests
@@ -188,7 +188,9 @@ pending_blocks_keep_one_slot_per_owner_even_when_full :: proc(t:^testing.T) {
         for len(r.items)<cap(r.items) {focus(&r,0)}
         input_block(&r,owner,seat,action_bit(TEST_JUMP))
         testing.expect_value(t,r.items[len(r.items)-1],Seat_Request{kind=.Block_Add,owner=owner,
-            seat=seat,mask=action_bit(TEST_JUMP)})
+            seat=seat,mask=action_bit(TEST_JUMP),alone=true})
+        input_unblock_seat(&r,owner,seat)
+        testing.expect_value(t,r.items[len(r.items)-1],Seat_Request{kind=.Block_Remove_Seat,owner=owner,seat=seat,alone=true})
         input_unblock(&r,owner)
         testing.expect_value(t,r.items[len(r.items)-1],Seat_Request{kind=.Block_Remove,owner=owner})
         testing.expect_value(t,r.items[0].owner,other)
@@ -244,6 +246,47 @@ a_block_of_no_seat_takes_every_local_seat :: proc(t:^testing.T) {
     upkeep(&a)
     blocks_apply(&w.seats,state,&w.runtime)
     testing.expect(t,!blocking(core.ref(state),menu) && blocked(&w.runtime,second)==0)
+    testing.expect_value(t,problems.count,0)
+}
+
+// One owner takes other actions from each seat, and gives each back apart.
+@(test)
+an_owner_blocks_each_seat_by_itself :: proc(t:^testing.T) {
+    w:Test_Seats
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    jump:=action_bit(TEST_JUMP)
+    first,second,menu,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.seats,first,Seat{})
+    core.add(&w.seats,second,Seat{slot=1})
+    test_world_settle(&w)
+    problems:core.Problems
+    a:=Apply{es=&w.entities,state=&w.seat_state,states=&w.runtime,moves=&w.moves,seats=&w.seats,problems=&problems}
+    for e in ([2]core.Entity{first,second}) {seat_runtime_edit(&w.runtime,e)}
+    Step :: struct {name:string,ask:proc(r:^Seat_Requests,owner,first,second:core.Entity),blocked:[2]Action_Mask}
+    steps:=[]Step{
+        {"both seats at once",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,first);input_block(r,owner,second,action_bit(TEST_JUMP))},{ALL_ACTIONS,jump}},
+        {"asked again, one changes",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,first,action_bit(TEST_JUMP))},{jump,jump}},
+        {"one is given back",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_unblock_seat(r,owner,first)},{0,jump}},
+        {"the block of every local seat is another one",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,core.NONE,action_bit(TEST_JUMP));input_unblock_seat(r,owner,second)},{jump,jump}},
+        {"and goes by itself",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,first);input_unblock_seat(r,owner,core.NONE)},{ALL_ACTIONS,0}},
+        {"all go, and one asked after stays",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_unblock(r,owner);input_block(r,owner,second)},{0,ALL_ACTIONS}},
+        {"all go, and both asked again and again stay",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,core.NONE);input_unblock(r,owner);for _ in 0..<3 {input_block(r,owner,first,action_bit(TEST_JUMP));input_block(r,owner,second,action_bit(TEST_JUMP))}},{jump,jump}},
+        {"all go but the one asked last",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_unblock(r,owner);input_block(r,owner,first);input_block(r,owner,second);input_unblock_seat(r,owner,first)},{0,ALL_ACTIONS}},
+        {"all go",proc(r:^Seat_Requests,owner,first,second:core.Entity) {input_block(r,owner,first);input_unblock(r,owner)},{0,0}},
+    }
+    r:Seat_Requests
+    defer delete(r.items)
+    for step in steps {
+        step.ask(&r,menu,first,second)
+        for request in core.take(&r.queue) {request_apply(&a,request)}
+        blocks_apply(&w.seats,&w.seat_state,&w.runtime)
+        for e,i in ([2]core.Entity{first,second}) {testing.expectf(t,seat_runtime_edit(&w.runtime,e).blocked==step.blocked[i],"%s: seat %d has %b blocked",step.name,i,seat_runtime_edit(&w.runtime,e).blocked)}
+    }
+    // Those of another owner stay.
+    request_apply(&a,{kind=.Block_Add,owner=other,seat=first,mask=jump})
+    request_apply(&a,{kind=.Block_Remove,owner=menu})
+    testing.expect(t,blocking(core.ref(&w.seat_state),other) && !blocking(core.ref(&w.seat_state),menu))
     testing.expect_value(t,problems.count,0)
 }
 

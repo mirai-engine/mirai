@@ -234,11 +234,10 @@ pass_exposure :: proc(p: ^Pass) -> bool {
 	e := exposure_of_camera(r, p.camera)
 	scale := r.scene.light_scale if r.scene.light_scale > 0 else 1
 	rhi.cmd_timestamp(cmd, "exposure")
-	Adapt :: struct {manual: u32, ev100, compensation, adaptation: f32, range: [2]f32, dt, light_scale: f32, generation: u32, pad: [3]u32, sky_through: [4]f32}
+	Adapt :: struct {manual: u32, ev100, compensation, adaptation: f32, range: [2]f32, dt, light_scale: f32, generation: u32, eye_depth: f32, pad: [2]u32}
 	adaptation := f32(0) if exposure_should_snap(r, view) else max(e.adaptation, 0)
-	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = adaptation, range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation, sky_through = 1}
-	// A view drawn from the eye of the frame in a medium (frame_eye_medium): what of the sky reaches it.
-	if p.camera.position == r.frame_eye {for c, i in r.eye_taken {adapt.sky_through[i] = math.exp(-c)}}
+	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = adaptation, range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation}
+	if p.camera.position == r.frame_eye {adapt.eye_depth = r.eye_depth}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Exposure_Adapt])
 	set_params(cmd, &adapt)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, view.exposure_histogram)

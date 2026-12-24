@@ -11,11 +11,11 @@ import mm "mirai:std/math"
 // volume where the entity is, once for its force and once for its
 // acceleration; core.disable turns it off without losing its values. Without
 // a Volume it pushes in the whole world.
-@(component,description="Pushes the bodies in the Volume of its entity every tick: away from its center, along the up of a Plane, or along a direction of the entity. A force moves a light body more than a heavy one; an acceleration moves any the same. Both rise over its blend inside the border.")
+@(component,description="Pushes the bodies in the Volume of its entity every tick: away from its center or the apex of a Cone, along the up of a Plane, or along a direction of the entity. A force moves a light body more than a heavy one; an acceleration moves any the same. Both rise over its blend inside the border.")
 Force_Field :: struct {
     force:f32 `mirai:"unit=N"`,   // negative pulls in
     acceleration:f32 `mirai:"unit=m/s^2"`, // the same on any mass, with the force; negative pulls in
-    along:[3]f32,                 // in the frame of the entity; zero: away from its center, or along the up of a Plane
+    along:[3]f32,                 // in the frame of the entity; zero: away from its center or the apex of a Cone, or along the up of a Plane
     blend:f32 `mirai:"min=0,unit=m"`, // inside the border of the Volume, where the push rises from 0
     filter:Query_Filter,
 }

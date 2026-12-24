@@ -341,3 +341,41 @@ a_compound_that_gives_a_piece_to_a_proxy_weighs_as_what_it_keeps :: proc(t:^test
         return e
     }
 }
+
+// Without a direction a cone pushes away from the apex it opens from, also what is nearer to it than to the
+// middle of the cone, and past its cut end; one as wide at both ends pushes from its middle, as a cylinder.
+@(test)
+a_cone_pushes_away_from_its_apex :: proc(t:^testing.T) {
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    rigid:=RIGID_BODY_DYNAMIC
+    rigid.mass=2
+    e:=physics_test_box(f,{},{0.1,0.1,0.1},rigid)
+    physics_test_step(f,0)
+    w:=&f.state.world
+    body:=body_of(core.ref(&f.state),e)
+    blast,at:=volume.cone_from_apex({},{0,0,-1},0.5,10)
+    Case :: struct {name:string,area:volume.Volume,pose:mm.Transform,strength:f32,along,target,away:[3]f32}
+    cases:=[?]Case{
+        {"near the shooter",blast,at,1,{},{0,0,-1},{0,0,-1}},
+        {"near and aside",blast,at,1,{},{0.3,0,-1},{0.3,0,-1}},
+        {"far",blast,at,1,{},{1,0,-9},{1,0,-9}},
+        {"pulled in",blast,at,-1,{},{0,0,-3},{0,0,3}},
+        {"along a direction",blast,at,1,{1,0,0},{0,0,-1},{1,0,0}},
+        {"cut, by the apex past its end",volume.cone(3,1,1),{},1,{},{1,0.5,0},{1,-1.5,0}},
+        {"cut, widening up",volume.cone(1,1,3),{},1,{},{1,-0.5,0},{1,1.5,0}},
+        {"as wide at both ends",volume.cone(2,1,2),{},1,{},{0,0.5,0},{0,1,0}},
+        {"behind the shooter",blast,at,1,{},{0,0,1},{}},
+    }
+    for c in cases {
+        sim.body_set_transform(w,body,c.target,1)
+        sim.body_set_velocity(w,body,{},{})
+        apply_area(&f.requests,c.area,c.pose,c.strength,c.along,impulse=true,per_mass=true)
+        physics_test_step(f)
+        got:=sim.body_linear_velocity(w,body)
+        testing.expectf(t,linalg.distance(got,linalg.normalize0(c.away))<1e-3,"%s: %v m/s, not along %v",c.name,got,c.away)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}

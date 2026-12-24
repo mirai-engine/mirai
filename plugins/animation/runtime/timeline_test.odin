@@ -656,3 +656,144 @@ a_clip_delivers_more_than_sixteen_markers_in_one_tick :: proc(t:^testing.T) {
     testing.expect_value(t,fired,len(markers))
     testing.expect_value(t,w.problems.count,0)
 }
+
+@(private="file")
+Told :: struct {kind:Animation_Event_Kind,name:string}
+
+// The names in order of the markers and spans told in the last tick, and what else, for a failure to say.
+@(private="file")
+told_check :: proc(t:^testing.T,w:^Clip_Test,entity:core.Entity,label:string,want:[]Told) {
+    names:=[?]string{"a","b","c","end","walk","talk"}
+    got:=make([dynamic]Told,context.temp_allocator)
+    for event in w.events.items {
+        if event.entity!=entity {continue}
+        name:=""
+        for one in names {if event.name==base.name_hash(one) {name=one}}
+        append(&got,Told{event.kind,name})
+    }
+    same:=len(got)==len(want)
+    if same {for one,i in want {same&&=got[i]==one}}
+    testing.expectf(t,same,"%s: told %v, not %v",label,got,want)
+    clear(&w.events.items)
+}
+
+// A seek passes over what is on its way in silence, or tells all of it in the order it passes it,
+// and the clip goes on from there telling nothing twice. The spans of a clip that plays by itself
+// are told as those of an action: entered and left once, also by a clip that is stopped inside.
+@(test)
+a_seek_tells_the_markers_and_spans_it_passes_only_when_asked :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x38}
+    keys:=[]lib.Keyframe{{time=0},{time=4,value={1,0,0,0}}}
+    if !timeline_content(t,&app,id,{{"",.Position,keys}},{{.5,"a",0,""},{1,"walk",1,""},{1.5,"b",0,""},{2,"c",0,""},{2,"talk",1.5,""},{4,"end",0,""}}) {return}
+    M,B,E :: Animation_Event_Kind.Marker,Animation_Event_Kind.Span_Begin,Animation_Event_Kind.Span_End
+    Started :: Told{.Started,""}
+    // Each case starts the clip, plays it to `from`, and seeks in the next tick, of a hundredth of a second.
+    Case :: struct {name:string,from,to:f32,fire,paused,loop:bool,want,after:[]Told}
+    cases:=[]Case{
+        {"silent",.25,3,false,false,false,{},{{E,"talk"}}},
+        {"in order",.25,3,true,false,false,{{M,"a"},{B,"walk"},{M,"b"},{E,"walk"},{B,"talk"},{M,"c"}},{{E,"talk"}}},
+        {"to a marker, told once",.25,1.5,true,false,false,{{M,"a"},{B,"walk"},{M,"b"}},{{E,"walk"},{B,"talk"},{M,"c"}}},
+        {"silent to a marker, which starts there",.25,1.5,false,false,false,{{M,"b"}},{{E,"walk"},{B,"talk"},{M,"c"}}},
+        {"paused",.25,3,true,true,false,{{M,"a"},{B,"walk"},{M,"b"},{E,"walk"},{B,"talk"},{M,"c"}},{}},
+        {"to the end",.25,4,true,false,false,{{M,"a"},{B,"walk"},{M,"b"},{E,"walk"},{B,"talk"},{M,"c"},{E,"talk"},{M,"end"},{.Ended,""}},{}},
+        {"past the end",3.75,90,true,false,false,{{M,"end"},{.Ended,""}},{}},
+        {"backwards",3,.75,true,false,false,{{E,"talk"},{B,"walk"},{M,"c"},{M,"b"},{E,"walk"}},{{B,"walk"},{M,"b"}}},
+        {"backwards, silent",3,.75,false,false,false,{},{{B,"walk"},{M,"b"}}},
+        {"of a loop, without going around",.25,3,true,false,true,{{M,"a"},{B,"walk"},{M,"b"},{E,"walk"},{B,"talk"},{M,"c"}},{{E,"talk"}}},
+    }
+    for c in cases {
+        w:Clip_Test
+        defer clip_test_destroy(&w)
+        if !clip_test_init(t,&w,&app) {return}
+        root:=timeline_named(&w,"root")
+        animation:=ANIMATION_DEFAULT
+        animation.asset,animation.loop=id,c.loop
+        core.add(&w.animations,root,animation)
+        test_world_settle(&w.w)
+        clip_tick(&w,c.from)
+        clear(&w.events.items)
+        if c.paused {animation_command(&w.requests,root,.Pause)}
+        animation_command(&w.requests,root,.Seek,c.to,fire_events=c.fire)
+        clip_tick(&w,.01)
+        for event in w.events.items {testing.expectf(t,event.time!=.5 || event.fraction==0,"%s: what a seek passes comes at the start of the tick",c.name)}
+        told_check(t,&w,root,c.name,c.want)
+        clip_tick(&w,.875)
+        told_check(t,&w,root,c.name,c.after)
+        testing.expect_value(t,w.problems.count,0)
+    }
+
+    // Played by itself, over the base or in its place, a clip tells its spans; stopped inside, it leaves them.
+    for over in ([2]bool{false,true}) {
+        w:Clip_Test
+        defer clip_test_destroy(&w)
+        if !clip_test_init(t,&w,&app) {return}
+        root:=timeline_named(&w,"root")
+        animation:=ANIMATION_DEFAULT
+        animation.asset,animation.loop,animation.playing=id,false,false
+        core.add(&w.animations,root,animation)
+        test_world_settle(&w.w)
+        clip_tick(&w,.01)
+        play_clip(&w.requests,root,"open",fade=0,additive=over,at=1.25)
+        clip_tick(&w,.125)
+        told_check(t,&w,root,"it starts inside a span",{Started,{B,"walk"}})
+        clip_tick(&w,.75)
+        told_check(t,&w,root,"it goes on",{{M,"b"},{E,"walk"},{B,"talk"},{M,"c"}})
+        animation_command(&w.requests,root,.Seek,2.5)
+        clip_tick(&w,.125)
+        told_check(t,&w,root,"sought within it",{})
+        animation_command(&w.requests,root,.Seek,.25,fire_events=true)
+        animation_command(&w.requests,root,.Pause)
+        clip_tick(&w,.125)
+        told_check(t,&w,root,"rewound",{{E,"talk"},{B,"walk"},{M,"c"},{M,"b"},{E,"walk"},{M,"a"}})
+        animation_command(&w.requests,root,.Seek,1.25,fire_events=true)
+        clip_tick(&w,.125)
+        told_check(t,&w,root,"and on again",{{M,"a"},{B,"walk"}})
+        animation_command(&w.requests,root,.Stop)
+        clip_tick(&w,.125)
+        told_check(t,&w,root,"stopped inside",{{E,"walk"},{.Interrupted,""}})
+        testing.expect_value(t,w.problems.count,0)
+    }
+
+    // Only a seek tells what it passes.
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
+    animation_command(&w.requests,timeline_named(&w,"root"),.Play,fire_events=true)
+    testing.expect_value(t,len(w.requests.timeline.items),0)
+}
+
+// However many markers a skipped clip has, and however they are placed, each is told once.
+@(test)
+a_skipped_clip_loses_none_of_its_markers :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x39}
+    COUNT :: 300
+    markers:[COUNT]asset.Animation_Marker_Desc
+    for &marker,i in markers {marker={time=59 if i>=COUNT-40 else 60*f32(i*i)/(COUNT*COUNT)*.9,name="burst"}}
+    keys:=[]lib.Keyframe{{time=0},{time=60,value={1,0,0,0}}}
+    if !timeline_content(t,&app,id,{{"",.Position,keys}},markers[:]) {return}
+    w:Clip_Test
+    defer clip_test_destroy(&w)
+    if !clip_test_init(t,&w,&app) {return}
+    root:=timeline_named(&w,"root")
+    animation:=ANIMATION_DEFAULT
+    animation.asset,animation.loop=id,false
+    core.add(&w.animations,root,animation)
+    test_world_settle(&w.w)
+    animation_command(&w.requests,root,.Seek,60,fire_events=true)
+    clip_tick(&w,dt=.01)
+    fired,last:=0,f32(0)
+    for event in w.events.items {
+        if event.kind!=.Marker {continue}
+        fired+=1
+        testing.expect(t,event.time>=last)
+        last=event.time
+    }
+    testing.expect_value(t,fired,COUNT)
+    testing.expect_value(t,w.problems.count,0)
+}

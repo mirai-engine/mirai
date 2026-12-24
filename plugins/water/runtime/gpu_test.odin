@@ -49,6 +49,7 @@ Gpu_Fixture :: struct {
 	host:     phys.Test_Physics_Host,
 	state:    Water_Gpu,
 	media:    fog.Fog_Media,
+	fog:      ^fog.Fog_Gpu, // with it the frames draw the fog of the water too
 	cube:     gpu.Mesh_Handle,
 }
 
@@ -116,6 +117,12 @@ water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {
 		test_world_settle(&f.world)
 		phys.test_step(&f.world.physics, &f.host, 0)
 		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+		if f.fog != nil {
+			fogs: core.Table(fog.Fog_Volume)
+			splines: core.Table(volume.Spline)
+			hidden: core.Table(erender.Hidden)
+			fog.fog_render(f.fog, core.read(&fogs), core.read(&f.world.volumes), &f.media, core.read(&f.world.worlds), core.read(&hidden), core.read(&f.world.parents), nil, core.read(&splines), &f.app, &f.host.problems, {}, {})
+		}
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.05, 0.05, 0.05}})
@@ -130,6 +137,24 @@ water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {
 	pixels, _, _, ok = gpu.renderer_capture(&f.renderer)
 	testing.expect(t, ok, f.renderer.error)
 	return
+}
+
+// A square map of side by side texels over (bounds) of the world, in 8 bits or in half floats.
+@(private = "file")
+map_texture :: proc(t: ^testing.T, f: ^Gpu_Fixture, texels: [][4]f32, side: int, floats: bool) -> base.Asset_Id {
+	id: base.Asset_Id
+	ok: bool
+	if floats {
+		halves := make([][4]f16, len(texels), context.temp_allocator)
+		for texel, i in texels {for v, c in texel {halves[i][c] = f16(v)}}
+		id, ok = host.assets_texture_generate(&f.assets, slice.to_bytes(halves), side, side, false, "water map", format = .RGBA16F, writable = true)
+	} else {
+		bytes := make([][4]u8, len(texels), context.temp_allocator)
+		for texel, i in texels {for v, c in texel {bytes[i][c] = u8(math.round(v * 255))}}
+		id, ok = host.assets_texture_generate(&f.assets, slice.to_bytes(bytes), side, side, false, "water map", texels = true)
+	}
+	testing.expect(t, ok, f.renderer.error)
+	return id
 }
 
 @(private = "file")
@@ -300,6 +325,161 @@ a_zone_of_a_lake_takes_its_light_both_ways :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, len(f.app.extras.instances), 1)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Maps say what a lake takes, scatters and keeps of the sun from place to place, in 8 bits as in floats: a
+// pillar takes its light and the view its color as they say there, both ways, and in a zone over them as it does.
+@(test)
+the_maps_of_a_lake_change_its_light_under_its_zones :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	TOP, SURFACE :: f32(0.6), f32(2)
+	at := [3][2]f32{{-3, -2}, {3, -2}, {3, 3}} // two of the map, and one in the zone
+	shown: [3]gpu.Instance_Desc
+	for p, i in at {
+		shown[i] = {object_id = u64(10 + i), mesh = f.cube, transform = mm.transform_matrix({{p.x, 0.5 * (TOP - 1), p.y}, mm.QUAT_IDENTITY, {1.6, TOP + 1, 1.6}})}
+	}
+	w := &f.world
+	lake, zone := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, lake, volume.box({6, 1.5, 6}))
+	core.add(&w.transforms, lake, core.Transform{{0, 0.5, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.transforms, zone, core.Transform{{3, 0, 3.4}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.worlds, zone, core.World_Transform{transform = {{3, 0, 3.4}, 1, 1}})
+	core.add(&w.volumes, zone, volume.box({2.5, 4, 1.8}))
+	SIDE :: 4
+	loss, scatter: [SIDE * SIDE][4]f32
+	for i in 0 ..< SIDE * SIDE {
+		if i % SIDE < SIDE / 2 {loss[i], scatter[i] = {0.4, 0.2, 0.1, 1}, {0, 0, 0, 1}} else {loss[i], scatter[i] = {0.1, 0.2, 0.6, 1}, {0, 0, 0, 0.4}}
+	}
+	maps := Map_Texels{SIDE, loss[:], scatter[:], {-6, -6, 12, 12}}
+	red := Water{attenuation_color = {0.8, 0.4, 0.3}, attenuation_distance = 3, sun_scale = 1, ambient_scale = 1, zone = {priority = 1}}
+	zones := []erender.Media_Zone{zone_media(optics_of(red), volume.gpu_volume(volume.box({2.5, 4, 1.8}), {{3, 0, 3.4}, 1, 1}, red.zone))}
+	sun := linalg.normalize([3]f32{0.1, 1, 0.05})
+	sun_under := math.sqrt(1 - (1 - sun.y * sun.y) / (WATER_IOR * WATER_IOR))
+	lit, seen: [3][3][3]f32
+	for i in 0 ..< 3 {
+		// The first without anything taken, to compare with; then a clear lake but for its maps, in 8 bits and in floats.
+		look := Water{sun_scale = 1, ambient_scale = 1}
+		if i > 0 {
+			look.loss_map, look.scatter_map = map_texture(t, f, loss[:], SIDE, i == 2), map_texture(t, f, scatter[:], SIDE, i == 2)
+			look.map_bounds = maps.bounds
+			core.add(&w.waters, zone, red)
+		}
+		core.add(&w.waters, lake, look)
+		for tint, j in ([2]f32{0.5, 0.1}) {
+			for &pillar in shown {pillar.tint = {tint, tint, tint}}
+			pixels, ok := water_frame(t, f, {sun = sun}, shown[:])
+			if !ok {return}
+			delete(pixels)
+			for p, k in at {
+				x, y := on_image(p, TOP)
+				v := &f.renderer.main.targets
+				lit[i][k] += (1 if j == 0 else -1) * light_at(t, f, v.scene_copy, x, y)
+				seen[i][k] += (1 if j == 0 else -1) * light_at(t, f, v.display, x, y)
+			}
+		}
+	}
+	for i in 1 ..< 3 {
+		for p, k in at {
+			water := optics_at(optics_of(Water{sun_scale = 1, ambient_scale = 1}), {}, maps, zones, {p.x, 1.3, p.y})
+			eye := [3]f32{p.x, 14 - TOP, p.y}
+			cosine := eye.y / linalg.length(eye)
+			view_under := math.sqrt(1 - (1 - cosine * cosine) / (WATER_IOR * WATER_IOR))
+			for axis in 0 ..< 3 {
+				down := water.sun_scale * math.exp(-water.loss[axis] * (SURFACE - TOP) / sun_under)
+				both := down * math.exp(-water.loss[axis] * (SURFACE - TOP) / view_under)
+				testing.expectf(t, abs(lit[i][k][axis] / lit[0][k][axis] - down) < 0.03 * down, "map %d, pillar %d: sunlight %v, expected %v", i, k, lit[i][k][axis] / lit[0][k][axis], down)
+				testing.expectf(t, abs(seen[i][k][axis] / seen[0][k][axis] - both) < 0.06 * both, "map %d, pillar %d: round trip %v, expected %v", i, k, seen[i][k][axis] / seen[0][k][axis], both)
+			}
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The fog of a lake that is clear but for its map shows the shafts of the sun where the map scatters, and none beside.
+@(test)
+the_fog_of_a_lake_scatters_as_its_map_says :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	f.fog = new(fog.Fog_Gpu)
+	defer {
+		fog.fog_gpu_free(f.fog)
+		free(f.fog)
+	}
+	w := &f.world
+	lake := core.create(&w.entities)
+	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, lake, volume.box({6, 1.5, 6}))
+	core.add(&w.transforms, lake, core.Transform{{0, 0.5, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	loss := [4][4]f32{{0.2, 0.2, 0.2, 1}, {0.2, 0.2, 0.2, 1}, {0.2, 0.2, 0.2, 1}, {0.2, 0.2, 0.2, 1}}
+	sent: [2][2]f32
+	for some, i in ([2]f32{0, 0.2}) {
+		scatter := [4][4]f32{{0, 0, 0, 1}, {some, some, some, 1}, {0, 0, 0, 1}, {some, some, some, 1}}
+		core.add(&w.waters, lake, Water{sun_scale = 1, ambient_scale = 1, map_bounds = {-6, -6, 12, 12}, loss_map = map_texture(t, f, loss[:], 2, true), scatter_map = map_texture(t, f, scatter[:], 2, true)})
+		pixels, ok := water_frame(t, f, {sun = linalg.normalize([3]f32{0.1, 1, 0.05})})
+		if !ok {return}
+		delete(pixels)
+		for p, k in ([2][2]f32{{-4, 0}, {4, 0}}) {
+			x, y := on_image(p)
+			sent[i][k] = light_at(t, f, f.renderer.main.targets.display, x, y).g
+		}
+	}
+	// The sun scattered once straight back, over 2 m of water down and up, through its surface twice.
+	g := MEDIUM_ANISOTROPY
+	phase := (1 - g * g) / (4 * math.PI * math.pow(1 + g * g + 2 * g, 1.5))
+	want := 3 * phase * 0.2 * (1 - math.exp(f32(-2 * 2 * 0.2))) / (2 * 0.2) * 0.98 * 0.98
+	testing.expectf(t, abs(sent[1][1] - sent[0][1] - want) < 0.15 * want, "where the map scatters it sends %v, expected %v", sent[1][1] - sent[0][1], want)
+	testing.expectf(t, abs(sent[1][0] - sent[0][0]) < 0.002, "where it does not: %v, as %v", sent[1][0], sent[0][0])
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A base of more rooms than a frame has waters: each opens the sea, in the glass, the light and the view, and
+// between them it goes on.
+@(test)
+a_base_of_many_rooms_is_dry_in_each :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	w.settings.fluids = 32
+	deck := gpu.Instance_Desc{object_id = 21, mesh = f.cube, tint = {0.85, 0.12, 0.08},
+		transform = mm.transform_matrix({{0, 2.5, 0}, mm.QUAT_IDENTITY, {17, 0.2, 11}})}
+	light := Frame_Light{sky = {1, 1, 1}}
+	bare, ok := water_frame(t, f, light, {deck})
+	if !ok {return}
+	defer delete(bare)
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	rooms: [15][2]f32
+	for &at, i in rooms {
+		at = {f32(i % 5 - 2) * 3, f32(i / 5 - 1) * 3}
+		room := core.create(&w.entities)
+		core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})
+		core.add(&w.volumes, room, volume.box({0.8, 3, 0.8}))
+		core.add(&w.transforms, room, core.Transform{{at.x, 4, at.y}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	}
+	pixels, drawn := water_frame(t, f, light, {deck})
+	if !drawn {return}
+	defer delete(pixels)
+	testing.expect(t, f.state.room_count == len(rooms) && f.state.count == 1)
+	for at, i in rooms {
+		for beside, k in ([2]f32{0, 1.5}) {
+			// Through the middle of the room between the surface and the deck.
+			x, y := on_image(at * 1.05 + {beside, 0}, 2.6)
+			if x < 0 || x >= WIDTH {continue}
+			wet := differs(pixel_at(bare, x, y), pixel_at(pixels, x, y))
+			testing.expectf(t, wet == (k == 1), "room %d, %v m beside it: %v, in the air %v", i, beside, pixel_at(pixels, x, y), pixel_at(bare, x, y))
+		}
+	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -823,8 +1003,14 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 		return state[0].ev100
 	}
 	under := settled(t, f)
+	// As much where its map says what it takes, in a water clear by itself.
+	taken := absorption(WATER_DEFAULT)
+	texels := [4][4]f32{0 ..< 4 = {taken.r, taken.g, taken.b, 1}}
+	core.add(&w.waters, lake, Water{scatter_color = WATER_DEFAULT.scatter_color, sun_scale = 1, ambient_scale = 1, loss_map = map_texture(t, f, texels[:], 2, true), map_bounds = {-40, -40, 80, 80}})
+	mapped := settled(t, f)
 	core.remove(&w.fluids, lake)
 	dry := settled(t, f)
+	testing.expectf(t, abs(mapped - under) < 0.1, "by its map at EV100 %v, not %v", mapped, under)
 	testing.expectf(t, under < dry - 0.5, "8 m under the water it exposes at EV100 %v, under the %v of the air", under, dry)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }

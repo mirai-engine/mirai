@@ -22,8 +22,9 @@ OpenPBR 1.1 model: glTF 2.0 metallic-roughness base with optional [layers](#laye
   block (`instance_own_give`) storing slots, fade, tint, emission, and CPU-diffed
   `Instance_Material_Values` (`Material_Values`, `Material_Live` via
   `material_live`/`material_value` /`material_texture`). Pool OOM refuses atomically
-  (`Geometry_Refused.values`, `render.instance_values`). Layer blocks stay populated even at weight
-  0 so per-instance overrides work.
+  (`Geometry_Refused.values`, `render.instance_values`); a name past the capacity of the entity
+  reports `render.material_values`/`render.material_textures` when it is drawn. Layer blocks stay
+  populated even at weight 0 so per-instance overrides work.
 - **Fade (`Instance_Material_Values.fade`):** Scales opacity on blended rows. Opaque/masked rows
   stay out of blend passes: raster dithers (`fade_pixel_left` -> TAA), shadows use fixed thresholds,
   rays use direction-hashed `ray_fade_left`. Fade 1 culls; alpha-changing overrides reclassify

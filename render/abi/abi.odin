@@ -272,7 +272,9 @@ SHADOW_RECEIVER_WORDS      :: SHADOW_RECEIVER_RAYS + SHADOW_RECEIVER_BINS
 // The bodies of media the view constants hold (render.frame_media), and the
 // depths of the pattern the sun takes under the surface of one of them.
 MEDIA_BODIES         :: 8
-MEDIA_ZONES          :: 8 // the zones where the water of the frame is another
+MEDIA_CUTS           :: 16 // the dry rooms that take them out of where they are
+MEDIA_ZONES          :: 16 // the zones where the water of the frame is another
+MEDIA_MAP_NONE       :: max(u32) // Media_Body.maps: no texture
 MEDIA_PATTERN_PLANES :: 5
 MEDIA_SHAFTS_EVEN    :: 1 // Media_Frame.counts.w: media take the sun without the pattern
 

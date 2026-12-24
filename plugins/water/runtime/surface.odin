@@ -122,13 +122,13 @@ dry_span :: proc "contextless" (box:mm.Transform) -> (floor,top:f32) {
     return box.position.y-reach,box.position.y+reach
 }
 
-// Whether a dry box of the frame takes out of a water of lower priority some of the surface its waves can be at.
+// Whether a dry room of the frame takes out of a water of lower priority some of the surface its waves can be at.
 @(private)
-dry_crosses :: proc "contextless" (state:^Water_Gpu,dry,plane:int) -> bool {
-    d,p:=state.bodies[dry],state.bodies[plane]
-    if !(d.surface.z>0.5) || p.surface.z>0.5 || !(d.surface.w>p.surface.w) {return false}
+room_crosses :: proc "contextless" (room:Room,state:^Water_Gpu,plane:int) -> bool {
+    p:=state.bodies[plane]
+    if !(f32(room.priority)>p.surface.w) {return false}
     reach:=phys.waves_reach(state.waves[plane])
-    floor,top:=dry_span(state.boxes[dry])
+    floor,top:=dry_span(room.box)
     return floor<p.surface.x+reach && top>p.surface.x-reach
 }
 

@@ -55,8 +55,9 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
   updates settings and documents.
 - **Re-arming:** a change of body or focus and the release of a block wait for held buttons to be
   released; axes go on. Losing the keyboard fires `released`.
-- **Blocks:** `inp.input_block(r,owner,seat,mask)`, one per owner; `NONE` as seat is every local
-  one. A blocked look frees the mouse, so a menu does not need to release the body.
+- **Blocks:** `inp.input_block(r,owner,seat,mask)`, one per owner and seat; `NONE` as seat is every
+  local one. `input_unblock` gives back all of an owner, `input_unblock_seat` one.
+  A blocked look frees the mouse, so a menu does not need to release the body.
 
 ### Contexts
 
@@ -136,7 +137,8 @@ spawn.respawn(requests, body)
   it for shots, never the camera. `inp.look_kick` turns the look itself, so a recoil moves view and
   aim together.
 - With no body and no active camera, editor Play gives a flying one until player 1 drives a body.
-- **Overrides:** `camera_override` and `camera_override_remove`, one per owner.
+- **Overrides:** `camera_override`, one per owner and seat. `camera_override_remove` takes back all
+  of an owner, `camera_override_remove_seat` one.
   `Camera_Activation` overrides while an action is held. A [shot](cinematics.md#shots-and-actions)
   asks `cinematic=true`, and only the override that wins sets `core.View.cinematic`.
 - **Transitions** follow moving bodies and turn around the pivot of an orbit. A cut is marked `cut`;

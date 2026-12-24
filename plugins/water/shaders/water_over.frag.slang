@@ -23,7 +23,6 @@ Stage_Output main(float4 pixel_position : SV_Position) {
     float4 color = float4(0.0);
     for (uint i = 0u; i < water.count; i++) {
         Water_Body b = bodies[i];
-        if (b.surface.z > 0.5) continue;
         bool plane = b.surface.y == MEDIA_PLANE;
         float top = plane ? water_surface_at(b, lens.xz) : b.surface.x;
         float3 on_lens = float3(lens.x, top, lens.z);
@@ -33,8 +32,7 @@ Stage_Output main(float4 pixel_position : SV_Position) {
         float line = lens.y - top;
         float width = min(water.lens, 1.5 * fwidth(line));
         if (!over_column || abs(line) >= width) continue;
-        Water_Dry_Boxes boxes;
-        if (dry_takes(dry_priority(boxes, on_lens), b.surface.w)) continue;
+        if (water_dry_at(b, on_lens)) continue;
         float a = 0.7 * (1.0 - abs(line) / width);
         if (a > color.a) color = float4(render_units(LENS_COLOR), a);
     }

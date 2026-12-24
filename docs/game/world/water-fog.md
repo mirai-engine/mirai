@@ -46,7 +46,8 @@ $P scene.write '{"entities":[
 - Density 1000 is fresh water, 1025 the sea; 0 is the air of a room under the sea: give its `Fluid`
   a higher `priority` than that of the water it cuts. Swimmers, the drawn water, its fog and the sun
   end at the shape of its `Volume`: a `Box`, or for a hull or a dome a `Capsule`, a `Cylinder` or a
-  `Sphere`, turned as the entity is. Its `fill` floods it from its floor up.
+  `Sphere`, turned as the entity is. Its `fill` floods it from its floor up. A frame draws the 8
+  waters and the 16 dry rooms nearest the view.
 - `Fluid_Waves` makes waves on a sea or a lake, from the `Wind` of the world (a `Wind` with no
   `Volume` blows everywhere) and its own trains; bodies float on them and swimmers ride them.
 - `Water` changes the look: its `material` (a `.mat`), how it absorbs and scatters light (which
@@ -57,25 +58,8 @@ $P scene.write '{"entities":[
 - Code: `phys.Fluid{density=1025}` with `volume.plane()` is a sea, `phys.FLUID_DEFAULT` with
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.
-
-### Water that changes by zone
-
-A `Water` on an entity with a `Volume` and no `Fluid` makes no water: it says how the water around
-looks there, as a red kelp forest or a dark cave of the same sea. It changes what the water takes
-and scatters of the light (`attenuation_color`, `attenuation_distance`, `scatter_color`), its
-`caustics`, the sun left in it by `sun_scale` and, by `ambient_scale`, the light of the sky that
-reaches what no GI probes light: 0 in a cave, or the sky tints its walls and the arms of the
-player. The surface keeps the look of its `Fluid`.
-
-```sh
-$P scene.write '{"entities":[{"name":"Jelly caves","position":[260,-90,0],"components":{
-  "Volume":{"shape":"Capsule","extents":[20,40,0]},"Water":{"attenuation_color":[0.5,0.3,0.8],
-  "caustics":0,"sun_scale":0,"ambient_scale":0,"zone":{"blend":8,"priority":1}}}}]}'
-```
-
-It is of the place, not of the camera: from outside it is a colored body of water, which changes
-over `zone.blend` metres inside its border. `Add` puts what it takes and scatters over what is
-below. Any shape but an `Outline` (`water.zone`); the 8 nearest the view are drawn.
+- Regions where the same sea looks another way, a dark cave or a biome of kilometres:
+  [water-zones.md](water-zones.md).
 
 ## Fog and haze
 
@@ -83,7 +67,8 @@ below. Any shape but an `Outline` (`water.zone`); the 8 nearest the view are dra
 sun and lights through it, in the `Volume` of its entity, of any shape with a border (`blend`,
 `priority`). Particles and smoke behind it are fogged as the scene is. The haze over the whole
 world, out to the sky, is not a fog: it is the air of the `Sky` (raise its `mie` for a hazier day).
-A `Fog_Volume` without a `Volume`, or with one of shape `Unbounded`, fills nothing (`fog.volume`).
+A `Fog_Volume` without a `Volume`, or with one of shape `Unbounded` or that the shaders do not
+weigh, fills nothing (`fog.volume`).
 
 ```sh
 $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"components":{

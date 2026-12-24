@@ -154,10 +154,10 @@ Slots in `<user_folder>/saves/<slot>.save`, served in `input` of the game loop.
 
 ## `volume`
 
-`Volume` is the only shape of a zone (unbounded, box, sphere, capsule, cylinder, plane, or the
-outline of a closed `Spline`) and `Spline` the only path. What it does is in the component beside
-it: `Zone`, `Fluid`, `Force_Field`, `Fog_Volume`, `Audio_Reverb`, `View_Volume`, `Wind`, `Gravity`
-and others.
+`Volume` is the only shape of a zone (unbounded, box, sphere, capsule, cylinder, cone, plane, or
+the outline of a closed `Spline`) and `Spline` the only path. What it does is in the component
+beside it: `Zone`, `Fluid`, `Force_Field`, `Fog_Volume`, `Audio_Reverb`, `View_Volume`, `Wind`,
+`Gravity` and others.
 
 - A bounded `Volume` without body or collider is a sensor: physics reports what goes in and out
   (`Physics_Events.overlap_begin`, `overlap_end`).

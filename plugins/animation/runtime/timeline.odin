@@ -31,20 +31,26 @@ Animation_Command :: struct {
     weight:f32,
     loop:Maybe(bool),
     restart,additive,pending,handled:bool,
+    fire_events:bool, // of a Seek
 }
 
 // Controls the current clip. Play can select a clip and restart it; Resume preserves its time.
-// Seek skips markers before the destination. Stop rewinds the base or releases the clip of a slot.
+// Stop rewinds the base or releases the clip of a slot. Seek passes over what is on the way without
+// a word, as a correction or a scrub does; with fire_events it tells the markers and the spans it
+// passes in Animation_Events, in order, as playing there does: what skips a cutscene and keeps its
+// story asks for them. Paused too; backwards, from the last one it passes to the first. Of several
+// seeks of a clip in one tick the last one counts. Locomotion plays no one clip and tells none.
 animation_command :: proc(requests:^Animation_Requests,entity:core.Entity,command:Timeline_Command,
     time:Maybe(f32)=nil,speed:Maybe(f32)=nil,restart:bool=true,clip:string="",fade:f32=-1,
     loop:Maybe(bool)=nil,layer:string="",additive:bool=false,weight:f32=1,asset:base.Asset_Id={},
-    next_clip:string="") {
+    next_clip:string="",fire_events:bool=false) {
     if requests==nil {return}
     if entity==core.NONE || command>max(Timeline_Command) ||
         len(clip)>=CLIP_CAPACITY || len(layer)>=CLIP_CAPACITY || len(next_clip)>=CLIP_CAPACITY ||
         time!=nil && (!finite(time.?) || time.?<0) || speed!=nil && !finite(speed.?) ||
         !finite(fade) || fade< -1 || !profile_weight(weight) ||
         clip=="" && (asset!={} || next_clip!="" || additive) ||
+        fire_events && command!=.Seek ||
         clip!="" && command!=.Play || next_clip!="" && (loop.? or_else false) {
         core.refuse(&requests.timeline)
         return
@@ -53,7 +59,7 @@ animation_command :: proc(requests:^Animation_Requests,entity:core.Entity,comman
     core.offer(&requests.timeline,{entity=entity,command=command,time=time,speed=speed,
         clip=hash(clip),layer=hash(layer),next_clip=hash(next_clip),
         asset=asset,fade=fade,
-        weight=weight,loop=loop,restart=restart,additive=additive})
+        weight=weight,loop=loop,restart=restart,additive=additive,fire_events=fire_events})
 }
 
 // Plays a clip of the entity's library or an explicit .anim. On a .character, its clip plays
@@ -113,12 +119,22 @@ Slot_Clip :: struct {
     selection:Clip_Selection, // weight: that of its layer
     speed:f32,
     seek:Maybe(f32),
+    fires:bool, // that seek tells what it passes
     playing,additive,restart,active,finished:bool,
     waits:bool, // an action of its slot that ended in this tick chained it: it starts in the next
-    event:Animation_Event,
+    life:Clip_Life,
 }
 
-Clip_Edit :: struct {seek:f32,restart,stop:bool}
+// seek: where the commands of a tick put the clock of the base, -1 nowhere; fires: telling what it passes.
+Clip_Edit :: struct {seek:f32,fires,restart,stop:bool}
+
+// A clip an entity plays from its Started to its Ended or Interrupted: what its events are of, clip
+// 0 before and after, and the names of the spans of the clip it is inside of, 0 for none.
+Clip_Life :: struct {
+    using event:Animation_Event,
+    spans:[SPANS_INSIDE]u64,
+}
+SPANS_INSIDE :: 8 // at once in one clip
 
 @(private)
 clip_handle :: proc "contextless" (content:^host.Content_Animation,selection:Clip_Selection) -> lib.Clip {
@@ -300,7 +316,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             state.playing,state.speed=playing,speed
             if asked.command==.Play && (asked.clip!=0 || restart) {state.clip_serial=asked.serial}
             if asked.command==.Stop {edit.stop=true;state.clip_serial=0}
-            if seek>=0 || restart {edit.seek=seek}
+            if seek>=0 || restart {edit.seek,edit.fires=seek,asked.fire_events}
             edit.restart ||= restart
             continue
         }
@@ -318,7 +334,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             }
             c.selection,c.playing,c.speed=chosen,playing,speed
             c.finished ||= asked.command==.Stop
-            if seek>=0 {c.seek=seek} else if restart {c.seek=nil}
+            if seek>=0 {c.seek,c.fires=seek,asked.fire_events} else if restart {c.seek=nil}
             c.restart ||= restart
         }
     }
@@ -344,15 +360,158 @@ clip_commands_finish :: proc(commands:^core.Queue(Animation_Command),running:boo
     base.truncate(&commands.items,kept)
 }
 
+// A clip that ends or is interrupted leaves the spans it is inside of first.
 @(private)
-clip_lifecycle :: proc(playback:^Playback,events:^Animation_Events,event:^Animation_Event,
+clip_lifecycle :: proc(playback:^Playback,events:^Animation_Events,life:^Clip_Life,
     kind:Animation_Event_Kind,time:f32,problems:^core.Problems) {
-    event.kind,event.time=kind,time
-    if !event_push(playback,events,event^) {
+    tell :: proc(playback:^Playback,events:^Animation_Events,event:Animation_Event,problems:^core.Problems) {
+        if event_push(playback,events,event) {return}
         core.report(problems,event.entity,"animation.events_lost",
-            "a clip's %v event did not fit in Animation_Events",kind)
+            "a clip's %v event did not fit in Animation_Events",event.kind)
     }
-    if kind==.Ended || kind==.Interrupted {event^={}}
+    life.kind,life.time=kind,time
+    over:=kind==.Ended || kind==.Interrupted
+    if over {
+        for name in life.spans {
+            if name==0 {continue}
+            event:=life.event
+            event.kind,event.name=.Span_End,name
+            tell(playback,events,event,problems)
+        }
+    }
+    tell(playback,events,life.event,problems)
+    if over {life^={}}
+}
+
+// A clip starts to play for an entity: it says so, and it enters the spans it starts inside of.
+@(private)
+clip_begin :: proc(playback:^Playback,events:^Animation_Events,life:^Clip_Life,of:Animation_Event,
+    content:^host.Content_Animation,player:lib.Player,problems:^core.Problems,animation:Animation) {
+    life^={event=of}
+    clip_lifecycle(playback,events,life,.Started,player.time,problems)
+    clip_spans_inside(playback,events,life,content,player,problems,animation,true)
+}
+
+// The spans a clip is inside of where its player is, without those before. What is right at the
+// player is crossed by its next advance when it is fresh. tell: entering them is told.
+@(private)
+clip_spans_inside :: proc(playback:^Playback,events:^Animation_Events,life:^Clip_Life,
+    content:^host.Content_Animation,player:lib.Player,problems:^core.Problems,animation:Animation,tell:bool) {
+    life.spans={}
+    if life.weight<=0 {return}
+    duration:=lib.clip_duration(&content.lib,player.clip)
+    for marker in lib.clip_markers(&content.lib,player.clip) {
+        start,end:=marker.time,min(marker.time+marker.duration,duration)
+        at_edge:=!player.fresh && player.time==(start if player.speed>=0 else end)
+        if end<=start || !(player.time>start && player.time<end || at_edge) || int(marker.id)>=len(content.markers) {continue}
+        if !span_turn(life,content.markers[marker.id].name,true,problems) || !tell {continue}
+        emit_events(playback,events,life.entity,content,{{clip=player.clip,id=marker.id,time=player.time}},0,problems,
+            life.weight,u32(player.clip),life.group,animation,serial=life.serial,kinds={.Span_Begin})
+    }
+}
+
+// Enters or leaves a span of a name; false when the clip is inside already, or was not.
+@(private)
+span_turn :: proc(life:^Clip_Life,name:u64,inside:bool,problems:^core.Problems) -> bool {
+    free:=-1
+    for held,i in life.spans {
+        if held==name {
+            if !inside {life.spans[i]=0}
+            return !inside
+        }
+        if held==0 && free<0 {free=i}
+    }
+    if !inside {return false}
+    if free<0 {
+        core.report(problems,life.entity,"animation.spans_lost",
+            "its clip is inside more than %d spans at once, and the others are not told; overlap fewer",SPANS_INSIDE)
+        return false
+    }
+    life.spans[free]=name
+    return true
+}
+
+// Tells what a clip crossed going `by` seconds of its own on from `from`: the moments its player
+// wrote, and between them the spans it entered and left. A span lasts from its time up to its end:
+// where they meet, one ends before another begins and before a moment there. fresh: what is right at
+// from counts too. sought: it went there at once, at the start of the tick.
+@(private)
+clip_tell :: proc(playback:^Playback,events:^Animation_Events,life:^Clip_Life,content:^host.Content_Animation,
+    clip:lib.Clip,from,by:f32,fresh:bool,moments:[]lib.Event,dropped:int,problems:^core.Problems,
+    weight:f32,animation:Animation,sought:bool=false) {
+    if weight<=0 {return}
+    order :: proc "contextless" (kind:Animation_Event_Kind) -> int {return 0 if kind==.Span_End else 1 if kind==.Span_Begin else 2}
+    crossed:[EVENT_BATCH]lib.Event
+    kinds:[EVENT_BATCH]Animation_Event_Kind // Marker: a moment
+    count,dropped:=copy(crossed[:],moments),dropped
+    data:=lib.clip_data(&content.lib,clip)
+    to:=from+by
+    if data.loop==.Once {to=clamp(to,0,data.duration)}
+    low,high:=min(from,to),max(from,to)
+    for marker in lib.clip_markers(&content.lib,clip) {
+        start,end:=marker.time,min(marker.time+marker.duration,data.duration)
+        if end<=start || int(marker.id)>=len(content.markers) {continue}
+        for edge,i in ([2]f32{start,end}) {
+            kind:=Animation_Event_Kind.Span_Begin if (i==0)==(by>=0) else .Span_End
+            first,last:=0,0
+            if data.loop!=.Once {
+                // Past a billion passes a float tells none from the next.
+                first=int(clamp(math.floor((low-edge)/data.duration),-1e9,1e9))
+                last=int(clamp(math.ceil((high-edge)/data.duration),-1e9,1e9))
+                if lost:=last-first+1-lib.MAX_PASSES_PER_ADVANCE;lost>0 {dropped+=lost;first+=lost}
+            }
+            for pass in first..=last {
+                x:=f32(pass)*data.duration+edge
+                if !(x>=low && x<=high) || x==from && !fresh {continue}
+                if count==len(crossed) {dropped+=1;continue}
+                fraction:=clamp((x-from)/by,0,1) if by!=0 else 0
+                at:=count
+                for at>0 && (crossed[at-1].fraction>fraction || crossed[at-1].fraction==fraction && order(kinds[at-1])>order(kind)) {
+                    crossed[at],kinds[at]=crossed[at-1],kinds[at-1]
+                    at-=1
+                }
+                crossed[at],kinds[at]={clip=clip,id=marker.id,time=edge,fraction=fraction},kind
+                count+=1
+            }
+        }
+    }
+    told:=0
+    for i in 0..<count {
+        if kinds[i]!=.Marker && !span_turn(life,content.markers[crossed[i].id].name,kinds[i]==.Span_Begin,problems) {continue}
+        crossed[told],kinds[told]=crossed[i],kinds[i]
+        crossed[told].clip=clip
+        if sought {crossed[told].fraction=0}
+        told+=1
+    }
+    // The room of a tick is for what plays: a seek brings its own.
+    if sought {playback.events_from+=told}
+    emit_events(playback,events,life.entity,content,crossed[:told],dropped,problems,weight,u32(clip),life.group,animation,serial=life.serial,kinds=kinds[:told])
+}
+
+// Takes the player of a clip to a time of it, telling what it passes once, without going around a
+// loop, however many markers there are.
+@(private)
+clip_seek_tell :: proc(playback:^Playback,events:^Animation_Events,life:^Clip_Life,content:^host.Content_Animation,
+    player:^lib.Player,time:f32,problems:^core.Problems,weight:f32,animation:Animation) {
+    library:=&content.lib
+    walk:=player^
+    if int(walk.clip)>content.clip_count {walk.clip-=lib.Clip(content.clip_count)} // that of the clip without its loop
+    walk.time,walk.speed,walk.done=lib.player_time(library,player^),1,false
+    to:=clamp(time,0,lib.clip_duration(library,walk.clip))
+    forward:=to>=walk.time
+    step:=to-walk.time
+    for {
+        next:=walk
+        batch:[EVENT_BATCH]lib.Event
+        written,dropped:=lib.player_advance(library,&next,step,batch[:])
+        // More than a batch holds are told in shorter steps, but for those at one time.
+        if dropped>0 && abs(step)>1e-4 {step*=.5;continue}
+        clip_tell(playback,events,life,content,walk.clip,walk.time,step,walk.fresh,batch[:written],dropped,problems,weight,animation,true)
+        walk=next;walk.done=false
+        if walk.time==to || (walk.time>to)==forward {break}
+        step=to-walk.time
+    }
+    player.time,player.fresh,player.done=to,false,false
 }
 
 // Ends the clips of the stack of state, telling those that started they were interrupted;
@@ -362,7 +521,7 @@ clips_interrupt :: proc(playback:^Playback,events:^Animation_Events,state:^Playi
     problems:^core.Problems,release:bool) {
     if state.stack==nil {return}
     for &c in state.stack.clips {
-        if c.event.clip!=0 {clip_lifecycle(playback,events,&c.event,.Interrupted,c.event.time,problems)}
+        if c.life.clip!=0 {clip_lifecycle(playback,events,&c.life,.Interrupted,c.life.time,problems)}
         if release {c={}}
     }
 }
@@ -380,7 +539,7 @@ clip_slot_advance :: proc(playback:^Playback,state:^Playing,content:^host.Conten
     layer:=&stack.layers[i]
     clip:=clip_handle(content,c.selection)
     if c.finished || clip==0 {
-        if c.event.clip!=0 {clip_lifecycle(playback,events,&c.event,.Interrupted,c.event.time,problems)}
+        if c.life.clip!=0 {clip_lifecycle(playback,events,&c.life,.Interrupted,c.life.time,problems)}
         stack_blend(stack,i,c.selection.fade)
         layer^={}
         fading_asset:=c.selection.asset if c.selection.fade>0 else {}
@@ -397,7 +556,7 @@ clip_slot_advance :: proc(playback:^Playback,state:^Playing,content:^host.Conten
     name:=lib.clip_data(library,clip).name
     if layer.clip!=name || c.restart || layer.player.clip==0 {
         if selection.fade<=0 || layer.clip!=0 {stack_blend(stack,i,selection.fade)}
-        if c.event.clip!=0 {clip_lifecycle(playback,events,&c.event,.Interrupted,c.event.time,problems)}
+        if c.life.clip!=0 {clip_lifecycle(playback,events,&c.life,.Interrupted,c.life.time,problems)}
         layer.player=lib.player_make(handle,c.speed)
         lib.player_restart(library,&layer.player)
     }
@@ -408,34 +567,44 @@ clip_slot_advance :: proc(playback:^Playback,state:^Playing,content:^host.Conten
     if stack.blend.slots&(u16(1)<<u16(i))!=0 {layer.weight=selection.weight}
     layer.player.clip,layer.player.speed=handle,c.speed
     layer.root_motion,layer.body,layer.body_vertical,layer.no_collide=.None,.None,false,false
-    if seek,sought:=c.seek.?;sought {
-        layer.player.time=clamp(seek,0,lib.clip_duration(library,handle))
-        layer.player.done,layer.player.fresh=false,false
+    seek,sought:=c.seek.?
+    fires:=sought && c.fires
+    if sought {
+        layer.player.done=false
+        if !fires {
+            layer.player.time,layer.player.fresh=clamp(seek,0,lib.clip_duration(library,handle)),false
+            if c.life.clip!=0 {clip_spans_inside(playback,events,&c.life,content,layer.player,problems,animation,false)}
+        }
     }
     c.seek=nil
     layer.from=layer.player.time
     asked:=&stack.asked[i]
     asked.clip,asked.space,asked.weight,asked.sync=name,0,selection.weight,false
     if c.additive {asked.mode=.Additive}
-    if !c.playing {return true}
+    if !c.playing && !fires {return true}
     if layer.player.done {
         duration:=lib.clip_duration(library,handle)
         reverses:=c.speed>0 && layer.player.time<=0 || c.speed<0 && layer.player.time>=duration
         if !reverses && !selection.loop {ended(c);return true}
         layer.player.done=false
     }
-    if c.event.clip==0 {
-        c.event={entity=state.entity,clip=selection.clip,weight=layer.weight,group=u16(i+1),
-            animation=selection.asset if selection.asset!={} else content.id}
-        clip_lifecycle(playback,events,&c.event,.Started,layer.from,problems)
+    if c.life.clip==0 {
+        clip_begin(playback,events,&c.life,{entity=state.entity,clip=selection.clip,weight=layer.weight,group=u16(i+1),
+            animation=selection.asset if selection.asset!={} else content.id},content,layer.player,problems,animation)
     }
+    weight:=layer.weight*animation.weight
+    if fires {
+        clip_seek_tell(playback,events,&c.life,content,&layer.player,seek,problems,weight,animation)
+        layer.from=layer.player.time
+        if !c.playing {return true}
+    }
+    from,fresh:=layer.player.time,layer.player.fresh
     batch:[EVENT_BATCH]lib.Event
     written,dropped:=lib.player_advance(library,&layer.player,dt,batch[:])
-    emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,
-        layer.weight*animation.weight,u32(handle),u16(i+1),animation)
-    c.event.time=layer.player.time
+    clip_tell(playback,events,&c.life,content,handle,from,dt*layer.player.speed,fresh,batch[:written],dropped,problems,weight,animation)
+    c.life.time=layer.player.time
     if layer.player.done {
-        clip_lifecycle(playback,events,&c.event,.Ended,layer.player.time,problems)
+        clip_lifecycle(playback,events,&c.life,.Ended,layer.player.time,problems)
         ended(c)
     }
     return true

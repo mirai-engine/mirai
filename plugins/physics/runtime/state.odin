@@ -131,12 +131,17 @@ Link :: struct {
 }
 
 // A following network target takes priority over a scene mover, then a manipulation.
-// The sources share one kinematic hold until the last lets go.
+// The sources share one kinematic hold until the last lets go. A freeze (body_freeze) goes over them all: what
+// they ask waits until it thaws.
 // A character a following target leads is put at its pose after every step. A
 // section holds it where it is, kinematic and at rest, character too
 // (physics_section_holds).
 @(private)
-Hold_Source :: enum u8 {Manipulation,Target,Section,Mover}
+Hold_Source :: enum u8 {Manipulation,Target,Section,Mover,Freeze}
+
+// The sources that keep a body or a character where it is.
+@(private)
+HOLDS_STILL :: bit_set[Hold_Source;u8]{.Section,.Freeze}
 
 // What steers a body or a character: the sources that hold it, and the pose target it took.
 @(private)
@@ -150,6 +155,11 @@ Held :: struct {
     linear:[3]f32,         // of a character a following target leads
     pull:sim.Joint_Handle, // the spring from the world body of a manipulation that pulls
     pull_center:[3]f32,    // m, in the frame of the body: where that spring holds it
+    max_force,hertz:f32,   // of that spring, N and Hz; 0 its defaults (pull_set)
+    // Of a frozen body, which it gets back when it thaws: the velocities it had and the impulses it took since,
+    // about its center of mass. A character keeps its launches itself.
+    saved_linear,saved_angular:[3]f32,
+    stored_impulse,stored_angular_impulse:[3]f32, // N s, N m s
 }
 
 @(private)
@@ -157,6 +167,7 @@ Shown :: struct {
     mesh:base.Asset_Id,
     shape:host.Shape,
     size,time:i64, // of the file of a mesh asset, as Geometry_Source; zero for an immutable generated id
+    zone:u64, // a hash of the Volume a Hull without a Collider is made from (zone_pieces)
     generated:bool,
 }
 
@@ -189,6 +200,7 @@ Body_Request_Kind :: enum u8 {
     Kinematic, // the pose a kinematic body reaches in the tick
     Manipulate,
     Release_Manipulation,
+    Freeze,    // override: freeze it, else thaw it
     Ripple,    // on the ripples of a Fluid: position the middle, linear.x the radius (m), linear.y the volume (m3)
 }
 
@@ -218,6 +230,7 @@ Body_Request :: struct {
     blend:f32,
     strength:f32,
     filter:Query_Filter,
+    max_force,hertz:f32, // of the spring of a Manipulate, N and Hz; 0 its defaults
 }
 
 // The game moves bodies and characters by pushing here; the simulation takes
@@ -256,8 +269,8 @@ apply_torque :: proc(requests:^Body_Requests,e:core.Entity,torque:[3]f32) {
 // A force (N) on every body whose center of mass is in a volume placed at pose, in this tick: a blast, a
 // gust, a magnet. With impulse, an impulse (N s). With per_mass the strength is per kilogram of each body,
 // the same on any mass: an acceleration (m/s^2), or a change of velocity (m/s) with impulse. It
-// pushes away from the center of the volume, or along the up of a Plane (a negative strength pulls the
-// other way); with `along`, that way of the world instead. The body gets the strength by the weight of the volume
+// pushes away from the center of the volume, from the apex a Cone opens from (volume.cone_apex), or along the
+// up of a Plane (a negative strength pulls the other way); with `along`, that way of the world instead. The body gets the strength by the weight of the volume
 // where it is, 1 inside and rising from 0 over blend metres from the border. A pose without rotation or scale is one that neither turns nor scales.
 apply_area :: proc(requests:^Body_Requests,area:volume.Volume,pose:mm.Transform,strength:f32,along:[3]f32={},impulse:=false,per_mass:=false,blend:f32=0,filter:=QUERY_FILTER_DEFAULT,outline_of:=core.NONE) {
     core.push(&requests.queue,Body_Request{
@@ -273,14 +286,24 @@ move_kinematic :: proc(requests:^Body_Requests,e:core.Entity,position:[3]f32,rot
 // Holds a body toward a world pose until manipulation_end. A dynamic body stays dynamic: a spring of bounded
 // force pulls it, so it collides and pushes with at most PULL_WEIGHTS times its weight. A static or
 // kinematic body, or any with follow (a pose by design: an animated ragdoll), is held as kinematic and
-// reaches the pose at the solver's speed limits, pushing what it touches.
-manipulation_target :: proc(requests:^Body_Requests,e:core.Entity,position:[3]f32,rotation:mm.Quat=1,follow:=false) {
-    core.push(&requests.queue,Body_Request{entity=e,kind=.Manipulate,position=position,rotation=rotation,override=follow})
+// reaches the pose at the solver's speed limits, pushing what it touches. max_force (N) and hertz tune the
+// spring, 0 for that default and PULL_HERTZ: more force lifts and shoves more, a higher hertz follows closer.
+manipulation_target :: proc(requests:^Body_Requests,e:core.Entity,position:[3]f32,rotation:mm.Quat=1,follow:=false,max_force:f32=0,hertz:f32=0) {
+    core.push(&requests.queue,Body_Request{entity=e,kind=.Manipulate,position=position,rotation=rotation,override=follow,max_force=max_force,hertz=hertz})
 }
 // Lets go: a pulled body at once, a held one once it reaches its pose. A body dynamic again keeps its
 // velocity; any other stops.
 manipulation_end :: proc(requests:^Body_Requests,e:core.Entity) {
     core.push(&requests.queue,Body_Request{entity=e,kind=.Release_Manipulation})
+}
+
+// Stops a body or a Character in time until it is thawed, over whatever else moves it: it stays where it is and
+// still collides, and neither gravity, forces nor what touches it move it. Thawed, it goes on at the velocity it
+// had, with every impulse it was given meanwhile at once (apply_impulse, an apply_area with impulse); a
+// set_velocity replaces both. Only core.place moves it, and at_rest takes that velocity away. Frozen or thawed
+// again it stays as it is.
+body_freeze :: proc(requests:^Body_Requests,e:core.Entity,frozen:bool) {
+    core.push(&requests.queue,Body_Request{entity=e,kind=.Freeze,override=frozen})
 }
 
 // a and b are the entities of the bodies; collider_a and collider_b those of the colliders that touched,

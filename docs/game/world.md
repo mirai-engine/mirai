@@ -14,11 +14,11 @@ A scene is entities with components: a file of `assets/` written by `mirai rpc` 
 - Ground, hills, paths, trees and grass: [terrain-foliage.md](world/terrain-foliage.md).
   **Use the terrain and foliage plugins for natural ground and vegetation; never build them
   from cubes, planes or hand-made meshes.**
-- Sea, lakes, fog and haze: [water-fog.md](world/water-fog.md). Parts that join at ports, a base
-  under the sea, rooms that flood: [modules.md](world/modules.md).
+- Sea, lakes, fog: [water-fog.md](world/water-fog.md); biomes: [zones](world/water-zones.md). Parts
+  that join, a base under the sea, rooms that flood: [modules.md](world/modules.md).
 - Roads, rivers and meshes along a line of points: [splines.md](world/splines.md).
-- A place where something happens (a gravity, a force, water, a trigger, a navigation area), and a
-  blast or a gust from code: [regions.md](world/regions.md).
+- A place with a gravity, a force, water, a trigger, a cost: [regions.md](world/regions.md).
+- A blast, a cone of force, a grab or a stasis of bodies from code: [bodies.md](world/bodies.md).
 - Sun, sky, indoor lights: [Light](#light). Brightness of the image: [Exposure](#exposure). Its
   color on the display: [display transform](world/exposure.md#display-transform); a stylized
   game (painted shade, sky changes, haze, grading): [painted.md](world/painted.md).

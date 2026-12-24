@@ -186,6 +186,9 @@ are kept here and, where the license asks for it, in the header of the file.
 - **MaterialX** (Apache-2.0; © Contributors to the MaterialX Project),
   <https://github.com/AcademySoftwareFoundation/MaterialX>. The sheen fit of
   `shaders/include/brdf.slang`. Game.
+- **Inigo Quilez, distance functions** (MIT; © Inigo Quilez),
+  <https://iquilezles.org/articles/distfunctions>. The depth of a cone (`sdCappedCone`) in
+  `std/math/revolution.odin`. Game.
 - **Khronos PBR Neutral** (Apache-2.0; © The Khronos Group Inc.),
   <https://github.com/KhronosGroup/ToneMapping>. `shaders/include/display.slang`. Game.
 - **Linearly Transformed Cosines** (BSD-2-Clause with a citation clause, its text
