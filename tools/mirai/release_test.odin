@@ -325,6 +325,9 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expect_value(t,remote.session_open(l,server,identity),kai.Error.None) {return}
         defer if i!=0 {remote.session_close(l)}
         switch i {
+        case 0:
+            _,me:=online.account_me(l)
+            if !testing.expect_value(t,me,kai.Error.None) {return}
         case 1:
             q,e:=online.account_pair_request(l,"pilot",name)
             if !testing.expect_value(t,e,kai.Error.None) {return}
@@ -366,9 +369,10 @@ release_account_publishes_across_devices :: proc(t:^testing.T) {
         if !testing.expectf(t,error=="","%s: %s",name,error) {return}
         if !testing.expect(t,os.remove(bin)==nil) {return}
         m,e:=online.release_get(&desktop,game)
-        if !testing.expect(t,e==.None && release_hex(m.release_id[:])==state.last_release_id &&
+        if !testing.expectf(t,e==.None && release_hex(m.release_id[:])==state.last_release_id &&
             m.publisher==reg.user && m.signing_key==identity.key && int(m.artifact_count)==i+1 &&
-            m.net_version==RELEASE_NET_VERSION) {return}
+            m.net_version==RELEASE_NET_VERSION,"%s: e=%v artifacts=%d/%d net=%d/%d",
+            name,e,m.artifact_count,i+1,m.net_version,RELEASE_NET_VERSION) {return}
         for &item in m.artifacts[:m.artifact_count] {
             if item.target==target {expected[target]=item}
             testing.expect(t,item==expected[item.target])

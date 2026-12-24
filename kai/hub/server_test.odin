@@ -564,7 +564,7 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
 a_key_holds_few_connections_and_an_idle_one_ends :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-key")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,idle=300*time.Millisecond}) {return}
+    if !test_start(t,&sv,folder,{open=true,idle=2*time.Second}) {return}
     defer server_stop(&sv)
     identity:=kai.identity_make()
     sessions:[CONNECTIONS_PER_KEY]remote.Session
