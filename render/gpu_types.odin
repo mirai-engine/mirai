@@ -99,7 +99,7 @@ Gpu_Media_Zone :: struct {
 	volume:  abi.Gpu_Volume, // from the place of the frame
 	loss:    Vec4, // as Gpu_Media_Body
 	scatter: Vec4, // rgb 1/m of each colour it scatters; w how much of the sun pattern it keeps
-	light:   Vec4, // x what the light of the sun is times in it; yzw 0
+	light:   Vec4, // x what the light of the sun is times in it, y the light around of the sky; zw 0
 }
 
 // The bodies of media of a view and the pattern the sun takes under them (Media_Frame of common.slang).

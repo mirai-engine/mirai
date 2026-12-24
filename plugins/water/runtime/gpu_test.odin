@@ -250,7 +250,7 @@ a_zone_of_a_lake_takes_its_light_both_ways :: proc(t: ^testing.T) {
 	core.add(&w.transforms, zone, core.Transform{{3.5, 0, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
 	core.add(&w.worlds, zone, core.World_Transform{transform = {{3.5, 0, 0}, 1, 1}})
 	own := Water{attenuation_color = {0.3, 0.7, 0.75}, attenuation_distance = 4}
-	red := Water{attenuation_color = {0.8, 0.4, 0.3}, attenuation_distance = 3, sun_scale = 1, zone = {priority = 1}}
+	red := Water{attenuation_color = {0.8, 0.4, 0.3}, attenuation_distance = 3, sun_scale = 1, ambient_scale = 1, zone = {priority = 1}}
 	dim, more := red, red
 	dim.sun_scale = 0.5
 	more.zone.mode = .Add
@@ -300,6 +300,58 @@ a_zone_of_a_lake_takes_its_light_both_ways :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, len(f.app.extras.instances), 1)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// With no probes the sky lights what is under a water: of it, a zone lets through to a surface, and to
+// what its water scatters to the eye, what its ambient_scale says; beside it all stays.
+@(test)
+a_zone_of_a_lake_keeps_the_sky_out :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	lake, zone := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, lake, volume.box({6, 1.5, 6}))
+	core.add(&w.transforms, lake, core.Transform{{0, 0.5, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, lake, Water{sun_scale = 1, ambient_scale = 1})
+	core.add(&w.transforms, zone, core.Transform{{3.5, 0, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.worlds, zone, core.World_Transform{transform = {{3.5, 0, 0}, 1, 1}})
+	core.add(&w.volumes, zone, volume.box({3, 4, 6}))
+	at := [2][2]f32{{-3, 0}, {3, 0}} // the second in the zone
+	Case :: struct {name: string, scale: f32, mode: volume.Zone_Mode, murky: bool}
+	lit, seen: [6][2][3]f32
+	cases := [6]Case{
+		{"all of it", 1, .Replace, false},
+		{"a cave", 0, .Replace, false},
+		{"half", 0.5, .Replace, false},
+		{"half over the lake", 0.5, .Add, false},
+		{"a murky one", 1, .Replace, true},
+		{"a murky cave", 0, .Replace, true},
+	}
+	for c, i in cases {
+		look := Water{sun_scale = 1, ambient_scale = c.scale, zone = {priority = 1, mode = c.mode}}
+		if c.murky {look.attenuation_color, look.attenuation_distance, look.scatter_color = {0.5, 0.5, 0.5}, 2, {1, 1, 1}}
+		core.add(&w.waters, zone, look)
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}})
+		if !ok {return}
+		delete(pixels)
+		for p, k in at {
+			x, y := on_image(p)
+			lit[i][k] = light_at(t, f, f.renderer.main.targets.scene_copy, x, y)
+			seen[i][k] = light_at(t, f, f.renderer.main.targets.display, x, y)
+		}
+		if c.murky {continue}
+		for k in 0 ..< 2 {
+			kept := lit[i][k].g / lit[0][k].g
+			testing.expectf(t, lit[0][k].g > 0.01 && abs(kept - (1 if k == 0 else c.scale)) < 0.03, "%s, place %d: %v of the sky", c.name, k, kept)
+		}
+	}
+	// What the murky water sends adds to the view with the sky, and nothing without it.
+	testing.expectf(t, seen[4][1].g > seen[1][1].g + 0.05, "murky water scatters the sky: %v over %v", seen[4][1].g, seen[1][1].g)
+	testing.expectf(t, abs(seen[5][1].g - seen[1][1].g) < 0.01, "a murky cave scatters none: %v, not %v", seen[5][1].g, seen[1][1].g)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -373,6 +373,50 @@ loops_auto_link_explicit_link_connects_without_moving_and_outline_enclosures_flo
     testing.expectf(t,modular_test_fill(f,oct_air)==0 && modular_test_breach(f,oct_air)==core.NONE,"sealed outline enclosure drained: %v",modular_test_fill(f,oct_air))
 }
 
+// A round room floods from the floor its shape has in the world up to its open
+// port and drains once sealed; a volume without a floor is no enclosure.
+@(test)
+round_enclosures_flood_to_their_port_and_drain :: proc(t:^testing.T) {
+    lying:=mm.quat_axis_angle({0,0,1},mm.PI/2)
+    Case :: struct {name:string,v:volume.Volume,rotation:quaternion128,scale:[3]f32,port,fill:f32}
+    for c in ([]Case{
+        {"a cylinder",volume.cylinder(2,1),1,1,0,0.5},
+        {"a cylinder scaled",volume.cylinder(2,1),1,{1,2,1},1,0.75},
+        {"a capsule",volume.capsule(1,1),1,1,1,0.75},
+        {"a capsule on its side",volume.capsule(1,3),lying,1,0.5,0.75},
+        {"a sphere",volume.sphere(2),1,1,-1,0.25},
+        {"a sphere scaled",volume.sphere(1),1,{1,1,2},1,0.75},
+        {"a plane",volume.plane(),1,1,0,-1},
+        {"no radius",volume.sphere(0),1,1,0,-1},
+    }) {
+        f:=new(Modular_Test)
+        defer free(f)
+        if !modular_test_init(t,f) {return}
+        defer modular_test_destroy(f)
+        sea:=modular_test_entity(f,{0,10,0})
+        core.add(&f.fluids,sea,phys.Fluid{density=1025})
+        core.add(&f.volumes,sea,volume.plane())
+        module:=modular_test_entity(f,{})
+        core.add(&f.modules,module,Module{})
+        air:=modular_test_entity(f,{},parent=module)
+        core.add(&f.transforms,air,core.Transform{{},c.rotation,c.scale})
+        core.add(&f.volumes,air,c.v)
+        core.add(&f.fluids,air,phys.Fluid{priority=1})
+        core.add(&f.enclosures,air,Enclosure{flood=2,drain=2})
+        // Past the wall of the room, so what comes in is the sea.
+        port:=modular_test_port(f,module,{5,c.port,0},{1,0,0})
+        modular_test_tick(f,150)
+        refused:=core.problem_find(&f.host.problems,air,"modular.enclosure")!=nil
+        testing.expectf(t,refused==(c.fill<0),"%s: refused as an enclosure: %v",c.name,refused)
+        if c.fill<0 {continue}
+        testing.expectf(t,abs(modular_test_fill(f,air)-c.fill)<1e-5 && modular_test_breach(f,air)==port,"%s: flooded to %v, not to its port at %v",c.name,modular_test_fill(f,air),c.fill)
+        seal(&f.asked,port,true)
+        modular_test_tick(f,150)
+        testing.expectf(t,modular_test_fill(f,air)==0 && modular_test_breach(f,air)==core.NONE,"%s: sealed, it drains: %v",c.name,modular_test_fill(f,air))
+        testing.expect_value(t,f.host.problems.count,0)
+    }
+}
+
 @(test)
 building_a_room_on_a_replayed_tick_repeats_the_hull_and_flood_state :: proc(t:^testing.T) {
     f:=new(Modular_Test)

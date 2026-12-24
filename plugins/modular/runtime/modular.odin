@@ -40,7 +40,7 @@ Port :: struct {
     mate:core.Entity `mirai:"readonly"`,    // the port it is joined to; none: free. Only join and separate write it
 }
 
-@(component,replicated,shared,description="The air of the Module over it, on a dry volume (a Fluid of density 0 in a Box or Outline Volume): it floods through the open ports of its hull that are under a fluid, and drains while none is.")
+@(component,replicated,shared,description="The air of the Module over it, on a dry volume (a Fluid of density 0 in a Volume of shape Box, Outline, Sphere, Capsule or Cylinder): it floods through the open ports of its hull that are under a fluid, and drains while none is.")
 Enclosure :: struct {
     flood:f32 `mirai:"min=0,unit=m/s"`,     // how fast the fluid rises in it through an open port
     drain:f32 `mirai:"min=0,unit=m/s"`,     // how fast it falls where it stands over what its ports let in; 0: it stays
@@ -287,11 +287,19 @@ modular_flood :: proc(
         module:=core.row_of(modules,module_of(modules,parents,e))
         fluid,dry:=core.get(fluids,e)
         region,has_region:=core.get(volumes,e)
-        // The air of its volume when dry, upright as the physics makes it: from its floor to its top.
+        // The air of its volume when dry, as the physics makes it: from its floor to its top, a box or an
+        // outline upright, a round one as its entity turns it.
         world,_:=core.world_of(transforms,parents,e)
-        half:=region.extents.y*abs(world.scale.y)
-        if module<0 || !dry || fluid.density>0 || !has_region || (region.shape!=.Box && region.shape!=.Outline) || !(half>0) {
-            core.report(problems,e,"modular.enclosure","its Enclosure floods nothing: it goes on the entity of a dry volume (a Fluid of density 0 in a Box or Outline Volume) under a Module; add them")
+        half:f32
+        #partial switch region.shape {
+        case .Box,.Outline:
+            half=region.extents.y*abs(world.scale.y)
+        case .Sphere,.Capsule,.Cylinder:
+            box:=volume.bounds(region,world)
+            half=0.5*(box.max.y-box.min.y)
+        }
+        if module<0 || !dry || fluid.density>0 || !has_region || !(half>0) {
+            core.report(problems,e,"modular.enclosure","its Enclosure floods nothing: it goes on the entity of a dry volume (a Fluid of density 0 in a Volume of shape Box, Outline, Sphere, Capsule or Cylinder) under a Module; add them")
             continue
         }
         hull:=state.hull[module]

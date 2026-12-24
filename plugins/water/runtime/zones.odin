@@ -11,7 +11,7 @@ import phys "plugins:physics/runtime"
 // Volume and no Fluid. Each point of the water in it takes and scatters light
 // as the zone says, by its weight there (render.Media_Zone), wherever the eye
 // is: what lies behind it through the surface or from inside, the shafts, the
-// light of the sun and its caustics on what is under it. A frame takes the
+// light of the sun and its caustics on what is under it, the light around of the sky. A frame takes the
 // render.MEDIA_ZONES nearest the view. The surface keeps the look of its Fluid.
 
 // What a water does with light at a point.
@@ -20,13 +20,18 @@ Optics :: struct {
     loss:[3]f32,       // 1/m it takes of each colour
     diffuse_share:f32, // of loss, what diffuse light coming down takes
     scatter:[3]f32,    // 1/m of each colour it scatters
-    caustics,sun_scale:f32,
+    caustics,sun_scale,ambient_scale:f32,
 }
 
 @(private)
 optics_of :: proc "contextless" (look:Water) -> Optics {
     loss:=absorption(look)
-    return {loss,diffuse_share(look),loss*linalg.clamp(look.scatter_color,0,1),max(look.caustics,0),clamp(look.sun_scale,0,4)}
+    return {loss,diffuse_share(look),loss*linalg.clamp(look.scatter_color,0,1),max(look.caustics,0),clamp(look.sun_scale,0,4),clamp(look.ambient_scale,0,4)}
+}
+
+@(private)
+zone_media :: proc "contextless" (o:Optics,place:volume.Gpu_Volume) -> render.Media_Zone {
+    return {volume=place,loss=o.loss,diffuse_share=o.diffuse_share,scatter=o.scatter,caustics=o.caustics,sun_scale=o.sun_scale,ambient_scale=o.ambient_scale}
 }
 
 // A water at a point of the world with the zones over it: the twin of media_zoned (sun_through.slang).
@@ -41,12 +46,14 @@ optics_zoned :: proc "contextless" (own:Optics,zones:[]render.Media_Zone,point:[
             o.scatter+=z.scatter*w
             o.caustics+=z.caustics*w
             o.sun_scale*=1+(z.sun_scale-1)*w
+            o.ambient_scale*=1+(z.ambient_scale-1)*w
         } else {
             o.loss+=(z.loss-o.loss)*w
             o.diffuse_share+=(z.diffuse_share-o.diffuse_share)*w
             o.scatter+=(z.scatter-o.scatter)*w
             o.caustics+=(z.caustics-o.caustics)*w
             o.sun_scale+=(z.sun_scale-o.sun_scale)*w
+            o.ambient_scale+=(z.ambient_scale-o.ambient_scale)*w
         }
     }
     return o
@@ -85,7 +92,7 @@ zones_place :: proc(
         look:=core.at(waters,row)
         o:=optics_of(look)
         entry:=Found{hit=volume.hit_of(row,v,pose,nil,look.zone,1),entity=e,bounds=volume.bounds(v,pose)}
-        entry.zone={volume=volume.gpu_volume(v,pose,look.zone),loss=o.loss,diffuse_share=o.diffuse_share,scatter=o.scatter,caustics=o.caustics,sun_scale=o.sun_scale}
+        entry.zone=zone_media(o,volume.gpu_volume(v,pose,look.zone))
         entry.distance=linalg.length(linalg.max(linalg.max(entry.bounds.min-eye,eye-entry.bounds.max),[3]f32{}))
         nearer :: proc "contextless" (a,b:Found) -> bool {return a.distance<b.distance || a.distance==b.distance && a.entity<b.entity}
         i:=count
