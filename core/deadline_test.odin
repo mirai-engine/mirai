@@ -154,3 +154,91 @@ cooldowns_and_countdowns_survive_a_copy_and_a_rollback :: proc(t:^testing.T) {
     testing.expect_value(t,countdown_progress(kept_countdown,time),f32(0.5))
     testing.expect(t,countdown_due(kept_countdown,{tick=14,dt=0.125}) && cooldown_ready(kept_cooldown,{tick=14,dt=0.125}))
 }
+
+// A clock whose rate changes reads the time each rate lasted: it never jumps
+// nor goes back, its end is due in one tick however far that tick goes, and
+// nothing but a change of rate writes it. The dt is a power of two, so the
+// seconds are exact.
+@(test)
+an_anchored_clock_reaches_its_end_once_through_changes_of_rate :: proc(t:^testing.T) {
+    Change :: struct {tick:u64,rate:f32}
+    Case :: struct {name:string,seconds:f64,changes:[]Change,due:u64,at:f64} // due: 0 never; at: what it reads at tick 140
+    nan:=math.nan_f32()
+    for c in ([]Case{
+        {"constant",1,{},108,5},
+        {"no seconds are never due",0,{},0,5},
+        {"half speed half way",1,{{105,0.5}},112,2.75},
+        {"five times as fast",1,{{105,5}},105,23},
+        {"stopped and never resumed",1,{{105,0}},0,0.5},
+        {"paused for 10 ticks",1,{{105,0},{115,1}},118,3.75},
+        {"stopped by a rate below 0 and by none",1,{{103,-2},{105,nan},{107,1}},112,4.5},
+        {"stopped by a rate without end",1,{{105,math.inf_f32(1)}},0,0.5},
+        {"changed in every tick",1,{{101,2},{102,0},{103,2},{104,0},{105,2},{106,0},{107,2}},107,9.25},
+        {"twice in a tick, the last one counts",1,{{105,9},{105,0.5}},112,2.75},
+        {"set to the rate it has",1,{{103,1},{105,1}},108,5},
+        {"a skip far past the end",1,{{105,800},{106,1}},105,104.875},
+        {"a change in the tick it starts",1,{{100,2}},104,10},
+    }) {
+        time:=Time{tick=100,dt=0.125,playing=true}
+        clock:=Anchored_Clock{anchor_tick=time.tick,rate=1}
+        end:=clock_deadline(clock,time,c.seconds)
+        testing.expectf(t,end==c.seconds && clock_remaining(clock,time,end)==c.seconds,"%s: ends at %v",c.name,end)
+        due_at:u64
+        count,writes:=0,0
+        read:=f64(0)
+        rate:=f32(1)
+        kept:Anchored_Clock // as a snapshot of the world after tick 104 holds it
+        seen:[41]f64
+        for tick in u64(100)..=140 {
+            time.tick=tick
+            for change in c.changes {
+                if change.tick!=tick {continue}
+                was:=clock
+                clock_set_rate(&clock,time,change.rate)
+                if clock!=was {writes+=1}
+            }
+            now:=clock_at(clock,time)
+            testing.expectf(t,now>=read,"%s: from %v back to %v at tick %d",c.name,read,now,tick)
+            due:=clock_due(clock,time,end)
+            testing.expectf(t,!due || clock_remaining(clock,time,end)==0,"%s: due with time left",c.name)
+            if due {count+=1;due_at=tick}
+            read,seen[tick-100]=now,now
+            if tick==104 {kept=clock}
+        }
+        for change in c.changes {
+            next:=change.rate>0 && change.rate<=max(f32)?change.rate:0
+            if next!=rate {writes-=1}
+            rate=next
+        }
+        testing.expectf(t,writes==0,"%s: %d writes beyond the changes of rate",c.name,writes)
+        testing.expectf(t,due_at==c.due && count==(c.due!=0?1:0),"%s: due %d times, last at tick %d, not %d",c.name,count,due_at,c.due)
+        testing.expectf(t,abs(read-c.at)<1e-9,"%s: reads %v, not %v",c.name,read,c.at)
+        // Rolled back to the copy, the same changes read the same again.
+        for tick in u64(105)..=140 {
+            time.tick=tick
+            for change in c.changes {if change.tick==tick {clock_set_rate(&kept,time,change.rate)}}
+            testing.expectf(t,clock_at(kept,time)==seen[tick-100],"%s: replayed tick %d",c.name,tick)
+        }
+        testing.expectf(t,kept==clock,"%s: the replay ends as the first run",c.name)
+    }
+}
+
+// The zero value stands still at 0; a tick before the anchor, the first tick
+// and a simulation that does not advance move nothing.
+@(test)
+an_anchored_clock_stands_still_without_a_rate_or_a_tick :: proc(t:^testing.T) {
+    zero:Anchored_Clock
+    for tick in ([]u64{0,1,NEVER}) {
+        time:=Time{tick=tick,dt=1.0/60}
+        testing.expect(t,clock_at(zero,time)==0 && !clock_due(zero,time,0) && !clock_due(zero,time,1) && clock_remaining(zero,time,1)==1)
+    }
+    clock:=Anchored_Clock{anchor=3,anchor_tick=50,rate=2}
+    testing.expect_value(t,clock_at(clock,{tick=20,dt=0.5}),f64(3))
+    testing.expect_value(t,clock_at(clock,{tick=51,dt=0.5}),f64(4))
+    for dt in ([]f32{0,-1,math.nan_f32()}) {testing.expect_value(t,clock_at(clock,{tick=60,dt=dt}),f64(3))}
+    testing.expect_value(t,clock_deadline(clock,{tick=51,dt=0.5},-1),f64(4))
+    first:Anchored_Clock
+    clock_set_rate(&first,{tick=0,dt=0.5},1)
+    testing.expect_value(t,clock_at(first,{tick=1,dt=0.5}),f64(0.5))
+    clock_set_rate(nil,{},1)
+}

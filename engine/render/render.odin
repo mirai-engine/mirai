@@ -330,6 +330,8 @@ Material_Values :: struct {
     own_overlays:bool `mirai:"hidden"`,
     overlay_count:u32 `mirai:"hidden"`,
     overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay `mirai:"hidden"`,
+    values_lost:bool `mirai:"transient"`,   // full, it refused a value (material_value)
+    textures_lost:bool `mirai:"transient"`, // full, it refused a texture (material_texture)
 }
 
 // A mesh and its look published together by a runtime producer instead of
@@ -380,6 +382,7 @@ Material_Live :: struct {
     slots:[MATERIAL_VALUES_CAPACITY]u8 `mirai:"transient"`,
     names:[MATERIAL_VALUES_CAPACITY]u64 `mirai:"transient"`,
     values:[MATERIAL_VALUES_CAPACITY][4]f32 `mirai:"transient"`,
+    values_lost:bool `mirai:"transient"`, // full, it refused a value (material_value)
     screen:Material_Screen `mirai:"transient"`,
 }
 
@@ -845,7 +848,7 @@ render_sync :: proc(
     a:=app.assets
     r:=app.renderer
     if a==nil || r==nil || app.ui_only {return}
-    t:=Sync_Tables{worlds,meshes,generated,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels,draws,chosen}
+    t:=Sync_Tables{worlds,meshes,generated,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels,draws,chosen,problems}
     if bodies.ptr!=nil {t.owned=bodies.bodies}
     releases,local_assets:=host.assets_structure_changes(a,sync.assets_structure)
     for change in releases {if change.id=={} {local_assets=false}}
@@ -1112,6 +1115,7 @@ Sync_Tables :: struct {
     viewmodels:^core.Table(Viewmodel,.Read),
     draws:core.Ref(Draw_Transforms),
     chosen:core.Ref(View_Camera),
+    problems:^core.Problems,
 }
 
 // What each table was when the sync last looked, and what it changed since.
@@ -1356,6 +1360,7 @@ MATERIAL_SLOT_ANY :: u8(0xff)
 entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,live:Material_Live) {
     values=appearance_of(t.values,t.generated,e)
     live,_=core.get(t.lives,e)
+    defer values_lost_report(t.problems,e,&values,&live)
     if t.lives==nil || core.count(t.lives)==0 || t.parents==nil {return}
     at:=e
     for _ in 0..=core.HIERARCHY_DEPTH {
@@ -1363,9 +1368,10 @@ entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,li
         if !has_parent || parent.entity==core.NONE {break}
         at=parent.entity
         if anc,has_live:=core.get(t.lives,at);has_live {
+            live.values_lost|=anc.values_lost
             for name,i in anc.names[:min(int(anc.count),len(anc.names))] {
                 if material_value_find(&live,int(MATERIAL_SLOT_ANY),name)>=0 {continue}
-                if int(live.count)>=len(live.names) {break}
+                if int(live.count)>=len(live.names) {live.values_lost=true;break}
                 live.slots[live.count]=MATERIAL_SLOT_ANY
                 live.names[live.count]=name
                 live.values[live.count]=anc.values[i]
@@ -1374,6 +1380,19 @@ entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,li
         }
     }
     return
+}
+
+// What an entity was given beyond what it holds, which no material of it
+// shows: said where it is drawn, for the callers that let the false of
+// material_value and material_texture go.
+@(private)
+values_lost_report :: proc(problems:^core.Problems,e:core.Entity,values:^Material_Values,live:^Material_Live=nil) {
+    if values.values_lost || live!=nil && live.values_lost {
+        core.report(problems,e,"render.material_values","this entity was given more than the %d values by name its %s holds among all its material slots, so some are not drawn; give it fewer names or slots, take away with material_value_drop those it no longer needs, or put them in its material",MATERIAL_VALUES_CAPACITY,values.values_lost?"Material_Values":"Material_Live, with those of its parents,")
+    }
+    if values.textures_lost {
+        core.report(problems,e,"render.material_textures","this entity was given more than the %d textures its Material_Values holds among all its material slots, so some are not drawn; take away with material_texture_drop those it no longer needs, or put them in its material",MATERIAL_VALUES_TEXTURES)
+    }
 }
 
 // The materials an entity shows slot by slot; none without a Material_Slots.
@@ -1972,10 +1991,12 @@ material_values_slot :: proc "contextless" (o:^Material_Values,slot:int,live:^Ma
 
 // What an entity shows with `over` given over its values: its color times
 // that of over, its light plus that of over, and each name of over in place
-// of the same of its own; what does not fit is left out.
+// of the same of its own; what does not fit is left out, as lost.
 material_values_over :: proc(o:^Material_Values,over:^Material_Values) {
     o.color*=over.color
     o.emission+=over.emission
+    o.values_lost|=over.values_lost
+    o.textures_lost|=over.textures_lost
     for name,i in over.names[:min(int(over.count),len(over.names))] {material_value(o,name,over.values[i],int(over.slots[i]))}
     for name,i in over.texture_names[:min(int(over.texture_count),len(over.texture_names))] {material_texture(o,name,int(over.texture_slots[i]),over.textures[i])}
     if over.own_overlays {
@@ -2055,12 +2076,13 @@ material_texture_find :: proc "contextless" (o:^Material_Values,slot:int,name:u6
 
 // Gives a map of the standard model or a texture of the program of the
 // material of a slot a texture, an asset (0 shows none). False when the
-// entity gives MATERIAL_VALUES_TEXTURES others, or for a slot that does not
-// exist.
+// entity gives MATERIAL_VALUES_TEXTURES others, which is a problem of the
+// entity where it is drawn, or for a slot that does not exist.
 material_texture :: proc "contextless" (o:^Material_Values,name:u64,slot:int,texture:base.Asset_Id) -> bool {
     at:=material_texture_find(o,slot,name)
     if at<0 {
-        if int(o.texture_count)>=len(o.texture_names) || slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
+        if slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
+        if int(o.texture_count)>=len(o.texture_names) {o.textures_lost=true;return false}
         at=int(o.texture_count)
         o.texture_count+=1
     }
@@ -2074,7 +2096,7 @@ material_texture_drop :: proc "contextless" (o:^Material_Values,name:u64,slot:in
     if i:=material_texture_find(o,slot,name);i>=0 {
         o.texture_slots[i],o.texture_names[i],o.textures[i]=o.texture_slots[last],o.texture_names[last],o.textures[last]
         o.texture_slots[last],o.texture_names[last],o.textures[last]=0,0,{}
-        o.texture_count=u32(last)
+        o.texture_count,o.textures_lost=u32(last),false
     }
 }
 
@@ -2091,7 +2113,8 @@ material_value_find :: proc "contextless" (o:^$T,slot:int,name:u64) -> int {
 // the other names as they are: a parameter of the program of that material,
 // or one of asset.MATERIAL_VALUE_FIELDS, by its name or the base.name_hash of it.
 // False when the entity holds MATERIAL_VALUES_CAPACITY values of other names,
-// for a slot that does not exist or for a value that is not finite.
+// which is a problem of the entity where it is drawn, for a slot that does not
+// exist or for a value that is not finite.
 material_value :: proc{material_value_named,material_value_hashed,material_value_live_named,material_value_live_hashed}
 
 material_value_named :: proc(o:^$T,name:string,value:[4]f32,slot:=0) -> bool {
@@ -2105,7 +2128,8 @@ material_value_hashed :: proc "contextless" (o:^$T,name:u64,value:[4]f32,slot:=0
         o.values[at]=value
         return true
     }
-    if int(o.count)>=len(o.names) || slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
+    if slot<0 || slot>=asset.MESH_MAX_SLOTS {return false}
+    if int(o.count)>=len(o.names) {o.values_lost=true;return false}
     o.slots[o.count],o.names[o.count],o.values[o.count]=u8(slot),name,value
     o.count+=1
     return true
@@ -2133,7 +2157,7 @@ material_value_drop :: proc "contextless" (o:^$T,name:u64,slot:=0) {
     if i:=material_value_find(o,slot,name);i>=0 {
         o.slots[i],o.names[i],o.values[i]=o.slots[count-1],o.names[count-1],o.values[count-1]
         o.slots[count-1],o.names[count-1],o.values[count-1]=0,0,{}
-        o.count=u32(count-1)
+        o.count,o.values_lost=u32(count-1),false
     }
 }
 

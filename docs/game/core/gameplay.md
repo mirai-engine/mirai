@@ -42,8 +42,10 @@ with no call from the game.
   must follow the silhouette of their collider. It needs a `Collider`, so spatial targets and
   worlds without physics cannot use it.
 - Set `Interactor.sweep_radius` in meters to forgive an aim that passes near a `Look` or `Direct`
-  collider. After the exact ray, a sphere of that radius follows the aim and the first collider it
-  touches counts. With `sight` its point of contact also needs a clear line from the eye.
+  collider. After the exact ray, a sphere of that radius follows the aim and the target it touches
+  closest to the aim counts. The sphere goes through the walls, floors and clutter it grazes, so it
+  reaches a coin on the floor or a button on a wall. With `sight` its point of contact needs a
+  clear line from the eye, which hides what is behind a wall; without it, a wall hides nothing.
 - Set `offset` in local meters for a point such as a door handle. It defaults to the pivot.
   Set `sight` to require a clear line from the eye to the point. With `sight` off a wall does
   not block the point. Without physics `Look` and `Proximity` use the point and sight is clear.

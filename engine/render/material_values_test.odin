@@ -39,6 +39,53 @@ each_writer_of_material_values_changes_only_the_names_it_gives :: proc(t:^testin
     testing.expect(t,material_value(&o,"strength",1))
 }
 
+// A value or a texture past what an entity holds is a problem of that entity
+// where it is drawn, whoever let the false of the setter go, and is none once
+// there is room.
+@(test)
+values_past_what_an_entity_holds_are_a_problem_of_the_entity :: proc(t:^testing.T) {
+    Case :: struct {name:string,values,textures,live,inherited:int,over:bool,want:[]string}
+    FULL,MAPS :: MATERIAL_VALUES_CAPACITY,MATERIAL_VALUES_TEXTURES
+    for c in ([]Case{
+        {"full",FULL,MAPS,0,0,false,{}},
+        {"a value too many",FULL+1,0,0,0,false,{"render.material_values"}},
+        {"a texture too many",0,MAPS+1,0,0,false,{"render.material_textures"}},
+        {"both",FULL+1,MAPS+1,0,0,false,{"render.material_values","render.material_textures"}},
+        {"given over its own",FULL+1,MAPS+1,0,0,true,{"render.material_values","render.material_textures"}},
+        {"live",0,0,FULL+1,0,false,{"render.material_values"}},
+        {"live and authored, each full",FULL,0,FULL,0,false,{}},
+        {"live beside those of its parent",0,0,FULL-1,2,false,{"render.material_values"}},
+        {"live that its parent refused",0,0,0,FULL+1,false,{"render.material_values"}},
+    }) {
+        f:=new(Sync_Fixture);defer free(f)
+        if !sync_fixture_init(t,f) {return}
+        defer sync_fixture_destroy(f)
+        problems:=new(core.Problems);defer free(problems)
+        w:=&f.world
+        parent:=core.create(&w.entities)
+        e:=sync_cube(f,0)
+        core.add(&w.parents,e,core.Parent{entity=parent})
+        given:=MATERIAL_VALUES_DEFAULT
+        for i in 0..<c.values {testing.expect_value(t,material_value(&given,u64(i)+1,1),i<FULL)}
+        for i in 0..<c.textures {testing.expect_value(t,material_texture(&given,u64(i)+1,0,{}),i<MAPS)}
+        for i in 0..<c.live {testing.expect_value(t,material_value(&w.lives,e,u64(i)+1,1),i<FULL)}
+        for i in 0..<c.inherited {testing.expect_value(t,material_value(&w.lives,parent,u64(i)+100,1),i<FULL)}
+        own:=given
+        if c.over {
+            own=MATERIAL_VALUES_DEFAULT
+            material_values_over(&own,&given)
+        }
+        if given!=MATERIAL_VALUES_DEFAULT {core.add(&w.values,e,own)}
+        sync_frame(f,problems=problems)
+        testing.expectf(t,len(core.problems_list(problems))==len(c.want),"%s: %d problems",c.name,len(core.problems_list(problems)))
+        for code in c.want {testing.expectf(t,core.problem_find(problems,e,code)!=nil,"%s: no %s",c.name,code)}
+        // With room again nothing is lost, and what goes leaves the component as it was.
+        for i in 0..<c.values {material_value_drop(&given,u64(i)+1)}
+        for i in 0..<c.textures {material_texture_drop(&given,u64(i)+1,0)}
+        testing.expectf(t,given==MATERIAL_VALUES_DEFAULT,"%s: what was taken away leaves something",c.name)
+    }
+}
+
 // What an entity gives its materials by name, and its fade, are held by its
 // instance, which is traced and drawn by them; only a texture makes it show
 // a row of its own.

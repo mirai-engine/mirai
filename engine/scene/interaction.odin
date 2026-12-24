@@ -9,7 +9,7 @@ import mm "mirai:std/math"
 
 // Targets a body can use (a door, a lever, a shop, or a spatial-provider
 // instance such as interactable foliage): priority first, then the collider the
-// aim hits (by ray, then by sweep), then distance, entity and instance key. The
+// aim hits (by ray, then the best aligned of its sweep), then distance, entity and instance key. The
 // player uses it with the action the Interactor names, read from its seat on every end: a
 // press starts a hold of hold_seconds, letting go or losing the focus cancels
 // it, and its end completes it; one more press starts it again. Every change
@@ -194,7 +194,8 @@ interaction_occupied :: proc(
 }
 
 // How a candidate was found. They are considered as Ray, Sweep and then Point:
-// at one priority a collider hit keeps the focus from what comes after it.
+// at one priority a collider hit keeps the focus from what comes after it, and
+// among those of the sweep the one closest to the aim has it.
 @(private)
 Interaction_Found :: enum u8 {Point,Sweep,Ray}
 
@@ -210,7 +211,15 @@ Interaction_Best :: struct {
     instance:u64,
     item:Interactable,
     distance:f32,
+    aim:f32, // cosine of the angle from the aim to a Sweep's point
 }
+
+// How much nearer than its point something must be to hide a target: a panel
+// flush with its wall, or a coin on the floor, shares its edge with them.
+@(private) INTERACTION_SIGHT_SLACK :: f32(1e-3) // m
+
+// Colliders one sweep looks through for a target, the nearest.
+@(private) INTERACTION_SWEEP_HITS :: 32
 
 @(private)
 interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candidate,found:=Interaction_Found.Point) {
@@ -221,36 +230,55 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     offset:=candidate.position-best.reach
     distance:=linalg.dot(offset,offset)
     if !(distance<=item.reach*item.reach) {return}
+    ray:=candidate.position-best.eye
+    along:=linalg.length(ray)
+    aim:f32
+    if found==.Sweep {
+        // The sphere also starts in what is beside or behind the eye.
+        aim=linalg.dot(ray,best.forward)/along
+        if !(aim>0) {return}
+    }
     if best.target!=core.NONE || best.instance!=0 {
         if item.priority<best.item.priority {return}
         if item.priority==best.item.priority {
-            if best.found!=.Point || distance>best.distance {return}
-            if distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
+            if best.found>found || aim<best.aim {return}
+            if aim==best.aim && distance>best.distance {return}
+            if aim==best.aim && distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
         }
     }
-    ray:=candidate.position-best.eye
-    along:=linalg.length(ray)
     if item.mode!=.Proximity {
         if best.front!={} && linalg.dot(candidate.position-best.body,best.front)<=0 {return}
         if found==.Point && along>0 && !(linalg.dot(ray/along,best.forward)>=math.cos(item.look_angle*mm.RAD_PER_DEG)) {return}
     }
     if found!=.Ray && item.sight && best.query.probe!=nil && along>0 {
         if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
-            !core.is_under(best.parents,hit.collider,candidate.entity) {return}
+            hit.distance<along-INTERACTION_SIGHT_SLACK && !core.is_under(best.parents,hit.collider,candidate.entity) {return}
     }
     best.target,best.instance,best.item,best.distance=candidate.entity,candidate.instance,item,distance
-    best.found=found
+    best.found,best.aim=found,aim
 }
 
-// The Look or Direct target whose collider the aim meets first.
+// The Look or Direct targets whose colliders the aim meets: the first one of a
+// ray, which stops there, or all those of a sphere of radius. The sphere goes
+// through the walls, floors and clutter it grazes on the way and past where the
+// ray stopped, since what lies against a wall is met beyond it; sight tells
+// what they hide.
 @(private)
 interaction_probe :: proc(best:^Interaction_Best,interactables:^core.Table(Interactable,.Read),length,radius:f32) {
-    hit,ok:=best.query.probe(best.query.user,best.eye,best.forward,length,radius,best.actor,~u32(0))
-    if !ok || !(hit.distance>=0 && hit.distance<=length) {return}
-    e:=core.ancestor_with(best.parents,interactables,hit.collider)
-    item,found:=core.get(interactables,e)
-    if !found || item.mode==.Proximity {return}
-    interaction_consider(best,{entity=e,position=hit.point,item=item},.Sweep if radius>0 else .Ray)
+    hits:[INTERACTION_SWEEP_HITS]core.World_Hit
+    count:int
+    if radius>0 && best.query.probe_all!=nil {
+        count=best.query.probe_all(best.query.user,best.eye,best.forward,length,radius,best.actor,~u32(0),hits[:])
+    } else if hit,ok:=best.query.probe(best.query.user,best.eye,best.forward,length,radius,best.actor,~u32(0));ok {
+        hits[0],count=hit,1
+    }
+    for hit in hits[:clamp(count,0,len(hits))] {
+        if !(hit.distance>=0 && hit.distance<=length) {continue}
+        e:=core.ancestor_with(best.parents,interactables,hit.collider)
+        item,found:=core.get(interactables,e)
+        if !found || item.mode==.Proximity {continue}
+        interaction_consider(best,{entity=e,position=hit.point,item=item},.Sweep if radius>0 else .Ray)
+    }
 }
 
 @(private)

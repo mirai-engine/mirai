@@ -45,6 +45,8 @@ game_mines :: proc(mines:^core.Table(Mine,.Read),commands:core.Commands,time:cor
   that runs every tick, with no write), `countdown_ended` from then on until it is started again
   or stopped; `countdown_elapsed`, `countdown_remaining` and `countdown_progress` (0 to 1) for a
   bar or a blend.
+- **A rate that changes during the wait** (a machine that speeds up, a cast that slows down): a
+  `core.Anchored_Clock`, below.
 - **Several waits:** one named field each (`shot`, `grenade`, `dash`), never an array of slots.
 - **A raw tick:** `core.deadline(time,seconds)` gives the tick a wait ends at and
   `core.due(time,at)` whether it came (0 has, `core.NEVER` never does); `core.elapsed`,
@@ -54,12 +56,47 @@ game_mines :: proc(mines:^core.Table(Mine,.Read),commands:core.Commands,time:cor
   library may push to its own queue: a spawner that sends a wave pushes the entity of the wave
   for the tick of its next enemy, and takes it then.
 - **Bullet time:** an entity with `core.Own_Pace` waits on `core.own_time(time,clock,paces,e)`
-  instead of `time`.
+  instead of `time`, at the pace it has when it is asked.
 - **Steps in a row** (open, hold, close): an enum of the step it is in and a `Countdown` started
   as it entered it; each tick the function looks at `countdown_ended` and moves on.
 - **An agent of `behavior`:** `ai.after(a,seconds)` inside its action, `ai.mind_ready` between
   actions ([ai](../ai.md)). An ability's cooldown is the `cooldown` of its row
   (plugin `abilities`).
+
+## A clock whose rate changes
+
+`core.Anchored_Clock` counts its own seconds at a `rate` that may change while something waits on
+it. The row is written when the rate changes, never while it holds. What waits keeps the second of
+the clock it ends at, an `f64`, instead of a tick:
+
+```odin
+@(component)
+Brew :: struct {
+    clock:core.Anchored_Clock, // its zero value stands still at 0
+    ends:f64,                  // s of clock
+}
+
+brew_start :: proc(brew:^Brew,time:core.Time,seconds:f64) {
+    brew.clock={anchor_tick=time.tick,rate=1}
+    brew.ends=core.clock_deadline(brew.clock,time,seconds)
+}
+
+brew_tick :: proc(brews:^core.Table(Brew),e:core.Entity,time:core.Time,heat:f32) -> (done:bool) {
+    brew:=core.get(brews,e) or_return
+    if brew.clock.rate!=heat {
+        core.clock_set_rate(&core.edit(brews,e).clock,time,heat)
+        brew=core.get(brews,e) or_return
+    }
+    return core.clock_due(brew.clock,time,brew.ends)
+}
+```
+
+- `clock_set_rate` rules from the time that ends at this tick on, and the clock never jumps nor goes
+  back. A rate that is not above 0 pauses it. Set the rate in one step, before those that read the
+  clock in the tick: a reader that ran before it could see an end twice or not at all.
+- `clock_due` is true on the one tick that reaches the end, however fast the clock runs: to skip
+  time, give it a high rate for one tick. An end it already read is never due.
+- `clock_at` gives what it reads and `clock_remaining` its own seconds left, 0 from the end on.
 
 ## Pitfalls that fail silently
 
