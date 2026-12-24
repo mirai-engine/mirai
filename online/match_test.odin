@@ -2,7 +2,7 @@ package online
 
 import "core:testing"
 import "mirai:kai"
-import wire "mirai:net"
+
 
 @(test)
 match_ticket_scope_and_replay :: proc(t:^testing.T) {
@@ -17,7 +17,7 @@ match_ticket_scope_and_replay :: proc(t:^testing.T) {
         switch i {
         case 0: changed.seq+=1
         case 1: changed.current_players+=1
-        case 2: changed.route_count=1;changed.routes[0]=wire.address_loopback(7)
+        case 2: changed.host_dh[31]~=1
         }
         testing.expect(t,!match_lease_verify(.Announce,&changed))
     }

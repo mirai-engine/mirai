@@ -1,7 +1,7 @@
 // Mirai's own services inside a Kai server: accounts and friends, the releases
 // games are published and installed as, and the matches of those games over
-// Play Noise and HTTP. It is the extension (hub.Extension) that `mirai kai
-// serve` gives the server; the requests are those of package online.
+// UDP and HTTP. It is the extension (hub.Extension) that `mirai kai serve`
+// gives the server; the requests are those of package online.
 package service
 
 import "core:fmt"
@@ -18,7 +18,7 @@ import "mirai:store"
 Options :: struct {
     http_addr,web_root:string,
     public_play:string,
-    play_port:int, // 0: disabled, -1: choose a free TCP port
+    play_port:int, // UDP; 0: disabled, -1: one the system chooses
     trusted_proxy:kai.Ip,
     release_open:bool,
     release_allow:[dynamic]kai.Key, // of the allocator of whoever fills it, freed by options_destroy
@@ -41,8 +41,7 @@ Service :: struct {
     accounts:Accounts,
     matches:Match_Service,
     http:Play_Http,
-    play:Service_Listener,
-    play_echo:Play_Echo,
+    play:Play_Network,
     release_lock:sync.Mutex, // staging files and release_used
     sealing:map[Object_Key]bool,
     staged:map[kai.Key]Stage_Usage,
@@ -60,7 +59,7 @@ extension :: proc(v:^Service) -> hub.Extension {
     return {
         data=v,usage=USAGE,flag=service_flag,open=service_open,start=service_begin,said=service_said,
         stop=service_end,close=service_close,request=service_request,leave=service_leave,
-        datagram=service_datagram,sweep=service_sweep,verify=service_verify,
+        sweep=service_sweep,verify=service_verify,
         migrate_begin=migrate_begin,migrate_end=migrate_end,checkpoint=service_checkpoint,
     }
 }
@@ -122,7 +121,7 @@ service_open :: proc(data:rawptr,sv:^hub.Server) -> (why:string) {
 @(private)
 service_begin :: proc(data:rawptr,sv:^hub.Server,address:net.Address) -> (why:string) {
     v:=(^Service)(data)
-    if v.config.play_port!=0 && !service_start(&v.play,v,{address,max(0,v.config.play_port)},play_run) {return "cannot bind --play-port"}
+    if v.config.play_port!=0 && !play_start(v,address,max(0,v.config.play_port)) {return "cannot bind --play-port"}
     if v.config.http_addr!="" && !http_start(v) {return "cannot bind --http-addr or open --web-root"}
     return ""
 }
@@ -130,7 +129,7 @@ service_begin :: proc(data:rawptr,sv:^hub.Server,address:net.Address) -> (why:st
 @(private)
 service_said :: proc(data:rawptr,sv:^hub.Server) {
     v:=(^Service)(data)
-    if v.play.accept!=nil {fmt.printfln("Play Noise on TCP %d, echo on UDP %d",v.play.port,sv.port)}
+    if v.play.port!=0 {fmt.printfln("Play on UDP %d",v.play.port)}
     if v.http.accept!=nil {fmt.printfln("Play HTTP on TCP %d",v.http.port)}
 }
 
@@ -138,7 +137,7 @@ service_said :: proc(data:rawptr,sv:^hub.Server) {
 service_end :: proc(data:rawptr,sv:^hub.Server) {
     v:=(^Service)(data)
     http_stop(v)
-    service_stop(&v.play)
+    play_stop(v)
 }
 
 @(private)

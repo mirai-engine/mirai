@@ -1,8 +1,8 @@
 // Mirai's own services on a Kai server, as whoever asks for them sees them:
-// accounts and friends, the releases of games, the leases and tickets of their
-// matches, and the UDP of a live session of the editor. The records both ends
-// read are here with what a machine asks over its connection to the server
-// (kai/remote); the server's side is online/service, which plugs into kai/hub.
+// accounts and friends, the releases of games, and the leases and tickets of
+// their matches. The records both ends read are here with what a machine asks
+// over its connection to the server (kai/remote); the server's side is
+// online/service, which plugs into kai/hub.
 // Kai itself knows none of it.
 package online
 

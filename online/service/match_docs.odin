@@ -96,10 +96,6 @@ match_update :: proc(b:authority.Backing,kind:online.Match_Op,l:^online.Match_Le
                l.max_players!=m.max_players || token_hash!=m.invite_token_hash ||
                l.epoch==m.epoch && dh!=m.host_dh) {return {},.Conflict}
         }
-        if kind==.Poll {
-            if l.epoch!=m.epoch {return {},.Stale}
-            return m,.None
-        }
         m.epoch,m.seq=l.epoch,l.seq
         if kind==.Close {
             m.closed,m.revoked,m.joining_open=1,l.revoke,0

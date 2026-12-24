@@ -105,13 +105,11 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
 
 @(test)
 hosted_dial_outlasts_peer_budget :: proc(t:^testing.T) {
-    Slow_Hub :: struct {listener:net.TCP_Socket,identity:kai.Identity}
-    listener,e:=net.listen_tcp({net.IP4_Loopback,0})
-    if !testing.expect(t,e==nil) {return}
-    defer net.close(listener)
-    bound,_:=net.bound_endpoint(listener)
-    h:=Slow_Hub{listener,kai.identity_make()}
-    server:=kai.server_text(fmt.tprintf("127.0.0.1:%d",bound.port),h.identity.key)
+    Slow_Hub :: struct {link:kai.Link,identity:kai.Identity}
+    h:=Slow_Hub{identity=kai.identity_make()}
+    if !testing.expect(t,kai.link_bind(&h.link,net.IP4_Loopback,0)) {return}
+    defer kai.link_stop(&h.link)
+    server:=kai.server_text(fmt.tprintf("127.0.0.1:%d",kai.link_port(&h.link)),h.identity.key)
     machine:=remote.Machine{identity=kai.identity_make(),allocator=context.allocator}
     c:Client
     token:=remote.invite_text(server,{0=1},{0=2},remote.TOKEN_MARK)
@@ -121,11 +119,11 @@ hosted_dial_outlasts_peer_budget :: proc(t:^testing.T) {
     defer client_close(&c)
     worker:=thread.create_and_start_with_poly_data(&h,proc(h:^Slow_Hub) {
         defer kai.thread_end()
-        socket,peer,err:=net.accept_tcp(h.listener)
-        if err!=nil {return}
+        // What comes meanwhile waits in the socket.
         time.sleep(remote.DDC_PEER_TIMEOUT+250*time.Millisecond)
-        conn,ce:=kai.conn_accept(socket,peer,h.identity)
-        if ce!=.None {net.close(socket);return}
+        if !kai.link_serve(&h.link,h.identity,1) {return}
+        conn:=kai.link_accept(&h.link)
+        if conn==nil {return}
         defer kai.conn_free(conn)
         buffer:[256]u8
         kind,body,ok:=kai.conn_receive(conn,buffer[:],wait=2*time.Second)
@@ -133,6 +131,7 @@ hosted_dial_outlasts_peer_budget :: proc(t:^testing.T) {
     })
     if !testing.expect(t,worker!=nil) {return}
     testing.expect(t,reach(&c,&c.send))
+    kai.link_accept_end(&h.link)
     thread.join(worker)
     thread.destroy(worker)
 }

@@ -17,7 +17,7 @@ request_account :: proc(sv:^Service,se:^hub.Caller,kind:online.Msg,id:u32,r:^kai
     connected:=make([dynamic]kai.Key,context.temp_allocator)
     if kind==.Friend_List {
         sync.mutex_lock(&sv.lock)
-        for x in sv.slots {if x.proved && x.c!=nil {append(&connected,x.c.peer)}}
+        for x in sv.slots {if x.c!=nil {append(&connected,x.c.peer)}}
         sync.mutex_unlock(&sv.lock)
     }
     w:=kai.writer_make(context.temp_allocator)
@@ -38,13 +38,13 @@ request_account :: proc(sv:^Service,se:^hub.Caller,kind:online.Msg,id:u32,r:^kai
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if x.c==nil || x.c.peer!=revoke {continue}
-            if host:=x.live.route.host;host!=nil && host.live.repo!={} {
+            if host:=x.live.host;host!=nil && host.live.repo!={} {
                 ended[n]={host.watch_team,host.live.repo}
                 n+=1
-                hub.relay_forget(sv,host)
+                hub.live_forget(sv,host)
                 host.live={}
             }
-            hub.relay_forget(sv,&x)
+            hub.live_forget(sv,&x)
             // slot_end keeps the repo id for the session-ended notification.
             x.watching=false
             if x.c!=se.c {kai.conn_close(x.c)}
