@@ -150,7 +150,7 @@ Crowded_World :: struct {
     instances:core.Table(scene.Prefab_Instance),
     motions:core.Table(core.Motion),
     moves:core.Table(input.Move_Input),
-    values:[14]core.Table(Net_Test_Value), // one more than an object carries
+    values:[30]core.Table(Net_Test_Value), // one more than an object carries
 }
 #assert(len(Crowded_World{}.values)==COMPONENTS+1)
 

@@ -11,12 +11,13 @@ correct. Import `multiplayer "plugins:multiplayer/runtime"`. `Net_Session` lives
 
 - **Entity:** `Replicate`. It carries its pose, its velocities, the `Move_Input` of what drives it,
   and each `@(component,replicated)` it has, now or later. Who sees it and how often are fields of
-  it (`types.odin`).
+  it (`types.odin`), which a `server` step of the game may change in play (it is `shared`).
 - **Component:** `replicated`, or only for its `"owner"` or the `"others"`. `"object"` replicates
   the entity by itself. The tag `local` leaves a field out; `precision`, `bits`, `min` and `max`
-  make it cheaper.
-- **Disabled** on the server disables the replica and keeps it. An entity held by its section is
-  ended.
+  make it cheaper. An entity carries at most `COMPONENTS` of them (`net` `MAX_FRAGMENTS`, less its
+  pose, motion and driver).
+- **Disabled** on the server disables the replica and keeps it. Its pose, motion and driver wait
+  until it is on; its components go on. An entity held by its section is ended.
 - **How a client makes it:** by the `Id` of the scene, by its prefab, or empty. A component with a
   reference to an entity that has not arrived waits for it.
 - **`Collection(T,capacity)`:** a list of fixed slots by id, which sends only what changed.
@@ -56,7 +57,7 @@ their result.
   ([network](../../mirai-core/references/core.md#network)), or carries `server`.
 - **A player is a seat** (`input.Seat`) that replicates, with a `Net_Seat` that only the server has.
   The client proves who it is with a secret kept in its profile, and the server stores only its
-  hash.
+  hash. Every end has the name and `away` of that player in `Seat_Player`, on the same seat.
 - **Leaving** disables the seat for `absent_seconds`, and the same secret takes it again. The
   network never destroys the body: that is of `spawn` or of the game.
 - **The owner of a body** is the connection of the seat that drives it.
@@ -123,6 +124,9 @@ late     send and receive
 - **On a client an entity is** simulated there (`Each`, or lent to it); *predicted* (what it drives,
   what touches it or soon will, and its predicted spawns); or *interpolated*, a bit in the past,
   with pose and components of the same tick. Changing between the last two fades.
+- **A state that confirms** what was predicted at its tick writes nothing (`components_known`): the
+  present is ahead of it. A reference to an entity that does not replicate agrees the same way, and
+  a component with one stays through a correction. Of the rest, it leaves the replica.
 - **Correction** restores a prediction slot and repeats the fixed ticks after the server tick.
   Past the budget of time it places the entity where the server says. The ring shares unchanged
   tables and storages and saves sparse row changes against a common layout. Stamps capture

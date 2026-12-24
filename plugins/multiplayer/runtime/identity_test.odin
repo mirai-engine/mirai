@@ -7,6 +7,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:std/base"
 import "mirai:transport"
 
 // A server (0) and two clients of worlds the generator would make, without
@@ -66,7 +67,7 @@ party_rejoin :: proc(t:^testing.T,p:^Party,index:int,new_player:=false) -> bool 
 }
 
 @(private="file")
-party_frames :: proc(p:^Party,frames:int) {
+party_frames :: proc(p:^Party,frames:int,publish:=false) {
     for _ in 0..<frames {
         p.now+=1.0/60
         p.network.now=p.now
@@ -82,10 +83,21 @@ party_frames :: proc(p:^Party,frames:int) {
             session.now=p.now
             client_commands(session,core.world_ref(&p.worlds[index],&p.info),p.apps[index].assets,p.apps[index].allocator,wire.host_poll(&session.host))
         }
-        net_seats({entities=&server.entities},&server.seats,&server.nets,&server.seat_runtime,&server.absents,&server.disabled,&server.objects,&server.transforms,nil,core.read(&server.links),core.read(&server.remotes),
+        net_seats({entities=&server.entities},&server.seats,&server.nets,&server.players,&server.seat_runtime,&server.absents,&server.disabled,&server.objects,&server.transforms,nil,core.read(&server.links),core.read(&server.remotes),
             core.ref(&p.bindings),core.ref(&server.remote),core.ref(&server.network),{},server.time)
         core.settle(&p.info,server,nil)
         server.time.tick+=1
+        if publish {
+            outbox:Net_Outbox
+            server_publish(&p.sessions[0],core.world_ref(server,&p.info),&outbox,u32(server.time.tick))
+            core.settle(&p.info,server,nil)
+            for index in 1..<len(p.sessions) {
+                session,world:=&p.sessions[index],&p.worlds[index]
+                if !session.host_ready || session.ended {continue}
+                client_place(session,core.world_ref(world,&p.info),wire.clock_interpolation_tick(&session.host,u32(server.time.tick)),nil,false)
+                core.settle(&p.info,world,nil)
+            }
+        }
         server_world_update(&p.sessions[0])
         for &session in p.sessions {
             if session.host_ready && !session.ended {wire.host_update(&session.host,p.now)}
@@ -254,4 +266,60 @@ a_connection_that_presents_no_player_or_two_is_closed :: proc(t:^testing.T) {
     testing.expect_value(t,other,core.NONE)
     _,value:=seat_of_player(p,player_id({5,6}))
     testing.expect(t,value.connection==0 && value.player==player_id({5,6}),"the seat of the first waits for its player")
+}
+
+// Every client knows the name of the player of each seat and whether that player is away, also one
+// that joins meanwhile and hears of a seat that is off; the connection and the hash of the secret
+// (Net_Seat) are of no fragment of the protocol and stay on the server.
+@(test)
+every_client_knows_who_plays_at_each_seat_and_who_is_away :: proc(t:^testing.T) {
+    p:=new(Party)
+    defer free(p)
+    if !party_init(t,p) {return}
+    defer party_destroy(p)
+    // The players a client has, on and off, by name: 1 there, -1 away.
+    roster :: proc(w:^Net_Test_World,name:string) -> (there:int) {
+        for player in w.players.values {
+            player:=player
+            if base.text_get(player.name[:])==name {there+=player.away?-1:1}
+        }
+        return
+    }
+    for name,index in ([2]string{"Alex","海島"}) {
+        base.text_set(p.sessions[index+1].wanted.guest_name[:],name)
+        if !party_join(t,p,index+1) {return}
+    }
+    party_frames(p,60,publish=true)
+    for &world,index in p.worlds {
+        testing.expectf(t,roster(&world,"Alex")==1 && roster(&world,"海島")==1 && len(world.players.entities)==2,"end %d has %v",index,world.players.values)
+    }
+    secret:=p.worlds[2].identity.secret
+
+    // One leaves: its seat is off, and its row says who it was.
+    session_destroy(&p.sessions[2])
+    party_frames(p,60,publish=true)
+    testing.expect(t,core.count(&p.worlds[1].players)==1,"the seat of who left is off on the client")
+    testing.expectf(t,roster(&p.worlds[1],"Alex")==1 && roster(&p.worlds[1],"海島")==-1,"%v",p.worlds[1].players.values)
+
+    // Another joins while it is away, and the first comes back under another name: runs of the game that start empty.
+    empty :: proc(p:^Party,w:^Net_Test_World) {
+        for seat in w.seats.entities {core.destroy(&w.entities,seat)}
+        core.settle(&p.info,w,nil)
+    }
+    empty(p,&p.worlds[2])
+    if !party_rejoin(t,p,2,new_player=true) {return}
+    base.text_set(p.sessions[2].wanted.guest_name[:],"Sam")
+    party_frames(p,60,publish=true)
+    testing.expectf(t,roster(&p.worlds[2],"Alex")==1 && roster(&p.worlds[2],"海島")==-1 && roster(&p.worlds[2],"Sam")==1,"%v",p.worlds[2].players.values)
+    p.worlds[2].identity.secret=secret
+    empty(p,&p.worlds[2])
+    if !party_rejoin(t,p,2) {return}
+    base.text_set(p.sessions[2].wanted.guest_name[:],"Kim")
+    party_frames(p,60,publish=true)
+    testing.expectf(t,roster(&p.worlds[1],"Kim")==1 && roster(&p.worlds[1],"海島")==0 && roster(&p.worlds[1],"Sam")==-1,"%v",p.worlds[1].players.values)
+
+    for &world in p.worlds[1:] {testing.expect_value(t,len(world.nets.entities),0)}
+    for table,index in p.info.tables {
+        if table.type==Net_Seat {testing.expect_value(t,p.sessions[0].fragments[index],wire.FRAGMENT_NONE)}
+    }
 }

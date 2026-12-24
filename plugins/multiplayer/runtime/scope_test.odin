@@ -198,3 +198,72 @@ the_parent_on_the_network_is_the_closest_replicated_ancestor :: proc(t:^testing.
     testing.expect_value(t,slot.filter,wire.Filter.Always)
     testing.expect_value(t,object(&s,child),child_object)
 }
+
+// Replicate is shared: a step of the game that runs on the server changes who gets an entity, from
+// how far and how often while it replicates, and the next publish follows it.
+@(test)
+a_server_step_of_the_game_changes_replicate_while_it_replicates :: proc(t:^testing.T) {
+    info,described:=net_test_info(t)
+    if !described {return}
+    defer test_info_destroy(&info)
+    for table in info.tables {
+        if table.type==Replicate {testing.expect(t,table.shared,"the steps of a game write it too")}
+    }
+    worlds:=new([2]Net_Test_World)
+    defer free(worlds)
+    apps:=make([]host.App,2)
+    defer delete(apps)
+    sessions:=make([]Net_Session,2)
+    defer delete(sessions)
+    for &world,index in worlds {net_test_init(&world,&info);apps[index]={allocator=context.allocator,tick_dt=1.0/60}}
+    defer for &world in worlds {core.world_destroy(&info,.World,&world)}
+    defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,5)) {return}
+    defer transport.sim_destroy(&network)
+    for &session,index in sessions {
+        if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
+    }
+    defer for &session in sessions {session_destroy(&session)}
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
+    world:=&worlds[0]
+    // The view of the connection is at the origin, and the entity past it.
+    e:=net_test_body(world,&info,1,{200,0,0})
+    game_step :: proc(objects:^core.Table(Replicate),e:core.Entity,to:Replicate) {core.edit(objects,e)^=to}
+    Case :: struct {name:string,to:Replicate,arrives:bool}
+    cases:=[]Case{
+        {"to every connection",net_test_replicate(audience=.Always),true},
+        {"to its owner, which it has not",net_test_replicate(audience=.Owner),false},
+        {"near, out of the view",net_test_replicate(audience=.Near),false},
+        {"near, with a radius that reaches it",net_test_replicate(audience=.Near,radius=150),true},
+        {"first and ten times a second",net_test_replicate(audience=.Always,priority=8,update_hz=10),true},
+    }
+    outbox:Net_Outbox;defer core.value_free(&outbox,type_info_of(Net_Outbox))
+    connected:Connection
+    problems:core.Problems
+    sessions[0].problems=&problems
+    for tick in 1..<20+len(cases)*60 {
+        now:=f64(tick)/60
+        network.now=now
+        for &session in sessions {wire.host_update(&session.host,now)}
+        for command in wire.host_poll(&sessions[0].host) {
+            if command.kind==.Connected {connected=command.connection}
+        }
+        wire.host_poll(&sessions[1].host)
+        at,since:=(tick-20)/60,(tick-20)%60
+        if tick==20 {
+            if !testing.expect(t,connected!=0) {return}
+            wire.connection_set_view(&sessions[0].host,connected,{},100)
+            core.add(&world.objects,e,cases[0].to)
+        } else if tick>20 && since==0 {game_step(&world.objects,e,cases[at].to)}
+        core.settle(&info,world,nil)
+        server_publish(&sessions[0],core.world_ref(world,&info),&outbox,u32(tick))
+        wire.host_update(&sessions[0].host,now)
+        if tick<20 || since!=59 {continue}
+        object:=wire.object_of_user(&sessions[0].host,u64(e))
+        testing.expectf(t,wire.object_valid(&sessions[1].host,object)==cases[at].arrives,"%s: it is there %v",cases[at].name,!cases[at].arrives)
+        slot:=sessions[0].server.objects[object_index(object)]
+        testing.expectf(t,slot.radius==cases[at].to.radius && slot.priority==cases[at].to.priority && wire.object_poll_interval(&sessions[0].host,object)==max(publish_interval(&sessions[0],cases[at].to.update_hz),1),"%s: %v",cases[at].name,slot)
+    }
+    testing.expect_value(t,problems.count,0)
+}

@@ -383,6 +383,69 @@ a_client_composes_the_type_of_a_creation_from_its_fragments :: proc(t:^testing.T
     testing.expect_value(t,seen_transform.position,[3]f32{4,5,6})
 }
 
+// An object of as many fragments as a type has arrives whole, and then only the fragment that
+// changed travels, also one past the sixteenth; one fragment more is no type.
+@(test)
+an_object_of_every_fragment_a_type_has_replicates_and_deltas_each :: proc(t:^testing.T) {
+    Piece :: struct {value:u32,cache:u32 `mirai:"local"`}
+    schema:serial.Schema
+    serial.schema_init(&schema);defer serial.schema_destroy(&schema)
+    piece,_:=serial.schema_add(&schema,Piece)
+    ends:=new([2]Protocol);defer free(ends)
+    kinds:[MAX_FRAGMENTS+1]Fragment_Id
+    for &end in ends {
+        testing.expect(t,protocol_init(&end))
+        for &kind,i in kinds {
+            registered:bool
+            kind,registered=fragment_register(&end,fmt.tprintf("Piece%d",i),{schema=&schema,type=piece})
+            testing.expect(t,registered)
+        }
+        protocol_seal(&end)
+    }
+    defer for &end in ends {protocol_destroy(&end)}
+    _,over:=type_compose(&ends[0],kinds[:])
+    testing.expect(t,!over)
+    type,ok:=type_compose(&ends[0],kinds[:MAX_FRAGMENTS])
+    if !testing.expect(t,ok) {return}
+    w:=new(Test_World);defer free(w)
+    test_world_init(w,2);defer test_world_destroy(w)
+    server:=test_host(w,{mode=.Server,protocol=&ends[0],replication={max_objects=16},max_connections=1})
+    client:=test_host(w,{mode=.Client,protocol=&ends[1],replication={max_objects=16}})
+    test_connect(w,server,client)
+    pieces,seen:[MAX_FRAGMENTS]Piece
+    desc:=Object_Desc{type=type}
+    for &value,i in pieces {value.value=u32(i+1);desc.sources[i]=&value}
+    object,error:=object_create(server,desc)
+    testing.expect_value(t,error,Error.None)
+    // Written by hand from here on.
+    for i in 0..<MAX_FRAGMENTS {object_set_source(server,object,i,nil)}
+    tick:=u32(0)
+    changed:u64
+    run :: proc(w:^Test_World,server,client:^Host,tick:^u32,seen:^[MAX_FRAGMENTS]$P,changed:^u64) {
+        for _ in 0..<20 {
+            tick^+=1
+            host_publish(server,tick^);host_publish(client,tick^)
+            test_step(w)
+            host_poll(server)
+            for &command in host_poll(client) {
+                if command.kind!=.Object_Created && command.kind!=.Object_Updated {continue}
+                if command.kind==.Object_Updated {changed^|=command.mask}
+                for &value,i in seen {object_read(client,&command,i,&value)}
+            }
+        }
+    }
+    run(w,server,client,&tick,&seen,&changed)
+    testing.expect_value(t,seen,pieces)
+    for i in ([]int{0,15,16,20,MAX_FRAGMENTS-1}) {
+        pieces[i].value+=1000
+        testing.expect_value(t,object_write(server,object,i,&pieces[i]),Error.None)
+        changed=0
+        run(w,server,client,&tick,&seen,&changed)
+        testing.expect_value(t,seen,pieces)
+        testing.expectf(t,changed==type_fragment_mask(&ends[0],type,i),"fragment %d: change bits %x",i,changed)
+    }
+}
+
 @(private="file")
 slice_equal :: proc(a,b:[]Fragment_Id) -> bool {
     if len(a)!=len(b) {return false}

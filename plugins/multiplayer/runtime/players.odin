@@ -38,22 +38,33 @@ Net_Seat :: struct {
     player:u64 `mirai:"readonly,hidden"`,              // the hash of the secret its player presents
 }
 
+// What every end knows of the player of another end at a seat: Net_Seat, with
+// its connection and the hash of its secret, stays on the server. The seat of a
+// player who is away is off, and so is its row: a roster that names it reads
+// every row of the table (Table.values), not only those on. Only this library
+// writes it.
+@(component,life="save",replicated,description="The player of another end at this seat, as every end knows it.")
+Seat_Player :: struct {
+    name:[PLAYER_NAME_BYTES]u8 `mirai:"text,readonly"`,
+    away:bool `mirai:"readonly"`, // the player left, and the seat waits for it
+}
+
 @(step="fixed",loops="game",stage="begin")
 net_seats :: proc(
-    es:core.Commands,seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),states:^input.Seat_States,absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),
+    es:core.Commands,seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),players:^core.Table(Seat_Player),states:^input.Seat_States,absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),
     objects:^core.Table(Replicate),transforms:^core.Table(core.Transform),keeps:^core.Table(core.Keep),links:^core.Table(Net_Link,.Read),remotes:^core.Table(core.Remote,.Read),
     bindings:core.Ref(input.Input_Map),connections:core.Ref(Remote_Inputs),network:core.Ref(core.Network),
     settings:core.Ref(Net_Settings),time:core.Time,
 ) {
     #partial switch network.role {
     case .Client: client_seats(es,seats,links,remotes)
-    case .Server: server_seats(es,seats,nets,states,absents,disabled,objects,transforms,keeps,bindings,connections,settings,time)
+    case .Server: server_seats(es,seats,nets,players,states,absents,disabled,objects,transforms,keeps,bindings,connections,settings,time)
     }
 }
 
 @(private)
 server_seats :: proc(
-    es:core.Commands,seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),states:^input.Seat_States,absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),
+    es:core.Commands,seats:^core.Table(input.Seat),nets:^core.Table(Net_Seat),players:^core.Table(Seat_Player),states:^input.Seat_States,absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),
     objects:^core.Table(Replicate),transforms:^core.Table(core.Transform),keeps:^core.Table(core.Keep),
     bindings:core.Ref(input.Input_Map),connections:core.Ref(Remote_Inputs),settings:core.Ref(Net_Settings),time:core.Time,
 ) {
@@ -74,6 +85,7 @@ server_seats :: proc(
             net:=(^Net_Seat)(core.raw_find(core.raw(nets),type_info_of(Net_Seat),seat))^
             net.connection,net.profile=entry.connection,entry.profile
             core.add(nets,seat,net)
+            player_tell(players,seat,false,entry.profile.display_name)
             // Loaded from a save, it knows again that its player is at another end.
             if value:=(^input.Seat)(core.raw_find(core.raw(seats),type_info_of(input.Seat),seat));value!=nil && !value.remote {
                 remote:=value^
@@ -90,6 +102,7 @@ server_seats :: proc(
         core.add(seats,seat,input.Seat{remote=true})
         core.add(nets,seat,Net_Seat{connection=entry.connection,player=entry.player,
                                     profile=entry.profile})
+        player_tell(players,seat,false,entry.profile.display_name)
         // Every client sees the players, and the player of a connection stays when the scene changes.
         replicate:=REPLICATE_DEFAULT
         replicate.audience=.Always
@@ -104,7 +117,7 @@ server_seats :: proc(
         if staged:=(^Net_Seat)(core.raw_added(core.raw(nets),type_info_of(Net_Seat),seat));staged!=nil {value=staged}
         if value.connection==0 {
             // The seat of a player of a saved game waits for that player.
-            if value.player!=0 {absent(absents,disabled,seat,0)}
+            if value.player!=0 {absent(absents,disabled,players,seat,0)}
             continue
         }
         if connected(connections,value.connection) {
@@ -116,7 +129,7 @@ server_seats :: proc(
         if value.player!=0 && waits>=0 {
             waiting:=core.staged(nets,seat)
             waiting.connection,waiting.profile=0,{}
-            absent(absents,disabled,seat,time.tick+u64(max(waits,1)))
+            absent(absents,disabled,players,seat,time.tick+u64(max(waits,1)))
             continue
         }
         core.destroy(es,seat)
@@ -168,9 +181,20 @@ absent_ticks :: proc(settings:core.Ref(Net_Settings),time:core.Time) -> i64 {
 }
 
 @(private)
-absent :: proc(absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),seat:core.Entity,until:u64) {
+absent :: proc(absents:^core.Table(Seat_Absent),disabled:^core.Table(core.Disabled),players:^core.Table(Seat_Player),seat:core.Entity,until:u64) {
     core.add(absents,seat,Seat_Absent{until})
     core.add(disabled,seat,core.Disabled{})
+    player_tell(players,seat,true)
+}
+
+// The player of a seat, on or off, as every end is to know it; without a name it keeps the one it had.
+@(private)
+player_tell :: proc(players:^core.Table(Seat_Player),seat:core.Entity,away:bool,name:Maybe([PLAYER_NAME_BYTES]u8)=nil) {
+    old:=(^Seat_Player)(core.raw_find(core.raw(players),type_info_of(Seat_Player),seat))
+    next:=old!=nil?old^:Seat_Player{}
+    next.away=away
+    if given,has:=name.?;has {next.name=given}
+    if old==nil || old^!=next {core.add(players,seat,next)}
 }
 
 @(private)

@@ -36,6 +36,21 @@ On the server, `multiplayer.Net_Seat` on the seat of a player of another end hol
 `connection` (0 while that player is away): pass it as `to=` to `send`. A seat of this machine has
 no `Net_Seat`. A client finds its own connection with `multiplayer.own_connection(session)`.
 
+## Names and who is away
+
+Every end has a `multiplayer.Seat_Player` on the seat of each player who connected: its `name` and
+whether it is `away`. The network keeps it; the connection and the identity of the player stay in
+`Net_Seat`, on the server. The seat of a player who is away is off, and so is its row: a roster
+reads `values`, which has every row, and not `core.rows`, which gives only those on. A local seat
+of a listen host does not replicate and has none.
+
+```odin
+// players: ^core.Table(multiplayer.Seat_Player,.Read)
+for player in players.values {roster_row(roster,player.name,player.away)}
+```
+
+For a name over a body, take that of its seat: `core.get(players,inp.seat_of(seats,body))`.
+
 ## Who sees what
 
 `Replicate.audience`: `Near` (connections whose view reaches it; `radius` widens it), `Always` or
@@ -48,6 +63,10 @@ entity when they share a bit; an entity without `Visibility`, or with `mask` 0, 
 core.add(visibility,flag,multiplayer.Visibility{mask=TEAM_RED})           // only the red team
 core.add(visibility,seat,multiplayer.Visibility{sees=TEAM_RED|SPECTATOR}) // what this player sees
 ```
+
+`Replicate` is shared: a step of the game may change `audience`, `priority`, `update_hz`, `radius`
+or `predict` in play (`core.edit(objects,e).audience=.Always`), and the next publish follows. Do it
+in a `@(step="fixed",server)`: what a client writes in it never travels.
 
 `multiplayer.view_set(session,connection,position,radius)` sets where a connection without a body
 looks from, for `Near`.

@@ -893,14 +893,14 @@ entry_fits :: #force_inline proc(w:^serial.Bit_Writer,limit:int) -> Entry_Result
 // the first time it reads it.
 @(private)
 kinds_write :: proc(w:^serial.Bit_Writer,r:^Repl,type:^Object_Type) {
-    serial.bit_write(w,u64(type.fragment_count-1),4)
+    serial.bit_write(w,u64(type.fragment_count-1),5)
     for kind in type.kinds[:type.fragment_count] {serial.bit_write(w,u64(kind),r.kind_bits)}
 }
 @(private)
 kinds_read :: proc(rd:^serial.Bit_Reader,r:^Repl) -> (Type_Id,bool) {
-    #assert(MAX_FRAGMENTS<=16)
+    #assert(MAX_FRAGMENTS<=32)
     kinds:[MAX_FRAGMENTS]Fragment_Id
-    count:=int(serial.bit_read(rd,4))+1
+    count:=int(serial.bit_read(rd,5))+1
     for &kind in kinds[:count] {kind=Fragment_Id(serial.bit_read(rd,r.kind_bits))}
     if rd.error {return TYPE_NONE,false}
     return type_compose(r.protocol,kinds[:count])

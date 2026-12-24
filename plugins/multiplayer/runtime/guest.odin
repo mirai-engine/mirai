@@ -7,8 +7,10 @@ import "core:unicode/utf8"
 import wire "mirai:net"
 import "mirai:transport"
 
+PLAYER_NAME_BYTES :: 129 // up to 32 UTF-8 code points and a terminator
+
 Guest_Profile :: struct {
-    display_name:[129]u8, // up to 32 UTF-8 code points and a terminator
+    display_name:[PLAYER_NAME_BYTES]u8,
     discriminator:[4]u8,
     is_guest:bool,
     account_id:[16]u8,

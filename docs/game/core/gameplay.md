@@ -29,8 +29,8 @@ and `scene.tag_has_any` match a set (`scene.Tags{bits=1<<TAG_PLAYER}`). The tags
 
 A target the player uses where it stands (a door, a lever, a shop) is a `scene.Interactable`; the
 body that uses it is a `scene.Interactor` that names the action of the game that uses
-(`action:"use"`). The engine reads that action from the seat that drives the body, on every end,
-with no call from the game.
+(`action:"use"`). The engine reads that action from the seat that drives the body, on the server and
+on the client that predicts it, with no call from the game.
 
 - For `Look`, one ray follows the player's aim (`inp.aim`) or the body's forward direction.
   The engine walks up `Parent` from the first blocking `Collider` to the nearest `Interactable`.
@@ -62,9 +62,15 @@ with no call from the game.
   on one entity is independent.
 - **Results:** `core.Ref(scene.Interaction_Events)` gives `Focused`, `Unfocused`, `Started`,
   `Cancelled`, `Completed` and `Busy` with the actor and the target: a `server` step acts on
-  `Completed`. The derived `scene.Interaction_State` holds the focused `target`, `busy` and its
-  `hold`, written only when they change; `scene.interaction_progress(state,time)` gives the hold
-  0 to 1 for a bar.
+  `Completed`. The derived `scene.Interaction_State` of every `Interactor` holds the focused
+  `target`, `busy` and its `hold`, written only when they change;
+  `scene.interaction_progress(state,time)` gives the hold 0 to 1 for a bar.
+- **Network:** both components replicate. A client predicts the holds of its own body, and a hold
+  the server refuses goes with the correction. The state of the other bodies comes from the server,
+  without events, so `busy` tells that another player holds an exclusive target. The target needs
+  `multiplayer.Replicate` for that: without it no state can name it, the client learns that it is
+  taken only when the server refuses, and `enabled` does not travel. A client can tell `Started`
+  for a hold the server then refuses.
 - **Prompt:** the HUD is the game's. Show what the focused target offers from its own components
   (a name, a price) and the binding of the action; the engine keeps no prompt text.
 

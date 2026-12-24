@@ -40,7 +40,7 @@ Server_Object :: struct {
     position:[3]f32,       // the last one the host was told
     jump:u32,             // last discontinuity, retained across skipped publications
     held_jump:bool,        // its holder put it somewhere else: this end has yet to make that jump (net_held_jumps)
-    off,absent:u16,        // the components off and those its entity lacked when it last published (Pose.off, Pose.absent)
+    off,absent:wire.Fragment_Mask, // the components off and those its entity lacked when it last published (Pose.off, Pose.absent)
     disabled:bool,         // it was off when it last published (Pose.disabled)
     visibility:u32,        // the bits the host was told (Visibility.mask)
     retype:bool,           // its entity gained what its type does not list: its type widens to it
@@ -749,8 +749,8 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
             if slot.owner!=0 && (seats==nil || !core.has(seats,e)) && !view_follow(s,w,owners,objects,e,slot.owner,position) {written=false}
             if !written {slot.stamps[0],slot.layouts[0]=stamp,layout}
         }
-        if disabled {continue}
-        if t.motion>=0 && !riding {
+        // Off, nothing simulates or drives it; its components go on, as the player of a seat who is away.
+        if t.motion>=0 && !riding && !disabled {
             motion,awake:=motion_read(n,e)
             if awake || slot.moving {
                 if wire.object_write(h,object,t.motion,&motion)==.None {
@@ -759,7 +759,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 } else {slot.moving=true}
             }
         }
-        if t.driver>=0 {
+        if t.driver>=0 && !disabled {
             stamp,layout=slot.stamps[t.driver],slot.layouts[t.driver]
             changed:=row_changed(core.raw(moves),e,&slot.stamps[t.driver],&slot.layouts[t.driver])
             if changed {

@@ -23,6 +23,7 @@ Interaction_World :: struct {
     seat_state:input.Seats,
     runtime:input.Seat_States,
     events:Interaction_Events,
+    remotes:core.Table(core.Remote),
 }
 
 @(private)
@@ -147,6 +148,7 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
         parents=core.read(&f.w.parents),
         world={data=f,info=test_world_info(&f.w),place=.World},
         queries=core.ref(&f.w.queries),
+        remotes=core.read(&f.w.remotes),
     }
     interaction_step(core.read(&f.w.targets),core.read(&f.w.actors),&f.w.states,&f.w.events,view,{tick=tick,dt=DT,playing=true},nil)
     core.table_settle(&f.w.states,&f.w.entities)
@@ -405,7 +407,7 @@ interaction_focuses_by_priority_distance_cone_and_sight :: proc(t:^testing.T) {
         interaction_tick(f,1)
         state,found:=core.get(&f.w.states,f.actor)
         want:=c.focused>=0?made[c.focused]:core.NONE
-        testing.expectf(t,state.target==want && found==(want!=core.NONE),"%s: focused %v, not %v",c.name,state.target,want)
+        testing.expectf(t,state.target==want && found,"%s: focused %v, not %v",c.name,state.target,want)
     }
 }
 
@@ -643,5 +645,49 @@ exclusive_use_releases_on_cancel_or_despawn :: proc(t:^testing.T) {
         interaction_tick(f,4)
         last:=f.w.events.items[len(f.w.events.items)-1]
         testing.expect(t,last==Interaction_Event{other,station,0,.Completed})
+    }
+}
+
+// On an end that does not decide an actor, its state is the one the network gives: the step neither
+// writes it, drops it nor tells its events, with targets in the world or without, and an exclusive
+// target it holds is busy for the actor decided here, also when its replica has no Interactor.
+@(test)
+the_state_of_a_remote_actor_is_kept_and_its_exclusive_hold_is_busy :: proc(t:^testing.T) {
+    for bare in ([]bool{false,true}) {
+        f:=new(Interaction_Test)
+        defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        item:=INTERACTABLE_DEFAULT
+        item.mode,item.exclusive,item.hold_seconds=.Proximity,true,0.5
+        station:=interaction_target_add(f,{1,0,0},item)
+        remote:=core.create(&f.w.entities)
+        // Out of reach here: computed on this end, its state would lose the target.
+        core.add(&f.w.worlds,remote,core.World_Transform{transform={position={50,0,0},rotation=1,scale=1}})
+        if !bare {core.add(&f.w.actors,remote,Interactor{action=USE})}
+        core.add(&f.w.remotes,remote,core.Remote{})
+        held:=Interaction_State{target=station,hold={started=1,ends=100,active=true}}
+        core.add(&f.w.states,remote,held)
+        for tick in u64(1)..=3 {
+            interaction_tick(f,tick,{down=true,pressed=tick==2})
+            kept,_:=core.get(&f.w.states,remote)
+            testing.expect_value(t,kept,held)
+            mine,_:=core.get(&f.w.states,f.actor)
+            testing.expect(t,mine.target==station && mine.busy && !mine.hold.active,"another player holds it")
+        }
+        for event in f.w.events.items {testing.expect(t,event.actor==f.actor)}
+        testing.expect_value(t,f.w.events.items[len(f.w.events.items)-1],Interaction_Event{f.actor,station,0,.Busy})
+        // Let go there, it is free here.
+        core.edit(&f.w.states,remote).hold={}
+        interaction_tick(f,4,{down=true,pressed=true})
+        mine,_:=core.get(&f.w.states,f.actor)
+        testing.expect(t,mine.hold.active && !mine.busy)
+        // Without targets nor actors decided here, it goes only with the network.
+        core.edit(&f.w.states,remote)^=held
+        core.destroy(&f.w.entities,station)
+        core.remove(&f.w.actors,f.actor)
+        interaction_tick(f,5)
+        test_world_settle(&f.w)
+        testing.expect(t,core.has(&f.w.states,remote) && !core.has(&f.w.states,f.actor))
     }
 }

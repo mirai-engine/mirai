@@ -1,6 +1,7 @@
 package multiplayer
 
 import "core:mem"
+import "core:slice"
 import "mirai:core"
 import input "mirai:engine/input"
 import wire "mirai:net"
@@ -74,16 +75,22 @@ components_mask :: proc(s:^Net_Session,t:^Net_Type) -> (mask:u64) {
     return
 }
 
+// The components recorded of a predicted replica for a tick (record_of).
+@(private)
+record_words :: proc(s:^Net_Session,r:^Replica,tick:u32) -> []u32 {
+    at:=(int(tick)%s.client.history)*s.desc.predicted_capacity+int(r.slot)
+    return s.client.record_words[at*s.client.words_per:][:s.client.words_per]
+}
+
 @(private)
 record_components :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica,tick:u32) {
     at:=(int(tick)%s.client.history)*s.desc.predicted_capacity+int(r.slot)
-    words:=s.client.record_words[at*s.client.words_per:][:s.client.words_per]
+    words:=record_words(s,r,tick)
     record:=&s.client.records[at]
     record.bindings=wire.object_binding_revision(&s.host)
     previous:=record_of(&s.client,&s.desc,r,tick-1) or_else nil
     if previous!=nil {
-        old:=(int(tick-1)%s.client.history)*s.desc.predicted_capacity+int(r.slot)
-        copy(words,s.client.record_words[old*s.client.words_per:][:s.client.words_per])
+        copy(words,record_words(s,r,tick-1))
     } else {mem.zero_slice(words)}
     t:=net_type(s,r.type)
     for k in 0..<t.count {
@@ -92,25 +99,49 @@ record_components :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica,tick:u32) {
         fragment:=t.first+k
         record.stamps[fragment],record.layouts[fragment]=row_stamp(table,r.entity),table.layout
         if previous!=nil && previous.stamps[fragment]==record.stamps[fragment] && previous.layouts[fragment]==record.layouts[fragment] && (t.references&(1<<wire.Fragment_Mask(fragment))==0 || previous.bindings==record.bindings) {continue}
-        source:=core.raw_find(table,info.info,r.entity)
-        if source!=nil {wire.object_pack(&s.host,t.type,fragment,source,words)}
-        else {
-            for leaf in s.protocol.types[t.type].leaves {
-                if int(leaf.fragment)==fragment {mem.zero_slice(words[leaf.word:][:leaf.words])}
-            }
-        }
+        component_pack(s,w,r.entity,t,k,words)
     }
 }
 
-// Whether the replicated components a state of the server carries differ from those recorded for
-// its tick: the table of the first that differs and how many quantized words differ in all.
+// A component of an entity in the words of its type; zeroes without it.
 @(private)
-record_components_differ :: proc(s:^Net_Session,r:^Replica,tick:u32,command:^wire.Command) -> (table,words:int,differs:bool) {
+component_pack :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Type,k:int,words:[]u32) {
+    info,fragment:=&w.info.tables[t.tables[k]],t.first+k
+    if source:=core.raw_find(core.world_table_at(w,info),info.info,e);source!=nil {
+        wire.object_pack(&s.host,t.type,fragment,source,words)
+        return
+    }
+    for leaf in s.protocol.types[t.type].leaves {
+        if int(leaf.fragment)==fragment {mem.zero_slice(words[leaf.word:][:leaf.words])}
+    }
+}
+
+// The change bits of the components a state of the server has as words, what
+// this end had at its tick: there is nothing to take. Taken, they would put
+// the present back to that tick, and lose a reference to an entity that does
+// not replicate, which both ends have and no state can name.
+@(private)
+components_known :: proc(s:^Net_Session,t:^Net_Type,command:^wire.Command,words:[]u32) -> u64 {
+    known:=components_mask(s,t)
+    for leaf in s.protocol.types[t.type].leaves {
+        bit:=u64(1)<<leaf.bit
+        if known&bit!=0 && !slice.equal(words[leaf.word:][:leaf.words],command.words[leaf.word:][:leaf.words]) {known&~=bit}
+    }
+    return known
+}
+
+// Whether the replicated components a state of the server carries differ from those recorded for
+// its tick: the table of the first that differs and how many quantized words differ in all. Those the
+// entity lacks there (Pose.absent) keep in the state the last value they had, which says nothing.
+@(private)
+record_components_differ :: proc(s:^Net_Session,r:^Replica,tick:u32,command:^wire.Command,absent:wire.Fragment_Mask) -> (table,words:int,differs:bool) {
     t:=net_type(s,r.type)
     mask:=components_mask(s,t)&command.mask
+    for k in 0..<t.count {
+        if absent&(wire.Fragment_Mask(1)<<uint(k))!=0 {mask&~=wire.type_fragment_mask(&s.protocol,t.type,t.first+k)}
+    }
     if mask==0 {return}
-    at:=(int(tick)%s.client.history)*s.desc.predicted_capacity+int(r.slot)
-    recorded:=s.client.record_words[at*s.client.words_per:][:s.client.words_per]
+    recorded:=record_words(s,r,tick)
     for leaf in s.protocol.types[t.type].leaves {
         if mask&u64(1<<uint(leaf.bit))==0 {continue}
         for index in int(leaf.word)..<int(leaf.word)+int(leaf.words) {
@@ -138,7 +169,13 @@ authoritative_apply :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,baseline:bo
         pending:=wire.object_references_pending(&s.host,&command)
         if r.references&~pending!=0 {s.stats.references_resolved+=1}
         r.references=pending
-        components_apply(s,w,r.entity,t,&command,command.mask)
+        mask:=command.mask
+        if pending!=0 {
+            words:=sample_words(&s.client,s.client.sample)
+            for k in 0..<t.count {component_pack(s,w,r.entity,t,k,words)}
+            mask&~=components_known(s,t,&command,words)
+        }
+        components_apply(s,w,r.entity,t,&command,mask)
         if command.tick==tick || baseline && replica_known(&s.client,&r,tick) {
             pose:Pose
             motion:Motion_State

@@ -99,7 +99,7 @@ components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Ty
         table:=core.world_table_at(w,info)
         if !posed && mask&bits==0 {continue}
         row:=core.raw_staged(table,info.info,e)
-        if pose.absent&(1<<u16(k))!=0 {
+        if pose.absent&(wire.Fragment_Mask(1)<<uint(k))!=0 {
             if row!=nil {core.raw_remove(table,e)}
             continue
         }
@@ -185,26 +185,26 @@ replica_write :: proc(n:Net_Tables,e:core.Entity,value:core.Pose_Target) {
 // The components of a type that the entity turned off by themselves, and
 // those it lacks, a bit each (Pose.off, Pose.absent).
 @(private)
-components_off :: proc(w:core.World_Ref,e:core.Entity,t:^Net_Type) -> (off,absent:u16) {
+components_off :: proc(w:core.World_Ref,e:core.Entity,t:^Net_Type) -> (off,absent:wire.Fragment_Mask) {
     for k in 0..<t.count {
         info:=&w.info.tables[t.tables[k]]
         _,turned,found:=core.raw_state(core.world_table_at(w,info),e)
-        if !found {absent|=1<<u16(k)}
+        if !found {absent|=1<<uint(k)}
         // Which one of a single component is on is of each end: a sky active here, another there.
-        if turned && !info.single {off|=1<<u16(k)}
+        if turned && !info.single {off|=1<<uint(k)}
     }
     return
 }
 
 // Turns the components of a type off or on as the bits of a state say.
 @(private)
-components_turn :: proc(w:core.World_Ref,e:core.Entity,t:^Net_Type,mask:u16) {
+components_turn :: proc(w:core.World_Ref,e:core.Entity,t:^Net_Type,mask:wire.Fragment_Mask) {
     for k in 0..<t.count {
         info:=&w.info.tables[t.tables[k]]
         if info.single {continue}
         table:=core.world_table_at(w,info)
         _,off,found:=core.raw_state(table,e)
-        want:=mask&(1<<u16(k))!=0
+        want:=mask&(wire.Fragment_Mask(1)<<uint(k))!=0
         // A row that waits for the end of the function turns after it is added.
         waits:=!found && core.raw_added(table,info.info,e)!=nil
         if !waits && (!found || off==want) {continue}

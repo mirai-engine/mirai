@@ -109,7 +109,7 @@ sub_fixed :: proc(world,shared,editor,application:rawptr) {
     sub_parent(w,end)
     phys.physics_pose_targets(&w.state,core.read(&w.replicas),&w.transforms,core.read(&w.parents),
         core.read(&w.rigids),core.read(&w.characters))
-    net_seats({entities=&w.entities},&w.seats,&w.nets,&w.seat_runtime,&w.absents,&w.disabled,
+    net_seats({entities=&w.entities},&w.seats,&w.nets,&w.players,&w.seat_runtime,&w.absents,&w.disabled,
         &w.objects,&w.transforms,nil,core.read(&w.links),core.read(&w.remotes),
         core.ref(&w.bindings),core.ref(&w.remote),core.ref(&w.network),{},w.time)
     core.settle(info,w,nil)

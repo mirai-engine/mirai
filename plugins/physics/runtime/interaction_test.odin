@@ -15,6 +15,7 @@ Interaction_World :: struct {
     targets:core.Table(scene.Interactable),
     actors:core.Table(scene.Interactor),
     states:core.Table(scene.Interaction_State),
+    remotes:core.Table(core.Remote),
     interactions:scene.Interaction_Events,
     seats:core.Table(input.Seat),
     seat_state:input.Seats,
@@ -33,7 +34,7 @@ interaction_world_run :: proc(w:^Interaction_World,h:^Test_Physics_Host) -> i64 
     view:=scene.Interaction_View{
         aims={core.ref(&w.seat_state),core.ref(&w.runtime),core.read(&w.worlds),nil},
         parents=core.read(&w.parents),world=core.world_read(test_world_ref(w)),
-        queries=core.ref(&w.queries),
+        queries=core.ref(&w.queries),remotes=core.read(&w.remotes),
     }
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator)
