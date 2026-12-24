@@ -1,19 +1,22 @@
 # Sync: the connection, backup, publish and pull
 
-Code: `kai/{noise,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
+Code: `kai/{link,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
 `kai/client/`. The public HTTP API and native Play are [Mirai's
 services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- Noise NNhfs (X25519 + ML-KEM-768, ChaChaPoly, SHA-256) over one TCP stream, prologue `kai/23`
-  (`NOISE_PROLOGUE`). The banner `KAI0023` (`WIRE_BANNER`) precedes the handshake, so a version
-  mismatch fails at once with `Error.Version` ("update Mirai") on both ends.
-- Both ends sign the handshake hash with their Ed25519 device key. Clients dial `host:port#<key>`
-  (IPv6 in brackets) and refuse another key: no CA or TLS. Ephemeral keys are zeroed on return.
-- After the handshake each frame is a length and one sealed payload; a malformed one ends the
-  connection. An error that is not a refusal closes the session (`Unreachable`, or `Corrupt` for a
-  malformed answer).
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/24`
+  (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
+- A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
+  two machines share one handshake and one rate, none waits for another's losses, and they go on
+  when a machine changes its address.
+- Clients dial `host:port#<key>` (IPv6 in brackets) and reach nobody without that Ed25519 key: no CA
+  or TLS. The link of a machine has a key of its own, its **node**, which its device key signs.
+- Nothing refuses a datagram: a server that does not answer within `DIAL_SECONDS` (2) is away, and a
+  machine silent for `LINK_SILENCE` (8 s) is gone.
+- Each message is a length and its bytes; a malformed one ends the connection. An error that is not
+  a refusal closes the session (`Unreachable`, or `Corrupt` for a malformed answer).
 
 ## Requests and refusals
 
@@ -66,9 +69,9 @@ The upload behind backups and publishes:
   same revision of `main`. It is an accelerator, never on the path of correctness: what a peer lacks
   or a meeting that fails (symmetric NAT) comes from the server. There is no relay for chunks,
   because the server already holds everything a branch reaches.
-- The two ends meet by a TCP simultaneous open from the port of their server connection, so nothing
-  listens on a member's machine. The server introduces them, giving each the other's key for that
-  meeting: a peer cannot check membership by itself, and a removed member is introduced to nobody.
+- The server introduces the two by node, and each opens its NAT to the other from the socket it
+  already has: a member's machine lets in only the node it was told of. A peer cannot check
+  membership by itself, and a removed member is introduced to nobody.
   Outsiders of a public repository are never introduced.
 - A peer serves only chunks in the closure of the introduced revision, never refs or cache keys.
 - `kai.status` reports `members_met` and `members_sent`.
@@ -92,17 +95,16 @@ The upload behind backups and publishes:
 
 ## Live sessions
 
-`online/live.odin` carries them over the watch and relay of `kai/remote`.
+The server introduces the ends (`kai/hub/sessions.odin`) and `mirai:net` carries the session.
 
 - A session belongs to a repository and lives as long as the host's watching connection. The host
   needs `Writer`. Only members with a role in the repository see it, even if it is public.
-- Joining exchanges session keys and UDP candidates; a UDP echo on the Kai port shows each end its
-  own endpoint and never amplifies.
-- Editing is direct. A server run with a `--relay-rate` relays once the direct attempts fail, and
-  only sealed editor datagrams under the [server limits](server.md#limits-and-quotas). The guest
-  drops the relay once an authenticated [direct
-  path](../../mirai-networking/references/networking.md#connections) carries fresh data. Gameplay
-  always uses direct UDP.
+- Joining (`live_join`) tells each end the node of the other. Both keep a connection of the session
+  to the Kai port, their coordinator, which tells each where the other is.
+- Editing is direct. A server run with a `--relay-rate` also passes on their sealed datagrams while
+  nothing gets through between them, under the [server limits](server.md#limits-and-quotas). The two
+  go on looking for a [direct path](../../mirai-networking/references/networking.md#connections),
+  which takes over once it is proven. Gameplay always goes directly.
 
 ## The cache
 

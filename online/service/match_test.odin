@@ -17,6 +17,7 @@ import wire "mirai:net"
 import "mirai:online"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:transport"
 
 @(private)
 play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers:="",
@@ -27,7 +28,7 @@ play_request :: proc(t:^testing.T,sv:^Rig,path:string,body:="",want:=200,headers
     net.set_option(socket,.Receive_Timeout,5*time.Second)
     request:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%sContent-Length: %d\r\n\r\n%s",
         body==""?"GET":"POST",path,sv.http.port,headers,len(body),body)
-    if !testing.expect(t,kai.raw_send(socket,transmute([]u8)request),loc=loc) {return ""}
+    if !testing.expect(t,hub.http_send(socket,transmute([]u8)request),loc=loc) {return ""}
     buf:=make([]u8,2*online.RELEASE_CHUNK,context.temp_allocator)
     n:=0
     for n<len(buf) {
@@ -154,9 +155,6 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     l:=online.Match_Lease{match_id={0=3},game_id=([16]u8)(m.game_id),
         release_id=([16]u8)(m.release_id),host_dh={0=4},
         epoch=1,max_players=2,current_players=1,joining_open=1,guests_allowed=1}
-    l.route_count=2
-    l.routes[0]=wire.address_from_endpoint({net.IP4_Address{8,8,8,8},9})
-    l.routes[1]=wire.address_from_endpoint({net.parse_address("2001:db8::1"),9})
     ip:=kai.ip_of(net.IP4_Loopback)
     online.match_lease_sign(.Announce,&l,&host)
     announced,err:=match_host(&sv,.Announce,&l,p.identity.key,ip)
@@ -170,34 +168,32 @@ match_play_over_http_and_restart :: proc(t:^testing.T) {
     status:=play_request(t,&sv,url)
     pre:struct {
         active:bool,
-        route_hints:struct {has_ipv4,has_ipv6,has_mapped:bool},
         join_code,hub_key,token:string,
     }
     testing.expect(t,json.unmarshal_string(status,&pre,.JSON,context.temp_allocator)==nil &&
-        pre.active && pre.route_hints.has_ipv4 && pre.route_hints.has_ipv6 &&
-        pre.route_hints.has_mapped && pre.token==hub.id_text(q.invite_token) &&
+        pre.active && pre.token==hub.id_text(q.invite_token) &&
         pre.hub_key==hub.id_text(sv.identity.key))
     code,decoded:=wire.play_code_decode(pre.join_code)
-    testing.expect(t,decoded && code.hub_key==wire.Key(sv.identity.key) &&
+    testing.expect(t,decoded && code.hub_key==transport.Key(sv.identity.key) &&
         base.text_get(code.service[:])==opts.public_play && code.token==q.invite_token)
     a:wire.Play_Admission
     _,ae:=match_play(&sv,q,ip,&a)
-    testing.expect(t,ae==.None && a.host_dh==l.host_dh && a.host_routes.routes==l.routes)
+    testing.expect(t,ae==.None && a.host_dh==l.host_dh)
     ticket:=a.ticket
     l.current_players=2
     online.match_lease_sign(.Renew,&l,&host)
     _,re:=match_host(&sv,.Renew,&l,p.identity.key,ip)
     testing.expect_value(t,re,authority.Error.None)
-    online.match_lease_sign(.Poll,&l,&host)
-    pending,pe:=match_host(&sv,.Poll,&l,p.identity.key,ip)
-    testing.expect(t,pe==.None && pending.poll.count==1 &&
-                   pending.poll.pending_guests[0].guest_key==q.guest_dh)
+    testing.expect(t,match_awaits(&sv,l.host_dh) && match_awaits(&sv,q.guest_dh) && !match_awaits(&sv,{0=9}))
+    testing.expect_value(t,match_introduces(&sv.v,q.guest_dh,l.host_dh),transport.Introduction_Right.Direct)
+    testing.expect_value(t,match_introduces(&sv.v,{0=9},l.host_dh),transport.Introduction_Right.None)
     _,full:=match_play(&sv,q,ip,&a)
     testing.expect_value(t,full,authority.Error.Too_Large)
     l.current_players,l.guests_allowed=1,0
     online.match_lease_sign(.Renew,&l,&host)
     _,re=match_host(&sv,.Renew,&l,p.identity.key,ip)
     testing.expect_value(t,re,authority.Error.None)
+    testing.expect_value(t,match_introduces(&sv.v,q.guest_dh,l.host_dh),transport.Introduction_Right.None)
     _,forbidden:=match_play(&sv,q,ip,&a)
     testing.expect_value(t,forbidden,authority.Error.Unauthorized)
     m.release_id={0=8}
@@ -389,7 +385,7 @@ stalled_downloads :: proc(t:^testing.T,sv:^Rig,game:online.Game_Id,release:onlin
         socket=s
         n+=1
         net.set_option(s,.Receive_Timeout,3*time.Second)
-        if !testing.expect(t,kai.raw_send(s,transmute([]u8)req)) {return}
+        if !testing.expect(t,hub.http_send(s,transmute([]u8)req)) {return}
         header:[12]u8
         for at:=0;at<len(header); {
             count,re:=net.recv_tcp(s,header[at:])

@@ -218,15 +218,6 @@ bit_read_bytes :: proc "contextless" (r:^Bit_Reader,out:[]u8) -> bool {
     return true
 }
 
-// The next count bytes as they lie in the buffer, from a byte boundary (bit_read_align): nothing is
-// copied. Not ok, with error set, when the reader is not on a boundary or the stream is shorter.
-bit_read_view :: proc "contextless" (r:^Bit_Reader,count:int) -> (bytes:[]u8,ok:bool) {
-    if r.error || r.position&7!=0 || count<0 || r.position+count*8>r.size {r.error=true;return nil,false}
-    bytes=r.buffer[r.position>>3:][:count]
-    r.position+=count*8
-    return bytes,true
-}
-
 // Reads into storage and returns the part used. A length that does not fit storage or the stream is an error.
 bit_read_string :: proc "contextless" (r:^Bit_Reader,storage:[]u8) -> string {
     length:=bit_read_varuint(r)

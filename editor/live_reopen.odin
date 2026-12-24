@@ -173,7 +173,7 @@ live_reopened :: proc(list:[]remote.Live_Session,previous:^Live_Open) -> bool {
     fresh:=false
     for x in list {
         if x.repo!=previous.link.repo || x.host!=previous.host {continue}
-        if x.dh==previous.session || x.dh=={} {return false}
+        if x.node==previous.session || x.node=={} {return false}
         fresh=true
     }
     return fresh

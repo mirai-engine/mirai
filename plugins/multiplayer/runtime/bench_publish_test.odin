@@ -6,6 +6,7 @@ import "core:time"
 import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 
 @(private) NET_PUBLISH_BENCH :: #config(NET_PUBLISH_BENCH,false)
 
@@ -29,9 +30,9 @@ bench_publish_run :: proc(t:^testing.T,changed:bool,hz:f32) {
     }
     core.settle(&info,&world,nil)
     ref:=core.world_ref(&world,&info)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=3,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,3)) {return}
+    defer transport.sim_destroy(&network)
     app:=host.App{allocator=context.allocator,tick_dt=1.0/60}
     session:Net_Session
     session.allocator,session.info=context.allocator,&info
@@ -41,8 +42,8 @@ bench_publish_run :: proc(t:^testing.T,changed:bool,hz:f32) {
     session.problems=&problems
     if !testing.expect(t,protocol_build(&session,ref)) {return}
     desc:=wire.Host_Desc{
-        mode=.Server,protocol=&session.protocol,transport=wire.sim_endpoint_transport(&network,0),
-        protocol_id=99,seed=1,tick_rate=60,replication=session.desc.replication,allocator=context.allocator,
+        mode=.Server,protocol=&session.protocol,network=transport.sim_transport(&network,0),
+        protocol_id=99,tick_rate=60,replication=session.desc.replication,allocator=context.allocator,
         frame_ops=16384,frame_bytes=1<<20,
     }
     desc.replication.max_objects=2048

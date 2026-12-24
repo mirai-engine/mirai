@@ -12,6 +12,7 @@ import "mirai:host"
 import wire "mirai:net"
 import "mirai:platform"
 import "mirai:std/base"
+import "mirai:transport"
 import "mirai:ui"
 import multiplayer "plugins:multiplayer/runtime"
 
@@ -31,7 +32,7 @@ import multiplayer "plugins:multiplayer/runtime"
 
 NET_PLAY_PORTS :: 16               // tried from the default port of the player
 NET_PLAY_STEPPED_TIMEOUT :: 600.0 // seconds the runs of a turn wait for each other: they advance when the turn asks
-NET_PLAY_OFFER :: 17+wire.KEY_BYTES // bytes of the offer: port, port on the router, game, secret of the invitation, whether the router is still asked, its key
+NET_PLAY_OFFER :: 5+wire.INVITE_TEXT_BYTES // bytes of the offer: game, whether the router is still asked, code of the invitation
 
 Net_Play_Phase :: enum u8 {
     Idle,
@@ -73,9 +74,12 @@ Net_Play :: struct {
     serial:u32,     // of the game: the offer of the host says which one it serves
     port:int,       // of the server
     invite:wire.Invite_Key, // what the code of the invitation of the server carries: its private key is only in the session of the server
-    connect:Game_Invitation, // guest: invitation used for the requested scene
-    mapping:wire.Port_Mapping, // of the port of the server on the router, while the session is shared
+    connect:wire.Invitation, // guest: used for the requested scene
+    mapping:transport.Port_Mapping, // of the port of the server on the router, while the session is shared
     mapping_on:bool,
+    code:[wire.INVITE_TEXT_BYTES]u8, // of the offer, made when the server listens and when the router answers
+    code_key:wire.Invite_Key,
+    code_external:transport.Address,
     reason:[128]u8, // why the last game ended, when it did not end with Stop
 }
 
@@ -208,7 +212,7 @@ serve :: proc(s:^editor.Session,n:^Net_Play) -> string {
         return "The game could not start"
     }
     // Guests of the session reach the server through the router, as the session.
-    if editor.collab_hosting(s) {n.mapping_on=wire.mapping_start(&n.mapping,u16(n.port))}
+    if editor.collab_hosting(s) {n.mapping_on=transport.mapping_start(&n.mapping,u16(n.port))}
     log.infof("network game: %s server on port %d with %d players",game.server==.Dedicated?"dedicated":"listen",n.port,game.players+game.online)
     return ""
 }
@@ -227,57 +231,32 @@ join :: proc(s:^editor.Session,n:^Net_Play) -> string {
 }
 
 @(private)
-Game_Invitation :: struct {
-    key:wire.Invite_Key,
-    targets:[wire.ROUTE_CAPACITY]wire.Address,
+host_game :: proc(s:^editor.Session) -> (invite:wire.Invitation,game:u32,ok,reachable:bool) {
+    offer,at,offered:=editor.collab_host_offer(s)
+    if !offered {return}
+    return net_play_offer_read(offer,at)
 }
 
-// A standalone code carries the preferred endpoint of each kind.
+// The game of an offer, by the addresses the host gave and the one where this
+// guest reaches it, at the port of the game: none while Kai carries the session.
 @(private)
-guest_invite_code :: proc(game:Game_Invitation) -> string {
-    invite:=wire.Invitation{key=game.key}
-    for target in game.targets {
-        if target.kind==.IP6 && target.zone==0 && invite.ipv6=={} {invite.ipv6=target}
-        if target.kind!=.IP4 {continue}
-        if wire.address_global(target) {
-            if invite.public=={} {invite.public=target}
-        } else if invite.lan=={} {invite.lan=target}
+net_play_offer_read :: proc(offer:[]u8,at:transport.Address) -> (invite:wire.Invitation,game:u32,ok,reachable:bool) {
+    if len(offer)<NET_PLAY_OFFER {return}
+    game,_=endian.get_u32(offer[0:4],.Little)
+    if game==0 {return}
+    reachable=offer[4]==0
+    error:wire.Invite_Error
+    invite,error=wire.invite_decode(string(offer[5:NET_PLAY_OFFER]))
+    if error!=.None {return {},game,false,reachable}
+    at:=at
+    at.port=max(invite.lan.port,invite.ipv6.port)
+    switch {
+    case at.kind==.None || at.port==0:
+    case at.kind==.IP6: invite.ipv6=at
+    case !transport.address_global(at): invite.lan=at
+    case invite.public.kind==.None: invite.public=at
     }
-    return wire.invite_encode(invite,context.temp_allocator)
-}
-
-// Kai orders routes by proximity. A mapped game port applies to public
-// IPv4 only. Direct routes use the listening port, including IPv6.
-@(private)
-host_game :: proc(s:^editor.Session) -> (invite:Game_Invitation,game:u32,ok,reachable:bool) {
-    offer,addresses,offered:=editor.collab_host_offer(s)
-    if !offered || len(offer)<NET_PLAY_OFFER {return}
-    port,_:=endian.get_u16(offer[0:2],.Little)
-    external,_:=endian.get_u16(offer[2:4],.Little)
-    game,_=endian.get_u32(offer[4:8],.Little)
-    if game==0 || port==0 {return}
-    invite.key.secret,_=endian.get_u64(offer[8:16],.Little)
-    copy(invite.key.public[:],offer[17:NET_PLAY_OFFER])
-    if !wire.invite_key_valid(invite.key) {return {},game,false,offer[16]==0}
-    routes:wire.Route_Collector
-    for address in addresses {
-        target:=address
-        target.port=port
-        if target.kind==.IP6 {
-            wire.route_add(&routes,{target,.Global_Ip6})
-        } else if target.kind==.IP4 && wire.address_global(target) {
-            if external!=0 {
-                mapped:=target
-                mapped.port=external
-                wire.route_add(&routes,{mapped,.Mapped_Ip4})
-            }
-            wire.route_add(&routes,{target,.Observed_Ip4})
-        } else if target.kind==.IP4 {
-            wire.route_add(&routes,{target,.Lan})
-        }
-    }
-    invite.targets=routes.addresses
-    return invite,game,invite.targets!={},offer[16]==0
+    return invite,game,true,reachable
 }
 
 // Missing presence can mean a busy host. Only a changed offer or the end
@@ -288,7 +267,7 @@ host_still_serving :: proc(s:^editor.Session,n:^Net_Play) -> bool {
     if !heard {return joined}
     offer,_,offered:=editor.collab_host_offer(s)
     if !offered || len(offer)<NET_PLAY_OFFER {return false}
-    game,_:=endian.get_u32(offer[4:8],.Little)
+    game,_:=endian.get_u32(offer[0:4],.Little)
     return game==n.serial
 }
 
@@ -297,18 +276,15 @@ host_still_serving :: proc(s:^editor.Session,n:^Net_Play) -> bool {
 net_play_offer :: proc(s:^editor.Session,out:[]u8) -> int {
     n:=net_play_of(s)
     if !net_play_serving(n) || n.invite.secret==0 || len(out)<NET_PLAY_OFFER {return 0}
-    external,mapping:=u16(0),false
-    if n.mapping_on {
-        status:=wire.mapping_poll(&n.mapping)
-        if status.phase==.Mapped {external=status.external.port}
-        mapping=status.phase==.Pending
+    status:transport.Port_Mapping_Status
+    if n.mapping_on {status=transport.mapping_poll(&n.mapping)}
+    if n.code_key!=n.invite || n.code_external!=status.external {
+        n.code_key,n.code_external=n.invite,status.external
+        copy(n.code[:],net_play_invite(n))
     }
-    endian.put_u16(out[0:2],.Little,u16(n.port))
-    endian.put_u16(out[2:4],.Little,external)
-    endian.put_u32(out[4:8],.Little,n.serial)
-    endian.put_u64(out[8:16],.Little,n.invite.secret)
-    out[16]=u8(mapping)
-    copy(out[17:NET_PLAY_OFFER],n.invite.public[:])
+    endian.put_u32(out[0:4],.Little,n.serial)
+    out[4]=u8(status.phase==.Pending)
+    copy(out[5:NET_PLAY_OFFER],n.code[:])
     return NET_PLAY_OFFER
 }
 
@@ -361,7 +337,7 @@ net_play_begin :: proc(s:^editor.Session,r:^editor.Run) -> bool {
     if n.role==.Client {
         if n.connect=={} || !session_open(s,r,{}) {return false}
         session:=host.app_world_storage(s.app,r.world,multiplayer.Net_Session)
-        multiplayer.invite_give(session,n.connect.key,n.connect.targets)
+        multiplayer.invite_give(session,n.connect)
         return true
     }
     if n.server.handle.pid!=0 {return client_open(s,r,net_play_loopback(n),n.setup.ping,new_player=true)}
@@ -420,7 +396,7 @@ net_play_poll :: proc(s:^editor.Session) {
 
 @(private)
 net_play_loopback :: proc(n:^Net_Play) -> string {
-    return wire.invite_encode({lan=wire.address_loopback(n.port),key=n.invite},context.temp_allocator)
+    return wire.invite_encode({lan=transport.address_ip4(127,0,0,1,n.port),key=n.invite},context.temp_allocator)
 }
 
 // Only extra interactive players need processes.
@@ -442,7 +418,7 @@ launch :: proc(s:^editor.Session,n:^Net_Play) {
 net_play_end :: proc(s:^editor.Session,n:^Net_Play,reason:string) {
     if n.role==.Server {editor.player_processes_close(s)}
     dedicated_close(&n.server)
-    if n.mapping_on {wire.mapping_close(&n.mapping)}
+    if n.mapping_on {transport.mapping_close(&n.mapping)}
     n.mapping_on=false
     n.phase,n.connect,n.serial,n.port=.Idle,{},0,0
     n.invite={}
@@ -542,7 +518,7 @@ net_play_turn :: proc(s:^editor.Session,r:^editor.Run,online,ping:int) -> string
     when !crypto.HAS_RAND_BYTES {return "The game could not start: this system gives no secure random bytes to seal the network with"}
     key:=serve_invited(s,r,port)
     if key=={} {return "The server invitation could not be created"}
-    code:=wire.invite_encode({lan=wire.address_loopback(port),key=key},context.temp_allocator)
+    code:=wire.invite_encode({lan=transport.address_ip4(127,0,0,1,port),key=key},context.temp_allocator)
     for player in 1..=online {
         client:=editor.run_create(s,r.owner,player,1)
         if client==nil {return "There is no room for another run"}
@@ -560,7 +536,7 @@ serve_invited :: proc(s:^editor.Session,r:^editor.Run,port:int) -> (carried:wire
     defer crypto.zero_explicit(&key,size_of(key))
     session:=host.app_world_storage(s.app,r.world,multiplayer.Net_Session)
     if !made || session==nil || !session_open(s,r,{server=true,port=port,invite=true}) {return}
-    multiplayer.invite_give(session,key)
+    multiplayer.invite_give(session,{key=key})
     return {public=key.public,secret=key.secret}
 }
 
@@ -600,9 +576,9 @@ net_play_port :: proc(s:^editor.Session) -> (port:int,refused:string) {
     first,valid:=multiplayer.settings_port(settings)
     if !valid {return 0,fmt.tprintf("Net_Settings.port %d is not a UDP port; give it one from 1 to 65535, or 0 for %d",settings.port,multiplayer.DEFAULT_PORT)}
     for candidate in first..<min(first+NET_PLAY_PORTS,65536) {
-        u:wire.Udp
-        if wire.udp_open_any(&u,candidate) {
-            wire.udp_close(&u)
+        u:transport.Udp
+        if transport.udp_open_any(&u,candidate) {
+            transport.udp_close(&u)
             return candidate,""
         }
     }

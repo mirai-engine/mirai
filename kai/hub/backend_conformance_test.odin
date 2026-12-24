@@ -129,7 +129,7 @@ url_request :: proc(method,url,headers:string,body:="") -> (code:int,answer:stri
     net.set_option(socket,.Receive_Timeout,5*time.Second)
     request:=fmt.tprintf("%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n%s\r\n%s",
                          method,rest[len(host):],host,len(body),headers,body)
-    if !kai.raw_send(socket,transmute([]u8)request) {return}
+    if !http_send(socket,transmute([]u8)request) {return}
     s:=S3_Stream{socket=socket,started=time.tick_now()}
     buffer:=make([dynamic]u8,context.temp_allocator)
     part:[4096]u8

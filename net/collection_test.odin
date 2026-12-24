@@ -87,7 +87,7 @@ collection_insertions_removals_and_slot_reuse_converge_under_loss :: proc(t:^tes
         on_server,on_client:=test_connect(&w,server,client)
         if !testing.expect(t,on_server!=0 && on_client!=0) {return}
     }
-    for endpoint in 0..<3 {sim_endpoint_conditions(&w.sim,endpoint,{latency=0.05,jitter=0.02,loss=0.2,reorder=0.2,duplicate=0.1})}
+    for endpoint in 0..<3 {test_line(&w.sim,endpoint,{latency=0.05,jitter=0.02,loss=0.2,reorder=0.2,duplicate=0.1})}
     source:Bag
     object,_:=object_create(server,{type=type,sources={0=&source}})
     received:[2]Bag

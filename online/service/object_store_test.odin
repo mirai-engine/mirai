@@ -55,7 +55,7 @@ s3_release_redirect :: proc(t:^testing.T) {
         defer net.close(socket)
         net.set_option(socket,.Receive_Timeout,3*time.Second)
         request:=fmt.tprintf("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n",path,sv.http.port)
-        testing.expect(t,kai.raw_send(socket,transmute([]u8)request))
+        testing.expect(t,hub.http_send(socket,transmute([]u8)request))
         buf:[4096]u8
         n:=0
         for n<len(buf) {

@@ -7,6 +7,7 @@ import "core:testing"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:std/serial"
+import "mirai:transport"
 
 @(private)
 random_vitals :: proc(state:^u64) -> Test_Vitals {
@@ -201,7 +202,7 @@ protocols_reject_what_they_cannot_replicate_and_hash_every_choice :: proc(t:^tes
     testing.expect(t,hash_of(&schema,narrow,"T",{.Reliable})!=reference)
     unsealed:Protocol;protocol_init(&unsealed);defer protocol_destroy(&unsealed)
     host:Host
-    testing.expect_value(t,host_init(&host,{mode=.Server,protocol=&unsealed,transport={send=proc(data:rawptr,batch:[]Datagram) -> int {return len(batch)},receive=proc(data:rawptr,batch:[]Datagram) -> int {return 0}}}),Error.Invalid)
+    testing.expect_value(t,host_init(&host,{mode=.Server,protocol=&unsealed,network={send=proc(data:rawptr,batch:[]transport.Datagram) {},receive=proc(data:rawptr,batch:[]transport.Datagram) -> int {return 0}}}),Error.Invalid)
 }
 
 @(private)
@@ -463,7 +464,7 @@ a_client_that_stalls_past_the_acknowledgement_window_keeps_its_replicas :: proc(
         }
         host_publish(s.server,tick)
         s.w.now+=TEST_STEP
-        sim_network_advance(&s.w.sim,s.w.now)
+        s.w.sim.now=s.w.now
         host_update(s.server,s.w.now)
         host_poll(s.server)
     }
@@ -492,8 +493,8 @@ an_object_retyped_keeps_its_replica_and_takes_the_fragments_of_its_new_type :: p
         case .Object_Created:   if command.retyped {seen.retyped+=1} else {seen.created+=1}
         }
     }
-    harsh:=Sim_Conditions{latency=0.05,jitter=0.02,loss=0.3,duplicate=0.1,reorder=0.2,reorder_delay=0.04}
-    for conditions,index in ([]Sim_Conditions{{},harsh}) {
+    harsh:=transport.Link_Conditions{latency=0.05,jitter=0.02,loss=0.3,duplicate=0.1,reorder=0.2,reorder_delay=0.04}
+    for conditions,index in ([]transport.Link_Conditions{{},harsh}) {
         s:=new(Scene);defer free(s)
         scene_init(s,2,{max_objects=16},seed=u64(40+index));defer scene_destroy(s)
         transforms:[4]Test_Transform
@@ -512,7 +513,7 @@ an_object_retyped_keeps_its_replica_and_takes_the_fragments_of_its_new_type :: p
         for _ in 0..<40 {scene_tick(s,&tick,visit,&seen)}
         testing.expect_value(t,seen.created,8)
         for object in objects {testing.expect_value(t,object_bind(s.clients[0],object,u64(object)+100),Error.None)}
-        for endpoint in 0..=2 {sim_endpoint_conditions(&s.w.sim,endpoint,conditions)}
+        for endpoint in 0..=2 {test_line(&s.w.sim,endpoint,conditions)}
         state:=u64(9+index)
         unsound:=0
         for step in 0..<400 {
@@ -531,7 +532,7 @@ an_object_retyped_keeps_its_replica_and_takes_the_fragments_of_its_new_type :: p
             unsound+=int(!test_baselines_counted(s.server))
             for client,k in s.clients[:s.count] {unsound+=int(!test_baselines_match(s.server,client,s.on_server[k]))}
         }
-        for endpoint in 0..=2 {sim_endpoint_conditions(&s.w.sim,endpoint,{})}
+        for endpoint in 0..=2 {test_line(&s.w.sim,endpoint,{})}
         for _ in 0..<200 {scene_tick(s,&tick,visit,&seen)}
         testing.expectf(t,unsound==0,"conditions %d: %d ticks with a baseline of another type or miscounted",index,unsound)
         testing.expectf(t,seen.destroyed==0 && seen.created==8 && seen.retyped>0,"conditions %d: %d replicas destroyed, %d created and %d retyped",index,seen.destroyed,seen.created,seen.retyped)
@@ -571,7 +572,7 @@ a_reliable_event_of_6_kb_with_4_kb_of_bytes_arrives_whole_and_hostile_event_byte
         testing.expect(t,!unreliable && reliable,"only a reliable event exceeds a datagram")
     }
     s:Scene;scene_init(&s,1);defer scene_destroy(&s)
-    sim_endpoint_conditions(&s.w.sim,1,{loss=0.2})
+    test_line(&s.w.sim,1,{loss=0.2})
     value:Test_Big
     for &v,i in value.values {v=u32(i*2654435761)}
     for &b,i in value.bytes {b=u8(i*31+i/256)}

@@ -6,6 +6,7 @@ import "core:testing"
 import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 
 // The protocol of a session with the memory ending at each request in turn:
 // the session is refused and frees what it took, and with memory it is built.
@@ -39,9 +40,9 @@ a_session_without_memory_is_refused_and_a_connection_without_room_is_closed :: p
 
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=17,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,17)) {return}
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,0,.Server)) {return}
     defer session_destroy(&s)

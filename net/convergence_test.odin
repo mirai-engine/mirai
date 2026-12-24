@@ -3,6 +3,7 @@ package mirai_net
 import "core:fmt"
 import "core:testing"
 import "mirai:std/base"
+import "mirai:transport"
 
 @(private)
 Crowd :: struct {
@@ -63,8 +64,8 @@ replication_converges_under_loss_reordering_and_duplication :: proc(t:^testing.T
     c:=new(Crowd);defer free(c)
     state:=u64(8)
     for i in 0..<150 {testing.expect_value(t,crowd_spawn(s,c,i,&state,i%2==0),Error.None)}
-    harsh:=Sim_Conditions{latency=0.05,jitter=0.02,loss=0.3,duplicate=0.1,reorder=0.2,reorder_delay=0.04}
-    for endpoint in 0..=3 {sim_endpoint_conditions(&s.w.sim,endpoint,harsh)}
+    harsh:=transport.Link_Conditions{latency=0.05,jitter=0.02,loss=0.3,duplicate=0.1,reorder=0.2,reorder_delay=0.04}
+    for endpoint in 0..=3 {test_line(&s.w.sim,endpoint,harsh)}
     tick:=u32(0)
     // Between ticks the shared baselines count their links, and each active one is what its client kept.
     unsound:=0
@@ -377,9 +378,9 @@ an_old_acknowledgement_never_activates_a_baseline_asked_for_after_the_link_forgo
         client:=test_host(&w,{mode=.Client,protocol=&tp.protocol,replication=replication})
         on_server,on_client:=test_connect(&w,server,client)
         testing.expect(t,on_server!=0 && on_client!=0)
-        slow:=Sim_Conditions{latency=0.05}
-        sim_endpoint_conditions(&w.sim,0,slow)
-        sim_endpoint_conditions(&w.sim,1,slow)
+        slow:=transport.Link_Conditions{latency=0.05}
+        test_line(&w.sim,0,slow)
+        test_line(&w.sim,1,slow)
         state:=u64(5)
         target,other:=random_transform(&state),random_transform(&state)
         object,_:=object_create(server,{type=tp.prop,sources={0=&target},poll=true,priority=1000})
@@ -415,9 +416,9 @@ an_old_acknowledgement_never_activates_a_baseline_asked_for_after_the_link_forgo
         } else {
             object_set_owner(server,object,on_server)
         }
-        sim_endpoint_conditions(&w.sim,0,{latency=0.05,loss=1})
+        test_line(&w.sim,0,{latency=0.05,loss=1})
         step(&w,server,client,&target,&other,&tick)
-        sim_endpoint_conditions(&w.sim,0,slow)
+        test_line(&w.sim,0,slow)
         testing.expectf(t,p.repl.link[o]==.Created && p.repl.active[o]==0 && p.repl.pending[o]==1,"leave_scope %v: link %v active %v pending %v",
             leave_scope,p.repl.link[o],p.repl.active[o],p.repl.pending[o])
         unsound:=0

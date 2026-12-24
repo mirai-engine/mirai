@@ -7,11 +7,12 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "mirai:std/base"
+import "mirai:transport"
 
 // Opt-in: mirai test net a_reliable_stream_on_udp_loopback -define:NET_BENCHMARK=true
 // A server streams to a client on one reliable channel over UDP on 127.0.0.1, both hosts with their
 // worker thread and a thread for their simulation half; the client checks every byte. It prints the
-// rate, the CPU of each side per GiB and the datagrams and transport calls per GiB, and asserts no
+// rate, the CPU of each side per GiB and the datagrams and socket calls per GiB, and asserts no
 // speed.
 @(test)
 a_reliable_stream_on_udp_loopback :: proc(t:^testing.T) {
@@ -25,27 +26,20 @@ a_reliable_stream_on_udp_loopback :: proc(t:^testing.T) {
 }
 
 @(private="file")
-Counted :: struct {inner:Transport,sends,receives,empty,waits:u64}
+Counted :: struct {inner:transport.Transport,sends,receives,empty:u64}
 
 @(private="file")
-counted_transport :: proc(c:^Counted) -> Transport {
-    return {data=c,send=proc(data:rawptr,batch:[]Datagram) -> int {
+counted_transport :: proc(c:^Counted) -> transport.Transport {
+    return {data=c,send=proc(data:rawptr,batch:[]transport.Datagram) {
         c:=(^Counted)(data)
         sync.atomic_add(&c.sends,1)
-        return c.inner.send(c.inner.data,batch)
-    },receive=proc(data:rawptr,batch:[]Datagram) -> int {
+        c.inner.send(c.inner.data,batch)
+    },receive=proc(data:rawptr,batch:[]transport.Datagram) -> int {
         c:=(^Counted)(data)
         sync.atomic_add(&c.receives,1)
         got:=c.inner.receive(c.inner.data,batch)
         if got==0 {sync.atomic_add(&c.empty,1)}
         return got
-    },wait=proc(data:rawptr,seconds:f64) {
-        c:=(^Counted)(data)
-        sync.atomic_add(&c.waits,1)
-        c.inner.wait(c.inner.data,seconds)
-    },wake=proc(data:rawptr) {
-        c:=(^Counted)(data)
-        c.inner.wake(c.inner.data)
     }}
 }
 
@@ -64,21 +58,21 @@ Side :: struct {
 
 @(private="file")
 rate_case :: proc(t:^testing.T,blob:[]u8,total,size:int) {
-    sockets:[2]Udp
+    sockets:[2]transport.Udp
     for &socket in sockets {
-        if !testing.expect(t,udp_open(&socket,address_loopback(0)),"cannot bind a UDP socket on 127.0.0.1") {return}
+        if !testing.expect(t,transport.udp_open(&socket,transport.address_ip4(127,0,0,1,0)),"cannot bind a UDP socket on 127.0.0.1") {return}
     }
-    defer for &socket in sockets {udp_close(&socket)}
-    counted:=[2]Counted{{inner=udp_transport(&sockets[0])},{inner=udp_transport(&sockets[1])}}
+    defer for &socket in sockets {transport.udp_close(&socket)}
+    counted:=[2]Counted{{inner=transport.udp_transport(&sockets[0])},{inner=transport.udp_transport(&sockets[1])}}
     channels:=[]Channel_Desc{{kind=.Reliable,queue_bytes=4<<20}}
     hosts:[2]^Host
     for &h,i in hosts {
         h=new(Host)
-        desc:=Host_Desc{mode=i==0?.Server:.Client,transport=counted_transport(&counted[i]),channels=channels,protocol_id=7,seed=u64(i+1),frame_bytes=8<<20,command_bytes=8<<20,command_count=1<<16}
+        desc:=Host_Desc{mode=i==0?.Server:.Client,network=counted_transport(&counted[i]),channels=channels,protocol_id=7,frame_bytes=8<<20,command_bytes=8<<20,command_count=1<<16}
         if !testing.expect_value(t,host_init(h,desc),Error.None) {return}
     }
     defer for h in hosts {host_destroy(h);free(h)}
-    testing.expect(t,worker_start(hosts[0]) && worker_start(hosts[1]))
+    testing.expect(t,worker_start(hosts[0],&sockets[0]) && worker_start(hosts[1],&sockets[1]))
     host_connect(hosts[1],sockets[0].address)
     sides:[2]Side
     for _ in 0..<2000 {
@@ -118,11 +112,10 @@ rate_case :: proc(t:^testing.T,blob:[]u8,total,size:int) {
         f64(counted[1].sends-calls_before[1].sends+counted[1].receives-calls_before[1].receives),
     }
     link,_:=connection_stats(hosts[0],sides[0].connection)
-    fmt.printfln("NET_RATE_LINK,lost=%v,cuts=%v,resent=%v,rtt_ms=%.2f,limit_MiB_per_s=%.0f",link.packets_lost,link.send_limit_cuts,link.chunks_resent,link.rtt*1000,link.send_limit/(1<<20))
-    waits:=f64(counted[0].waits-calls_before[0].waits+counted[1].waits-calls_before[1].waits)
-    fmt.printfln("NET_RATE,message=%v,MiB=%v,seconds=%.2f,MiB_per_s=%.1f,sender_cpu_s_per_GiB=%.2f,receiver_cpu_s_per_GiB=%.2f,datagrams_per_GiB=%.0f,sender_calls_per_GiB=%.0f,receiver_calls_per_GiB=%.0f,empty_receives_per_GiB=%.0f,waits_per_GiB=%.0f",
+    fmt.printfln("NET_RATE_LINK,lost=%v,bytes_resent=%v,rtt_ms=%.2f,rate_MiB_per_s=%.0f",link.packets_lost,link.bytes_resent,link.rtt*1000,link.rate/(1<<20))
+    fmt.printfln("NET_RATE,message=%v,MiB=%v,seconds=%.2f,MiB_per_s=%.1f,sender_cpu_s_per_GiB=%.2f,receiver_cpu_s_per_GiB=%.2f,datagrams_per_GiB=%.0f,sender_calls_per_GiB=%.0f,receiver_calls_per_GiB=%.0f,empty_receives_per_GiB=%.0f",
         size==0?"streamed":fmt.tprintf("%v",size),sides[1].moved>>20,seconds,f64(sides[1].moved)/f64(1<<20)/seconds,cpu[0]/gib,cpu[1]/gib,datagrams/gib,calls[0]/gib,calls[1]/gib,
-        f64(counted[0].empty-calls_before[0].empty+counted[1].empty-calls_before[1].empty)/gib,waits/gib)
+        f64(counted[0].empty-calls_before[0].empty+counted[1].empty-calls_before[1].empty)/gib)
     testing.expectf(t,sides[1].done && !sides[1].failed,"the client receives the %v bytes in order (%v)",total,sides[1].moved)
 }
 

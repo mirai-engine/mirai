@@ -3,6 +3,7 @@ package online
 import "core:crypto/ed25519"
 import "mirai:kai"
 import wire "mirai:net"
+import "mirai:transport"
 
 Match_Id :: distinct [16]u8
 Ticket_Id :: distinct [16]u8
@@ -23,7 +24,7 @@ match_ticket_verify :: proc(t:^Match_Ticket,hub:kai.Key,now:i64) -> kai.Error {
        t.host_key=={} || t.guest_session_key=={} || t.epoch==0 || t.is_guest>1 ||
        (t.is_guest==1)!=(t.account_id=={}) {return .Corrupt}
     if i64(t.expires_at)<=now {return .Expired}
-    if !wire.ticket_verify(t^,wire.Key(hub),t.host_key,t.game_id,t.release_id,u64(t.epoch),now) {
+    if !wire.ticket_verify(t^,transport.Key(hub),t.host_key,t.game_id,t.release_id,u64(t.epoch),now) {
         return .Unauthorized
     }
     return .None
@@ -43,7 +44,7 @@ match_ticket_consume :: proc(t:^Match_Ticket,hub:kai.Key,now:i64,lease:^Match_Le
     if lease==nil || ledger==nil || lease.match_id!=t.match_id ||
        lease.host_key!=t.host_key || lease.game_id!=t.game_id ||
        lease.release_id!=t.release_id || lease.epoch!=t.epoch ||
-       wire.Key(guest)!=t.guest_session_key || lease.joining_open!=1 ||
+       transport.Key(guest)!=t.guest_session_key || lease.joining_open!=1 ||
        t.is_guest==1 && lease.guests_allowed!=1 {return .Unauthorized}
     if lease.current_players>=lease.max_players {return .No_Space}
     if !wire.ticket_consume(ledger,t.ticket_id,i64(t.expires_at),now) {return .Unauthorized}
@@ -56,7 +57,7 @@ match_lease_sign :: proc(kind:Match_Op,l:^Match_Lease,host:^kai.Identity) -> kai
     defer ed25519.private_key_clear(&key)
     if !ed25519.private_key_set_bytes(&key,host.seed[:]) {return .Invalid_Argument}
     l.seq+=1
-    l.host_key=wire.Key(host.key)
+    l.host_key=transport.Key(host.key)
     if !wire.play_lease_sign(kind,l,&key) {return .Invalid_Argument}
     return .None
 }

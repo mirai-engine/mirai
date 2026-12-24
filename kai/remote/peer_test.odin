@@ -1,5 +1,6 @@
 package remote
 
+import "core:fmt"
 import "core:net"
 import "core:strings"
 import "core:sync"
@@ -9,15 +10,34 @@ import "core:time"
 import "mirai:kai"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:transport"
 
-// A port of loopback that nothing holds now.
+// Two machines and the server that introduces them.
 @(private="file")
-free_port :: proc() -> int {
-    s,e:=net.listen_tcp({net.IP4_Loopback,0})
-    if e!=nil {return 0}
-    defer net.close(s)
-    bound,_:=net.bound_endpoint(s)
-    return bound.port
+Pair :: struct {
+    server:kai.Link,
+    ends:[2]^kai.Conn,
+    nodes:[2]transport.Key,
+}
+
+@(private="file")
+pair_open :: proc(t:^testing.T,p:^Pair,ids:[2]kai.Identity) -> bool {
+    identity:=kai.identity_make()
+    if !testing.expect(t,kai.link_bind(&p.server,net.IP4_Loopback,0) && kai.link_serve(&p.server,identity,8)) {return false}
+    for &c,i in p.ends {
+        e:kai.Error
+        c,e=kai.conn_dial(fmt.tprintf("127.0.0.1:%d",kai.link_port(&p.server)),ids[i],identity.key)
+        if !testing.expect_value(t,e,kai.Error.None) {return false}
+        p.nodes[i]=c.link.endpoint.desc.identity.public
+    }
+    kai.link_introduce(&p.server,p.nodes[0],p.nodes[1],.Direct)
+    return true
+}
+
+@(private="file")
+pair_close :: proc(p:^Pair) {
+    for c in p.ends {if c!=nil {kai.conn_free(c)}}
+    kai.link_stop(&p.server)
 }
 
 // A member that serves the files of a revision ends a meeting at the first
@@ -65,17 +85,19 @@ a_member_ends_a_meeting_at_a_hostile_frame :: proc(t:^testing.T) {
         {"a Get with bytes after it",.Get,body(id,team[:],repo[:],{1,0},served[:],{0}),false},
         {"a Get read whole",.Get,body(id,team[:],repo[:],{2,0},served[:],private[:]),true},
     }
-    buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+    buffer:=make([]u8,kai.FRAME_MAX)
     defer delete(buffer)
+    pair:Pair
+    defer pair_close(&pair)
+    if !pair_open(t,&pair,{downloader,member}) {return}
     for c in cases {
-        mine,theirs:=free_port(),free_port()
         job,_:=new(Peer_Job)
-        job^={&p,team,{key=downloader.key,ip=kai.ip_of(net.IP4_Loopback),port=u16le(mine),repo=repo,revision=revision},held,theirs}
+        job^={&p,team,{source={downloader.key,pair.nodes[0]},repo=repo,revision=revision},held,kai.link_hold(pair.ends[1])}
         sync.atomic_add(&held.users,1)
         sync.atomic_add(&p.serving,1)
         sync.wait_group_add(&p.done,1)
         thread.create_and_start_with_poly_data(job,peer_run,context,self_cleanup=true)
-        conn,ce:=kai.conn_meet(mine,{net.IP4_Loopback,theirs},downloader,member.key,true)
+        conn,ce:=kai.conn_meet(pair.ends[0],pair.nodes[1],member.key)
         if !testing.expectf(t,ce==.None,"%s: the two meet: %v",c.name,ce) {continue}
         kai.conn_patience(conn,RECEIVE_SLICE)
         testing.expectf(t,kai.conn_send(conn,c.kind,c.body),"%s: it is sent",c.name)
@@ -120,7 +142,7 @@ ddc_rejects_corrupt_unsolicited_and_over_budget_chunks :: proc(t:^testing.T) {
         kai.write_bytes(&w,{1,2,tc.corrupt?4:3})
         f:Fake
         script :: proc(f:^Fake,c:^kai.Conn) {
-            buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+            buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
             if _,id,_,ok:=fake_receive(f,c,buffer);ok {
                 fake_send(c,.Chunks,id,(^kai.Writer)(f.data).data[:])
                 fake_send(c,.Ok,id,{1,0,0,0,0,0,0,0})
@@ -142,11 +164,15 @@ ddc_rejects_corrupt_unsolicited_and_over_budget_chunks :: proc(t:^testing.T) {
 
 @(test)
 ddc_meeting_ends_at_the_shared_deadline :: proc(t:^testing.T) {
+    ids:=[2]kai.Identity{kai.identity_make(),kai.identity_make()}
+    pair:Pair
+    defer pair_close(&pair)
+    if !pair_open(t,&pair,ids) {return}
+    // The other is there and lets nobody in.
     began:=time.tick_now()
-    _,e:=kai.conn_meet(free_port(),{net.IP4_Loopback,free_port()},
-                       kai.identity_make(),kai.identity_make().key,true,nil,DDC_PEER_TIMEOUT)
-    testing.expect_value(t,e,kai.Error.Unreachable)
-    testing.expect(t,time.tick_since(began)<DDC_PEER_TIMEOUT+150*time.Millisecond)
+    _,e:=kai.conn_meet(pair.ends[0],pair.nodes[1],ids[1].key,nil,DDC_PEER_TIMEOUT)
+    testing.expect(t,e==.Missing || e==.Unreachable)
+    testing.expect(t,time.tick_since(began)<DDC_PEER_TIMEOUT+300*time.Millisecond)
 }
 
 // A member serves the outputs of its store another asks, and never a shader:
@@ -169,7 +195,7 @@ a_member_never_serves_a_shader :: proc(t:^testing.T) {
     testing.expect_value(t,store.ref_set(&s,ddc_namespace(TEAM,TOOLCHAIN),store.hex(key,&name),output),store.Error.None)
     f:Fake
     if !testing.expect(t,fake_start(&f,proc(f:^Fake,c:^kai.Conn) {
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         out,e:=kai.chunk_out_make(c,.Chunks,nil,context.temp_allocator)
         if e!=.None {return}
         ddc_serve((^Peers)(f.data),c,TEAM,TOOLCHAIN,buffer,&out,time.tick_add(time.tick_now(),2*time.Second))

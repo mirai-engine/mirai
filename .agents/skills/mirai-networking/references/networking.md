@@ -11,12 +11,14 @@ keeps the contracts between files.
 
 ## Transport
 
-`Transport` moves datagrams and never blocks.
+[`mirai:transport`](../../../../transport/README.md) has the sockets, the handshake, the sealing,
+the congestion control, the streams and the relay. A `net.Host` owns one of its endpoints:
+replication goes in the `Extension` bytes of its datagrams, reliable channels in streams and the
+others in messages.
 
-- `Udp` binds IPv6 and IPv4 in one socket with `address_any6`. `address_parse` takes only literal
-  addresses; names go through `resolve_start`.
-- `Sim_Network` is the deterministic one of the tests. `Conditioner` adds latency, jitter and loss
-  to a real one (the round trip is twice the latency).
+- `Host_Desc.network` is what moves the datagrams: `udp_transport` of a socket (`udp_open_any` binds
+  IPv6 and IPv4 at once), or `sim_transport` of a `Sim_Network`, the deterministic one of the tests.
+- `Conditioner` adds latency, jitter and loss to a real one (the round trip is twice the latency).
 
 ## Host: two halves
 
@@ -40,24 +42,22 @@ wire.host_update(&host, wire.host_time(&host))
 
 ## Connections
 
-A different transport version, schema or channels is `Denied_Protocol`.
+Another `LAYOUT_VERSION` or `Host_Desc.version` is `Denied_Version`; another schema or channels,
+`Denied_Protocol`.
 
-- **Handshake:** Noise in two datagrams. An invitation carries the key of the server (`NKpsk0`) and
-  the first one already has data; without it, the client first asks for the key. Between known
-  identities it is `IK`, and `Host_Desc.authorize` decides only after the client is confirmed.
-- **Several addresses** are tried at once and the first that authenticates wins. A denial ends the
-  attempt only when all denied.
-- **Against floods:** what does not carry a valid MAC costs no key exchange, an *Initiate* opens at
-  most once, a busy server answers with a cookie, and the first packet is padded so nobody is
-  amplified.
-- **Sealing:** always AEGIS-128L, with forward secrecy. Without randomness of the system there is no
-  host.
-- **Roaming:** a newer authentic datagram from another address moves the connection there.
-- **From relay to direct:** `host_probe` checks the direct path without losing the relay; only
-  authentic data moves the connection.
-- **Congestion** follows the queue delay, and losses only slow it down with a queue. Late packets
-  deliver only what is safe out of order.
-- **Closing** sends its reason twice. Silence is `Timeout`, and a corrupt authentic packet
+- **Who:** an invitation carries the key of the server and a secret, and who lacks them is
+  `Unauthorized`. Without one, anybody with the address enters, by a key that everybody with the
+  protocol knows. Between known identities `Host_Desc.authorize` decides: it is asked more than
+  once and only decides.
+- A client hears `Connected` after three round trips, and nothing of the game goes earlier.
+- **Several addresses** are tried at once and the first that authenticates wins.
+- **By key:** `host_coordinate` stays connected to a coordinator, `host_advertise_port` tells it
+  where else the host is, and `host_connect_identity` then needs no address. Without one it needs
+  the coordinator first: with neither, the attempt ends at once. `host_coordinate` with no key ends
+  it and keeps the connections. Both ends name its `Host_Desc.application`.
+- **Relay:** if the coordinator allows it, it carries what goes nowhere else, and the direct path
+  takes over once proven (`connection_stats(...).relayed`).
+- **Closing** brings its reason. Silence is `Timeout`, and a corrupt authentic packet
   `Protocol_Error`.
 
 ## Channels
@@ -125,6 +125,7 @@ with its parent, and a teleport cuts it.
 ## Known limits
 
 - A route that gets slower looks like a queue for a while.
+- What comes in a late datagram is not taken, but for its messages.
 - A client stages one large creation at a time.
 - A large update can arrive split between datagrams.
 - `object_read` gives zero for a reference not yet bound: read it again when bindings change.

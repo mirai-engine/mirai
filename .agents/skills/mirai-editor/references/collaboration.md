@@ -3,8 +3,8 @@
 Code: `editor/collab*.odin`. Several editors share one scene over `mirai:net`, without the
 `multiplayer` plugin: the **host** owns the files and the order of edits, and **guests** hold the
 scene in memory. A session belongs to a repository of a Kai team: only members with a role in it see
-it, never outsiders, even if it is public. The server introduces the ends and can
-[relay](../../mirai-kai/references/sync.md#live-sessions).
+it, never outsiders, even if it is public. The server is the coordinator of both ends: it introduces
+them and can [relay](../../mirai-kai/references/sync.md#live-sessions).
 
 ## Entering and leaving
 
@@ -15,9 +15,10 @@ it, never outsiders, even if it is public. The server introduces the ends and ca
 - **Host.** It refuses unresolved Kai conflicts and backs up its revision, which guests build. If
   the server connection drops there is a grace to return; losing write access closes the session.
 - **Guest.** It saves its tabs, closes the local project, builds the host's revision (`Updating`),
-  takes the scene (`Syncing`) and can then edit (`Joined`). Admission needs a claim signed by the
-  device key over both session keys, from a peer the server introduced. It tries direct UDP twice,
-  then the relay, and goes back to direct when that works.
+  takes the scene (`Syncing`) and can then edit (`Joined`). Admission needs a key of the session
+  that its device key signed, from a peer the server introduced. It goes directly, by the server
+  while nothing else gets through, and directly again when that works; without any answer it tries
+  once more from another port.
 - A `Reader` views, selects and plays alone. Revoking access disconnects. Rejoining with the same
   device key takes back the seat and color.
 
@@ -72,7 +73,8 @@ Both ends need the same `COLLAB_VERSION`, revision, source digest and world layo
 While hosting, the host's Play always serves a networked game
 ([networked Play](../../mirai-networking/references/multiplayer.md#networked-play)) from the scene
 frozen when it began. A guest enters with **Join game** (`play.join`) into a separate world, without
-touching the document. The game connects over its own direct UDP: the relay does not carry it. While
+touching the document. The offer carries the invitation of the game, and the guest also tries the
+address at which it reaches the host. The server never carries a game. While
 joined, a local `play.start` is refused.
 
 ## Where each one plays

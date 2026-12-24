@@ -35,7 +35,7 @@ client_connects_over_ipv6_loopback :: proc(t:^testing.T) {
     identity:=kai.identity_make()
     if !testing.expect_value(t,remote.session_open(&six,server_name(&sv,fmt.tprintf("[::1]:%d",sv.port)),identity),kai.Error.None) {return}
     defer remote.session_close(&six)
-    testing.expect(t,kai.ip_loopback(kai.conn_local(six.c)) && kai.address_of(kai.conn_local(six.c))==net.Address(net.IP6_Loopback),"the machine reaches the server from ::1")
+    testing.expect(t,six.c.remote.address==net.Address(net.IP6_Loopback),"the machine reaches the server at ::1")
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.team_create(&six,team,"studio","ana","desk",{}),kai.Error.None)
@@ -49,7 +49,6 @@ client_connects_over_ipv6_loopback :: proc(t:^testing.T) {
     testing.expect_value(t,remote.push_head(&six,&s,team,repo,revision,nil),kai.Error.None)
     m,me:=remote.branch_move(&six,team,repo,"main",{},revision)
     testing.expect(t,me==.None && m.held==revision,"main is published over IPv6")
-    // Watching, the machine says where a member meets it: an address of 16 bytes.
     testing.expect_value(t,remote.watch(&six,team),kai.Error.None)
     testing.expect_value(t,remote.holds(&six,team,repo,revision),kai.Error.None)
 
@@ -58,13 +57,10 @@ client_connects_over_ipv6_loopback :: proc(t:^testing.T) {
     testing.expect_value(t,remote.team_create(&four,kai.random_id(kai.Team_Id),"other","bo","mac",{}),kai.Error.None)
     sync.mutex_lock(&sv.lock)
     seen:=make([dynamic]net.Address,context.temp_allocator)
-    held:kai.Ip
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
         append(&seen,x.address)
-        if x.watching {held=x.meet_ip}
     }
     sync.mutex_unlock(&sv.lock)
     testing.expectf(t,len(seen)==2 && (seen[0]==net.Address(net.IP6_Loopback) && seen[1]==net.Address(net.IP4_Loopback) || seen[1]==net.Address(net.IP6_Loopback) && seen[0]==net.Address(net.IP4_Loopback)),"each machine is seen at its own family's address: %v",seen)
-    testing.expect(t,held==kai.Ip{15=1},"the server keeps where the machine of IPv6 meets members")
 }

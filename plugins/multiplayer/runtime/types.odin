@@ -156,7 +156,7 @@ Driver_State :: struct {
 Net_Settings :: struct {
     protocol_id:u32,
     version:u32,
-    seed:u64,
+    seed:u64,                // of the losses of a link made worse (--loss)
     port:int `mirai:"min=0,max=65535"`, // UDP: the one a server opens without --server <port>, and a client joins at an address without one. DEFAULT_PORT
     max_clients:int,         // server. 32
     timeout:f64,             // seconds of silence after which the other end is given up. 10

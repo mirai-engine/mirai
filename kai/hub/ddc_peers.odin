@@ -10,8 +10,6 @@ import "mirai:store"
 @(private)
 DDC_Peer :: struct {
     toolchain:store.Hash,
-    ip:kai.Ip,
-    port:u16,
     token:[32]u8, // hash only, for rechecking expiry and revocation
 }
 
@@ -57,9 +55,6 @@ ddc_sources :: proc(se:^Caller,o:^authority.Team,ask:DDC_Peer,wan:bool,
                     out:^[kai.SOURCES_MAX]kai.Cache_Source) -> (n:int) {
     sv:=se.sv
     ddc_prune(sv,o.id,o)
-    Meet :: struct #packed {
-        key:kai.Key, ip:kai.Ip, port:u16le, repo:kai.Repo_Id, toolchain:store.Hash,
-    }
     for lan in ([2]bool{true,false}) {
         if !lan && !wan {break}
         peers: for i,p in sv.ddc_peers {
@@ -67,11 +62,10 @@ ddc_sources :: proc(se:^Caller,o:^authority.Team,ask:DDC_Peer,wan:bool,
             if x.watch_team!=o.id || p.toolchain!=ask.toolchain || x.c.peer==se.key {continue}
             if (kai.ip_of(se.c.remote.address)==kai.ip_of(x.c.remote.address))!=lan {continue}
             for prior in out[:n] {if prior.key==x.c.peer {continue peers}}
-            m:=Meet{key=se.key,toolchain=p.toolchain}
-            m.ip,m.port=meet_place(se.c,ask.ip,ask.port,x.c)
+            m:=kai.Meeting{source={se.key,se.c.node},revision=p.toolchain}
             if !event_put(x,o.id,.Meet,mem.ptr_to_bytes(&m)) {continue}
-            out[n]={key=x.c.peer,lan=u8(lan)}
-            out[n].ip,out[n].port=meet_place(x.c,p.ip,p.port,se.c)
+            kai.link_introduce(&sv.link,se.c.node,x.c.node,.Direct)
+            out[n]={source={x.c.peer,x.c.node},lan=u8(lan)}
             n+=1
             if n==len(out) {return}
         }
@@ -82,14 +76,10 @@ ddc_sources :: proc(se:^Caller,o:^authority.Team,ask:DDC_Peer,wan:bool,
 @(private)
 request_ddc :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Reader) -> bool {
     p:=DDC_Peer{toolchain=kai.read_value(r,store.Hash)}
-    p.ip=kai.read_value(r,kai.Ip)
-    p.port=u16(kai.read_value(r,u16le))
     write:=kind==.Cache_Holds
     wan:=false
     if !write {wan=kai.read_value(r,u8)!=0}
-    if !whole(r) || (!write && p.toolchain=={}) || (p.port==0 && p.toolchain!={}) {
-        return false
-    }
+    if !whole(r) || !write && p.toolchain=={} {return false}
     // Introductions never inherit a cached standing from before a revocation.
     se.standing={}
     if !session_may(se,team,kai.CACHE,write) {return settle(se,id,.Unauthorized)}

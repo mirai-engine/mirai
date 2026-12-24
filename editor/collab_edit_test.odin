@@ -16,6 +16,7 @@ import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 @(test)
 an_edit_of_another_end_makes_entities_that_its_other_rows_name_by_id :: proc(t:^testing.T) {
@@ -294,21 +295,20 @@ session_messages_are_bounded_by_sender_and_type_before_assembly :: proc(t:^testi
 @(test)
 a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
     SIZE :: 32<<20
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=3,endpoints=2,packets=8192})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,3)) {return}
+    defer transport.sim_destroy(&network)
     host,guest:=new(Collab_State),new(Collab_State)
     defer free(host);defer free(guest)
     host.role,guest.role=.Host,.Guest
     for st,i in ([2]^Collab_State{host,guest}) {
         mode:=wire.Mode.Server if i==0 else .Client
-        transport:=wire.sim_endpoint_transport(&network,i)
-        testing.expect_value(t,wire.host_init(&st.host,{mode=mode,transport=transport,seed=u64(7+i),max_connections=COLLAB_PEERS-1,protocol_id=COLLAB_PROTOCOL,version=COLLAB_VERSION,channels=COLLAB_CHANNELS}),.None)
+        testing.expect_value(t,wire.host_init(&st.host,{mode=mode,network=transport.sim_transport(&network,i),max_connections=COLLAB_PEERS-1,protocol_id=COLLAB_PROTOCOL,version=COLLAB_VERSION,channels=COLLAB_CHANNELS}),.None)
     }
     defer {wire.host_destroy(&host.host);wire.host_destroy(&guest.host)}
     defer {collab_peer_free(&host.peers[1]);collab_peer_free(&guest.peers[0])}
-    wire.sim_endpoint_conditions(&network,0,{loss=0.05})
-    wire.host_connect(&guest.host,wire.address_memory(0))
+    network.endpoints[0].line.conditions={loss=0.05}
+    wire.host_connect(&guest.host,transport.address_memory(0))
     w:serial.Writer
     collab_begin(&w,.Snapshot,SIZE+8)
     for i in 0..<SIZE {serial.write_scalar(&w,u8(i*13+i>>16))}
@@ -317,7 +317,7 @@ a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
     queued,arrived:=false,false
     for _ in 0..<40000 {
         now+=1.0/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         wire.host_update(&host.host,now);wire.host_update(&guest.host,now)
         for command in wire.host_poll(&host.host) {
             if command.kind==.Connected {host.peers[1]={used=true,connection=command.connection}}

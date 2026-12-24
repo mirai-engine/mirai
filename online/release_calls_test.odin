@@ -12,7 +12,7 @@ import "mirai:store"
 @(test)
 release_refuses_corrupt_download :: proc(t:^testing.T) {
     script :: proc(f:^remote.Fake,c:^kai.Conn) {
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         kind,id,_,ok:=remote.fake_receive(f,c,buffer)
         if ok && Msg(kind)==.Release_Download_Chunk {remote.fake_send(c,.Ok,id,{1,2,4})}
     }
@@ -57,7 +57,7 @@ release_cancel_during_second_chunk_keeps_original :: proc(t:^testing.T) {
     cancel:=false
     f:remote.Fake
     script :: proc(f:^remote.Fake,c:^kai.Conn) {
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         kind,id,_,ok:=remote.fake_receive(f,c,buffer)
         if !ok || Msg(kind)!=.Release_Download_Chunk {return}
         if !remote.fake_send(c,.Ok,id,make([]u8,kai.FRAME_FILL,context.temp_allocator)) {return}
@@ -96,7 +96,7 @@ a_download_goes_on_where_it_ended :: proc(t:^testing.T) {
     Host :: struct {data:[]u8,first,asked:i64} // the first offset asked for and the bytes given
     script :: proc(f:^remote.Fake,c:^kai.Conn) {
         h:=(^Host)(f.data)
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         for {
             kind,id,body,ok:=remote.fake_receive(f,c,buffer)
             if !ok || Msg(kind)!=.Release_Download_Chunk {return}

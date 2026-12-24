@@ -9,6 +9,7 @@ import "core:slice"
 import "core:testing"
 import "core:time"
 import "mirai:core"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:engine/render"
 import "mirai:engine/scene"
@@ -262,14 +263,14 @@ net_test_own :: proc(w:^Net_Test_World,e:core.Entity,connection:Connection) -> c
     return seat
 }
 
-net_test_session :: proc(s:^Net_Session,w:rawptr,info:^core.World_Info,app:^host.App,network:^wire.Sim_Network,endpoint:int,mode:wire.Mode,transport:wire.Transport={},settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},resimulate_budget=600}) -> bool {
+net_test_session :: proc(s:^Net_Session,w:rawptr,info:^core.World_Info,app:^host.App,network:^transport.Sim_Network,endpoint:int,mode:wire.Mode,through:transport.Transport={},settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},resimulate_budget=600}) -> bool {
     s.allocator,s.info=context.allocator,info
     tick_dt:=app.tick_dt>0?app.tick_dt:1.0/60
     s.desc=settings_resolve(settings,tick_dt)
     if !protocol_build(s,core.world_ref(w,info)) {return false}
-    exchange:=transport
-    if exchange.send==nil {exchange=wire.sim_endpoint_transport(network,endpoint)}
-    desc:=wire.Host_Desc{mode=mode,protocol=&s.protocol,transport=exchange,protocol_id=99,seed=u64(endpoint+1),tick_rate=int(1/tick_dt+0.5),replication=s.desc.replication,hold=s.follows,allocator=context.allocator,channels=JOURNAL_CHANNELS}
+    exchange:=through
+    if exchange.send==nil {exchange=transport.sim_transport(network,endpoint)}
+    desc:=wire.Host_Desc{mode=mode,protocol=&s.protocol,network=exchange,protocol_id=99,tick_rate=int(1/tick_dt+0.5),replication=s.desc.replication,hold=s.follows,allocator=context.allocator,channels=JOURNAL_CHANNELS}
     desc.replication.max_objects=s.desc.max_objects
     if wire.host_init(&s.host,desc)!=.None {return false}
     s.host_ready,s.mode=true,mode
@@ -373,9 +374,9 @@ authoritative_components_replay_at_their_ticks_with_real_physics :: proc(t:^test
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=77,endpoints=2,packets=128}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,77))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&s)
@@ -474,9 +475,9 @@ check_binding :: proc(t:^testing.T,role:Role) {
     target:=net_test_body(&world,&info,2,{1,0,0})
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=2,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,2))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,0,.Server)) {return}
     defer session_destroy(&s)
@@ -564,9 +565,9 @@ server_publishes_only_changed_rows_at_the_objects_frequency :: proc(t:^testing.T
     core.add(&world.objects,first,net_test_replicate(audience=.Always))
     core.add(&world.objects,second,net_test_replicate(audience=.Always))
     core.settle(&info,&world,nil)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=3,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,3))
+    defer transport.sim_destroy(&network)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     s:Net_Session
@@ -645,29 +646,29 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
-    network:wire.Sim_Network
-    sockets:[2]wire.Udp
-    defer for &socket in sockets {wire.udp_close(&socket)}
+    network:transport.Sim_Network
+    sockets:[2]transport.Udp
+    defer for &socket in sockets {transport.udp_close(&socket)}
     if udp {
         for &socket in sockets {
-            if !testing.expect(t,wire.udp_open(&socket,wire.address_loopback(0)),"cannot bind the physics UDP fixture on localhost") {return}
+            if !testing.expect(t,transport.udp_open(&socket,transport.address_ip4(127,0,0,1,0)),"cannot bind the physics UDP fixture on localhost") {return}
         }
     } else {
-        if !testing.expect(t,wire.sim_network_init(&network,{seed=543,endpoints=2,packets=1024})) {return}
+        if !testing.expect(t,transport.sim_init(&network,2,543)) {return}
     }
-    defer if !udp {wire.sim_network_destroy(&network)}
+    defer if !udp {transport.sim_destroy(&network)}
     for &session,index in sessions {
-        exchange:wire.Transport
-        if udp {exchange=wire.udp_transport(&sockets[index])}
+        exchange:transport.Transport
+        if udp {exchange=transport.udp_transport(&sockets[index])}
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client,exchange)) {return}
         shares[index].session=&session
     }
     defer for &session in sessions {session_destroy(&session)}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    endpoint:=udp?sockets[0].address:wire.address_memory(0)
+    endpoint:=udp?sockets[0].address:transport.address_memory(0)
     testing.expect_value(t,wire.host_connect(&sessions[1].host,endpoint),wire.Error.None)
-    if !udp {for index in 0..<2 {wire.sim_endpoint_conditions(&network,index,{latency=0.06,jitter=0.015,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.04})}}
+    if !udp {for index in 0..<2 {network.endpoints[index].line.conditions={latency=0.06,jitter=0.015,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.04}}}
     outbox:Net_Outbox
     defer core.value_free(&outbox,type_info_of(Net_Outbox))
     connected:Connection
@@ -691,7 +692,7 @@ net_test_physical_convergence :: proc(t:^testing.T,udp:bool) {
     saw_break,saw_joint:bool
     for tick in 1..<600 {
         now:=time_base+f64(tick)/60
-        if !udp {wire.sim_network_advance(&network,now)}
+        if !udp {network.now=now}
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],core.world_ref(&worlds[0],&info),nil,wire.host_poll(&sessions[0].host),&worlds[0].remote)
         for event in net_test_arrived(&sessions[0]) {
@@ -792,9 +793,9 @@ remote_character_intent_is_replayed_from_its_authoritative_tick :: proc(t:^testi
     net_test_physics(&world,&shared,&app)
     _,made:=phys.body_info(core.ref(&world.state),phys.body_of(core.ref(&world.state),e))
     testing.expect(t,made)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=6,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,6))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&s)
@@ -860,9 +861,9 @@ replicas_joined_to_any_of_many_driven_bodies_are_critical :: proc(t:^testing.T) 
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     // A body gets its core.Motion when it is made, and its group with the next step.
     for _ in 0..<2 {net_test_physics(&world,&shared,&app)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=9,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,9))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,1,.Client,settings={max_objects=64,predicted_capacity=8,replication={history_seconds=0.25}})) {return}
     defer session_destroy(&s)
@@ -909,14 +910,14 @@ object_scope_controls_relevance_radius_and_follows_the_replicated_ancestor :: pr
     for &world,index in worlds {net_test_init(&world,&info);apps[index]={allocator=context.allocator,tick_dt=1.0/60}}
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=72,endpoints=2,packets=1024}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,72))
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
     }
     defer for &session in sessions {session_destroy(&session)}
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
     world:=&worlds[0]
     parent:=net_test_body(world,&info,1,{100,0,0})
     child:=net_test_body(world,&info,2,{200,0,0})
@@ -933,7 +934,7 @@ object_scope_controls_relevance_radius_and_follows_the_replicated_ancestor :: pr
     first_parent,child_object,large_object:Object
     for tick in 1..<200 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         commands:=wire.host_poll(&sessions[0].host)
         server_commands(&sessions[0],core.world_ref(world,&info),nil,commands,&world.remote)
@@ -1024,8 +1025,8 @@ replicated_joint_waits_for_its_target_and_preserves_authoritative_frames_on_reta
     core.place({&world.transforms,core.read(&world.parents),&world.body_places,nil},source,{0,1,0},quaternion(w=.70710677,x=0,y=.70710677,z=0))
     net_test_physics(&world,&shared,&app)
     ref:=core.world_ref(&world,&info)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=91,endpoints=2,packets=64}));defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,91));defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,0,.Server)) {return}
     defer session_destroy(&session)

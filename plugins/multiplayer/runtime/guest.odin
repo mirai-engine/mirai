@@ -5,6 +5,7 @@ import "core:time"
 import "core:unicode"
 import "core:unicode/utf8"
 import wire "mirai:net"
+import "mirai:transport"
 
 Guest_Profile :: struct {
     display_name:[129]u8, // up to 32 UTF-8 code points and a terminator
@@ -39,7 +40,7 @@ join_allowed :: proc(data:rawptr,identity:bool) -> bool {
 }
 
 @(private)
-match_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authorization {
+match_authorize :: proc(data:rawptr,peer:transport.Key,claim:[]u8) -> wire.Authorization {
     s:=(^Net_Session)(data)
     // Multiplayer calls host_update inline and never worker_start. Admission, the ticket
     // ledger and frame-side policy changes therefore have the same single writer.

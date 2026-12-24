@@ -1,18 +1,23 @@
 package mirai_net
 
-import "core:mem"
+import "base:runtime"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 // Several hosts on one simulated network, advanced together in fixed steps.
 @(private)
 Test_World :: struct {
-    sim:Sim_Network,
+    sim:transport.Sim_Network,
     hosts:[80]^Host,
     count:int,
     now:f64,
 }
 @(private) TEST_STEP :: 1.0/60
+
+// In [0,1).
+@(private)
+rng_unit :: proc(state:^u64) -> f64 {return f64(base.splitmix_next(state)>>11)/f64(1<<53)}
 
 // The tick of a client kept as the engine keeps it: each call adds the time
 // since the last one, faster or slower by the dilation its clock asked for,
@@ -39,21 +44,24 @@ test_ticks :: proc(x:^Test_Ticks,h:^Host,now:f64) -> (first:u32,steps:int) {
 }
 
 @(private)
-test_world_init :: proc(w:^Test_World,endpoints:int,seed:u64=1,packets:=4096) {
+test_world_init :: proc(w:^Test_World,endpoints:int,seed:u64=1) {
     w^={}
-    sim_network_init(&w.sim,{seed=seed,endpoints=endpoints,packets=packets})
+    // What the network holds is not the memory of a host, which tests count.
+    transport.sim_init(&w.sim,endpoints,seed,runtime.heap_allocator())
 }
 @(private)
 test_world_destroy :: proc(w:^Test_World) {
     for host in w.hosts[:w.count] {host_destroy(host);free(host)}
-    sim_network_destroy(&w.sim)
+    transport.sim_destroy(&w.sim)
 }
+// The conditions of what an endpoint of the network sends.
+@(private)
+test_line :: proc(n:^transport.Sim_Network,endpoint:int,conditions:transport.Link_Conditions) {n.endpoints[endpoint].line.conditions=conditions}
 // The host takes the next endpoint of the network: the first one added is endpoint 0.
 @(private)
 test_host :: proc(w:^Test_World,desc:Host_Desc) -> ^Host {
     desc:=desc
-    desc.transport=sim_endpoint_transport(&w.sim,w.count)
-    if desc.seed==0 {desc.seed=u64(1000+w.count)}
+    desc.network=transport.sim_transport(&w.sim,w.count)
     if desc.protocol_id==0 {desc.protocol_id=77}
     host:=new(Host)
     if host_init(host,desc)!=.None {free(host);return nil}
@@ -61,13 +69,17 @@ test_host :: proc(w:^Test_World,desc:Host_Desc) -> ^Host {
     w.count+=1
     return host
 }
+@(private)
+test_pair :: proc(n:u64) -> transport.Key_Pair {
+    private:transport.Key
+    state:=n
+    for &b in private {b=u8(base.splitmix_next(&state))}
+    return transport.key_pair_from(private)
+}
 // The key of a share, made from a number, and what the code of its invitation carries.
 @(private)
 test_key :: proc(n:u64) -> Invite_Key {
-    private:Key
-    state:=n
-    for &b in private {b=u8(base.splitmix_next(&state))}
-    return invite_key_from(&private,n)
+    return invite_key_from(test_pair(n).private,n)
 }
 @(private)
 test_invited :: proc(key:Invite_Key) -> Invite_Key {return {public=key.public,secret=key.secret}}
@@ -75,14 +87,14 @@ test_invited :: proc(key:Invite_Key) -> Invite_Key {return {public=key.public,se
 test_step :: proc(w:^Test_World,steps:=1) {
     for _ in 0..<steps {
         w.now+=TEST_STEP
-        sim_network_advance(&w.sim,w.now)
+        w.sim.now=w.now
         for host in w.hosts[:w.count] {host_update(host,w.now)}
     }
 }
 // Steps until the client reports a connection or gives up; returns both handles.
 @(private)
 test_connect :: proc(w:^Test_World,server,client:^Host,limit:=600) -> (on_server,on_client:Connection) {
-    host_connect(client,address_memory(0))
+    host_connect(client,transport.address_memory(0))
     for _ in 0..<limit {
         test_step(w)
         for command in host_poll(server) {
@@ -97,80 +109,65 @@ test_connect :: proc(w:^Test_World,server,client:^Host,limit:=600) -> (on_server
     return
 }
 
-// A transport that hands the host datagrams damaged at random, with the
-// checksum made valid again so they reach the parsers behind it.
+// Damages at random the payloads a host reads, of every connection or of the one of a key: what a client
+// that holds its keys could send.
 @(private)
-Test_Fuzz :: struct {inner:Transport,host:^Host,rng:u64,rate:f64,mutated:int,only:Address}
+Test_Fuzz :: struct {host:^Host,inner:transport.Extension,rng:u64,rate:f64,mutated:int,only:transport.Key}
 @(private)
-test_fuzz_transport :: proc(f:^Test_Fuzz) -> Transport {
-    return {data=f,send=proc(data:rawptr,batch:[]Datagram) -> int {return test_send_each(data,batch,proc(data:rawptr,to:Address,bytes:[]u8) -> bool {
-        f:=(^Test_Fuzz)(data)
-        return test_send_one(f.inner,to,bytes)
-    })},receive=proc(data:rawptr,batch:[]Datagram) -> int {return test_receive_each(data,batch,proc(data:rawptr,buffer:[]u8) -> (size:int,from:Address,ok:bool) {
-        f:=(^Test_Fuzz)(data)
-        size,from,ok=test_receive_one(f.inner,buffer)
-        if !ok || size<8 || (f.only.kind!=.None && from!=f.only) || rng_unit(&f.rng)>=f.rate {return}
-        plain,opened:=test_unseal(f.host,buffer[:size],from)
-        if !opened {return}
-        f.mutated+=1
-        switch base.splitmix_next(&f.rng)%4 {
-        case 0,1:
-            flips:=1+base.splitmix_next(&f.rng)%8
-            for _ in 0..<flips {
-                bit:=base.splitmix_next(&f.rng)%u64(plain*8)
-                buffer[bit>>3]~=1<<(bit&7)
+test_fuzz_start :: proc(f:^Test_Fuzz) {
+    f.inner=f.host.back.endpoint.desc.extension
+    f.host.back.endpoint.desc.extension={f,
+        proc(data:rawptr,c:transport.Connection,number:u64,out:[]u8) -> int {
+            f:=(^Test_Fuzz)(data)
+            return f.inner.write(f.inner.data,c,number,out)
+        },
+        proc(data:rawptr,c:transport.Connection,number:u64,bytes:[]u8) -> bool {
+            f:=(^Test_Fuzz)(data)
+            buffer:[PAYLOAD_BYTES]u8
+            size:=copy(buffer[:],bytes)
+            p:=peer_linked(&f.host.back,c)
+            if p!=nil && (f.only=={} || f.only==p.key) && rng_unit(&f.rng)<f.rate {
+                f.mutated+=1
+                switch base.splitmix_next(&f.rng)%4 {
+                case 0,1:
+                    flips:=1+base.splitmix_next(&f.rng)%8
+                    for _ in 0..<flips {
+                        bit:=base.splitmix_next(&f.rng)%u64(size*8)
+                        buffer[bit>>3]~=1<<(bit&7)
+                    }
+                case 2:
+                    size=1+int(base.splitmix_next(&f.rng)%u64(size))
+                case 3:
+                    size=1+int(base.splitmix_next(&f.rng)%len(buffer))
+                    for &b in buffer[:size] {b=u8(base.splitmix_next(&f.rng))}
+                }
             }
-        case 2:
-            plain=1+int(base.splitmix_next(&f.rng)%u64(plain))
-        case 3:
-            plain=2+int(base.splitmix_next(&f.rng)%u64(len(buffer)-TAG_BYTES-2))
-            for &b in buffer[1:plain] {b=u8(base.splitmix_next(&f.rng))}
-        }
-        size=test_reseal(f.host,buffer,plain,from)
-        return
-    })}}
-}
-@(private)
-test_packet_data :: proc(bytes:[]u8) -> bool {return bytes[0]==u8(Packet_Type.Data) || bytes[0]==u8(Packet_Type.Disconnect)}
-// What comes before the checksum or the tag of a datagram, deciphered in place as the host would.
-@(private)
-test_unseal :: proc(h:^Host,bytes:[]u8,from:Address) -> (plain:int,ok:bool) {
-    if !test_packet_data(bytes) {return len(bytes)-CHECKSUM_BYTES,true}
-    p:=peer_find(&h.back,from)
-    plain=len(bytes)-TAG_BYTES
-    if p==nil || p.state!=.Connected || plain<DATA_HEADER {return}
-    counter:=counter_expand(p.recv_counter,u16(bytes[1])|u16(bytes[2])<<8) or_return
-    if counter/h.back.secure.rekey_interval!=p.secure.receive_epoch {return}
-    ok=aead_open(&p.secure.receive,counter,bytes[:DATA_HEADER],bytes[DATA_HEADER:plain],bytes[plain:])
-    return
-}
-// Makes the first plain bytes of the buffer a datagram the host takes for authentic, and returns its size.
-@(private)
-test_reseal :: proc(h:^Host,buffer:[]u8,plain:int,from:Address) -> int {
-    p:=peer_find(&h.back,from)
-    data:=test_packet_data(buffer)
-    if data {
-        if p!=nil && p.state==.Connected && plain>=DATA_HEADER {
-            counter,valid:=counter_expand(p.recv_counter,u16(buffer[1])|u16(buffer[2])<<8)
-            if valid && counter/h.back.secure.rekey_interval==p.secure.receive_epoch {
-                aead_seal(&p.secure.receive,counter,buffer[:DATA_HEADER],buffer[DATA_HEADER:plain],buffer[plain:][:TAG_BYTES])
-            }
-        }
-        return plain+TAG_BYTES
+            return f.inner.read(f.inner.data,c,number,buffer[:size])
+        },
+        proc(data:rawptr,c:transport.Connection,number:u64,received:bool) {
+            f:=(^Test_Fuzz)(data)
+            f.inner.resolved(f.inner.data,c,number,received)
+        },
     }
-    checksum_write(buffer[:plain+CHECKSUM_BYTES],h.back.key)
-    return plain+CHECKSUM_BYTES
 }
-// Seals a handshake datagram written from buffer[1] on, as a host does.
 @(private)
-test_handshake :: proc(buffer:[]u8,w:^serial.Bit_Writer,key:u64,pad:=0) -> []u8 {
-    total:=1+len(serial.bit_writer_flush(w))+CHECKSUM_BYTES
-    if total<pad {
-        mem.zero_slice(buffer[total-CHECKSUM_BYTES:pad])
-        total=pad
-    }
-    checksum_write(buffer[:total],key)
-    return buffer[:total]
+test_fuzz_stop :: proc(f:^Test_Fuzz) {f.host.back.endpoint.desc.extension=f.inner}
+
+// A transport that shows each datagram its host sends to hook, which says whether it goes on.
+@(private)
+Test_Tap :: struct {inner:transport.Transport,data:rawptr,hook:proc(data:rawptr,datagram:transport.Datagram) -> bool}
+@(private)
+test_tap :: proc(tap:^Test_Tap) -> transport.Transport {
+    return {tap,proc(data:rawptr,batch:[]transport.Datagram) {
+        tap:=(^Test_Tap)(data)
+        for datagram in batch {
+            one:=[1]transport.Datagram{datagram}
+            if tap.hook(tap.data,datagram) {tap.inner.send(tap.inner.data,one[:])}
+        }
+    },proc(data:rawptr,batch:[]transport.Datagram) -> int {
+        tap:=(^Test_Tap)(data)
+        return tap.inner.receive(tap.inner.data,batch)
+    }}
 }
 
 @(private) Test_Team :: enum u8 {None,Red=3,Blue=7}
@@ -286,34 +283,4 @@ test_baselines_counted :: proc(server:^Host) -> bool {
         held+=int(count>0)
     }
     return held+r.base_free_count==len(r.base_refs)
-}
-
-// The transports of tests look at one datagram at a time: these hand them a batch one by one.
-@(private)
-test_send_each :: proc(data:rawptr,batch:[]Datagram,one:proc(data:rawptr,to:Address,bytes:[]u8) -> bool) -> int {
-    sent:=0
-    for datagram in batch {
-        if one(data,datagram.address,datagram.bytes) {sent+=1}
-    }
-    return sent
-}
-@(private)
-test_receive_each :: proc(data:rawptr,batch:[]Datagram,one:proc(data:rawptr,buffer:[]u8) -> (int,Address,bool)) -> int {
-    for &datagram,i in batch {
-        size,from,ok:=one(data,datagram.bytes)
-        if !ok {return i}
-        datagram={from,datagram.bytes[:size]}
-    }
-    return len(batch)
-}
-@(private)
-test_send_one :: proc(t:Transport,to:Address,bytes:[]u8) -> bool {
-    batch:=[1]Datagram{{to,bytes}}
-    return t.send(t.data,batch[:])==1
-}
-@(private)
-test_receive_one :: proc(t:Transport,buffer:[]u8) -> (size:int,from:Address,ok:bool) {
-    batch:=[1]Datagram{{bytes=buffer}}
-    if t.receive(t.data,batch[:])==0 {return}
-    return len(batch[0].bytes),batch[0].address,true
 }

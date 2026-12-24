@@ -122,7 +122,7 @@ connections_well_past_eight_take_every_baseline_they_ask_for_within_the_default_
     OBJECTS :: 100
     tp:Test_Protocol;test_protocol_init(&tp);defer test_protocol_destroy(&tp)
     w:=new(Test_World);defer free(w)
-    test_world_init(w,CLIENTS+1,seed=4,packets=16384);defer test_world_destroy(w)
+    test_world_init(w,CLIENTS+1,seed=4);defer test_world_destroy(w)
     server:=test_host(w,{mode=.Server,protocol=&tp.protocol,max_connections=CLIENTS,replication={max_objects=OBJECTS}})
     clients:[CLIENTS]^Host
     on_server:[CLIENTS]Connection
@@ -131,8 +131,8 @@ connections_well_past_eight_take_every_baseline_they_ask_for_within_the_default_
         on_server[i],_=test_connect(w,server,client)
         if on_server[i]==0 {testing.expect(t,false,"a client could not connect");return}
     }
-    sim_endpoint_conditions(&w.sim,0,{latency=0.01})
-    for i in 0..<CLIENTS {sim_endpoint_conditions(&w.sim,i+1,{latency=0.01+0.0015*f64(i)})}
+    test_line(&w.sim,0,{latency=0.01})
+    for i in 0..<CLIENTS {test_line(&w.sim,i+1,{latency=0.01+0.0015*f64(i)})}
     transforms:=new([OBJECTS]Test_Transform);defer free(transforms)
     vitals:=new([OBJECTS]Test_Vitals);defer free(vitals)
     secrets:=new([OBJECTS]Test_Secret);defer free(secrets)

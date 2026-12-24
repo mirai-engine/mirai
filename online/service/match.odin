@@ -11,20 +11,20 @@ import "mirai:kai/authority"
 import "mirai:kai/hub"
 import wire "mirai:net"
 import "mirai:online"
+import "mirai:transport"
 
 @(private)
 Match_Live :: struct {
     id:online.Match_Id,
     token_hash:[32]u8,
-    host_device:kai.Key,
+    host_device,host_dh:kai.Key,
     account:kai.Principal_Id,
     ip:kai.Ip,
     game:online.Game_Id,
     release:online.Release_Id,
     epoch,seq:u64le,
     expires:i64,
-    routes:wire.Play_Routes,
-    pending:[online.MATCH_PENDING]struct {guest:wire.Play_Guest,expires:i64,anonymous:bool},
+    pending:[online.MATCH_PENDING]struct {guest:kai.Key,expires:i64,anonymous:bool}, // admitted, by guest_dh
 }
 
 @(private)
@@ -50,12 +50,47 @@ match_token :: proc(sv:^Service,id:online.Match_Id,created:i64) -> (token:[32]u8
     return
 }
 
+// Whether this is the host of a match, or a guest admitted to one that it may still come to.
 @(private)
-Host_Reply :: struct {invite_token:wire.Key,expires_at:i64le,poll:wire.Play_Poll}
+match_awaits :: proc(sv:^Service,node:transport.Key) -> bool {
+    s:=&sv.matches
+    sync.mutex_guard(&s.lock)
+    now:=time.to_unix_seconds(time.now())
+    for &x in s.live {
+        if x.expires<=now {continue}
+        if x.host_dh==kai.Key(node) {return true}
+        for p in x.pending {if p.guest==kai.Key(node) && p.expires>now {return true}}
+    }
+    return false
+}
+
+// A guest finds the host of the match it was admitted to.
+@(private)
+match_introduces :: proc(data:rawptr,from,to:transport.Key) -> transport.Introduction_Right {
+    s:=&(^Service)(data).matches
+    sync.mutex_guard(&s.lock)
+    now:=time.to_unix_seconds(time.now())
+    for &x in s.live {
+        if x.expires<=now || x.host_dh!=kai.Key(to) {continue}
+        for p in x.pending {if p.guest==kai.Key(from) && p.expires>now {return .Direct}}
+    }
+    return .None
+}
+
+// A guest that needs the service no more leaves its place to another.
+@(private)
+match_leaves :: proc(sv:^Service,link:Play_Link) {
+    if link.node=={} || link.device!={} {return}
+    s:=&sv.matches
+    sync.mutex_guard(&s.lock)
+    for &x in s.live {
+        for &p in x.pending {if p.guest==kai.Key(link.node) {p={}}}
+    }
+}
 
 @(private)
 match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.Key,peer:kai.Ip) -> (
-    reply:Host_Reply,error:authority.Error,
+    reply:wire.Play_Leased,error:authority.Error,
 ) {
     id:=online.Match_Id(l.match_id)
     if id=={} {return {},.Invalid_Argument}
@@ -100,33 +135,26 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
         if live!=nil {live^={}}
         return
     }
-    // Poll advances only the in-memory replay guard. Native Renew has no guest payload.
     live.seq=l.seq
     if live.id!=m.match_id || live.epoch!=m.epoch || m.joining_open==0 {
         live.pending={}
     }
-    live.id,live.epoch,live.expires=m.match_id,m.epoch,i64(m.expires_at)
+    if m.guests_allowed==0 {
+        for &p in live.pending {if p.anonymous {p={}}}
+    }
+    live.id,live.epoch,live.expires,live.host_dh=m.match_id,m.epoch,i64(m.expires_at),m.host_dh
     if kind==.Announce {
         live.host_device,live.account,live.ip=device,account,ip
         live.game,live.release=m.game_id,m.release_id
     }
     live.token_hash=m.invite_token_hash
-    if kind!=.Poll {live.routes={l.route_count,l.routes}}
-    if kind==.Poll {
-        for x in live.pending {
-            if x.expires<=now || x.anonymous && m.guests_allowed==0 {continue}
-            reply.poll.pending_guests[reply.poll.count]=x.guest
-            reply.poll.count+=1
-        }
-        live.pending={}
-    }
     return
 }
 
 @(private)
-Match_Status :: struct {m:Match,entry:Release_Entry,routes:wire.Play_Routes}
+Match_Status :: struct {m:Match,entry:Release_Entry}
 
-// Resolve the durable lease again at admission. There is no route until the host reannounces.
+// Resolve the durable lease again at admission. Nobody is introduced to a host until it reannounces.
 @(private)
 match_play :: proc(sv:^Service,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admission=nil,
                    device:=kai.Key{}) -> (
@@ -144,7 +172,7 @@ match_play :: proc(sv:^Service,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admis
         if m.invite_token_hash!=hash || m.epoch!=x.epoch {return {},.Missing}
         match_active(&m,now) or_return
         entry:=public_release(sv.backing,m.game_id,m.release_id) or_return
-        status={m,entry,x.routes}
+        status={m,entry}
         if admit==nil {return}
         if q.guest_dh=={} {return {},.Invalid_Argument}
         user:kai.Principal_Id
@@ -165,7 +193,7 @@ match_play :: proc(sv:^Service,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admis
         }
         slot:=-1
         for p,i in x.pending {
-            if p.guest.guest_key==q.guest_dh {slot=i;break}
+            if p.guest==kai.Key(q.guest_dh) {slot=i;break}
             if p.expires<=now {slot=i}
         }
         if slot<0 {return {},.Busy}
@@ -176,8 +204,8 @@ match_play :: proc(sv:^Service,q:wire.Play_Join,ip:kai.Ip,admit:^wire.Play_Admis
             expires_at=i64le(expires),is_guest=u8(user=={}),account_id=([16]u8)(user)}
         crypto.rand_bytes(ticket.ticket_id[:])
         if online.match_ticket_sign(&ticket,&sv.identity)!=.None {return {},.Io}
-        x.pending[slot]={{q.guest_dh,q.guest_routes},expires,user=={}}
-        admit^={ticket,wire.Key(m.host_dh),x.routes}
+        x.pending[slot]={kai.Key(q.guest_dh),expires,user=={}}
+        admit^={ticket,transport.Key(m.host_dh)}
         return
     }
     return {},.Missing

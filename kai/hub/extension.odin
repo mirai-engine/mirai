@@ -33,8 +33,6 @@ Extension :: struct {
     request:proc(data:rawptr,se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool,
     // A connection ended: what the extension kept in se.extension goes.
     leave:proc(data:rawptr,se:^Caller),
-    // A datagram that came to the server's UDP port: whether it was its own.
-    datagram:proc(data:rawptr,sv:^Server,bytes:[]u8,from:net.Endpoint) -> bool,
     // Before each sweep of the stores. now: Unix seconds.
     sweep:proc(data:rawptr,sv:^Server,now:i64),
     // Says what is wrong with what it keeps (problem). v.sv has its root, its

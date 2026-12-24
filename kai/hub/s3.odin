@@ -316,13 +316,13 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
        net.set_option(socket,.Send_Timeout,15*time.Second)!=nil {return}
     head:=fmt.tprintf("%s %s HTTP/1.1\r\nConnection: close\r\nContent-Length: %d\r\n",
                       r.method,r.target,r.length)
-    if !kai.raw_send(socket,transmute([]u8)head) {return}
+    if !http_send(socket,transmute([]u8)head) {return}
     lines:=r.headers
     for lines!="" {
         line,_:=strings.split_iterator(&lines,"\n")
-        if !kai.raw_send(socket,transmute([]u8)fmt.tprintf("%s\r\n",line)) {return}
+        if !http_send(socket,transmute([]u8)fmt.tprintf("%s\r\n",line)) {return}
     }
-    if !kai.raw_send(socket,{'\r','\n'}) {return}
+    if !http_send(socket,{'\r','\n'}) {return}
     if r.file!="" {
         f,fe:=os.open(r.file)
         if fe!=nil {return}
@@ -331,11 +331,21 @@ s3_http :: proc(r:S3_Request) -> (res:S3_Response,ok:bool) {
         for left:=r.length;left>0; {
             n,_:=os.read(f,buf[:min(left,len(buf))])
             if n<=0 || time.tick_since(s.started)>300*time.Second ||
-               !kai.raw_send(socket,buf[:n]) {return}
+               !http_send(socket,buf[:n]) {return}
             left-=i64(n)
         }
     }
     return s3_response(&s,r)
+}
+
+// Sends all of bytes on a socket of HTTP: false when it failed or took no more.
+http_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
+    for at:=0;at<len(bytes); {
+        n,e:=net.send_tcp(socket,bytes[at:])
+        if e!=nil || n<=0 {return false}
+        at+=n
+    }
+    return true
 }
 
 @(private)

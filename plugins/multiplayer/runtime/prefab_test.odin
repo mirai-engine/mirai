@@ -9,6 +9,7 @@ import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import "mirai:transport"
 
 // A copy the server spawned arrives at a client that has not read its
 // prefab: the replica is the root, at once, without reading a file in the
@@ -55,16 +56,16 @@ a_replica_of_a_spawned_copy_is_filled_when_its_prefab_arrives :: proc(t:^testing
     }
     warms:[2]scene.Prefab_Warms
     defer for &w in warms {scene.prefab_warms_free(&w)}
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=13,endpoints=2,packets=1024})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,13)) {return}
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
     }
     defer for &session in sessions {session_destroy(&session)}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
     outbox:Net_Outbox;defer core.value_free(&outbox,type_info_of(Net_Outbox))
     server,client:=&worlds[0],&worlds[1]
     server_ref,client_ref:=core.world_ref(server,&info),core.world_ref(client,&info)
@@ -74,7 +75,7 @@ a_replica_of_a_spawned_copy_is_filled_when_its_prefab_arrives :: proc(t:^testing
     reads:=0
     for tick in 1..<240 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],server_ref,nil,wire.host_poll(&sessions[0].host),&server.remote)
         before:=assets[1].stats.loads

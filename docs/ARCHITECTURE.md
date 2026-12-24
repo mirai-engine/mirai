@@ -413,14 +413,17 @@ Numbered layers; a package only imports lower layers.
   subprocess, ui_format, compressor/data, diff, x86). It does not depend on the engine.
   `std/ui_format` is what the structure of a `.ui` is judged by (node kinds, override fields,
   limits), which `ui` builds and `asset` checks without importing each other.
+- **0** `transport`: the [one UDP transport](../transport/README.md) of Kai, multiplayer, live
+  collaboration and Play: sockets, handshake and sealing, congestion, streams and messages, roaming,
+  introductions, relay and port mapping. It imports only `core:`.
 - **1** `project`: `project.mirai` and `plugin.mirai` manifests, the layout of a project.
 - **1** `store`: the machine-wide content-addressed store of objects and refs under one root.
-- **2** `net`, `asset`, `ui`, `audio`, `rhi`: network transport, asset formats, UI, mixer and GPU;
+- **2** `net`, `asset`, `ui`, `audio`, `rhi`: replication, asset formats, UI, mixer and GPU;
   independent of each other; `asset` reads from `project` what a project's assets compress with
   and reads an asset kept in `store` by parts.
-  `net` owns dual-stack routes and match tickets. The native Play transport belongs in
-  `net` so shipped games can coordinate matches over Noise TCP and play directly over UDP
-  without HTTP, `kai` or `cook` dependencies.
+  `net` is what a game says over `transport`: replication, clocks, invitations and match tickets.
+  What it asks the Play service (`net/play.odin`) is there too, so that shipped games coordinate
+  matches without HTTP, `kai` or `cook`.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
 - **3** `host/uitree` joins `asset` and `ui` to load source and cooked interfaces and their
@@ -436,15 +439,14 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  what a machine was told of its teams, and the wire to a team's server (the post-quantum Noise
-  connection over TCP, prologue `kai/23`, banner `KAI0023` plus LF, and chunk transfers). Its
-  formats and what later versions owe to them are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready
-  for a repository of its own: `store`, `std/diff`, `kai`, `kai/*` and `tools/kai` import only each
-  other, `std/base`, `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`,
-  `third_party/sqlite` and `core:`, never anything else of Mirai (`kai_imports_stay_engine_agnostic`
-  enforces it). Mirai enters by three tables of procedures: `client.Host`, `hub.Extension` and
-  `cli.Setup`. Only `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches
-  it.
+  what a machine was told of its teams, and the wire to a team's server (`kai/24`: each connection
+  is a stream of `transport`, and chunk transfers). Its formats and what later versions owe to them
+  are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
+  `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
+  `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`, `third_party/sqlite` and
+  `core:`, never anything else of Mirai (`kai_imports_stay_engine_agnostic` enforces it). Mirai
+  enters by three tables of procedures: `client.Host`, `hub.Extension` and `cli.Setup`. Only
+  `online`, `cook/*`, `editor` and the tools import Kai. Game code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (teams, members, roles, invites and tokens as hashes, branches moved
   by compare and swap, device heads, file locks and the builds of commits), over a `Backing` with a
@@ -459,22 +461,21 @@ Numbered layers; a package only imports lower layers.
   machine's store. A `Host` adds what the program knows of its projects (their title and manifest,
   drivers, fields in conflict, what keeps one from being published); with none it is any folder.
 - **7** `kai/hub`: the Kai server, the one authority of its teams: `kai/authority` over a folder of
-  documents, each team's repositories and cache in stores of its own, the relay and the sweep.
+  documents, each team's repositories and cache in stores of its own, the introductions and the
+  sweep.
   [Sealed MPAK files](../kai/hub/packs.odin) on Cloudflare R2, via S3 SigV4, serve large downloads
   and support trailer-only index recovery on a blank node. It has no service of the game platform:
   a `hub.Extension` adds them. Neither `kai/remote` nor the game runtime imports the hub.
 - **8** `kai/cli`: the command line of Kai over `kai/client` and `kai/hub`, for `tools/kai` and
   `mirai kai`.
 - **7** `online`: Mirai's game platform as a client of a Kai server: accounts, friends, releases and
-  match leases, and the live transport, which carries sealed editor datagrams directly over UDP or,
-  on a server with the relay enabled, through the Kai watch. Gameplay stays on direct UDP. It
-  imports `kai/*`, `net`, `store` and `core:`.
+  match leases. It imports `kai/*`, `net`, `transport`, `store` and `core:`.
 - **8** `online/service`: its services, as an extension of `kai/hub`. Embedded SQLite
   (`third_party/sqlite`) stores accounts, device bindings, friends and blocks in `accounts.db`,
   and resolves the signing device to a principal for authority checks. Its
-  [Play listener](../online/service/play_noise.odin) uses the native Noise transport in `net`. The
-  read-only Play HTTP API returns the same join code as the host. Both transports use the same
-  match service, with durable mutations and an in-memory queue of guest routes. The
+  [Play service](../online/service/play.odin) is an endpoint of `transport` with a port of its own,
+  which introduces the host of a match to the guests it admitted and never relays. The read-only
+  Play HTTP API returns the same join code as the host. The
   [object store](../online/service/object_store.odin) keeps releases locally or on R2, whose
   downloads get HTTP 307 to a presigned GET after an access check. Authority documents and SQLite
   need their own consistent checkpoint.

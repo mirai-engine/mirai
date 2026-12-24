@@ -104,6 +104,14 @@ child_start :: proc(t:^testing.T,c:^Child,root:string,reclaim:bool,point:="",loc
     return true
 }
 
+// A killed server says nothing: its machine waits a second for it, not kai.LINK_SILENCE.
+@(private="file")
+silence_short :: proc(l:^remote.Session) {
+    if l.c==nil {return}
+    sync.mutex_guard(&l.c.link.lock)
+    l.c.link.endpoint.desc.timeout=1
+}
+
 // Kills the server at once through what started it, and gives back what this
 // process holds of it: once it returns nothing of the server runs, and its
 // folder is nobody's.
@@ -206,8 +214,10 @@ a_server_killed_at_any_moment_keeps_what_its_refs_reach :: proc(t:^testing.T) {
         ok:bool
         if death==0 {
             ok=machine_open(t,&m,child.name,folder,"a")
+            silence_short(&m.l)
             if ok {work.team,work.repo,ok=rig_team(t,&m)}
         } else if ok=testing.expect_value(t,remote.session_open(&m.l,child.name,m.identity),kai.Error.None);ok {
+            silence_short(&m.l)
             main,e:=main_read(&m,work.team,work.repo)
             ok=testing.expectf(t,e==.None && (main==work.main || main==work.flying),"death %d (seed %d): main is where the server said, or where its last move put it: %v",death,seed,e)
             // A move that did not land is over: main is this one's to say.
@@ -295,6 +305,7 @@ a_server_killed_at_a_point_leaves_main_old_or_new :: proc(t:^testing.T) {
             child_kill(t,&child)
             return
         }
+        silence_short(&m.l)
         shot:=Shot{m=&m,team=team,repo=repo,old=main,next=next}
         worker:=thread.create_and_start_with_poly_data(&shot,shot_run)
         line,said:=child_line(&child,30*time.Second)

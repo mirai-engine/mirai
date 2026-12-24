@@ -2,6 +2,7 @@ package mirai_net
 
 import "core:math"
 import "core:testing"
+import "mirai:transport"
 
 // A client that keeps its tick as the engine does: each frame adds its time,
 // faster or slower by the dilation the clock asked for, and the clock jumps
@@ -237,12 +238,12 @@ session_frame :: proc(t:^testing.T,x:^Session) {
     test_step(&s.w)
 }
 @(private="file")
-session_init :: proc(x:^Session,s:^Scene,conditions:Sim_Conditions) {
+session_init :: proc(x:^Session,s:^Scene,conditions:transport.Link_Conditions) {
     x^={s=s}
     x.published.rotation=quaternion(w=1,x=0,y=0,z=0)
     object_create(s.server,{type=s.tp.prop,sources={0=&x.published},owner=s.on_server[0],poll=true})
-    sim_endpoint_conditions(&s.w.sim,0,conditions)
-    sim_endpoint_conditions(&s.w.sim,1,conditions)
+    test_line(&s.w.sim,0,conditions)
+    test_line(&s.w.sim,1,conditions)
 }
 
 // The input delay follows the round trip: a short one is covered by delay
@@ -301,8 +302,8 @@ client_clock_runs_ahead_of_the_server_so_inputs_arrive_in_time :: proc(t:^testin
     testing.expect(t,stats.inputs_received>800 && stats.inputs_missed==0)
 
     // The link gets slower: the clock follows by running faster for a while, without jumping.
-    sim_endpoint_conditions(&s.w.sim,0,{latency=0.11,jitter=0.004})
-    sim_endpoint_conditions(&s.w.sim,1,{latency=0.11,jitter=0.004})
+    test_line(&s.w.sim,0,{latency=0.11,jitter=0.004})
+    test_line(&s.w.sim,1,{latency=0.11,jitter=0.004})
     for _ in 0..<600 {session_frame(t,x)}
     x.fresh,x.repeated=0,0
     for _ in 0..<300 {session_frame(t,x)}
@@ -312,7 +313,7 @@ client_clock_runs_ahead_of_the_server_so_inputs_arrive_in_time :: proc(t:^testin
     testing.expect_value(t,clock_state(s.clients[0]).jumps,u32(0))
 
     // Redundancy covers lost datagrams.
-    sim_endpoint_conditions(&s.w.sim,1,{latency=0.11,jitter=0.004,loss=0.2})
+    test_line(&s.w.sim,1,{latency=0.11,jitter=0.004,loss=0.2})
     x.fresh,x.repeated=0,0
     for _ in 0..<600 {session_frame(t,x)}
     testing.expect(t,x.fresh>=560)

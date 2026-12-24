@@ -3,6 +3,7 @@ package multiplayer
 import "core:testing"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:core"
 import mm "mirai:std/math"
@@ -99,7 +100,7 @@ what_a_client_does_not_drive_is_shown_in_the_past_unless_it_is_asked_to_predict_
         f.shared={info=&f.info}
         f.app={info=&f.info,allocator=context.allocator,tick_dt=1.0/60,shared=&f.shared}
         net_test_physics(&f.world,&f.shared,&f.app)
-        if testing.expect(t,wire.sim_network_init(&f.network,{seed=31,endpoints=2,packets=64})) &&
+        if testing.expect(t,transport.sim_init(&f.network,2,31)) &&
            testing.expect(t,net_test_session(&f.session,&f.world,&f.info,&f.app,&f.network,1,.Client,settings={max_objects=8,predicted_capacity=8,replication={history_seconds=0.5}})) {
             f.shared.session=&f.session
             r:=net_test_replica(&f.session,core.world_ref(&f.world,&f.info),f.e,case_.role,.Server)

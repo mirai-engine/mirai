@@ -10,10 +10,11 @@ import "mirai:core"
 import application "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
-import wire "mirai:net"
+
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:transport"
 
 Live_Kind :: enum u8 {Code,Import}
 Live_Change :: struct {
@@ -34,10 +35,10 @@ Live_Open :: struct {
     build_turn:workspace.Lock, // Held through the in-place switch.
     link:remote.Link,
     host:vcs.Key,
-    session:wire.Key, // The last host session this guest connected to.
+    session:transport.Key, // The last host session this guest connected to.
     revision:vcs.Revision,
     code:store.Hash,
-    relayed:bool, // Reuse only the route that already proved necessary for this host.
+
     in_place:bool, // The build borrows the previous private checkout until the switch.
     kept:bool, // The session went on while this was prepared.
     sources:u64,
@@ -50,9 +51,9 @@ Live_Open :: struct {
     stamp:string,
     name:[COLLAB_NAME_BYTES]u8,
     client:u64,
-    at:wire.Address,
-    transport:wire.Transport,
-    udp:wire.Udp, // The guest keeps its bound port across builds, never its session keys.
+    at:transport.Address,
+    network:transport.Transport,
+    udp:transport.Udp, // The guest keeps its bound port across builds, never its session keys.
 }
 
 // Measured on the guest, from the join request or the host's new-revision notice
@@ -144,7 +145,7 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
             free(l)
             return
         }
-    } else {wire.udp_close(&l.udp)}
+    } else {transport.udp_close(&l.udp)}
     vcs.export_free(&l.files)
     if l.root!="" {live_checkout_release(l.root,&l.lock)}
     free(l)
@@ -152,7 +153,7 @@ live_dispose :: proc(l:^Live_Open,next:^Live_Open=nil) {
 
 // The original project remains an ordinary editor until its last flush succeeds.
 live_prepare :: proc(
-    s:^Session,link:remote.Link,who,name:string,at:wire.Address,transport:wire.Transport,
+    s:^Session,link:remote.Link,who,name:string,at:transport.Address,network:transport.Transport,
     host:=vcs.Key{},revision:=vcs.Revision{},kept:=false,
     local_root:="",clone_folder:="",same_project:=true,
 ) -> Collab_Error {
@@ -167,16 +168,14 @@ live_prepare :: proc(
     l,e:=new(Live_Open,runtime.heap_allocator())
     if e!=nil {return .Working}
     l.started,l.stage=started,started
-    l.link,l.at,l.transport=link,at,transport
+    l.link,l.at,l.network=link,at,network
     l.host,l.revision,l.kept=host,revision,kept
     l.allocator=s.libraries.allocator
     l.in_place=s.live!=nil && s.live.lock.held && s.live.root==s.project_root &&
         s.live.host==host && s.live.link==link && s.live.revision!={} &&
         s.build!=nil && !build_busy(s.build) && !s.build.reload && import_busy(s)==""
     if l.in_place {l.scene=live_shared_scene(s)}
-    if st:=c.state;s.live!=nil && s.live.host==host && st!=nil && st.link!=nil {
-        l.relayed=st.link.need_relay && !st.link.direct
-    }
+
     l.client=collab_client(c)
     collab_name_set(s,name)
     l.name=c.name
@@ -236,7 +235,7 @@ live_opened :: proc(s:^Session) {
     l.timing.switch_ms=live_stage_ms(l)
     c:=collab_of(s)
     c.client=l.client
-    st,error:=collab_start(s,.Guest,0,base.text_get(l.name[:]),l.link,l.transport)
+    st,error:=collab_start(s,.Guest,0,base.text_get(l.name[:]),l.link,l.network)
     if error!=.None {
         base.text_set(c.failure[:],collab_error_text(error))
         notify(s,collab_error_text(error))
@@ -305,7 +304,7 @@ live_rejoin :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision,keep:=fals
     }
     // A build waiting for its switch reconnects there and is told this revision.
     if s.live_next==nil {
-        if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,revision);error!=.None {
+        if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.network,l.host,revision);error!=.None {
             collab_end(st,collab_error_text(error))
             return
         }
@@ -319,7 +318,7 @@ live_follow :: proc(s:^Session,st:^Collab_State) {
     l:=s.live
     if !st.kept || st.phase!=.Joined || st.revision==l.revision ||
        s.live_next!=nil || collab_of(s).pending!=nil {return}
-    if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.transport,l.host,st.revision,true);error!=.None {
+    if error:=live_prepare(s,l.link,"",base.text_get(l.name[:]),l.at,l.network,l.host,st.revision,true);error!=.None {
         collab_end(st,collab_error_text(error))
     }
 }

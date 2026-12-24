@@ -104,22 +104,6 @@ head_replaced :: proc(g:^kai.Graph_Index,s:^store.Store,h:kai.Revision,kept:[]bo
     return len(written)==0
 }
 
-// Where one member meets another, of: the address and port the server sees
-// its connection come from, which is the one its router gave the port it
-// meets from; or, when the server sees both at one address (two machines
-// behind one router, two processes of one machine), the address and port of
-// its own network it named; a member on the server's machine is met where the
-// other reaches the server, at the port it named.
-@(private)
-meet_place :: proc(of:^kai.Conn,named:kai.Ip,port:u16,to:^kai.Conn) -> (ip:kai.Ip,at:u16le) {
-    seen:=kai.ip_of(of.remote.address)
-    switch {
-    case seen==kai.ip_of(to.remote.address): return kai.ip_own(named)?named:seen,u16le(port)
-    case kai.ip_loopback(seen): return kai.conn_local(to),u16le(port)
-    }
-    return seen,u16le(of.remote.port)
-}
-
 // Holds a repository the team lists while a request changes its documents, so
 // it is not removed meanwhile; given back with store_done; open: its store
 // open too, for what reads it. With no hold, what it answered the request with.
@@ -697,8 +681,6 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
     case .Holds:
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
-        ip:=kai.read_value(r,kai.Ip)
-        port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
         // A machine says it holds only what it works in, of none when repo is zero.
         o,e:=authority.team_read(b,team)
@@ -707,15 +689,13 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         watching:=x.watching && x.watch_team==team
-        if watching {x.holds_repo,x.holds,x.meet_ip,x.meet_port=repo,revision,ip,port}
+        if watching {x.holds_repo,x.holds=repo,revision}
         sync.mutex_unlock(&sv.lock)
         if !watching {return refuse(se,id,.Invalid,"a connection says what it holds of a team it watches: watch the team first")}
         return answer(se,id)
     case .Sources:
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
-        ip:=kai.read_value(r,kai.Ip)
-        port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
         // The server introduces those that work in the repository alone, and
         // to them alone: who left the team, or reads it only as anyone reads
@@ -724,21 +704,17 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         if e!=.None {return settle(se,id,e)}
         if _,e=authority.repo_seen(&o,repo,se.key);e!=.None {return settle(se,id,e)}
         if !authority.team_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
-        Source :: struct #packed {key:kai.Key,ip:kai.Ip,port:u16le}
-        Meet :: struct #packed {source:Source,repo:kai.Repo_Id,revision:kai.Revision}
-        sources:[kai.SOURCES_MAX]Source
+        sources:[kai.SOURCES_MAX]kai.Source
         found:=0
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if found==kai.SOURCES_MAX {break}
-            if !x.open || !x.watching || x.watch_team!=team || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
+            if !x.open || !x.watching || x.watch_team!=team || x.c==nil || revision=={} || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
             if !authority.team_repo_peer(&o,repo,x.c.peer) {continue}
-            meet:=Meet{repo=repo,revision=revision}
-            meet.source.key=se.key
-            meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)
+            meet:=kai.Meeting{source={se.key,se.c.node},repo=repo,revision=revision}
             if !event_put(&x,team,.Meet,mem.ptr_to_bytes(&meet)) {continue}
-            sources[found].key=x.c.peer
-            sources[found].ip,sources[found].port=meet_place(x.c,x.meet_ip,x.meet_port,se.c)
+            kai.link_introduce(&sv.link,se.c.node,x.c.node,.Direct)
+            sources[found]={x.c.peer,x.c.node}
             found+=1
         }
         sync.mutex_unlock(&sv.lock)

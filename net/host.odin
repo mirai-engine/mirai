@@ -2,12 +2,15 @@ package mirai_net
 
 import "base:runtime"
 import "core:crypto"
+import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import "mirai:transport"
 
 // A host is one end of the network: a server that accepts connections or a
 // client with one connection to a server. It has two halves that only meet
@@ -17,8 +20,8 @@ import "mirai:std/jobs"
 //                     to the frame being staged; host_publish closes the
 //                     frame of a tick and queues it.
 //   network half      host_update, or the worker thread. Applies the queued
-//                     frames, reads and writes datagrams and appends what it
-//                     received to a command buffer that host_poll hands back.
+//                     frames, updates the endpoint of the transport and appends
+//                     what it received to a command buffer that host_poll hands back.
 //
 // The network half never reads memory of the simulation: a frame carries
 // copies. A Host must stay where it was initialized.
@@ -48,7 +51,7 @@ Disconnect_Reason :: enum u8 {
     None,
     Closed,            // either side asked for it
     Timeout,
-    Connect_Timeout,   // also what a wrong invitation ends in: it gets no answer
+    Connect_Timeout,   // nobody answered with the key asked for: also what an invitation that ended gives
     Denied_Full,
     Denied_Version,
     Denied_Protocol,   // the two ends registered different object types, events or channels
@@ -56,17 +59,16 @@ Disconnect_Reason :: enum u8 {
     Reliable_Overflow, // a reliable channel had no room left for a message
     Capacity,          // this end ran out of room for what the other end sent
     Kicked,
-    Denied_Security,      // the server answered with keys that leave nothing secret or that it could not have made
     Replaced,             // another connection of the same player, or of the same identity, took its place
     Scene_Missing,        // the client does not have the scene the server is in
     Denied_Player,        // the client presented no player, or a second one
-    Unauthorized,         // the server's authorize refused the identity of the client
+    Unauthorized,         // the server's authorize refused the identity of the client, or its invitation is another
     Revoked,              // the server's authorize refused it again (host_authorize) after it was admitted
     Restart,              // the server is reopening the same session after a build
 }
 
-// Optional server policy on the network half, before allocating a connection.
-// Also charges successful attempts to the per-address handshake budget.
+// Optional server policy on the network half, asked before a connection is made and more than once for
+// each: it changes nothing.
 Join_Filter :: struct {
     data:rawptr,
     check:proc(data:rawptr,identity:bool) -> bool,
@@ -76,30 +78,29 @@ Host_Desc :: struct {
     join_filter:Join_Filter,
     connected_claim:bool, // server: Connected.data carries the authorized claim instead of the key
     mode:Mode,
-    transport:Transport,
+    network:transport.Transport, // a socket, a Sim_Network or a Conditioner of the transport
+    application:string,       // of the endpoint, for one whose coordinator is of another application, which names it; default: that of protocol_id. Kept by the caller
     protocol:^Protocol,       // object types, events and input; nil for connections and channels alone
-    protocol_id:u32,          // identity of the application: datagrams of any other are ignored
+    protocol_id:u32,          // identity of the application
     version:u32,              // both ends must have the same
-    seed:u64,                 // source of salts; 0 takes it from the system
     invite:Invite_Key,        // server: of the share it serves, with private; client: what the code carries. None at both: anyone who reaches the server joins (invite.odin)
     max_connections:int,      // server; default 32. A client has one
     channels:[]Channel_Desc,  // at most USER_CHANNELS
     tick_rate:int,            // Hz, default 60
-    timeout:f64,              // seconds of silence that close a connection, default 10
+    timeout:f64,              // seconds without an answer that close a connection, default 10
     connect_timeout:f64,      // default 5
-    keepalive:f64,            // seconds, default 0.5
     frame_ops:int,            // operations of the simulation per frame, default 4096
     frame_bytes:int,          // their payload, default 256 KiB
     command_count:int,        // commands between two host_poll; by default 4096 or what the protocol needs
     command_bytes:int,        // their payload; by default 512 KiB or what the protocol needs
-    handshakes_per_update:int, // server: key exchanges computed in one update, default 8
+
     replication:Replication_Desc,
     hold:bool,                // server: a connection that arrives is held (connection_hold) until it is let go
-    identity:Dh_Key,          // made by dh_key. Server: what identity connections are made against (secure.odin); client: what host_connect_identity presents
+    identity:transport.Key_Pair, // server: the key its clients connect to, instead of an invitation; client: what host_connect_identity presents
     authorize:Authorize,      // server: who of the identities it admits; exactly when it has one
     // Server: the worker of a job system that calls host_update. When more than a few connections send in
-    // an update they write their datagrams at once on its workers, to the bytes and the order one thread
-    // writes. None: the thread of host_update alone, as with worker_start, which takes none.
+    // an update they write their payloads at once on its workers, to the bytes one thread writes. None:
+    // the thread of host_update alone, as with worker_start, which takes none.
     jobs:jobs.Worker_Ref,
     allocator:runtime.Allocator,
 }
@@ -145,13 +146,12 @@ Command :: struct {
 
 Host_Stats :: struct {
     connections:int,
-    routes:Route_Diagnostics, // client: last connect or refresh, including skipped addresses
+    coordinated:bool,        // connected to its coordinator (host_coordinate)
     packets_sent,packets_received:u64,
     bytes_sent,bytes_received:u64,
-    packets_invalid:u64,     // wrong size, checksum or contents
-    handshakes_refused:u64,  // answered with a denial: another version, or an Initiate that opened from another protocol or with no room
-    handshakes_dropped:u64,  // answered with nothing: a Hello to a host with an invitation, a cookie that is not this host's or is old, an Initiate that does not open or came before
-    handshakes_deferred:u64, // key exchanges put off: the update had computed its share, or the address presented wrong Initiates too fast
+    packets_invalid:u64,     // not authentic, or of contents that cannot be parsed
+    handshakes_refused:u64,  // for another version or protocol, a wrong invitation, the join filter, authorize or lack of room
+    handshakes_deferred:u64, // put off for coming too fast
     commands_dropped:u64,    // the command buffer was full
     receive_stalls:u64,      // updates that stopped reading because the command buffer had no reserve left
     operations_dropped:u64,  // the frame of the simulation was full
@@ -163,14 +163,14 @@ Host_Stats :: struct {
     baseline_failures:u64,   // baselines not taken for lack of baseline_words: the update went against the one before, or whole
     update_seconds:f64,      // time of the last update of the network half, and of its parts:
     apply_seconds:f64,       // taking in the frames of the simulation
-    receive_seconds:f64,     // reading datagrams
     scope_seconds:f64,       // deciding what each connection sees
-    send_seconds:f64,        // choosing, packing and sending
+    pack_seconds:f64,        // choosing and packing what they get
+    transport_seconds:f64,   // receiving, and sending
 }
 
 @(private) FRAME_COUNT :: 4
-@(private) BATCH :: 32          // datagrams a host hands the transport, or asks of it, in one call
-@(private) RECEIVE_LIMIT :: 1024 // datagrams read in one update before it sends what they ask
+@(private) UPDATE_ROUNDS :: 5  // of the endpoint in one update of the host, while datagrams keep coming: the last only sends
+@(private) ADDRESSES :: 16     // of a server a client may try
 @(private) USER_CHANNELS :: 6
 @(private) MAX_CHANNELS :: 9
 
@@ -179,7 +179,7 @@ Op_Kind :: enum u8 {
     Tick,Connect,Disconnect,Message,
     Object_Create,Object_Retype,Object_State,Object_Destroy,Object_Owner,Object_Priority,Object_Position,Object_Radius,Object_Filter,
     Object_Parent,Authority_Grant,Authority_Request,Authority_Release,View,Event,Input,Object_Visibility,Connection_Visibility,Hold,Clock,
-    Object_Group,Connection_Group,Authorize,Probe,Refresh,
+    Object_Group,Connection_Group,Authorize,Coordinate,Advertise,
 }
 @(private)
 Op :: struct {
@@ -194,9 +194,10 @@ Op :: struct {
 }
 @(private)
 Connect_Request :: struct {
-    routes:Route_Collector,
+    addresses:[ADDRESSES]transport.Address,
+    count:int,
     identity:bool,
-    peer:Key,
+    peer:transport.Key,
     claim:[CLAIM_BYTES]u8,
     claim_size:int,
 }
@@ -229,8 +230,6 @@ Host :: struct {
     failed:bool,
     refused:Refusal, // why host_init returned Invalid
     history:int,     // ticks of Replication_Desc.history_seconds at tick_rate
-    records:int,     // of a connection: those of Replication_Desc.records and one per chunk its reliable channels hold
-    chunk_longest:int, // bytes
 
     // Simulation half.
     staging:^Frame,
@@ -248,6 +247,7 @@ Host :: struct {
     system_free:[]u32,
     stats:Host_Stats,
     operations_dropped,publish_stalls:u64,
+    advertised:Advertised_Port, // the last of host_advertise_port
 
     // Exchange, under lock.
     lock:sync.Mutex,
@@ -267,45 +267,44 @@ Host :: struct {
 
     // Network half.
     back:Back,
-    play_echo:Play_Observation, // only for applications driving host_update themselves
     frames:[FRAME_COUNT]Frame,
     buffers:[3]Command_Buffer,
     worker:^thread.Thread,
     worker_stop:bool,
-    worker_waiting:bool, // the worker is in, or about to enter, the transport's wait: the simulation half wakes it
+    worker_waiting:bool, // the worker is in, or about to enter, the wait on udp: the simulation half wakes it
+    udp:^transport.Udp,
 }
 
 @(private)
 Back :: struct {
-    held:bool, // a reliable channel holds chunks the command buffer had no room for: no datagram is read
     now:f64,
     outbox:^Command_Buffer,
+    endpoint:transport.Endpoint,
+    application:[32]u8,  // of the endpoint, without one of Host_Desc
+    open:transport.Key_Pair, // of a server without an identity or an invitation (open_pair)
     peers:[]Peer,
-    by_address:base.Hash_Map(u32), // the slot of each peer that is not Free, by the address_key of its address
-    key:u64,
-    secret:[16]u8,
-    secure:Host_Secure,
-    attempt:Attempt, // client
-    path:struct {address:Address,sent:f64,answered:bool}, // client checking a direct path
-    rng:u64,
+    slots:[]u32,         // by the slot of a connection in the endpoint, its peer plus one
+    // Inside a payload the endpoint is reading: connections that end wait until it is done.
+    reading:bool,
+    aborts:[]struct {link:transport.Connection,reason:Disconnect_Reason},
+    abort_count:int,
+    events_taken:int,    // of those of the endpoint, in this update
+    batch:int,           // datagrams it is reading, whose commands have room in the command buffer
+    packed:bool,         // this update of the host wrote its payloads
+    closing:bool,        // and reads no more
+    held:bool,           // a stream has messages the command buffer had no room for
+    coordinator:Coordinator,
     tick:u32,
     send_pending:bool,
     paused:bool,      // server: its clock, which goes with the tick to every client
     scale:f32,
     clock_due:bool,   // the clock changed: every connection hears it now
     applied_all:[MAX_CHANNELS]u64, // bytes of the messages for every connection taken from the frames
-    reserve_bytes,reserve_count:int,
-    // Datagrams read in one call to the transport, and those built since the last call that sent:
-    // out_count of outgoing, each one's bytes in its slot.
-    incoming:[BATCH][PACKET_BYTES]u8,
-    received:[BATCH]Datagram,
-    outgoing:[BATCH][PACKET_BYTES]u8,
-    out:[BATCH]Datagram,
-    out_count:int,
-    scratch:[PACKET_BYTES]u8,
+    reserve_bytes,reserve_count:int, // of the command buffer, that one datagram can take
     sends:[]Send_Scratch, // per worker of Host_Desc.jobs, else one
-    sending:[]u32,        // the connections that send in this update, in order
+    sending:[]u32,        // the connections that write in this update, in order
     send_updates:u64,     // updates whose connections wrote at once
+    invalid:u64,          // payloads that cannot be parsed
     stats:Host_Stats,
     repl:Repl,
 }
@@ -331,7 +330,7 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     h^={desc=stored}
     d:=&h.desc
     h.allocator=d.allocator.procedure==nil?context.allocator:d.allocator
-    if d.transport.send==nil || d.transport.receive==nil {return refuse(h,"transport","a send and a receive procedure")}
+    if d.network.send==nil || d.network.receive==nil {return refuse(h,"network","a send and a receive procedure")}
     if len(desc.channels)>USER_CHANNELS {return refuse(h,"channels","at most 6")}
     if d.mode==.Client {d.max_connections=1} else if d.max_connections<=0 {d.max_connections=32}
     if d.max_connections>MAX_CONNECTIONS {return refuse(h,"max_connections","at most 1024; 0 takes 32")}
@@ -341,13 +340,13 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     h.history=history_ticks(d.replication.history_seconds,d.tick_rate)
     if d.timeout<=0 {d.timeout=10}
     if d.connect_timeout<=0 {d.connect_timeout=5}
-    if d.keepalive<=0 {d.keepalive=0.5}
     if d.frame_ops<=0 {d.frame_ops=4096}
     if d.frame_bytes<=0 {d.frame_bytes=256<<10}
     for channel,i in desc.channels {
         c:=channel
         if c.queue_bytes<=0 {c.queue_bytes=32<<10}
         if c.kind==.Reliable {
+            if c.queue_bytes>QUEUE_BYTES_MAX {return refuse(h,"channels.queue_bytes","at most 64 MiB; 0 takes 32 KiB")}
             c.max_message_bytes=max(int)
         } else {
             c.max_message_bytes=c.max_message_bytes<=0?MAX_UNRELIABLE_BYTES:min(c.max_message_bytes,MAX_UNRELIABLE_BYTES)
@@ -367,24 +366,20 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     when !crypto.HAS_RAND_BYTES {return refuse(h,"security","a system that gives secure random bytes: every connection is sealed")}
     if d.invite!={} {
         if d.invite.secret==0 {return refuse(h,"invite.secret","not zero: the secret of the invitation")}
+        if d.identity!={} {return refuse(h,"invite","none with an identity: a host has one key")}
         if d.mode==.Server {
-            if d.invite!=invite_key_from(&d.invite.private,d.invite.secret) {return refuse(h,"invite","a key made by invite_key, with its private key")}
-        } else if !key_usable(&d.invite.public) {
+            if d.invite!=invite_key_from(d.invite.private,d.invite.secret) {return refuse(h,"invite","a key made by invite_key, with its private key")}
+        } else if !key_usable(d.invite.public) {
             return refuse(h,"invite.public","the key of an invitation: invite_decode refuses the rest")
         }
     }
-    if d.identity!={} && d.identity!=dh_key_from(&d.identity.private) {return refuse(h,"identity","a key made by dh_key, with its private key")}
+    if d.identity!={} && d.identity!=transport.key_pair_from(d.identity.private) {return refuse(h,"identity","a key made by transport.key_pair, with its private key")}
     if d.mode==.Server && (d.identity=={})!=(d.authorize.check==nil) {return refuse(h,"authorize","a procedure exactly when identity is set: a server with an identity decides who it admits")}
     if d.mode==.Client && d.authorize.check!=nil {return refuse(h,"authorize","none on a client: its server decides who it admits")}
     if d.mode==.Client {d.jobs={}}
     if d.jobs.system!=nil && (d.jobs.worker<0 || d.jobs.worker>=jobs.worker_count(d.jobs.system)) {return refuse(h,"jobs","the worker of its system that calls host_update")}
     b:=&h.back
-    b.rng=d.seed
     b.scale=1
-    if d.seed==0 {crypto.rand_bytes(mem.ptr_to_bytes(&b.rng))}
-    crypto.rand_bytes(b.secret[:])
-    secure_host_init(h)
-    b.key=base.hash_combine(0x6d697261696e6574,u64(d.protocol_id))
 
     for &frame in h.frames {
         frame.ops=host_make(h,Op,d.frame_ops)
@@ -402,18 +397,12 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     h.system_free=host_make(h,u32,d.max_connections)
     h.shared_system_free=host_make(h,u32,d.max_connections)
     b.peers=host_make(h,Peer,d.max_connections)
-    if !base.hash_map_init(&b.by_address,d.max_connections,h.allocator) {h.failed=true}
-    // What one datagram can turn into, so a full command buffer stops the reading before it and not halfway.
-    b.reserve_bytes=PACKET_BYTES*2
-    b.reserve_count=PACKET_BYTES*8/16
+    endpoint_open(h)
+    // What one datagram can turn into, so a full command buffer stops the reading before it and not
+    // halfway: its messages, each of 4 bytes at least, and what repl_init adds for its payload.
+    b.reserve_bytes=transport.PACKET_BYTES*2
+    b.reserve_count=transport.PACKET_BYTES/4
     if d.replication.records<=0 {d.replication.records=d.protocol!=nil?4096:0}
-    // Every chunk in flight takes a record: the reliable channels bring room of their own.
-    h.records=d.replication.records
-    for i in 0..<MAX_CHANNELS {
-        if h.channels[i].kind!=.Reliable || h.channels[i].queue_bytes<=0 {continue}
-        if i!=CHANNEL_CREATES {b.reserve_bytes+=PIECE_BYTES}
-        h.records+=channel_chunks(h.channels[i].queue_bytes)
-    }
     if d.protocol!=nil && !h.failed {
         if error:=repl_init(h);error!=.None {
             refused:=h.refused
@@ -422,7 +411,6 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
             return error
         }
     }
-    h.chunk_longest=chunk_longest(h)
     sends_init(h)
     if d.command_count<=0 {d.command_count=max(4096,b.reserve_count*4)}
     if d.command_bytes<=0 {d.command_bytes=max(512<<10,b.reserve_bytes*4)}
@@ -443,31 +431,101 @@ host_init :: proc(h:^Host,desc:Host_Desc) -> Error {
     return .None
 }
 
-// A final notice cannot wait for a frame. Stop the worker before using its keys and buffers.
-host_destroy :: proc(h:^Host,reason:=Disconnect_Reason.None) {
+// Ends every connection, and tells the other ends why.
+host_destroy :: proc(h:^Host,reason:=Disconnect_Reason.Closed) {
     worker_stop(h)
-    if reason!=.None {
-        for &p in h.back.peers {
-            if p.state==.Connected {peer_notice(h,&p,reason)}
+    b:=&h.back
+    if len(b.endpoint.slots)>0 {
+        for &p in b.peers {
+            if p.state!=.Free {transport.endpoint_abort(&b.endpoint,p.link,u32(reason))}
         }
-        transport_flush(h)
+        transport.endpoint_destroy(&b.endpoint)
     }
     repl_destroy(h)
-    for &peer in h.back.peers {peer_release(h,&peer)}
-    delete(h.back.peers,h.allocator)
+    for &peer in b.peers {peer_release(h,&peer)}
+    delete(b.peers,h.allocator);delete(b.slots,h.allocator);delete(b.aborts,h.allocator)
     sends_destroy(h)
-    secure_host_destroy(h)
-    base.hash_map_destroy(&h.back.by_address)
     for frame in h.frames {delete(frame.ops,h.allocator);delete(frame.bytes,h.allocator)}
     for buffer in h.buffers {delete(buffer.commands,h.allocator);delete(buffer.bytes,h.allocator);delete(buffer.released,h.allocator)}
     delete(h.connection_stats,h.allocator);delete(h.connection_handles,h.allocator)
     delete(h.shared_connection_stats,h.allocator);delete(h.shared_connection_handles,h.allocator)
     delete(h.sent,h.allocator);delete(h.applied,h.allocator);delete(h.shared_applied,h.allocator)
     delete(h.system_free,h.allocator);delete(h.shared_system_free,h.allocator)
-    h^={}
+    crypto.zero_explicit(h,size_of(Host))
 }
 
-// The scratch of the sends of each worker, and with a job system an outbox each.
+// The endpoint of the host, with room for a connection to its coordinator beside those of its peers.
+@(private)
+endpoint_open :: proc(h:^Host) {
+    b:=&h.back
+    d:=&h.desc
+    application:=d.application
+    if application=="" {application=fmt.bprintf(b.application[:],"mirai-net/%d/%8x",LAYOUT_VERSION,d.protocol_id)}
+    b.open=open_pair(application)
+    pair:=d.identity
+    if pair=={} {
+        if d.mode==.Client {pair=transport.key_pair()} else {pair=d.invite!={}?{d.invite.private,d.invite.public}:b.open}
+    }
+    streams,largest:=1,4<<10
+    for c in h.channels {
+        if c.kind==.Reliable {streams+=1;largest=max(largest,c.queue_bytes)}
+    }
+    stream_bytes:=int(math.next_power_of_two(largest))
+    connections:=d.max_connections+1
+    b.slots=host_make(h,u32,connections)
+    b.aborts=host_make(h,type_of(b.aborts[0]),connections)
+    h.failed||=!transport.endpoint_init(&b.endpoint,{
+        transport={h,host_send,host_receive},
+        protocol=application,identity=pair,authorize={h,claim_check},
+        extension={h,extension_write,extension_read,extension_resolved},
+        max_connections=connections,max_streams=streams,stream_bytes=stream_bytes,
+        peer_bytes=1<<20+4*streams*stream_bytes,
+        timeout=d.timeout,connect_timeout=d.connect_timeout,allocator=h.allocator,
+    })
+}
+// The endpoint asks for datagrams until there are none, and then sends. What it reported of those it
+// read becomes commands before it reads more, and it gets as many as the command buffer has room for
+// what they can turn into. With the last one read, the payloads are written.
+@(private)
+host_receive :: proc(data:rawptr,batch:[]transport.Datagram) -> int {
+    h:=(^Host)(data)
+    b:=&h.back
+    events_take(h)
+    room:=min((len(b.outbox.bytes)-b.outbox.used)/b.reserve_bytes,(len(b.outbox.commands)-b.outbox.count)/b.reserve_count,len(batch))
+    if room==0 {b.stats.receive_stalls+=1}
+    if room>0 && !b.closing {
+        t:=h.desc.network
+        b.batch=t.receive(t.data,batch[:room])
+        b.stats.packets_received+=u64(b.batch)
+        for datagram in batch[:b.batch] {b.stats.bytes_received+=u64(len(datagram.bytes))}
+    }
+    if b.batch==0 && !b.packed {host_pack(h)}
+    return b.batch
+}
+// Decides what each connection sees and writes its payloads.
+@(private)
+host_pack :: proc(h:^Host) {
+    b:=&h.back
+    started:=time.tick_now()
+    for &p in b.peers {
+        if p.state==.Connected && !b.send_pending && p.repl.events_ready {events_flush(h,&p)}
+    }
+    if b.send_pending {repl_tick(h)}
+    scoped:=time.tick_now()
+    sends_run(h)
+    b.packed,b.send_pending,b.clock_due=true,false,false
+    b.stats.scope_seconds=time.duration_seconds(time.tick_diff(started,scoped))
+    b.stats.pack_seconds=time.duration_seconds(time.tick_since(scoped))
+}
+@(private)
+host_send :: proc(data:rawptr,batch:[]transport.Datagram) {
+    h:=(^Host)(data)
+    h.back.stats.packets_sent+=u64(len(batch))
+    for datagram in batch {h.back.stats.bytes_sent+=u64(len(datagram.bytes))}
+    h.desc.network.send(h.desc.network.data,batch)
+}
+
+// What each worker writes the payloads of connections with.
 @(private)
 sends_init :: proc(h:^Host) {
     b:=&h.back
@@ -476,75 +534,14 @@ sends_init :: proc(h:^Host) {
     b.sends=host_make(h,Send_Scratch,parallel?jobs.worker_count(d.jobs.system):1)
     b.sending=host_make(h,u32,d.max_connections)
     keys:=d.protocol!=nil && d.mode==.Server?d.replication.max_updates:0
-    for &s in b.sends {
-        s.keys=host_make(h,u64,keys)
-        if parallel {s.outbox=host_make(h,[PACKET_BYTES]u8,SEND_OUTBOX);s.sizes=host_make(h,int,SEND_OUTBOX)}
-    }
+    for &s in b.sends {s.keys=host_make(h,u64,keys)}
 }
 @(private)
 sends_destroy :: proc(h:^Host) {
     b:=&h.back
-    for s in b.sends {delete(s.keys,h.allocator);delete(s.outbox,h.allocator);delete(s.sizes,h.allocator)}
+    for s in b.sends {delete(s.keys,h.allocator)}
     delete(b.sends,h.allocator)
     delete(b.sending,h.allocator)
-}
-
-// Sends what each connection has in this update. Beyond SEND_PARALLEL of them, on the workers of
-// Host_Desc.jobs: each writes connections into its outbox; then, in the order of the connections, their
-// datagrams go to the transport and those that stopped or waited go on alone. What the connections share
-// is read only meanwhile except for atomic counters, including baseline references.
-@(private)
-sends_run :: proc(h:^Host) {
-    b:=&h.back
-    count:=0
-    for &peer,i in b.peers {
-        if peer.state==.Connected && peer_wants_send(h,&peer) {b.sending[count]=u32(i);count+=1}
-    }
-    if count==0 {return}
-    repl_send_begin(h,b.sending[:count])
-    defer repl_send_end(&b.repl)
-    if !b.repl.parallel_bases {
-        s:=&b.sends[0]
-        for index in b.sending[:count] {
-            p:=&b.peers[index]
-            if peer_send_begin(h,p,s) {peer_send_run(h,p,s,false)}
-        }
-        return
-    }
-    for &s in b.sends {s.out_count,s.held=0,false}
-    jobs.parallel_for(h.desc.jobs.system,h.desc.jobs.worker,count,1,sends_range,h)
-    b.send_updates+=1
-    for index in b.sending[:count] {
-        p:=&b.peers[index]
-        s:=&b.sends[p.send_worker]
-        for k in p.send_first..<p.send_first+p.send_count {transport_send(h,p.address,s.outbox[k][:s.sizes[k]])}
-        switch p.send_end {
-        case .Done:
-        case .Stopped: peer_send_run(h,p,s,false)
-        case .Waiting: if peer_send_begin(h,p,s) {peer_send_run(h,p,s,false)}
-        }
-    }
-}
-
-// The connections first..<last of Back.sending, written into the outbox of the worker. Ranges are taken in
-// order, so a connection that waits behind one that stopped comes after it.
-@(private)
-sends_range :: proc(h:^Host,first,last:int,worker:int) {
-    b:=&h.back
-    s:=&b.sends[worker]
-    for index in b.sending[first:last] {
-        p:=&b.peers[index]
-        p.send_worker,p.send_first,p.send_count,p.send_end=worker,s.out_count,0,.Done
-        if s.held {
-            p.send_end=.Waiting
-            continue
-        }
-        if peer_send_begin(h,p,s) && peer_send_run(h,p,s,true) {
-            p.send_end=.Stopped
-            s.held=true
-        }
-        p.send_count=s.out_count-p.send_first
-    }
 }
 
 // Seconds since the host was initialized: the clock of the worker thread.
@@ -591,48 +588,37 @@ frame_submit :: proc(h:^Host) {
     worker_wake(h)
 }
 
-// Client: race one batch at a time. The first authentic Response wins. The answer is
-// a Connected or a Disconnected command. What message_send queues for
-// connection zero after this call and before the next update goes in the
-// first datagram, which a client with an invitation sends at once and the
-// server takes once.
-host_connect :: proc(h:^Host,addresses:..Address) -> Error {
+// Client: connects to the server at whichever of the addresses, at most 16, answers first. The answer
+// is a Connected or a Disconnected command.
+host_connect :: proc(h:^Host,addresses:..transport.Address) -> Error {
+    if h.desc.mode!=.Client {return .Invalid}
     request:Connect_Request
-    return connect_push(h,&request,addresses)
+    if request.count=addresses_take(&request.addresses,addresses);request.count==0 {return .Invalid}
+    return op_push(h,{kind=.Connect},mem.ptr_to_bytes(&request))?.None:.Full
 }
-// Client: connects as host_connect does, with the Noise handshake IK from its identity
-// (Host_Desc.identity) to the host whose identity is peer, and presents claim, at most CLAIM_BYTES,
-// to its authorize. The server's game hears of the connection only once its client proved it holds
-// its keys and authorize admitted it.
-host_connect_identity :: proc(h:^Host,peer:Key,claim:[]u8,addresses:..Address) -> Error {
-    peer:=peer
-    if h.desc.identity=={} || len(claim)>CLAIM_BYTES || !key_usable(&peer) {return .Invalid}
+// Client: connects as host_connect does, from its identity (Host_Desc.identity) to the host whose
+// identity is peer, and presents claim, at most CLAIM_BYTES, to its authorize. The server's game hears
+// of the connection only once its client proved it holds its keys and authorize admitted it. With a
+// coordinator (host_coordinate) it needs no address.
+host_connect_identity :: proc(h:^Host,peer:transport.Key,claim:[]u8,addresses:..transport.Address) -> Error {
+    if h.desc.mode!=.Client || h.desc.identity=={} || len(claim)>CLAIM_BYTES || !key_usable(peer) {return .Invalid}
     request:=Connect_Request{identity=true,peer=peer,claim_size=len(claim)}
+    defer crypto.zero_explicit(&request.claim,size_of(request.claim))
     copy(request.claim[:],claim)
-    return connect_push(h,&request,addresses)
+    request.count=addresses_take(&request.addresses,addresses)
+    if request.count==0 && len(addresses)>0 {return .Invalid}
+    return op_push(h,{kind=.Connect},mem.ptr_to_bytes(&request))?.None:.Full
 }
+// Those that can be reached, as many as fit.
 @(private)
-connect_push :: proc(h:^Host,request:^Connect_Request,addresses:[]Address) -> Error {
-    if h.desc.mode!=.Client {return .Invalid}
+addresses_take :: proc(into:^[ADDRESSES]transport.Address,addresses:[]transport.Address) -> (count:int) {
     for address in addresses {
-        if address.kind==.Relay && request.identity && address.peer!=request.peer {return .Invalid}
-        route_add(&request.routes,{address,.Manual})
+        a:=transport.address_normalize(address)
+        if a.kind==.None || a.kind==.Relay || count==len(into) {continue}
+        into[count]=a
+        count+=1
     }
-    if request.routes.diagnostics.collected==0 {return .Invalid}
-    return op_push(h,{kind=.Connect},mem.ptr_to_bytes(request))?.None:.Full
-}
-
-// Replace a pending client's destinations once after a network change. The next scheduled
-// round uses them without extending the deadline. Established connections roam on sealed data.
-host_refresh_routes :: proc(h:^Host,addresses:..Address) -> Error {
-    if h.desc.mode!=.Client {return .Invalid}
-    routes:Route_Collector
-    for address in addresses {
-        if address.kind==.Relay {return .Invalid}
-        route_add(&routes,{address,.Manual})
-    }
-    if routes.diagnostics.collected==0 {return .Invalid}
-    return op_push(h,{kind=.Refresh},mem.ptr_to_bytes(&routes))?.None:.Full
+    return
 }
 // Server: asks authorize again about an identity connection, or about every one when it is zero,
 // after the membership it decides by changed. One it refuses now ends with Revoked; one whose
@@ -642,14 +628,6 @@ host_authorize :: proc(h:^Host,connection:Connection=0) -> Error {
     return op_push(h,{kind=.Authorize,handle=u64(connection)})?.None:.Full
 }
 
-// Client: test one direct address of an established relayed connection.
-// Neither a failed probe nor a one-way path changes where data goes.
-host_probe :: proc(h:^Host,connection:Connection,address:Address) -> Error {
-    if h.desc.mode!=.Client || connection==0 ||
-       address.kind!=.Memory && (address.kind!=.IP4 && address.kind!=.IP6 || address.port==0) {return .Invalid}
-    a:=address
-    return op_push(h,{kind=.Probe,handle=u64(connection)},mem.ptr_to_bytes(&a))?.None:.Full
-}
 
 // Closes a connection and tells the other end why. Zero closes every connection.
 host_disconnect :: proc(h:^Host,connection:Connection=0,reason:=Disconnect_Reason.Closed) -> Error {
@@ -687,7 +665,8 @@ message_stream :: proc(h:^Host,connection:Connection,channel:int,data:[]u8,sent:
     if first==(q.streaming[channel]!=0) || !first && q.streaming[channel]!=len(data)-sent^ {return .Full}
     header:=first?4:0
     free:=int(h.connection_stats[index].queue_free[channel])-int(queue_pending(h,index,channel))-header
-    room:=len(h.staging.bytes)-h.staging.used
+    // A quarter of the frame is left to what is not streamed.
+    room:=len(h.staging.bytes)*3/4-h.staging.used
     size:=min(len(data)-sent^,free,room-room%8)
     if size<=0 {return .Full}
     if !op_push(h,{kind=.Message,a=u8(channel),handle=u64(connection),c=first?u32(len(data)):0},data[sent^:][:size]) {return .Full}
@@ -810,68 +789,40 @@ back_update :: proc(h:^Host,now:f64) {
     }
     applied:=time.tick_now()
 
-    b.secure.handshakes=h.desc.handshakes_per_update
-    if h.desc.mode==.Server {seen_turn(&b.secure,b.now)}
-    channels_held(h)
-    for reads:=0;reads<RECEIVE_LIMIT; {
-        // As many datagrams as the command buffer has room for what they can turn into.
-        room:=b.held?0:command_room_datagrams(h)
-        if room==0 {b.stats.receive_stalls+=1;break}
-        asked:=min(room,BATCH)
-        for &datagram,i in b.received[:asked] {datagram={bytes=b.incoming[i][:]}}
-        got:=h.desc.transport.receive(h.desc.transport.data,b.received[:asked])
-        for datagram in b.received[:got] {
-            b.stats.packets_received+=1
-            b.stats.bytes_received+=u64(len(datagram.bytes))
-            echo:=&h.play_echo
-            if echo.server.kind!=.None && datagram.address==echo.server {
-                if a,ok:=play_echo_reply_read(datagram.bytes,echo.token);ok {
-                    echo.observed=a
-                    continue
-                }
-            }
-            packet_receive(h,datagram.bytes,datagram.address)
-        }
-        reads+=got
-        if got<asked {break}
+    coordinator_service(h)
+    b.packed=false
+    for round:=1;!b.packed;round+=1 {
+        b.closing,b.events_taken=round==UPDATE_ROUNDS,0
+        transport.endpoint_update(&b.endpoint,b.now)
+        events_take(h,last=true)
     }
-    received:=time.tick_now()
-
-    connections:=0
+    b.stats.connections=0
     for &peer in b.peers {
-        if peer.state==.Free {continue}
-        peer_service(h,&peer)
-        if peer.state==.Connected {
-            connections+=1
-            if peer.repl.events.used>0 && !b.send_pending && peer.repl.events_ready {events_flush(h,&peer)}
-        }
+        if peer.state==.Connected {b.stats.connections+=1}
+        // The transport made the connection, but the accept did not come.
+        if peer.state==.Connecting && peer.open && b.now-peer.started>=h.desc.connect_timeout {peer_drop(h,&peer,.Connect_Timeout)}
     }
-    if b.send_pending {repl_tick(h)}
-    scoped:=time.tick_now()
-    sends_run(h)
-    transport_flush(h)
-    b.send_pending,b.clock_due=false,false
-    b.stats.connections=connections
+    b.stats.coordinated=b.coordinator.connected
+    b.stats.packets_invalid=b.invalid+b.endpoint.stats.invalid
+    b.stats.handshakes_deferred=b.endpoint.stats.deferred
     finished:=time.tick_now()
     b.stats.update_seconds=time.duration_seconds(time.tick_diff(started,finished))
     b.stats.apply_seconds=time.duration_seconds(time.tick_diff(started,applied))
-    b.stats.receive_seconds=time.duration_seconds(time.tick_diff(applied,received))
-    b.stats.scope_seconds=time.duration_seconds(time.tick_diff(received,scoped))
-    b.stats.send_seconds=time.duration_seconds(time.tick_diff(scoped,finished))
+    b.stats.transport_seconds=time.duration_seconds(time.tick_diff(applied,finished))-b.stats.scope_seconds-b.stats.pack_seconds
 
     sync.mutex_lock(&h.lock)
     h.shared_stats=b.stats
     h.shared_applied_all=b.applied_all
     for &peer,i in b.peers {
+        connected:=peer.state==.Connected
         for &c,k in peer.channels {
-            if k<USER_CHANNELS {peer.stats.queue_free[k]=u32(len(c.queue.data)-c.queue.used)}
+            if k<USER_CHANNELS && c.kind==.Reliable {peer.stats.queue_free[k]=connected?u32(channel_free(h,&c)):0}
             h.shared_applied[i][k]=c.applied
         }
-        system:=&peer.channels[CHANNEL_SYSTEM]
-        h.shared_system_free[i]=u32(max(0,len(system.queue.data)-system.queue.used-peer.repl.events.used))
-        peer.stats.address=peer.address
+        h.shared_system_free[i]=connected?u32(max(0,channel_free(h,&peer.channels[CHANNEL_SYSTEM])-peer.repl.events.used)):0
+        if connected {peer_measure(h,&peer)}
         h.shared_connection_stats[i]=peer.stats
-        h.shared_connection_handles[i]=peer.state==.Connected?peer_handle(h,&peer):0
+        h.shared_connection_handles[i]=connected?peer_handle(h,&peer):0
     }
     repl_share_stats(h)
     out:=b.outbox
@@ -897,27 +848,22 @@ op_apply :: proc(h:^Host,frame:^Frame,op:^Op) {
         request:Connect_Request
         mem.copy(&request,raw_data(op_data(frame,op)),size_of(Connect_Request))
         peer_connect(h,&request)
-    case .Refresh:
-        p,a:=&b.peers[0],&b.attempt
-        if p.state!=.Connecting || a.refreshed {return}
-        mem.copy(&a.routes,raw_data(op_data(frame,op)),size_of(Route_Collector))
-        a.refreshed=true
-        attempt_batch(h,p,0)
-    case .Probe:
-        p:=peer_from(h,Connection(op.handle))
-        if p==nil || p.state!=.Connected || p.address.kind!=.Relay {return}
-        mem.copy(&b.path.address,raw_data(op_data(frame,op)),size_of(Address))
-        b.path.sent,b.path.answered=b.now,false
-        p.path_serial+=1
-        path_send(h,p,b.path.address)
+    case .Coordinate:
+        c:=&b.coordinator
+        if c.link!=0 {transport.endpoint_abort(&b.endpoint,c.link)}
+        mem.copy(&c.request,raw_data(op_data(frame,op)),size_of(Coordinator_Request))
+        c.link,c.connected,c.retry=0,false,0
+    case .Advertise:
+        mem.copy(&b.coordinator.advertised,raw_data(op_data(frame,op)),size_of(Advertise_Request))
+        coordinator_advertise(h)
     case .Disconnect:
         for &peer in b.peers {
             if peer.state==.Free || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}
-            peer_drop(h,&peer,Disconnect_Reason(op.a),true)
+            peer_drop(h,&peer,Disconnect_Reason(op.a))
         }
     case .Authorize:
         for &peer in b.peers {
-            if peer.state!=.Connected || peer.secure.peer==(Key{}) || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}
+            if peer.state!=.Connected || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}
             peer_reauthorize(h,&peer)
         }
     case .Message:
@@ -927,29 +873,22 @@ op_apply :: proc(h:^Host,frame:^Frame,op:^Op) {
         size:=u64(total==0?len(data):4+len(data))
         if op.handle==0 {b.applied_all[op.a]+=size}
         for &peer in b.peers {
-            // A client's first datagram carries what it queued while connecting.
-            if !(peer.state==.Connected || peer.state==.Connecting && op.handle==0) || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}
+            if peer.state!=.Connected || (op.handle!=0 && u64(peer_handle(h,&peer))!=op.handle) {continue}
             if op.handle!=0 {peer.channels[op.a].applied+=size}
-            if channel_queue(h,&peer,int(op.a),data,total) {peer.flush=true}
+            channel_queue(h,&peer,int(op.a),data,total)
         }
     case:
         repl_op(h,frame,op)
     }
 }
 
-// The command buffer has room for what one datagram can turn into and extra commands of a piece each.
+// The command buffer has room for extra commands of a piece each besides what the datagrams that the
+// endpoint is reading can turn into.
 @(private)
 command_room :: proc(h:^Host,extra:int) -> bool {
     b:=&h.back
     out:=b.outbox
-    return len(out.bytes)-out.used>=b.reserve_bytes+extra*(PIECE_BYTES+8) && len(out.commands)-out.count>=b.reserve_count+extra
-}
-// Datagrams whose commands the command buffer has room for.
-@(private)
-command_room_datagrams :: proc(h:^Host) -> int {
-    b:=&h.back
-    out:=b.outbox
-    return min((len(out.bytes)-out.used)/b.reserve_bytes,(len(out.commands)-out.count)/b.reserve_count)
+    return len(out.bytes)-out.used>=b.batch*b.reserve_bytes+extra*(PIECE_BYTES+8) && len(out.commands)-out.count>=b.batch*b.reserve_count+extra
 }
 
 @(private)
@@ -973,15 +912,15 @@ command_push :: proc(h:^Host,command:Command,data:[]u8=nil,words:=0) -> ^Command
 }
 
 // Starts a thread that runs the network half, so receiving, packing and sending never wait for the
-// simulation nor hold it. Between updates it waits in the transport until a datagram arrives, the
-// simulation hands it something (host_poll, host_publish) or the next thing it must do is due. False
-// when one runs already or the transport cannot wait.
-worker_start :: proc(h:^Host) -> bool {
-    if h.worker!=nil || h.desc.jobs.system!=nil || h.desc.transport.wait==nil || h.desc.transport.wake==nil {return false}
+// simulation nor hold it. Between updates it waits on the socket of the host's transport until a
+// datagram arrives, the simulation hands it something (host_poll, host_publish) or the next thing it
+// must do is due. False when one runs already.
+worker_start :: proc(h:^Host,udp:^transport.Udp) -> bool {
+    if h.worker!=nil || h.desc.jobs.system!=nil {return false}
+    h.udp=udp
     sync.atomic_store(&h.worker_stop,false)
     h.worker=thread.create_and_start_with_data(h,proc(data:rawptr) {
         h:=(^Host)(data)
-        t:=h.desc.transport
         for !sync.atomic_load(&h.worker_stop) {
             back_update(h,host_time(h))
             seconds:=back_due(h)
@@ -991,7 +930,7 @@ worker_start :: proc(h:^Host) -> bool {
             sync.mutex_lock(&h.lock)
             idle:=h.queued_count==0 && !(h.back.held && !h.ready_full)
             sync.mutex_unlock(&h.lock)
-            if idle && seconds>0 && !sync.atomic_load(&h.worker_stop) {t.wait(t.data,seconds)}
+            if idle && seconds>0 && !sync.atomic_load(&h.worker_stop) {transport.udp_wait(h.udp,seconds)}
             sync.atomic_store(&h.worker_waiting,false)
         }
     })
@@ -999,35 +938,29 @@ worker_start :: proc(h:^Host) -> bool {
 }
 @(private)
 worker_wake :: proc(h:^Host) {
-    if h.worker!=nil && sync.atomic_load(&h.worker_waiting) {h.desc.transport.wake(h.desc.transport.data)}
+    if h.worker!=nil && sync.atomic_load(&h.worker_waiting) {transport.udp_wake(h.udp)}
 }
-// Seconds the network half may wait before something is due: at most a millisecond while a
-// connection has something in flight, waiting to go or to be acknowledged.
+// Seconds the network half may wait before something is due.
 @(private)
 back_due :: proc(h:^Host) -> f64 {
     b:=&h.back
-    due:=h.desc.keepalive
+    due:=transport.endpoint_due(&b.endpoint)
+    if b.held {due=min(due,0.001)}
+    if b.coordinator.count>0 && b.coordinator.link==0 {due=min(due,b.coordinator.retry-b.now)}
     for &p in b.peers {
-        switch p.state {
-        case .Free:
-        case .Connecting: due=min(due,p.next_handshake-b.now)
-        case .Confirming: due=min(due,p.started+h.desc.connect_timeout-b.now)
+        #partial switch p.state {
+        case .Connecting: if p.open {due=min(due,p.started+h.desc.connect_timeout-b.now)}
         case .Connected:
-            if !p.secure.confirmed {
-                due=min(due,p.started+h.desc.connect_timeout-b.now)
-                continue
-            }
-            due=min(due,h.desc.keepalive-(b.now-p.last_send),p.last_receive+h.desc.timeout-b.now)
-            if p.ack_pending || p.sent_tail!=p.send_seq || channels_pending(&p) {due=min(due,0.001)}
+            if peer_writes(h,&p) || p.repl.events_ready {return 0}
+            if p.staged_next==p.staged_count {due=min(due,peer_events_due(h,&p))}
         }
     }
-    if b.held {due=min(due,0.001)}
     return due
 }
 worker_stop :: proc(h:^Host) {
     if h.worker==nil {return}
     sync.atomic_store(&h.worker_stop,true)
-    h.desc.transport.wake(h.desc.transport.data)
+    transport.udp_wake(h.udp)
     thread.join(h.worker)
     thread.destroy(h.worker)
     h.worker=nil

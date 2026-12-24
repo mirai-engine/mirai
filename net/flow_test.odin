@@ -1,10 +1,10 @@
 package mirai_net
 
 import "core:fmt"
-import "core:math"
 import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 @(private="file") FLOW_RTT :: 0.05
 @(private="file") FLOW_CAPACITY :: 1<<20 // bytes per second the server's link carries
@@ -23,15 +23,15 @@ a_large_reliable_part_streams_at_what_the_path_carries_and_the_state_keeps_its_r
     for &b in blob {b=u8(base.splitmix_next(&state))}
     for c in cases {
         tp:Test_Protocol;test_protocol_init(&tp);defer test_protocol_destroy(&tp)
-        w:Test_World;test_world_init(&w,2,seed=21,packets=16384);defer test_world_destroy(&w)
+        w:Test_World;test_world_init(&w,2,seed=21);defer test_world_destroy(&w)
         channels:=[]Channel_Desc{{kind=.Reliable,queue_bytes=1<<20}}
         replication:=Replication_Desc{max_objects=128,baseline_interval=-1}
+        test_line(&w.sim,0,{latency=FLOW_RTT/2,bandwidth=FLOW_CAPACITY,loss=c.loss})
+        test_line(&w.sim,1,{latency=FLOW_RTT/2,loss=c.loss})
         server:=test_host(&w,{mode=.Server,protocol=&tp.protocol,channels=channels,replication=replication})
         client:=test_host(&w,{mode=.Client,protocol=&tp.protocol,channels=channels,replication=replication})
         on_server,on_client:=test_connect(&w,server,client)
         if !testing.expect(t,on_server!=0 && on_client!=0) {return}
-        sim_endpoint_conditions(&w.sim,0,{latency=FLOW_RTT/2,bandwidth=FLOW_CAPACITY,loss=c.loss})
-        sim_endpoint_conditions(&w.sim,1,{latency=FLOW_RTT/2,loss=c.loss})
         transforms:[FLOW_OBJECTS]Test_Transform
         vitals:[FLOW_OBJECTS]Test_Vitals
         secrets:[FLOW_OBJECTS]Test_Secret
@@ -82,154 +82,6 @@ a_large_reliable_part_streams_at_what_the_path_carries_and_the_state_keeps_its_r
     }
 }
 
-// An acknowledgement of a datagram never sent closes the connection, one that comes again for a chunk
-// counts it once, and no measure grows a window past what the rate sends in its span nor past
-// what the channel holds, nor shrinks it below where it starts.
-@(test)
-hostile_acknowledgements_are_refused_and_never_push_a_window_past_its_bounds :: proc(t:^testing.T) {
-    w:Test_World;test_world_init(&w,2);defer test_world_destroy(&w)
-    channels:=[]Channel_Desc{{kind=.Reliable,queue_bytes=256<<10}}
-    server:=test_host(&w,{mode=.Server,channels=channels})
-    client:=test_host(&w,{mode=.Client,channels=channels})
-    on_server,_:=test_connect(&w,server,client)
-    p:=peer_from(server,on_server)
-    if !testing.expect(t,p!=nil) {return}
-    c:=&p.channels[0]
-
-    sim_endpoint_conditions(&w.sim,1,{latency=1})
-    payload:[600]u8
-    message_send(server,on_server,0,payload[:])
-    for _ in 0..<10 {
-        test_step(&w)
-        if c.chunks[int(c.send_base)%len(c.chunks)].state==.Flight {break}
-    }
-    record:=Record{kind=.Chunk,flags=0,aux=c.send_base}
-    testing.expect(t,c.chunks[int(c.send_base)%len(c.chunks)].state==.Flight)
-    c.acked=0
-    channel_resolve(p,record,true)
-    channel_resolve(p,record,true)
-    testing.expect_value(t,c.acked,1)
-
-    Case :: struct {start,acked,bytes:int,span,rate:f64,low,high:int}
-    nan:=math.nan_f64()
-    cases:=[]Case{
-        {start=64,acked=max(int)/2,span=1e9,rate=1e30,low=1024,high=1024},
-        {start=64,acked=1<<20,bytes=(1<<20)*CHUNK_BYTES,span=0.1,rate=1<<20,low=1,high=409},
-        {start=64,acked=max(int)/2,bytes=max(int)/2,span=0.1,rate=1<<20,low=1,high=1024},
-        {start=512,acked=0,span=0.1,rate=16<<20,low=512,high=512},
-        {start=512,acked=1<<20,span=nan,rate=1<<20,low=512,high=512},
-        {start=512,acked=1<<20,span=0.1,rate=nan,low=512,high=512},
-        {start=512,acked=1<<20,span=-1,rate=1<<20,low=512,high=512},
-        {start=512,acked=1<<20,span=1e-9,rate=0,low=512,high=512},
-        {start=512,acked=1<<20,span=1e-9,rate=1,low=CHUNK_WINDOW,high=CHUNK_WINDOW},
-    }
-    for k in cases {
-        c.window,c.acked,c.acked_bytes=k.start,k.acked,k.bytes
-        channel_window(c,k.span,k.rate)
-        testing.expectf(t,c.window>=k.low && c.window<=k.high && c.acked==0 && c.acked_bytes==0,"%v gives a window of %d",k,c.window)
-    }
-
-    wr:serial.Bit_Writer
-    buffer:[64]u8
-    serial.bit_writer_init(&wr,buffer[:])
-    serial.bit_write_bool(&wr,true)
-    serial.bit_write(&wr,u64(p.send_seq+10),16)
-    serial.bit_write(&wr,0,ACK_COUNT_BITS)
-    serial.bit_write_bool(&wr,false)
-    serial.bit_write(&wr,0,8)
-    rd:serial.Bit_Reader
-    serial.bit_reader_init(&rd,serial.bit_writer_flush(&wr))
-    testing.expect(t,!peer_receive(server,p,&rd,p.recv_counter+1),"an acknowledgement of what was never sent is malformed")
-}
-
-// Which datagrams arrived reads back as written, whatever the pattern, and a record whose runs are
-// empty, too long, past the count or cut short is refused; random bits never read past what they say.
-@(test)
-acknowledgement_runs_read_back_and_refuse_what_does_not_add_up :: proc(t:^testing.T) {
-    state:=u64(17)
-    Pattern :: enum {All,None,Alternate,Sparse_Loss,Random}
-    for pattern in Pattern {
-        for count in ([]int{0,1,63,64,65,700,ACK_WINDOW}) {
-            bits:Ack_Bits
-            for i in 0..<ACK_WINDOW {
-                set:bool
-                switch pattern {
-                case .All:         set=true
-                case .None:        set=false
-                case .Alternate:   set=i%2==0
-                case .Sparse_Loss: set=base.splitmix_next(&state)%50!=0
-                case .Random:      set=base.splitmix_next(&state)&1==0
-                }
-                if set {bits[i/64]|=1<<uint(i%64)}
-            }
-            buffer:[PACKET_BYTES]u8
-            w:serial.Bit_Writer
-            serial.bit_writer_init(&w,buffer[:])
-            ack_bits_write(&w,&bits,count,max(int))
-            r:serial.Bit_Reader
-            serial.bit_reader_init(&r,serial.bit_writer_flush(&w))
-            got,got_count,ok:=ack_bits_read(&r)
-            same:=ok && int(got_count)==count
-            for behind in 1..=ACK_WINDOW {same&&=ack_bit(&got,u64(behind))==(behind<=count && ack_bit(&bits,u64(behind)))}
-            testing.expectf(t,same && !w.overflow,"%v over %d datagrams reads back",pattern,count)
-            // Within a budget it covers fewer datagrams, never more bits, and those read back.
-            for budget in ([]int{0,ACK_COUNT_BITS,ACK_COUNT_BITS+3,200,1000}) {
-                small:serial.Bit_Writer
-                small_buffer:[PACKET_BYTES]u8
-                serial.bit_writer_init(&small,small_buffer[:])
-                ack_bits_write(&small,&bits,count,budget)
-                serial.bit_reader_init(&r,serial.bit_writer_flush(&small))
-                cut,cut_count,cut_ok:=ack_bits_read(&r)
-                fits:=cut_ok && int(cut_count)<=count && (small.bits<=budget || cut_count==0 && small.bits==ACK_COUNT_BITS)
-                for behind in 1..=int(cut_count) {fits&&=ack_bit(&cut,u64(behind))==ack_bit(&bits,u64(behind))}
-                testing.expectf(t,fits,"%v over %d datagrams within %d bits: %d bits for %d",pattern,count,budget,small.bits,cut_count)
-            }
-            if pattern==.Sparse_Loss && count==ACK_WINDOW {testing.expectf(t,len(serial.bit_writer_flush(&w))<ACK_WINDOW/16,"a stream with few losses takes %d bytes",len(serial.bit_writer_flush(&w)))}
-        }
-    }
-
-    // Each case: the count, the first run's kind, then raw gamma codes as (zeros, value bits).
-    Code :: struct {zeros:int,low:u64}
-    Case :: struct {name:string,count:u64,codes:[]Code}
-    for c in ([]Case{
-        {name="a run past the count",count=10,codes={{3,3}}},
-        {name="runs past the count",count=10,codes={{2,1},{2,3}}},
-        {name="a run that never ends its zeros",count=10,codes={{ACK_COUNT_BITS,0}}},
-        {name="runs that stop short",count=10,codes={{1,1}}},
-        {name="a code cut short",count=4095,codes={{11,0}}},
-    }) {
-        buffer:[64]u8
-        w:serial.Bit_Writer
-        serial.bit_writer_init(&w,buffer[:])
-        serial.bit_write(&w,c.count,ACK_COUNT_BITS)
-        serial.bit_write_bool(&w,true)
-        for code in c.codes {
-            serial.bit_write(&w,0,code.zeros)
-            if code.zeros<ACK_COUNT_BITS {
-                serial.bit_write(&w,1,1)
-                serial.bit_write(&w,code.low,code.zeros)
-            }
-        }
-        bytes:=serial.bit_writer_flush(&w)
-        r:serial.Bit_Reader
-        serial.bit_reader_init(&r,bytes,w.bits)
-        _,_,ok:=ack_bits_read(&r)
-        testing.expectf(t,!ok,"%s is refused",c.name)
-    }
-
-    for _ in 0..<20000 {
-        buffer:[96]u8
-        for &b in buffer {b=u8(base.splitmix_next(&state))}
-        r:serial.Bit_Reader
-        serial.bit_reader_init(&r,buffer[:int(base.splitmix_next(&state)%len(buffer))])
-        bits,count,ok:=ack_bits_read(&r)
-        if !ok {continue}
-        clean:=count<=ACK_WINDOW && !r.error
-        for behind in count+1..=ACK_WINDOW {clean&&=!ack_bit(&bits,behind)}
-        if !testing.expectf(t,clean,"random bits read as %d datagrams with marks past them",count) {return}
-    }
-}
-
 @(private="file") BULK_CHANNELS :: []Channel_Desc{{kind=.Reliable,queue_bytes=4<<20},{kind=.Unreliable}}
 @(private="file") BULK_LINK :: 12.5e6 // bytes per second: 100 Mbit/s
 @(private="file") BULK_PART :: 4<<20
@@ -249,14 +101,14 @@ Bulk_Result :: struct {
 @(private="file")
 bulk_stream :: proc(t:^testing.T,rtt:f64,loss:f32,clients:int,seconds:f64,jitter:=0.0) -> (result:Bulk_Result,ok:bool) {
     blob:=make([]u8,BULK_PART);defer delete(blob)
-    w:Test_World;test_world_init(&w,1+clients,seed=31,packets=1<<16);defer test_world_destroy(&w)
+    w:Test_World;test_world_init(&w,1+clients,seed=31);defer test_world_destroy(&w)
     server:=test_host(&w,{mode=.Server,channels=BULK_CHANNELS})
     hosts:[2]^Host
     on_server:[2]Connection
     // The path is the same from the first datagram: a round trip that grows after the first samples
     // would read as a queue.
-    sim_endpoint_conditions(&w.sim,0,{latency=rtt/2,jitter=jitter,loss=loss,bandwidth=BULK_LINK})
-    for i in 1..=clients {sim_endpoint_conditions(&w.sim,i,{latency=rtt/2,jitter=jitter,loss=loss})}
+    test_line(&w.sim,0,{latency=rtt/2,jitter=jitter,loss=loss,bandwidth=BULK_LINK})
+    for i in 1..=clients {test_line(&w.sim,i,{latency=rtt/2,jitter=jitter,loss=loss})}
     for i in 0..<clients {
         hosts[i]=test_host(&w,{mode=.Client,channels=BULK_CHANNELS})
         on_server[i],_=test_connect(&w,server,hosts[i])
@@ -267,11 +119,11 @@ bulk_stream :: proc(t:^testing.T,rtt:f64,loss:f32,clients:int,seconds:f64,jitter
     start:=w.now
     next_game:=start
     game_total:f64
-    sim_before:=w.sim.stats
+    sim_before:=w.sim.endpoints[0].line.stats
     resent_before:u64
     for w.now-start<seconds {
         w.now+=0.001
-        sim_network_advance(&w.sim,w.now)
+        w.sim.now=w.now
         host_update(server,w.now)
         for command in host_poll(server) {
             if command.kind==.Disconnected {testing.expect(t,false,"the connection holds");return}
@@ -316,8 +168,8 @@ bulk_stream :: proc(t:^testing.T,rtt:f64,loss:f32,clients:int,seconds:f64,jitter
     }
     for i in 0..<clients {result.delivered[i]=got[i]/(seconds-BULK_WARM)}
     result.game_mean=game_total/f64(max(result.game_got,1))
-    sent_datagrams:=w.sim.stats.sent-sim_before.sent
-    result.drop_share=f64(w.sim.stats.dropped_queue-sim_before.dropped_queue)/f64(max(sent_datagrams,1))
+    sent_datagrams:=w.sim.endpoints[0].line.stats.sent-sim_before.sent
+    result.drop_share=f64(w.sim.endpoints[0].line.stats.dropped-sim_before.dropped)/f64(max(sent_datagrams,1))
     stats,_:=connection_stats(server,on_server[0])
     result.resent_share=f64(stats.bytes_resent-resent_before)/max(got[0],1)
     return result,true
@@ -389,7 +241,7 @@ bulk_steps :: proc(t:^testing.T,w:^Test_World,server:^Host,clients:[]^Host,on_se
     start:=w.now
     for w.now-start<seconds {
         w.now+=0.001
-        sim_network_advance(&w.sim,w.now)
+        w.sim.now=w.now
         host_update(server,w.now)
         for command in host_poll(server) {
             if command.kind==.Disconnected {testing.expectf(t,false,"the server's connection closed: %v",command.reason);return false}
@@ -411,13 +263,14 @@ bulk_steps :: proc(t:^testing.T,w:^Test_World,server:^Host,clients:[]^Host,on_se
 
 @(private="file") BULK_TWO :: []Channel_Desc{{kind=.Reliable,queue_bytes=4<<20},{kind=.Reliable,queue_bytes=4<<20}}
 
-// Two streams on one connection over 120 ms of round trip keep more datagrams in flight than the
-// connection may: when an outage loses all of them, the connection still probes the path and the
-// streams resume by themselves once it returns.
+// When an outage loses all that two streams on one connection have in flight over 120 ms of round trip,
+// they resume by themselves once the path returns.
 @(test)
 a_bulk_stream_resumes_after_an_outage :: proc(t:^testing.T) {
     blob:=make([]u8,BULK_PART);defer delete(blob)
-    w:Test_World;test_world_init(&w,2,seed=41,packets=1<<16);defer test_world_destroy(&w)
+    w:Test_World;test_world_init(&w,2,seed=41);defer test_world_destroy(&w)
+    test_line(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK})
+    test_line(&w.sim,1,{latency=0.06})
     server:=test_host(&w,{mode=.Server,channels=BULK_TWO})
     client:=test_host(&w,{mode=.Client,channels=BULK_TWO})
     on_server,_:=test_connect(&w,server,client)
@@ -425,14 +278,10 @@ a_bulk_stream_resumes_after_an_outage :: proc(t:^testing.T) {
     sent:[2]int
     got:[1]int
     for loss in ([]f32{0,1,0}) {
-        sim_endpoint_conditions(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK,loss=loss})
-        sim_endpoint_conditions(&w.sim,1,{latency=0.06})
+        test_line(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK,loss=loss})
+        test_line(&w.sim,1,{latency=0.06})
         got[0]=0
         if !bulk_steps(t,&w,server,{client},{on_server},blob,sent[:],4,got[:]) {return}
-        if loss==1 {
-            p:=peer_from(server,on_server)
-            testing.expectf(t,p!=nil && int(u16(p.send_seq-p.sent_tail))>=RECORD_WINDOW,"the outage fills what the connection keeps in flight")
-        }
     }
     testing.expectf(t,f64(got[0])/4>0.3*BULK_LINK,"after the outage %.0f B/s arrive over a link of %.0f",f64(got[0])/4,BULK_LINK)
 }
@@ -440,17 +289,19 @@ a_bulk_stream_resumes_after_an_outage :: proc(t:^testing.T) {
 @(private="file")
 Large_Input :: struct {bytes:[INPUT_MAX_BYTES-8]u8}
 
-// A client whose acknowledgement covers thousands of datagrams, half of them lost, while it repeats its
-// largest inputs, still sends datagrams the server reads: the acknowledgement takes what is left.
+// A client that repeats its largest inputs while half of thousands of datagrams are lost, and none of its
+// own arrives, still acknowledges them: what the inputs take of a datagram never leaves out the rest.
 @(test)
-a_long_acknowledgement_never_overflows_a_datagram :: proc(t:^testing.T) {
+the_largest_inputs_leave_room_for_long_acknowledgements :: proc(t:^testing.T) {
     schema:serial.Schema;serial.schema_init(&schema);defer serial.schema_destroy(&schema)
     protocol:Protocol;protocol_init(&protocol);defer protocol_destroy(&protocol)
     input,_:=serial.schema_add(&schema,Large_Input)
     testing.expect(t,input_register(&protocol,&schema,input))
     protocol_seal(&protocol)
     blob:=make([]u8,BULK_PART);defer delete(blob)
-    w:Test_World;test_world_init(&w,2,seed=43,packets=1<<16);defer test_world_destroy(&w)
+    w:Test_World;test_world_init(&w,2,seed=43);defer test_world_destroy(&w)
+    test_line(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK})
+    test_line(&w.sim,1,{latency=0.06})
     replication:=Replication_Desc{input_redundancy=8}
     server:=test_host(&w,{mode=.Server,protocol=&protocol,channels=BULK_TWO,replication=replication})
     client:=test_host(&w,{mode=.Client,protocol=&protocol,channels=BULK_TWO,replication=replication})
@@ -461,12 +312,11 @@ a_long_acknowledgement_never_overflows_a_datagram :: proc(t:^testing.T) {
     sent:[2]int
     got:[1]int
     Phase :: struct {seconds:f64,forward,back:f32}
-    longest:=0
     for phase in ([]Phase{{3,0,0},{3,0.5,1},{3,0,0}}) {
-        sim_endpoint_conditions(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK,loss=phase.forward})
-        sim_endpoint_conditions(&w.sim,1,{latency=0.06,loss=phase.back})
+        test_line(&w.sim,0,{latency=0.06,bandwidth=BULK_LINK,loss=phase.forward})
+        test_line(&w.sim,1,{latency=0.06,loss=phase.back})
         got[0]=0
-        for step in 0..<int(phase.seconds*60) {
+        for _ in 0..<int(phase.seconds*60) {
             tick+=1
             sample:Large_Input
             for &b in sample.bytes {b=u8(base.splitmix_next(&state))}
@@ -474,51 +324,39 @@ a_long_acknowledgement_never_overflows_a_datagram :: proc(t:^testing.T) {
             host_publish(client,tick)
             host_publish(server,tick)
             if !bulk_steps(t,&w,server,{client},{on_server},blob,sent[:],1.0/60,got[:]) {return}
-            if p:=peer_from(client,client.back.peers[0].state==.Connected?peer_handle(client,&client.back.peers[0]):0);p!=nil && p.recv_counter>p.ack_known {longest=max(longest,int(p.recv_counter-p.ack_known))}
-            _=step
         }
     }
-    testing.expectf(t,longest>=3000,"the acknowledgement covers %d datagrams",longest)
     testing.expectf(t,f64(got[0])/3>0.3*BULK_LINK,"after the lossy spell %.0f B/s arrive",f64(got[0])/3)
 }
 
-// Drops the datagram of a connection numbered drop among those its host sends, once.
+// Drops the datagram numbered drop among those its host sends, once.
 @(private="file")
-Drop_Once :: struct {inner:Transport,count,drop:int}
-@(private="file")
-drop_once_transport :: proc(d:^Drop_Once) -> Transport {
-    return {data=d,send=proc(data:rawptr,batch:[]Datagram) -> int {return test_send_each(data,batch,proc(data:rawptr,to:Address,bytes:[]u8) -> bool {
-        d:=(^Drop_Once)(data)
-        if len(bytes)>0 && bytes[0]==u8(Packet_Type.Data) {
-            d.count+=1
-            if d.count==d.drop {return true}
-        }
-        return test_send_one(d.inner,to,bytes)
-    })},receive=proc(data:rawptr,batch:[]Datagram) -> int {return test_receive_each(data,batch,proc(data:rawptr,buffer:[]u8) -> (int,Address,bool) {
-        d:=(^Drop_Once)(data)
-        return test_receive_one(d.inner,buffer)
-    })}}
-}
+Drop_Once :: struct {count,drop:int}
 
 // Thousands of tiny reliable messages held behind one lost chunk all arrive, in order, when the gap
 // closes: what the receiver cannot take in one poll waits for the next.
 @(test)
 tiny_messages_held_behind_a_gap_arrive_without_overflowing_the_receiver :: proc(t:^testing.T) {
     COUNT :: 60000
-    w:Test_World;test_world_init(&w,2,seed=47,packets=1<<16);defer test_world_destroy(&w)
-    drop:=Drop_Once{inner=sim_endpoint_transport(&w.sim,0),drop=120}
+    w:Test_World;test_world_init(&w,2,seed=47);defer test_world_destroy(&w)
+    drop:=Drop_Once{drop=120}
+    tap:=Test_Tap{transport.sim_transport(&w.sim,0),&drop,proc(data:rawptr,datagram:transport.Datagram) -> bool {
+        d:=(^Drop_Once)(data)
+        d.count+=1
+        return d.count!=d.drop
+    }}
     server:=new(Host)
-    if !testing.expect(t,host_init(server,{mode=.Server,transport=drop_once_transport(&drop),protocol_id=77,seed=3,channels=BULK_CHANNELS,frame_ops=1<<16})==.None) {free(server);return}
+    if !testing.expect(t,host_init(server,{mode=.Server,network=test_tap(&tap),protocol_id=77,channels=BULK_CHANNELS,frame_ops=1<<16})==.None) {free(server);return}
     w.hosts[0]=server;w.count=1
     client:=test_host(&w,{mode=.Client,channels=BULK_CHANNELS})
     on_server,_:=test_connect(&w,server,client)
     if !testing.expect(t,on_server!=0) {return}
-    sim_endpoint_conditions(&w.sim,0,{latency=0.05})
-    sim_endpoint_conditions(&w.sim,1,{latency=0.05})
+    test_line(&w.sim,0,{latency=0.05})
+    test_line(&w.sim,1,{latency=0.05})
     queued,arrived:=0,0
     for step:=0;arrived<COUNT && step<20000;step+=1 {
         w.now+=0.001
-        sim_network_advance(&w.sim,w.now)
+        w.sim.now=w.now
         for queued<COUNT {
             value:=u8(queued)
             if message_send(server,on_server,0,([^]u8)(&value)[:1])!=.None {break}

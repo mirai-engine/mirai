@@ -1,13 +1,15 @@
 ---
 name: mirai-networking
 description: Multiplayer in Mirai - replicated components, `@(net_message)`, server and clients,
-  prediction, rollback, lag compensation, seats, invitations, matches (`multiplayer`), and the
-  `net` transport, handshake, channels and replication. Use to network a game or to change `net`.
+  prediction, rollback, lag compensation, seats, invitations, matches (`multiplayer`), `net`
+  (channels, replication) and `transport` (UDP, handshake, congestion, relay, port mapping). Use to
+  network a game or to change `net` or `transport`.
 ---
 
 # Mirai networking
 
-`net` is a standalone library: it imports `std/base`, `std/math` and `std/serial`, and knows
+`net` is a standalone library over [`transport`](../../../transport/README.md), the one UDP
+transport of the engine: it also imports `std/base`, `std/math` and `std/serial`, and knows
 neither the data world nor physics. A replicated object is an opaque game id plus fragments (a
 `serial.Schema` type and a pointer to its bytes); its type is the list of its fragments.
 
@@ -19,12 +21,11 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [operation journal](references/multiplayer.md#operation-journal): fractures
   (`destruct_multiplayer`) and terrain edits (`terrain_multiplayer`). The player does not know
   the network: the plugin takes its own arguments from `host.Launch`.
-- The editor and multiplayer share the [dual-stack route collector](../../../net/routes.odin).
-  It deduplicates manual, LAN, observed, mapped and global IPv6 paths. A mapping is a candidate.
-  The first authenticated response wins. [V3 invites](../../../net/invite.odin) carry LAN and
-  public IPv4 alongside direct IPv6.
-- Use native Play Noise over TCP in `net` for service coordination. Keep HTTP, `kai` and
-  `cook` out of shipped games. Direct gameplay runs over UDP. A signed
+- Hosts that know each other by key meet through a [coordinator](../../../net/coordinator.odin)
+  both stay connected to: a Kai server for live sessions, the Play service for matches.
+  [Invitations](../../../net/invite.odin) carry LAN and public IPv4 alongside direct IPv6.
+- A shipped game asks the Play service with `Play_Client` ([play.odin](../../../net/play.odin)).
+  Keep HTTP, `kai` and `cook` out of it. Gameplay goes directly, never by a relay. A signed
   [Match_Ticket](../../../net/ticket.odin) binds one guest session key to the host, game,
   release, match, epoch and expiry. Verify and consume it once during admission. Keep
   direct invite secrets separate.
@@ -45,10 +46,9 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [known limits](references/networking.md#known-limits)
 - The editor's live sessions, which a Kai server introduces and `net` carries between editors →
   [collaboration](../mirai-editor/references/collaboration.md#entering-and-leaving)
-- Kai's sync, which is its own TCP connection to a team's server with a post-quantum Noise
-  handshake → [Kai sync](../mirai-kai/references/sync.md#the-connection)
-- Opening a host's UDP or TCP port (`mapping_start` with a `Port_Protocol`, `mapping_poll`,
-  `mapping_stop`, `mapping_close`; PCP, NAT-PMP) →
+- Kai's sync, on streams of the same `transport` →
+  [Kai sync](../mirai-kai/references/sync.md#the-connection)
+- Opening a host's UDP port (`mapping_start`, `mapping_poll`, `mapping_close`; PCP, NAT-PMP) →
   [API and lifecycle](references/port-mapping.md#api-and-lifecycle),
   [protocols](references/port-mapping.md#protocols) and
   [scope and limits](references/port-mapping.md#scope-and-limits)
@@ -89,22 +89,21 @@ neither the data world nor physics. A replicated object is an opaque game id plu
    [multiplayer.md](references/multiplayer.md) and its `*_test.odin` next to the code.
 2. Decide which half of `net.Host` the change belongs to:
    - Simulation half (`Front`) only appends ops to the staging frame.
-   - Network half (`Back`: `host_update` or worker) alone touches connections, canonical state and
-     sockets.
+   - Network half (`Back`: `host_update` or worker) alone touches the endpoint of the transport and
+     the canonical state.
    - Crossings go by value in `Op` or `Command`, never by pointer.
-3. Update wire writer and reader together, and include configuration-dependent changes in the
-   protocol hash.
+3. Update wire writer and reader together, bump `LAYOUT_VERSION` (`net/peer.odin`), and include
+   configuration-dependent changes in the protocol hash.
 4. Run focal tests and update the reference.
 
 ## Invariants
 
-- **Own Odin implementation, fixed capacities:** `net` implements UDP transport and replication
-  with no third-party networking library. After `host_init`, capacities come from
-  `Host_Desc`/`Replication_Desc`; replicated traffic (including hostile packets) never allocates.
-- **Mandatory authenticated encryption:** every connection uses Noise (`NKpsk0` for address or
-  invitation, `IK` for identity) + AEGIS-128L with no unsealed mode. An Initiate opens at most
-  once, roaming requires an authentic newer datagram, and identities enter `authorize` only after
-  confirmation ([connections](references/networking.md#connections)).
+- **One transport:** sockets, handshake, sealing, congestion, relay and port mapping are in
+  `transport`, never again in `net`, `kai` or a plugin. It imports only `core:`.
+- **Fixed capacities:** after `host_init` they come from `Host_Desc`/`Replication_Desc`. A new
+  connection and the first use of a large buffer allocate; replicated traffic does not.
+- **Mandatory authenticated encryption:** no connection is unsealed, and `authorize` only decides
+  about a key that was proven ([connections](references/networking.md#connections)).
 - **Hostile wire input:** read all network bytes with `Bit_Reader` and validate every index,
   type, mask and length before use; invalid packets close the connection with `Protocol_Error`
   without corrupting other connections.
@@ -131,7 +130,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
 ## Verification
 
 - `mirai test std/serial --no-gpu` (bitstream), `mirai test net [file_test.odin] --no-gpu`
-  (deterministic under `Sim_Network`, except loopback UDP / `portmap_test.odin`).
+  (deterministic under `transport.Sim_Network`, except loopback UDP) and `mirai test transport
+  --no-gpu`.
 - `mirai test plugins/multiplayer/runtime [file_test.odin] --no-gpu` and
   [multiplayer verification](references/multiplayer.md#verification).
 - Optional benchmarks: `-define:NET_BENCHMARK=true` (`net`) and `-define:NET_CLIENT_BENCH=true`

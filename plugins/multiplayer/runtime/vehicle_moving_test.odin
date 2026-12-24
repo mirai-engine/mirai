@@ -11,6 +11,7 @@ import "mirai:engine/volume"
 import "mirai:host"
 import wire "mirai:net"
 import mm "mirai:std/math"
+import "mirai:transport"
 import loco "plugins:locomotion/runtime"
 import phys "plugins:physics/runtime"
 
@@ -200,10 +201,10 @@ a_diver_walks_a_turning_submarine_and_swims_out_and_back_under_latency :: proc(t
     if !ok {return}
     defer test_info_destroy(&info)
     info.loops[.Game][.Fixed]=sub_fixed
-    network:wire.Sim_Network
-    ready:=wire.sim_network_init(&network,{seed=91,endpoints=3,packets=2048})
+    network:transport.Sim_Network
+    ready:=transport.sim_init(&network,3,91)
     if !testing.expect(t,ready) {return}
-    defer wire.sim_network_destroy(&network)
+    defer transport.sim_destroy(&network)
     ends:=new([3]Sub_End)
     defer free(ends)
     for &end,i in ends {
@@ -226,7 +227,7 @@ a_diver_walks_a_turning_submarine_and_swims_out_and_back_under_latency :: proc(t
         if !testing.expect(t,net_test_session(&end.session,w,&info,&end.app,&network,i,
             i==0?.Server:.Client,settings=settings)) {return}
         end.session.problems=&end.problems
-        wire.sim_endpoint_conditions(&network,i,{latency=0.03})
+        network.endpoints[i].line.conditions={latency=0.03}
     }
     defer for &end in ends {
         session_destroy(&end.session)
@@ -246,11 +247,11 @@ a_diver_walks_a_turning_submarine_and_swims_out_and_back_under_latency :: proc(t
     for tick in 1..<780 {
         if tick==1 || tick==30 {
             client:=&ends[tick==1?1:2]
-            error:=wire.host_connect(&client.session.host,wire.address_memory(0))
+            error:=wire.host_connect(&client.session.host,transport.address_memory(0))
             if !testing.expect_value(t,error,wire.Error.None) {return}
         }
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &end in ends {wire.host_update(&end.session.host,now)}
         for &end,i in ends {
             w,s:=&end.w,&end.session

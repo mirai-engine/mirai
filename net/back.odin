@@ -4,6 +4,7 @@ import "base:intrinsics"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 // Network half of replication.
 //
@@ -256,8 +257,9 @@ back_init :: proc(h:^Host) -> Error {
     largest,largest_event:=0,0
     largest=protocol.object_words
     for event in protocol.events {largest_event=max(largest_event,event.desc.words)}
-    entries:=PACKET_BYTES*8/(r.index_bits+6)
-    h.back.reserve_bytes+=entries*(largest*4+8)+(PACKET_BYTES/11+1)*(largest_event*4+8)+8*(protocol.input.words*4+8)
+    // The shortest entry: of a client, with a generation, an epoch and a size; of a server, an update.
+    entries:=PAYLOAD_BYTES*8/(r.index_bits+(r.server?28:6))
+    h.back.reserve_bytes+=entries*(largest*4+8)+(PAYLOAD_BYTES/11+1)*(largest_event*4+8)+8*(protocol.input.words*4+8)
     if !r.server {
         members:=min(n,CREATE_MEMBERS)
         h.back.reserve_bytes+=members*(largest*4+8)
@@ -435,7 +437,7 @@ repl_send_begin :: proc(h:^Host,peers:[]u32) {
     r:=&h.back.repl
     d:=&h.desc.replication
     r.parallel_bases=h.desc.jobs.system!=nil && len(peers)>SEND_PARALLEL
-    if !h.back.send_pending || !r.server || d.baseline_interval<0 {return}
+    if !r.server || d.baseline_interval<0 {return}
     r.send_phase+=1
     if r.bases.top>2*r.bases.used {pool_compact(&r.bases)}
     if !r.parallel_bases {return}
@@ -443,6 +445,7 @@ repl_send_begin :: proc(h:^Host,peers:[]u32) {
     // exceeds the pool, reserve in packet priority order on the network thread.
     for index in peers {
         p:=&h.back.peers[index]
+        if !p.tick_due {continue}
         pr:=&p.repl
         for word,i in pr.work {
             for rest:=word;rest!=0;rest&=rest-1 {
@@ -1036,7 +1039,7 @@ objects_write :: proc(h:^Host,p:^Peer,s:^Send_Scratch,w:^serial.Bit_Writer,seq:u
     pr:=&p.repl
     start:=serial.bit_writer_bits(w)
     if r.server {
-        if h.back.send_pending && bundle_commit_write(p,w,r.index_bits,seq) {wrote=true}
+        if p.tick_due && bundle_commit_write(h,p,w,seq) {wrote=true}
         // An object larger than the whole budget still goes out, alone, as the first of the update.
         limit:=start+(s.key_wrote?budget^:max(budget^,MAX_STATE_BYTES*8))
         starved:=false
@@ -1083,7 +1086,7 @@ objects_write :: proc(h:^Host,p:^Peer,s:^Send_Scratch,w:^serial.Bit_Writer,seq:u
                 var_write(w,r.epoch[o],GENERATION_WIDTHS)
                 if type.large {sent=state_fit(type,sent,serial.bit_writer_remaining(w)-SECTION_RESERVE-14-7)}
                 if sent==0 {w^=mark;more^=true;break}
-                payload:[PACKET_BYTES]u8
+                payload:[PAYLOAD_BYTES]u8
                 body:serial.Bit_Writer
                 serial.bit_writer_init(&body,payload[:])
                 mask_write(&body,type,sent)
@@ -1273,7 +1276,7 @@ objects_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
         case 1:
             reason:=create_read(h,p,rd,o,false,r.remote_tick)
             if reason==.Protocol_Error {return false}
-            if reason!=.None {peer_drop(h,p,reason,true);return true}
+            if reason!=.None {peer_drop(h,p,reason);return true}
         case 0:
             if r.live[o]!=1 {return false}
             type:=&r.protocol.types[r.type[o]]
@@ -1293,7 +1296,7 @@ objects_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
             words:=pool_words(&r.states,o)
             state_read(rd,type,mask,words,use!=0?pool_words(&r.bases,o*2+use-1):nil) or_return
             if keep {
-                if !pool_has(&r.bases,o*2+slot) && !pool_alloc(&r.bases,o*2+slot,type.words) {peer_drop(h,p,.Capacity,true);return true}
+                if !pool_has(&r.bases,o*2+slot) && !pool_alloc(&r.bases,o*2+slot,type.words) {peer_drop(h,p,.Capacity);return true}
                 copy(pool_words(&r.bases,o*2+slot),words)
             }
             object:=object_handle(r,o)
@@ -1306,7 +1309,7 @@ objects_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
             // Without changes, the update that follows a message about the object (LINK_TICK).
             if mask!=0 || !role_changed {
                 command:=command_push(h,{kind=.Object_Updated,object=object,type=r.type[o],tick=r.remote_tick,mask=mask,connection=handle,complete=complete},nil,type.words)
-                if command==nil {peer_drop(h,p,.Capacity,true);return true}
+                if command==nil {peer_drop(h,p,.Capacity);return true}
                 copy(command.words,words)
             }
         case 3:

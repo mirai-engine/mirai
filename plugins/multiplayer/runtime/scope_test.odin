@@ -6,6 +6,7 @@ import inp "mirai:engine/input"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:transport"
 
 // Who sees what is data: the bits of an entity (Visibility.mask) against those
 // of the seat of each connection (Visibility.sees), read when they change: a
@@ -23,14 +24,14 @@ visibility_replicates_an_entity_only_to_the_connections_whose_seat_shares_a_bit 
     for &world,index in worlds {net_test_init(&world,&info);apps[index]={allocator=context.allocator,tick_dt=1.0/60}}
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=5,endpoints=2,packets=1024}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,5))
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
     }
     defer for &session in sessions {session_destroy(&session)}
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
     world:=&worlds[0]
     entities:=[3]core.Entity{net_test_body(world,&info,1,{0,0,0}),net_test_body(world,&info,2,{1,0,0}),net_test_body(world,&info,3,{2,0,0})}
     masks:=[3]u32{0b01,0b10,0}
@@ -49,7 +50,7 @@ visibility_replicates_an_entity_only_to_the_connections_whose_seat_shares_a_bit 
     reads:int
     for tick in 1..<180 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         commands:=wire.host_poll(&sessions[0].host)
         for command in commands {
@@ -105,9 +106,9 @@ entities_of_the_same_frequency_take_turns_instead_of_publishing_together :: proc
         core.add(&world.objects,e,net_test_replicate(audience=.Always,update_hz=20))
     }
     core.settle(&info,&world,nil)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=3,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,3))
+    defer transport.sim_destroy(&network)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     s:Net_Session
@@ -136,9 +137,9 @@ the_parent_on_the_network_is_the_closest_replicated_ancestor :: proc(t:^testing.
     world:Net_Test_World
     net_test_init(&world,&info)
     defer core.world_destroy(&info,.World,&world)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=9,endpoints=1,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,1,9))
+    defer transport.sim_destroy(&network)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     s:Net_Session

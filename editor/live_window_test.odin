@@ -194,7 +194,7 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     owner:=Editor_Window{live=s.live}
     old,error:=collab_start(s,.Guest,0,"Ben",{})
     if !testing.expect_value(t,error,Collab_Error.None) {return}
-    socket,port,key:=s.live.udp.socket,old.port,old.dh.public
+    socket,port,key:=s.live.udp.socket,old.port,old.pair.public
     old.live.sent_count,old.live.sent_ids=2,20
     old.live.sent[1]={id=20,state=.Waiting}
     old.live.sent[0]={id=19,state=.Accepted}
@@ -228,7 +228,7 @@ check_live_reload :: proc(t:^testing.T,kept:bool) {
     testing.expect(t,s.live==next && owner.live==next && s.live_next==nil && next.timing.reloaded)
     testing.expect(t,s.library_generation==1 && s.build.sources==55 && s.app==&f.app && s.ai==&f.ai)
     testing.expect(t,f.assets.types.defaults==&test_world_info(&f.world).schema.schema)
-    testing.expect(t,s.live.udp.socket==socket && current.port==port && current.dh.public!=key)
+    testing.expect(t,s.live.udp.socket==socket && current.port==port && current.pair.public!=key)
     testing.expect(t,current.revision==next.revision && collab_of(s).client==47 && live_waiting(s))
     testing.expect(t,current.live.sent_count==2 && current.live.sent_ids==20 &&
         current.live.sent[1].state==.Waiting && current.live.sent[0].state==.Accepted)

@@ -20,6 +20,7 @@ import "mirai:core"
 import "mirai:std/subprocess"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:transport"
 import "mirai:ui"
 import multiplayer "plugins:multiplayer/runtime"
 
@@ -28,7 +29,7 @@ import multiplayer "plugins:multiplayer/runtime"
 the_code_play_network_status_returns_reads_as_the_invitation :: proc(t:^testing.T) {
     key,made:=wire.invite_key()
     if !testing.expect(t,made) {return}
-    invitation:=wire.Invitation{lan=wire.address_ip4(192,168,1,2,27500),public=wire.address_ip4(203,0,113,9,27500),key={public=key.public,secret=key.secret}}
+    invitation:=wire.Invitation{lan=transport.address_ip4(192,168,1,2,27500),public=transport.address_ip4(203,0,113,9,27500),key={public=key.public,secret=key.secret}}
     r:Api_Network_Result
     testing.expect(t,base.text_set(r.invite[:],wire.invite_encode(invitation,context.temp_allocator)))
     got,refused:=wire.invite_decode(base.text_get(r.invite[:]))
@@ -173,7 +174,7 @@ only_the_complete_invitation_of_the_selected_port_opens_the_first_client :: proc
     key,made:=wire.invite_key()
     if !testing.expect(t,made) {return}
     port:=27501
-    code:=wire.invite_encode({lan=wire.address_ip4(192,168,0,1,port),key=key},context.temp_allocator)
+    code:=wire.invite_encode({lan=transport.address_ip4(192,168,0,1,port),key=key},context.temp_allocator)
     text:=fmt.tprintf("%s%s\r\n",multiplayer.INVITATION_PREFIX,code)
     for cut in 0..<len(text) {
         n:=Net_Play{port=port}
@@ -206,7 +207,7 @@ only_the_complete_invitation_of_the_selected_port_opens_the_first_client :: proc
     open:=world.request.open
     invite,error:=wire.invite_decode(base.text_get(open.connect[:]))
     testing.expect(t,!open.server && open.new_player && open.latency==0.0315)
-    testing.expect(t,error==.None && invite.key==n.invite && invite.lan==wire.address_loopback(port))
+    testing.expect(t,error==.None && invite.key==n.invite && invite.lan==transport.address_ip4(127,0,0,1,port))
 }
 
 // Like an attached server, stay alive until the editor releases stdin.
@@ -361,40 +362,13 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     st.role=.Guest
     peer.offer_size=net_play_offer(s,peer.offer[:])
     net_play_end(s,n,"")
-    public:=wire.address_ip4(8,8,8,8,44444)
-    lan:=wire.address_ip4(192,168,1,2,39461)
-    v6:=wire.address_loopback6(39461)
-    mapped,direct,local,ipv6:=public,public,lan,v6
-    mapped.port=48123
-    direct.port,local.port,ipv6.port=invitation.lan.port,invitation.lan.port,invitation.lan.port
-    Case :: struct {
-        routes:[wire.CANDIDATES]wire.Address,
-        targets:[wire.ROUTE_CAPACITY]wire.Address,
-        external:u16,
-    }
-    for c in ([]Case{
-        {{0=public,1=lan,3=v6},{0=mapped,1=direct,2=local,3=ipv6},mapped.port},
-        {{0=lan,1=public,2=v6,7=public},{0=local,1=mapped,2=direct,3=ipv6},mapped.port},
-        {{0=public},{0=direct},0},
-        {{0=v6},{0=ipv6},0},
-    }) {
-        st.host_addresses=c.routes
-        endian.put_u16(peer.offer[2:4],.Little,c.external)
-        game,serial,ok,ready:=host_game(s)
-        testing.expect(t,ok && ready && serial==42 && game.key==invitation.key)
-        testing.expect_value(t,game.targets,c.targets)
-        if c.external!=0 {
-            decoded,err:=wire.invite_decode(guest_invite_code(game))
-            testing.expect(t,err==.None && decoded.public==mapped &&
-                             decoded.lan==local && decoded.ipv6==ipv6)
-        }
-    }
-    st.host_addresses={0=v6}
+    offered:=wire.Invitation{lan=transport.address_ip4(192,168,1,2,27500),public=transport.address_ip4(8,8,8,8,48123),key={public=invitation.key.public,secret=invitation.key.secret}}
+    peer.offer_size=net_play_test_offer(peer.offer[:],42,offered)
     for end in 0..<5 {
         if !testing.expect_value(t,join(s,n),"") {return}
         net_play_poll(s)
         net_play_poll(s)
-        testing.expect(t,len(peer.out)==end+1 && n.connect.targets[0]==ipv6)
+        testing.expect(t,len(peer.out)==end+1 && n.connect==offered)
 
         net_play_scene_arrived(s,41,&snapshot)
         testing.expect(t,n.phase==.Waiting && editor.run_find(s,0)==nil)
@@ -413,7 +387,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
             testing.expect(t,core.entity_of(&w.entities,12)!=core.NONE && w.seats.count==1)
             session:=host.app_world_storage(&app,w,multiplayer.Net_Session)
             testing.expect(t,!w.request.open.new_player && w.request.open.timeout==0)
-            testing.expect(t,session.invite==invitation.key && session.targets==n.connect.targets)
+            testing.expect(t,session.invite==invitation.key && session.targets=={0=offered.lan,1=offered.public})
             testing.expect(t,players.players==3 && n.party==Net_Play_Party{online=1,ping=32} && editor.player_processes_alive(s)==0)
             if end==2 {
                 editor.play_stop(s)
@@ -437,4 +411,44 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     }
     editor.run_stop(s,7)
     testing.expect(t,host.app_world_count(&app)==1 && !editor.running(s))
+}
+
+@(private="file")
+net_play_test_offer :: proc(out:[]u8,game:u32,invite:wire.Invitation) -> int {
+    endian.put_u32(out[0:4],.Little,game)
+    out[4]=0
+    return 5+copy(out[5:],wire.invite_encode(invite,context.temp_allocator))
+}
+
+// A guest looks for the game of its host where the host says, and where it already reaches the host:
+// there the game is at its own port, unless the router maps another.
+@(test)
+a_guest_looks_for_the_game_where_it_reaches_its_host :: proc(t:^testing.T) {
+    key,made:=wire.invite_key()
+    if !testing.expect(t,made) {return}
+    key.private={}
+    lan,near:=transport.address_ip4(192,168,1,2,27500),transport.address_ip4(10,0,0,7,39461)
+    seen,mapped:=transport.address_ip4(8,8,8,8,44444),transport.address_ip4(8,8,8,8,48123)
+    ipv6:=transport.Address{kind=.IP6,ip={0=0x20,1=0x01,2=0x48,3=0x60,15=1},port=39461}
+    game :: proc(address:transport.Address) -> transport.Address {
+        address:=address
+        address.port=27500
+        return address
+    }
+    for c in ([]struct {offered:wire.Invitation,at:transport.Address,want:wire.Invitation}{
+        {{lan=lan,public=mapped},{},{lan=lan,public=mapped}},
+        {{lan=lan,public=mapped},seen,{lan=lan,public=mapped}},
+        {{lan=lan},seen,{lan=lan,public=game(seen)}},
+        {{lan=lan},near,{lan=game(near)}},
+        {{lan=lan},ipv6,{lan=lan,ipv6=game(ipv6)}},
+        {{public=mapped},near,{public=mapped}},
+    }) {
+        offered,want:=c.offered,c.want
+        offered.key,want.key=key,key
+        offer:[NET_PLAY_OFFER]u8
+        size:=net_play_test_offer(offer[:],42,offered)
+        found,serial,ok,ready:=net_play_offer_read(offer[:size],c.at)
+        testing.expect(t,ok && ready && serial==42)
+        testing.expect_value(t,found,want)
+    }
 }

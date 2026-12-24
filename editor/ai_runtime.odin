@@ -805,7 +805,7 @@ ai_worker_take :: proc(s:^Session,task:^Ai_Task,provider:Ai_Provider) -> ^Ai_Wor
         if worker.client.process.pid==0 {return &worker}
         if worker.client.phase!=.Ready {continue}
         if !isolated && worker.scratch.folder=="" {return &worker}
-        if isolated && st!=nil && worker.scratch.folder!="" && worker.scope==st.dh.public {return &worker}
+        if isolated && st!=nil && worker.scratch.folder!="" && worker.scope==st.pair.public {return &worker}
     }
     for &worker in m.workers {
         if worker.task==0 && worker.client.process.pid==0 {return &worker}
@@ -838,7 +838,7 @@ ai_task_start :: proc(s:^Session,m:^Ai,task:^Ai_Task) {
                 ai_task_end(s,m,task,1)
                 return
             }
-            worker.scope=st.dh.public
+            worker.scope=st.pair.public
         }
     }
     if problem:=ai_code_begin(s,m,task);problem!="" {ai_task_fail(task,"%s",problem);ai_task_end(s,m,task,1);return}

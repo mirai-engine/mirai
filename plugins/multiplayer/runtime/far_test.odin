@@ -6,6 +6,7 @@ import "mirai:engine/render"
 import "mirai:engine/scene"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 
 // What navigation does on the server to an agent far from the players: off
 // with core.Disabled, moved while off, and on again where it got. Its object
@@ -50,16 +51,16 @@ an_entity_off_on_the_server_stays_off_on_the_clients_and_comes_back_where_it_got
     core.add(&client.transforms,mine,core.Transform{rotation=1,scale={1,1,1}})
     core.add(&client.statics,mine,render.Mesh_Renderer{})
     core.settle(&info,client,nil)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=5,endpoints=2,packets=1024})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,5)) {return}
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
     }
     defer for &session in sessions {session_destroy(&session)}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
     outbox:Net_Outbox;defer core.value_free(&outbox,type_info_of(Net_Outbox))
     // The entity the client has for an Id and where the server last put it.
     replica :: proc(s:^Net_Session,id:u64) -> (e:core.Entity,position:[3]f32,found:bool) {
@@ -71,7 +72,7 @@ an_entity_off_on_the_server_stays_off_on_the_clients_and_comes_back_where_it_got
     published:u64
     for tick in 1..<150 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],core.world_ref(server,&info),nil,wire.host_poll(&sessions[0].host),&server.remote)
         client_commands(&sessions[1],core.world_ref(client,&info),apps[1].assets,apps[1].allocator,wire.host_poll(&sessions[1].host))

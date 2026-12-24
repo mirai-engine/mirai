@@ -9,6 +9,7 @@ import input "mirai:engine/input"
 import "mirai:engine/scene"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
 
@@ -54,7 +55,7 @@ Pair :: struct {
     apps:[2]host.App,
     sessions:[2]Net_Session,
     problems:[2]core.Problems,
-    network:wire.Sim_Network,
+    network:transport.Sim_Network,
     bindings:input.Input_Map,
     now:f64,
     tick:u64,
@@ -88,7 +89,7 @@ pair_init :: proc(t:^testing.T,p:^Pair,server_scene,client_scene:base.Asset_Id,f
         net_test_physics(&world,&p.shares[index],&p.apps[index])
         world.root={scene=index==0?server_scene:client_scene,changes=1}
     }
-    if !testing.expect(t,wire.sim_network_init(&p.network,{seed=31,endpoints=2,packets=512})) {return false}
+    if !testing.expect(t,transport.sim_init(&p.network,2,31)) {return false}
     for &session,index in p.sessions {
         if !testing.expect(t,net_test_session(&session,&p.worlds[index],&p.info,&p.apps[index],&p.network,index,index==0?.Server:.Client)) {return false}
         if !testing.expect_value(t,session.follows,follows) {return false}
@@ -96,13 +97,13 @@ pair_init :: proc(t:^testing.T,p:^Pair,server_scene,client_scene:base.Asset_Id,f
         p.shares[index].session=&session
     }
     p.worlds[1].identity.secret={42,0}
-    return testing.expect_value(t,wire.host_connect(&p.sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    return testing.expect_value(t,wire.host_connect(&p.sessions[1].host,transport.address_memory(0)),wire.Error.None)
 }
 
 @(private="file")
 pair_destroy :: proc(p:^Pair) {
     for &session in p.sessions {session_destroy(&session);delete(session.reason_text)}
-    wire.sim_network_destroy(&p.network)
+    transport.sim_destroy(&p.network)
     for &world in p.worlds {core.world_destroy(&p.info,.World,&world)}
     for &app in p.apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     for &share in p.shares {phys.collider_meshes_free(&share.colliders)}
@@ -115,7 +116,7 @@ pair_destroy :: proc(p:^Pair) {
 @(private="file")
 pair_frame :: proc(p:^Pair,ticks:=true,reconcile:=false) {
     p.now+=1.0/60
-    wire.sim_network_advance(&p.network,p.now)
+    p.network.now=p.now
     for &session in p.sessions {
         if session.host_ready {wire.host_update(&session.host,p.now)}
     }
@@ -446,14 +447,14 @@ a_message_about_an_entity_is_read_after_the_state_of_its_tick :: proc(t:^testing
     defer free(p)
     if !pair_init(t,p,LEVEL_A,LEVEL_A,game=true) {return}
     defer pair_destroy(p)
-    for index in 0..<2 {wire.sim_endpoint_conditions(&p.network,index,{latency=0.04,jitter=0.01,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.03})}
+    for index in 0..<2 {p.network.endpoints[index].line.conditions={latency=0.04,jitter=0.01,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.03}}
     server,client:=&p.worlds[0],&p.worlds[1]
     p.shares[0].outbox=&server.outbox
     thing:=pair_thing(server,&p.info,7,true)
     core.add(&server.values,thing,Net_Test_Value{})
     core.settle(&p.info,server,nil)
-    for _ in 0..<120 {pair_frame(p)}
-    if !testing.expect(t,p.sessions[1].client.answered) {return}
+    for i:=0;i<600 && core.count(&client.values)==0;i+=1 {pair_frame(p)}
+    if !testing.expect(t,p.sessions[1].client.answered && core.count(&client.values)==1) {return}
     said:=len(p.info.messages)-1
     sent,read,local:=0,0,0
     for frame in 0..<400 {
@@ -592,7 +593,7 @@ a_ball_thrown_at_a_driven_body_turns_predicted_before_it_hits :: proc(t:^testing
     defer free(p)
     if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
     defer pair_destroy(p)
-    for index in 0..<2 {wire.sim_endpoint_conditions(&p.network,index,{latency=0.05})}
+    for index in 0..<2 {p.network.endpoints[index].line.conditions={latency=0.05}}
     server,client:=&p.worlds[0],&p.worlds[1]
     // Both bodies are of the scene of both ends: each replica takes the one of its Id.
     body,ball:core.Entity
@@ -982,10 +983,10 @@ local_requests_arrive_once_next_tick_and_require_a_local_owner :: proc(t:^testin
         defer {host.app_world_scratch_free(&app);delete(app.worlds)}
         s:Net_Session
         defer session_destroy(&s)
-        network:wire.Sim_Network
-        defer if listen {wire.sim_network_destroy(&network)}
+        network:transport.Sim_Network
+        defer if listen {transport.sim_destroy(&network)}
         if listen {
-            if !wire.sim_network_init(&network,{endpoints=2,packets=64}) {testing.expect(t,false);return}
+            if !transport.sim_init(&network,2) {testing.expect(t,false);return}
             if !testing.expect(t,net_test_session(&s,&w,&info,&app,&network,0,.Server)) {return}
         }
         body,prop,other:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
@@ -1066,7 +1067,7 @@ an_observer_sees_a_pilot_and_walking_passenger_in_their_sampled_frame :: proc(t:
     defer free(p)
     if !pair_init(t,p,LEVEL_A,LEVEL_A,follows=false) {return}
     defer pair_destroy(p)
-    for i in 0..<2 {wire.sim_endpoint_conditions(&p.network,i,{latency=.075,loss=.05})}
+    for i in 0..<2 {p.network.endpoints[i].line.conditions={latency=.075,loss=.05}}
     server,observer:=&p.worlds[0],&p.worlds[1]
     hull:=pair_thing(server,&p.info,11,true)
     pilot:=pair_thing(server,&p.info,12,true)

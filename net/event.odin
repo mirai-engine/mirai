@@ -6,8 +6,9 @@ import "mirai:std/base"
 import "mirai:std/serial"
 
 // Events and the requests of delegated authority travel as messages on two
-// channels the library keeps for itself: a reliable one and an unreliable
-// one. The server keeps reliable events for pending links until creation is acknowledged.
+// channels the library keeps for itself: a reliable one, and an unreliable
+// one whose messages go in the payloads, after the clock of the server and before
+// the objects. The server keeps reliable events for pending links until creation is acknowledged.
 
 @(private) AUTHORITY_MESSAGE_BYTES :: 9 // the kind and the handle of the object
 
@@ -71,6 +72,41 @@ repl_message :: proc(h:^Host,p:^Peer,channel:int,data:[]u8) -> bool {
     return true
 }
 
+@(private) EVENT_LENGTH_BITS :: 11
+#assert(EVENT_MAX_BYTES+24<1<<EVENT_LENGTH_BITS)
+@(private)
+events_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer) -> (wrote:bool) {
+    c:=&p.channels[CHANNEL_EVENTS]
+    q:=&c.queue
+    for q.used>0 {
+        length:=ring_peek_size(q)
+        if serial.bit_writer_remaining(w)<1+EVENT_LENGTH_BITS+length*8+SECTION_RESERVE {break}
+        ring_skip(q,4)
+        serial.bit_write_bool(w,true)
+        serial.bit_write(w,u64(length),EVENT_LENGTH_BITS)
+        // Straight from the queue, in two parts where it wraps: connections write at once.
+        first:=min(length,len(q.data)-q.head)
+        serial.bit_write_bytes(w,q.data[q.head:][:first])
+        serial.bit_write_bytes(w,q.data[:length-first])
+        ring_skip(q,length)
+        p.stats.messages_sent+=1
+        wrote=true
+    }
+    serial.bit_write_bool(w,false)
+    return
+}
+@(private)
+events_read :: proc(h:^Host,p:^Peer,r:^serial.Bit_Reader) -> bool {
+    buffer:[EVENT_MAX_BYTES+24]u8
+    for serial.bit_read_bool(r) {
+        length:=int(serial.bit_read(r,EVENT_LENGTH_BITS))
+        if length>len(buffer) || !serial.bit_read_bytes(r,buffer[:length]) {return false}
+        p.stats.messages_received+=1
+        if !repl_message(h,p,CHANNEL_EVENTS,buffer[:length]) {return false}
+    }
+    return !r.error
+}
+
 // The encoded handle and revision identify exactly one lifetime of a replica.
 @(private)
 events_flush :: proc(h:^Host,p:^Peer) {
@@ -93,8 +129,7 @@ events_flush :: proc(h:^Host,p:^Peer) {
         case .Pending_Create,.Staging,.Creating:
             ring_write_message(q,data)
         case .Created:
-            queue:=&p.channels[CHANNEL_SYSTEM].queue
-            if queue.used+4+size>len(queue.data) {p.stats.messages_dropped+=1;continue}
+            if 4+size>channel_free(h,&p.channels[CHANNEL_SYSTEM]) {p.stats.messages_dropped+=1;continue}
             channel_queue(h,p,CHANNEL_SYSTEM,data)
         }
     }

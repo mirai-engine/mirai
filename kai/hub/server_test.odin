@@ -514,77 +514,66 @@ a_server_keeps_no_head_it_cannot_stand_behind :: proc(t:^testing.T) {
     testing.expect_value(t,me,kai.Error.Unauthorized)
 }
 
-// A machine talks only to the server it names, and a connection that proves
-// no key or asks nothing gives its place back.
+// A machine talks only to the server it names, and one that connects and asks
+// nothing is one of few and is let go.
 @(test)
 a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-limits")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,first_request=300*time.Millisecond}) {return}
+    if !test_start(t,&sv,folder,{open=true}) {return}
     defer server_stop(&sv)
     identity:=kai.identity_make()
-    other:=kai.identity_make()
     l:remote.Session
-    wrong:=kai.server_text(fmt.tprintf("127.0.0.1:%d",sv.port),other.key)
-    testing.expect_value(t,remote.session_open(&l,wrong,identity),kai.Error.Unauthorized)
+    // A server says nothing to who names another.
+    wrong:=kai.server_text(fmt.tprintf("127.0.0.1:%d",sv.port),kai.identity_make().key)
+    testing.expect_value(t,remote.session_open(&l,wrong,identity,within=300*time.Millisecond),kai.Error.Unreachable)
     testing.expect_value(t,remote.session_open(&l,fmt.tprintf("127.0.0.1:%d",sv.port),identity),kai.Error.Invalid_Argument)
-    // The connection that was refused leaves the server in its own time, and
-    // until then counts among those of its address that proved nothing.
-    for started:=time.tick_now();time.tick_since(started)<5*time.Second; {
-        held:=0
-        sync.mutex_lock(&sv.lock)
-        for x in sv.slots {held+=int(x.open)}
-        sync.mutex_unlock(&sv.lock)
-        if held==0 {break}
-        time.sleep(5*time.Millisecond)
+    machines :: proc(sv:^Server) -> int {
+        sync.mutex_guard(&sv.link.lock)
+        return len(sv.link.machines)
     }
-    // One address holds only so many connections that prove nothing.
-    idle:[UNPROVED_PER_ADDRESS+2]net.TCP_Socket
-    for &socket in idle {
-        s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port)
-        testing.expect(t,e==nil,"an idle socket connects")
-        socket=s
+    // One address holds only so many that ask nothing.
+    idle:[kai.LINK_UNUSED_PER_ADDRESS+2]remote.Session
+    defer for &x in idle {remote.session_close(&x)}
+    for &x in idle {testing.expect_value(t,remote.session_open(&x,test_server(&sv),kai.identity_make()),kai.Error.None)}
+    for started:=time.tick_now();machines(&sv)>kai.LINK_UNUSED_PER_ADDRESS && time.tick_since(started)<5*time.Second; {time.sleep(5*time.Millisecond)}
+    testing.expect_value(t,machines(&sv),kai.LINK_UNUSED_PER_ADDRESS)
+    served:=0
+    for &x in idle {
+        _,_,e:=remote.team_read(&x,kai.random_id(kai.Team_Id))
+        served+=int(e==.Missing)
     }
-    defer for socket in idle {net.close(socket)}
-    // The server takes them in its own time; once it holds the most, it holds no more.
-    open,steady:=0,0
-    for started:=time.tick_now();steady<5 && time.tick_since(started)<5*time.Second; {
-        time.sleep(20*time.Millisecond)
-        open=0
-        sync.mutex_lock(&sv.lock)
-        for x in sv.slots {open+=int(x.open)}
-        sync.mutex_unlock(&sv.lock)
-        steady=open==UNPROVED_PER_ADDRESS?steady+1:0
-    }
-    testing.expect_value(t,open,UNPROVED_PER_ADDRESS)
-    // A proved connection that asks nothing ends at its deadline.
-    for socket in idle {net.shutdown(socket,.Both)}
+    testing.expectf(t,served>0 && served<=kai.LINK_UNUSED_PER_ADDRESS,"%d of %d were let stay",served,len(idle))
+    for &x in idle {remote.session_close(&x)}
+    // One that asks nothing ends at its deadline.
+    sync.mutex_lock(&sv.link.lock)
+    sv.link.idle=300*time.Millisecond
+    sync.mutex_unlock(&sv.link.lock)
     quiet:remote.Session
-    for _ in 0..<50 {
-        if remote.session_open(&quiet,test_server(&sv),identity)==.None {break}
-        time.sleep(20*time.Millisecond)
-    }
-    if !testing.expect(t,quiet.c!=nil,"a machine connects once the idle sockets left") {return}
+    if !testing.expect_value(t,remote.session_open(&quiet,test_server(&sv),identity),kai.Error.None) {return}
     defer remote.session_close(&quiet)
-    time.sleep(700*time.Millisecond)
+    time.sleep(1100*time.Millisecond)
     _,_,e:=remote.team_read(&quiet,kai.random_id(kai.Team_Id))
     testing.expect_value(t,e,kai.Error.Unreachable)
 }
 
-// After its handshake a connection is its key's: one key holds at most
+// A connection is its key's: one key holds at most
 // CONNECTIONS_PER_KEY of them, and one that watches nothing and asks nothing
 // for the idle time ends, while a watcher stays.
 @(test)
 a_key_holds_few_connections_and_an_idle_one_ends :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-key")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,idle=300*time.Millisecond}) {return}
+    if !test_start(t,&sv,folder,{open=true,idle=2*time.Second}) {return}
     defer server_stop(&sv)
     identity:=kai.identity_make()
     sessions:[CONNECTIONS_PER_KEY]remote.Session
     defer for &l in sessions {remote.session_close(&l)}
     for &l in sessions {
         if !testing.expect_value(t,remote.session_open(&l,test_server(&sv),identity),kai.Error.None) {return}
+        // The server holds a connection from the first it says.
+        _,_,e:=remote.team_read(&l,kai.random_id(kai.Team_Id))
+        testing.expect_value(t,e,kai.Error.Missing)
     }
     if !connections_wait(t,&sv,identity.key,CONNECTIONS_PER_KEY) {return}
     over:remote.Session
@@ -1159,8 +1148,8 @@ seeder_stop :: proc(sd:^Seeder) {
 // The members the server names to a download, once it names one: a seeder
 // says again what it holds a moment after each meeting.
 @(private="file")
-sources_wait :: proc(t:^testing.T,d:^Device,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,loc:=#caller_location) -> (source:remote.Source,ok:bool) {
-    found:[kai.SOURCES_MAX]remote.Source
+sources_wait :: proc(t:^testing.T,d:^Device,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,loc:=#caller_location) -> (source:kai.Source,ok:bool) {
+    found:[kai.SOURCES_MAX]kai.Source
     for _ in 0..<200 {
         n,e:=remote.sources(&d.l,team,repo,revision,&found)
         if !testing.expect_value(t,e,kai.Error.None,loc) {return}
@@ -1242,7 +1231,7 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect_value(t,source.key,a.identity.key)
     x:remote.Session
     if !testing.expect_value(t,remote.source_open(&x,&d.l,source),kai.Error.None) {return}
-    testing.expect_value(t,kai.conn_port(x.c),kai.conn_port(d.l.c))
+    testing.expect(t,x.c.link==d.l.c.link,"it is met on the link to the server")
     asked:=chunks[:100]
     none:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,remote.get(&x,&d.s,team,repo,asked,&none),kai.Error.None)
@@ -1264,11 +1253,11 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect_value(t,remote.get(&x,&d.s,team,kai.random_id(kai.Repo_Id),chunks[101:102],&none),kai.Error.Unreachable)
     remote.session_close(&x)
 
-    // Who meets the member proves the key the server named, or meets nobody.
+    // A node the server introduced nobody to is met by nobody.
     source,named=sources_wait(t,&d,team,repo,main)
     if !named {return}
-    source.key[0]~=1
-    testing.expect_value(t,remote.source_open(&x,&d.l,source),kai.Error.Unauthorized)
+    source.node[0]~=1
+    testing.expect_value(t,remote.source_open(&x,&d.l,source),kai.Error.Missing)
 
     // A whole download with the member serving: every chunk comes, each once.
     alone:remote.Progress
@@ -1414,7 +1403,7 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     chunks:=chunks_of(t,&a.s,work)
     none:=make([dynamic]store.Hash,context.temp_allocator)
     own:=commit_of(t,&n.s,&n.identity,{{"a.txt","mine"}})
-    found:[kai.SOURCES_MAX]remote.Source
+    found:[kai.SOURCES_MAX]kai.Source
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     outputs:[1]store.Hash
 
@@ -1639,7 +1628,7 @@ a_watch_of_another_team_says_nothing_of_the_last :: proc(t:^testing.T) {
     testing.expect_value(t,remote.watch(&w,teams[0]),kai.Error.None)
     testing.expect_value(t,remote.holds(&w,teams[0],repo,revision),kai.Error.None)
     testing.expect_value(t,remote.watch(&w,teams[1]),kai.Error.None)
-    found:[kai.SOURCES_MAX]remote.Source
+    found:[kai.SOURCES_MAX]kai.Source
     n,e:=remote.sources(&b.l,teams[1],repo,revision,&found)
     testing.expect(t,e==.None && n==0,"the watcher holds nothing of the team it watches now")
 }
@@ -1951,19 +1940,10 @@ a_connection_keeps_what_it_uses :: proc(t:^testing.T) {
     a:Device
     if !device_open(t,&a,&sv,folder,"a") {return}
     defer device_close(&a)
-    held :: proc(sv:^Server,key:kai.Key) -> (bytes:int) {
-        sync.mutex_lock(&sv.lock)
-        defer sync.mutex_unlock(&sv.lock)
-        for x in sv.slots {
-            if x.open && x.c!=nil && x.c.peer==key {bytes+=len(x.c.plain)+len(x.c.out)}
-        }
-        return
-    }
     team:=kai.random_id(kai.Team_Id)
     repo:=kai.random_id(kai.Repo_Id)
     _,_,e:=remote.team_read(&a.l,team)
     testing.expect_value(t,e,kai.Error.Missing)
-    testing.expect(t,held(&sv,a.identity.key)<=2*kai.SEND_MIN+64,"a guest that asked little is kept little for")
     testing.expect_value(t,remote.team_create(&a.l,team,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
     // A member's frames are as long as the wire lets them: a push goes whole, and comes back.
@@ -2038,7 +2018,7 @@ a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
 // an answer that is not is the end of its session.
 @(test)
 a_hostile_answer_to_what_is_missing_ends_the_session :: proc(t:^testing.T) {
-    Fake :: struct {listener:net.TCP_Socket,identity:kai.Identity,answers:[][]u8}
+    Fake :: struct {link:kai.Link,identity:kai.Identity,answers:[][]u8}
     address:=store.address_of_bytes({1})
     room:[8]u8={0,0,16,0,0,0,0,0}
     answers:=[][]u8{
@@ -2048,23 +2028,16 @@ a_hostile_answer_to_what_is_missing_ends_the_session :: proc(t:^testing.T) {
         slice.concatenate([][]u8{room[:],{1,0},address[:],{9}},context.temp_allocator),
         slice.concatenate([][]u8{{1,0},address[:]},context.temp_allocator),
     }
-    listener,le:=net.listen_tcp({net.IP4_Loopback,0})
-    if !testing.expect(t,le==nil,"listens") {return}
-    defer net.close(listener)
-    bound,_:=net.bound_endpoint(listener)
-    fake:=Fake{listener,kai.identity_make(),answers}
+    fake:=Fake{identity=kai.identity_make(),answers=answers}
+    if !testing.expect(t,kai.link_bind(&fake.link,net.IP4_Loopback,0) && kai.link_serve(&fake.link,fake.identity,8),"serves") {return}
+    defer kai.link_stop(&fake.link)
     run:=thread.create_and_start_with_poly_data(&fake,proc(f:^Fake) {
         defer kai.thread_end()
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+        buffer:=make([]u8,kai.FRAME_MAX)
         defer delete(buffer)
         for answer in f.answers {
-            socket,remote,e:=net.accept_tcp(f.listener)
-            if e!=nil {return}
-            c,ce:=kai.conn_accept(socket,remote,f.identity)
-            if ce!=.None {
-                net.close(socket)
-                continue
-            }
+            c:=kai.link_accept(&f.link)
+            if c==nil {return}
             if _,body,ok:=kai.conn_receive(c,buffer);ok && len(body)>=4 {kai.conn_send(c,.Ok,body[:4],answer)}
             // Until the machine hung up, so what was sent is read.
             kai.conn_receive(c,buffer)
@@ -2073,7 +2046,7 @@ a_hostile_answer_to_what_is_missing_ends_the_session :: proc(t:^testing.T) {
     })
     for answer,i in answers {
         l:remote.Session
-        if !testing.expect_value(t,remote.session_open(&l,kai.server_text(fmt.tprintf("127.0.0.1:%d",bound.port),fake.identity.key),kai.identity_make()),kai.Error.None) {break}
+        if !testing.expect_value(t,remote.session_open(&l,kai.server_text(fmt.tprintf("127.0.0.1:%d",kai.link_port(&fake.link)),fake.identity.key),kai.identity_make()),kai.Error.None) {break}
         _,e:=remote.missing(&l,kai.random_id(kai.Team_Id),kai.random_id(kai.Repo_Id),{address})
         testing.expectf(t,e==.Corrupt,"answer %d (%d bytes): %v",i,len(answer),e)
         remote.session_close(&l)
@@ -2325,7 +2298,7 @@ a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
     // Those that work in a repository meet: the member of no role the admin
     // in the repository that lists it, and nobody through one it reads as
     // anyone does.
-    found:[kai.SOURCES_MAX]remote.Source
+    found:[kai.SOURCES_MAX]kai.Source
     for x in ([]^Device{&a,&w,&n}) {testing.expect_value(t,remote.watch(&x.l,team),kai.Error.None)}
     testing.expect_value(t,remote.holds(&a.l,team,ids[.Art],heads[.Art]),kai.Error.None)
     testing.expect_value(t,remote.holds(&n.l,team,ids[.Art],heads[.Art]),kai.Error.None)

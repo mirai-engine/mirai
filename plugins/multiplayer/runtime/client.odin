@@ -383,6 +383,7 @@ client_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,allo
             }
             s.status=.Connected
             s.joined+=1
+            if s.online!=nil {wire.host_coordinate(&s.host,{},nil)}
             append(&s.arrived,Connection_Event{kind=.Connected,connection=command.connection})
         case .Disconnected:
             client_end(s,w,allocator,command.connection,command.reason,reason_text(s,command.reason))

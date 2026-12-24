@@ -167,7 +167,7 @@ serve_command :: proc(args:[]string,store_root:="",extension:=Extension{}) -> in
     defer server_stop(sv)
     if public=="" {public=fmt.tprintf("%s:%d",options.host!=""?options.host:"<this machine's address>",sv.port)}
     secret:[64]u8
-    fmt.printfln("Kai server on TCP %d, its state under %s",sv.port,options.root)
+    fmt.printfln("Kai server on UDP %d, its state under %s",sv.port,options.root)
     fmt.printfln("server: %s",server_name(sv,public))
     if extension.said!=nil {extension.said(extension.data,sv)}
     if options.open {

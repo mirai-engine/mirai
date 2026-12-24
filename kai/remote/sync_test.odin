@@ -30,7 +30,7 @@ pipelined_get_fills_high_latency_link :: proc(t:^testing.T) {
         Asked :: struct {id:u32,at:time.Tick,addresses:[]u8}
         // The script's thread frees its temp allocator as it ends.
         queue:=make([dynamic]Asked,context.temp_allocator)
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         for !sync.atomic_load(&f.stop) {
             kind,id,body,ok:=fake_receive(f,c,buffer,5*time.Millisecond)
             if ok {

@@ -8,10 +8,10 @@ import "core:time"
 import "mirai:kai"
 
 // A server of these tests that answers as its script says: it accepts each
-// connection, runs the handshake and gives the connection to script.
+// connection and gives it to script.
 Fake :: struct {
     identity:kai.Identity,
-    listener:net.TCP_Socket,
+    link:kai.Link,
     port:int,
     script:proc(f:^Fake,c:^kai.Conn),
     data:rawptr,
@@ -23,21 +23,17 @@ Fake :: struct {
 fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil,
                    connections:=1) -> bool {
     f^={identity=kai.identity_make(),script=script,data=data,connections=connections}
-    listener,e:=net.listen_tcp({net.IP4_Loopback,0})
-    if e!=nil {return false}
-    bound,_:=net.bound_endpoint(listener)
-    f.listener,f.port=listener,bound.port
+    if !kai.link_bind(&f.link,net.IP4_Loopback,0) {return false}
+    f.port=kai.link_port(&f.link)
+    if !kai.link_serve(&f.link,f.identity,8) {return false}
     f.thread=thread.create_and_start_with_poly_data(f,proc(f:^Fake) {
         defer kai.thread_end()
+        // Once it served all it was to, it is away.
+        defer kai.link_accept_end(&f.link)
         for _ in 0..<f.connections {
             if sync.atomic_load(&f.stop) {return}
-            socket,remote,e:=net.accept_tcp(f.listener)
-            if e!=nil {return}
-            c,ce:=kai.conn_accept(socket,remote,f.identity)
-            if ce!=.None {
-                net.close(socket)
-                return
-            }
+            c:=kai.link_accept(&f.link)
+            if c==nil {return}
             defer kai.conn_free(c)
             kai.conn_patience(c,2*time.Millisecond)
             f.script(f,c)
@@ -49,11 +45,10 @@ fake_start :: proc(f:^Fake,script:proc(f:^Fake,c:^kai.Conn),data:rawptr=nil,
 // Ends the script and waits for it; the connection ends with it.
 fake_stop :: proc(f:^Fake) {
     sync.atomic_store(&f.stop,true)
-    // An accept that nobody dialled wakes for one more connection.
-    if s,e:=net.dial_tcp_from_endpoint({net.IP4_Loopback,f.port});e==nil {net.close(s)}
+    kai.link_accept_end(&f.link)
     thread.join(f.thread)
     thread.destroy(f.thread)
-    net.close(f.listener)
+    kai.link_stop(&f.link)
 }
 
 fake_name :: proc(f:^Fake) -> string {

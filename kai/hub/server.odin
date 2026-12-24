@@ -19,25 +19,22 @@ import "mirai:store"
 // documents), every chunk its members push, in a store per repository, and
 // the outputs of each team's cache in another, so evicting the cache never
 // touches history and a reader of one repository is served nothing of
-// another. A machine connects, proves its device key in the handshake, asks
+// another. A machine connects, proves its device key as it does, asks
 // and is answered (kai.Msg): the server never calls a machine, and nothing it
 // is told is trusted until checked: a chunk against its address, a commit
 // against its author's signature, a head against the objects it reaches, a
 // request against the role of the key that asks.
 
 SERVER_CONNECTIONS :: 256
-UNPROVED_MAX :: 64           // connections that proved no key yet, in all
-UNPROVED_PER_ADDRESS :: 8    // and from one address
 GUEST_SEATS :: 32            // connections of devices that are members of no team, in all
 GUESTS_PER_ADDRESS :: 4      // and from one address
 GUEST_FRAME :: 256<<10       // bytes of the longest message a guest sends: every request but chunks fits
 STOP_SECONDS :: 10           // an upload under way when the server stops has this long to end
-FIRST_REQUEST_SECONDS :: 10  // a connection that asks nothing for this long after its handshake ends
-CONNECTIONS_PER_KEY :: 16    // connections one device key holds once proved
-IDLE_SECONDS :: 300          // a proved connection that watches nothing and asks nothing for this long ends
+CONNECTIONS_PER_KEY :: 16    // connections one device key holds
+IDLE_SECONDS :: 300          // a connection that watches nothing and asks nothing for this long ends
 RECEIVE_SLICE :: 200*time.Millisecond // how often a waiting connection looks at stopping
 ROLE_SECONDS :: 2            // a session reads its role and its tokens in a team again after this long
-OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its socket holds, past which it is let go
+OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its connection holds, past which it is let go
 TEAMS_DEFAULT :: 64
 QUOTA :: 5<<30         // bytes of the repositories of one team
 CACHE_QUOTA :: 1<<30   // and of its hosted cache, as kai serve starts a server
@@ -55,16 +52,15 @@ Server_Options :: struct {
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
-    port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
+    port:int,     // UDP; 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make a team, else only who holds the operator's secret (open.odin)
     max_teams:int, // 0: TEAMS_DEFAULT
     quota:i64,       // bytes the repositories of one team hold together; 0: QUOTA
     cache_quota:i64, // bytes the hosted build cache of one team holds; 0: none is hosted
     disk_reserve:i64, // free bytes of the disk under which no upload or cache output is taken; 0: none
     reserve:i64,      // bytes a store larger than this keeps for its own sweeps (reserve_of); 0: store.RESERVE
-    relay_rate:i64, // bytes a second the relay of live sessions carries in all (relay_take); 0: no relay
+    relay_rate:i64, // bytes a second the relay of live sessions carries in all; 0: no relay
     cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: store.CACHE_TTL
-    first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
     stop:time.Duration, // 0: STOP_SECONDS
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
@@ -88,7 +84,7 @@ Server :: struct {
     operator:[32]u8,        // the secret that lets its holder make a team
     folder:Folder,
     backing:authority.Backing,
-    listener:net.TCP_Socket,
+    link:kai.Link,
     port:int,
     members_lock:sync.Mutex, // of the two that follow
     members:map[kai.Key]struct{}, // the devices that are members of a team, as last read (server_member)
@@ -96,7 +92,6 @@ Server :: struct {
     lock:sync.Mutex,        // of what follows
     slots:[]Slot,
     ddc_peers:map[int]DDC_Peer, // watching slot, under lock
-    relay_due:time.Tick, // when all that was relayed is paid at options.relay_rate
     threads:[]^thread.Thread, // the connection thread of each slot, joined by the accept thread, then by server_stop
     teams:map[kai.Team_Id]^Team_Stores,
     senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
@@ -106,7 +101,6 @@ Server :: struct {
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
     open:Open_Ledger,       // the free teams an open server's addresses made
-    echo:Echo,              // the UDP of live sessions (echo.odin)
     allocator:runtime.Allocator,
 }
 
@@ -150,64 +144,16 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         address=net.parse_address(options.host)
         if address==nil {return fail(sv,"--host takes an IPv4 or an IPv6 address (:: for both)")}
     }
-    if options.port<0 {
-        // Pick a port free on both UDP and TCP, jumping randomly on retry so
-        // excluded port ranges (e.g. Windows Hyper-V/WinNAT blocks) never stall it.
-        bound_ok:=false
-        why_bind:=""
-        for attempt in 0..<32 {
-            want:=0
-            if attempt>0 {
-                r:[2]u8
-                crypto.rand_bytes(r[:])
-                want=20000+int(u16(r[0])|u16(r[1])<<8)%40000
-            }
-            udp,ue:=net.make_bound_udp_socket(address,want)
-            if ue!=nil {
-                why_bind=fmt.tprintf("UDP port %d is taken: choose another --port, or free it for the echo of live sessions",want)
-                continue
-            }
-            ep,be:=net.bound_endpoint(udp)
-            if be!=nil || ep.port<=0 {
-                net.close(udp)
-                why_bind="could not read bound UDP port"
-                continue
-            }
-            listener,listening:=kai.socket_listen({address,ep.port})
-            if !listening {
-                net.close(udp)
-                why_bind=fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",ep.port,options.host!=""?options.host:"0.0.0.0")
-                continue
-            }
-            kai.socket_size(listener)
-            sv.listener,sv.port=listener,ep.port
-            if why_echo,started:=echo_start_socket(sv,udp);!started {
-                net.close(listener)
-                sv.listener={}
-                return fail(sv,why_echo)
-            }
-            bound_ok=true
-            break
-        }
-        if !bound_ok {return fail(sv,why_bind)}
-    } else {
-        port:=options.port==0?kai.KAI_PORT:options.port
-        listener,listening:=kai.socket_listen({address,port})
-        if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
-        kai.socket_size(listener)
-        sv.listener,sv.port=listener,port
-        if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
-        if why,started:=echo_start(sv,address);!started {
-            net.close(listener)
-            sv.listener={}
-            return fail(sv,why)
-        }
+    if !kai.link_bind(&sv.link,address,options.port<0?0:options.port==0?kai.KAI_PORT:options.port) {
+        return fail(sv,fmt.tprintf("UDP port %d of %s is taken, or this machine has no such address: choose another --port or --host",
+                                   options.port<=0?kai.KAI_PORT:options.port,options.host!=""?options.host:"0.0.0.0"))
     }
+    sv.port=kai.link_port(&sv.link)
+    if !kai.link_serve(&sv.link,sv.identity,sv.options.connections,int(sv.options.relay_rate)) {return fail(sv,"memory ran out")}
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         sync.atomic_store(&sv.stopping,true)
-        echo_stop(sv)
-        net.close(sv.listener)
+        kai.link_stop(&sv.link)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
     if x.start!=nil {
@@ -261,18 +207,6 @@ server_secrets :: proc(sv:^Server) -> (why:string) {
     return "the server's key does not read: give this user access to its file (--key)"
 }
 
-wake_listener :: proc(listener:net.TCP_Socket,port:int) {
-    // Connect to the bound address or the loopback of its family to wake accept.
-    wake:=net.Endpoint{net.IP4_Loopback,port}
-    if bound,be:=net.bound_endpoint(listener);be==nil {
-        switch a in bound.address {
-        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
-        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
-        }
-    }
-    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
-}
-
 // Stops the server: it admits nobody more, each connection ends once the
 // request it serves is answered, one that uploads once its Put_End is, and
 // after options.stop what still runs is cut. Then it waits for every thread
@@ -281,18 +215,12 @@ wake_listener :: proc(listener:net.TCP_Socket,port:int) {
 server_stop :: proc(sv:^Server) {
     sync.mutex_lock(&sv.lock)
     sync.atomic_store(&sv.stopping,true)
-    // A connection that proved no key yet has nothing in flight.
-    for x in sv.slots {
-        if x.open && x.c==nil {net.shutdown(x.socket,.Both)}
-    }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
     if x:=&sv.options.extension;x.stop!=nil {x.stop(x.data,sv)}
-    wake_listener(sv.listener,sv.port)
+    kai.link_accept_end(&sv.link)
     thread.join(sv.accept)
     thread.destroy(sv.accept)
-    net.close(sv.listener)
-    echo_stop(sv)
     // A sweep under way ends at the next repository.
     if sv.sweeper!=nil {
         thread.join(sv.sweeper)
@@ -318,6 +246,7 @@ server_stop :: proc(sv:^Server) {
     sync.mutex_unlock(&sv.lock)
     // A connection goes on past its slot's end (slot_end) and frees with the server's allocator.
     for &t in sv.threads {connection_join(&t)}
+    kai.link_stop(&sv.link)
     server_free(sv)
 }
 
@@ -366,57 +295,38 @@ server_context :: proc(sv:^Server) -> runtime.Context {
 server_accept_run :: proc(sv:^Server) {
     defer kai.thread_end()
     for {
-        socket,accepted,e:=net.accept_tcp(sv.listener)
-        remote:=kai.endpoint_plain(accepted)
+        c:=kai.link_accept(&sv.link)
+        if c==nil {return}
         slot:=-1
         sync.mutex_lock(&sv.lock)
-        stopping:=sync.atomic_load(&sv.stopping)
-        if !stopping && e==nil {
-            // Before a key is proved a connection costs a thread and a
-            // handshake: one address holds few of them, and all of them a part.
-            unproved,same:=0,0
-            from:=rate_ip(kai.ip_of(remote.address))
-            for x in sv.slots {
-                if !x.open || x.proved {continue}
-                unproved+=1
-                if rate_ip(kai.ip_of(x.address))==from {same+=1}
-            }
-            if unproved<UNPROVED_MAX && same<UNPROVED_PER_ADDRESS {
-                for x,k in sv.slots {
-                    if x.open {continue}
-                    sv.slots[k]={open=true,address=remote.address,socket=socket}
-                    slot=k
-                    break
-                }
-            }
+        for x,k in sv.slots {
+            if x.open {continue}
+            sv.slots[k]={open=true,address=c.remote.address}
+            slot=k
+            break
         }
         sync.mutex_unlock(&sv.lock)
-        if stopping {
-            if e==nil {net.close(socket)}
-            return
-        }
         // The connections that ended are joined, and the one that held this slot before.
         for &t,k in sv.threads {
             if t!=nil && (k==slot || thread.is_done(t)) {connection_join(&t)}
         }
-        if e!=nil {continue}
         if slot<0 {
-            net.close(socket)
+            kai.conn_free(c)
             continue
         }
-        Job :: struct {sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint}
+        Job :: struct {sv:^Server,slot:int,c:^kai.Conn}
         job,je:=new(Job)
         started:^thread.Thread
         if je==nil {
-            job^={sv,slot,socket,remote}
+            job^={sv,slot,c}
             started=thread.create_and_start_with_poly_data(job,proc(job:^Job) {
                 defer kai.thread_end()
-                server_connection(job.sv,job.slot,job.socket,job.remote)
+                server_connection(job.sv,job.slot,job.c)
                 free(job)
             },server_context(sv))
         }
         if started==nil {
-            slot_end(sv,slot,nil)
+            slot_end(sv,slot,c)
             free(job)
         }
         sv.threads[slot]=started
@@ -429,26 +339,21 @@ connection_join :: proc(t:^^thread.Thread) {
     t^=nil
 }
 
-// Frees a slot and what its connection held: the socket, or the connection
-// that took it.
+// Frees a slot and its connection.
 @(private)
 slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
-    socket:=sv.slots[slot].socket
     team,hosted:=sv.slots[slot].watch_team,sv.slots[slot].live.repo
     ddc_peers_drop(sv,slot)
+    live_forget(sv,&sv.slots[slot])
     sv.slots[slot]={}
     sync.cond_broadcast(&sv.ended)
     sync.mutex_unlock(&sv.lock)
     live_ended(sv,team,hosted)
-    if c!=nil {
-        kai.conn_free(c)
-    } else {
-        net.close(socket)
-    }
+    kai.conn_free(c)
 }
 
-// What one connection is to the server once its key is proved.
+// What one connection is to the server.
 Caller :: struct {
     sv:^Server,
     slot:int,
@@ -477,14 +382,9 @@ Caller :: struct {
 Session_Token :: struct {team:kai.Team_Id,secret:[32]u8,scopes:authority.Scopes}
 
 @(private)
-server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint) {
-    c,e:=kai.conn_accept(socket,remote,sv.identity)
-    if e!=.None {
-        slot_end(sv,slot,nil)
-        return
-    }
+server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     defer slot_end(sv,slot,c)
-    // Once proved, the limits are the key's: one key holds few connections,
+    // The limits are the key's: one key holds few connections,
     // and the devices that are members of no team hold few seats together and
     // fewer from one address, so the seats of members are never theirs.
     sync.rw_mutex_shared_lock(&sv.fence)
@@ -503,7 +403,7 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         }
     }
     admitted:=!revoked && same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
-    if admitted {sv.slots[slot].proved,sv.slots[slot].c,sv.slots[slot].guest=true,c,!member}
+    if admitted {sv.slots[slot].c,sv.slots[slot].guest=c,!member}
     sync.mutex_unlock(&sv.lock)
     sync.rw_mutex_shared_unlock(&sv.fence)
     if !admitted {return}
@@ -520,17 +420,15 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     defer {if x:=&sv.options.extension;x.leave!=nil {x.leave(x.data,&se)}}
     buffer:[]u8
     defer delete(buffer)
-    first:=true
     for {
         free_all(context.temp_allocator)
         // What a connection receives into is its class's: a guest's holds no chunks.
-        if size:=(se.guest?GUEST_FRAME:kai.FRAME_MAX)+kai.NOISE_TAG;len(buffer)!=size {
+        if size:=se.guest?GUEST_FRAME:kai.FRAME_MAX;len(buffer)!=size {
             delete(buffer)
             be:runtime.Allocator_Error
             if buffer,be=make([]u8,size);be!=nil {return}
         }
         wait:=sv.options.idle>0?sv.options.idle:IDLE_SECONDS*time.Second
-        if first {wait=sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second}
         if se.outbox!=nil {wait=0}
         // An upload under way when the server stops goes on to its Put_End (server_stop).
         readers_wait(se.readers)
@@ -538,7 +436,6 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         // Whoever waits for a long answer asks nothing meanwhile and is not idle.
         if !ok && !sync.atomic_load(&c.closed) && !sync.atomic_load(&sv.stopping) && readers_busy(se.readers) {continue}
         if !ok || len(body)<4 {return}
-        first=false
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
         r:=kai.Reader{data=body[4:]}
         if !request(&se,kind,id,&r) {return}
@@ -674,9 +571,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     case .Cache_Holds,.Cache_Sources,.Team_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,team,r)
     case .Artifact_Set,.Artifact_List,.Artifact_Drop: return request_artifact(se,kind,id,team,r)
     case .Sweep_Stats: return request_sweep_stats(se,id,team,r)
-    case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,team,r)
-    case .Session_Relay: return request_relay(se,id,team,r)
-    case .Session_Data: return id==0 && relay_packet(se,team,r)
+    case .Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,team,r)
     case .Presence: return request_presence(se,id,team,r)
     }
     return false
