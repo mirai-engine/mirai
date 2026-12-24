@@ -19,15 +19,21 @@ $P scene.write '{"entities":[
 
 - `shape`: `Box` (`extents` is half its size on each axis), `Sphere` (`extents[0]` is its radius),
   `Capsule` and `Cylinder` (along the up of the entity: `extents[0]` the radius, `extents[1]` half
-  the straight part, past which a capsule ends round), `Plane` (everything under the entity; its up,
-  +Y, says where under is), `Outline` (the column over the loop of the points of the `Spline` of its
-  entity, their `x` and `z`, from `extents[1]` under the entity to `extents[1]` over it: a lake, an
-  L-shaped room) or `Unbounded` (the whole world; under a streamed section, the box of that
-  section). Those with an end scale with the entity, a round one staying round, and all turn with
-  it. The corner tool of the `shapes` plugin edits the points of an outline.
+  the straight part, past which a capsule ends round), `Cone` (along the up too: `extents[0]` the
+  radius of its bottom, `extents[1]` half its height, `extents[2]` the radius of its top, 0 for a
+  tip), `Plane` (everything under the entity; its up, +Y, says where under is), `Outline` (the
+  column over the loop of the points of the `Spline` of its entity, their `x` and `z`, from
+  `extents[1]` under the entity to `extents[1]` over it: a lake, an L-shaped room) or `Unbounded`
+  (the whole world; under a streamed section, the box of that section). Those with an end scale with
+  the entity, a round one staying round, and all turn with it. The corner tool of the `shapes`
+  plugin edits the points of an outline.
 - In code: `volume.box(half)`, `sphere(radius)`, `capsule(radius, half_height)`,
-  `cylinder(radius, half_height)`, `plane()`, `outline(height)` and `world()`. The editor draws the
-  selected `Volume` whatever is in it.
+  `cylinder(radius, half_height)`, `cone(bottom_radius, half_height, top_radius)`,
+  `cone_from_apex(apex, forward, half_angle_rad, length)`, which also gives its pose, `plane()`,
+  `outline(height)` and `world()`. The editor draws the selected `Volume` whatever is in it.
+- A `Cone` is only for the simulation: queries, zone values read in code, forces, triggers and
+  navigation. Shaders have none, so a `Gravity`, a `Wind` or a fog in one does not reach particles
+  or the picture, and a `Fluid` does not fill it.
 
 ## What can happen in it
 
@@ -37,9 +43,10 @@ $P scene.write '{"entities":[
   equals the smaller volume wins; `mode`, `Replace` or `Add`. Without a `Volume` it rules the whole
   world; a `View_Volume` or `Lens_Volume` on the entity of a `Camera`, only what that camera sees.
 - `phys.Fluid`: water, where bodies float and characters swim ([water](water-fog.md)); density 0
-  is dry air, and its `priority` decides where fluids meet. Any shape but the whole world (dry, one
-  with an end); without one, the problem `physics.fluid`. A `Water` without a `Fluid` is a zone
-  where the water around looks [another way](water-fog.md#water-that-changes-by-zone).
+  is dry air, and its `priority` decides where fluids meet. Any shape but the whole world and a
+  `Cone` (dry, one with an end); without one, the problem `physics.fluid`. A `Water` without a
+  `Fluid` is a zone where the water around looks [another
+  way](water-fog.md#water-that-changes-by-zone).
 - `phys.Force_Field`: pushes the bodies there each tick, rising over its `blend`, in any shape:
   `force` (N) moves a light body more than a heavy one, `acceleration` (m/s^2) moves any the same;
   both add up. Without a `Volume` it pushes everywhere.
@@ -74,27 +81,7 @@ game_sky_zones :: proc(zones:^core.Table(Sky_Zone,.Read),seats:^core.Table(input
 }
 ```
 
-## A force for one tick
-
-A blast, a gust or a pull is the same region without an entity:
-
-```odin
-import volume "mirai:engine/volume"
-import phys "plugins:physics/runtime"
-
-// bodies:^phys.Body_Requests. 35 m/s away from the point, fading to nothing 4 m from it.
-phys.apply_area(bodies,volume.sphere(4),{position=point},35,impulse=true,per_mass=true,
-               blend=4)
-// 200 N along +X on what is in a box turned as `pose`.
-phys.apply_area(bodies,volume.box({2,1,2}),pose,200,along={1,0,0})
-```
-
-- The strength is newtons; with `impulse` newton seconds. `per_mass`: the same on any mass, in
-  metres per second squared, or per second with `impulse`. Negative pulls toward the center.
-- Without `along` it pushes away from the center of the volume, and along the up of a `Plane`.
-- A body gets the strength times the weight of the volume where its center of mass is: 1 inside,
-  rising over `blend` from the border. `falloff` bends that rise, `range` and `noise` scale it;
-  `filter` chooses the collision categories.
+A blast, a gust or a pull from code is a region without an entity: [bodies.md](bodies.md).
 
 ## Asking a region yourself
 
@@ -112,9 +99,5 @@ meets:=volume.overlaps(v,pose,box,outline)        // a box of the world
 
 - An `Unbounded` volume with extents rules everywhere: the problem `volume.unbounded_extents`.
 - A `Plane` whose entity is at the wrong height: everything below it is in the region.
-- An area request with a volume without size, or values that are not finite, does nothing: the
-  problem `physics.request_area`.
-- A sphere with `blend` 0 pushes with full strength up to its border; give it `blend` equal to its
-  radius for a blast that fades.
 - A `Volume` on an entity that has a `Collider` reports nothing by itself: the collider is the
   shape the physics sees there.

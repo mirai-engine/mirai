@@ -41,7 +41,7 @@ force_arrow :: proc(lines:^erender.Debug_Lines,from,to:mm.Vec3,color:mm.Vec4) {
 }
 
 // The arrows of a field in a volume placed at pose: one along its direction,
-// or along the up of a plane, or six away from the center of a box or a
+// along the up of a plane or away from the apex of a cone, or six away from the center of a box or a
 // sphere; reversed by a negative force (or acceleration, without force). on:
 // the field is turned on; off, or without force or acceleration, they are gray. Arrows that do not fit are counted whole.
 @(private)
@@ -55,8 +55,15 @@ force_field_arrows :: proc(lines:^erender.Debug_Lines,field:phys.Force_Field,are
     case .Capsule,.Cylinder:
         r:=volume.revolution(area,pose)
         reach={r.radius,r.half+(r.caps?r.radius:0),r.radius}
+    case .Cone:
+        c:=volume.cone_placed(area,pose)
+        reach={max(c.bottom,c.top),c.half,max(c.bottom,c.top)}
     }
     along:=linalg.normalize0(field.along)
+    // Through the middle of a cone, away from its apex is along its axis.
+    if apex,opens:=volume.cone_apex(area,pose);opens && along=={} {
+        along=mm.quat_rotate(mm.quat_inverse(pose.rotation),linalg.normalize0(pose.position-apex))
+    }
     radial:=along=={} && area.shape!=.Plane && area.shape!=.Unbounded && area.shape!=.Outline
     needed:=60 if radial else 10
     if len(lines.vertices)-lines.count<needed {lines.dropped+=needed/2;return}

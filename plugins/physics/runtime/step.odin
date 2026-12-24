@@ -280,7 +280,8 @@ physics_step :: proc(
             if !has {move.value=sim.character_rest_move(w,l.character)}
             h:=held_of(state,e)
             ghosted:=.Ghosted in move.value.flags
-            sim.character_set_held(w,l.character,h!=nil && .Section in h.by)
+            sim.character_set_held(w,l.character,h!=nil && h.by&HOLDS_STILL!={})
+            if h!=nil && .Freeze in h.by {continue}
             if h!=nil && .Target in h.by {move.value={flags=move.value.flags&{.Ghosted}}}
             sim.character_set_move(w,l.character,move.value)
             if !ghosted {character_height_set(&s,l,e,core.at(characters,row),move.height)}
@@ -298,7 +299,7 @@ physics_step :: proc(
             continue
         }
         if (l.kind!=.Body && l.kind!=.Proxy) || !sim.body_valid(w,l.body) {continue}
-        if .Section in h.by {
+        if h.by&HOLDS_STILL!={} {
             // A kinematic body still integrates the velocity it arrived with.
             sim.body_set_velocity(w,l.body,{},{})
         } else if .Target in h.by || .Mover in h.by || .Manipulation in h.by && h.follow {
@@ -323,7 +324,7 @@ physics_step :: proc(
     strains_apply(w,asked)
     // Release only after the solver has driven the final pose through contacts.
     for &h,at in state.held.values {
-        if .Mover in h.by && h.mover_release {
+        if .Mover in h.by && h.mover_release && .Freeze not_in h.by {
             e:=state.held.entities[at]
             if l:=link_find(state,e);l!=nil && l.kind==.Body {
                 pose_write(&s,l,e,sim.body_transform(w,l.body))
@@ -642,7 +643,7 @@ sync_order :: proc(s:^Sync,e:core.Entity) -> (order:u64,body:bool) {
 }
 
 // The sensor the Volume of an entity without a Collider, Rigid_Body or Character makes: its round shape, a box or
-// the convex pieces of an outline (zone_pieces) that block nothing and report the bodies that go in and out
+// the convex pieces of an outline or a cone (zone_pieces) that block nothing and report the bodies that go in and out
 // of it (Physics_Events.overlap_begin and overlap_end), by the overlaps of the solver as every other shape.
 // External without one: a plane or the whole world has no end the simulation can hold.
 @(private)
@@ -654,7 +655,7 @@ zone_collider :: proc(s:^Sync,e:core.Entity) -> (collider:Collider) {
     #partial switch v.shape {
     case .Box:     collider=collider_box(v.extents)
     case .Sphere:  collider=collider_sphere(v.extents.x)
-    case .Outline: collider=collider_box(v.extents);collider.kind=.Hull
+    case .Outline,.Cone: collider=collider_box(v.extents);collider.kind=.Hull
     case .Capsule: collider=v.extents.y>0?collider_capsule(v.extents.x,v.extents.y):collider_sphere(v.extents.x)
     case .Cylinder: collider=collider_cylinder(v.extents.x,v.extents.y)
     case:          return
@@ -1171,6 +1172,10 @@ uses_mesh :: proc "contextless" (kind:Collider_Kind) -> bool {
 @(private)
 shown_of :: proc(s:^Sync,e:core.Entity,collider:Collider) -> (shown:Shown) {
     if !uses_mesh(collider.kind) {return}
+    if s.volumes!=nil && !core.has(s.colliders,e) {
+        zone,_:=core.get(s.volumes,e)
+        shown.zone=base.hash64(slice.to_bytes(volume.spline_outline(s.splines,e)),u64(zone.shape))
+    }
     if static,has:=collider_static(s,e);has {shown.mesh,shown.shape=static.mesh,static.shape}
     if s.app.assets==nil {return}
     record,file:=asset.registry_find(&s.app.assets.registry,shown.mesh)
@@ -1518,6 +1523,8 @@ Area_Place :: struct {
     pose:mm.Transform,
     blend:f32,
     outline:[]mm.Path_Point,
+    state:^Physics_State,
+    per_mass:bool,
 }
 
 // Applies a request of an area, which names no entity; false for any other request.
@@ -1525,10 +1532,14 @@ Area_Place :: struct {
 area_apply :: proc(s:^Sync,request:Body_Request) -> bool {
     if request.kind==.Area_Strain {return true}
     if request.kind!=.Area_Force && request.kind!=.Area_Impulse {return false}
-    place:=Area_Place{request.area,{request.position,request.rotation==0?mm.QUAT_IDENTITY:request.rotation,request.scale=={}?[3]f32{1,1,1}:request.scale},request.blend,volume.spline_outline(s.splines,request.entity)}
+    place:=Area_Place{request.area,{request.position,request.rotation==0?mm.QUAT_IDENTITY:request.rotation,request.scale=={}?[3]f32{1,1,1}:request.scale},request.blend,volume.spline_outline(s.splines,request.entity),s.state,request.override}
     weight :: proc "contextless" (user:rawptr,point:[3]f32) -> f32 {
         p:=(^Area_Place)(user)
         return volume.weight(p.area,p.pose,point,p.blend,p.outline)
+    }
+    held :: proc(user:rawptr,body:sim.Body_Handle,impulse:[3]f32) -> bool {
+        p:=(^Area_Place)(user)
+        return frozen_impulse(p.state,body,impulse,p.per_mass)
     }
     ok:=volume.valid(place.area,place.pose,place.outline) && request.blend>=0 && request.blend<=max(f32) && request.strength>=-max(f32) && request.strength<=max(f32)
     for value in request.linear {ok=ok && value>=-max(f32) && value<=max(f32)}
@@ -1537,7 +1548,9 @@ area_apply :: proc(s:^Sync,request:Body_Request) -> bool {
         force:=radial?[3]f32{request.strength,0,0}:linalg.normalize0(request.linear)*request.strength
         // Away from a plane is along its normal.
         if radial && place.area.shape==.Plane {radial,force=false,mm.quat_rotate(place.pose.rotation,[3]f32{0,1,0})*request.strength}
-        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,weight=weight,user=&place}
+        area:=sim.Area{bounds=volume.bounds(place.area,place.pose,place.outline),center=place.pose.position,weight=weight,held=held,user=&place}
+        // From the middle of a cone, what is near its apex would go back to it.
+        if apex,opens:=volume.cone_apex(place.area,place.pose);opens {area.center=apex}
         _,ok=sim.world_apply_area(&s.state.world,area,force,radial,request.kind==.Area_Impulse,request.override,request.filter)
     }
     if !ok {area_problem(s,request)}
@@ -1564,6 +1577,14 @@ places_apply :: proc(s:^Sync,platform:=core.NONE) {
         }
         l:=link_find(s.state,e)
         rotation:=pose.q
+        frozen:=held_of(s.state,e)
+        if frozen!=nil && .Freeze not_in frozen.by {frozen=nil}
+        if frozen!=nil && (request.at_rest || request.turn!=0) {
+            // What it goes on with when it thaws is turned as its velocity would be.
+            for v in ([4]^[3]f32{&frozen.saved_linear,&frozen.saved_angular,&frozen.stored_impulse,&frozen.stored_angular_impulse}) {
+                v^=request.at_rest?{}:mm.quat_rotate(request.turn,v^)
+            }
+        }
         if l==nil || !link_made(s.state,l) {
             // Without a body (it rides a mount, or waits for its geometry) its Transform goes there, and its body
             // is made there.
@@ -1588,7 +1609,7 @@ places_apply :: proc(s:^Sync,platform:=core.NONE) {
             rotation=sim.body_rotation(w,body)
             if request.at_rest {
                 sim.character_launch(w,l.character,{},true)
-            } else if request.turn!=0 {
+            } else if request.turn!=0 && frozen==nil {
                 sim.character_launch(w,l.character,mm.quat_rotate(request.turn,sim.character_velocity(w,l.character)),true)
             }
             jumped(s,e,was.p,rotation*conj(was.q),request.position)
@@ -1644,7 +1665,7 @@ request_defer :: proc(s:^Sync,request:Body_Request,prefab:=false) {
                 ordered_remove(&state.deferred,i)
             }
         }
-    case .Velocity,.Kinematic,.Manipulate:
+    case .Velocity,.Kinematic,.Manipulate,.Freeze:
         for &old,i in state.deferred {
             if old.request.entity==request.entity && old.request.kind==request.kind {
                 ordered_remove(&state.deferred,i)
@@ -1710,8 +1731,8 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             }
             continue
         }
-        if !sim.finite(request.linear,request.angular,request.point,request.position) || !sim.finite(request.rotation) {
-            request_problem(s,e,request.kind,"physics.request_value","its position, rotation, linear, angular or point values are not finite","send finite values")
+        if !sim.finite(request.linear,request.angular,request.point,request.position) || !sim.finite(request.rotation) || !sim.finite(request.max_force,request.hertz) || request.max_force<0 || request.hertz<0 {
+            request_problem(s,e,request.kind,"physics.request_value","its position, rotation, linear, angular, point, max_force or hertz values are not finite, or one of the last two is below 0","send finite values")
             continue
         }
         if s.entities!=nil && e!=core.NONE && !core.alive(s.entities,e) {continue}
@@ -1744,11 +1765,15 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
         rotation:=request.rotation==0?mm.QUAT_IDENTITY:request.rotation
         // What places the entity of a proxy places its body behind it.
         at:=link_body_pose(l,{request.position,rotation})
+        h:=held_of(state,e)
+        frozen:=h!=nil && .Freeze in h.by
         if l.kind==.Character {
             switch request.kind {
+            // Frozen, it takes its launches when it thaws.
             case .Velocity:         sim.character_launch(w,l.character,request.linear,true)
             case .Impulse:          sim.character_launch(w,l.character,request.linear/sim.character_desc(w,l.character).mass)
             case .Force:            sim.body_apply_force(w,sim.character_body(w,l.character),request.linear)
+            case .Freeze:           body_freeze_apply(s,e,l,request.override)
             case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple:
             case .Kinematic,.Manipulate,.Release_Manipulation: request_problem(s,e,request.kind,"physics.request_character","a Character moves by its Character_Move","teleport it, give it a velocity or an impulse, or write its Character_Move")
             }
@@ -1760,9 +1785,20 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
         }
         link_touch(state,l)
         switch request.kind {
+        case .Freeze: body_freeze_apply(s,e,l,request.override)
         case .Velocity:
+            if frozen {
+                h.saved_linear,h.saved_angular,h.stored_impulse,h.stored_angular_impulse=request.linear,request.angular,{},{}
+                continue
+            }
             sim.body_set_velocity(w,l.body,request.linear,request.angular)
         case .Impulse:
+            if frozen {
+                h.stored_impulse+=request.linear
+                h.stored_angular_impulse+=request.angular
+                if request.at_point {h.stored_angular_impulse+=linalg.cross(request.point-sim.body_own_center(w,l.body),request.linear)}
+                continue
+            }
             if request.linear!={} {
                 if request.at_point {sim.body_apply_impulse_at(w,l.body,request.linear,request.point)} else {sim.body_apply_impulse(w,l.body,request.linear)}
             }
@@ -1783,7 +1819,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
         case .Manipulate:
             qscale:=max(abs(rotation.x),abs(rotation.y),abs(rotation.z),abs(rotation.w))
             rotation=linalg.normalize(quaternion(x=rotation.x/qscale,y=rotation.y/qscale,z=rotation.z/qscale,w=rotation.w/qscale))
-            h:=held_take(state,e)
+            h=held_take(state,e)
             if h==nil {memory_problem(s.problems,e,"what physics holds, so the manipulation does not take the body");continue}
             was:=held_kinematic(h^)
             // Another link of the same body hands over its manipulation and its spring; the holds it ends
@@ -1804,6 +1840,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             h.follow=request.override || sim.body_own_type(w,l.body)!=.Dynamic
             h.by+={.Manipulation}
             h.pose[.Manipulation]=link_body_pose(l,{request.position,rotation})
+            h.max_force,h.hertz=request.max_force,request.hertz
             h.release=false
             pulled:=hold_type(state,h,l,e,was,s.rigids)
             for _ in 0..<ended {sim.body_hold(w,l.body,false)}
@@ -1823,7 +1860,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
                 sim.body_set_kinematic_target(w,l.body,pose.p,pose.q,s.dt)
             }
         case .Release_Manipulation:
-            if h:=held_of(state,e);h!=nil && .Manipulation in h.by {
+            if h!=nil && .Manipulation in h.by {
                 h.release=true
                 if !s.playing || !h.follow || .Target in h.by || !pose_differs(sim.body_transform(w,l.body),h.pose[.Manipulation]) {hold_end(state,h,l,e,.Manipulation,s.rigids)}
             }
@@ -1845,7 +1882,7 @@ body_own :: proc(s:^Sync,e:core.Entity,l:^Link) -> ^Link {
 // A force or impulse over a volume that the simulation refused.
 @(private)
 area_problem :: proc(s:^Sync,request:Body_Request) {
-    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
+    core.report(s.problems,core.NONE,"physics.request_area","a %v request of Body_Requests did nothing: its volume has no size or a pose that is not finite, or its blend, its strength or its direction is not finite; send apply_area a volume of volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.cone, volume.plane or volume.outline (with outline_of the entity of its Spline) with a positive size and finite values",request.kind)
 }
 
 // Brings back into the rows what the step left: the pose, the Motion and the state of the bodies it moved or
@@ -1965,7 +2002,7 @@ held_take :: proc(state:^Physics_State,e:core.Entity) -> ^Held {
 
 @(private)
 held_kinematic :: proc "contextless" (h:Held) -> bool {
-    return .Target in h.by || .Section in h.by || .Mover in h.by || .Manipulation in h.by && h.follow
+    return h.by&(HOLDS_STILL+{.Target,.Mover})!={} || .Manipulation in h.by && h.follow
 }
 
 // A source lets go.
@@ -1978,6 +2015,55 @@ hold_end :: proc(state:^Physics_State,h:^Held,l:^Link,e:core.Entity,source:Hold_
     hold_type(state,h,l,e,was,rigids)
 }
 
+// Freezes a body or a character, or thaws it: it goes on from the velocity it had, with what it was given while
+// it was frozen, unless something else still holds it.
+@(private)
+body_freeze_apply :: proc(s:^Sync,e:core.Entity,l:^Link,frozen:bool) {
+    state:=s.state
+    w:=&state.world
+    h:=held_of(state,e)
+    if frozen==(h!=nil && .Freeze in h.by) {return}
+    body:=l.kind==.Character?sim.character_body(w,l.character):l.body
+    if !frozen {
+        hold_end(state,h,l,e,.Freeze,s.rigids)
+        if held_kinematic(h^) {return}
+        sim.body_set_velocity(w,body,h.saved_linear,h.saved_angular)
+        if h.stored_impulse!={} {sim.body_apply_impulse(w,body,h.stored_impulse)}
+        if h.stored_angular_impulse!={} {sim.body_apply_angular_impulse(w,body,h.stored_angular_impulse)}
+        return
+    }
+    h=held_take(state,e)
+    if h==nil {
+        memory_problem(s.problems,e,"what physics holds, so it is not frozen")
+        return
+    }
+    h.saved_linear,h.saved_angular=sim.body_linear_velocity(w,body),sim.body_angular_velocity(w,body)
+    h.stored_impulse,h.stored_angular_impulse={},{}
+    was:=held_kinematic(h^)
+    h.by+={.Freeze}
+    hold_type(state,h,l,e,was,s.rigids)
+    sim.body_set_velocity(w,body,{},{})
+}
+
+// Keeps an impulse for a frozen body until it thaws (N s; with per_mass, m/s); false when it is not frozen.
+@(private)
+frozen_impulse :: proc(state:^Physics_State,body:sim.Body_Handle,impulse:[3]f32,per_mass:bool) -> bool {
+    w:=&state.world
+    for &h,at in state.held.values {
+        if .Freeze not_in h.by {continue}
+        l:=link_find(state,state.held.entities[at])
+        if l==nil {continue}
+        if l.kind==.Character {
+            if sim.character_body(w,l.character)!=body {continue}
+            return sim.character_launch(w,l.character,per_mass?impulse:impulse/sim.character_desc(w,l.character).mass)
+        }
+        if l.body!=body || sim.body_own_type(w,body)!=.Dynamic {continue}
+        if per_mass {h.saved_linear+=impulse} else {h.stored_impulse+=impulse}
+        return true
+    }
+    return false
+}
+
 // Gives the body the type its holds ask (was: whether they held it as kinematic before) and the spring of a
 // manipulation that pulls. Held as kinematic, it holds the body once (sim.body_hold); let go, the body has
 // its own type again unless something else holds it: moving as it was when it is dynamic, else at rest.
@@ -1986,7 +2072,7 @@ hold_end :: proc(state:^Physics_State,h:^Held,l:^Link,e:core.Entity,source:Hold_
 hold_type :: proc(state:^Physics_State,h:^Held,l:^Link,e:core.Entity,was:bool,rigids:^core.Table(Rigid_Body,.Read)) -> bool {
     w:=&state.world
     if l.kind==.Character {
-        sim.character_set_held(w,l.character,.Section in h.by)
+        sim.character_set_held(w,l.character,h.by&HOLDS_STILL!={})
         return true
     }
     if !sim.body_valid(w,l.body) {return true}
@@ -2008,7 +2094,7 @@ hold_type :: proc(state:^Physics_State,h:^Held,l:^Link,e:core.Entity,was:bool,ri
 }
 
 // Box2D's mouse drag: a soft drive of PULL_HERTZ, critically damped, whose force is bounded by the weight
-// of the body, and whose torque by that force at the radius of gyration.
+// of the body unless the manipulation asks for another, and whose torque by that force at the radius of gyration.
 @(private) PULL_HERTZ :: 7.5
 PULL_WEIGHTS :: 10 // times its weight a manipulation pulls a dynamic body with at the most
 @(private) PULL_GRAVITY :: 9.81 // m/s2 of that weight, whatever the gravity where the body is
@@ -2018,13 +2104,14 @@ PULL_WEIGHTS :: 10 // times its weight a manipulation pulls a dynamic body with 
 pull_set :: proc(state:^Physics_State,h:^Held,l:^Link) -> bool {
     w:=&state.world
     mass,_,inertia:=sim.body_mass_properties(w,l.body)
-    force:=PULL_WEIGHTS*PULL_GRAVITY*mass
+    force:=h.max_force>0?h.max_force:PULL_WEIGHTS*PULL_GRAVITY*mass
+    hertz:=h.hertz>0?h.hertz:PULL_HERTZ
     gyration:=mass>0?math.sqrt((inertia[0,0]+inertia[1,1]+inertia[2,2])/(3*mass)):0
     // A proxy is pulled by where its entity stands, its center, not by the origin of its body.
     center:=l.kind==.Proxy?l.pose.p:{}
     desc:=sim.Joint_Desc{body_a=world_body(state),body_b=l.body,frame_b={center,sim.QUAT_IDENTITY},collide_connected=true}
     pose:=link_entity_pose(l,h.pose[.Manipulation])
-    if sim.joint_drive_pose(&desc,pose.p,pose.q,PULL_HERTZ,1,force,force*gyration)!=.None {return false}
+    if sim.joint_drive_pose(&desc,pose.p,pose.q,hertz,1,force,force*gyration)!=.None {return false}
     if sim.joint_valid(w,h.pull) {
         if _,b:=sim.joint_bodies(w,h.pull);b==l.body && h.pull_center==center {return sim.joint_set_axes(w,h.pull,desc.linear,desc.angular)==.None}
         sim.joint_destroy(w,h.pull)

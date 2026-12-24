@@ -237,6 +237,20 @@ body_center :: proc(w:^World,h:Body_Handle) -> Vec3 {
     return body==nil?Vec3{}:body.center
 }
 
+// World center of mass the body has once nothing holds it (body_hold): held, it moves by its origin.
+body_own_center :: proc(w:^World,h:Body_Handle) -> Vec3 {
+    body,_:=body_read(w,h)
+    if body==nil {return {}}
+    if body.holds==0 || body.own!=.Dynamic || .Mass_Override in body.flags {return body.center}
+    mass:f32
+    center:Vec3
+    for s:=body.shape_list;s>=0;s=w.shapes[s].next {
+        m:=shape_mass(w,&w.shapes[s])
+        if m.mass>0 {mass+=m.mass;center+=m.mass*m.center}
+    }
+    return mass>0?body.position+q_rotate(body.rotation,center/mass):body.center
+}
+
 // Teleports the body. Contacts are re-evaluated at the next step. Like every setter of the solver, it
 // returns false and changes nothing for a handle that is not live or a value that is not finite.
 body_set_transform :: proc(w:^World,h:Body_Handle,position:Vec3,rotation:Quat) -> bool {

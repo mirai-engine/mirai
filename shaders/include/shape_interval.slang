@@ -71,7 +71,7 @@ static const uint SHAPE_PLANE = 3u;    // everything under its y
 static const uint SHAPE_OUTLINE = 4u;  // by its box here
 static const uint SHAPE_CAPSULE = 5u;
 static const uint SHAPE_CYLINDER = 6u;
-static const uint SHAPE_NONE = 7u;     // volume.VOLUME_NONE
+static const uint SHAPE_NONE = 8u;     // volume.VOLUME_NONE; 7, a cone, is never sent
 
 float2 shape_interval(uint shape, float3 origin, float3 direction, float3 extent) {
     if (shape == SHAPE_BOX || shape == SHAPE_OUTLINE) return box_interval(origin, direction, extent);
@@ -91,7 +91,7 @@ float2 shape_interval(uint shape, float3 origin, float3 direction, float3 extent
 float shape_depth(uint shape, float3 p, float3 extent) {
     if (shape == SHAPE_PLANE) return -p.y;
     if (shape == SHAPE_UNBOUNDED) return SHAPE_FAR;
-    if (shape == SHAPE_NONE) return -1.0;
+    if (shape >= SHAPE_NONE) return -1.0;
     float3 left = extent - abs(p);
     float depth = min(left.x, min(left.y, left.z));
     bool caps = shape == SHAPE_SPHERE || shape == SHAPE_CAPSULE;

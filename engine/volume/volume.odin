@@ -47,12 +47,13 @@ Volume_Shape :: enum u8 {
     Outline,   // the column over the loop of the points of the Spline of its entity (their x and z in its frame), extents.y half its height: a lake, a valley
     Capsule,   // along its up (+Y): extents.x its radius, extents.y half of its straight part, past which it ends round: a hull, a cave
     Cylinder,  // along its up (+Y): extents.x its radius, extents.y half its height: a silo, a round pool
+    Cone,      // along its up (+Y): extents.x the radius of its bottom, extents.y half its height, extents.z the radius of its top, 0 at a tip: a blast, a beam. Shaders see none (gpu_volume)
 }
 
-// The kind of a Gpu_Volume that holds nothing: an outline past the room of its table.
+// The kind of a Gpu_Volume that holds nothing: a cone, or an outline past the room of its table.
 VOLUME_NONE :: len(Volume_Shape)
 
-@(component,replicated,description="Where what its entity does happens: a zone value (Gravity, Wind, Audio_Reverb, View_Volume), a fluid, a force, a navigation area; with physics one with an end also reports the bodies that go in and out. The whole world, a box, a sphere, a capsule or a cylinder scaled by the entity, everything under the plane of the entity, or the column over the loop of the points of its Spline (a lake, a valley).")
+@(component,replicated,description="Where what its entity does happens: a zone value (Gravity, Wind, Audio_Reverb, View_Volume), a fluid, a force, a navigation area; with physics one with an end also reports the bodies that go in and out. The whole world, a box, a sphere, a capsule, a cylinder or a cone scaled by the entity, everything under the plane of the entity, or the column over the loop of the points of its Spline (a lake, a valley).")
 Volume :: struct {
     shape:Volume_Shape,
     extents:[3]f32 `mirai:"min=0,unit=m"`,
@@ -80,6 +81,18 @@ sphere :: proc "contextless" (radius:f32) -> Volume {return {shape=.Sphere,exten
 capsule :: proc "contextless" (radius,half_height:f32) -> Volume {return {shape=.Capsule,extents={radius,half_height,0}}}
 // Along the up (+Y) of the entity, from -half_height to half_height, scaled by the entity.
 cylinder :: proc "contextless" (radius,half_height:f32) -> Volume {return {shape=.Cylinder,extents={radius,half_height,0}}}
+// Along the up (+Y) of the entity, from bottom_radius wide at -half_height to top_radius at half_height (0: a
+// tip), scaled by the entity.
+cone :: proc "contextless" (bottom_radius,half_height:f32,top_radius:f32=0) -> Volume {return {shape=.Cone,extents={bottom_radius,half_height,top_radius}}}
+// The cone whose tip is at apex and that opens along forward over length, half_angle_rad from its axis to its
+// side, and where it is: a blast, a shout, a sonar. Without a length, an angle under a quarter turn or a forward
+// it is not valid.
+cone_from_apex :: proc "contextless" (apex,forward:[3]f32,half_angle_rad,length:f32) -> (Volume,mm.Transform) {
+    way:=linalg.normalize0(forward)
+    s,c:=mm.sincos_det(half_angle_rad)
+    if way=={} || !(c>0) {return {shape=.Cone},{position=apex,rotation=1,scale=1}}
+    return cone(length*s/c,0.5*length),{position=apex+way*(0.5*length),rotation=mm.quat_between({0,1,0},-way),scale=1}
+}
 // Everything under the entity, as its up (+Y) says where under is.
 plane :: proc "contextless" () -> Volume {return {shape=.Plane}}
 // The whole world; under a section, the box of its section.
@@ -145,6 +158,22 @@ revolution :: proc "contextless" (v:Volume,pose:mm.Transform) -> mm.Revolution {
     return {center=pose.position,axis=mm.quat_rotate(pose.rotation,[3]f32{0,1,0}),radius=v.extents.x*max(scale.x,scale.z),half=v.extents.y*scale.y,caps=v.shape==.Capsule}
 }
 
+// A cone placed at pose, in the world: round as a cylinder, its ends swapped by a mirrored y.
+cone_placed :: proc "contextless" (v:Volume,pose:mm.Transform) -> mm.Cone {
+    scale:=linalg.abs(pose.scale)
+    across:=max(scale.x,scale.z)
+    return {center=pose.position,axis=mm.quat_rotate(pose.rotation,[3]f32{0,pose.scale.y<0?-1:1,0}),half=v.extents.y*scale.y,bottom=v.extents.x*across,top=v.extents.z*across}
+}
+
+// Where the side of a cone placed at pose closes, past its narrower end when that is cut: what it opens from.
+// False for any other shape and for a cone as wide at both ends.
+cone_apex :: proc "contextless" (v:Volume,pose:mm.Transform) -> (apex:[3]f32,ok:bool) {
+    if v.shape!=.Cone {return}
+    c:=cone_placed(v,pose)
+    apex=c.center+c.axis*(c.half*(c.bottom+c.top)/(c.bottom-c.top))
+    return apex,c.bottom!=c.top && finite(apex)
+}
+
 // How far inside a volume placed at pose a point is, m: below 0 outside it;
 // max(f32) for an unbounded one. A size, a pose or a point that is not a
 // number is outside. outline: the points of an Outline (spline_outline).
@@ -161,6 +190,8 @@ depth :: proc "contextless" (v:Volume,pose:mm.Transform,point:[3]f32,outline:[]m
         d=min(in_axis.x,in_axis.y,in_axis.z)
     case .Sphere,.Capsule,.Cylinder:
         return mm.revolution_depth(revolution(v,pose),point)
+    case .Cone:
+        return mm.cone_depth(cone_placed(v,pose),point)
     case .Plane:
         d=-linalg.dot(mm.quat_rotate(pose.rotation,[3]f32{0,1,0}),point-pose.position)
     case .Outline:
@@ -192,6 +223,9 @@ overlaps :: proc "contextless" (v:Volume,pose:mm.Transform,box:spatial.Aabb,outl
         return mm.obb_overlaps({pose.position,pose.rotation,half},{spatial.aabb_center(box),1,spatial.aabb_extents(box)})
     case .Sphere,.Capsule,.Cylinder:
         return mm.revolution_overlaps_aabb(revolution(v,pose),box)
+    case .Cone:
+        c:=cone_placed(v,pose)
+        return mm.cone_valid(c) && mm.cone_overlaps_aabb(c,box)
     case .Plane:
         // The corner of the box that is deepest under the plane.
         up:=mm.quat_rotate(pose.rotation,[3]f32{0,1,0})
@@ -245,6 +279,8 @@ valid :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point=
         // A capsule without a straight part is a sphere.
         r:=revolution(v,pose)
         return r.radius>0 && r.radius<=max(f32) && (r.half>0 || bool(r.caps) && r.half==0) && r.half<=max(f32)
+    case .Cone:
+        return mm.cone_valid(cone_placed(v,pose))
     case .Outline:
         if len(outline)<3 || len(outline)>SPLINE_POINTS {return false}
         for p in outline {if !finite(p.position) {return false}}
@@ -284,6 +320,8 @@ size :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point=n
         return 8*half.x*half.y*half.z
     case .Sphere,.Capsule,.Cylinder:
         return mm.revolution_volume(revolution(v,pose))
+    case .Cone:
+        return mm.cone_volume(cone_placed(v,pose))
     case .Unbounded,.Plane:
     }
     return max(f32)
@@ -308,6 +346,8 @@ bounds :: proc "contextless" (v:Volume,pose:mm.Transform,outline:[]mm.Path_Point
         half=linalg.abs(mm.quat_rotate(pose.rotation,{h.x,0,0}))+linalg.abs(mm.quat_rotate(pose.rotation,{0,h.y,0}))+linalg.abs(mm.quat_rotate(pose.rotation,{0,0,h.z}))
     case .Sphere,.Capsule,.Cylinder:
         return mm.revolution_bounds(revolution(v,pose))
+    case .Cone:
+        return mm.cone_bounds(cone_placed(v,pose))
     case .Plane:
         all:=spatial.Aabb{{-max(f32),-max(f32),-max(f32)},{max(f32),max(f32),max(f32)}}
         up:=mm.quat_rotate(pose.rotation,[3]f32{0,1,0})
@@ -535,7 +575,7 @@ index_update :: proc(ix:^Index,at:Where,table:^core.Table($T,$A)) -> (changed,ok
         switch p.volume.shape {
         case .Unbounded: hits_add(&ix.unbounded,hit_of(row,p.volume,p.pose,nil,p.zone,1))
         case .Plane:     planes+=1
-        case .Box,.Sphere,.Outline,.Capsule,.Cylinder: bounded+=1
+        case .Box,.Sphere,.Outline,.Capsule,.Cylinder,.Cone: bounded+=1
         }
     }
     if reserve(&ix.planes,planes)!=nil {
@@ -556,7 +596,7 @@ index_update :: proc(ix:^Index,at:Where,table:^core.Table($T,$A)) -> (changed,ok
         #partial switch p.volume.shape {
         case .Plane:
             append(&ix.planes,i32(row))
-        case .Box,.Sphere,.Outline,.Capsule,.Cylinder:
+        case .Box,.Sphere,.Outline,.Capsule,.Cylinder,.Cone:
             if box:=bounds(p.volume,p.pose,p.outline);spatial.aabb_valid(box) {spatial.dynamic_tree_insert(&ix.tree,box,u64(row))}
         }
     }
@@ -616,13 +656,15 @@ Gpu_Outlines :: struct {
     rows:[VOLUME_OUTLINE_POINTS/2][4]f32,        // x and z of two points each, metres from the middle of the box of their outline, scaled
 }
 
-// A volume for volume_weight on the GPU; the points of an outline go into outlines.
+// A volume for volume_weight on the GPU; the points of an outline go into outlines. A cone is VOLUME_NONE: the
+// shaders have no form of it, which every stage that lights a point would carry.
 gpu_volume :: proc "contextless" (v:Volume,pose:mm.Transform,zone:Zone,outline:[]mm.Path_Point=nil,outlines:^Gpu_Outlines=nil) -> (g:Gpu_Volume) {
     scale:=linalg.abs(pose.scale)
     pose:=pose
     g.kind={u32(v.shape),u32(zone.mode==.Add),0,0}
     switch v.shape {
     case .Unbounded,.Plane:
+    case .Cone:   g.kind.x=VOLUME_NONE
     case .Box:    g.shape.xyz=v.extents*scale
     case .Sphere,.Capsule,.Cylinder:
         r:=revolution(v,pose)

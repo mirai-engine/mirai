@@ -56,7 +56,7 @@ fluid_volume_size :: proc "contextless" (v:volume.Volume,at:mm.Transform) -> f32
     case .Box,.Outline:
         s:=v.extents*linalg.abs(at.scale)*2
         return s.x*s.y*s.z
-    case .Sphere,.Capsule,.Cylinder:
+    case .Sphere,.Capsule,.Cylinder,.Cone:
         return volume.size(v,at)
     }
     return max(f32)
@@ -202,6 +202,7 @@ fields_affect :: proc(f:^Gpu_Fields,d:^Emitter_Desc) -> bool {
             for row,i in v.to_local {local[i]=linalg.dot(row.xyz,center)+row.w}
             switch volume.Volume_Shape(v.kind.x) {
             case .Unbounded: return true
+            case .Cone: // the shaders have none (volume.gpu_volume)
             case .Box,.Outline,.Capsule,.Cylinder:
                 // Of a round one, its box.
                 gap:=linalg.max(linalg.abs(local)-v.shape.xyz,[3]f32{})

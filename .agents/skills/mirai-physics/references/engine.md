@@ -77,7 +77,9 @@ of the bodies inside. Ask with `gravity` or `gravity_of_entity`.
 - **On the tick a body is spawned** ask as if it existed: the request waits for it a while
   (`physics.deferred_expired`, `physics.deferred_capacity`). Do not probe `body_bounds` first.
 - **To drag a body** use `manipulation_target` and `manipulation_end`, which also serve tools; never
-  write its pose or copy the step.
+  write its pose or copy the step. `max_force` and `hertz` tune its spring.
+- **To stop a body or a `Character` in time** use `body_freeze`: it goes over every other hold, and
+  what it had and was given meanwhile (`Held`) is part of the state a rollback copies.
 - `^Joint_Requests` changes motors, axes and drives.
 
 ## Locomotion

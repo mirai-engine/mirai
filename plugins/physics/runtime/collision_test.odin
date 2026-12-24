@@ -446,3 +446,61 @@ overlap_capacity_counts_entities_once_even_with_many_shapes :: proc(t:^testing.T
     count,complete:=overlap_sphere(core.ref(&state),{},1,found[:])
     testing.expect(t,count==1 && complete && found[0]==entity)
 }
+
+// The sensor of a cone Volume reports by its side and not by its box, blocks nothing and stays as round as the
+// Volume at an uneven scale. Another shape with the same extents, or an outline whose points move, makes it again.
+@(test)
+a_cone_volume_reports_what_goes_through_its_side :: proc(t:^testing.T) {
+    for c in ([?]struct{name:string,v:volume.Volume,scale:[3]f32}{
+        {"a tip",volume.cone(2,2),1},{"a cut one",volume.cone(2,2,0.5),1},{"an uneven scale",volume.cone(1,2),{2,1,0.5}},
+    }) {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        zone:=core.create(&f.entities)
+        core.add(&f.transforms,zone,core.Transform{{},1,c.scale})
+        core.add(&f.volumes,zone,c.v)
+        // Along z: through its middle, beside its top but in its box, and through its foot, near its border.
+        balls:[3]core.Entity
+        for at,i in ([3][3]f32{{0,0,-4},{1.5,1.7,-4},{1.6,-1.8,-4}}) {
+            ball:=core.create(&f.entities)
+            balls[i]=ball
+            core.add(&f.transforms,ball,core.Transform{at,1,1})
+            core.add(&f.colliders,ball,collider_sphere(0.1))
+            core.add(&f.rigids,ball,RIGID_BODY_DYNAMIC)
+        }
+        physics_test_step(f,0)
+        testing.expectf(t,f.problems.count==0,"%s: %v problems",c.name,f.problems.count)
+        for ball in balls {set_velocity(&f.requests,ball,{0,0,8})}
+        began,ended:[3]int
+        for _ in 0..<60 {
+            physics_test_step(f)
+            for event in f.events.overlap_begin.items {for ball,i in balls {if event.collider==zone && event.other==ball {began[i]+=1}}}
+            for event in f.events.overlap_end.items {for ball,i in balls {if event.collider==zone && event.other==ball {ended[i]+=1}}}
+        }
+        testing.expectf(t,began=={1,0,1} && ended=={1,0,1},"%s: %v went in and %v out",c.name,began,ended)
+        testing.expectf(t,physics_test_pose(f,balls[0]).position.z>3.5,"%s: it blocks nothing",c.name)
+    }
+    f:=new(Physics_Test)
+    defer free(f)
+    if !physics_test_init(t,f) {return}
+    defer physics_test_destroy(f)
+    zone:=core.create(&f.entities)
+    core.add(&f.transforms,zone,core.Transform{{},1,1})
+    core.add(&f.volumes,zone,volume.Volume{.Outline,{2,2,2}})
+    core.add(&f.splines,zone,volume.Spline{count=3,points={0={position={0,0,0}},1={position={1,0,0}},2={position={0,0,1}}}})
+    physics_test_step(f)
+    narrow,_:=collider_bounds(core.ref(&f.state),zone)
+    core.edit(&f.splines,zone).points[1].position.x=5
+    physics_test_step(f)
+    wide,_:=collider_bounds(core.ref(&f.state),zone)
+    testing.expectf(t,narrow.max.x<1.5 && wide.max.x>4.5,"the outline goes to %v, and with its point moved to %v",narrow.max.x,wide.max.x)
+    core.edit(&f.volumes,zone).shape=.Cone
+    physics_test_step(f)
+    coned,_:=collider_bounds(core.ref(&f.state),zone)
+    core.edit(&f.transforms,zone).scale={0,1,0}
+    physics_test_step(f)
+    testing.expect(t,!collider_ready(core.ref(&f.state),zone) && f.problems.count>0,"without width it makes no shape and says so")
+    testing.expectf(t,coned.min.x< -1.9 && coned.max.x<2.5,"as a cone it goes from %v to %v",coned.min.x,coned.max.x)
+}

@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:core"
 import scene "mirai:engine/scene"
+import volume "mirai:engine/volume"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
@@ -255,5 +256,80 @@ a_newly_held_body_never_takes_an_unheld_step :: proc(t:^testing.T) {
     for e in ([2]core.Entity{box,walker}) {
         testing.expect_value(t,physics_test_pose(f,e).position.y,f32(5))
         testing.expect(t,!core.entity_off(&f.entities,e))
+    }
+}
+
+// A frozen character stays where it is, whatever its move, its gravity or a pose target ask, and thawed goes on at
+// the velocity it had with the launches it took meanwhile, also from a copy taken while it was frozen.
+@(test)
+a_frozen_character_stays_and_goes_on_with_its_velocity :: proc(t:^testing.T) {
+    for followed in ([2]bool{false,true}) {
+        f:=new(Physics_Test)
+        defer free(f)
+        if !physics_test_init(t,f) {return}
+        defer physics_test_destroy(f)
+        f.gravity={0,-9.81,0}
+        e:=core.create(&f.entities)
+        core.add(&f.transforms,e,core.Transform{{0,50,0},1,1})
+        core.add(&f.colliders,e,collider_character())
+        core.add(&f.characters,e,character_default())
+        core.add(&f.moves,e,Character_Move{value={air={velocity={2,0,0},force=800}}})
+        for _ in 0..<30 {physics_test_step(f)}
+        l:=link_find(&f.state,e)
+        w:=&f.state.world
+        before:=sim.character_velocity(w,l.character)
+        testing.expectf(t,before.x>1 && before.y< -4,"it falls: %v",before)
+        body_freeze(&f.requests,e,true)
+        physics_test_step(f)
+        held:=physics_test_pose(f,e)
+        mass:=sim.character_desc(w,l.character).mass
+        apply_impulse(&f.requests,e,{0,0,3*mass})
+        // A blast at its chest, 2 m/s on any mass.
+        apply_area(&f.requests,volume.sphere(0.5),{position=held.position+{0,1,0}},2,{0,0,1},impulse=true,per_mass=true)
+        if followed {
+            core.add(&f.replicas,e,core.Pose_Target{follow=true,placed=1,position=held.position,rotation=1,scale=1})
+            physics_test_step(f)
+            physics_test_settle(f)
+            core.edit(&f.replicas,e).position={9,9,9}
+        }
+        core.edit(&f.moves,e).value.yaw=1
+        for _ in 0..<30 {
+            physics_test_settle(f)
+            if followed {physics_pose_targets(&f.state,core.read(&f.replicas),&f.transforms,core.read(&f.parents),core.read(&f.rigids),core.read(&f.characters))}
+            physics_test_step(f)
+        }
+        if followed {
+            // The place of a new target is taken; its follow waits.
+            still:=physics_test_pose(f,e).position
+            core.edit(&f.replicas,e).position={5,5,5}
+            physics_test_settle(f)
+            physics_pose_targets(&f.state,core.read(&f.replicas),&f.transforms,core.read(&f.parents),core.read(&f.rigids),core.read(&f.characters))
+            physics_test_step(f)
+            testing.expect_value(t,physics_test_pose(f,e).position,still)
+            body_freeze(&f.requests,e,false)
+            physics_test_step(f)
+            testing.expect_value(t,physics_test_pose(f,e).position,[3]f32{5,5,5})
+            continue
+        }
+        testing.expect_value(t,physics_test_pose(f,e),held)
+        saved:Physics_State
+        defer physics_state_free(&saved)
+        testing.expect(t,physics_state_copy(&saved,&f.state))
+        thawed:[2][3]f32
+        for &velocity,round in thawed {
+            if round==1 {
+                testing.expect(t,physics_state_copy(&f.state,&saved))
+                core.edit(&f.transforms,e)^=held
+            }
+            body_freeze(&f.requests,e,false)
+            physics_test_step(f)
+            velocity=sim.character_velocity(w,l.character)
+            wanted:=before+{0,0,5}
+            testing.expectf(t,linalg.distance(velocity,wanted)<0.4 && abs(velocity.z-5)<0.4,"it goes on at %v, not %v",velocity,wanted)
+        }
+        testing.expect_value(t,thawed[1],thawed[0])
+        for _ in 0..<30 {physics_test_step(f)}
+        testing.expect(t,physics_test_pose(f,e).position.y<held.position.y-3,"it falls again")
+        testing.expect_value(t,f.problems.count,0)
     }
 }

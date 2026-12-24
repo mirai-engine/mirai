@@ -179,7 +179,7 @@ volume_prism :: proc(volumes:^core.Table(volume.Volume,$A),splines:^core.Table(v
         c:=prism.points
         if (c[1].x-c[0].x)*(c[2].y-c[0].y)-(c[1].y-c[0].y)*(c[2].x-c[0].x)<0 {prism.points[1],prism.points[3]=c[3],c[1]}
         prism.count=4
-    case .Sphere,.Capsule,.Cylinder:
+    case .Sphere,.Capsule,.Cylinder,.Cone:
         // Around its box, which a leaning one is longer along one way than the other.
         half:=0.5*(box.max-box.min)/math.cos(f32(math.PI/8))
         for &point,k in prism.points[:8] {
@@ -211,7 +211,7 @@ obstacle_prism :: proc(
 
 @(private)
 prism_missing :: proc(problems:^core.Problems,e:core.Entity,what:string) {
-    core.report(problems,e,"navigation.volume","its %s has no Volume with an end, so the navigation does not see it: give its entity a Volume of shape Box, Sphere, Capsule, Cylinder or Outline (volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.outline with a Spline)",what)
+    core.report(problems,e,"navigation.volume","its %s has no Volume with an end, so the navigation does not see it: give its entity a Volume of shape Box, Sphere, Capsule, Cylinder, Cone or Outline (volume.box, volume.sphere, volume.capsule, volume.cylinder, volume.cone, volume.outline with a Spline)",what)
 }
 
 @(private)

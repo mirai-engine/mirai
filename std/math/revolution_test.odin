@@ -68,3 +68,54 @@ the_planes_of_a_solid_of_revolution_touch_it_where_it_is_nearest :: proc(t:^test
         }
     }
 }
+
+// The depth of a cone is the distance to its border, and it meets a box where some point of the box is in it,
+// whatever its ends, its turn and the box.
+@(test)
+a_cone_is_as_deep_as_its_border_is_far_and_meets_the_boxes_with_a_point_in_it :: proc(t:^testing.T) {
+    cones:=[]Cone{
+        {center={0,0,0},axis={0,1,0},half=1,bottom=1,top=0},
+        {center={0.2,-0.3,0.1},axis=linalg.normalize(Vec3{1,2,-1}),half=0.7,bottom=0.2,top=1.1},
+        {center={0,0.1,0},axis=linalg.normalize(Vec3{-3,1,1}),half=1.2,bottom=0,top=0.4},
+        {center={0,0,0},axis={1,0,0},half=0.6,bottom=0.8,top=0.8},
+        {center={0.1,0,0},axis={0,0,1},half=0.1,bottom=1.4,top=0.1},
+    }
+    turn :: proc(i:int,k:f32) -> f32 {x:=f32(i)*k;return 2*(x-linalg.floor(x))-1}
+    for c in cones {
+        u:=linalg.normalize(linalg.cross(c.axis,Vec3{0.3,0.5,0.8}))
+        v:=linalg.cross(c.axis,u)
+        met,missed:=0,0
+        for i in 1..=120 {
+            p:=1.6*Vec3{turn(i,0.618034),turn(i,0.414214),turn(i,0.732051)}
+            // The nearest of points laid over its side and its two ends.
+            nearest:=max(f32)
+            for a in 0..<48 {
+                s,co:=sincos_det(f32(a)*2*PI/48)
+                out:=u*co+v*s
+                for b in 0..=24 {
+                    f:=f32(b)/24
+                    low,high:=c.center-c.axis*c.half,c.center+c.axis*c.half
+                    for q in ([3]Vec3{linalg.lerp(low+out*c.bottom,high+out*c.top,Vec3(f)),low+out*c.bottom*f,high+out*c.top*f}) {nearest=min(nearest,linalg.distance(p,q))}
+                }
+            }
+            d:=cone_depth(c,p)
+            testing.expectf(t,abs(d)<=nearest+1e-4 && abs(d)>=nearest-0.1,"%v at %v: %v deep, %v from its border",c,p,d,nearest)
+            y:=linalg.dot(p-c.center,c.axis)
+            in_it:=abs(y)<=c.half && linalg.length(p-c.center-c.axis*y)<=0.5*(c.bottom+c.top)+0.5*(c.top-c.bottom)*y/c.half
+            testing.expectf(t,(d>=0)==in_it || abs(d)<1e-4,"%v holds %v: %v",c,p,d)
+            half:=Vec3{0.05+0.2*abs(turn(i,0.27)),0.05+0.2*abs(turn(i,0.83)),0.05+0.2*abs(turn(i,0.51))}
+            box:=Aabb{p-half,p+half}
+            deepest:=-max(f32)
+            STEPS :: 9
+            for n in 0..<STEPS*STEPS*STEPS {
+                at:=Vec3{f32(n%STEPS),f32(n/STEPS%STEPS),f32(n/(STEPS*STEPS))}/(STEPS-1)*2-1
+                deepest=max(deepest,cone_depth(c,p+at*half))
+            }
+            meets:=cone_overlaps_aabb(c,box)
+            if meets {met+=1} else {missed+=1}
+            // Some point of the box is within half a step of any of these.
+            testing.expectf(t,meets?deepest>= -linalg.length(half)/(STEPS-1)-1e-4:deepest<1e-4,"%v meets %v: %v, its deepest point %v",c,box,meets,deepest)
+        }
+        testing.expectf(t,met>5 && missed>5,"%v: %v boxes met and %v missed",c,met,missed)
+    }
+}

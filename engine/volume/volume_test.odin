@@ -64,6 +64,8 @@ the_shapes_are_as_their_constructors_say_and_a_world_volume_with_extents_is_repo
     testing.expect_value(t,sphere(4),Volume{shape=.Sphere,extents={4,0,0}})
     testing.expect_value(t,capsule(2,3),Volume{shape=.Capsule,extents={2,3,0}})
     testing.expect_value(t,cylinder(2,3),Volume{shape=.Cylinder,extents={2,3,0}})
+    testing.expect_value(t,cone(2,3),Volume{shape=.Cone,extents={2,3,0}})
+    testing.expect_value(t,cone(2,3,1),Volume{shape=.Cone,extents={2,3,1}})
     testing.expect_value(t,plane(),Volume{shape=.Plane})
     testing.expect_value(t,world(),Volume{})
     f:Fixture
@@ -159,6 +161,7 @@ the_index_finds_overlapping_volumes_by_priority_as_a_pass_over_them :: proc(t:^t
     place(&f,40,sphere(3),position={20,0,0},zone={priority=7})
     place(&f,15,capsule(2,4),position={0,30,0},zone={priority=2,blend=1})
     place(&f,25,cylinder(3,1),position={0,33,0},zone={priority=3})
+    place(&f,35,cone(3,2),position={-60,0,0},zone={priority=4,blend=0.5})
     place(&f,-6,sphere(2),position={21,0,0},zone={priority=6,mode=.Add,blend=1})
     turned:=place(&f,7,box({10,1,1}),position={-30,0,0},zone={priority=1})
     core.edit(&f.worlds,turned).rotation=mm.quat_axis_angle({0,0,1},mm.PI/2)
@@ -168,12 +171,13 @@ the_index_finds_overlapping_volumes_by_priority_as_a_pass_over_them :: proc(t:^t
     core.edit(&f.worlds,wall).rotation=mm.quat_axis_angle({0,0,1},mm.PI/2)
     changed,ok:=index_update(&ix,where_of(&f),core.read(&f.levels))
     testing.expect(t,changed && ok)
-    points:=[?][3]f32{{},{0.5,0,0},{1.5,0,0},{3,0,0},{4.5,0,0},{19,0,0},{21,0,0},{22.5,0,0},{24,0,0},{-30,8,0},{-38,0,0},{100,100,100},{0,-55,0},{-500,-70,900},{61,-70,0},{0,25,0},{1.5,24.6,0},{0,33.5,2.5},{2.9,31,0}}
+    points:=[?][3]f32{{},{0.5,0,0},{1.5,0,0},{3,0,0},{4.5,0,0},{19,0,0},{21,0,0},{22.5,0,0},{24,0,0},{-30,8,0},{-38,0,0},{100,100,100},{0,-55,0},{-500,-70,900},{61,-70,0},{0,25,0},{1.5,24.6,0},{0,33.5,2.5},{2.9,31,0},{-60,0,0},{-61.3,0,0},{-60,1.9,0},{-58,1,0}}
     for p in points {
         testing.expectf(t,level_indexed(&f,&ix,p)==level_at(&f,p),"at %v: %v indexed, %v gathered",p,level_indexed(&f,&ix,p),level_at(&f,p))
     }
     testing.expect_value(t,level_indexed(&f,&ix,{-30,8,0}),f32(10))
     testing.expect_value(t,level_indexed(&f,&ix,{-38,0,0}),f32(5))
+    testing.expect_value(t,level_indexed(&f,&ix,{-60,-1,0}),f32(38))
     testing.expect_value(t,level_indexed(&f,&ix,{-500,-70,900}),f32(90))
     testing.expect_value(t,level_indexed(&f,&ix,{61,-70,0}),f32(70))
     testing.expect(t,index_bounded(&ix))
@@ -241,6 +245,12 @@ each_shape_holds_the_points_inside_it_and_meets_the_boxes_that_touch_it :: proc(
         {"a mirrored box",box({1,1,1}),{position={2,0,0},rotation=1,scale={-2,1,1}},{3.5,0,0},0.5,1,{4.5,0,0},{{4,0,0},{5,0.5,0.5}},{{4.1,0,0},{5,0.5,0.5}},0},
         // Its radius is scaled by the largest axis.
         {"a sphere",sphere(2),{position={},rotation=1,scale={1,3,1}},{0,0,4},2,0.5,{0,0,6.5},{{6,-1,-1},{7,1,1}},{{5,5,5},{6,6,6}},4},
+        // 2 wide at y=-2 to a tip at y=2: its side is 2/sqrt(5) from its middle.
+        {"a cone",cone(2,2),{position={},rotation=1,scale=1},{0,0,0},0.894427,0.447214,{1.5,0,0},{{0.9,-0.1,-0.1},{2,0.1,0.1}},{{1.1,0,-0.1},{2,1,0.1}},2},
+        // Its bottom, 1 wide, is up, and its top, 3 wide, down.
+        {"a mirrored cut cone",cone(1,2,3),{position={},rotation=1,scale={1,-1,1}},{2.5,-1.5,0},0.223607,0.5,{2.5,1.5,0},{{2.5,-1.9,-0.1},{4,-1,0.1}},{{2.5,0.5,-0.1},{4,2,0.1}},0.447214},
+        // Along -X, tip at x=-4, as wide as its largest scale across.
+        {"a turned scaled cone",cone(1,2),{position={},rotation=quarter,scale={1,2,3}},{3,0,0},1,1,{-3.5,0,1},{{3,2,-0.5},{5,3,0.5}},{{-4,1,-0.5},{-2,3,0.5}},0},
         {"a plane",plane(),{position={0,3,0},rotation=1,scale=1},{100,1,-100},2,0.5,{0,3.5,0},{{0,3,0},{1,4,1}},{{0,3.1,0},{1,4,1}},4},
         // Its up is -X: under it is +X of x=1.
         {"a turned plane",plane(),{position={1,0,0},rotation=quarter,scale=1},{3,50,0},2,1,{0,0,0},{{0,0,0},{1.5,1,1}},{{-1,0,0},{0.5,1,1}},0},
@@ -255,7 +265,7 @@ each_shape_holds_the_points_inside_it_and_meets_the_boxes_that_touch_it :: proc(
         b:=bounds(c.v,c.pose,outline)
         testing.expectf(t,mm.aabb_overlaps(b,{c.inside,c.inside}) && mm.aabb_overlaps(b,c.meets),"%s: its bounds %v leave out what it holds",c.name,b)
         // The shader weighs it as the processor does.
-        if outline!=nil {return}
+        if outline!=nil || c.v.shape==.Cone {return}
         testing.expectf(t,abs(gpu_weight(gpu_volume(c.v,c.pose,{blend=c.blend}),c.inside)-c.weight)<1e-4 && gpu_weight(gpu_volume(c.v,c.pose,{blend=c.blend}),c.outside)==0,"%s: the shader weighs %v at %v",c.name,gpu_weight(gpu_volume(c.v,c.pose,{blend=c.blend}),c.inside),c.inside)
     }
     for c in cases {check(t,c)}
@@ -304,6 +314,14 @@ a_hostile_volume_holds_and_meets_nothing :: proc(t:^testing.T) {
         {"a sphere of a negative radius",sphere(-2),still},
         {"a box at a place that is not a number",box({1,1,1}),{position={nan,0,0},rotation=1,scale=1}},
         {"a sphere at a place that is not a number",sphere(1),{position={0,nan,0},rotation=1,scale=1}},
+        {"a cone of a radius that is not a number",cone(nan,1),still},
+        {"a cone of a top that is not a number",cone(1,1,nan),still},
+        {"a cone of a negative radius",cone(-1,1,1),still},
+        {"a cone of a negative top",cone(1,1,-1),still},
+        {"a cone of no radius",cone(0,1),still},
+        {"a cone of no height",cone(1,0),still},
+        {"a cone at a place that is not a number",cone(1,1),{position={nan,0,0},rotation=1,scale=1}},
+        {"a cone of a radius without end",cone(inf,1),still},
         {"a plane at a place that is not a number",plane(),{position={0,nan,0},rotation=1,scale=1}},
         {"a box of a turn that is not a number",box({1,1,1}),{rotation=quaternion(w=nan,x=0,y=0,z=0),scale=1}},
         {"a plane of a turn that is not a number",plane(),{rotation=quaternion(w=nan,x=nan,y=nan,z=nan),scale=1}},
@@ -324,7 +342,7 @@ a_hostile_volume_holds_and_meets_nothing :: proc(t:^testing.T) {
         _=gpu_volume(c.v,c.pose,{})
     }
     // A sound volume holds no point and meets no box that is not a number.
-    for v in ([?]Volume{box({1,1,1}),sphere(1),plane(),world()}) {
+    for v in ([?]Volume{box({1,1,1}),sphere(1),cone(1,1),plane(),world()}) {
         testing.expect(t,v.shape==.Unbounded || !holds(v,still,{nan,nan,nan}))
         testing.expect(t,!overlaps(v,still,{{nan,0,0},{1,1,1}}) && !overlaps(v,still,{{1,1,1},{-1,-1,-1}}))
     }
@@ -575,7 +593,10 @@ round_volumes_go_to_the_shaders_by_their_box :: proc(t:^testing.T) {
         moved:=gpu_volume_relative(g,{1024,0,-2048})
         testing.expect(t,abs(gpu_volume_depth(moved,pose.position-{1024,0,-2048})-min(c.shape.x,c.shape.y))<1e-3)
     }
-    testing.expect_value(t,u32(VOLUME_NONE),u32(7)) // shape_interval.slang SHAPE_NONE
+    // They have no cone: it weighs nothing there.
+    g:=gpu_volume(cone(1,2),pose,{blend=0.5})
+    testing.expect(t,g.kind.x==VOLUME_NONE && gpu_volume_weight(g,pose.position)==0)
+    testing.expect_value(t,u32(VOLUME_NONE),u32(8)) // shape_interval.slang SHAPE_NONE
 }
 
 // The outlines a view takes move together into its own points, and one
@@ -603,5 +624,34 @@ the_outlines_of_a_view_keep_their_points :: proc(t:^testing.T) {
             a,b:=own.rows[k>>1],view.rows[(first+k)>>1]
             testing.expect(t,(k&1==0?a.xy:a.zw)==((first+k)&1==0?b.xy:b.zw))
         }
+    }
+}
+
+// A cone from its apex opens along its forward, whatever the way, and cone_apex gives back where it opens from,
+// past the end of one that is cut.
+@(test)
+a_cone_from_its_apex_opens_forward :: proc(t:^testing.T) {
+    apex:=[3]f32{3,-2,5}
+    for forward in ([?][3]f32{{0,1,0},{0,-2,0},{1,0,0},{0,0,-1},{1,2,-3}}) {
+        way:=linalg.normalize(forward)
+        side:=linalg.normalize(linalg.cross(way,[3]f32{0.3,0.5,0.8}))
+        v,pose:=cone_from_apex(apex,forward,math.PI/6,4)
+        testing.expectf(t,valid(v,pose),"%v is valid",forward)
+        wide:=math.tan(f32(math.PI/6))
+        for c in ([?]struct{along,across:f32,inside:bool}{{0.1,0,true},{-0.1,0,false},{3.9,0,true},{4.1,0,false},{2,1.95*wide,true},{2,2.05*wide,false},{3.9,3.8*wide,true}}) {
+            testing.expectf(t,holds(v,pose,apex+way*c.along+side*c.across)==c.inside,"%v: %v",forward,c)
+        }
+        back,ok:=cone_apex(v,pose)
+        testing.expectf(t,ok && linalg.distance(back,apex)<1e-4,"%v: its apex %v",forward,back)
+    }
+    nan:=f32(0)
+    nan/=nan
+    for c in ([?]struct{forward:[3]f32,angle,length:f32}{{{},0.5,1},{{1,0,0},0,1},{{1,0,0},-0.5,1},{{1,0,0},math.PI/2+0.1,1},{{1,0,0},nan,1},{{1,0,0},0.5,0},{{1,0,0},0.5,-1},{{1,0,0},0.5,nan},{{nan,0,0},0.5,1}}) {
+        testing.expectf(t,!valid(cone_from_apex(apex,c.forward,c.angle,c.length)),"%v is not valid",c)
+    }
+    // 1 wide at y=1 and 3 at y=-1: it closes at y=2. Widening up it closes under it, and as wide at both nowhere.
+    for c in ([?]struct{v:Volume,y:f32,ok:bool}{{cone(3,1,1),2,true},{cone(1,1,3),-2,true},{cone(0,1,2),-1,true},{cone(2,1),1,true},{cone(2,1,2),0,false},{sphere(1),0,false}}) {
+        at,ok:=cone_apex(c.v,mm.TRANSFORM_IDENTITY)
+        testing.expectf(t,ok==c.ok && (!ok || linalg.distance(at,[3]f32{0,c.y,0})<1e-5),"%v: %v %v",c.v,at,ok)
     }
 }

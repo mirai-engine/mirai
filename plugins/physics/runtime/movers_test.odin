@@ -200,3 +200,34 @@ a_volume_sends_entry_and_exit_signals_from_the_overlapping_collider :: proc(t:^t
     testing.expect_value(t,count,2)
     testing.expect_value(t,h.problems.count,0)
 }
+
+// A deck frozen on its way stays there past the end of its Mover, and thawed goes to where that ended.
+@(test)
+a_frozen_deck_reaches_the_end_of_its_mover_once_it_thaws :: proc(t:^testing.T) {
+    w:=new(Mover_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    h:=new(Test_Physics_Host)
+    defer free(h)
+    defer test_host_destroy(h)
+    w.settings={bodies=16,shapes=16,contacts=64,characters=2}
+    deck:=mover_box(w,{},{1,0.25,1},RIGID_BODY_DYNAMIC)
+    m:=scene.MOVER_DEFAULT
+    m.auto_start,m.duration=true,1
+    m.points[0]={position={3,0,0}}
+    core.add(&w.movers,deck,m)
+    for _ in 0..<30 {mover_tick(w,h)}
+    body_freeze(&w.requests,deck,true)
+    mover_tick(w,h)
+    held,_:=core.get(&w.transforms,deck)
+    for _ in 0..<90 {mover_tick(w,h)}
+    now,_:=core.get(&w.transforms,deck)
+    testing.expectf(t,now==held && held.position.x>0.5 && held.position.x<2.5,"frozen at %v it went to %v",held.position,now.position)
+    body_freeze(&w.requests,deck,false)
+    for _ in 0..<30 {mover_tick(w,h)}
+    now,_=core.get(&w.transforms,deck)
+    body:=body_of(core.ref(&w.state),deck)
+    testing.expectf(t,linalg.distance(now.position,[3]f32{3,0,0})<1e-3,"thawed it reached %v",now.position)
+    testing.expect(t,sim.body_type(&w.state.world,body)==.Dynamic && sim.body_linear_velocity(&w.state.world,body)=={},"and was let go at rest")
+}
