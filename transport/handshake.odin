@@ -242,7 +242,7 @@ response_receive :: proc(p: ^Peer, bytes: []u8, from: Address) {
     if status != .Handshake_Complete || !noise_keys(&state, &h.secure, true) { e.stats.invalid += 1; return }
     r := Reader{rest = payload[:]}
     if verdict := take_u8(&r); verdict != 0 {
-        peer_drop(p, .Full if Disconnect_Reason(verdict) == .Full else .Unauthorized)
+        peer_drop(p, .Full if Disconnect_Reason(verdict) == .Full else .Unauthorized, take_u32(&r))
         return
     }
     take_setup(&r, p)
@@ -417,7 +417,8 @@ initiate_receive :: proc(e: ^Endpoint, bytes: []u8, from: Address) {
     claim := plain[SETUP_BYTES:]
     verdict := Disconnect_Reason.None
     p: ^Peer
-    if a := e.desc.authorize; !a.check(a.data, peer, claim) {
+    allowed, code := e.desc.authorize.check(e.desc.authorize.data, peer, claim)
+    if !allowed {
         verdict = .Unauthorized
     } else {
         p = peer_make(e) if key_has_room(e, peer) else nil
@@ -430,6 +431,8 @@ initiate_receive :: proc(e: ^Endpoint, bytes: []u8, from: Address) {
     if p != nil {
         put_setup(&w, p)
         put_address(&w, from)
+    } else {
+        put_u32(&w, code)
     }
     message: [RESPONSE_BYTES]u8
     w = {buffer = message[:]}
@@ -462,7 +465,9 @@ handshake_confirm :: proc(p: ^Peer) -> bool {
     claim := h.claim[:h.claim_size]
     failed_refund(&e.guard, p.address, h.proven)
     a := e.desc.authorize
-    if h.invitation != 0 && h.invitation != e.invitation.id || a.check == nil || !a.check(a.data, p.key, claim) || !key_has_room(e, p.key) {
+    allowed := a.check != nil && (h.invitation == 0 || h.invitation == e.invitation.id) && key_has_room(e, p.key)
+    if allowed { allowed, _ = a.check(a.data, p.key, claim) }
+    if !allowed {
         peer_free(p)
         return false
     }

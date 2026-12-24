@@ -231,6 +231,12 @@ stream_write :: proc(e: ^Endpoint, stream: Stream, bytes: []u8) -> (count: int, 
     return
 }
 
+// Bytes written that the other end has not confirmed.
+stream_unacknowledged :: proc(e: ^Endpoint, stream: Stream) -> int {
+    _, s := stream_find(e, stream)
+    return int(s.out.to-s.out.from) if s != nil else 0
+}
+
 // Nothing more will be written. The other end reads the end after the last byte.
 stream_finish :: proc(e: ^Endpoint, stream: Stream) -> Error {
     p, s := stream_find(e, stream)

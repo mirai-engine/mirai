@@ -45,10 +45,10 @@ CLAIM_BYTES :: 512
 // Decides who connects: peer is the key the other end proved, zero for one that came with the
 // invitation. It runs inside endpoint_update, for the handshake and again when the other end proves that
 // it is no copy, so what was withdrawn meanwhile does not connect. It decides and changes nothing: what a
-// claim can do once is spent at the Connected event.
+// claim can do once is spent at the Connected event. The code goes to who is refused: Event.code.
 Authorize :: struct {
     data: rawptr,
-    check: proc(data: rawptr, peer: Key, claim: []u8) -> bool,
+    check: proc(data: rawptr, peer: Key, claim: []u8) -> (allowed: bool, code: u32),
 }
 
 @(private) NOISE_IK :: "Noise_IK_25519_ChaChaPoly_SHA256"

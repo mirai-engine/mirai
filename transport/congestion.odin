@@ -209,7 +209,9 @@ congestion_round :: proc(p: ^Peer, round: ^Rate_Round) {
         c.rate = BBR_START_GAIN*BBR_LEAST_WINDOW/max(p.rtt, 0.001)
         return
     }
-    c.rate = max(gain*best*BBR_MARGIN, BBR_LEAST_RATE)
+    rate := max(gain*best*BBR_MARGIN, BBR_LEAST_RATE)
+    // While it starts it only grows: an application that says little shows less than the path takes.
+    c.rate = max(c.rate, rate) if c.mode == .Start else rate
     c.window = max(window_gain*hold, BBR_LEAST_WINDOW)
 }
 

@@ -61,7 +61,9 @@ Event :: struct {
 Extension :: struct {
     data: rawptr,
     // Puts bytes in the datagram of this number and returns how many. It is called for datagram
-    // after datagram from extension_send until it returns 0.
+    // after datagram from extension_send until it returns 0. Below zero: what comes next does not fit
+    // here, and is asked for again with the next datagram, which has room for EXTENSION_BYTES. What small
+    // streams have to say goes before it, and is read first when they come together.
     write: proc(data: rawptr, c: Connection, number: u64, out: []u8) -> int,
     // In the order sent; one that a newer one overtook is lost. False ends the connection.
     read: proc(data: rawptr, c: Connection, number: u64, bytes: []u8) -> bool,
@@ -115,7 +117,8 @@ Endpoint_Stats :: struct {
 Connection_Stats :: struct {
     address, observed: Address, // the other end's, or the coordinator's when relayed; this one's as the other saw it when it connected
     relayed: bool, // it goes by way of the coordinator, slowly, until a direct path is found
-    rtt: f64,  // seconds
+    rtt, rtt_variance: f64, // seconds
+    jitter: f64, // seconds, the variance over more round trips
     rate: f64, // bytes per second the connection may send
     unacknowledged: int, // bytes written to streams that the other end has not confirmed
     bytes_sent, bytes_received, bytes_resent: u64,
@@ -347,7 +350,7 @@ connection_stats :: proc(e: ^Endpoint, c: Connection) -> (stats: Connection_Stat
     p := peer_from(e, c)
     if p == nil { return }
     stats = p.stats
-    stats.address, stats.observed, stats.rtt, stats.rate = p.address, p.observed, p.rtt, pace(p)
+    stats.address, stats.observed, stats.rtt, stats.rtt_variance, stats.rate = p.address, p.observed, p.rtt, p.rtt_variance, pace(p)
     stats.relayed = p.address.kind == .Relay
     if stats.relayed { c := relay_coordinator(e, p.address); stats.address = c.address if c != nil else {} }
     for _, s in p.streams { stats.unacknowledged += int(s.out.to-s.out.from) }

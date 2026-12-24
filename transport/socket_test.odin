@@ -18,7 +18,7 @@ node_init :: proc(n: ^Node, bind: Address, desc := Endpoint_Desc{}) -> bool {
     n.key, n.start = key_pair(), time.tick_now()
     d := desc
     d.transport, d.identity, d.protocol = udp_transport(&n.udp), n.key, "test 1"
-    d.authorize = {nil, proc(data: rawptr, peer: Key, claim: []u8) -> bool { return true }}
+    d.authorize = {nil, proc(data: rawptr, peer: Key, claim: []u8) -> (bool, u32) { return true, 0 }}
     return endpoint_init(&n.endpoint, d)
 }
 

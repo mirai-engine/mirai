@@ -26,7 +26,7 @@ the_accepting_end_judges_a_proven_key_and_its_claim_before_it_takes_anything :: 
     testing.expect_value(t, err, Error.None)
     testing.expect_value(t, message_send(client, a, 0, []u8{1}), Error.Gone)
     event, found := world_wait(&w, 1, .Disconnected)
-    testing.expect(t, found && event.reason == .Unauthorized && w.sim.now-start < 0.045)
+    testing.expect(t, found && event.reason == .Unauthorized && event.code == 7 && w.sim.now-start < 0.045)
     for _ in 0..<500 {
         world_step(&w)
         testing.expect(t, len(server.events) == 0 && len(client.events) == 0, "nothing was connected")
@@ -472,10 +472,10 @@ an_identity_vouches_for_one_endpoint :: proc(t: ^testing.T) {
     Gate :: struct { known, identity: Key, rest: string }
     gate: Gate
     copy(gate.known[:], identity[:])
-    w.endpoints[0].desc.authorize = {&gate, proc(data: rawptr, peer: Key, claim: []u8) -> bool {
+    w.endpoints[0].desc.authorize = {&gate, proc(data: rawptr, peer: Key, claim: []u8) -> (bool, u32) {
         g := (^Gate)(data)
         identity, rest, ok := identity_verify(claim, peer, "test 1")
-        return ok && identity == g.known && string(rest) == "abc"
+        return ok && identity == g.known && string(rest) == "abc", 0
     }}
     there := Connect_Desc{peer = w.keys[0].public, claim = claim[:]}
     testing.expect_value(t, try_connect(&w, there, 1), Disconnect_Reason.None)

@@ -45,13 +45,13 @@ world_endpoint :: proc(w: ^World, i: int, desc := Endpoint_Desc{}) {
     d.transport = sim_transport(&w.sim, i)
     d.identity = w.keys[i]
     if d.protocol == "" { d.protocol = "test 1" }
-    d.authorize = {w, proc(data: rawptr, peer: Key, claim: []u8) -> bool {
+    d.authorize = {w, proc(data: rawptr, peer: Key, claim: []u8) -> (bool, u32) {
         w := (^World)(data)
         w.asked += 1
         w.peer = peer
         delete(w.claim)
         w.claim = clone(claim)
-        return w.admitted
+        return w.admitted, 7
     }}
     ensure(endpoint_init(w.endpoints[i], d))
     w.endpoints[i].now = w.sim.now

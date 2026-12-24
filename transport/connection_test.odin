@@ -58,17 +58,23 @@ a_waiting_sequenced_message_gives_way_and_a_full_queue_says_so :: proc(t: ^testi
     data: [MESSAGE_BYTES+1]u8
     testing.expect_value(t, message_send(e, a, 0, data[:]), Error.Too_Large)
     testing.expect_value(t, message_send(e, a, CHANNELS, data[:1]), Error.Invalid)
-    for i in 0..<10 { data[0] = u8(i); message_send(e, a, 1, data[:100], .Sequenced); message_send(e, a, 2, data[:50]) }
-    got: [3]int
+    for i in 0..<10 {
+        data[0] = u8(i)
+        message_send(e, a, 1, data[:100], .Sequenced)
+        message_send(e, a, 2, data[:50])
+        message_send(e, a, 3, data[:50], .Ordered)
+    }
+    got: [4]int
     for _ in 0..<50 {
         world_step(&w)
         for event in w.endpoints[0].events {
             if event.kind != .Message { continue }
             got[event.channel] += 1
             if event.channel == 1 { testing.expect_value(t, event.data[0], 9) }
+            if event.channel == 3 { testing.expect_value(t, int(event.data[0]), got[3]-1) }
         }
     }
-    testing.expect_value(t, got, [3]int{0, 1, 10})
+    testing.expect_value(t, got, [4]int{0, 1, 10, 10})
     full := false
     for _ in 0..<100 { full ||= message_send(e, a, 0, data[:MESSAGE_BYTES]) == .Full }
     testing.expect(t, full)
@@ -291,17 +297,19 @@ an_extension_adds_to_datagrams_and_hears_their_fate :: proc(t: ^testing.T) {
             proc(data: rawptr, c: Connection, number: u64, out: []u8) -> int {
                 s := (^State)(data)
                 if s.left == 0 { return 0 }
+                size := s.written%2 == 0 ? 200 : EXTENSION_BYTES
+                if len(out) < size { return -1 }
                 s.left -= 1
                 s.written += 1
-                for &b in out[:200] { b = u8(number) }
-                return 200
+                for &b in out[:size] { b = u8(number) }
+                return size
             },
             proc(data: rawptr, c: Connection, number: u64, bytes: []u8) -> bool {
                 s := (^State)(data)
                 s.ordered &&= number > s.newest
                 s.newest = number
                 s.read[number] = true
-                return len(bytes) == 200 && bytes[0] == u8(number)
+                return (len(bytes) == 200 || len(bytes) == EXTENSION_BYTES) && bytes[0] == u8(number)
             },
             proc(data: rawptr, c: Connection, number: u64, received: bool) {
                 s := (^State)(data)

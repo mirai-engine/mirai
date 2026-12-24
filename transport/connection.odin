@@ -35,6 +35,7 @@ import "core:encoding/endian"
 @(private) MESSAGE_QUEUE :: 64 << 10
 
 MESSAGE_BYTES :: 1024 // the largest message outside a stream
+EXTENSION_BYTES :: 1120 // for which a datagram always has room
 CHANNELS :: 16
 @(private) MESSAGES_MOST :: 64 // in a datagram
 @(private) CHUNKS_MOST :: 32
@@ -434,8 +435,9 @@ datagram_begin :: proc(p: ^Peer, acknowledges := true) -> (w: Writer) {
     w.used += 4
     from := min(p.ack_known, p.late_oldest, p.late_next)
     count := int(min(p.newest-from, ACK_WINDOW)) if p.newest > from else 0
-    // The largest message still fits after it.
+    // The largest message still fits after it, and so does what the extension writes, with a small frame.
     budget := ACK_BYTES if len(p.messages) == 0 else room(&w)-MESSAGE_BYTES-4
+    if p.extension_due { budget = min(budget, room(&w)-EXTENSION_BYTES-3-8) }
     covered := runs_write(&w, &p.bits, count, budget)
     behind := p.newest-p.last_arrival
     time := p.last_arrival_time
@@ -572,8 +574,9 @@ frames_write :: proc(p: ^Peer, w: ^Writer, small: bool) -> (extension: bool) {
     }
     messages_write(p, w)
     if x := e.desc.extension; p.extension_due && room(w) > 3 {
-        size := x.write(x.data, peer_handle(p), p.counter, w.buffer[w.used+3:])
-        p.extension_due = size > 0
+        streams_write(p, w, true)
+        size := x.write(x.data, peer_handle(p), p.counter, w.buffer[min(w.used+3, len(w.buffer)):])
+        p.extension_due = size != 0
         if size > 0 {
             put_u8(w, u8(Frame.Extension))
             put_u16(w, u16(size))
@@ -835,6 +838,7 @@ rtt_sample :: proc(p: ^Peer, sample: f64) {
         p.rtt, p.rtt_variance = sample, sample/2
     } else {
         p.rtt_variance += (abs(sample-p.rtt)-p.rtt_variance)/4
+        p.stats.jitter += (abs(sample-p.rtt)-p.stats.jitter)/16
         p.rtt += (sample-p.rtt)/8
     }
     congestion_rtt(p, sample)
@@ -909,9 +913,9 @@ records_resolve :: proc(p: ^Peer, sent: ^Sent, received: bool) {
     }
 }
 
-// Unreliable: each message arrives once or not at all. Sequenced: also never after a newer one of
-// its channel, and one that still waits to go gives way to a newer one.
-Message_Kind :: enum u8 { Unreliable, Sequenced }
+// Unreliable: each message arrives once or not at all. Ordered: also never after a newer one of its
+// channel. Sequenced: and one that still waits to go gives way to a newer one.
+Message_Kind :: enum u8 { Unreliable, Ordered, Sequenced }
 
 // Full: the messages that wait for the rate of the path take all their room, or memory ran out.
 message_send :: proc(e: ^Endpoint, c: Connection, channel: int, bytes: []u8, kind := Message_Kind.Unreliable) -> Error {
@@ -930,7 +934,7 @@ message_send :: proc(e: ^Endpoint, c: Connection, channel: int, bytes: []u8, kin
         messages_free(p)
         p.messages = grown
     }
-    header := [4]u8{u8(Frame.Sequenced if kind == .Sequenced else Frame.Message), u8(channel), u8(len(bytes)), u8(len(bytes) >> 8)}
+    header := [4]u8{u8(Frame.Message if kind == .Unreliable else Frame.Sequenced), u8(channel), u8(len(bytes)), u8(len(bytes) >> 8)}
     append(&p.messages, ..header[:])
     append(&p.messages, ..bytes)
     return nil

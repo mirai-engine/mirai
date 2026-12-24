@@ -242,7 +242,10 @@ introduced :: proc(p: ^Peer, r: ^Reader) -> bool {
     a := e.desc.authorize
     if !p.introduces || a.check == nil { return true }
     // Who comes with the invitation has a key that nobody knows yet.
-    if e.invitation.secret == {} && !a.check(a.data, key, nil) { return true }
+    if e.invitation.secret == {} {
+        allowed, _ := a.check(a.data, key, nil)
+        if !allowed { return true }
+    }
     key_send(p, .Agree, key)
     punch := [1]u8{u8(Packet.Punch)}
     send_copy(e, seen, punch[:])

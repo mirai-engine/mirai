@@ -73,10 +73,10 @@ a_refused_key_leaves_room_for_others :: proc(t: ^testing.T) {
     world_conditions(&w, {latency = 0.02, jitter = 0.005})
     server := w.endpoints[0]
     gate := Gate{good = w.keys[2].public}
-    server.desc.authorize = {&gate, proc(data: rawptr, peer: Key, claim: []u8) -> bool {
+    server.desc.authorize = {&gate, proc(data: rawptr, peer: Key, claim: []u8) -> (bool, u32) {
         g := (^Gate)(data)
         g.checks += 1
-        return peer == g.good
+        return peer == g.good, 0
     }}
     buffer: [PACKET_BYTES]u8
     world_step(&w)

@@ -155,11 +155,11 @@ link_wake :: proc(u:^Link) {
 // takes the nodes it was told of; of one the server introduces, only that is
 // known yet, and that it signed for its node is asked when it connects.
 @(private)
-link_check :: proc(data:rawptr,node:transport.Key,claim:[]u8) -> bool {
+link_check :: proc(data:rawptr,node:transport.Key,claim:[]u8) -> (bool,u32) {
     u:=(^Link)(data)
-    if len(claim)==0 {return !u.serves && link_expects(u,node)}
+    if len(claim)==0 {return !u.serves && link_expects(u,node),0}
     _,_,signed:=transport.identity_verify(claim,node,PROTOCOL)
-    return signed && (u.serves || link_expects(u,node))
+    return signed && (u.serves || link_expects(u,node)),0
 }
 
 @(private)

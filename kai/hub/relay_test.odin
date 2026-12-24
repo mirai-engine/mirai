@@ -40,9 +40,9 @@ live_end_open :: proc(t:^testing.T,x:^Live_End,sv:^Server,identity:kai.Identity,
             return x.inner.receive(x.inner.data,batch)
         }},
         identity=x.pair,protocol=kai.PROTOCOL,connect_timeout=3,
-        authorize={x,proc(data:rawptr,node:transport.Key,claim:[]u8) -> bool {
+        authorize={x,proc(data:rawptr,node:transport.Key,claim:[]u8) -> (bool,u32) {
             x:=(^Live_End)(data)
-            return node==x.allowed && x.allowed!={}
+            return node==x.allowed && x.allowed!={},0
         }},
     })
     if !testing.expect(t,ok) {return false}
