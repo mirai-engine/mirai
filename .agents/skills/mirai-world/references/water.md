@@ -1,8 +1,9 @@
 # Water: the `water` plugin
 
 Draws every [`Fluid`](../../mirai-physics/references/physics.md#fluids) of physics; without any it
-costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md). Waves:
-[waves](waves.md). Simulated fluids are the external plugin `fluids`
+costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md),
+[zones and maps](../../../../docs/game/world/water-zones.md). Waves: [waves](waves.md).
+Simulated fluids are the external plugin `fluids`
 (<https://github.com/tomaszbk/mirai-fluids>).
 
 ## Appearance
@@ -23,11 +24,19 @@ costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md).
   add another: it would count twice.
 - **Dry rooms** (`Fluid` of zero density) cut water, fog and surface without a second mesh, also
   through windows, by the shape of their `Volume`: box, sphere, capsule or cylinder
-  (`shape_interval.slang`, one for every reader).
+  (`shape_interval.slang`, one for every reader). They have a budget of their own, `ROOMS` (16),
+  beside the `CAPACITY` (8) of the waters with waves; both take the nearest. Their order does not
+  depend on the eye: a room that comes, goes or moves lights again its own bounds alone.
 - **Zones** (`zones.odin`): a `Water` with a `Volume` and no `Fluid` changes what the water there
   takes, scatters and gets of the sun and of the sky without probes (`ambient_scale`), at each point
   by its weight. They go to `frame_media`, which the glass of the surface, the fog, `sun_through`
-  and `medium_through` read; `optics_zoned` is their CPU twin. A dry room in one keeps its light.
+  and `medium_through` read. A dry room in one keeps its light. The 16 nearest go, by distance:
+  never cull them by the frustum, since each one that comes or goes restarts the light kept over
+  frames in its bounds. The view only breaks ties of distance past 16.
+- **Maps** (`Water.loss_map`, `scatter_map`, `map_bounds`): the same by `x` and `z`, one read of
+  each `.tex` at a point (`media_map`), under the zones. `media_water_at` is the one place that
+  puts both together; `optics_at` of `zones_test.odin` is what the tests hold the pixels to. What
+  knows a water only by where it is (its glass, its fog, the eye) finds it with `media_body_at`.
 
 ## What physics shows
 

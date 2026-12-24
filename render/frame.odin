@@ -433,7 +433,7 @@ frame_work :: proc(r:^Renderer,f:Frame_Desc) -> Frame_Work {
     if !f.on_demand || f.offscreen || f.output!=0 || f.camera_cut || f.detail.on ||
        len(f.ui_textures)+len(f.texture_writes)+len(f.effect_views)+len(f.probes)>0 ||
        r.world_switched || r.has_backdrop || r.preview_count>0 || r.main_pipeline!=0 ||
-       r.node_count>0 || dynamic_lights_active(r) || r.solid_top_count>0 || r.eye_taken!={} ||
+       r.node_count>0 || dynamic_lights_active(r) || r.solid_top_count>0 || r.eye_depth>0 ||
        geometry_uploads_left(s) || r.textures.residency.pending>0 ||
        renderer_pipelines_pending(r)>0 {return .Draw}
     if f.ui_only {
@@ -553,7 +553,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
         r.blend_reads_depth=false
         r.blend_reads_opaque=false
-        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0
+        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_depth=0;r.solid_top_count=0
         r.media_count=0;r.media_zone_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing

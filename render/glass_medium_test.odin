@@ -60,7 +60,7 @@ glass_medium_takes_the_top_of_its_eye_from_the_origin_of_the_frame :: proc(t: ^t
 		instance, _, air := medium_at(r, origin_point(eye, origin), culled = true)
 		testing.expect_value(t, instance, u32(1))
 		testing.expect_value(t, air.count, u32(1))
-		testing.expect_value(t, air.boxes[0], origin_from_world(cabin, origin))
+		testing.expect_value(t, air.cuts[0].to_box, origin_from_world(cabin, origin))
 		instance, _, air = medium_at(r, origin_point(eye + {8, 0, 0}, origin), culled = true)
 		testing.expect_value(t, instance, u32(0))
 		testing.expect_value(t, air.count, u32(0))

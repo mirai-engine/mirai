@@ -374,14 +374,16 @@ fog_gather :: proc(
         if own,has:=core.get(places,e);time.playing && has && own.shape!=.Unbounded {
             if world,posed:=core.get(worlds,e);posed {at=render.drawn_transform(world,frame)}
         }
-        volume_gpu(state,fog,place,at,outline)
+        if !volume_gpu(state,fog,place,at,outline) {
+            core.report(problems,e,"fog.volume","its Fog_Volume fills nothing: the shaders do not weigh a Volume of shape %v as it is; give its entity one of shape Box, Sphere, Capsule, Cylinder or Plane, or an Outline of up to %d points",place.shape,volume.VOLUME_OUTLINE_POINTS)
+        }
     }
     for medium in added {if medium_gpu(state,medium) {state.media+=1}}
 }
 
-// A volume of the world placed at a pose into the frame.
+// A volume of the world placed at a pose into the frame; false for one the shaders do not weigh.
 @(private)
-volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Transform,outline:[]mm.Path_Point) {
+volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Transform,outline:[]mm.Path_Point) -> bool {
     color:=linalg.clamp(fog.color,0,1)
     points:volume.Gpu_Outlines
     entry:=Placed{drift=fog.drift,priority=fog.zone.priority,bounds=volume.bounds(place,at,outline),outline=i32(len(state.outlines))}
@@ -392,10 +394,12 @@ volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Trans
         glow={max(fog.glow.r,0),max(fog.glow.g,0),max(fog.glow.b,0),0},
         start={max(fog.start_distance,0),clamp(fog.sun_scale,0,4),clamp(fog.ambient_scale,0,4),0},
     }
+    if entry.gpu.volume.kind.x>=volume.VOLUME_NONE {return false}
     // The base is the lowest point of a volume that has one.
     if place.shape!=.Plane && place.shape!=.Unbounded {entry.gpu.params.w=entry.bounds.min.y}
-    if place.shape==.Outline {if _,err:=append(&state.outlines,points);err!=nil {return}}
+    if place.shape==.Outline {if _,err:=append(&state.outlines,points);err!=nil {return true}}
     append(&state.volumes,entry)
+    return true
 }
 
 // The volumes of the state into the frame, at the time of the world it shows;

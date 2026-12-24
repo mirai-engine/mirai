@@ -48,12 +48,20 @@ struct Nested_View {
 #endif
 
 // A body of a medium the sun and other light reach points through
-// (render.frame_media): water under its surface, or a dry room that takes it
-// out of itself.
+// (render.frame_media): water under its surface.
 struct Media_Body {
-    float4 to_box[3]; // rows: from the place of the frame to its box, whose sides are 1
-    float4 surface;   // x the height of its still surface, of a dry body the height its air starts at; y what it fills of its box (MEDIA_*); z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+    float4 surface;   // x the height of its still surface, y m its waves reach over it; z the share of diffuse light its top lets in; w the index of refraction of its top
     float4 loss;      // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+    float4 albedo;    // rgb of what it takes by its loss map, the share it scatters; w 0
+    float4 map_place; // of its maps: xy their lowest corner (x, z), zw 1 over their size
+    uint4 maps;       // in the texture table, MEDIA_MAP_NONE without: x rgb its loss, a what the sun pattern is times; y rgb what it scatters, a what the light of the sun is times; zw 0
+};
+
+// Where a body is, or a dry room, which takes the bodies of lower priority out
+// of where it is.
+struct Media_Place {
+    float4 to_box[3]; // rows: from the place of the frame to its box, whose sides are 1
+    float4 room;      // x what it fills of its box (MEDIA_*); y the height of its still surface, of a dry room the height its air starts at; z 1 + the body, 0 a dry room; w 0
 };
 
 // A zone where the water of the frame is another (render.Media_Zone): it
@@ -76,8 +84,9 @@ struct Media_Frame {
     float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0
     float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
     float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
-    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y how many zones; zw 0
+    uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y how many zones, z 1 when some body has maps; w how many places
     Media_Body bodies[MEDIA_BODIES];
+    Media_Place places[MEDIA_BODIES + MEDIA_CUTS]; // of the bodies and the dry rooms, in priority order
     Media_Zone zones[MEDIA_ZONES]; // in the order they apply
 };
 

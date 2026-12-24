@@ -89,10 +89,20 @@ Gpu_Frame :: struct {
 
 // A body of a medium in the constants of a view (Media_Body of common.slang).
 Gpu_Media_Body :: struct {
-	to_box:  [3]Vec4, // rows: from the place of the frame to its box, whose sides are 1
-	surface: Vec4,    // x the height of its still surface, of a dry body the height its air starts at; y media_fill; z the share of diffuse light its top lets in; w the index of refraction of its top, 0 for a dry body
+	surface: Vec4,    // x the height of its still surface, y m its waves reach over it; z the share of diffuse light its top lets in; w the index of refraction of its top
 	loss:    Vec4,    // rgb 1/m it takes of each colour; w the share of that diffuse light coming down takes
+	albedo:  Vec4,    // rgb of what it takes by its loss map, the share it scatters; w 0
+	map_place: Vec4,  // of its maps: xy their lowest corner (x, z), zw 1 over their size
+	maps:    [4]u32,  // in the texture table, abi.MEDIA_MAP_NONE without: x Media_Map.loss, y Media_Map.scatter; zw 0
 }
+#assert(size_of(Gpu_Media_Body) == 80)
+
+// Where a body is, or a dry room, which takes the bodies of lower priority out of where it is (Media_Place of common.slang).
+Gpu_Media_Place :: struct {
+	to_box: [3]Vec4, // rows: from the place of the frame to its box, whose sides are 1
+	room:   Vec4,    // x media_fill; y the height of its still surface, of a dry room the height its air starts at; z 1 + the body, 0 a dry room; w 0
+}
+#assert(size_of(Gpu_Media_Place) == 64)
 
 // A zone of the water in the constants of a view (Media_Zone of common.slang).
 Gpu_Media_Zone :: struct {
@@ -112,8 +122,9 @@ Gpu_Media :: struct {
 	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across
 	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
 	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
-	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply
+	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply; z 1 when some body has maps; w places
 	bodies:           [abi.MEDIA_BODIES]Gpu_Media_Body,
+	places:           [abi.MEDIA_BODIES + abi.MEDIA_CUTS]Gpu_Media_Place, // of the bodies and the dry rooms, in priority order
 	zones:            [abi.MEDIA_ZONES]Gpu_Media_Zone,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED

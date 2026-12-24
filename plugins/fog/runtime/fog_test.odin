@@ -321,6 +321,9 @@ the_frame_gathers_every_volume_in_the_order_they_apply :: proc(t:^testing.T) {
         for i in 1..<31 {testing.expectf(t,state.volumes[i].bounds.min.x==20*f32(i-1)-5,"equal ones by their entity: %d at %v",i,state.volumes[i].bounds.min.x)}
     }
     testing.expect(t,core.problem_find(&problems,world,"fog.volume")!=nil)
+    // One the shaders do not weigh fills nothing, and is told apart to be reported.
+    count:=len(state.volumes)
+    testing.expect(t,!volume_gpu(&state,FOG_VOLUME_DEFAULT,volume.outline(4),{rotation=1,scale=1},nil) && len(state.volumes)==count)
 }
 
 // A layer of the wisps is where the world and the time put it, whatever the

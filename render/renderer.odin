@@ -795,10 +795,10 @@ Renderer :: struct {
 	blend_reads_opaque: bool, // some blend samples opaque depth while testing against the depth attachment
 	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
-	eye_taken:       Vec3, // frame_eye_medium of the next frame
+	eye_depth:       f32, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,
-	media:           [MEDIA_BODIES]Media_Body, // frame_media of the next frame
+	media:           [MEDIA_BODIES + MEDIA_CUTS]Media_Body, // frame_media of the next frame, wet and dry in priority order
 	media_zones:     [MEDIA_ZONES]Media_Zone,
 	media_zone_count: int,
 	media_count:     int,

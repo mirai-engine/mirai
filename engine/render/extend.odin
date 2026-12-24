@@ -180,12 +180,11 @@ resource_declare :: proc(renderer:^Renderer,name:string) -> Render_Resource {
 }
 
 // Tells the next frame that the eye of its camera (that of the View of the
-// world) is in a medium (under water) that takes this optical depth of each
-// color of the light of the open sky and sun before it reaches the eye: the
-// views drawn from it meter the light around it. Without asking, in the air.
-// Ask in each frame it lasts.
-frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
-    if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
+// world) is this many metres under the surface of a body of frame_media: the
+// views drawn from it meter the light that water lets down to it. Without
+// asking, in the air. Ask in each frame it lasts.
+frame_eye_medium :: proc(renderer:^Renderer,depth:f32) {
+    if renderer!=nil {gpu.frame_eye_medium(renderer,depth)}
 }
 
 // Relight cached hits when the bodies of media (frame_media) change. The
@@ -198,9 +197,11 @@ frame_medium_changed :: gpu.frame_medium_changed
 // particle the sun lights takes of it, and the rays of lamps and probes on their way (render.frame_media).
 // Ask in each frame they last.
 MEDIA_BODIES :: gpu.MEDIA_BODIES
+MEDIA_CUTS :: gpu.MEDIA_CUTS
 MEDIA_ZONES :: gpu.MEDIA_ZONES
 MEDIA_PATTERN_PLANES :: gpu.MEDIA_PATTERN_PLANES
 Media_Body :: gpu.Media_Body
+Media_Map :: gpu.Media_Map
 Media_Shape :: gpu.Media_Shape
 media_fill :: gpu.media_fill
 Media_Zone :: gpu.Media_Zone

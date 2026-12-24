@@ -39,7 +39,7 @@ $P scene.write '{"entities":[
 - `phys.Fluid`: water, where bodies float and characters swim ([water](water-fog.md)); density 0
   is dry air, and its `priority` decides where fluids meet. Any shape but the whole world (dry, one
   with an end); without one, the problem `physics.fluid`. A `Water` without a `Fluid` is a zone
-  where the water around looks [another way](water-fog.md#water-that-changes-by-zone).
+  where the water around looks [another way](water-zones.md).
 - `phys.Force_Field`: pushes the bodies there each tick, rising over its `blend`, in any shape:
   `force` (N) moves a light body more than a heavy one, `acceleration` (m/s^2) moves any the same;
   both add up. Without a `Volume` it pushes everywhere.
