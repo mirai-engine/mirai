@@ -579,7 +579,7 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
         entry.compressed=compressed
     }
     if file.state==.Asset && file.kind==asset.KIND_ANIMATION {
-        compressed,cooked:=animation_cook(work,source,target,types)
+        compressed,cooked:=animation_cook(work,source,target,types,jobs.worker_ref_at(work.on,worker))
         if !cooked {return .Write_Failed,work_text(work,"%s",file.path)}
         entry.compressed=compressed
     }
@@ -953,7 +953,7 @@ cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator,verbose:=f
 // false, with nothing written, for one that is cooked already. ok is false when
 // it cannot be read or written.
 @(private="file")
-animation_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types) -> (compressed,ok:bool) {
+animation_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types,worker:jobs.Worker_Ref) -> (compressed,ok:bool) {
     file:asset.Asset
     if cook_open(work,source,&file)!=.None {return}
     defer asset.asset_close(&file)
@@ -961,12 +961,12 @@ animation_cook :: proc(work:^Cook_Work,source,target:string,types:^asset.Types) 
     if error!=.None {return}
     for track in view.tracks {if track.encoding!=.Raw {return false,true}}
     desc:=asset.animation_library_desc(view)
-    desc.allocator=context.temp_allocator
+    desc.allocator=work.allocator
     library:anim.Library
     if !anim.library_init(&library,desc) {return}
     defer anim.library_destroy(&library)
     if len(view.clips)>0 && asset.animation_clips_add(view,&library)==0 {return}
-    if _,compressing:=asset.animation_compress(view,&library,types,asset.skeleton_open_registry,work.registry);compressing!=.None {return}
+    if _,compressing:=asset.animation_compress(view,&library,types,asset.skeleton_open_registry,work.registry,worker=worker);compressing!=.None {return}
     doc:asset.Document
     if asset.animation_cooked_document(&doc,types,file.blob.header.id,file.blob.header.owner,view,&library,context.temp_allocator)!=.None {return}
     defer asset.document_destroy(&doc)
@@ -1151,7 +1151,7 @@ retargets_cook :: proc(work:^Cook_Work,reached,left:[]bool,declared:[][2]base.As
             if view_error!=.None {rw.errors[at]=.Read_Failed;continue}
             id:=asset.animation_retarget_id(pair.animation,pair.skeleton)
             doc:asset.Document
-            result:=asset.animation_retarget_cooked(&doc,types,id,source.blob.header.owner,view,asset.skeleton_open_registry,rw.work.registry,pair.skeleton,context.temp_allocator)
+            result:=asset.animation_retarget_cooked(&doc,types,id,source.blob.header.owner,view,asset.skeleton_open_registry,rw.work.registry,pair.skeleton,context.temp_allocator,jobs.worker_ref_at(rw.work.on,worker))
             if result.direct {continue}
             if result.failure!=.None {rw.failures[at],rw.failed[at]=result.failure,result.failed;continue}
             defer asset.document_destroy(&doc)

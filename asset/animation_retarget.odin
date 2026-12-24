@@ -4,6 +4,7 @@ import "core:math/linalg"
 import "core:slice"
 import anim "mirai:std/anim"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // A clip made on another skeleton (the .skeleton its clip names) plays on a skeleton it was not
@@ -341,20 +342,21 @@ retarget_static :: proc "contextless" (poses:[]mm.Transform,n,b:int,property:ani
 
 // The cooked .anim of the retarget of a checked view onto skeleton, under the id `id`: the
 // retarget compressed as animation_compress compresses any .anim. direct and failures as
-// animation_retarget says, with nothing made.
-animation_retarget_cooked :: proc(doc:^Document,types:^Types,id,owner:base.Asset_Id,view:Animation_View,open:Skeleton_Open,data:rawptr,skeleton:base.Asset_Id,allocator:=context.allocator) -> (result:Animation_Retarget) {
+// animation_retarget says, with nothing made. With a worker the clips are compressed on its job
+// system, and context.allocator must be safe to call from several threads.
+animation_retarget_cooked :: proc(doc:^Document,types:^Types,id,owner:base.Asset_Id,view:Animation_View,open:Skeleton_Open,data:rawptr,skeleton:base.Asset_Id,allocator:=context.allocator,worker:=jobs.Worker_Ref{}) -> (result:Animation_Retarget) {
     retarget:=animation_retarget(view,types,open,data,skeleton,context.temp_allocator)
     result=retarget
     result.view={}
     if retarget.direct || retarget.failure!=.None {return}
     defer animation_retarget_free(&retarget,context.temp_allocator)
     desc:=animation_library_desc(retarget.view)
-    desc.allocator=context.temp_allocator
+    desc.allocator=context.allocator
     library:anim.Library
     if !anim.library_init(&library,desc) {result.failure=.Out_Of_Memory;return}
     defer anim.library_destroy(&library)
     if len(retarget.view.clips)>0 && animation_clips_add(retarget.view,&library)==0 {result.failure=.Invalid;return}
-    if _,error:=animation_compress(retarget.view,&library,types,open,data);error!=.None {result.failure=.Out_Of_Memory if error==.Out_Of_Memory else .Invalid;return}
+    if _,error:=animation_compress(retarget.view,&library,types,open,data,worker=worker);error!=.None {result.failure=.Out_Of_Memory if error==.Out_Of_Memory else .Invalid;return}
     if animation_cooked_document(doc,types,id,owner,retarget.view,&library,allocator)!=.None {result.failure=.Invalid}
     return
 }

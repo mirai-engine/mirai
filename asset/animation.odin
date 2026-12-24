@@ -6,6 +6,7 @@ import "core:strconv"
 import "core:strings"
 import anim "mirai:std/anim"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 
@@ -422,8 +423,9 @@ skeleton_anim :: proc(view:Skeleton_View,allocator:=context.allocator) -> (skele
 // animation_clips_add added first and in order: what the runtime plays. Each
 // clip is measured on the skeleton it names, which `open` opens; one that does
 // not open is measured on its tracks alone. A cooked view already holds its
-// streams and only prepares the library.
-animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,open:Skeleton_Open=nil,data:rawptr=nil,config:=anim.COMPRESS_DEFAULT,bases:[]anim.Clip=nil) -> (stats:anim.Compress_Stats,error:anim.Compress_Error) {
+// streams and only prepares the library. With a worker the clips are compressed
+// on its job system (anim.library_compress).
+animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,open:Skeleton_Open=nil,data:rawptr=nil,config:=anim.COMPRESS_DEFAULT,bases:[]anim.Clip=nil,worker:=jobs.Worker_Ref{}) -> (stats:anim.Compress_Stats,error:anim.Compress_Error) {
     if lib==nil || lib.track_count!=len(view.tracks) {return {},.Invalid}
     for track in view.tracks {
         if track.encoding!=.Raw {lib.prepared=true;return {},.None}
@@ -452,7 +454,7 @@ animation_compress :: proc(view:Animation_View,lib:^anim.Library,types:^Types,op
         if e!=nil {return {},.Out_Of_Memory}
         copy(refs,bases);copy(refs[len(bases):],bases)
     }
-    return anim.library_compress(lib,parents,skeletons,config,refs)
+    return anim.library_compress(lib,parents,skeletons,config,refs,worker)
 }
 
 // The cooked asset of a view whose clips `lib` holds as animation_compress

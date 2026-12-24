@@ -4,7 +4,11 @@ import "base:runtime"
 import cmath "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "core:time"
 import "core:log"
+import "core:mem"
+import "core:slice"
+import "mirai:std/jobs"
 import math "mirai:std/math"
 
 // The farthest a shell point of a chain of bones moves between the exact keys and the library,
@@ -287,6 +291,13 @@ compression_rolls_back_every_allocation_failure_and_rejects_hostile_data :: proc
     _,error=library_compress(&lib,config=config);testing.expect_value(t,error,Compress_Error.Invalid)
     _,error=library_compress(&lib,{5});testing.expect_value(t,error,Compress_Error.Invalid)
     _,error=library_compress(&lib,{-1,-1});testing.expect_value(t,error,Compress_Error.Invalid)
+    // Two clips that share only some of their tracks would write them at once.
+    clip_add(&lib,{tracks={{property=.Float,keys={key(0,0),key(1,1)}}}})
+    whole:=lib.clips[1]
+    lib.clips[1].first_track,lib.clips[1].track_count=0,2
+    lib.clips[0].first_track=1
+    _,error=library_compress(&lib);testing.expect(t,error==.Invalid && !lib.prepared)
+    lib.clips[0].first_track,lib.clips[1]=0,whole
     config=COMPRESS_DEFAULT;config.float_precision=0
     _,error=library_compress(&lib,config=config);testing.expect_value(t,error,Compress_Error.None)
     testing.expect(t,clip_evaluate(&lib,clip_tracks(&lib,1)[0],.25).x==.25)
@@ -485,4 +496,81 @@ animated_deltas_measure_the_scaled_skeleton_and_keep_singular_scale_keys :: proc
         worst=max(worst,compress_points(b,a,COMPRESS_DEFAULT.shell))
     }
     testing.expectf(t,worst<=COMPRESS_DEFAULT.precision && stats.error<=COMPRESS_DEFAULT.precision,"%v measured, %v",worst,stats)
+}
+
+// The clips of a library with two skeletons, a long chain, variants of a base (one before a clip
+// of its own), a loop that shares its tracks, curves, keys that stay as Keyframes and an empty clip.
+@(private="file")
+compress_mixed_library :: proc(t:^testing.T) -> (lib:Library,ok:bool) {
+    N :: 46
+    CHAIN :: 30
+    ok=testing.expect(t,library_init(&lib,{max_keys=8*(CHAIN+3)*N,max_tracks=8*(CHAIN+3),max_clips=8,allocator=runtime.heap_allocator()}))
+    if !ok {return}
+    keys:=make([][N]Keyframe,CHAIN+3,context.temp_allocator)
+    for c in 0..<6 {
+        bones:=CHAIN if c!=3 else 3
+        tracks:=make([dynamic]Track_Desc,context.temp_allocator)
+        samples:=N-7*c
+        for b in 0..<bones {
+            for &key,k in keys[b][:samples] {
+                time:=f32(k)/30
+                // Clips 1 and 4 are variants of clip 0.
+                same:=c==1 || c==4
+                s:=cmath.sin(time*(3+f32(0 if same else c))+f32(b)*.4)
+                turn:=math.quat_axis_angle(linalg.normalize(math.Vec3{1,f32(b%3),.5}),s*.3)
+                if same {turn=turn*math.quat_axis_angle({0,0,1},.02*f32(c)*time)}
+                key={time=time,value=quat_vec4(turn)}
+            }
+            append(&tracks,Track_Desc{target=u64(b+1),property=.Rotation,keys=keys[b][:samples]})
+        }
+        for property,i in ([3]Property{.Position,.Float,.Scale}) {
+            for &key,k in keys[CHAIN+i][:samples] {
+                s,co:=cmath.sincos(f32(k)/30*4)
+                key={time=f32(k)/30,value={1+s*.2,1+co*.1,1,0}}
+                if property==.Float {key.value.yzw=0;key.interpolation=.Step if k%5==0 else .Linear}
+            }
+            append(&tracks,Track_Desc{target=1 if property!=.Float else 99,property=property,keys=keys[CHAIN+i][:samples]})
+        }
+        added,_:=clip_add(&lib,{name=u64(c+1),tracks=tracks[:]})
+        ok&&=testing.expect(t,added!=0)
+    }
+    empty,_:=clip_add(&lib,{name=7})
+    lib.clips[7]=lib.clips[2];lib.clips[7].loop=.Loop;lib.clip_count=8
+    return lib,ok && empty==7
+}
+
+@(test)
+clips_compressed_at_once_give_the_bytes_of_one_after_another :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,60*time.Second)
+    CHAIN :: 30
+    chain_parents:[CHAIN]i32;chain_names:[CHAIN]u64;chain_rest:[CHAIN]math.Transform
+    for i in 0..<CHAIN {chain_parents[i],chain_names[i],chain_rest[i]=i32(i)-1,u64(i+1),{{0,.2,0},1,{1,1,1}}}
+    long:=Skeleton{chain_parents[:],chain_names[:],chain_rest[:]}
+    short:=Skeleton{chain_parents[:3],chain_names[:3],chain_rest[:3]}
+    short_rest:=[3]math.Transform{{{},1,{2,2,2}},{{1,0,0},1,{1,1,1}},{{0,0,1},1,{1,1,1}}}
+    short.rest=short_rest[:]
+    skeletons:=[8]Skeleton{long,long,long,short,long,{},{},long}
+    refs:=[8]Clip{0,1,0,0,1,0,0,0}
+    for bases,with in ([2][]Clip{nil,refs[:]}) {
+        alone,made:=compress_mixed_library(t);defer library_destroy(&alone)
+        if !made {return}
+        expected,error:=library_compress(&alone,skeletons=skeletons[:],bases=bases)
+        if !testing.expect_value(t,error,Compress_Error.None) {return}
+        testing.expect(t,alone.key_count>0 && expected.sampled_tracks>0 && alone.clips[1].deltas==(with==1) && alone.clips[7].stream==alone.clips[2].stream)
+        for threads in ([?]int{0,1,2,7}) {
+            system:jobs.Job_System
+            if !testing.expect(t,jobs.system_init(&system,{threads=threads,allocator=runtime.heap_allocator()})) {return}
+            defer jobs.system_destroy(&system)
+            for _ in 0..<3 {
+                lib,again:=compress_mixed_library(t);defer library_destroy(&lib)
+                if !again {return}
+                stats,failed:=library_compress(&lib,skeletons=skeletons[:],bases=bases,worker={system=&system,worker=jobs.OWNER})
+                testing.expect_value(t,failed,Compress_Error.None)
+                testing.expect_value(t,stats,expected)
+                same:=slice.equal(lib.streams,alone.streams) && mem.compare(slice.to_bytes(lib.keys),slice.to_bytes(alone.keys))==0
+                same&&=slice.equal(lib.tracks[:lib.track_count],alone.tracks[:alone.track_count]) && slice.equal(lib.clips[:lib.clip_count],alone.clips[:alone.clip_count])
+                testing.expectf(t,same,"%d threads, bases %v",threads,bases)
+            }
+        }
+    }
 }

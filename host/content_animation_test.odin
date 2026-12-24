@@ -5,7 +5,9 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:slice"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import "mirai:platform"
@@ -313,5 +315,43 @@ a_frame_played_again_finds_the_content_it_found_when_it_played :: proc(t:^testin
     for &record,i in records {
         app_game_frame(app,&w,replay=&record)
         testing.expect_value(t,w.ready,i==2)
+    }
+}
+
+// Each load compresses its clips on the threads that run the loads: more loads than threads end,
+// whoever waits for them, with the streams a load without threads makes.
+@(test)
+more_loads_than_threads_compress_their_clips_and_end :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,60*time.Second)
+    LOADS :: 6
+    expected:[LOADS][]u8
+    for threads in ([?]int{0,1,2,4}) {
+        f:=new(Animation_Fixture)
+        defer free(f)
+        if !animation_fixture(t,f,fmt.tprintf("animation-many-%d",threads),threads=threads) {return}
+        defer animation_fixture_destroy(f)
+        app:=&f.app
+        app.animation_cache="" // every load compresses
+        names:[LOADS]string
+        for &name,i in names {
+            name=fmt.tprintf("many%d.anim",i)
+            if !animation_fixture_write(t,f,1+f32(i)*.3,{0xa1,u64(10+i)},name) {return}
+        }
+        if !testing.expect(t,assets_refresh(&f.assets,names[:])) {return}
+        for round in 0..<(1 if threads==0 else 20) {
+            for i in 0..<LOADS {
+                content:=content_animation(app,{0xa1,u64(10+i)})
+                testing.expect(t,(content==nil)==(threads>0))
+            }
+            for k in 0..<LOADS {
+                i:=k if round%2==0 else LOADS-1-k
+                content:=content_animation_wait(app,{0xa1,u64(10+i)})
+                if !testing.expect(t,content!=nil && content.lib.stream_bytes>0) {return}
+                if threads==0 {expected[i]=slice.clone(content.lib.streams,context.temp_allocator);continue}
+                testing.expectf(t,slice.equal(content.lib.streams,expected[i]),"load %d with %d threads",i,threads)
+            }
+            testing.expect_value(t,app.content.stats.compressed,LOADS)
+            app_content_destroy(app)
+        }
     }
 }

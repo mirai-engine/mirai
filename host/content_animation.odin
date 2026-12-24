@@ -39,6 +39,7 @@ Content_Animation_Load :: struct {
     built:Content_Animation,
     cached:[]u8,      // the cooked document to write at path
     ok:bool,
+    system:^jobs.Job_System, // that compresses its clips at once; nil: one after another
     counter:jobs.Counter,
     read_ns,build_ns:i64, // what reading it on the main thread and building it took
 }
@@ -151,6 +152,7 @@ content_animation_start :: proc(app:^App,entry:^Content_Animation) -> bool {
     load,error:=new(Content_Animation_Load,c.allocator)
     if error!=nil {return false}
     load.allocator=c.allocator
+    if jobs.worker_count(&app.jobs)>1 {load.system=&app.jobs}
     started:=time.tick_now()
     if !content_animation_read(app,entry,load) {
         content_animation_load_free(c,load)
@@ -158,7 +160,7 @@ content_animation_start :: proc(app:^App,entry:^Content_Animation) -> bool {
     }
     load.read_ns=time.duration_nanoseconds(time.tick_since(started))
     entry.load=load
-    if load.compress && jobs.worker_count(&app.jobs)>1 {
+    if load.compress && load.system!=nil {
         jobs.run(&app.jobs,jobs.OWNER,.Background,content_animation_build,load,&load.counter)
         return true
     }
@@ -387,7 +389,7 @@ content_animation_build :: proc(load:^Content_Animation_Load,worker:int) {
         load.ok=true
         return
     }
-    if _,error:=asset.animation_compress(view,&built.lib,&types,open,load);error!=.None {return}
+    if _,error:=asset.animation_compress(view,&built.lib,&types,open,load,worker={system=load.system,worker=worker});error!=.None {return}
     load.ok=true
     if load.path=="" {return}
     doc:asset.Document

@@ -5,6 +5,7 @@ import cmath "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import math "mirai:std/math"
 
 // How far library_compress may move what a clip animates. The error of a transform is measured
@@ -41,6 +42,10 @@ Compress_Stats :: struct {
 @(private) COMPRESS_FIXED :: 255
 @(private) SEGMENT_IDEAL :: 16
 @(private) SEGMENT_MAX :: 31
+// The longest chain of bones measured; a longer one starts at its last COMPRESS_CHAIN bones.
+@(private) COMPRESS_CHAIN :: 256
+// Fine samples of the longest segment, with the first sample of the next.
+@(private) COMPRESS_SEGMENT_FINE :: SEGMENT_MAX*COMPRESS_SUBDIVISIONS+1
 // ACL's search levels: the longest chain of bones and the samples decide how many bit rates of a
 // chain the object-space search raises at once.
 @(private) Compress_Level :: enum u8 {Medium,High,Highest}
@@ -88,7 +93,15 @@ Compress_Work :: struct {
     lossy:[]math.Vec4,
     lossy_done:[]bool,
     trial:[]u8,
+    // Per bone and fine sample of the segment, at the rates the search has now: its local transform
+    // and the one its chain gives it, made when first asked.
+    chain_local,chain_world:[]math.Transform,
+    chain_done:[]bool,
+    // The local transform of a bone at the rates of `trial` when they are others (compress_try).
+    trial_local:[]math.Transform,
+    trial_done:[]bool,
     decoded:[]math.Vec4, // per track and sample, at the final rates
+    final:[]math.Transform, // per bone and fine sample, its decoded transform in the space of the entity
     order:[]int,
     sorted:[]Compress_Bone,
     tables:^Compress_Tables,
@@ -96,11 +109,35 @@ Compress_Work :: struct {
 }
 
 // Pass 1 of the search: per set of slots that can change, every combination of their rates
-// sorted by the bits it costs and then by rate, as ACL's table of permutations.
+// sorted by the bits it costs and then by rate, as ACL's table of permutations. Every clip reads them.
 @(private)
-Compress_Tables :: struct {
-    entries:[8][][3]u8,
-    allocator:runtime.Allocator,
+Compress_Tables :: [8][][3]u8
+
+// One clip that heads its tracks: what compressing it gives.
+@(private)
+Compress_Clip :: struct {
+    stream:[dynamic]u8, // with STREAM_PADDING zeros after its bytes when there are any
+    at,bytes:int,       // where the library holds it
+    error,curve_error:f32,
+    ok:bool,            // false: out of memory
+}
+@(private)
+Compress_Order :: struct {delta:bool,keys,clip:int}
+// What compressing the clips of a library reads, and what each clip writes apart from the others:
+// its own Compress_Clip and its own tracks of kinds and held.
+@(private)
+Compress_Run :: struct {
+    lib:^Library,
+    parents:[]i32,
+    skeletons:[]Skeleton,
+    config:Compress_Config,
+    bases:[]Clip,
+    tables:Compress_Tables,
+    order,part:[]Compress_Order, // the clips that head their tracks, and those compressed at once now
+    clips:[]Compress_Clip,
+    owner:[]int, // per track, the clip that heads it, -1 for none
+    kinds:[]Stream_Kind,
+    held:[]bool, // Keys tracks the stream holds; the others keep their keys in the library
 }
 
 library_resident_bytes :: proc "contextless" (lib:^Library) -> int {
@@ -139,7 +176,9 @@ compress_keys_valid :: proc "contextless" (keys:[]Keyframe,property:Property) ->
 // was; after success it does not accept clip_add.
 // bases, when present, names an earlier absolute clip per variant, zero for
 // independent clips. Its tracks must match by target, property and slot.
-library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil,config:=COMPRESS_DEFAULT,bases:[]Clip=nil) -> (stats:Compress_Stats,error:Compress_Error) {
+// With a worker of a job system the clips are compressed at once on its workers, into the same
+// bytes; the allocator of the library must then be safe to call from several threads.
+library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil,config:=COMPRESS_DEFAULT,bases:[]Clip=nil,worker:=jobs.Worker_Ref{}) -> (stats:Compress_Stats,error:Compress_Error) {
     if lib==nil || lib.allocator.procedure==nil || !compress_config_valid(config) || lib.key_count<0 || lib.key_count>len(lib.keys) || lib.track_count<0 || lib.track_count>len(lib.tracks) || lib.clip_count<0 || lib.clip_count>len(lib.clips) || lib.marker_count<0 || lib.marker_count>len(lib.markers) {return {},.Invalid}
     if lib.prepared {return {},.Prepared}
     if parents!=nil && len(parents)!=lib.track_count {return {},.Invalid}
@@ -159,47 +198,57 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
     for parent in parents {if parent< -1 || int(parent)>=lib.track_count {return {},.Invalid}}
     allocator:=lib.allocator
     stats.raw_bytes=library_resident_bytes(lib)
-    kinds,e1:=make([]Stream_Kind,lib.track_count,allocator)
-    // Keys tracks the stream holds; the others keep their keys in the library.
-    held,e0:=make([]bool,lib.track_count,allocator)
-    // Per clip that heads its tracks: where its stream starts in `out` and its bytes.
-    placed,e2:=make([][2]int,lib.clip_count,allocator)
-    owner,e3:=make([]int,lib.track_count,allocator)
-    out:=make([dynamic]u8,allocator)
-    tables:=Compress_Tables{allocator=allocator}
-    defer {delete(kinds,allocator);delete(held,allocator);delete(placed,allocator);delete(owner,allocator);delete(out);compress_tables_free(&tables)}
-    if e0!=nil || e1!=nil || e2!=nil || e3!=nil {return stats,.Out_Of_Memory}
+    work:=Compress_Run{lib=lib,parents=parents,skeletons=skeletons,config=config,bases=bases}
+    defer compress_run_free(&work)
+    e:[5]runtime.Allocator_Error
+    work.kinds,e[0]=make([]Stream_Kind,lib.track_count,allocator)
+    work.held,e[1]=make([]bool,lib.track_count,allocator)
+    work.owner,e[2]=make([]int,lib.track_count,allocator)
+    work.clips,e[3]=make([]Compress_Clip,lib.clip_count,allocator)
+    work.order,e[4]=make([]Compress_Order,lib.clip_count,allocator)
+    for value in e {if value!=nil {return stats,.Out_Of_Memory}}
+    if !compress_tables_init(&work.tables,lib.tracks[:lib.track_count],allocator) {return stats,.Out_Of_Memory}
+    kinds,held,owner,clips:=work.kinds,work.held,work.owner,work.clips
     for &o in owner {o=-1}
     for &kind in kinds {kind=.Keys}
+    heads:=0
     for clip,c in lib.clips[:lib.clip_count] {
-        placed[c]={-1,0}
         if clip.track_count==0 {continue}
         if head:=owner[clip.first_track];head>=0 {
             if bases!=nil && bases[head]!=bases[c] {return stats,.Invalid}
-            same:=lib.clips[head]
-            if same.track_count==clip.track_count {placed[c]=placed[head]}
             continue
         }
-        for i in 0..<int(clip.track_count) {if owner[int(clip.first_track)+i]<0 {owner[int(clip.first_track)+i]=c}}
-        skeleton:Skeleton
-        if c<len(skeletons) && len(skeletons[c].parents)>0 && skeleton_validate(skeletons[c]) {skeleton=skeletons[c]}
-        at:=len(out)
-        b:Compress_Base
-        if bases!=nil && bases[c]!=0 {
-            ref:=bases[c]
-            b.tracks=clip_tracks(lib,ref)
-            start,size:=placed[ref-1][0],placed[ref-1][1]
-            if size>0 {
-                if !compress_put_bytes(&out,[STREAM_PADDING]u8{}) {return stats,.Out_Of_Memory}
-                b.stream=out[start:][:size+STREAM_PADDING]
-                base.truncate(&out,at)
-            }
+        keys:=0
+        for track,i in clip_tracks(lib,Clip(c+1)) {
+            o:=&owner[int(clip.first_track)+i]
+            if o^>=0 {return stats,.Invalid} // two clips would write it
+            o^=c;keys+=int(track.count)
         }
-        clip_error,curve_error,ok:=compress_clip(lib,clip,b,parents,skeleton,config,kinds[clip.first_track:][:clip.track_count],held[clip.first_track:][:clip.track_count],&out,&tables)
-        if !ok {return stats,.Out_Of_Memory}
-        if len(out)>int(max(u32)) {return stats,.Invalid}
-        if len(out)>at {placed[c]={at,len(out)-at}}
-        stats.error=max(stats.error,clip_error);stats.curve_error=max(stats.curve_error,curve_error)
+        work.order[heads]={bases!=nil && bases[c]!=0,keys,c};heads+=1
+    }
+    // Clips with a base after the others, whose streams they read; the longest of each first, which
+    // leaves no worker alone with one at the end.
+    order:=work.order[:heads]
+    slice.sort_by(order,proc(a,b:Compress_Order) -> bool {
+        if a.delta!=b.delta {return b.delta}
+        return a.keys>b.keys if a.keys!=b.keys else a.clip<b.clip
+    })
+    deltas:=heads
+    for deltas>0 && order[deltas-1].delta {deltas-=1}
+    for part in ([2][]Compress_Order{order[:deltas],order[deltas:]}) {
+        work.part=part
+        if worker.system==nil {compress_clips(&work,0,len(part),worker.worker)} else {
+            jobs.parallel_for(worker.system,worker.worker,len(part),1,compress_clips,&work)
+        }
+    }
+    stream_bytes:=0
+    for clip,c in lib.clips[:lib.clip_count] {
+        made:=&clips[c]
+        if clip.track_count==0 || owner[clip.first_track]!=c {continue}
+        if !made.ok {return stats,.Out_Of_Memory}
+        made.at=stream_bytes;stream_bytes+=made.bytes
+        if stream_bytes>int(max(u32)) {return stats,.Invalid}
+        stats.error=max(stats.error,made.error);stats.curve_error=max(stats.curve_error,made.curve_error)
     }
     raw_count:=0
     for kind,i in kinds {
@@ -213,16 +262,16 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
         }
     }
     keys,e4:=make([]Keyframe,raw_count,allocator)
-    streams,e5:=make([]u8,len(out)+STREAM_PADDING,allocator)
+    streams,e5:=make([]u8,stream_bytes+STREAM_PADDING,allocator)
     if e4!=nil || e5!=nil {delete(keys,allocator);delete(streams,allocator);return stats,.Out_Of_Memory}
-    copy(streams,out[:])
+    for made in clips {copy(streams[made.at:],made.stream[:made.bytes])}
     key_at:=0
     for clip,c in lib.clips[:lib.clip_count] {
-        if placed[c][0]<0 || owner[clip.first_track]!=c {continue}
+        if clips[c].bytes==0 {continue}
         for &track,i in lib.tracks[clip.first_track:][:clip.track_count] {
             if kinds[int(clip.first_track)+i]==.Keys && !held[int(clip.first_track)+i] {continue}
             ref:=bases[c] if bases!=nil && track.property<=.Scale && kinds[int(clip.first_track)+i]!=.Keys else 0
-            track={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=u32(placed[c][0]),count=u32(i),base_clip=ref}
+            track={target=track.target,property=track.property,slot=track.slot,encoding=.Sampled,first=u32(clips[c].at),count=u32(i),base_clip=ref}
         }
     }
     for &track in lib.tracks[:lib.track_count] {
@@ -230,16 +279,52 @@ library_compress :: proc(lib:^Library,parents:[]i32=nil,skeletons:[]Skeleton=nil
         copy(keys[key_at:],track_keys(lib,track));track.first=u32(key_at);key_at+=int(track.count)
     }
     for &clip,c in lib.clips[:lib.clip_count] {
-        if placed[c][0]<0 {continue}
-        clip.stream,clip.stream_bytes=u32(placed[c][0]),u32(placed[c][1])
+        made:=compress_made(&work,c)
+        if made==nil || made.bytes==0 {continue}
+        clip.stream,clip.stream_bytes=u32(made.at),u32(made.bytes)
         clip.deltas=bases!=nil && bases[c]!=0 && clip_base(lib,Clip(c+1))!=0
     }
     delete(lib.keys,allocator);delete(lib.streams,allocator)
     lib.keys,lib.streams=keys,streams
-    lib.key_count,lib.stream_bytes=raw_count,len(out)
+    lib.key_count,lib.stream_bytes=raw_count,stream_bytes
     lib.prepared=true
     stats.resident_bytes=library_resident_bytes(lib)
     return stats,.None
+}
+
+@(private)
+compress_run_free :: proc(work:^Compress_Run) {
+    a:=work.lib.allocator
+    for made in work.clips {delete(made.stream)}
+    for entries in work.tables {delete(entries,a)}
+    delete(work.kinds,a);delete(work.held,a);delete(work.owner,a);delete(work.clips,a);delete(work.order,a)
+}
+// What the clip whose tracks clip c plays gave: nil when c has none or only some of them.
+@(private)
+compress_made :: proc "contextless" (work:^Compress_Run,c:int) -> ^Compress_Clip {
+    clip:=work.lib.clips[c]
+    if clip.track_count==0 {return nil}
+    head:=work.owner[clip.first_track]
+    return &work.clips[head] if work.lib.clips[head].track_count==clip.track_count else nil
+}
+@(private)
+compress_clips :: proc(work:^Compress_Run,first,last:int,worker:int) {
+    lib:=work.lib
+    for o in work.part[first:last] {
+        clip,made:=lib.clips[o.clip],&work.clips[o.clip]
+        made.stream.allocator=lib.allocator
+        skeleton:Skeleton
+        if o.clip<len(work.skeletons) && len(work.skeletons[o.clip].parents)>0 && skeleton_validate(work.skeletons[o.clip]) {skeleton=work.skeletons[o.clip]}
+        b:Compress_Base
+        if work.bases!=nil && work.bases[o.clip]!=0 {
+            ref:=work.bases[o.clip]
+            b.tracks=clip_tracks(lib,ref)
+            if other:=compress_made(work,int(ref)-1);other!=nil && other.bytes>0 {b.stream=other.stream[:]}
+        }
+        made.error,made.curve_error,made.ok=compress_clip(lib,clip,b,work.parents,skeleton,work.config,work.kinds[clip.first_track:][:clip.track_count],work.held[clip.first_track:][:clip.track_count],&made.stream,&work.tables)
+        made.bytes=len(made.stream)
+        if made.ok && made.bytes>0 {made.ok=compress_put_bytes(&made.stream,[STREAM_PADDING]u8{})}
+    }
 }
 
 // Plans the tracks of one clip and appends its stream to `out`, when any track goes in one. A
@@ -320,7 +405,7 @@ compress_keys_bytes :: proc "contextless" (lib:^Library,track:Track) -> int {
 @(private)
 compress_work_init :: proc(w:^Compress_Work) -> bool {
     a:=w.allocator
-    e:[12]runtime.Allocator_Error
+    e:[13]runtime.Allocator_Error
     bones:=w.count+len(w.skeleton.parents)
     w.exact,e[0]=make([]math.Vec4,w.count*w.fine,a)
     w.bones,e[1]=make([]Compress_Bone,bones,a)
@@ -334,6 +419,7 @@ compress_work_init :: proc(w:^Compress_Work) -> bool {
     w.extent,e[9]=make([]math.Vec4,w.count,a)
     w.best,e[10]=make([]u8,w.count,a)
     w.trial,e[11]=make([]u8,w.count,a)
+    w.final,e[12]=make([]math.Transform,bones*w.fine,a)
     for value in e {if value!=nil {return false}}
     return true
 }
@@ -345,12 +431,9 @@ compress_work_free :: proc(w:^Compress_Work) {
     delete(w.exact,a);delete(w.bones,a);delete(w.world,a);delete(w.order,a);delete(w.sorted,a);delete(w.bone_of,a);delete(w.kind,a)
     delete(w.value,a);delete(w.minimum,a);delete(w.extent,a);delete(w.best,a);delete(w.trial,a)
     delete(w.starts,a);delete(w.rates,a);delete(w.low,a);delete(w.span,a);delete(w.middle,a)
-    delete(w.lossy,a);delete(w.lossy_done,a);delete(w.decoded,a)
-}
-@(private)
-compress_tables_free :: proc(t:^Compress_Tables) {
-    for entries in t.entries {delete(entries,t.allocator)}
-    t.entries={}
+    delete(w.lossy,a);delete(w.lossy_done,a);delete(w.decoded,a);delete(w.final,a)
+    delete(w.chain_local,a);delete(w.chain_world,a);delete(w.chain_done,a)
+    delete(w.trial_local,a);delete(w.trial_done,a)
 }
 
 @(private)
@@ -640,8 +723,8 @@ compress_classify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config
 compress_segment :: proc(w:^Compress_Work) -> bool {
     n:=w.samples
     count:=1 if n<=SEGMENT_MAX else (n+SEGMENT_IDEAL-1)/SEGMENT_IDEAL
-    lengths,e:=make([]int,count,w.allocator)
-    if e!=nil {return false}
+    lengths,failed:=make([]int,count,w.allocator)
+    if failed!=nil {return false}
     defer delete(lengths,w.allocator)
     if count==1 {lengths[0]=n} else {
         for &l in lengths {l=SEGMENT_IDEAL}
@@ -657,16 +740,22 @@ compress_segment :: proc(w:^Compress_Work) -> bool {
         }
     }
     a:=w.allocator
-    e1,e2,e3,e4,e5,e6,e7:runtime.Allocator_Error
+    e:[12]runtime.Allocator_Error
     w.segments=count
-    w.starts,e1=make([]int,count+1,a)
-    w.rates,e2=make([]u8,w.count*count,a)
-    w.low,e3=make([]u8,w.count*count*4,a)
-    w.span,e4=make([]u8,w.count*count*4,a)
-    w.middle,e5=make([]u16,w.count*count*4,a)
-    w.lossy,e6=make([]math.Vec4,w.count*COMPRESS_RATES*(SEGMENT_MAX+1),a)
-    w.lossy_done,e7=make([]bool,w.count*COMPRESS_RATES,a)
-    if e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || e7!=nil {return false}
+    fine:=w.bone_count*COMPRESS_SEGMENT_FINE
+    w.starts,e[0]=make([]int,count+1,a)
+    w.rates,e[1]=make([]u8,w.count*count,a)
+    w.low,e[2]=make([]u8,w.count*count*4,a)
+    w.span,e[3]=make([]u8,w.count*count*4,a)
+    w.middle,e[4]=make([]u16,w.count*count*4,a)
+    w.lossy,e[5]=make([]math.Vec4,w.count*COMPRESS_RATES*(SEGMENT_MAX+1),a)
+    w.lossy_done,e[6]=make([]bool,w.count*COMPRESS_RATES,a)
+    w.chain_local,e[7]=make([]math.Transform,fine,a)
+    w.chain_world,e[8]=make([]math.Transform,fine,a)
+    w.chain_done,e[9]=make([]bool,fine,a)
+    w.trial_local,e[10]=make([]math.Transform,fine,a)
+    w.trial_done,e[11]=make([]bool,fine,a)
+    for value in e {if value!=nil {return false}}
     at:=0
     for s in 0..<count {w.starts[s]=at;at+=lengths[s]}
     w.starts[count]=n
@@ -789,8 +878,8 @@ compress_local :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Tr
 compress_fine_range :: #force_inline proc "contextless" (w:^Compress_Work,s:int) -> (from,to:int) {
     return w.starts[s]*COMPRESS_SUBDIVISIONS,min(w.starts[s+1],w.samples-1)*COMPRESS_SUBDIVISIONS
 }
-// ACL's errors of bone b over segment s with `rates`: in local space (its parents exact) or in
-// object space (its chain decoded). Stops at the first fine sample at `limit` or beyond.
+// ACL's error of bone b over segment s with `rates` in local space (its parents exact). Stops at
+// the first fine sample at `limit` or beyond.
 @(private)
 compress_local_error :: proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,b,s:int,limit:f32) -> f32 {
     bone:=w.bones[b]
@@ -804,19 +893,43 @@ compress_local_error :: proc "contextless" (w:^Compress_Work,tracks:[]Track,rate
     }
     return worst
 }
+// The same in object space (its chain decoded) for the last bone of a chain, with the rates of
+// `trial`. What they share with `rates`, those the search has now, comes from the chain_ caches.
+// With `hint`, for a caller that only asks whether the error is under `limit`, the fine sample
+// that last passed one goes first.
 @(private)
-compress_object_error :: proc "contextless" (w:^Compress_Work,tracks:[]Track,rates:[]u8,chain:[]int,s:int,limit:f32) -> f32 {
-    b:=chain[len(chain)-1]
+compress_object_error :: proc "contextless" (w:^Compress_Work,tracks:[]Track,rates,trial:[]u8,chain:[]int,s:int,limit:f32,hint:^int=nil) -> f32 {
+    changed:[COMPRESS_CHAIN]bool
+    first:=len(chain)
+    if raw_data(rates)!=raw_data(trial) {
+        #reverse for bone,i in chain {if compress_get(w,rates,w.bones[bone])!=compress_get(w,trial,w.bones[bone]) {changed[i]=true;first=i}}
+    }
+    b,root:=chain[len(chain)-1],w.bones[chain[0]].parent
     from,to:=compress_fine_range(w,s)
     worst:f32
-    for j in from..=to {
-        moved:=math.TRANSFORM_IDENTITY
-        for bone,i in chain {
+    for k in (from if hint==nil else from-1)..=to {
+        j:=k if k>=from else clamp(hint^,from,to)
+        done:=len(chain)
+        for done>0 && !w.chain_done[chain[done-1]*COMPRESS_SEGMENT_FINE+j-from] {done-=1}
+        for bone,i in chain[done:] {
+            at:=bone*COMPRESS_SEGMENT_FINE+j-from
             local:=compress_local(w,tracks,rates,w.bones[bone],j,s)
-            moved=local if i==0 && w.bones[bone].parent<0 else math.transform_compose(moved if i>0 else w.world[w.bones[bone].parent*w.fine+j],local)
+            w.chain_local[at],w.chain_done[at]=local,true
+            w.chain_world[at]=local if done+i==0 && root<0 else math.transform_compose(w.chain_world[chain[done+i-1]*COMPRESS_SEGMENT_FINE+j-from] if done+i>0 else w.world[root*w.fine+j],local)
+        }
+        moved:=math.TRANSFORM_IDENTITY
+        if first>0 {moved=w.chain_world[chain[first-1]*COMPRESS_SEGMENT_FINE+j-from]} else if root>=0 {moved=w.world[root*w.fine+j]}
+        for i in first..<len(chain) {
+            at:=chain[i]*COMPRESS_SEGMENT_FINE+j-from
+            if changed[i] && !w.trial_done[at] {w.trial_local[at],w.trial_done[at]=compress_local(w,tracks,trial,w.bones[chain[i]],j,s),true}
+            local:=w.trial_local[at] if changed[i] else w.chain_local[at]
+            moved=local if i==0 && root<0 else math.transform_compose(moved,local)
         }
         worst=max(worst,compress_points(w.world[b*w.fine+j],moved,w.bones[b].segment_shell))
-        if worst>=limit {return worst}
+        if worst>=limit {
+            if hint!=nil {hint^=j}
+            return worst
+        }
     }
     return worst
 }
@@ -834,32 +947,35 @@ compress_size :: #force_inline proc "contextless" (rates:[3]u8) -> int {
     for r in rates {if r!=COMPRESS_FIXED {size+=int(bits[r])}}
     return size
 }
-// The combinations of rates of the slots in `mask`, sorted by bits and then by rate.
+// The combinations of rates of every set of slots the transform tracks have.
 @(private)
-compress_table :: proc(tables:^Compress_Tables,mask:int) -> [][3]u8 {
-    if tables.entries[mask]!=nil {return tables.entries[mask]}
-    free:=0
-    for slot in 0..<3 {if mask&(1<<uint(slot))!=0 {free+=1}}
-    count:=1
-    for _ in 0..<free {count*=COMPRESS_RATES}
-    entries,e:=make([][3]u8,count,tables.allocator)
-    if e!=nil {return nil}
-    for &entry,i in entries {
-        at:=i
-        entry={COMPRESS_FIXED,COMPRESS_FIXED,COMPRESS_FIXED}
-        for slot:=2;slot>=0;slot-=1 {
-            if mask&(1<<uint(slot))==0 {continue}
-            entry[slot]=u8(at%COMPRESS_RATES);at/=COMPRESS_RATES
+compress_tables_init :: proc(tables:^Compress_Tables,tracks:[]Track,allocator:runtime.Allocator) -> bool {
+    present:=0
+    for track in tracks {
+        #partial switch track.property {
+        case .Rotation:present|=1
+        case .Position:present|=2
+        case .Scale:present|=4
         }
     }
-    slice.stable_sort_by(entries,proc(a,b:[3]u8) -> bool {
-        sa,sb:=compress_size(a),compress_size(b)
-        if sa!=sb {return sa<sb}
-        for slot in 0..<3 {if a[slot]!=b[slot] {return a[slot]<b[slot]}}
-        return false
-    })
-    tables.entries[mask]=entries
-    return entries
+    for &entries,mask in tables {
+        if mask==0 || mask&~present!=0 {continue}
+        count:=1
+        for slot in 0..<3 {if mask&(1<<uint(slot))!=0 {count*=COMPRESS_RATES}}
+        e:runtime.Allocator_Error
+        if entries,e=make([][3]u8,count,allocator);e!=nil {return false}
+        for &entry,i in entries {
+            at:=i
+            entry={COMPRESS_FIXED,COMPRESS_FIXED,COMPRESS_FIXED}
+            for slot:=2;slot>=0;slot-=1 {
+                if mask&(1<<uint(slot))==0 {continue}
+                entry[slot]=u8(at%COMPRESS_RATES);at/=COMPRESS_RATES
+            }
+        }
+        // From the order of the rates.
+        slice.stable_sort_by(entries,proc(a,b:[3]u8) -> bool {return compress_size(a)<compress_size(b)})
+    }
+    return true
 }
 
 @(private)
@@ -870,6 +986,13 @@ compress_get :: #force_inline proc "contextless" (w:^Compress_Work,rates:[]u8,bo
 @(private)
 compress_put :: #force_inline proc "contextless" (w:^Compress_Work,rates:[]u8,bone:Compress_Bone,r:[3]u8) {
     for t,slot in bone.tracks {if t>=0 && w.kind[t]==.Animated {rates[t]=r[slot]}}
+}
+
+// Gives bone b other rates in w.trial.
+@(private)
+compress_try :: #force_inline proc "contextless" (w:^Compress_Work,b:int,r:[3]u8) {
+    compress_put(w,w.trial,w.bones[b],r)
+    slice.zero(w.trial_done[b*COMPRESS_SEGMENT_FINE:][:COMPRESS_SEGMENT_FINE])
 }
 
 // The bit rates of segment s by ACL's search: per bone the cheapest rates that keep it within its
@@ -902,7 +1025,7 @@ compress_search :: proc(w:^Compress_Work,tracks:[]Track,s:int,config:Compress_Co
         threshold:=bone.segment_precision
         best,best_error:=compress_get(w,rates,bone),max(f32)
         previous,good:=-1,false
-        for entry in compress_table(w.tables,mask) {
+        for entry in w.tables[mask] {
             if lowest==1 && (entry[0]==0 || entry[1]==0 || entry[2]==0) {continue}
             size:=compress_size(entry)
             if size!=previous && good {break}
@@ -914,8 +1037,11 @@ compress_search :: proc(w:^Compress_Work,tracks:[]Track,s:int,config:Compress_Co
         compress_put(w,rates,bone,best)
     }
     // Pass 2: object space, parents first.
-    chain_buffer:[256]int
+    chain_buffer:[COMPRESS_CHAIN]int
+    slice.zero(w.chain_done)
     for _,b in bones {
+        // A chain cut short starts elsewhere than those cached.
+        if bones[b].depth>=len(chain_buffer) {slice.zero(w.chain_done)}
         n:=0
         for at:=b;at>=0 && n<len(chain_buffer);at=bones[at].parent {chain_buffer[n]=at;n+=1}
         chain:=chain_buffer[:n]
@@ -924,7 +1050,7 @@ compress_search :: proc(w:^Compress_Work,tracks:[]Track,s:int,config:Compress_Co
         for bone in chain {movable ||= compress_free(w,bones[bone])!=0}
         if !movable {continue}
         threshold:=bones[b].segment_precision
-        e:=compress_object_error(w,tracks,rates,chain,s,threshold)
+        e:=compress_object_error(w,tracks,rates,rates,chain,s,threshold)
         if e<threshold {continue}
         for e>=threshold {
             original,best:=e,e
@@ -936,7 +1062,7 @@ compress_search :: proc(w:^Compress_Work,tracks:[]Track,s:int,config:Compress_Co
             if w.level==.Highest {plans[3]={0,0,3};plans[4]={0,2,1};plans[5]={1,1,1};plan_count=6}
             for plan in plans[:plan_count] {
                 tried:=compress_plan(w,tracks,rates,chain,s,plan,original,threshold)
-                if tried<best {best=tried;copy(rates,w.best)}
+                if tried<best {best=tried;copy(rates,w.best);slice.zero(w.chain_done)}
                 if tried<threshold {accepted=true;break}
             }
             if accepted {e=best;break}
@@ -945,25 +1071,26 @@ compress_search :: proc(w:^Compress_Work,tracks:[]Track,s:int,config:Compress_Co
         }
         if e<threshold {continue}
         // Raise the smallest rate of each bone of the chain from b up while that lowers the error.
+        hint:int
         for {
-            e=compress_object_error(w,tracks,rates,chain,s,max(f32))
-            if e<threshold {break}
+            if compress_object_error(w,tracks,rates,rates,chain,s,threshold,&hint)<threshold {break}
+            copy(w.trial,rates)
             raised:=false
             #reverse for bone in chain {
-                current:=compress_get(w,rates,bones[bone])
+                current:=compress_get(w,w.trial,bones[bone])
                 slot,lowest_rate:=-1,COMPRESS_RAW
                 for r,i in current {if r!=COMPRESS_FIXED && int(r)<lowest_rate {slot,lowest_rate=i,int(r)}}
                 if slot<0 {continue}
                 current[slot]+=1
-                compress_put(w,rates,bones[bone],current)
+                compress_try(w,bone,current)
                 raised=true
-                if compress_object_error(w,tracks,rates,chain,s,threshold)<threshold {break}
+                if compress_object_error(w,tracks,rates,w.trial,chain,s,threshold,&hint)<threshold {break}
             }
             if !raised {break}
+            copy(rates,w.trial);slice.zero(w.chain_done)
         }
     }
 }
-
 
 // Tries the arrangements of `plan` (increments of the last bones of a chain, ACL's plans) over
 // the chain, as std::next_permutation gives them from the plan laid on its end; the rates with the
@@ -976,34 +1103,43 @@ compress_plan :: proc(w:^Compress_Work,tracks:[]Track,rates:[]u8,chain:[]int,s:i
     values:[3]int
     count:=0
     for v in plan {if v>0 {values[count]=v;count+=1}}
-    if count>n || n>256 {return best}
-    increments:[256]int
+    if count>n || n>COMPRESS_CHAIN {return best}
+    increments:[COMPRESS_CHAIN]int
+    // The best split of each bone and increment, which depend on `rates` alone.
+    Raise :: struct {rates:[3]u8,state:enum u8 {Unknown,None,Better}}
+    raises:[COMPRESS_CHAIN][4]Raise
+    copy(w.trial,rates)
     arrangement:=increments[:n]
     for i in 0..<count {arrangement[n-count+i]=values[i]}
     for {
-        copy(w.trial,rates)
+        for inc,i in arrangement {
+            raise:=&raises[i][inc]
+            if inc==0 || raise.state!=.Unknown {continue}
+            split,ok:=compress_raise(w,tracks,rates,chain,chain[i],inc,original,s)
+            raise^={split,.Better if ok else .None}
+        }
         valid:=false
         for inc,i in arrangement {
-            if inc==0 {continue}
-            bone:=w.bones[chain[i]]
-            if raised,ok:=compress_raise(w,tracks,rates,chain,bone,inc,original,s);ok {valid=true;compress_put(w,w.trial,bone,raised)}
+            if raise:=raises[i][inc];raise.state==.Better {valid=true;compress_try(w,chain[i],raise.rates)}
         }
         if valid {
-            e:=compress_object_error(w,tracks,w.trial,chain,s,threshold)
+            e:=compress_object_error(w,tracks,rates,w.trial,chain,s,threshold)
             if e<best {
                 best=e;copy(w.best,w.trial)
                 if e<threshold {return best}
             }
+            for inc,i in arrangement {if inc!=0 {compress_try(w,chain[i],compress_get(w,rates,w.bones[chain[i]]))}}
         }
         if !compress_next_permutation(arrangement) {break}
     }
     return best
 }
 // ACL's increase of one bone: every split of `increment` over its slots, each measured with only
-// this bone raised; the best when it lowers the error below `original`.
+// this bone raised in w.trial, which holds `rates` before and after; the best when it lowers the
+// error below `original`.
 @(private)
-compress_raise :: proc(w:^Compress_Work,tracks:[]Track,rates:[]u8,chain:[]int,bone:Compress_Bone,increment:int,original:f32,s:int) -> (best:[3]u8,ok:bool) {
-    current:=compress_get(w,rates,bone)
+compress_raise :: proc(w:^Compress_Work,tracks:[]Track,rates:[]u8,chain:[]int,bone,increment:int,original:f32,s:int) -> (best:[3]u8,ok:bool) {
+    current:=compress_get(w,rates,w.bones[bone])
     best=current
     best_error:=original
     for a in 0..=increment {
@@ -1016,9 +1152,9 @@ compress_raise :: proc(w:^Compress_Work,tracks:[]Track,rates:[]u8,chain:[]int,bo
                 trial[slot]=u8(min(int(trial[slot])+split[slot],COMPRESS_RAW))
             }
             if skip || trial==current {continue}
-            compress_put(w,rates,bone,trial)
-            e:=compress_object_error(w,tracks,rates,chain,s,best_error)
-            compress_put(w,rates,bone,current)
+            compress_try(w,bone,trial)
+            e:=compress_object_error(w,tracks,rates,w.trial,chain,s,best_error)
+            compress_try(w,bone,current)
             if e<best_error {best_error,best,ok=e,trial,true}
         }
     }
@@ -1047,8 +1183,7 @@ compress_decode_all :: proc "contextless" (w:^Compress_Work,tracks:[]Track) {
     }
 }
 @(private)
-compress_final_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,t,j:int,exact_track:=-1) -> math.Vec4 {
-    if t==exact_track {return w.exact[t*w.fine+j]}
+compress_final_value :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,t,j:int) -> math.Vec4 {
     v:=compress_final_value_stored(w,tracks,t,j)
     return compress_absolute(w,tracks[t].property,t,j,v)
 }
@@ -1064,23 +1199,47 @@ compress_final_value_stored :: #force_inline proc "contextless" (w:^Compress_Wor
     if j%COMPRESS_SUBDIVISIONS==0 {return a}
     return stream_mix(a,w.decoded[t*w.samples+k+1],f32(j%COMPRESS_SUBDIVISIONS)/COMPRESS_SUBDIVISIONS,tracks[t].property)
 }
-// The decoded transform of bone b at fine sample j in the space of the entity, its chain decoded,
-// with one track exact when exact_track names it.
 @(private)
-compress_final_world :: proc "contextless" (w:^Compress_Work,tracks:[]Track,b,j:int,exact_track:=-1) -> math.Transform {
-    chain:[256]int
-    n:=0
-    for at:=b;at>=0 && n<len(chain);at=w.bones[at].parent {chain[n]=at;n+=1}
-    moved:=math.TRANSFORM_IDENTITY
-    for i:=n-1;i>=0;i-=1 {
-        bone:=w.bones[chain[i]]
-        local:=bone.rest
-        if t:=bone.tracks[0];t>=0 {local.rotation=vec4_quat(compress_final_value(w,tracks,t,j,exact_track))}
-        if t:=bone.tracks[1];t>=0 {local.position=compress_final_value(w,tracks,t,j,exact_track).xyz}
-        if t:=bone.tracks[2];t>=0 {local.scale=compress_final_value(w,tracks,t,j,exact_track).xyz}
-        moved=local if i==n-1 else math.transform_compose(moved,local)
+compress_final_local :: #force_inline proc "contextless" (w:^Compress_Work,tracks:[]Track,bone:Compress_Bone,j:int) -> math.Transform {
+    local:=bone.rest
+    if t:=bone.tracks[0];t>=0 {local.rotation=vec4_quat(compress_final_value(w,tracks,t,j))}
+    if t:=bone.tracks[1];t>=0 {local.position=compress_final_value(w,tracks,t,j).xyz}
+    if t:=bone.tracks[2];t>=0 {local.scale=compress_final_value(w,tracks,t,j).xyz}
+    return local
+}
+// The chain of a bone at a fine sample, decoded, from its end up: each bone, its local transform
+// and its transform in the space of the entity.
+@(private)
+Compress_Final_Chain :: struct {
+    count:int,
+    bones:[COMPRESS_CHAIN]int,
+    local,world:[COMPRESS_CHAIN]math.Transform,
+}
+@(private)
+compress_final_chain :: proc "contextless" (w:^Compress_Work,tracks:[]Track,b,j:int,chain:^Compress_Final_Chain) {
+    chain.count=0
+    for at:=b;at>=0 && chain.count<COMPRESS_CHAIN;at=w.bones[at].parent {chain.bones[chain.count]=at;chain.count+=1}
+    for i:=chain.count-1;i>=0;i-=1 {
+        chain.local[i]=compress_final_local(w,tracks,w.bones[chain.bones[i]],j)
+        chain.world[i]=chain.local[i] if i==chain.count-1 else math.transform_compose(chain.world[i+1],chain.local[i])
     }
-    return moved
+}
+// Decodes the tracks and the bones of the clip at the rates it has.
+@(private)
+compress_final :: proc "contextless" (w:^Compress_Work,tracks:[]Track) {
+    if w.decoded!=nil {compress_decode_all(w,tracks)}
+    chain:Compress_Final_Chain=---
+    for bone,b in w.bones[:w.bone_count] {
+        for j in 0..<w.fine {
+            if bone.depth>=COMPRESS_CHAIN {
+                compress_final_chain(w,tracks,b,j,&chain)
+                w.final[b*w.fine+j]=chain.world[0]
+                continue
+            }
+            local:=compress_final_local(w,tracks,bone,j)
+            w.final[b*w.fine+j]=local if bone.parent<0 else math.transform_compose(w.final[bone.parent*w.fine+j],local)
+        }
+    }
 }
 @(private)
 compress_segment_of :: #force_inline proc "contextless" (w:^Compress_Work,k:int) -> int {
@@ -1098,28 +1257,36 @@ compress_verify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config) 
         e:runtime.Allocator_Error
         if w.decoded,e=make([]math.Vec4,w.count*w.samples,w.allocator);e!=nil {return false}
     }
+    chain:Compress_Final_Chain=---
     for _ in 0..<4096 {
-        compress_decode_all(w,tracks)
+        compress_final(w,tracks)
         raised:=false
         for b in 0..<w.bone_count {
             for j in 0..<w.fine {
                 exact:=w.world[b*w.fine+j]
-                e:=compress_points(exact,compress_final_world(w,tracks,b,j),config.shell)
+                e:=compress_points(exact,w.final[b*w.fine+j],config.shell)
                 if e<=config.precision {continue}
                 k:=j/COMPRESS_SUBDIVISIONS
                 sides:=[2]int{k,min(k+1,w.samples-1)} if j%COMPRESS_SUBDIVISIONS!=0 else [2]int{k,k}
                 best,best_track,best_segment:=e,-1,-1
-                for at:=b;at>=0;at=w.bones[at].parent {
-                    for t in w.bones[at].tracks {
+                compress_final_chain(w,tracks,b,j,&chain)
+                for at,i in chain.bones[:chain.count] {
+                    for t,slot in w.bones[at].tracks {
                         if t<0 || w.kind[t]!=.Animated {continue}
-                        left:=compress_points(exact,compress_final_world(w,tracks,b,j,t),config.shell)
-                        if left>=best {continue}
-                        for k_side in sides {
-                            s:=compress_segment_of(w,k_side)
-                            if int(w.rates[s*w.count+t])>=COMPRESS_RAW {continue}
-                            best,best_track,best_segment=left,t,s
-                            break
+                        s:=compress_segment_of(w,sides[0])
+                        if int(w.rates[s*w.count+t])>=COMPRESS_RAW {s=compress_segment_of(w,sides[1])}
+                        if int(w.rates[s*w.count+t])>=COMPRESS_RAW {continue}
+                        // The bone with this track exact.
+                        local,value:=chain.local[i],w.exact[t*w.fine+j]
+                        switch slot {
+                        case 0:local.rotation=vec4_quat(value)
+                        case 1:local.position=value.xyz
+                        case 2:local.scale=value.xyz
                         }
+                        moved:=local if i==chain.count-1 else math.transform_compose(chain.world[i+1],local)
+                        #reverse for below in chain.local[:i] {moved=math.transform_compose(moved,below)}
+                        left:=compress_points(exact,moved,config.shell)
+                        if left<best {best,best_track,best_segment=left,t,s}
                     }
                 }
                 if best_track<0 {continue}
@@ -1147,10 +1314,8 @@ compress_verify :: proc(w:^Compress_Work,tracks:[]Track,config:Compress_Config) 
 // The farthest a shell point at config.shell and a curve component move over the clip.
 @(private)
 compress_measure :: proc "contextless" (w:^Compress_Work,tracks:[]Track,config:Compress_Config) -> (worst,curve_worst:f32) {
-    if w.decoded!=nil {compress_decode_all(w,tracks)}
-    for b in 0..<w.bone_count {
-        for j in 0..<w.fine {worst=max(worst,compress_points(w.world[b*w.fine+j],compress_final_world(w,tracks,b,j),config.shell))}
-    }
+    compress_final(w,tracks)
+    for exact,at in w.world[:w.bone_count*w.fine] {worst=max(worst,compress_points(exact,w.final[at],config.shell))}
     for track,t in tracks {
         if w.bone_of[t]>=0 || w.kind[t]==.Keys {continue}
         for j in 0..<w.fine {curve_worst=max(curve_worst,compress_curve_distance(compress_final_value(w,tracks,t,j),w.exact[t*w.fine+j],track.property))}

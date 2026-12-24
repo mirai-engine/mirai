@@ -4,6 +4,10 @@ Documents keep `Keyframe`s; `library_compress` makes from them what plays, when 
 After it, no clip can be added. **A change in the bitstream must raise `COMPRESS_VERSION`**, which
 invalidates the [caches](../../mirai-core/references/host.md#content).
 
+With a `worker`, the clips are compressed at once on its job system, into the same bytes; clips
+with a base come after the others. A load does so from its own job, whose wait never blocks the
+other loads ([classes](jobs.md#classes)). The allocator of the library must allow several threads.
+
 ## Error
 
 - `Compress_Config.precision` bounds the error in the space of the entity, of the bone and of a
