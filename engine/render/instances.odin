@@ -271,6 +271,7 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
     if own,valued:=core.get(t.values,e);valued {
         shown=own
         key.values=hash.fnv64a(mem.ptr_to_bytes(&shown))|1
+        values_lost_report(problems,e,&shown)
     }
     chosen,slotted:=core.get(t.slots,e)
     if slotted {key.slots=hash.fnv64a(mem.ptr_to_bytes(&chosen))|1}

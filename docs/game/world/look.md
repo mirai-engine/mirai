@@ -23,7 +23,7 @@ heat :: proc(looks:^core.Table(render.Material_Values),e:core.Entity,amount:f32)
 - `material_value(&values,name,value,slot)` overrides a Surface parameter or standard field
   (`base_color`, `opacity`, `metallic`, `roughness`, `emission`) with up to four numbers. Slot 0
   is the default. Slots showing the same material share overrides. `material_value_drop` restores
-  the material value. Invalid slots, nonfinite values and a 17th distinct override return false.
+  the material value. Bad slots, nonfinite values and, reported as a problem, a 17th name are false.
 - A Surface program can declare more than 16 values. Use individual setters from `game/shaders`
   such as `shaders.river_set_tint(&values,{1,0.5,0.25})`. Only programs with at most 16
   non-texture parameters also get a setter for the whole struct (`shaders.river_set`).

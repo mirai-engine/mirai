@@ -17,7 +17,8 @@ A game is a struct in memory and a list of functions that transform it
 - Finding an entity by `Id` and giving new `Id`s:
   [identity](references/core.md#persistent-identity).
 - Queues, requests and events: [queues](references/core.md#queues-and-references).
-- Waiting some seconds, cooldowns and countdowns (`Cooldown`, `Countdown`, `deadline`, `due`):
+- Waiting some seconds, cooldowns, countdowns and a rate that changes (`Cooldown`, `Countdown`,
+  `Anchored_Clock`, `deadline`, `due`):
   [waiting](references/core.md#waiting).
 - `Time`, `Frame_Time`, `Input`, `View`, `Jumps`, pause and slow motion (`Clock`) and an entity
   that keeps its pace in it (`Own_Pace`, bullet time):

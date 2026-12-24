@@ -35,7 +35,7 @@ elapsed :: proc "contextless" (time:Time,since:u64) -> f32 {return time.tick>sin
 // The clock as e lives it: its dt is the seconds of the own time of e in a
 // tick (Own_Pace). A deadline or an elapsed time asked of it counts the time
 // of e at the pace it has now; what must follow a pace that changes during
-// the wait adds its own time up tick by tick.
+// the wait keeps an Anchored_Clock.
 own_time :: proc "contextless" (time:Time,clock:Clock,paces:^Table(Own_Pace,$A),e:Entity) -> Time {
     own:=time
     own.dt*=pace_of(clock,paces,e)
@@ -104,4 +104,64 @@ countdown_progress :: proc "contextless" (c:Countdown,time:Time) -> f32 {
     if time.tick>=c.ends {return 1}
     if time.tick<=c.started {return 0}
     return f32(f64(time.tick-c.started)/f64(c.ends-c.started))
+}
+
+// Seconds that pass at a rate that may change while something waits on them (an
+// animation in slow motion, a machine that speeds up or stops), as a named
+// field of a component: written when the rate changes, never while it holds.
+// Its zero value stands still at 0. One that starts now is
+// Anchored_Clock{anchor_tick=time.tick,rate=1}. What waits on it keeps the
+// second of this clock it ends at (clock_deadline), not a tick.
+Anchored_Clock :: struct {
+    anchor:f64 `mirai:"readonly,unit=s"`,  // what it read at anchor_tick
+    anchor_tick:u64 `mirai:"readonly"`,    // before it, it stands at anchor
+    rate:f32 `mirai:"readonly"`,           // its seconds in a second of the simulation; not above 0: it stands still
+}
+
+// The seconds it reads at the tick of time.
+clock_at :: proc "contextless" (c:Anchored_Clock,time:Time) -> f64 {
+    step:=f64(time.dt)*f64(c.rate)
+    if time.tick<=c.anchor_tick || !(step>0 && step<=max(f64)) {return c.anchor}
+    return c.anchor+f64(time.tick-c.anchor_tick)*step
+}
+
+// Changes the rate from the time that ends at this tick on: the clock is
+// anchored at the tick before, so it reads what it read there and this tick
+// already advances at the new rate. One step sets it, before those that read
+// the clock in the tick; a reader that ran before it could see an end twice or
+// not at all. A rate that is not above 0, or no finite number, stops it. The
+// same rate changes nothing, but compare before core.edit, which stamps the row.
+clock_set_rate :: proc "contextless" (c:^Anchored_Clock,time:Time,rate:f32) {
+    if c==nil {return}
+    next:=rate>0 && rate<=max(f32)?rate:0
+    if next==c.rate {return}
+    if time.tick>c.anchor_tick {
+        before:=clock_before(time)
+        c.anchor,c.anchor_tick=clock_at(c^,before),before.tick
+    }
+    c.rate=next
+}
+
+// The one tick in which it reaches `end`, however far it moves in it: what
+// runs every tick sees it once, with no write. An end it already read when it
+// was asked for is never due; clock_remaining is 0 from the end on.
+clock_due :: proc "contextless" (c:Anchored_Clock,time:Time,end:f64) -> bool {
+    return clock_at(c,clock_before(time))<end && end<=clock_at(c,time)
+}
+
+// What it will read `seconds` of its own from now; now when they are not above 0.
+clock_deadline :: proc "contextless" (c:Anchored_Clock,time:Time,seconds:f64) -> f64 {
+    return clock_at(c,time)+(seconds>0?seconds:0)
+}
+
+// Its own seconds until it reads `end`; 0 once it does.
+clock_remaining :: proc "contextless" (c:Anchored_Clock,time:Time,end:f64) -> f64 {
+    return max(end-clock_at(c,time),0)
+}
+
+@(private="file")
+clock_before :: proc "contextless" (time:Time) -> Time {
+    before:=time
+    if before.tick>0 {before.tick-=1}
+    return before
 }

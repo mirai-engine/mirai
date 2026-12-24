@@ -172,6 +172,13 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
     batches,_=count(f)
     testing.expect(t,batches==0 && !core.has(&w.elsewhere,e) && instance_of(&f.sync,e)>=0,"without Instances the entity draws its own mesh again")
     testing.expect_value(t,problems.count,0)
+    // Given more values than it holds, a batch says so as a mesh does.
+    core.add(&w.instances,e,INSTANCES_DEFAULT)
+    full:=MATERIAL_VALUES_DEFAULT
+    for i in 0..=MATERIAL_VALUES_CAPACITY {material_value(&full,u64(i)+1,1)}
+    core.add(&w.values,e,full)
+    frame(f,&drawn,&problems)
+    testing.expect(t,core.problem_find(&problems,e,"render.material_values")!=nil)
 }
 
 // Every slot of a batch draws, blends (Blend, Additive) too: only

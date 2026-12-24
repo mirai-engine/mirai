@@ -55,6 +55,7 @@ Interaction_Test :: struct {
     solid:core.Entity,
     hit:core.World_Hit,
     balls:[]Interaction_Ball, // what the probe meets instead of hit
+    single:bool, // the library of the world gives no probe_all
 }
 
 @(private="file")
@@ -65,10 +66,9 @@ Interaction_Ball :: struct {
     dug:bool, // a sweep passes it, as a shape cut where the sphere first touches it
 }
 
-// The first ball a sphere of radius meets, with the point of contact on it.
+// The balls a sphere of radius meets, nearest first, with the point of contact on each.
 @(private="file")
-interaction_balls_probe :: proc(balls:[]Interaction_Ball,origin,direction:[3]f32,length,radius:f32) -> (hit:core.World_Hit,ok:bool) {
-    hit.distance=length
+interaction_balls_probe :: proc(balls:[]Interaction_Ball,origin,direction:[3]f32,length,radius:f32,hits:[]core.World_Hit) -> (count:int) {
     for ball in balls {
         if ball.dug && radius>0 {continue}
         reach:=ball.radius+radius
@@ -77,9 +77,17 @@ interaction_balls_probe :: proc(balls:[]Interaction_Ball,origin,direction:[3]f32
         inside:=reach*reach-(linalg.dot(to,to)-along*along)
         if inside<0 {continue}
         distance:=along-math.sqrt(inside)
-        if distance<0 || distance>hit.distance {continue}
-        point:=ball.at+(origin+direction*distance-ball.at)*(ball.radius/reach)
-        hit,ok={entity=ball.entity,collider=ball.entity,point=point,distance=distance},true
+        if linalg.dot(to,to)<=reach*reach {distance=0}
+        if distance<0 || distance>length {continue}
+        point:=ball.at+linalg.normalize(origin+direction*distance-ball.at)*ball.radius
+        hit:=core.World_Hit{entity=ball.entity,collider=ball.entity,point=point,distance=distance}
+        at:=count
+        if at==len(hits) {
+            at-=1
+            if distance>=hits[at].distance {continue}
+        } else {count+=1}
+        for ;at>0 && hits[at-1].distance>distance;at-=1 {hits[at]=hits[at-1]}
+        hits[at]=hit
     }
     return
 }
@@ -116,15 +124,22 @@ interaction_tick :: proc(f:^Interaction_Test,tick:u64,use:input.Action_State={})
     f.probes=0
     core.hierarchy_settle(&f.w.hierarchy,core.read(&f.w.parents),&f.w.entities)
     test_world_info(&f.w).world_query_open=proc(w:core.World_Read) -> (core.World_Query,bool) {
+        f:=cast(^Interaction_Test)w.data
         solid :: proc(user:rawptr,e:core.Entity) -> bool {return e==(cast(^Interaction_Test)user).solid}
         return {user=w.data,solid=solid,probe=proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32) -> (core.World_Hit,bool) {
             f:=cast(^Interaction_Test)user
             f.probes+=1
             f.sight_end=origin+direction*length
-            if len(f.balls)>0 {return interaction_balls_probe(f.balls,origin,direction,length,radius)}
+            if len(f.balls)>0 {
+                hits:[1]core.World_Hit
+                count:=interaction_balls_probe(f.balls,origin,direction,length,radius,hits[:])
+                return hits[0],count>0
+            }
             hit:=f.hit
             hit.point=origin+direction*hit.distance
             return hit,hit.collider!=core.NONE
+        },probe_all=f.single?nil:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:core.Entity,mask:u32,hits:[]core.World_Hit) -> int {
+            return interaction_balls_probe((cast(^Interaction_Test)user).balls,origin,direction,length,radius,hits)
         }},true
     }
     view:=Interaction_View{
@@ -293,30 +308,42 @@ look_cone_sight_priority_and_third_person_reach_apply_to_solid_targets :: proc(t
 @(test)
 direct_and_swept_aim_follow_the_collider :: proc(t:^testing.T) {
     Ball :: struct {at:[3]f32,radius:f32,mode:Interaction_Mode,priority:i16,wall,dug,blind:bool}
-    Case :: struct {name:string,sweep:f32,balls:[]Ball,focused:int}
+    Case :: struct {name:string,sweep:f32,balls:[]Ball,focused:int,single:bool}
     AHEAD :: [3]f32{0,0,-1.5}
     BESIDE :: [3]f32{0.4,0,-1}
     for c in ([]Case{
-        {"Direct under the ray",0,{{at=AHEAD,radius=0.2,mode=.Direct}},0},
-        {"Direct beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Direct}},-1},
-        {"Look beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Look}},0},
-        {"Direct in the sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct}},0},
-        {"Look in the sweep, its point out of the cone",0.8,{{at={0.9,0,-1},radius=0.2,mode=.Look}},0},
-        {"the same without a sweep",0,{{at={0.9,0,-1},radius=0.2,mode=.Look}},-1},
-        {"past the sweep",0.1,{{at=BESIDE,radius=0.2,mode=.Direct}},-1},
-        {"out of reach",0.3,{{at={0.4,0,-3},radius=0.2,mode=.Direct}},-1},
-        {"the ray before a nearer sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at=AHEAD,radius=0.2,mode=.Direct}},1},
-        {"a higher priority in the sweep before the ray",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,priority=1},{at=AHEAD,radius=0.2,mode=.Direct}},0},
-        {"the sweep before a nearer point",0.3,{{at={-0.35,0,-0.7},radius=0.01,mode=.Look},{at=BESIDE,radius=0.2,mode=.Direct}},1},
-        {"the sweep never takes Proximity",0.3,{{at={0.4,0,-3},radius=2.65,mode=.Proximity}},-1},
-        {"an occluder the sweep meets first",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true}},-1},
-        {"an occluder only the line of sight meets",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},-1},
-        {"the same without sight",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,blind=true},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},0},
+        {"Direct under the ray",0,{{at=AHEAD,radius=0.2,mode=.Direct}},0,false},
+        {"Direct beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Direct}},-1,false},
+        {"Look beside the ray, its point in the cone",0,{{at=BESIDE,radius=0.2,mode=.Look}},0,false},
+        {"Direct in the sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct}},0,false},
+        {"Look in the sweep, its point out of the cone",0.8,{{at={0.9,0,-1},radius=0.2,mode=.Look}},0,false},
+        {"the same without a sweep",0,{{at={0.9,0,-1},radius=0.2,mode=.Look}},-1,false},
+        {"past the sweep",0.1,{{at=BESIDE,radius=0.2,mode=.Direct}},-1,false},
+        {"out of reach",0.3,{{at={0.4,0,-3},radius=0.2,mode=.Direct}},-1,false},
+        {"the ray before a nearer sweep",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at=AHEAD,radius=0.2,mode=.Direct}},1,false},
+        {"a higher priority in the sweep before the ray",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,priority=1},{at=AHEAD,radius=0.2,mode=.Direct}},0,false},
+        {"the sweep before a nearer point",0.3,{{at={-0.35,0,-0.7},radius=0.01,mode=.Look},{at=BESIDE,radius=0.2,mode=.Direct}},1,false},
+        {"the sweep never takes Proximity",0.3,{{at={0.4,0,-3},radius=2.65,mode=.Proximity}},-1,false},
+        {"a wall the sweep grazes first",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={-0.3,0,-0.5},radius=0.1,wall=true}},0,false},
+        {"the same for Look, its point out of the cone",0.8,{{at={0.9,0,-1},radius=0.2,mode=.Look},{at={-0.3,0,-0.5},radius=0.1,wall=true}},0,false},
+        {"the same where a query gives one hit",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={-0.3,0,-0.5},radius=0.1,wall=true}},-1,true},
+        {"one hit is enough without a wall",0.3,{{at=BESIDE,radius=0.2,mode=.Direct}},0,true},
+        {"a wall the sweep starts in",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0,-0.3,0.1},radius=0.2,wall=true}},0,false},
+        {"a Proximity target nearer",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={-0.3,0,-0.5},radius=0.1,mode=.Proximity}},0,false},
+        {"beside a wall the ray stops at",0.3,{{at={0.35,0,-1.3},radius=0.1,mode=.Direct},{at={0,0,-6.3},radius=5,wall=true}},0,false},
+        {"the best aligned before the nearest",0.3,{{at={0.35,0,-0.6},radius=0.1,mode=.Direct},{at={-0.3,0,-1.5},radius=0.1,mode=.Direct}},1,false},
+        {"the lowest entity where both are as aligned",0.3,{{at={0,0.4,-1},radius=0.2,mode=.Direct},{at={0,-0.4,-1},radius=0.2,mode=.Direct}},0,false},
+        {"a higher priority before the best aligned",0.3,{{at={0.35,0,-0.6},radius=0.1,mode=.Direct,priority=1},{at={-0.3,0,-1.5},radius=0.1,mode=.Direct}},0,false},
+        {"behind the eye the sweep starts in",0.3,{{at={0,0,0.3},radius=0.1,mode=.Direct}},-1,false},
+        {"an occluder the sweep meets first",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true}},-1,false},
+        {"an occluder only the line of sight meets",0.3,{{at=BESIDE,radius=0.2,mode=.Direct},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},-1,false},
+        {"the same without sight",0.3,{{at=BESIDE,radius=0.2,mode=.Direct,blind=true},{at={0.12,0,-0.4},radius=0.1,wall=true,dug=true}},0,false},
     }) {
         f:=new(Interaction_Test);defer free(f)
         if !interaction_test_init(t,f) {return}
         defer test_world_destroy(&f.w)
         core.edit(&f.w.actors,f.actor).sweep_radius=c.sweep
+        f.single=c.single
         f.balls=make([]Interaction_Ball,len(c.balls),context.temp_allocator)
         for ball,i in c.balls {
             item:=INTERACTABLE_DEFAULT

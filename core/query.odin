@@ -44,6 +44,10 @@ World_Query :: struct {
     // along direction for length, skipping the body of ignore. mask: the
     // collision categories that stop it.
     probe:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:Entity,mask:u32) -> (World_Hit,bool),
+    // Every shape that would stop probe along the length, nearest first and none
+    // hiding the next, each at its first contact: distance 0 for those the sphere
+    // starts in. Full, hits keeps the nearest. Returns how many it wrote.
+    probe_all:proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ignore:Entity,mask:u32,hits:[]World_Hit) -> int,
     // Fraction of the segment a sphere can travel at the displayed poses.
     sweep_drawn:proc(
         user:rawptr,sample:^World_Sample,from,to:mm.Vec3,radius:f32,ignore:Entity,
