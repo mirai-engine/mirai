@@ -63,12 +63,14 @@ $P scene.write '{"entities":[
 A `Water` on an entity with a `Volume` and no `Fluid` makes no water: it says how the water around
 looks there, as a red kelp forest or a dark cave of the same sea. It changes what the water takes
 and scatters of the light (`attenuation_color`, `attenuation_distance`, `scatter_color`), its
-`caustics` and, by `sun_scale`, the sun left in it; the surface keeps the look of its `Fluid`.
+`caustics`, the sun left in it by `sun_scale` and, by `ambient_scale`, the light of the sky that
+reaches what no GI probes light: 0 in a cave, or the sky tints its walls and the arms of the
+player. The surface keeps the look of its `Fluid`.
 
 ```sh
 $P scene.write '{"entities":[{"name":"Jelly caves","position":[260,-90,0],"components":{
   "Volume":{"shape":"Capsule","extents":[20,40,0]},"Water":{"attenuation_color":[0.5,0.3,0.8],
-  "caustics":0,"sun_scale":0,"zone":{"blend":8,"priority":1}}}}]}'
+  "caustics":0,"sun_scale":0,"ambient_scale":0,"zone":{"blend":8,"priority":1}}}}]}'
 ```
 
 It is of the place, not of the camera: from outside it is a colored body of water, which changes

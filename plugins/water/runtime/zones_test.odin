@@ -36,9 +36,9 @@ zoned_gather :: proc(f:^Zoned,eye:[3]f32) {
 }
 
 @(private="file")
-zone_look :: proc(color:[3]f32,sun:f32=1,priority:i32=0,blend:f32=1,mode:=volume.Zone_Mode.Replace) -> Water {
+zone_look :: proc(color:[3]f32,sun:f32=1,sky:f32=WATER_DEFAULT.ambient_scale,priority:i32=0,blend:f32=1,mode:=volume.Zone_Mode.Replace) -> Water {
     look:=WATER_DEFAULT
-    look.attenuation_color,look.sun_scale,look.zone=color,sun,{blend,priority,mode}
+    look.attenuation_color,look.sun_scale,look.ambient_scale,look.zone=color,sun,sky,{blend,priority,mode}
     return look
 }
 
@@ -53,7 +53,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
     defer phys.test_host_destroy(&f.host)
     f.renderer=new(render.Renderer)
     defer free(f.renderer)
-    red,dark,far:=zone_look({0.9,0.3,0.2}),zone_look({0.2,0.2,0.2},sun=0,priority=2,blend=4),zone_look({1,1,1})
+    red,dark,far:=zone_look({0.9,0.3,0.2}),zone_look({0.2,0.2,0.2},sun=0,sky=0.25,priority=2,blend=4),zone_look({1,1,1})
     red.caustics=3
     sea:=zoned_place(f,WATER_DEFAULT,volume.plane(),{},phys.Fluid{density=1025})
     cave:=zoned_place(f,dark,volume.capsule(6,20),{0,-60,0})
@@ -75,7 +75,7 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
         loss:=absorption(w.look)
         testing.expectf(t,z.volume==volume.gpu_volume(w.v,{w.at,1,1},w.look.zone),"zone %d where its Volume is: %v",i,z.volume)
         testing.expectf(t,z.loss==loss && linalg.length(z.scatter-loss*w.look.scatter_color)<1e-6 && z.diffuse_share==diffuse_share(w.look),"zone %d takes and scatters as its Water",i)
-        testing.expect(t,z.caustics==w.look.caustics && z.sun_scale==w.look.sun_scale)
+        testing.expect(t,z.caustics==w.look.caustics && z.sun_scale==w.look.sun_scale && z.ambient_scale==w.look.ambient_scale)
     }
     testing.expect(t,core.problem_find(&f.host.problems,lake,"water.zone")!=nil && core.problem_find(&f.host.problems,cave,"water.zone")==nil && core.problem_find(&f.host.problems,kelp,"water.zone")==nil)
     testing.expect(t,zones_caustic(&f.state))
@@ -104,26 +104,31 @@ a_water_without_a_fluid_is_a_zone_and_no_second_surface :: proc(t:^testing.T) {
 // own over what is below, and the highest priority is last.
 @(test)
 a_zone_changes_the_water_by_its_weight_at_each_point :: proc(t:^testing.T) {
-    red,murk,cave:=zone_look({0.9,0.3,0.2},blend=4),zone_look({0.5,0.5,0.5},sun=0.5,priority=1,blend=0,mode=.Add),zone_look({0.2,0.2,0.2},sun=0,priority=2,blend=2)
+    red,murk,cave:=zone_look({0.9,0.3,0.2},blend=4),zone_look({0.5,0.5,0.5},sun=0.5,sky=0.4,priority=1,blend=0,mode=.Add),zone_look({0.2,0.2,0.2},sun=0,sky=0,priority=2,blend=2)
+    // Two that only dim the sky: one replaces it, one is over it.
+    dim,shade:=WATER_DEFAULT,Water{ambient_scale=0.2,sun_scale=1,zone={blend=2,priority=4,mode=.Add}}
+    dim.ambient_scale,dim.zone=0.5,{priority=3}
     zone :: proc(look:Water,v:volume.Volume,at:[3]f32) -> render.Media_Zone {
-        o:=optics_of(look)
-        return {volume=volume.gpu_volume(v,{at,1,1},look.zone),loss=o.loss,diffuse_share=o.diffuse_share,scatter=o.scatter,caustics=o.caustics,sun_scale=o.sun_scale}
+        return zone_media(optics_of(look),volume.gpu_volume(v,{at,1,1},look.zone))
     }
-    zones:=[]render.Media_Zone{zone(red,volume.box({20,20,20}),{}),zone(murk,volume.sphere(5),{10,0,0}),zone(cave,volume.cylinder(4,10),{-10,0,0})}
+    zones:=[]render.Media_Zone{zone(red,volume.box({20,20,20}),{}),zone(murk,volume.sphere(5),{10,0,0}),zone(cave,volume.cylinder(4,10),{-10,0,0}),zone(dim,volume.sphere(2),{0,-40,0}),zone(shade,volume.sphere(4),{0,-40,0})}
     own:=optics_of(WATER_DEFAULT)
+    testing.expect(t,own.sun_scale==1 && own.ambient_scale==1,"a water by itself keeps the light of its day")
     a,b,c:=optics_of(red),optics_of(murk),optics_of(cave)
-    Case :: struct {name:string,at:[3]f32,loss:[3]f32,sun:f32}
+    Case :: struct {name:string,at:[3]f32,loss:[3]f32,sun,sky:f32}
     for k in ([]Case{
-        {"outside",{0,30,0},own.loss,1},
-        {"at the border",{20,0,0},own.loss,1},
-        {"half its blend in",{0,18,0},0.5*(own.loss+a.loss),1},
-        {"inside",{0,0,0},a.loss,1},
-        {"where another adds",{10,0,0},a.loss+b.loss,0.5},
-        {"in the cave",{-10,0,0},c.loss,0},
-        {"a metre into the cave",{-7,0,0},0.5*(a.loss+c.loss),0.5},
+        {"outside",{0,30,0},own.loss,1,1},
+        {"at the border",{20,0,0},own.loss,1,1},
+        {"half its blend in",{0,18,0},0.5*(own.loss+a.loss),1,1},
+        {"inside",{0,0,0},a.loss,1,1},
+        {"where another adds",{10,0,0},a.loss+b.loss,0.5,0.4},
+        {"in the cave",{-10,0,0},c.loss,0,0},
+        {"a metre into the cave",{-7,0,0},0.5*(a.loss+c.loss),0.5,0.5},
+        {"where one adds over a dim one",{0,-40,0},own.loss,1,0.5*0.2},
+        {"halfway into the one that adds",{0,-37,0},own.loss,1,0.6},
     }) {
         got:=optics_zoned(own,zones,k.at)
-        testing.expectf(t,linalg.length(got.loss-k.loss)<1e-5 && abs(got.sun_scale-k.sun)<1e-5,"%s: takes %v and %v of the sun, not %v and %v",k.name,got.loss,got.sun_scale,k.loss,k.sun)
+        testing.expectf(t,linalg.length(got.loss-k.loss)<1e-5 && abs(got.sun_scale-k.sun)<1e-5 && abs(got.ambient_scale-k.sky)<1e-5,"%s: takes %v, with %v of the sun and %v of the sky, not %v, %v and %v",k.name,got.loss,got.sun_scale,got.ambient_scale,k.loss,k.sun,k.sky)
     }
     // It never jumps on its way in.
     before:=optics_zoned(own,zones,{0,21,0})

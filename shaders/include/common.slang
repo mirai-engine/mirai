@@ -62,7 +62,7 @@ struct Media_Zone {
     Gpu_Volume volume;
     float4 loss;    // as Media_Body
     float4 scatter; // rgb 1/m of each colour it scatters; w how much of the sun pattern it keeps, as pattern_map.w
-    float4 light;   // x what the light of the sun is times in it; yzw 0
+    float4 light;   // x what the light of the sun is times in it, y the light around of the sky; zw 0
 };
 
 // The bodies of media of a frame and what the light of the sun under them

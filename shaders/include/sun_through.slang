@@ -34,13 +34,13 @@ struct Media_Water {
     float share;    // of loss, what diffuse light coming down takes
     float3 scatter; // 1/m of each colour it scatters
     float pattern;  // how much of the sun pattern it keeps
-    float sun;      // what the light of the sun is times in it
+    float2 light;   // what the light of the sun (x) and the light around of the sky (y) are times in it
 };
 
 bool media_zones_any() { return frame.media.band_texture.y != 0u; }
 
 // By the weight of each zone there: it replaces what is below, or adds what
-// it takes and scatters to it and dims the sun over it.
+// it takes and scatters to it and dims the light over it.
 Media_Water media_zoned(Media_Water w, float3 position) {
     [loop]
     for (uint i = 0u; i < frame.media.band_texture.y; i++) {
@@ -51,30 +51,34 @@ Media_Water media_zoned(Media_Water w, float3 position) {
             w.loss += z.loss.rgb * weight;
             w.scatter += z.scatter.rgb * weight;
             w.pattern += z.scatter.w * weight;
-            w.sun *= lerp(1.0, z.light.x, weight);
+            w.light *= lerp(float2(1.0), z.light.xy, weight);
         } else {
             w.loss = lerp(w.loss, z.loss.rgb, weight);
             w.share = lerp(w.share, z.loss.w, weight);
             w.scatter = lerp(w.scatter, z.scatter.rgb, weight);
             w.pattern = lerp(w.pattern, z.scatter.w, weight);
-            w.sun = lerp(w.sun, z.light.x, weight);
+            w.light = lerp(w.light, z.light.xy, weight);
         }
     }
     return w;
 }
 
-// What a wet body takes of a beam (or, by share, of diffuse light coming
-// down) at a point, with the zones there: media_zoned for the light every
-// stage traces many times over, as little code as that takes.
-float3 media_loss_at(Media_Body b, float3 position, bool share = false) {
+// What a wet body takes of a beam at a point, with the zones there, or if
+// ambient of diffuse light coming down, and in w what they make of the light
+// around, else 1: media_zoned for the light every stage traces many times
+// over, as little code as that takes.
+float4 media_loss_at(Media_Body b, float3 position, bool ambient) {
     float4 loss = b.loss;
+    float around = 1.0;
     [loop]
     for (uint i = 0u; i < frame.media.band_texture.y; i++) {
         float weight = volume_weight(frame.media.zones[i].volume, position);
         float4 by = frame.media.zones[i].loss;
-        loss += (frame.media.zones[i].volume.kind.y != 0u ? float4(by.rgb, 0.0) : by - loss) * weight;
+        bool add = frame.media.zones[i].volume.kind.y != 0u;
+        loss += (add ? float4(by.rgb, 0.0) : by - loss) * weight;
+        if (ambient) around = lerp(around, frame.media.zones[i].light.y * (add ? around : 1.0), weight);
     }
-    return loss.rgb * (share ? loss.w : 1.0);
+    return float4(loss.rgb * (ambient ? loss.w : 1.0), around);
 }
 
 Media_Water media_water(float3 loss, float share) {
@@ -82,7 +86,8 @@ Media_Water media_water(float3 loss, float share) {
     w.loss = loss;
     w.share = share;
     w.scatter = float3(0.0);
-    w.pattern = w.sun = 1.0;
+    w.pattern = 1.0;
+    w.light = float2(1.0);
     return w;
 }
 
@@ -146,8 +151,8 @@ Media_Taken media_taken(Media_Water own, float3 origin, float3 direction, float 
 // diffuse light. Light rays see the mean surface, stable while a cached hit
 // survives a wave. ambient: a local estimate of the light around in place of
 // missing probes, of the body at origin alone, as the water is there: what
-// comes down to it. Both in one walk: every stage that lights a point holds
-// this code several times.
+// comes down to it, times what its zones make of it. Both in one walk: every
+// stage that lights a point holds this code several times.
 float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bool ambient = false) {
 #ifdef MIRAI_DRY_VIEW
     if (MIRAI_DRY_VIEW) return float3(1.0);
@@ -173,7 +178,11 @@ float3 medium_through(float3 origin, float3 direction, float reach = FLT_MAX, bo
             // The way of a lamp or of a probe ray is short beside a zone: it
             // takes the water of the middle of the stretch.
             float middle = ambient ? 0.0 : min(0.5 * (at + end), 1e6);
-            if (!dry) optical += media_loss_at(b, origin + direction * middle, ambient) * (end - at);
+            if (!dry) {
+                float4 water = media_loss_at(b, origin + direction * middle, ambient);
+                optical += water.rgb * (end - at);
+                if (ambient) entering *= water.w;
+            }
             break;
         }
         if (ambient) break;
@@ -405,8 +414,8 @@ Sun_Through sun_through(float3 position, bool patterned = true, bool surface = t
         w.pattern = strength;
         w = media_zoned(w, position);
         strength = w.pattern;
-        r.beam *= w.sun;
-        r.down *= w.sun;
+        r.beam *= w.light.x;
+        r.down *= w.light.x;
     }
     if (patterned && left >= 0 && left == patterned_body) {
         float under = (left == band ? crossing_top : frame.media.bodies[left].surface.x) - position.y;

@@ -389,6 +389,7 @@ Media_Zone :: struct {
 	scatter:       Vec3, // 1/m of each colour it scatters
 	caustics:      f32,  // as Media_Pattern.strength
 	sun_scale:     f32,  // what the light of the sun is times in it
+	ambient_scale: f32,  // the same of the light around of the sky, where no probes hold it
 }
 Media_Pattern :: struct {
 	body:       int,               // the body it lies under, in the order frame_media takes them
@@ -414,7 +415,7 @@ frame_media :: proc(r: ^Renderer, bodies: []Media_Body, pattern: Media_Pattern =
 	for z in zones {
 		if r.media_zone_count >= MEDIA_ZONES {break}
 		finite := z.volume.shape - z.volume.shape == {} && z.loss - z.loss == {} && z.scatter - z.scatter == {}
-		for v in ([3]f32{z.diffuse_share, z.caustics, z.sun_scale}) {finite &&= v - v == 0}
+		for v in ([4]f32{z.diffuse_share, z.caustics, z.sun_scale, z.ambient_scale}) {finite &&= v - v == 0}
 		for row in z.volume.to_local {finite &&= row - row == {}}
 		if !finite {continue}
 		r.media_zones[r.media_zone_count] = z
@@ -456,7 +457,7 @@ media_frame :: proc(r: ^Renderer) -> (m: Gpu_Media) {
 			volume  = z.volume,
 			loss    = {z.loss.x, z.loss.y, z.loss.z, z.diffuse_share},
 			scatter = {z.scatter.x, z.scatter.y, z.scatter.z, z.caustics},
-			light   = {z.sun_scale, 0, 0, 0},
+			light   = {z.sun_scale, z.ambient_scale, 0, 0},
 		}
 		m.zones[i].volume.to_local = origin_from_world(z.volume.to_local, origin)
 	}

@@ -189,7 +189,7 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
             Media_Water w = own;
             if (zoned) w = media_zoned(own, from + direction * (0.5 * part));
             // As without zones, the way down is through the water of here.
-            way.sent += way.through * solid_scattered(around, w.scatter, w.loss, w.loss * max(top - from.y, 0.0), direction, part);
+            way.sent += way.through * solid_scattered(around * w.light.y, w.scatter, w.loss, w.loss * max(top - from.y, 0.0), direction, part);
             way.through *= exp(-w.loss * part);
         }
         at = end;

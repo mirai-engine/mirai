@@ -25,8 +25,9 @@ costs nothing. Guide: [water and fog](../../../../docs/game/world/water-fog.md).
   through windows, by the shape of their `Volume`: box, sphere, capsule or cylinder
   (`shape_interval.slang`, one for every reader).
 - **Zones** (`zones.odin`): a `Water` with a `Volume` and no `Fluid` changes what the water there
-  takes, scatters and gets of the sun, at each point by its weight. They go to `frame_media`, which
-  the glass of the surface, the fog and `sun_through` read; `optics_zoned` is their CPU twin.
+  takes, scatters and gets of the sun and of the sky without probes (`ambient_scale`), at each point
+  by its weight. They go to `frame_media`, which the glass of the surface, the fog, `sun_through`
+  and `medium_through` read; `optics_zoned` is their CPU twin. A dry room in one keeps its light.
 
 ## What physics shows
 

@@ -10,9 +10,9 @@ are the game's.
 - `Port` on an entity under it, at the opening, facing out along its forward (-Z). `kind` is a
   named value of the game (`PORT_HATCH :: modular.Port_Kind(1)`): only ports of the same kind
   mate. `sealed` closes it. `mate` is the port it is joined to; code writes it.
-- `Enclosure` on the entity of the air of the part: a dry box, a `Fluid` of density 0 and a higher
-  `priority` in a `Box` `Volume` ([water](water-fog.md)). `flood` and `drain` are how fast the
-  fluid rises and falls in it, m/s.
+- `Enclosure` on the entity of the air of the part: a dry volume, a `Fluid` of density 0 and a
+  higher `priority` in a `Volume` of shape `Box`, `Outline`, `Sphere`, `Capsule` or `Cylinder`
+  ([water](water-fog.md)). `flood` and `drain` are how fast the fluid rises and falls in it, m/s.
 
 ```json
 {"method":"scene.write","params":{"root":"Room","entities":[{"components":{"Module":{}},
@@ -44,7 +44,7 @@ nor sealed is open; under a fluid it lets it in, and the fluid rises in every en
 hull up to the highest open port under it (a hatch in the floor floods nothing, one in the
 ceiling everything). Join or seal the port and it drains at `drain`.
 
-- How much of an enclosure is flooded is `Fluid.fill` of its dry box, 0 to 1 of its height from
+- How much of an enclosure is flooded is `Fluid.fill` of its volume, 0 to 1 of its height from
   the floor: physics, the drawn water, a swimmer and a save all read that one value. A game may
   write it too (a pump, a breach it decides).
 - `Enclosure.breach` is the open port that lets the fluid in, or none: where to show the leak.
@@ -52,5 +52,5 @@ ceiling everything). Join or seal the port and it drains at `drain`.
 
 ## Pitfalls that fail silently
 
-- An `Enclosure` that is not on a dry box under a `Module` floods nothing: `modular.enclosure`.
+- An `Enclosure` that is not on a dry volume under a `Module` floods nothing: `modular.enclosure`.
 - A port faces out along -Z of its entity: one turned inward joins the parts overlapped.
