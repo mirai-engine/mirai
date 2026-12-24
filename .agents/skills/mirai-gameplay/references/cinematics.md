@@ -41,7 +41,8 @@ does not repeat them ([Time](../../mirai-core/references/core.md#core-storages))
 ## Networking
 
 `Animation` runs on every end. The owner publishes an anchor in `Cinematic_State` when tick, time or
-rate change, and clients seek to it: silently, but for what they pass within `CATCH_UP` behind it.
+rate change, and clients seek to it: silently, but for what they pass within `CATCH_UP` behind it,
+also from the start of a clip the anchor just started.
 Each end takes the seats of its own players. The timeline needs `Replicate`, a stable `Id` and the
 same clip and actors on both ends.
 

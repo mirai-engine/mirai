@@ -26,6 +26,7 @@ Interaction_World :: struct {
     interactables:core.Table(scene.Interactable),
     actors:core.Table(scene.Interactor),
     states:core.Table(scene.Interaction_State),
+    remotes:core.Table(core.Remote),
     parents:core.Table(core.Parent),
     seats:core.Table(input.Seat),
     seat_state:input.Seats,
@@ -149,6 +150,7 @@ authored_foliage_layer_emits_and_interacts_through_unified_scene_pipeline :: pro
             aims={core.ref(&w.seat_state),core.ref(&w.runtime),core.read(&w.worlds),nil},
             parents=core.read(&w.parents),
             world={data=w,info=test_world_info(w),place=.World},
+            remotes=core.read(&w.remotes),
         }
         scene.interaction_step(core.read(&w.interactables),core.read(&w.actors),&w.states,&w.events,view,{tick=tick,dt=DT,playing=true,resimulating=resimulating},nil)
         core.table_settle(&w.states,&w.entities)

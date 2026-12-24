@@ -46,6 +46,7 @@ Net_Test_Tables :: struct {
     pendings:core.Table(scene.Prefab_Pending),
     seats:core.Table(inp.Seat),
     nets:core.Table(Net_Seat),
+    players:core.Table(Seat_Player),
     cursors:core.Table(Look_Cursor),
     seat_state:inp.Seats,
     seat_runtime:inp.Seat_States,

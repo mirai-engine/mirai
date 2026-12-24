@@ -10,11 +10,13 @@ import mm "mirai:std/math"
 // Targets a body can use (a door, a lever, a shop, or a spatial-provider
 // instance such as interactable foliage): priority first, then the collider the
 // aim hits (by ray, then the best aligned of its sweep), then distance, entity and instance key. The
-// player uses it with the action the Interactor names, read from its seat on every end: a
-// press starts a hold of hold_seconds, letting go or losing the focus cancels
-// it, and its end completes it; one more press starts it again. Every change
+// player uses it with the action the Interactor names, read from its seat on each end that
+// decides the body (core.owned): a press starts a hold of hold_seconds, letting go or losing
+// the focus cancels it, and its end completes it; one more press starts it again. Every change
 // is an Interaction_Event; the state is written when it changes, never while
-// a hold runs. What the target does and what a HUD shows is the game's.
+// a hold runs. The other ends take the state of the body from the network, so an exclusive
+// target another player holds is busy there too, and have no events of it. What the target
+// does and what a HUD shows is the game's.
 
 Interaction_Mode :: enum u8 {
     Proximity, // its point in reach
@@ -27,7 +29,7 @@ Interaction_Origin :: enum u8 {
     Camera, // all three from the camera, falling back to the body
 }
 
-@(component,description="A target that a nearby body can focus and use.")
+@(component,replicated,description="A target that a nearby body can focus and use.")
 Interactable :: struct {
     reach:f32 `mirai:"unit=m,min=0"`,                   // from the selected origin
     mode:Interaction_Mode,
@@ -51,13 +53,13 @@ Interactor :: struct {
 
 INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 
-@(component,life="runtime",description="The target an Interactor focuses and its hold on it.")
+@(component,life="runtime",replicated,description="The target an Interactor focuses and its hold on it.")
 Interaction_State :: struct {
     target:core.Entity,
     instance:u64,        // 0 for an entity, otherwise a stable instance key
     available:u64,       // first tick after completion of an exclusive use
     hold:core.Countdown, // from the press to the end of the hold; stopped when it completes or is cancelled
-    busy:bool,           // focused exclusive target is held or just completed by another actor
+    busy:bool `mirai:"local"`, // focused exclusive target is held or just completed by another actor: each end tells it from the states it has
 }
 
 // How far the hold on the focused target has come, 0 to 1; 0 without one.
@@ -116,6 +118,7 @@ Interaction_View :: struct {
     parents:^core.Table(core.Parent,.Read),
     world:core.World_Read,
     queries:core.Ref(core.World_Queries),
+    remotes:^core.Table(core.Remote,.Read),
 }
 
 @(step="fixed",stage="apply",loops="game",stale="World_Transform")
@@ -129,14 +132,12 @@ interaction_step :: proc(
     if core.count(actors)>0 && view.world.info!=nil && view.world.data!=nil {
         first,rest=interaction_provider_next(view.world.info.storages)
     }
-    active:=(core.count(interactables)>0 || first.query!=nil) && core.count(actors)>0
-    if !active && core.count(states)==0 {return}
     for actor,row in states.entities[:core.count(states)] {
-        if active && core.has(actors,actor) {continue}
+        if core.has(actors,actor) || !core.owned(view.remotes,actor) {continue}
         _=interaction_update(core.at(states,row),actor,core.NONE,0,{},{},false,time,events,problems)
         core.remove(states,actor)
     }
-    if !active {return}
+    if core.count(actors)==0 {return}
     query:=core.world_query_read(view.world,view.queries)
     max_reach:f32
     if query.probe!=nil {
@@ -148,10 +149,11 @@ interaction_step :: proc(
     }
     for row in 0..<core.count(actors) {
         actor:=core.entity_at(actors,row)
+        if !core.owned(view.remotes,actor) {continue}
         interactor:=core.at(actors,row)
         target,instance,item:=interaction_target(interactables,view,query,actor,interactor,max_reach,first,rest)
+        // It has its state from its first tick: gained in play, it would widen its object on the network then.
         was,exists:=core.get(states,actor)
-        if !exists && target==core.NONE && instance==0 {continue}
         use:input.Action_State
         if interactor.action!=max(input.Action) {
             if int(interactor.action)>=input.ACTION_CAPACITY {
@@ -161,7 +163,7 @@ interaction_step :: proc(
             }
         }
         busy:=item.exclusive && (target!=core.NONE || instance!=0) &&
-            interaction_occupied(states,actors,actor,target,instance,time)
+            interaction_occupied(states,actors,view.remotes,actor,target,instance,time)
         next:=interaction_update(was,actor,target,instance,item,use,busy,time,events,problems)
         if exists {
             if next!=was {core.edit(states,actor)^=next}
@@ -179,13 +181,14 @@ interaction_busy :: proc(state:Interaction_State,target:core.Entity,instance:u64
 
 @(private)
 interaction_occupied :: proc(
-    states:^core.Table(Interaction_State),actors:^core.Table(Interactor,.Read),
+    states:^core.Table(Interaction_State),actors:^core.Table(Interactor,.Read),remotes:^core.Table(core.Remote,.Read),
     actor,target:core.Entity,instance:u64,time:core.Time,
 ) -> bool {
     // Newly focused actors may still have their first row pending in states.added.
     for state,i in states.values[:core.count(states)] {
         other:=states.entities[i]
-        if other!=actor && core.has(actors,other) && interaction_busy(state,target,instance,time) {return true}
+        // Without its Interactor the state of an actor decided here is about to go; a replica may never have one.
+        if other!=actor && (core.has(actors,other) || !core.owned(remotes,other)) && interaction_busy(state,target,instance,time) {return true}
     }
     for state in states.added {
         if interaction_busy(state,target,instance,time) {return true}

@@ -282,6 +282,52 @@ a_clip_that_catches_up_with_its_server_tells_what_it_passes :: proc(t:^testing.T
     }
 }
 
+// A timeline its server starts tells on the other ends what it passed before they heard, from its
+// first instant; one that joins late, or whose timeline started somewhere else, hears none of it.
+@(test)
+a_clip_its_server_starts_tells_its_first_markers_on_every_end :: proc(t:^testing.T) {
+    DT :: f32(.1)
+    Case :: struct {name:string,from:f32,behind:u64,first,second:bool} // whether it tells the markers at 0 and at .25
+    for c in ([]Case{
+        {"heard at once",0,0,true,false},
+        {"heard after the round trip",0,3,true,true},
+        {"joined late",0,7,false,false},
+        {"started past its start",.4,2,false,false},
+    }) {
+        ends:=new([2]Cinematic_Fixture);defer free(ends)
+        for &f in ends {
+            if !fixture_init(t,&f) {return}
+            core.edit(&f.animations,f.timeline).playing=false
+        }
+        defer for &f in ends {fixture_destroy(&f)}
+        server,client:=&ends[0],&ends[1]
+        core.add(&client.remotes,client.timeline,core.Remote{});test_world_settle(&client.w)
+        for tick in u64(1)..<10 {
+            fixture_tick(server,tick,DT)
+            fixture_tick(client,tick,DT)
+        }
+        anim.animation_command(&server.requests,server.timeline,.Resume)
+        if c.from>0 {anim.animation_command(&server.requests,server.timeline,.Seek,c.from)}
+        fixture_tick(server,10,DT)
+        sent,_:=core.get(core.read(&server.cinematic_states),server.timeline)
+        state:=core.edit(&client.cinematic_states,client.timeline)
+        state.status,state.anchor_tick,state.anchor_time,state.anchor_rate=sent.status,sent.anchor_tick,sent.anchor_time,sent.anchor_rate
+        clear(&client.events.items)
+        now:=core.Time{dt=DT,tick=10+c.behind,playing=true}
+        cinematic_follow(core.read(&client.cinematics),core.read(&client.cinematic_states),core.read(&client.animations),core.ref(&client.playback),&client.requests,now,core.read(&client.remotes))
+        fixture_tick(client,now.tick,DT)
+        at,_,_,_:=anim.animation_progress(core.ref(&client.playback),client.timeline)
+        testing.expectf(t,abs(at-cinematic_anchored(sent,now.tick,DT,1,false))<1e-4,"%s: it is at %v",c.name,at)
+        first,second:=0,0
+        for event in client.events.items {
+            if event.kind!=.Marker && event.kind!=.Span_Begin {continue}
+            first+=int(event.time==0)
+            second+=int(event.time==.25)
+        }
+        testing.expectf(t,first==int(c.first) && second==int(c.second),"%s: told the first marker %d times and the second %d",c.name,first,second)
+    }
+}
+
 // One timeline takes the views and the input of every player its audience names, and gives each
 // back: as the audience or the players change, when the clip ends, when its Cinematic goes and when
 // the timeline does.

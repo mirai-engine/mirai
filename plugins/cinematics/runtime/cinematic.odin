@@ -118,8 +118,9 @@ clip_apart :: proc "contextless" (a,b,duration:f32,loop:bool) -> f32 {
     return min(apart,abs(duration-apart)) if loop && duration>0 else apart
 }
 
-// s: a clip that plays this little behind its anchor passed what is on the way where it is decided,
-// and tells it as it catches up. Farther behind, as an end that joins late, and back, it is silent.
+// s: a clip that plays this little behind its anchor, or is still where the anchor started it, passed
+// what is on the way where it is decided, and tells it as it catches up. Farther behind, as an end
+// that joins late, and back, it is silent.
 CATCH_UP :: f32(0.5)
 
 // On an end that does not decide a timeline, its clip goes where the anchor says it is at the end
@@ -143,7 +144,9 @@ cinematic_follow :: proc(cinematics:^core.Table(Cinematic,.Read),states:^core.Ta
         ahead:=Cinematic_State{anchor_time=at,anchor_rate=1}
         if clip_apart(want,cinematic_anchored(ahead,1,step,duration,loop),duration,loop)>time.dt*max(abs(c.anchor_rate),1)*.5 {
             to:=max(want-step,0)
-            anim.animation_command(requests,e,.Seek,to,fire_events=played && playing && to>at && to-at<=CATCH_UP)
+            // The anchor is at the end of the first tick it played: the clip starts within it.
+            starts:=abs(c.anchor_time-at)<=abs(step)*1.5
+            anim.animation_command(requests,e,.Seek,to,fire_events=playing && (played || starts) && to>at && to-at<=CATCH_UP)
         }
     }
 }

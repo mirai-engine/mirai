@@ -66,8 +66,10 @@ PENDING_EVENTS :: 1024 // messages of a type that wait for the next tick (a paus
 // prefab or its scene), and the network reads it. Its owner, the connection
 // that predicts it, is that of the seat that drives it (input.Seat.body). Its
 // closest ancestor in the hierarchy with Replicate is its parent on the
-// network: it is seen by whoever sees that one, and made after it.
-@(component,description="The network replicates this entity: the server sends it to the clients that should see it.")
+// network: it is seen by whoever sees that one, and made after it. A server step of the game may
+// change audience, priority, update_hz, radius and predict at any time, and the next publish follows
+// them; what a client writes here never travels.
+@(component,shared,description="The network replicates this entity: the server sends it to the clients that should see it.")
 Replicate :: struct {
     simulation:Simulation,
     audience:Audience,
@@ -103,12 +105,12 @@ Pose :: struct {
     position:[3]f32 `mirai:"precision=0.001"`,
     rotation:mm.Quat `mirai:"bits=15"`,
     scale:[3]f32,
-    off:u16 `mirai:"bits=13"`, // a bit by replicated component of its type: turned off by itself
-    absent:u16 `mirai:"bits=13"`, // a bit by replicated component of its type the entity lacks: the replica drops it
+    off:wire.Fragment_Mask `mirai:"bits=29"`, // a bit by replicated component of its type: turned off by itself
+    absent:wire.Fragment_Mask `mirai:"bits=29"`, // a bit by replicated component of its type the entity lacks: the replica drops it
     disabled:bool,
     predict:bool, // Replicate.predict
 }
-#assert(COMPONENTS<=13)
+#assert(COMPONENTS<=29)
 
 // The velocities of a replica a simulation moves, after its pose.
 Motion_State :: struct {
@@ -293,7 +295,7 @@ Net_World_Ready :: struct {changes:u32}
 // keeps only its hash, the id that gets back the seat that player left, and
 // nobody else hears either: no client can be another player without its secret.
 @(net_message,from="client",reliable)
-Net_Player :: struct {secret:[2]u64,name:[129]u8}
+Net_Player :: struct {secret:[2]u64,name:[PLAYER_NAME_BYTES]u8}
 
 // A client: a section of the world it has loaded, or no longer has, in the
 // world of a change (Net_World). The server replicates what is in a section

@@ -36,7 +36,7 @@ CLAIM_BYTES :: transport.CLAIM_BYTES-CLAIM_HEADER // the most a claim takes
 @(private) PAYLOADS :: 128          // of one tick, at most: with what the transport has in flight, below SENT_WINDOW
 @(private) SENT_WINDOW :: transport.SENT_WINDOW
 @(private) SECTION_RESERVE :: 4     // bits kept free for the terminators of the sections still to come
-LAYOUT_VERSION :: 17                // of the claim and the payloads: raised when they change
+LAYOUT_VERSION :: 18                // of the claim and the payloads: raised when they change
 
 // What a server's authorize says of the identity of a connection that proved it holds its key.
 // Pending: the connection reaches the game, which serves it only what lets the two catch up

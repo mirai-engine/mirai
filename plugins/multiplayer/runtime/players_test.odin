@@ -11,6 +11,7 @@ Seated :: struct {
     using world:Test_World,
     seats:core.Table(input.Seat),
     nets:core.Table(Net_Seat),
+    players:core.Table(Seat_Player),
     seat_state:input.Seats,
     seat_runtime:input.Seat_States,
     moves:core.Table(input.Move_Input),
@@ -48,7 +49,7 @@ seated_connect :: proc(w:^Seated,connection:Connection,player:u64) {
 
 @(private="file")
 seated_tick :: proc(w:^Seated,settings:^Net_Settings) {
-    net_seats({entities=&w.entities},&w.seats,&w.nets,&w.seat_runtime,&w.absents,&w.disabled,&w.objects,&w.transforms,&w.keeps,core.read(&w.links),core.read(&w.remotes),
+    net_seats({entities=&w.entities},&w.seats,&w.nets,&w.players,&w.seat_runtime,&w.absents,&w.disabled,&w.objects,&w.transforms,&w.keeps,core.read(&w.links),core.read(&w.remotes),
         core.ref(&w.bindings),core.ref(&w.connections),core.ref(&w.network),core.ref(settings),w.time)
     test_world_settle(w)
     w.time.tick+=1

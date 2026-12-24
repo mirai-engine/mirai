@@ -813,7 +813,14 @@ replica_update :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comma
     if core.alive(core.world_entities(w),r.entity) {
         if id!=r.pose.id {replica_identify(s,w,r.entity,r.pose.id)}
         // What is shown in the past takes its components when the display reaches this state (replica_show).
-        if r.mode!=.Interpolated {components_apply(s,w,r.entity,net_type(s,r.type),command,command.mask)}
+        // What it predicted for this tick stands: a state of the past does not write over the present.
+        if r.mode!=.Interpolated {
+            t,mask:=net_type(s,r.type),command.mask
+            if r.mode==.Predicted && r.slot>=0 {
+                if record,_:=record_of(&s.client,&s.desc,r,command.tick);record!=nil {mask&~=components_known(s,t,command,record_words(s,r,command.tick))}
+            }
+            components_apply(s,w,r.entity,t,command,mask)
+        }
         if replica_turns(r) {replica_turn(w,r)}
     }
     r.pending=r.mode==.Predicted
@@ -1307,7 +1314,7 @@ replica_differs :: proc(s:^Net_Session,x:^Replica,tick:u32,record:^Record,pose:^
     correction={tick=tick,entity=x.entity,object=x.object,table=-1}
     if correction.field,correction.magnitude,differs=record_differs(&s.desc,net_type(s,x.type).motion>=0,record,pose,motion);differs {return}
     table,words:int
-    if table,words,differs=record_components_differ(s,x,tick,command);differs {
+    if table,words,differs=record_components_differ(s,x,tick,command,pose.absent);differs {
         correction.field,correction.table,correction.magnitude=.Component,i32(table),f32(words)
     }
     return

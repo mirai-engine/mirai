@@ -37,7 +37,7 @@ TYPE_NONE :: Type_Id(0xffff)
 FRAGMENT_NONE :: Fragment_Id(0xffff)
 EVENT_NONE :: Event_Id(0xffff)
 
-MAX_FRAGMENTS :: 16 // of an object type
+MAX_FRAGMENTS :: 32 // of an object type
 TYPE_CAPACITY :: 128
 TYPE_LEAVES :: 1<<15 // of all the types composed after sealing
 MAX_STATE_WORDS :: 2048
@@ -46,7 +46,7 @@ EVENT_MAX_BYTES :: 880 // an unreliable event on the wire, within a datagram
 RELIABLE_EVENT_MAX_BYTES :: 4*MAX_STATE_WORDS // a reliable event on the wire: its channel streams it in chunks
 
 // A bit per fragment of an object type.
-Fragment_Mask :: u16
+Fragment_Mask :: u32
 
 // Which connections receive a fragment.
 Fragment_Condition :: enum u8 {All,Owner,Not_Owner}

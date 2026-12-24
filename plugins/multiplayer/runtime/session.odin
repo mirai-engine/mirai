@@ -102,7 +102,7 @@ Open_Request :: struct {
     account_identity:[512]u8 `mirai:"text"`, // optional signing identity file
     play_service:[324]u8 `mirai:"text"`, // host:port#hub_public_key_hex
     match_join:[1024]u8 `mirai:"text"`,
-    guest_name:[129]u8 `mirai:"text"`,
+    guest_name:[PLAYER_NAME_BYTES]u8 `mirai:"text"`,
     game_id,release_id:[16]u8,
     server:bool,
     port:int,          // server: 0: Net_Settings.port

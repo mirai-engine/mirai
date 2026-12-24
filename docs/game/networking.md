@@ -42,7 +42,7 @@ Before opening a session set `settings.mirai`, for example
 ## Replicate
 
 Add `multiplayer.Replicate` and `Transform` to the prefab. Clients that see it receive its pose,
-the driven body's `Move_Input` and any `replicated` components, including later gains and losses.
+the driven body's `Move_Input` and its `replicated` components (at most 29), also later ones.
 
 ```odin
 @(component,replicated)                    // replicated="owner" or "others" narrows who gets it
