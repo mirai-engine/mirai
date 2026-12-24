@@ -246,7 +246,7 @@ scene_entities_read :: proc(reading:^ui.Reading,text:string,parent:int,path:stri
             case "name":
                 word,is_text:=ui.doc_string(reading,value)
                 if !is_text {ui.reading_failf(reading,"%s must be a string",what);return false}
-                d.name=strings.trim_space(word)
+                d.name=word // as it is given: spaces at its ends, as an importer keeps them, are of the name
                 if d.name=="" {ui.reading_failf(reading,"%s: name is empty; leave it out",d.path);return false}
                 if len(d.name)>=asset.ENTITY_NAME_BYTES {ui.reading_failf(reading,"%s must be shorter than %d bytes",what,asset.ENTITY_NAME_BYTES);return false}
             case "preset","copy":

@@ -774,7 +774,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
 
 // Raise it when the check says something else of the same scenes and types: every key moves.
 @(private="file")
-SCENE_KEYS_VERSION :: 4
+SCENE_KEYS_VERSION :: 5
 // In the build folder of the project: what the last check of all its scenes said of each.
 SCENE_KEYS_FILE :: "scenes.keys"
 

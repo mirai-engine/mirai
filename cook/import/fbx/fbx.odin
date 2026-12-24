@@ -23,7 +23,7 @@ import ufbx "mirai:third_party/ufbx"
 FORMAT :: importer.Format{
     name="FBX",
     extensions={0=".fbx"},
-    version=3,
+    version=4,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom}, // what FBX means when a file does not say
     sniff=sniff,
     read=read,

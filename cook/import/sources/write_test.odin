@@ -247,6 +247,59 @@ the_prefab_of_an_import_is_written_in_the_layout_of_the_game :: proc(t:^testing.
     }
 }
 
+// The document of the prefab of an import writes it back whatever its nodes are called: a name
+// keeps its spaces, which alone tell two siblings apart, and the path a clip and a skin bind has
+// them too.
+@(test)
+the_prefab_of_an_import_reads_back_with_the_names_of_its_nodes :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"prefab-names")
+    if root=="" {return}
+    world:=prefab.import_world(t)
+    if world==nil {return}
+    names:=[?]string{"bone_a","bone_a "," bone_a"," ","a / b% ","\u00a0wide\u3000",fmt.tprintf("%s tail",strings.repeat("n",62,context.temp_allocator))}
+    text:=strings.builder_make(context.temp_allocator)
+    fmt.sbprint(&text,`{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Rig ","children":[`)
+    for _,i in names {fmt.sbprintf(&text,"%s%d","," if i>0 else "",i+1)}
+    fmt.sbprint(&text,"]}")
+    for name in names {fmt.sbprintf(&text,`,{{"name":"%s"}}`,name)}
+    values:=[8]f32{0,1, 0,0,0, 1,0,0}
+    encoded,_:=base64.encode(slice.to_bytes(values[:]),allocator=context.temp_allocator)
+    fmt.sbprintf(&text,`],"animations":[{{"name":"move","samplers":[{{"input":0,"output":1}}],"channels":[{{"sampler":0,"target":{{"node":2,"path":"translation"}}}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]}},{{"bufferView":1,"componentType":5126,"count":2,"type":"VEC3"}}],"bufferViews":[{{"buffer":0,"byteLength":8}},{{"buffer":0,"byteOffset":8,"byteLength":24}}],"buffers":[{{"byteLength":32,"uri":"data:application/octet-stream;base64,%s"}}]}}`,encoded)
+    path:=fmt.tprintf("%s/names.gltf",assets)
+    _=os.write_entire_file(path,strings.to_string(text))
+    report,error:=import_test(t,path,{world=world,root=root})
+    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+    defer importer.report_destroy(&report)
+    p:=author.Project{name="names",assets_root=assets,info=world}
+    asset.registry_init(&p.registry,assets)
+    asset.types_init(&p.types)
+    defer {asset.registry_destroy(&p.registry);asset.types_destroy(&p.types);author.scratch_world_free(&p.scratch)}
+    p.assets={&p.registry,&p.types}
+    testing.expect_value(t,asset.registry_scan(&p.registry),asset.Error.None)
+    shown,_:=filepath.rel(assets,report.prefab_path,context.temp_allocator)
+    shown,_=strings.replace_all(shown,"\\","/",context.temp_allocator)
+    testing.expect_value(t,author.scene_verify(&p,shown),"")
+    scene:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&scene,&p.types,report.prefab_path,context.temp_allocator),asset.Error.None) {return}
+    for name in names {
+        found:=0
+        for id in asset.scene_ids(&scene) {
+            row,_:=asset.scene_entity_find(&scene,id)
+            if asset.scene_entity(&scene,row).name!=name[:min(len(name),asset.ENTITY_NAME_BYTES-1)] {continue}
+            found+=1
+            target,_:=asset.scene_get(&scene,id,"Animation_Target",prefab.Game_Animation_Target)
+            testing.expect_value(t,target.path_id,base.name_hash(asset.node_path_join("Rig ",name)))
+        }
+        testing.expectf(t,found==1,"%d entities are called '%s'",found,name)
+    }
+    written,_:=written_of(&report,asset.KIND_ANIMATION,"names")
+    clips,opened:=read_asset(t,written,&p.types)
+    if !opened {return}
+    defer asset.asset_close(&clips)
+    view,read:=asset.animation_view(&clips,&p.types)
+    testing.expect(t,read==.None && len(view.tracks)==1 && base.text_get(view.tracks[0].target[:])=="Rig /bone_a ")
+}
+
 // With Import_Settings.skeleton the import writes only the clips, as an .anim bound to that
 // skeleton of the project: the motion of another file onto a character imported before.
 @(test)

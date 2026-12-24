@@ -10,7 +10,6 @@ import "core:os"
 @(private)
 EXR_BLOCK_LINES :: 16
 EXR_MAGIC :: "\x76\x2f\x31\x01"
-@(private)
 EXR_HALF_MAX :: f32(65504)
 
 // An OpenEXR scanline image of half channels (B, G and R, as the format orders
