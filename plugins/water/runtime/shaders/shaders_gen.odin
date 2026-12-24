@@ -122,6 +122,64 @@ Sheet_Params :: struct {
 #assert(offset_of(Sheet_Params,half_cells)==28)
 #assert(offset_of(Sheet_Params,loop)==32)
 
+Slosh_Params :: struct {
+    rest:u32,
+    written:u32,
+    count:u32,
+    points:u32,
+    wave:[2]f32,
+    radius:f32,
+    level:f32,
+    inset:f32,
+    half:f32,
+    cells:u32,
+    box:f32,
+    wave2:[2]f32,
+    pad1:[2]f32,
+    profile:[8][4]f32,
+}
+#assert(size_of(Slosh_Params)==192)
+#assert(offset_of(Slosh_Params,rest)==0)
+#assert(offset_of(Slosh_Params,written)==4)
+#assert(offset_of(Slosh_Params,count)==8)
+#assert(offset_of(Slosh_Params,points)==12)
+#assert(offset_of(Slosh_Params,wave)==16)
+#assert(offset_of(Slosh_Params,radius)==24)
+#assert(offset_of(Slosh_Params,level)==28)
+#assert(offset_of(Slosh_Params,inset)==32)
+#assert(offset_of(Slosh_Params,half)==36)
+#assert(offset_of(Slosh_Params,cells)==40)
+#assert(offset_of(Slosh_Params,box)==44)
+#assert(offset_of(Slosh_Params,wave2)==48)
+#assert(offset_of(Slosh_Params,pad1)==56)
+#assert(offset_of(Slosh_Params,profile)==64)
+
+Vof_Params :: struct {
+    n:i32,
+    m:i32,
+    kernel:i32,
+    colour:i32,
+    from:i32,
+    step:u32,
+    alpha:i32,
+    gravity:i32,
+    push:[2]i32,
+    extra:[4]u32,
+    extra2:[2]u32,
+}
+#assert(size_of(Vof_Params)==64)
+#assert(offset_of(Vof_Params,n)==0)
+#assert(offset_of(Vof_Params,m)==4)
+#assert(offset_of(Vof_Params,kernel)==8)
+#assert(offset_of(Vof_Params,colour)==12)
+#assert(offset_of(Vof_Params,from)==16)
+#assert(offset_of(Vof_Params,step)==20)
+#assert(offset_of(Vof_Params,alpha)==24)
+#assert(offset_of(Vof_Params,gravity)==28)
+#assert(offset_of(Vof_Params,push)==32)
+#assert(offset_of(Vof_Params,extra)==40)
+#assert(offset_of(Vof_Params,extra2)==56)
+
 // Water_Ocean, the Surface program of plugins/water/water_ocean_surface.slang.
 Water_Ocean_Parameters :: struct {
     tint:[3]f32,
@@ -324,3 +382,24 @@ SLOT_WATER_SHEET_LOOP_POINTS :: 5 // StructuredBuffer
 water_sheet_upload_loop_points :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_LOOP_POINTS,raw_data(rows),len(rows)*size_of([2]f32))}
 SLOT_WATER_SHEET_WATER_RIPPLES :: 7 // StructuredBuffer
 water_sheet_upload_water_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_WATER_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}
+
+// water_vessel_slosh.comp.slang
+water_vessel_slosh_params :: proc(pass:^mirai_render.Pass,params:Slosh_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_VESSEL_SLOSH_SHEET :: 4 // StructuredBuffer
+water_vessel_slosh_upload_sheet :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_VESSEL_SLOSH_SHEET,raw_data(rows),len(rows)*size_of(f32))}
+
+// water_vof_fixed.comp.slang
+SLOT_WATER_VOF_FIXED_FIELDS :: 0 // RWStructuredBuffer
+SLOT_WATER_VOF_FIXED_ROWS :: 1 // StructuredBuffer
+water_vof_fixed_upload_rows :: proc(pass:^mirai_render.Pass,rows:[]Vof_Params) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_VOF_FIXED_ROWS,raw_data(rows),len(rows)*size_of(Vof_Params))}
+
+// water_vof_view.comp.slang
+SLOT_WATER_VOF_VIEW_FIELDS :: 0 // RWStructuredBuffer
+SLOT_WATER_VOF_VIEW_ROWS :: 1 // StructuredBuffer
+water_vof_view_upload_rows :: proc(pass:^mirai_render.Pass,rows:[]Vof_Params) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_VOF_VIEW_ROWS,raw_data(rows),len(rows)*size_of(Vof_Params))}
+SLOT_WATER_VOF_VIEW_SHEET :: 2 // RWStructuredBuffer
+SLOT_WATER_VOF_VIEW_SHEET_FLOOR :: 3 // StructuredBuffer
+water_vof_view_upload_sheet_floor :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_VOF_VIEW_SHEET_FLOOR,raw_data(rows),len(rows)*size_of([2]f32))}

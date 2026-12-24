@@ -68,7 +68,37 @@ Water_Settings :: struct {
     shafts_unpatterned:bool `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
     caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
     light_unrippled:bool,    // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares the focus of the ripples
+    // The bubbles a liquid rings (sounds.odin): .sound_sets of single bubbles that plugins/water/sounds/bubbles.py writes.
+    splash_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set,section=Sounds"`,   // of a body falling in; none: silent
+    bubbling_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`, // of a body moving under the surface; none: silent
+    // The same in a liquid whose bubbles die fast, as glycerol's (BUBBLES_VISCOUS_DAMPING): the viscous banks.
+    viscous_splash_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`,   // none: splash_sound
+    viscous_bubbling_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`, // none: bubbling_sound
+    // The same dying twice as fast as water's: the bubbles of a hot melt (BUBBLES_HOT_DAMPING).
+    hot_splash_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`,   // none: splash_sound
+    hot_bubbling_sound:base.Asset_Id `mirai:"optional,kind=.sound .sound_set"`, // none: bubbling_sound
+    bubble_gas:Bubble_Gas,   // the temperature the air of a bubble has, which its thermal damping goes with (Devin eq. 54)
+    bubble_ring:Bubble_Ring, // how long a bubble rings: Own, as its liquid damps it; Nearest, as the bank nearest in damping, three steps
+    pour:Pour_Sound,         // how the air a pour takes in rings: Sized, at its bubbles' Hinze radius; Bank, at the splash bank's own pitch; Silent
+    wall:Wall_Sound,         // how a wave against a wall rings: Topliss, its impact and its pocket of air in the pocket's free modes; Pocket, the pocket as a hemisphere; Impact, the impact alone; Silent
 }
+
+// The temperature of the air in a bubble (sounds.odin: bubble_damping). Liquid: the liquid's own, which in a melt
+// makes its thermal damping larger as the hot air conducts heat faster. Room: 293.15 K in every liquid.
+Bubble_Gas :: enum u8 {Liquid, Room}
+
+// How long a bubble rings (sounds.odin: bubble_fall). Own: its bank dies faster or slower, by the damping of a bubble
+// of BUBBLE_Q_RADIUS in its liquid. Nearest: as its bank was written, one of water's, the hot and the viscous.
+Bubble_Ring :: enum u8 {Own, Nearest}
+
+// How the air a stream poured into a vessel takes in rings (sounds.odin: landing_pitch).
+Pour_Sound :: enum u8 {Sized, Bank, Silent}
+
+// How a wave against the wall of a vessel rings (sounds.odin: landing_heard, landing_pitch): Topliss, the impact and
+// the air it traps against the wall (Peregrine 2003) at the pocket's free radial mode against the wall, under the
+// surface and over the bed (Topliss, Cooker & Peregrine 1992); Pocket, the same pocket as a hemisphere of its
+// volume, ringing as Minnaert's bubble of its radius; Impact, the impact alone; Silent.
+Wall_Sound :: enum u8 {Topliss, Pocket, Impact, Silent}
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
 
@@ -271,6 +301,7 @@ Water_Gpu :: struct {
     looks:[CAPACITY]Water_Look,
     look_count:int,
     waters_seen:core.Seen, // the Water rows the looks were made with
+    properties_seen:core.Seen, // and the properties of the substances (phys.Fluid_Properties)
     looks_seen:u64, // and the rounds of the assets
     sheets:[CAPACITY]Sheet,
     ribbons:[CAPACITY]Ribbon,
@@ -328,15 +359,61 @@ Water_Look :: struct {
     opaque:bool, // its surface hides what is under it (surface_opaque)
 }
 
+// What the substance of a fluid gives its look, when fluid_media wrote its
+// phys.Fluid_Properties: the index of refraction of a liquid's surface (at
+// 550 nm), and of a melt the opaque metal of its surface, which reflects at
+// normal incidence what it does not emit and glows at its temperature.
+@(private)
+Surface_Optics :: struct {
+    ior:f32,
+    melt:bool,
+    reflectance:[3]f32,
+    emission:[3]f32, // nits
+}
+
+// The look of the fluid of an entity: its Water (WATER_DEFAULT without one) with the absorption of its
+// substance in place of the attenuation its Water gives, and its optics. gas: its substance is a gas, which
+// the water does not draw (no surface, no medium of water, nobody under it).
+@(private)
+substance_look :: proc(waters:^core.Table(Water,.Read),properties:^core.Table(phys.Fluid_Properties,.Read),e:core.Entity) -> (look:Water,optics:Surface_Optics,gas:bool) {
+    custom:bool
+    look,custom=core.get(waters,e)
+    if !custom {look=WATER_DEFAULT}
+    optics.ior=WATER_IOR
+    if properties==nil {return}
+    p,has:=core.get(properties,e)
+    if !has {return}
+    if .Gas in p.flags {return look,optics,true}
+    if .Melt in p.flags && p.reflectance!={} {
+        optics.melt,optics.reflectance,optics.emission=true,p.reflectance,p.emission
+        return
+    }
+    if p.refractive_index[1]>1 {optics.ior=p.refractive_index[1]} // 1: not known, so water's
+    // Beer-Lambert's coefficients as what a length of it leaves of each channel: a metre, or for a liquid that
+    // takes more than 1/m (a wine) the length its strongest channel falls to 1/e over, so no channel rounds to 0.
+    if p.absorption!={} {
+        look.attenuation_distance=substance_attenuation_distance(p.absorption)
+        for a,i in p.absorption {look.attenuation_color[i]=math.exp(-max(a,0)*look.attenuation_distance)}
+    }
+    return
+}
+
+// The length (m) the attenuation of a substance that takes absorption (1/m) of each channel is given over: 1, or
+// 1 / the largest past 1/m.
+substance_attenuation_distance :: proc "contextless" (absorption:[3]f32) -> f32 {
+    strongest:=max(absorption[0],absorption[1],absorption[2])
+    return 1/strongest if strongest>1 else 1
+}
+
 // The row of the material of a volume and the index of refraction of its surface.
 @(private)
-look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> Water_Look {
+look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil,optics:=Surface_Optics{ior=WATER_IOR}) -> Water_Look {
     for known in state.looks[:state.look_count] {if known.entity==e {return known}}
-    made:=Water_Look{entity=e,ior=WATER_IOR}
+    made:=Water_Look{entity=e,ior=optics.ior}
     if look.material!={} {
         made.row=host.assets_material_row(assets,look.material)
         made.ior=max(host.assets_material_values(assets,made.row).ior,1)
-    } else {made.row,_=default_material(assets,look,program,ocean,ripples)}
+    } else {made.row,_=default_material(assets,look,program,ocean,ripples,optics)}
     made.opaque=made.row!=0 && surface_opaque(host.assets_material_values(assets,made.row))
     // A material not loaded yet is asked for again.
     if made.row!=0 && state.look_count<CAPACITY {
@@ -368,10 +445,16 @@ surface_tint_for :: proc "contextless" (look:Water) -> (transmission,roughness:f
 // named (Water_Settings); that of the spectral ocean, the program
 // OCEAN_PROGRAM over its maps.
 @(private)
-default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> (row:u32,ok:bool) {
+default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil,optics:=Surface_Optics{ior=WATER_IOR}) -> (row:u32,ok:bool) {
     desc:=host.assets_material_values(assets,0)
+    if optics.melt {
+        // A molten metal: opaque, as smooth as water, reflecting its reflectance and glowing in nits.
+        desc.roughness,desc.metallic,desc.transmission,desc.base_color=0.02,1,0,optics.reflectance
+        desc.emission,desc.emission_mode=optics.emission,.Physical
+        return host.assets_material_derive(assets,desc)
+    }
     transmission,roughness,surface_tint:=surface_tint_for(look)
-    desc.roughness,desc.transmission,desc.ior,desc.thickness=roughness,transmission,WATER_IOR,1
+    desc.roughness,desc.transmission,desc.ior,desc.thickness=roughness,transmission,optics.ior,1
     if transmission<1 {desc.base_color=surface_tint}
     desc.attenuation_color,desc.attenuation_distance,desc.scatter_color=look.attenuation_color,look.attenuation_distance,look.scatter_color
     name:=ocean!=nil?OCEAN_PROGRAM:name
@@ -626,6 +709,7 @@ water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
     settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
     places:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),seats:core.Ref(input.Seats),
+    properties:^core.Table(phys.Fluid_Properties,.Read),
     sources:^core.Table(phys.Fluid,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),problems:^core.Problems,
 ) {
     previous,was_wet:=state.count,state.wet
@@ -649,6 +733,16 @@ water_render :: proc(
         total=phys.fluids_in(physics,everywhere,state.fluids[:])
     }
     total=min(total,len(state.fluids))
+    // Vessels draw by their own step (vessels_render) and a gas draws no surface: neither takes one of the
+    // CAPACITY bodies of the frame from a water.
+    kept_total:=0
+    for info in state.fluids[:total] {
+        if info.desc.shape==.Vessel {continue}
+        if _,_,gas:=substance_look(waters,properties,info.entity);gas {continue}
+        state.fluids[kept_total]=info
+        kept_total+=1
+    }
+    total=kept_total
     found:[CAPACITY]phys.Fluid_Info
     count:=water_nearest(state.fluids[:total],view.position,CAPACITY)
     copy(found[:],state.fluids[:count])
@@ -683,7 +777,7 @@ water_render :: proc(
     // Only the owner of the shared textures is part of the material.
     // The spectrum, including changes in wind, is in the texels themselves.
     role:=ocean_at>=0?(u64(found[ocean_at].entity)+1)*0x9e3779b97f4a7c15:0
-    if seen:=app.assets.revision+app.assets.appearance+base.name_hash(program)+role;core.touched(waters,&state.waters_seen) | (seen!=state.looks_seen) {
+    if seen:=app.assets.revision+app.assets.appearance+base.name_hash(program)+role;core.touched(waters,&state.waters_seen) | core.touched(properties,&state.properties_seen) | (seen!=state.looks_seen) {
         state.looks_seen,state.look_count=seen,0
     }
     state.time=waves_time(physics,time,frame,app)
@@ -696,8 +790,8 @@ water_render :: proc(
     occupied:bit_set[0..<CAPACITY]
     for info,i in found[:count] {
         desc:=info.desc
-        look,custom:=core.get(waters,info.entity)
-        if !custom {look=WATER_DEFAULT}
+        look,optics,gas:=substance_look(waters,properties,info.entity)
+        if gas {continue}
         dry:=desc.density<=0
         // Its program takes the ripples, of the first water that has them: their foam, and of a river, whose ribbon
         // is made once, their tilt.
@@ -705,7 +799,7 @@ water_render :: proc(
         // Dry boxes never draw a surface of their own; glass_layer.frag.slang clips
         // the water surface against their Solid_Cuts and solid_segment integrates the
         // wet intervals around them.
-        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil)
+        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,rippled?&state.ocean_textures:nil,optics)
         if desc.shape==.Path {
             if rippled && !state.rippled {ripples_gather(state,physics,info,time,frame,look.foam_decay)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
@@ -814,10 +908,10 @@ water_render :: proc(
     if eye_in && eye.normal.y>0 {eye.height=eye_surface(state,kept[:state.count],eye_entity,view.position,eye.height)}
     // The eye under the surface of a water: the view exposes for the light that comes down around it.
     if eye_in && eye.density>0 {
-        look,custom:=core.get(waters,eye_entity)
-        if !custom {look=WATER_DEFAULT}
-        seen:=optics_zoned(optics_of(look),state.zones[:state.zone_count],view.position)
-        render.frame_eye_medium(app.renderer,seen.loss*seen.diffuse_share*max(eye.height-view.position.y,0))
+        if look,_,gas:=substance_look(waters,properties,eye_entity);!gas {
+            seen:=optics_zoned(optics_of(look),state.zones[:state.zone_count],view.position)
+            render.frame_eye_medium(app.renderer,seen.loss*seen.diffuse_share*max(eye.height-view.position.y,0))
+        }
     }
     // Pass every water surface's wave top and higher-priority dry cuts so glass
     // clips the surface per fragment and integrates only wet ray segments.

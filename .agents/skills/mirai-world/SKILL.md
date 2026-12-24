@@ -33,6 +33,15 @@ AI minds, and parametric shapes). Plugin architecture and rules:
   oceanography equations, spectra, and optics in
   [docs/oceanography](../../../docs/oceanography/oceanography.md). External `fluids` plugin lives
   at <https://github.com/tomaszbk/mirai-fluids>.
+- **`fluid_media`**: what a `Fluid` is made of, media as records of property models of temperature
+  and pressure fitted to cited sources, and the `Fluid_Substance` that names one:
+  [models](references/fluid-media.md#models) and
+  [media and sources](references/fluid-media.md#the-media-of-the-table-and-their-sources).
+- **Fluid tiers**: which model a mass of fluid takes (a glass, a tray, a beaker that splashes, a
+  river, a sea, a heavy gas) and what each costs on CPU and GPU:
+  [measured](references/fluid-tiers.md#measured), [which to
+  choose](references/fluid-tiers.md#which-to-choose) and [what the VOF's cost is made
+  of](references/fluid-tiers.md#what-the-vofs-cost-is-made-of).
 - **`imprint`**: snow/mud/sand clipmap [field](references/imprint.md#the-field),
   [stamps](references/imprint.md#stamps), and [GPU
   displacement](references/imprint.md#what-is-drawn).

@@ -4,7 +4,7 @@
   "identifier": "",
   "icon": "",
   "start_scene": "control/control.scene",
-  "plugins": ["playtest", "spawn", "cinematics", "physics", "locomotion", "shapes", "destruct", "multiplayer", "paint", "terrain", "foliage", "animation", "previews", "ragdoll", "physics_cache", "navigation", "behavior", "abilities", "ui_inspector", "instruments", "t3", "prompts_kenney", "decals", "deform", "monitors", "portals", "fog", "vfx", "water", "vehicles", "fsr", "metalfx", "streaming", "tracy"],
+  "plugins": ["playtest", "spawn", "cinematics", "physics", "fluid_media", "acoustics", "locomotion", "shapes", "destruct", "multiplayer", "paint", "terrain", "foliage", "animation", "previews", "ragdoll", "physics_cache", "navigation", "behavior", "abilities", "ui_inspector", "instruments", "t3", "prompts_kenney", "decals", "deform", "monitors", "portals", "fog", "vfx", "water", "vehicles", "fsr", "metalfx", "streaming", "tracy"],
   "window": {
     "title": "Mirai Demo",
     "mode": "Maximized",

@@ -203,9 +203,10 @@ test_noise :: proc(i:int) -> f32 {
 // FRAMES of a looping noise placed at position for a listener at the origin
 // looking down -Z, after the voice has settled.
 @(private="file")
-placed_noise :: proc(t:^testing.T,output:Output_Kind,position:[3]f32,occlusion:f32=0,frames:=8192,step:=0,near_radius:f32=0) -> []f32 {
+placed_noise :: proc(t:^testing.T,output:Output_Kind,position:[3]f32,occlusion:f32=0,frames:=8192,step:=0,near_radius:f32=0,absorption:=AIR_ABSORPTION) -> []f32 {
     m:=test_mixer(t,{output=output})
     defer mixer_destroy(m)
+    testing.expect(t,listener_air_set(m,0,absorption,343))
     noise:=test_mono(t,m,RATE,test_noise)
     desc:=VOICE_DEFAULT
     desc.loop,desc.spatial,desc.position,desc.attenuation=true,true,position,{model=.None,min_distance=1,max_distance=100,near_radius=near_radius}
@@ -352,7 +353,7 @@ a_source_through_the_listener_crosses_between_ears_without_a_jump :: proc(t:^tes
 @(test)
 a_voice_with_delay_starts_when_its_sound_arrives :: proc(t:^testing.T) {
     for delay in ([?]bool{false,true}) {
-        m:=test_mixer(t,{output=.Speakers})
+        m:=test_mixer(t,{output=.Speakers,speed_of_sound=343})
         defer mixer_destroy(m)
         desc:=VOICE_DEFAULT
         desc.loop,desc.spatial,desc.position,desc.attenuation=true,true,{0,0,-343},{model=.None,min_distance=1,max_distance=1000,delay=delay}
@@ -365,6 +366,31 @@ a_voice_with_delay_starts_when_its_sound_arrives :: proc(t:^testing.T) {
         // 343 m at 343 m/s: one second.
         testing.expectf(t,start==(RATE if delay else 0),"delay %v: it starts at frame %d",delay,start)
     }
+}
+
+// A listener in another medium hears through it: its speed of sound sets the delay (343 m of water at
+// 1482 m/s, 0.231 s) and its absorption takes the highs of what is far; values it cannot hold are refused.
+@(test)
+a_listener_hears_through_the_medium_it_is_in :: proc(t:^testing.T) {
+    m:=test_mixer(t,{output=.Speakers})
+    defer mixer_destroy(m)
+    testing.expect(t,listener_air_set(m,0,{0,0,0},1482))
+    desc:=VOICE_DEFAULT
+    desc.loop,desc.spatial,desc.position,desc.attenuation=true,true,{0,0,-343},{model=.None,min_distance=1,max_distance=1000,delay=true}
+    testing.expect(t,voice_play(m,test_mono(t,m,64,test_one),desc)!=0)
+    out:=test_render(m,RATE/2)
+    start:=-1
+    for i in 0..<RATE/2 {
+        if out[i*2]!=0 {start=i;break}
+    }
+    water:=f64(1482)
+    expected:=int(343/water*f64(RATE)+0.5)
+    testing.expectf(t,start==expected,"it starts at frame %d, the sound arrives at %d",start,expected)
+    open:=placed_noise(t,.Speakers,{0,0,-20})
+    thick:=placed_noise(t,.Speakers,{0,0,-20},absorption={0.01,0.05,0.2})
+    testing.expectf(t,high_share(thick,2,0)<high_share(open,2,0)*0.8,"a medium that takes the highs dulls what is far")
+    testing.expect(t,!listener_air_set(m,0,{-1,0,0},343) && !listener_air_set(m,0,{0,0,0},0) && !listener_air_set(m,4,{0,0,0},343))
+    testing.expect(t,!listener_air_set(m,0,{math.nan_f32(),0,0},343) && !listener_air_set(m,0,{0,0,0},math.inf_f32(1)))
 }
 
 @(test)
@@ -572,11 +598,13 @@ doppler_changes_the_speed_of_a_spatial_voice :: proc(t:^testing.T) {
 
 // One noise voice ten meters away (its EQ on), turned to a new direction between renders
 // of uneven sizes: the binaural output the per-voice path of Steam Audio's
-// overlap-add gave, which the mix in frequency must reproduce.
+// overlap-add gave, which the mix in frequency must reproduce. It was recorded
+// in the air of Steam Audio's absorption and 343 m/s, which the listener keeps.
 @(private)
 binaural_one_voice :: proc(t:^testing.T) -> []f32 {
-    m:=test_mixer(t,{output=.Headphones})
+    m:=test_mixer(t,{output=.Headphones,speed_of_sound=343})
     defer mixer_destroy(m)
+    testing.expect(t,listener_air_set(m,0,{0.0002,0.0017,0.0182},343))
     noise:=test_mono(t,m,RATE,test_noise)
     desc:=VOICE_DEFAULT
     desc.loop,desc.spatial,desc.position,desc.attenuation=true,true,{0,0,-10},{model=.None,min_distance=1,max_distance=100}
@@ -657,7 +685,8 @@ a_spatial_voice_runs_only_what_its_place_needs :: proc(t:^testing.T) {
         noise:=test_mono(t,m,RATE,test_noise)
         desc:=VOICE_DEFAULT
         desc.loop,desc.spatial=true,true
-        cases:=[?]struct{position:[3]f32,occlusion:f32,eq:bool}{{{0,0,-2},0,false},{{0,0,-40},0,true},{{0,0,-2},1,true}}
+        // Within a meter the air takes under half a decibel of the highs: no EQ.
+        cases:=[?]struct{position:[3]f32,occlusion:f32,eq:bool}{{{0,0,-1},0,false},{{0,0,-40},0,true},{{0,0,-2},1,true}}
         for c in cases {
             d:=desc
             d.position,d.occlusion=c.position,c.occlusion
@@ -726,7 +755,8 @@ each_spatial_voice_is_heard_from_its_own_listener :: proc(t:^testing.T) {
     wet:=voice_play(m,noise,d)
     test_render(m,CHUNK_FRAMES)
     dry_eq,wet_eq:=m.voices[0].eq_target,m.voices[1].eq_target
-    testing.expectf(t,dry_eq[2]>0.9 && wet_eq[2]<0.1 && wet_eq[0]==1,"in the air %v, under water %v",dry_eq,wet_eq)
+    // In the air 5 m take a little of the highs (AIR_ABSORPTION); under water nearly all.
+    testing.expectf(t,abs(dry_eq[2]-air_absorption(5)[2])<0.02 && wet_eq[2]<0.1 && wet_eq[0]==1,"in the air %v, under water %v",dry_eq,wet_eq)
     voice_stop(m,dry);voice_stop(m,wet)
     test_render(m,CHUNK_FRAMES)
     mixer_update(m)
@@ -762,4 +792,25 @@ each_spatial_voice_is_heard_from_its_own_listener :: proc(t:^testing.T) {
     testing.expect(t,!voice_set_listener(m,voice,LISTENERS_MAX) && !voice_set_listener(m,voice,-1))
     bands:=lowpass_bands(nan)
     testing.expect(t,bands==[BANDS]f32{1,1,1} && lowpass_bands(0)==bands && lowpass_bands(-5)==bands)
+}
+
+// A talker facing -Z is heard ahead at full level in every band and, behind and to the side, down by what Chu and
+// Warnock 2002 measured around 40 people speaking (their appendix, all subjects, elevation 0, each band the mean
+// energy of its third octaves, read from the rendered pages), within 1 dB: lows barely, highs most.
+@(test)
+a_talker_is_quieter_behind_in_the_highs_as_chu_and_warnock_measured :: proc(t:^testing.T) {
+    talker:=Directivity{talker=true}
+    ahead:=directivity_bands(talker,{},1,{0,0,-3})
+    for g in ahead {test_near(t,g,1)}
+    // Degrees from ahead, and the measured levels (dB) of the low, middle and high bands.
+    measured:=[?]struct{degrees:f32,levels:[BANDS]f32}{{45,{-0.24,-1.0,-2.6}},{90,{-2.11,-3.39,-8.9}},{135,{-4.52,-8.03,-15.2}},{165,{-5.19,-9.89,-18.5}},{180,{-5.3,-9.09,-18.9}}}
+    for c in measured {
+        r:=c.degrees*math.PI/180
+        gains:=directivity_bands(talker,{},1,{3*math.sin(r),0,-3*math.cos(r)})
+        for g,b in gains {
+            db:=20*math.log10(g)
+            testing.expectf(t,abs(db-c.levels[b])<1.0,"%v degrees, band %d: %v dB, measured %v",c.degrees,b,db,c.levels[b])
+        }
+    }
+    testing.expect(t,directivity_on(talker) && !directivity_on({}) && directivity_on({weight=0.5,power=1}))
 }

@@ -23,10 +23,14 @@ tables and is the only package that imports it. The game and the other plugins, 
   [snapshot](references/physics.md#snapshot-and-determinism) and
   [debug draw](references/physics.md#debug-draw)
 - `std/spatial` → [physics.md#stdspatial](references/physics.md#stdspatial)
-- Water: fluid volumes, buoyancy, drag and the surface query →
-  [physics.md#fluids](references/physics.md#fluids); the character in a fluid →
-  [character.md#in-a-fluid](references/character.md#in-a-fluid); `Fluid`, `fluid_at`,
-  `fluids_in` → [engine.md](references/engine.md#components)
+- Water: fluid volumes →
+  [physics.md#fluids](references/physics.md#fluids); liquids in vessels →
+  [physics.md#liquids-in-vessels](references/physics.md#liquids-in-vessels),
+  [sloshing](references/physics.md#sloshing), [shallow water](references/physics.md#shallow-water),
+  [boxes](references/physics.md#boxes), [volume of fluid](references/physics.md#volume-of-fluid);
+  buoyancy, drag and the surface query → [physics.md#fluids](references/physics.md#fluids); the
+  character in a fluid → [character.md#in-a-fluid](references/character.md#in-a-fluid); `Fluid`,
+  `fluid_at`, `fluids_in` → [engine.md](references/engine.md#components)
 - Physical character (capsule, support, `Character_Move`) →
   [data and lifecycle](references/character.md#data-and-lifecycle),
   [the body](references/character.md#the-body) and [step](references/character.md#step);

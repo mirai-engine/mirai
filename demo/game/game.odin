@@ -105,7 +105,7 @@ Action :: enum u8 {
     Use,Flashlight,Throw,Bark,Switch_Body,Overhead_View,
     Gallery_Previous,Gallery_Next,Gallery_Overview,Physics_Reset,
     Portal_Blue,Portal_Orange,Grab,Camera_Mode,Aim,
-    Hud_Style,Interface_Menu,Inventory,Talk,Water_Lab,
+    Hud_Style,Interface_Menu,Inventory,Talk,Water_Lab,Gallery_Panel,
 }
 
 @(name="control") CONTROL_CONTEXT : inp.Input_Context : 1
@@ -154,6 +154,7 @@ action_defaults :: proc "contextless" () -> [Action]inp.Action_Bindings {
         .Inventory=inp.button(.I,.Back),
         .Talk=inp.button_in(INTERFACE_CONTEXT,.T,.Right_Stick),
         .Water_Lab=inp.button(.L),
+        .Gallery_Panel=inp.button(.G),
     }
 }
 

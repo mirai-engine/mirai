@@ -3,6 +3,7 @@ package water
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
+import audio "mirai:engine/audio"
 import phys "plugins:physics/runtime"
 
 // What the bodies in the water show of it, read from the physics after its
@@ -52,6 +53,8 @@ Wet_Mark :: struct {
     wet:f32,       // 0 dry to 1 soaked
     pause:u32,     // ticks left before it splashes again
     bubbles:u32,   // ticks left before it bubbles again
+    ring:u8,       // bubbles of its last splash still to ring, one a tick (sounds.odin)
+    loud:f32,      // how loud they ring
 }
 
 // The bodies the last tick found in the water, to see which enter it, and
@@ -137,11 +140,24 @@ wet_after :: proc "contextless" (before,share,dt:f32) -> f32 {
 }
 
 @(step="fixed",loops="game editor",stage="simulate",after="physics_step")
-water_bodies :: proc(wet:^Water_Wet,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,view:core.View,time:core.Time) {
+water_bodies :: proc(wet:^Water_Wet,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,view:core.View,time:core.Time,
+    settings:core.Ref(Water_Settings),atmosphere:core.Ref(audio.Audio_Atmosphere),properties:^core.Table(phys.Fluid_Properties,.Read),sounds:^audio.Sound_Requests,
+) {
     if !time.playing || !(time.dt>0) {return}
     found:[WET_CAPACITY]phys.Fluid_Body
     count:=min(phys.fluid_bodies(physics,found[:]),WET_CAPACITY)
-    bodies_step(wet,found[:count],physics,births,time.dt)
+    heard:Liquid_Sounds
+    bodies_step(wet,found[:count],physics,births,time.dt,&heard)
+    landed:[phys.FLUID_LANDINGS]phys.Fluid_Landing
+    pour:=settings.ptr!=nil?settings.pour:Pour_Sound.Sized
+    wall:=settings.ptr!=nil?settings.wall:Wall_Sound.Topliss
+    for landing in landed[:phys.fluid_landings(physics,landed[:])] {
+        if !landing_heard(landing,pour,wall) {continue}
+        if volume:=landing_ring(landing);volume>0 {
+            liquid_sound_add(&heard,{kind=.Splash,by=landing.entity,at=landing.at-{0,SPLASH_BUBBLE_DEPTH,0},depth=SPLASH_BUBBLE_DEPTH,volume=volume,pitch=landing_pitch(landing,pour,wall)})
+        }
+    }
+    liquid_sounds_play(&heard,settings,atmosphere,physics,properties,sounds)
     camera,_,known:=phys.fluid_at(physics,view.position)
     if !known || !(camera.density>0) {
         wet.motes=0
@@ -172,7 +188,7 @@ water_bodies :: proc(wet:^Water_Wet,waters:^core.Table(Water,.Read),physics:core
 // longer finds left the water and dries, unless it sleeps where the tick
 // before found it under the surface.
 @(private)
-bodies_step :: proc(wet:^Water_Wet,found:[]phys.Fluid_Body,physics:core.Ref(phys.Physics_State),births:^core.Births,dt:f32) {
+bodies_step :: proc(wet:^Water_Wet,found:[]phys.Fluid_Body,physics:core.Ref(phys.Physics_State),births:^core.Births,dt:f32,heard:^Liquid_Sounds=nil) {
     marks:[WET_CAPACITY]Wet_Mark
     taken:[WET_CAPACITY]bool // the marks of the tick before that a body found again takes
     count:=0
@@ -188,14 +204,21 @@ bodies_step :: proc(wet:^Water_Wet,found:[]phys.Fluid_Body,physics:core.Ref(phys
         mark:=Wet_Mark{
             entity=body.entity,center=body.center,share=share,wet=wet_after(before.wet,share,dt),
             pause=before.pause>0?before.pause-1:0,bubbles=before.bubbles>0?before.bubbles-1:0,
+            ring=before.ring,loud=before.loud,
         }
         if birth,splashes:=splash_of(body,before.share);splashes && mark.pause==0 {
             core.birth(births,birth)
             mark.pause=SPLASH_PAUSE
+            mark.loud,mark.ring=splash_ring(-body.velocity.y,birth.count)
+        }
+        if mark.ring>0 {
+            liquid_sound_add(heard,{kind=.Splash,by=body.entity,at={body.center.x,body.surface-SPLASH_BUBBLE_DEPTH,body.center.z},depth=SPLASH_BUBBLE_DEPTH,volume=mark.loud})
+            mark.ring-=1
         }
         if birth,bubbles:=bubbles_of(body);bubbles && mark.bubbles==0 {
             core.birth(births,birth)
             mark.bubbles=BUBBLE_PAUSE
+            liquid_sound_add(heard,{kind=.Bubbling,by=body.entity,at=birth.position,depth=body.surface-birth.position.y,volume=bubbling_volume(body)})
         }
         marks[count]=mark
         count+=1

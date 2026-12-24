@@ -7,5 +7,23 @@
   },
   "Behavior_Settings": {
     "influence_enabled": true
+  },
+  "Audio_Output": {
+    "eq_depth": "Deep",
+    "reflection_width": "Stereo",
+    "reflection_head": "Torso",
+    "reverb_model": "Network",
+    "crossing": "Evanescent"
+  },
+  "Water_Settings": {
+    "splash_sound": "14249118a791f368e3be35dc784704a3",
+    "bubbling_sound": "840cedd9744bc65f5e6ec881f6ade984",
+    "viscous_splash_sound": "cc0f69610ae6d62d1ef9e9a58fa798f3",
+    "viscous_bubbling_sound": "1f1b441c3c5ec0636b8960937792cb41",
+    "hot_splash_sound": "7c1a310588bc1a6b9765a03d49841a4f",
+    "hot_bubbling_sound": "68ff904239c17f1cc4d58bcd8c350529"
+  },
+  "Fluid_Media_Settings": {
+    "knife": 0.5
   }
 }

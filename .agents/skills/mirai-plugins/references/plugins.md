@@ -89,6 +89,7 @@ catalog unread, and the error names it.
 | `vehicles` | Bodies that steer themselves ([vehicles](../../../../docs/game/character/vehicles.md)). |
 | `multiplayer` | Game network and networked Play, without physics ([multiplayer](../../mirai-networking/references/multiplayer.md)). |
 | `terrain`, `foliage`, `water`, `vfx`, `imprint`, `navigation`, `behavior`, `shapes` | World content ([mirai-world](../../mirai-world/SKILL.md)). |
+| `fluid_media` | What a `Fluid` is made of: a medium of a records table at a temperature and a pressure, and the properties that follow ([fluid media](../../mirai-world/references/fluid-media.md)). Create > Fluids places vessels holding a substance. |
 | `abilities` | Attacks and reactions as game data ([abilities](../../mirai-abilities/SKILL.md)). |
 | `animation` | Clips, motion matching, rigs ([animation](../../mirai-animation/SKILL.md)). |
 | `inventory` | Stacks, equipment, atomic transfers and crafting ([inventory](../../../../docs/game/core/inventory.md)). |

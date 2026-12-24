@@ -194,6 +194,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
         staged_sources:=fmt.aprintf("%s.sources.json",staging)
         final:=join(root,"bin",fmt.aprintf("%s%s",target.output,project.EXECUTABLE_SUFFIX))
         command:=tool_command(root,target.package_path,debug?"-debug":"-o:speed",staging,staged_sources)
+        build.pdb_name_published(&command,final)
         if target.define!="" {append(&command,target.define)}
         if code:=run_compiler(root,command[:],fmt.tprintf("mirai build %s",target.name));code!=0 {os.remove(staging);os.remove(staged_sources);return code}
         if !executable_publish(root,staging,final,staged_sources,build_sources_file(root,target.output)) {return 1}
@@ -237,6 +238,14 @@ executable_publish :: proc(root,staging,final,staged_sources,sources:string) -> 
             fmt.eprintfln("mirai: could not replace %s",final)
             os.remove(staging);os.remove(staged_sources)
             return false
+        }
+    }
+    // The PDB of a debug build, under the name the executable has of it (build.pdb_name_published).
+    when ODIN_OS==.Windows {
+        staged_pdb:=fmt.aprintf("%s.pdb",strings.trim_suffix(staging,project.EXECUTABLE_SUFFIX))
+        if base.is_file(staged_pdb) && os.rename(staged_pdb,fmt.aprintf("%s.pdb",strings.trim_suffix(final,project.EXECUTABLE_SUFFIX)))!=nil {
+            fmt.eprintfln("mirai: could not put %s in place; %s runs without its symbols.",staged_pdb,final)
+            os.remove(staged_pdb)
         }
     }
     os.remove(sources)

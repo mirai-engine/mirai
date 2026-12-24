@@ -1,0 +1,1953 @@
+{
+  "version": 1,
+  "id": "c97211e2195faf2ee2e3dd51c3160f4f",
+  "nodes": [
+    {
+      "name": "panel",
+      "kind": "Box",
+      "look": {
+        "fill": "#0e121cf2",
+        "stroke": "#50648c",
+        "radius": 14,
+        "border": 1,
+        "shadow": {
+          "color": "#000000a0",
+          "blur": 24,
+          "y": 8
+        }
+      },
+      "float": {
+        "to": "Surface",
+        "anchor": "Center",
+        "pivot": "Center"
+      },
+      "flags": [
+        "Wrap_Y"
+      ],
+      "width": 1300,
+      "direction": "column",
+      "padding": 22,
+      "gap": 12,
+      "children": [
+        {
+          "name": "title",
+          "kind": "Text",
+          "key": "gallery_panel.title",
+          "look": {
+            "font": "semibold",
+            "size": 26,
+            "color": "#ffffff"
+          }
+        },
+        {
+          "name": "hint",
+          "kind": "Text",
+          "key": "gallery_panel.hint",
+          "look": {
+            "size": 15,
+            "color": "#c8d2e6",
+            "text_y": "center"
+          }
+        },
+        {
+          "name": "columns",
+          "kind": "Box",
+          "gap": 28,
+          "children": [
+            {
+              "name": "left",
+              "kind": "Box",
+              "direction": "column",
+              "gap": 18,
+              "children": [
+                {
+                  "name": "station_column",
+                  "kind": "Box",
+                  "direction": "column",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "name": "station_title",
+                      "kind": "Text",
+                      "key": "gallery_panel.station",
+                      "look": {
+                        "font": "semibold",
+                        "size": 17,
+                        "color": "#9fd3e6"
+                      }
+                    },
+                    {
+                      "name": "station_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.fluid",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "station",
+                          "kind": "Dropdown",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Water=0|Wine base=1|Glycerol=2|Mercury=3|Solder=4|Aluminium=5|Iron=6|SF6 tank=7|CO2 pit=8|SF6 pit=9"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "temperature_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.temperature",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "temperature",
+                          "kind": "Slider",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "bind_value": "Fluid_Substance.temperature",
+                          "range": [
+                            100,
+                            2500,
+                            5
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "kelvin",
+                      "kind": "Text",
+                      "key": "gallery_panel.kelvin",
+                      "look": {
+                        "size": 15,
+                        "color": "#ffffff",
+                        "text_y": "center"
+                      }
+                    },
+                    {
+                      "name": "humidity_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.humidity",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "humidity",
+                          "kind": "Slider",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "bind_value": "Fluid_Substance.humidity",
+                          "range": [
+                            0,
+                            100,
+                            5
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "density",
+                      "kind": "Text",
+                      "key": "gallery_panel.density",
+                      "look": {
+                        "size": 15,
+                        "color": "#ffffff",
+                        "text_y": "center"
+                      }
+                    },
+                    {
+                      "name": "sound",
+                      "kind": "Text",
+                      "key": "gallery_panel.speed",
+                      "look": {
+                        "size": 15,
+                        "color": "#ffffff",
+                        "text_y": "center"
+                      }
+                    },
+                    {
+                      "name": "taken",
+                      "kind": "Text",
+                      "key": "gallery_panel.taken",
+                      "look": {
+                        "size": 15,
+                        "color": "#ffffff",
+                        "text_y": "center"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "light_column",
+                  "kind": "Box",
+                  "direction": "column",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "name": "light_title",
+                      "kind": "Text",
+                      "key": "gallery_panel.light",
+                      "look": {
+                        "font": "semibold",
+                        "size": 17,
+                        "color": "#9fd3e6"
+                      }
+                    },
+                    {
+                      "name": "emissivity_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.emissivity",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "emissivity",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Spectral|Grey",
+                          "bind_value": "Fluid_Media_Settings.emissivity"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "candle_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.candle",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "candle",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Full|Simple|Off",
+                          "bind_value": "Fluid_Media_Settings.candle"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "view_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.view",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "view",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Schlieren|Shadowgraph|Off",
+                          "bind_value": "Fluid_Media_Settings.view"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "knife_edge_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.knife_edge",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "knife_edge",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Horizontal|Vertical",
+                          "bind_value": "Fluid_Media_Settings.knife_edge"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "knife_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.knife",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "knife",
+                          "kind": "Slider",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "bind_value": "Fluid_Media_Settings.knife",
+                          "range": [
+                            0.1,
+                            5,
+                            0.1
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "name": "plume_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.plume",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "plume",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Drawn|In its layer=Layer",
+                          "bind_value": "Fluid_Media_Settings.plume"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "gas_data_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.gas_data",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "gas_data",
+                          "kind": "Selector",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 200,
+                          "height": 26,
+                          "text": "Papers|Simple",
+                          "bind_value": "Fluid_Media_Settings.gas_data"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "shafts_unpatterned_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.shafts_unpatterned",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "shafts_unpatterned",
+                          "kind": "Checkbox",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 18,
+                          "height": 18,
+                          "bind_value": "Water_Settings.shafts_unpatterned"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "caustics_sharp_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.caustics_sharp",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "caustics_sharp",
+                          "kind": "Checkbox",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 18,
+                          "height": 18,
+                          "bind_value": "Water_Settings.caustics_sharp"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "light_unrippled_row",
+                      "kind": "Box",
+                      "gap": 10,
+                      "align_y": "center",
+                      "children": [
+                        {
+                          "name": "",
+                          "kind": "Text",
+                          "key": "gallery_panel.light_unrippled",
+                          "look": {
+                            "size": 15,
+                            "color": "#c8d2e6",
+                            "text_y": "center"
+                          },
+                          "width": 170,
+                          "height": 26
+                        },
+                        {
+                          "name": "light_unrippled",
+                          "kind": "Checkbox",
+                          "look": {
+                            "fill": "#1e2434",
+                            "stroke": "#5a6e96",
+                            "track": "#343a4c",
+                            "knob": "#ebf0fa",
+                            "mark": "#78a0ff",
+                            "radius": 6,
+                            "border": 1,
+                            "size": 15,
+                            "color": "#ffffff",
+                            "hover": {
+                              "stroke": "#8ca5d7"
+                            }
+                          },
+                          "width": 18,
+                          "height": 18,
+                          "bind_value": "Water_Settings.light_unrippled"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "motion_column",
+              "kind": "Box",
+              "direction": "column",
+              "gap": 8,
+              "children": [
+                {
+                  "name": "motion_title",
+                  "kind": "Text",
+                  "key": "gallery_panel.motion",
+                  "look": {
+                    "font": "semibold",
+                    "size": 17,
+                    "color": "#9fd3e6"
+                  }
+                },
+                {
+                  "name": "motion_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.shaken",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "motion",
+                      "kind": "Dropdown",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Still=Still|First mode=Mechanical|Shallow water=Shallow|Volume of fluid=Vof",
+                      "bind_value": "Gallery_Panel_State.motion"
+                    }
+                  ]
+                },
+                {
+                  "name": "form_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.form",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "form",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Minimal|Complete|Bounded",
+                      "bind_value": "Gallery_Panel_State.form"
+                    }
+                  ]
+                },
+                {
+                  "name": "forces_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.forces",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "forces",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "None|Viscous|Capillary",
+                      "bind_value": "Gallery_Panel_State.forces"
+                    }
+                  ]
+                },
+                {
+                  "name": "mode_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.mode",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "mode",
+                      "kind": "Dropdown",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "CPU=Cpu|GPU, drawn=Gpu_View|GPU, synced=Gpu_Synced",
+                      "bind_value": "Gallery_Panel_State.mode"
+                    }
+                  ]
+                },
+                {
+                  "name": "passes_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.passes",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "passes",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "By mode=By_Mode|Until solved=Until_Solved|All 30=All",
+                      "bind_value": "Gallery_Panel_State.passes"
+                    }
+                  ]
+                },
+                {
+                  "name": "pour_form_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.pour_form",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "pour_form",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Source|Stream",
+                      "bind_value": "Gallery_Panel_State.pour_form"
+                    }
+                  ]
+                },
+                {
+                  "name": "dam_motion_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.dam_motion",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "dam_motion",
+                      "kind": "Dropdown",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Still=Still|First mode=Mechanical|Shallow water=Shallow|Volume of fluid=Vof",
+                      "bind_value": "Gallery_Panel_State.dam_motion"
+                    }
+                  ]
+                },
+                {
+                  "name": "gate_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.gate",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "gate",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Held|Lifted",
+                      "bind_value": "Gallery_Panel_State.gate"
+                    }
+                  ]
+                },
+                {
+                  "name": "tank_motion_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.tank_motion",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "tank_motion",
+                      "kind": "Dropdown",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Still=Still|First mode=Mechanical|Shallow water=Shallow|Volume of fluid=Vof",
+                      "bind_value": "Gallery_Panel_State.tank_motion"
+                    }
+                  ]
+                },
+                {
+                  "name": "roll_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.roll",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "roll",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Still|Rolling",
+                      "bind_value": "Gallery_Panel_State.roll"
+                    }
+                  ]
+                },
+                {
+                  "name": "cells_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.cells",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "cells",
+                      "kind": "Slider",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "bind_value": "Gallery_Panel_State.cells",
+                      "range": [
+                        8,
+                        32,
+                        8
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "name": "cost",
+                  "kind": "Text",
+                  "key": "gallery_panel.cost",
+                  "look": {
+                    "size": 15,
+                    "color": "#ffffff",
+                    "text_y": "center"
+                  }
+                },
+                {
+                  "name": "substeps",
+                  "kind": "Text",
+                  "key": "gallery_panel.substeps",
+                  "look": {
+                    "size": 15,
+                    "color": "#ffffff",
+                    "text_y": "center"
+                  }
+                },
+                {
+                  "name": "dropped",
+                  "kind": "Text",
+                  "key": "gallery_panel.dropped",
+                  "look": {
+                    "size": 15,
+                    "color": "#c8d2e6",
+                    "text_y": "center"
+                  }
+                },
+                {
+                  "name": "device",
+                  "kind": "Text",
+                  "key": "gallery_panel.device",
+                  "look": {
+                    "size": 15,
+                    "color": "#c8d2e6",
+                    "text_y": "center"
+                  }
+                }
+              ]
+            },
+            {
+              "name": "sound_column",
+              "kind": "Box",
+              "direction": "column",
+              "gap": 8,
+              "children": [
+                {
+                  "name": "sound_title",
+                  "kind": "Text",
+                  "key": "gallery_panel.sound",
+                  "look": {
+                    "font": "semibold",
+                    "size": 17,
+                    "color": "#9fd3e6"
+                  }
+                },
+                {
+                  "name": "output_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.output",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "output",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Speakers|Headphones",
+                      "bind_value": "Audio_Output.kind"
+                    }
+                  ]
+                },
+                {
+                  "name": "eq_depth_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.eq_depth",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "eq_depth",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Steam Audio=Steam_Audio|Deep=Deep",
+                      "bind_value": "Audio_Output.eq_depth"
+                    }
+                  ]
+                },
+                {
+                  "name": "bubble_gas_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.bubble_gas",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "bubble_gas",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Liquid|Room",
+                      "bind_value": "Water_Settings.bubble_gas"
+                    }
+                  ]
+                },
+                {
+                  "name": "bubble_ring_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.bubble_ring",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "bubble_ring",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "By liquid=Own|Nearest bank=Nearest",
+                      "bind_value": "Water_Settings.bubble_ring"
+                    }
+                  ]
+                },
+                {
+                  "name": "pour_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.pour",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "pour",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Sized|Bank|Silent",
+                      "bind_value": "Water_Settings.pour"
+                    }
+                  ]
+                },
+                {
+                  "name": "wall_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.wall",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "wall",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Topliss|Hemisphere=Pocket|Impact|Silent",
+                      "bind_value": "Water_Settings.wall"
+                    }
+                  ]
+                },
+                {
+                  "name": "reverb_model_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.reverb_model",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "reverb_model",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Plate|Network|Scattering",
+                      "bind_value": "Audio_Output.reverb_model"
+                    }
+                  ]
+                },
+                {
+                  "name": "network_filter_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.network_filter",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "network_filter",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Two stages=Two_Stage|EQ=Equalizer",
+                      "bind_value": "Audio_Output.network_filter"
+                    }
+                  ]
+                },
+                {
+                  "name": "reflection_width_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.reflection_width",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "reflection_width",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Mid|Stereo",
+                      "bind_value": "Audio_Output.reflection_width"
+                    }
+                  ]
+                },
+                {
+                  "name": "gas_absorption_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.gas_absorption",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "gas_absorption",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Relaxing|Classical",
+                      "bind_value": "Fluid_Media_Settings.gas_absorption"
+                    }
+                  ]
+                },
+                {
+                  "name": "formants_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.formants",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "formants",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Fant=Wall|By k=Scaled|Off",
+                      "bind_value": "Audio_Output.formants"
+                    }
+                  ]
+                },
+                {
+                  "name": "reflection_head_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.reflection_head",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "reflection_head",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Sphere|Pinna|Torso",
+                      "bind_value": "Audio_Output.reflection_head"
+                    }
+                  ]
+                },
+                {
+                  "name": "diffraction_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.diffraction",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "diffraction",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "UTD=Utd|BTM=Btm|Off",
+                      "bind_value": "Audio_Output.diffraction"
+                    }
+                  ]
+                },
+                {
+                  "name": "crossing_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.crossing",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "crossing",
+                      "kind": "Selector",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "text": "Plane wave=Plane_Wave|Evanescent",
+                      "bind_value": "Audio_Output.crossing"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.order",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "order",
+                      "kind": "Slider",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "bind_value": "Acoustics_Settings.order",
+                      "range": [
+                        0,
+                        2,
+                        1
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "name": "rays_row",
+                  "kind": "Box",
+                  "gap": 10,
+                  "align_y": "center",
+                  "children": [
+                    {
+                      "name": "",
+                      "kind": "Text",
+                      "key": "gallery_panel.rays",
+                      "look": {
+                        "size": 15,
+                        "color": "#c8d2e6",
+                        "text_y": "center"
+                      },
+                      "width": 170,
+                      "height": 26
+                    },
+                    {
+                      "name": "rays",
+                      "kind": "Slider",
+                      "look": {
+                        "fill": "#1e2434",
+                        "stroke": "#5a6e96",
+                        "track": "#343a4c",
+                        "knob": "#ebf0fa",
+                        "mark": "#78a0ff",
+                        "radius": 6,
+                        "border": 1,
+                        "size": 15,
+                        "color": "#ffffff",
+                        "hover": {
+                          "stroke": "#8ca5d7"
+                        }
+                      },
+                      "width": 200,
+                      "height": 26,
+                      "bind_value": "Acoustics_Settings.rays",
+                      "range": [
+                        0,
+                        64,
+                        4
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "close",
+          "kind": "Button",
+          "look": {
+            "fill": "#1e2434",
+            "stroke": "#5a6e96",
+            "track": "#343a4c",
+            "knob": "#ebf0fa",
+            "mark": "#78a0ff",
+            "radius": 6,
+            "border": 1,
+            "size": 15,
+            "color": "#ffffff",
+            "hover": {
+              "stroke": "#8ca5d7"
+            }
+          },
+          "padding": 8,
+          "children": [
+            {
+              "name": "",
+              "kind": "Text",
+              "key": "close",
+              "look": {
+                "size": 15,
+                "color": "#c8d2e6",
+                "text_y": "center"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

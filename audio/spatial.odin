@@ -21,8 +21,9 @@ Attenuation :: struct {
     rolloff:f32,
     // Nearer than this a voice is heard less and less from its direction and
     // at the listener from no side, so passing through it does not jump between
-    // ears: the share of its direction rises as a smootherstep from 0 at the
-    // listener to 1 here, flat at both ends. 0: always from its direction.
+    // ears: the share of its direction rises as a smootherstep (Perlin 2002,
+    // 6s^5 - 15s^4 + 10s^3) from 0 at the listener to 1 here, flat at both
+    // ends. 0: always from its direction.
     near_radius:f32,
     // Of a stereo sound: how far apart its two channels are heard, in meters
     // across the source, so it is wide up close and narrows to a point far
@@ -49,6 +50,8 @@ Listener :: struct {
     position,velocity:[3]f32,
     rotation:quaternion128,
     medium:[BANDS]f32, // the part of each band what surrounds it lets through: 1 in the air
+    absorption:[BANDS]f32, // nepers a meter the medium it is in takes of each band (listener_air_set)
+    speed_of_sound:f32,    // m/s in it: of the delay and the Doppler of the voices heard from it
 }
 
 attenuation_gain :: proc "contextless" (a:Attenuation,distance:f32) -> f32 {
@@ -117,15 +120,22 @@ spatial_gains :: proc "contextless" (m:^Mixer,v:^Mix_Voice) -> [4]f32 {
     if v.spatial_dirty || v.listener_serial!=m.listener_serial {
         l:=listener_of(m,v.listener)
         direction,distance:=listener_direction(l.position,l.rotation,v.position)
-        directivity:=directivity_gain(v.directivity,v.position,v.rotation,l.position)
-        v.direct_gain,v.eq_target=direct_gain_eq(attenuation_gain(v.attenuation,distance),directivity,air_absorption(distance)*l.medium,v.occlusion,v.transmission)
+        directivity:=directivity_bands(v.directivity,v.position,v.rotation,l.position)*v.crossing
+        v.direct_gain,v.eq_target=direct_gain_eq(attenuation_gain(v.attenuation,distance),directivity,air_absorption(distance,l.absorption)*l.medium,v.occlusion,v.transmission,m.eq_depth_now)
         v.direction=direction
         v.blend=1
-        if r:=v.attenuation.near_radius;distance<r {s:=distance/r;v.blend=s*s*s*(s*(6*s-15)+10)}
+        if r:=v.attenuation.near_radius;distance<r {s:=distance/r;v.blend=s*s*s*(s*(6*s-15)+10)} // smootherstep (Perlin 2002)
         v.spread=math.atan(0.5*max(v.attenuation.spread,0)/max(distance,1e-4))
+        // In a room of measured level its tail is as loud anywhere in the room (a diffuse field): it sends as it
+        // would be heard from 1 m (room_level_gain).
+        v.send_scale=1
+        if room_leveled(m) {
+            near,far:=attenuation_gain(v.attenuation,1),attenuation_gain(v.attenuation,distance)
+            v.send_scale=min(near/far,SEND_SCALE_MAX) if far>0 else 0
+        }
         // A voice that goes from one listener to another, or two that move apart, would jump in
         // pitch: with more than one, only the source moves.
-        v.spatial_pitch=doppler_pitch(l.position,l.velocity if m.listener_count==1 else {},v.position,v.velocity,v.doppler,m.speed_of_sound)
+        v.spatial_pitch=doppler_pitch(l.position,l.velocity if m.listener_count==1 else {},v.position,v.velocity,v.doppler,l.speed_of_sound)
         v.spatial_dirty=false;v.listener_serial=m.listener_serial
     }
     stereo:=v.source.channels==2
@@ -185,13 +195,15 @@ spatial_post :: proc "contextless" (m:^Mixer,v:^Mix_Voice,out:[^]f32,from,to:int
         current:=int(v.eq_current)
         moved:=false
         for i in 0..<BANDS {moved||=!(abs(v.eq_target[i]-v.eq_gains[i])<=EQ_GAIN_STEP*v.eq_gains[i])}
+        moved||=v.eq_depth!=m.eq_depth_now
         Change :: enum u8 {Steady,In,Out,Moved}
         change:=Change.Steady
         switch {
         case !v.eq_on:
             change=.In
             v.eq_current,v.eq_gains,v.eq_state=0,v.eq_target,{}
-            v.eq[0]=eq_filters(v.eq_gains,m.sample_rate)
+            filters,stages:=eq_filters(v.eq_gains,m.sample_rate,m.eq_depth_now)
+            v.eq[0],v.eq_count[0],v.eq_depth=filters,u8(stages),m.eq_depth_now
             v.eq_on=true
         case flat:
             change=.Out
@@ -199,25 +211,30 @@ spatial_post :: proc "contextless" (m:^Mixer,v:^Mix_Voice,out:[^]f32,from,to:int
         case moved:
             change=.Moved
             v.eq_current=u8(1-current)
-            v.eq[1-current],v.eq_state[1-current]=eq_filters(v.eq_target,m.sample_rate),v.eq_state[current]
-            v.eq_gains=v.eq_target
+            filters,stages:=eq_filters(v.eq_target,m.sample_rate,m.eq_depth_now)
+            v.eq[1-current],v.eq_count[1-current],v.eq_state[1-current]=filters,u8(stages),v.eq_state[current]
+            // A filter the old cascade did not run starts from rest.
+            for &channel in v.eq_state[1-current] {
+                for k in int(v.eq_count[current])..<stages {channel[k]={}}
+            }
+            v.eq_gains,v.eq_depth=v.eq_target,m.eq_depth_now
         }
         for c in 0..<channels {
             x:=m.spatial_mono[c*CHUNK_FRAMES:][:count]
             old:=m.spatial_old[c*CHUNK_FRAMES:][:count]
             for i in 0..<count {x[i]=out[(from+i)*2+c]}
             switch change {
-            case .Steady:eq_run(&v.eq[current],&v.eq_state[current][c],x)
+            case .Steady:eq_run(&v.eq[current],&v.eq_state[current][c],x,int(v.eq_count[current]))
             case .In:
                 copy(old,x)
-                eq_run(&v.eq[0],&v.eq_state[0][c],x)
+                eq_run(&v.eq[0],&v.eq_state[0][c],x,int(v.eq_count[0]))
             case .Out:
                 copy(old,x)
-                eq_run(&v.eq[current],&v.eq_state[current][c],old)
+                eq_run(&v.eq[current],&v.eq_state[current][c],old,int(v.eq_count[current]))
             case .Moved:
                 copy(old,x)
-                eq_run(&v.eq[current],&v.eq_state[current][c],old)
-                eq_run(&v.eq[1-current],&v.eq_state[1-current][c],x)
+                eq_run(&v.eq[current],&v.eq_state[current][c],old,int(v.eq_count[current]))
+                eq_run(&v.eq[1-current],&v.eq_state[1-current][c],x,int(v.eq_count[1-current]))
             }
             for i in 0..<count {out[(from+i)*2+c]=x[i] if change==.Steady else old[i]+(x[i]-old[i])*(f32(i)/f32(count))}
         }
@@ -248,6 +265,18 @@ listener_set :: proc(m:^Mixer,position:[3]f32,rotation:quaternion128,velocity:[3
     return command_push(m,{kind=.Listener,index=u32(slot),vectors={position,velocity,transmission_clamp(medium)},rotation=quat_unit(rotation)})
 }
 
+
+// The medium the listener of slot is in, as sound crosses it: the nepers a meter it takes of each band
+// (AIR_ABSORPTION in the air) and its speed of sound, of the delay and the Doppler of the voices heard
+// from it (Mixer_Desc.speed_of_sound in the air). Every voice heard from it takes them at once; the
+// delay of a voice is that of where it started. False for values that are not finite, an absorption
+// under 0 or a speed not above 0.
+listener_air_set :: proc(m:^Mixer,slot:int,absorption:[BANDS]f32,speed_of_sound:f32) -> bool {
+    if slot<0 || slot>=LISTENERS_MAX || !finite3(absorption) || !(absorption[0]>=0 && absorption[1]>=0 && absorption[2]>=0) {return false}
+    if !(speed_of_sound>0) || !finite(speed_of_sound) {return false}
+    return command_push(m,{kind=.Listener_Air,index=u32(slot),vectors={0=absorption},value=speed_of_sound})
+}
+
 // How many listeners hear, 1 to LISTENERS_MAX: those of the first slots. With
 // more than one, the motion of a listener moves no pitch. False for another count.
 listeners_set_count :: proc(m:^Mixer,count:int) -> bool {
@@ -266,3 +295,27 @@ mixer_set_output :: proc(m:^Mixer,kind:Output_Kind) -> bool {
     return true
 }
 mixer_output :: proc(m:^Mixer) -> Output_Kind {return m.output}
+
+// How deep the EQ of each spatial voice takes a band under its loudest (Eq_Depth). False for a depth
+// that is none of them or a full queue.
+mixer_set_eq_depth :: proc(m:^Mixer,depth:Eq_Depth) -> bool {
+    if depth!=.Steam_Audio && depth!=.Deep {return false}
+    if depth==m.eq_depth {return true}
+    if !command_push(m,{kind=.Eq_Depth,index=u32(depth)}) {return false}
+    m.eq_depth=depth
+    return true
+}
+
+mixer_eq_depth :: proc(m:^Mixer) -> Eq_Depth {return m.eq_depth}
+
+// Reflects each channel of a stereo voice (Stereo) or its mid alone (Mid), from the next chunk on (reflections.odin).
+// False for a width that is not one, or a full queue.
+mixer_set_reflection_width :: proc(m:^Mixer,width:Reflection_Width) -> bool {
+    if width!=.Mid && width!=.Stereo {return false}
+    if width==m.reflection_width {return true}
+    if !command_push(m,{kind=.Reflection_Width,index=u32(width)}) {return false}
+    m.reflection_width=width
+    return true
+}
+
+mixer_reflection_width :: proc(m:^Mixer) -> Reflection_Width {return m.reflection_width}

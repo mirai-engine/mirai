@@ -5,12 +5,15 @@ import "base:runtime"
 // Room and bus reverb: two parallel stages summing into a stereo return.
 //
 //   - Early reflections: stereo input bandwidth low-pass feeding two
-//     4-channel feedback delay networks (one per channel) with embedded
-//     all-pass diffusion, per-line absorption and an orthogonal 4x4 matrix.
-//   - Late reflections: mono input bandwidth low-pass and four series
-//     all-pass diffusers feeding a figure-eight cross-coupled two-plate tank
-//     with quadrature-modulated all-pass delays, damping low-pass filters
-//     and a 7-tap decorrelated stereo output matrix.
+//     4-channel feedback delay networks (one per channel, the network of
+//     Stautner and Puckette 1982) with embedded all-pass diffusion,
+//     per-line absorption (after Jot and Chaigne 1991) and an orthogonal
+//     4x4 matrix.
+//   - Late reflections: the plate of Dattorro 1997 ("Effect Design, Part 1:
+//     Reverberator and Other Filters", JAES 45(9)): mono input bandwidth
+//     low-pass and four series all-pass diffusers feeding a figure-eight
+//     cross-coupled two-plate tank with quadrature-modulated all-pass delays,
+//     damping low-pass filters and a 7-tap decorrelated stereo output matrix.
 //
 // The mixer holds one room reverb (voices send a share via Voice_Desc.reverb
 // and its return plays into a bus) and one reverb per bus (applied in place

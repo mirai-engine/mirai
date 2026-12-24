@@ -25,6 +25,7 @@
 | `showcase`, `interface` | HUD, world panels, menus, inventory, dialogue |
 | `destruction`, `dig` | Walls that break; digging, dust, pieces and ore |
 | `physics_gallery`, `vfx_gallery` | Stations of physics and of effects |
+| `fluid_gallery` | [Fluid media](../../mirai-world/references/fluid-media.md) in vessels at their temperatures, probes that float or sink by real densities, live labels; SF6 poured under a foil boat (`Fluid_Vessel.pour`); a pour of water in pulses (`Gallery_Pour`); OpenFOAM's damBreak and sloshingTank2D (`Gallery_Roller`); pits of CO₂ and SF6 with pink noise and a singer of Fant's vowels (`Vocal_Tract`); rooms whose reverb rays measure; a shaking table (`Fluid_Motion.Mechanical`, `Shallow`, `Vof`); G opens the panel (`fluid_gallery.odin`, `gallery_panel.odin`) |
 | `ocean`, `raft_oceanography` | [Water](../../mirai-world/references/water.md), buoyancy, swimming, the [lab of waves](../../mirai-world/references/waves.md#demo) (L) |
 | `animation_gallery` | [Animation gallery](animation-gallery.md) with [rigs](../../mirai-animation/references/animation-rigs.md) and [morphs](../../mirai-animation/references/animation.md#morph-targets) |
 | `forest`, `foliage_extreme` | Procedural foliage |

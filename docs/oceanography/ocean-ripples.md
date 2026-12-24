@@ -21,6 +21,38 @@ $$
 - $e = \mathrm{sat}(d_{edge}/4)$ fades the waves over the last 4 cells.
 - $s$ is the source, in metres.
 
+### The fluid's own physics
+
+A fluid whose substance gives a surface tension, a viscosity and a density
+([fluid_media](../../.agents/skills/mirai-world/references/fluid-media.md)), under the gravity of
+the world:
+
+- **Gravity:** $g = |\mathbf{g}|$ of the world (`World.gravity`), not a constant. On the Moon the
+  waves swing $\sqrt{9.81/1.62}$ slower.
+- **Surface tension:** the capillary term of the dispersion, $\omega^2 = g k (1 + k^2 L^2) \tanh kD$
+  with $L^2 = \sigma/(\rho g)$ ([T] 33). It multiplies `Exact`'s factors and `Appendix`'s kernel,
+  and raises the substeps by the stiffness at $k_{max}$.
+- **Viscosity:** each wave loses $2\nu k^2$ of its amplitude a second (Lamb, *Hydrodynamics*, §348).
+  The step adds the term $4\nu\,\nabla^2\,\partial h/\partial t$, explicit, by a stencil of five
+  cells (0 past the edge):
+
+  $$
+  h^{n+1} \mathrel{+}= 4\nu\Delta t\Delta^{-2}\big(\textstyle\sum_{4} r - 4r\big),
+  \quad r = h^n - h^{n-1}
+  $$
+
+  It needs $4\nu\Delta t/\Delta^2 \le 1/4$: the step takes $\lceil 16\nu\Delta t/\Delta^2\rceil$
+  substeps or more, at most `RIPPLE_VISCOUS` (32): a liquid more viscous (pitch, molten glass)
+  damps at the $\nu$ those hold, which still flattens its ripples within the step.
+- **Accuracy of the viscous term:** the stencil takes $k^2$ as $2(1-\cos k\Delta)/\Delta^2$, 5 %
+  under at 8 cells a wave, and converges as the cells shrink. In the grid a packet of 8 cells falls
+  within 3 % of Lamb's rate (`viscosity_damps_the_ripples_as_lamb_says`).
+- **Without a substance** (no surface tension, no viscosity, $g$ = 9.81) every product is the one of
+  before (by 1, or absent), so the bits are those of before.
+- **`ripple_damping` ($\alpha$) stays** as the losses no viscosity explains: breaking and
+  contamination.
+- **A Fourier sea keeps $g$ = 9.81:** its spectra (JONSWAP, TMA) are fits of seas of the Earth.
+
 ## The vertical derivative
 
 The vertical operator ([T] 50–52) is
