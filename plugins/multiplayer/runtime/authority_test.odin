@@ -5,6 +5,7 @@ import "core:testing"
 import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:engine/scene"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:host"
 import wire "mirai:net"
@@ -23,9 +24,9 @@ remote_follows_what_a_client_holds_on_a_server_and_a_new_role_clears_it :: proc(
     e:=net_test_body(&world,&info,1)
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=17,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,17))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,0,.Server)) {return}
     defer session_destroy(&s)
@@ -73,9 +74,9 @@ remote_follows_the_replicas_a_client_neither_predicts_nor_holds :: proc(t:^testi
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=13,endpoints=2,packets=64}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,13))
+    defer transport.sim_destroy(&network)
     s:Net_Session
     if !testing.expect(t,net_test_session(&s,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&s)

@@ -9,6 +9,7 @@ import inp "mirai:engine/input"
 import "mirai:engine/render"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import mm "mirai:std/math"
 
@@ -122,9 +123,9 @@ a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends :: proc(t:^t
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=77,endpoints=2,packets=1024})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,77)) {return}
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client)) {return}
         shares[index].session=&session
@@ -132,8 +133,8 @@ a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends :: proc(t:^t
     defer for &session in sessions {session_destroy(&session)}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
-    for index in 0..<2 {wire.sim_endpoint_conditions(&network,index,{latency=0.03})}
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
+    for index in 0..<2 {network.endpoints[index].line.conditions={latency=0.03}}
     server,client:=&worlds[0],&worlds[1]
     connected:Connection
     drove,held:=0,0
@@ -141,7 +142,7 @@ a_free_orbit_turned_by_its_player_moves_the_body_alike_on_both_ends :: proc(t:^t
     sent:=inp.Seat_View{yaw=-math.PI/2,pitch=0.25,eye={0,1.5,2},kind=.Apart}
     for tick in 1..<360 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],core.world_ref(server,&info),nil,wire.host_poll(&sessions[0].host),&server.remote)
         for event in net_test_arrived(&sessions[0]) {

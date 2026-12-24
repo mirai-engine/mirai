@@ -15,6 +15,7 @@ import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:std/serial"
+import "mirai:transport"
 import wire "mirai:net"
 
 // The network of a world: one wire.Host, the protocol of the replicated
@@ -145,8 +146,8 @@ Net_Session :: struct {
     protocol:wire.Protocol,
     host:wire.Host,
     host_ready,built:bool,
-    udp:wire.Udp,
-    conditioner:wire.Conditioner, // between the socket and the host when the launch asks for a worse link
+    udp:transport.Udp,
+    conditioner:transport.Conditioner, // between the socket and the host when the launch asks for a worse link
     types:[]Net_Type,           // by type of the protocol
     fragments:[]wire.Fragment_Id, // by table of the world info: the fragment of a replicated component
     events:[]Net_Event,
@@ -166,9 +167,9 @@ Net_Session :: struct {
     taken:u32,    // client: the last place asked before a tick began, which its simulation took
     port:int,       // server: of the socket
     invite:wire.Invite_Key, // server: of its invitation, none: anyone joins; client: what the code it brings carries
-    targets:[wire.ROUTE_CAPACITY]wire.Address, // client: routes from invite_give
+    targets:[3]transport.Address, // client: where its server may be, from invite_give
     invite_code:string, // server: the code of the invitation, once the router answered
-    mapping:wire.Port_Mapping, // server: of the port, when it made its own invitation
+    mapping:transport.Port_Mapping, // server: of the port, when it made its own invitation
     mapping_on:bool,
     now:f64,
     status:Status,
@@ -193,7 +194,7 @@ Net_Session :: struct {
 @(private)
 Told :: struct {
     joined,lost,served,invited:bool,
-    seen,refused,dropped:u64,
+    seen,refused:u64,
     problems:u64, // last report serial seen by the headless player
 }
 
@@ -331,7 +332,8 @@ session_fail :: proc(s:^Net_Session,allocator:runtime.Allocator,reason:string) {
 session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> (error:Open_Error,refused:wire.Refusal) {
     allocator:=app.allocator
     d:=&s.desc
-    routes:wire.Route_Collector
+    targets:[len(s.targets)+1]transport.Address
+    copy(targets[:],s.targets[:])
     online:=s.wanted.host_online || s.wanted.match_join[0]!=0
     code:wire.Play_Join_Code
     if online {
@@ -348,17 +350,12 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
         }
     }
     if s.mode==.Server {
-        if !wire.udp_open_any(&s.udp,port) {return .Transport_Failed,{}}
+        if !transport.udp_open_any(&s.udp,port) {return .Transport_Failed,{}}
         s.port=int(s.udp.address.port)
         if s.wanted.invite {
             if s.invite=={} {
-                invite,made:=wire.invite_key()
-                s.invite=invite
-                if !made {
-                    session_destroy(s)
-                    return .Host_Failed,{field="invite",range="a system that gives secure random bytes"}
-                }
-                if !s.invite_lan {s.mapping_on=wire.mapping_start(&s.mapping,u16(s.port))}
+                s.invite,_=wire.invite_key()
+                if !s.invite_lan {s.mapping_on=transport.mapping_start(&s.mapping,u16(s.port))}
             }
         }
     } else {
@@ -366,46 +363,42 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
             connect:=base.text_get(s.wanted.connect[:])
             if invitation,refused:=wire.invite_decode(connect);refused==.None {
                 if s.invite!={} && s.invite!=invitation.key {return .Transport_Failed,{}}
-                wire.invite_routes(&routes,invitation)
+                given,_:=wire.invite_addresses(invitation)
+                copy(targets[:],given[:])
                 s.invite=invitation.key
             } else {
                 if refused==.Version {return .Invite_Version,{}}
-                address,parsed:=wire.address_parse(connect)
+                address,parsed:=transport.address_parse(connect)
                 if !parsed {return .Transport_Failed,{}}
                 if address.port==0 {address.port=u16(port)}
-                wire.route_add(&routes,{address,.Manual})
+                targets[len(s.targets)]=address
             }
         }
-        if s.targets!={} {
-            if s.invite.secret==0 {return .Transport_Failed,{}}
-            for target in s.targets {
-                if target.kind==.IP4 || target.kind==.IP6 {wire.route_add(&routes,{target,.Manual})}
-            }
-        }
-        if !online && routes.diagnostics.collected==0 {return .Transport_Failed,{}}
-        if !wire.udp_open_any(&s.udp,0) {return .Transport_Failed,{}}
+        if s.targets!={} && s.invite.secret==0 {return .Transport_Failed,{}}
+        if !online && targets=={} {return .Transport_Failed,{}}
+        if !transport.udp_open_any(&s.udp,0) {return .Transport_Failed,{}}
         if !online && !s.udp.dual {
-            if routes.diagnostics.ipv4==0 {wire.udp_close(&s.udp);return .Transport_Failed,{}}
-            for &target in routes.addresses {if target.kind==.IP6 {target={}}}
+            for &target in targets {if target.kind==.IP6 {target={}}}
+            if targets=={} {transport.udp_close(&s.udp);return .Transport_Failed,{}}
         }
     }
     if !protocol_build(s,w) {
         session_destroy(s)
         return .Protocol_Failed,{}
     }
-    transport:=wire.udp_transport(&s.udp)
+    network:=transport.udp_transport(&s.udp)
     wanted:=&s.wanted
     if wanted.latency>0 || wanted.jitter>0 || wanted.loss>0 {
-        conditions:=wire.Sim_Conditions{latency=wanted.latency,jitter=wanted.jitter,loss=wanted.loss}
-        if !wire.conditioner_init(&s.conditioner,transport,conditions,{seed=d.seed,allocator=allocator}) {
+        conditions:=transport.Link_Conditions{latency=wanted.latency,jitter=wanted.jitter,loss=wanted.loss}
+        if !transport.conditioner_init(&s.conditioner,network,conditions,d.seed,allocator) {
             session_destroy(s)
             return .Out_Of_Memory,{}
         }
-        transport=wire.conditioner_transport(&s.conditioner)
+        network=transport.conditioner_transport(&s.conditioner)
     }
     host_desc:=wire.Host_Desc{
-        mode=s.mode,transport=transport,protocol=&s.protocol,protocol_id=d.protocol_id,version=d.version,
-        seed=d.seed,invite=s.invite,max_connections=d.max_clients,tick_rate=int(1/app.tick_dt+0.5),replication=d.replication,allocator=allocator,
+        mode=s.mode,network=network,protocol=&s.protocol,protocol_id=d.protocol_id,version=d.version,
+        invite=s.invite,max_connections=d.max_clients,tick_rate=int(1/app.tick_dt+0.5),replication=d.replication,allocator=allocator,
         timeout=d.timeout,connect_timeout=d.connect_timeout,hold=s.follows,
         channels=JOURNAL_CHANNELS,
     }
@@ -433,8 +426,7 @@ session_open :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,port:int) -> 
     }
     world_seen(s,w)
     if s.mode==.Client {
-        addresses:=routes.addresses[:routes.diagnostics.collected]
-        if !online && wire.host_connect(&s.host,..addresses)!=.None {
+        if !online && wire.host_connect(&s.host,..targets[:])!=.None {
             session_destroy(s)
             return .Host_Failed,{}
         }
@@ -596,9 +588,9 @@ session_destroy :: proc(s:^Net_Session) {
         wire.host_destroy(&s.host)
         s.host_ready=false
     }
-    if s.conditioner.allocator.procedure!=nil {wire.conditioner_destroy(&s.conditioner)}
+    if s.conditioner.inner.send!=nil {transport.conditioner_destroy(&s.conditioner)}
     online_end(s)
-    if s.udp.open {wire.udp_close(&s.udp)}
+    if s.udp.open {transport.udp_close(&s.udp)}
     if s.built {
         wire.protocol_destroy(&s.protocol)
         serial.schema_destroy(&s.schema)
@@ -618,7 +610,7 @@ session_destroy :: proc(s:^Net_Session) {
     delete(s.scratch,allocator);s.scratch=nil
     delete(s.invite_code,allocator);s.invite_code=""
     crypto.zero_explicit(&s.invite,size_of(s.invite))
-    if s.mapping_on {wire.mapping_close(&s.mapping)}
+    if s.mapping_on {transport.mapping_close(&s.mapping)}
     s.mapping_on=false
     if s.status_file!=nil {
         os.close(s.status_file)
@@ -656,7 +648,6 @@ reason_text :: proc(s:^Net_Session,reason:Disconnect_Reason) -> string {
     case .Denied_Protocol:   return fmt.tprintf("the server %s refused the connection: its libraries do not produce the same network protocol as those of this project (here %016x); build both ends from the same sources",address,s.protocol.hash)
     case .Denied_Version:    return fmt.tprintf("the server %s refused the connection: it is of another version",address)
     case .Denied_Full:       return fmt.tprintf("the server %s is full",address)
-    case .Denied_Security:   return fmt.tprintf("the server %s answered with keys it could not have made: it is not the server it says",address)
     case .Closed:            return fmt.tprintf("the server %s closed the connection",address)
     case .Timeout:           return fmt.tprintf("the connection to the server %s was lost: it stopped answering",address)
     case .Kicked:            return fmt.tprintf("the server %s kicked this client",address)
@@ -710,11 +701,7 @@ report_update :: proc(s:^Net_Session,app:^host.App) {
     }
     if refused:=s.host.stats.handshakes_refused;refused!=told.refused {
         told.refused=refused
-        fmt.printfln("mirai: %d connection attempts refused: another protocol or a full server",refused)
-    }
-    if dropped:=s.host.stats.handshakes_dropped;dropped!=told.dropped {
-        told.dropped=dropped
-        fmt.printfln("mirai: %d connection attempts left without an answer: without the invitation of this game, or an old or forged cookie",dropped)
+        fmt.printfln("mirai: %d connection attempts refused: another protocol, without the invitation of this game, or a full server",refused)
     }
     if s.until_empty && s.joined>0 && s.connections==0 {host.app_exit(app,host.PLAYER_OK)}
 }
@@ -753,12 +740,12 @@ status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems
     rtt:=0.0
     if s.mode==.Client && s.host_ready {rtt=wire.clock_state(&s.host).rtt*1000}
     // The UDP bytes of the whole host both ways: the bandwidth of a run.
-    // And the connection attempts it denied, or left without an answer.
-    sent,received,refused,dropped:u64
+    // And the connection attempts it refused.
+    sent,received,refused:u64
     if s.host_ready {
         totals:=wire.host_stats(&s.host)
         sent,received=totals.bytes_sent,totals.bytes_received
-        refused,dropped=totals.handshakes_refused,totals.handshakes_dropped
+        refused=totals.handshakes_refused
     }
     // Of the client, how far its tick runs ahead of the estimate of the
     // server's and why (bias, jitter), and the corrections it could not
@@ -769,8 +756,8 @@ status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems
         ahead,bias,jitter=f64(tick)-clock.server,clock.bias,clock.jitter*1000
         margin,margin_low=wire.clock_margin_take(&s.host)
     }
-    os.write_string(file,fmt.tprintf("status frame=%d tick=%d role=%v net=%v reason=%v connections=%d joined=%d left=%d lost=%d objects=%d problems=%d resimulations=%d placed=%d switched=%d retyped=%d rtt_ms=%.0f sent=%d received=%d refused=%d dropped=%d ahead=%.1f bias=%.1f jitter_ms=%.0f deferred=%d unverified=%d history_resets=%d margin=%.0f margin_low=%.0f views_corrected=%d\n",
-        frame,tick,s.mode,s.status,s.reason,s.connections,s.joined,s.left,s.lost,s.stats.objects,len(core.problems_list(problems)),s.stats.corrected,s.stats.placed,s.stats.switched,s.stats.retyped,rtt,sent,received,refused,dropped,ahead,bias,jitter,s.stats.deferred,s.stats.unverified,s.stats.history_resets,margin,margin_low,s.stats.views_corrected))
+    os.write_string(file,fmt.tprintf("status frame=%d tick=%d role=%v net=%v reason=%v connections=%d joined=%d left=%d lost=%d objects=%d problems=%d resimulations=%d placed=%d switched=%d retyped=%d rtt_ms=%.0f sent=%d received=%d refused=%d ahead=%.1f bias=%.1f jitter_ms=%.0f deferred=%d unverified=%d history_resets=%d margin=%.0f margin_low=%.0f views_corrected=%d\n",
+        frame,tick,s.mode,s.status,s.reason,s.connections,s.joined,s.left,s.lost,s.stats.objects,len(core.problems_list(problems)),s.stats.corrected,s.stats.placed,s.stats.switched,s.stats.retyped,rtt,sent,received,refused,ahead,bias,jitter,s.stats.deferred,s.stats.unverified,s.stats.history_resets,margin,margin_low,s.stats.views_corrected))
     for &p in core.problems_list(problems) {problem_write(file,&p)}
     transforms:=core.world_table_of(w,core.Transform)
     // own: on a server, 1 for what a connection owns; on a client, how it lives there: 0 here, 1 interpolated, 2 predicted.
@@ -799,18 +786,18 @@ is_server :: proc(s:core.Ref(Net_Session)) -> bool {return s.host_ready && s.mod
 @(private)
 invite_update :: proc(s:^Net_Session) -> bool {
     if !s.host_ready || s.mode!=.Server || s.invite=={} || s.invite_code!="" {return false}
-    if s.mapping_on && wire.mapping_poll(&s.mapping).phase==.Pending {return false}
+    if s.mapping_on && transport.mapping_poll(&s.mapping).phase==.Pending {return false}
     mapping:=s.mapping_on?&s.mapping:nil
     code:=wire.invite_make(s.invite,s.port,mapping,s.udp.dual && !s.invite_lan)
     s.invite_code=wire.invite_encode(code,s.allocator)
     return true
 }
 
-// A server given a key maps no port. A client given its routes connects
-// directly. The key stays outside the World and the session zeroes it on close.
-invite_give :: proc(s:^Net_Session,key:wire.Invite_Key,
-                    targets:[wire.ROUTE_CAPACITY]wire.Address={}) {
-    s.invite,s.targets=key,targets
+// A server given a key maps no port. A client is given where its server may be
+// too. The key stays outside the World and the session zeroes it on close.
+invite_give :: proc(s:^Net_Session,invite:wire.Invitation) {
+    s.invite=invite.key
+    s.targets,_=wire.invite_addresses(invite)
 }
 
 // The code of the invitation of this server, for the game to show: empty

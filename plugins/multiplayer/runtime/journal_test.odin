@@ -10,6 +10,7 @@ import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:transport"
 
 @(private="file") TOY_JOURNAL :: u32(0x746f79)
 @(private="file") TOY_KEY :: Journal_Key{1,0}
@@ -74,8 +75,8 @@ Toy_Pair :: struct {
     sessions:[2]Net_Session,
     problems:[2]core.Problems,
     toys:[2]Toy,
-    network:wire.Sim_Network,
-    sockets:[2]wire.Udp,
+    network:transport.Sim_Network,
+    sockets:[2]transport.Udp,
     udp:bool,
     base:f64,
     rewinds:Net_Rewinds,
@@ -102,14 +103,14 @@ pair_init :: proc(t:^testing.T,p:^Toy_Pair,udp:bool) -> bool {
     p.udp=udp
     if udp {
         for &socket in p.sockets {
-            if !testing.expect(t,wire.udp_open(&socket,wire.address_loopback(0)),"a UDP socket on localhost") {return false}
+            if !testing.expect(t,transport.udp_open(&socket,transport.address_ip4(127,0,0,1,0)),"a UDP socket on localhost") {return false}
         }
-    } else if !wire.sim_network_init(&p.network,{seed=31,endpoints=2,packets=4096}) {
+    } else if !transport.sim_init(&p.network,2,31) {
         return false
     }
     for &session,index in p.sessions {
-        exchange:wire.Transport
-        if udp {exchange=wire.udp_transport(&p.sockets[index])}
+        exchange:transport.Transport
+        if udp {exchange=transport.udp_transport(&p.sockets[index])}
         if !net_test_session(&session,&p.worlds[index],&p.info,&p.apps[index],&p.network,index,index==0?.Server:.Client,exchange) {return false}
         session.problems=&p.problems[index]
         p.shares[index].session=&session
@@ -124,8 +125,8 @@ pair_destroy :: proc(p:^Toy_Pair) {
     for &toy in p.toys {journal_free(&toy.journal)}
     for &world in p.worlds {core.world_destroy(&p.info,.World,&world)}
     for &app in p.apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    for &socket in p.sockets {wire.udp_close(&socket)}
-    if !p.udp {wire.sim_network_destroy(&p.network)}
+    for &socket in p.sockets {transport.udp_close(&socket)}
+    if !p.udp {transport.sim_destroy(&p.network)}
     delete(p.rewinds.queue.items)
     delete(p.info.messages)
     test_info_destroy(&p.info)
@@ -137,7 +138,7 @@ pair_destroy :: proc(p:^Toy_Pair) {
 @(private="file")
 pair_tick :: proc(p:^Toy_Pair,tick:u64,amount:u32) {
     now:=p.base+f64(tick)/60
-    if !p.udp {wire.sim_network_advance(&p.network,now)}
+    if !p.udp {p.network.now=now}
     for &session in p.sessions {wire.host_update(&session.host,now)}
     server_commands(&p.sessions[0],core.world_ref(&p.worlds[0],&p.info),nil,wire.host_poll(&p.sessions[0].host),&p.worlds[0].remote)
     client_commands(&p.sessions[1],core.world_ref(&p.worlds[1],&p.info),p.apps[1].assets,p.apps[1].allocator,wire.host_poll(&p.sessions[1].host))
@@ -173,7 +174,7 @@ pair_tick :: proc(p:^Toy_Pair,tick:u64,amount:u32) {
 // Until the handshake is done: on UDP in real time.
 @(private="file")
 pair_connect :: proc(t:^testing.T,p:^Toy_Pair,tick:^u64) -> bool {
-    endpoint:=p.udp?p.sockets[0].address:wire.address_memory(0)
+    endpoint:=p.udp?p.sockets[0].address:transport.address_memory(0)
     if !testing.expect_value(t,wire.host_connect(&p.sessions[1].host,endpoint),wire.Error.None) {return false}
     if !p.udp {
         for end:=tick^+200;p.sessions[1].status!=.Connected && tick^<end; {tick^+=1;pair_tick(p,tick^,0)}
@@ -205,7 +206,7 @@ operations_reach_a_client_once_and_in_order_and_a_late_one_gets_the_base_whole :
         if !testing.expect(t,pair_init(t,p,c.udp)) {return}
         noise:=u64(9)
         for &b in p.toys[0].padding {b=u8(base.splitmix_next(&noise))}
-        if !c.udp {for index in 0..<2 {wire.sim_endpoint_conditions(&p.network,index,{latency=0.05,jitter=0.01,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.03})}}
+        if !c.udp {for index in 0..<2 {p.network.endpoints[index].line.conditions={latency=0.05,jitter=0.01,loss=0.2,duplicate=0.1,reorder=0.1,reorder_delay=0.03}}}
         tick:u64
         // Before a late one connects, the server applies what only a base brings.
         if c.late {for tick<40 {tick+=1;pair_tick(p,tick,u32(tick))}}

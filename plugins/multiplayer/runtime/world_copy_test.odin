@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:core"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:host"
 import wire "mirai:net"
@@ -36,9 +37,9 @@ rollback_copy_failure_keeps_live_world_and_warm_publication_does_not_allocate ::
     app:=host.App{info=&info,allocator={rollback_allocator,&allocation},tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=19,endpoints=2,packets=128})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,19)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&session)
@@ -104,9 +105,9 @@ a_rollback_replays_its_ticks_and_leaves_the_clock_and_the_frame_where_they_were 
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared.net,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=23,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,23)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&session)
@@ -170,9 +171,9 @@ a_tick_a_library_asks_to_go_back_to_runs_again_from_the_copy_it_started_from :: 
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared.net,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=29,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,29)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&session)
@@ -230,9 +231,9 @@ history_copies_of_what_changed_equal_whole_copies_through_writes_layout_changes_
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=37,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,37)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&session)
@@ -309,9 +310,9 @@ sync_test_run :: proc(t:^testing.T,outside:bool,late:=false) -> (problems:core.P
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared.net,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=41,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,41)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client,settings={max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},sync_test=4})) {return}
     defer session_destroy(&session)
@@ -441,9 +442,9 @@ a_rollback_places_interpolated_replicas_as_far_behind_as_each_tick_did :: proc(t
     app:=host.App{info=&info,allocator=context.allocator,tick_dt=1.0/60,shared=&shared}
     defer {host.app_world_scratch_free(&app);delete(app.worlds)}
     net_test_physics(&world,&shared,&app)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=43,endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,43)) {return}
+    defer transport.sim_destroy(&network)
     session:Net_Session
     if !testing.expect(t,net_test_session(&session,&world,&info,&app,&network,1,.Client)) {return}
     defer session_destroy(&session)

@@ -7,6 +7,7 @@ import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 
 // A server (0) and two clients of worlds the generator would make, without
 // ticks: what arrives, the seats of the server and what each client says.
@@ -17,7 +18,7 @@ Party :: struct {
     apps:[3]host.App,
     sessions:[3]Net_Session,
     problems:[3]core.Problems,
-    network:wire.Sim_Network,
+    network:transport.Sim_Network,
     bindings:input.Input_Map,
     now:f64,
 }
@@ -25,7 +26,7 @@ Party :: struct {
 @(private="file")
 party_init :: proc(t:^testing.T,p:^Party) -> bool {
     p.info=net_test_info(t,follows=true) or_return
-    if !testing.expect(t,wire.sim_network_init(&p.network,{seed=7,endpoints=3,packets=512})) {return false}
+    if !testing.expect(t,transport.sim_init(&p.network,3,7)) {return false}
     for &world,index in p.worlds {
         net_test_init(&world,&p.info)
         world.root={changes=1}
@@ -40,7 +41,7 @@ party_init :: proc(t:^testing.T,p:^Party) -> bool {
 @(private="file")
 party_destroy :: proc(p:^Party) {
     for &session in p.sessions {session_destroy(&session);delete(session.reason_text)}
-    wire.sim_network_destroy(&p.network)
+    transport.sim_destroy(&p.network)
     for &world in p.worlds {core.world_destroy(&p.info,.World,&world)}
     delete(p.info.messages)
     test_info_destroy(&p.info)
@@ -49,7 +50,7 @@ party_destroy :: proc(p:^Party) {
 // A client connects to the server.
 @(private="file")
 party_join :: proc(t:^testing.T,p:^Party,index:int) -> bool {
-    return testing.expect_value(t,wire.host_connect(&p.sessions[index].host,wire.address_memory(0)),wire.Error.None)
+    return testing.expect_value(t,wire.host_connect(&p.sessions[index].host,transport.address_memory(0)),wire.Error.None)
 }
 
 // Another run of the client of a world: a session of its own, which connects.
@@ -68,7 +69,7 @@ party_rejoin :: proc(t:^testing.T,p:^Party,index:int,new_player:=false) -> bool 
 party_frames :: proc(p:^Party,frames:int) {
     for _ in 0..<frames {
         p.now+=1.0/60
-        wire.sim_network_advance(&p.network,p.now)
+        p.network.now=p.now
         for &session in p.sessions {
             if session.host_ready && !session.ended {wire.host_update(&session.host,p.now)}
         }
@@ -134,10 +135,10 @@ a_client_that_presents_the_id_of_another_player_does_not_take_its_seat :: proc(t
 
 // A transport that looks for the secret of a player in what its host sends.
 @(private="file")
-Scan :: struct {inner:wire.Transport,secret:[2]u64,datagrams,readable:int}
+Scan :: struct {inner:transport.Transport,secret:[2]u64,datagrams,readable:int}
 @(private="file")
-scan_transport :: proc(s:^Scan) -> wire.Transport {
-    return {data=s,send=proc(data:rawptr,batch:[]wire.Datagram) -> int {
+scan_transport :: proc(s:^Scan) -> transport.Transport {
+    return {data=s,send=proc(data:rawptr,batch:[]transport.Datagram) {
         s:=(^Scan)(data)
         for datagram in batch {
             s.datagrams+=1
@@ -146,8 +147,8 @@ scan_transport :: proc(s:^Scan) -> wire.Transport {
                 if bytes.index(datagram.bytes,mem.ptr_to_bytes(&half))>=0 {s.readable+=1}
             }
         }
-        return s.inner.send(s.inner.data,batch)
-    },receive=proc(data:rawptr,batch:[]wire.Datagram) -> int {
+        s.inner.send(s.inner.data,batch)
+    },receive=proc(data:rawptr,batch:[]transport.Datagram) -> int {
         s:=(^Scan)(data)
         return s.inner.receive(s.inner.data,batch)
     }}
@@ -162,8 +163,8 @@ the_secret_of_a_player_never_travels_readable :: proc(t:^testing.T) {
     if !party_init(t,p) {return}
     defer party_destroy(p)
     p.worlds[1].identity.secret={0x0123456789abcdef,0x7edcba9876543210}
-    scan:=Scan{inner=p.sessions[1].host.desc.transport,secret=p.worlds[1].identity.secret}
-    p.sessions[1].host.desc.transport=scan_transport(&scan)
+    scan:=Scan{inner=p.sessions[1].host.desc.network,secret=p.worlds[1].identity.secret}
+    p.sessions[1].host.desc.network=scan_transport(&scan)
     if !party_join(t,p,1) {return}
     party_frames(p,30)
     seat,_:=seat_of_player(p,player_id(scan.secret))

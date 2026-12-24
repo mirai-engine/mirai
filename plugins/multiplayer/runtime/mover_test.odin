@@ -6,6 +6,7 @@ import "mirai:engine/render"
 import "mirai:engine/scene"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 
 @(private)
@@ -80,10 +81,10 @@ a_predicted_platform_replays_the_server_reversal_and_switches_its_light :: proc(
     sessions:=make([]Net_Session,2)
     defer delete(sessions)
     problems:[2]core.Problems
-    network:wire.Sim_Network
-    ready:=wire.sim_network_init(&network,{seed=83,endpoints=2,packets=1024})
+    network:transport.Sim_Network
+    ready:=transport.sim_init(&network,2,83)
     if !testing.expect(t,ready) {return}
-    defer wire.sim_network_destroy(&network)
+    defer transport.sim_destroy(&network)
     decks:[2]core.Entity
     for &w,i in worlds {
         if !testing.expect(t,net_test_init(&w,&info)) {return}
@@ -118,13 +119,13 @@ a_predicted_platform_replays_the_server_reversal_and_switches_its_light :: proc(
     defer for &session in sessions {session_destroy(&session)}
     server,client:=&worlds[0],&worlds[1]
     s,c:=&sessions[0],&sessions[1]
-    testing.expect_value(t,wire.host_connect(&c.host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&c.host,transport.address_memory(0)),wire.Error.None)
     ref:=core.world_ref(client,&info)
     deck:=decks[1]
     corrected:u64
     for tick in 1..=60 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(s,core.world_ref(server,&info),nil,wire.host_poll(&s.host),&server.remote)
         client_commands(c,ref,nil,apps[1].allocator,wire.host_poll(&c.host))

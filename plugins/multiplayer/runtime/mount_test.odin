@@ -6,6 +6,7 @@ import "mirai:core"
 import inp "mirai:engine/input"
 import "mirai:host"
 import wire "mirai:net"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 
 // The test world of this package with mounts and what they derive.
@@ -114,9 +115,9 @@ a_client_enters_drives_and_leaves_a_boat_alike_on_both_ends :: proc(t:^testing.T
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=91,endpoints=2,packets=1024})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,91)) {return}
+    defer transport.sim_destroy(&network)
     for &session,index in sessions {
         settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},resimulate_budget=600,sync_test=index==1?4:0}
         if !testing.expect(t,net_test_session(&session,&worlds[index],&info,&apps[index],&network,index,index==0?.Server:.Client,settings=settings)) {return}
@@ -125,8 +126,8 @@ a_client_enters_drives_and_leaves_a_boat_alike_on_both_ends :: proc(t:^testing.T
     defer for &session in sessions {session_destroy(&session)}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
-    for index in 0..<2 {wire.sim_endpoint_conditions(&network,index,{latency=0.03})}
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
+    for index in 0..<2 {network.endpoints[index].line.conditions={latency=0.03}}
     server,client:=&worlds[0],&worlds[1]
     connected:Connection
     server_seat:core.Entity
@@ -134,7 +135,7 @@ a_client_enters_drives_and_leaves_a_boat_alike_on_both_ends :: proc(t:^testing.T
     rode_on_client:=false
     for tick in 1..<540 {
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],core.world_ref(server,&info),nil,wire.host_poll(&sessions[0].host),&server.remote)
         for event in net_test_arrived(&sessions[0]) {

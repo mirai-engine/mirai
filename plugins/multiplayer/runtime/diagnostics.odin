@@ -95,7 +95,7 @@ links :: proc(s:^Net_Session,out:[]Link_Stats) -> []Link_Stats {
         if count==len(out) {break}
         if connection==0 {continue}
         stats:=wire.connection_stats(&s.host,connection) or_continue
-        out[count]={connection=connection,rtt=stats.rtt,jitter=stats.jitter,loss=stats.loss}
+        out[count]={connection=connection,rtt=f32(stats.rtt),jitter=f32(stats.jitter),loss=stats.loss}
         count+=1
     }
     return out[:count]

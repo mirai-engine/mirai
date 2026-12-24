@@ -7,6 +7,7 @@ import "core:slice"
 import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
+import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:host"
 import wire "mirai:net"
@@ -145,33 +146,29 @@ correction_run :: proc(t:^testing.T,settings:Net_Settings,link:Correction_Link,s
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
     defer for &share in shares {phys.collider_meshes_free(&share.colliders)}
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{seed=seed,endpoints=2,packets=4096})) {return}
-    defer wire.sim_network_destroy(&network)
-    now:f64
-    clock :: proc(data:rawptr) -> f64 {return (cast(^f64)data)^}
-    conditioner:wire.Conditioner
-    if !testing.expect(t,wire.conditioner_init(&conditioner,wire.sim_endpoint_transport(&network,1),{latency=link.latency,jitter=link.jitter,loss=link.loss},{seed=seed+1,clock=clock,clock_data=&now,packets=4096})) {return}
-    defer wire.conditioner_destroy(&conditioner)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2,seed)) {return}
+    defer transport.sim_destroy(&network)
+    for &endpoint in network.endpoints {endpoint.line.conditions={latency=link.latency,jitter=link.jitter,loss=link.loss}}
     settings:=settings
     settings.max_objects,settings.predicted_capacity=64,16
     // The test runs the tick of the client itself, as far ahead as the link needs: its input is not delayed.
     settings.replication.input_delay={cover=-1,predict=-1}
     if !testing.expect(t,net_test_session(&sessions[0],&worlds[0],&info,&apps[0],&network,0,.Server,settings=settings)) {return}
-    if !testing.expect(t,net_test_session(&sessions[1],&worlds[1],&info,&apps[1],&network,1,.Client,wire.conditioner_transport(&conditioner),settings)) {return}
+    if !testing.expect(t,net_test_session(&sessions[1],&worlds[1],&info,&apps[1],&network,1,.Client,settings=settings)) {return}
     defer for &session in sessions {session_destroy(&session)}
     for &session,index in sessions {shares[index].session=&session}
     problems:[2]core.Problems
     sessions[0].problems,sessions[1].problems=&problems[0],&problems[1]
-    testing.expect_value(t,wire.host_connect(&sessions[1].host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&sessions[1].host,transport.address_memory(0)),wire.Error.None)
     // Its input reaches the server before the server simulates its tick.
     lead:=int((link.latency+link.jitter)*60)+3
     shown:[64][CORRECTION_BODIES][3]f32
     errors:[dynamic]f32
     defer delete(errors)
     for tick in 1..<CORRECTION_TICKS {
-        now=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        now:=f64(tick)/60
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         server_commands(&sessions[0],core.world_ref(&worlds[0],&info),nil,wire.host_poll(&sessions[0].host),&worlds[0].remote)
         for event in net_test_arrived(&sessions[0]) {
@@ -284,7 +281,7 @@ Correction_Fixture :: struct {
     world:Net_Test_World,
     shared:Net_Test_Shared,
     app:host.App,
-    network:wire.Sim_Network,
+    network:transport.Sim_Network,
     session:Net_Session,
     e:core.Entity,
     words:[]u32,
@@ -298,7 +295,7 @@ correction_fixture_init :: proc(t:^testing.T,f:^Correction_Fixture,role:Role,set
     f.shared={info=&f.info}
     f.app={info=&f.info,allocator=context.allocator,tick_dt=1/f32(rate),shared=&f.shared}
     net_test_physics(&f.world,&f.shared,&f.app)
-    if !testing.expect(t,wire.sim_network_init(&f.network,{seed=31,endpoints=2,packets=64})) {return false}
+    if !testing.expect(t,transport.sim_init(&f.network,2,31)) {return false}
     if !testing.expect(t,net_test_session(&f.session,&f.world,&f.info,&f.app,&f.network,1,.Client,settings=settings)) {return false}
     f.shared.session=&f.session
     s:=&f.session
@@ -318,7 +315,7 @@ correction_fixture_tick :: proc(f:^Correction_Fixture,tick:u32) {
 correction_fixture_destroy :: proc(f:^Correction_Fixture) {
     delete(f.words)
     session_destroy(&f.session)
-    wire.sim_network_destroy(&f.network)
+    transport.sim_destroy(&f.network)
     host.app_world_scratch_free(&f.app);delete(f.app.worlds)
     phys.collider_meshes_free(&f.shared.colliders)
     if f.info.sizes[.World]<=0 {return}
@@ -386,9 +383,9 @@ a_client_keeps_the_history_of_its_server :: proc(t:^testing.T) {
     for &world,index in worlds {net_test_init(&world,&info);apps[index]={info=&info,allocator=context.allocator,tick_dt=1.0/240}}
     defer for &world in worlds {core.world_destroy(&info,.World,&world)}
     defer for &app in apps {host.app_world_scratch_free(&app);delete(app.worlds)}
-    network:wire.Sim_Network
-    testing.expect(t,wire.sim_network_init(&network,{seed=5,endpoints=2,packets=256}))
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    testing.expect(t,transport.sim_init(&network,2,5))
+    defer transport.sim_destroy(&network)
     seconds:=[2]f32{0.5,0.1}
     for &session,index in sessions {
         settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=seconds[index]}}
@@ -397,10 +394,10 @@ a_client_keeps_the_history_of_its_server :: proc(t:^testing.T) {
     defer for &session in sessions {session_destroy(&session);delete(session.arrived)}
     client:=&sessions[1]
     testing.expect_value(t,client.client.history,25)
-    testing.expect_value(t,wire.host_connect(&client.host,wire.address_memory(0)),wire.Error.None)
+    testing.expect_value(t,wire.host_connect(&client.host,transport.address_memory(0)),wire.Error.None)
     for frame in 1..=60 {
         now:=f64(frame)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &session in sessions {wire.host_update(&session.host,now)}
         wire.host_poll(&sessions[0].host)
         client_commands(client,core.world_ref(&worlds[1],&info),apps[1].assets,apps[1].allocator,wire.host_poll(&client.host))

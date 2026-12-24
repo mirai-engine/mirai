@@ -5,9 +5,9 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import wire "mirai:net"
 import "mirai:project"
 import "mirai:std/subprocess"
+import "mirai:transport"
 
 Packaged_Play :: struct {
     folder:string,
@@ -135,10 +135,10 @@ packaged_run :: proc(o:Packaged_Play,server,game:string,seconds:int) -> (problem
     temp,error:=os.make_directory_temp("","mirai-play-*",context.temp_allocator)
     if error!=nil {return os.error_string(error)}
     defer os.remove_all(temp)
-    socket:wire.Udp
-    if !wire.udp_open(&socket,wire.address_any6(0)) {return "cannot select a UDP port"}
+    socket:transport.Udp
+    if !transport.udp_open(&socket,transport.address_any6(0)) {return "cannot select a UDP port"}
     port:=socket.address.port
-    wire.udp_close(&socket)
+    transport.udp_close(&socket)
     if port==0 {return "no UDP port available"}
     storage:[4]Packaged_Peer
     peers:=storage[:o.clients+1]

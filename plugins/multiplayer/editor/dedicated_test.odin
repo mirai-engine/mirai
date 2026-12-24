@@ -16,6 +16,7 @@ import wire "mirai:net"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:transport"
 import multiplayer "plugins:multiplayer/runtime"
 
 // Bytes of the server read as if its pipe gave them; why they end the game.
@@ -55,7 +56,7 @@ the_last_output_of_a_dedicated_server_is_read_and_no_invitation_shows :: proc(t:
     key,made:=wire.invite_key()
     if !testing.expect(t,made) {return}
     port:=27501
-    code:=wire.invite_encode({lan=wire.address_loopback(port),key=key},context.temp_allocator)
+    code:=wire.invite_encode({lan=transport.address_ip4(127,0,0,1,port),key=key},context.temp_allocator)
     invitation:=fmt.tprintf("%s%s",multiplayer.INVITATION_PREFIX,code)
     long:=strings.repeat("x",editor.PLAYER_PROCESS_LINE+40,context.temp_allocator)
     Case :: struct {last:string,said:string}

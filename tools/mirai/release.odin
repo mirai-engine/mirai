@@ -25,7 +25,7 @@ import "mirai:store"
 
 RELEASE_USAGE :: "release status | publish [--target all|TARGET[,TARGET]] [--visibility public|private] [--shipped [TARGET=]DIR]... [--play-service host:port] [--drop-targets] [--allow-duplicate-name] | play [--release ID] [--install-root DIR] [--no-launch] | rollback ID | list [--project P] [--server host:port#key]"+"\n    "+GAME_TARGET_USAGE
 
-RELEASE_NET_VERSION :: wire.TRANSPORT_VERSION
+RELEASE_NET_VERSION :: wire.LAYOUT_VERSION
 
 Release_Options :: struct {
     server,visibility,shipped,release,install_root:string,

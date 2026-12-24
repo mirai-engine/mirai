@@ -7,6 +7,7 @@ import "mirai:core"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:std/base"
+import "mirai:transport"
 import ab "plugins:abilities/runtime"
 import anim "plugins:animation/runtime"
 import multiplayer "plugins:multiplayer/runtime"
@@ -45,9 +46,9 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
     defer phys.physics_state_free(&physics)
     history:Zone_History
     defer zone_history_free(&history)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{endpoints=2,packets=64})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,2)) {return}
+    defer transport.sim_destroy(&network)
     session:=multiplayer.Net_Session{opened=true}
     defer multiplayer.net_session_free(&session)
     app:=host.App{info=&w.made_of,allocator=context.allocator,tick_dt=1.0/RATE}
@@ -75,15 +76,15 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
     client:wire.Host
     desc:=session.host.desc
     desc.channels=multiplayer.JOURNAL_CHANNELS
-    desc.mode,desc.transport,desc.seed=.Client,wire.sim_endpoint_transport(&network,1),2
+    desc.mode,desc.network=.Client,transport.sim_transport(&network,1)
     if !testing.expect_value(t,wire.host_init(&client,desc),wire.Error.None) {return}
     defer wire.host_destroy(&client)
-    for i in 0..<2 {wire.sim_endpoint_conditions(&network,i,{latency=0.075})}
-    testing.expect_value(t,wire.host_connect(&client,wire.address_memory(0)),wire.Error.None)
+    for i in 0..<2 {network.endpoints[i].line.conditions={latency=0.075}}
+    testing.expect_value(t,wire.host_connect(&client,transport.address_memory(0)),wire.Error.None)
     // The shooter submits the nine-tick view delay with its input for tick 100.
     for tick in 1..=int(NOW) {
         now:=f64(tick)/RATE
-        wire.sim_network_advance(&network,now)
+        network.now=now
         wire.host_update(&session.host,now)
         wire.host_update(&client,now)
         multiplayer.net_test_poll(&session,test_world_ref(&w),&app,&w.inputs)

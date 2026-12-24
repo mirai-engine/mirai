@@ -8,6 +8,7 @@ import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:transport"
 import destruct "plugins:destruct/runtime"
 import multiplayer "plugins:multiplayer/runtime"
 import render "mirai:engine/render"
@@ -467,9 +468,9 @@ wall_bytes :: proc(f:^End,e:core.Entity) -> []u8 {
 @(test)
 a_lost_strain_reaches_a_moving_prefab_and_a_late_joiner_over_the_network :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
-    network:wire.Sim_Network
-    if !testing.expect(t,wire.sim_network_init(&network,{endpoints=3,seed=27,packets=1024})) {return}
-    defer wire.sim_network_destroy(&network)
+    network:transport.Sim_Network
+    if !testing.expect(t,transport.sim_init(&network,3,27)) {return}
+    defer transport.sim_destroy(&network)
     ends:=new([3]End)
     defer free(ends)
     made:=0
@@ -494,7 +495,7 @@ a_lost_strain_reaches_a_moving_prefab_and_a_late_joiner_over_the_network :: proc
         f.session.problems=&f.problems
         if !testing.expect(t,multiplayer.net_test_session(&f.session,&f.w,&f.made_of,&f.app,
             &network,i,i==0?.Server:.Client)) {return}
-        wire.sim_endpoint_conditions(&network,i,{latency=.075,loss=.05})
+        network.endpoints[i].line.conditions={latency=.075,loss=.05}
     }
     server:=&ends[0]
     ref:=test_world_ref(&server.w)
@@ -514,10 +515,10 @@ a_lost_strain_reaches_a_moving_prefab_and_a_late_joiner_over_the_network :: proc
     for tick in 1..=300 {
         if tick==1 || tick==170 {
             peer:=&ends[tick==1?1:2]
-            testing.expect_value(t,wire.host_connect(&peer.session.host,wire.address_memory(0)),wire.Error.None)
+            testing.expect_value(t,wire.host_connect(&peer.session.host,transport.address_memory(0)),wire.Error.None)
         }
         now:=f64(tick)/60
-        wire.sim_network_advance(&network,now)
+        network.now=now
         for &f in ends {wire.host_update(&f.session.host,now)}
         for &f,i in ends {
             w:=test_world_ref(&f.w)
