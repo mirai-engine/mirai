@@ -660,6 +660,26 @@ hull_parts :: proc "contextless" (geometry:sim.Geometry) -> (hull:sim.Hull_Handl
     return
 }
 
+@(private) CONE_SIDES :: 12
+#assert(2*CONE_SIDES<=COLLIDER_HULL_VERTICES)
+
+// The one piece of a cone zone, as the points of its hull in the frame of the entity: its two ends, CONE_SIDES
+// points around each and one at a tip. The scale the hull takes along each axis leaves it round, as volume does.
+@(private)
+cone_piece :: proc(zone:volume.Volume,scale:[3]f32,points:^[dynamic]geom.Vec3,sizes:^[dynamic]u32) {
+    size:=linalg.abs(scale)
+    across:=[2]f32{size.x>0?max(size.x,size.z)/size.x:1,size.z>0?max(size.x,size.z)/size.z:1}
+    first:=len(points)
+    for radius,end in zone.extents.xz {
+        y:=end==0?-zone.extents.y:zone.extents.y
+        for k in 0..<(radius>0?CONE_SIDES:1) {
+            s,c:=mm.sincos_det(f32(k)*2*mm.PI/CONE_SIDES)
+            append(points,geom.Vec3{radius*c*across.x,y,radius*s*across.y})
+        }
+    }
+    append(sizes,u32(len(points)-first))
+}
+
 // What a shape of a hull collider is made of: its hull, or the mesh of a flat one.
 @(private)
 hull_or_mesh :: proc "contextless" (hull:sim.Hull_Handle,mesh:sim.Mesh_Handle) -> sim.Geometry {
@@ -667,8 +687,8 @@ hull_or_mesh :: proc "contextless" (hull:sim.Hull_Handle,mesh:sim.Mesh_Handle) -
     return mesh
 }
 
-// Makes the hulls of a Hull collider whose mesh has several convex pieces, or of the sensor of an outline
-// (zone_collider), as hull_geometry does (a flat piece is the mesh of its polygon): the first in l.hull or
+// Makes the hulls of a Hull collider whose mesh has several convex pieces, or of the sensor of an outline or a
+// cone (zone_collider), as hull_geometry does (a flat piece is the mesh of its polygon): the first in l.hull or
 // l.mesh, the others in a run of Physics_State.pieces, each of a mesh shared as a whole collider is;
 // decomposed, the pieces of collision_hulls decomposed (an Auto collider that moves). pieces is false when
 // the mesh has fewer than two: the collider is then one hull of all its points. On a failure the caller
@@ -680,10 +700,12 @@ collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f3
     static,has_mesh:=collider_static(s,e)
     source:Geometry_Source
     shareable:=false
-    // A Hull without a Collider is the sensor of an outline zone (zone_collider).
+    // A Hull without a Collider is the sensor of an outline or a cone zone (zone_collider).
     if !core.has(s.colliders,e) {
         zone,_:=core.get(s.volumes,e)
-        if !zone_pieces(volume.spline_outline(s.splines,e),zone.extents.y,&points,&sizes) {return true,.Hull}
+        if zone.shape==.Cone {
+            cone_piece(zone,scale,&points,&sizes)
+        } else if !zone_pieces(volume.spline_outline(s.splines,e),zone.extents.y,&points,&sizes) {return true,.Hull}
     } else {
         if !has_mesh || !collision_hulls(s,static.mesh,static.shape,&points,&sizes,decomposed) || len(sizes)<2 {return}
         source,shareable=geometry_source_of(s.app.assets,decomposed?.Auto:.Hull,static,scale,round)

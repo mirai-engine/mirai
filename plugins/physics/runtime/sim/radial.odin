@@ -11,6 +11,9 @@ Area :: struct {
     bounds:Aabb,
     center:Vec3,   // what a radial push goes away from
     weight:proc "contextless" (user:rawptr,point:Vec3) -> f32,
+    // Takes an impulse for a body or a character something keeps from moving (body_hold, character_set_held),
+    // per kilogram with per_mass, at the center of mass it has let go; false when it takes none, as without it.
+    held:proc(user:rawptr,body:Body_Handle,impulse:Vec3) -> bool,
     user:rawptr,
 }
 
@@ -30,19 +33,25 @@ world_apply_area :: proc(w:^World,area:Area,force:Vec3,radial:=false,impulse:=fa
     for _,user in spatial.tree_query_next(&query) {
         shape:=&w.shapes[user]
         body:=&w.bodies[shape.body]
-        if body.type!=.Dynamic || query_response(w,shape,filter)==.Ignore || !math.aabb_overlaps(shape.aabb,box) {continue}
+        held:=impulse && area.held!=nil && body.type==.Kinematic
+        if body.type!=.Dynamic && !held || query_response(w,shape,filter)==.Ignore || !math.aabb_overlaps(shape.aabb,box) {continue}
         slot:=int(shape.body)
         bit:=u64(1)<<u32(slot&63)
         if marks[slot>>6]&bit!=0 {continue}
         marks[slot>>6]|=bit
-        at:=area.weight(area.user,body.center)
+        handle:=body_handle(w,shape.body)
+        center:=body_own_center(w,handle) if held else body.center
+        at:=area.weight(area.user,center)
         if !(at>0) {continue}
         vector:=force
-        if radial {vector=normalize(body.center-area.center)*force.x}
+        if radial {vector=normalize(center-area.center)*force.x}
         vector*=min(at,1)
         if vector=={} {continue}
+        if held {
+            if area.held(area.user,handle,vector) {count+=1}
+            continue
+        }
         if per_mass {vector*=body.mass}
-        handle:=body_handle(w,shape.body)
         if impulse {
             if .Character in body.flags {
                 for &character,character_slot in w.characters[:w.character_high] {

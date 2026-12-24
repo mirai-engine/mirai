@@ -24,7 +24,8 @@ physics_movers :: proc(state:^Physics_State,targets:^core.Table(scene.Mover_Targ
         }
     }
     for &h,i in state.held.values {
-        if .Mover not_in h.by {continue}
+        // Frozen, it still has to reach where its mover ended.
+        if .Mover not_in h.by || .Freeze in h.by {continue}
         e:=state.held.entities[i]
         if core.has(targets,e) && core.has(rigids,e) {continue}
         if l:=link_find(state,e);l!=nil {

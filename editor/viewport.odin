@@ -1203,6 +1203,8 @@ reach_draw :: proc(s:^Session,w:core.World_Ref) {
             stroke_sphere(ctx,v,world.position,zone.extents.x*max(scale.x,scale.y,scale.z),REACH_VOLUME)
         } else if ok && (zone.shape==.Capsule || zone.shape==.Cylinder) {
             stroke_revolution(ctx,v,evolume.revolution(zone,world),world.rotation,REACH_VOLUME)
+        } else if ok && zone.shape==.Cone {
+            stroke_cone(ctx,v,evolume.cone_placed(zone,world),world.rotation,REACH_VOLUME)
         } else if ok && zone.shape==.Box {
             stroke_box(ctx,v,world,zone.extents,REACH_VOLUME)
         } else if ok && zone.shape==.Plane {
@@ -1298,9 +1300,23 @@ stroke_revolution :: proc(ctx:^ui.Context,v:^Viewport,r:mm.Revolution,rotation:m
     for end in ([2][3]f32{r.center+along,r.center-along}) {
         if r.caps {stroke_sphere(ctx,v,end,r.radius,color)} else {stroke_circle(ctx,v,end,r.axis,r.radius,color)}
     }
+    stroke_sides(ctx,v,r.center-along,r.center+along,r.radius,r.radius,rotation,color)
+}
+
+// Its two ends and four lines along its side.
+@(private)
+stroke_cone :: proc(ctx:^ui.Context,v:^Viewport,c:mm.Cone,rotation:mm.Quat,color:ui.Color) {
+    bottom,top:=c.center-c.axis*c.half,c.center+c.axis*c.half
+    if c.bottom>0 {stroke_circle(ctx,v,bottom,c.axis,c.bottom,color)}
+    if c.top>0 {stroke_circle(ctx,v,top,c.axis,c.top,color)}
+    stroke_sides(ctx,v,bottom,top,c.bottom,c.top,rotation,color)
+}
+
+@(private)
+stroke_sides :: proc(ctx:^ui.Context,v:^Viewport,bottom,top:[3]f32,bottom_radius,top_radius:f32,rotation:mm.Quat,color:ui.Color) {
     for side in ([4][3]f32{{1,0,0},{-1,0,0},{0,0,1},{0,0,-1}}) {
-        out:=r.center+mm.quat_rotate(rotation,side)*r.radius
-        stroke_line(ctx,v,out-along,out+along,color)
+        out:=mm.quat_rotate(rotation,side)
+        stroke_line(ctx,v,bottom+out*bottom_radius,top+out*top_radius,color)
     }
 }
 
