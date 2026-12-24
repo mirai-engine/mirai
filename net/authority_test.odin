@@ -2,7 +2,7 @@ package mirai_net
 
 import "core:testing"
 import "mirai:std/base"
-import "mirai:std/serial"
+import "mirai:transport"
 
 @(private="file")
 Event_Log :: struct {
@@ -82,8 +82,8 @@ events_reach_the_replicas_of_an_object_once_and_in_order :: proc(t:^testing.T) {
 
     // Under loss every reliable event still arrives once and in order, and an
     // event sent with the object that carries it waits for the replica.
-    harsh:=Sim_Conditions{latency=0.03,jitter=0.02,loss=0.3,duplicate=0.2,reorder=0.2,reorder_delay=0.03}
-    for endpoint in 0..=2 {sim_endpoint_conditions(&s.w.sim,endpoint,harsh)}
+    harsh:=transport.Link_Conditions{latency=0.03,jitter=0.02,loss=0.3,duplicate=0.2,reorder=0.2,reorder_delay=0.03}
+    for endpoint in 0..=2 {test_line(&s.w.sim,endpoint,harsh)}
     log.count={}
     late:Object
     for i in 0..<40 {
@@ -110,7 +110,7 @@ events_reach_the_replicas_of_an_object_once_and_in_order :: proc(t:^testing.T) {
         }
     }
     testing.expect_value(t,log.created_first,[3]bool{true,true,true})
-    for endpoint in 0..=2 {sim_endpoint_conditions(&s.w.sim,endpoint,{})}
+    for endpoint in 0..=2 {test_line(&s.w.sim,endpoint,{})}
     for _ in 0..<30 {scene_tick(s,&tick,event_visit,log)}
 
     // Clients send only what the protocol lets them, and only about what they own when it says so.
@@ -345,7 +345,7 @@ a_full_queue_of_reliable_events_refuses_them_and_keeps_the_connection :: proc(t:
     }
     tick:=u32(0)
     for _ in 0..<4 {scene_tick(s,&tick,visit,&log)}
-    sim_endpoint_conditions(&s.w.sim,1,{loss=1})
+    test_line(&s.w.sim,1,{loss=1})
     sent,refused:=0,0
     for _ in 0..<60 {
         for _ in 0..<200 {
@@ -358,15 +358,14 @@ a_full_queue_of_reliable_events_refuses_them_and_keeps_the_connection :: proc(t:
     }
     testing.expect(t,refused>0,"the queue filled")
     testing.expect_value(t,host_stats(s.server).connections,1)
-    sim_endpoint_conditions(&s.w.sim,1,{})
+    test_line(&s.w.sim,1,{})
     for _ in 0..<600 {scene_tick(s,&tick,visit,&log)}
     testing.expect_value(t,host_stats(s.server).connections,1)
     testing.expect_value(t,log.count,sent)
     testing.expect(t,log.in_order)
 }
 
-// Keep the body of a real client datagram across the lifecycle change, then
-// deliver it as the newest packet so the late-datagram filter cannot hide it.
+// Keeps a payload the client wrote across the lifecycle change, then delivers it as the newest.
 @(test)
 stale_held_entries_leave_the_next_upload_aligned_and_the_connection_alive :: proc(t:^testing.T) {
     Change :: enum {Destroy,Reuse,Revoke,Release,Retype}
@@ -383,17 +382,11 @@ stale_held_entries_leave_the_next_upload_aligned_and_the_connection_alive :: pro
         for object in ([2]Object{old,other}) {
             testing.expect_value(t,object_write(client,object,0,&moved),Error.None)
         }
-        packet:[PACKET_BYTES]u8
-        for {
-            _,_,waiting:=test_receive_one(server.desc.transport,packet[:])
-            if !waiting {break}
-        }
         host_publish(client,tick+1)
         host_update(client,s.w.now)
-        size,from,got:=test_receive_one(server.desc.transport,packet[:])
-        if !testing.expect(t,got) {return}
-        plain,opened:=test_unseal(server,packet[:size],from)
-        if !testing.expect(t,opened) {return}
+        uploader:=&client.back.peers[0]
+        if !testing.expect(t,uploader.staged_count==1) {return}
+        payload:=uploader.staged[0]
         switch change {
         case .Destroy,.Reuse: object_destroy(server,old)
         case .Revoke: authority_grant(server,old,0)
@@ -417,9 +410,7 @@ stale_held_entries_leave_the_next_upload_aligned_and_the_connection_alive :: pro
         r:=&server.back.repl
         words:=pool_words(&r.states,int(base.handle_index(base.Handle(other))))
         words[0]=0
-        rd:serial.Bit_Reader
-        serial.bit_reader_init(&rd,packet[DATA_HEADER:plain])
-        testing.expectf(t,peer_receive(server,peer,&rd,peer.recv_counter+1),"%v broke parsing",change)
+        testing.expectf(t,extension_read(server,peer.link,0,payload.bytes[:payload.size]),"%v broke parsing",change)
         testing.expect(t,peer.state==.Connected && words[0]!=0)
         for command in host_poll(server) {
             if command.kind==.Object_Updated {testing.expect_value(t,command.object,other)}
@@ -439,10 +430,10 @@ reliable_events_wait_for_creation_even_after_five_seconds :: proc(t:^testing.T) 
     hit:=Test_Hit{damage=42}
     event_send(s.server,s.tp.hit,child,&hit)
     tick:=u32(0)
-    sim_endpoint_conditions(&s.w.sim,1,{loss=1})
+    test_line(&s.w.sim,1,{loss=1})
     for _ in 0..<350 {scene_tick(s,&tick,event_visit,log)}
     testing.expect(t,s.server.back.peers[0].repl.events.used>0)
-    sim_endpoint_conditions(&s.w.sim,1,{})
+    test_line(&s.w.sim,1,{})
     for _ in 0..<150 {scene_tick(s,&tick,event_visit,log)}
     testing.expect(t,log.count[0]==1 && log.damage[0][0]==42 && log.object[0][0]==child)
 }

@@ -1,6 +1,7 @@
 package mirai_net
 
 import "core:testing"
+import "mirai:transport"
 
 // When an object does not fit what is left of an update, the smaller ones behind it fill the rest instead of
 // waiting: when the budget of the tick ends, and when the last datagram the rate allows in the update is
@@ -15,7 +16,7 @@ small_objects_fill_what_an_object_that_does_not_fit_leaves_of_an_update :: proc(
         server:=test_host(&w,{mode=.Server,protocol=&tp.protocol,replication=replication})
         client:=test_host(&w,{mode=.Client,protocol=&tp.protocol,replication=replication})
         on_server,on_client:=test_connect(&w,server,client)
-        if full_datagram {sim_endpoint_conditions(&w.sim,0,{latency=0.02,bandwidth=PACKET_BYTES*60})}
+        if full_datagram {test_line(&w.sim,0,{latency=0.02,bandwidth=transport.PACKET_BYTES*60})}
         testing.expect(t,on_server!=0 && on_client!=0)
         HEAVY :: 30
         LIGHT :: 10

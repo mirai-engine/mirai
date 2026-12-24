@@ -3,6 +3,7 @@ package mirai_net
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 
 @(private) CREATE_MEMBERS :: 128
 
@@ -119,7 +120,7 @@ bundle_prepare :: proc(h:^Host,p:^Peer) {
         b.count=0
     }
     c:=&p.channels[CHANNEL_CREATES]
-    if c.queue.used!=0 {return}
+    if transport.stream_unacknowledged(&h.back.endpoint,c.send)>0 {return}
     w:serial.Bit_Writer
     serial.bit_writer_init(&w,r.create_buffer[:c.max_message])
     serial.bit_write(&w,u64(h.back.tick),32)
@@ -165,10 +166,11 @@ bundle_prepare :: proc(h:^Host,p:^Peer) {
 // The marker is ordered with ordinary updates and destroys. An ack loss
 // repeats just the marker, never the snapshot or its commands.
 @(private)
-bundle_commit_write :: proc(p:^Peer,w:^serial.Bit_Writer,index_bits:int,seq:u16) -> bool {
+bundle_commit_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16) -> bool {
     pr:=&p.repl
     b:=&pr.bundle
-    if b.count==0 || b.flight || p.channels[CHANNEL_CREATES].queue.used!=0 {return false}
+    index_bits:=h.back.repl.index_bits
+    if b.count==0 || b.flight || transport.stream_unacknowledged(&h.back.endpoint,p.channels[CHANNEL_CREATES].send)>0 {return false}
     if serial.bit_writer_remaining(w)<SECTION_RESERVE+index_bits+35 || !record_push(p,{kind=.Bundle}) {return false}
     serial.bit_write_bool(w,true)
     serial.bit_write(w,u64(b.members[0]),index_bits)
@@ -189,7 +191,7 @@ bundle_commit_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader,root:int) -> bo
     if rd.error || id!=b.id {return false}
     if b.bytes==0 {return b.count>0 && b.members[0]==u32(root)}
     c:=&p.channels[CHANNEL_CREATES]
-    if c.recv_open {return false}
+    if c.size_read>0 {return false}
     body:serial.Bit_Reader
     serial.bit_reader_init(&body,c.assembly[:b.bytes])
     tick:=u32(serial.bit_read(&body,32))
@@ -213,7 +215,7 @@ bundle_commit_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader,root:int) -> bo
     if reason==.None && (body.error || serial.bit_reader_remaining(&body)>=8) {reason=.Protocol_Error}
     if reason!=.None {
         out.count,out.used=first,used
-        peer_drop(h,p,reason,true)
+        peer_drop(h,p,reason)
         return true
     }
     p.stats.objects_received+=u64(count-1)

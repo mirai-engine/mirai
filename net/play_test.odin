@@ -1,16 +1,16 @@
 package mirai_net
 
 import "core:crypto/ed25519"
-import cnet "core:net"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
 import "mirai:std/base"
-import "mirai:std/serial"
+import "mirai:transport"
 
 @(test)
-play_code_and_echo :: proc(t:^testing.T) {
+play_codes_round_trip :: proc(t:^testing.T) {
     for service in ([]string{"host.example:3456","[::1]:7","127.0.0.1:65535"}) {
         c:=Play_Join_Code{hub_key={0=1},token={31=255}}
         base.text_set(c.service[:],service)
@@ -29,24 +29,6 @@ play_code_and_echo :: proc(t:^testing.T) {
     for bad in ([]string{"abc","a:0","a:65536","a/b:1","[xyz]:3","x\x00:1","x:1234567"}) {
         testing.expect(t,!play_service_valid(bad))
     }
-    token:=[16]u8{0=1}
-    probe:=play_echo_probe(token)
-    got,valid:=play_echo_probe_read(probe[:])
-    testing.expect(t,valid && got==token && string(probe[:6])=="MPLAYP")
-    _,short:=play_echo_probe_read(probe[:22])
-    testing.expect(t,!short)
-    for a in ([]Address{address_loopback(4),address_loopback6(5)}) {
-        reply,ok:=play_echo_reply(token,a)
-        observed,read:=play_echo_reply_read(reply[:],token)
-        testing.expect(t,ok && read && observed==a && len(reply)<=len(probe))
-        for n in 0..<len(reply) {
-            _,short:=play_echo_reply_read(reply[:n],token)
-            testing.expect(t,!short)
-        }
-        reply[7]+=1
-        _,wrong:=play_echo_reply_read(reply[:],token)
-        testing.expect(t,!wrong)
-    }
 }
 
 @(test)
@@ -55,107 +37,114 @@ play_signed_lease :: proc(t:^testing.T) {
     if !testing.expect(t,ed25519.private_key_generate(&key)) {return}
     defer ed25519.private_key_clear(&key)
     l:=Play_Lease{match_id={0=1},game_id={0=2},release_id={0=3},host_dh={0=4},epoch=1,
-        seq=10,max_players=4,current_players=2,route_count=2,
-        routes={0=address_loopback(6),1=address_loopback6(7)}}
+        seq=10,max_players=4,current_players=2}
     ed25519.private_key_public_bytes(&key,l.host_key[:])
     testing.expect(t,play_lease_sign(.Renew,&l,&key) && play_lease_verify(.Renew,&l))
-    testing.expect(t,!play_lease_verify(.Poll,&l))
-    out:Play_Codec
-    buf:[512]u8
-    serial.bit_writer_init(&out.w,buf[:])
-    frame:=Play_Frame{msg=.Renew,lease=l}
-    if !testing.expect(t,play_frame(&out,&frame,false)) {return}
-    data:=serial.bit_writer_flush(&out.w)
-    for n in 0..=len(data) {
-        in_codec:=Play_Codec{reading=true}
-        serial.bit_reader_init(&in_codec.r,data[:n])
-        read:Play_Frame
-        testing.expect(t,play_frame(&in_codec,&read,false)==(n==len(data)))
-        if n==len(data) {testing.expect(t,play_lease_verify(.Renew,&read.lease))}
-    }
-    for bad in ([][]u8{{255},{u8(Play_Msg.Poll),255},{u8(Play_Msg.Poll),0,255}}) {
-        in_codec:=Play_Codec{reading=true}
-        serial.bit_reader_init(&in_codec.r,bad)
-        read:Play_Frame
-        testing.expect(t,!play_frame(&in_codec,&read,true))
-    }
-    for i in 0..<7 {
+    testing.expect(t,!play_lease_verify(.Announce,&l) && !play_lease_verify(.Join,&l))
+    for i in 0..<5 {
         edited:=l
         switch i {
         case 0: edited.seq+=1
         case 1: edited.current_players+=1
-        case 2: edited.routes[0].port+=1
-        case 3: edited.routes[1].zone=1
-        case 4: edited.route_count=255
-        case 5: edited.route_count=1
-        case 6: edited.routes[1]=edited.routes[0]
+        case 2: edited.host_dh[31]~=1
+        case 3: edited.max_players=1
+        case 4: edited.signature[0]~=1
         }
         testing.expect(t,!play_lease_verify(.Renew,&edited))
     }
 }
 
+// Every message reads back as written, and no other length nor a field out of its range is taken.
 @(test)
-play_pins_and_proofs :: proc(t:^testing.T) {
+play_frames_round_trip_and_refuse_what_is_not_theirs :: proc(t:^testing.T) {
+    lease:=Play_Lease{match_id={0=1},game_id={0=2},release_id={0=3},host_key={0=4},host_dh={0=5},epoch=1,seq=1,max_players=4}
+    ticket:=Match_Ticket{version=1,ticket_id={0=2},match_id={0=3},game_id={0=4},release_id={0=5},
+        host_key={0=6},guest_session_key={0=7},is_guest=1,epoch=1,expires_at=9,signature={0=1}}
+    Case :: struct {frame:Play_Frame,reply:bool}
+    for c in ([]Case{
+        {{msg=.Announce,lease=lease},false},{{msg=.Renew,lease=lease},false},{{msg=.Close,lease=lease},false},
+        {{msg=.Announce,leased={{0=1},7}},true},{{msg=.Renew,leased={{},7}},true},{{msg=.Close},true},
+        {{msg=.Join,join={{0=1},{0=2}}},false},{{msg=.Join,admission={ticket,{0=6}}},true},
+        {{msg=.Inspect,join={invite_token={0=1}}},false},{{msg=.Inspect,preview={{0=1},{0=2},{0=3}}},true},
+        {{msg=.Join,status=.Expired},true},
+    }) {
+        frame,read:=c.frame,Play_Frame{}
+        buffer:[PLAY_FRAME_BYTES]u8
+        data:=play_encode(&frame,c.reply,&buffer)
+        if !testing.expectf(t,data!=nil,"%v is written",frame.msg) {continue}
+        testing.expectf(t,play_decode(&read,c.reply,data) && read==frame,"%v reads back",frame.msg)
+        for n in 0..<len(data) {testing.expect(t,!play_decode(&read,c.reply,data[:n]))}
+        testing.expect(t,!play_decode(&read,c.reply,buffer[:len(data)+1]))
+        testing.expect(t,frame.status==.Ok || !play_decode(&read,false,data),"a request has no status")
+    }
+    for bad in ([][]u8{{255,0},{u8(Play_Msg.Close),255},{0},{}}) {
+        read:Play_Frame
+        testing.expect(t,!play_decode(&read,true,bad))
+    }
+    closed:=lease
+    closed.revoke=1
+    buffer:[PLAY_FRAME_BYTES]u8
+    testing.expect(t,play_encode(&{msg=.Close,lease=closed},false,&buffer)!=nil && play_encode(&{msg=.Renew,lease=closed},false,&buffer)==nil)
+    closed.current_players=5
+    testing.expect(t,play_encode(&{msg=.Close,lease=closed},false,&buffer)==nil)
+}
+
+// A client reaches only the service whose key it asks for, which learns the key of its device, and a
+// service that is not there costs it no more than its patience.
+@(test)
+a_play_client_knows_its_service_and_is_known_by_it :: proc(t:^testing.T) {
     Stub :: struct {
-        listener:cnet.TCP_Socket,
-        key:ed25519.Private_Key,
-        peer:Key,
-        ok:bool,
+        udp:transport.Udp,
+        endpoint:transport.Endpoint,
+        device:transport.Key,
+        stop:bool,
     }
-    s:Stub
-    listener,e:=cnet.listen_tcp({cnet.IP4_Loopback,0})
-    if !testing.expect(t,e==nil) {return}
-    defer cnet.close(listener)
-    ep,_:=cnet.bound_endpoint(listener)
-    s.listener=listener
-    account:ed25519.Private_Key
-    if !testing.expect(t,ed25519.private_key_generate(&s.key) &&
-                         ed25519.private_key_generate(&account)) {return}
-    defer ed25519.private_key_clear(&s.key)
-    defer ed25519.private_key_clear(&account)
-    pin,device:Key
-    ed25519.private_key_public_bytes(&s.key,pin[:])
-    ed25519.private_key_public_bytes(&account,device[:])
-    for i in 0..<3 {
-        s.ok=false
-        worker:=thread.create_and_start_with_poly_data(&s,proc(s:^Stub) {
-            socket,_,err:=cnet.accept_tcp(s.listener)
-            if err!=nil {return}
-            c:Play_Conn
-            if !play_accept(&c,socket,&s.key) {return}
-            defer play_close(&c)
-            s.peer=c.peer
-            f:Play_Frame
-            if !play_recv(&c,&f) || f.msg!=.Echo_Token {return}
-            f.echo={token={0=1},port=42}
-            s.ok=play_send(&c,&f)
-        })
-        c:Play_Conn
-        expected:=pin
-        if i==2 {expected=device}
-        ok:=play_dial(&c,address_from_endpoint(ep),expected,i==1?&account:nil)
-        testing.expect(t,ok==(i!=2))
-        if ok {
-            f:=Play_Frame{msg=.Echo_Token}
-            testing.expect(t,play_send(&c,&f) && play_recv(&c,&f) && f.echo.port==42)
+    seed,device,service,device_key:=transport.Key{0=1},transport.Key{0=2},transport.Key{},transport.Key{}
+    for pair in ([2][2]^transport.Key{{&seed,&service},{&device,&device_key}}) {
+        private:ed25519.Private_Key
+        if !testing.expect(t,ed25519.private_key_set_bytes(&private,pair[0][:])) {return}
+        ed25519.private_key_public_bytes(&private,pair[1][:])
+    }
+    s:=new(Stub);defer free(s)
+    if !testing.expect(t,transport.udp_open(&s.udp,transport.address_ip4(127,0,0,1,0))) {return}
+    defer transport.udp_close(&s.udp)
+    if !testing.expect(t,transport.endpoint_init(&s.endpoint,{
+        transport=transport.udp_transport(&s.udp),protocol=PLAY_PROTOCOL,identity=transport.identity_pair(seed),
+        authorize={s,proc(data:rawptr,peer:transport.Key,claim:[]u8) -> (bool,u32) {
+            key,_,ok:=transport.identity_verify(claim,peer,PLAY_PROTOCOL)
+            (^Stub)(data).device=key
+            return ok,0
+        }},
+    })) {return}
+    defer transport.endpoint_destroy(&s.endpoint)
+    worker:=thread.create_and_start_with_poly_data(s,proc(s:^Stub) {
+        start:=time.tick_now()
+        for !sync.atomic_load(&s.stop) {
+            for event in transport.endpoint_update(&s.endpoint,time.duration_seconds(time.tick_since(start))) {
+                if event.kind!=.Opened && event.kind!=.Stream {continue}
+                buffer:[PLAY_FRAME_BYTES]u8
+                data,whole,_,_:=transport.stream_read_message(&s.endpoint,event.stream,buffer[:])
+                f:Play_Frame
+                if !whole || !play_decode(&f,false,data) {continue}
+                f={msg=f.msg,preview={{0=f.join.invite_token[0]*2},{0=2},{0=3}}}
+                transport.stream_send_message(&s.endpoint,event.stream,play_encode(&f,true,&buffer))
+            }
+            transport.udp_wait(&s.udp,min(transport.endpoint_due(&s.endpoint),0.01))
         }
-        play_close(&c)
-        thread.join(worker)
-        thread.destroy(worker)
-        testing.expect(t,s.ok==(i!=2))
-        if i!=2 {testing.expect(t,s.peer!={} && (s.peer==device)==(i==1))}
+    })
+    c:=new(Play_Client);defer free(c)
+    if testing.expect(t,play_open(c,s.udp.address,service,device)) {
+        testing.expect_value(t,s.device,device_key)
+        for i in u8(1)..=3 {
+            f:=Play_Frame{msg=.Inspect,join={invite_token={0=i}}}
+            testing.expect(t,play_ask(c,&f) && f.status==.Ok && f.preview.game_id=={0=i*2})
+        }
+        play_close(c)
     }
-    // A relay terminating two exchanges cannot transplant a proof to its other transcript.
-    a,b:Noise
-    a.h[0],b.h[0]=1,2
-    proof:[112]u8
-    left,right:=a,b
-    play_proof(&a,proof[:],&s.key,nil)
-    testing.expect(t,noise_decrypt(&left,proof[:96],proof[96:]))
-    noise_encrypt(&right,proof[:96],proof[96:])
-    testing.expect(t,!play_proof(&b,proof[:],nil,&s.peer))
     start:=time.tick_now()
-    c:Play_Conn
-    testing.expect(t,!play_dial(&c,address_from_endpoint(ep),pin,nil,50*time.Millisecond))
-    testing.expect(t,!c.open && time.tick_since(start)<time.Second)
+    testing.expect(t,!play_open(c,s.udp.address,device_key,device,200*time.Millisecond),"another key does not answer")
+    testing.expect(t,time.tick_since(start)<2*time.Second)
+    sync.atomic_store(&s.stop,true)
+    thread.join(worker)
+    thread.destroy(worker)
 }

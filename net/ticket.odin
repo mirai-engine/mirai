@@ -3,16 +3,17 @@ package mirai_net
 import "core:crypto/ed25519"
 import "core:encoding/base64"
 import "core:mem"
+import "mirai:transport"
 
 TICKET_VERSION :: 1
 TICKET_BYTES :: 227
 TICKET_DOMAIN :: "MIRAI_MATCH_TICKET_V1"
 
-// Canonical wire record, also the entire Noise IK claim.
+// Canonical wire record, also the entire claim of a guest.
 Match_Ticket :: struct #packed {
     version:u16le,
     ticket_id,match_id,game_id,release_id:[16]u8,
-    host_key,guest_session_key:Key, // Ed25519 match key and X25519 initiator
+    host_key,guest_session_key:transport.Key, // Ed25519 match key and X25519 initiator
     epoch:u64le,
     expires_at:i64le, // Unix seconds
     is_guest:u8,
@@ -64,7 +65,7 @@ ticket_decode :: proc(text:string) -> (Match_Ticket,bool) {
     return ticket_from_bytes(bytes)
 }
 
-ticket_verify :: proc(t:Match_Ticket,hub_public_key,expected_host_key:Key,
+ticket_verify :: proc(t:Match_Ticket,hub_public_key,expected_host_key:transport.Key,
                       expected_game_id,expected_release_id:[16]u8,min_epoch:u64,now:i64) -> bool {
     if !ticket_valid(t) || now<0 || i64(t.expires_at)<=now || u64(t.epoch)<min_epoch ||
        t.host_key!=expected_host_key || t.game_id!=expected_game_id ||

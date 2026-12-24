@@ -68,7 +68,6 @@ address_map :: proc "contextless" (address: Address) -> [16]u8 {
 }
 
 // One spelling for each destination; .None for what no datagram can be sent to.
-@(private)
 address_normalize :: proc "contextless" (address: Address) -> Address {
     a := address
     #partial switch a.kind {

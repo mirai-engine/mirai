@@ -276,11 +276,12 @@ endpoint_update :: proc(e: ^Endpoint, now: f64) -> []Event {
     received := 0
     for received < RECEIVE_LIMIT {
         batch: [BATCH]Datagram
-        for &datagram, i in batch { datagram.bytes = e.incoming[received+i][:] }
-        count := e.desc.transport.receive(e.desc.transport.data, batch[:])
+        room := min(len(batch), RECEIVE_LIMIT-received)
+        for &datagram, i in batch[:room] { datagram.bytes = e.incoming[received+i][:] }
+        count := e.desc.transport.receive(e.desc.transport.data, batch[:room])
         for datagram in batch[:count] { packet_receive(e, datagram.bytes, datagram.address) }
         received += count
-        if count < len(batch) { break }
+        if count == 0 { break }
     }
     e.received = received
     e.stats.connections = 0

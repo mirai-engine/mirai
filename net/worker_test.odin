@@ -5,25 +5,27 @@ import "core:mem"
 import "core:testing"
 import "core:time"
 import "mirai:std/base"
+import "mirai:transport"
 
 @(test)
 worker_threads_carry_replication_over_udp_while_the_simulation_only_queues_and_polls :: proc(t:^testing.T) {
     tp:Test_Protocol;test_protocol_init(&tp);defer test_protocol_destroy(&tp)
-    server_socket,client_socket:Udp
-    if !udp_open(&server_socket,address_loopback(0)) || !udp_open(&client_socket,address_loopback(0)) {
+    server_socket,client_socket:transport.Udp
+    loopback:=transport.address_ip4(127,0,0,1,0)
+    if !transport.udp_open(&server_socket,loopback) || !transport.udp_open(&client_socket,loopback) {
         testing.expect(t,false,"cannot bind a UDP socket on 127.0.0.1")
         return
     }
-    defer udp_close(&server_socket)
-    defer udp_close(&client_socket)
+    defer transport.udp_close(&server_socket)
+    defer transport.udp_close(&client_socket)
     channels:=[]Channel_Desc{{kind=.Reliable}}
     server,client:=new(Host),new(Host)
     defer {host_destroy(server);host_destroy(client);free(server);free(client)}
     replication:=Replication_Desc{max_objects=64}
-    testing.expect_value(t,host_init(server,{mode=.Server,transport=udp_transport(&server_socket),protocol=&tp.protocol,channels=channels,replication=replication,seed=1}),Error.None)
-    testing.expect_value(t,host_init(client,{mode=.Client,transport=udp_transport(&client_socket),protocol=&tp.protocol,channels=channels,replication=replication,seed=2}),Error.None)
-    testing.expect(t,worker_start(server) && worker_start(client))
-    testing.expect(t,!worker_start(server))
+    testing.expect_value(t,host_init(server,{mode=.Server,network=transport.udp_transport(&server_socket),protocol=&tp.protocol,channels=channels,replication=replication}),Error.None)
+    testing.expect_value(t,host_init(client,{mode=.Client,network=transport.udp_transport(&client_socket),protocol=&tp.protocol,channels=channels,replication=replication}),Error.None)
+    testing.expect(t,worker_start(server,&server_socket) && worker_start(client,&client_socket))
+    testing.expect(t,!worker_start(server,&server_socket))
     testing.expect(t,!host_update(server,0),"the network half belongs to the worker while it runs")
 
     transforms:[40]Test_Transform
@@ -105,7 +107,7 @@ worker_threads_carry_replication_over_udp_while_the_simulation_only_queues_and_p
 }
 
 @(test)
-damaged_replication_traffic_never_crashes_allocates_or_reaches_other_clients :: proc(t:^testing.T) {
+damaged_replication_traffic_never_crashes_keeps_memory_or_reaches_other_clients :: proc(t:^testing.T) {
     track:mem.Tracking_Allocator
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
@@ -121,14 +123,14 @@ damaged_replication_traffic_never_crashes_allocates_or_reaches_other_clients :: 
     tick:=u32(0)
     for _ in 0..<60 {scene_tick(s,&tick)}
     testing.expect(t,crowd_matches(t,s,c))
-    allocations:=track.total_allocation_count
+    allocated:=track.current_memory_allocated
 
-    // Everything client 0 sends and receives may arrive damaged, with a valid checksum.
+    // Everything client 0 sends and receives may arrive damaged.
     victim:=s.clients[0]
-    to_server:=Test_Fuzz{inner=s.server.desc.transport,host=s.server,rng=5,rate=0.04,only=address_memory(1)}
-    to_client:=Test_Fuzz{inner=victim.desc.transport,host=victim,rng=6,rate=0.04}
-    s.server.desc.transport=test_fuzz_transport(&to_server)
-    victim.desc.transport=test_fuzz_transport(&to_client)
+    to_server:=Test_Fuzz{host=s.server,rng=5,rate=0.04,only=victim.back.endpoint.desc.identity.public}
+    to_client:=Test_Fuzz{host=victim,rng=6,rate=0.04}
+    test_fuzz_start(&to_server)
+    test_fuzz_start(&to_client)
     reconnects,client_tick:=0,u32(0)
     for step in 0..<6000 {
         for _ in 0..<10 {
@@ -161,17 +163,19 @@ damaged_replication_traffic_never_crashes_allocates_or_reaches_other_clients :: 
                     testing.expect_value(t,k,0)
                     s.on_client[k]=0
                     reconnects+=1
-                    host_connect(client,address_memory(0))
+                    host_connect(client,transport.address_memory(0))
                 }
             }
         }
     }
     testing.expectf(t,to_server.mutated>100 && to_client.mutated>100 && reconnects>0,"mutated %v %v reconnects %v",to_server.mutated,to_client.mutated,reconnects)
-    testing.expect_value(t,track.total_allocation_count,allocations)
+    // The server keeps a connection that its client gave up until it notices, and eight of a key at most.
+    testing.expectf(t,track.current_memory_allocated<=allocated+8*(300<<10),"%d bytes, and %d before",track.current_memory_allocated,allocated)
     testing.expect(t,s.server.back.repl.state_failures==0 && s.server.back.repl.baseline_failures==0)
 
     // The damage ends: the victim starts over and both clients agree with the server.
-    s.server.desc.transport,victim.desc.transport=to_server.inner,to_client.inner
+    test_fuzz_stop(&to_server)
+    test_fuzz_stop(&to_client)
     host_disconnect(victim)
     for _ in 0..<30 {scene_tick(s,&tick)}
     s.on_server[0],s.on_client[0]=test_connect(&s.w,s.server,victim)
@@ -179,6 +183,7 @@ damaged_replication_traffic_never_crashes_allocates_or_reaches_other_clients :: 
     for _ in 0..<200 {scene_tick(s,&tick)}
     testing.expect(t,crowd_matches(t,s,c))
     testing.expect_value(t,host_stats(s.server).connections,2)
+    testing.expectf(t,track.current_memory_allocated<=allocated+(300<<10),"%d bytes at the end, and %d before",track.current_memory_allocated,allocated)
 }
 
 // Opt-in: mirai test net server_with_64_clients_and_2000_objects --release -define:NET_BENCHMARK=true
@@ -204,7 +209,7 @@ server_benchmark :: proc(t:^testing.T,everywhere,latency:bool) {
     WORLD :: 800
     tp:Test_Protocol;test_protocol_init(&tp);defer test_protocol_destroy(&tp)
     w:=new(Test_World);defer free(w)
-    test_world_init(w,CLIENTS+1,seed=3,packets=16384);defer test_world_destroy(w)
+    test_world_init(w,CLIENTS+1,seed=3);defer test_world_destroy(w)
     server:=test_host(w,{mode=.Server,protocol=&tp.protocol,max_connections=CLIENTS,
         replication={max_objects=2048,budget_bytes=1200,cell_size=40,filter_interval=4,object_stats=true}})
     clients:[CLIENTS]^Host
@@ -215,8 +220,8 @@ server_benchmark :: proc(t:^testing.T,everywhere,latency:bool) {
         if on_server[i]==0 {testing.expect(t,false,"a client could not connect");return}
     }
     if latency {
-        sim_endpoint_conditions(&w.sim,0,{latency=0.015})
-        for i in 0..<CLIENTS {sim_endpoint_conditions(&w.sim,i+1,{latency=0.015+0.09*f64(i)/(CLIENTS-1)})}
+        test_line(&w.sim,0,{latency=0.015})
+        for i in 0..<CLIENTS {test_line(&w.sim,i+1,{latency=0.015+0.09*f64(i)/(CLIENTS-1)})}
     }
     transforms:=make([]Test_Transform,OBJECTS);defer delete(transforms)
     objects:=make([]Object,OBJECTS);defer delete(objects)
@@ -241,13 +246,13 @@ server_benchmark :: proc(t:^testing.T,everywhere,latency:bool) {
         started:=time.tick_now()
         host_poll(server)
         last:=host_stats(server)
-        bench.phases+={last.apply_seconds,last.receive_seconds,last.scope_seconds,last.send_seconds}
+        bench.phases+={last.apply_seconds,last.scope_seconds,last.pack_seconds,last.transport_seconds}
         publishing:=time.tick_now()
         host_publish(server,tick^)
         bench.publish+=time.tick_since(publishing)
         bench.simulation+=time.tick_since(started)
         w.now+=TEST_STEP
-        sim_network_advance(&w.sim,w.now)
+        w.sim.now=w.now
         started=time.tick_now()
         host_update(server,w.now)
         bench.network+=time.tick_since(started)
@@ -284,7 +289,7 @@ server_benchmark :: proc(t:^testing.T,everywhere,latency:bool) {
         bytes:=f64(after.bytes_sent-before.bytes_sent)/TICKS
         phases:=bench.phases
         fmt.printfln("NET_BENCH_MEMORY,poll_interval=%v,everywhere=%v,latency=%v,pool_words_peak=%v,state_words=%v,baseline_words_end=%v,baseline_failures=%v",interval,everywhere,latency,bench.peak,after.state_words_used,after.baseline_words_used,after.baseline_failures)
-        fmt.printfln("NET_BENCH_PHASES,poll_interval=%v,publish_ms=%.3f,apply_ms=%.3f,receive_ms=%.3f,scope_ms=%.3f,send_ms=%.3f",interval,time.duration_milliseconds(bench.publish)/TICKS,
+        fmt.printfln("NET_BENCH_PHASES,poll_interval=%v,publish_ms=%.3f,apply_ms=%.3f,scope_ms=%.3f,pack_ms=%.3f,transport_ms=%.3f",interval,time.duration_milliseconds(bench.publish)/TICKS,
             phases[0]*1000/TICKS,phases[1]*1000/TICKS,phases[2]*1000/TICKS,phases[3]*1000/TICKS)
         fmt.printfln("NET_BENCH,poll_interval=%v,clients=%v,objects=%v,ticks=%v,simulation_ms_per_tick=%.3f,network_ms_per_tick=%.3f,bytes_per_tick=%.0f,bytes_per_client_per_second=%.0f,objects_in_scope_per_client=%.1f,updates_per_tick=%.0f,bits_per_update=%.1f,starved_updates=%v",
             interval,CLIENTS,OBJECTS,TICKS,time.duration_milliseconds(bench.simulation)/TICKS,time.duration_milliseconds(bench.network)/TICKS,bytes,bytes*60/CLIENTS,

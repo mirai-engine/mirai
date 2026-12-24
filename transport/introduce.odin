@@ -10,7 +10,7 @@ package transport
 // address the NAT of the other drops, and neither finds the other alone. The one that gets no answers asks,
 // also when it is the other that moved.
 
-@(private) ADDRESSES :: 6
+ADDRESSES :: 6 // that a peer may advertise
 @(private) INTRODUCTIONS :: 8 // different ones that a peer may ask for in INTRODUCTION_INTERVAL
 @(private) INTRODUCTION_INTERVAL :: 0.2
 @(private) INTRODUCTION_BYTES :: 1+KEY_BYTES+ADDRESS_BYTES+1+ADDRESSES*ADDRESS_BYTES+8+4

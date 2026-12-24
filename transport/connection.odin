@@ -833,6 +833,7 @@ ack_receive :: proc(p: ^Peer, r: ^Reader) -> bool {
 
 @(private)
 rtt_sample :: proc(p: ^Peer, sample: f64) {
+    congestion_rtt(p, sample)
     p.latest_rtt = sample
     if p.rtt == 0 {
         p.rtt, p.rtt_variance = sample, sample/2
@@ -841,7 +842,6 @@ rtt_sample :: proc(p: ^Peer, sample: f64) {
         p.stats.jitter += (abs(sample-p.rtt)-p.stats.jitter)/16
         p.rtt += (sample-p.rtt)/8
     }
-    congestion_rtt(p, sample)
 }
 
 // How long a datagram may be out before it is lost, once one sent after it was acknowledged: a

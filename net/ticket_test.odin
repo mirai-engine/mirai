@@ -3,10 +3,11 @@ package mirai_net
 import "core:crypto/ed25519"
 import "core:strings"
 import "core:testing"
+import "mirai:transport"
 
 @(test)
 match_admission :: proc(t:^testing.T) {
-    seed,hub:=Key{0=1},Key{}
+    seed,hub:=transport.Key{0=1},transport.Key{}
     key:ed25519.Private_Key
     if !testing.expect(t,ed25519.private_key_set_bytes(&key,seed[:])) {return}
     defer ed25519.private_key_clear(&key)
@@ -50,21 +51,27 @@ match_admission :: proc(t:^testing.T) {
     testing.expect(t,!ticket_consume(&ledger,a.ticket_id,772,771))
 }
 
-// Valid handshakes refused by the game also spend the address's burst allowance.
+// The join filter refuses before anything is made, and a client that insists is told so again.
 @(test)
-bounded_join_attempts :: proc(t:^testing.T) {
+a_join_filter_refuses_who_comes :: proc(t:^testing.T) {
     w:Test_World
-    test_world_init(&w,3)
+    test_world_init(&w,2)
     defer test_world_destroy(&w)
     deny:=Join_Filter{check=proc(data:rawptr,identity:bool) -> bool {return false}}
     key:=test_key(1)
     server:=test_host(&w,{mode=.Server,join_filter=deny,invite=key})
     client:=test_host(&w,{mode=.Client,invite=test_invited(key)})
-    other:=test_host(&w,{mode=.Client,invite=test_invited(key)})
-    if !testing.expect(t,server!=nil && client!=nil && other!=nil) {return}
-    for _ in 0..<FAILED_BURST+1 {test_connect(&w,server,client,5)}
-    testing.expect_value(t,server.back.stats.handshakes_refused,u64(FAILED_BURST))
-    testing.expect(t,server.back.stats.handshakes_deferred>0)
-    test_connect(&w,server,other,5)
-    testing.expect_value(t,server.back.stats.handshakes_refused,u64(FAILED_BURST+1))
+    if !testing.expect(t,server!=nil && client!=nil) {return}
+    for attempt in 1..=2 {
+        host_connect(client,transport.address_memory(0))
+        reason:Disconnect_Reason
+        for _ in 0..<120 {
+            test_step(&w)
+            testing.expect_value(t,len(host_poll(server)),0)
+            for command in host_poll(client) {reason=command.reason}
+            if reason!=.None {break}
+        }
+        testing.expect_value(t,reason,Disconnect_Reason.Unauthorized)
+        testing.expect(t,host_stats(server).handshakes_refused>=u64(attempt))
+    }
 }

@@ -346,7 +346,7 @@ repl_tick :: proc(h:^Host) {
 // Finite priorities in f64 do not overflow however long an object waits.
 @(private) KEY_OBJECT :: u64(1<<20-1)
 
-// Picks what the connection sends in this update, best last in the keys of s, and
+// Picks what the connection writes in this update, best last in the keys of s, and
 // returns the bits of object data it may write.
 @(private)
 repl_budget :: proc(h:^Host,p:^Peer,s:^Send_Scratch) -> int {
@@ -354,8 +354,10 @@ repl_budget :: proc(h:^Host,p:^Peer,s:^Send_Scratch) -> int {
     r:=&b.repl
     s.key_count,s.key_cursor,s.key_overflow,s.key_wrote=0,0,false,false
     if r.protocol==nil {return 0}
-    if !r.server {return int(max(p.tokens,PACKET_BYTES))*8}
-    if !b.send_pending {return 0}
+    // What the path takes until the next tick.
+    room:=int(p.stats.rate/f64(h.desc.tick_rate))
+    if !r.server {return max(room,PAYLOAD_BYTES)*8}
+    if !p.tick_due {return 0}
     pr:=&p.repl
     keys:=s.keys
     handle:=peer_handle(h,p)
@@ -399,5 +401,5 @@ repl_budget :: proc(h:^Host,p:^Peer,s:^Send_Scratch) -> int {
     }
     slice.sort(keys[:count])
     s.key_count=count
-    return min(h.desc.replication.budget_bytes,int(max(p.tokens,0)))*8
+    return min(h.desc.replication.budget_bytes,room)*8
 }

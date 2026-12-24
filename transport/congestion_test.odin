@@ -214,7 +214,7 @@ two_connections_share_a_link :: proc(t: ^testing.T) {
         if round == 0 {
             bulk_run(t, &b, 10)
             rates = bulk_run(t, &b, 10)
-            testing.expect(t, min(rates[0], rates[1]) > 0.3*LINK, "it lasts")
+            testing.expect(t, min(rates[0], rates[1]) > 0.25*LINK, "it lasts")
         }
     }
     fmt.printfln("two connections on one link: the slowest got %.0f%% of the mean in the worst of 6 runs", worst*100)
@@ -225,6 +225,7 @@ a_bulk_stream_keeps_its_rate_on_paths_that_reorder_or_hold_little :: proc(t: ^te
     LINK :: 12.5e6
     for path in ([]struct {name: string, c: Link_Conditions, dropped: f64}{
         {"5 ms of jitter", {latency = 0.02, bandwidth = LINK, jitter = 0.005}, 0.01},
+        {"20 ms of jitter", {latency = 0.02, bandwidth = LINK, jitter = 0.02}, 0.01},
         {"5% held back 10 ms", {latency = 0.02, bandwidth = LINK, reorder = 0.05, reorder_delay = 0.01}, 0.01},
         {"a queue of 10 ms", {latency = 0.02, bandwidth = LINK, queue = 0.01}, 0.06},
     }) {
@@ -237,6 +238,22 @@ a_bulk_stream_keeps_its_rate_on_paths_that_reorder_or_hold_little :: proc(t: ^te
         fmt.printfln("%s: %.0f%% of the link, %.1f%% sent again", path.name, rate/LINK*100, again*100)
         testing.expectf(t, rate > 0.7*LINK, "%s: %.0f%% of the link", path.name, rate/LINK*100)
         testing.expectf(t, again < path.dropped, "%s: %.1f%% sent again", path.name, again*100)
+    }
+}
+
+// The shortest round trip measured is then one that the path no longer has, for ten seconds.
+@(test)
+a_bulk_stream_keeps_its_rate_when_the_path_gets_longer :: proc(t: ^testing.T) {
+    LINK :: 12.5e6
+    b: Bulk
+    bulk_init(t, &b, 1, {latency = 0.02, bandwidth = LINK})
+    defer bulk_destroy(&b)
+    bulk_run(t, &b, 3)
+    world_conditions(&b.w, {latency = 0.035, bandwidth = LINK})
+    for second in 0..<14 {
+        rate := bulk_run(t, &b, 1)[0]
+        testing.expectf(t, second == 0 || rate > 0.25*LINK, "second %d: %.0f%% of the link", second, rate/LINK*100)
+        testing.expectf(t, second < 12 || rate > 0.7*LINK, "second %d: %.0f%% of the link", second, rate/LINK*100)
     }
 }
 

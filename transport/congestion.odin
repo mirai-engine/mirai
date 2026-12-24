@@ -6,7 +6,8 @@ import "core:math/rand"
 // delivered in the last rounds and its shortest round trip, sends at that rate and keeps about what
 // the path holds in flight. A loss changes neither, so a link that drops datagrams at random keeps
 // its rate. Every eight round trips it sends a quarter faster for one, to find more, and then
-// slower until no more is in flight than the path holds, as version 2 does: a queue never stays.
+// slower until no more is in flight than the path holds, as version 2 does: a queue never stays. A path
+// with jitter holds what is sent in one of its usual round trips, not in the shortest.
 //
 // The start doubles the rate each round until the path shows a queue. BBR alone notices three rounds
 // late, with a long queue built: the round trip that grew ends the start first, as HyStart++
@@ -15,6 +16,7 @@ import "core:math/rand"
 @(private) BBR_ROUNDS :: 10
 @(private) BBR_START_GAIN :: 2.77
 @(private) BBR_CYCLE :: [8]f64{1.25, 0.75, 1, 1, 1, 1, 1, 1}
+@(private) BBR_DRAIN_ROUNDS :: BBR_ROUNDS-1 // the longest that a cycle sends slower
 @(private) BBR_WINDOW_GAIN :: 2.0
 @(private) BBR_START_WINDOW_GAIN :: 1.7 // 2 in BBR: the start then queues at most 0.7 of a round trip
 @(private) BBR_MARGIN :: 0.99 // what rounding makes the path look faster than it is
@@ -45,6 +47,8 @@ Congestion :: struct {
     min_rtt, min_rtt_time: f64,
     round_rtt, last_rtt: f64, // the shortest of this round, and of the one before
     round_samples: int,
+    // How much more a round trip differs from the one before than a queue can change in between, smoothed.
+    swing, swing_time: f64,
     phase: int,
     phase_time: f64,
     steady: int, // rounds that began and ended at the rate itself
@@ -111,9 +115,12 @@ congestion_acked :: proc(p: ^Peer, sent: ^Sent, round: ^Rate_Round) {
 @(private)
 congestion_rtt :: proc(p: ^Peer, sample: f64) {
     c := &p.congestion
-    c.round_rtt = min(c.round_rtt, sample) if c.round_samples > 0 else sample
+    if c.round_samples == 0 { c.round_rtt = sample }
+    c.round_rtt = min(c.round_rtt, sample)
     c.round_samples += 1
     now := p.endpoint.now
+    if p.latest_rtt > 0 { c.swing += (max(abs(sample-p.latest_rtt)-(now-c.swing_time), 0)-c.swing)/16 }
+    c.swing_time = now
     expired := now-c.min_rtt_time > BBR_ROUND_TRIP_SECONDS
     if c.min_rtt == 0 || sample <= c.min_rtt || expired {
         // Half of what the path holds shows the round trip without a queue of this connection's.
@@ -156,6 +163,7 @@ congestion_round :: proc(p: ^Peer, round: ^Rate_Round) {
         c.overflowed = queued && (c.overflowed || c.lost)
         c.lost = false
         c.steady = c.steady+1 if c.mode == .Cruise && c.phase > 1 else 0
+
         if c.overflowed && c.steady > STEADY_ROUNDS {
             c.overflowed = false
             last := c.best[(c.round-1)%BBR_ROUNDS]
@@ -172,7 +180,10 @@ congestion_round :: proc(p: ^Peer, round: ^Rate_Round) {
         if !round.idle || rate > bandwidth(c) { c.best[c.round%BBR_ROUNDS] = max(c.best[c.round%BBR_ROUNDS], rate) }
     }
     best := bandwidth(c)
-    hold := best*(c.min_rtt+BBR_QUANTUM)
+    // Round trips that differ are those of a path with jitter, mostly longer than the shortest. Those that
+    // wait in a queue that stands are all longer alike.
+    trip := c.min_rtt+2*c.swing
+    hold := best*(trip+BBR_QUANTUM)
     switch c.mode {
     case .Start:
         queued := c.last_rtt > 0 && c.round_samples >= HYSTART_SAMPLES &&
@@ -186,9 +197,10 @@ congestion_round :: proc(p: ^Peer, round: ^Rate_Round) {
     case .Cruise:
         cycle := BBR_CYCLE
         gain := cycle[c.phase]
-        elapsed := now-c.phase_time > c.min_rtt
-        if gain > 1 { elapsed &&= f64(p.in_flight) >= gain*hold || round.idle || now-c.phase_time > 2*c.min_rtt }
-        if gain < 1 { elapsed = f64(p.in_flight) <= hold }
+        elapsed := now-c.phase_time > trip
+        if gain > 1 { elapsed &&= f64(p.in_flight) >= gain*hold || round.idle || now-c.phase_time > 2*trip }
+        // The shortest round trip may be one the path no longer has. It ends while the best rate counts.
+        if gain < 1 { elapsed = f64(p.in_flight) <= hold || now-c.phase_time > BBR_DRAIN_ROUNDS*max(trip, p.rtt) }
         if elapsed { c.phase, c.phase_time = (c.phase+1)%len(BBR_CYCLE), now }
     case .Round_Trip:
         if now >= c.probe_end { cruise(c, now) }

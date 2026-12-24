@@ -2,10 +2,11 @@ package mirai_net
 
 import "core:math"
 import "mirai:std/serial"
+import "mirai:transport"
 
 // Ticks are numbered alike on both ends: the client simulates tick T before
 // the server does, far enough ahead that the input of T is waiting when the
-// server gets there. Every datagram of the server carries its tick and how
+// server gets there. Every payload of the server carries its tick and how
 // many ticks of input it has in hand for the connection. The client follows
 // an estimate of the server's tick and says how its own tick, which its
 // caller keeps, should go on: up to a tenth faster or slower than real time,
@@ -20,7 +21,7 @@ import "mirai:std/serial"
 // steered the same way, so what is shown at each tick is a fixed distance
 // behind it.
 //
-// Inputs go in every datagram of the client, the newest ones not yet
+// Inputs go in every payload of the client, the newest ones not yet
 // acknowledged together, each written as its difference to the one before.
 
 Clock :: struct {
@@ -172,18 +173,9 @@ clock_interpolation_tick :: proc(h:^Host,tick:u32) -> f64 {
     return f64(tick)+1-(c.local-c.display)
 }
 
-// Start of the payload of a data datagram: the server's tick and input margin, or the client's inputs.
-// The most bits time_write writes.
+// Start of a payload: the server's tick and input margin, or the client's inputs.
 @(private)
-time_max_bits :: proc(h:^Host) -> int {
-    protocol:=h.desc.protocol
-    if protocol==nil {return 0}
-    if h.desc.mode==.Server {return 32+1+1+32+1+8}
-    return 4+32+h.desc.replication.input_redundancy*protocol.input.max_bits
-}
-
-@(private)
-time_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16) -> (wrote:bool) {
+time_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer) -> (wrote:bool) {
     protocol:=h.desc.protocol
     if protocol==nil {return false}
     pr:=&p.repl
@@ -221,9 +213,7 @@ time_write :: proc(h:^Host,p:^Peer,w:^serial.Bit_Writer,seq:u16) -> (wrote:bool)
 }
 
 @(private)
-// A late datagram only reads past the clock of the server, which is older than what arrived since; the
-// inputs of a client keep only the ticks not seen yet either way.
-time_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader,late:=false) -> bool {
+time_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader) -> bool {
     protocol:=h.desc.protocol
     if protocol==nil {return true}
     r:=&h.back.repl
@@ -236,9 +226,9 @@ time_read :: proc(h:^Host,p:^Peer,rd:^serial.Bit_Reader,late:=false) -> bool {
         has_margin:=serial.bit_read_bool(rd)
         margin:=has_margin?i32(i8(u8(serial.bit_read(rd,8)))):0
         if rd.error || !(scale>0 && scale<=CLOCK_SCALE_LIMIT) {return false}
-        if late {return true}
         r.remote_tick=tick
-        h.back.outbox.sync={valid=true,server_tick=tick,margin=margin,has_margin=has_margin,rtt=p.rtt,jitter=p.jitter,time=h.back.now,paused=paused,scale=scale}
+        path,_:=transport.connection_stats(&h.back.endpoint,p.link)
+        h.back.outbox.sync={valid=true,server_tick=tick,margin=margin,has_margin=has_margin,rtt=path.rtt,jitter=path.jitter,time=h.back.now,paused=paused,scale=scale}
         return true
     }
     count:=int(serial.bit_read(rd,4))
