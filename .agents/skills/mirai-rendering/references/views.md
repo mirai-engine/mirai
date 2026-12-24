@@ -240,22 +240,24 @@ Declared in plugin/project `shaders/` (`cook/shaders/extensions.odin`; emits `ex
   `//! mirai hook ray|lights|probes|vertex`. Lights aggregate. Each other hook has at
   most one provider per generation.
 - **Media the light crosses** (`frame_media`, once a frame before the frame): up to `MEDIA_BODIES`
-  (8) bodies in priority order (`Media_Body`: box rows from the world, still height, the `shape` it
-  fills of its box (box, plane, cylinder, capsule; a sphere is a capsule in a cube), `ior` (0 a dry
-  room that takes the water out, from its `air_floor` up), RGB `loss` 1/m, `diffuse_share`), up to
-  `MEDIA_ZONES` (8) zones that change what those waters take, scatter and get of the sun by their
-  weight (`Media_Zone`), the sun pattern under one of them (`Media_Pattern`: 5 depth planes in two
-  RGBA16F storage textures, side, strength, patches, focus square, `shafts_even`) and the band of
-  the waves of one plane around the camera (`Media_Band`: displaced height and normal, side, reach).
-  `sun_through` (one walk through the bodies, Fresnel at each surface left, pattern under the
-  surface of its body, the band's displaced surface within reach of the still height, the mean
-  surface elsewhere) lights opaques, glass, blends, particles, fog and dry cabins; `medium_through`
-  takes lamps and probe rays (mean surface, the zones at the middle of each stretch: it is inlined
-  dozens of times in a stage, so keep it small). If transmission changes, call
-  `frame_medium_changed` with the combined old and new world bounds, or omit them for a change
-  everywhere. This refreshes lighting without invalidating the geometric hits. The dry rooms go to
-  `frame_solid_top` too, as the cuts of the drawn surface, and the sheet of a water reads the zones
-  along the view (`solid_way`).
+  (8) waters and `MEDIA_CUTS` (16) dry rooms in one list by priority (`Media_Body`: box rows from
+  the world, still height, the `shape` it fills of its box (box, plane, cylinder, capsule; a
+  sphere is a capsule in a cube), `ior` (0 a dry room that takes the water out, from its
+  `air_floor` up), RGB `loss` 1/m, `diffuse_share`, and `optics`, textures of its loss and scatter
+  by `x` and `z`), up to `MEDIA_ZONES` (16) zones that change what those waters take, scatter and
+  get of the sun by their weight (`Media_Zone`), the sun pattern under one of them
+  (`Media_Pattern`: 5 depth planes in two RGBA16F storage textures, side, strength, patches, focus
+  square, `shafts_even`) and the band of the waves of one plane around the camera (`Media_Band`:
+  displaced height and normal, side, reach). Shaders walk the 64-byte `places` of both with
+  `media_next`; the rest of a water is in `bodies`. `sun_through` (one walk through the bodies,
+  Fresnel at each surface left, pattern under the surface of its body, the band's displaced
+  surface within reach of the still height, the mean surface elsewhere) lights opaques, glass,
+  blends, particles, fog and dry cabins; `medium_through` takes lamps and probe rays (mean
+  surface, the zones at the middle of each stretch: it is inlined dozens of times in a stage, so
+  keep it small). If transmission changes, call `frame_medium_changed` with the combined old and
+  new world bounds, or omit them for a change everywhere. This refreshes lighting without
+  invalidating the geometric hits. The dry rooms go to `frame_solid_top` too, as the cuts of the
+  drawn surface, and the sheet of a water reads the zones along the view (`solid_way`).
 - **Gotcha:** Every stage including `trace.slang` or `lighting.slang` must include
   `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
 - Contracts: `mirai_ray_gate` (max 2 segments; shadow rays crossing block), `mirai_probe_gate`,

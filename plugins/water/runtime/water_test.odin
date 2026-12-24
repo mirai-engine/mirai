@@ -7,6 +7,7 @@ import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
 import geom "mirai:std/geom"
+import "mirai:engine/volume"
 import mm "mirai:std/math"
 import fog "plugins:fog/runtime"
 import phys "plugins:physics/runtime"
@@ -125,19 +126,22 @@ the_bodies_go_to_the_shaders_relative_to_the_origin :: proc(t:^testing.T) {
 
     // A room at equal priority cannot carve a lake. An overlapping
     // higher-priority room wins, and lower rooms cannot affect any ray.
-    state.bodies[0].surface.xz={AIR_WHOLE,1}
-    state.bodies[1]={surface={-7,1,0,1},look={0,0.6,1.33,0},absorption={2,1,0,0}}
-    state.bodies[2]=state.bodies[0]
-    state.bodies[2].surface.w=2
-    state.bodies[3]={surface={0,0,1,0}}
-    state.count=4
-    state.bodies[1].look.z=1.33
+    room:=render.Media_Body{to_box=state.bodies[0].to_box}
+    state.bodies[0]={surface={-7,1,0,1},look={0,0.6,1.33,0},absorption={2,1,0,0}}
+    state.bodies[1]={surface={3,0,0,2},look={0,0.5,1.4,0}}
+    state.optics[0]={albedo={0.1,0.2,0.3},maps={loss=5,size={10,20}}}
+    state.waves[0].waves[0],state.waves[0].count={direction={1,0},length=20,amplitude=0.5,speed=5},1
+    state.count=2
+    state.rooms[0],state.rooms[1],state.rooms[2]={media=room,priority=3},{media=room,priority=2},{media=room,priority=1}
+    state.room_count=3
+    state.ocean,state.pattern_body,state.band_body=nil,-1,-1
     r:=new(render.Renderer)
     defer free(r)
     media_publish(&state,r,false)
-    testing.expect_value(t,r.media_count,2)
-    testing.expect_value(t,r.media[0],render.Media_Body{to_box=state.bodies[2].to_box})
-    testing.expect_value(t,r.media[1],render.Media_Body{to_box=state.bodies[1].to_box,still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6})
+    testing.expect_value(t,r.media_count,4)
+    testing.expect(t,r.media[0]==room && r.media[1].ior==1.4 && r.media[2]==room,"by priority, a water before the room that does not outrank it")
+    testing.expect_value(t,r.media[3],render.Media_Body{still=-7,shape=.Plane,ior=1.33,loss={2,1,0},diffuse_share=0.6,albedo={0.1,0.2,0.3},reach=phys.waves_reach(state.waves[0]),optics={loss=5,size={10,20}}})
+    testing.expect(t,state.bodies[0].surface.z==3 && state.bodies[1].surface.z==1,"how many places outrank each")
 }
 
 // The waves of a plane go to the shaders measured from the origin of the
@@ -151,11 +155,8 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     state.bodies[0]={surface={2,1,0,0}}
     room:=fluid_box({bounds={{27,-0.5,-3},{33,3.5,3}},top=3.5,desc={depth=4,density=0}})
     testing.expect(t,room.scale.x>6 && room.scale.z>6,"the water ends behind the dry walls")
-    state.bodies[1]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={AIR_WHOLE,0,1,1}}
     deep:=mm.Transform{{30,-20,0},1,{6,4,6}}
-    state.bodies[2]={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(deep))),surface={AIR_WHOLE,0,1,1}}
-    state.boxes[1],state.boxes[2]=room,deep
-    state.count,state.time=3,123.5
+    state.count,state.time=1,123.5
     origin:=[3]f32{-17408,1024,9216}
     got:=bodies_relative(&state,origin)
     terms,count:=phys.wave_terms(&state.waves[0],state.time,{f64(origin.x),f64(origin.z)})
@@ -163,23 +164,22 @@ the_waves_go_to_the_shaders_from_the_origin_and_dry_boxes_cut_the_planes_they_cr
     testing.expect_value(t,got[0].waves[0],[4]f32{terms[0].k.x,terms[0].k.y,terms[0].amplitude,terms[0].across})
     testing.expect_value(t,got[0].phases[0][0],terms[0].phase)
     testing.expect_value(t,got[0].surface.x,f32(2-1024))
-    floor,top:=dry_span(state.boxes[1])
+    floor,top:=dry_span(room)
     testing.expect(t,abs(floor+0.501)<1e-4 && abs(top-3.501)<1e-4)
-    testing.expect(t,dry_crosses(&state,1,0))
-    testing.expect(t,!dry_crosses(&state,2,0),"a dry box deep under the waves")
-    testing.expect(t,!dry_crosses(&state,0,1),"a plane is not a dry box")
+    testing.expect(t,room_crosses({box=room,priority=1},&state,0))
+    testing.expect(t,!room_crosses({box=deep,priority=1},&state,0),"a dry box deep under the waves")
+    testing.expect(t,!room_crosses({box=room},&state,0),"a dry box that does not outrank the water")
 
     // A long tilted room can pierce the sea even when its centre is deep
     // below it. Translation along the sea must not change that decision.
     for angle in ([]f32{mm.PI/6,mm.PI/2,2*mm.PI/3}) {
         for z in ([]f32{-25,100}) {
             box:=mm.Transform{{30,-2,z},mm.quat_axis_angle({1,0,0},angle),{4,3,20}}
-            state.boxes[2]=box
             bounds:=mm.aabb_from_obb({box.position,box.rotation,0.5*box.scale})
-            bottom,rim:=dry_span(state.boxes[2])
+            bottom,rim:=dry_span(box)
             testing.expectf(t,abs(bottom-bounds.min.y)<1e-4 && abs(rim-bounds.max.y)<1e-4,
                 "angle %v at %v: %v..%v, want %v..%v",angle,z,bottom,rim,bounds.min.y,bounds.max.y)
-            testing.expect(t,dry_crosses(&state,2,0))
+            testing.expect(t,room_crosses({box=box,priority=1},&state,0))
         }
     }
 }
@@ -232,6 +232,46 @@ the_fluids_nearest_the_view_are_drawn :: proc(t:^testing.T) {
     }
 }
 
+// The rooms of a frame are apart from its waters: the ROOMS nearest the eye, in an order the eye does not
+// change, so that only what came or went is lit again.
+@(test)
+the_rooms_nearest_the_view_open_the_water :: proc(t:^testing.T) {
+    rooms:=make([]phys.Fluid_Info,ROOMS+4,context.temp_allocator)
+    for &room,i in rooms {
+        at:=[3]f32{f32(i)*10,-20,0}
+        room={entity=core.Entity(i+1),top=-18,bounds={at-2,at+2},desc={shape=.Prism,priority=i32(1+i%2),depth=4}}
+    }
+    r:=new(render.Renderer)
+    defer free(r)
+    state:=new(Water_Gpu)
+    defer free(state)
+    media:fog.Fog_Media
+    defer delete(media.queue.items)
+    places:core.Table(volume.Volume)
+    worlds:core.Table(core.World_Transform)
+    before:[ROOMS]Room
+    Case :: struct {name:string,at:f32,first:int,changed:int} // the first room taken; the rooms lit again
+    for c in ([]Case{{"at one end",0,1,0},{"across its rooms",70,1,0},{"past the middle",106,4,6},{"at the other end",190,5,2}}) {
+        r.scene.changes.count,r.scene.changes.all=0,false
+        clear(&media.queue.items)
+        shuffled:=slice.clone(rooms,context.temp_allocator)
+        slice.reverse(shuffled)
+        rooms_place(state,r,&media,shuffled,core.read(&places),core.read(&worlds),{c.at,-20,0},{},{},before!={})
+        testing.expectf(t,state.room_count==ROOMS && len(media.queue.items)==ROOMS,"%s: %d rooms, %d out of the fog",c.name,state.room_count,len(media.queue.items))
+        for room,i in state.rooms {
+            testing.expectf(t,int(room.entity)>=c.first && int(room.entity)<c.first+ROOMS,"%s: room %v",c.name,room.entity)
+            if i==0 {continue}
+            other:=state.rooms[i-1]
+            testing.expect(t,other.priority>room.priority || other.priority==room.priority && other.entity<room.entity)
+        }
+        testing.expectf(t,!r.scene.changes.all && r.scene.changes.count==c.changed,"%s: %d places lit again, not %d",c.name,r.scene.changes.count,c.changed)
+        before=state.rooms
+    }
+    // In a room, by how far its nearest wall is; the last, whose wall is behind, outside.
+    room:=state.rooms[0]
+    testing.expect(t,abs(room_margin(&room,room.box.position+{0.5,0,0})-1.501)<1e-3 && room_margin(&room,room.box.position+{0,3,0})<0)
+}
+
 // A water whose opaque surface hides what is under it from the eye gives the
 // fog no medium and under_record nothing to light: a plane with the eye over
 // its waves and the lens, which no dry box opens. Under it, at its line, over
@@ -242,37 +282,36 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     PLANE :: Gpu_Body{surface={2,1,0,0},look={0,0,1.2,0}}
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
-    dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={AIR_WHOLE,0,1,1}}
     water:=fog.Medium{density=0.3,carved=true,shade={0.3,0.3,0.3},glass=true}
     clear:=fog.Medium{carved=true,glass=true}
-    air:=fog.Medium{priority=1,dry=true}
     Case :: struct {
         name:string,
         bodies:[]Gpu_Body,
         waves:f32,           // amplitude of a wave of the first body
         media:[]Body_Medium,
         eye:f32,             // height of the eye
+        opened:bool,         // by a dry room
         given:int,           // media into the fog
         wet,caustic:bool,
         ior:f32,
     }
     cases:=[]Case{
-        {"over an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},40,0,false,false,WATER_IOR},
-        {"under an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},-5,1,true,true,1.2},
-        {"at the line of an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},2.03,1,true,true,1.2},
-        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true,true,4,0.5}},3,1,true,true,1.2},
-        {"over a sea of glass",{PLANE},0,{{water,0,false,true,4,0.5}},40,1,true,true,1.2},
-        {"over an opaque sea a dry box opens",{PLANE,dry},0,{{water,0,true,true,4,0.5},{air,1,false,false,0,0}},40,2,true,true,1.2},
-        {"over an opaque lake",{LAKE},0,{{water,0,true,true,4,0.5}},40,1,true,true,1.4},
-        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true,true,4,0.5},{water,1,false,true,4,0.5}},40,1,true,true,1.4},
-        {"under clear water",{PLANE},0,{{clear,0,false,true,4,0.5}},-5,0,true,true,1.2},
-        {"a water not drawn",{},0,{{water,-1,false,true,4,0.5}},-5,1,false,false,WATER_IOR},
+        {"over an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},40,false,0,false,false,WATER_IOR},
+        {"under an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},-5,false,1,true,true,1.2},
+        {"at the line of an opaque sea",{PLANE},0,{{water,0,true,true,4,0.5}},2.03,false,1,true,true,1.2},
+        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true,true,4,0.5}},3,false,1,true,true,1.2},
+        {"over a sea of glass",{PLANE},0,{{water,0,false,true,4,0.5}},40,false,1,true,true,1.2},
+        {"over an opaque sea a dry room opens",{PLANE},0,{{water,0,true,true,4,0.5}},40,true,1,true,true,1.2},
+        {"over an opaque lake",{LAKE},0,{{water,0,true,true,4,0.5}},40,false,1,true,true,1.4},
+        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true,true,4,0.5},{water,1,false,true,4,0.5}},40,false,1,true,true,1.4},
+        {"under clear water",{PLANE},0,{{clear,0,false,true,4,0.5}},-5,false,0,true,true,1.2},
+        {"a water not drawn",{},0,{{water,-1,false,true,4,0.5}},-5,false,1,false,false,WATER_IOR},
     }
     for c in cases {
         state:Water_Gpu
         state.ior=WATER_IOR
         copy(state.bodies[:],c.bodies)
-        state.boxes[1]=room
+        if c.opened {state.rooms[0],state.room_count={box=room,priority=1},1}
         state.count=len(c.bodies)
         state.waves[0].waves[0]={direction={1,0},length=20,amplitude=c.waves,speed=5}
         state.waves[0].count=c.waves>0?1:0

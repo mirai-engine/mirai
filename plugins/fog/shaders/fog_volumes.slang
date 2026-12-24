@@ -3,21 +3,22 @@
 #ifndef FOG_VOLUMES_SLANG
 #define FOG_VOLUMES_SLANG
 #include "fog.slang"
-#include "fog_dry.slang"
 
 [[vk::binding(FOG_VOLUMES_SLOT, 0)]] StructuredBuffer<Fog_Volume> fog_volumes : register(MIRAI_REGISTER(t, FOG_VOLUMES_SLOT), space0);
 
-struct Fog_Dry_Boxes : IDry_Boxes {
-    uint dry_count() { return fog.grid.w; }
-    float dry_priority_of(uint i) { Fog_Volume v = fog_volumes[i]; return fog_carve(v, FOG_CARVE_DRY) ? v.carve.x : DRY_NONE; }
-    bool dry_holds(uint i, float3 position) { return fog_volume_share(fog_volumes[i], position) > 0.0; }
-};
+// The rule of the dry volumes, the one of the physics (fluid_column): one takes
+// out of where it is the media of lower priority.
+static const float DRY_NONE = -1e30;
+bool dry_takes(float dry, float priority) { return priority < dry; }
 
-// The priority of the dry boxes a point is in (dry_priority).
+// The priority of the dry volumes a point is in; DRY_NONE in none.
 float fog_dry_at(float3 position, uint2 volumes) {
-    if (!fog_set_any(volumes & fog.dry)) return DRY_NONE;
-    Fog_Dry_Boxes boxes;
-    return dry_priority(boxes, position);
+    float taken = DRY_NONE;
+    for (uint2 set = volumes & fog.dry; fog_set_any(set); set = fog_set_rest(set)) {
+        Fog_Volume dry = fog_volumes[fog_set_first(set)];
+        if (dry.carve.x > taken && fog_volume_share(dry, position) > 0.0) taken = dry.carve.x;
+    }
+    return taken;
 }
 
 // Intervals are in units of ray, metres for a column and fractions for
@@ -35,7 +36,9 @@ Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, 
     return gap;
 }
 
-struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; };
+// body: of the frame, whose maps change its water (media_body_at).
+struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; int body; };
+int wet_body(float3 position) { return frame.media.band_texture.z != 0u ? media_body_at(position) : MEDIA_AIR; }
 Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, uint2 volumes = FOG_SET_ALL) {
     Wet_Path path;
     Fog_Volume v = fog_volumes[i];
@@ -45,6 +48,7 @@ Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, 
     path.gap = fog_gap(v, origin, ray, path.start, path.end, volumes);
     path.volume = i;
     path.loss = v.carve.z > 0.0 ? v.shade.rgb : float3(v.medium.a);
+    path.body = path.end > path.start ? wet_body(origin + ray * (0.5 * (path.start + path.end))) : MEDIA_AIR;
     return path;
 }
 
@@ -60,16 +64,16 @@ float wet_length(Wet_Path path, float at, float3 origin, float3 ray) {
     return max(wet, 0.0);
 }
 
-// ray: of length 1. With zones over the water (media_taken), by each wet stretch.
+// ray: of length 1. Of a water that varies (media_taken), by each wet stretch.
 float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
-    if (!media_zones_any()) return path.loss * wet_length(path, at, origin, ray);
+    if (!media_varies()) return path.loss * wet_length(path, at, origin, ray);
     float3 depth = float3(0.0);
     float from = path.start, end = min(at, path.end);
     Ray_Gap gap = path.gap;
     for (uint i = 0u; i < fog.grid.w + 1u && from < end; i++) {
         bool cut = gap.span.y > gap.span.x && gap.span.x < end;
         float stop = cut ? gap.span.x : end;
-        if (stop > from) depth += media_taken(media_water(path.loss, 0.0), origin, ray, from, stop).beam;
+        if (stop > from) depth += media_taken(media_water(path.loss, 0.0), path.body, origin, ray, from, stop).beam;
         if (!cut) break;
         from = gap.span.y;
         gap = gap.more ? fog_gap(fog_volumes[path.volume], origin, ray, from, end) : (Ray_Gap)0;
@@ -77,12 +81,12 @@ float3 wet_depth(Wet_Path path, float at, float3 origin, float3 ray) {
     return depth;
 }
 
-// What the water of a volume with glass scatters at a point, with the zones over it.
+// What the water of a volume with glass scatters at a point, with its maps and the zones over it.
 float3 wet_scatter(Fog_Volume v, float3 position) {
-    if (!media_zones_any()) return v.medium.rgb;
-    Media_Water w = media_water(float3(0.0), 0.0);
+    if (!media_varies()) return v.medium.rgb;
+    Media_Water w = media_water(v.shade.rgb, 0.0);
     w.scatter = v.medium.rgb;
-    return media_zoned(w, position).scatter;
+    return media_water_at(w, wet_body(position), position).scatter;
 }
 
 // What the light of the sun (x) and the light around (y) are times under a

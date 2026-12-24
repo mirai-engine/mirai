@@ -8,10 +8,10 @@
 
 static const uint WATER_WAVES = 8u;
 
-// water.Gpu_Body: a fluid or a dry box of the frame.
+// water.Gpu_Body: a fluid of the frame.
 struct Water_Body {
     float4 to_box[3]; // rows: from the world to its box, whose sides are 1
-    float4 surface;   // x the height of its still surface, of a dry room the height its air starts at; y what it fills of its box (MEDIA_*); z 1 for a dry room, w priority
+    float4 surface;   // x the height of its still surface; y what it fills of its box (MEDIA_*); z how many of frame.media.places outrank it, from the first; w priority
     float4 look;      // x caustics, y the share of absorption diffuse light takes (water.diffuse_share), z the index of refraction of its surface, w its waves
     float4 absorption; // xyz 1/m it takes of red, green and blue light; w of a spectral ocean, how far its waves reach (0 for others)
     float4 waves[WATER_WAVES]; // of a plane: physics.Wave_Term k along x and z, amplitude, across; of an ocean, of each cascade: its side, x and z of the origin in repeats of it (0 to 1) and its mean square slope
