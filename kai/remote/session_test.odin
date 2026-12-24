@@ -20,7 +20,7 @@ Script :: struct {frames:[]Frame}
 @(private="file")
 script_run :: proc(f:^Fake,c:^kai.Conn) {
     s:=(^Script)(f.data)
-    buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+    buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
     if _,_,_,ok:=fake_receive(f,c,buffer);!ok {return}
     for x in s.frames {kai.conn_send(c,x.kind,x.bytes)}
     for !sync.atomic_load(&f.stop) {fake_receive(f,c,buffer,10*time.Millisecond)}
@@ -74,7 +74,7 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
     chunk:=cat({1,0},lying[:],{store.CODEC_NONE},{3,0,0,0},{3,0,0,0},transmute([]u8)string("abc"))
     long_note:=make([]u8,1+size_of(kai.Team_Id)+size_of(kai.Key)+kai.NOTE_MAX+1,context.temp_allocator)
     long_note[0]=u8(kai.Event_Kind.Note)
-    meet:=make([]u8,size_of(Meeting),context.temp_allocator)
+    meet:=make([]u8,size_of(kai.Meeting),context.temp_allocator)
     Call :: proc(l:^Session) -> kai.Error
     team_read_call :: proc(l:^Session) -> kai.Error {_,_,e:=team_read(l,TEAM);return e}
     get_call :: proc(l:^Session) -> kai.Error {
@@ -130,9 +130,9 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"a room with no lack",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0})}},.Corrupt},
         {"more missing than were asked",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},{2,0},address[:],lying[:])}},.Corrupt},
         {"what is missing with bytes after it",proc(l:^Session) -> kai.Error {_,e:=missing(l,TEAM,REPO,{{}});return e},{{.Ok,cat(ONE,{1,0,0,0,0,0,0,0},one_address,{0})}},.Corrupt},
-        {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
-        {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
-        {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
+        {"no count of sources",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,ONE}},.Corrupt},
+        {"more sources than one download meets",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{kai.SOURCES_MAX+1})}},.Corrupt},
+        {"a source cut short",proc(l:^Session) -> kai.Error {out:[kai.SOURCES_MAX]kai.Source;_,e:=sources(l,TEAM,REPO,{},&out);return e},{{.Ok,cat(ONE,{1},key[:])}},.Corrupt},
         {"truncated proposal",proc(l:^Session) -> kai.Error {
             _,e:=ephemeral_list(l,TEAM,REPO);return e
         },{{.Ok,cat(ONE,{1,0},sized("draft"),address[:])}},.Corrupt},
@@ -153,10 +153,9 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         {"a note with no sender",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Note)},team[:],key[:5])}},.Corrupt},
         {"a note past its bound",watch_call,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},
         {"a meeting cut short",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Meet)},team[:],meet[1:])}},.Corrupt},
-        {"an empty relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},team[:],key[:])}},.Corrupt},
-        {"an oversized relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},team[:],key[:],make([]u8,kai.SESSION_PACKET+1,context.temp_allocator))}},.Corrupt},
-        {"an empty relay address",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},team[:],make([]u8,32,context.temp_allocator),{1})}},.Corrupt},
-        {"a relay packet",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Data)},team[:],key[:],{1})}},.None},
+        {"a guest on no node",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Meet)},team[:],repo[:],key[:],{1},make([]u8,32,context.temp_allocator))}},.Corrupt},
+        {"a guest with bytes after it",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Meet)},team[:],repo[:],key[:],{1},key[:],{0})}},.Corrupt},
+        {"a guest",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{u8(kai.Event_Kind.Session_Meet)},team[:],repo[:],key[:],{1},key[:])}},.None},
         {"an answer where an event was waited for",watch_call,{{.Ok,ONE},{.Ok,ONE}},.Corrupt},
         {"an event of another watch while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat({7,0,0,0},{u8(kai.Event_Kind.Team)},team[:])}},.Corrupt},
         {"an event longer than any while a request waits",watch_then_ask,{{.Ok,ONE},{.Event,cat(ONE,long_note)}},.Corrupt},
@@ -213,7 +212,7 @@ a_dropped_watch_reauthenticates_and_restores_its_host_within_grace :: proc(t:^te
     script :: proc(f:^Fake,c:^kai.Conn) {
         x:=(^State)(f.data)
         x.attempt+=1
-        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,context.temp_allocator)
+        buffer:=make([]u8,kai.FRAME_MAX,context.temp_allocator)
         kind,id,body,ok:=fake_receive(f,c,buffer)
         team:=TEAM
         if !ok || kind!=.Watch || string(body)!=string(team[:]) || c.peer!=x.peer {return}
@@ -250,10 +249,8 @@ a_dropped_watch_reauthenticates_and_restores_its_host_within_grace :: proc(t:^te
         if !testing.expect_value(t,opened,kai.Error.None) {return}
         defer session_close(&l)
         if !testing.expect_value(t,watch(&l,TEAM),kai.Error.None) {return}
-        own:=[1]kai.Session_Candidate{{port=8123}}
-        announced:=live_open(&l,TEAM,REPO,{0=1},{1=2},own[:])
+        announced:=live_open(&l,TEAM,REPO,{0=1},{1=2})
         if !testing.expect_value(t,announced,kai.Error.None) {return}
-        own[0].port=0
         start:=time.tick_now()
         grace:=mode==.Expire?150*time.Millisecond:3*time.Second
         event,e:=event_wait(&l,time.Second,grace)

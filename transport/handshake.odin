@@ -462,7 +462,7 @@ handshake_confirm :: proc(p: ^Peer) -> bool {
     claim := h.claim[:h.claim_size]
     failed_refund(&e.guard, p.address, h.proven)
     a := e.desc.authorize
-    if h.invitation != 0 && h.invitation != e.invitation.id || !a.check(a.data, p.key, claim) || !key_has_room(e, p.key) {
+    if h.invitation != 0 && h.invitation != e.invitation.id || a.check == nil || !a.check(a.data, p.key, claim) || !key_has_room(e, p.key) {
         peer_free(p)
         return false
     }

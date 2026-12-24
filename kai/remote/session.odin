@@ -44,22 +44,8 @@ Session :: struct {
     deadline:time.Tick, // one deadline across all calls restoring a watch
     ddc:^DDC_Receive, // direct cache downloads only
     unpacked:bool, // the server's bucket has nothing for this session, or failed it: it is not asked again (packed_get)
-    relay:Relay_Hook,
     held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
-}
-
-// What sends the datagrams of a live session over this connection
-// (Session_Data), of whoever gives it; none while close is nil.
-Relay_Hook :: struct {
-    data:rawptr,
-    close:proc(data:rawptr,l:^Session), // its sender stops, before the connection is freed or replaced; it leaves the hook empty
-    open:proc(data:rawptr,l:^Session,team:kai.Team_Id) -> kai.Error, // sends again, on the connection a watch was restored on
-}
-
-@(private)
-relay_close :: proc(l:^Session) {
-    if l.relay.close!=nil {l.relay.close(l.relay.data,l)}
 }
 
 // The events a watching session received while a request waited for its
@@ -85,8 +71,7 @@ Progress :: struct {
 
 // Connects to server (host:port#key) as identity and refuses any other key
 // there. Invalid_Argument when server names no key; Unreachable when nothing
-// answers; Unauthorized when what answers is not that server; Version when
-// it speaks another wire.
+// answers as that server; Version when it speaks another protocol.
 session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator,within:time.Duration=0) -> kai.Error {
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
@@ -104,7 +89,7 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
 }
 
 // Public release reads need no account, saved device or team membership.
-// An ephemeral identity still proves possession of the Noise session key.
+// An ephemeral identity still signs for its link.
 session_open_guest :: proc(l:^Session,server:string,cancel:^bool=nil,
                            allocator:=context.allocator) -> kai.Error {
     return session_open(l,server,kai.identity_make(),cancel,allocator)
@@ -114,7 +99,7 @@ session_open_guest :: proc(l:^Session,server:string,cancel:^bool=nil,
 @(private)
 session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocator) -> kai.Error {
     l^={cancel=cancel,allocator=allocator}
-    buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,allocator)
+    buffer,be:=make([]u8,kai.FRAME_MAX,allocator)
     raw,re:=make([]u8,store.CHUNK_MAX,allocator)
     if be!=nil || re!=nil {
         delete(buffer,allocator)
@@ -127,9 +112,21 @@ session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocat
     return .None
 }
 
+// One more session with the server of l, on its link: it bears the token l
+// does, and does not restore a watch.
+session_beside :: proc(x,l:^Session,cancel:^bool=nil) -> kai.Error {
+    if l.c==nil {return .Unreachable}
+    c:=kai.conn_beside(l.c) or_return
+    session_of(x,c,cancel,l.allocator) or_return
+    x.identity=l.identity
+    if l.token_team=={} {return .None}
+    _,e:=token_use(x,l.token_team,l.token)
+    if e!=.None {session_close(x)}
+    return e
+}
+
 session_close :: proc(l:^Session) {
     if l.c==nil {return}
-    relay_close(l)
     kai.conn_free(l.c)
     delete(l.buffer,l.allocator)
     delete(l.raw,l.allocator)
@@ -290,9 +287,9 @@ session_why :: proc(l:^Session,e:kai.Error) -> string {
     if l.why!="" {return l.why}
     #partial switch e {
     case .Version:
-        return "Kai protocol mismatch: upgrade the client and server to "+kai.NOISE_PROLOGUE
-    case .Unreachable: return "the team's server does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on"
-    case .Unauthorized: return "the server at that address is not the one this machine knows, or this device has no right there: check the server's name (host:port#key)"
+        return "Kai protocol mismatch: upgrade the client and server to "+kai.PROTOCOL
+    case .Unreachable: return "the team's server does not answer: check the network, that its UDP port is open and its name (host:port#key); what needs no server (commit, undo, a pull of what an earlier one brought) goes on"
+    case .Unauthorized: return "this device has no right there: ask an admin of the team"
     }
     return kai.error_text(e)
 }
@@ -694,21 +691,9 @@ Event :: struct {
     repo:kai.Repo_Id, // of Refs and Sessions
     from:kai.Key,     // of a Note, and the member whose presence moved (Presence)
     note:[]u8,        // in the session's buffer until the next call
-    meet:Meeting,     // of a Meet
+    meet:kai.Meeting, // of a Meet
     guest:Live_Peer,  // of a Session_Meet (collab.odin)
-    dh:[32]u8,        // the authenticated route of a Session_Data
-    packet:[]u8,      // a sealed datagram, in the session's buffer until the next call
     lost:bool,        // with kind None: events came while the session kept EVENTS_HELD, and were let go
-}
-
-// A member the server introduces to this machine, to fetch from it the files
-// of a revision this machine said it holds.
-Meeting :: struct #packed {
-    key:kai.Key,
-    ip:kai.Ip,
-    port:u16le,
-    repo:kai.Repo_Id,
-    revision:kai.Revision,
 }
 
 // Asks the server to tell this connection whenever the refs of a repository
@@ -737,11 +722,6 @@ watch :: proc(l:^Session,team:kai.Team_Id) -> kai.Error {
 event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
     h:=l.held
     if h==nil || id!=h.id {return false}
-    // Datagrams can be retransmitted. They never evict membership events.
-    if len(bytes)>0 && bytes[0]==u8(kai.Event_Kind.Session_Data) {
-        event:Event
-        return live_packet_read(&event,bytes)
-    }
     if len(bytes)>EVENT_BYTES {return false}
     if h.count==EVENTS_HELD {
         h.lost=true
@@ -795,8 +775,6 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
     case .Session_Meet:
         if !live_meet_parse(rest,&event.guest) {return {},session_fail(l,.Corrupt)}
         event.repo=event.guest.repo
-    case .Session_Data:
-        if !live_packet_read(&event,bytes) {return {},session_fail(l,.Corrupt)}
     case .Presence:
         if len(rest)!=size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)
@@ -805,8 +783,8 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
         copy(event.from[:],rest)
         event.note=rest[size_of(kai.Key):]
     case .Meet:
-        if len(rest)!=size_of(Meeting) {return {},session_fail(l,.Corrupt)}
-        mem.copy(&event.meet,raw_data(rest),size_of(Meeting))
+        if len(rest)!=size_of(kai.Meeting) {return {},session_fail(l,.Corrupt)}
+        mem.copy(&event.meet,raw_data(rest),size_of(kai.Meeting))
     }
     return event,.None
 }
@@ -828,8 +806,7 @@ note :: proc(l:^Session,team:kai.Team_Id,to:kai.Key,bytes:[]u8) -> (delivered:in
 watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
     address,key,valid:=kai.server_parse(l.server)
     if !valid {return .Invalid_Argument}
-    team,live,relay:=l.held.team,l.held.live,l.relay
-    relay_close(l)
+    team,live:=l.held.team,l.held.live
     started:=time.tick_now()
     l.deadline=time.tick_add(started,grace)
     defer {
@@ -837,7 +814,6 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
         if error!=.None {
             l.held.team={}
             kai.conn_close(l.c)
-            relay_close(l)
         } else {kai.conn_patience(l.c,RECEIVE_SLICE)}
     }
     delay:=25*time.Millisecond
@@ -850,7 +826,7 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
             kai.conn_free(l.c)
             l.c,l.next=c,0
             kai.conn_patience(c,min(left,25*time.Millisecond))
-            e=watch_restore(l,team,&live,relay)
+            e=watch_restore(l,team,&live)
             if e==.None {
                 if time.tick_since(started)>=grace || l.cancel!=nil && sync.atomic_load(l.cancel) {
                     return .Unreachable
@@ -876,14 +852,11 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
 }
 
 @(private)
-watch_restore :: proc(l:^Session,team:kai.Team_Id,live:^Announcement,relay:Relay_Hook) -> kai.Error {
+watch_restore :: proc(l:^Session,team:kai.Team_Id,live:^Announcement) -> kai.Error {
     if l.token_team!={} {_,e:=token_use(l,l.token_team,l.token);e or_return}
     watch(l,team) or_return
     if live.repo=={} {return .None}
-    own:=live.own[:live.count]
-    if live.host=={} {return live_open(l,team,live.repo,live.revision,live.dh,own)}
-    peer:=live_join(l,team,live.repo,live.host,live.dh,own) or_return
-    if peer.dh!=live.peer {return .Stale}
-    if relay.open!=nil {return relay.open(relay.data,l,team)}
-    return .None
+    if live.host=={} {return live_open(l,team,live.repo,live.revision,live.node)}
+    peer:=live_join(l,team,live.repo,live.host,live.node) or_return
+    return peer.node==live.peer?.None:.Stale
 }

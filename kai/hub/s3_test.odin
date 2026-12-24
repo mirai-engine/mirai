@@ -154,7 +154,7 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
         auth=want==signature
     }
     if !auth {
-        kai.raw_send(socket,transmute([]u8)string("HTTP/1.1 403 Mock\r\nContent-Length: 0\r\n\r\n"))
+        http_send(socket,transmute([]u8)string("HTTP/1.1 403 Mock\r\nContent-Length: 0\r\n\r\n"))
         return
     }
     data:=make([]u8,length,context.temp_allocator)
@@ -219,8 +219,8 @@ mock_request :: proc(m:^Mock_S3,socket:net.TCP_Socket) {
     }
     response:=fmt.tprintf("HTTP/1.1 %d Mock\r\n%sContent-Length: %d\r\n\r\n",
                           status,extra,len(payload))
-    if kai.raw_send(socket,transmute([]u8)response) && method!="HEAD" {
-        kai.raw_send(socket,payload)
+    if http_send(socket,transmute([]u8)response) && method!="HEAD" {
+        http_send(socket,payload)
     }
 }
 

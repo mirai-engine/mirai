@@ -90,6 +90,15 @@ relay_pair :: proc(e: ^Endpoint, p, q: ^Peer) -> u64 {
     return free.token
 }
 
+// Carries nothing more between two peers of this coordinator, whom its introduce allows no longer.
+relay_end :: proc(e: ^Endpoint, a, b: Key) {
+    for &pair in e.relays {
+        ends := [2]^Peer{peer_from(e, pair.ends[0]), peer_from(e, pair.ends[1])}
+        if pair.token == 0 || ends[0] == nil || ends[1] == nil { continue }
+        if ends[0].key == a && ends[1].key == b || ends[0].key == b && ends[1].key == a { pair = {} }
+    }
+}
+
 // False: it is of no pair here.
 @(private)
 relay_forward :: proc(e: ^Endpoint, bytes: []u8, token: u64, from: Address) -> bool {

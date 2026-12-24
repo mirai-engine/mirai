@@ -1,104 +1,131 @@
 package hub
 
-import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:transport"
 
-@(test)
-relay_carries_both_directions_only_when_enabled :: proc(t:^testing.T) {
-    for enabled in ([2]bool{false,true}) {
-        x:=new(Live_Team)
-        defer free(x)
-        ok:=live_team(t,x,enabled?"relay-on":"relay-off",enabled)
-        defer live_team_close(x)
-        if !ok {return}
-        team:=x.team
-        host,guest:=&x.ana.l,&x.cai.l
-        hh,gh:=[32]u8{0=1},[32]u8{0=2}
-        for l in ([]^remote.Session{host,guest}) {
-            if !testing.expect_value(t,remote.watch(l,team),kai.Error.None) {return}
-        }
-        testing.expect_value(t,remote.live_open(host,team,x.repo,{0=1},hh,nil),kai.Error.None)
-        _,join:=remote.live_join(guest,team,x.repo,x.ana.identity.key,gh,nil)
-        if !testing.expect_value(t,join,kai.Error.None) {return}
-        opened:=relay_ask(guest,team)
-        if !enabled {
-            testing.expect(t,opened==.Unauthorized && strings.contains(guest.why,"disabled"))
-            sync.mutex_guard(&x.sv.lock)
-            for &slot in x.sv.slots {testing.expect(t,!slot.live.route.active)}
-            continue
-        }
-        testing.expect_value(t,opened,kai.Error.None)
-        id:=team
-        testing.expect(t,kai.conn_send(guest.c,.Session_Data,{0,0,0,0},id[:],hh[:],{1}))
-        up,came:=live_event(host,.Session_Data)
-        testing.expect(t,came && up.dh==gh && string(up.packet)=="\x01")
-        testing.expect(t,kai.conn_send(host.c,.Session_Data,{0,0,0,0},id[:],gh[:],{2,3}))
-        down,went:=live_event(guest,.Session_Data)
-        testing.expect(t,went && down.dh==hh && string(down.packet)=="\x02\x03")
-    }
+// One end of a live session as a program makes it: an endpoint of its own,
+// that the server introduces to the other's.
+@(private="file")
+Live_End :: struct {
+    udp:transport.Udp,
+    inner:transport.Transport,
+    server_port:u16,
+    direct:bool, // else what it sends to anybody but the server is lost
+    endpoint:transport.Endpoint,
+    pair:transport.Key_Pair,
+    claim:[transport.IDENTITY_BYTES]u8,
+    allowed:transport.Key, // the node it lets in
+    server,other:transport.Connection,
+    ended:bool, // other did
+    reached,got:int, // the server, and datagrams of the other end
+    relayed:bool,
 }
 
-// Whatever the routes ask, the relay carries no more than its budget, evenly
-// between those that ask for more than their share, and never at the cost of
-// one that asks for less; no direction passes its own limit.
+@(private="file")
+live_end_open :: proc(t:^testing.T,x:^Live_End,sv:^Server,identity:kai.Identity,direct:bool) -> bool {
+    if !testing.expect(t,transport.udp_open(&x.udp,transport.address_ip4(127,0,0,1,0))) {return false}
+    x.inner,x.server_port,x.direct,x.pair=transport.udp_transport(&x.udp),u16(sv.port),direct,transport.key_pair()
+    x.claim,_=transport.identity_sign(transport.Key(identity.seed),x.pair.public,kai.PROTOCOL)
+    ok:=transport.endpoint_init(&x.endpoint,{
+        transport={x,proc(data:rawptr,batch:[]transport.Datagram) {
+            x:=(^Live_End)(data)
+            for d,i in batch {
+                if x.direct || d.address.port==x.server_port {x.inner.send(x.inner.data,batch[i:][:1])}
+            }
+        },proc(data:rawptr,batch:[]transport.Datagram) -> int {
+            x:=(^Live_End)(data)
+            return x.inner.receive(x.inner.data,batch)
+        }},
+        identity=x.pair,protocol=kai.PROTOCOL,connect_timeout=3,
+        authorize={x,proc(data:rawptr,node:transport.Key,claim:[]u8) -> bool {
+            x:=(^Live_End)(data)
+            return node==x.allowed && x.allowed!={}
+        }},
+    })
+    if !testing.expect(t,ok) {return false}
+    peer,_:=transport.identity_key(transport.Key(sv.identity.key))
+    e:transport.Error
+    x.server,e=transport.endpoint_connect(&x.endpoint,{peer=peer,claim=x.claim[:],addresses={transport.address_ip4(127,0,0,1,sv.port)}})
+    return testing.expect(t,e==.None)
+}
+
+@(private="file")
+live_end_close :: proc(x:^Live_End) {
+    transport.endpoint_destroy(&x.endpoint)
+    transport.udp_close(&x.udp)
+}
+
+// Runs both ends until done, or for as long as given.
+@(private="file")
+live_ends_run :: proc(ends:[]^Live_End,wait:time.Duration,done:proc(ends:[]^Live_End) -> bool=nil) -> bool {
+    for began:=time.tick_now();time.tick_since(began)<wait; {
+        for x in ends {
+            for e in transport.endpoint_update(&x.endpoint,f64(time.tick_now()._nsec)/1e9) {
+                #partial switch e.kind {
+                case .Connected:
+                    if e.connection==x.server {
+                        transport.connection_advertise(&x.endpoint,x.server,{x.udp.address})
+                        x.reached+=1
+                    } else {x.other=e.connection}
+                case .Disconnected: if e.connection!=x.server {x.ended=true}
+                case .Message: x.got+=1
+                }
+            }
+            if stats,ok:=transport.connection_stats(&x.endpoint,x.other);ok {x.relayed=stats.relayed}
+        }
+        if done!=nil && done(ends) {return true}
+        time.sleep(time.Millisecond)
+    }
+    return false
+}
+
+// The endpoints of a host and its guest find each other by the server, with no
+// address said by anybody else. Where nothing gets through between them the
+// server carries what they say when it has a relay to give, for as long as
+// both may, and else they do not meet.
 @(test)
-relay_budget_is_shared_by_every_direction :: proc(t:^testing.T) {
-    SECONDS :: 20
-    PACKET :: kai.SESSION_PACKET
-    cases:=[?]struct{routes:int,budget:i64}{
-        {1,64<<10},{3,1<<20},{RELAY_ROUTES,1<<20},{RELAY_ROUTES,32<<20},{1,64<<20},
+a_host_and_its_guest_meet_and_go_by_the_relay_only_when_there_is_one :: proc(t:^testing.T) {
+    cases:=[]struct {name:string,relay,direct:bool} {
+        {"live-direct",false,true},{"live-relay",true,false},{"live-neither",false,false},
     }
     for c in cases {
-        slots:=make([]Slot,c.routes+1,context.temp_allocator)
-        for &x in slots[1:] {x.live.route.active=true}
-        sv:=new(Server,context.temp_allocator)
-        sv.slots,sv.options.relay_rate=slots,c.budget
-        share:=min(c.budget/i64(2*c.routes),RELAY_RATE)
-        // The first direction asks for half its share, the others for twice theirs.
-        carried:=make([]i64,2*c.routes,context.temp_allocator)
-        asked:=make([]time.Duration,2*c.routes,context.temp_allocator)
-        step:=time.Duration(PACKET)*time.Second/time.Duration(2*share)
-        denied:=0
-        start:=time.tick_now()
-        for at:=time.Duration(0);at<SECONDS*time.Second;at+=step {
-            for &total,i in carried {
-                if at<asked[i] {continue}
-                asked[i]+=i==0?4*step:step
-                live:=&slots[1+i/2].live
-                due:=i%2==0?&live.up:&live.down
-                if relay_take(sv,due,time.tick_add(start,at),PACKET) {total+=PACKET} else if i==0 {denied+=1}
-            }
-        }
-        sum:i64
-        for total,i in carried {
-            sum+=total
-            fair:=i==0?share/2:share
-            testing.expectf(t,abs(total-fair*SECONDS)<=fair*SECONDS/20+RELAY_BURST,"%v: direction %d took %d of %d",c,i,total,fair*SECONDS)
-        }
-        testing.expectf(t,denied==0,"%v: %d packets within a share were dropped",c,denied)
-        testing.expectf(t,sum<=c.budget*SECONDS+2*RELAY_BURST,"%v: %d in all",c,sum)
+        x:=new(Live_Team)
+        defer free(x)
+        ok:=live_team(t,x,c.name,c.relay)
+        defer live_team_close(x)
+        if !ok {return}
+        host,guest:=new(Live_End),new(Live_End)
+        defer {free(host);free(guest)}
+        opened:=live_end_open(t,host,&x.sv,x.ana.identity,c.direct) && live_end_open(t,guest,&x.sv,x.cai.identity,c.direct)
+        defer {live_end_close(host);live_end_close(guest)}
+        if !opened {return}
+        ends:=[]^Live_End{host,guest}
+        testing.expect(t,live_ends_run(ends,2*time.Second,proc(ends:[]^Live_End) -> bool {return ends[0].reached>0 && ends[1].reached>0}),"both reach the server")
+        testing.expect_value(t,remote.watch(&x.ana.l,x.team),kai.Error.None)
+        testing.expect_value(t,remote.watch(&x.cai.l,x.team),kai.Error.None)
+        testing.expect_value(t,remote.live_open(&x.ana.l,x.team,x.repo,{0=1},host.pair.public),kai.Error.None)
+        met,je:=remote.live_join(&x.cai.l,x.team,x.repo,x.ana.identity.key,guest.pair.public)
+        testing.expect(t,je==.None && met.node==host.pair.public)
+        event,seen:=live_event(&x.ana.l,.Session_Meet)
+        if !testing.expect(t,seen && event.guest.node==guest.pair.public,"the host is told of the guest") {return}
+        host.allowed=event.guest.node
+        transport.endpoint_connect(&guest.endpoint,{peer=met.node,coordinator=guest.server})
+        connected:=live_ends_run(ends,5*time.Second,proc(ends:[]^Live_End) -> bool {return ends[0].other!=0 && ends[1].other!=0 || ends[1].ended})
+        testing.expectf(t,(connected && !guest.ended)==(c.relay || c.direct),"%s: they meet",c.name)
+        if !c.relay && !c.direct {continue}
+        for end in ends {transport.message_send(&end.endpoint,end.other,1,{7})}
+        testing.expectf(t,live_ends_run(ends,2*time.Second,proc(ends:[]^Live_End) -> bool {return ends[0].got>0 && ends[1].got>0}),"%s: both are heard",c.name)
+        testing.expectf(t,host.relayed==c.relay && guest.relayed==c.relay,"%s: relayed %v %v",c.name,host.relayed,guest.relayed)
+        if !c.relay {continue}
+        // Who leaves the team is carried no more.
+        testing.expect_value(t,remote.member_remove(&x.ana.l,x.team,x.cai.identity.key),kai.Error.None)
+        live_ends_run(ends,200*time.Millisecond)
+        before:=host.got
+        transport.message_send(&guest.endpoint,guest.other,1,{8})
+        live_ends_run(ends,500*time.Millisecond)
+        testing.expectf(t,host.got==before,"%s: nothing more of a guest that left the team",c.name)
     }
-}
-
-// A route that opens again and again gets nothing past the budget.
-@(test)
-relay_budget_holds_while_routes_come_and_go :: proc(t:^testing.T) {
-    sv:=new(Server,context.temp_allocator)
-    sv.slots=make([]Slot,2,context.temp_allocator)
-    sv.options.relay_rate=256<<10
-    start:=time.tick_now()
-    sum:=0
-    for ms in 0..<10_000 {
-        x:=&sv.slots[1].live
-        x^={}
-        x.route.active=true
-        for _ in 0..<8 {
-            if relay_take(sv,&x.up,time.tick_add(start,time.Duration(ms)*time.Millisecond),1024) {sum+=1024}
-        }
-    }
-    testing.expectf(t,sum>9*256<<10 && sum<=10*256<<10+2*RELAY_BURST,"%d bytes in ten seconds",sum)
 }

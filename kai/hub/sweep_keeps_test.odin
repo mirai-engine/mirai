@@ -86,7 +86,7 @@ a_live_session_keeps_its_revision_after_the_device_ends_its_head :: proc(t:^test
     live:=rig_commit(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,live,nil),kai.Error.None)
     testing.expect_value(t,remote.watch(&a.l,team),kai.Error.None)
-    testing.expect_value(t,remote.live_open(&a.l,team,repo,live,{0=3},nil),kai.Error.None)
+    testing.expect_value(t,remote.live_open(&a.l,team,repo,live,{0=3}),kai.Error.None)
     _,e:=remote.head_set(&a.l,team,repo,first)
     testing.expect_value(t,e,kai.Error.None)
     _,e=remote.head_set(&a.l,team,repo,{},{live})

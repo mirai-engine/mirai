@@ -8,33 +8,35 @@ import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:transport"
 
 @(test)
 ddc_introductions_prefer_local_addresses :: proc(t:^testing.T) {
     public:=net.IP4_Address{192,0,2,1}
     other:=net.IP4_Address{192,0,2,2}
-    local:=kai.ip_of(net.IP4_Address{10,1,2,3})
     team:=authority.Team{id={0=1},members=make([dynamic]authority.Member,context.temp_allocator)}
     sv:=Server{slots=make([]Slot,3,context.temp_allocator),
                ddc_peers=make(map[int]DDC_Peer,context.temp_allocator)}
-    se:=Caller{sv=&sv,c=&kai.Conn{remote={public,7000}},key={0=3}}
-    ask:=DDC_Peer{toolchain={0=1},ip=local,port=9000}
+    se:=Caller{sv=&sv,c=&kai.Conn{remote={public,7000},node={0=9}},key={0=3}}
+    ask:=DDC_Peer{toolchain={0=1}}
+    sv.link.meets=make(map[[2]transport.Key]transport.Introduction_Right,context.temp_allocator)
     for &x,i in sv.slots {
         key:=kai.Key{0=u8(i+1)}
         append(&team.members,authority.Member{key=key,role=.Writer})
         x={open=true,watching=true,watch_team=team.id,outbox=new(Outbox,context.temp_allocator),
            c=new(kai.Conn,context.temp_allocator)}
-        x.c.peer=key
+        x.c.peer,x.c.node=key,{0=u8(11+i)}
         x.c.remote={i==0?other:public,7001+i}
-        sv.ddc_peers[i]={toolchain=ask.toolchain,ip=local,port=u16(8001+i)}
+        sv.ddc_peers[i]={toolchain=ask.toolchain}
     }
     for tc in ([]struct{wan:bool,count:int}{{false,1},{true,2}}) {
         out:[kai.SOURCES_MAX]kai.Cache_Source
         n:=ddc_sources(&se,&team,ask,tc.wan,&out)
         testing.expect_value(t,n,tc.count)
-        testing.expect_value(t,out[0],kai.Cache_Source{{0=2},local,8002,1})
+        testing.expect_value(t,out[0],kai.Cache_Source{{{0=2},{0=12}},1})
+        testing.expect_value(t,sv.link.meets[{{0=9},{0=12}}],transport.Introduction_Right.Direct)
         if tc.wan {
-            testing.expect_value(t,out[1],kai.Cache_Source{{0=1},kai.ip_of(other),7001,0})
+            testing.expect_value(t,out[1],kai.Cache_Source{{{0=1},{0=11}},0})
         } else {testing.expect_value(t,sv.slots[0].outbox.used,0)}
         testing.expect_value(t,sv.slots[2].outbox.used,0)
     }

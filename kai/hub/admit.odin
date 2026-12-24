@@ -15,20 +15,17 @@ import "mirai:kai/authority"
 
 @(private)
 Slot :: struct {
-    open,proved:bool,
-    guest:bool,        // once proved: its device is a member of no team (Caller.guest)
+    open:bool,
+    guest:bool,        // once admitted: its device is a member of no team (Caller.guest)
     address:net.Address,
-    socket:net.TCP_Socket,
-    c:^kai.Conn,       // once proved
+    c:^kai.Conn,       // once admitted
     watching:bool,
     watch_team:kai.Team_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
-    holds:kai.Revision,
-    meet_ip:kai.Ip,         // where it says a member of its own network meets it
-    meet_port:u16,          // the port its connection to the server leaves from; zero: it serves none
-    live:Live,              // the live session it hosts and what its echo saw (sessions.odin)
+    holds:kai.Revision,     // zero: it serves none
+    live:Live,              // the live session it hosts, or was introduced to (sessions.odin)
 }
 
 // The events that wait for one watcher, sent by a thread of its own, so a
@@ -114,8 +111,6 @@ event_put :: proc(x:^Slot,team:kai.Team_Id,kind:kai.Event_Kind,parts:..[]u8) -> 
     if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
     n:=4+1+size_of(kai.Team_Id)
     for p in parts {n+=len(p)}
-    // Loss is normal for the inner transport. Keep room for control events.
-    if kind==.Session_Data && ob.used+2+n>OUTBOX_BYTES/2 {return false}
     if ob.used+2+n>OUTBOX_BYTES {
         x.watching=false
         kai.conn_close(x.c)
@@ -174,7 +169,7 @@ watch_end :: proc(se:^Caller) {
     // A watcher let go with a full outbox stopped watching already: it is gone all the same.
     team:=x.watch_team
     ddc_peers_drop(sv,se.slot)
-    relay_forget(sv,x)
+    live_forget(sv,x)
     x.watching,x.outbox=false,nil
     last:=team!={} && watchers_of(sv,team,se.key)==0
     ob.ended=true
@@ -202,7 +197,7 @@ server_event :: proc(sv:^Server,team:kai.Team_Id,kind:kai.Event_Kind,repo:kai.Re
     r:=repo
     for &x in sv.slots {
         if x.c==nil || x.watch_team!=team {continue}
-        if kind==.Team && x.live.route.host!=nil && (e!=.None || !relay_allowed(&o,&x)) {x.live.route={}}
+        if kind==.Team && x.live.host!=nil && (e!=.None || !live_allowed(&o,&x)) {live_leave(sv,&x)}
         if e!=.None {continue}
         if _,member:=authority.team_role(&o,x.c.peer);!member {continue}
         if kind==.Refs && authority.team_repo_role(&o,repo,x.c.peer)<.Reader {continue}
@@ -270,13 +265,13 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         ended_team,ended:=x.watch_team,x.live.repo
-        relay_forget(sv,x)
+        live_forget(sv,x)
         left:=x.watching && ended_team!=team?ended_team:{}
         first:=x.watching && ended_team==team?false:watchers_of(sv,team,se.key)==0
         ddc_peers_drop(sv,se.slot)
         x.watching,x.watch_team,x.watch_id,x.outbox=true,team,id,se.outbox
         // What it held and hosted of the team it watched before is not said of this one.
-        x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
+        x.holds_repo,x.holds,x.live.repo={},{},{}
         last:=left!={} && watchers_of(sv,left,se.key)==0
         sync.mutex_unlock(&sv.lock)
         live_ended(sv,ended_team,ended)

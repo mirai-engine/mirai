@@ -2,11 +2,10 @@ package kai
 
 import "core:net"
 
-// An address as the wire carries it (Holds, Sources, Meet): 16 bytes, an IPv4
-// one as ::ffff:a.b.c.d, so one field holds either family.
+// An address in 16 bytes, an IPv4 one as ::ffff:a.b.c.d, so one field holds either family.
 Ip :: [16]u8
 
-// The wire's form of address; zero for none.
+// Zero for no address.
 ip_of :: proc(address:net.Address) -> (ip:Ip) {
     switch a in address {
     case net.IP4_Address:

@@ -1746,7 +1746,7 @@ a_commit_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
 kai_imports_stay_engine_agnostic :: proc(t:^testing.T) {
     here,_:=os.split_path(#file)
     engine:=strings.concatenate({here,"/.."},context.temp_allocator)
-    own:=[]string{"store","std/diff","kai","kai/authority","kai/remote","kai/cache","kai/hub","kai/client","kai/cli","tools/kai"}
+    own:=[]string{"store","std/diff","transport","kai","kai/authority","kai/remote","kai/cache","kai/hub","kai/client","kai/cli","tools/kai"}
     under:=[]string{"std/base","std/blake3","std/jobs","std/compressor/data","std/subprocess","third_party/sqlite"}
     for folder in own {
         listed,e:=os.read_all_directory_by_path(path_join(engine,folder),context.temp_allocator)

@@ -3,7 +3,6 @@ package remote
 import "base:runtime"
 import "core:crypto"
 import "core:mem"
-import "core:net"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -17,10 +16,10 @@ import "mirai:store"
 // server holds every chunk and stays the authority; it also knows which
 // members, with an editor open, hold the files of a revision whole (they tell
 // it: holds), and introduces whoever downloads that revision to them
-// (sources): each end learns the other's device key and where to meet it for
-// this one meeting, and both connect at once (kai.conn_meet), each from the
-// port its connection to the server leaves from, so nothing listens on a
-// member's machine. A repository meeting serves only chunks of the revision
+// (sources): each end learns the other's device key and the node of its link,
+// and the two connect by the server (kai.conn_meet, kai.conn_await), so nothing
+// of a member's machine answers who it was not told of. A repository meeting
+// serves only chunks of the revision
 // it was introduced for. A separate cache meeting serves only the outputs of
 // requested keys. Each chunk is checked against its address like anything
 // the server sends. The download is cut in batches its sources take as they
@@ -38,50 +37,38 @@ PEER_IDLE :: 20*time.Second  // a member that asks nothing for this long is let 
 PEER_STALL :: 5*time.Second  // a member silent for this long after a request brings nothing more
 PEER_CHUNKS_MAX :: 1<<20     // chunks of a checkout a machine serves to members; it serves none of a larger one
 
-// A member the server said holds a revision, and where it meets this machine.
-Source :: struct #packed {
-    key:kai.Key,
-    ip:kai.Ip,
-    port:u16le,
-}
-
 // Tells the server, on the connection that watches team, that this machine
-// holds the files of revision of repo whole and meets a member from the port
-// of that connection; revision zero: it serves none.
+// holds the files of revision of repo whole and lets in the members it is told
+// of; revision zero: it serves none.
 holds :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision) -> kai.Error {
     if l.c==nil {return .Unreachable}
     w:=body_make(team)
     kai.write_value(&w,repo)
     kai.write_value(&w,revision)
-    kai.write_value(&w,kai.conn_local(l.c))
-    kai.write_value(&w,u16le(revision!={}?kai.conn_port(l.c):0))
     _,e:=send(l,.Holds,&w)
     return e
 }
 
 // The members online that lock the files of revision of repo, into out: the
-// server told each to meet this machine from the port l leaves from.
-sources :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,out:^[kai.SOURCES_MAX]Source) -> (n:int,error:kai.Error) {
+// server told each to let the link of l in.
+sources :: proc(l:^Session,team:kai.Team_Id,repo:kai.Repo_Id,revision:kai.Revision,out:^[kai.SOURCES_MAX]kai.Source) -> (n:int,error:kai.Error) {
     if l.c==nil {return 0,.Unreachable}
     w:=body_make(team)
     kai.write_value(&w,repo)
     kai.write_value(&w,revision)
-    kai.write_value(&w,kai.conn_local(l.c))
-    kai.write_value(&w,u16le(kai.conn_port(l.c)))
     answer:=send(l,.Sources,&w) or_return
-    if len(answer)<1 || int(answer[0])>kai.SOURCES_MAX || len(answer)!=1+int(answer[0])*size_of(Source) {return 0,session_fail(l,.Corrupt)}
+    if len(answer)<1 || int(answer[0])>kai.SOURCES_MAX || len(answer)!=1+int(answer[0])*size_of(kai.Source) {return 0,session_fail(l,.Corrupt)}
     n=int(answer[0])
     copy(slice.to_bytes(out[:n]),answer[1:])
     return n,.None
 }
 
-// Meets a member the server named to l (sources), from the port l leaves
-// from: a session that asks it the chunks of that revision (get) and nothing
-// else. Unreachable when they do not meet within kai.MEET_SECONDS,
-// Unauthorized when what answers there is not that member.
-source_open :: proc(x:^Session,l:^Session,source:Source,cancel:^bool=nil) -> kai.Error {
+// Meets a member the server named to l (sources): a session that asks it the
+// chunks of that revision (get) and nothing else. Unreachable or Missing when
+// they do not meet within kai.MEET_SECONDS.
+source_open :: proc(x:^Session,l:^Session,source:kai.Source,cancel:^bool=nil) -> kai.Error {
     if l.c==nil {return .Unreachable}
-    c:=kai.conn_meet(kai.conn_port(l.c),{kai.address_of(source.ip),int(source.port)},l.identity,source.key,true,cancel) or_return
+    c:=kai.conn_meet(l.c,source.node,source.key,cancel) or_return
     session_of(x,c,cancel,l.allocator) or_return
     x.patience=PEER_STALL
     return .None
@@ -110,7 +97,7 @@ Share :: struct {
 Share_Job :: struct {
     share:^Share,
     peer:bool, // a member, else one more connection to the server
-    source:Source,
+    source:kai.Source,
 }
 
 // Brings the chunks at addresses, as get does, a large count of them from
@@ -135,7 +122,7 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     count:=STREAMS-1
     for &job in jobs[:count] {job={share=&sh}}
     if repo!=kai.CACHE && from!={} {
-        found:[kai.SOURCES_MAX]Source
+        found:[kai.SOURCES_MAX]kai.Source
         // A server that names nobody, or refuses to, leaves the download to itself.
         n,_:=sources(l,team,repo,from,&found)
         if l.c==nil {return .Unreachable}
@@ -253,17 +240,9 @@ share_run :: proc(job:^Share_Job) {
     }
 }
 
-// Opens one more connection to the server of a share, which bears the token
-// its own does.
 @(private)
 share_open :: proc(x:^Session,sh:^Share) -> bool {
-    if session_open(x,sh.l.server,sh.l.identity,&sh.stop,sh.l.allocator)!=.None {return false}
-    if sh.l.token_team!={} {
-        if _,e:=token_use(x,sh.l.token_team,sh.l.token);e!=.None {
-            session_close(x)
-            return false
-        }
-    }
+    if session_beside(x,sh.l,&sh.stop)!=.None {return false}
     x.progress=sh.l.progress
     return true
 }
@@ -427,16 +406,15 @@ peers_read :: proc(p:^Peers,revision:kai.Revision) -> ^Peers_Held {
 Peer_Job :: struct {
     p:^Peers,
     team:kai.Team_Id,
-    meeting:Meeting,
+    meeting:kai.Meeting,
     held:^Peers_Held,
-    port:int,
+    link:^kai.Link,
 }
 
 // Meets the member an event of the watching session l introduced and serves
-// it on a thread of its own, from the port l leaves from. False when this
-// machine does not hold that revision, serves as many as it may or no thread
+// it on a thread of its own, on the link of l. False when this machine does not hold that revision, serves as many as it may or no thread
 // starts: the member's download goes on without it.
-peers_meet :: proc(p:^Peers,l:^Session,team:kai.Team_Id,meeting:Meeting) -> bool {
+peers_meet :: proc(p:^Peers,l:^Session,team:kai.Team_Id,meeting:kai.Meeting) -> bool {
     h:=p.held
     if l.c==nil || meeting.key=={} || sync.atomic_load(&p.serving)>=PEER_SERVES {return false}
     if meeting.repo==kai.CACHE {
@@ -445,7 +423,7 @@ peers_meet :: proc(p:^Peers,l:^Session,team:kai.Team_Id,meeting:Meeting) -> bool
     } else if h==nil || h.revision!=meeting.revision {return false}
     job,e:=new(Peer_Job,p.allocator)
     if e!=nil {return false}
-    job^={p,team,meeting,h,kai.conn_port(l.c)}
+    job^={p,team,meeting,h,kai.link_hold(l.c)}
     if h!=nil {sync.atomic_add(&h.users,1)}
     sync.atomic_add(&p.serving,1)
     sync.wait_group_add(&p.done,1)
@@ -455,6 +433,7 @@ peers_meet :: proc(p:^Peers,l:^Session,team:kai.Team_Id,meeting:Meeting) -> bool
         sync.atomic_sub(&p.serving,1)
         sync.wait_group_done(&p.done)
         if h!=nil {sync.atomic_sub(&h.users,1)}
+        kai.link_let_go(job.link)
         free(job,p.allocator)
         return false
     }
@@ -464,19 +443,20 @@ peers_meet :: proc(p:^Peers,l:^Session,team:kai.Team_Id,meeting:Meeting) -> bool
 @(private)
 peer_run :: proc(job:^Peer_Job) {
     defer kai.thread_end()
-    p,team,meeting,held,port:=job.p,job.team,job.meeting,job.held,job.port
+    p,team,meeting,held,link:=job.p,job.team,job.meeting,job.held,job.link
     free(job,p.allocator)
     defer sync.wait_group_done(&p.done)
     defer sync.atomic_sub(&p.serving,1)
     defer peers_let_go(held,p.allocator)
+    defer kai.link_let_go(link)
     within:=held==nil?DDC_PEER_TIMEOUT:kai.MEET_SECONDS*time.Second
     deadline:=time.tick_add(time.tick_now(),within)
-    c,e:=kai.conn_meet(port,{kai.address_of(meeting.ip),int(meeting.port)},p.identity,meeting.key,false,&p.stop,within)
+    c,e:=kai.conn_await(link,meeting.node,meeting.key,&p.stop,within)
     if e!=.None {return}
     defer kai.conn_free(c)
     sync.atomic_add(&p.counts.met,1)
     kai.conn_patience(c,RECEIVE_SLICE)
-    buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+    buffer,be:=make([]u8,kai.FRAME_MAX)
     defer delete(buffer)
     out,oe:=kai.chunk_out_make(c,.Chunks,nil)
     if oe!=.None {return}
@@ -513,8 +493,6 @@ cache_holds :: proc(l:^Session,team:kai.Team_Id,toolchain:store.Hash) -> kai.Err
     if l.c==nil {return .Unreachable}
     w:=body_make(team)
     kai.write_value(&w,toolchain)
-    kai.write_value(&w,kai.conn_local(l.c))
-    kai.write_value(&w,u16le(kai.conn_port(l.c)))
     _,e:=send(l,.Cache_Holds,&w)
     return e
 }
@@ -524,8 +502,6 @@ cache_sources :: proc(l:^Session,team:kai.Team_Id,toolchain:store.Hash,wan:bool,
     if l.c==nil {return 0,.Unreachable}
     w:=body_make(team)
     kai.write_value(&w,toolchain)
-    kai.write_value(&w,kai.conn_local(l.c))
-    kai.write_value(&w,u16le(kai.conn_port(l.c)))
     kai.write_value(&w,u8(wan))
     answer:=send(l,.Cache_Sources,&w) or_return
     if len(answer)<1 || int(answer[0])>len(out) ||
@@ -535,7 +511,7 @@ cache_sources :: proc(l:^Session,team:kai.Team_Id,toolchain:store.Hash,wan:bool,
     n=int(answer[0])
     copy(slice.to_bytes(out[:n]),answer[1:])
     for x in out[:n] {
-        if x.key=={} || x.port==0 || x.lan>1 || !wan && x.lan==0 {
+        if x.key=={} || x.node=={} || x.lan>1 || !wan && x.lan==0 {
             return 0,session_fail(l,.Corrupt)
         }
     }
@@ -577,8 +553,7 @@ cache_peer_open :: proc(x,l:^Session,source:kai.Cache_Source,deadline:time.Tick,
     if left<=0 || l.c==nil || source.key=={} || peers_left<=0 {return .Unreachable}
     // A silent candidate must leave time to meet the remaining producers.
     left/=time.Duration(peers_left)
-    c:=kai.conn_meet(kai.conn_port(l.c),{kai.address_of(source.ip),int(source.port)},
-                     l.identity,source.key,true,l.cancel,left) or_return
+    c:=kai.conn_meet(l.c,source.node,source.key,l.cancel,left) or_return
     session_of(x,c,l.cancel,l.allocator) or_return
     x.deadline=deadline
     c.send_deadline=deadline
