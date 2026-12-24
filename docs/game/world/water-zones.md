@@ -43,6 +43,7 @@ $P scene.write '{"entities":[{"name":"Sea","components":{"Water":{
   texel of the first row is at the lowest corner; past the border its last texels go on.
 - The number a texture reads is the value, in any format: 0 to 1 in 8 bits, in steps of 0.004 1/m
   with `--data`. An image imported with `--srgb` is decoded as it is read, with finer steps near 0
-  for clear water, whose losses are around 0.01 to 0.1 1/m; its `a` stays linear. A texture made in
-  code as `RGBA16F` ([look](look.md)) holds any value.
+  for clear water, whose losses are around 0.01 to 0.1 1/m; its `a` stays linear. An `.exr` imported
+  with `--data --uncompressed`, or a texture made in code as `RGBA16F` ([look](look.md)), holds
+  any value, `a` above 1 too.
 - One map without the other works. Without size in `map_bounds` they do nothing (`water.map`).

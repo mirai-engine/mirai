@@ -14,6 +14,7 @@ import "mirai:cook/import/fbx"
 import "mirai:cook/import/gltf"
 import "mirai:cook/import/obj"
 import "mirai:cook/import/usd"
+import "mirai:cook/movie"
 import "mirai:cook/prefab"
 import "mirai:project"
 import "mirai:std/serial"
@@ -31,7 +32,7 @@ import "mirai:store"
 @(rodata)
 FORMATS:=[?]importer.Format{gltf.FORMAT,usd.FORMAT,fbx.FORMAT,obj.FORMAT}
 
-IMAGE_EXTENSIONS :: [?]string{".png",".jpg",".jpeg",".tga",".bmp",".gif",".psd",".hdr"}
+IMAGE_EXTENSIONS :: [?]string{".png",".jpg",".jpeg",".tga",".bmp",".gif",".psd",".hdr",".exr"}
 SOUND_EXTENSIONS :: [?]string{".wav",".ogg"}
 FONT_EXTENSIONS :: [?]string{".ttf",".otf",".ttc"}
 
@@ -73,7 +74,7 @@ image_use_from_name :: proc(name:string) -> (use:importer.Image_Use,ok:bool) {
 }
 
 // What a file is, by its first bytes: a model of one of formats (nil:
-// FORMATS), an image stb decodes, a WAV or Ogg sound or a font (a collection
+// FORMATS), an image textures.source_decode takes, a WAV or Ogg sound or a font (a collection
 // too, which the import refuses saying why). A format whose bytes say
 // nothing (OBJ, TGA, a manifest of prompts) is known by its extension.
 // None for anything else and for a file that cannot be read.
@@ -95,7 +96,7 @@ source_kind :: proc(path:string,formats:[]importer.Format=nil) -> Source_Kind {
     case strings.has_suffix(strings.to_lower(path,context.temp_allocator),importer.PROMPTS_MANIFEST):
         return .Prompts
     case strings.has_prefix(text,"\x89PNG"),strings.has_prefix(text,"\xff\xd8\xff"),strings.has_prefix(text,"BM"),strings.has_prefix(text,"GIF8"),strings.has_prefix(text,"8BPS"),
-         strings.has_prefix(text,"#?RADIANCE"),strings.has_prefix(text,"#?RGBE"):
+         strings.has_prefix(text,"#?RADIANCE"),strings.has_prefix(text,"#?RGBE"),strings.has_prefix(text,movie.EXR_MAGIC):
         return .Image
     case strings.has_prefix(text,"RIFF") && len(text)>=12 && text[8:12]=="WAVE",strings.has_prefix(text,"OggS"):
         return .Sound

@@ -81,14 +81,6 @@ own :: proc(r:^Reader,text:string) -> string {
     return clone
 }
 
-// A name as one segment of an animation target path, with '%' and '/'
-// escaped, in the temp allocator.
-target_segment :: proc(name:string) -> string {
-    escaped,_:=strings.replace_all(name,"%","%25",context.temp_allocator)
-    escaped,_=strings.replace_all(escaped,"/","%2F",context.temp_allocator)
-    return escaped
-}
-
 own_slice :: proc(r:^Reader,items:[]$T) -> []T {
     if len(items)==0 {return nil}
     copy_of,_:=slice.clone(items,r.out)

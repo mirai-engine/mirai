@@ -65,7 +65,10 @@ Entities nest under `children`. The editor's `scene.write` takes the same docume
   instance of it, placed the first time. What the document leaves out of it and of its children
   stays as the prefab gives it; what it says of them, by their names, the instance holds on its own.
 - In a field an asset is its path under `assets/` or its id, a `core.Record` is `"<table>/<row>"`,
-  and an entity is the `id` of one of the document, which `mirai scene read` shows.
+  and an entity is the `id` of one of the document, which `mirai scene read` shows. It can also be
+  one of another scene of the project, by its id in the world: that of its own document, unless
+  its scene loads as a section. Then the two ids combine (`scene.id_in(reference, id)`), and
+  naming the plain one is refused with the id to use. A prefab names only its own.
 - Entities are matched by `id`, else by `name` among their siblings, else by place: keep the names
   and a later write changes those entities instead of making new ones. A file is written whole:
   what the document leaves out goes.
@@ -111,10 +114,7 @@ For unequal grid columns, set `"tracks":[120,"grow","25%"]` on the container. Ea
 entry is a size. The number of entries sets the column count and the direction becomes grid.
 See [grid rows and spans](../ui/slots-drag.md#a-grid) for `row_tracks`, `span` and `row_span`.
 
-`mirai asset search` also searches non-UI assets. It reads field names, values and paths
-and skips bulk tables. Filter by extension and exact field name. Each page holds up to
-256 matches. While `truncated` is true, repeat the query with `--offset` set to `next_offset`
-(`offset` in `asset.search`). Restart the search if files change between pages.
-To follow file dependencies by ID, use
-`mirai asset deps <file> --users` or `asset.users`. To rename an asset and preserve its ID,
-use `asset.move`. To rename a binding across interfaces, use `ui.path.rename`.
+`mirai asset search` also searches non-UI assets (field names, values, paths; skips bulk tables),
+filtered by extension and field name (256 matches/page; pass `--offset next_offset` while
+`truncated`). Follow ID deps with `mirai asset deps <file> --users` (`asset.users`), rename an
+asset keeping its ID with `asset.move`, and rename UI bindings with `ui.path.rename`.

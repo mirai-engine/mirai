@@ -74,6 +74,25 @@ a_binary_and_an_ascii_fbx_of_one_scene_import_alike :: proc(t:^testing.T) {
     }
 }
 
+// A name too long for a path is kept by its start and its hash.
+@(test)
+an_fbx_node_of_a_long_name_has_a_path_that_fits :: proc(t:^testing.T) {
+    source,error:=os.read_entire_file(FIXTURES+"hierarchy-ascii.fbx",context.temp_allocator)
+    folder:=base.test_folder(t,"fbx-long-path")
+    if !testing.expect_value(t,error,nil) || folder=="" {return}
+    text,_:=strings.replace_all(string(source),"Model::Parent",strings.concatenate({"Model::",strings.repeat("p",600,context.temp_allocator)},context.temp_allocator),context.temp_allocator)
+    path:=fmt.tprintf("%s/long.fbx",folder)
+    _=os.write_entire_file(path,text)
+    model,ok:=import_ok(t,path)
+    if !ok {return}
+    defer importer.model_destroy(&model)
+    for node,i in model.nodes {
+        testing.expect(t,len(node.path)<asset.NODE_PATH_CAPACITY && node.target==base.name_hash(node.path))
+        if node.parent>=0 {testing.expect(t,strings.has_prefix(node.path,model.nodes[node.parent].path))}
+        for other in model.nodes[:i] {testing.expect(t,other.path!=node.path)}
+    }
+}
+
 @(test)
 an_fbx_of_z_up_in_centimeters_is_imported_in_meters_and_y_up :: proc(t:^testing.T) {
     model,ok:=import_ok(t,FIXTURES+"hierarchy.fbx")

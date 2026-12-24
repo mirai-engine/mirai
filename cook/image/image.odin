@@ -7,6 +7,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import stbi "vendor:stb/image"
+import "mirai:cook/movie"
 import "mirai:cook/textures"
 import mm "mirai:std/math"
 
@@ -48,7 +49,7 @@ error_message :: proc(error:Error) -> string {
     case .Too_Large: return fmt.tprintf("the factor goes from 1 to %d and the zoomed image is at most %d pixels on a side: use a smaller region or factor",ZOOM_MAX_FACTOR,ZOOM_MAX_SIDE)
     case .Write_Failed: return "the PNG could not be written: check that the folder exists and is writable"
     case .Out_Of_Memory: return "out of memory"
-    case .Unsupported: return "an OpenEXR this reader does not take: it reads scanline images of half or float R, G and B channels, uncompressed or ZIP compressed"
+    case .Unsupported: return "an OpenEXR this reader does not take: "+movie.EXR_READS
     case .Not_Finite: return "the image holds values that are not finite (NaN or infinity): the renderer wrote them; find where before comparing"
     case .Too_Many_Pixels: return fmt.tprintf("the images have more than %d pixels: compare a region of them",FLIP_MAX_PIXELS)
     }

@@ -89,7 +89,7 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 
     {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/migrate","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/install","cook"},{.Cook,"kai/client","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/uitree","cook"},
-    {.Cook,"cook/textures","cook"},{.Cook,"cook/movie","cook"},{.Cook,"cook/image","cook"},{.Cook,"cook/rig","cook"},
+    {.Cook,"cook/movie","cook"},{.Cook,"cook/textures","cook"},{.Cook,"cook/image","cook"},{.Cook,"cook/rig","cook"},
     {.Cook,"cook/import","cook"},{.Cook,"cook/import/obj","cook"},{.Cook,"cook/import/gltf","cook"},{.Cook,"cook/import/usd","cook"},
     {.Cook,"cook/import/fbx","cook"},{.Cook,"cook/shaders","cook"},
     {.Cook,"cook/build","cook-build"},{.Cook,"cook/records","cook-build"},{.Cook,"cook/author","cook-build"},

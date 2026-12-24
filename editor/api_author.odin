@@ -112,6 +112,7 @@ api_author_apply :: proc(s:^Session,call:^api.Call) {
     p:=author.Project{root=s.project_root,name=base.text_get(manifest.name[:]),assets_root=s.assets_root,
         info=s.info,assets=author.assets_of(s.app.assets),user=s,put=author_put}
     defer author.scratch_world_free(&p.scratch)
+    defer author.scene_levels_destroy(&p.levels)
     if request.dry_run {
         if request.kind!="scene" || request.verb!="patch" {
             api.call_fail(call,api.INVALID_PARAMS,"dry_run requires scene patch")

@@ -12,6 +12,7 @@ import "core:slice"
 import "core:strings"
 import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:cook/movie"
 import "mirai:cook/textures"
 import "mirai:project"
 import anim "mirai:std/anim"
@@ -1051,7 +1052,7 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
             }
             _,_,output:=root_take(&w,asset.KIND_TEXTURE,job.name,".tex")
             built:=write_texture(&w,job,output,{},source)
-            if w.error.code!=.None {ok=false} else if !built {ok=writer_fail(&w,.Unsupported,"%s is not an image that can be decoded",path)}
+            if w.error.code!=.None {ok=false} else if !built {ok=writer_fail(&w,.Unsupported,"%s is not an image that can be decoded%s",path,movie.exr_is(data)?": "+movie.EXR_READS:"")}
             ok=ok && writer_finish(&w)
         }
     }

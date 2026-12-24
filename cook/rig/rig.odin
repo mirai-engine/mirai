@@ -107,7 +107,7 @@ rig_build :: proc(rig:^Rig,meshes:[]Mesh,root_name:string,bones:[]Bone,joints:[]
         row.scale=1
         row.rotation=quaternion(x=bone.rotation[0],y=bone.rotation[1],z=bone.rotation[2],w=bone.rotation[3])
         base.text_set(row.name[:],bone.name)
-        path:=fmt.tprintf("%s/%s",base.text_get(rig.bones[row.parent].path[:]),bone.name)
+        path:=asset.node_path_join(base.text_get(rig.bones[row.parent].path[:]),bone.name)
         base.text_set(row.path[:],path)
         row.target=base.name_hash(path)
         if bone.parent<0 {

@@ -168,7 +168,10 @@ box, `USP_` sphere, `UCP_` capsule, `-colonly` and `-convcolonly` only for colli
 - Normals go to `BC5`, HDR to `BC6H`, color to `BC7` and opaque data to `BC1`. The use of the image
   decides between sRGB and linear, so a wrong use gives a wrong color without failing.
 - Mips are averaged in linear light, normals are normalized again, and `alpha_coverage` keeps the
-  leaves far away. No EXR.
+  leaves far away.
+- `.exr` (`movie.exr_decode`: scanline, half or float RGB with optional A, uncompressed or ZIP) and
+  `.hdr` are floats. With alpha below 1, a negative channel or `--uncompressed` they stay `RGBA16F`,
+  which keeps RGB and alpha above 1; else `BC6H`, which has no alpha.
 - **A change in the output raises `BUILD_VERSION`.**
 
 ### Heightmaps (`cook/textures/heightmap.odin`)
@@ -201,8 +204,10 @@ Weights of a node that differ from those of the mesh go to `Morph_Weights`.
 
 ### glTF clips
 
-Tracks name their target by path, so two siblings with the same name fail. Morph weights are tracks
-`<path>/@morph/<target>`.
+Tracks, bones and entities name a node by its path (`asset.node_path_join`). Siblings with one name
+are told apart by their order in the file: `Lever`, `Lever (2)`, `Lever (3)`. A path too long for
+`NODE_PATH_CAPACITY` keeps its first ancestors, its parent as `_h<hash>` and its name, in FBX too.
+Morph weights are tracks `<path>/@morph/<target>`.
 
 ## USD
 

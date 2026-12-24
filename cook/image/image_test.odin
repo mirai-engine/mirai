@@ -4,7 +4,9 @@ import "core:encoding/endian"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:slice"
 import "core:testing"
+import "mirai:cook/movie"
 import "mirai:cook/textures"
 import "mirai:std/base"
 
@@ -352,4 +354,19 @@ mark_icns_has_decodable_standard_and_retina_icons :: proc(t:^testing.T) {
         rest=rest[n:]
     }
     testing.expect_value(t,len(rest),0)
+}
+
+@(test)
+a_linear_image_keeps_light_and_alpha_above_one :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"image-wide")
+    if folder=="" {return}
+    path:=fmt.tprintf("%s/data.exr",folder)
+    texel:=[]f32{2.5,0.25,4,1.75}
+    testing.expect_value(t,movie.exr_write(path,texel,1,1,alpha=true),movie.Error.None)
+    wide,error:=image_wide_load(path)
+    defer image_wide_destroy(&wide)
+    testing.expect(t,error==.None && slice.equal(wide.pixels,texel))
+    clipped,clipped_error:=image_load(path)
+    defer image_destroy(&clipped)
+    testing.expect(t,clipped_error==.None && clipped.pixels[0]==255 && clipped.pixels[1]==137)
 }

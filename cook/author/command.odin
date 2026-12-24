@@ -94,6 +94,7 @@ Project :: struct {
     user:rawptr,
     put:proc(user:rawptr,path:string,bytes:[]u8) -> string, // open editor transaction
     scratch:Scratch_World,  // where a recipe is run; made the first time
+    levels:Scene_Levels,
 }
 
 // What builds the library the types of a game come from.
@@ -126,6 +127,7 @@ project_open :: proc(p:^Project,root,engine:string,library:=true,lazy_recipes:=f
 }
 
 project_close :: proc(p:^Project) {
+    scene_levels_destroy(&p.levels)
     scratch_world_free(&p.scratch)
     recipes_free(p.recipes)
     if p.library.handle!=nil {host.project_library_unload(&p.library)}
@@ -731,7 +733,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
     closure:=make([dynamic]u32,context.temp_allocator)
     for scene in scenes {
         key:=scene_key(run.p,scene.path,scene.file,types,&closure)
-        if old,kept:=previous[scene.shown];kept && old.key==key && types!=0 {
+        if old,kept:=previous[scene.shown];kept && old.key==key && key!=0 && types!=0 {
             fmt.wprint(run.output,old.text)
             append(&checked,old)
             count+=old.problems
@@ -739,7 +741,8 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
         }
         said:=strings.builder_make(kept)
         problems:=0
-        if problem:=scene_verify(run.p,scene.path);problem!="" {
+        outside:bool
+        if problem:=scene_verify(run.p,scene.path,&outside);problem!="" {
             fmt.sbprintfln(&said,"%s: %s",scene.shown,problem)
             problems+=1
         }
@@ -761,7 +764,8 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
             }
         }
         fmt.wprint(run.output,strings.to_string(said))
-        append(&checked,Scene_Checked{scene.shown,key,problems,strings.to_string(said)})
+        // The key follows the scene and its prefabs: one that names entities of other scenes is checked each time.
+        append(&checked,Scene_Checked{scene.shown,0 if outside else key,problems,strings.to_string(said)})
         count+=problems
     }
     if whole && types!=0 {scene_keys_write(keys,types,checked[:])}
@@ -770,7 +774,7 @@ scene_check :: proc(run:^Run,args:[]string) -> (count:int) {
 
 // Raise it when the check says something else of the same scenes and types: every key moves.
 @(private="file")
-SCENE_KEYS_VERSION :: 3
+SCENE_KEYS_VERSION :: 4
 // In the build folder of the project: what the last check of all its scenes said of each.
 SCENE_KEYS_FILE :: "scenes.keys"
 

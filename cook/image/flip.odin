@@ -25,7 +25,7 @@ FLIP_MAX_PIXELS :: 4096*4096
 // Bins of the histogram the percentiles of the error map are read from.
 FLIP_BINS :: 4096
 
-// RGBA 32-bit float in linear Rec.709, rows from the top, alpha ignored.
+// RGBA 32-bit float in linear Rec.709, rows from the top; no comparison looks at alpha.
 Image_Wide :: struct {
     pixels:[]f32,
     width,height:int,

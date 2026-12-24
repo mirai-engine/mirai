@@ -34,7 +34,7 @@ an_exr_keeps_each_channel_as_a_half_beyond_one :: proc(t:^testing.T) {
     seed:=u32(12345)
     for &value in noisy {seed=seed*1664525+1013904223;value=f32(seed>>8)/f32(1<<24)*3}
     for source in ([2][]f32{pixels,noisy}) {
-        out,error:=exr_encode(source,width,height,context.temp_allocator)
+        out,error:=exr_encode(source,width,height,allocator=context.temp_allocator)
         testing.expect_value(t,error,Error.None)
         decoded,w,h,decode_error:=exr_decode(out[:],context.temp_allocator)
         if !testing.expect_value(t,decode_error,Error.None) {return}
@@ -56,7 +56,7 @@ an_exr_keeps_each_channel_as_a_half_beyond_one :: proc(t:^testing.T) {
 @(test)
 an_exr_that_is_cut_short_or_out_of_bounds_is_refused :: proc(t:^testing.T) {
     width,height:=20,40
-    good,_:=exr_encode(gradient(width,height,2),width,height,context.temp_allocator)
+    good,_:=exr_encode(gradient(width,height,2),width,height,allocator=context.temp_allocator)
     find :: proc(bytes:[]u8,name:string) -> int {
         for i in 0..<len(bytes)-len(name) {
             if string(bytes[i:][:len(name)])==name {return i}
@@ -132,4 +132,16 @@ a_wav_written_in_parts_says_how_long_it_is :: proc(t:^testing.T) {
     testing.expect_value(t,le(data[46:]),4)  // frames, in fact
     testing.expect_value(t,le(data[54:]),32) // bytes of data
     testing.expect_value(t,transmute(f32)le(data[WAV_HEADER+4:]),-0.5)
+}
+
+@(test)
+an_exr_keeps_the_alpha_it_is_asked_to :: proc(t:^testing.T) {
+    width,height:=5,19
+    pixels:=gradient(width,height,3)
+    for i in 0..<width*height {pixels[i*4+3]=1.75-f32(i)/64}
+    out,error:=exr_encode(pixels,width,height,true,context.temp_allocator)
+    testing.expect_value(t,error,Error.None)
+    decoded,_,_,decode_error:=exr_decode(out[:],context.temp_allocator)
+    if !testing.expect_value(t,decode_error,Error.None) {return}
+    for value,i in decoded {testing.expect(t,abs(value-pixels[i])<=abs(pixels[i])*1e-3+1e-4)}
 }

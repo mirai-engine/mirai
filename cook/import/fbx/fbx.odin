@@ -160,20 +160,19 @@ plain_label :: proc(node:^ufbx.Node) -> string {
 @(private="file")
 fbx_paths :: proc(f:^Fbx) -> bool {
     used:=make(map[string]bool,context.temp_allocator)
-    fill :: proc(f:^Fbx,node:^ufbx.Node,prefix:string,used:^map[string]bool) -> bool {
+    fill :: proc(f:^Fbx,node:^ufbx.Node,parent:string,used:^map[string]bool) -> bool {
         for child in node.children {
             label:=plain_label(child)
-            path:=fmt.tprintf("%s%s",prefix,importer.target_segment(label))
+            path:=asset.node_path_join(parent,label)
             if used[path] && child.name!=label {
                 label=child.name
-                path=fmt.tprintf("%s%s",prefix,importer.target_segment(label))
+                path=asset.node_path_join(parent,label)
             }
-            if len(path)>=asset.NODE_PATH_CAPACITY {return importer.fail(f.r,.Limit,"FBX node path %s exceeds %d bytes",path,asset.NODE_PATH_CAPACITY-1)}
             if used[path] {return importer.fail(f.r,.Malformed,"FBX nodes share the path %s; give siblings distinct names before export",path)}
             used[path]=true
             f.labels[child.typed_id]=label
             f.paths[child.typed_id]=importer.own(f.r,path)
-            fill(f,child,fmt.tprintf("%s/",path),used) or_return
+            fill(f,child,path,used) or_return
         }
         return true
     }

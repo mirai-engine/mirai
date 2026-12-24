@@ -1,6 +1,8 @@
 package asset
 
+import "core:fmt"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import anim "mirai:std/anim"
 import "mirai:std/base"
@@ -322,6 +324,42 @@ animation_clips_add :: proc(view:Animation_View,lib:^anim.Library,loop:=anim.Loo
     return first
 }
 
+// In a path too long for its field, the segment of the parent of the node: this
+// and the base.name_hash of the path of that parent, in 16 hex digits.
+NODE_PATH_HASH :: "_h"
+@(private="file")
+NODE_PATH_HASH_BYTES :: len(NODE_PATH_HASH)+16
+
+// The path of the node called name under the one of path parent ("" for a
+// root): name is one more segment, with "/" as %2F and "%" as %25. One that
+// NODE_PATH_CAPACITY does not hold keeps the first ancestors, its parent by its
+// hash and its name: "a/b/_h0123456789abcdef/name". Whoever names the node
+// makes the same path, and its descendants go on from it. In the temp allocator.
+node_path_join :: proc(parent,name:string) -> string {
+    START :: NODE_PATH_CAPACITY/2
+    NAME :: NODE_PATH_CAPACITY-1-START-NODE_PATH_HASH_BYTES-2
+    segment,_:=strings.replace_all(name,"%","%25",context.temp_allocator)
+    segment,_=strings.replace_all(segment,"/","%2F",context.temp_allocator)
+    fits :: proc(parent,segment:string) -> bool {return len(parent)+int(parent!="")+len(segment)<NODE_PATH_CAPACITY}
+    if !fits(parent,segment) && len(segment)>NAME {
+        segment=fmt.tprintf("%s%s%016x",segment[:base.text_fit(segment,NAME-NODE_PATH_HASH_BYTES)],NODE_PATH_HASH,base.name_hash(segment))
+    }
+    if parent=="" {return segment}
+    if fits(parent,segment) {return fmt.tprintf("%s/%s",parent,segment)}
+    start:=parent[:max(strings.last_index_byte(parent[:min(len(parent),START+1)],'/'),0)]
+    return fmt.tprintf("%s%s%s%016x/%s",start,"" if start=="" else "/",NODE_PATH_HASH,base.name_hash(parent),segment)
+}
+
+// The base.name_hash of the path a prefix of the path of a node stands for.
+@(private="file")
+node_path_hash :: proc(prefix:string) -> u64 {
+    last:=prefix[strings.last_index_byte(prefix,'/')+1:]
+    if len(last)==NODE_PATH_HASH_BYTES && strings.has_prefix(last,NODE_PATH_HASH) {
+        if hash,ok:=strconv.parse_u64_of_base(last[len(NODE_PATH_HASH):],16);ok {return hash}
+    }
+    return base.name_hash(prefix)
+}
+
 // For each track of a checked view, a transform track of the bone its target
 // hangs from in the same clip, -1 for none: the parent of "a/b" is the nearest
 // of "a" and "" that the clip moves. False when allocator has no room.
@@ -345,7 +383,7 @@ animation_parents :: proc(view:Animation_View,allocator:=context.allocator) -> (
             for path!="" {
                 slash:=strings.last_index_byte(path,'/')
                 path=path[:slash] if slash>=0 else ""
-                if parent,found:=bones[base.name_hash(path)];found {parents[at]=parent;break}
+                if parent,found:=bones[node_path_hash(path)];found {parents[at]=parent;break}
             }
         }
     }

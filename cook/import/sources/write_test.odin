@@ -5,6 +5,7 @@ import "core:c"
 import "core:encoding/base64"
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -19,6 +20,7 @@ import "mirai:std/serial"
 import importer "mirai:cook/import"
 import "mirai:cook/prefab"
 import "mirai:cook/author"
+import "mirai:cook/movie"
 import "mirai:cook/textures"
 
 Png_Sink :: struct {bytes:[dynamic]u8,allocator:runtime.Allocator}
@@ -787,6 +789,37 @@ a_radiance_image_becomes_an_hdr_texture :: proc(t:^testing.T) {
     light:[16][4]f32
     testing.expect(t,asset.texture_level_linear(texture.info.format,texture.info.flags,asset.texture_layer(texture,0,0),4,2,light[:8]))
     testing.expectf(t,abs(light[0].r-100)<3,"the light of the image is not clipped: %v",light[0])
+}
+
+// An OpenEXR of data imports uncompressed as half floats, with its light and its alpha above 1.
+@(test)
+an_openexr_of_data_keeps_its_floats_and_its_alpha :: proc(t:^testing.T) {
+    _,folder:=test_project(t,"write-exr")
+    if folder=="" {return}
+    path:=fmt.tprintf("%s/loss.exr",folder)
+    texels:=[]f32{2.5,0.25,4,1.75,0.5,1,8,0}
+    testing.expect_value(t,movie.exr_write(path,texels,2,1,alpha=true),movie.Error.None)
+    testing.expect_value(t,source_kind(path),Source_Kind.Image)
+    report,error:=import_test(t,path,{world=prefab.import_world(t),image=.Data,settings={textures=.Uncompressed}})
+    defer importer.report_destroy(&report)
+    if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+    a:asset.Asset
+    if !testing.expect_value(t,asset.asset_load(&a,report.assets[0].path),asset.Error.None) {return}
+    defer asset.asset_close(&a)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    texture,view_error:=asset.texture_view(&a,&types)
+    if !testing.expect_value(t,view_error,asset.Error.None) {return}
+    testing.expect_value(t,texture.info.format,asset.Texture_Format.RGBA16F)
+    stored:=mem.slice_data_cast([]f16,asset.texture_mip(texture,0))
+    for value,i in texels {testing.expect_value(t,f32(stored[i]),value)}
+
+    // One of a compression the reader does not take says what it does.
+    bytes,_:=movie.exr_encode(texels,2,1,true,context.temp_allocator)
+    at:=strings.index(string(bytes[:]),"compression\x00compression\x00")+2*len("compression\x00")+4
+    bytes[at]=4
+    _=os.write_entire_file(path,bytes[:])
+    _,refused:=import_test(t,path,{world=prefab.import_world(t)})
+    testing.expectf(t,refused.code==.Unsupported && strings.contains(refused.message,"ZIP"),"%s",refused.message)
 }
 
 @(test)

@@ -52,14 +52,6 @@ bone_path_name :: proc(path:string) -> string {
     return name
 }
 
-// path then name as one more segment, escaped as importers write targets.
-@(private)
-bone_path_join :: proc(path,name:string) -> string {
-    segment,_:=strings.replace_all(name,"%","%25",context.temp_allocator)
-    segment,_=strings.replace_all(segment,"/","%2F",context.temp_allocator)
-    return segment if path=="" else strings.concatenate({path,"/",segment},context.temp_allocator)
-}
-
 // The tracks of clips whose target names a node called name under another
 // path take path, unless a clip already has tracks of path; returns how many
 // were renamed and how many name path then.
@@ -99,7 +91,7 @@ authoring_bone_add :: proc(s:^editor.Session,call:^api.Call) {
         if parent<0 {authoring_failure(call,"parent","Missing_Bone","the canonical path of a bone of the skeleton",parent_path,"The parent is not a bone of the skeleton",fix="skeleton.inspect lists the bones with their paths");return}
     }
     path:=base.text_get(p.path[:])
-    if path=="" {path=bone_path_join(parent_path,name)}
+    if path=="" {path=aa.node_path_join(parent_path,name)}
     if len(path)>=aa.NODE_PATH_CAPACITY {authoring_failure(call,"path","Capacity",fmt.tprintf("a path shorter than %d bytes",aa.NODE_PATH_CAPACITY),fmt.tprintf("%d bytes",len(path)),"The path of the bone is too long");return}
     for &bone in view.bones {
         if base.text_get(bone.path[:])==path {authoring_failure(call,"path","Already_Exists","a path no bone has",path,"The skeleton has a bone at that path",fix="skeleton.bone.set changes its name and rest pose");return}

@@ -9,22 +9,23 @@ import "core:os"
 // The lines of a block of the ZIP compression of OpenEXR.
 @(private)
 EXR_BLOCK_LINES :: 16
+EXR_MAGIC :: "\x76\x2f\x31\x01"
 @(private)
 EXR_HALF_MAX :: f32(65504)
 
-// An OpenEXR scanline image of three half channels (B, G and R, as the format
-// orders them), ZIP compressed, in the primaries of Rec.709 that OpenEXR takes
-// when it names none. A value beyond what a half holds is kept at the largest
-// one; one that is not a number, at zero.
-exr_write :: proc(path:string,pixels:[]f32,width,height:int) -> Error {
-    bytes,error:=exr_encode(pixels,width,height)
+// An OpenEXR scanline image of half channels (B, G and R, as the format orders
+// them, after A with alpha), ZIP compressed, in the primaries of Rec.709 that
+// OpenEXR takes when it names none. A value beyond what a half holds is kept at
+// the largest one; one that is not a number, at zero.
+exr_write :: proc(path:string,pixels:[]f32,width,height:int,alpha:=false) -> Error {
+    bytes,error:=exr_encode(pixels,width,height,alpha)
     defer delete(bytes)
     if error!=.None {return error}
     if os.write_entire_file(path,bytes[:])!=nil {return .Write_Failed}
     return .None
 }
 
-exr_encode :: proc(pixels:[]f32,width,height:int,allocator:=context.allocator) -> (out:[dynamic]u8,error:Error) {
+exr_encode :: proc(pixels:[]f32,width,height:int,alpha:=false,allocator:=context.allocator) -> (out:[dynamic]u8,error:Error) {
     out=make([dynamic]u8,allocator)
     if width<=0 || height<=0 || len(pixels)!=width*height*4 {return out,.Invalid}
     append(&out,0x76,0x2f,0x31,0x01, 2,0,0,0)
@@ -33,9 +34,12 @@ exr_encode :: proc(pixels:[]f32,width,height:int,allocator:=context.allocator) -
         append(out,..transmute([]u8)type);append(out,0)
         put_u32_le(out,u32(size))
     }
-    attribute(&out,"channels","chlist",3*18+1)
-    for name in ([3]string{"B","G","R"}) {
-        append(&out,name[0],0)
+    order:=[4]int{3,2,1,0} // the channels of a texel as the file keeps them, by name
+    channels:=order[:] if alpha else order[1:]
+    names:=[4]u8{'R','G','B','A'}
+    attribute(&out,"channels","chlist",len(channels)*18+1)
+    for channel in channels {
+        append(&out,names[channel],0)
         put_u32_le(&out,1) // HALF
         append(&out,0,0,0,0)
         put_u32_le(&out,1);put_u32_le(&out,1)
@@ -54,7 +58,7 @@ exr_encode :: proc(pixels:[]f32,width,height:int,allocator:=context.allocator) -
     blocks:=(height+EXR_BLOCK_LINES-1)/EXR_BLOCK_LINES
     table:=len(out)
     if resize(&out,len(out)+blocks*8)!=nil {return out,.Out_Of_Memory}
-    raw,raw_error:=make([]u8,EXR_BLOCK_LINES*width*3*2,allocator)
+    raw,raw_error:=make([]u8,EXR_BLOCK_LINES*width*len(channels)*2,allocator)
     defer delete(raw,allocator)
     packed,packed_error:=make([]u8,len(raw),allocator)
     defer delete(packed,allocator)
@@ -64,11 +68,11 @@ exr_encode :: proc(pixels:[]f32,width,height:int,allocator:=context.allocator) -
     for block in 0..<blocks {
         y0:=block*EXR_BLOCK_LINES
         lines:=min(EXR_BLOCK_LINES,height-y0)
-        n:=lines*width*3*2
+        n:=lines*width*len(channels)*2
         at:=0
         for y in y0..<y0+lines {
             row:=pixels[y*width*4:][:width*4]
-            for channel in ([3]int{2,1,0}) {
+            for channel in channels {
                 for x in 0..<width {
                     half:=transmute(u16)exr_half(row[x*4+channel])
                     raw[at],raw[at+1]=u8(half),u8(half>>8)
@@ -110,9 +114,15 @@ exr_half :: proc "contextless" (v:f32) -> f16 {
     return f16(clamp(v,-EXR_HALF_MAX,EXR_HALF_MAX))
 }
 
+// What exr_decode takes, as its errors say it.
+EXR_READS :: "it reads scanline images of half or float R, G, B and optional A channels, uncompressed or ZIP compressed"
+
 // The largest image exr_decode takes: a side, and pixels in all.
 EXR_MAX_SIDE :: 16384
 EXR_MAX_PIXELS :: 8192*8192
+
+// Whether a file starts as an OpenEXR does.
+exr_is :: proc "contextless" (bytes:[]u8) -> bool {return len(bytes)>=4 && string(bytes[:4])==EXR_MAGIC}
 
 exr_read :: proc(path:string,allocator:=context.allocator) -> (pixels:[]f32,width,height:int,error:Error) {
     bytes,read_error:=os.read_entire_file(path,allocator)
@@ -123,8 +133,8 @@ exr_read :: proc(path:string,allocator:=context.allocator) -> (pixels:[]f32,widt
 
 // An OpenEXR scanline image of half or float channels, uncompressed or ZIP
 // compressed (one line or 16 a block), as RGBA 32-bit float rows from the
-// top: R, G and B from the channels of those names, alpha 1. A value that is
-// not finite stays as it is.
+// top: R, G, B and A from the channels of those names, alpha 1 without one. A
+// value that is not finite stays as it is.
 exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,width,height:int,error:Error) {
     Reader :: struct {bytes:[]u8,at:int,failed:bool}
     take :: proc(r:^Reader,n:int) -> []u8 {
@@ -151,7 +161,7 @@ exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,wid
     }
     Channel :: struct {name:string,type:u32,offset:int}
     r:=Reader{bytes=bytes}
-    if u32_of(&r)!=0x01312f76 {return nil,0,0,.Malformed}
+    if !exr_is(take(&r,4)) {return nil,0,0,.Malformed}
     version:=u32_of(&r)
     if r.failed || version&0xff!=2 {return nil,0,0,.Malformed}
     if version&(0x200|0x800|0x1000)!=0 {return nil,0,0,.Unsupported} // tiled, deep or multipart
@@ -199,13 +209,13 @@ exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,wid
     if w64<=0 || h64<=0 {return nil,0,0,.Malformed}
     if w64>EXR_MAX_SIDE || h64>EXR_MAX_SIDE || w64*h64>EXR_MAX_PIXELS {return nil,0,0,.Too_Large}
     width,height=int(w64),int(h64)
-    // Where R, G and B are in a line: the channels in the order of the file, each a run of width samples.
+    // Where R, G, B and A are in a line: the channels in the order of the file, each a run of width samples.
     line:=0
-    places:=[3]int{-1,-1,-1}
+    places:=[4]int{-1,-1,-1,-1}
     for &channel in channels[:count] {
         channel.offset=line
         line+=width*(channel.type==1?2:4)
-        for wanted,i in ([3]string{"R","G","B"}) {
+        for wanted,i in ([4]string{"R","G","B","A"}) {
             if channel.name==wanted {places[i]=int(channel.offset)}
         }
     }
@@ -225,7 +235,7 @@ exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,wid
         delete(pixels,allocator)
         return nil,0,0,error
     }
-    channel_types:[3]u32
+    channel_types:[4]u32
     for place,i in places {
         for channel in channels[:count] {
             if channel.offset==place {channel_types[i]=channel.type}
@@ -259,7 +269,9 @@ exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,wid
             source:=raw[row*line:][:line]
             target:=pixels[(first+row)*width*4:][:width*4]
             for place,channel in places {
-                if channel_types[channel]==1 {
+                if place<0 {
+                    for x in 0..<width {target[x*4+channel]=1}
+                } else if channel_types[channel]==1 {
                     for x in 0..<width {
                         at:=place+x*2
                         target[x*4+channel]=f32(transmute(f16)(u16(source[at])|u16(source[at+1])<<8))
@@ -271,7 +283,6 @@ exr_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (pixels:[]f32,wid
                     }
                 }
             }
-            for x in 0..<width {target[x*4+3]=1}
         }
     }
     return pixels,width,height,.None

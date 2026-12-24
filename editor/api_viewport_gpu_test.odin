@@ -88,7 +88,7 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
             if cube_pixel(at(alone,128,i%128,i/128)) && c[1]>c[0] && c[1]>c[2] {green+=1}
         }
         testing.expectf(t,green==count(alone,cube_pixel),"the cube is green before the tonemap too: %d of %d",green,count(alone,cube_pixel))
-        bytes,encoded:=movie.exr_encode(linear,128,96,context.temp_allocator)
+        bytes,encoded:=movie.exr_encode(linear,128,96,allocator=context.temp_allocator)
         decoded,w,h,decoded_error:=movie.exr_decode(bytes[:],context.temp_allocator)
         if testing.expect(t,encoded==.None && decoded_error==.None && w==128 && h==96,"the OpenEXR reads back") {
             worst:f32

@@ -23,7 +23,7 @@ import mm "mirai:std/math"
 FORMAT :: importer.Format{
     name="glTF",
     extensions={0=".gltf",1=".glb"},
-    version=3,
+    version=4,
     space=importer.GLTF_SPACE,
     sniff=sniff,
     read=read,
@@ -124,38 +124,33 @@ node_target :: proc(g:^Gltf,node:^cg.node) -> string {return g.paths[node_index(
 
 @(private="file")
 gltf_paths :: proc(g:^Gltf) -> bool {
-    fill :: proc(g:^Gltf,node:^cg.node,depth:int) -> bool {
+    // Siblings that share a name are told apart by their order in the file:
+    // "Name", "Name (2)", "Name (3)"; skins and clips name a node by its row,
+    // so each finds its own.
+    fill :: proc(g:^Gltf,siblings:[]^cg.node,parent:string,depth:int) -> bool {
+        if len(siblings)==0 {return true}
         if depth>importer.MAX_DEPTH {return importer.fail(g.r,.Limit,"a glTF node hierarchy is too deep or cyclic")}
-        row:=node_index(g,node)
-        if g.paths[row]!="" {return true}
-        prefix:=""
-        if node.parent!=nil {
-            if !fill(g,node.parent,depth+1) {return false}
-            prefix=fmt.tprintf("%s/",node_target(g,node.parent))
+        taken:=make(map[string]int,context.temp_allocator) // the names of the siblings, and how many were given of each
+        for node in siblings {taken[node_label(node)]=0}
+        for node in siblings {
+            name:=node_label(node)
+            if given:=taken[name];given>0 {
+                same:=name
+                for given+=1;(name in taken);given+=1 {name=fmt.tprintf("%s (%d)",same,given)}
+                taken[same]=given-1
+                taken[name]=1
+            } else {
+                taken[name]=1
+            }
+            path:=importer.own(g.r,asset.node_path_join(parent,name))
+            g.paths[node_index(g,node)]=path
+            fill(g,node.children,path,depth+1) or_return
         }
-        path:=fmt.tprintf("%s%s",prefix,importer.target_segment(node_label(node)))
-        if len(path)>=asset.NODE_PATH_CAPACITY {return importer.fail(g.r,.Limit,"glTF node path %s exceeds %d bytes",path,asset.NODE_PATH_CAPACITY-1)}
-        g.paths[row]=importer.own(g.r,path)
         return true
     }
-    for &node in g.data.nodes {if !fill(g,&node,0) {return false}}
-    // Clips and skins bind nodes by path: a path one of them names must be
-    // one node's. Siblings that share a name and that nothing binds (the
-    // instances of a scene named after what they place) are imported.
-    shared:=make(map[string]int,len(g.paths),context.temp_allocator)
-    for path in g.paths {shared[path]+=1}
-    bound :: proc(g:^Gltf,shared:^map[string]int,node:^cg.node) -> bool {
-        if node==nil || shared[node_target(g,node)]<2 {return true}
-        return importer.fail(g.r,.Malformed,"glTF nodes share the path %s, which a clip or a skin binds; give siblings distinct names before export",node_target(g,node))
-    }
-    for &skin in g.data.skins {
-        for joint in skin.joints {if !bound(g,&shared,joint) {return false}}
-        if !bound(g,&shared,skin.skeleton) {return false}
-    }
-    for &animation in g.data.animations {
-        for &channel in animation.channels {if !bound(g,&shared,channel.target_node) {return false}}
-    }
-    return true
+    roots:=make([dynamic]^cg.node,context.temp_allocator)
+    for &node in g.data.nodes {if node.parent==nil {append(&roots,&node)}}
+    return fill(g,roots[:],"",0)
 }
 
 @(private)

@@ -8,6 +8,7 @@ import "core:math"
 import "core:mem"
 import stbi "vendor:stb/image"
 import "mirai:asset"
+import "mirai:cook/movie"
 import "mirai:std/base"
 import "mirai:std/geom"
 import "mirai:std/jobs"
@@ -35,7 +36,8 @@ Error :: enum u8 {
 }
 
 // An image as RGBA8 rows from the top, whatever the file holds: what the
-// importers look at.
+// importers look at. The light of an OpenEXR is clipped to 0..1 under the sRGB
+// curve.
 Image :: struct {
     pixels:[]u8, // RGBA8, rows from the top
     width,height:int,
@@ -48,6 +50,16 @@ image_destroy :: proc(image:^Image) {
 }
 
 image_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (image:Image,error:Error) {
+    if movie.exr_is(bytes) {
+        source:=source_decode(bytes,allocator) or_return
+        defer source_destroy(&source)
+        image={width=source.width,height=source.height,allocator=allocator}
+        alloc_error:mem.Allocator_Error
+        if image.pixels,alloc_error=make([]u8,image.width*image.height*4,allocator);alloc_error!=nil {return {},.Out_Of_Memory}
+        transfer:=transfer_make(true)
+        for at in 0..<image.width*image.height {texel_write(image.pixels,.RGBA8,at,texel_read(source.texels,source.format,at,&transfer),&transfer)}
+        return image,.None
+    }
     x,y:=image_size(bytes) or_return
     decoded:=stbi.load_from_memory(raw_data(bytes),c.int(len(bytes)),&x,&y,nil,4)
     if decoded==nil {return {},.Unsupported}
@@ -59,7 +71,7 @@ image_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (image:Image,er
     return {pixels=pixels,width=int(x),height=int(y),allocator=allocator},.None
 }
 
-// Read dimensions before allocating pixels for a size-limited image.
+// Read dimensions before allocating pixels for a size-limited image that stb decodes.
 image_size :: proc(bytes:[]u8) -> (x,y:c.int,error:Error) {
     if len(bytes)==0 || len(bytes)>int(max(c.int)) {return 0,0,.Unsupported}
     components:c.int
@@ -107,9 +119,19 @@ source_bytes :: proc "contextless" (source:Source) -> int {
 // Float texels: values of light, above 1 too.
 source_hdr :: proc "contextless" (format:Source_Format) -> bool {return format==.RGBA16F || format==.RGBA32F}
 
-// The texels of an image file: a Radiance .hdr as RGBA32F, a PNG of 16 bits
-// per channel as RGBA16, any other image stb decodes as RGBA8.
+// The texels of an image file: an OpenEXR (movie.exr_decode), with its alpha,
+// and a Radiance .hdr as RGBA32F, a PNG of 16 bits per channel as RGBA16, any
+// other image stb decodes as RGBA8.
 source_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (source:Source,error:Error) {
+    if movie.exr_is(bytes) {
+        pixels,width,height,read_error:=movie.exr_decode(bytes,allocator)
+        #partial switch read_error {
+        case .None:          return {texels=mem.slice_to_bytes(pixels),width=width,height=height,layers=1,format=.RGBA32F,allocator=allocator},.None
+        case .Too_Large:     return {},.Too_Large
+        case .Out_Of_Memory: return {},.Out_Of_Memory
+        case:                return {},.Unsupported
+        }
+    }
     x,y:=image_size(bytes) or_return
     size:=c.int(len(bytes))
     format:Source_Format
@@ -135,6 +157,7 @@ source_decode :: proc(bytes:[]u8,allocator:=context.allocator) -> (source:Source
 // Whether an image file holds more than 8 bits per channel: what source_decode
 // keeps and image_decode rounds.
 source_wide :: proc(bytes:[]u8) -> bool {
+    if movie.exr_is(bytes) {return true}
     if len(bytes)==0 || len(bytes)>int(max(c.int)) {return false}
     size:=c.int(len(bytes))
     return stbi.is_hdr_from_memory(raw_data(bytes),size)!=0 || stbi.is_16_bit_from_memory(raw_data(bytes),size)!=0

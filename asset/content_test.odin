@@ -4,6 +4,7 @@ import "core:mem"
 import "core:fmt"
 import cmath "core:math"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import anim "mirai:std/anim"
 import math "mirai:std/math"
@@ -294,4 +295,27 @@ animation_cooks_its_clips_into_samples_that_play_as_the_runtime_compresses_them 
     testing.expect(t,!animation_check(broken))
     broken.streams=cooked_view.streams[:len(cooked_view.streams)-anim.STREAM_PADDING]
     testing.expect(t,!animation_check(broken))
+}
+
+// A path its field does not hold keeps the name of its node and its nearest
+// ancestors: those before the cut by their names, its parent by its hash.
+@(test)
+a_node_path_too_long_keeps_its_name_and_its_parents :: proc(t:^testing.T) {
+    testing.expect_value(t,node_path_join("","a/b%"),"a%2Fb%25")
+    testing.expect_value(t,node_path_join("hips","leg"),"hips/leg")
+    paths:[40]string
+    for i in 0..<len(paths) {paths[i]=node_path_join(paths[i-1] if i>0 else "",fmt.tprintf("tentacle_backLeft_segment_%d",i))}
+    tracks:[40]Animation_Track
+    for path,i in paths {
+        testing.expectf(t,len(path)<NODE_PATH_CAPACITY && strings.has_suffix(path,fmt.tprintf("segment_%d",i)),"%s",path)
+        for other in paths[:i] {testing.expect(t,other!=path)}
+        testing.expect(t,base.text_set(tracks[i].target[:],path))
+    }
+    clips:=[1]Animation_Clip{{track_count=len(tracks)}}
+    parents,ok:=animation_parents({clips=clips[:],tracks=tracks[:]},context.temp_allocator)
+    testing.expect(t,ok)
+    for parent,i in parents {testing.expect_value(t,parent,i32(i-1))}
+    long:=strings.repeat("n",600,context.temp_allocator)
+    a,b:=node_path_join("",long),node_path_join("root",strings.concatenate({long,"2"},context.temp_allocator))
+    testing.expect(t,len(a)<NODE_PATH_CAPACITY && len(b)<NODE_PATH_CAPACITY && strings.has_prefix(b,"root/n") && a!=b[len("root/"):],"names too long keep their start and differ")
 }

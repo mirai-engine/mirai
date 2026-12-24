@@ -50,6 +50,7 @@ template_copy :: proc(t:^testing.T,name:string) -> (root,engine:string,ok:bool) 
 }
 
 @(private) Game_Status :: struct {health:f32,hits:i32,message:[32]u8 `mirai:"text"`}
+@(private) Game_Door :: struct {exit,exit_section:core.Entity}
 @(private) Hud_Readings :: struct {energy,capacity,rounds:f32,armed:bool}
 @(private) Shell :: struct {page:enum u8 {Menu,Pause,Playing}}
 @(private) Game_Mark :: struct {
@@ -72,6 +73,9 @@ Game_World :: struct {
     point_lights:core.Table(erender.Point_Light),
     statuses:core.Table(Game_Status) `mirai:"game,name=Status"`,
     marks:core.Table(Game_Mark) `mirai:"game,name=Mark"`,
+    doors:core.Table(Game_Door) `mirai:"game,name=Door"`,
+    references:core.Table(escene.Scene_Reference),
+    unresolved:escene.Unresolved_References,
     names:core.Table(core.Name),
     ids:core.Table(core.Id),
     parents:core.Table(core.Parent),
@@ -785,6 +789,51 @@ a_scene_document_makes_entities_from_recipes_and_prefabs :: proc(t:^testing.T) {
     testing.expectf(t,strings.contains(many,"extension fixes the kind"),"gave '%s'",many)
     _,second:=scene_write(&p,"arena/Gate.prefab",`{"replace":false,"entities":[{"name":"Second"}]}`)
     testing.expectf(t,strings.contains(second,"exactly one root"),"gave '%s'",second)
+}
+
+// An Entity field names an entity of another scene of the project by the Id it
+// has in the world, and the file keeps it; one of no scene, and the Id of the
+// document of a scene that loads as a section, are refused.
+@(test)
+a_scene_document_names_entities_of_other_scenes_of_the_project :: proc(t:^testing.T) {
+    p:Project
+    info:core.World_Info
+    opened:=template_open(t,&p,"across",&info)
+    if !opened {return}
+    door :: proc(p:^Project,path:string,id:base.Entity_Id) -> (door:Game_Door) {
+        scene:asset.Scene
+        if asset.scene_load(&scene,&p.types,project.path(p.assets_root,path,allocator=context.temp_allocator),context.temp_allocator)!=.None {return}
+        door,_=asset.scene_get(&scene,id,"Door",Game_Door)
+        return
+    }
+    write :: proc(t:^testing.T,p:^Project,path,document,refused:string,loc:=#caller_location) {
+        _,problem:=scene_write(p,path,document)
+        testing.expectf(t,problem=="" if refused=="" else strings.contains(problem,refused),"%s: '%s', not '%s'",path,problem,refused,loc=loc)
+    }
+    write(t,&p,"arena/world.scene",`{"entities":[{"id":"0x0000000000000010","name":"Plaza"},{"id":"0x0000000000000020","name":"Way in"},{"id":"0x0000000000000030","name":"Room"}]}`,"")
+    // A section names what is around it, before anything references it and after.
+    write(t,&p,"arena/room.scene",`{"entities":[{"id":"0x0000000000000022","name":"Way out","components":{"Door":{"exit":"0x0000000000000010"}}}]}`,"")
+    testing.expect_value(t,door(&p,"arena/room.scene",0x22).exit,core.Entity(0x10))
+    // The root names what is in a section its own document adds, whatever their order.
+    inside:=escene.id_in(0x30,0x22)
+    world :: `{{"entities":[{{"id":"0x0000000000000010","name":"Plaza"}},{{"id":"0x0000000000000020","name":"Way in","components":{{"Door":{{"exit":"0x%016x","exit_section":"0x0000000000000030"}}}}}},{{"id":"0x0000000000000030","name":"Room","components":{{"Scene_Reference":{{"scene":"arena/room.scene"}}}}}}]}}`
+    write(t,&p,"arena/world.scene",fmt.tprintf(world,u64(inside)),"")
+    testing.expect_value(t,door(&p,"arena/world.scene",0x20),Game_Door{core.Entity(inside),core.Entity(0x30)})
+    for path in ([]string{"arena/world.scene","arena/room.scene"}) {
+        outside:bool
+        testing.expect_value(t,scene_verify(&p,path,&outside),"")
+        testing.expect(t,outside)
+    }
+    // Two sections, one naming the other: by its Id in the world, not by that of its document.
+    write(t,&p,"arena/annex.scene",`{"entities":[{"id":"0x0000000000000021","name":"Side","components":{"Door":{"exit":"0x0000000000000022"}}}]}`,fmt.tprintf("of arena/room.scene, which loads as a section: in the world that entity is 0x%016x",u64(inside)))
+    write(t,&p,"arena/annex.scene",fmt.tprintf(`{{"entities":[{{"id":"0x0000000000000021","name":"Side","components":{{"Door":{{"exit":"0x%016x"}}}}}}]}}`,u64(inside)),"")
+    kept:=slice.clone(file_bytes(&p,"arena/room.scene"),context.temp_allocator)
+    write(t,&p,"arena/room.scene",`{"entities":[{"id":"0x0000000000000022","name":"Way out","components":{"Door":{"exit":"0x00000000deadbeef"}}}]}`,"names 0x00000000deadbeef, which is not an entity of the file nor of another scene")
+    testing.expect(t,slice.equal(file_bytes(&p,"arena/room.scene"),kept),"a refused document leaves the file as it was")
+    write(t,&p,"arena/Gate.prefab",`{"kind":"Prefab","entities":[{"name":"Gate","components":{"Door":{"exit":"0x0000000000000010"}}}]}`,"a prefab names only its own")
+    // What it named goes: the check says so.
+    write(t,&p,"arena/world.scene",`{"entities":[{"id":"0x0000000000000030","name":"Room"}]}`,"")
+    testing.expect(t,strings.contains(scene_verify(&p,"arena/room.scene"),"names 0x0000000000000010, which is not an entity"))
 }
 
 // The bytes the document mirai ui read gives of the .ui path, written back as

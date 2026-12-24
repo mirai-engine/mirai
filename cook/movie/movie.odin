@@ -5,7 +5,7 @@ import "core:compress/deflate"
 // The files of a recording: a sequence of images, each an OpenEXR of half
 // floats or a PNG of 16 bits a channel, and the sound beside it in a WAV of
 // 32-bit floats. Images come as RGBA 32-bit float, rows from the top; their
-// alpha is not written.
+// alpha is written only in an OpenEXR asked to keep it.
 
 Error :: enum u8 {
     None,
@@ -26,7 +26,7 @@ error_message :: proc(error:Error) -> string {
     case .Write_Failed:  return "the file could not be written"
     case .Unreadable:    return "the file could not be read: check the path and its permissions"
     case .Malformed:     return "not a valid OpenEXR file, or one cut short"
-    case .Unsupported:   return "an OpenEXR this reader does not take: it reads scanline images of half or float R, G and B channels, uncompressed or ZIP compressed"
+    case .Unsupported:   return "an OpenEXR this reader does not take: "+EXR_READS
     case .Too_Large:     return "the image is too large to read"
     }
     return ""

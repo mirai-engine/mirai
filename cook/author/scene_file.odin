@@ -35,8 +35,13 @@ Scene_File :: struct {
     stale:bool, // children is behind what the file holds
     revision:string,
     fresh:bool, // the file is being made: its entities take the ids the document gives
+    outside:[dynamic]Outside_Name, // what the document names that the file did not have when it was read
     scratch:[]u8, // two values of the largest component: what a document gives one, and what it had
 }
+
+// An Entity field, by its path in the document, and the Id it names.
+@(private="file")
+Outside_Name :: struct {path:string,named:base.Entity_Id}
 
 // The path of the scene a name gives, and whether its file exists.
 scene_path :: proc(p:^Project,named:string) -> (path:string,exists:bool,problem:string) {
@@ -253,8 +258,7 @@ scene_component_apply :: proc(f:^Scene_File,reading:^ui.Reading,id:base.Entity_I
         named:=(cast(^u64)&bytes[offset])^
         if named==0 {continue}
         if _,found:=asset.scene_entity_find(&f.scene,base.Entity_Id(named));!found {
-            ui.reading_failf(reading,"%s names 0x%016x, which is not an entity of the file",path,named)
-            return
+            append(&f.outside,Outside_Name{strings.clone(path,context.temp_allocator),base.Entity_Id(named)})
         }
     }
     if has && slice.equal(bytes,current) {return false,true}
@@ -620,8 +624,14 @@ scene_document_write :: proc(target:^Scene_Target,out:^serial.Writer,prefab:bool
 scene_file_apply :: proc(f:^Scene_File,text:string,replace:=true) -> (applied:Scene_Applied,problem:string) {
     reading:=ui.Reading{allocator=context.temp_allocator,raw=text,assets=asset.registry_assets(f.p.assets.registry)}
     target:=scene_target(f)
+    f.outside=make([dynamic]Outside_Name,context.temp_allocator)
     ok:bool
-    if applied,ok=scene_apply(&target,&reading,text,replace,{"revision"});!ok {problem=reading.problem}
+    if applied,ok=scene_apply(&target,&reading,text,replace,{"revision"});!ok {return applied,reading.problem}
+    // Once the whole document is read: a reference it adds places the entities of its scene.
+    for name in f.outside {
+        if _,found:=asset.scene_entity_find(&f.scene,name.named);found {continue}
+        if problem=scene_outside_problem(f.p,&f.scene,name.path,name.named);problem!="" {return}
+    }
     return
 }
 
@@ -760,8 +770,9 @@ value_problem_text :: proc(problem:serial.Value_Problem,path:string) -> string {
 }
 
 // Whether the document of a scene reads and writes it back
-// unchanged: "" when it does.
-scene_verify :: proc(p:^Project,path:string) -> (problem:string) {
+// unchanged: "" when it does. outside: it names entities of other scenes, so
+// what is said follows them too.
+scene_verify :: proc(p:^Project,path:string,outside:^bool=nil) -> (problem:string) {
     out:serial.Writer
     serial.writer_init(&out,0,context.temp_allocator)
     if problem=scene_read(p,path,&out);problem!="" {return}
@@ -770,7 +781,9 @@ scene_verify :: proc(p:^Project,path:string) -> (problem:string) {
     f:Scene_File
     if problem=scene_open(p,&f,found,exists);problem!="" {return}
     applied:Scene_Applied
-    if applied,problem=scene_file_apply(&f,string(serial.writer_bytes(&out)));problem!="" {return}
+    applied,problem=scene_file_apply(&f,string(serial.writer_bytes(&out)))
+    if outside!=nil {outside^=len(f.outside)>0}
+    if problem!="" {return}
     if applied.made!=0 || applied.removed!=0 || applied.changed {
         return fmt.tprintf("its document does not write it back as it is: %s is another (%d made, %d removed)",applied.first!=""?applied.first:"what it holds",applied.made,applied.removed)
     }

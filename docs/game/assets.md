@@ -26,8 +26,8 @@ mirai import assets/arena/rock_n.png    # its texture is written as assets/arena
 mirai import assets/player/step.wav assets/player/land.wav   # .sound each; many files, one run
 ```
 
-- Formats: OBJ, glTF/GLB, USD, FBX; PNG, JPEG, TGA, BMP, GIF, PSD, HDR; WAV and Ogg Vorbis (mono
-  or stereo); TTF, OTF; prompt manifests. Texts are `.strings`: [texts](ui/texts.md).
+- Formats: OBJ, glTF/GLB, USD, FBX; PNG, JPEG, TGA, BMP, GIF, PSD, HDR, EXR; WAV and Ogg Vorbis
+  (mono or stereo); TTF, OTF; prompt manifests. Texts are `.strings`: [texts](ui/texts.md).
 - A model writes meshes, materials, textures, skeletons, clips and a prefab: instantiate that.
 - An image is color unless its name says otherwise (`normal`, `_n`, `rough`, `metal`, `orm`, `_ao`,
   `height`, `mask`); force it: `--srgb`, `--data`, `--normal`, `--normal-green-down`, `--vectors`.
