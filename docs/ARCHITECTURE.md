@@ -434,10 +434,15 @@ Numbered layers; a package only imports lower layers.
   `View`, world reflection, the authority of this end (`Network`, `Remote`, `owned`), the motion
   and pose that another owner requests (`Motion`, `Pose_Target`), the requested places (`Places`,
   `place`, the only way to teleport) and world queries (`World_Queries`).
+- **3** `kai/eco`: the UDP transport of a Kai connection, that of the
+  [eco](https://github.com/mirai-engine/eco) application: links between X25519 keys, streams with
+  flow control, datagrams, roaming and congestion control. It imports `core:` alone. `net` is the
+  transport of games, with replication, and Kai cannot import it.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its teams, and the wire to a team's server (the post-quantum Noise
-  connection over TCP, prologue `kai/23`, banner `KAI0023` plus LF, and chunk transfers). Its
+  connection over TCP, prologue `kai/23`, banner `KAI0023` plus LF, or over UDP on `kai/eco`, and
+  chunk transfers). Its
   formats and what later versions owe to them are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready
   for a repository of its own: `store`, `std/diff`, `kai`, `kai/*` and `tools/kai` import only each
   other, `std/base`, `std/blake3`, `std/jobs`, `std/subprocess`, `std/compressor/data`,

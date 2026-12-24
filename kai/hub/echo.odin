@@ -1,14 +1,13 @@
 package hub
 
-import "core:fmt"
 import "core:net"
 import "core:sync"
-import "core:thread"
 import "core:time"
 import "mirai:kai"
 
-// The Kai TCP port also serves UDP observation: live sessions store the endpoint
-// on their connection slot. An extension that answers datagrams of its own here
+// The UDP port of the server, beside what it carries of connections (kai.Udp),
+// serves observation: live sessions store the endpoint on their connection
+// slot. An extension that answers datagrams of its own here
 // shares the response budget (echo_allowed), and nothing answered is longer than
 // what asked.
 
@@ -20,73 +19,33 @@ Echo_Source :: struct {address:net.Address,second:time.Tick,count:int}
 
 @(private)
 Echo :: struct {
-    socket:net.UDP_Socket,
-    open:bool,
-    thread:^thread.Thread,
-    lock:sync.Mutex,
-    sources:[ECHO_SOURCES]Echo_Source, // the thread's
+    sources:[ECHO_SOURCES]Echo_Source, // of the thread that reads the port
 }
 
-// Binds the echo on the port of the server's TCP, at its host.
+// What came to the UDP of the server and is not of a connection (kai.udp_serve).
 @(private)
-echo_start :: proc(sv:^Server,address:net.Address) -> (why:string,ok:bool) {
-    socket,e:=net.make_bound_udp_socket(address,sv.port)
-    if e!=nil {return fmt.tprintf("UDP port %d is taken: choose another --port, or free it for the echo of live sessions",sv.port),false}
-    return echo_start_socket(sv,socket)
-}
-
-@(private)
-echo_start_socket :: proc(sv:^Server,socket:net.UDP_Socket) -> (why:string,ok:bool) {
-    net.set_option(socket,.Receive_Timeout,RECEIVE_SLICE)
-    sv.echo.socket,sv.echo.open=socket,true
-    sv.echo.thread=thread.create_and_start_with_poly_data(sv,echo_run,server_context(sv))
-    if sv.echo.thread==nil {
-        echo_stop(sv)
-        return "the server's thread does not start: memory ran out",false
-    }
-    return "",true
-}
-
-// Once the server stops: the thread sees it within RECEIVE_SLICE.
-@(private)
-echo_stop :: proc(sv:^Server) {
-    if sv.echo.thread!=nil {
-        thread.join(sv.echo.thread)
-        thread.destroy(sv.echo.thread)
-    }
-    if sv.echo.open {net.close(sv.echo.socket)}
-    sv.echo={}
-}
-
-@(private)
-echo_run :: proc(sv:^Server) {
-    defer kai.thread_end()
-    ec:=&sv.echo
-    buffer:[64]u8
-    for !sync.atomic_load(&sv.stopping) {
-        n,from,e:=net.recv_udp(ec.socket,buffer[:])
-        if e!=nil {continue}
-        if x:=&sv.options.extension;x.datagram!=nil && x.datagram(x.data,sv,buffer[:n],from) {continue}
-        if n!=kai.ECHO_BYTES || string(buffer[:5])!=kai.ECHO_PROBE {continue}
-        token:[kai.ECHO_TOKEN]u8
-        copy(token[:],buffer[5:n])
-        if token=={} || !echo_allowed(ec,from.address) {continue}
-        seen:=echo_candidate(from)
-        found:=false
-        sync.mutex_lock(&sv.lock)
-        for &x in sv.slots {
-            if !x.open || !x.proved || x.live.token!=token {continue}
-            if time.tick_diff(time.tick_now(),x.live.token_until)>0 {
-                x.live.echoed=seen
-                found=true
-            }
-            break
+echo_datagram :: proc(data:rawptr,bytes:[]u8,from:net.Endpoint) {
+    sv:=(^Server)(data)
+    if x:=&sv.options.extension;x.datagram!=nil && x.datagram(x.data,sv,bytes,from) {return}
+    if len(bytes)!=kai.ECHO_BYTES || string(bytes[:5])!=kai.ECHO_PROBE {return}
+    token:[kai.ECHO_TOKEN]u8
+    copy(token[:],bytes[5:])
+    if token=={} || !echo_allowed(&sv.echo,from.address) {return}
+    seen:=echo_candidate(from)
+    found:=false
+    sync.mutex_lock(&sv.lock)
+    for &x in sv.slots {
+        if !x.open || !x.proved || x.live.token!=token {continue}
+        if time.tick_diff(time.tick_now(),x.live.token_until)>0 {
+            x.live.echoed=seen
+            found=true
         }
-        sync.mutex_unlock(&sv.lock)
-        if !found {continue}
-        copy(buffer[:5],kai.ECHO_REPLY)
-        net.send_udp(ec.socket,buffer[:n],from)
+        break
     }
+    sync.mutex_unlock(&sv.lock)
+    if !found {return}
+    copy(bytes[:5],kai.ECHO_REPLY)
+    kai.udp_answer(&sv.udp,bytes,from)
 }
 
 // Whether one more datagram of address is answered this second.

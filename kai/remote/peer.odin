@@ -253,17 +253,10 @@ share_run :: proc(job:^Share_Job) {
     }
 }
 
-// Opens one more connection to the server of a share, which bears the token
-// its own does.
+// Opens one more connection to the server of a share.
 @(private)
 share_open :: proc(x:^Session,sh:^Share) -> bool {
-    if session_open(x,sh.l.server,sh.l.identity,&sh.stop,sh.l.allocator)!=.None {return false}
-    if sh.l.token_team!={} {
-        if _,e:=token_use(x,sh.l.token_team,sh.l.token);e!=.None {
-            session_close(x)
-            return false
-        }
-    }
+    if session_beside(x,sh.l,&sh.stop,sh.l.allocator)!=.None {return false}
     x.progress=sh.l.progress
     return true
 }

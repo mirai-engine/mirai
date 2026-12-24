@@ -68,6 +68,10 @@ are kept here and, where the license asks for it, in the header of the file.
   and **imara-diff** (Apache-2.0; © Pascal Kuthe), <https://github.com/pascalkuthe/imara-diff>.
   `std/diff`, the histogram line diff over interned lines and the three-way merge of its hunks,
   altered. Server and editor.
+- **eco** (MIT; © 2026 The Mirai Authors), <https://github.com/mirai-engine/eco>, commit
+  `b5c2487`. `kai/eco`, its `src/transport` with its tests, altered: no port mapping, and an
+  endpoint or a connection with no memory to begin is refused. The wire is the same. Server and
+  editor.
 - **Clay v0.14** (zlib; © 2024 Nic Barker), <https://github.com/nicbarker/clay>.
   `ui/layout_tree.odin`, altered. Game.
 - **MikkTSpace** (zlib; © 2011 Morten S. Mikkelsen), <https://github.com/mmikk/MikkTSpace>.

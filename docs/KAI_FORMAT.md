@@ -90,10 +90,13 @@ bytes that break a rule are `Corrupt`.
 
 - One TCP stream. In the clear, first, the banner `KAI0023` and a line feed; then Noise NNhfs with
   the prologue `kai/23`.
+- Or, on the same port, a link of [eco](../THIRD_PARTY_NOTICES.md#adapted-code) over UDP with the
+  protocol name `kai/23 eco 1`. Each connection is a stream of it, whose messages are a `u32` length
+  and the bytes that TCP seals, and a datagram is the `u32` number of its stream and one message.
 - An end that reads another banner stops there with `Error.Version`, which says to update. There is
   no second version to fall back to: every change of a message moves both numbers.
 - History outlives that refusal: records are the same whatever wire brought them.
-- The default server is `kai.mirai.net.ar`, TCP port 7350, with its key pinned. `KAI_SERVER`
+- The default server is `kai.mirai.net.ar`, port 7350, with its key pinned. `KAI_SERVER`
   (`MIRAI_KAI_SERVER` in Mirai) names another.
 
 ## On disk

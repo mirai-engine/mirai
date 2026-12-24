@@ -18,7 +18,8 @@ Slot :: struct {
     open,proved:bool,
     guest:bool,        // once proved: its device is a member of no team (Caller.guest)
     address:net.Address,
-    socket:net.TCP_Socket,
+    udp:bool,
+    socket:net.TCP_Socket, // not with udp
     c:^kai.Conn,       // once proved
     watching:bool,
     watch_team:kai.Team_Id,
@@ -153,7 +154,11 @@ outbox_run :: proc(ob:^Outbox) {
         if n>0 {pause(sv,.Event_Send)}
         for at:=0;at<n; {
             size:=int(ob.sending[at])|int(ob.sending[at+1])<<8
-            if !kai.conn_send(ob.c,.Event,ob.sending[at+2:][:size]) {
+            event:=ob.sending[at+2:][:size]
+            // Its id, then its kind: the datagrams of a live session arrive soon or not at all.
+            soon:=size>4 && event[4]==u8(kai.Event_Kind.Session_Data)
+            sent:=kai.conn_send_datagram(ob.c,.Event,event) if soon else kai.conn_send(ob.c,.Event,event)
+            if !sent {
                 kai.conn_close(ob.c)
                 return
             }

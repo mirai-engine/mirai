@@ -3,14 +3,20 @@ package kai
 import "base:runtime"
 import "core:crypto"
 import "core:net"
+import "core:os"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:time"
+import "mirai:kai/eco"
 import "mirai:std/base"
 import "mirai:store"
 
-// One Kai connection: a TCP stream between a machine and a server, that the
-// kernel's own congestion control runs at the link's speed. Each end sends
+// One Kai connection: a stream of messages between a machine and a server,
+// over TCP or over UDP (udp.odin). Over UDP a frame is a u32 length and the
+// message, on a stream that is sealed already. The rest says how it is over
+// TCP, that the kernel's own congestion control runs at the link's speed:
+// each end sends
 // WIRE_BANNER first and ends the connection when it reads another, so two
 // builds that speak different wires say so and neither waits on a handshake
 // that cannot end. The three handshake messages
@@ -21,7 +27,7 @@ import "mirai:store"
 // bound, a frame that does not open or a message that does not parse ends the
 // connection.
 
-KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
+KAI_PORT :: 7350 // of a server: its TCP, and its UDP with the echo
 WIRE_BANNER :: "KAI0023\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
@@ -177,14 +183,32 @@ Cache_Source :: struct #packed {key:Key,ip:Ip,port:u16le,lan:u8}
 // cache: where a Missing, a Put or a Get names a repository, zero is the cache.
 CACHE :: Repo_Id{}
 
-// A server as a machine names it: host:port, then '#' and its key in hex.
-// ok false when the key is not there or not one.
+// What the name of a server says carries a connection to it, and the name
+// without that: tcp:// is TCP, eco:// is UDP and auto:// is UDP or else TCP.
+// A name with none of them is TCP's, unless CARRIER_ENV says eco or auto.
+server_carrier :: proc(text:string) -> (carrier:Carrier,rest:string) {
+    for name,c in CARRIERS {
+        if strings.has_prefix(text,name) && strings.has_prefix(text[len(name):],"://") {return c,text[len(name)+3:]}
+    }
+    said,_:=os.lookup_env(CARRIER_ENV,context.temp_allocator)
+    for name,c in CARRIERS {
+        if said==name {return c,text}
+    }
+    return .Tcp,text
+}
+
+@(private,rodata) CARRIERS:=[Carrier]string{.Tcp="tcp",.Eco="eco",.Auto="auto"}
+
+// A server as a machine names it: host:port, then '#' and its key in hex,
+// after what carries it if it says so (server_carrier), which address leaves
+// out. ok false when the key is not there or not one.
 server_parse :: proc(text:string) -> (address:string,key:Key,ok:bool) {
+    _,text:=server_carrier(text)
     cut:=-1
     for c,i in transmute([]u8)text {
         if c=='#' {cut=i}
     }
-    if cut<=0 || len(text)-cut-1!=2*size_of(Key) {return}
+    if cut<=0 || len(text)-cut-1!=2*size_of(Key) || strings.contains(text,"://") {return}
     for k in 0..<size_of(Key) {
         value:u8
         for c in transmute([]u8)text[cut+1+2*k:][:2] {
@@ -212,6 +236,7 @@ server_text :: proc(address:string,key:Key,allocator:=context.temp_allocator) ->
 }
 
 Conn :: struct {
+    stream:^Udp_Stream,    // over UDP, which has none of the next three; nil over TCP
     socket:net.TCP_Socket,
     send:Cipher,
     receive:Cipher,
@@ -253,7 +278,7 @@ conn_room :: proc(c:^Conn,n:int) -> bool {
 
 // Frees a connection and closes its socket, once no thread uses it.
 conn_free :: proc(c:^Conn) {
-    net.close(c.socket)
+    if c.stream!=nil {udp_leave(c)} else {net.close(c.socket)}
     conn_release(c)
 }
 
@@ -267,11 +292,12 @@ conn_release :: proc(c:^Conn) {
     free(c,c.allocator)
 }
 
-// Shuts the socket down, so a thread reading or writing it wakes; conn_free
-// closes it. It takes no lock: a send blocked on a full window holds one.
+// Shuts the connection down, so a thread reading or writing it wakes;
+// conn_free closes it. It does not take send_lock: a send blocked on a full
+// window holds it.
 conn_close :: proc(c:^Conn) {
     if sync.atomic_exchange(&c.closed,true) {return}
-    net.shutdown(c.socket,.Both)
+    if c.stream!=nil {udp_shut(c)} else {net.shutdown(c.socket,.Both)}
 }
 
 // The buffers of a socket, set before it connects or listens: the window a
@@ -330,8 +356,19 @@ socket_dial :: proc(address:string,cancel:^bool,within:time.Duration) -> (socket
 // not zero, is the key the other end must prove. within, when not zero, is
 // how long an end that does not answer is waited for, from the dial to the
 // end of the handshake, in place of DIAL_SECONDS and HANDSHAKE_SECONDS.
-conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,within:time.Duration=0) -> (c:^Conn,error:Error) {
+// Over UDP expect is never zero, and a server says nothing to who names
+// another key: Unreachable, where TCP tells Unauthorized.
+conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,within:time.Duration=0,carrier:=Carrier.Tcp) -> (c:^Conn,error:Error) {
     began:=time.tick_now()
+    switch carrier {
+    case .Tcp:
+    case .Eco: return udp_dial(address,identity,expect,cancel,within)
+    case .Auto:
+        c,error=udp_dial(address,identity,expect,cancel,within>0?min(within/2,UDP_FIRST):UDP_FIRST)
+        if error==.None || cancel!=nil && sync.atomic_load(cancel) {return}
+    }
+    within:=within>0?max(within-time.tick_since(began),time.Millisecond):0
+    began=time.tick_now()
     socket,dialed:=socket_dial(address,cancel,within)
     if !dialed {return nil,.Unreachable}
     remote,_:=net.peer_endpoint(socket)
@@ -345,6 +382,16 @@ conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,w
 // caller's when it fails.
 conn_accept :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity) -> (c:^Conn,error:Error) {
     return conn_open(socket,remote,identity,{},false)
+}
+
+// One more connection to where c goes, for the same device: another stream of
+// its link over UDP, which takes no handshake, else another dial (conn_dial).
+conn_again :: proc(c:^Conn,address:string,identity:Identity,cancel:^bool=nil,within:time.Duration=0) -> (again:^Conn,error:Error) {
+    if c.stream==nil {return conn_dial(address,identity,c.peer,cancel,within)}
+    u:=c.stream.u
+    sync.mutex_lock(&u.lock)
+    defer sync.mutex_unlock(&u.lock)
+    return udp_open(u)
 }
 
 MEET_SECONDS :: 3 // two machines that do not connect within this long do not meet
@@ -421,14 +468,17 @@ socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool,
     return {},false
 }
 
-// The TCP port of this machine that c leaves from: what a meeting arranged on c binds.
+// The port of this machine that c leaves from: what a meeting arranged on c
+// binds. A meeting is TCP's: over UDP it binds the TCP port of the same number.
 conn_port :: proc(c:^Conn) -> int {
+    if c.stream!=nil {return udp_port(c)}
     bound,_:=net.bound_endpoint(c.socket)
     return bound.port
 }
 
 // The address this machine reaches the other end of c from; zero when it has none.
 conn_local :: proc(c:^Conn) -> Ip {
+    if c.stream!=nil {return udp_local(c)}
     bound,_:=net.bound_endpoint(c.socket)
     return ip_of(endpoint_plain(bound).address)
 }
@@ -529,7 +579,14 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
     defer sync.mutex_unlock(&c.send_lock)
     n:=1
     for b in body {n+=len(b)}
-    if sync.atomic_load(&c.closed) || n>FRAME_MAX || !conn_room(c,n) {return false}
+    if sync.atomic_load(&c.closed) || n>FRAME_MAX {return false}
+    if c.stream!=nil {
+        head:=[5]u8{u8(n),u8(n>>8),u8(n>>16),u8(n>>24),u8(kind)}
+        if !udp_put(c,c.send_deadline,head[:]) {return false}
+        for b in body {udp_put(c,c.send_deadline,b) or_return}
+        return true
+    }
+    if !conn_room(c,n) {return false}
     c.plain[0]=u8(kind)
     at:=1
     for b in body {
@@ -542,6 +599,21 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
     return raw_send(c.socket,c.out[:4+n+NOISE_TAG],c.send_deadline)
 }
 
+// Sends one message that is worth nothing late, as the place of something
+// that moves: over UDP it goes in a datagram, which waits for no message
+// before it nor for a stream that carries much, and may be lost, come after a
+// later one or find its reader with UDP_DATAGRAMS newer ones. The other end
+// receives it as any other. One longer than DATAGRAM_MAX, and all over TCP, go
+// as conn_send sends them. False once the connection ended.
+conn_send_datagram :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
+    n:=0
+    for b in body {n+=len(b)}
+    if c.stream==nil || n>DATAGRAM_MAX {return conn_send(c,kind,..body)}
+    return udp_send_datagram(c,kind,..body)
+}
+
+DATAGRAM_MAX :: eco.MESSAGE_BYTES-5 // bytes of the body of a message that goes in a datagram
+
 // Receives one message into buffer (FRAME_MAX+NOISE_TAG bytes): its kind and
 // body. On a socket with a receive timeout (conn_patience) the wait ends, with
 // ok false, once stop is set or wait passed with no message begun; a message
@@ -552,20 +624,30 @@ conn_receive :: proc(
     head:[4]u8
     begun:time.Tick
     defer if !ok && begun!={} {conn_close(c)}
-    if !raw_receive(c,head[:],&begun,stop,wait,deadline) {return}
-    length:=int(u32(head[0])|u32(head[1])<<8|u32(head[2])<<16|u32(head[3])<<24)
-    if length<1+NOISE_TAG || length>FRAME_MAX+NOISE_TAG || length>len(buffer) {return}
-    sealed:=buffer[:length]
-    if !raw_receive(c,sealed,&begun,stop,wait,deadline) {return}
-    plain:=buffer[:length-NOISE_TAG]
-    if !cipher_open(&c.receive,sealed,plain) {return}
-    if plain[0]==0 || plain[0]>u8(max(Msg)) && plain[0]<MSG_EXTENSION {return}
+    plain:[]u8
+    #partial switch raw_receive(c,head[:],&begun,stop,wait,deadline) {
+    case .Datagram: plain=udp_datagram(c,buffer)
+    case .Some:
+        length:=int(u32(head[0])|u32(head[1])<<8|u32(head[2])<<16|u32(head[3])<<24)
+        tag:=c.stream==nil?NOISE_TAG:0
+        if length<1+tag || length>FRAME_MAX+tag || length>len(buffer) {return}
+        sealed:=buffer[:length]
+        if raw_receive(c,sealed,&begun,stop,wait,deadline)!=.Some {return}
+        plain=buffer[:length-tag]
+        if tag>0 && !cipher_open(&c.receive,sealed,plain) {return}
+    case: return
+    }
+    if len(plain)==0 || plain[0]==0 || plain[0]>u8(max(Msg)) && plain[0]<MSG_EXTENSION {return}
     return Msg(plain[0]),plain[1:],true
 }
 
 // Makes a receive of c return every slice, so conn_receive sees its stop and
 // its wait: what a server gives every connection and a client one it waits on.
 conn_patience :: proc(c:^Conn,slice:time.Duration) {
+    if c.stream!=nil {
+        c.stream.patience=slice // its reader's own
+        return
+    }
     net.set_option(c.socket,.Receive_Timeout,slice)
 }
 
@@ -583,30 +665,55 @@ raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8,deadline:=time.Tick{}) -> bool
     return true
 }
 
+// What a read of a connection brought.
+@(private)
+Took :: enum u8 {
+    Some,
+    Datagram, // no byte: a datagram waits (udp_datagram)
+    Later,    // nothing within its patience
+    End,
+}
+
+@(private)
+raw_take :: proc(c:^Conn,bytes:[]u8,begins:bool) -> (n:int,took:Took) {
+    if c.stream!=nil {return udp_take(c,bytes,begins)}
+    e:net.TCP_Recv_Error
+    n,e=net.recv_tcp(c.socket,bytes)
+    if e==.Timeout || e==.Would_Block {return 0,.Later}
+    if e!=nil || n<=0 {return 0,.End}
+    return n,.Some
+}
+
+// Fills bytes: Some, or why it did not.
 @(private)
 raw_receive :: proc(
     c:^Conn,bytes:[]u8,begun:^time.Tick,stop:^bool,wait:time.Duration,
     deadline:=time.Tick{},
-) -> bool {
+) -> Took {
     at:=0
     started:=time.tick_now()
     for at<len(bytes) {
-        if deadline!={} && time.tick_since(deadline)>=0 {return false}
-        n,e:=net.recv_tcp(c.socket,bytes[at:])
-        if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
-            if stop!=nil && sync.atomic_load(stop) {return false}
+        if deadline!={} && time.tick_since(deadline)>=0 {return .Later}
+        n,took:=raw_take(c,bytes[at:],begun^=={})
+        switch took {
+        case .Datagram: return took
+        case .Later:
+            if stop!=nil && sync.atomic_load(stop) {return took}
             if begun^!={} {
-                if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
-            } else if wait>0 ? time.tick_since(started)>wait : stop==nil {return false}
+                if time.tick_since(begun^)>SEND_SECONDS*time.Second {return took}
+            } else if wait>0 ? time.tick_since(started)>wait : stop==nil {return took}
             continue
+        case .End:
+            // EOF is terminal even when it coincides with the watch poll deadline.
+            conn_close(c)
+            return took
+        case .Some:
         }
-        // EOF is terminal even when it coincides with the watch poll deadline.
-        if e!=nil || n<=0 {conn_close(c);return false}
         // Even a single byte of the length starts a frame. A watch's short
         // polling interval applies only while no frame has begun.
         if begun^=={} {begun^=time.tick_now()}
-        else if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
+        else if time.tick_since(begun^)>SEND_SECONDS*time.Second {return .Later}
         at+=n
     }
-    return true
+    return .Some
 }

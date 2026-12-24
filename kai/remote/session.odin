@@ -91,8 +91,30 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
     if !ok {return .Invalid_Argument}
-    c,e:=kai.conn_dial(address,identity,key,cancel,within)
+    carrier,_:=kai.server_carrier(server)
+    c,e:=kai.conn_dial(address,identity,key,cancel,within,carrier)
     if e!=.None {return e}
+    return session_named(l,c,server,identity,cancel,allocator)
+}
+
+// Opens in x one more session to the server of l, on the link of l when it has
+// one (kai.conn_again): what is long goes there and l answers meanwhile. It
+// bears the token l does. Another thread may use l, and may not close it.
+session_beside :: proc(x,l:^Session,cancel:^bool=nil,allocator:=context.allocator) -> kai.Error {
+    x^={cancel=cancel,allocator=allocator}
+    address,_,ok:=kai.server_parse(l.server)
+    if !ok || l.c==nil {return .Unreachable}
+    c,e:=kai.conn_again(l.c,address,l.identity,cancel)
+    if e!=.None {return e}
+    session_named(x,c,l.server,l.identity,cancel,allocator) or_return
+    if l.token_team=={} {return .None}
+    _,e=token_use(x,l.token_team,l.token)
+    if e!=.None {session_close(x)}
+    return e
+}
+
+@(private)
+session_named :: proc(l:^Session,c:^kai.Conn,server:string,identity:kai.Identity,cancel:^bool,allocator:runtime.Allocator) -> kai.Error {
     session_of(l,c,cancel,allocator) or_return
     se:runtime.Allocator_Error
     if l.server,se=strings.clone(server,allocator);se!=nil {
@@ -736,13 +758,14 @@ watch :: proc(l:^Session,team:kai.Team_Id) -> kai.Error {
 @(private)
 event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
     h:=l.held
-    if h==nil || id!=h.id {return false}
-    // Datagrams can be retransmitted. They never evict membership events.
+    if h==nil {return false}
+    // Datagrams can be retransmitted. They never evict membership events, and
+    // one of the watch before may come late (kai.conn_send_datagram).
     if len(bytes)>0 && bytes[0]==u8(kai.Event_Kind.Session_Data) {
         event:Event
         return live_packet_read(&event,bytes)
     }
-    if len(bytes)>EVENT_BYTES {return false}
+    if id!=h.id || len(bytes)>EVENT_BYTES {return false}
     if h.count==EVENTS_HELD {
         h.lost=true
         return true
@@ -779,8 +802,13 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
             watch_reconnect(l,grace) or_return
             return {lost=true,team=l.held.team},.None
         }
-        if kind!=.Event || len(body)<4 || l.held==nil || u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24!=l.held.id {return {},session_fail(l,.Corrupt)}
+        if kind!=.Event || len(body)<4 || l.held==nil {return {},session_fail(l,.Corrupt)}
         bytes=body[4:]
+        if u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24!=l.held.id {
+            // A datagram of the watch before that comes late is no event of this one.
+            if len(bytes)==0 || bytes[0]!=u8(kai.Event_Kind.Session_Data) {return {},session_fail(l,.Corrupt)}
+            return {},.None
+        }
     }
     if len(bytes)<1+size_of(kai.Team_Id) || bytes[0]==0 || bytes[0]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
     event.kind=kai.Event_Kind(bytes[0])
@@ -829,6 +857,9 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
     address,key,valid:=kai.server_parse(l.server)
     if !valid {return .Invalid_Argument}
     team,live,relay:=l.held.team,l.held.live,l.relay
+    // What did not go over UDP at first does not try it again within the grace.
+    carrier,_:=kai.server_carrier(l.server)
+    if l.c.stream==nil {carrier=.Tcp}
     relay_close(l)
     started:=time.tick_now()
     l.deadline=time.tick_add(started,grace)
@@ -845,7 +876,7 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
         if l.cancel!=nil && sync.atomic_load(l.cancel) {return .Unreachable}
         left:=grace-time.tick_since(started)
         if left<time.Millisecond {return .Unreachable}
-        c,e:=kai.conn_dial(address,l.identity,key,l.cancel,min(left,kai.DIAL_SECONDS*time.Second))
+        c,e:=kai.conn_dial(address,l.identity,key,l.cancel,min(left,kai.DIAL_SECONDS*time.Second),carrier)
         if e==.None {
             kai.conn_free(l.c)
             l.c,l.next=c,0

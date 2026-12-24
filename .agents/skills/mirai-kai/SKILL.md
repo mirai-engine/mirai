@@ -18,7 +18,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/23` wire (`KAI0023`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/23` wire (`KAI0023`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`), and the same connection over UDP (`kai/eco`). |
+| `kai/eco` | 3 | The UDP transport `kai/udp.odin` runs a connection on: Noise IK + ML-KEM-768, streams, datagrams, roaming and congestion control (`core:` alone; [origin](../../../THIRD_PARTY_NOTICES.md#adapted-code)). |
 | `kai/authority` | 5 | Server documents (team, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
@@ -48,6 +49,7 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   [commit & publish](references/team.md#commit-and-publish),
   [invites](references/team.md#invites-and-joins) and [tokens](references/team.md#tokens).
 - **Transport, sync & cache:** [connection](references/sync.md#the-connection),
+  [UDP or TCP](references/sync.md#over-udp),
   [requests](references/sync.md#requests-and-refusals), [push/publish](references/sync.md#publish),
   [pull](references/sync.md#pull), [peer sources](references/sync.md#members-as-sources),
   [locks](references/sync.md#locks), [live sessions](references/sync.md#live-sessions),
@@ -125,7 +127,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 2. A server document's change bumps `DOC_VERSIONS` (`kai/authority/authority.odin`), and no reader
    takes an older one. When a server folder must survive a commit, its one step is
    `kai/hub/migrate.odin`, which only `kai serve --migrate` runs: replace it, do not chain it.
-3. Wire message changes bump `NOISE_PROLOGUE` (`kai/noise.odin`) and `WIRE_BANNER`, and update
+3. Wire message changes bump `NOISE_PROLOGUE` (`kai/noise.odin`), which UDP takes too
+   (`UDP_PROTOCOL`), and `WIRE_BANNER`, and update
    `kai/wire.odin`, `kai/hub/server.odin` and `kai/remote/session.odin`.
 4. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and
    only what needs an asset, a manifest or a plugin into `cook/kai`; never into `editor` or
@@ -152,7 +155,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   and audit logs via conditional writes (`UPDATE_TRIES`). Branches move only forward by
   compare-and-swap (going back is one more commit) and only when the closure is complete and no
   lock blocks changed paths. Refused publishes leave your changes untouched.
-- **Security & isolation:** TCP Noise NNhfs (X25519 + ML-KEM-768) with Ed25519 key pinning; invites
+- **Security & isolation:** Noise NNhfs over TCP or Noise IK over UDP, both X25519 + ML-KEM-768
+  with Ed25519 key pinning, and one key names a server over either; invites
   and tokens store only hashes; each team and repository uses its own store on the server; public
   repos expose only published branches/history (no device heads, locks, journal or peer
   introductions) and refuse commits adding secret-like filenames.
@@ -173,6 +177,7 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | Formats of v1.0 | `mirai test store format_v1_test.odin --no-gpu`, `mirai test kai format_v1_test.odin --no-gpu` |
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
+| UDP transport and Kai over it | `mirai test kai/eco --no-gpu`, `mirai test kai udp_test.odin --no-gpu`, `mirai test kai/hub udp_test.odin --no-gpu` |
 | Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
 | Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |

@@ -25,6 +25,7 @@ IN_MIRAI :: PROGRAM=="mirai kai"
 ENV :: "MIRAI_" when IN_MIRAI else "KAI_"
 ENV_KAI :: "MIRAI_KAI_" when IN_MIRAI else "KAI_"
 SERVER_ENV :: ENV_KAI+"SERVER"
+CARRIER_ENV :: ENV_KAI+"TRANSPORT" // tcp, eco or auto: what carries a connection to a server whose name does not say (server_carrier)
 // What a person updates when two machines run different versions.
 PRODUCT :: "Mirai" when IN_MIRAI else "Kai"
 

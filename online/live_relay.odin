@@ -169,7 +169,7 @@ relay_write :: proc(r:^Relay) {
         if r.out.count==0 {return}
         p:=&r.out.packets[r.out.first]
         sync.mutex_unlock(lock)
-        sent:=kai.conn_send(r.c,.Session_Data,id[:],r.team[:],p.peer[:],p.bytes[:p.size])
+        sent:=kai.conn_send_datagram(r.c,.Session_Data,id[:],r.team[:],p.peer[:],p.bytes[:p.size])
         sync.mutex_lock(lock)
         if !sent {
             r.ended=true

@@ -1,7 +1,7 @@
 # Sync: the connection, backup, publish and pull
 
-Code: `kai/{noise,wire,chunks}.odin`, `kai/remote/`, `kai/cache/`, `kai/hub/server.odin` and
-`kai/client/`. The public HTTP API and native Play are [Mirai's
+Code: `kai/{noise,wire,udp,chunks}.odin`, `kai/eco/`, `kai/remote/`, `kai/cache/`,
+`kai/hub/server.odin` and `kai/client/`. The public HTTP API and native Play are [Mirai's
 services](server.md#extensions), with endpoints of their own.
 
 ## The connection
@@ -14,6 +14,43 @@ services](server.md#extensions), with endpoints of their own.
 - After the handshake each frame is a length and one sealed payload; a malformed one ends the
   connection. An error that is not a refusal closes the session (`Unreachable`, or `Corrupt` for a
   malformed answer).
+
+## Over UDP
+
+A connection goes over TCP unless the name of the server says otherwise, everywhere a name is given
+(`--server`, `MIRAI_KAI_SERVER`, a team's link, Settings):
+
+| Name | What carries it |
+| --- | --- |
+| `host:port#key`, `tcp://host:port#key` | TCP. |
+| `eco://host:port#key` | UDP alone, on the same port and with the same key. |
+| `auto://host:port#key` | UDP, and TCP when it brings no answer in 1.5 s (`UDP_FIRST`). |
+
+`MIRAI_KAI_TRANSPORT` (`KAI_TRANSPORT` in the standalone `kai`) `=eco` or `auto` says it for the
+names that have no scheme. A server always serves both.
+
+- A `kai.Conn` over UDP is one stream of a link of `kai/eco`, with the same messages, requests and
+  limits. The connections a large transfer opens (`remote.session_beside`) are streams of the link
+  of the first: no other handshake, one congestion control, and none waits for another's losses.
+- A link goes on when either end changes its address or port, and through a silence under 30 s
+  (`UDP_SILENCE`). Past that the session ends and `event_wait` restores a watch within its grace.
+- `kai.conn_send_datagram` is for what is worth nothing late, such as a place that moves at 60 Hz.
+  Up to 1019 bytes go in one datagram of the link, which may be lost or come out of order and waits
+  for no stream. What is longer, and all over TCP, goes as any message. A reader in the middle of a
+  long message takes datagrams after it: send what is long on a session beside. The relay of
+  [live sessions](#live-sessions) uses it at both ends.
+- Keys: each end's X25519 key is its Ed25519 device key converted, and the client also signs with
+  it. A server says nothing to who names another key, so `eco://` gives `Unreachable` where TCP
+  gives `Unauthorized`; a server that is away takes the whole dial (5 s), as nothing refuses it.
+- Choose UDP for networks that lose packets, change address or carry live sessions beside large
+  transfers. On a fast clean network TCP moves more bytes for the same CPU.
+- A member still meets another by TCP ([sources](#members-as-sources)), from the number of the UDP
+  port: it works on a LAN, and behind a router that maps the two apart the server brings the files.
+
+Run the tests of any package that has a server over UDP with `MIRAI_KAI_TRANSPORT=eco`. Some fail
+that hold to TCP: those with a false server, which speaks nothing else, one that names another key,
+and two that count connections before they ask anything, as a server knows of a stream by its first
+bytes. Those that kill a server wait out its silence.
 
 ## Requests and refusals
 

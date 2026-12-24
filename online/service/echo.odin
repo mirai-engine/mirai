@@ -64,7 +64,7 @@ service_datagram :: proc(data:rawptr,sv:^hub.Server,bytes:[]u8,from:net.Endpoint
     token,ok:=wire.play_echo_probe_read(bytes)
     if !ok {return false}
     if hub.echo_allowed(&sv.echo,from.address) && echo_valid(&(^Service)(data).play_echo,kai.ip_of(from.address),token) {
-        if reply,valid:=wire.play_echo_reply(token,wire.address_from_endpoint(from));valid {net.send_udp(sv.echo.socket,reply[:],from)}
+        if reply,valid:=wire.play_echo_reply(token,wire.address_from_endpoint(from));valid {kai.udp_answer(&sv.udp,reply[:],from)}
     }
     return true
 }

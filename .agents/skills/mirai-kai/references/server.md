@@ -17,7 +17,8 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   outside `--root`. There is no UPnP: the address must be reachable.
 - **Play.** `--play-port N` enables native Play Noise TCP with the server key (off by default). Set
   `--public-play host:port` for browser join codes. Play and HTTP have workers of their own,
-  separate from Kai connections. UDP on the Kai port serves the shared echo.
+  separate from Kai connections. UDP on the Kai port serves [connections
+  over UDP](sync.md#over-udp) and the shared echo.
 - **HTTP.** `--http-addr` serves the public API and, with `--web-root`, a landing page. Use
   `--trusted-proxy` only for a proxy that supplies the client address.
 - **Catalog.** `GET /api/v1/games` returns up to 100 public heads, newest first; when `next` is
@@ -187,7 +188,8 @@ republish all three targets with the same game ID and publisher account.
 - Moving a server with team documents of an older version than that follows the
   [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook).
 - The store needs local ext4 or xfs, never overlayfs or NFS.
-- Open TCP 7350 (Noise, no TLS), UDP 7350 (live session and Play echo) and the Play port (TCP 7351).
+- Open TCP 7350 (Noise, no TLS), UDP 7350 (connections over UDP, live session and Play echo) and the
+  Play port (TCP 7351).
 - For a restricted Play pilot keep the server key, root and accounts, and append
   `--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX`.
   Confirm that an unlisted device cannot upload. Removing them disables new uploads and Play

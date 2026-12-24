@@ -405,7 +405,7 @@ a_watch_waits_for_a_split_frame_even_after_the_poll_interval :: proc(t:^testing.
     header:[4]u8
     begun:time.Tick
     c:=Conn{socket=socket}
-    testing.expect(t,raw_receive(&c,header[:],&begun,nil,10*time.Millisecond))
+    testing.expect(t,raw_receive(&c,header[:],&begun,nil,10*time.Millisecond)==.Some)
     testing.expect(t,header==([4]u8{1,2,3,4}))
 }
 
