@@ -70,8 +70,10 @@ are kept here and, where the license asks for it, in the header of the file.
   altered. Server and editor.
 - **eco** (MIT; © 2026 The Mirai Authors), <https://github.com/mirai-engine/eco>, commit
   `b5c2487`. `transport`, its `src/transport` with its tests, altered: an endpoint or a connection
-  with no memory to begin is refused, and no child process inherits its sockets. The wire is the
-  same. Game, server and editor.
+  with no memory to begin is refused, no child process inherits its sockets, a refusal carries a
+  code of the application (the one addition to the wire), datagrams keep room for the extension,
+  messages may be ordered, a coordinator may end a relay, and the congestion control allows for
+  jitter. Game, server and editor.
 - **Clay v0.14** (zlib; © 2024 Nic Barker), <https://github.com/nicbarker/clay>.
   `ui/layout_tree.odin`, altered. Game.
 - **MikkTSpace** (zlib; © 2011 Morten S. Mikkelsen), <https://github.com/mmikk/MikkTSpace>.

@@ -116,9 +116,9 @@ stream_send_message(&e, s, bytes); stream_read_message(&e, s, buffer)
 
 ## Sources
 
-It is `src/transport` of [eco](https://github.com/mirai-engine/eco) and speaks the same wire
-([notice](../THIRD_PARTY_NOTICES.md#adapted-code)). Its acknowledgements, loss detection, roaming,
-cookies, sockets and port mapping began in Mirai's `net`; the Noise handshakes, ML-KEM-768, Ed25519
-and AEGIS-128L are those of `core:crypto`, and the congestion control is BBR.
+It is `src/transport` of [eco](https://github.com/mirai-engine/eco), and adds to its wire the code
+of a refusal ([notice](../THIRD_PARTY_NOTICES.md#adapted-code)). Its acknowledgements, loss
+detection, roaming, cookies, sockets and port mapping began in Mirai's `net`; the Noise handshakes,
+ML-KEM-768, Ed25519 and AEGIS-128L are those of `core:crypto`, and the congestion control is BBR.
 
 Objects, clocks, scope, matches, tickets and invitation codes are [`net`](../net)'s, on top of it.
