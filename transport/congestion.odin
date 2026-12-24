@@ -163,7 +163,6 @@ congestion_round :: proc(p: ^Peer, round: ^Rate_Round) {
         c.overflowed = queued && (c.overflowed || c.lost)
         c.lost = false
         c.steady = c.steady+1 if c.mode == .Cruise && c.phase > 1 else 0
-
         if c.overflowed && c.steady > STEADY_ROUNDS {
             c.overflowed = false
             last := c.best[(c.round-1)%BBR_ROUNDS]

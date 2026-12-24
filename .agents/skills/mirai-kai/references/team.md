@@ -139,8 +139,8 @@ segments. Device heads and own locks are omitted. Admins read it with
 - Admins create single-use invites (`mirai kai team invite <team> [--role R] [--name person]`;
   writer and 72 h by default, 30 days at most). The server stores only the hash of the secret; the
   text (`kai8...`: team, secret, server address and key) is printed once.
-- `mirai kai join <text>` pins the server key from the invite and redeems it inside Noise, which
-  adds the device and deletes the invite atomically. Admins can revoke open invites.
+- `mirai kai join <text>` pins the server key from the invite and redeems it sealed, which adds the
+  device and deletes the invite atomically. Admins can revoke open invites.
 
 ## Tokens
 

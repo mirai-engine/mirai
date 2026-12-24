@@ -88,12 +88,13 @@ bytes that break a rule are `Corrupt`.
 
 ## Wire
 
-- One TCP stream. In the clear, first, the banner `KAI0023` and a line feed; then Noise NNhfs with
-  the prologue `kai/23`.
-- An end that reads another banner stops there with `Error.Version`, which says to update. There is
-  no second version to fall back to: every change of a message moves both numbers.
+- UDP, by the [transport](../transport/README.md) of the engine, whose handshake names the protocol
+  `kai/24` (`PROTOCOL`, `kai/link.odin`). Each connection is a stream of it: a message is its length
+  (`u32`) and that many bytes, its kind first.
+- An end that asks for another protocol is refused with `Error.Version`, which says to update. There
+  is no second version to fall back to: every change of a message moves the number.
 - History outlives that refusal: records are the same whatever wire brought them.
-- The default server is `kai.mirai.net.ar`, TCP port 7350, with its key pinned. `KAI_SERVER`
+- The default server is `kai.mirai.net.ar`, UDP port 7350, with its key pinned. `KAI_SERVER`
   (`MIRAI_KAI_SERVER` in Mirai) names another.
 
 ## On disk

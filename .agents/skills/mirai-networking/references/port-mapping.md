@@ -1,17 +1,18 @@
 # Automatic port opening
 
-`net/portmap*.odin` asks the router (PCP, then NAT-PMP) for an external address for a UDP or TCP
-port the application already has open. A public local IPv4 address is `Direct`. It uses no external
+`transport/portmap*.odin` asks the router (PCP, then NAT-PMP) for an external address for a UDP port
+the application already has open. A public local IPv4 address is `Direct`. It uses no external
 service.
 
 ## API and lifecycle
 
-`mapping_start` runs a thread, `mapping_poll` copies the status without waiting, `mapping_stop` asks
-to close, and `mapping_close` waits for it. `Port_Mapping` cannot move meanwhile, and the
-application keeps its socket.
+`mapping_start` runs a thread with the allocator of the context, `mapping_poll` copies the status
+without waiting, and `mapping_close` gives the port back. `Port_Mapping` cannot move meanwhile, and
+the application keeps its socket.
 
 **`Mapped` is a candidate, not a proof** that a guest can arrive: only the handshake confirms it.
-The address can change on a renewal, so read it again.
+The address can change on a renewal: `host_advertise_port` of `net`, called every frame, tells the
+coordinator the new one.
 
 ## Protocols
 

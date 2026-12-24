@@ -18,7 +18,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | Package | Layer | Role |
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, Noise NNhfs + `kai/23` wire (`KAI0023`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`). |
+| `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/24`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
 | `kai/authority` | 5 | Server documents (team, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |
@@ -102,7 +103,7 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   reads only the chunks no installed version holds, and each is checked before it is written.
   Uploads send the whole archive.
 - **Play endpoint.** Each archive pins it from `--play-service host:port`, then
-  `MIRAI_PLAY_SERVICE`, then the Kai host on TCP 7351: use the same on every machine. Verification
+  `MIRAI_PLAY_SERVICE`, then the Kai host on UDP 7351: use the same on every machine. Verification
   checks it before launch.
 - **Installs.** Explore installs and verifies as a guest and never launches by itself. Saves live
   outside the version folders (`--saves-dir`) and survive updates and uninstalls. Updating removes
@@ -125,8 +126,8 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 2. A server document's change bumps `DOC_VERSIONS` (`kai/authority/authority.odin`), and no reader
    takes an older one. When a server folder must survive a commit, its one step is
    `kai/hub/migrate.odin`, which only `kai serve --migrate` runs: replace it, do not chain it.
-3. Wire message changes bump `NOISE_PROLOGUE` (`kai/noise.odin`) and `WIRE_BANNER`, and update
-   `kai/wire.odin`, `kai/hub/server.odin` and `kai/remote/session.odin`.
+3. Wire message changes bump `PROTOCOL` (`kai/link.odin`) and update `kai/wire.odin`,
+   `kai/hub/server.odin` and `kai/remote/session.odin`.
 4. Shared CLI/editor logic goes into `kai/remote` (no workspace) or `kai/client` (workspace), and
    only what needs an asset, a manifest or a plugin into `cook/kai`; never into `editor` or
    `tools/mirai`. Surface actionable errors via `t.why`. A message names commands with
@@ -136,10 +137,11 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 
 ## Invariants
 
-- **A repository of its own:** `store`, `std/diff`, `kai/*` and `tools/kai` import only each other,
-  `std/{base,blake3,jobs,subprocess,compressor/data}` and `third_party/sqlite`, so they build with
-  nothing else of Mirai (`kai_imports_stay_engine_agnostic`). Mirai enters by `client.Host`
-  (`cook/kai`), `hub.Extension` (`online/service`) and `cli.Setup` (`tools/mirai/kai.odin`).
+- **A repository of its own:** `store`, `std/diff`, `transport`, `kai/*` and `tools/kai` import only
+  each other, `std/{base,blake3,jobs,subprocess,compressor/data}` and `third_party/sqlite`, so they
+  build with nothing else of Mirai (`kai_imports_stay_engine_agnostic`). Mirai enters by
+  `client.Host` (`cook/kai`), `hub.Extension` (`online/service`) and `cli.Setup`
+  (`tools/mirai/kai.odin`).
 - **Content-addressed & strict:** every record is a store object with kind+version meta; hostile
   bytes return `Corrupt`. The server verifies commit signatures before any ref names them; local
   reads do not.
@@ -152,10 +154,10 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   and audit logs via conditional writes (`UPDATE_TRIES`). Branches move only forward by
   compare-and-swap (going back is one more commit) and only when the closure is complete and no
   lock blocks changed paths. Refused publishes leave your changes untouched.
-- **Security & isolation:** TCP Noise NNhfs (X25519 + ML-KEM-768) with Ed25519 key pinning; invites
-  and tokens store only hashes; each team and repository uses its own store on the server; public
-  repos expose only published branches/history (no device heads, locks, journal or peer
-  introductions) and refuse commits adding secret-like filenames.
+- **Security & isolation:** Noise IK over UDP with ML-KEM-768 under its keys and the Ed25519 key of
+  the server pinned; invites and tokens store only hashes; each team and repository uses its own
+  store on the server; public repos expose only published branches/history (no device heads, locks,
+  journal or peer introductions) and refuse commits adding secret-like filenames.
 - **Exclusions & sparse workspaces:** structural ignores (`.kai`, `.mirai`,
   `.git`/`.hg`/`.svn`/`.jj`, git plugin checkouts, OS litter) plus root `.kaiignore` (exclusions
   only, no `!` or `**`); checkouts never overwrite or delete ignored files. Partial workspaces keep
@@ -169,11 +171,11 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | Area | Command |
 | --- | --- |
 | Diff & merge | `mirai test std/diff --no-gpu` |
-| Core model, Noise & wire | `mirai test kai --no-gpu` |
+| Core model, connections & wire | `mirai test transport kai --no-gpu` |
 | Formats of v1.0 | `mirai test store format_v1_test.odin --no-gpu`, `mirai test kai format_v1_test.odin --no-gpu` |
 | Authority documents & roles | `mirai test kai/authority --no-gpu` |
 | Remote sync & cache client | `mirai test kai/remote --no-gpu`, `mirai test kai/cache --no-gpu` |
-| Hub server, sweep, verify & relay | `mirai test kai/hub --no-gpu` |
+| Hub server, sweep, verify & introductions | `mirai test kai/hub --no-gpu` |
 | R2, pack recovery and DDC introductions | `mirai test kai/hub s3_test.odin packs_test.odin ddc_peers_test.odin --no-gpu` |
 | Quotas and server folder step | `mirai test kai/hub quota_test.odin migrate_test.odin --no-gpu` |
 | Accounts, releases, matches and HTTP routes | `mirai test online online/service --no-gpu` |

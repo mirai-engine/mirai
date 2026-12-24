@@ -15,9 +15,10 @@ cache. An unknown flag prints the usage (`hub.SERVE_USAGE` and the extension's).
   address (of IPv6, per `/64`) and `--max-teams` in all.
 - `--host ::` listens on both families; the port defaults to 7350. `--key` places the secrets
   outside `--root`. There is no UPnP: the address must be reachable.
-- **Play.** `--play-port N` enables native Play Noise TCP with the server key (off by default). Set
+- **Play.** `--play-port N` serves Play on that UDP port with the server key (off by default). Set
   `--public-play host:port` for browser join codes. Play and HTTP have workers of their own,
-  separate from Kai connections. UDP on the Kai port serves the shared echo.
+  separate from Kai connections. The host of a match stays connected to it while the match is
+  announced, and Play introduces it to the guests it admitted; it never relays.
 - **HTTP.** `--http-addr` serves the public API and, with `--web-root`, a landing page. Use
   `--trusted-proxy` only for a proxy that supplies the client address.
 - **Catalog.** `GET /api/v1/games` returns up to 100 public heads, newest first; when `next` is
@@ -109,15 +110,15 @@ its stores.
 
 ## Limits and quotas
 
-- **Before identity:** deadlines for the handshake and the first request, and bounds on unproved
-  connections in all and per address. After it, limits are per key. Outsiders share few seats, with
+- **Before identity:** a machine that proves no key costs nothing. One without a connection is let
+  go after `LINK_IDLE` (10 s), with bounds in all and per address. Then limits are per key.
+  Outsiders share few seats, with
   short frames. The values are constants in `kai/hub`; measure scaling with
   `KAI_SEATS=<N> mirai test kai/hub seats_test.odin --no-gpu`.
-- **Watchers:** a watcher that does not drain its outbox is disconnected. The
-  [live relay](sync.md#live-sessions) is capped in routes, per host and in bytes, and never uses
-  more than half an outbox, so control events are not starved. `--relay-rate` is the bytes a second
-  it carries in all (2 MiB), split evenly between the two directions of every active route; 0 is no
-  relay. Each byte is received and sent, so the machine's traffic is twice that.
+- **Watchers:** a watcher that does not drain its outbox is disconnected.
+- **Relay:** `--relay-rate` is the bytes a second that [live sessions](sync.md#live-sessions) may
+  send through the server in all (2 MiB); two machines get an eighth of it each way. 0 is no relay.
+  Each byte is received and sent, so the machine's traffic is twice that.
 - **Heads:** a device keeps up to 64 per repository. One more ends its oldest, and never stops a
   backup or a publish (`remote.publish` needs no head).
 - **Quotas** are the same for every team, with no plans: `--quota` bounds the repositories of one
@@ -166,8 +167,8 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/23`, manifest v3 and MREL v2
-archives, `mirai-play/2`. Back up first. Install a signed release from Explore before reopening
+Upgrade the hub, launcher and publishing clients together: wire `kai/24`, manifest v3 and MREL v2
+archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
 publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
 republish all three targets with the same game ID and publisher account.
 
@@ -187,7 +188,8 @@ republish all three targets with the same game ID and publisher account.
 - Moving a server with team documents of an older version than that follows the
   [recovery runbook](../../../../docs/PLAN_MIRAI_ONLINE.md#step-0-kai-recovery-runbook).
 - The store needs local ext4 or xfs, never overlayfs or NFS.
-- Open TCP 7350 (Noise, no TLS), UDP 7350 (live session and Play echo) and the Play port (TCP 7351).
+- Open UDP 7350 (Kai and live sessions) and the Play port (UDP 7351). Nothing of Kai is on TCP but
+  HTTP, where it is served.
 - For a restricted Play pilot keep the server key, root and accounts, and append
   `--play-port 7351 --public-play HOST:7351 --release-allow PUBLISHER_DEVICE_PUBLIC_KEY_HEX`.
   Confirm that an unlisted device cannot upload. Removing them disables new uploads and Play
@@ -195,7 +197,7 @@ republish all three targets with the same game ID and publisher account.
 - Explore needs `GET /api/v1/games` over HTTPS on the Kai hostname, or `MIRAI_CATALOG_SERVICE` with
   a pinned Kai server (an explicit loopback uses HTTP). The catalog key must match any configured
   pin.
-- Clients default to the pinned official server `kai.mirai.net.ar:7350`, and Play to TCP 7351 there.
+- Clients default to the pinned official server `kai.mirai.net.ar:7350`, and Play to UDP 7351 there.
   Override with `MIRAI_KAI_SERVER=HOST:7350#SERVER_PUBLIC_KEY_HEX` (or Settings) and
   `MIRAI_PLAY_SERVICE=HOST:PORT`. A match code can change neither the address nor the trusted key.
 
