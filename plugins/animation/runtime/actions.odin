@@ -1011,7 +1011,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         }
         // The action takes its slot from the clip a command played there.
         if c:=&stack.clips[i];c.active {
-            if c.event.clip!=0 {clip_lifecycle(playback,events,&c.event,.Interrupted,c.event.time,problems)}
+            if c.life.clip!=0 {clip_lifecycle(playback,events,&c.life,.Interrupted,c.life.time,problems)}
             c^={}
         }
         definition:=&profile.actions[slot.action]

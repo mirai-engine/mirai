@@ -8,15 +8,16 @@ arrive in `anim.Animation_Events`.
 
 ## Components
 
-- `Cinematic` goes on the entity of the timeline, beside its `Animation`, and says which seat it
-  takes and which actions it blocks. `Cinematic_State` is derived.
+- `Cinematic` goes on the entity of the timeline, beside its `Animation`, and says whose views it
+  takes (`audience`: `Focused`, `All_Seats` or the `seat` of `Seat`) and which actions it blocks.
+  `Cinematic_State` is derived.
 - Actors and cameras outside its subtree carry `anim.Animation_Target` naming it.
 
 ## Playback
 
 - It starts by itself with `Animation.playing`. It lasts until its last key or marker.
-- `Play` starts from 0, `Seek` does not fire the markers it passes, `Stop` returns to 0 and gives
-  the camera back.
+- `Play` starts from 0 and `Stop` returns to 0 and gives the camera back. `Seek` does not fire the
+  markers it passes unless asked with `fire_events`, which a skipped cutscene needs.
 - When the clip stops writing, the actors stay where they are and gameplay takes them again.
 
 ## Shots and actions
@@ -26,7 +27,8 @@ A marker whose target names an entity is a shot or an action; a missing target i
 
 - **Shot** (the target is a camera): the last one at or before the head wins. While it lasts the
   timeline holds a [camera override](control.md#cameras), blended over the duration of the marker,
-  and the block of the seat. Both go at the end, on `Stop`, or without a shot.
+  and the block of each seat of the audience. Both go at the end, on `Stop`, or without a shot, and
+  those of a seat as it leaves the audience.
 - **Action** (any other target): plays that action with
   [`anim.play_at`](../../mirai-animation/references/animation-actions.md#requests-and-lifecycle) at
   the time of the clip, so it pauses and scrubs with it. One that ended early does not start again
@@ -39,8 +41,9 @@ does not repeat them ([Time](../../mirai-core/references/core.md#core-storages))
 ## Networking
 
 `Animation` runs on every end. The owner publishes an anchor in `Cinematic_State` when tick, time or
-rate change, and clients seek to it. The timeline needs `Replicate`, a stable `Id` and the same clip
-and actors on both ends.
+rate change, and clients seek to it: silently, but for what they pass within `CATCH_UP` behind it.
+Each end takes the seats of its own players. The timeline needs `Replicate`, a stable `Id` and the
+same clip and actors on both ends.
 
 ## Editor and API
 

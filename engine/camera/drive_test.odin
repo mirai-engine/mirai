@@ -292,6 +292,61 @@ only_the_seat_showing_the_selected_shot_has_a_cinematic_view :: proc(t:^testing.
     testing.expect(t,problems.count==0)
 }
 
+// One owner shows a camera of its own to each seat, changes one and takes it
+// back without touching the others; its look holds are apart. A
+// Camera_Activation whose target changes hands leaves the seat it had.
+@(test)
+an_owner_shows_each_seat_its_camera :: proc(t:^testing.T) {
+    w:=new(Drive_World)
+    defer free(w)
+    if !drive_init(t,w) {return}
+    defer test_world_destroy(w)
+    seats,cameras,owners:[2]core.Entity
+    for slot in 0..<2 {
+        seats[slot],cameras[slot],owners[slot]=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+        core.add(&w.seats,seats[slot],input.Seat{slot=u8(slot)})
+        core.add(&w.cameras,cameras[slot],render.CAMERA_DEFAULT)
+    }
+    drive_settle(w)
+    problems:core.Problems
+    Step :: struct {name:string,ask:proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity),seen:[2]int,held:[2]bool} // seen: of cameras; -1: none
+    steps:=[]Step{
+        {"one each",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {for seat,i in seats {camera_override(r,owner,seat,cameras[i])}},{0,1},{}},
+        {"asked again, one changes",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {camera_override(r,owner,seats[0],cameras[1])},{1,1},{}},
+        {"the looks of both are held",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {for seat in seats {camera_look_hold(r,owner,seat)}},{1,1},{true,true}},
+        {"one is taken back",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {camera_override_remove_seat(r,owner,seats[0])},{-1,1},{true,true}},
+        {"no seat takes none back",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {camera_override_remove_seat(r,owner,core.NONE);camera_look_release(r,owner)},{-1,1},{}},
+        {"all are taken back",proc(r:^Camera_Requests,owner:core.Entity,seats,cameras:[2]core.Entity) {camera_override(r,owner,seats[0],cameras[0]);camera_override_remove(r,owner)},{-1,-1},{}},
+    }
+    for step in steps {
+        step.ask(&w.requests,owners[0],seats,cameras)
+        drive_holds(w,&problems)
+        for seat,i in seats {
+            chosen:=override_chosen(core.ref(&w.shown),core.read(&w.cameras),seat)
+            testing.expectf(t,(chosen==nil)==(step.seen[i]<0) && (chosen==nil || chosen.camera==cameras[step.seen[i]]),"%s: seat %d sees through %v",step.name,i,chosen)
+            held,_:=look_held(core.ref(&w.shown),seat)
+            testing.expectf(t,held==step.held[i],"%s: the look of seat %d is held: %v",step.name,i,held)
+        }
+    }
+    // The body the camera follows goes from the first seat to the second.
+    body:=core.create(&w.entities)
+    core.add(&w.follows,cameras[0],Camera_Follow{target=body,mode=.Orbit})
+    core.add(&w.activations,cameras[0],Camera_Activation{action=DRIVE_LOOK})
+    for seat,i in seats {
+        for one,k in seats {core.edit(&w.seats,one).body=body if k==i else core.NONE}
+        drive_settle(w)
+        input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,nil)
+        for one in seats {
+            actions:=&input.seat_runtime_edit(&w.seat_runtime,one).actions
+            actions.count,actions.states[DRIVE_LOOK].down=1,true
+        }
+        drive_holds(w,&problems)
+        testing.expect(t,override_chosen(core.ref(&w.shown),core.read(&w.cameras),seat)!=nil)
+        testing.expect(t,override_chosen(core.ref(&w.shown),core.read(&w.cameras),seats[1-i])==nil,"the seat that let go of the body sees through its own camera")
+    }
+    testing.expect_value(t,problems.count,0)
+}
+
 @(private="file")
 linalg_close :: proc(a,b:[3]f32) -> bool {return abs(a.x-b.x)<1e-4 && abs(a.y-b.y)<1e-4 && abs(a.z-b.z)<1e-4}
 

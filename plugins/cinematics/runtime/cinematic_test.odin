@@ -30,6 +30,11 @@ Cinematic_World :: struct {
     activations:core.Table(cam.Camera_Activation),
     follows:core.Table(cam.Camera_Follow),
     seats:core.Table(input.Seat),
+    seat_runtime:input.Seat_States,
+    moves:core.Table(input.Move_Input),
+    network:core.Network,
+    mounts:core.Table(input.Mount),
+    carried:core.Table(core.Carried),
     remotes:core.Table(core.Remote),
     hierarchy:core.Hierarchy,
     playback:anim.Playback,
@@ -115,7 +120,7 @@ fixture_init :: proc(t:^testing.T,f:^Cinematic_Fixture) -> bool {
     f.hero=actor(f,"hero",{1,0,1},false)
     animation:=anim.ANIMATION_DEFAULT;animation.asset,animation.loop,animation.fade=id,false,0
     core.add(&f.animations,f.timeline,animation)
-    core.add(&f.cinematics,f.timeline,Cinematic{seat=f.seat,block_mask=3})
+    core.add(&f.cinematics,f.timeline,Cinematic{audience=.Seat,seat=f.seat,block_mask=3})
     test_world_settle(&f.w)
     core.hierarchy_settle(&f.hierarchy,core.read(&f.parents),&f.entities)
     return true
@@ -247,6 +252,113 @@ the_markers_of_a_clip_cut_between_cameras_and_play_actions_while_it_plays :: pro
     core.add(&f.cinematics,bare,Cinematic{});test_world_settle(&f.w)
     fixture_tick(f,7,DT)
     testing.expect(t,core.problem_find(&f.problems,bare,"cinematics.animation")!=nil)
+}
+
+// An end that follows a timeline a little behind tells the markers it passes as it catches up; what
+// is over by then, as for one that joins late, or was told already, stays silent.
+@(test)
+a_clip_that_catches_up_with_its_server_tells_what_it_passes :: proc(t:^testing.T) {
+    DT :: f32(.1)
+    f:=new(Cinematic_Fixture);defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
+    fixture_tick(f,1,DT)
+    core.add(&f.remotes,f.timeline,core.Remote{});test_world_settle(&f.w)
+    Case :: struct {name:string,anchor:f32,status:Cinematic_Status,asked,fires:bool}
+    for c in ([]Case{
+        {"where the server is",.1,.Playing,false,false},
+        {"a little behind",.5,.Playing,true,true},
+        {"far behind",.85,.Playing,true,false},
+        {"ahead",0,.Playing,true,false},
+        {"paused there",.5,.Paused,true,false},
+    }) {
+        state:=core.edit(&f.cinematic_states,f.timeline)
+        state.status,state.anchor_tick,state.anchor_time,state.anchor_rate=c.status,10,c.anchor,1 if c.status==.Playing else 0
+        clear(&f.requests.timeline.items)
+        cinematic_follow(core.read(&f.cinematics),core.read(&f.cinematic_states),core.read(&f.animations),core.ref(&f.playback),&f.requests,{dt=DT,tick=11 if c.name!="ahead" else 10,playing=true},core.read(&f.remotes))
+        sought,fires:=false,false
+        for command in f.requests.timeline.items {if command.command==.Seek {sought,fires=true,command.fire_events}}
+        testing.expectf(t,sought==c.asked && fires==c.fires,"%s: sought %v, telling %v",c.name,sought,fires)
+    }
+}
+
+// One timeline takes the views and the input of every player its audience names, and gives each
+// back: as the audience or the players change, when the clip ends, when its Cinematic goes and when
+// the timeline does.
+@(test)
+a_cinematic_takes_every_seat_of_its_audience_and_gives_all_back :: proc(t:^testing.T) {
+    DT :: f32(.05)
+    f:=new(Cinematic_Fixture);defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
+    seats:[3]core.Entity
+    for &seat,slot in seats {
+        seat=core.create(&f.entities)
+        core.add(&f.seats,seat,input.Seat{slot=u8(slot)})
+    }
+    away:=core.create(&f.entities)
+    core.add(&f.seats,away,input.Seat{remote=true})
+    test_world_settle(&f.w)
+    // Two ticks: what the timeline asks in one, the camera and the input take in the next.
+    run :: proc(f:^Cinematic_Fixture,tick:^u64) {
+        for _ in 0..<2 {
+            tick^+=1
+            fixture_tick(f,tick^,DT)
+            input.input_drive(core.ref(&f.entities),&f.moves,&f.seats,&f.seat_state,&f.seat_runtime,&f.seat_requests,core.ref(&f.network),core.read(&f.remotes),&f.mounts,core.read(&f.carried),
+                {locals=core.read(&f.transforms),parents=core.read(&f.parents)},&f.problems)
+            cam.camera_select(core.ref(&f.entities),core.read(&f.cameras),&f.shown,&f.camera_requests,core.read(&f.activations),core.read(&f.follows),core.read(&f.parents),core.read(&f.seats),core.ref(&f.seat_state),core.ref(&f.seat_runtime),&f.problems)
+            test_world_settle(&f.w)
+        }
+    }
+    expect :: proc(t:^testing.T,f:^Cinematic_Fixture,name:string,seats:[]core.Entity,taken:bit_set[0..<4;u8]) {
+        for seat,i in seats {
+            camera:=cam.override_chosen(core.ref(&f.shown),core.read(&f.cameras),seat)
+            testing.expectf(t,(camera!=nil)==(i in taken) && (camera==nil || camera.camera==f.wide && camera.cinematic),"%s: seat %d sees through %v",name,i,camera)
+            blocked:=input.Action_Mask(0)
+            for block in f.seat_state.blocks {if block.active && (block.seat==seat || block.seat==core.NONE) {blocked|=block.mask}}
+            testing.expectf(t,blocked==(3 if i in taken else 0),"%s: seat %d has %b blocked",name,i,blocked)
+        }
+    }
+    for seat in seats {input.seat_runtime_edit(&f.seat_runtime,seat)}
+    all:=[]core.Entity{seats[0],seats[1],seats[2],away}
+    tick:u64
+    Case :: struct {name:string,players,focus:int,config:Cinematic,taken:bit_set[0..<4;u8]}
+    for c in ([]Case{
+        {"every player",3,0,{audience=.All_Seats},{0,1,2}},
+        {"one of them leaves",2,0,{audience=.All_Seats},{0,1}},
+        {"the focused one",3,1,{audience=.Focused},{1}},
+        {"the focus moves",3,2,{audience=.Focused},{2}},
+        {"a seat",3,2,{audience=.Seat,seat=seats[0]},{0}},
+        {"every player again",3,0,{audience=.All_Seats},{0,1,2}},
+    }) {
+        f.seat_state.local_count,f.seat_state.focus=c.players,c.focus
+        config:=c.config;config.block_mask=3
+        core.edit(&f.cinematics,f.timeline)^=config
+        anim.animation_command(&f.requests,f.timeline,.Seek,0)
+        run(f,&tick)
+        expect(t,f,c.name,all,c.taken)
+    }
+    config:=core.edit(&f.cinematics,f.timeline)
+    config.block_mask=0
+    anim.animation_command(&f.requests,f.timeline,.Seek,0)
+    run(f,&tick)
+    testing.expect(t,!input.blocking(core.ref(&f.seat_state),f.timeline) && cam.camera_overriding(core.ref(&f.shown),f.timeline),"without a mask the shot lets input through")
+    core.edit(&f.cinematics,f.timeline).block_mask=3
+    for end in ([]struct{name:string,run:proc(f:^Cinematic_Fixture)}{
+        {"stopped",proc(f:^Cinematic_Fixture) {anim.animation_command(&f.requests,f.timeline,.Stop)}},
+        {"at its end",proc(f:^Cinematic_Fixture) {anim.animation_command(&f.requests,f.timeline,.Seek,1)}},
+        {"without its Cinematic",proc(f:^Cinematic_Fixture) {core.remove(&f.cinematics,f.timeline)}},
+        {"gone",proc(f:^Cinematic_Fixture) {core.destroy(&f.entities,f.timeline)}},
+    }) {
+        if !core.has(&f.cinematics,f.timeline) {core.add(&f.cinematics,f.timeline,Cinematic{audience=.All_Seats,block_mask=3});test_world_settle(&f.w)}
+        anim.animation_command(&f.requests,f.timeline,.Play)
+        run(f,&tick)
+        expect(t,f,"it plays",all,{0,1,2})
+        end.run(f);test_world_settle(&f.w)
+        run(f,&tick)
+        expect(t,f,end.name,all,{})
+        testing.expect(t,!cam.camera_overriding(core.ref(&f.shown),f.timeline) && !input.blocking(core.ref(&f.seat_state),f.timeline))
+    }
 }
 
 // The editor scrubs a timeline by seeking its clip: whatever the order of the heads, a head shows the

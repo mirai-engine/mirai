@@ -12,7 +12,7 @@ cam.camera_look_release(requests,owner) // the look goes on from where it stayed
 - While held, the look action turns neither the body's look (`Eyes`, an `Orbit` that `aim`s) nor
   an `Orbit` that `turn`s, and an `Orbit` does not `recenter`; the action is not blocked, so the
   game reads all of it. Modifiers (a lens that widens), shakes and `camera_look` still apply.
-- Each owner holds one seat until it releases it, or until it or the seat is gone.
+- An owner holds each seat it asks for until it releases them, or until it or the seat is gone.
 - The reticle is a `[2]f32` the game keeps, where it points on the plane one meter ahead of the
   camera, so it stays on what it points at while the lens changes:
 

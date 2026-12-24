@@ -127,7 +127,9 @@ animation_requests_copy :: proc(dst,src:^Animation_Requests) -> bool {
 // What the animation of an entity tells in a tick. Marker: a playing Animation crossed a marker of
 // a clip; one that fades out for another tells none. For clips and actions:
 // Started; Ended, it reached its end; Interrupted, it was stopped, or another took its slot;
-// Section, it entered a section; Span_Begin and Span_End, it entered and left a window.
+// Section, it entered a section; Span_Begin and Span_End, it entered and left a window: a marker with
+// a duration, of the clip of an action or of one played by itself (the clip of an Animation without
+// locomotion, or one of animation_command or play_clip), which leaves it also as it ends or stops.
 Animation_Event_Kind :: enum u8 {Marker,Started,Ended,Interrupted,Section,Span_Begin,Span_End}
 Animation_Event :: struct {
     entity:core.Entity,
@@ -253,7 +255,7 @@ Playing :: struct {
     started:bool,              // took its initial settings for the running game
     selection:Clip_Selection,
     fading_asset:base.Asset_Id,
-    clip_event:Animation_Event,
+    clip_event:Clip_Life,
     clip_serial:u64,
     restore_time:Maybe(f32),
     was_playing:bool,
@@ -524,6 +526,7 @@ animation_tick :: proc(
         if !skeletal && content==nil {continue}
         sought:=edit.seek
         if programmed && edit.restart && sought<0 {sought=0}
+        if programmed && edit.fires {core.report(problems,e,"animation.seek_events","a seek with fire_events of this entity told nothing: it plays locomotion, which is no one clip; seek without it, or play the clip over it (play_clip)")}
         if content!=nil && !source_pending {state.restore_time=nil}
         // Once a preview stops, the editor shows the start of the clip again.
         previewing:=!time.playing && animation.playing
@@ -582,7 +585,7 @@ animation_tick :: proc(
             } else {
                 state.program.ready=false;state.program.has_root=false
                 advance(playback,state,content,animation,events,dt,problems,sought,
-                    selection=state.selection,restart=edit.restart,stop=edit.stop)
+                    selection=state.selection,restart=edit.restart,stop=edit.stop,fires=edit.fires)
                 if root:=clip_root(content,lib.Clip(state.clip+1));animation.root_motion!=.None && (root.translation || root.rotation) {
                     state.root=root;state.root.in_place=animation.root_motion==.In_Place
                 }
@@ -888,7 +891,7 @@ state_get :: proc(playback:^Playback,e:core.Entity) -> ^Playing {
 }
 
 @(private)
-advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,events:^Animation_Events,dt:f32,problems:^core.Problems,seek:f32=-1,selection:Maybe(Clip_Selection)=nil,restart:bool=false,stop:bool=false) {
+advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,events:^Animation_Events,dt:f32,problems:^core.Problems,seek:f32=-1,selection:Maybe(Clip_Selection)=nil,restart:bool=false,stop:bool=false,fires:bool=false) {
     animation:=animation
     library:=&content.lib
     name:=base.text_get(animation.clip[:])
@@ -912,40 +915,47 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     current:=&state.fader.current
     was,weight_was:=state.time,state.held_weight
     started:=false
+    // Where the clip goes without a word; one that tells what it passes goes there from where it is.
+    jump:=seek if !fires else -1
     switching:=index!=state.clip
     if (switching || restart || stop) && state.clip_event.clip!=0 {
         clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
     }
     if switching {
         lib.fader_play(&state.fader,handle,animation.speed,state.clip<0?0:animation.fade)
-        if seek>=0 {current.time=seek}
+        if jump>=0 {current.time=jump}
         state.clip=index
         started=true
         state.ended=false
     } else {
         if current.clip!=handle {current.clip,current.done=handle,false}
-        if restart || seek>=0 {
-            current.time,current.fresh,current.done=max(seek,0),true,false
-            started=true
-            state.ended=false
+        if restart || jump>=0 {
+            current.time,current.fresh,current.done=max(jump,0),true,false
+            if state.clip_event.clip!=0 {clip_spans_inside(playback,events,&state.clip_event,content,current^,problems,animation,false)}
         }
+        if restart || seek>=0 {started,state.ended=true,false}
+        if fires {current.done=false}
     }
     state.was_playing=animation.playing
     current.speed=animation.speed
     if current.done && ((current.time<=0 && current.speed>0) || (current.time>=lib.clip_duration(library,current.clip) && current.speed<0)) {current.done=false;state.ended=false}
     // Played backwards once from time 0, a clip starts at its end.
     if started && current.speed<0 && !animation.loop && seek<0 {lib.player_restart(library,current)}
+    weight:=mm.saturate(animation.weight)
+    if state.clip_event.clip==0 && (animation.playing && !current.done || fires) {
+        clip_begin(playback,events,&state.clip_event,{entity=state.entity,serial=state.clip_serial,
+            clip=chosen.clip if chosen.clip!=0 else lib.clip_data(library,current.clip).name,
+            animation=chosen.asset if chosen.asset!={} else content.id,weight=animation.weight},content,current^,problems,animation)
+    }
+    if fires {clip_seek_tell(playback,events,&state.clip_event,content,current,seek,problems,weight*lib.fader_current_weight(state.fader),animation)}
     state.prev_fader=state.fader
     if animation.playing {
-        if state.clip_event.clip==0 && !current.done {
-            state.clip_event={entity=state.entity,serial=state.clip_serial,
-                clip=chosen.clip if chosen.clip!=0 else lib.clip_data(library,current.clip).name,
-                animation=chosen.asset if chosen.asset!={} else content.id,weight=animation.weight}
-            clip_lifecycle(playback,events,&state.clip_event,.Started,current.time,problems)
-        }
+        from,fresh,by:=current.time,current.fresh,dt*current.speed if !current.done else 0
         batch:[EVENT_BATCH]lib.Event
+        // Of two clips that cross-fade, the one coming in tells what it crosses, from its first
+        // instant, and the one leaving tells nothing: a step they share sounds once.
         written,dropped:=lib.fader_advance(library,&state.fader,dt,batch[:])
-        fader_emit(playback,events,state.entity,content,batch[:written],dropped,state.fader,mm.saturate(animation.weight),0,animation,problems,state.clip_serial)
+        clip_tell(playback,events,&state.clip_event,content,current.clip,from,by,fresh,batch[:written],dropped,problems,weight*lib.fader_current_weight(state.fader),animation)
         state.ended=!animation.loop && current.done
         state.clip_event.time=current.time
         if state.ended {state.clip_serial=0}
@@ -1400,16 +1410,17 @@ pose_write :: proc(playback:^Playback,state:^Playing,transforms:^core.Table(core
     }
 }
 
-// action: base.name_hash of the name of the action that plays the clip; 0: none.
-emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0) {
+// action: base.name_hash of the name of the action that plays the clip; 0: none. kinds: of each event
+// of batch; nil: markers.
+emit_events :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,problems:^core.Problems,weight:f32=1,source:u32=0,group:u16=0,animation:Animation=ANIMATION_DEFAULT,action:u64=0,serial:u64=0,kinds:[]Animation_Event_Kind=nil) {
     if weight<=0 {return}
-    for event in batch {
+    for event,i in batch {
         if int(event.id)>=len(content.markers) {
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,entity,"animation.marker_name","a marker of a clip of animation %s has no name in the asset, which is damaged; import it again",base.asset_id_format(content.id,name[:]))
             continue
         }
-        if !event_push(playback,events,Animation_Event{entity=entity,kind=.Marker,action=action,serial=serial,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
+        if !event_push(playback,events,Animation_Event{entity=entity,kind=kinds[i] if kinds!=nil else .Marker,action=action,serial=serial,name=content.markers[event.id].name,clip=lib.clip_data(&content.lib,event.clip).name,time=event.time,fraction=event.fraction,weight=weight,source=source,group=group,animation=content.id}) {
             markers_lost(problems,entity,1,"memory ran out, or the events of the world in this tick passed the room of Animation_Events; free memory, or space the markers of the clips")
         }
     }
@@ -1986,16 +1997,6 @@ finish_place :: proc(state:^Playing,playback:^Playback,f:Finish_Inputs) {
     pose.bound,pose.tick=state.bound,playback.frame
 }
 
-// Of two clips that cross-fade, the one coming in tells its markers, from its first instant, and the
-// one leaving tells none: a step they share sounds once.
-@(private)
-fader_emit :: proc(playback:^Playback,events:^Animation_Events,entity:core.Entity,content:^host.Content_Animation,batch:[]lib.Event,dropped:int,fader:lib.Fader,weight:f32,group:u16,animation:Animation,problems:^core.Problems,serial:u64) {
-    for event in batch {
-        if event.clip!=fader.current.clip {continue}
-        emit_events(playback,events,entity,content,([]lib.Event{event}),0,problems,weight*lib.fader_current_weight(fader),u32(event.clip),group,animation,serial=serial)
-    }
-    markers_lost(problems,entity,dropped,MARKERS_PAST_BATCH)
-}
 @(private)
 animation_motion_clock :: proc(state:^Playing,content:^host.Content_Animation,output:^Program_Output,dt:f32) -> (clock:Motion_Clock) {
     if state==nil || content==nil || !state.root_enabled {return}

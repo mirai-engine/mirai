@@ -2,6 +2,7 @@ package input
 
 import "mirai:core"
 import "mirai:host"
+import "mirai:std/base"
 
 // Who drives what. A seat is someone who plays: at this machine (a slot), or
 // at another end of the network (core.Remote on a client; on a server, a seat
@@ -155,7 +156,8 @@ Run_Players :: struct {
 }
 
 // Actions of a seat, or of every seat of this machine (seat none), that
-// something took away, until its owner gives them back.
+// something took away, until its owner gives them back. An owner has one for
+// each seat.
 Block :: struct {
     owner,seat:core.Entity,
     mask:Action_Mask,
@@ -181,7 +183,8 @@ Request_Kind :: enum u8 {
     Release,      // seat lets go of its body
     Focus,        // the keyboard and the mouse go to the local seat of slot
     Block_Add,    // owner takes the actions in mask from seat; none: from every local seat
-    Block_Remove,
+    Block_Remove, // owner gives back all it took, from any seat
+    Block_Remove_Seat, // owner gives back what it took from seat; none: its block of every local seat
     Mount,        // the body of seat rides entity, a Mount, and seat drives what the mount drives
     Dismount,     // the rider of the mount seat drives from gets off, and seat drives it again
 }
@@ -193,6 +196,7 @@ Seat_Request :: struct {
     owner:core.Entity,
     slot:int,
     mask:Action_Mask,
+    alone:bool, // of a block: what its owner took from every other seat before it goes
 }
 
 @(storage,queue)
@@ -210,28 +214,51 @@ focus :: proc(r:^Seat_Requests,slot:int) {
     core.offer(&r.queue,Seat_Request{kind=.Focus,slot=slot})
 }
 
-// UI frames can repeat while fixed ticks are paused. Reuse a pending
-// owner's space, preserving the order of the last requests across owners.
+// UI frames can repeat while fixed ticks are paused. Reuse the pending space
+// of an owner (for blocks, of an owner and a seat), preserving the order of the
+// last requests across owners. A block asked after its owner gave all back
+// takes the place of that request too: the first of the owner still says it
+// (Seat_Request.alone).
 @(private)
 offer_by_owner :: proc(q:^core.Queue($T),request:T) where T==Seat_Request || T==Context_Request {
-    for pending,i in q.items {
+    request:=request
+    kept:=0
+    alone:=false
+    for pending in q.items {
+        same:=pending.owner==request.owner
         when T==Seat_Request {
-            if pending.kind!=.Block_Add && pending.kind!=.Block_Remove {continue}
+            same&&=pending.kind==.Block_Add || pending.kind==.Block_Remove || pending.kind==.Block_Remove_Seat
+            pending:=pending
+            if same && request.kind!=.Block_Remove {
+                alone||=pending.alone || pending.kind==.Block_Remove
+                same=pending.kind==.Block_Remove || pending.seat==request.seat
+                if !same {pending.alone,alone=alone,false}
+            }
         }
-        if pending.owner!=request.owner {continue}
-        copy(q.items[i:],q.items[i+1:])
-        q.items[len(q.items)-1]=request
-        q.changes+=1
-        return
+        if same {continue}
+        q.items[kept]=pending
+        kept+=1
     }
-    core.offer(q,request)
+    when T==Seat_Request {request.alone=alone}
+    if kept==len(q.items) {core.offer(q,request);return}
+    q.items[kept]=request
+    base.truncate(&q.items,kept+1)
+    q.changes+=1
 }
 
+// Owner takes the actions in mask from seat, or from every local seat with
+// none, until it gives them back: one block for each seat it asks for, which
+// asking again changes.
 input_block :: proc(r:^Seat_Requests,owner,seat:core.Entity,mask:=ALL_ACTIONS) {
     offer_by_owner(&r.queue,Seat_Request{kind=.Block_Add,owner=owner,seat=seat,mask=mask})
 }
+// Owner gives back all it took, from any seat.
 input_unblock :: proc(r:^Seat_Requests,owner:core.Entity) {
     offer_by_owner(&r.queue,Seat_Request{kind=.Block_Remove,owner=owner})
+}
+// Owner gives back what it took from one seat, the one it asked input_block for.
+input_unblock_seat :: proc(r:^Seat_Requests,owner,seat:core.Entity) {
+    offer_by_owner(&r.queue,Seat_Request{kind=.Block_Remove_Seat,owner=owner,seat=seat})
 }
 
 // The body a seat drives; none without one.
@@ -496,6 +523,10 @@ seat_blocks :: proc(state:^Seats,e:core.Entity,local:bool) -> (mask:Action_Mask)
 @(private)
 request_apply :: proc(a:^Apply,r:Seat_Request) {
     state:=a.state
+    for &item in state.blocks {
+        gone:=r.kind==.Block_Remove || (r.kind==.Block_Remove_Seat if item.seat==r.seat else r.alone)
+        if gone && item.active && item.owner==r.owner {block_release(a.seats,a.states,&item)}
+    }
     switch r.kind {
     case .Drive:
         refusal_report(a,r,body_assign(a,r.seat,r.entity))
@@ -517,11 +548,10 @@ request_apply :: proc(a:^Apply,r:Seat_Request) {
             core.report(a.problems,r.owner,"input.block_mask","an input block that takes no action (mask 0) was refused; pass the bits of the actions to take, or ALL_ACTIONS")
         case r.seat!=core.NONE && !core.alive(a.es,r.seat):
             core.report(a.problems,r.owner,"input.block_seat","an input block of seat 0x%016x was refused: that seat is not alive; block a live seat",u64(r.seat))
-        case !block_set(state,a.seats,a.states,r):
+        case !block_set(state,r):
             core.report(a.problems,r.owner,"input.blocks_full","an input block was refused: %d input blocks are active, as many as fit; remove the ones no longer needed with input_unblock",BLOCK_CAPACITY)
         }
-    case .Block_Remove:
-        block_clear(state,a.seats,a.states,r.owner)
+    case .Block_Remove,.Block_Remove_Seat:
     }
 }
 
@@ -600,17 +630,16 @@ body_assign :: proc(a:^Apply,seat,body:core.Entity) -> Refusal {
 }
 
 @(private)
-block_set :: proc(state:^Seats,seats:^core.Table(Seat),states:^Seat_States,r:Seat_Request) -> bool {
+block_set :: proc(state:^Seats,r:Seat_Request) -> bool {
     free:^Block
     for &item in state.blocks {
-        if item.active && item.owner==r.owner {
+        if item.active && item.owner==r.owner && item.seat==r.seat {
             free=&item
             break
         }
         if !item.active && free==nil {free=&item}
     }
     if free==nil {return false}
-    if free.active && free.seat!=r.seat {block_release(seats,states,free)}
     free^={owner=r.owner,seat=r.seat,mask=r.mask,active=true}
     return true
 }
@@ -627,14 +656,7 @@ block_release :: proc(seats:^core.Table(Seat),states:^Seat_States,block:^Block) 
     block.active=false
 }
 
-@(private)
-block_clear :: proc(state:^Seats,seats:^core.Table(Seat),states:^Seat_States,owner:core.Entity) {
-    for &item in state.blocks {
-        if item.active && item.owner==owner {block_release(seats,states,&item)}
-    }
-}
-
-// Whether an owner blocks input now.
+// Whether an owner blocks the input of any seat now.
 blocking :: proc "contextless" (state:core.Ref(Seats),owner:core.Entity) -> bool {
     for item in state.blocks {
         if item.active && item.owner==owner {return true}

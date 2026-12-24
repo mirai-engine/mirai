@@ -253,18 +253,27 @@ clips_of_a_space_share_a_phase_when_the_markers_they_name_are_at_the_same_point 
 of_two_clips_that_cross_fade_only_the_one_coming_in_emits :: proc(t:^testing.T) {
     content:host.Content_Animation;defer program_test_content_free(&content)
     state:=program_test_content(t,&content);defer playing_free(&state)
+    program_test_sync_markers(&content)
     playback:Playback;defer playback_free(&playback)
     events:Animation_Events;defer delete(events.items)
-    walk,run:=lib.clip_find(&content.lib,base.name_hash("walk")),lib.clip_find(&content.lib,base.name_hash("run"))
-    fader:=lib.Fader{current=lib.player_make(walk)}
-    lib.fader_play(&fader,run,1,.2)
-    // At a tenth of its fade, the clip that comes in already tells what it crosses.
-    lib.fader_advance(&content.lib,&fader,.02,nil)
-    batch:=[2]lib.Event{{clip=walk,time=.25},{clip=run,time=.01}}
-    fader_emit(&playback,&events,state.entity,&content,batch[:],0,fader,1,0,ANIMATION_DEFAULT,nil,7)
-    if !testing.expect_value(t,len(events.items),1) {return}
-    event:=events.items[0]
-    testing.expectf(t,event.clip==base.name_hash("run") && event.serial==7 && event.weight>0 && event.weight<.5,"%v",event)
+    // Both cross a marker in the tick the fade begins.
+    lib.clip_markers(&content.lib,lib.clip_find(&content.lib,base.name_hash("walk")))[0].time=.03
+    lib.clip_markers(&content.lib,lib.clip_find(&content.lib,base.name_hash("run")))[0].time=.01
+    animation:=ANIMATION_DEFAULT
+    animation.fade=.2
+    base.text_set(animation.clip[:],"walk")
+    advance(&playback,&state,&content,animation,&events,.02,nil)
+    clear(&events.items)
+    animation.clip={};base.text_set(animation.clip[:],"run")
+    state.clip_serial=7
+    advance(&playback,&state,&content,animation,&events,.02,nil)
+    marked:=0
+    for event in events.items {
+        if event.kind!=.Marker {continue}
+        marked+=1
+        testing.expectf(t,event.clip==base.name_hash("run") && event.serial==7 && event.weight>0 && event.weight<.5,"%v",event)
+    }
+    testing.expect_value(t,marked,1)
 }
 
 @(test)

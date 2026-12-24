@@ -1,6 +1,7 @@
 package cinematics
 
 import "core:math"
+import "core:slice"
 import "mirai:core"
 import cam "mirai:engine/camera"
 import input "mirai:engine/input"
@@ -21,7 +22,8 @@ import anim "plugins:animation/runtime"
 //                 the end of its span, or of the clip for a moment
 //
 // While the clip plays or is paused with a shot in force, the timeline is the owner of a camera
-// override of its seat and of an input block of block_mask; they go when it stops or ends. In the
+// override and of an input block of block_mask for each seat of its audience; they go when it stops
+// or ends, and those of a seat when it leaves the audience. In the
 // editor the actors take the pose of the head of the clip.
 
 Cinematic_Status :: enum u8 {
@@ -31,9 +33,17 @@ Cinematic_Status :: enum u8 {
     Completed, // a clip that does not loop reached its end
 }
 
-@(component,description="Makes the clip of the Animation of this entity a cinematic: its markers on cameras are the shots a seat sees and those on actors play their actions.")
+// Whose views the shots of a cinematic take. Each end of a network shows them to its own.
+Cinematic_Audience :: enum u8 {
+    Focused,   // the local player with the keyboard and the mouse
+    All_Seats, // every local player
+    Seat,      // Cinematic.seat
+}
+
+@(component,description="Makes the clip of the Animation of this entity a cinematic: its markers on cameras are the shots its audience sees and those on actors play their actions.")
 Cinematic :: struct {
-    seat:core.Entity,              // whose view the shots take; none: the focused local player
+    audience:Cinematic_Audience,   // whose views the shots take
+    seat:core.Entity,              // of the audience Seat
     block_mask:input.Action_Mask,  // actions blocked while a shot shows; 0 lets input through
 }
 
@@ -108,6 +118,10 @@ clip_apart :: proc "contextless" (a,b,duration:f32,loop:bool) -> f32 {
     return min(apart,abs(duration-apart)) if loop && duration>0 else apart
 }
 
+// s: a clip that plays this little behind its anchor passed what is on the way where it is decided,
+// and tells it as it catches up. Farther behind, as an end that joins late, and back, it is silent.
+CATCH_UP :: f32(0.5)
+
 // On an end that does not decide a timeline, its clip goes where the anchor says it is at the end
 // of this tick: asked before animation_sample, which seeks and then advances a clip that plays.
 @(step="fixed")
@@ -122,12 +136,14 @@ cinematic_follow :: proc(cinematics:^core.Table(Cinematic,.Read),states:^core.Ta
         if !animated || !clipped {continue}
         _,loop:=anim.animation_clip_clock(playback,e)
         playing:=c.status==.Playing
-        if anim.animation_playing(playback,e)!=playing {anim.animation_command(requests,e,.Resume if playing else .Pause,speed=c.anchor_rate)}
+        played:=anim.animation_playing(playback,e)
+        if played!=playing {anim.animation_command(requests,e,.Resume if playing else .Pause,speed=c.anchor_rate)}
         want:=cinematic_anchored(c,time.tick,time.dt,duration,loop)
         step:=time.dt*c.anchor_rate if playing else 0
         ahead:=Cinematic_State{anchor_time=at,anchor_rate=1}
         if clip_apart(want,cinematic_anchored(ahead,1,step,duration,loop),duration,loop)>time.dt*max(abs(c.anchor_rate),1)*.5 {
-            anim.animation_command(requests,e,.Seek,max(want-step,0))
+            to:=max(want-step,0)
+            anim.animation_command(requests,e,.Seek,to,fire_events=played && playing && to>at && to-at<=CATCH_UP)
         }
     }
 }
@@ -218,18 +234,35 @@ cinematic_advance :: proc(
             if acting && (playing || sought || !acted) {anim.play_at(actors.requests,on,action,at-marker.time,sought)} else if !acting && playing && (acted || sought) {anim.stop(actors.requests,on,action)}
         }
         if !time.playing {continue}
+        // A shot that shows takes the seats of the audience, and any other the timeline held is let go.
         shot,_:=cinematic_shot(actors.playback,actors.content_sources,app,entities.ptr,audience.cameras,e,at)
-        seat:=config.seat if config.seat!=core.NONE else input.focused(audience.seat_state,audience.seats)
-        asked:cam.Camera_Override
-        for item in audience.shown.ptr.overrides {if item.active && !item.held && item.owner==e {asked=item}}
-        if !showing || shot.camera==core.NONE || !core.alive(entities.ptr,seat) {
-            if asked.active {cam.camera_override_remove(audience.camera_requests,e)}
-            if input.blocking(audience.seat_state,e) {input.input_unblock(audience.seat_requests,e)}
-            continue
+        taken:[input.LOCAL_CAPACITY]core.Entity
+        if showing && shot.camera!=core.NONE {taken=cinematic_seats(config,audience)}
+        for item in audience.shown.overrides {
+            if item.active && !item.held && item.owner==e && !slice.contains(taken[:],item.seat) {cam.camera_override_remove_seat(audience.camera_requests,e,item.seat)}
         }
-        if !asked.active || asked.camera!=shot.camera || asked.seat!=seat {
-            cam.camera_override(audience.camera_requests,e,seat,shot.camera,blend=shot.blend,cinematic=true)
-            if config.block_mask!=0 {input.input_block(audience.seat_requests,e,seat,config.block_mask)}
-        } else if config.block_mask!=0 && !input.blocking(audience.seat_state,e) {input.input_block(audience.seat_requests,e,seat,config.block_mask)}
+        for block in audience.seat_state.blocks {
+            if block.active && block.owner==e && (config.block_mask==0 || !slice.contains(taken[:],block.seat)) {input.input_unblock_seat(audience.seat_requests,e,block.seat)}
+        }
+        for seat in taken {
+            if !core.alive(entities.ptr,seat) {continue}
+            asked,blocked:=false,config.block_mask==0
+            for item in audience.shown.overrides {asked||=item.active && !item.held && item.owner==e && item.seat==seat && item.camera==shot.camera}
+            for block in audience.seat_state.blocks {blocked||=block.active && block.owner==e && block.seat==seat && block.mask==config.block_mask}
+            if !asked {cam.camera_override(audience.camera_requests,e,seat,shot.camera,blend=shot.blend,cinematic=true)}
+            if !blocked {input.input_block(audience.seat_requests,e,seat,config.block_mask)}
+        }
     }
+}
+
+// The seats of the audience of a cinematic; none where there is no more.
+@(private)
+cinematic_seats :: proc(config:Cinematic,audience:Cinematic_Seats) -> (seats:[input.LOCAL_CAPACITY]core.Entity) {
+    switch config.audience {
+    case .Focused: seats[0]=input.focused(audience.seat_state,audience.seats)
+    case .Seat:    seats[0]=config.seat
+    case .All_Seats:
+        for slot in 0..<min(audience.seat_state.local_count,len(seats)) {seats[slot]=input.local_seat(audience.seats,slot)}
+    }
+    return
 }

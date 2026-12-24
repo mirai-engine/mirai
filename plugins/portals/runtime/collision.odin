@@ -2,6 +2,7 @@ package portals
 
 import "core:math/linalg"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -134,26 +135,28 @@ wall_measure :: proc(physics:core.Ref(phys.Physics_State),wall:core.Entity,porta
 
 // The walls of the portals that lead somewhere, not mirrors, get their hole and their
 // frame, made again only when an opening or its wall moves; those of the
-// portals that do not lose them. Each traveler halfway into an opening gets
+// portals that do not lose them. With more portals than PORTAL_CAPACITY, those
+// nearest to a traveler have theirs. Each traveler halfway into an opening gets
 // its twin and its cut, and loses them when it is through.
 @(step="fixed",loops="game",stage="input",stale="World_Transform")
 portals_collision :: proc(
     commands:core.Commands,portals:^core.Table(Portal,.Read),travelers:^core.Table(Traveler,.Read),worlds:^core.Table(core.World_Transform,.Read),
     crossings:core.Ref(Portal_Crossings),physics:core.Ref(phys.Physics_State),colliders:^core.Table(phys.Collider),
     frames:^core.Table(Portal_Frame),cuts:^core.Table(phys.Collider_Cuts),twins:^core.Table(phys.Body_Twin),
+    sections:^core.Table(scene.Scene_Reference,.Read),
 ) {
     es:=commands.entities
     openings:[PORTAL_CAPACITY]Opening
     opening_count:=0
-    Wall :: struct {entity:core.Entity,cuts:phys.Collider_Cuts}
+    Wall :: struct {entity:core.Entity,cuts:phys.Collider_Cuts,rows:[phys.COLLIDER_CUT_CAPACITY]int}
     walls:[PORTAL_CAPACITY]Wall
     wall_count:=0
-    for row in 0..<core.count(portals) {
-        e:=core.entity_at(portals,row)
-        portal:=core.at(portals,row)
-        placed,has_place:=core.get(worlds,e)
-        exit,has_exit:=core.get(worlds,portal.exit)
-        if !has_place || !has_exit || portal.mirror || opening_count==len(openings) {continue}
+    nearest:=portals_nearest(portals,travelers,worlds,sections,crossings.items[:])
+    for ranked in nearest.items[:nearest.count] {
+        e:=core.entity_at(portals,ranked.row)
+        portal:=core.at(portals,ranked.row)
+        placed,_:=core.get(worlds,e)
+        exit,_:=core.get(worlds,portal.exit)
         opening:=Opening{entity=e,entrance=placed.transform,exit=exit.transform}
         wall,has_wall:=core.get(worlds,portal.wall)
         held,framed:=core.get(frames,e)
@@ -182,7 +185,11 @@ portals_collision :: proc(
                     wall_count+=1
                 }
                 if count:=&walls[at].cuts.count;count^<phys.COLLIDER_CUT_CAPACITY {
-                    walls[at].cuts.boxes[count^]=hole_box(placed.transform,frame.depth)
+                    // In the order of the table: who is nearer changes no wall that is cut already.
+                    rows,boxes:=&walls[at].rows,&walls[at].cuts.boxes
+                    k:=int(count^)
+                    for ;k>0 && rows[k-1]>ranked.row;k-=1 {rows[k],boxes[k]=rows[k-1],boxes[k-1]}
+                    rows[k],boxes[k]=ranked.row,hole_box(placed.transform,frame.depth)
                     count^+=1
                 }
             }
@@ -192,11 +199,13 @@ portals_collision :: proc(
         openings[opening_count]=opening
         opening_count+=1
     }
-    // A portal that leads nowhere, is a mirror or is gone takes its frame away.
+    // A portal that is not open, whose wall is gone or that is gone itself takes its frame away.
     for row:=core.count(frames)-1;row>=0;row-=1 {
         e:=core.entity_at(frames,row)
-        portal,is_portal:=core.get(portals,e)
-        if is_portal && core.has(worlds,e) && core.has(worlds,portal.exit) && !portal.mirror && portal.wall!=core.NONE {continue}
+        portal,_:=core.get(portals,e)
+        open:=false
+        for opening in openings[:opening_count] {open||=opening.entity==e}
+        if open && portal.wall!=core.NONE {continue}
         frame_drop(es,frames,e,core.at(frames,row))
     }
     for wall in walls[:wall_count] {cuts_put(cuts,wall.entity,wall.cuts)}

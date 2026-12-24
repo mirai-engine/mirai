@@ -34,6 +34,7 @@ anim.animation_command(requests,door,.Play)              // opens: from its star
 anim.animation_command(requests,door,.Resume,speed=-1)   // closes from where it is
 anim.animation_command(requests,door,.Pause)             // .Stop rewinds and waits
 anim.animation_command(requests,door,.Seek,time=0.5)      // skips earlier markers
+anim.animation_command(requests,intro,.Seek,time=end,fire_events=true) // skips, tells them
 ```
 
 - The component supplies the initial clip and playback settings. In Play, the clip commands
@@ -53,19 +54,19 @@ glow:=anim.animation_curve(playback.ptr,e,"pulse")       // Float curve of the c
 - `animation_vector` reads a Vector curve; `anim.bone_world(poses,rig,bone)`
   (`poses:core.Ref(anim.Rig_Poses)`) gives a finished bone pose in the world.
 - A marker the clip crosses arrives in `Animation_Events.items` as a `Marker` event (`entity`,
-  `name` as `base.name_hash`, `fraction` of the tick); of clips that blend, the
-  one with the most weight fires its markers. Count arrivals by a marker of the clip, not by
-  elapsed time.
+  `name` as `base.name_hash`, `fraction` of the tick), one with a duration as `Span_Begin` and
+  `Span_End`. Of clips that blend, the one with the most weight fires its markers.
 
 ## A cutscene
 
 A cinematic is a clip (plugin `cinematics`, which needs `animation`) of an entity that also has a
 `Cinematic`; each camera or actor out of it has an `Animation_Target` that names it. A marker of
-the clip on a camera is a shot: from its time on the seat (`Cinematic.seat`, none: the focused
-player) sees through it, blended in over the marker's duration as `cam.camera_override` blends,
-with the actions of `Cinematic.block_mask` blocked. A marker on another actor plays the action of
-its name there until a span ends, or the clip for a moment, driven by the clip (`anim.play_at`):
-paused, sought or scrubbed in the editor, the actor shows the pose of that time.
+the clip on a camera is a shot: from its time on the audience sees through it, blended in over the
+marker's duration as `cam.camera_override` blends, with the actions of `Cinematic.block_mask`
+blocked. `Cinematic.audience`: `Focused` (the player with the keyboard), `All_Seats` (all of this
+machine) or `Seat` (`Cinematic.seat`). A marker on another actor plays the action of its name there
+until a span ends, or the clip for a moment, driven by the clip: paused, sought or scrubbed, the
+actor shows the pose of that time.
 
 Screen-space subsurface scattering runs only in shots, including the editor's Shot view.
 `Graphics_Settings.subsurface` selects High, Low (half the samples) or Off.
@@ -87,8 +88,7 @@ for event in events.items {
 }
 ```
 
-- In a network game the server commands the clip, every client follows it and the server plays
-  the actions of the actors.
+- In a network game the server commands the clip and plays the actions; every client follows it.
 - What the clip moved is the game's again when the clip ends.
 
 ## Root motion

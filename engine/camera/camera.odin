@@ -141,7 +141,7 @@ Camera_Override :: struct {
     blend:Camera_Blend,
     order:u64,
     cinematic:bool, // the override shows a shot of a cinematic
-    held:bool, // holds the look of seat instead of showing camera; each owner has one of each
+    held:bool, // holds the look of seat instead of showing camera; each owner has one of each for each seat
     move:bool, // held: the body the seat drives stays too, its move 0
     active:bool,
 }
@@ -166,7 +166,7 @@ Cameras :: struct {
 }
 
 Camera_Request :: struct {
-    add:bool,
+    add:bool, // off: what the owner of override asked for its seat goes; none: for any
     override:Camera_Override,
 }
 
@@ -177,15 +177,21 @@ Camera_Requests :: struct {
 
 // The seat sees through camera while owner asks, with its own lens or,
 // with fov above zero, that one; the view blends into it and out of it as
-// blend says.
+// blend says. An owner shows one camera to each seat it asks for: asked again
+// for the same seat, it changes that one.
 camera_override :: proc(r:^Camera_Requests,owner,seat,camera:core.Entity,fov:f32=0,near:f32=0,
                         blend:=Camera_Blend{},cinematic:=false) {
     core.offer(&r.queue,Camera_Request{add=true,override={
         owner=owner,seat=seat,camera=camera,fov=fov,near=near,blend=blend,cinematic=cinematic,
     }})
 }
+// Owner shows no seat a camera anymore.
 camera_override_remove :: proc(r:^Camera_Requests,owner:core.Entity) {
     core.offer(&r.queue,Camera_Request{override={owner=owner}})
+}
+// Owner shows that seat no camera anymore; the others go on.
+camera_override_remove_seat :: proc(r:^Camera_Requests,owner,seat:core.Entity) {
+    if seat!=core.NONE {core.offer(&r.queue,Camera_Request{override={owner=owner,seat=seat}})}
 }
 
 // Holds the look of seat until owner releases it, and with move what the body it drives does:
@@ -193,13 +199,13 @@ camera_override_remove :: proc(r:^Camera_Requests,owner:core.Entity) {
 // that turns, and an Orbit does not recenter; with move the body's move is 0. The look action
 // itself is not blocked, so the game goes on reading it (a reticle over the still view,
 // reticle.odin), and what it asks by code (camera_look, input.look_kick, modifiers, shakes)
-// still turns or changes the view. Asked again by the same owner, it changes what that owner
-// holds. The seat is held while any owner holds it.
+// still turns or changes the view. Asked again by the same owner for the same seat, it changes
+// what that owner holds. The seat is held while any owner holds it.
 camera_look_hold :: proc(r:^Camera_Requests,owner,seat:core.Entity,move:=false) {
     core.offer(&r.queue,Camera_Request{add=true,override={owner=owner,seat=seat,held=true,move=move}})
 }
 
-// What owner held is let go: the look goes on from where it stayed, without a jump.
+// What owner held of any seat is let go: the look goes on from where it stayed, without a jump.
 camera_look_release :: proc(r:^Camera_Requests,owner:core.Entity) {
     core.offer(&r.queue,Camera_Request{override={owner=owner,held=true}})
 }
@@ -260,7 +266,7 @@ body_camera :: proc(hierarchy:core.Ref(core.Hierarchy),cameras:^core.Table(rende
     return first
 }
 
-// Whether an owner asks for a camera now.
+// Whether an owner shows any seat a camera now.
 camera_overriding :: proc "contextless" (cameras_state:core.Ref(Cameras),owner:core.Entity) -> bool {
     if cameras_state.ptr==nil {return false}
     for item in cameras_state.overrides {
@@ -301,7 +307,7 @@ camera_select :: proc(
         r:=request.override
         if !request.add {
             for &item in cameras_state.overrides {
-                if item.active && item.owner==r.owner && item.held==r.held {item.active=false}
+                if item.active && item.owner==r.owner && item.held==r.held && (r.seat==core.NONE || item.seat==r.seat) {item.active=false}
             }
             continue
         }
@@ -335,18 +341,18 @@ camera_select :: proc(
         if configured && !valid {
             core.report(problems,camera,"camera.activation","the Camera_Activation of entity 0x%016x has an invalid action or blend; choose an action and a nonnegative blend time",u64(camera))
         }
+        // The seat that sees through it now; none of another, as after its target changed hands.
+        seat:=core.NONE
         if configured && valid {
             follow,_:=core.get(follows,camera)
-            seat:=input.seat_of(seat_state,follow_target(camera,follow.target,parents,seats,seat_state,player))
-            if seat!=core.NONE && camera_valid(cameras,camera) && input.seat_action(runtime,seat,activation.action).down {
-                if !override_set(cameras_state,{owner=camera,seat=seat,camera=camera,blend=activation.blend}) {
-                    core.report(problems,camera,"camera.overrides_full","the Camera_Activation of entity 0x%016x was not seen: %d camera overrides are active, as many as fit",u64(camera),OVERRIDE_CAPACITY)
-                }
-                continue
-            }
+            driver:=input.seat_of(seat_state,follow_target(camera,follow.target,parents,seats,seat_state,player))
+            if driver!=core.NONE && camera_valid(cameras,camera) && input.seat_action(runtime,driver,activation.action).down {seat=driver}
         }
         for &item in cameras_state.overrides {
-            if item.active && !item.held && item.owner==camera {item.active=false}
+            if item.active && !item.held && item.owner==camera && item.seat!=seat {item.active=false}
+        }
+        if seat!=core.NONE && !override_set(cameras_state,{owner=camera,seat=seat,camera=camera,blend=activation.blend}) {
+            core.report(problems,camera,"camera.overrides_full","the Camera_Activation of entity 0x%016x was not seen: %d camera overrides are active, as many as fit",u64(camera),OVERRIDE_CAPACITY)
         }
     }
 }
@@ -355,7 +361,7 @@ camera_select :: proc(
 override_set :: proc(cameras_state:^Cameras,r:Camera_Override) -> bool {
     free:^Camera_Override
     for &item in cameras_state.overrides {
-        if item.active && item.owner==r.owner && item.held==r.held {
+        if item.active && item.owner==r.owner && item.seat==r.seat && item.held==r.held {
             free=&item
             break
         }
@@ -364,7 +370,7 @@ override_set :: proc(cameras_state:^Cameras,r:Camera_Override) -> bool {
     if free==nil {return false}
     // The same override asked again keeps its order: it is the same choice.
     order:=free.order
-    if !free.active || free.seat!=r.seat || free.camera!=r.camera {
+    if !free.active || free.camera!=r.camera {
         cameras_state.order+=1
         order=cameras_state.order
     }
