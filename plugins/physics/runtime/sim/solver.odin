@@ -277,6 +277,8 @@ world_step :: proc(w:^World,dt:f32) {
     w.tick+=1
     w.time+=f64(dt)
     fluid_ripples_step(w,dt)
+    fluid_sloshes_step(w,dt)
+    fluids_push_carriers(w,dt)
     fluid_spectra_refresh(w,allocate=false)
     profile_lap(&w.profile.sleep,&mark)
     breakables_update(w)

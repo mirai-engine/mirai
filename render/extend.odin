@@ -71,6 +71,10 @@ Stage_Pass :: struct {
 	history:         bool, // the resources with history or kept hold what the frame before of the view left: false after a cut, a resize or another pipeline
 	dispatched, output_bound, resolved, failed: bool, // outcome of the custom pass
 	history_frames:  u32,  // the frames the view was drawn with them; 0 while !history
+	// Of a pass compute_now records between frames: the memory that pass_upload, pass_rows_upload and
+	// pass_buffer_write take in place of the frame's, and how much of it they took.
+	staging:         rhi.Transient,
+	staged:          u64,
 }
 
 // The slots a custom pass binds (pass_resource, pass_constants): the first
@@ -1374,7 +1378,7 @@ pass_upload :: proc(s: ^Stage_Pass, slot: u32, data: rawptr, size: int) -> (succ
 	defer if !success && s.stage == .Custom {s.failed = true}
 	binding, ok := pass_slot(s, slot)
 	if !ok || data == nil || size <= 0 {return false}
-	rows := rhi.frame_alloc(s.pass.r.device, u64(size), 16)
+	rows := pass_alloc(s, u64(size))
 	if rows.ptr == nil {return false}
 	mem.copy(rows.ptr, data, size)
 	rhi.cmd_bind_transient(s.pass.cmd, binding, rows)
@@ -1528,4 +1532,34 @@ extension_textures_release :: proc(r: ^Renderer, view: ^View_State, all := false
 	for &entry in view.extension_textures {
 		if entry.resource != .None && (all || entry.asked + 1 < view.frames) {extension_texture_free(r, &entry)}
 	}
+}
+
+// Memory a pass writes for the GPU: the frame's, or that of the pass compute_now records.
+@(private)
+pass_alloc :: proc(s: ^Stage_Pass, size: u64) -> rhi.Transient {
+	if s.staging.ptr == nil {return rhi.frame_alloc(s.pass.r.device, size, 16)}
+	info := rhi.device_info(s.pass.r.device)
+	align := max(info.uniform_alignment, info.storage_alignment, 16)
+	offset := (s.staged + align - 1) / align * align
+	if offset > s.staging.size || size > s.staging.size - offset {
+		set_error(s.pass.r, "pass %s: %d bytes past the %d its compute_now staged", s.name, size, s.staging.size)
+		return {}
+	}
+	s.staged = offset + size
+	return {ptr = rawptr(uintptr(s.staging.ptr) + uintptr(offset)), buffer = s.staging.buffer, offset = s.staging.offset + offset, size = size}
+}
+
+// Records a pass of the Geometry stage of a world between frames, on a list of its own, submits it and waits
+// until the GPU ran it: work a step needs back before it goes on (a simulation inside a fixed step). What it
+// uploads (pass_upload, pass_rows_upload, pass_buffer_write) comes out of `staging` bytes, which must hold it all,
+// each piece aligned for a binding; pass_params, which takes the memory of a frame, is not there. buffer_read
+// brings back what it wrote. False inside a frame, when the device takes no list or the pass failed.
+compute_now :: proc(r: ^Renderer, world: u64, record: Stage_Proc, user: rawptr, staging: u64, name := "compute now") -> bool {
+	if r == nil || record == nil || staging == 0 || r.device == nil || r.device.in_frame {return false}
+	cmd, memory := rhi.immediate_upload_begin(r.device, staging)
+	if cmd == nil {return false}
+	pass := Pass{r = r, cmd = cmd}
+	s := Stage_Pass{stage = .Geometry, world = world, pass = &pass, name = name, staging = memory, frame = r.frame}
+	record(&s, user)
+	return rhi.immediate_end(r.device, cmd, wait = true) && !s.failed
 }

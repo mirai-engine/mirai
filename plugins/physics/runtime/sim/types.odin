@@ -26,6 +26,10 @@ MAX_WORKERS :: 64
 // unique among ranges running at the same time. Must return after every range has finished.
 Parallel_For :: #type proc(count,grain:int,data:rawptr,body:proc(data:rawptr,first,last,worker:int))
 
+// Steps a Gpu_Synced volume of fluid on a device (fluid_vof_fixed.odin): the substeps of a job from its fields, which
+// it leaves as the CPU's twin would (vof_device_twin). False when it took none: the twin steps it.
+Vof_Device :: #type proc(user:rawptr,job:^Vof_Device_Job) -> bool
+
 World_Desc :: struct {
     allocator:mem.Allocator,
     body_capacity,shape_capacity,contact_capacity,joint_capacity,tire_joint_capacity:int,
@@ -40,6 +44,8 @@ World_Desc :: struct {
     worker_count:int,
     parallel_for:Parallel_For, // nil runs every stage on the calling thread
     parallel_user:rawptr,      // in context.user_ptr while parallel_for runs: the job system it forwards to
+    vof_device:Vof_Device,     // nil: every Gpu_Synced volume of fluid steps on the CPU's twin
+    vof_device_user:rawptr,    // what vof_device takes: set only while a step runs, as parallel_user
     contact_hertz:f32,         // stiffness of the contact spring
     contact_damping_ratio:f32,
     contact_speed:f32,         // m/s, cap of the speed that resolves penetration
@@ -346,6 +352,17 @@ Stats :: struct {
     body_capacity_exhausted,shape_capacity_exhausted,contact_capacity_exhausted,joint_capacity_exhausted,tire_joint_capacity_exhausted:int,
     manifold_capacity_exhausted,event_capacity_exhausted,geometry_capacity_exhausted:int,
     character_capacity_exhausted,fluid_capacity_exhausted:int,
+    shallow_dropped:int, // steps a sheet of shallow water left unfinished past SHALLOW_SUBSTEPS
+    shallow_substeps:int, // substeps the sheets of shallow water took, all told
+    vof_substeps:int,     // substeps the volumes of fluid took, all told
+    vof_krylov:int,       // steps of the conjugate gradients of the volumes of fluid of the form Complete
+    vof_passes:int,       // passes of the Gauss-Seidel of the volumes of fluid of the form Minimal
+    vof_dropped:int,      // steps a volume of fluid left unfinished past VOF_SUBSTEPS: the rest of the step is dropped
+    vof_device_steps:int, // steps of Gpu_Synced volumes of fluid a device took (World_Desc.vof_device)
+    vof_twin_steps:int,   // and those its twin on the CPU took, with no device or one that refused them
+    fluid_steps:int,      // steps of the motion of the liquids in vessels (fluid_sloshes_step)
+    fluid_seconds:f64,    // s of wall time those steps took, all told: a measure, not state
+    vof_clipped:f64,      // m3 of fluid the volumes of fluid cut back into [0, 1] (Hirt & Nichols IV.D.2)
     // Breakables, breaks and cuts refused because a capacity of theirs or of the world ran out.
     breakable_capacity_exhausted:int,
     // Shapes a swept body went through in a step beyond the CCD_OVERLAP_CAPACITY it keeps, without their overlap

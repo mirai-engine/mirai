@@ -562,11 +562,11 @@ a_requested_gravity_scale_holds_until_asked_again :: proc(t:^testing.T) {
     }
 }
 
-// The sea of a test: a plane of water whose surface is at height.
+// The sea of a test: a plane of water, or of a fluid of that density, whose surface is at height.
 @(private)
-loco_test_sea :: proc(f:^Loco_Test,height:f32) {
+loco_test_sea :: proc(f:^Loco_Test,height:f32,density:f32=1000) {
     sea:=core.create(&f.entities)
-    core.add(&f.fluids,sea,phys.Fluid{density=1000})
+    core.add(&f.fluids,sea,phys.Fluid{density=density})
     core.add(&f.volumes,sea,volume.plane())
     core.add(&f.transforms,sea,core.Transform{{0,height,0},1,{1,1,1}})
 }
@@ -624,11 +624,29 @@ a_swimmer_walks_in_swims_dives_surfaces_and_climbs_out_onto_a_ledge :: proc(t:^t
     testing.expectf(t,near(state.head_depth,-(0.3+1.8),0.02),"head %v",state.head_depth)
 }
 
+// Down a slope into a heavy gas (SF6, 6.1 kg/m3) as deep as the sea a swimmer swims in, it walks on with
+// its head under: no gas bears it. Its mode goes back to walking if it swam where the fluid turns to a gas.
+@(test)
+a_swimmer_walks_on_into_a_heavy_gas :: proc(t:^testing.T) {
+    f:Loco_Test
+    if !loco_test_init(t,&f,{0,0,5},false) {return}
+    defer loco_test_destroy(&f)
+    loco_test_box(&f,{10,1,10},{0,-1,10})  // a metre under the surface, toward +Z
+    loco_test_box(&f,{10,1,10},{0,-4,-10}) // three, toward -Z
+    loco_test_sea(&f,1,6.07)
+    core.add(&f.swims,f.e,SWIM_DEFAULT)
+    loco_test_tick(&f,{},30)
+    for _ in 0..<240 {loco_test_tick(&f,{0,0,-1})}
+    state:=loco_found(&f)
+    testing.expectf(t,loco_state(&f).mode==MODE_WALKING && state.standing,"mode %v",loco_state(&f).mode)
+    testing.expectf(t,.Underwater in state.fluid && .Buoyant not_in state.fluid && state.depth>SWIM_DEFAULT.depth,"%v, %v m deep",state.fluid,state.depth)
+}
+
 @(test)
 without_gravity_a_swimmer_on_the_surface_does_not_climb :: proc(t:^testing.T) {
     loco:=Locomotion_State{mode=MODE_SWIMMING}
     found:phys.Character_State
-    found.fluid,found.head_depth,found.depth={.In_Fluid},-0.25,1.55
+    found.fluid,found.head_depth,found.depth={.In_Fluid,.Buoyant},-0.25,1.55
     given:=input.Move_Input{buttons=JUMP}
     move:=locomotion_move(&loco,phys.character_default(),WALK_DEFAULT,{},SWIM_DEFAULT,found,1,given,TEST_JUMP,TEST_SPRINT,TEST_CROUCH,{},{},1.0/60)
     testing.expect_value(t,loco.mode,MODE_SWIMMING)

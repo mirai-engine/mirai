@@ -41,8 +41,11 @@ Mixer_Desc :: struct {
     feed_frames:int,      // frames decoded ahead for each of them, rounded up to a power of two; two lossless blocks when zero or fewer. A lossless file of blocks longer than half of it is refused
     decoder_thread:bool,  // decode on a thread of the mixer; false: voice_play and mixer_update decode on the calling thread
     command_capacity:int, // commands the game thread can queue between two chunks, rounded up to a power of two; 1024 when zero
-    speed_of_sound:f32,   // meters per second, for Doppler and delay; 343 when zero
+    speed_of_sound:f32,   // meters per second, for Doppler and delay; AIR_SPEED when zero
     output:Output_Kind,   // what the output plays on; mixer_set_output changes it
+    eq_depth:Eq_Depth,    // how deep the EQ of a spatial voice goes; mixer_set_eq_depth changes it
+    reflection_width:Reflection_Width, // what of a stereo voice its early reflections give back; mixer_set_reflection_width changes it
+    reverb_model:Reverb_Model, // what the room reverb is; mixer_set_reverb_model changes it
     allocator:runtime.Allocator, // context.allocator when unset
 }
 
@@ -74,10 +77,11 @@ Mixer_Stats :: struct {
 @(private)
 Command_Kind :: enum u8 {
     Voice_Play,Voice_Stop,Voice_Pause,Voice_Volume,Voice_Pitch,Voice_Pan,Voice_Loop,Voice_Fade,Voice_Place,Voice_Occlusion,Voice_Reverb,Voice_Listener,Voice_Lowpass,
+    Voice_Reflection,Voice_Reflections,Voice_Formants,Voice_Crossing,
     Bus_Volume,Bus_Mute,Bus_Filter,Bus_Effect,Bus_Effect_Params,Bus_Duck,Bus_Reverb,Bus_Send,
     Reverb,
-    Listener,Listeners,
-    Output,
+    Listener,Listeners,Listener_Air,
+    Output,Eq_Depth,Reflection_Width,Reflection_Head,Formant_Form,Reverb_Model,Network_Filter,Room_Times,Room_Levels,Room_Node,Room_Nodes,
     Sound_Release,
 }
 @(private)
@@ -128,6 +132,17 @@ Mixer :: struct {
     feed_workspace:int,    // bytes of the Vorbis workspace of each feed, as the setups loaded ask
     counters:Mixer_Stats,
     output:Output_Kind,
+    eq_depth:Eq_Depth,
+    reflection_width:Reflection_Width,
+    reflection_head:Reflection_Head, // mixer_set_reflection_head changes it
+    formant_form:Formant_Form, // mixer_set_formant_form changes it
+    reverb_model:Reverb_Model,
+    network_filter:Network_Filter, // mixer_set_network_filter changes it
+    room_nodes:Room_Nodes, // what room_nodes_set said last
+    diffraction:Edge_Diffraction, // how the voices of its user bend around edges; mixer_set_diffraction changes it
+    crossing:Medium_Crossing, // how the voices of its user cross between fluids; mixer_set_crossing changes it
+    room_times:[BANDS]f32, // what room_times_set said last
+    room_levels:[BANDS]f32, // what room_levels_set said last
 
     // Feeds, and what their decoder uses: one decoder at a time fills them.
     feeds:[]Feed,
@@ -148,7 +163,14 @@ Mixer :: struct {
     bus_buffers:[]f32, // CHUNK_FRAMES stereo frames per bus
     voice_scratch:[]f32, // CHUNK_FRAMES stereo frames: a voice before its filter and its send
     reverb_input:[]f32,  // CHUNK_FRAMES stereo frames: what the voices send to the reverb
-    reverb:Reverb_Unit,  // the room
+    reverb:Reverb_Unit,  // the room, as a plate
+    network:Network,     // the room, as a feedback delay network
+    scattering:Scattering, // the room, as a scattering delay network of its walls
+    room_nodes_next:Room_Nodes, // the nodes Room_Node commands set before their Room_Nodes
+    reverb_model_now:Reverb_Model,
+    room_times_now:[BANDS]f32, // the times the room rings for; zero: those of the room_size and damping of its reverb
+    room_levels_now:[BANDS]f32, // the energy of its tail over the direct sound of a source at 1 m; zero: unmeasured
+    authored_times:[BANDS]f32, // those of the room_size and damping of its reverb (reverb_times_of), when it is set
     reverb_bus:u16,      // where the room returns
     bus_reverbs:[]Reverb_Unit,
     meter_fall:f32,       // precomputed per-CHUNK_FRAMES decay factor for bus meters
@@ -158,8 +180,27 @@ Mixer :: struct {
     listener_count:int, // those of the first slots hear
     listener_serial:u32, // grows when a listener changes
     output_now:Output_Kind,
+    eq_depth_now:Eq_Depth,
+    reflection_width_now:Reflection_Width,
+    reflection_head_now:Reflection_Head,
+    formant_form_now:Formant_Form,
     binaural_ready:bool, // binaural_init was done before output_now was ever headphones
     spatial_mono,spatial_old:[]f32, // CHUNK_FRAMES per channel: a spatial voice before it is placed
+    // Early reflections (reflections.odin): the images of each voice slot, the ring of each bus they gather in
+    // and the frames of it from early_read that may hold sound, the crossover of the bands and the bands of a voice.
+    images:[]Voice_Images,
+    early_rings:[]f32, // per bus, EARLY_FRAMES left frames and then as many right
+    early_left:[]i32,
+    early_read:int,
+    split:[5]Biquad,
+    reflect_bands:[]f32, // CHUNK_FRAMES per band, of the mid or the left; then as many of the right
+    // Voices whose formants move (formants.odin): the transform of a frame, its window, the slots and the room of a frame.
+    formant_fft:mm.Fft,
+    formant_window:[]f32,
+    formant_slots:[]Formant_Shift,
+    formant_scratch:[]f32,
+    formant_band:int,           // bins of the frame up to FORMANT_BAND
+    formant_cos,formant_sin:[]f64,
     hrtf:Hrtf,
     conv:mm.Fft, // of the binaural convolution
     // Per voice slot (binaural.odin): the HRTF spectra of both ears and the last input.
@@ -198,9 +239,15 @@ mixer_create :: proc(desc:Mixer_Desc) -> (m:^Mixer,error:Error) {
     m.allocator=allocator
     m.sample_rate=MIXER_RATE
     m.channels=channels
-    m.speed_of_sound=desc.speed_of_sound if desc.speed_of_sound>0 else 343
+    m.speed_of_sound=desc.speed_of_sound if desc.speed_of_sound>0 else AIR_SPEED
     if desc.output!=.Headphones && desc.output!=.Speakers {mixer_destroy(m);return nil,.Invalid_Desc}
     m.output,m.output_now=desc.output,desc.output
+    if desc.eq_depth!=.Steam_Audio && desc.eq_depth!=.Deep {mixer_destroy(m);return nil,.Invalid_Desc}
+    if desc.reverb_model>max(Reverb_Model) {mixer_destroy(m);return nil,.Invalid_Desc}
+    if desc.reflection_width!=.Mid && desc.reflection_width!=.Stereo {mixer_destroy(m);return nil,.Invalid_Desc}
+    m.reflection_width,m.reflection_width_now=desc.reflection_width,desc.reflection_width
+    m.reverb_model,m.reverb_model_now=desc.reverb_model,desc.reverb_model
+    m.eq_depth,m.eq_depth_now=desc.eq_depth,desc.eq_depth
     if error=mixer_init(m,desc);error!=.None {
         mixer_destroy(m)
         return nil,error
@@ -245,6 +292,9 @@ mixer_init :: proc(m:^Mixer,desc:Mixer_Desc) -> Error {
     if m.voice_scratch,failed=make([]f32,CHUNK_FRAMES*2,allocator);failed!=nil {return .Out_Of_Memory}
     if m.reverb_input,failed=make([]f32,CHUNK_FRAMES*2,allocator);failed!=nil {return .Out_Of_Memory}
     reverb_init(m,&m.reverb) or_return
+    network_init(m,&m.network) or_return
+    scattering_init(m,&m.scattering) or_return
+    m.authored_times=reverb_times_of(m.reverb.params.room_size,m.reverb.params.damping)
     if m.bus_reverbs,failed=make([]Reverb_Unit,buses,allocator);failed!=nil {return .Out_Of_Memory}
     for &unit in m.bus_reverbs {reverb_init(m,&unit) or_return}
     // The source frames of a chunk of a feed at its fastest, and the frame after them.
@@ -274,12 +324,18 @@ mixer_init :: proc(m:^Mixer,desc:Mixer_Desc) -> Error {
     m.bus_count=1
     for &bus in m.bus_shadows {bus.volume=1}
     for &bus in m.buses {bus.volume=1;bus.gain=1;bus.duck_gain=1;bus.duck_gain_now=1}
-    for &l in m.listeners {l.rotation,l.medium=1,{1,1,1}}
+    for &l in m.listeners {l.rotation,l.medium,l.absorption,l.speed_of_sound=1,{1,1,1},AIR_ABSORPTION,m.speed_of_sound}
     m.listener_count=1
     m.limiter.gain=1
     m.meter_fall=math.pow(f32(10),-METER_FALL*f32(CHUNK_FRAMES)/(20*f32(m.sample_rate)))
     if m.spatial_mono,failed=make([]f32,CHUNK_FRAMES*2,allocator);failed!=nil {return .Out_Of_Memory}
     if m.spatial_old,failed=make([]f32,CHUNK_FRAMES*2,allocator);failed!=nil {return .Out_Of_Memory}
+    if m.images,failed=make([]Voice_Images,voices,allocator);failed!=nil {return .Out_Of_Memory}
+    if m.early_rings,failed=make([]f32,buses*EARLY_FRAMES*2,allocator);failed!=nil {return .Out_Of_Memory}
+    if m.early_left,failed=make([]i32,buses,allocator);failed!=nil {return .Out_Of_Memory}
+    if m.reflect_bands,failed=make([]f32,2*BANDS*CHUNK_FRAMES,allocator);failed!=nil {return .Out_Of_Memory}
+    split_init(m)
+    formants_init(m) or_return
     if desc.output==.Headphones {
         binaural_init(m) or_return
         m.binaural_ready=true
@@ -334,11 +390,13 @@ mixer_destroy :: proc(m:^Mixer) {
     delete(m.bus_shadows,allocator);delete(m.buses,allocator);delete(m.bus_buffers,allocator)
     for shadow in m.effect_shadows {delete(shadow.state,allocator);delete(shadow.retired,allocator)}
     delete(m.effect_shadows,allocator);delete(m.bus_meters,allocator)
-    delete(m.voice_scratch,allocator);delete(m.reverb_input,allocator);delete(m.reverb.memory,allocator)
+    delete(m.voice_scratch,allocator);delete(m.reverb_input,allocator);delete(m.reverb.memory,allocator);delete(m.network.memory,allocator);delete(m.scattering.memory,allocator)
     for unit in m.bus_reverbs {delete(unit.memory,allocator)}
     delete(m.bus_reverbs,allocator)
     delete(m.scratch,allocator)
     delete(m.spatial_mono,allocator);delete(m.spatial_old,allocator)
+    delete(m.images,allocator);delete(m.early_rings,allocator);delete(m.early_left,allocator);delete(m.reflect_bands,allocator)
+    formants_destroy(m)
     binaural_destroy(m)
     free(m,allocator)
 }
@@ -499,8 +557,9 @@ commands_apply :: proc "contextless" (m:^Mixer) {
                 if v.has_next {feed_release(m,&v.next)}
                 v.next=command.start;v.has_next=true
             }
-        case .Voice_Stop,.Voice_Pause,.Voice_Volume,.Voice_Pitch,.Voice_Pan,.Voice_Loop,.Voice_Fade,.Voice_Place,.Voice_Occlusion,.Voice_Reverb,.Voice_Listener,.Voice_Lowpass:
+        case .Voice_Stop,.Voice_Pause,.Voice_Volume,.Voice_Pitch,.Voice_Pan,.Voice_Loop,.Voice_Fade,.Voice_Place,.Voice_Occlusion,.Voice_Reverb,.Voice_Listener,.Voice_Lowpass,.Voice_Formants,.Voice_Crossing:
             voice_command(m,&command)
+        case .Voice_Reflection,.Voice_Reflections:reflection_command(m,&command)
         case .Bus_Volume:m.buses[command.index].volume=command.value
         case .Bus_Mute:m.buses[command.index].silent=command.flag
         case .Bus_Filter:
@@ -516,10 +575,16 @@ commands_apply :: proc "contextless" (m:^Mixer) {
         case .Reverb:
             m.reverb.params=reverb_command(&command)
             m.reverb_bus=u16(command.index)
+            m.authored_times=reverb_times_of(m.reverb.params.room_size,m.reverb.params.damping)
         case .Bus_Reverb:m.bus_reverbs[command.index].params=reverb_command(&command)
         case .Bus_Send:m.buses[command.index].send=Bus(command.frames)
         case .Listener:
-            m.listeners[command.index]={command.vectors[0],command.vectors[1],command.rotation,command.vectors[2]}
+            l:=&m.listeners[command.index]
+            l.position,l.velocity,l.rotation,l.medium=command.vectors[0],command.vectors[1],command.rotation,command.vectors[2]
+            m.listener_serial+=1
+        case .Listener_Air:
+            l:=&m.listeners[command.index]
+            l.absorption,l.speed_of_sound=command.vectors[0],command.value
             m.listener_serial+=1
         case .Listeners:
             m.listener_count=int(command.index)
@@ -529,6 +594,38 @@ commands_apply :: proc "contextless" (m:^Mixer) {
             m.binaural_ready||=m.output_now==.Headphones
             // What a voice kept for the other output starts over.
             for &v in m.voices {v.binaural_live=false}
+        case .Reverb_Model:
+            m.reverb_model_now=Reverb_Model(command.index)
+            // The other starts from silence when it is chosen again.
+            if m.reverb_model_now!=.Plate {reverb_clear(&m.reverb)}
+            if m.reverb_model_now!=.Network {network_clear(&m.network)}
+            if m.reverb_model_now!=.Scattering {scattering_clear(&m.scattering)}
+        case .Room_Node:
+            if command.index<SCATTERING_NODES {
+                m.room_nodes_next.at[command.index]=command.vectors[0]
+                m.room_nodes_next.absorption[command.index]=command.vectors[1]
+            }
+        case .Room_Nodes:
+            m.room_nodes_next.count=int(command.index)
+            scattering_build(&m.scattering,m.room_nodes_next,m.listeners[0].speed_of_sound)
+            // Each spatial voice works out what it sends again on its next chunk.
+            for &v in m.voices {v.spatial_dirty=true}
+        case .Network_Filter:m.network.form=Network_Filter(command.index)
+        case .Room_Times:m.room_times_now=command.vectors[0]
+        case .Room_Levels:
+            m.room_levels_now=command.vectors[0]
+            // Each spatial voice works out what it sends again on its next chunk.
+            for &v in m.voices {v.spatial_dirty=true}
+        case .Reflection_Width:m.reflection_width_now=Reflection_Width(command.index)
+        case .Formant_Form:m.formant_form_now=Formant_Form(command.index)
+        case .Reflection_Head:
+            m.reflection_head_now=Reflection_Head(command.index)
+            // Each voice works out its taps again on its next chunk.
+            for &v in m.voices {v.spatial_dirty=true;v.taps_volume=-1}
+        case .Eq_Depth:
+            m.eq_depth_now=Eq_Depth(command.index)
+            // Each spatial voice works its EQ out again on its next chunk.
+            for &v in m.voices {v.spatial_dirty=true}
         case .Sound_Release:
             for &v,i in m.voices {
                 if v.has_next && v.next.sound==command.index {voice_next_cancel(m,u32(i))}
@@ -558,7 +655,8 @@ chunk_render :: proc "contextless" (m:^Mixer,out:[]f32,n:int) {
     }
     sync.atomic_store_explicit(&m.voices_active,active,.Relaxed)
     binaural_flush(m,n)
+    early_flush(m,n)
     room:=raw_data(m.bus_buffers[int(m.reverb_bus)*CHUNK_FRAMES*2:])
-    reverb_run(&m.reverb,raw_data(m.reverb_input),room,n)
+    room_run(m,raw_data(m.reverb_input),room,n)
     buses_mix(m,out,n)
 }

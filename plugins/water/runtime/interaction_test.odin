@@ -1,8 +1,10 @@
 package water
 
+import "core:math"
 import "core:testing"
 import "mirai:core"
 import "mirai:std/base"
+import mixer "mirai:audio"
 import phys "plugins:physics/runtime"
 
 @(private="file")
@@ -103,4 +105,39 @@ under_the_surface_the_listener_hears_through_the_water_past_its_band_and_fades :
     testing.expect(t,l.weight==0 && listener_hear(&l,{},false,sound,0,0.05)=={},"faded out, the air")
     instant:=Listener_Water{}
     testing.expect(t,listener_hear(&instant,{height=0,density=1000},true,{lowpass=800},-1,0.01).weight==1,"no enter and no band: under at once")
+    under:=listener_hear(&instant,{height=0,density=1000},true,{lowpass=800},-1,0.01)
+    testing.expect(t,under.sound_speed==1482 && under.absorption==mixer.WATER_ABSORPTION,"under water, at its speed of sound and with what fresh water takes")
+}
+
+// In a gas the listener is not under water: it hears through the gas at once, at its speed of sound and
+// with what it takes of each band, without the lowpass, the room or the snapshot of the water.
+@(test)
+in_a_gas_the_listener_hears_through_the_gas :: proc(t:^testing.T) {
+    sf6:=phys.Fluid_Properties{temperature=293.15,density=6.145,viscosity=1.5e-5,sound_speed=133.8,flags={.Gas}}
+    l:Listener_Water
+    medium:=listener_hear(&l,{height=1,density=6.145},true,WATER_ACOUSTICS_DEFAULT,0.5,0.05,sf6)
+    testing.expect(t,!l.under && l.weight==0)
+    testing.expectf(t,medium.weight==1 && medium.sound_speed==133.8 && medium.lowpass==0 && medium.reverb=={} && base.text_get(medium.snapshot[:])=="","%v",medium)
+    // Stokes: 2 mu w^2 / (3 rho c^3) at 16 kHz.
+    w:=2*math.PI*16000.0
+    expected:=2*1.5e-5*w*w/(3*6.145*133.8*133.8*133.8)
+    testing.expectf(t,abs(f64(medium.absorption[2])/expected-1)<1e-4,"%v Np/m, Stokes says %v",medium.absorption[2],expected)
+    testing.expect(t,listener_hear(&l,{height=1},true,WATER_ACOUSTICS_DEFAULT,2,0.05,sf6)=={},"over it, the air")
+    // A substance whose medium says what it takes is heard through that, not through Stokes.
+    sf6.sound_absorption={0.0008,0.032,1.27}
+    relaxing:=listener_hear(&l,{height=1,density=6.145},true,WATER_ACOUSTICS_DEFAULT,0.5,0.05,sf6)
+    testing.expectf(t,relaxing.absorption==sf6.sound_absorption,"%v",relaxing.absorption)
+}
+
+// The medium of a listener says the characteristic impedance of what it is in, rho c: fresh water's under the
+// water as it fades in and out, the gas's in a gas, none in the air.
+@(test)
+the_medium_of_a_listener_says_its_impedance :: proc(t:^testing.T) {
+    l:Listener_Water
+    under:=listener_hear(&l,{height=0,density=1000},true,{lowpass=800},-1,0.01)
+    testing.expectf(t,under.impedance==WATER_SOUND.density*WATER_SOUND.sound_speed,"%v",under.impedance)
+    sf6:=phys.Fluid_Properties{temperature=293.15,density=6.145,viscosity=1.5e-5,sound_speed=133.8,flags={.Gas}}
+    gas:Listener_Water
+    testing.expect_value(t,listener_hear(&gas,{height=1,density=6.145},true,WATER_ACOUSTICS_DEFAULT,0.5,0.05,sf6).impedance,f32(6.145)*133.8)
+    testing.expect_value(t,fluid_impedance({}),0)
 }

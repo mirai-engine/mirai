@@ -898,3 +898,44 @@ mixer_that_runs_out_of_memory_leaves_nothing_behind :: proc(t:^testing.T) {
     }
     testing.expect(t,created,"mixer_create never succeeded")
 }
+
+// A ring that falls by 60 dB over its length, with 30 more, is the ring that decays half as fast again, at any
+// pitch, from its middle and spatial or not; one that falls 30 less, half as fast.
+@(test)
+a_voice_that_falls_rings_as_one_that_decays_faster :: proc(t:^testing.T) {
+    FRAMES :: 4000
+    ring :: proc(m:^Mixer,rate:f64) -> Sound {
+        samples:=make([]f32,FRAMES,context.temp_allocator)
+        for &x,i in samples {x=f32(math.sin(0.05*f64(i))*math.exp(-rate*f64(i)/FRAMES))}
+        sound,_:=sound_create(m,samples,1,RATE)
+        return sound
+    }
+    END :: 6.907755278982137 // 60 dB in nepers
+    m:=test_mixer(t)
+    defer mixer_destroy(m)
+    sound:=ring(m,END)
+    Case :: struct {fall:f32,rate:f64,pitch:f32,offset:f64,reverb:f32}
+    for c in ([]Case{{30,1.5*END,1,0,0},{-30,0.5*END,1,0,0},{30,1.5*END,0.7,0,0},{60,2*END,1.3,0,0},{30,1.5*END,1,0.01,0},{30,1.5*END,1,0,0.5}}) {
+        desc:=VOICE_DEFAULT
+        desc.fall,desc.pitch,desc.offset,desc.reverb=c.fall,c.pitch,c.offset,c.reverb
+        voice:=voice_play(m,sound,desc)
+        fallen:=make([]f32,FRAMES,context.temp_allocator)
+        copy(fallen,test_render(m,FRAMES/2))
+        voice_stop(m,voice)
+        test_render(m,CHUNK_FRAMES)
+        mixer_update(m)
+        desc.fall=0
+        voice=voice_play(m,ring(m,c.rate),desc)
+        want:=test_render(m,FRAMES/2)
+        worst:=f32(0)
+        for x,i in want {worst=max(worst,abs(x-fallen[i]))}
+        testing.expectf(t,worst<2e-4,"%v: off by %v",c,worst)
+        voice_stop(m,voice)
+        test_render(m,CHUNK_FRAMES)
+        mixer_update(m)
+    }
+    // A fall that is no number starts nothing.
+    desc:=VOICE_DEFAULT
+    desc.fall=f32(0h7fc00000)
+    testing.expect_value(t,voice_play(m,sound,desc),Voice(0))
+}

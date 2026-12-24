@@ -1,5 +1,6 @@
 package water
 
+import "core:math"
 import "core:math/linalg"
 import "core:slice"
 import "core:testing"
@@ -392,6 +393,206 @@ the_eye_sees_the_ripples_over_it :: proc(t:^testing.T) {
     testing.expectf(t,abs(height-0.2)<1e-5 && height>eye.y,"the surface over the eye is the crest: %v",height)
     state.rippled=false
     testing.expect_value(t,eye_surface(state,fluids,entity,eye,0),f32(0))
+}
+
+// The substance of a fluid (phys.Fluid_Properties, written by fluid_media) gives its look: a liquid its index
+// of refraction at 550 nm and its absorption, a gas no water at all, a melt with an emissivity an opaque
+// metal that reflects 1 - it and glows; without properties a fluid looks as its Water says.
+@(test)
+a_fluid_looks_as_its_substance_is :: proc(t:^testing.T) {
+    w:Water_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    plain,liquid,gas,melt:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.fluid_properties,liquid,phys.Fluid_Properties{density=1260,refractive_index={1.47,1.4729,1.48},absorption={0.5,0.1,0.05}})
+    core.add(&w.fluid_properties,gas,phys.Fluid_Properties{density=6,refractive_index={1.0008,1.0008,1.0008},flags={.Gas}})
+    core.add(&w.fluid_properties,melt,phys.Fluid_Properties{density=6999,flags={.Melt},reflectance={0.7,0.66,0.62},emission={900,300,40}})
+    test_world_settle(&w)
+    waters,properties:=core.read(&w.waters),core.read(&w.fluid_properties)
+
+    look,optics,is_gas:=substance_look(waters,properties,plain)
+    testing.expect(t,look==WATER_DEFAULT && optics.ior==WATER_IOR && !optics.melt && !is_gas)
+
+    look,optics,is_gas=substance_look(waters,properties,liquid)
+    testing.expect(t,!is_gas && !optics.melt)
+    testing.expect_value(t,optics.ior,f32(1.4729))
+    taken:=absorption(look)
+    for a,i in ([3]f32{0.5,0.1,0.05}) {testing.expectf(t,abs(taken[i]-a)<1e-4,"%v",taken)}
+
+    _,_,is_gas=substance_look(waters,properties,gas)
+    testing.expect(t,is_gas)
+
+    // A red wine takes hundreds per metre: its attenuation is given over the length its blue falls to 1/e
+    // over, so it stays red and takes what it takes.
+    wine:=core.create(&w.entities)
+    core.add(&w.fluid_properties,wine,phys.Fluid_Properties{density=984,refractive_index={1.331,1.333,1.337},absorption={371.3,1047.9,1213}})
+    test_world_settle(&w)
+    look,_,_=substance_look(core.read(&w.waters),core.read(&w.fluid_properties),wine)
+    taken=absorption(look)
+    for a,i in ([3]f32{371.3,1047.9,1213}) {testing.expectf(t,abs(taken[i]/a-1)<1e-4,"%v",taken)}
+    testing.expect(t,look.attenuation_color.r>look.attenuation_color.g && look.attenuation_color.g>look.attenuation_color.b)
+
+    _,optics,is_gas=substance_look(waters,properties,melt)
+    testing.expect(t,!is_gas && optics.melt && optics.reflectance==[3]f32{0.7,0.66,0.62} && optics.emission==[3]f32{900,300,40})
+}
+
+// The liquid of a vessel is a closed solid: every edge of it is shared by two of its triangles, its faces face
+// out, and it holds the volume of the profile to the level, less what the facets of its rings cut.
+@(test)
+the_liquid_of_a_vessel_is_a_closed_solid :: proc(t:^testing.T) {
+    // A bottle filled into its neck.
+    points:=[]mm.Path_Point{{position={0.04,0,0}},{position={0.04,0.2,0}},{position={0.012,0.24,0}},{position={0.012,0.32,0}}}
+    level:f32=0.28
+    buffer:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&buffer,context.temp_allocator)
+    tangents:=make([dynamic][4]f32,context.temp_allocator)
+    testing.expect(t,vessel_build(points,level,&buffer,&tangents))
+    testing.expect_value(t,len(tangents),len(buffer.positions))
+    // Edges by the positions of their ends: a seam of the rings and the rims of the caps repeat points.
+    Key :: [2][3]f32
+    edges:=make(map[Key]int,context.temp_allocator)
+    volume:f64
+    for i:=0;i<len(buffer.indices);i+=3 {
+        v:=[3][3]f32{buffer.positions[buffer.indices[i]],buffer.positions[buffer.indices[i+1]],buffer.positions[buffer.indices[i+2]]}
+        volume+=f64(linalg.dot(v[0],linalg.cross(v[1],v[2])))/6
+        for k in 0..<3 {
+            a,b:=v[k],v[(k+1)%3]
+            if a==b {continue}
+            edges[Key{a,b}]+=1
+        }
+    }
+    open:=0
+    for key,n in edges {
+        if edges[Key{key[1],key[0]}]!=n {open+=1}
+    }
+    testing.expectf(t,open==0,"%d edges without their twin",open)
+    shoulder:=math.PI*0.04*(0.04*0.04+0.04*0.012+0.012*0.012)/3
+    full:=math.PI*0.04*0.04*0.2+shoulder+math.PI*0.012*0.012*0.04
+    facets:=f64(VESSEL_SEGMENTS)*math.sin(2*math.PI/f64(VESSEL_SEGMENTS))/(2*math.PI) // a polygon of the ring to its circle
+    testing.expectf(t,volume>0 && abs(volume/(full*facets)-1)<1e-3,"%v m3, the profile holds %v",volume,full)
+}
+
+// The liquid of a box is a closed solid too, of the box's volume to the level exactly (its rings are rectangles):
+// sloshingTank2D's tank at a hundredth (40 by 30 m, chamfers of 45 degrees 5 m and 10 m high, studied for its
+// geometry only), 6 cm deep, its floor 0.3 m across, so 0.3 x 0.05 + 0.05^2 under the lower chamfer's top and the
+// rest upright, times its depth along z.
+@(test)
+the_liquid_of_a_box_is_a_closed_solid :: proc(t:^testing.T) {
+    points:=[]mm.Path_Point{{position={0.15,0,0}},{position={0.2,0.05,0}},{position={0.2,0.2,0}},{position={0.1,0.3,0}}}
+    level,box:=f32(0.06),f32(0.05)
+    buffer:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&buffer,context.temp_allocator)
+    tangents:=make([dynamic][4]f32,context.temp_allocator)
+    testing.expect(t,vessel_build(points,level,&buffer,&tangents,0,{},box))
+    Key :: [2][3]f32
+    edges:=make(map[Key]int,context.temp_allocator)
+    volume:f64
+    for i:=0;i<len(buffer.indices);i+=3 {
+        v:=[3][3]f32{buffer.positions[buffer.indices[i]],buffer.positions[buffer.indices[i+1]],buffer.positions[buffer.indices[i+2]]}
+        volume+=f64(linalg.dot(v[0],linalg.cross(v[1],v[2])))/6
+        for k in 0..<3 {
+            a,b:=v[k],v[(k+1)%3]
+            if a==b {continue}
+            edges[Key{a,b}]+=1
+        }
+    }
+    open:=0
+    for key,n in edges {
+        if edges[Key{key[1],key[0]}]!=n {open+=1}
+    }
+    testing.expectf(t,open==0,"%d edges without their twin",open)
+    full:=(0.3*0.05+0.05*0.05+0.4*0.01)*2*f64(box)
+    testing.expectf(t,abs(volume/full-1)<1e-3,"%v m3, the box holds %v",volume,full)
+}
+
+// The shell of a vessel is a closed solid too, its volume that of the glass: the profile widened by its
+// thickness, with its foot, less the inside.
+@(test)
+the_glass_of_a_vessel_is_a_closed_shell :: proc(t:^testing.T) {
+    r,h,wall:f64=0.05,0.2,0.004
+    points:=[]mm.Path_Point{{position={f32(r),0,0}},{position={f32(r),f32(h),0}}}
+    buffer:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&buffer,context.temp_allocator)
+    tangents:=make([dynamic][4]f32,context.temp_allocator)
+    testing.expect(t,vessel_shell_build(points,f32(wall),&buffer,&tangents))
+    Key :: [2][3]f32
+    edges:=make(map[Key]int,context.temp_allocator)
+    volume:f64
+    for i:=0;i<len(buffer.indices);i+=3 {
+        v:=[3][3]f32{buffer.positions[buffer.indices[i]],buffer.positions[buffer.indices[i+1]],buffer.positions[buffer.indices[i+2]]}
+        volume+=f64(linalg.dot(v[0],linalg.cross(v[1],v[2])))/6
+        for k in 0..<3 {
+            if v[k]!=v[(k+1)%3] {edges[Key{v[k],v[(k+1)%3]}]+=1}
+        }
+    }
+    open:=0
+    for key,n in edges {if edges[Key{key[1],key[0]}]!=n {open+=1}}
+    testing.expectf(t,open==0,"%d edges without their twin",open)
+    facets:=f64(VESSEL_SEGMENTS)*math.sin(2*math.PI/f64(VESSEL_SEGMENTS))/(2*math.PI)
+    glass:=math.PI*((r+wall)*(r+wall)*(h+wall)-r*r*h)*facets
+    testing.expectf(t,abs(volume/glass-1)<2e-3,"%v m3 of glass, %v expected",volume,glass)
+}
+
+// A meniscus as de Gennes et al. 2004 give it: water (72.8 mN/m) spreads on clean glass, its capillary length 2.73
+// mm, and rises sqrt 2 of it, 3.86 mm, at the wall (eq. 2.20, "about 4 mm", p. 46); mercury (485 mN/m, over the
+// glass's 150) sinks there, at Adamson's 138 degrees, 1.55 mm. In a cylinder of 5 cm the liquid stays a closed
+// solid; its wall meets the surface at the meniscus's height; each ring of it stands where the profile of eq. 2.21
+// puts it (at half its height water's is 0.9873 mm from the wall, worked by hand from the book's formula) and faces
+// as its slope says, 1 - cos phi = z^2 / (2 kappa^-2) (eq. 2.18), toward the axis where it rises and away where it
+// sinks; water meets the wall upright. A vessel narrower than twice its reach has none.
+@(test)
+a_liquid_in_clear_glass_curves_at_its_wall :: proc(t:^testing.T) {
+    water:=vessel_meniscus(0.0728,998.2)
+    testing.expectf(t,abs(water.length-2.731e-3)<1e-5 && abs(water.height-math.SQRT_TWO*water.length)<1e-7,"water %v",water)
+    mercury:=vessel_meniscus(0.485,13534)
+    want:=-math.SQRT_TWO*mercury.length*math.sqrt(1-math.sin(f32(138)*math.PI/180))
+    testing.expectf(t,abs(mercury.length-1.911e-3)<1e-5 && abs(mercury.height-want)<1e-7 && mercury.height<0,"mercury %v",mercury)
+    testing.expect_value(t,vessel_meniscus(0,1000),Meniscus{})
+    r:=f32(0.05)
+    points:=[]mm.Path_Point{{position={r,0,0}},{position={r,0.2,0}}}
+    level:=f32(0.1)
+    for m in ([?]Meniscus{water,mercury}) {
+        buffer:geom.Mesh_Buffer
+        geom.mesh_buffer_init(&buffer,context.temp_allocator)
+        tangents:=make([dynamic][4]f32,context.temp_allocator)
+        testing.expect(t,vessel_build(points,level,&buffer,&tangents,0,m))
+        Key :: [2][3]f32
+        edges:=make(map[Key]int,context.temp_allocator)
+        for i:=0;i<len(buffer.indices);i+=3 {
+            v:=[3][3]f32{buffer.positions[buffer.indices[i]],buffer.positions[buffer.indices[i+1]],buffer.positions[buffer.indices[i+2]]}
+            for k in 0..<3 {if v[k]!=v[(k+1)%3] {edges[Key{v[k],v[(k+1)%3]}]+=1}}
+        }
+        open:=0
+        for key,n in edges {if edges[Key{key[1],key[0]}]!=n {open+=1}}
+        testing.expectf(t,open==0,"%v: %d edges without their twin",m,open)
+        top,bottom:=f32(-1),f32(1)
+        curved:=0
+        for p,i in buffer.positions {
+            n:=buffer.normals[i]
+            away:=linalg.length(p.xz)
+            z:=p.y-level
+            if abs(z)>1e-7 && away<r-1e-6 && abs(n.y)<0.99999 && abs(z)<=abs(m.height)+1e-7 {
+                curved+=1
+                testing.expectf(t,abs((r-away)-meniscus_distance(m,z))<1e-6,"at %v m: %v from the wall, the profile %v",z,r-away,meniscus_distance(m,z))
+                testing.expectf(t,abs((1-n.y)-z*z/(2*m.length*m.length))<1e-4,"at %v m it faces %v",z,n)
+                outward:=n.x*p.x+n.z*p.z
+                testing.expectf(t,(m.height>0)==(outward<0),"at %v m it faces %v: %s",z,n,"in where it rises, out where it sinks")
+            }
+            if away>r-1e-6 && abs(p.y-level)<0.01 {top,bottom=max(top,p.y),min(bottom,p.y)}
+        }
+        testing.expectf(t,curved>=(MENISCUS_RINGS-1)*VESSEL_SEGMENTS,"%d vertices of the meniscus",curved)
+        contact:=top if m.height>0 else bottom
+        testing.expectf(t,abs(contact-(level+m.height))<1e-6,"its wall meets it %v over the level, %v asked",contact-level,m.height)
+    }
+    testing.expectf(t,abs(meniscus_normal(water,water.height).y)<1e-4,"water meets the wall upright")
+    testing.expectf(t,abs(meniscus_distance(water,water.height/2)-0.9873e-3)<2e-6,"at half its height: %v m from the wall",meniscus_distance(water,water.height/2))
+    narrow:=[]mm.Path_Point{{position={0.004,0,0}},{position={0.004,0.2,0}}}
+    plain,curved:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&plain,context.temp_allocator)
+    geom.mesh_buffer_init(&curved,context.temp_allocator)
+    tangents:=make([dynamic][4]f32,context.temp_allocator)
+    testing.expect(t,vessel_build(narrow,level,&plain,&tangents) && vessel_build(narrow,level,&curved,&tangents,0,water))
+    testing.expect_value(t,len(curved.positions),len(plain.positions))
 }
 
 // A view holds the band of the waves of a surface unless every ray of its image ends before it: from inside

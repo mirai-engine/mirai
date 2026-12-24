@@ -43,6 +43,7 @@ ripple_cap_chord :: proc "contextless" (s:f32) -> f32 {
 RIPPLE_CELLS :: 64 // cells across the grid of a fluid
 RIPPLE_FINEST :: f32(0.05) // m: the least cell; at a tick of 1/15 s g dt^2 |k| stays under 4 there
 
+@(private) RIPPLE_VISCOUS :: 32  // most substeps the viscosity of a fluid's ripples takes a step
 @(private) RIPPLE_EDGE :: 4      // cells at the edge of the grid over which its waves fade out
 @(private) RIPPLE_RING :: f32(4) // cells of the ring around the waterline of a body its source raises
 
@@ -73,6 +74,7 @@ Ripple_Body :: struct {
 Ripple_Scratch :: struct {
     open,source,v,next:[RIPPLE_CELLS*RIPPLE_CELLS]f32,
     now,before:[RIPPLE_CELLS*RIPPLE_CELLS]f32, // ripple_carry
+    rise:[RIPPLE_CELLS*RIPPLE_CELLS]f32,       // h(n) - h(n-1) of a viscous fluid, in logical order
 }
 
 // |k| tanh(|k| D) / M^2 of the waves of ripple_exact by |kx| and |kz| in steps of the grid, of a depth and a cell:
@@ -81,6 +83,7 @@ Ripple_Scratch :: struct {
 Ripple_Factors :: struct {
     table:[(RIPPLE_WIDE/2+1)*(RIPPLE_WIDE/2+1)]f32,
     depth,cell:f32,
+    capillary:f32, // m2: sigma / (rho g) of the fluid
     made:bool,
 }
 
@@ -220,23 +223,57 @@ fluid_ripples_step :: proc(w:^World,dt:f32) {
         // Substeps that keep g dt^2 |k| under RIPPLE_STABLE at the largest |k| of the grid (sqrt(2) pi / cell, the
         // corner of the exact operator's), so a long step (a hitch, a world stepped coarsely) does not blow up; one
         // at the ticks of a game (3.87 at 1/15 s and the finest cell). The source rises in the first.
-        substeps:=max(1,int(cmath.ceil(dt*cmath.sqrt(SPECTRUM_GRAVITY*RIPPLE_K_CORNER/(cell*RIPPLE_STABLE)))))
+        //
+        // The fluid's own: the gravity of the world, its surface tension as the capillary term of the dispersion
+        // (omega^2 = g k (1 + k^2 sigma / (rho g)) tanh(k D), [T] 33 with L^2 = sigma / (rho g)), and its viscosity as
+        // the damping of each wave by 2 nu k^2 of its amplitude (Lamb, Hydrodynamics, §348: the term 4 nu laplacian
+        // dh/dt, explicit, of a stencil of five cells; past the edge 0), which also needs dt 4 nu / cell^2 under 1/4.
+        // Without a surface tension or a viscosity (a fluid with no substance) the step is the one of before, bit
+        // for bit.
+        g_world:=length(w.gravity)
+        if !(g_world>0) {g_world=SPECTRUM_GRAVITY} // a world with no gravity of its own: the waves keep Earth's, as a sea's spectrum does
+        capillary:=f32(0)
+        if f.surface_tension>0 && f.density>0 && g_world>0 {capillary=f.surface_tension/(f.density*g_world)}
+        // A liquid so viscous that its shortest ripples would need more than RIPPLE_VISCOUS substeps damps them
+        // at the most those substeps hold (a declared limit: pitch or molten glass would otherwise take millions).
+        // What is raised still goes back without oscillating, sooner than the true liquid's.
+        nu:=f.density>0?f.viscosity/f.density:0
+        nu=min(nu,f32(RIPPLE_VISCOUS)*cell*cell/(16*dt))
+        stiff:=g_world*RIPPLE_K_CORNER/(cell*RIPPLE_STABLE)
+        if capillary>0 {stiff*=1+RIPPLE_K_CORNER*RIPPLE_K_CORNER*capillary/(cell*cell)}
+        substeps:=max(1,int(cmath.ceil(dt*cmath.sqrt(stiff))))
+        if nu>0 {substeps=max(substeps,int(cmath.ceil(16*nu*dt/(cell*cell))))}
         for sub in 0..<substeps {
             h_dt:=dt/f32(substeps)
             // v of the heights, in logical order; past the edge the grid is 0.
             v:=&sc.v
-            gravity:=SPECTRUM_GRAVITY*h_dt*h_dt
-            ripple_exact(w,g,cell,depth,v)
+            gravity:=g_world*h_dt*h_dt
+            ripple_exact(w,g,cell,depth,v,capillary)
             // The step.
             a:=f.waves.ripple_damping
             next:=&sc.next
+            rise:=&sc.rise
+            viscous:=4*nu*h_dt/(cell*cell)
+            if nu>0 {
+                for j in 0..<N {
+                    for i in 0..<N {
+                        slot:=ripple_slot(g.low.x+i32(i),g.low.y+i32(j))
+                        rise[j*N+i]=g.now[slot]-g.before[slot]
+                    }
+                }
+            }
             for j in 0..<N {
                 for i in 0..<N {
                     slot:=ripple_slot(g.low.x+i32(i),g.low.y+i32(j))
                     edge:=min(min(i,j),min(N-1-i,N-1-j))
                     fade:=clamp(f32(edge)/RIPPLE_EDGE,0,1)
                     at:=j*N+i
-                    h:=(g.now[slot]*(2-a*h_dt)-g.before[slot]-gravity*v[at])/(1+a*h_dt)+(sub==0?source[at]:0)
+                    pull:=g.now[slot]*(2-a*h_dt)-g.before[slot]-gravity*v[at]
+                    if nu>0 {
+                        around:=(i>0?rise[at-1]:0)+(i<N-1?rise[at+1]:0)+(j>0?rise[at-N]:0)+(j<N-1?rise[at+N]:0)
+                        pull+=viscous*(around-4*rise[at])
+                    }
+                    h:=pull/(1+a*h_dt)+(sub==0?source[at]:0)
                     next[at]=open[at]*fade*h
                 }
             }
@@ -301,7 +338,7 @@ ripple_carry :: proc "contextless" (g:^Ripple_Grid,sc:^Ripple_Scratch,points:[]P
 // the lowest quarter of a grid of RIPPLE_WIDE a side and zeros elsewhere, so a wave of the grid wraps into
 // none of it. Its scratch is made with the grids (ripples_room).
 @(private)
-ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32) #no_bounds_check {
+ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIPPLE_CELLS]f32,capillary:f32=0) #no_bounds_check {
     N,M::RIPPLE_CELLS,RIPPLE_WIDE
     work:=w.ripple_work[:M*M*2]
     column:=w.ripple_work[M*M*2:][:M*2]
@@ -315,16 +352,17 @@ ripple_exact :: proc(w:^World,g:^Ripple_Grid,cell,depth:f32,v:^[RIPPLE_CELLS*RIP
     for j in 0..<N {math.fft_complex(&w.ripple_fft,work[j*M*2:][:M*2],-1)}
     F::M/2+1
     factors:=w.ripple_factors
-    if !factors.made || factors.depth!=depth || factors.cell!=cell {
+    if !factors.made || factors.depth!=depth || factors.cell!=cell || factors.capillary!=capillary {
         step:=2*cmath.PI/(f32(M)*cell)
         for b in 0..<F {
             for a in 0..<F {
                 kx,kz:=f32(a)*step,f32(b)*step
                 k:=cmath.sqrt(kx*kx+kz*kz)
-                factors.table[b*F+a]=k*(depth>0?math.tanh_det(min(k*depth,20)):1)/f32(M*M)
+                // (1 + k^2 sigma / (rho g)): 1 without a surface tension, whose product changes no bit.
+                factors.table[b*F+a]=k*(depth>0?math.tanh_det(min(k*depth,20)):1)*(1+k*k*capillary)/f32(M*M)
             }
         }
-        factors.depth,factors.cell,factors.made=depth,cell,true
+        factors.depth,factors.cell,factors.capillary,factors.made=depth,cell,capillary,true
     }
     away :: #force_inline proc "contextless" (i:int) -> int {return i<M/2?i:M-i} // |the signed index of i|
     for i in 0..<M {

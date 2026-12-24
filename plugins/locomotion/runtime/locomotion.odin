@@ -541,13 +541,14 @@ locomotion_settle :: proc(
             walk,walks_here:=core.get(walks,e)
             if swim,swims_here:=core.get(swims,e);swims_here && !c.overridden {
                 body,_:=core.get(characters,e)
-                wet:=.In_Fluid in ground.fluid
+                // Only a fluid that bears the body is swum in: down into a heavy gas it walks on, or falls.
+                borne:=ground.fluid>={.In_Fluid,.Buoyant}
                 deep:=water_depth(body,ground)>swim.depth
                 within:=ground.walkable && ground.ground_distance<=body.step_height
-                if wet && deep {
+                if borne && deep {
                     c.mode=MODE_SWIMMING
                     c.jumped,c.coyote,c.crouched=false,0,false
-                } else if c.mode==MODE_SWIMMING && walks_here && (!wet || within) {
+                } else if c.mode==MODE_SWIMMING && walks_here && (!borne || within) {
                     c.mode=MODE_FALLING
                 }
             }

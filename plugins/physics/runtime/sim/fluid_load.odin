@@ -14,7 +14,8 @@ import math "mirai:std/math"
 // - Damping of the waterline: a pressure against the vertical velocity of each point of the area the
 //   surface cuts, of the size that gives the heave of a floating body FLUID_DAMPING_RATIO.
 // - Drag 1/2 rho Cd A |v| v relative to the current, with the area the submerged part shows to the flow,
-//   and an angular drag of the submerged volume, both implicit.
+//   and an angular drag of the submerged volume, both implicit. In a fluid with a viscosity Cd follows the
+//   Reynolds number of the body (fluid_drag_factor): a slow body in honey feels Stokes's drag.
 
 // Of the heave of a floating body, as the waves it makes damp it: of the order of what floating bodies show
 // (0.1 to 0.3). With drag alone the small oscillations of a body on its waterline never end.
@@ -27,6 +28,27 @@ CD_CYLINDER :: 0.82 // a long cylinder along its axis
 CD_CAPSULE :: 0.82  // as a cylinder with round ends
 CD_HULL :: 1.05     // a blunt polyhedron, as a cube
 CD_HUMAN :: 1.0     // a person in a flow
+
+// What the drag coefficient of a shape (its value at high Reynolds numbers, the CD_ above) is multiplied by
+// at the Reynolds number Re = rho |v| d / mu of a body whose submerged volume is that of a sphere of diameter
+// d. The drag of a sphere at every Re below the drag crisis, within about 10 % (White 1991, Viscous Fluid
+// Flow, eq. 3-225):
+//
+//     Cd(Re) = 24/Re + 6/(1 + sqrt(Re)) + 0.4
+//
+// taken relative to the sphere's CD_SPHERE, and never below 1: a shape keeps its own coefficient where the
+// flow is fast, and the curve of the sphere gives how much more a slow flow drags. At low Re the drag tends
+// to Stokes's 3 pi mu d v for a sphere. A fluid of viscosity 0 (no Fluid_Properties) keeps the coefficient
+// of the shape at every speed, the bits of before. Its arguments are those of the water and the load.
+fluid_drag_factor :: proc "contextless" (density,viscosity,speed,submerged:f32) -> f32 {
+    if !(viscosity>0) || !(speed>0) || !(submerged>0) || !(density>0) {return 1}
+    d:=math.pow_det(6*submerged/cmath.PI,1.0/3)
+    re:=density*speed*d/viscosity
+    // Under Re 1e-6 the flow is creeping and the factor past any force a step resolves; it stays finite.
+    re=max(re,1e-6)
+    cd:=24/re+6/(1+cmath.sqrt(re))+0.4
+    return max(cd/CD_SPHERE,1)
+}
 
 @(private)
 shape_drag_default :: proc "contextless" (type:Shape_Type) -> f32 {
@@ -55,6 +77,7 @@ Wet_Water :: struct {
     height:f32,    // of the surface over its center
     current:Vec3,
     density:f32,
+    viscosity:f32,
 }
 
 // What a body in a fluid meets in a step, found once from its box and read in every substep: the water it
@@ -77,8 +100,8 @@ Wet :: struct {
 
 // The planes of one part of the region of a fluid around a body, keeping dot(n,p)<=d: the fluid (sign 1),
 // or the fluid inside a dry box, taken out (sign -1). Interface planes are those between fluid and air.
-@(private) TERM_PLANES :: 27 // two waters and a dry volume, each its surface, its floor and the planes of a round
-#assert(TERM_PLANES==3*(2+math.REVOLUTION_PLANES) && TERM_PLANES<=32) // Fluid_Term.interface
+@(private) TERM_PLANES :: 2*(2+max(VESSEL_SIDES,math.REVOLUTION_PLANES))+2+max(PRISM_WALLS,math.REVOLUTION_PLANES) // two waters and a dry volume, each its surface, its floor and the walls of a vessel or the planes of a round
+#assert(TERM_PLANES<=32) // Fluid_Term.interface
 @(private)
 Fluid_Term :: struct {
     planes:[TERM_PLANES]Plane,
@@ -172,18 +195,21 @@ fluids_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check 
 }
 
 // The waters a body is in, by the rule of fluid_find at its center, at the lowest point of its box and at
-// the corners of its bottom, among the fluids its box swept by `reach` meets; and the dry boxes it meets.
+// the corners of its bottom, among the fluids its box swept by `reach` meets; and the dry boxes it meets. The
+// liquid of a vessel the body carries is not one: it acts on it through its vessel (fluid_carried.odin), and
+// taken as still water it would drag the body that moves it.
 @(private)
 wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bounds_check {
     wet^={character=-1}
     if body.shape_list<0 {return}
+    self:=body_handle(w,i32(uintptr(body)-uintptr(&w.bodies[0]))/i32(size_of(Body)))
     shapes:=w.shapes[body.shape_list].aabb
     for s:=w.shapes[body.shape_list].next;s>=0;s=w.shapes[s].next {shapes=math.aabb_merge(shapes,w.shapes[s].aabb)}
     box:=math.aabb_merge(shapes,{shapes.min+reach,shapes.max+reach})
     near:[WET_NEAR]i32
     near_count:=0
     for &f,k in w.fluids[:w.fluid_high] {
-        if f.generation&1==0 || f.density<=0 || !math.aabb_overlaps(f.bounds,box) || near_count==WET_NEAR {continue}
+        if f.generation&1==0 || f.density<=0 || f.carrier==self || !math.aabb_overlaps(f.bounds,box) || near_count==WET_NEAR {continue}
         near[near_count]=i32(k)
         near_count+=1
     }
@@ -195,7 +221,7 @@ wet_find :: proc "contextless" (w:^World,body:^Body,reach:Vec3,wet:^Wet) #no_bou
         spot:=fluid_spot(w,fluid,c)
         over:=spot.top
         if w.fluids[fluid].shape==.Round {over=w.fluids[fluid].bounds.max.y} // its planes close it over the body
-        wet.waters[wet.water_count]={fluid=fluid,segment=spot.segment,surface={spot.normal,dot(spot.normal,Vec3{c.x,over,c.z})},height=spot.top,current=spot.current,density=w.fluids[fluid].density}
+        wet.waters[wet.water_count]={fluid=fluid,segment=spot.segment,surface={spot.normal,dot(spot.normal,Vec3{c.x,over,c.z})},height=spot.top,current=spot.current,density=w.fluids[fluid].density,viscosity=w.fluids[fluid].viscosity}
         wet.water_count+=1
         if wet.water_count==len(wet.waters) {break}
     }
@@ -282,7 +308,7 @@ fluid_forces :: proc(w:^World,i:int,worker:int) -> (linear,angular:Vec3,k,angula
         } else {
             load=body_load(w,body,body.center+sb.dp,sb.dq*params.q0,wet,j,flow,&st.clips[worker])
         }
-        drag:=0.5*rho*load.drag*params.inv_mass
+        drag:=0.5*rho*load.drag*fluid_drag_factor(rho,water.viscosity,length(flow),load.volume)*params.inv_mass
         k+=drag
         pulled+=drag*water.current
         if load.volume<=0 {continue}
@@ -370,6 +396,15 @@ fluid_terms :: proc "contextless" (w:^World,wet:^Wet,water:int,com:Vec3,reach:f3
             }
         } else if f.shape==.Prism {
             prism(w,water.fluid,com,reach,term)
+        } else if f.shape==.Vessel {
+            // Its floor, and the walls of the inside near the body, leaning as the profile does at its height.
+            term.planes[term.count]=shift({-UP,-(f.position.y-f.depth)},com)
+            term.count+=1
+            walls:[VESSEL_SIDES]Plane
+            for plane in walls[:vessel_walls(f,fluid_points(w,water.fluid),com,reach,&walls)] {
+                term.planes[term.count]=shift(plane,com)
+                term.count+=1
+            }
         } else if f.shape==.Round {
             round(w,water.fluid,com,term)
         }

@@ -65,6 +65,22 @@ path_flags :: proc(out:^[dynamic]string,folders:[]string,allocator:=context.allo
     }
 }
 
+// Has the command of an executable compiled under a staging name and published
+// at published, with its PDB beside it (publish_with_pdb), name that PDB: the
+// executable keeps the name of the PDB it was linked with, and DbgHelp and the
+// debuggers look beside it for that file name. Nothing when there is no PDB:
+// not on Windows, or the command is not a -debug build.
+pdb_name_published :: proc(command:^[dynamic]string,published:string,allocator:=context.allocator) {
+    when ODIN_OS==.Windows {
+        debug:=false
+        for flag in command^ {debug||=flag=="-debug"}
+        if !debug {return}
+        name:=os.base(binary_pdb(published))
+        flag:=strings.concatenate({`"/PDBALTPATH:`,name,`"`} if strings.contains(name," ") else {"/PDBALTPATH:",name},context.temp_allocator)
+        linker_flags_append(command,flag,allocator)
+    }
+}
+
 @(private)
 linker_flags_append :: proc(out:^[dynamic]string,flags:string,allocator:=context.allocator) {
     prefix :: "-extra-linker-flags:"

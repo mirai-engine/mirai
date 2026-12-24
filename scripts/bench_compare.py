@@ -23,6 +23,7 @@ numbers of two checkouts compare.
   terrain       hover and held sculpt on a terrain fixture supplied by --scene
   presentation  samples an already running windowed editor, without changing it
   probe         lists the entities and what a click at the center selects
+  fluids        the fluid gallery in Play: frame, GPU by pass, the functions of its fluids
   report        tables of the medians of every run in --out, one column per --variant
 """
 
@@ -442,6 +443,49 @@ def scenario_playgpu(b: Bench):
             metrics[f"{state}_lights"] = int(status.get("lights") or 0)
             passes[state] = medians(table)
             parts[state] = medians(cpu_table)
+        result_write(b, metrics, passes, parts)
+    finally:
+        engine_stop(b)
+
+
+FLUID_SCENE = "fluid_gallery/fluid_gallery.scene"
+# The functions of the main thread that step, sound or draw the fluids of the gallery.
+FLUID_FUNCTIONS = ("physics_step", "water_bodies", "water_hearing", "acoustics_measure", "vessels_render",
+                   "water_render", "fluid_lines", "influence_update")
+
+
+def scenario_fluids(b: Bench):
+    """The fluid gallery in Play: the frame, the GPU by pass and the functions of the
+    main thread, frame by frame. What each tier costs alone is in the physics benches."""
+    args = b.args
+    metrics, passes, parts = {}, {}, {}
+    engine_start(b, ["--scene", args.scene or FLUID_SCENE])
+    try:
+        configure(b)
+        rpc(b, "play.start")
+        step(b, 300)
+        frames, game, gpu, functions, cpu, timings, status = [], [], [], {}, {}, {}, {}
+        for i in range(args.samples + 16):
+            step(b, 1)
+            status = rpc(b, "engine.status")
+            if i < 16:
+                continue
+            frames.append(cpu_field(status, "app_ms"))
+            game.append(cpu_field(status, "game_ms"))
+            gpu.append(number(status.get("gpu_ms")))
+            parts_add(cpu, status)
+            passes_add(timings, status)
+            functions_add(functions, status)
+        metrics["play_frame_ms"] = median(frames)
+        metrics["play_game_ms"] = median(game)
+        metrics["play_gpu_ms"] = median(gpu)
+        for name in FLUID_FUNCTIONS:
+            if name in functions:
+                metrics[f"play_{name}_ms"] = median(functions[name])
+        metrics["play_validation_errors"] = int(status.get("validation_errors") or 0)
+        parts["play"] = medians(cpu)
+        parts["play_functions"] = medians(functions)
+        passes["play"] = medians(timings)
         result_write(b, metrics, passes, parts)
     finally:
         engine_stop(b)
@@ -928,6 +972,7 @@ SCENARIOS = {
     "simulation": scenario_simulation, "physics": scenario_physics, "netpublish": scenario_netpublish,
     "fade": scenario_fade, "terrain": scenario_terrain, "presentation": scenario_presentation,
     "probe": scenario_probe, "report": scenario_report, "particles": scenario_particles,
+    "fluids": scenario_fluids,
 }
 
 

@@ -104,6 +104,8 @@ physics_step :: proc(
     fluid_waves:^core.Table(Fluid_Waves,.Read),winds:^core.Table(volume.Wind,.Read),
     hierarchy:core.Ref(core.Hierarchy),splines:^core.Table(volume.Spline,.Read),ground:core.Ref(core.Ground_Queries),world:core.World_Ref,
     sections:^core.Table(scene.Scene_Reference,.Read),carried:^core.Table(core.Carried,.Read),fields:^core.Table(Collider_Field,.Read),
+    fluid_properties:^core.Table(Fluid_Properties,.Read),fluid_vessels:^core.Table(Fluid_Vessel,.Read),
+    vof_device:core.Ref(Vof_Device_Hook),
 ) {
     if !state_make(state,settings.ptr,&app.jobs,problems) {
         core.queue_clear(&requests.queue)
@@ -114,7 +116,7 @@ physics_step :: proc(
     defer sim.static_bounds_update(w)
     lying:=splines!=nil && core.count(splines)>0
     fluid_scope:=host.profile_part(app,"physics fluids")
-    fluids_sync(state,fluids,volumes,transforms,parents,problems,fluid_waves,winds,worlds,splines,lying?core.ground_query(core.world_read(world),ground):{},lying && ground.ptr!=nil?ground.changed.items[:]:nil,sections)
+    fluids_sync(state,fluids,volumes,transforms,parents,problems,fluid_waves,winds,worlds,splines,lying?core.ground_query(core.world_read(world),ground):{},lying && ground.ptr!=nil?ground.changed.items[:]:nil,sections,fluid_properties,fluid_vessels)
     base.profile_end(fluid_scope)
     if !events_reserve(events,w.desc.event_capacity) {
         memory_problem(problems,core.NONE,"the events of the physics, so nothing is simulated in this tick")
@@ -308,11 +310,12 @@ physics_step :: proc(
     }
     parallel:=Parallel{&app.jobs}
     w.desc.parallel_user=&parallel
+    if vof_device.ptr!=nil {w.desc.vof_device,w.desc.vof_device_user=vof_device.step,vof_device.user}
     if gravities!=nil {gravity_apply(state,gravities,{volumes,worlds,parents,sections,splines},problems)}
     solver:=host.profile_part(app,"physics solver")
     sim.world_step(w,time.dt)
     base.profile_end(solver)
-    w.desc.parallel_user=nil
+    w.desc.parallel_user,w.desc.vof_device,w.desc.vof_device_user=nil,nil,nil
     if app!=nil && app.load_profile.control_pending && app.played_count==1 && !time.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
         if body!=core.NONE {

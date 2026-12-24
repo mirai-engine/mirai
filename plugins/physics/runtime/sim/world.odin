@@ -36,8 +36,10 @@ World_State :: struct {
     awake_head,moved_head:i32, // the lists of the awake bodies and of the moved shapes
     tire_joint_high,tire_joint_free,tire_joint_count:i32,
     rippled:b32, // the ripple grids are state (ripples_start): made with the first fluid with ripples
+    shallowed:b32, // the sheets of shallow water are state (shallows_start): made with the first vessel with one
+    vofed:b32,     // the volumes of fluid are state (vofs_start): made with the first vessel with one
 }
-#assert(size_of(World_State)==4240)
+#assert(size_of(World_State)==4248)
 
 @(private) Hull_Slot :: struct {hull:Hull,generation:u32,refs:i32,revision:u32} // revision: rebuilds under its handle
 @(private) Mesh_Slot :: struct {mesh:Mesh,generation:u32,refs:i32}
@@ -74,6 +76,14 @@ World :: struct {
     ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
     ripple_scratch:^Ripple_Scratch, // what a step of a grid works in, made with them
     ripple_factors:^Ripple_Factors, // the factors of ripple_exact of the last depth and cell, made with them
+    fluid_shallows:[]Shallow_Grid,  // of each fluid slot, the sheet of shallow water of its vessel (fluid_shallow.odin); nil until shallows_room
+    shallow_scratch:^Shallow_Scratch, // what a step of a sheet works in, made with them in a world that steps
+    fluid_vofs:[]Vof_Grid,          // VOF_GRIDS volumes of fluid of vessels (fluid_vof.odin); nil until vofs_room
+    vof_scratch:^Vof_Scratch,       // what a step of one works in, made with them in a world that steps
+    vof_levels:^[VOF_LEVELS]Vof_Level, // the grids of the multigrid of the form Complete, made with them
+    vof_fixed:^Vof_Fixed,           // what a step of a Gpu_Synced one works in (fluid_vof_fixed.odin), made with them
+    vof_landings:[VOF_GRIDS]Vof_Landing, // of each grid, what landed in the last step: an output, outside snapshots
+    vof_views:[VOF_GRIDS]Vof_View,  // of each Gpu_View grid, the drives of its last steps: an output, outside snapshots
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -234,7 +244,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);fluid_spectra_free(w)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);shallows_free(w);vofs_free(w);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)

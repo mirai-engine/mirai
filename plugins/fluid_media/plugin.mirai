@@ -1,0 +1,14 @@
+{
+  "name": "fluid_media",
+  "version": "0.1.0",
+  "dependencies": [
+    "physics"
+  ],
+  "parts": [
+    "Runtime",
+    "Editor",
+    "Assets",
+    "Recipes",
+    "Shaders"
+  ]
+}
