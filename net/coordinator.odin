@@ -30,12 +30,15 @@ Coordinator_Request :: struct {
 }
 @(private)
 Advertise_Request :: struct {addresses:[transport.ADDRESSES]transport.Address,count:int}
+@(private)
+Advertised_Port :: struct {port:int,external:transport.Address}
 
 // Stays connected to the coordinator with this key at any of the addresses, presenting claim to it;
 // Host_Stats.coordinated tells when it is. A client's next host_connect_identity asks it for the server,
-// and needs no address of its own.
+// and needs no address of its own. No peer: it stays with none, and keeps the connections it has.
 host_coordinate :: proc(h:^Host,peer:transport.Key,claim:[]u8,addresses:..transport.Address) -> Error {
     request:=Coordinator_Request{peer=peer}
+    if peer=={} {return op_push(h,{kind=.Coordinate},mem.ptr_to_bytes(&request))?.None:.Full}
     defer crypto.zero_explicit(&request.claim,size_of(request.claim))
     if !key_usable(peer) || len(claim)>len(request.claim) {return .Invalid}
     request.claim_size=copy(request.claim[:],claim)
@@ -50,6 +53,18 @@ host_advertise :: proc(h:^Host,addresses:..transport.Address) -> Error {
     request:=Advertise_Request{count=len(addresses)}
     copy(request.addresses[:],addresses)
     return op_push(h,{kind=.Advertise},mem.ptr_to_bytes(&request))?.None:.Full
+}
+
+// Advertises the addresses of its own port: on its network, by IPv6, and the one its router maps. For
+// every frame: it looks again when the port changes or the router answers.
+host_advertise_port :: proc(h:^Host,port:int,mapping:^transport.Port_Mapping=nil,ipv6:=true) -> Error {
+    now:=Advertised_Port{port,{}}
+    if mapping!=nil {now.external=transport.mapping_poll(mapping).external}
+    if h.advertised==now {return .None}
+    addresses,count:=invite_addresses(invite_make({},port,mapping,ipv6))
+    error:=host_advertise(h,..addresses[:count])
+    if error==.None {h.advertised=now}
+    return error
 }
 
 @(private)

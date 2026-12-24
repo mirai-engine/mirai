@@ -10,7 +10,6 @@ import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import wire "mirai:net"
-import "mirai:online"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
@@ -35,15 +34,13 @@ Api_Collab_Transport :: struct {
     packets_sent,packets_received:u64,
     packets_invalid:u64 `mirai:"label=Datagrams with a wrong size, checksum or contents"`,
     handshakes_refused:u64 `mirai:"label=Handshakes answered with a denial"`,
-    handshakes_dropped:u64 `mirai:"label=Handshakes ignored"`,
-    relay:online.Relay_Stats `mirai:"label=Bytes of sealed datagrams queued in each direction and dropped locally"`,
 }
 
 Api_Collab_Peer :: struct {
     id:u8,
     name:[COLLAB_NAME_BYTES]u8 `mirai:"text"`,
     joined,self:bool,
-    relayed:bool `mirai:"label=This connection currently uses the Kai relay"`,
+    relayed:bool `mirai:"label=The team's server relays this connection now"`,
     reader:bool `mirai:"label=Only reads the repository: what it edits is dropped"`,
     behind:bool `mirai:"label=The host: stays in the session on the previous build while it builds the current one"`,
     playing:bool `mirai:"label=Inside a Play or Simulate"`,
@@ -96,9 +93,9 @@ Api_Collab_Status :: struct {
     join_timing:Live_Timing `mirai:"label=Guest milliseconds from Join or the host revision notice through the first snapshot or, when continued, the switch of code on the same connection; interrupted_ms is the part without editing"`,
     updating:bool `mirai:"label=A guest: it builds the host's new revision behind the session and Play waits for it"`,
     publish_ms:f64 `mirai:"label=The host: milliseconds its last build held the session's traffic while its revision went up"`,
-    nat_probe_ok:bool `mirai:"label=The team's server saw where this end's UDP comes from"`,
+    coordinated:bool `mirai:"label=This end is connected to the team's server, which introduces the two ends and relays between them"`,
     port_retried:bool `mirai:"label=The guest tried a new UDP port during this connection attempt"`,
-    relayed:bool `mirai:"label=At least one local connection is using the Kai relay"`,
+    relayed:bool `mirai:"label=The team's server relays at least one connection of this end"`,
     peers:[COLLAB_PEERS]Api_Collab_Peer `mirai:"label=The first count are in the session"`,
     count:int,
     fetching:int `mirai:"label=Files other editors changed whose chunks are on their way"`,
@@ -166,7 +163,7 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
         vcs.hex_text(revision[:],r.host_revision[:])
     }
     if st.code!={} {vcs.hex_text(st.code[:],r.code_hash[:])}
-    r.role_in_repo,r.nat_probe_ok,r.port_retried=st.role_in_repo,st.probed,st.rebound
+    r.role_in_repo,r.port_retried=st.role_in_repo,st.rebound
     if st.role==.Host {r.role_in_repo=.Writer}
     for &peer,i in st.peers {
         if !peer.used || st.role==.Host && !collab_editor_peer(&peer) {continue}
@@ -188,12 +185,12 @@ api_collab_result :: proc(s:^Session,call:^api.Call) {
     r.sent_edits,r.received_edits,r.sent_ops,r.received_ops=st.sent_edits,st.received_edits,st.sent_ops,st.received_ops
     api_collab_invites_result(s,r)
     stats:=wire.host_stats(&st.host)
+    r.coordinated=stats.coordinated
     r.transport={
         connections=stats.connections,
-        relay=online.live_relay_stats(&st.lu),
         packets_sent=stats.packets_sent,packets_received=stats.packets_received,
         packets_invalid=stats.packets_invalid,
-        handshakes_refused=stats.handshakes_refused,handshakes_dropped=stats.handshakes_dropped,
+        handshakes_refused=stats.handshakes_refused,
     }
 }
 

@@ -4,6 +4,7 @@ import "core:os"
 import "mirai:asset"
 import wire "mirai:net"
 import "mirai:std/serial"
+import "mirai:transport"
 
 @(private)
 collab_host_seen :: proc(st:^Collab_State) -> bool {
@@ -26,14 +27,15 @@ collab_offer :: proc(s:^Session,out:[]u8) -> int {
     return clamp(p.play.offer(s,out),0,len(out))
 }
 
-// The host's game offer and the session routes in preference order.
-// The offer is borrowed until the next update.
-collab_host_offer :: proc(s:^Session) -> (offer:[]u8,addresses:[wire.CANDIDATES]wire.Address,ok:bool) {
+// The host's game offer, and where this guest reaches the host: nowhere while
+// the server relays. The offer is borrowed until the next update.
+collab_host_offer :: proc(s:^Session) -> (offer:[]u8,at:transport.Address,ok:bool) {
     st:=collab_state(s)
     // The game runs the host's build: a guest still building it cannot join.
     if !collab_host_seen(st) || !st.peers[0].serving || live_waiting(s) {return}
     host:=&st.peers[0]
-    return host.offer[:host.offer_size],st.host_addresses,true
+    if stats,here:=wire.connection_stats(&st.host,host.connection);here && !stats.relayed {at=stats.address}
+    return host.offer[:host.offer_size],at,true
 }
 
 // Even a guest present at Play needs the host's exact scene id and bytes.

@@ -11,13 +11,14 @@ import wire "mirai:net"
 import "mirai:online"
 import "mirai:platform"
 import "mirai:std/base"
+import "mirai:transport"
 import "mirai:ui"
 
 // A friend supplies only a token. The configured Kai server owns the endpoint and pin.
 match_code :: proc(server,token:string) -> string {
     service,key,ok:=build.release_play_endpoint(server)
     if !ok {return ""}
-    c:=wire.Play_Join_Code{hub_key=wire.Key(key)}
+    c:=wire.Play_Join_Code{hub_key=transport.Key(key)}
     if !base.text_set(c.service[:],service) || !vcs.hex_parse(token,c.token[:]) {return ""}
     return wire.play_code_encode(c,context.temp_allocator)
 }
@@ -26,7 +27,7 @@ match_endpoint :: proc(server,text:string) -> (wire.Play_Join_Code,string) {
     code,valid:=wire.play_code_decode(text)
     if !valid {return {},"Invalid join code. Copy it from the host again."}
     service,key,ok:=build.release_play_endpoint(server)
-    if !ok || code.hub_key!=wire.Key(key) || !base.text_set(code.service[:],service) {
+    if !ok || code.hub_key!=transport.Key(key) || !base.text_set(code.service[:],service) {
         return {},"Code belongs to another Play service. Check the server in Settings."
     }
     return code,""
@@ -38,16 +39,14 @@ match_resolve :: proc(server,text:string) -> (p:wire.Play_Preview,why:string) {
     a,b,_:=net.resolve(base.text_get(code.service[:]))
     for ep in ([2]net.Endpoint{a,b}) {
         if ep.address==nil {continue}
-        c:wire.Play_Conn
-        if !wire.play_dial(&c,wire.address_from_endpoint(ep),code.hub_key) {continue}
+        // Anybody with the code may look: a device made for the question asks it.
+        c:wire.Play_Client
+        if !wire.play_open(&c,transport.address_from_endpoint(ep),code.hub_key,transport.key_pair().private) {continue}
         defer wire.play_close(&c)
-        req:=wire.Play_Frame{msg=.Inspect,invite_token=code.token}
-        reply:wire.Play_Frame
-        if !wire.play_send(&c,&req) || !wire.play_recv(&c,&reply) || reply.msg!=.Inspect {
-            continue
-        }
-        if reply.status!=.Ok {return {},wire.play_problem(reply.status)}
-        return reply.preview,""
+        f:=wire.Play_Frame{msg=.Inspect,join={invite_token=code.token}}
+        if !wire.play_ask(&c,&f) {continue}
+        if f.status!=.Ok {return {},wire.play_problem(f.status)}
+        return f.preview,""
     }
     return {},wire.play_problem(.Failed)
 }

@@ -24,6 +24,18 @@ PLAY_TIMEOUT :: 3*time.Second
 Play_Msg :: enum u8 {Announce,Renew,Close,Join,Inspect}
 Play_Status :: enum u8 {Ok,Invalid,Unauthorized,Full,Busy,Missing,Expired,Gone,Stale,Failed}
 
+play_problem :: proc(status:Play_Status) -> string {
+    switch status {
+    case .Missing,.Expired,.Gone,.Stale: return "Match ended or code expired. Ask for a new code."
+    case .Unauthorized: return "Joining is closed or this match requires an account."
+    case .Full: return "Match full. Wait for a player to leave."
+    case .Busy: return "Play is busy. Try again in a minute."
+    case .Invalid: return "Invalid match. Check the game version and code."
+    case .Ok,.Failed: return "Cannot reach Play. Check your connection and retry."
+    }
+    return ""
+}
+
 // Its host signs all that comes before the signature, for the message it goes in.
 Play_Lease :: struct #packed {
     match_id,game_id,release_id:[16]u8,

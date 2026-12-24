@@ -16,6 +16,7 @@ import wire "mirai:net"
 import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:transport"
 import "mirai:ui"
 
 @(private="file")
@@ -402,7 +403,7 @@ friend_tokens_copy_as_play_codes :: proc(t:^testing.T) {
     server:=vcs.server_text("127.0.0.1:7350",hub,context.temp_allocator)
     text:=match_code(server,ka.hex(token[:]))
     code,ok:=wire.play_code_decode(text)
-    testing.expect(t,ok && code.token==token && code.hub_key==wire.Key(hub))
+    testing.expect(t,ok && code.token==token && code.hub_key==transport.Key(hub))
     alias:=code
     base.text_set(alias.service[:],"example.org:9000")
     pinned,problem:=match_endpoint(server,wire.play_code_encode(alias,context.temp_allocator))

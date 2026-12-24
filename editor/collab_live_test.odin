@@ -19,12 +19,12 @@ import vcs "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import wire "mirai:net"
-import "mirai:online"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:store"
+import "mirai:transport"
 import "mirai:ui"
 
 // An editor of a live session over a simulated network: its project at its
@@ -33,6 +33,41 @@ import "mirai:ui"
 Live_End :: struct {
     using f:Prefab_Fixture,
     key:vcs.Key,
+    seed:transport.Key, // of the device
+    wall:Live_Wall,
+}
+
+// Real UDP that a test closes to everybody but the team's server.
+@(private="file")
+Live_Wall :: struct {
+    udp:transport.Udp,
+    inner:transport.Transport,
+    server:u16,
+    closed:bool,  // what it sends to others is lost
+    refused:u16,  // what comes from this port is lost
+    dropped:int,
+}
+
+@(private="file")
+live_wall :: proc(t:^testing.T,x:^Live_Wall,sv:^hub.Server) -> transport.Transport {
+    if !testing.expect(t,transport.udp_open(&x.udp,transport.address_ip4(127,0,0,1,0))) {return {}}
+    x.inner,x.server=transport.udp_transport(&x.udp),u16(sv.port)
+    return {x,proc(data:rawptr,batch:[]transport.Datagram) {
+        x:=(^Live_Wall)(data)
+        for d,i in batch {
+            if !x.closed || d.address.port==x.server {x.inner.send(x.inner.data,batch[i:][:1])}
+        }
+    },proc(data:rawptr,batch:[]transport.Datagram) -> (count:int) {
+        x:=(^Live_Wall)(data)
+        count=x.inner.receive(x.inner.data,batch)
+        for i:=0;i<count; {
+            if x.refused==0 || batch[i].address.port!=x.refused {i+=1;continue}
+            x.dropped+=1
+            count-=1
+            batch[i],batch[count]=batch[count],batch[i]
+        }
+        return
+    }}
 }
 
 @(private="file")
@@ -50,7 +85,7 @@ live_end_init :: proc(t:^testing.T,e:^Live_End,name:string) -> bool {
     e.s.store=opened
     machine:remote.Machine
     if !testing.expect_value(t,remote.machine_open(&machine,&e.s.store),vcs.Error.None) {return false}
-    e.key=machine.identity.key
+    e.key,e.seed=machine.identity.key,transport.Key(machine.identity.seed)
     remote.machine_close(&machine)
     w:=edited_world(&e.s)
     core.world_settle(w)
@@ -63,14 +98,15 @@ live_end_destroy :: proc(e:^Live_End) {
     collab_close(&e.s)
     store.close(&e.s.store)
     delete(e.s.assets_root)
+    transport.udp_close(&e.wall.udp)
     prefab_fixture_destroy(&e.f)
 }
 
 @(private="file")
 Live_Net :: struct {
-    sim:wire.Sim_Network,
+    sim:transport.Sim_Network,
     now:f64,
-    clock:time.Tick, // the relay's rate limit and threads run on wall time
+    clock:time.Tick, // set: on real UDP and wall time, as the server and its threads are
     host,guest:^Live_End,
     frame:mem.Arena,
     frame_bytes:[]u8,
@@ -78,23 +114,30 @@ Live_Net :: struct {
 
 // A host and a guest the team's server introduced to each other: the host's
 // thread found the guest of role, the guest's the host, at the host's place
-// on the network. No thread speaks with a server.
+// on the network. No thread speaks with a server. With one the two are on real
+// UDP, each behind its wall.
 @(private="file")
-live_net_init :: proc(t:^testing.T,n:^Live_Net,host,guest:^Live_End,name:string,role:vcs.Role) -> bool {
-    if !testing.expect(t,wire.sim_network_init(&n.sim,{seed=5,endpoints=4,packets=1<<16})) {return false}
+live_net_init :: proc(t:^testing.T,n:^Live_Net,host,guest:^Live_End,name:string,role:vcs.Role,sv:^hub.Server=nil) -> bool {
+    if !testing.expect(t,transport.sim_init(&n.sim,2,5)) {return false}
     n.frame_bytes=make([]u8,16<<20)
     mem.arena_init(&n.frame,n.frame_bytes)
     n.host,n.guest=host,guest
     if !live_end_init(t,host,fmt.tprintf("%s-host",name)) || !live_end_init(t,guest,fmt.tprintf("%s-guest",name)) {return false}
     link:=remote.Link{team={0=1},repo={0=2}}
-    hs,he:=collab_start(&host.s,.Host,0,"Ana",link,wire.sim_endpoint_transport(&n.sim,0))
-    gs,ge:=collab_start(&guest.s,.Guest,0,"Ben",link,wire.sim_endpoint_transport(&n.sim,1))
+    networks:=[2]transport.Transport{transport.sim_transport(&n.sim,0),transport.sim_transport(&n.sim,1)}
+    if sv!=nil {
+        for e,i in ([2]^Live_End{host,guest}) {networks[i]=live_wall(t,&e.wall,sv)}
+        n.clock=time.tick_now()
+    }
+    hs,he:=collab_start(&host.s,.Host,0,"Ana",link,networks[0])
+    gs,ge:=collab_start(&guest.s,.Guest,0,"Ben",link,networks[1])
     if !testing.expect_value(t,he,Collab_Error.None) || !testing.expect_value(t,ge,Collab_Error.None) {return false}
     hs.phase=.Updating
-    hs.link^={dh=hs.dh.public,step=.Open,writes=true,guest_count=1}
-    hs.link.guests[0]={key=guest.key,role=role,dh=gs.dh.public}
-    gs.phase,gs.self,gs.at=.Syncing,0xff,wire.address_memory(0)
-    gs.link^={dh=gs.dh.public,step=.Met,peer={dh=hs.dh.public,role=role}}
+    hs.link^={node=hs.pair.public,step=.Open,writes=true,guest_count=1}
+    hs.link.guests[0]={key=guest.key,role=role,node=gs.pair.public}
+    gs.phase,gs.self,gs.at=.Syncing,0xff,transport.address_memory(0)
+    gs.link^={node=gs.pair.public,step=.Met,peer={node=hs.pair.public,role=role}}
+    gs.link.hub.claim,_=transport.identity_sign(guest.seed,gs.pair.public,vcs.PROTOCOL)
     return true
 }
 
@@ -102,14 +145,14 @@ live_net_init :: proc(t:^testing.T,n:^Live_Net,host,guest:^Live_End,name:string,
 live_net_destroy :: proc(n:^Live_Net) {
     live_end_destroy(n.guest)
     live_end_destroy(n.host)
-    wire.sim_network_destroy(&n.sim)
+    transport.sim_destroy(&n.sim)
     delete(n.frame_bytes)
 }
 
 @(private="file",deferred_out=live_pair_free)
-live_pair :: proc(t:^testing.T,name:string,role:vcs.Role) -> (n:^Live_Net,host,guest:^Live_End,ok:bool) {
+live_pair :: proc(t:^testing.T,name:string,role:vcs.Role,sv:^hub.Server=nil) -> (n:^Live_Net,host,guest:^Live_End,ok:bool) {
     n,host,guest=new(Live_Net),new(Live_End),new(Live_End)
-    ok=live_net_init(t,n,host,guest,name,role)
+    ok=live_net_init(t,n,host,guest,name,role,sv)
     return
 }
 
@@ -121,7 +164,7 @@ live_pair_free :: proc(n:^Live_Net,host,guest:^Live_End,ok:bool) {
     free(n)
 }
 
-// Simulate a millisecond per step except while using a real Kai relay.
+// Simulates a millisecond per step, but with a server.
 @(private="file")
 live_step :: proc(n:^Live_Net) {
     context.temp_allocator=mem.arena_allocator(&n.frame)
@@ -129,8 +172,9 @@ live_step :: proc(n:^Live_Net) {
         now:=time.tick_now()
         n.now+=time.duration_seconds(time.tick_diff(n.clock,now))
         n.clock=now
+        time.sleep(100*time.Microsecond)
     }
-    wire.sim_network_advance(&n.sim,n.now)
+    n.sim.now=n.now
     for e in ([2]^Live_End{n.host,n.guest}) {
         if st:=collab_state(&e.s);st!=nil {
             st.now=n.now
@@ -149,7 +193,7 @@ live_until :: proc(t:^testing.T,n:^Live_Net,what:string,done:proc(n:^Live_Net) -
         if st:=collab_state(&n.guest.s);st!=nil && st.phase==.Ended {return testing.expectf(t,false,"%s: the session ended: %s",what,st.reason)}
         live_step(n)
     }
-    return testing.expectf(t,false,"%s: not in 60 virtual seconds",what)
+    return testing.expectf(t,false,"%s: not in 60 seconds",what)
 }
 
 @(private="file")
@@ -291,27 +335,18 @@ host_link_failure_closes_the_guest_connection :: proc(t:^testing.T) {
 }
 
 @(test)
-guest_tries_and_keeps_all_session_routes_for_play :: proc(t:^testing.T) {
+a_guest_plays_where_it_reaches_its_host :: proc(t:^testing.T) {
     n,host,guest,ok:=live_pair(t,"collab-routes",.Writer)
     if !ok {return}
-    gs:=collab_state(&guest.s)
-    lan:=wire.address_ip4(192,168,1,40,39461)
-    public:=wire.address_ip4(8,8,8,8,49123)
-    v6:=wire.address_loopback6(39461)
-    #assert(vcs.SESSION_CANDIDATES==6)
-    own:=collab_candidates({lan=lan,public=public,ipv6=v6})
-    testing.expect(t,own[0]==online.live_candidate(lan) && own[1]==online.live_candidate(public) &&
-                     own[2]==online.live_candidate(v6))
-    gs.at=wire.address_loopback(39461)
-    gs.link.peer.count=3
-    gs.link.peer.candidates={
-        0=online.live_candidate(public),1=online.live_candidate(lan),2=online.live_candidate(v6),
-    }
-    // The memory transport cannot reach IP endpoints, so all four are still pending.
-    live_step(n)
-    live_step(n)
-    testing.expect_value(t,wire.host_stats(&gs.host).packets_sent,u64(4))
-    testing.expect(t,gs.host_addresses==[wire.CANDIDATES]wire.Address{0=gs.at,1=public,2=lan,3=v6})
+    p:=providers(&host.s)
+    p.plays=true
+    p.play.offer=proc(s:^Session,out:[]u8) -> int {return copy(out,"game")}
+    if !live_until(t,n,"the guest hears of the game",proc(n:^Live_Net) -> bool {
+        _,_,ok:=collab_host_offer(&n.guest.s)
+        return ok
+    }) {return}
+    offer,at,_:=collab_host_offer(&guest.s)
+    testing.expect(t,string(offer)=="game" && at==transport.address_memory(0))
 }
 
 @(test)
@@ -329,7 +364,7 @@ the_guest_keeps_the_socket_but_renews_its_identity_across_builds :: proc(t:^test
     if !testing.expect_value(t,e,Collab_Error.None) {return}
     c:=collab_of(s)
     testing.expect_value(t,string(c.name[:c.name_length]),"Ben")
-    port,key,socket:=first.port,first.dh.public,s.live.udp.socket
+    port,key,socket:=first.port,first.pair.public,s.live.udp.socket
     testing.expect(t,port>0 && s.live.udp.open)
     collab_destroy(s)
     next:=new(Live_Open,runtime.heap_allocator())
@@ -338,16 +373,16 @@ the_guest_keeps_the_socket_but_renews_its_identity_across_builds :: proc(t:^test
     second,err:=collab_start(s,.Guest,0,"Anna",{})
     if !testing.expect_value(t,err,Collab_Error.None) {return}
     testing.expect_value(t,string(c.name[:c.name_length]),"Anna")
-    testing.expect(t,second.port==port && next.udp.socket==socket && second.dh.public!=key)
+    testing.expect(t,second.port==port && next.udp.socket==socket && second.pair.public!=key)
     collab_destroy(s)
     live_dispose(s.live)
     s.live=nil
-    released:wire.Udp
-    if testing.expect(t,wire.udp_open(&released,wire.address_any6(port))) {wire.udp_close(&released)}
+    released:transport.Udp
+    if testing.expect(t,transport.udp_open(&released,transport.address_any6(port))) {transport.udp_close(&released)}
 }
 
-// A one-way UDP path: the guest receives a punch but the host never sees
-// its Initiates. Only the new port can deliver a handshake to the same host.
+// A one-way UDP path: what the host sends reaches the guest, but the host never
+// hears its first port. Only another can deliver a handshake to the same host.
 @(test)
 a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     sv:hub.Server
@@ -379,15 +414,14 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     _,je:=remote.machine_join(&machine,remote.invite_text(server,team,secret))
     if !testing.expect_value(t,je,vcs.Error.None) {return}
     link:=remote.Link{team=team,repo=repo}
-    hs,he:=collab_start(&host.s,.Host,0,"Ana",link)
+    hs,he:=collab_start(&host.s,.Host,0,"Ana",link,live_wall(t,&host.wall,&sv))
     if !testing.expect_value(t,he,Collab_Error.None) {return}
-    wire.worker_stop(&hs.host)
     hs.revision={0=7}
-    hs.link^={dh=hs.dh.public,step=.Open,writes=true}
+    hs.link^={node=hs.pair.public,step=.Open,writes=true,hub={key=se.c.node,address=transport.address_from_endpoint(se.c.remote)}}
+    hs.link.hub.claim,_=transport.identity_sign(host.seed,hs.pair.public,vcs.PROTOCOL)
     collab_host_ready(&host.s,hs)
     if !testing.expect_value(t,remote.watch(&se,team),vcs.Error.None) {return}
-    lan:=online.live_candidate(wire.address_loopback(hs.port))
-    if !testing.expect_value(t,remote.live_open(&se,team,repo,hs.revision,hs.dh.public,{lan}),vcs.Error.None) {return}
+    if !testing.expect_value(t,remote.live_open(&se,team,repo,hs.revision,hs.pair.public),vcs.Error.None) {return}
     l:=new(Live_Open,runtime.heap_allocator())
     now:=time.tick_now()
     l^={link=link,host=host.key,revision=hs.revision,started=now,stage=now,client=1}
@@ -396,43 +430,33 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     gs:=collab_state(s)
     if !testing.expect(t,gs!=nil) {return}
     first:=gs.port
-    meets,dropped:=0,0
+    host.wall.refused=u16(first)
+    meets:=0
     for time.tick_since(now)<15*time.Second && !hs.peers[1].joined && gs.phase!=.Ended {
-        event,e:=remote.event_wait(&se,10*time.Millisecond)
+        event,e:=remote.event_wait(&se,time.Millisecond)
         if !testing.expect_value(t,e,vcs.Error.None) {return}
         if event.kind==.Session_Meet {
-            g:=event.guest
             meets+=1
-            found:=false
-            for c in g.candidates[:g.count] {found||=int(c.port)==gs.port}
-            testing.expect(t,found && g.key==guest.key && g.dh==gs.dh.public)
-            online.live_punch(&hs.lu,{wire.address_loopback(gs.port)})
-            if meets==2 {
-                hs.link.guests[0]={key=g.key,role=g.role,dh=g.dh}
-                hs.link.guest_count=1
-                if !testing.expect(t,wire.worker_start(&hs.host)) {return}
-            }
-        }
-        if meets<2 {
-            buf:[wire.PACKET_BYTES]u8
-            batch:=[1]wire.Datagram{{bytes=buf[:]}}
-            if hs.lu.inner.receive(hs.lu.inner.data,batch[:])>0 && int(batch[0].address.port)==first && len(batch[0].bytes)>len(online.LIVE_PUNCH) {
-                dropped+=1
-            }
+            testing.expect(t,event.guest.key==guest.key && event.guest.node==gs.pair.public)
+            hs.link.guests[0]={key=event.guest.key,role=event.guest.role,node=event.guest.node}
+            hs.link.guest_count=1
         }
         collab_update(s)
+        hs.now=time.duration_seconds(time.tick_since(now))
         collab_update(&host.s)
+        wire.host_update(&hs.host,hs.now)
     }
     testing.expectf(t,gs.phase==.Joined && hs.peers[1].joined,"guest %v: %s",gs.phase,gs.reason)
     status:=new(Api_Collab_Status,context.temp_allocator)
     method:=api.Method{result_id=Api_Collab_Status}
     api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
-    testing.expect(t,meets==2 && dropped>0 && status.port_retried && status.port!=first && status.port==int(l.udp.address.port))
-    testing.expect(t,gs.probed && hs.peers[1].key==guest.key && gs.host_addresses[0]==wire.address_loopback(hs.port))
+    testing.expectf(t,meets==1 && host.wall.dropped>0 && status.port_retried && status.port!=first && status.port==int(l.udp.address.port),
+        "%d meets, %d dropped, retried %v, from %d to %d of %d",meets,host.wall.dropped,status.port_retried,first,status.port,l.udp.address.port)
+    testing.expect(t,status.coordinated && !status.relayed && hs.peers[1].key==guest.key)
     testing.expect(t,s.live==l && s.live_next==nil && !s.live_return && collab_of(s).pending==nil && l.timing.build_ms==0)
 
     // The old watch can still list the session while the replacement editor starts.
-    if !testing.expect(t,l.session==hs.dh.public) {return}
+    if !testing.expect(t,l.session==hs.pair.public) {return}
     gs.live.sent_count=1
     gs.live.sent[0]={id=1}
     collab_destroy(&host.s,.Restart)
@@ -459,14 +483,13 @@ a_guest_tries_a_new_port_without_rebuilding_the_project :: proc(t:^testing.T) {
     testing.expect(t,s.live_return && c.pending==nil && c.state==nil)
 
     // A fresh session key, even at the same revision, permits a new introduction.
-    other,ok:=wire.dh_key()
-    if !testing.expect(t,ok) {return}
-    fresh:=remote.Live_Session{host=l.host,repo=repo,revision=l.revision,dh=other.public}
+    other:=transport.key_pair()
+    fresh:=remote.Live_Session{host=l.host,repo=repo,revision=l.revision,node=other.public}
     stale:=fresh
-    stale.dh=l.session
+    stale.node=l.session
     testing.expect(t,!live_reopened({stale},l) && !live_reopened({stale,fresh},l))
-    testing.expect(t,!live_reopened({{host=guest.key,repo=repo,dh=other.public}},l))
-    if !testing.expect_value(t,remote.live_open(&se,team,repo,l.revision,other.public,{lan}),vcs.Error.None) {return}
+    testing.expect(t,!live_reopened({{host=guest.key,repo=repo,node=other.public}},l))
+    if !testing.expect_value(t,remote.live_open(&se,team,repo,l.revision,other.public),vcs.Error.None) {return}
     check:remote.Session
     if !testing.expect_value(t,remote.session_open(&check,server,machine.identity),vcs.Error.None) {return}
     defer remote.session_close(&check)
@@ -498,7 +521,7 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
     defer {live_end_destroy(guest);live_dispose(s.live)}
     for c in ([]struct{reason:wire.Disconnect_Reason,phase:Collab_Phase,rebound:bool}{
         {.Denied_Version,.Connecting,false},{.Denied_Full,.Connecting,false},
-        {.Denied_Security,.Connecting,false},{.Denied_Protocol,.Connecting,false},
+        {.Denied_Protocol,.Connecting,false},
         {.Protocol_Error,.Connecting,false},{.Revoked,.Connecting,false},
         {.Unauthorized,.Connecting,false},{.Closed,.Connecting,false},
         {.Restart,.Connecting,false},{.Restart,.Joined,false},
@@ -509,11 +532,11 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
         gs.phase,gs.connect_asked,gs.rebound=c.phase,true,c.rebound
         port:=gs.port
         collab_command(s,gs,{kind=.Disconnected,reason=c.reason},0)
-        testing.expectf(t,gs.phase==.Ended && gs.port==port && gs.link.thread==nil,"unexpected retry on %v in %v",c.reason,c.phase)
+        testing.expectf(t,gs.phase==.Ended && gs.port==port && gs.rebound==c.rebound,"unexpected retry on %v in %v",c.reason,c.phase)
         collab_destroy(s)
     }
     // Kai must introduce exactly the session that supplied the revision.
-    for peer in ([]remote.Live_Peer{{dh={0=2},revision={0=1}},{dh={0=1}},{revision={0=1}}}) {
+    for peer in ([]remote.Live_Peer{{node={0=2},revision={0=1}},{node={0=1}},{revision={0=1}}}) {
         gs,e:=collab_start(s,.Guest,0,"Ben",{})
         if !testing.expect_value(t,e,Collab_Error.None) {return}
         s.live.session={0=1}
@@ -525,8 +548,9 @@ a_guest_retries_only_the_first_unanswered_handshake :: proc(t:^testing.T) {
     gs,e:=collab_start(s,.Guest,0,"Ben",{})
     if !testing.expect_value(t,e,Collab_Error.None) {return}
     gs.phase,gs.connect_asked=.Connecting,true
+    port:=gs.port
     collab_command(s,gs,{kind=.Disconnected,reason=.Connect_Timeout},0)
-    testing.expect(t,gs.rebound && gs.link.thread!=nil)
+    testing.expect(t,gs.rebound && !gs.connect_asked && gs.phase==.Connecting && gs.port!=port && gs.port==int(s.live.udp.address.port))
     collab_leave(s)
     collab_update(s)
     testing.expect(t,s.live_return && collab_state(s)==nil && collab_of(s).pending==nil)
@@ -617,7 +641,7 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     hs.link.roles_moved+=1
     if !live_until(t,n,"the guest joins",live_joined) {return}
     testing.expect(t,hs.peers[1].admitted && hs.peers[1].key==guest.key && hs.peers[1].role==.Writer,"the host knows the guest by the device key it proved")
-    testing.expect(t,online.live_relay_stats(&hs.lu)=={} && online.live_relay_stats(&collab_state(&guest.s).lu)=={},"a direct session forwards no bytes")
+    testing.expect(t,!collab_peer_relayed(hs,&hs.peers[1]) && !collab_peer_relayed(collab_state(&guest.s),&collab_state(&guest.s).peers[0]),"the two speak directly")
 
     stroke:=live_bytes(8<<10,7);defer delete(stroke)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/assets/stroke.bin",host.root),stroke)==nil)
@@ -665,14 +689,14 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     for bytes,i in hostile {testing.expectf(t,!collab_chunk_take(&host.s,hs,1,bytes),"hostile %d is refused",i)}
 }
 
-// Only UDP is simulated. Both link threads use the real authenticated Kai
-// server, including backup, watch, membership, and the guest introduction.
+// Both ends reach the server and not each other, which it makes up for until
+// they do. Their threads speak with it as in the editor.
 @(test)
 an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing.T) {
     sv:hub.Server
     if !kai_server_open(t,&sv,"collab-relay",relay=true) {return}
     defer hub.server_stop(&sv)
-    n,host,guest,ok:=live_pair(t,"collab-relay",.Writer)
+    n,host,guest,ok:=live_pair(t,"collab-relay",.Writer,&sv)
     if !ok {return}
     server:=kai_server_text(&sv)
     admin,member:remote.Machine
@@ -717,73 +741,56 @@ an_unreachable_guest_uses_kai_until_a_direct_round_trip_works :: proc(t:^testing
     }
     hs.asked=hs.revision
     gs.host_key,gs.phase=host.key,.Connecting
-    wire.sim_endpoint_conditions(&n.sim,0,{loss=1})
-    wire.sim_endpoint_conditions(&n.sim,1,{loss=1})
+    gs.at={}
+    host.wall.closed,guest.wall.closed=true,true
     if !live_until(t,n,"the host opens",proc(n:^Live_Net) -> bool {
         hs:=collab_state(&n.host.s)
         return hs==nil || hs.phase==.Joined
     }) || !testing.expectf(t,collab_state(&host.s)!=nil,"%s",base.text_get(collab_of(&host.s).failure[:])) {return}
     if !testing.expect(t,collab_link_begin(&guest.s,gs,false)) {return}
-    if !live_until(t,n,"the guest tries UDP",proc(n:^Live_Net) -> bool {
-        return collab_state(&n.guest.s).connect_asked
-    }) {return}
-    for _ in 0..<4500 {live_step(n)}
-    testing.expect(t,!gs.link.need_relay && online.live_relay_stats(&gs.lu)=={} && online.live_relay_stats(&hs.lu)=={})
-    n.clock=time.tick_now()
     if !live_until(t,n,"the sealed session connects through Kai",live_joined) {return}
     testing.expect_value(t,len(guest.world.ids.values),OBJECTS)
     method:=api.Method{result_id=Api_Collab_Status}
     for s in ([2]^Session{&guest.s,&host.s}) {
         status:=new(Api_Collab_Status,context.temp_allocator)
         api_collab_result(s,&api.Call{method=&method,result=status,allocator=context.temp_allocator})
-        testing.expect(t,status.relayed && status.transport.relay.sent>0 && status.transport.relay.received>0)
+        testing.expect(t,status.relayed && status.coordinated)
         testing.expect(t,status.peers[s==&host.s?1:0].relayed)
     }
-    testing.expectf(t,online.live_relay_stats(&gs.lu).received>256<<10,"sealed bytes received: %d",online.live_relay_stats(&gs.lu).received)
+    _,_,plays:=collab_host_offer(&guest.s)
+    testing.expect(t,!plays)
     testing.expect(t,hs.peers[1].key==guest.key && hs.peers[1].role==.Writer)
     id:=gs.self
-    // A dropped guest watch must rejoin. A dropped host watch also clears
-    // its guests' routes on the server, even when their watches stayed open.
-    for st,i in ([2]^Collab_State{gs,hs}) {
-        sync.mutex_lock(&st.lu.lock)
-        if testing.expect(t,st.lu.relay!=nil) {vcs.conn_close(st.lu.relay.c)}
-        sync.mutex_unlock(&st.lu.lock)
+    // A watch that ends also ends the routes of its device on the server, until
+    // it is restored: the guest's, and then the host's.
+    for key in ([2]vcs.Key{guest.key,host.key}) {
         before:=hs.roles_seen
-        for end:=n.now+6;n.now<end; {
+        sync.mutex_lock(&sv.lock)
+        for &x in sv.slots {if x.c!=nil && x.watching && x.c.peer==key {vcs.conn_close(x.c)}}
+        sync.mutex_unlock(&sv.lock)
+        for end:=n.now+6;n.now<end && hs.roles_seen==before; {
             live_step(n)
             if !testing.expect(t,collab_state(&host.s)==hs && gs.phase==.Joined) {return}
-            if hs.roles_seen>before && online.live_relay_stats(&hs.lu).received>0 {
-                sync.mutex_lock(&hs.lu.lock)
-                ready:=hs.lu.relay!=nil && !sync.atomic_load(&hs.lu.relay.c.closed)
-                sync.mutex_unlock(&hs.lu.lock)
-                if ready {break}
-            }
         }
-        if !testing.expectf(t,hs.roles_seen>before && hs.peers[id].joined,
-            "watch %d restored the existing session",i) {return}
+        if !testing.expect(t,hs.roles_seen>before && hs.peers[id].joined,"the watch is restored") {return}
     }
-    // A probe reaches the host. Its response cannot reach the guest.
-    wire.sim_endpoint_conditions(&n.sim,1,{})
-    gs.probe_at=n.now
-    for _ in 0..<200 {live_step(n)}
-    testing.expect(t,!gs.link.direct)
+    // What the guest sends reaches the host. Its answers do not come back.
+    guest.wall.closed=false
+    for end:=n.now+2;n.now<end; {live_step(n)}
+    testing.expect(t,collab_peer_relayed(gs,&gs.peers[0]) && gs.phase==.Joined)
     e:=api_entity(edited_world(&guest.s),1)
     if !testing.expect(t,e!=core.NONE && entity_rename(&guest.s,e,"Edited through Kai")) {return}
     prefab_fixture_step(&guest.f)
     if !live_until(t,n,"a guest edit goes to the host",proc(n:^Live_Net) -> bool {
         return collab_state(&n.host.s).received_edits>0
     }) {return}
-    wire.sim_endpoint_conditions(&n.sim,0,{})
-    gs.probe_at=n.now
-    if !live_until(t,n,"the same connection roams to UDP",proc(n:^Live_Net) -> bool {
-        return collab_state(&n.guest.s).link.direct
+    host.wall.closed=false
+    if !live_until(t,n,"the same connection goes on directly",proc(n:^Live_Net) -> bool {
+        hs,gs:=collab_state(&n.host.s),collab_state(&n.guest.s)
+        return !collab_peer_relayed(gs,&gs.peers[0]) && !collab_peer_relayed(hs,&hs.peers[1])
     }) {return}
-    before:=online.live_relay_stats(&gs.lu)
-    testing.expect(t,!collab_peer_relayed(gs,&gs.peers[0]))
-    n.clock={}
-    for _ in 0..<1000 {live_step(n)}
+    for end:=n.now+1;n.now<end; {live_step(n)}
     testing.expect(t,gs.phase==.Joined && gs.self==id && hs.peers[id].joined)
-    testing.expect(t,online.live_relay_stats(&gs.lu).sent==before.sent)
 }
 
 // A reader follows the scene and can select and play, without a local fork.
@@ -984,44 +991,28 @@ collab_coauthorship_and_agent_turns_record_in_change :: proc(t:^testing.T) {
     again,_:=vcs.commit_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
     testing.expect(t,len(again.coauthors)==1 && len(again.attachments)==1,"nothing is recorded twice")
 }
-
-// A guest's claim is its device key over both keys of the session: another
-// key, other session keys or no signature is no claim, and the host admits
-// only a key the server introduced, of a role in the repository; one it did
+// The host admits a key only when the server introduced it, of a role in the
+// repository, and the device key it was introduced with signed it; one it did
 // not introduce yet waits.
 @(test)
-a_guests_claim_binds_its_device_key_to_both_session_keys :: proc(t:^testing.T) {
-    e:=new(Live_End);defer free(e)
-    if !live_end_init(t,e,"collab-live-claim") {return}
-    defer live_end_destroy(e)
-    host,_:=wire.dh_key()
-    guest,_:=wire.dh_key()
-    other,_:=wire.dh_key()
-    claim,signed:=collab_claim(&e.s,host.public,guest.public)
-    if !testing.expect(t,signed) {return}
-    stranger:=vcs.identity_make().key
-    blank:[size_of(vcs.Signature)]u8
-    cases:=[]struct{key:vcs.Key,host,guest:wire.Key,claim:[]u8,valid:bool}{
-        {e.key,host.public,guest.public,claim[:],true},
-        {stranger,host.public,guest.public,claim[:],false},
-        {e.key,other.public,guest.public,claim[:],false},
-        {e.key,host.public,other.public,claim[:],false},
-        {e.key,host.public,guest.public,blank[:],false},
-        {e.key,host.public,guest.public,claim[:10],false},
-        {{},host.public,guest.public,claim[:],false},
+a_guest_is_admitted_by_the_device_key_that_signed_its_key :: proc(t:^testing.T) {
+    device,stranger:=vcs.identity_make(),vcs.identity_make()
+    guest,former,unknown:=transport.key_pair().public,transport.key_pair().public,transport.key_pair().public
+    sign :: proc(identity:vcs.Identity,node:transport.Key,protocol:=vcs.PROTOCOL) -> [transport.IDENTITY_BYTES]u8 {
+        claim,_:=transport.identity_sign(transport.Key(identity.seed),node,protocol)
+        return claim
     }
-    for c,i in cases {testing.expectf(t,collab_claim_valid(c.key,c.host,c.guest,c.claim)==c.valid,"case %d",i)}
-
     link:=new(Collab_Link);defer free(link)
-    link.dh=host.public
-    link.guests[0]={key=e.key,role=.Reader,dh=guest.public}
-    link.guests[1]={key=e.key,role=.None,dh=other.public}
+    link.guests[0]={key=device.key,role=.Reader,node=guest}
+    link.guests[1]={key=device.key,role=.None,node=former}
     link.guest_count=2
-    testing.expect_value(t,collab_authorize(link,guest.public,claim[:]).verdict,wire.Verdict.Accept)
-    testing.expect_value(t,collab_authorize(link,guest.public,blank[:]).verdict,wire.Verdict.Refuse)
-    testing.expect_value(t,collab_authorize(link,other.public,claim[:]).verdict,wire.Verdict.Refuse)
-    unknown,_:=wire.dh_key()
-    testing.expect_value(t,collab_authorize(link,unknown.public,claim[:]).verdict,wire.Verdict.Pending)
+    own,others,other_key,gone,early,elsewhere:=sign(device,guest),sign(stranger,guest),sign(device,unknown),sign(device,former),
+        sign(device,unknown),sign(device,guest,"another")
+    blank:[transport.IDENTITY_BYTES]u8
+    for c,i in ([]struct {node:transport.Key,claim:[]u8,verdict:wire.Verdict}{
+        {guest,own[:],.Accept},{guest,others[:],.Refuse},{guest,other_key[:],.Refuse},{guest,elsewhere[:],.Refuse},
+        {guest,blank[:],.Refuse},{guest,own[:10],.Refuse},{guest,nil,.Refuse},{former,gone[:],.Refuse},{unknown,early[:],.Pending},
+    }) {testing.expectf(t,collab_authorize(link,c.node,c.claim).verdict==c.verdict,"case %d",i)}
 }
 
 // Identical row sizes do not imply that two projects run the same game.
@@ -1184,7 +1175,7 @@ a_build_of_the_same_world_keeps_the_guest_and_its_edits :: proc(t:^testing.T) {
     if !ok {return}
     n,host,guest,g,owner,first:=&k.n,&k.host,&k.guest,&k.guest.s,&k.owner,k.first
     hs,gs:=collab_state(&host.s),collab_state(g)
-    here,connection,snapshot,key,epoch:=g.live,hs.peers[1].connection,hs.peers[1].snapshot,gs.dh.public,guest.edits.epoch
+    here,connection,snapshot,key,epoch:=g.live,hs.peers[1].connection,hs.peers[1].snapshot,gs.pair.public,guest.edits.epoch
     testing.expect(t,!live_waiting(g))
 
     second,built:=live_host_builds(t,host,"package game\n// 2\n")
@@ -1210,7 +1201,7 @@ a_build_of_the_same_world_keeps_the_guest_and_its_edits :: proc(t:^testing.T) {
 
     if !testing.expect(t,!live_replace(g,owner)) {return}
     timing:=g.live.timing
-    testing.expect(t,collab_state(g)==gs && gs.phase==.Joined && gs.dh.public==key && gs.code==hs.code)
+    testing.expect(t,collab_state(g)==gs && gs.phase==.Joined && gs.pair.public==key && gs.code==hs.code)
     testing.expect(t,g.live==here && owner.live==here && g.live_next==nil && g.live.revision==second && !live_waiting(g))
     testing.expect(t,timing.continued && timing.reloaded && timing.total_ms>=timing.interrupted_ms && guest.edits.epoch==epoch)
     made=entity_create(g,{name="Chair",named=true})
@@ -1320,7 +1311,7 @@ a_replacement_introduction_releases_the_old_connection_even_without_hello :: pro
     defer live_net_destroy(n)
     if !ok || !live_until(t,n,"join",live_joined) {return}
     hs,gs:=collab_state(&host.s),collab_state(&guest.s)
-    hs.link.guests[0].dh[0]~=1
+    hs.link.guests[0].node[0]~=1
     hs.link.roles_moved+=1
     live_step(n)
     testing.expect(t,!hs.peers[1].used && hs.phase==.Joined)
@@ -1351,13 +1342,13 @@ a_host_waits_for_the_edit_and_play_before_sharing_a_loaded_proposal :: proc(t:^t
         s.mode=hold==3?.Play:.Edit
         testing.expect(t,library_busy(s))
         if hold==0 {live_built(s)}
-        collab_host_poll(s,st,k.n.now)
+        collab_host_poll(s,st)
         live_validation_poll(s,st)
         testing.expect(t,st.built_late && st.build_pending && len(st.live.pending)==1 &&
             st.phase==.Joined && st.asked==k.first && st.peers[1].joined)
     }
     s.mode=.Edit
-    collab_host_poll(s,st,k.n.now)
+    collab_host_poll(s,st)
     testing.expect(t,!st.built_late && !st.build_pending && len(st.live.pending)==0 &&
         st.phase==.Updating && st.asked!=k.first && st.peers[1].joined)
     c,e:=vcs.commit_get(&s.store,st.asked,context.temp_allocator)

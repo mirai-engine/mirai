@@ -247,6 +247,7 @@ Host :: struct {
     system_free:[]u32,
     stats:Host_Stats,
     operations_dropped,publish_stalls:u64,
+    advertised:Advertised_Port, // the last of host_advertise_port
 
     // Exchange, under lock.
     lock:sync.Mutex,

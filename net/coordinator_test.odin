@@ -86,6 +86,16 @@ hosts_meet_by_key_through_their_coordinator :: proc(t:^testing.T) {
             if !stats.relayed {direct=true;break}
         }
         testing.expectf(t,direct,"blocked %v: the path between them is found once there is one",blocked)
+        // Who is where it wanted needs no coordinator any more.
+        testing.expect_value(t,host_coordinate(client,{},nil),Error.None)
+        heard=false
+        for i in 0..<120 {
+            step(&w,&coordinator)
+            if i==60 {testing.expect_value(t,message_send(client,on_client,0,transmute([]u8)string("still")),Error.None)}
+            for command in host_poll(server) {heard||=command.kind==.Message && string(command.data)=="still"}
+            for command in host_poll(client) {testing.expect(t,command.kind!=.Disconnected)}
+        }
+        testing.expectf(t,heard && !host_stats(client).coordinated,"blocked %v: it stays without its coordinator",blocked)
         host_disconnect(client)
         for _ in 0..<60 {step(&w,&coordinator);host_poll(server);host_poll(client)}
     }

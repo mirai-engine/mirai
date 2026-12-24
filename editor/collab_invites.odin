@@ -11,9 +11,9 @@ import vcs "mirai:kai"
 import "mirai:editor/kit"
 import "mirai:kai/remote"
 import "mirai:kai/authority"
-import wire "mirai:net"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:transport"
 import "mirai:ui"
 
 // Invitations to a session between the members of the project's Kai team. A
@@ -363,9 +363,9 @@ collab_invite_sent :: proc(s:^Session,key:vcs.Key,id:u64) {
 
 // Answers the invitation from key: "" or why not. Accept joins the session
 // its sender hosts and keeps the invitation when the join is refused; at and
-// transport go to collab_join. Decline tells the sender
+// network go to collab_join. Decline tells the sender
 // when one of its editors is connected, and drops it; Ignore drops it alone.
-collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wire.Address{},transport:=wire.Transport{}) -> string {
+collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=transport.Address{},network:=transport.Transport{}) -> string {
     c:=collab_of(s)
     if c==nil {return "The editor has no session state"}
     inv:=&c.invites
@@ -382,10 +382,10 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
             repo_name:=string(n.repo_name[:n.repo_name_len])
             local_root,clone_folder:=collab_project_join_target(s,&s.kai.team.machine,n.team,n.repo,repo_name)
             if local_root=="" && clone_folder=="" {return why}
-            if error:=collab_join_link(s,{team=n.team,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,transport=transport);error!=.None {
+            if error:=collab_join_link(s,{team=n.team,repo=n.repo},host,"",local_root=local_root,clone_folder=clone_folder,at=at,network=network);error!=.None {
                 return collab_error_text(error)
             }
-        } else if error:=collab_join(s,host,"",at=at,transport=transport);error!=.None {
+        } else if error:=collab_join(s,host,"",at=at,network=network);error!=.None {
             return collab_error_text(error)
         }
     case .Decline:
@@ -456,8 +456,8 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
     ui.spacer(ctx,-1,2)
 }
 
-// A joined guest has closed the personal project's watch. The direct session
-// is authoritative for its presence until it disconnects.
+// A joined guest may have lost its watch of the team. The session itself says
+// that it is here until it disconnects.
 @(private)
 collab_member_here :: proc(st:^Collab_State,key:vcs.Key) -> bool {
     if st==nil || st.role!=.Host {return false}
