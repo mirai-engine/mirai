@@ -38,6 +38,7 @@ remote_follows_what_a_client_holds_on_a_server_and_a_new_role_clears_it :: proc(
     authority_follow(&s,ref)
     core.settle(&info,&world,nil)
     testing.expect(t,core.owned(&world.remotes,e),"what a connection owns and predicts is decided here")
+    testing.expect(t,core.owned((^core.Table(core.Remote,.Read))(nil),e),"without a remotes table every entity is local")
 
     s.server.objects[1]={object=Object(1),entity=e}
     held:=[]wire.Command{{kind=.Authority_Changed,object=Object(1),connection=3}}
