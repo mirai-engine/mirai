@@ -104,7 +104,7 @@ a_swimmer_goes_from_the_water_to_the_bottom_into_a_dry_room_and_out_without_a_ki
     for i:=0;i<600 && loco_position(f).z<-3;i+=1 {kicks_tick(f,&k,{0,0,1})}
     kicks_tick(f,&k,{},60)
     found=loco_found(f)
-    testing.expectf(t,loco_state(f).mode==MODE_SWIMMING && found.fluid==phys.Fluid_Flags{.In_Fluid,.Underwater},"out in mode %v, in %v",loco_state(f).mode,found.fluid)
+    testing.expectf(t,loco_state(f).mode==MODE_SWIMMING && found.fluid==phys.Fluid_Flags{.In_Fluid,.Underwater,.Buoyant},"out in mode %v, in %v",loco_state(f).mode,found.fluid)
     // Through the three no tick adds more speed than its moves do, moves it farther than it goes or throws it up.
     dt:=f32(1.0/60)
     testing.expectf(t,k.gain<=WALK_DEFAULT.acceleration*dt+0.01 && k.moved<=WALK_DEFAULT.max_speed*dt+0.002 && k.rise<0.5,"a tick gave at most %v",k)

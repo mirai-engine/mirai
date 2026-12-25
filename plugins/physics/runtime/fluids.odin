@@ -24,6 +24,57 @@ wave_surface :: sim.wave_surface
 Surface_Waves :: sim.Fluid_Waves
 Wave_Model :: sim.Wave_Model
 Fluid_Spectrum :: sim.Fluid_Spectrum
+Fluid_Motion :: sim.Fluid_Motion
+Vof_Form :: sim.Vof_Form
+Pour_Form :: sim.Pour_Form
+Landing_Kind :: sim.Landing_Kind
+Vof_Forces :: sim.Vof_Forces
+Vof_Mode :: sim.Vof_Mode
+Vof_Passes :: sim.Vof_Passes
+vof_passes :: sim.vof_passes
+Fluid_Handle :: sim.Fluid_Handle
+Vof_Device_Job :: sim.Vof_Device_Job
+Vof_Fixed :: sim.Vof_Fixed
+Vof_Fixed_Set :: sim.Vof_Fixed_Set
+vof_twin :: sim.vof_twin // a job of Vof_Device_Hook on the CPU's twin, on this thread: what a device must give
+Vof_Params :: sim.Vof_Params
+Vof_Kernel :: sim.Vof_Kernel
+VOF_SET_WORDS :: sim.VOF_SET_WORDS
+VOF_CLOCK_WORDS :: sim.VOF_CLOCK_WORDS
+VOF_CLOCK_PASSES :: sim.VOF_CLOCK_PASSES
+VOF_SOLVED :: sim.VOF_SOLVED
+VOF_FIXED_WORDS :: sim.VOF_FIXED_WORDS
+VOF_ONE :: sim.VOF_ONE
+VOF_CELL_COUNT :: sim.VOF_CELLS*sim.VOF_HEIGHT*sim.VOF_CELLS // cells of a grid's arrays
+Vof_Grid :: sim.Vof_Grid
+Vof_View :: sim.Vof_View
+Vof_Drive :: sim.Vof_Drive
+VOF_DRIVES :: sim.VOF_DRIVES
+
+// The volume of fluid of a Gpu_View vessel entity's fluid as it was made (read only: the grid holds still), the
+// drives of its steps and its slot among the world's grids; the floor of its sheet under each cell less its still
+// level, and whether it is wet: what the GPU steps and draws a copy from. False for another fluid.
+fluid_vof_view :: proc(physics:core.Ref(Physics_State),fluid:sim.Fluid_Handle,floor:^[SHALLOW_CELLS*SHALLOW_CELLS][2]f32) -> (grid:^Vof_Grid,view:^Vof_View,slot:int,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    w:=&physics.ptr.world
+    grid,view,slot,ok=sim.fluid_vof_view(w,fluid)
+    if ok && floor!=nil {ok=sim.fluid_sheet_floor(w,fluid,floor)}
+    return
+}
+
+// A device for the volumes of fluid of Vof_Mode.Gpu_Synced: the plugin that reaches the GPU (water) sets it in
+// each frame it can step them, physics_step gives it to the simulation of its step (sim.World_Desc.vof_device),
+// which calls it inside the step and takes back the same bits its twin on the CPU gives. Unset, they step on the
+// twin.
+@(storage,life="host")
+Vof_Device_Hook :: struct {
+    step:sim.Vof_Device,
+    user:rawptr,
+}
+VOF_CELLS_DEFAULT :: sim.VOF_CELLS_DEFAULT
+slosh_surface :: sim.slosh_surface
+slosh_surface_box :: sim.slosh_surface_box
+SHALLOW_CELLS :: sim.SHALLOW_CELLS
 Spectrum_Mode :: sim.Spectrum_Mode
 SPECTRUM_CASCADES :: sim.SPECTRUM_CASCADES
 SPECTRUM_SIZE :: sim.SPECTRUM_SIZE
@@ -78,6 +129,106 @@ Fluid :: struct {
 }
 
 FLUID_DEFAULT :: Fluid{density=1000}
+
+VESSEL_POINTS :: 16
+
+// The vessel a Fluid fills, in place of its Volume (sim/fluid_vessel.odin): a
+// solid of revolution about the up of the entity, upright whatever it turns,
+// whose profile gives the radius of the inside at each height over the entity,
+// bottom up, widening and then narrowing (a glass, a bottle, a crucible). Its
+// liquid is a mass, not a level: the level is the height that holds mass over
+// the density of the fluid (of its substance, when fluid_media gives one), so
+// a liquid that expands as it warms rises in the glass. Past what the vessel
+// holds it is full to its rim. No current, waves or ripples: as its entity
+// moves, its liquid sloshes as motion says (sim/fluid_slosh.odin).
+@(component,replicated,description="The vessel the Fluid of this entity fills, in place of its Volume: a solid of revolution about the up of the entity whose profile gives the radius of the inside at each height, bottom up (a glass, a bottle, a crucible). Its liquid has a mass, and rises to the level that holds it at its density; as the entity moves, it sloshes as motion says.")
+Fluid_Vessel :: struct {
+    mass:f32 `mirai:"min=0,unit=kg"`,              // of the liquid
+    count:u32 `mirai:"min=2,max=16"`,              // points of the profile
+    profile:[VESSEL_POINTS][2]f32 `mirai:"section=Profile,unit=m"`, // radius of the inside and height over the entity, each higher than the one before
+    motion:Fluid_Motion,                           // how its liquid moves as the entity does: Still stays level; Mechanical sloshes in the first two modes of the vessel, masses on springs (Dodge 2000); Shallow as a sheet of shallow water (Kurganov & Petrova 2007); Vof as a volume of fluid (Hirt & Nichols 1981)
+    ambient:f32 `mirai:"min=0,unit=kg/m3"`,        // of what surrounds it (the air): a Shallow sheet of a heavy gas feels the reduced gravity g (rho - ambient) / rho; 0 a vacuum
+    pour:f32 `mirai:"min=0,unit=m3/s"`,            // poured into the middle of a Shallow or Vof vessel; what passes the rim spills
+    pour_height:f32 `mirai:"min=0,unit=m"`,        // over the floor of the vessel, where the stream leaves its spout and falls from; 0 at the surface
+    pour_spout:f32 `mirai:"min=0,unit=m"`,         // across the spout; 0 for 1 cm. A rise of the pour disturbs the stream, whose cavity takes in air (Zhu et al. 2000)
+    pour_form:Pour_Form,                           // how a Vof vessel takes the pour: Source adds it without momentum; Stream as the jet, or past its break-up length its drops (Rayleigh 1878, Pilch & Erdman 1987), that push the liquid
+    cells:u32 `mirai:"max=32"`,                    // across the volume of fluid of a Vof vessel, 8 to 32; 0 for 24
+    form:Vof_Form,                                 // of a Vof vessel: Minimal relaxes its pressure 30 passes at most; Complete solves it (conjugate gradients and multigrid); Bounded also keeps F in [0, 1] by flux-corrected transport (Zalesak 1979)
+    forces:Vof_Forces,                             // of a Vof vessel past gravity: None; Viscous, its liquid's viscosity (implicit); Capillary, that and its surface tension (Brackbill et al. 1992)
+    mode:Vof_Mode,                                 // where a Vof vessel steps: Cpu, part of the world's state; Gpu_View on the GPU, drawn only (outside the state); Gpu_Synced on the GPU in fixed point, read back into the state, the same bits as on the CPU (Minimal's method, no forces, in both)
+    passes:Vof_Passes,                             // of a Vof vessel of the form Minimal, its pressure's passes a substep: Until_Solved stops once no cell draws in or forces out more than 1e-5 m/s; All runs the 30; By_Mode, the faster as measured in its mode: All for Gpu_View, Until_Solved for Cpu and Gpu_Synced
+    wetting:f32 `mirai:"min=-1,max=1"`,            // of a Capillary Vof vessel, cos of its liquid's contact angle with its wall: 1 water on clean glass (a small angle), -0.74 mercury on glass (128-148 degrees; Adamson & Gast table X-2); 0 meets it at 90 degrees
+    box:f32 `mirai:"min=0,unit=m"`,                 // half the depth along z of a vessel that is a box (a prism of its profile, whose radius is then half its width along x); 0 a solid of revolution. A box moves as Still, Shallow or Vof
+    obstacle:[3]f32 `mirai:"unit=m"`,              // of a box: a block on its floor across its depth, from x [0] to [1] from its axis, [2] high; [2] 0 none
+    gate:f32 `mirai:"unit=m"`,                     // of a box: x from its axis of a wall that holds its liquid on the -x side, a dam; 0 none
+    gate_open:bool,                                // the gate is lifted and the dam breaks; closed again, the vessel fills again behind it
+}
+
+// A tumbler: 4 cm across the inside, 10 cm high, with 100 g of water, that sloshes as it moves.
+FLUID_VESSEL_DEFAULT :: Fluid_Vessel{mass=0.1,count=2,profile={0={0.04,0.005},1={0.04,0.1}},motion=.Mechanical}
+
+// m3 a vessel holds to its rim, by its profile as it is drawn (scaled by its entity).
+fluid_vessel_capacity :: proc(vessel:Fluid_Vessel,scale:=[3]f32{1,1,1}) -> f32 {
+    points:[VESSEL_POINTS]mm.Path_Point
+    count:=vessel_points(vessel,scale,&points)
+    return count>=2?sim.vessel_capacity(points[:count],max(vessel.box,0)*abs(scale.z),vessel.box>0?vessel.obstacle:{}):0
+}
+
+// The points of the profile of a vessel, as the simulation takes them: x the radius and y the height over
+// its entity, // scaled by the entity (the radius by its larger scale across).
+@(private)
+vessel_points :: proc(vessel_in:Fluid_Vessel,scale:[3]f32,out:^[VESSEL_POINTS]mm.Path_Point) -> int {
+    vessel:=vessel_in
+    count:=int(min(vessel.count,VESSEL_POINTS))
+    across:=max(abs(scale.x),abs(scale.z))
+    for p,i in vessel.profile[:count] {out[i]={position={p[0]*across,p[1]*abs(scale.y),0}}}
+    return count
+}
+
+// What the substance of a Fluid is at its state: the plugin that knows media
+// (fluids) writes it from a medium, its temperature and its pressure, and the
+// simulation, the water and the audio read it in place of Fluid.density and of
+// the constants of water. A Fluid without it is the water its density says.
+@(component,life="runtime",description="The properties of the substance of a Fluid at its temperature and pressure, from its medium: what the simulation, the water and the audio read in place of the constants of water.")
+Fluid_Properties :: struct {
+    temperature:f32 `mirai:"transient,readonly,unit=K"`,
+    density:f32 `mirai:"transient,readonly,unit=kg/m3"`,
+    viscosity:f32 `mirai:"transient,readonly,unit=Pa s"`,       // dynamic
+    surface_tension:f32 `mirai:"transient,readonly,unit=N/m"`,  // 0 for a gas
+    sound_speed:f32 `mirai:"transient,readonly,unit=m/s"`,
+    // Nepers a meter it takes of sound at 400, 2530 and 16000 Hz, the middles of the bands the audio mixes
+    // in, by its medium's model; zero: unknown, its viscosity alone (fluid_sound_absorption).
+    sound_absorption:[3]f32 `mirai:"transient,readonly,unit=1/m"`,
+    refractive_index:[3]f32 `mirai:"transient,readonly"`,       // at 650, 550 and 450 nm
+    absorption:[3]f32 `mirai:"transient,readonly,unit=1/m"`,    // Beer-Lambert, at the same
+    emission:[3]f32 `mirai:"transient,readonly,unit=nits"`,     // of a melt's surface at its temperature, linear sRGB
+    reflectance:[3]f32 `mirai:"transient,readonly"`,            // of a melt (opaque), at normal incidence: 1 - its emissivity
+    flags:Fluid_Property_Flags `mirai:"transient,readonly"`,
+}
+
+Fluid_Property_Flag :: enum u32 {
+    Gas,          // drawn and heard as a gas, not as water
+    Melt,         // a molten solid: it glows by its emissivity
+    Out_Of_Range, // its temperature is outside the range its models hold for
+}
+Fluid_Property_Flags :: bit_set[Fluid_Property_Flag;u32]
+
+// Nepers a meter a fluid of those properties takes of a sound of frequency Hz by its viscosity alone,
+// the classical absorption of Stokes (1845): 2 mu w^2 / (3 rho c^3), what a fluid without
+// sound_absorption is heard through. A lower bound: heat conduction and the relaxation of its molecules
+// take more (in water three times more, in air ten to a hundred times). 0 without a density or a speed of
+// sound.
+fluid_sound_absorption :: proc "contextless" (p:Fluid_Properties,frequency:f32) -> f32 {
+    if !(p.density>0) || !(p.sound_speed>0) {return 0}
+    w:=2*math.PI*f64(frequency)
+    c:=f64(p.sound_speed)
+    return f32(2*f64(p.viscosity)*w*w/(3*f64(p.density)*c*c*c))
+}
+
+// The kinematic viscosity (m2/s) of a fluid of those properties; 0 without a density.
+fluid_kinematic_viscosity :: proc "contextless" (p:Fluid_Properties) -> f32 {
+    return p.viscosity/p.density if p.density>0 else 0
+}
 
 // The waves on the surface of a Fluid whose Volume is a Plane, a Box or an
 // Outline. Of the model Gerstner, on any of them: those the Wind of the world
@@ -136,7 +287,7 @@ Wave_Train :: struct {
 
 FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3}
 
-@(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves
+@(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves without a world to give it (the waves of a Fourier sea keep it: their spectra are fits of seas of the Earth)
 @(private) WAVE_PEAK_LOW :: f32(0.8) // of the frequency at the peak of the sea of the wind, the lowest of its waves
 @(private) WAVE_PEAK_HIGH :: f32(4)  // and the highest
 
@@ -144,7 +295,7 @@ FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,cutof
 // (x and z of the world): the waves of its own first, then those of the wind in the places left, from the
 // longest. The height of these is that of the sea of Pierson-Moskowitz under that wind (at 10 m), by
 // Fluid_Waves.wind.
-fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_Waves) {
+fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32,gravity:=WAVE_GRAVITY) -> (out:sim.Fluid_Waves) {
     if waves.model==.Fourier {
         out.model=.Fourier
         s:=&out.spectrum
@@ -163,12 +314,12 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
     rng:=base.rng_make(u64(waves.seed),0x57415645)
     unit :: proc "contextless" (rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<24)}
     toward :: proc "contextless" (angle:f32) -> [2]f32 {return {-mm.sin_det(angle),-mm.cos_det(angle)}}
-    deep :: proc "contextless" (length:f32) -> f32 {return math.sqrt(WAVE_GRAVITY*length/(2*math.PI))}
+    deep :: proc "contextless" (length,gravity:f32) -> f32 {return math.sqrt(gravity*length/(2*math.PI))}
     speed:=max(waves.speed,0)
     out.steepness=clamp(waves.steepness,0,1)
     for train in waves.waves {
         if !(train.amplitude>0) || !(train.length>0) || out.count==FLUID_WAVES {continue}
-        out.waves[out.count]={direction=toward(yaw+train.yaw),length=train.length,amplitude=train.amplitude,speed=speed*deep(train.length),phase=2*math.PI*unit(&rng)}
+        out.waves[out.count]={direction=toward(yaw+train.yaw),length=train.length,amplitude=train.amplitude,speed=speed*deep(train.length,gravity),phase=2*math.PI*unit(&rng)}
         out.count+=1
     }
     blowing:=math.sqrt(wind.x*wind.x+wind.y*wind.y)
@@ -177,9 +328,9 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
     // The spectrum of Pierson-Moskowitz under the wind (Horvath 2015 eq. 18, sim.SPECTRUM_PM_ALPHA), in bands of
     // equal ratio from below its peak, (4 beta / 5)^(1/4) w_0, to above it. Its significant height 4 sqrt(m0) is
     // 4 sqrt(alpha / (4 beta)) g / w_0^2.
-    w0:=WAVE_GRAVITY/(sim.SPECTRUM_PM_HEIGHT*blowing)
+    w0:=gravity/(sim.SPECTRUM_PM_HEIGHT*blowing)
     peak:=mm.pow_det(f32(0.8*sim.SPECTRUM_PM_BETA),0.25)*w0
-    height:=4*math.sqrt(f32(sim.SPECTRUM_PM_ALPHA/(4*sim.SPECTRUM_PM_BETA)))*WAVE_GRAVITY/(w0*w0)*waves.wind
+    height:=4*math.sqrt(f32(sim.SPECTRUM_PM_ALPHA/(4*sim.SPECTRUM_PM_BETA)))*gravity/(w0*w0)*waves.wind
     ratio:=left>1?mm.pow_det(WAVE_PEAK_HIGH/WAVE_PEAK_LOW,1/f32(left-1)):1
     band:=left>1?math.sqrt(ratio)-1/math.sqrt(ratio):1
     along:=math.atan2(-wind.x,-wind.y)
@@ -187,11 +338,11 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
     first:=int(out.count)
     for i in 0..<left {
         w:=peak*WAVE_PEAK_LOW*mm.pow_det(ratio,f32(i))
-        density:=f32(sim.SPECTRUM_PM_ALPHA)*WAVE_GRAVITY*WAVE_GRAVITY/mm.pow_det(w,5)*mm.exp_det(-f32(sim.SPECTRUM_PM_BETA)*mm.pow_det(w0/w,4))
+        density:=f32(sim.SPECTRUM_PM_ALPHA)*gravity*gravity/mm.pow_det(w,5)*mm.exp_det(-f32(sim.SPECTRUM_PM_BETA)*mm.pow_det(w0/w,4))
         amplitude:=math.sqrt(2*density*w*band)
-        length:=2*math.PI*WAVE_GRAVITY/(w*w)
+        length:=2*math.PI*gravity/(w*w)
         stray:=clamp(waves.spread,0,1)*0.5*math.PI*(2*unit(&rng)-1)
-        out.waves[first+i]={direction=toward(along+stray),length=length,amplitude=amplitude,speed=speed*deep(length),phase=2*math.PI*unit(&rng)}
+        out.waves[first+i]={direction=toward(along+stray),length=length,amplitude=amplitude,speed=speed*deep(length,gravity),phase=2*math.PI*unit(&rng)}
         energy+=0.5*amplitude*amplitude
     }
     // The significant height of a sea is 4 sqrt(m0), m0 the sum of a^2/2 of its waves.
@@ -222,6 +373,9 @@ Fluid_Info :: struct {
     desc:sim.Fluid_Desc, // in the world, with the scale
     bounds:mm.Aabb,
     top:f32,             // the height of its still surface, the top of a dry prism; desc.waves move it
+    slosh:[2]f32,        // m of a vessel: the height of the wave of the first mode of its sloshing at its wall toward +x and +z of the world (sim.slosh_surface)
+    slosh2:[2]f32,       // m of a vessel: that of its second mode
+    slosh_radius:f32,    // m of a vessel: of its free surface
 }
 
 // The fluid at a point, through the one surface query the physics reads too: the surface over a point in
@@ -249,11 +403,88 @@ fluids_in :: proc(physics:core.Ref(Physics_State),box:mm.Aabb,out:[]Fluid_Info) 
             desc,_:=sim.fluid_desc(w,handle)
             bounds:=sim.fluid_bounds(w,handle)
             top:=desc.shape==.Path || desc.shape==.Round?bounds.max.y:desc.position.y
-            out[written+i]={entity=core.Entity(desc.user_data),fluid=handle,desc=desc,bounds=bounds,top=top}
+            info:=Fluid_Info{entity=core.Entity(desc.user_data),fluid=handle,desc=desc,bounds=bounds}
+            if desc.shape==.Vessel {info.slosh,info.slosh2,info.slosh_radius,top=sim.fluid_slosh(w,handle)}
+            info.top=top
+            out[written+i]=info
         }
         written+=batch
     }
     return count
+}
+
+// The first mode of the sloshing of the liquid of a vessel entity as it rings: its frequency (Hz, damped) and the
+// seconds it takes to settle by 1/e (0 when nothing damps it). false for an entity whose liquid holds still or fills
+// no vessel.
+fluid_slosh_mode :: proc(physics:core.Ref(Physics_State),e:core.Entity) -> (hertz,settle:f32,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    link:=core.entity_map_get(&physics.ptr.fluids,e)
+    if link==nil {return}
+    omega,gamma,found:=sim.fluid_slosh_mode(&physics.ptr.world,link.fluid)
+    if !found {return}
+    // Over critical damping it does not ring, and settles at the slower of its two rates.
+    hertz=f32(omega*math.sqrt(max(1-gamma*gamma,0))/(2*math.PI))
+    if rate:=omega*(gamma-math.sqrt(max(gamma*gamma-1,0)));rate>0 {settle=f32(1/rate)}
+    return hertz,settle,true
+}
+
+// The sheet of shallow water of a vessel (Fluid_Motion.Shallow): its free surface at each cell less its still
+// level (m; 0 over a wall), and the half width of its grid. False for a fluid without one.
+fluid_shallow :: proc(physics:core.Ref(Physics_State),fluid:sim.Fluid_Handle,out:^[SHALLOW_CELLS*SHALLOW_CELLS]f32) -> (half:f32,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    return sim.fluid_shallow_heights(&physics.ptr.world,fluid,out)
+}
+
+// How the liquid of a vessel entity moves (Fluid_Vessel.motion as the simulation took it) and the cells across
+// its volume of fluid (0 for another motion); false for an entity without a fluid.
+fluid_motion :: proc(physics:core.Ref(Physics_State),e:core.Entity) -> (motion:Fluid_Motion,cells:u32,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    link:=core.entity_map_get(&physics.ptr.fluids,e)
+    if link==nil {return}
+    desc,found:=sim.fluid_desc(&physics.ptr.world,link.fluid)
+    if desc.motion==.Vof {cells=desc.cells!=0?desc.cells:sim.VOF_CELLS_DEFAULT}
+    return desc.motion,cells,found
+}
+
+// What landed in vessels in the last step, one entry for each vessel where some did, by its entity: the liquid
+// that fell free across a cell at least onto the liquid of a volume of fluid, or the air a stream poured into a
+// vessel took in, steadily or by the cavity of a disturbance (sim.pour_aerates, sim.pour_entrains). Returns how
+// many it wrote.
+VOF_GRIDS :: sim.VOF_GRIDS // vessels a world steps as volumes of fluid at most
+FLUID_LANDINGS :: 16       // landings a reader takes a step at most
+
+Fluid_Landing :: struct {
+    entity:core.Entity,
+    volume:f32, // m3
+    speed:f32,  // m/s down, on average
+    at:[3]f32,  // in the world, on the level of the vessel
+    kind:Landing_Kind, // liquid that fell back, air a pour took in, liquid that met a wall, or air a wave trapped against one
+    radius:f32, // m: of a pour's air, the Hinze radius of its bubbles (sim.pour_hinze); of a pocket, its hemisphere's; 0 unknown
+    pocket:[3]f32, // of a pocket, as Topliss et al. take it: the radius of its semicircular section on the wall, d over the floor, h under the surface (m)
+}
+
+fluid_landings :: proc(physics:core.Ref(Physics_State),out:[]Fluid_Landing) -> (count:int) {
+    if physics.ptr==nil || !physics.ready {return}
+    found:[FLUID_LANDINGS]sim.Fluid_Landing
+    count=sim.fluid_landings(&physics.ptr.world,found[:min(len(out),len(found))])
+    for l,i in found[:count] {out[i]={core.Entity(l.user_data),l.volume,l.speed,l.at,l.kind,l.radius,l.pocket}}
+    return
+}
+
+// What moving the liquids of vessels has cost a world so far, all told: steps, the wall time they took, and the
+// work of its volumes of fluid and sheets. A reader takes the difference between two reads.
+Fluid_Costs :: struct {
+    steps:int,
+    seconds:f64,
+    vof_substeps,vof_krylov,vof_passes,vof_dropped:int,
+    shallow_substeps,shallow_dropped:int,
+    vof_device_steps,vof_twin_steps:int, // steps of Gpu_Synced volumes of fluid on a device, and on the CPU's twin
+}
+
+fluid_costs :: proc(physics:core.Ref(Physics_State)) -> (costs:Fluid_Costs,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    s:=&physics.ptr.world.stats
+    return {s.fluid_steps,s.fluid_seconds,s.vof_substeps,s.vof_krylov,s.vof_passes,s.vof_dropped,s.shallow_substeps,s.shallow_dropped,s.vof_device_steps,s.vof_twin_steps},true
 }
 
 Fluid_Fold :: sim.Fluid_Fold
@@ -315,6 +546,7 @@ fluids_sync :: proc(
     state:^Physics_State,fluids:^core.Table(Fluid,.Read),volumes:^core.Table(volume.Volume,.Read),locals:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,.Read),problems:^core.Problems,
     waves:^core.Table(Fluid_Waves,.Read)=nil,winds:^core.Table(volume.Wind,.Read)=nil,worlds:^core.Table(core.World_Transform,.Read)=nil,
     splines:^core.Table(volume.Spline,.Read)=nil,ground:core.Ground_Query={},under:[]mm.Aabb=nil,sections:^core.Table(scene.Scene_Reference,.Read)=nil,
+    properties:^core.Table(Fluid_Properties,.Read)=nil,vessels:^core.Table(Fluid_Vessel,.Read)=nil,
 ) {
     if fluids==nil {return}
     seen:=core.version(fluids)+core.layout(fluids)+core.version(locals)+core.layout(locals)+core.version(parents)+core.layout(parents)+u64(state.epoch)
@@ -327,6 +559,11 @@ fluids_sync :: proc(
         }
     }
     if splines!=nil {seen+=core.version(splines)+core.layout(splines)}
+    if properties!=nil {seen+=core.version(properties)+core.layout(properties)}
+    if vessels!=nil {seen+=core.version(vessels)+core.layout(vessels)}
+    // The gravity of the world: the speed of the waves and the ripples follow it.
+    gravity:=linalg.length(sim.world_gravity(&state.world))
+    seen+=u64(transmute(u32)gravity)
     // A river lies on the ground: when nothing else changed, only the rivers
     // whose reach a box under where the ground changed overlaps are laid again.
     only_ground:=seen==state.fluids_synced
@@ -345,6 +582,7 @@ fluids_sync :: proc(
     }
     changed:=false
     laid:[FLUID_PATH_POINTS]mm.Path_Point
+    profile:[VESSEL_POINTS]mm.Path_Point
     for row in 0..<core.count(fluids) {
         e:=core.entity_at(fluids,row)
         world,_:=core.world_of(locals,parents,e)
@@ -358,6 +596,13 @@ fluids_sync :: proc(
         // A sea, a prism of a box or an outline (a lake, a pool), or a path along the spline (a river); of
         // any other region, a prism without points, which the simulation refuses.
         desc:=sim.Fluid_Desc{shape=.Prism,position=world.position,density=fluid.density,current=mm.quat_rotate(turn,fluid.current),priority=fluid.priority,user_data=u64(e)}
+        // What its substance is at its state, when the fluid_media plugin wrote it: a dry box (density 0)
+        // stays dry whatever it names.
+        if properties!=nil {
+            if made,has:=core.get(properties,e);has && fluid.density>0 && made.density>0 {
+                desc.density,desc.viscosity,desc.surface_tension=made.density,made.viscosity,made.surface_tension
+            }
+        }
         points:[]mm.Path_Point
         shaped:=has_region && region.shape==.Plane
         if shaped {desc.shape=.Plane}
@@ -387,16 +632,38 @@ fluids_sync :: proc(
             desc.shape,desc.position,desc.current=.Path,{},fluid.current
             shaped=true
         }
+        // A vessel fills its profile with the volume of its mass at the density of the fluid.
+        vessel:Fluid_Vessel
+        in_vessel:=false
+        if vessels!=nil {vessel,in_vessel=core.get(vessels,e)}
+        if in_vessel {
+            points=profile[:vessel_points(vessel,linalg.abs(world.scale),&profile)]
+            desc.shape,desc.position,desc.current,desc.depth=.Vessel,world.position,{},0
+            desc.volume=desc.density>0?max(vessel.mass,0)/desc.density:0
+            desc.motion,desc.ambient,desc.pour=vessel.motion,max(vessel.ambient,0),max(vessel.pour,0)
+            desc.pour_height,desc.pour_spout,desc.pour_form=max(vessel.pour_height,0),max(vessel.pour_spout,0),vessel.pour_form
+            box:=max(vessel.box,0)*abs(world.scale.z)
+            if box>0 {
+                desc.box,desc.obstacle,desc.gate,desc.gate_open=box,vessel.obstacle,vessel.gate,vessel.gate_open
+                // A box rolls with its entity about z: the angle its up leans by toward -x.
+                up:=mm.quat_rotate(world.rotation,{0,1,0})
+                desc.tilt=clamp(math.atan2(-up.x,up.y),-1.5,1.5)
+            }
+            desc.cells=vessel.cells!=0?clamp(vessel.cells,sim.VOF_CELLS_LEAST,sim.VOF_CELLS):0
+            desc.form,desc.forces,desc.mode,desc.passes,desc.wetting=vessel.form,vessel.forces,vessel.mode,vessel.passes,clamp(vessel.wetting,-1,1)
+            desc.carrier=vessel_carrier(state,parents,e)
+            shaped=true
+        }
         path_key:=base.hash64(slice.to_bytes(points))
         raised:Fluid_Waves
         has_waves:=false
-        if waves!=nil {raised,has_waves=core.get(waves,e)}
+        if waves!=nil && !in_vessel {raised,has_waves=core.get(waves,e)}
         if has_waves && shaped && desc.shape==.Prism && raised.model==.Fourier {
             core.report(problems,e,"physics.fluid_waves","its Fluid_Waves of the model Fourier makes no waves: a spectral sea fills a Plane, and a box or an outline holds still water; use the model Gerstner or a Volume of shape Plane")
         } else if has_waves && shaped && desc.shape==.Round {
             core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a Sphere, a Capsule or a Cylinder holds still water; use a Volume of shape Box or Outline, or remove the Fluid_Waves")
         } else if has_waves && shaped && desc.shape!=.Path {
-            desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position))
+            desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position),gravity if gravity>0 else WAVE_GRAVITY)
         } else if has_waves && shaped {
             // A river takes only the ripples of its Fluid_Waves: its surface follows its points.
             desc.waves.ripple_cell,desc.waves.ripple_damping=max(raised.ripple_cell,0),max(raised.ripple_damping,0)
@@ -436,7 +703,9 @@ fluids_sync :: proc(
         l.refused=l.fluid=={}
         changed=true
         if !l.refused {continue}
-        if desc.shape==.Path {
+        if desc.shape==.Vessel {
+            core.report(problems,e,"physics.fluid_vessel","its Fluid is not made in its vessel: a Fluid_Vessel needs a Fluid of density above 0, a mass above 0, and from 2 to %d points of its profile, each higher than the one before, with radii at or over 0 and some over it, widening and then narrowing (never widening again); fix its profile, its mass or its density",VESSEL_POINTS)
+        } else if desc.shape==.Path {
             core.report(problems,e,"physics.fluid_path","its Fluid is not made along its path: water along a path needs a Fluid of density above 0 whose current along the path (z) is 0, since it flows along at the speed of its points, and from 2 to %d points of its Spline, each finite with width and height above 0 and apart from the next; fix its density, its current or its points",volume.SPLINE_POINTS)
         } else if !shaped {
             core.report(problems,e,"physics.fluid","its Fluid is not made: a fluid fills a Volume of shape Plane (a sea: everything under its entity), Box (a pool), Outline (a lake: the loop of the points of its Spline), Sphere, Capsule or Cylinder, or follows the Spline of its entity (a river); add that Volume (volume.plane, volume.box, volume.outline, volume.sphere, volume.capsule, volume.cylinder) or a Spline")
@@ -451,6 +720,29 @@ fluids_sync :: proc(
     }
     if changed {fluids_overlaps_report(state,problems)}
     state.fluids_synced=seen
+}
+
+// The body a vessel rides on, which its liquid acts back on: the body of its entity or of the nearest ancestor
+// with one (a Collider of a child is part of its ancestor's body); none past VESSEL_CARRIER_DEPTH ancestors.
+VESSEL_CARRIER_DEPTH :: 16
+
+@(private)
+vessel_carrier :: proc(state:^Physics_State,parents:^core.Table(core.Parent,.Read),e:core.Entity) -> sim.Body_Handle {
+    at:=e
+    for _ in 0..<VESSEL_CARRIER_DEPTH {
+        if l:=link_find(state,at);l!=nil {
+            if l.kind==.Body {return l.body}
+            if l.kind==.Compound {
+                if l.owner==core.NONE {return {}}
+                at=l.owner
+                continue
+            }
+        }
+        parent,has:=core.get(parents,at)
+        if !has || parent.entity==core.NONE {return {}}
+        at=parent.entity
+    }
+    return {}
 }
 
 // The wind over a point of the water, x and z of the world.

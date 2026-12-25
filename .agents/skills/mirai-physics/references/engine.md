@@ -107,6 +107,8 @@ Contracts:
   `world_ticks`. When several end together the highest priority decides the finish; on a tie,
   `Zero`, then the lowest `Clamp`. An override that goes on discards it
   ([guide](../../../../docs/game/character/layered-moves.md)).
+- **Swimming** happens only in a fluid the [state](character.md#in-a-fluid) says is `Buoyant`: a
+  heavy gas is walked on, and a swimmer whose fluid no longer bears it falls out of the swim.
 - **`launch`** is the way to throw a character. `phys.set_velocity` is for one without locomotion:
   its drive of the next tick would fight it.
 - Saves keep mode, moves, slide and climb, and go on from there.

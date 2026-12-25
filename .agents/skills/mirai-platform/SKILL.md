@@ -23,6 +23,12 @@ SDL; `platform/audio_device.odin` is the only thing that joins the two.
   [sounds](references/audio.md#sounds), [voices](references/audio.md#voices),
   [buses, sends and limiter](references/audio.md#buses),
   [reverb](references/audio.md#reverb) and [positional audio](references/audio.md#positional-audio).
+- The room reverb as a plate or a feedback delay network that rings for the times of each band:
+  [reverb](references/audio.md#reverb).
+- How long the room of a listener rings, measured by rays, and the reverb driven by it (plugin
+  `acoustics`): [surfaces](references/acoustics.md#surfaces), [rays](references/acoustics.md#rays),
+  [decay](references/acoustics.md#decay), [the reverb](references/acoustics.md#the-reverb) and
+  [cost](references/acoustics.md#settings-and-cost).
 - Code: one file per topic in `platform/` and `audio/`. What depends on the system goes in
   variants with build tags and the same signatures (`*_windows`, `*_posix`, `*_darwin`,
   `*_linux`, `*_other`). `events.odin` translates SDL; `mix.odin` is the voice on the audio

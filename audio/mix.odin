@@ -33,9 +33,12 @@ Voice_Start :: struct {
     doppler:f32,
     occlusion:f32,
     transmission:[BANDS]f32,
+    crossing:[BANDS]f32, // of the amplitude of each band, over the loudest, across the surface between its fluid and its listener's
     reverb:f32,
     listener:u8,
     lowpass:f32, // Hz; 0: none
+    formants:f32, // the scale of its formants (formants.odin); 0: as recorded
+    fall:f32, // nepers it falls in each frame of its source (Voice_Desc.fall)
 }
 Voice_Phase :: enum u8 {Free,Playing,Paused}
 Mix_Voice :: struct {
@@ -59,7 +62,9 @@ Mix_Voice :: struct {
     // from in the listener's space, and what the last chunk ended with.
     direct_gain:f32,
     eq_target,eq_gains:[BANDS]f32,
-    eq:[2][BANDS]Biquad,eq_state:[2][2][BANDS]Biquad_State,eq_current:u8, // state per cascade and channel
+    eq:[2][EQ_STAGES]Biquad,eq_state:[2][2][EQ_STAGES]Biquad_State,eq_current:u8, // state per cascade and channel
+    eq_count:[2]u8, // filters each cascade runs
+    eq_depth:Eq_Depth, // that the current cascade was made for
     eq_on:bool,
     direction:[3]f32,
     blend:f32, // share of its direction, below 1 within its near radius
@@ -72,11 +77,24 @@ Mix_Voice :: struct {
     // or, with tail_pause, pauses.
     tail,tail_pause:bool,
     reverb_now:f32, // the send, ramped over every chunk from where it was
+    send_scale:f32, // of a spatial voice in a room of measured level: its direct gain at 1 m over its gain where it is (spatial_gains)
+    // Its early reflections (reflections.odin): the taps of its images as its last chunk played them, the volume
+    // they were worked out at, their level (0 while it pauses or stops) and the states of its crossover.
+    taps:[REFLECTIONS_MAX]Tap,
+    tap_count:u8,
+    taps_volume:f32,
+    reflect_level:f32,
+    split:[SPLIT_STATES]Biquad_State,       // of its mid, or of its left channel when it reflects both
+    split_right:[SPLIT_STATES]Biquad_State, // of its right channel when it reflects both
+    formant_slot:u8, // 1 + its slot of mixer.formant_slots; 0: none
+    formant_tried:bool,
     filter:Biquad_Fade, // its low-pass
+    fallen:f32, // nepers it has fallen by its fall
     next:Voice_Start,has_next:bool,
 }
 
 voice_begin :: proc "contextless" (m:^Mixer,v:^Mix_Voice,start:Voice_Start) {
+    formant_release(m,v)
     v^={start=start}
     v.phase=.Paused if start.paused else .Playing
     v.cursor=u64(start.offset if start.source.feed<0 else min(start.offset,1))<<32
@@ -86,13 +104,15 @@ voice_begin :: proc "contextless" (m:^Mixer,v:^Mix_Voice,start:Voice_Start) {
     }
     v.spatial_dirty=true
     v.spatial_pitch=1
-    v.reverb_now=start.reverb
+    v.reverb_now=-1 // its first chunk sends at once what it sends (voice_post), not ramped from a guess
+    v.send_scale=1
     v.filter.now,v.filter.on=biquad_of({kind=.Lowpass,frequency=start.lowpass},f32(m.sample_rate))
+    v.fallen=start.fall*f32(start.offset)
     if start.spatial && start.attenuation.delay {
         // DirectSimulator::calcDelay, applied once to where the voice starts.
         l:=listener_of(m,start.listener)
         _,distance:=listener_direction(l.position,l.rotation,start.position)
-        frames:=min(f64(distance)/f64(m.speed_of_sound)*f64(m.sample_rate)+0.5,f64(max(u32)))
+        frames:=min(f64(distance)/f64(l.speed_of_sound)*f64(m.sample_rate)+0.5,f64(max(u32)))
         v.start_frame=max(v.start_frame,m.clock)+u64(frames)
     }
 }
@@ -103,6 +123,7 @@ voice_end :: proc "contextless" (m:^Mixer,index:u32) {
     v:=&m.voices[index]
     generation:=v.generation
     feed_release(m,&v.start)
+    formant_release(m,v)
     v.phase=.Free
     if v.has_next {
         next:=v.next
@@ -145,6 +166,8 @@ voice_command :: proc "contextless" (m:^Mixer,command:^Command) {
         case .Voice_Reverb:target.reverb=command.value
         case .Voice_Listener:target.listener=u8(command.frames)
         case .Voice_Lowpass:target.lowpass=command.value
+        case .Voice_Formants:target.formants=command.value
+        case .Voice_Crossing:target.crossing=command.vectors[0]
         }
         return
     }
@@ -193,6 +216,11 @@ voice_command :: proc "contextless" (m:^Mixer,command:^Command) {
     case .Voice_Listener:
         v.listener=u8(command.frames)
         v.spatial_dirty=true
+    case .Voice_Crossing:
+        v.crossing=command.vectors[0]
+        v.spatial_dirty=true
+    case .Voice_Formants:
+        if v.formants>0 {v.formants=command.value}
     case .Voice_Lowpass:
         if command.value==v.lowpass {return}
         v.lowpass=command.value
@@ -241,8 +269,10 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     }
     offset:=0
     if clock<v.start_frame {offset=int(v.start_frame-clock)}
+    moved:=v.spatial_dirty || v.listener_serial!=m.listener_serial // before voice_gains works it out
     target:=voice_gains(m,v)
     if v.pausing || v.stopping {target={}}
+    fresh:=!v.base_valid // its first chunk: its gains and its reflections start where they are
     if !v.base_valid {v.base=target;v.base_valid=true}
     mixed:=target
     pans:[2][4]f32
@@ -256,20 +286,45 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     // A voice that is placed, sent or filtered is mixed apart first.
     sent:=v.reverb>0 || v.reverb_now>0
     filtered:=v.filter.on || v.filter.fading
-    apart:=placed || sent || filtered
+    // A voice with reflections is mixed apart at unity first: its reflections are of that, its gains come after.
+    reflecting:=v.spatial && (v.tap_count>0 || m.images[index].count>0 && m.images[index].generation==v.generation)
+    // So is one whose formants move.
+    shifting:=formant_take(m,v)
+    // And one that falls: its fall is the sound's own, before all the rest.
+    falling:=v.fall!=0
+    unity:=reflecting || shifting || falling
+    apart:=placed || sent || filtered || unity
     if apart {
         out=raw_data(m.voice_scratch)
         #no_bounds_check for i in offset*2..<n*2 {out[i]=0}
     }
     span:=f32(n-offset)
     alive:=true
+    gains,base:=mixed,v.base
+    if unity {
+        gains=[4]f32{1,0,0,1} if v.source.channels==2 else {1,0,0,0}
+        v.base=gains
+    }
     if v.source.feed>=0 {
-        alive=feed_voice_mix(m,v,out,offset,n,min(step,FEED_STEP_MAX),mixed,span)
+        alive=feed_voice_mix(m,v,out,offset,n,min(step,FEED_STEP_MAX),gains,span)
     } else {
-        alive,_=segments_mix(v,v.source.samples,u64(v.source.frames),v.loop,false,false,out,offset,n,max(step,1),mixed,span)
+        alive,_=segments_mix(v,v.source.samples,u64(v.source.frames),v.loop,false,false,out,offset,n,max(step,1),gains,span)
+    }
+    if unity {
+        if falling {fall_run(out,offset,n,&v.fallen,v.fall*f32(f64(step)/f64(ONE)))}
+        // Its tract, then its own low-pass, so its reflections are as it is; linear, so before its gains as after.
+        if shifting {formant_run(m,v,out,offset,n)}
+        if filtered {biquad_fade_run(&v.filter,out,offset,n)}
+        if reflecting {
+            level:=f32(0) if v.pausing || v.stopping else 1
+            if fresh {v.reflect_level=level}
+            voice_reflect(m,index,out,offset,n,moved,fresh,v.reflect_level,level)
+            v.reflect_level=level
+        }
+        gains_ramp(out,offset,n,base,mixed)
     }
     v.base=target
-    if filtered {biquad_fade_run(&v.filter,out,offset,n)}
+    if filtered && !unity {biquad_fade_run(&v.filter,out,offset,n)}
     if placed && spatial_post(m,v,out,offset,n,pans,silent) {
         // Binaural: its mid sent as one source, then added to the sums of its
         // bus; a silent one adds nothing once its last block is complete. A
@@ -301,6 +356,18 @@ voice_mix_chunk :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     if v.pausing {v.pausing=false;v.phase=.Paused}
 }
 
+// Takes stereo frames [from,to) of out down as a voice falls: from fallen nepers, rate more in each frame.
+@(private)
+fall_run :: proc "contextless" (out:[^]f32,from,to:int,fallen:^f32,rate:f32) #no_bounds_check {
+    level,down:=math.exp(-fallen^),math.exp(-rate)
+    for k in from..<to {
+        out[k*2]*=level
+        out[k*2+1]*=level
+        level*=down
+    }
+    fallen^+=rate*f32(to-from)
+}
+
 // Adds the silent block of a voice that went silent, which completes its last one.
 voice_tail :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
     v:=&m.voices[index]
@@ -317,7 +384,9 @@ voice_tail :: proc "contextless" (m:^Mixer,index:u32,n:int,clock:u64) {
 // Sends frames [from,to) of a voice mixed apart to the reverb, and adds them
 // to its bus when there is one.
 voice_post :: proc "contextless" (m:^Mixer,v:^Mix_Voice,src,bus:[^]f32,from,to:int) {
-    s0,ds:=v.reverb_now,(v.reverb-v.reverb_now)/f32(to-from)
+    target:=v.reverb*(v.send_scale if v.spatial else 1)
+    from_now:=v.reverb_now if v.reverb_now>=0 else target
+    s0,ds:=from_now,(target-from_now)/f32(to-from)
     send:=raw_data(m.reverb_input)
     #no_bounds_check for k in from..<to {
         left,right:=src[k*2],src[k*2+1]
@@ -329,7 +398,7 @@ voice_post :: proc "contextless" (m:^Mixer,v:^Mix_Voice,src,bus:[^]f32,from,to:i
         send[k*2]+=left*g
         send[k*2+1]+=right*g
     }
-    v.reverb_now=v.reverb
+    v.reverb_now=target
 }
 
 // Mixes output frames [from,to) of a chunk from a source laid out in memory.

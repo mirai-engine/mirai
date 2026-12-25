@@ -83,8 +83,15 @@ Ground_Flags :: bit_set[Ground_Flag;u32]
 Fluid_Flag :: enum u32 {
     In_Fluid,   // some of the body is under the surface of a fluid
     Underwater, // its head is
+    Buoyant,    // that fluid would bear at least BUOYANT_SHARE of its weight under it, so it can swim there
 }
 Fluid_Flags :: bit_set[Fluid_Flag;u32]
+
+// The share of the weight of a character its fluid bears once it is under, ρ fluid over ρ body, from which
+// it is Buoyant there: a choice, not a measure. Of a body of 985 kg/m3 water bears 1.01, ethanol 0.8 and
+// mercury 14, but SF6 0.006 and air 0.001, so no gas holds a swimmer. A body of no density is taken as
+// CHARACTER_DESC_DEFAULT's.
+BUOYANT_SHARE :: 0.5
 
 // What the last step left of a character. Its ground is found again at the end of every step, where the
 // next one starts, so the locomotion that runs between two steps decides on it.
@@ -816,6 +823,8 @@ character_fluid_keep :: proc(w:^World,ch:^Character,body:^Body) #no_bounds_check
     if state.submersion>0 {
         state.fluid+={.In_Fluid}
         state.fluid_velocity=spot.current
+        own:=d.density>0?d.density:CHARACTER_DESC_DEFAULT.density
+        if w.fluids[fluid].density>=BUOYANT_SHARE*own {state.fluid+={.Buoyant}}
     }
     if state.head_depth>0 {state.fluid+={.Underwater}}
 }

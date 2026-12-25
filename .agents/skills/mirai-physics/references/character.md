@@ -86,6 +86,10 @@ the submerged part, so it walks slower with water at the waist. `Float` holds th
 `float_height` above the surface. The state gives the depth of the head; oxygen is a rule of the
 game.
 
+`Buoyant` in the state says the fluid would bear at least `BUOYANT_SHARE` (half) of the weight under
+it, by its density against the body's (or the default's): water bears 1.01, ethanol 0.8, mercury 14,
+SF6 0.006, so no gas does. The share is a choice, not a measure.
+
 ## Snapshot and determinism
 
 Characters are in the snapshot and in `world_hash`: going back to the middle of a jump and repeating

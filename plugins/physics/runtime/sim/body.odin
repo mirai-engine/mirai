@@ -2,6 +2,7 @@ package mirai_physics
 
 import "mirai:std/base"
 import "mirai:std/spatial"
+import math "mirai:std/math"
 
 // Null when a value of the description is not finite or the bodies are exhausted.
 body_create :: proc(w:^World,desc:Body_Desc) -> Body_Handle {
@@ -191,6 +192,14 @@ body_update_mass :: proc(w:^World,index:i32) {
             } else {
                 body.mass=given>0?given:1
                 body.inertia=mat3_diagonal({body.mass,body.mass,body.mass})
+            }
+            // The rigid part of the liquid of the vessels it carries (fluid_carried.odin), a point at its center.
+            if liquid,at:=body_carried(w,index,body.mass);liquid>0 {
+                local:=q_rotate(math.quat_inverse(body.rotation),at-body.position)
+                c:=(body.mass*body.local_center+liquid*local)/(body.mass+liquid)
+                body.inertia+=mat3_point_inertia(body.mass,body.local_center-c)+mat3_point_inertia(liquid,local-c)
+                body.mass+=liquid
+                body.local_center=c
             }
             body.inv_mass=1/body.mass
             body.inv_inertia=mat3_inverse(body.inertia)

@@ -25,6 +25,19 @@ Sound_Voices :: struct {
     delays:[LAYERS]f32, // per-entry start delay (s) of each layer
     count:int,
     volume,pitch:f32,  // drawn from the ranges of its set
+    crossing:[mixer.BANDS]f32, // what of the amplitude of each band crosses into the medium of its listener (medium_crossing); 0: all
+}
+
+// What of the amplitude of v crosses into the medium of its listener, of its loudest band: 1 when nothing was said.
+voices_crossing :: proc "contextless" (v:^Sound_Voices) -> f32 {
+    peak:=max(v.crossing[0],v.crossing[1],v.crossing[2])
+    return peak if peak>0 else 1
+}
+
+// What crosses of each band of v over its loudest (mixer.voice_set_crossing): all of each when nothing was said.
+voices_crossing_shape :: proc "contextless" (v:^Sound_Voices) -> [mixer.BANDS]f32 {
+    peak:=max(v.crossing[0],v.crossing[1],v.crossing[2])
+    return v.crossing/peak if peak>0 else mixer.CROSSING_WHOLE
 }
 
 // The voices of a pick, none started yet.
@@ -163,7 +176,7 @@ voices_tune :: proc(m:^Mixer,v:^Sound_Voices,source:Audio_Source,shapes:^[LAYERS
         if voice=={} {continue}
         entry_gain:=v.gains[i] if v.gains[i]>0 else 1
         entry_pitch:=v.pitches[i] if v.pitches[i]>0 else 1
-        mixer.voice_set_volume(m,voice,source.volume*v.volume*entry_gain*shapes[i].gain)
+        mixer.voice_set_volume(m,voice,source.volume*v.volume*voices_crossing(v)*entry_gain*shapes[i].gain)
         mixer.voice_set_pitch(m,voice,pitch*entry_pitch*shapes[i].pitch)
         mixer.voice_set_lowpass(m,voice,shapes[i].lowpass)
         if !all {continue}

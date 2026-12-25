@@ -117,6 +117,8 @@ Api_Play_Audio_Stats :: struct {
 Api_Play_Audio_Mixer :: struct {
     voices_active,sounds:int,
     voices_played,voices_stolen,voices_rejected,commands_dropped,underruns,feeds_busy:u64,
+    room_times:[mixer.BANDS]f32 `mirai:"label=s the room reverb rings for at each band, as measured (acoustics); 0: unmeasured"`,
+    room_levels:[mixer.BANDS]f32 `mirai:"label=Energy of the tail of the room over the direct sound at 1 m, as measured; 0: unmeasured"`,
 }
 Api_Play_Audio_Voice :: struct {
     entity:core.Entity `mirai:"label=The one with the Audio_Source"`,
@@ -715,7 +717,7 @@ play_audio :: proc(s:^Session,heard:Play_Audio_Heard,allocator:=context.temp_all
     if heard.played!=nil {r.deduped=heard.played.deduped}
     if m!=nil {
         c:=mixer.mixer_stats(m)
-        r.mixer={c.voices_active,c.sounds,c.voices_played,c.voices_stolen,c.voices_rejected,c.commands_dropped,c.underruns,c.feeds_busy}
+        r.mixer={c.voices_active,c.sounds,c.voices_played,c.voices_stolen,c.voices_rejected,c.commands_dropped,c.underruns,c.feeds_busy,mixer.room_times(m),mixer.room_levels(m)}
     }
     return
 }
