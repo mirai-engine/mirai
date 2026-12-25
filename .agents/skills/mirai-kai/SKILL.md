@@ -156,15 +156,17 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
   lock blocks changed paths. Refused publishes leave your changes untouched.
 - **Security & isolation:** Noise IK over UDP with ML-KEM-768 under its keys and the Ed25519 key of
   the server pinned; invites and tokens store only hashes; each team and repository uses its own
-  store on the server; public repos expose only published branches/history (no device heads, locks,
-  journal or peer introductions) and refuse commits adding secret-like filenames.
+  store on the server; who writes nothing in a repo is given only what its branches (and to members
+  its live sessions) show, never a backup; public repos also hide locks, journal and peers, refuse
+  commits adding secret-like filenames, and are not made of a history that holds one. No tree names
+  `.git`, `git~1`, `.kai` or another version control's folder (`part_valid`).
 - **Exclusions & sparse workspaces:** structural ignores (`.kai`, `.mirai`,
   `.git`/`.hg`/`.svn`/`.jj`, git plugin checkouts, OS litter) plus root `.kaiignore` (exclusions
   only, no `!` or `**`); checkouts never overwrite or delete ignored files. Partial workspaces keep
   omitted entries as `STAT_ABSENT`.
 - **Safe sweep & obliterate:** server sweeps never reclaim objects reachable from refs, active live
-  sessions or in-flight uploads, and abort reclamation on unreadable objects. Obliterated files are
-  tombstones in `Refs.obliterated` without rewriting history.
+  sessions or in-flight uploads (obliterated files excepted), and abort reclamation on unreadable
+  objects. Obliterated files are tombstones in `Refs.obliterated` without rewriting history.
 
 ## Verification
 

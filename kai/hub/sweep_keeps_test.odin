@@ -1,5 +1,6 @@
 package hub
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -217,6 +218,69 @@ a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
     server_stop(&sv)
     stopped=true
     verify_clean(t,folder)
+}
+
+// What was removed for good is given to nobody, though its bytes are on the disk
+// still, and leaves it though an upload that began before it goes on, which loses nothing.
+@(test)
+what_is_obliterated_is_served_to_nobody_and_leaves_under_an_upload :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-obliterate-upload")
+    sv:Server
+    if !rig_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    a,b,c:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") || !machine_open(t,&c,rig_name(&sv),folder,"c") {return}
+    defer {machine_close(&a);machine_close(&b);machine_close(&c)}
+    team,repo,_:=rig_team(t,&a)
+    testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game",access=.Public}),kai.Error.None)
+    testing.expect_value(t,remote.member_set(&a.l,team,{key=b.identity.key,role=.Writer,name="bo",device="desk"}),kai.Error.None)
+    _,_,te:=remote.team_read(&b.l,team)
+    testing.expect_value(t,te,kai.Error.None)
+    // An upload nothing names goes on from before the file came.
+    going:=rig_chunks(t,&b.s,rig_commit(t,&b.s,&b.identity,{{"big.bin",rig_noise(1<<20)}}))
+    testing.expect_value(t,remote.put(&b.l,&b.s,team,repo,going),kai.Error.None)
+    shared:=rig_noise(512<<10)
+    first:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"kept.bin",shared},{"secret.bin",strings.concatenate({shared,rig_noise(512<<10)},context.temp_allocator)}})
+    second:=rig_commit(t,&a.s,&a.identity,{{"a.txt","one"},{"kept.bin",shared}},{first})
+    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},second,nil)
+    testing.expect_value(t,pe,kai.Error.None)
+    fc,_:=kai.commit_get(&a.s,first,context.temp_allocator)
+    entry,_:=kai.tree_entry(&a.s,fc.tree,"secret.bin")
+    kept,_:=kai.tree_entry(&a.s,fc.tree,"kept.bin")
+    listed:=make(map[store.Hash]struct{},context.temp_allocator)
+    kept_chunks,gone_chunks:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
+    kai.object_chunks(&a.s,kept.address,kai.scratch_make(),&listed,&kept_chunks)
+    kai.object_chunks(&a.s,entry.address,kai.scratch_make(),&listed,&gone_chunks)
+
+    // Marked, and on the disk still: as a sweep that was cut leaves it.
+    got:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect(t,remote.get(&c.l,&c.s,team,repo,{entry.address},&got)==.None && len(got)==0,"before that anyone takes it")
+    _,oe:=authority.obliterate(sv.backing,team,repo,a.identity.key,{entry.address},time.now()._nsec)
+    testing.expect_value(t,oe,authority.Error.None)
+    testing.expect_value(t,rig_held(&sv,team,repo,gone_chunks[:]),len(gone_chunks))
+    for m,i in ([]^Machine{&a,&b,&c}) {
+        into,se:=store.open(fmt.tprintf("%s/after%d",folder,i))
+        testing.expect_value(t,se,store.Error.None)
+        defer store.close(&into)
+        clear(&got)
+        ge:=remote.get(&m.l,&into,team,repo,{entry.address,kept.address},&got)
+        testing.expectf(t,ge==.None && len(got)==1 && got[0]==entry.address && !store.chunk_here(&into,entry.address),"%d: %v lacks %v",i,ge,got[:])
+        _,me:=remote.missing(&m.l,team,repo,{entry.address})
+        testing.expectf(t,me==.Missing || me==.Invalid_Argument,"%d: %v",i,me)
+        testing.expectf(t,strings.contains(m.l.why,"for good"),"%d: %s",i,m.l.why)
+    }
+    // Who only reads takes no part of it either, but what a file that stays has too.
+    clear(&got)
+    testing.expect_value(t,remote.get(&c.l,&c.s,team,repo,gone_chunks[:],&got),kai.Error.None)
+    testing.expect_value(t,len(got),len(gone_chunks))
+
+    // Asked again, it leaves the disk, though the upload is open and no grace passed.
+    added,re:=remote.obliterate(&a.l,team,repo,{entry.address})
+    testing.expectf(t,re==.None && added==0,"%v %d",re,added)
+    testing.expect_value(t,rig_held(&sv,team,repo,gone_chunks[:]),0)
+    testing.expect_value(t,rig_held(&sv,team,repo,kept_chunks[:]),len(kept_chunks))
+    testing.expect_value(t,rig_held(&sv,team,repo,going),len(going))
+    testing.expect_value(t,rig_lacking(&sv,team,repo,second,{entry.address}),0)
 }
 
 // An upload that takes longer than the store's grace loses nothing it sent:

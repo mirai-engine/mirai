@@ -159,10 +159,10 @@ packs_set :: proc(k:^Kept,index:Pack_Index) {
 }
 
 // Answers where the bucket has the chunks of addresses: the packs that hold them,
-// each as a URL that reads it for some minutes, and of each chunk which address
+// each as a URL that reads it for some minutes, and of each chunk of may which address
 // asked it is, its pack and its bytes there, raw. What is not said comes by Get.
 @(private)
-packed_answer :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,k:^Kept,addresses:[]store.Hash) -> bool {
+packed_answer :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,k:^Kept,may:^map[store.Hash]struct{},addresses:[]store.Hash) -> bool {
     sv:=se.sv
     c:=&sv.s3
     prefix:=pack_prefix(c,team,repo,.Data)
@@ -173,7 +173,7 @@ packed_answer :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,k:^Kep
     sync.rw_mutex_shared_lock(&k.packs_lock)
     for a,i in addresses {
         x,held:=k.packs[a]
-        if !held || !store.chunk_here(&k.s,a) {continue}
+        if !held || a not_in may^ || !store.chunk_here(&k.s,a) {continue}
         n,named:=packs[x.pack]
         if !named {
             if len(urls.data)>PACKED_ANSWER {continue}

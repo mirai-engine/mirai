@@ -99,6 +99,12 @@ project_join_repo :: proc(repo:vcs.Repo_Id,root:string,t:^remote.Machine,team:vc
     x:=authority.Repo{id=l.repo,name=project_title(root,host)}
     if listed,ok:=authority.team_repo(&o,l.repo);ok {
         if linked && listed.access==access {return l,.None}
+        if access==.Public && listed.access!=.Public {
+            se:remote.Session
+            team_connect(t,team,&se) or_return
+            defer remote.session_close(&se)
+            public_refuse(t,&se,l,false) or_return
+        }
         x=listed
     }
     x.access=access
@@ -349,11 +355,15 @@ merge_bases :: proc(r:^vcs.Repo,parents:[]vcs.Revision) -> []vcs.Revision {
     return out[:]
 }
 
+// Brings the files of revision a checkout of w writes, those of a partial one
+// at past too.
 @(private)
-files_bring :: proc(t:^remote.Machine,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision) -> vcs.Error {
+files_bring :: proc(t:^remote.Machine,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision,past:[]string=nil) -> vcs.Error {
     own:=l.local==w.repo.id
     if own {gone_take(t,w,l) or_return}
-    e:=remote.fetch_files(se,w.repo.s,l.team,l.repo,revision,held,own?w.state.only[:]:nil)
+    only:=own?w.state.only[:]:nil
+    if len(only)>0 && len(past)>0 {only=slice.concatenate([][]string{only,past},context.temp_allocator)}
+    e:=remote.fetch_files(se,w.repo.s,l.team,l.repo,revision,held,only)
     if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
     return e
 }
@@ -389,6 +399,8 @@ Published :: struct {
     server:string, // host:port, in the temp allocator
     branch:string, // that a publish moved, in the temp allocator
     taken:[]string, // the team's branches that went with it, main holding them whole
+    ended:int,      // older backups of the working copy a wip_push with nothing to send ended
+    left:int,       // those of this device it did not: of changes other than the working copy's
 }
 
 // What a publish takes besides the working copy.
@@ -477,6 +489,7 @@ publish :: proc(p:^Project,t:^remote.Machine,options:Publish_Options,changed:^[d
             return {},{},e
         }
     }
+    heads_settle(r.s,t,&se,l,revision)
     published=published_of(t,&se,l.team)
     published.branch=name
     if now,re:=remote.machine_refs(t,l.team,l.repo);re==.None && name==vcs.BRANCH_DEFAULT && authority.refs_branch(&refs,name)!=revision {
@@ -842,15 +855,49 @@ REFUSAL_BYTES_MAX :: 512
 
 // Refuses what would send revision to a repository anyone reads while the
 // commits none of held reaches add a path named like a secret
-// (secret_paths), before anything goes up: t.why names the first of them,
-// the end of a long one, with the commit that added each when it is not
-// working, and what to do, in at most REFUSAL_BYTES_MAX bytes.
+// (secret_paths), before anything goes up: t.why names the first of them
+// (secrets_text) and what to do.
 @(private)
 secrets_refuse :: proc(s:^store.Store,g:^vcs.Graph_Index,t:^remote.Machine,what:string,held:[]vcs.Revision,revision,working:vcs.Revision) -> vcs.Error {
-    secrets:=secret_paths(s,g,held,revision) or_return
+    secrets:=vcs.secret_paths(s,g,held,revision) or_return
     if len(secrets)==0 {return .None}
+    t.why=fmt.tprintf("this repository is public, and %s would send %s, named like keys or credentials. A line of %s that names a path leaves it on disk and out of the next commit; "+vcs.PROGRAM+" undo takes back a commit that added one. Nothing was sent",what,secrets_text(s,secrets[:],working),vcs.IGNORE_FILE)
+    t.why=t.why[:base.text_fit(t.why,REFUSAL_BYTES_MAX)]
+    return .Invalid_Argument
+}
+
+// Refuses to let anyone read the repository of l while its shared branches,
+// as its server has them now, hold a path named like a secret or ever did:
+// whoever reads one reads its history. force: the admin's word that they are none.
+@(private)
+public_refuse :: proc(t:^remote.Machine,se:^remote.Session,l:remote.Link,force:bool) -> vcs.Error {
+    if force {return .None}
+    refs:=refs_sync(t,se,l) or_return
+    g:vcs.Graph_Index
+    vcs.graph_init(&g,context.temp_allocator)
+    held:=make([dynamic]vcs.Revision,0,len(refs.branches),context.temp_allocator)
+    secrets:=make([dynamic]vcs.Secret,context.temp_allocator)
+    for b in refs.branches {
+        found,e:=vcs.secret_paths(t.store,&g,held[:],b.target)
+        if e!=.None {
+            t.why=fmt.tprintf("the history of %s could not be read whole to look for keys or credentials in it, so it stays as it was: %s",b.name,vcs.error_text(e))
+            return e
+        }
+        append(&secrets,..found[:])
+        append(&held,b.target)
+    }
+    if len(secrets)==0 {return .None}
+    t.why=fmt.tprintf("its history holds %s, named like keys or credentials, which anyone would read, so its access stays as it was. "+vcs.PROGRAM+" team repo <team> obliterate removes one for good; change what it opened too. --force skips this look, not the server's own",secrets_text(t.store,secrets[:],{}))
+    t.why=t.why[:base.text_fit(t.why,REFUSAL_BYTES_MAX)]
+    return .Invalid_Argument
+}
+
+// The first of secrets, the end of a long path, each with the commit that
+// added it when that is not working, in the temp allocator.
+@(private="file")
+secrets_text :: proc(s:^store.Store,secrets:[]vcs.Secret,working:vcs.Revision) -> string {
     NAMED :: 3
-    SHOWN :: 48 // bytes of a path it names: three and the rest of the text fit
+    SHOWN :: 48 // bytes of a path it names: three and the rest of the text fit REFUSAL_BYTES_MAX
     names:=make([dynamic]string,context.temp_allocator)
     for x in secrets {
         if len(names)==NAMED {append(&names,"...");break}
@@ -863,9 +910,7 @@ secrets_refuse :: proc(s:^store.Store,g:^vcs.Graph_Index,t:^remote.Machine,what:
         c,_:=vcs.commit_get(s,x.commit,context.temp_allocator)
         append(&names,x.commit==working?path:fmt.tprintf("%s (commit %s)",path,commit_text(c.id)))
     }
-    t.why=fmt.tprintf("this repository is public, and %s would send %s, named like keys or credentials. A line of %s that names a path leaves it on disk and out of the next commit; "+vcs.PROGRAM+" undo takes back a commit that added one. Nothing was sent",what,strings.join(names[:],", ",context.temp_allocator),vcs.IGNORE_FILE)
-    t.why=t.why[:base.text_fit(t.why,REFUSAL_BYTES_MAX)]
-    return .Invalid_Argument
+    return strings.join(names[:],", ",context.temp_allocator)
 }
 
 // --- What a text names ---

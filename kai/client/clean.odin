@@ -8,7 +8,8 @@ import "mirai:store"
 import vcs "mirai:kai"
 
 // What of the machine's store can be brought again is a cache: the files of
-// the published versions no workspace stands on. A clean keeps it under a
+// the published versions no workspace stands on, and of the one a partial
+// workspace stands on those its list leaves out. A clean keeps it under a
 // bound, the versions least lately published first, and nothing else: only a
 // file that main or a protected branch of a team's repository reaches, which
 // no publish takes away, and that its server says now that it holds. Commits
@@ -106,7 +107,8 @@ cache_over :: proc(s:^store.Store,t:^remote.Machine,cache_max:i64,cleaned:^Clean
 
 // Appends the files of the repository of l this store can bring again: those
 // main and its protected branches reach and its server holds, as it says now,
-// but for those of the working copies here and of what they stand on. False
+// but for those the working copies here write (span_workspace), of what they
+// hold and of what they stand on. False
 // when the server does not say.
 @(private="file")
 fetched_files :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,locals:[]vcs.Repo_Id,group:int,out:^[dynamic]Fetched) -> bool {
@@ -126,8 +128,8 @@ fetched_files :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,locals:[]vc
         for v in views {
             for w in v.workspaces {
                 c:=vcs.commit_get(s,w.revision,context.temp_allocator) or_continue
-                _=vcs.span_checkout(s,&span,w.revision)
-                for parent in c.parents {_=vcs.span_checkout(s,&span,parent)}
+                _=vcs.span_workspace(s,&span,local,w.id,w.revision)
+                for parent in c.parents {_=vcs.span_workspace(s,&span,local,w.id,parent)}
             }
         }
     }

@@ -31,6 +31,7 @@
   leases, caller roots and what was written or touched within `GRACE` (or since
   `Sweep_Options.since`), and compacts sparse and small sealed packs. Packs of a live writer are
   never touched. Empty packs go first, so a full volume can recover.
+- `Sweep_Options.dead` names chunks no age, writer or `since` keeps: only a root that reaches them.
 - `Sweep_Options.whole` reclaims nothing (`incomplete`) if any root chunk is missing or corrupt.
   `Sweep_Options.reclaim` compacts every sealed pack with dead chunks at once and ignores `GRACE`
   for its own writer, not for others.

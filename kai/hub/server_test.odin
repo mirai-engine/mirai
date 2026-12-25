@@ -1948,7 +1948,8 @@ a_connection_keeps_what_it_uses :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game"}),kai.Error.None)
     // A member's frames are as long as the wire lets them: a push goes whole, and comes back.
     work:=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(3<<20,1)}})
-    testing.expect_value(t,remote.push_head(&a.l,&a.s,team,repo,work,nil),kai.Error.None)
+    _,pe:=remote.publish(&a.l,&a.s,team,repo,"main",{},work,nil)
+    testing.expect_value(t,pe,kai.Error.None)
     b:Device
     if !device_open(t,&b,&sv,folder,"b") {return}
     defer device_close(&b)
@@ -2255,7 +2256,8 @@ a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
         x.id=ids[repo]
         testing.expect_value(t,remote.repo_set(&a.l,team,x),kai.Error.None)
         heads[repo]=commit_of(t,&a.s,&a.identity,{{"a.bin",noise_text(300<<10,u8(repo)+1)}})
-        testing.expect_value(t,remote.push_head(&a.l,&a.s,team,ids[repo],heads[repo],nil),kai.Error.None)
+        _,pe:=remote.publish(&a.l,&a.s,team,ids[repo],"main",{},heads[repo],nil)
+        testing.expect_value(t,pe,kai.Error.None)
     }
     // What each device is in each repository, and what the server says of
     // one it does not read: a member with a role in the team is told the same

@@ -137,6 +137,31 @@ heads_replaced :: proc(s:^store.Store,t:^remote.Machine,l:remote.Link,refs:^auth
     return replaced[:]
 }
 
+// Ends, once a branch holds revision, the heads of this device amended here
+// since whose every commit it has a later version of (vcs.graph_replaced, as
+// the server asks of a backup): the server ends by itself only what the branch
+// reaches, and work backed up before its commit (wip_push) is another
+// revision. One that stays because the server did not answer ends with the
+// next backup.
+@(private)
+heads_settle :: proc(s:^store.Store,t:^remote.Machine,se:^remote.Session,l:remote.Link,revision:vcs.Revision) {
+    refs,e:=remote.machine_refs(t,l.team,l.repo)
+    if e!=.None {return}
+    own:=heads_replaced(s,t,l,&refs,revision)
+    if len(own)==0 {return}
+    g:vcs.Graph_Index
+    vcs.graph_init(&g,context.temp_allocator)
+    if vcs.graph_extend(&g,s,{revision})!=.None || vcs.graph_extend(&g,s,own)!=.None {return}
+    kept:=make([]bool,len(g.revisions),context.temp_allocator)
+    if vcs.graph_mark(&g,{revision},kept)!=.None {return}
+    ended:=make([dynamic]vcs.Revision,context.temp_allocator)
+    for h in own {
+        if vcs.graph_replaced(&g,s,h,kept) {append(&ended,h)}
+    }
+    if len(ended)==0 || remote.machine_refs_end(t,l.team,l.repo,ended[:])!=.None {return}
+    if _,he:=remote.head_set(se,l.team,l.repo,{},ended[:]);he==.None {remote.machine_refs_sync(t,se,l.team,l.repo)}
+}
+
 // Where every workspace and branch of this machine of the repository of l
 // stands, in the temp allocator; nil when one of them does not read.
 @(private="file")
@@ -213,7 +238,7 @@ Head_View :: struct {
     revision:vcs.Revision,
     description:string,  // its first line
     at:i64,              // ns since the Unix epoch: when it was backed up
-    abandoned:bool,      // no workspace or branch of this machine goes on with it, and no backup would send it again
+    abandoned:bool,      // no workspace or branch of this machine goes on with it, or with a later version of its commit, and no backup would send it again
 }
 
 // The heads the team's server keeps of this device in the workspace's
@@ -237,8 +262,15 @@ heads_view :: proc(p:^Project,t:^remote.Machine,se:^remote.Session,l:remote.Link
     append(&used,..stands)
     if _,lines,ok:=vcs.workspace_lines(s,p.workspace.root);ok {append(&used,..lines)}
     g:=graph_of(s,used[:])
+    // Changes backed up before their commit (wip_push) go on in the working copy as it is now.
+    open:=make(map[vcs.Commit_Id]struct{},context.temp_allocator)
+    for at in stands {
+        if c,ce:=vcs.commit_get(s,at,context.temp_allocator);ce==.None {open[c.id]={}}
+    }
     for h in list {
-        v:=Head_View{revision=h.target,at=h.at,abandoned=stands!=nil && !vcs.graph_reaches(&g,used[:],h.target)}
+        goes_on:=vcs.graph_reaches(&g,used[:],h.target)
+        if c,ce:=vcs.commit_get(s,h.target,context.temp_allocator);ce==.None {goes_on||=c.id in open}
+        v:=Head_View{revision=h.target,at=h.at,abandoned=stands!=nil && !goes_on}
         v.commit,v.description=move_commit(s,h.target,allocator)
         if _,ae:=append(out,v);ae!=nil {return .Out_Of_Memory}
     }

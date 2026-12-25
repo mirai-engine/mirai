@@ -327,6 +327,70 @@ a_clean_gives_up_what_the_server_holds :: proc(t:^testing.T) {
     testing.expect(t,read_text(x.root,"mine.bin")==body(101))
 }
 
+// Of a partial workspace a clean keeps the files it has on disk, and gives up
+// those its list leaves out once they left it: main holds them. Their entries
+// stay, and so do the files no server holds.
+@(test)
+a_clean_gives_up_what_a_partial_workspace_leaves_out :: proc(t:^testing.T) {
+    y:Teamed_Solo
+    defer teamed_close(&y)
+    if !teamed_open(t,&y,"kai-clean-partial") {return}
+    x:=&y.x
+    here :: proc(x:^Solo,path:string) -> (listed,held:bool) {
+        c,_:=vcs.commit_get(&x.s,vcs.repo_working(&x.p.workspace.repo),context.temp_allocator)
+        entry,_:=vcs.tree_entry(&x.s,c.tree,path)
+        o,e:=store.object_open(&x.s,entry.address)
+        if e==.None {store.object_close(&o)}
+        return entry.address!={},e==.None
+    }
+    for path in ([]string{"assets/hero.txt","levels/one.txt","levels/two.txt"}) {write(t,x.root,path,strings.repeat(path,4000,context.temp_allocator))}
+    _,_,e:=publish(&x.p,&x.m,{closing="files"},nil)
+    testing.expectf(t,e==.None,"publish: %s",x.m.why)
+    write(t,x.root,"levels/mine.txt",strings.repeat("nobody else's",4000,context.temp_allocator))
+    solo_commit(t,x,"mine")
+    now:=time.now()._nsec+2*i64(store.GRACE)
+    check :: proc(t:^testing.T,x:^Solo,now:i64,what:string,evicted:int,levels:bool,loc:=#caller_location) {
+        cleaned,ce:=clean(&x.s,&x.m,now,cache_max=0)
+        testing.expectf(t,ce==.None && cleaned.unasked==0 && cleaned.evicted==evicted,"%s: %v %v",what,ce,cleaned,loc=loc)
+        for path in ([]string{"a.txt","assets/hero.txt","levels/one.txt","levels/two.txt","levels/mine.txt"}) {
+            listed,held:=here(x,path)
+            away:=!levels && (path=="levels/one.txt" || path=="levels/two.txt")
+            testing.expectf(t,listed && held==!away,"%s: %s is listed %v, held %v",what,path,listed,held,loc=loc)
+        }
+    }
+    check(t,x,now,"whole",0,true)
+    _,e=only_set(&x.p,&x.m,{"assets","a.txt"})
+    testing.expect_value(t,e,vcs.Error.None)
+    check(t,x,now,"left out and still on disk",0,true)
+    dropped,de:=only_drop(&x.p,&x.m)
+    testing.expectf(t,de==.None && dropped==3,"%v %d",de,dropped)
+    check(t,x,now,"off the disk",2,false)
+    status,se:=vcs.workspace_status(&x.p.workspace,context.temp_allocator)
+    testing.expectf(t,se==.None && len(status.changes)==0,"nothing changed: %v",status.changes)
+    write(t,x.root,"assets/hero.txt","edited\n")
+    _,_,e=publish(&x.p,&x.m,{closing="without them"},nil)
+    testing.expectf(t,e==.None,"a publish goes on without them: %s",x.m.why)
+    // The list of what is not versioned stays whatever the workspace's list
+    // says: the one on disk, and the one the working copy changes.
+    write(t,x.root,vcs.IGNORE_FILE,"*.published\n")
+    published,_,pe:=publish(&x.p,&x.m,{closing="a list"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",x.m.why)
+    write(t,x.root,vcs.IGNORE_FILE,"*.edited\n")
+    snapshot(&x.p.workspace)
+    cleaned,ce:=clean(&x.s,&x.m,now,cache_max=0)
+    testing.expectf(t,ce==.None && cleaned.unasked==0,"%v %v",ce,cleaned)
+    for revision in ([]vcs.Revision{published,vcs.repo_working(&x.p.workspace.repo)}) {
+        c,_:=vcs.commit_get(&x.s,revision,context.temp_allocator)
+        entry,_:=vcs.tree_entry(&x.s,c.tree,vcs.IGNORE_FILE)
+        o,oe:=store.object_open(&x.s,entry.address)
+        testing.expect_value(t,oe,store.Error.None)
+        if oe==.None {store.object_close(&o)}
+    }
+    _,e=only_set(&x.p,&x.m,nil)
+    testing.expectf(t,e==.None,"they come again: %s",x.m.why)
+    for path in ([]string{"levels/one.txt","levels/two.txt"}) {testing.expect(t,read_text(x.root,path)==strings.repeat(path,4000,context.temp_allocator),path)}
+}
+
 // A server that does not answer confirms nothing: every file stays.
 @(test)
 a_clean_with_the_server_away_gives_up_nothing :: proc(t:^testing.T) {

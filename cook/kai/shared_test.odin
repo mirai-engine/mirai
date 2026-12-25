@@ -11,6 +11,7 @@ import "mirai:cook/cache"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import "mirai:std/base"
+import "mirai:std/blake3"
 import "mirai:store"
 import vcs "mirai:kai"
 import kcache "mirai:kai/cache"
@@ -65,6 +66,34 @@ only_the_caches_of_a_builder_are_shared :: proc(t:^testing.T) {
     for c in cases {
         builder,shared:=builder_of(c.namespace)
         testing.expectf(t,builder==c.builder && shared==c.shared,"%q: %v %v",c.namespace,builder,shared)
+        if shared {testing.expectf(t,kcache.space_of(c.namespace)!=.Device,"%q has a space that leaves the machine",c.namespace)}
+    }
+    // Those of the machine alone, and one nobody listed, are of no team.
+    for namespace in ([]string{"cache-targets","cache-engine","cache-plugins","cache-thumbnails","cache-cuda-0","cache-x"}) {
+        _,shared:=builder_of(namespace)
+        testing.expectf(t,!shared && kcache.space_of(namespace)==.Device,"%q: %v",namespace,kcache.space_of(namespace))
+    }
+}
+
+// The key of what every machine reads is the hash of the label, its scope, the
+// namespace, a zero and the name, whatever the host is: machines already share
+// results under it. What runs on one system adds which.
+@(test)
+a_shared_key_names_the_host_only_where_it_matters :: proc(t:^testing.T) {
+    scope:=store.Hash{0=3}
+    for c in ([]struct {namespace:string,portable:bool}{{"cache-meshes",true},{"cache-textures",true},{"cache-shaders",true},{"cache-stages",true},{"cache-nxc-ir",true},{"cache-nxc-spirv",true},{"cache-native-tools",false},{"cache-nxc-arm64",false}}) {
+        bytes:=make([dynamic]u8,context.temp_allocator)
+        append(&bytes,"kai-1/ddc-cache")
+        append(&bytes,..scope[:])
+        append(&bytes,c.namespace)
+        append(&bytes,0)
+        append(&bytes,"name")
+        plain:=store.Hash(blake3.hash(bytes[:]))
+        testing.expectf(t,(cache_key(scope,c.namespace,"name")==plain)==c.portable,"%s",c.namespace)
+        // A build for another system names it, and gives what a build there gives.
+        other:=kcache.Target{arch="other",os=ODIN_OS_STRING}
+        testing.expectf(t,(cache_key(scope,c.namespace,"name",other)==cache_key(scope,c.namespace,"name"))==c.portable,"%s for another system",c.namespace)
+        testing.expect_value(t,cache_key(scope,c.namespace,"name",kcache.TARGET_HOST),cache_key(scope,c.namespace,"name"))
     }
 }
 
@@ -166,7 +195,7 @@ shaders_are_shared_by_who_is_trusted_through_the_hosted_cache :: proc(t:^testing
     key:=[1]store.Hash{cache_key(reader.keys[.Shaders],"cache-shaders","by-admin")}
     for trusted in ([2]bool{false,true}) {
         output:[1]store.Hash
-        testing.expect(t,kcache.fetch(&reader.client,&stores[2],key[:],output[:],trusted=trusted))
+        testing.expect(t,kcache.fetch(&reader.client,&stores[2],key[:],output[:],space=trusted?.Shader:.Data))
         testing.expectf(t,(output[0]!={})==trusted,"asked as a shader %v: %v",trusted,output[0])
     }
     // A sweep of the server leaves its larger stores the room a sweep of a full volume takes.

@@ -13,6 +13,7 @@ import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 import "mirai:std/base"
+import "mirai:std/blake3"
 import "mirai:store"
 
 // A client of a cache whose server goes away and comes back: while it is
@@ -191,9 +192,13 @@ direct_ddc_hits_before_hosted_and_rebuild :: proc(t:^testing.T) {
     // Failed hosted writes leave these objects only on the producer.
     away(&producer)
     for a,i in ([3]store.Hash{first,exe,declined}) {
-        testing.expect(t,give(&producer,&stores[0],keys[i],a))
+        testing.expect(t,give(&producer,&stores[0],keys[i],a)==(a!=exe),"a program goes to no space of data")
     }
     drain(&producer)
+    testing.expect_value(t,sync.atomic_load(&producer.refused),1)
+    // One a hostile producer serves all the same.
+    named:[64]u8
+    testing.expect_value(t,store.ref_set(&stores[0],remote.ddc_namespace(team,tool),store.hex(keys[1],&named),exe),store.Error.None)
     testing.expect_value(t,sync.atomic_load(&producer.given),0)
     sv.options.cache_quota=hub.CACHE_QUOTA
     hosted_only,_:=store.put(&stores[2],{4,5,6})
@@ -322,9 +327,9 @@ a_client_leaves_a_slow_server_and_comes_back :: proc(t:^testing.T) {
     if !testing.expect(t,client_open_token(&c,&machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK),{slow_after=1,slow_calls=2,slow_cooldown=COOLDOWN})) {return}
     defer client_close(&c)
     output,_:=store.put(&s,{1,2,3})
-    testing.expect_value(t,store.ref_set(&s,"cache-x","local",output),store.Error.None)
+    testing.expect_value(t,store.ref_set(&s,"cache-meshes","local",output),store.Error.None)
     key:=store.address_of_bytes({1})
-    testing.expect(t,!give(&c,&s,key,output,trusted=true) && c.count==0,"code is refused of who may not write it")
+    testing.expect(t,!give(&c,&s,key,output,space=.Shader) && c.count==0,"code is refused of who may not write it")
     testing.expect(t,give(&c,&s,key,output))
     drain(&c)
     testing.expect_value(t,sync.atomic_load(&c.given),1)
@@ -333,7 +338,7 @@ a_client_leaves_a_slow_server_and_comes_back :: proc(t:^testing.T) {
     off:=time.tick_now()
     testing.expect(t,c.speed.off && !fetch(&c,&s,{key},outputs[:]) && outputs[0]=={},"then nothing is asked")
     testing.expect_value(t,sync.atomic_load(&c.skipped),1)
-    local,le:=store.cache_get(&s,"cache-x","local")
+    local,le:=store.cache_get(&s,"cache-meshes","local")
     testing.expect(t,le==.None && local==output,"what is here is read as ever")
     c.options.slow_after=-1
     for !fetch(&c,&s,{key},outputs[:]) {
@@ -341,4 +346,160 @@ a_client_leaves_a_slow_server_and_comes_back :: proc(t:^testing.T) {
         time.sleep(20*time.Millisecond)
     }
     testing.expect(t,outputs[0]==output && !c.speed.off && time.tick_since(off)>COOLDOWN/2)
+}
+
+@(test)
+a_namespace_says_who_may_share_its_results :: proc(t:^testing.T) {
+    for c in ([]struct {namespace:string,space:Space}{
+        {"cache-meshes",.Data},{"cache-textures",.Data},{"cache-nxc-ir",.Data},
+        {"cache-shaders",.Shader},{"cache-nxc-spirv",.Shader},{"cache-stages",.Stage},
+        {"cache-nxc-amd64",.Native},{"cache-nxc-arm64",.Native},{"cache-native-tools",.Native},
+        // What no list names stays on the machine: a GPU's own, a family to come and a name that is nearly one.
+        {"cache-gpu-pipelines",.Device},{"cache-vk-nvidia",.Device},{"cache-mtl-archive",.Device},{"cache-dx-pso",.Device},
+        {"cache-cuda-0",.Device},{"cache-x",.Device},{"cache-native",.Device},{"cache-compile-game",.Device},{"cache-nxc",.Device},{"cache-nxc-ir-x",.Device},
+        {"cache-meshes-x",.Device},{"cache-Meshes",.Device},{"meshes",.Device},{"cache-",.Device},{"",.Device},
+    }) {
+        testing.expectf(t,space_of(c.namespace)==c.space,"%s: %v",c.namespace,space_of(c.namespace))
+        key:=store.Hash{0=7}
+        testing.expectf(t,(space_key(c.namespace,key)==key)==(c.space!=.Native),"%s: only what runs on one system has it in its key",c.namespace)
+    }
+}
+
+// Every part of a target makes another key, and no text moves from one part to the next unseen.
+@(test)
+a_target_is_written_one_way :: proc(t:^testing.T) {
+    key:=store.Hash{0=1}
+    seen:=make(map[store.Hash]int,context.temp_allocator)
+    targets:=[]Target{
+        {"amd64","linux","gnu",{"-O2","-g"}},{"arm64","linux","gnu",{"-O2","-g"}},{"amd64","darwin","gnu",{"-O2","-g"}},{"amd64","linux","musl",{"-O2","-g"}},
+        {"amd64","linux","gnu",{"-g","-O2"}},{"amd64","linux","gnu",{"-O2-g"}},{"amd64","linux","gnu",{"-O2","-g",""}},{"amd64","linux","gnu",{"-O2 -g"}},{"amd64","linux","gnu",nil},
+        {"amd64l","inux","gnu",nil},{"amd64","linuxgnu","",nil},{"amd64","linux","",{"gnu"}},{"","amd64","linux",{"gnu"}},{},
+    }
+    for x,i in targets {
+        k:=target_key(key,x)
+        testing.expectf(t,k not_in seen,"%v is written as %v",x,targets[seen[k]])
+        testing.expect_value(t,target_key(key,x),k)
+        testing.expect(t,target_key({0=2},x)!=k)
+        seen[k]=i
+    }
+}
+
+// The bytes of a target's key as Nexus writes them too, from the key of the
+// cache ref cache-native-tools/n under the toolchain 00..1f (kai-1/ddc-cache):
+// a change of them makes machines miss each other's results (docs/KAI_FORMAT.md).
+@(test)
+a_target_key_is_the_one_nexus_gives :: proc(t:^testing.T) {
+    h:blake3.Hasher
+    blake3.init(&h)
+    blake3.update(&h,transmute([]u8)string("kai-1/ddc-cache"))
+    for i in 0..<32 {blake3.update(&h,{u8(i)})}
+    blake3.update(&h,transmute([]u8)string("cache-native-tools\x00n"))
+    key:=store.Hash(blake3.final(&h))
+    name:[64]u8
+    testing.expect_value(t,store.hex(key,&name),"e547697b99022ad9ff89fe7d0b3e7e2dda4e4dec1ec902183e67b08e72189599")
+    for c in ([]struct {target:Target,hex:string}{
+        {{"amd64","linux","gnu",{"-O2","-g"}},"95515a0654ce0de2390c1378cfb09cea85afb5cae3aa1de10f78606affea92ea"},
+        {{"amd64","linux","gnu",nil},"51d31b2fe1b40d01249a77dca60464a734545ae1ca1030c4a5b03eb209eea838"},
+        {{"arm64","darwin","",nil},"a95ec527241625cfa6f16906e1689e4a35d2dcf4f10ba77f81aaffe7130b23a7"},
+    }) {
+        testing.expect_value(t,store.hex(space_key("cache-native-tools",key,c.target),&name),c.hex)
+    }
+}
+
+@(private="file")
+pipeline_cache :: proc() -> []u8 {
+    blob:=make([]u8,64,context.temp_allocator)
+    blob[0],blob[4],blob[8],blob[9]=32,1,0xde,0x10 // NVIDIA's
+    return blob
+}
+
+@(test)
+code_is_told_by_its_header :: proc(t:^testing.T) {
+    testing.expect_value(t,code_of(pipeline_cache()),Code.Pipeline)
+    testing.expect_value(t,code_of(pipeline_cache()[:HEADER_BYTES-1]),Code.None)
+    for c in ([]struct {vendor:u32,code:Code}{{0,.None},{0x10006,.Pipeline},{0x1ffff,.Pipeline},{0x20000,.None},{max(u32),.None}}) {
+        blob:=pipeline_cache()
+        (^u32le)(raw_data(blob[8:]))^=u32le(c.vendor)
+        testing.expectf(t,code_of(blob)==c.code,"vendor %x: %v",c.vendor,code_of(blob))
+    }
+    for c in ([]struct {header:string,code:Code}{{"",.None},{"M",.None},{"MIRA",.None},{"MZ",.Program},{"#!/bin/sh",.Program},{"\x7fELF",.Program},{"\xcf\xfa\xed\xfe",.Program},{"DXBC",.Shader},{"MTLB",.Shader},{"\x03\x02\x23\x07",.Shader}}) {
+        testing.expectf(t,code_of(transmute([]u8)c.header)==c.code,"%q: %v",c.header,code_of(transmute([]u8)c.header))
+    }
+}
+
+// What the server gives is held to the rules of its space as what a peer gives
+// is: no program among data, one from who is trusted where programs go, and
+// nothing a GPU's driver compiled either way.
+@(test)
+the_server_gives_only_what_a_space_takes :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cache-space")
+    sv:hub.Server
+    if why,ok:=hub.server_start(&sv,{root=fmt.tprintf("%s/server",folder),host="127.0.0.1",port=-1,open=true,cache_quota=hub.CACHE_QUOTA});!testing.expectf(t,ok,"%s",why) {return}
+    defer hub.server_stop(&sv)
+    server:=hub.server_name(&sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+    s,se:=store.open(fmt.tprintf("%s/machine",folder))
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    defer store.close(&s)
+    machine:remote.Machine
+    if !testing.expect_value(t,remote.machine_open(&machine,&s),kai.Error.None) {return}
+    defer remote.machine_close(&machine)
+    admin:remote.Session
+    if !testing.expect_value(t,remote.session_open(&admin,server,kai.identity_make()),kai.Error.None) {return}
+    defer remote.session_close(&admin)
+    team:=kai.random_id(kai.Team_Id)
+    testing.expect_value(t,remote.team_create(&admin,team,"studio","ana","desk",{}),kai.Error.None)
+    secret,te:=remote.token_make(&admin,team,{.Cache_Read,.Cache_Write},"ci",3600)
+    if !testing.expect_value(t,te,kai.Error.None) {return}
+    c:Client
+    if !testing.expect(t,client_open_token(&c,&machine,remote.invite_text(server,team,secret,remote.TOKEN_MARK),{allow_shader_write=true,slow_after=-1})) {return}
+    defer client_close(&c)
+    put :: proc(s:^store.Store,bytes:string,meta:string="") -> store.Hash {
+        p,_:=store.put_begin(s)
+        store.put_write(&p,transmute([]u8)bytes)
+        o,_,_:=store.put_finish(&p,transmute([]u8)meta)
+        store.commit(s)
+        return o
+    }
+    data,program,shader:=put(&s,"some data"),put(&s,"\x7fELFprogram"),put(&s,"\x03\x02\x23\x07 code")
+    framed:=put(&s,"bytes","\xcf\xfa\xed\xfe")
+    pipeline:=put(&s,string(pipeline_cache()))
+    cases:=[]struct {output:store.Hash,space:Space,given,taken:bool}{
+        {data,.Data,true,true},{program,.Data,false,false},{shader,.Data,false,false},{framed,.Data,false,false},
+        {data,.Shader,true,true},{shader,.Shader,true,true},{program,.Shader,false,false},{{0=1},.Data,false,false},
+        {program,.Stage,true,true},{data,.Stage,true,true},{program,.Native,true,true},{framed,.Native,true,true},
+        {pipeline,.Data,false,false},{pipeline,.Shader,false,false},{pipeline,.Stage,false,false},{pipeline,.Native,false,false},
+        {data,.Device,false,false},{pipeline,.Device,false,false},
+        {shader,space_of("cache-nxc-spirv"),true,true},{shader,space_of("cache-nxc-ir"),false,false},
+        {data,space_of("cache-cuda-0"),false,false},{data,space_of("cache-x"),false,false},
+    }
+    for x,i in cases {
+        testing.expectf(t,give(&c,&s,{0=u8(i+1)},x.output,x.space)==x.given,"%d: given in %v",i,x.space)
+    }
+    drain(&c)
+    testing.expect_value(t,sync.atomic_load(&c.given),8)
+    testing.expect_value(t,sync.atomic_load(&c.refused),14)
+    for x,i in cases {
+        output:[1]store.Hash
+        asked:=fetch(&c,&s,{{0=u8(i+1)}},output[:],space=x.space)
+        testing.expectf(t,asked==(x.space!=.Device) && (output[0]==x.output)==x.taken && (x.taken || output[0]=={}),"%d: %v of %v",i,output[0],x.space)
+    }
+    // What another client put there all the same.
+    for x,i in ([]struct {output:store.Hash,refused:bit_set[Space]}{{pipeline,{.Data,.Shader,.Stage,.Native}},{program,{.Data,.Shader}},{framed,{.Data,.Shader}},{shader,{.Data}}}) {
+        k:=store.Hash{0=99,1=u8(i)}
+        chunks:=make([dynamic]store.Hash,context.temp_allocator)
+        kai.object_chunks(&s,x.output,kai.scratch_make(),nil,&chunks)
+        testing.expect_value(t,remote.put(&admin,&s,team,kai.CACHE,chunks[:]),kai.Error.None)
+        for shared in ([]bool{false,true}) {
+            _,pe:=remote.cache_put(&admin,team,k,x.output,shader=shared)
+            testing.expect_value(t,pe,kai.Error.None)
+        }
+        for space in ([]Space{.Data,.Shader,.Stage,.Native}) {
+            output:[1]store.Hash
+            testing.expectf(t,fetch(&c,&s,{k},output[:],space=space) && (output[0]=={})==(space in x.refused),"%d: %v of %v",i,output[0],space)
+        }
+    }
+    // What its caller does not take is a miss too, and it is asked by the place of its key.
+    output:[2]store.Hash
+    accept :: proc(user:rawptr,i:int,s:^store.Store,a:store.Hash) -> bool {return i==1}
+    testing.expect(t,fetch(&c,&s,{{0=1},{0=1}},output[:],accept) && output[0]=={} && output[1]==data)
 }

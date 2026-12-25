@@ -42,7 +42,7 @@ Line :: struct {
 Give :: struct {
     s:^store.Store,
     key,output:store.Hash,
-    trusted:bool, // for the hosted cache alone, never served to a peer
+    space:Space,
     served:bool,  // its ref for peers is set, or it has none
 }
 
@@ -60,6 +60,7 @@ Client :: struct {
     taken:int,           // outputs taken from the server since it opened; under lock
     speed:Speed,         // of the hosted cache; under lock
     skipped:int,         // atomic: keys not asked for while the server was too slow
+    refused:int,         // atomic: keys and outputs a Space keeps from the team: of a GPU, or code where it holds none
     given:int,           // atomic: outputs the server keeps that this client gave it
     dropped:int,         // atomic: outputs given that were not sent: the queue was full or the server away
     bearer:bool,         // it asks with a token of the team, not as a member
@@ -229,11 +230,12 @@ speed_slow :: proc "contextless" (options:Options,keys:int,answer:time.Duration,
     return outputs>0 && body/time.Duration(outputs)>SLOW_BODY*limit && f64(bytes)<SLOW_RATE*time.duration_seconds(body)
 }
 
-// answered: the server said which keys it holds, and outputs holds those that came whole.
+// answered: the server said which keys it holds, and outputs holds those that came whole
+// and that space and accept, asked by the place of a key in indices, take.
 @(private)
-take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,trusted:bool) -> (answered:bool,error:kai.Error) {
+take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,space:Space,accept:Accept,user:rawptr,indices:[]int) -> (answered:bool,error:kai.Error) {
     began:=time.tick_now()
-    remote.cache_get(&c.ask.l,c.team,keys,outputs,shader=trusted) or_return
+    remote.cache_get(&c.ask.l,c.team,keys,outputs,shader=space_trusted(space)) or_return
     answer:=time.tick_since(began)
     scratch:=kai.scratch_make()
     held:=make([dynamic]store.Hash,context.temp_allocator)
@@ -257,8 +259,15 @@ take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,
             if o!={} && !kai.object_whole(into,o,scratch) {o={}}
         }
     }
-    for o in outputs {
-        if o!={} {c.taken+=1}
+    for &o,i in outputs {
+        if o=={} {continue}
+        code,read:=object_code(into,o)
+        if !read || !space_takes(space,code) || accept!=nil && !accept(user,indices!=nil?indices[i]:i,into,o) {
+            o={}
+            sync.atomic_add(&c.refused,1)
+            continue
+        }
+        c.taken+=1
     }
     return true,e==.Missing?.None:e
 }
@@ -266,11 +275,17 @@ take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash,
 // Gives the team output, an object whole in s, as what key builds, and returns
 // at once: a thread of the client sends it, so no build waits on the server.
 // s stays open until the client closes. false when it was not taken: the
-// queue holds GIVE_QUEUE already, or the client closes. A trusted output, code
-// that readers run (Options.allow_shader_write), goes to the hosted cache alone,
-// under keys of its own there, and is refused of who may not write it.
-give :: proc(c:^Client,s:^store.Store,key,output:store.Hash,trusted:=false) -> bool {
-    if trusted && !c.options.allow_shader_write {return false}
+// queue holds GIVE_QUEUE already, or the client closes. An output of a trusted
+// space, code that readers run (Options.allow_shader_write), goes to the hosted
+// cache alone, under keys of its own there, and is refused of who may not write
+// it. One that does not read, or is code its space does not take, is refused
+// here as fetch refuses it there: no peer and no server is ever given it.
+give :: proc(c:^Client,s:^store.Store,key,output:store.Hash,space:=Space.Data) -> bool {
+    if space!=.Device && space_trusted(space) && !c.options.allow_shader_write {return false}
+    if code,read:=object_code(s,output);!read || !space_takes(space,code) {
+        sync.atomic_add(&c.refused,1)
+        return false
+    }
     sync.mutex_lock(&c.give_lock)
     defer sync.mutex_unlock(&c.give_lock)
     if c.closing || c.count==GIVE_QUEUE {
@@ -287,7 +302,7 @@ give :: proc(c:^Client,s:^store.Store,key,output:store.Hash,trusted:=false) -> b
             return false
         }
     }
-    c.queue[(c.head+c.count)%GIVE_QUEUE]={s=s,key=key,output=output,trusted=trusted}
+    c.queue[(c.head+c.count)%GIVE_QUEUE]={s=s,key=key,output=output,space=space}
     c.count+=1
     sync.cond_signal(&c.ready)
     return true
@@ -330,7 +345,7 @@ peers_serve :: proc(c:^Client,s:^store.Store) -> []store.Ref_Set {
     sets:=make([dynamic]store.Ref_Set,0,c.count,context.temp_allocator)
     for i in 0..<c.count {
         g:=&c.queue[(c.head+i)%GIVE_QUEUE]
-        if g.served || g.trusted || g.s!=s {continue}
+        if g.served || space_trusted(g.space) || g.s!=s {continue}
         name:[64]u8
         if _,full:=append(&sets,store.Ref_Set{namespace,strings.clone(store.hex(g.key,&name),context.temp_allocator),g.output});full!=nil {break}
         g.served=true
@@ -349,7 +364,7 @@ send :: proc(c:^Client,g:Give) -> bool {
         if !reach(c,line) {return false}
         lacking,e:=remote.missing(&line.l,c.team,kai.CACHE,chunks[:])
         if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,c.team,kai.CACHE,lacking)}
-        if e==.None {_,e=remote.cache_put(&line.l,c.team,g.key,g.output,shader=g.trusted)}
+        if e==.None {_,e=remote.cache_put(&line.l,c.team,g.key,g.output,shader=space_trusted(g.space))}
         if e==.None {return true}
         if !lost(c,line,e,held) {return false}
     }
@@ -359,8 +374,8 @@ Options :: struct {
     toolchain:store.Hash, // zero means no peer-compatible format
     metered:bool,
     wan_peers:bool,
-    // It may give the team shader code, which readers run on their GPU: an admin
-    // of the team or a build token, as whoever opens the client knows.
+    // It may give the team shaders and programs, which readers run: an admin of
+    // the team or a build token, as whoever opens the client knows.
     allow_shader_write:bool,
     slow_after:time.Duration,    // 0: SLOW_AFTER; negative: no answer is slow
     slow_calls:int,              // 0: SLOW_CALLS
@@ -435,25 +450,30 @@ watch_once :: proc(c:^Client) -> bool {
     return true
 }
 
-// An additional application check before a peer output is made visible.
+// An additional application check before an output, of a peer or of the server, is made visible.
 Accept :: #type proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> bool
 
 // Missing outputs remain zero. Keep each verified hit even if another source drops.
-// False, and nothing is asked, while the server is too slow (Speed). Trusted outputs
-// are asked of the hosted cache alone, which gives only what it was given as one,
-// never of a peer.
+// False, and nothing is asked, while the server is too slow (Speed) and in the space of
+// a device. Those of a trusted space are asked of the hosted cache alone, which gives
+// only what it was given as one, never of a peer. An output space does not take, or
+// accept refuses, is one there is none of, whoever gave it.
 fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
-              accept:Accept=nil,user:rawptr=nil,trusted:=false) -> bool {
+              accept:Accept=nil,user:rawptr=nil,space:=Space.Data) -> bool {
     if len(outputs)!=len(keys) || into==nil {return false}
     sync.mutex_lock(&c.lock)
     defer sync.mutex_unlock(&c.lock)
     for &o in outputs {o={}}
     if len(keys)==0 {return true}
+    if space==.Device {
+        sync.atomic_add(&c.refused,len(keys))
+        return false
+    }
     if !speed_allows(c.speed,time.tick_now()) {
         sync.atomic_add(&c.skipped,len(keys))
         return false
     }
-    if c.options.toolchain=={} || trusted {return hosted(c,into,keys,outputs,trusted)}
+    if c.options.toolchain=={} || space_trusted(space) {return hosted(c,into,keys,outputs,space,accept,user)}
     if !reach(c,&c.ask) {return false}
     l:=&c.ask.l
     deadline:=time.tick_add(time.tick_now(),remote.DDC_PEER_TIMEOUT)
@@ -467,11 +487,11 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
         remote.session_close(l)
         c.ask.connected=false
     }
-    if n==0 {return hosted(c,into,keys,outputs)}
+    if n==0 {return hosted(c,into,keys,outputs,space,accept,user)}
     pending,pe:=make([]store.Hash,len(keys),context.temp_allocator)
     found,fe:=make([]store.Hash,len(keys),context.temp_allocator)
     indices,ie:=make([]int,len(keys),context.temp_allocator)
-    if pe!=nil || fe!=nil || ie!=nil {return hosted(c,into,keys,outputs)}
+    if pe!=nil || fe!=nil || ie!=nil {return hosted(c,into,keys,outputs,space,accept,user)}
     for i in 0..=n {
         count:=0
         for key,k in keys {
@@ -481,7 +501,7 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
         }
         if count==0 {return true}
         if i==n || time.tick_since(deadline)>=0 {
-            ok:=hosted(c,into,pending[:count],found[:count])
+            ok:=hosted(c,into,pending[:count],found[:count],space,accept,user,indices[:count])
             if ok {for a,j in found[:count] {outputs[indices[j]]=a}}
             return ok || count<len(keys)
         }
@@ -506,11 +526,11 @@ fetch :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,
 }
 
 @(private)
-hosted :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,trusted:=false) -> bool {
+hosted :: proc(c:^Client,into:^store.Store,keys,outputs:[]store.Hash,space:Space,accept:Accept,user:rawptr,indices:[]int=nil) -> bool {
     for {
         held:=c.ask.connected
         if !reach(c,&c.ask) {return false}
-        answered,e:=take(c,into,keys,outputs,trusted)
+        answered,e:=take(c,into,keys,outputs,space,accept,user,indices)
         if e==.None {return true}
         if !lost(c,&c.ask,e,held) {return answered}
     }
@@ -535,14 +555,4 @@ peer_output :: proc(s:^store.Store,a:store.Hash,scratch:[]u8) -> bool {
 }
 
 @(private)
-executable :: proc(header:[]u8) -> bool {
-    if len(header)>=2 && (string(header[:2])=="MZ" || string(header[:2])=="#!") {return true}
-    if len(header)<4 {return false}
-    switch string(header[:4]) {
-    case "\x7fELF","PE\x00\x00","\xfe\xed\xfa\xce","\xce\xfa\xed\xfe",
-         "\xfe\xed\xfa\xcf","\xcf\xfa\xed\xfe","\xca\xfe\xba\xbe","\xbe\xba\xfe\xca",
-         "\xca\xfe\xba\xbf","\xbf\xba\xfe\xca","\x00asm","DXBC","MTLB","\x03\x02\x23\x07":
-        return true
-    }
-    return false
-}
+executable :: proc(header:[]u8) -> bool {return code_of(header)!=.None}

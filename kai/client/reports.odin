@@ -109,6 +109,7 @@ Sent_Report :: struct {
     commit,revision,branch,server:string, // branch: "" of a backup
     chunks,bytes:i64,
     taken:[]string,       // the team's branches main took in with it
+    ended,left:int,       // of a wip-push with nothing to send: older ones it ended, and those of other changes that stay
 }
 
 Pull_Report :: struct {
@@ -116,6 +117,15 @@ Pull_Report :: struct {
     conflicts:u32,
     up_to_date,offline:bool,
     chunks,bytes:i64,
+}
+
+// What a watch tells, a report for each event.
+Watch_Report :: struct {
+    event:string,         // branch, backup, locks, team, sessions, presence, or reconnected
+    name:string,          // the branch, or the person@device that backed up; of presence, who came or went
+    commit,revision:string, // where the branch or the backup stands: "" of a branch that went
+    by:string,            // who moved the branch
+    at:i64,               // when it was read
 }
 
 Clean_Report :: struct {
@@ -153,7 +163,7 @@ Said_Report :: struct {
 
 NS_PER_MS :: i64(1_000_000)
 
-@(private="file")
+@(private)
 revision_text :: proc(revision:vcs.Revision,allocator:=context.temp_allocator) -> string {
     revision:=revision
     return revision=={}?"":hex(revision[:],allocator)
@@ -262,7 +272,7 @@ branch_report :: proc(p:^Project,t:^remote.Machine,allocator:=context.temp_alloc
 
 sent_report :: proc(p:^Project,revision:vcs.Revision,published:Published,allocator:=context.temp_allocator) -> Sent_Report {
     text,_:=move_commit(p.workspace.repo.s,revision,allocator)
-    return {text,revision_text(revision,allocator),published.branch,published.server,published.chunks,published.bytes,published.taken}
+    return {text,revision_text(revision,allocator),published.branch,published.server,published.chunks,published.bytes,published.taken,published.ended,published.left}
 }
 
 pull_report :: proc(p:^Project,pulled:Pulled,allocator:=context.temp_allocator) -> Pull_Report {

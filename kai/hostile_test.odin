@@ -54,11 +54,19 @@ a_checkout_writes_nothing_outside_its_root_or_into_kai :: proc(t:^testing.T) {
         append(&kai_before,bytes)
     }
 
-    // What Kai keeps, by any case, is no file of the project.
+    // What Kai keeps, by any case, is no file of the project: no tree is made
+    // with one, and one somebody else made does not read.
     for prefix in ([]string{".kai/",".KAI/",".Kai/","sub/.kai/","sub/.KAI/"}) {
-        target:=tree(t,&s,file(t,&s,strings.concatenate({prefix,"lock"},context.temp_allocator),"forged"),file(t,&s,strings.concatenate({prefix,"workspace"},context.temp_allocator),"forged"),file(t,&s,"a.txt","alpha"))
-        testing.expect_value(t,checkout(&w,target),Error.None)
+        _,e:=tree_build(&s,{file(t,&s,strings.concatenate({prefix,"lock"},context.temp_allocator),"forged")})
+        testing.expect_value(t,e,Error.Invalid_Argument)
     }
+    for name in ([]string{".kai",".KAI",".git",".GIT","git~1",".hg",".jj"}) {
+        inner:=tree(t,&s,file(t,&s,"forged","forged"))
+        totals,_:=tree_totals(&s,inner)
+        made,e:=folder_put(&s,{{name=name,kind=.Folder,address=inner,files=totals.files,size=totals.size}})
+        testing.expect(t,e==.None && checkout(&w,made.address)==.Corrupt && !os.exists(strings.concatenate({root,"/",name,"/forged"},context.temp_allocator)),name)
+    }
+    testing.expect_value(t,checkout(&w,tree(t,&s,file(t,&s,"a.txt","alpha"))),Error.None)
     testing.expect(t,!os.exists(strings.concatenate({root,"/sub/.kai"},context.temp_allocator)),"nor of a workspace inside")
     for name,k in ([]string{"workspace","lock"}) {
         bytes,_:=os.read_entire_file(strings.concatenate({root,"/",STATE_FOLDER,"/",name},context.temp_allocator),context.temp_allocator)
@@ -134,4 +142,17 @@ an_empty_file_is_written_by_a_store_without_its_object :: proc(t:^testing.T) {
     testing.expect_value(t,checkout(&w,tree),Error.None)
     bytes,read:=os.read_entire_file(strings.concatenate({root,"/empty.log"},context.temp_allocator),context.temp_allocator)
     testing.expect(t,read==nil && len(bytes)==0,"the empty file is written")
+}
+
+// What another program runs from a folder is in no tree, at any depth and in
+// any case, git~1 being .git by the short names of Windows.
+@(test)
+a_name_another_program_reads_is_in_no_tree :: proc(t:^testing.T) {
+    for name in ([]string{".git",".GIT",".Git","git~1","GIT~1",".kai",".Kai",".kai-part",".hg",".svn",".SVN",".jj"}) {
+        testing.expectf(t,!part_valid(name),"%s",name)
+        for path in ([2]string{"%s/hooks/pre-commit","a/b/%s"}) {testing.expectf(t,!path_valid(fmt.tprintf(path,name)),path,name)}
+    }
+    for name in ([]string{".gitignore",".github",".gitattributes","git","git~2","git~10","a.git",".kaiignore","kai",".hgignore",".jjx"}) {
+        testing.expectf(t,part_valid(name) && path_valid(fmt.tprintf("a/%s/b",name)),"%s",name)
+    }
 }

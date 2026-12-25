@@ -18,6 +18,9 @@ services](server.md#extensions), with endpoints of their own.
 - Each message is a length and its bytes; a malformed one ends the connection. An error that is not
   a refusal closes the session (`Unreachable`, or `Corrupt` for a malformed answer).
 
+- A server's name resolves through `transport.address_resolve`. On macOS it asks the system
+  (`getaddrinfo`), which knows `.local` names and those of a VPN.
+
 ## Requests and refusals
 
 The requests are the kinds of `kai/wire.odin`, and from `MSG_EXTENSION` on those of the server's
@@ -104,6 +107,9 @@ The upload behind backups and publishes:
 
 - An open editor keeps one connection watching each team. A removed member stops receiving events at
   once. Presence lives in server memory.
+- `kai watch` does the same from a terminal and takes no workspace lock, so it runs beside an
+  editor. It names the branch or backup that moved, and after an outage says `reconnected` and what
+  moved meanwhile (`kai/client/watch.odin`).
 - `remote.note` delivers a small bounded message to a member's open editors; it carries the
   invitations of [live sessions](../../mirai-editor/references/collaboration.md).
 
@@ -129,9 +135,25 @@ The server introduces the ends (`kai/hub/sessions.odin`) and `mirai:net` carries
   per team, and an admin purges what was set since a date (`team cache --since`). A policy of tokens
   only requires a token even from writers.
 - Clients verify chunks and the whole object, and accept only matching mesh and texture ids, kinds
-  and versions: never executable or shader code. A rejected result is a miss.
-- Keys hold the engine and format versions, never the host platform: meshes and textures cook to the
-  same format everywhere. GPU block encoders may differ in bits; the first write wins.
+  and versions, from a peer or from the server. A rejected result is a miss.
+- **Spaces.** The namespace says what its results may be (`space_of`, `kai/cache/space.odin`), and
+  the client holds what it gives and takes to that, by the header of the bytes:
+
+  | Space | Namespaces | Code it takes | Travels |
+  | --- | --- | --- | --- |
+  | `Data` | `cache-meshes`, `cache-textures`, `cache-nxc-ir` | none | peers and hosted |
+  | `Shader` | `cache-shaders`, `cache-nxc-spirv` | shaders | hosted, trusted writers |
+  | `Stage` | `cache-stages` | any | hosted, trusted writers |
+  | `Native` | `cache-nxc-amd64`, `cache-nxc-arm64`, `cache-native-tools` | any | the same, with `target_key` |
+  | `Device` | any other | | never |
+
+  The list is closed and names are whole: a new family stays on the machine until `SPACES` has it,
+  here and in Nexus, which shares these rules and the
+  [bytes of the key](../../../../docs/KAI_FORMAT.md#keys-of-derived-data). A `VkPipelineCache` is
+  refused in all of them, and bare SPIR-V in `Data`. Trusted writers are admins and build tokens.
+- Keys hold the engine and format versions, and the host only in `Native` (`target_key`: arch, OS,
+  ABI and compiler flags). Meshes and textures cook to the same format everywhere. GPU block
+  encoders may differ in bits; the first write wins.
 - The hub introduces LAN peers first (same observed IP), then WAN if `MIRAI_DDC_WAN=1`.
   `MIRAI_DDC_METERED=1` or `MIRAI_DDC_NO_SERVE=1` stop serving. Producers must be members with
   writer rights or bear a valid cache-write token.

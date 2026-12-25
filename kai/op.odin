@@ -879,9 +879,10 @@ working_abandon :: proc(tx:^Tx,left:Revision) -> Error {
 }
 
 // Whether c holds nothing: no file of its own, no description, at most one
-// parent.
+// parent, and no Nexus code its parent does not have.
 commit_empty :: proc(r:^Repo,c:^Commit) -> (empty:bool,error:Error) {
     if c.description!="" || len(c.parents)>1 {return false,.None}
+    if code:=commit_code(c);code!={} && code!=(parents_code(r.s,c.parents) or_return) {return false,.None}
     base:=parents_tree(r,c.parents) or_return
     return base==c.tree,.None
 }
@@ -996,6 +997,31 @@ commit_restore :: proc(r:^Repo,revision:Revision,from:Revision,paths:[]string=ni
     tx:=tx_begin(r) or_return
     rewritten=commit_rewrite(&tx,revision,nil,tree) or_return
     tx_commit(&tx,.Restore,"restore commit") or_return
+    return
+}
+
+// Merges into the files of revision what the commit from did to its parents,
+// and names who made it among the coauthors: the same revision when it holds
+// that already. What does not merge is a conflict in its files, and Code_Apart
+// in its Nexus code. what: the operation, which one undo takes back whole.
+commit_take :: proc(r:^Repo,revision,from:Revision,what:string) -> (rewritten:Revision,error:Error) {
+    revision:=revision
+    repo_enter_on(r,&revision) or_return
+    defer repo_leave(r)
+    c:=commit_get(r.s,revision,context.temp_allocator) or_return
+    taken:=commit_get(r.s,from,context.temp_allocator) or_return
+    before:=parents_tree(r,taken.parents) or_return
+    tree:=tree_merge3(&r.merger,before,c.tree,taken.tree) or_return
+    same,attached:=tree==c.tree,c.attachments
+    c.tree,c.written=tree,time.now()._nsec
+    commit_sign_as(&c,&r.identity) or_return
+    commit_sign_as(&taken,&r.identity) or_return // its author goes among its coauthors, which join
+    commit_join(&c,&taken,parents_code(r.s,taken.parents) or_return) or_return
+    if same && slice.equal(c.attachments,attached) {return revision,.None}
+    tx:=tx_begin(r) or_return
+    rewritten=commit_put(r.s,&c,&r.identity) or_return
+    tx_rewrite(&tx,revision,rewritten) or_return
+    tx_commit(&tx,.Restore,what) or_return
     return
 }
 
@@ -1124,7 +1150,7 @@ commit_amend :: proc(r:^Repo,last:Revision,description:Maybe(string)) -> (amende
     c:=commit_get(r.s,last,context.temp_allocator) or_return
     if text,given:=description.?;given {c.description=text}
     c.tree,c.written=mine.tree,time.now()._nsec
-    commit_join(&c,&mine) or_return
+    commit_join(&c,&mine,commit_code(&c)) or_return // mine stands on c: its code is the later
     commit_sign_as(&c,&r.identity) or_return
     tx:=tx_begin(r) or_return
     amended=commit_put(r.s,&c,&r.identity) or_return
@@ -1365,17 +1391,44 @@ edits_since :: proc(tx:^Tx,was,mine:^Commit) -> Error {
     at:=view_workspace(&tx.view,r.workspace)
     c:=commit_get(r.s,at,context.temp_allocator) or_return
     tree:=tree_merge3(&r.merger,was.tree,edited,c.tree) or_return
-    if tree==c.tree {return .None}
+    same,attached:=tree==c.tree,c.attachments
     c.tree,c.written=tree,time.now()._nsec
-    commit_join(&c,mine) or_return
+    commit_join(&c,mine,commit_code(was)) or_return
+    if same && slice.equal(c.attachments,attached) {return .None}
     commit_sign_as(&c,&r.identity) or_return
     return tx_rewrite(tx,at,commit_put(r.s,&c,&r.identity) or_return)
 }
 
-// Gives c the coauthors and attachments of from, whose work it takes, in the
-// temp allocator.
+// The code a Nexus change attaches to c; zero: none.
 @(private)
-commit_join :: proc(c,from:^Commit) -> Error {
+commit_code :: proc(c:^Commit) -> store.Hash {
+    for a in c.attachments {
+        if a.type==ATTACHED_NEXUS_CODE {return a.object}
+    }
+    return {}
+}
+
+// The code the first of parents that has any attaches; zero: none does.
+@(private)
+parents_code :: proc(s:^store.Store,parents:[]Revision) -> (code:store.Hash,error:Error) {
+    for p in parents {
+        c:=commit_get(s,p,context.temp_allocator) or_return
+        if code=commit_code(&c);code!={} {return}
+    }
+    return
+}
+
+// Gives c the coauthors and attachments of from, whose work it takes, in the
+// temp allocator. A commit has one code of Nexus: the one of the two that is
+// not base, what both come from, and Code_Apart when neither is.
+@(private)
+commit_join :: proc(c,from:^Commit,base:store.Hash) -> Error {
+    code,theirs:=commit_code(c),commit_code(from)
+    switch {
+    case theirs=={} || theirs==code:
+    case code=={} || code==base: code=theirs
+    case theirs!=base: return .Code_Apart
+    }
     keys,ke:=slice.clone_to_dynamic(c.coauthors,context.temp_allocator)
     list,le:=slice.clone_to_dynamic(c.attachments,context.temp_allocator)
     if ke!=nil || le!=nil {return .Out_Of_Memory}
@@ -1383,7 +1436,10 @@ commit_join :: proc(c,from:^Commit) -> Error {
         if k==c.author || slice.contains(keys[:],k) || len(keys)==COAUTHORS_MAX {continue}
         if _,e:=append(&keys,k);e!=nil {return .Out_Of_Memory}
     }
+    #reverse for a,i in list {if a.type==ATTACHED_NEXUS_CODE {ordered_remove(&list,i)}}
+    if code!={} {attachment_add(&list,{ATTACHED_NEXUS_CODE,code}) or_return}
     for a in from.attachments {
+        if a.type==ATTACHED_WIP || a.type==ATTACHED_NEXUS_CODE {continue} // what takes it is work that goes on, not a copy of it
         if _,e:=attachment_add(&list,a);e==.Out_Of_Memory {return e}
     }
     c.coauthors,c.attachments=keys[:],list[:]

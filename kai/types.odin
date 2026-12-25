@@ -38,14 +38,23 @@ Repo_Id :: distinct [16]u8
 Workspace_Id :: distinct [16]u8
 File_Id :: distinct [16]u8    // of a file of a tree: random as a snapshot first sees it, kept as it is edited and renamed; never zero
 
-// An object of the store a commit carries for its writer, which Kai does
-// not interpret: what kind of object it is (an id its writer owns, four
-// ASCII letters by convention, which views show as text) and its address.
-// What a commit attaches is served, kept and walked as its tree is.
+// An object of the store a commit carries for its writer: what kind of object
+// it is (an id its writer owns, four ASCII letters by convention, which views
+// show as text) and its address. Kai interprets none but the two below. What a
+// commit attaches is served, kept and walked as its tree is, a folder with
+// all it holds (attachment_kind).
 Attachment :: struct #packed {
     type:u32,
     object:store.Hash,
 }
+
+// The type of the attachment of a Nexus change that holds its code: a folder of
+// a folder for each module, whose files are the records of its declarations.
+ATTACHED_NEXUS_CODE :: u32('N')|u32('X')<<8|u32('A')<<16|u32('S')<<24
+// The type of the attachment that says a commit is a working copy nobody
+// committed, which a machine backed up (client.wip_push); its object is WIP_MARK.
+ATTACHED_WIP :: u32('K')|u32('W')<<8|u32('I')<<16|u32('P')<<24
+WIP_MARK :: "kai-1/wip\n"
 
 // Who signs: an Ed25519 public key and the seed of its private key.
 Identity :: struct {
@@ -88,6 +97,7 @@ Error :: enum u8 {
     Blocked,          // what no commit holds stands where a checkout puts a file
     Depended,         // an undo of what another workspace stands on
     Busy,             // another workspace of the repository wrote at the same moment
+    Code_Apart,       // both sides of a merge changed the code a Nexus change attaches, which Kai does not merge
 }
 
 error_text :: proc(error:Error) -> string {
@@ -113,6 +123,7 @@ error_text :: proc(error:Error) -> string {
     case .Blocked: return "the commit puts a file where a folder holds what this project does not version: move that folder out of the way, then run it again"
     case .Depended: return "another workspace of the repository stands on what that operation made, or rewrote it: run "+PROGRAM+" undo there first, or switch it to another commit"
     case .Busy: return "another workspace of the repository changed at the same moment what this works on: run it again"
+    case .Code_Apart: return "both sides changed the Nexus code of these changes, which Kai does not merge: commit yours and merge them with Nexus, or take yours back with "+PROGRAM+" undo and run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""

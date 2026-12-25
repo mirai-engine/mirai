@@ -1,6 +1,5 @@
 package mirai_net
 
-import cnet "core:net"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -24,10 +23,11 @@ resolve_start :: proc(r:^Resolve,text:string) -> bool {
     r^={text=kept}
     r.worker=thread.create(proc(t:^thread.Thread) {
         r:=(^Resolve)(t.data)
-        ep4,ep6,_:=cnet.resolve(r.text)
+        ip4,ip6,_:=transport.address_resolve(r.text)
         count:=0
-        if ep6.address!=nil {r.addresses[count]=transport.address_from_endpoint(ep6);count+=1}
-        if ep4.address!=nil {r.addresses[count]=transport.address_from_endpoint(ep4);count+=1}
+        for a in ([2]transport.Address{ip6,ip4}) {
+            if a.kind!=.None {r.addresses[count]=a;count+=1}
+        }
         r.count=count
         sync.atomic_store_explicit(&r.done,true,.Release)
     })

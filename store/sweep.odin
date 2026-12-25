@@ -52,7 +52,7 @@ Sweep_Result :: struct {
     busy:bool,    // another sweep runs, or a batch is open: nothing was swept, sweep again later
     incomplete:bool, // a chunk a root reaches is not here, or does not read as the node it is named as; with whole, nothing was reclaimed
     bytes_live:i64,      // stored bytes of the chunks that stay
-    bytes_freed:i64,     // bytes less the packs it wrote in their place: what the packs folder shrank by
+    bytes_freed:i64,     // bytes and held less the packs it wrote in their place: what the packs folder shrank by
     packs_compacted:int, // of packs: those whose live chunks were copied into another
     duration_ns:i64,     // the whole call, its waits too
     incomplete_reason:Sweep_Incomplete, // the first of its reasons that holds
@@ -109,6 +109,7 @@ Sweep :: struct {
     written:i64,            // bytes of the packs it wrote
     reclaim:bool,
     since:i64,              // what was written or touched from then on stays; max(i64): nothing by that
+    dead:map[Hash]struct{}, // the caller's: Sweep_Options.dead
 }
 
 // The pack a sweep copies into.
@@ -134,6 +135,9 @@ Sweep_Options :: struct {
     // reclaim says: what its caller knows is still being sent, before a root
     // names it. nil: GRACE alone.
     since:Maybe(time.Time),
+    // Chunks that go unless a root reaches them, however fresh, whoever wrote
+    // them and whatever since says: what was removed for good.
+    dead:map[Hash]struct{},
     // The sweep waits for the edge of a batch instead of returning busy: for
     // the operations of this value that run to end, and for the root's lock
     // while a batch of another value or another sweep holds it. It holds back
@@ -191,7 +195,7 @@ sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_R
         writer_seal_locked(s) or_return
         state.writer.seq+=1
     }
-    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim,since=max(i64)}
+    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim,since=max(i64),dead=options.dead}
     if since,given:=options.since.?;given {w.since=since._nsec}
     w.live=make(Live_Set,s.state.allocator)
     defer {
@@ -222,7 +226,7 @@ sweep_run :: proc(s:^Store,live:[]Hash,options:Sweep_Options) -> (result:Sweep_R
     }
     refresh_locked(s) or_return
     generations_prune(s) or_return
-    w.result.bytes_freed=max(w.result.bytes-w.written,0)
+    w.result.bytes_freed=max(w.result.bytes+w.result.held-w.written,0)
     return w.result,.None
 }
 
@@ -314,7 +318,7 @@ dead_writers_find :: proc(w:^Sweep) -> Error {
 }
 
 // Marks what the roots reach and every chunk written or touched since
-// w.since, or within GRACE (with reclaim, but those this value wrote).
+// w.since, or within GRACE (with reclaim, but those this value wrote), less w.dead.
 @(private)
 sweep_mark :: proc(w:^Sweep) -> Error {
     s:=w.s
@@ -339,6 +343,7 @@ sweep_mark :: proc(w:^Sweep) -> Error {
     for l,i in g.locations {
         at:=location_time(s,g.addresses[i],l)
         fresh:=w.now-at<i64(GRACE) && !(reclaim && int(l.pack)<len(g.packs) && g.packs[l.pack].writer==own)
+        if g.addresses[i] in w.dead {continue}
         if fresh || at>=w.since {w.marks_generation[i]=true}
     }
     for k,i in state.table.keys {
@@ -346,6 +351,7 @@ sweep_mark :: proc(w:^Sweep) -> Error {
         l:=state.table.values[i]
         at:=location_time(s,k,l)
         fresh:=w.now-at<i64(GRACE) && !(reclaim && int(l.pack)<len(state.packs) && state.packs[l.pack].id.writer==own)
+        if k in w.dead {continue}
         if fresh || at>=w.since {w.marks_table[i]=true}
     }
     return .None

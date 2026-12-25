@@ -37,6 +37,8 @@ Kept :: struct {
     repo:kai.Repo_Id,
     graph:kai.Graph_Index, // of the commits a branch of the repository was asked to move across; under graph_lock
     graph_lock:sync.Mutex,
+    shown,shown_live:Shown,  // to who does not write here: what the branches reach, and what its live sessions add (shown.odin)
+    shown_lock:sync.Mutex,   // of the two
     packs:Pack_Index,        // of its chunks in the server's bucket (pack_mirror.odin)
     packs_read:bool,         // packs is what the bucket holds: else it is not known yet
     packs_lock:sync.RW_Mutex, // of the two; written by the pass alone
@@ -194,6 +196,8 @@ kept_idle :: proc(sv:^Server,k:^Kept) {
     delete_key(&k.of.repos,k.repo)
     delete(k.proposals)
     kai.graph_destroy(&k.graph)
+    shown_destroy(&k.shown,sv.allocator)
+    shown_destroy(&k.shown_live,sv.allocator)
     delete(k.packs)
     free(k,sv.allocator)
 }
@@ -436,17 +440,19 @@ server_wrote :: proc(sv:^Server,team:kai.Team_Id,space:Space,bytes:i64) {
 }
 
 HEADS_WHY :: "the repository is full of the backups of other devices: an admin ends those nobody goes on with; a publish needs none"
+SHOWN_WHY :: "what that repository shows does not read on the server: who runs it checks it with kai serve --verify"
 GONE_WHY :: "an admin removed a file of it from the repository for good: take that file out, commit, and try again"
 
-// The objects removed for good from a repository of team, sorted, in the temp
-// allocator: none of the cache. Failed when its refs do not read.
+// The refs of a repository of team whole, and the objects removed for good from
+// it, sorted, in the temp allocator: none of the cache. Failed when they do not read.
 @(private)
-repo_gone :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> (gone:[]store.Hash,refusal:kai.Refusal) {
+repo_gone :: proc(sv:^Server,team:kai.Team_Id,repo:kai.Repo_Id) -> (gone:[]store.Hash,refs:authority.Refs,refusal:kai.Refusal) {
     if repo==kai.CACHE {return}
-    refs,e:=authority.refs_read(sv.backing,team,repo,{},true)
+    e:authority.Error
+    refs,e=authority.refs_read(sv.backing,team,repo,{},true)
     if e==.None {gone,e=authority.refs_obliterated(&refs)}
-    if e!=.None && e!=.Missing {return nil,.Failed}
-    return gone,.None
+    if e!=.None && e!=.Missing {return nil,{},.Failed}
+    return gone,refs,.None
 }
 
 // Serves a request for the chunks of a repository of a team, or of its cache:
@@ -462,7 +468,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
         if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
-        gone,refused:=repo_gone(sv,team,repo)
+        gone,refs,refused:=repo_gone(sv,team,repo)
         if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
         for a in addresses {
             if kai.hash_listed(gone,a) {return refuse(se,id,.Gone,GONE_WHY)}
@@ -470,9 +476,11 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         k,refusal:=store_take(sv,team,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
+        may,read:=shown_of(sv,k,session_shown(se,team,repo),&refs,gone,addresses)
+        if !read {return refuse(se,id,.Failed,SHOWN_WHY)}
         lacking:=make([dynamic]store.Hash,0,len(addresses),context.temp_allocator)
         for a in addresses {
-            if !store.chunk_here(&k.s,a) {append(&lacking,a)}
+            if a not_in may || !store.chunk_here(&k.s,a) {append(&lacking,a)}
         }
         // What the team's quota and the disk leave there, so a push that does
         // not fit sends nothing. Whether the asker may write is its Put's to
@@ -521,39 +529,48 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.R
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
         if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
-        // A chunk is asked for by its address, the hash of its bytes: its
-        // asker was given an object that names it (a Graph, which gives who
-        // reads a public repository as anyone does only what was published,
-        // or a chunk it took before), or holds those very bytes already and
-        // learns of them only that the repository holds them too.
-        if !readers_take(se,id,team,repo,addresses) {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
+        if !readers_take(se,id,team,repo,session_shown(se,team,repo),addresses) {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
         return true
     case .Packed:
-        // Who may read them by Get may read them there.
+        // A pack holds what a branch reached and nothing else, so its other
+        // chunks tell nobody what is not shown to them.
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
         if !session_may(se,team,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the team for a role in it")}
         if !sv.options.r2_chunks || repo==kai.CACHE {return answer(se,id,{0,0,0,0})}
+        gone,refs,refused:=repo_gone(sv,team,repo)
+        if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
         k,refusal:=store_take(sv,team,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
-        return packed_answer(se,id,team,repo,k,addresses)
+        may,read:=shown_of(sv,k,session_shown(se,team,repo),&refs,gone,addresses)
+        if !read {return refuse(se,id,.Failed,SHOWN_WHY)}
+        return packed_answer(se,id,team,repo,k,&may,addresses)
     case .Graph:
         want:=kai.read_value(r,kai.Revision)
         have:=kai.addresses_read(r)
         if !whole(r) {return false}
-        published:bool
-        refs,e:=authority.refs_read(b,team,repo,se.key,session_scope(se,team,.Read),published=&published)
+        refs,e:=authority.refs_read(b,team,repo,se.key,session_scope(se,team,.Read))
         if e!=.None {return settle(se,id,e)}
         k,refusal:=store_take(sv,team,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
         s:=&k.s
+        // Who writes nothing here takes the history of what is shown to it, and
+        // any other commit, asked or had, is to it one the server does not hold.
+        to,hidden:=session_shown(se,team,repo),false
+        if to!=.Whole {
+            branches,live:=shown_tips(sv,k,&refs,to)
+            tips:=slice.concatenate([][]kai.Revision{branches,live},context.temp_allocator)
+            hidden=!tips_reach(sv,k,tips,want)
+            known:=make([dynamic]store.Hash,0,len(have),context.temp_allocator)
+            for h in have {
+                if tips_reach(sv,k,tips,h) {append(&known,h)}
+            }
+            have=known[:]
+        }
         span:=kai.span_make()
         kai.span_skip(s,&span,have)
-        // Who is given only what was published takes the history a branch
-        // reaches; any other commit is to it one the server does not hold.
-        hidden:=published && !published_reaches(sv,k,&refs,want)
         if !hidden {kai.span_history(s,&span,{want})}
         if hidden || len(span.missing)>0 {return refuse(se,id,.Missing,"the server does not hold that commit whole: push it again from the machine that made it")}
         chunks:=make([dynamic]store.Hash,context.temp_allocator)
@@ -747,7 +764,7 @@ put_frame :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id,space:Space,r:^ka
     needed:u64
     {
         gone:[]store.Hash
-        gone,se.put_refusal=repo_gone(sv,team,repo)
+        gone,_,se.put_refusal=repo_gone(sv,team,repo)
         peek:=r^
         count:=int(kai.read_value(&peek,u16le))
         for _ in 0..<count {

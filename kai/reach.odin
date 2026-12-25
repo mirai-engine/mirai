@@ -61,7 +61,7 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         if e!=.None {return}
         for p in c.parents {append(stack,Walk_Item{p,.Commit})}
         append(stack,Walk_Item{c.tree,.Folder})
-        for a in c.attachments {append(stack,Walk_Item{a.object,.File})}
+        for a in c.attachments {append(stack,Walk_Item{a.object,attachment_kind(s,a)})}
     case .Folder:
         clear(&w.tree)
         if _,e:=folder_get(s,item.address,&w.tree,nil,context.temp_allocator);e!=.None {return}
@@ -88,6 +88,19 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
 walk_kind :: proc "contextless" (kind:Entry_Kind) -> Walk_Kind {
     switch kind {
     case .File,.Executable: return .File
+    case .Folder: return .Folder
+    case .Conflict: return .Conflict
+    }
+    return .File
+}
+
+// What a walk takes what a commit attaches for. The code of a Nexus change is a
+// tree of its own, and so is whatever else of a commit's is a record here: what
+// it names stays, is checked and travels with it. The rest is bytes.
+@(private)
+attachment_kind :: proc(s:^store.Store,a:Attachment) -> Walk_Kind {
+    if a.type==ATTACHED_NEXUS_CODE {return .Folder}
+    #partial switch object_kind(s,a.object) {
     case .Folder: return .Folder
     case .Conflict: return .Conflict
     }
@@ -199,11 +212,13 @@ span_make :: proc(allocator:=context.temp_allocator) -> Span {
 }
 
 // Leaves out of the walks that follow every commit revisions reach, and the
-// trees of revisions themselves: what the other end of a push or a pull is
+// trees and attachments of revisions themselves: what the other end of a push or a pull is
 // known to hold.
 span_skip :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
     for revision in revisions {
-        if c,e:=commit_get(s,revision,context.temp_allocator);e==.None {span_tree(s,r,c.tree,false)}
+        c:=commit_get(s,revision,context.temp_allocator) or_continue
+        span_tree(s,r,c.tree,false)
+        for a in c.attachments {span_item(s,r,{a.object,attachment_kind(s,a)},false)}
     }
     commits:=make([dynamic]Revision,context.temp_allocator)
     append(&commits,..revisions)
@@ -213,6 +228,12 @@ span_skip :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
         r.seen[{revision,.Commit}]={}
         if c,e:=commit_get(s,revision,context.temp_allocator);e==.None {append(&commits,..c.parents)}
     }
+}
+
+// Ends the walks that follow at the commits revisions, whose trees they still
+// read where another commit names them.
+span_stop :: proc(r:^Span,revisions:[]Revision) {
+    for revision in revisions {r.seen[{revision,.Commit}]={}}
 }
 
 // Whether the walks so far reached the commit revision.
@@ -233,11 +254,7 @@ span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
         }
         append(&r.commits,revision)
         span_tree(s,r,c.tree,true)
-        for a in c.attachments {
-            if (Walk_Item{a.object,.File}) in r.seen || hash_listed(r.obliterated,a.object) {continue}
-            r.seen[{a.object,.File}]={}
-            append(&r.files,a.object)
-        }
+        for a in c.attachments {span_item(s,r,{a.object,attachment_kind(s,a)},true)}
         append(&commits,..c.parents)
     }
 }

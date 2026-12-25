@@ -457,7 +457,8 @@ tree_entry :: proc(s:^store.Store,root:store.Hash,path:string) -> (entry:Tree_En
 }
 
 // Whether a path can be written under any folder of any system: relative,
-// with forward slashes, no empty, . or .. part, no part a system reserves.
+// with forward slashes, no empty, . or .. part, no part a system or another
+// program reserves.
 path_valid :: proc(path:string) -> bool {
     if path=="" || len(path)>PATH_MAX {return false}
     start:=0
@@ -469,8 +470,16 @@ path_valid :: proc(path:string) -> bool {
     return true
 }
 
+// What no tree names, at any depth and in any case: whoever wrote it to a disk
+// would change what another program runs there, as .git/hooks does. git~1 is
+// .git by the short names of Windows.
+@(private) RESERVED_PARTS :: [?]string{".git","git~1",STATE_FOLDER,STATE_FOLDER+"-part",".hg",".svn",".jj"}
+
 part_valid :: proc(part:string) -> bool {
     if part=="" || part=="." || part==".." || len(part)>NAME_BYTES_MAX {return false}
+    for reserved in RESERVED_PARTS {
+        if len(part)==len(reserved) && strings.equal_fold(part,reserved) {return false}
+    }
     for c in transmute([]u8)part {
         switch c {
         case 0..<0x20,0x7f,'/','\\',':','*','?','"','<','>','|': return false

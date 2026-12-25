@@ -36,10 +36,13 @@ USAGE ::
     "kai lock [path...] [--force] | " +
     "kai lock --release [path...] [--force] | " +
     "kai heads [--retire <id>|all] | " +
+    "kai wip-push | " +
+    "kai wip-pull <person@device> | " +
+    "kai watch [--once] | " +
     "kai artifacts [list [commit]] [--platform P] [--label L] | " +
     "kai artifacts record <commit> <file> --platform P [--label L] [--keep N] [--keep-days N] | " +
     "kai artifacts drop <commit> --platform P [--label L] | " +
-    "kai status|diff|log|commit|branch|publish|pull|heads|artifacts|clean|server-stats ... --json | " +
+    "kai status|diff|log|commit|branch|publish|pull|heads|wip-push|wip-pull|watch|artifacts|clean|server-stats ... --json | " +
     "kai <command> ... [--project P] [--store S]"
 USAGE_SETUP ::
     "kai init [--reset] | " +
@@ -56,7 +59,7 @@ USAGE_ADMIN ::
     "kai team invite <team> [--role R] [--name person] | " +
     "kai team invite <team> remove <id> | " +
     "kai team repo <team> add public|team|listed | " +
-    "kai team repo <team> access <repository> public|team|listed [--least R] | " +
+    "kai team repo <team> access <repository> public|team|listed [--least R] [--force] | " +
     "kai team repo <team> access <repository> <member> --role R | " +
     "kai team repo <team> access <repository> <member> --remove | " +
     "kai team repo <team> protect <repository> <path> [--least R] [<member>...] | " +
@@ -73,10 +76,10 @@ USAGE_ADMIN ::
     "kai serve [options] [--store S]"
 
 @(private)
-Flag :: enum u8 {Reset,Stat,Ops,Published,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Json}
+Flag :: enum u8 {Reset,Stat,Ops,Published,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored,Including_Tip,Drop_Unused,Close,Protect,Unprotect,Read_Only,Once,Json}
 
 @(private)
-FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Published="--published",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Json="--json"}
+FLAGS :: [Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Published="--published",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Retry="--retry",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored",.Including_Tip="--including-tip",.Drop_Unused="--drop-unused",.Close="--close",.Protect="--protect",.Unprotect="--unprotect",.Read_Only="--read-only",.Once="--once",.Json="--json"}
 
 // What the commands take, besides --store and their positionals.
 @(private)
@@ -99,10 +102,10 @@ OPTIONS :: [?][2]string{
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"branch","--project --in --close --remove --force --protect --unprotect --json"},{"only","--project --all --drop-unused"},
     {"clean","--cache-max --json"},{"publish","--project -m --team --access --retry --json"},{"clone","--only --token"},{"pull","--project --json"},{"lock","--project --release --force"},{"join",""},
-    {"heads","--project --retire --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},{"server-stats","--json"},
+    {"heads","--project --retire --json"},{"wip-push","--project --json"},{"wip-pull","--project --json"},{"watch","--project --once --json"},{"artifacts","--project --platform --label --keep --keep-days --json"},{"server-stats","--json"},
     {"team me",""},{"team new","--server --operator"},{"team list",""},{"team show",""},
     {"team member","--role --remove"},
-    {"team repo","--project --least --role --remove --commit --including-tip --confirm"},{"team audit","-n"},{"team invite","--role --name"},{"team token","--scope --read-only --label --days"},{"team cache","--since"},
+    {"team repo","--project --least --role --remove --force --commit --including-tip --confirm"},{"team audit","-n"},{"team invite","--role --name"},{"team token","--scope --read-only --label --days"},{"team cache","--since"},
 }
 
 // What a token holds when --scope and --days do not say.
@@ -300,7 +303,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     sides:=card(f&{.Ours,.Theirs})
     fits:bool
     switch verb {
-    case "init","status","clean","heads": fits=n==0
+    case "init","status","clean","heads","wip-push","watch": fits=n==0
     case "server-stats": fits=n==1
     case "artifacts":
         kept:=a.keep!=0 || a.keep_days!=0
@@ -335,7 +338,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
     case "clone": fits=n==2 || n==3
     case "pull": fits=n<=1
     case "lock": fits=.Release in f || n>0 || .Force not_in f
-    case "join","switch","merge","revert","drop": fits=n==1
+    case "join","switch","merge","revert","drop","wip-pull": fits=n==1
     case "team":
         action:=n>2?a.positionals[2]:""
         switch sub {
@@ -358,6 +361,7 @@ args_refuse :: proc(verb:string,a:^Args) -> int {
             case "protect": fits=n>=5 && a.role=="" && (.Remove in f?n==5 && a.least=="":a.least=="" || least)
             case "obliterate": fits=n==5 && plain && a.confirm!=""
             }
+            if .Force in f && !(action=="access" && word && a.positionals[n-1]=="public") {fits=false}
             if action!="obliterate" && (a.commit!="" || a.confirm!="" || .Including_Tip in f) {fits=false}
         case "invite":
             _,known:=client.role_of(a.role!=""?a.role:"writer")

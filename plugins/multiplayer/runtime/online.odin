@@ -3,7 +3,6 @@ package multiplayer
 import "core:crypto"
 import "core:crypto/ed25519"
 import "core:encoding/hex"
-import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -169,9 +168,8 @@ play_worker :: proc(t:^thread.Thread) {
         sync.mutex_unlock(&m.lock)
         if stop && j.msg!=.Close {return}
         if valid && peer.kind==.None {
-            a,b,_:=net.resolve(base.text_get(m.service[:]))
-            if a.address!=nil {peer=transport.address_from_endpoint(a)}
-            else if b.address!=nil && j.dual {peer=transport.address_from_endpoint(b)}
+            ip4,ip6,_:=transport.address_resolve(base.text_get(m.service[:]))
+            if ip4.kind!=.None {peer=ip4} else if j.dual {peer=ip6}
         }
         j.service=peer
         j.ok=valid && peer.kind!=.None && play_request(m,&j,seed)

@@ -629,6 +629,24 @@ workspace_index_of :: proc(s:^store.Store,root:string) -> (snapshot:Snapshot_Ind
     return
 }
 
+// Walks into r the files a clean leaves the workspace id of repo: those of
+// revision's tree that it writes. Of a partial one, those of its list, the
+// .kaiignore of revision, which a partial checkout always writes, and those it
+// has on disk past it (workspace_drop_unused), never what is absent.
+// One whose folder or index does not read is taken for whole.
+span_workspace :: proc(s:^store.Store,r:^Span,repo:Repo_Id,id:Workspace_Id,revision:Revision) -> Error {
+    folder,open:=workspace_folder(s,repo,id)
+    only:=open?workspace_only_of(folder):nil
+    names:=Repo{id=repo,workspace=id}
+    repo_names(&names)
+    index:=Stat_Index{rows=make([dynamic]Stat_Row,context.temp_allocator),pool=make([dynamic]u8,context.temp_allocator)}
+    if len(only)==0 || !index_read(s,names.namespace,id,&index) {return span_checkout(s,r,revision)}
+    for row in index.rows {
+        if row.flags&STAT_ABSENT==0 {span_item(s,r,{row.address,.File},true)}
+    }
+    return span_paths(s,r,revision,only)
+}
+
 // Match a directory listing against the snapshot using the host's file identity rules.
 snapshot_file :: proc(snapshot:^Snapshot_Index,path:string,info:os.File_Info,at:^int) -> (store.Hash,bool) {
     if info.type!=.Regular {return {},false}
@@ -1947,6 +1965,8 @@ checkout_plan :: proc(w:^Workspace,target:store.Hash,forced:[]Diff=nil) -> (plan
     for d,k in plan.changes {
         _,_,plan.left[k]=ignored_either(&plan.lists,d.path)
         if plan.left[k] || d.after.address=={} || d.after.kind==.Conflict || only_holds(w.state.only[:],d.path) {continue}
+        // One asked for by its path comes to disk whatever the list says.
+        if _,asked:=slice.binary_search_by(forced,d.path,proc(f:Diff,path:string) -> slice.Ordering {return slice.cmp(f.path,path)});asked {continue}
         row,known:=stat_find(&w.index,d.path)
         plan.absent[k]=!known || row.flags&STAT_ABSENT!=0
     }
@@ -2830,10 +2850,9 @@ workspace_only :: proc(w:^Workspace,only:[]string) -> Error {
     return .None
 }
 
-// Writes what is absent at or under paths (all of it when nil) and the
-// store holds now: the files of the workspace's only list that a partial
-// checkout left out. The entries stay as they are; written: how many of them
-// came to disk.
+// Writes what is absent and the store holds now: the files at or under paths,
+// or when nil those of the workspace's only list that a partial checkout left
+// out. The entries stay as they are; written: how many of them came to disk.
 workspace_hydrate :: proc(w:^Workspace,paths:[]string) -> (written:int,error:Error) {
     workspace_snapshot(w) or_return
     forced:=make([dynamic]Diff,context.temp_allocator)
@@ -2841,8 +2860,9 @@ workspace_hydrate :: proc(w:^Workspace,paths:[]string) -> (written:int,error:Err
     for row in w.index.rows {
         if row.flags&STAT_ABSENT==0 {continue}
         path:=stat_path(&w.index,row)
-        if !only_holds(w.state.only[:],path) {continue}
-        if paths!=nil {
+        if paths==nil {
+            if !only_holds(w.state.only[:],path) {continue}
+        } else {
             asked:=false
             for p in paths {asked||=path_under(path,p) || p==""}
             if !asked {continue}

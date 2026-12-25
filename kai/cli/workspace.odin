@@ -22,6 +22,7 @@ cmd_project :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> 
     case "resolve": return cmd_resolve(p,a)
     case "log": return cmd_log(p,t,a)
     case "heads": return cmd_heads(p,t,a)
+    case "wip-push","wip-pull": return cmd_wip(verb,p,t,a)
     case "artifacts": return cmd_artifacts(p,t,a)
     }
     w:=&p.workspace
@@ -605,6 +606,67 @@ cmd_heads :: proc(p:^client.Project,t:^remote.Machine,a:^Args) -> int {
     }
     if len(list)==0 {fmt.println("The team's server keeps no head of this device: its branches hold every commit it has.")}
     if left>0 {fmt.printfln("%d abandoned: "+vcs.PROGRAM+" heads --retire all ends them on the server.",left)}
+    return 0
+}
+
+// kai wip-push, kai wip-pull: what is not committed, kept on the team's server
+// and taken from it into the working copy of another machine.
+@(private)
+cmd_wip :: proc(verb:string,p:^client.Project,t:^remote.Machine,a:^Args) -> int {
+    w:=&p.workspace
+    x:=Transfer{out=said_to(a)}
+    if verb=="wip-push" {
+        transfer_start(&x,"backing up")
+        revision,published,e:=client.wip_push(p,t,&x.progress)
+        transfer_stop(&x)
+        if e!=.None {return fail_why(verb,t,e,w)}
+        if .Json in a.flags {return print_report(client.sent_report(p,revision,published))}
+        switch {
+        case revision=={} && published.ended>0: fmt.println("The working copy has no changes: what this machine had backed up of it before ended on the team's server.")
+        case revision=={} && published.left>0: fmt.println("The working copy has no changes: there is nothing to back up.")
+        case revision=={}: fmt.println("The working copy has no changes: there is nothing to back up, and the team's server keeps none of it.")
+        case: fmt.printfln("%s Nothing was committed: "+vcs.PROGRAM+" wip-pull %s takes the changes on another machine.",client.backup_text(published),client.wip_name(p,t))
+        }
+        if published.left>0 {fmt.printfln("The server still keeps %d older %s of other changes of this machine: "+vcs.PROGRAM+" heads lists them.",published.left,published.left==1?"backup":"backups")}
+        return 0
+    }
+    name:=a.positionals[0]
+    transfer_start(&x,"bringing")
+    pulled,e:=client.wip_pull(p,t,name,nil,&x.progress)
+    transfer_stop(&x)
+    if e!=.None {return fail_why(verb,t,e,w)}
+    if .Json in a.flags {return print_report(client.pull_report(p,pulled))}
+    switch {
+    case pulled.up_to_date: fmt.printfln("The working copy holds what %s had not committed already.",name)
+    case pulled.conflicts>0: fmt.printfln("Took what %s had not committed: %s. "+vcs.PROGRAM+" resolve lists and settles what is, and "+vcs.PROGRAM+" undo takes it all back.",name,conflicts_text(int(pulled.conflicts)))
+    case: fmt.printfln("Took what %s had not committed into the working copy: "+vcs.PROGRAM+" undo takes it back.",name)
+    }
+    return 0
+}
+
+// kai watch: a line for each thing that moves in the repository of the project
+// at root on its team's server, until it is stopped or, with --once, the first.
+@(private)
+cmd_watch :: proc(t:^remote.Machine,root:string,a:^Args) -> int {
+    told :: proc(user:rawptr,x:client.Watch_Report) {
+        if .Json in (^Args)(user).flags {
+            print_report(x)
+            return
+        }
+        switch x.event {
+        case "branch": if x.commit=="" {fmt.printfln("%s was removed",x.name)} else {fmt.printfln("%s is at %s%s",x.name,x.commit,x.by!=""?fmt.tprintf(", by %s",x.by):"")}
+        case "backup": fmt.printfln("%s backed up %s",x.name,x.commit)
+        case "locks": fmt.println("the locks changed")
+        case "team": fmt.println("the team changed")
+        case "sessions": fmt.println("the live sessions changed")
+        case "presence": fmt.printfln("%s came or went",x.name)
+        case "reconnected": fmt.println("the server answers again")
+        }
+    }
+    repo,_:=vcs.workspace_repo_of(root)
+    l,e:=client.repo_link_of(repo,t,root,a.host)
+    if e==.None {e=client.watch(t,l,.Once in a.flags,told,a)}
+    if e!=.None {return fail_why("watch",t,e)}
     return 0
 }
 

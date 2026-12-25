@@ -237,6 +237,35 @@ a_hostile_message_ends_its_connection_alone :: proc(t:^testing.T) {
     }
 }
 
+// localhost is in both families: a server on either one alone answers, and the
+// socket of the dial never takes the port of the server.
+@(test)
+a_dial_of_localhost_finds_a_server_of_either_family :: proc(t:^testing.T) {
+    for on in ([]net.Address{net.IP4_Loopback,net.IP6_Loopback}) {
+        server:Link
+        identity:=identity_make()
+        if !link_bind(&server,on,0) {continue} // a system without IPv6
+        defer link_stop(&server)
+        if !testing.expect(t,link_serve(&server,identity,8)) {return}
+        ip4,ip6,_:=transport.address_resolve("localhost:1")
+        if (on==net.IP4_Loopback?ip4:ip6).kind==.None {continue}
+        c,e:=conn_dial(fmt.tprintf("localhost:%d",link_port(&server)),identity_make(),identity.key)
+        if !testing.expectf(t,e==.None,"%v: %v",on,e) {continue}
+        testing.expect(t,int(c.link.socket.address.port)!=link_port(&server))
+        conn_free(c)
+    }
+    PORT :: 1
+    for c in ([]struct {addresses:[]transport.Address,loopback:bool}{
+        {{transport.address_ip4(127,0,0,1,PORT)},true},{{transport.address_ip4(192,0,2,1,PORT)},false},
+        {{transport.address_ip4(127,0,0,1,PORT),{kind=.IP6,ip={15=1},port=PORT}},false},
+    }) {
+        socket:transport.Udp
+        if !testing.expect(t,dial_socket(&socket,c.addresses)) {continue}
+        testing.expectf(t,(socket.address.ip==c.addresses[0].ip && socket.address.kind==.IP4)==c.loopback && socket.address.port!=PORT,"%v: %v",c.addresses,socket.address)
+        transport.udp_close(&socket)
+    }
+}
+
 // A connection whose other end reads nothing fills and holds up its sender
 // alone: messages of another on the same link go and come at once, and it goes
 // on once it is read.

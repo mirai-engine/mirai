@@ -6,6 +6,7 @@ import "core:mem"
 import "base:runtime"
 import "core:net"
 import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
@@ -50,7 +51,7 @@ heads_ended :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,key:kai.Key,target:k
         }
         switch {
         case by!={}: append(&pairs,authority.Covered{h,by})
-        case slice.contains(asked,h) && head_replaced(g,&k.s,h,kept): append(&gone,h)
+        case slice.contains(asked,h) && kai.graph_replaced(g,&k.s,h,kept): append(&gone,h)
         case: continue
         }
         ordered_remove(&own,i)
@@ -81,27 +82,6 @@ heads_reach :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,key:kai.Key,targets:
     if kai.graph_extend(g,&k.s,own[:])!=.None {return false}
     for x in targets {kai.graph_reaches(g,own[:],x) or_return}
     return true
-}
-
-// Whether each commit h reaches is kept or has a later version that is.
-@(private)
-head_replaced :: proc(g:^kai.Graph_Index,s:^store.Store,h:kai.Revision,kept:[]bool) -> bool {
-    marked:=slice.clone(kept,context.temp_allocator)
-    rest:=make([dynamic]kai.Revision,context.temp_allocator)
-    if kai.graph_mark(g,{h},marked,&rest)!=.None {return false}
-    written:=make(map[kai.Commit_Id]i64,context.temp_allocator)
-    for r in rest {
-        c,e:=kai.commit_get(s,r,context.temp_allocator)
-        if e!=.None {return false}
-        written[c.id]=max(written[c.id],c.written)
-    }
-    for id,i in g.commit_id {
-        if !kept[i] {continue}
-        at:=written[id] or_continue
-        c,e:=kai.commit_get(s,g.revisions[i],context.temp_allocator)
-        if e==.None && c.written>at {delete_key(&written,id)}
-    }
-    return len(written)==0
 }
 
 // Holds a repository the team lists while a request changes its documents, so
@@ -189,6 +169,49 @@ move_paths :: proc(sv:^Server,k:^Kept,from:kai.Revision,to:store.Hash) -> (paths
     return paths,.None
 }
 
+// Makes a repository public unless a branch of it reaches, or ever did, a file
+// named like a secret that was not removed for good: whoever reads one takes
+// its history. No branch moves from the last look to the write.
+@(private)
+public_set :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,who:kai.Key,x:authority.Repo,now:i64) -> (why:string,refusal:kai.Refusal,error:authority.Error) {
+    looked:[]kai.Revision
+    looked,why,refusal=secrets_look(sv,k,team,x.id,nil)
+    if refusal!=.None {return}
+    sync.rw_mutex_lock(&k.gate.lock)
+    defer sync.rw_mutex_unlock(&k.gate.lock)
+    _,why,refusal=secrets_look(sv,k,team,x.id,looked)
+    if refusal!=.None {return}
+    return "",.None,authority.repo_set(sv.backing,team,who,x,now)
+}
+
+// Looks for files named like secrets in what the branches of a repository
+// reach and none of looked does: where the branches are, and why it is
+// refused, all in the temp allocator.
+@(private)
+secrets_look :: proc(sv:^Server,k:^Kept,team:kai.Team_Id,repo:kai.Repo_Id,looked:[]kai.Revision) -> (tips:[]kai.Revision,why:string,refusal:kai.Refusal) {
+    NAMED :: 3
+    UNREAD :: "the history of that repository does not read whole on the server to look for keys or credentials in it, so its access stays as it was"
+    gone,refs,refused:=repo_gone(sv,team,repo)
+    if refused!=.None {return nil,UNREAD,refused}
+    g:kai.Graph_Index
+    kai.graph_init(&g,context.temp_allocator)
+    held:=make([dynamic]kai.Revision,context.temp_allocator)
+    append(&held,..looked)
+    names:=make([dynamic]string,context.temp_allocator)
+    for b in refs.branches {
+        found,e:=kai.secret_paths(&k.s,&g,held[:],b.target,gone)
+        if e!=.None {return nil,UNREAD,.Failed}
+        for x in found {
+            if len(names)<=NAMED {append(&names,len(names)<NAMED?x.path:"...")}
+        }
+        append(&held,b.target)
+    }
+    if len(names)>0 {
+        return nil,fmt.tprintf("its history holds files named like keys or credentials, which anyone would read, so its access stays as it was: "+kai.PROGRAM+" team repo <team> obliterate removes one for good. They are %s",strings.join(names[:],", ",context.temp_allocator)),.Invalid
+    }
+    return held[:],"",.None
+}
+
 // Refuses with Locked, naming the lock in the way after the code: who
 // stands behind it, its key, and its path.
 @(private)
@@ -199,22 +222,6 @@ refuse_locked :: proc(se:^Caller,id:u32,h:^authority.Lock) -> bool {
     kai.write_value(&w,authority.lock_holder(h))
     kai.write_sized(&w,h.path)
     return kai.conn_send(se.c,.Fail,w.data[:])
-}
-
-// Whether a branch of refs is at want or comes from it: what was published
-// of the repository of k reaches it. One walk of the graph in memory,
-// whatever the branches.
-@(private)
-published_reaches :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,want:kai.Revision) -> bool {
-    sync.mutex_lock(&k.graph_lock)
-    defer sync.mutex_unlock(&k.graph_lock)
-    g:=&k.graph
-    if g.revisions.allocator.procedure==nil {kai.graph_init(g,sv.allocator)}
-    tips:=make([dynamic]kai.Revision,0,len(refs.branches),context.temp_allocator)
-    for x in refs.branches {
-        if kai.graph_extend(g,&k.s,{x.target})==.None {append(&tips,x.target)}
-    }
-    return kai.graph_reaches(g,tips[:],want)
 }
 
 // Serves a request the authority answers.
@@ -353,10 +360,18 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         o,oe:=authority.team_read(b,team)
         if oe!=.None {return settle(se,id,oe)}
         if role,_:=authority.team_role(&o,se.key);role<.Writer {return settle(se,id,.Unauthorized)}
-        k,refusal:=store_take(sv,team,x.id,false)
+        was,listed:=authority.team_repo(&o,x.id)
+        opens:=listed && x.access==.Public && was.access!=.Public
+        k,refusal:=store_take(sv,team,x.id,opens)
         if k==nil {return refuse_store(se,id,refusal)}
-        e:=authority.repo_set(b,team,se.key,x,now)
-        store_done(sv,k)
+        defer store_done(sv,k)
+        e:authority.Error
+        if opens {
+            why:string
+            if why,refusal,e=public_set(sv,k,team,se.key,x,now);refusal!=.None {return refuse(se,id,refusal,why)}
+        } else {
+            e=authority.repo_set(b,team,se.key,x,now)
+        }
         if e!=.None {return settle(se,id,e)}
         se.standing={}
         server_event(sv,team,.Team,{})
@@ -665,9 +680,12 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Read
         added,e:=authority.obliterate(b,team,repo,se.key,objects,now)
         sync.rw_mutex_unlock(&k.gate.lock)
         if e!=.None {return settle(se,id,e)}
-        // What only those objects held leaves the disk at once.
-        if added>0 {
-            server_event(sv,team,.Refs,repo)
+        // What only those objects held leaves the disk at once, or now, when a
+        // sweep before left some of it.
+        here:=false
+        for o in objects {here||=store.chunk_here(&k.s,o)}
+        if added>0 {server_event(sv,team,.Refs,repo)}
+        if added>0 || here {
             swept:Swept
             sweep_repo_locked(sv,k,team,repo,time.now(),&swept,reclaim=true)
         }

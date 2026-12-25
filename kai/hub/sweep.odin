@@ -1,6 +1,7 @@
 package hub
 
 import "core:log"
+import "core:mem"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
@@ -14,7 +15,7 @@ UPLOAD_RENEW_SECONDS :: 600 // a connection that goes on sending says so in the 
 
 // What a sweep freed and ended, for whoever logs it.
 Swept :: struct {
-    bytes:i64,      // the disk got back
+    bytes:i64,      // the disk got back, of what a reader still maps once it lets go
     live:i64,       // bytes that stay, of the stores swept
     compacted:int,  // packs whose live chunks were written again
     heads:int,      // of devices, ended
@@ -182,17 +183,24 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
     if x:=&sv.options.extension;x.sweep!=nil {x.sweep(x.data,sv,time.to_unix_seconds(at))}
     teams,_:=authority.teams_list(sv.backing)
+    // What a walk of one store takes is freed before the next, and what the
+    // caller keeps in its temp allocator stays.
+    scratch:mem.Dynamic_Arena
+    mem.dynamic_arena_init(&scratch,sv.allocator,sv.allocator)
+    defer mem.dynamic_arena_destroy(&scratch)
     for id in teams {
         if sync.atomic_load(&sv.stopping) {return}
         one:Swept
         started:=time.tick_now()
         if store_exists(sv,id,kai.CACHE) {
             if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
+                context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
                 sweep_cache(sv,server_team(sv,id),k,at,&one)
                 store_done(sv,k)
+                free_all(context.temp_allocator)
             }
         }
-        sweep_repos(sv,id,at,&one)
+        sweep_repos(sv,id,at,&one,mem.dynamic_arena_allocator(&scratch))
         one.duration=time.tick_since(started)
         swept_add(&swept,one)
         // What it freed is measured again at the next Put.
@@ -209,15 +217,17 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     return
 }
 
-// Sweeps every repository of the team.
+// Sweeps every repository of the team, each in scratch, which is freed after it.
 @(private)
-sweep_repos :: proc(sv:^Server,id:kai.Team_Id,at:time.Time,swept:^Swept) {
+sweep_repos :: proc(sv:^Server,id:kai.Team_Id,at:time.Time,swept:^Swept,scratch:mem.Allocator) {
     o,e:=authority.team_read(sv.backing,id)
     if e!=.None {return}
     for repo in repos_held(sv,id) {
         if _,listed:=authority.team_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
     }
+    context.temp_allocator=scratch
     for x in o.repos {
+        free_all(context.temp_allocator)
         if sync.atomic_load(&sv.stopping) {return}
         if ended,ae:=authority.artifacts_expire(sv.backing,id,x.id,at._nsec);ae==.None {swept.artifacts+=ended}
         if !store_exists(sv,id,x.id) {continue}
@@ -226,6 +236,7 @@ sweep_repos :: proc(sv:^Server,id:kai.Team_Id,at:time.Time,swept:^Swept) {
         sweep_repo(sv,k,id,x.id,at,swept)
         store_done(sv,k)
     }
+    free_all(context.temp_allocator)
 }
 
 // Sweeps one repository of team. reclaim: what no root reaches leaves the disk
@@ -343,6 +354,14 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,team:kai.Team_Id,at:time.Time,swept:^Sw
     since,ue:=authority.uploads_since(b,team,m.repo,at._nsec)
     if ue!=.None {return}
     if since!=0 {options.since=time.Time{_nsec=since}}
+    // What was removed for good goes though an upload is under way or another
+    // server wrote it a moment ago, but for the chunks a file that stays has too.
+    dead:=make([dynamic]store.Hash,context.temp_allocator)
+    options.dead=make(map[store.Hash]struct{},context.temp_allocator)
+    scratch:=kai.scratch_make()
+    for a in span.obliterated {
+        if store.chunk_here(&m.k.s,a) {kai.object_chunks(&m.k.s,a,scratch,&options.dead,&dead)}
+    }
     live:=make([dynamic]store.Hash,0,len(span.commits)+len(span.folders)+len(span.files),context.temp_allocator)
     append(&live,..span.commits[:])
     append(&live,..span.folders[:])

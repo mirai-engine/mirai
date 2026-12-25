@@ -82,9 +82,42 @@ bytes that break a rule are `Corrupt`.
 | Told | 8 | 1 | A count `u32`, revisions, and a document of the server as it came. |
 
 - **`File_Id`** is 16 bytes, zero only for a folder.
+- **Names:** no entry is called `.git`, `git~1`, `.kai`, `.kai-part`, `.hg`, `.svn` or `.jj`, in any
+  case: written to a disk it would change what another program runs there (`part_valid`).
 - **Signature:** Ed25519 (RFC 8032) of the author's key over every byte of the commit before it. The
   meta is not signed, but the address covers it.
 - The fields of each head are the `#packed` structures of `kai/`, in their order.
+- **Attachments** of a commit are a type (four ASCII letters as a `u32`) and an object. These two
+  mean something to Kai, and so does any other whose object is a folder or a conflict: what it names
+  is checked, sent and kept with it. The object of the rest is bytes.
+
+  | Type | Object |
+  | --- | --- |
+  | `NXAS` | The code of a Nexus change: a folder with a folder for each module. A commit has one. |
+  | `KWIP` | The bytes `kai-1/wip` and a line feed: the commit is a working copy nobody committed. |
+
+## Keys of derived data
+
+A result of the cache has the key
+`BLAKE3("kai-1/ddc-cache" || toolchain || namespace || 0 || name)`, `toolchain` being 32 bytes. In a
+namespace whose results run on one system (`space_of`, `kai/cache/space.odin`) that key goes with
+its target into another. The namespaces that leave a machine are a closed list
+([spaces](../.agents/skills/mirai-kai/references/sync.md#the-cache)):
+
+```text
+text(s) = u32le(bytes of s) || s
+BLAKE3(text("kai-1/ddc-target") || key || text(arch) || text(os) || text(abi)
+       || u32le(count of flags) || text(flag)...)
+```
+
+For the toolchain `00..1f`, the namespace `cache-native-tools` and the name `n`, the first key is
+`e547697b99022ad9ff89fe7d0b3e7e2dda4e4dec1ec902183e67b08e72189599`, and with a target:
+
+| Target | Key |
+| --- | --- |
+| `amd64`, `linux`, `gnu`, `-O2` `-g` | `95515a0654ce0de2390c1378cfb09cea85afb5cae3aa1de10f78606affea92ea` |
+| `amd64`, `linux`, `gnu`, no flags | `51d31b2fe1b40d01249a77dca60464a734545ae1ca1030c4a5b03eb209eea838` |
+| `arm64`, `darwin`, no ABI, no flags | `a95ec527241625cfa6f16906e1689e4a35d2dcf4f10ba77f81aaffe7130b23a7` |
 
 ## Wire
 

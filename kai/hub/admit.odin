@@ -54,6 +54,7 @@ Standing :: struct {
     role:kai.Role,      // in the team; None for who is no member
     listed:bool,        // the team lists repo
     repo_role:kai.Role, // in repo: authority.team_repo_role
+    peer:bool,          // it has a role of its own there: authority.team_repo_peer
 }
 
 // The standing of the session's device in team, and in repo when it names
@@ -72,6 +73,7 @@ session_standing :: proc(se:^Caller,team:kai.Team_Id,repo:kai.Repo_Id={}) -> (x:
     if repo!={} {
         _,x.listed=authority.team_repo(&o,repo)
         x.repo_role=authority.team_repo_role(&o,repo,se.key)
+        x.peer=authority.team_repo_peer(&o,repo,se.key)
     }
     se.standing=x
     now:=time.now()._nsec

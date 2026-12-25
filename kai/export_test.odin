@@ -58,7 +58,7 @@ a_tree_exports_once_without_workspace_state_or_links :: proc(t:^testing.T) {
     address,put:=store.put(&s,transmute([]u8)string("hello"))
     if !testing.expect_value(t,put,store.Error.None) {return}
     file:=File{path="game/text",kind=.File,address=address,size=5}
-    for path in ([]string{".MiRAi/store/LAYOUT",".kai/workspace",".KAi/config","game/.KAI/lock","game/.git/config","unresolved"}) {
+    for path in ([]string{".MiRAi/store/LAYOUT","unresolved"}) {
         bad:=file
         bad.path=path
         if path=="unresolved" {bad.kind=.Conflict}

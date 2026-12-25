@@ -697,7 +697,7 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     defaults:=vcs.Ignore{rules=make([dynamic]vcs.Ignore_Rule,context.temp_allocator)}
     _,dw:=vcs.ignore_parse(&defaults,vcs.IGNORE_DEFAULT)
     testing.expect_value(t,dw,"")
-    for pattern in strings.split_lines(SECRET_PATTERNS,context.temp_allocator) {
+    for pattern in strings.split_lines(vcs.SECRET_PATTERNS,context.temp_allocator) {
         if pattern=="" {continue}
         named,_:=strings.replace_all(pattern,"*","x",context.temp_allocator)
         _,_,hit:=vcs.ignore_path(&defaults,fmt.tprintf("deploy/%s",named))
@@ -760,11 +760,27 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     revisions,doc,te:=vcs.told_get(&mac.s,name)
     if !testing.expect_value(t,te,vcs.Error.None) {return}
     ql,_:=remote.machine_link_of(&mac.machine,q.workspace.repo.id)
-    o,_,_:=remote.machine_team(&mac.machine,team)
-    x,listed:=authority.team_repo(&o,ql.repo)
-    if !testing.expect(t,listed) {return}
-    x.access=.Public
-    if !testing.expect_value(t,remote.machine_repo_set(&mac.machine,team,x),vcs.Error.None) {return}
+    // Nor is it made public by any command while its history holds the path.
+    public :: proc(mac:^Team_Machine,team:vcs.Team_Id,repo:vcs.Repo_Id) -> bool {
+        o,_,_:=remote.machine_team(&mac.machine,team)
+        x,_:=authority.team_repo(&o,repo)
+        return x.access==.Public
+    }
+    for how in 0..<2 {
+        ae:vcs.Error
+        if how==0 {ae=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public})} else {_,ae=project_join(&q,&mac.machine,team,.Public)}
+        testing.expectf(t,ae==.Invalid_Argument && !public(&mac,team,ql.repo) && strings.contains(mac.machine.why,"deploy/credentials.json (commit "),"%d: %v %s",how,ae,mac.machine.why)
+    }
+    // An admin's word passes this machine's look, and the server's own only once the file was removed for good.
+    ae:=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public,force=true})
+    testing.expectf(t,ae==.Invalid_Argument && !public(&mac,team,ql.repo) && strings.contains(mac.machine.why,"deploy/credentials.json"),"the server refuses: %v %s",ae,mac.machine.why)
+    os.remove(strings.concatenate({inner,"/deploy/credentials.json"},context.temp_allocator))
+    _,_,pe=publish(&q,&mac.machine,{closing="without it"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",mac.machine.why)
+    _,oe=obliterate(&mac.machine,team,ql.repo,"deploy/credentials.json",{})
+    testing.expectf(t,oe==.None,"obliterate: %s",mac.machine.why)
+    ae=repo_access_set(&mac.machine,team,ql.repo,{access=authority.Repo_Access.Public,force=true})
+    if !testing.expectf(t,ae==.None && public(&mac,team,ql.repo),"%v %s",ae,mac.machine.why) {return}
     testing.expect_value(t,vcs.told_set(&mac.s,name,revisions,doc),vcs.Error.None)
     write(t,inner,"keys/server.pem","pem\n")
     _,_,pe=publish(&q,&mac.machine,{closing="second"},nil)

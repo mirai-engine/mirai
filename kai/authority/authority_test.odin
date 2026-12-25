@@ -338,17 +338,16 @@ a_role_in_a_repository_is_what_the_team_and_the_repository_say :: proc(t:^testin
     // Who reads a public repository as anyone does is given what was
     // published, its branches, and nothing of its members: no head, lock or
     // journal. Who has a role in it, or bears a token that reads the team,
-    // reads it whole.
+    // reads all but the heads, which are for who writes there and the token.
     testing.expect_value(t,repo_set(b,TEAM,admin,listed(.Public),NOW),Error.None)
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(WRITER),rev(2),NOW),Error.None)
     _,moved:=branch_move(b,TEAM,repo(GAME),key(WRITER),"main",{},rev(1),NOW)
     _,locked:=lock(b,TEAM,repo(GAME),key(WRITER),"a.mesh",NOW)
     testing.expect(t,moved==.None && locked==.None)
-    for x in ([]struct {who:u8,scoped,whole:bool}{{STRANGER,false,false},{NOBODY,false,false},{0,false,false},{READER,false,true},{ADMIN,false,true},{STRANGER,true,true}}) {
-        published:bool
-        refs,e:=refs_read(b,TEAM,repo(GAME),x.who!=0?key(x.who):{},x.scoped,published=&published)
-        testing.expectf(t,e==.None && published!=x.whole && refs_branch(&refs,"main")==rev(1),"%v reads the branches: %v",x,e)
-        testing.expectf(t,(len(refs.heads)>0)==x.whole && (len(refs.locks)==1)==x.whole && (len(refs.moves)==1)==x.whole,"%v reads of its members: %d heads, %d locks, %d moves",x,len(refs.heads),len(refs.locks),len(refs.moves))
+    for x in ([]struct {who:u8,scoped,whole,heads:bool}{{STRANGER,false,false,false},{NOBODY,false,false,false},{0,false,false,false},{READER,false,true,false},{WRITER,false,true,true},{ADMIN,false,true,true},{STRANGER,true,true,true}}) {
+        refs,e:=refs_read(b,TEAM,repo(GAME),x.who!=0?key(x.who):{},x.scoped)
+        testing.expectf(t,e==.None && refs_branch(&refs,"main")==rev(1),"%v reads the branches: %v",x,e)
+        testing.expectf(t,(len(refs.heads)>0)==x.heads && (len(refs.locks)==1)==x.whole && (len(refs.moves)==1)==x.whole,"%v reads of its members: %d heads, %d locks, %d moves",x,len(refs.heads),len(refs.locks),len(refs.moves))
     }
     testing.expect_value(t,repo_remove(b,TEAM,admin,repo(GAME),NOW),Error.None)
     testing.expect_value(t,repo_forget(b,TEAM,repo(GAME)),Error.None)
@@ -498,7 +497,7 @@ a_branch_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(WRITER),rev(7),NOW),Error.None)
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),rev(8),NOW),Error.None)
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(WRITER),rev(9),NOW+SECOND,{rev(7),rev(3)}),Error.None)
-    refs,re:=refs_read(b,TEAM,repo(GAME),key(READER))
+    refs,re:=refs_read(b,TEAM,repo(GAME),key(WRITER))
     testing.expect_value(t,re,Error.None)
     testing.expect_value(t,len(refs.branches),1)
     testing.expect(t,refs.branches[0]==Branch{"main",rev(2),key(WRITER),NOW+SECOND,false})
@@ -508,12 +507,12 @@ a_branch_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     // A device ends its own heads alone, and has HEADS_DEVICE_MAX at most: one
     // more takes the place of its oldest, never of another device's.
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),{},NOW,{rev(8),rev(9)}),Error.None)
-    refs,_=refs_read(b,TEAM,repo(GAME),key(READER))
+    refs,_=refs_read(b,TEAM,repo(GAME),key(WRITER))
     testing.expect(t,len(refs.heads)==1 && refs.heads[0].target==rev(9))
     for k in 1..=HEADS_DEVICE_MAX {testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),rev(u8(k)),NOW+i64(k)),Error.None)}
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),rev(1),NOW+SECOND),Error.None)
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),rev(200),NOW+SECOND),Error.None)
-    refs,_=refs_read(b,TEAM,repo(GAME),key(READER))
+    refs,_=refs_read(b,TEAM,repo(GAME),key(WRITER))
     for x in ([]struct{who,at:u8,stays:bool}{{ADMIN,1,true},{ADMIN,2,false},{ADMIN,3,true},{ADMIN,200,true},{WRITER,9,true}}) {
         h:=Head{key=key(x.who),target=rev(x.at)}
         _,found:=place(refs.heads[:],head_id(&h))
@@ -522,13 +521,13 @@ a_branch_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     log,_:=audit_read(b,TEAM,key(ADMIN),1)
     testing.expect(t,strings.contains(string(log),"backup 020000000000 ended"),"the log names the backup that went")
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(WRITER),rev(210),NOW),Error.None)
-    refs,_=refs_read(b,TEAM,repo(GAME),key(READER))
+    refs,_=refs_read(b,TEAM,repo(GAME),key(WRITER))
     testing.expect_value(t,len(refs.heads),HEADS_DEVICE_MAX+2)
     // One that another root reaches ends only while that root stands: a head
     // of its own, a branch or the new one, not another device's.
     covered:=[]Covered{{rev(3),rev(4)},{rev(4),rev(222)},{rev(5),rev(2)},{rev(6),rev(201)},{rev(7),rev(210)},{rev(8),rev(8)}}
     testing.expect_value(t,head_set(b,TEAM,repo(GAME),key(ADMIN),rev(201),NOW,nil,covered),Error.None)
-    refs,_=refs_read(b,TEAM,repo(GAME),key(READER))
+    refs,_=refs_read(b,TEAM,repo(GAME),key(WRITER))
     for x in ([]struct{at:u8,stays:bool}{{3,false},{4,true},{5,false},{6,false},{7,true},{8,true},{201,true}}) {
         found:=false
         for h in refs.heads {found||=h==Head{key(ADMIN),rev(x.at),h.at}}

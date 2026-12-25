@@ -53,7 +53,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     if e:=remote.machine_open(&t,&s);e!=.None {return fail_why(verb,&t)}
     defer remote.machine_close(&t)
     switch verb {
-    case "team","clone","publish","pull","lock","branch","status","log","switch","merge","commit","drop","heads","artifacts","server-stats": remote.machine_renew(&t)
+    case "team","clone","publish","pull","lock","branch","status","log","switch","merge","commit","drop","heads","wip-push","wip-pull","watch","artifacts","server-stats": remote.machine_renew(&t)
     }
     positionals:=a.positionals[:]
     switch verb {
@@ -78,6 +78,8 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
         fmt.eprintfln(vcs.PROGRAM+": %s is inside the workspace at %s: give that one with --project",root,above)
         return 2
     }
+    // It lasts, so it takes no lock of the workspace: an editor or another command works there meanwhile.
+    if verb=="watch" {return cmd_watch(&t,root,&a)}
     p:=new(client.Project,context.temp_allocator)
     if verb=="init" {
         if home,e:=os.user_home_dir(context.temp_allocator);e==nil && home==root {
@@ -113,7 +115,7 @@ run :: proc(args:[]string,setup:=SETUP) -> int {
     if code!=0 {return code}
     if w.waiting!="" {fmt.fprintfln(said_to(&a),"The files of the working copy are not all written: %s.",w.waiting)}
     switch verb {
-    case "status","commit","publish":
+    case "status","commit","publish","wip-push":
         if skipped:=client.skipped_text(w);skipped!="" && .Ignored not_in a.flags {fmt.fprintln(said_to(&a),skipped)}
     }
     return code
@@ -256,7 +258,7 @@ cmd_clean :: proc(s:^store.Store,t:^remote.Machine,cache:store.Cache_Policy,a:^A
         fmt.println("Another process writes the store: the sweep runs again later.")
         return 0
     }
-    if cleaned.evicted>0 {fmt.printfln("Gave up %d files of published versions no workspace stands on (%s): their servers hold them, and a switch or a restore brings them again.",cleaned.evicted,base.bytes_text(cleaned.evicted_bytes))}
+    if cleaned.evicted>0 {fmt.printfln("Gave up %d files of published versions no workspace holds on disk (%s): their servers hold them, and a switch or a restore brings them again.",cleaned.evicted,base.bytes_text(cleaned.evicted_bytes))}
     if cleaned.unasked>0 {fmt.printfln("The files of %d %s stay, whose server does not answer.",cleaned.unasked,cleaned.unasked==1?"repository":"repositories")}
     days:=vcs.OP_RETENTION/i64(24*time.Hour)
     if result.chunks==0 && result.packs==0 {

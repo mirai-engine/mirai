@@ -977,6 +977,118 @@ an_address_named_as_two_kinds_is_walked_as_each :: proc(t:^testing.T) {
     }
 }
 
+// The code of a Nexus change is a tree its attachment names: a server that
+// does not hold all of it takes no ref to the change, and once it does a sweep
+// leaves it whole.
+@(test)
+what_a_nexus_change_attaches_stays_whole :: proc(t:^testing.T) {
+    f,opened:=fixture(t,"kai-nexus-code")
+    if !opened {return}
+    defer store.close(&f.s)
+    identity:=identity_make()
+    record,_:=store.put(&f.s,transmute([]u8)string("NXAS a declaration"))
+    folder :: proc(t:^testing.T,s:^store.Store,name:string,kind:Entry_Kind,address:store.Hash) -> Tree_Entry {
+        made,e:=folder_put(s,{{name=name,kind=kind,address=address,size=1,files=1,id=kind==.Folder?{}:{0=1}}})
+        testing.expect_value(t,e,Error.None)
+        return made
+    }
+    root,_:=tree_empty(&f.s)
+    change :: proc(t:^testing.T,s:^store.Store,identity:^Identity,root,code:store.Hash,type:u32) -> Revision {
+        c:=Commit{id=random_id(Commit_Id),tree=root,author=identity.key,created=1,written=1,attachments={{type,code}},description="code"}
+        revision,e:=commit_put(s,&c,identity)
+        testing.expect_value(t,e,Error.None)
+        return revision
+    }
+    module:=folder(t,&f.s,"m",.File,record)
+    code:=folder(t,&f.s,"m-main",.Folder,module.address)
+    hollow:=folder(t,&f.s,"m-main",.Folder,{0=9})
+    target:=change(t,&f.s,&identity,root,code.address,ATTACHED_NEXUS_CODE)
+    testing.expect_value(t,store.commit(&f.s),store.Error.None)
+    for c in ([]struct {name:string,code:store.Hash,type:u32,lacking:int}{
+        {"whole",code.address,ATTACHED_NEXUS_CODE,0},{"a module that is not here",hollow.address,ATTACHED_NEXUS_CODE,1},
+        {"code that is not here",{0=8},ATTACHED_NEXUS_CODE,1},{"no folder",record,ATTACHED_NEXUS_CODE,1},
+        {"bytes of another writer",record,7,0},{"a folder of another writer",hollow.address,7,1},
+    }) {
+        lacking,e:=history_lacking(&f.s,nil,change(t,&f.s,&identity,root,c.code,c.type))
+        testing.expectf(t,e==.None && lacking==c.lacking,"%s: %d lacking, %v",c.name,lacking,e)
+    }
+    span:=span_make()
+    span_skip(&f.s,&span,{target})
+    span_history(&f.s,&span,{change(t,&f.s,&identity,root,code.address,ATTACHED_NEXUS_CODE)})
+    testing.expectf(t,len(span.folders)==0 && len(span.files)==0,"the code the other end holds is not walked again: %v",span.folders)
+    // As the sweep of a server: what the refs reach, and nothing else.
+    testing.expect_value(t,store.ref_set(&f.s,"kai-test","main",target),store.Error.None)
+    live:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,store_live(&f.s,&live),Error.None)
+    _,se:=store.sweep(&f.s,live[:],{now=time.time_add(time.now(),2*store.GRACE),reclaim=true})
+    testing.expect_value(t,se,store.Error.None)
+    for address in ([]store.Hash{code.address,module.address,record}) {testing.expect(t,object_present(&f.s,address),"the code survives the sweep")}
+    testing.expect(t,!object_present(&f.s,hollow.address),"which took what nothing names")
+}
+
+// Work whose only change is the code of a Nexus change is taken all the same,
+// and a commit never has two codes: the one of the side that changed it stays,
+// and one each side changed apart is said, with nothing written.
+@(test)
+the_code_of_a_nexus_change_is_taken_once :: proc(t:^testing.T) {
+    f,opened:=fixture(t,"kai-nexus-take")
+    if !opened {return}
+    defer store.close(&f.s)
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,folder_of(&f,"work"),&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    r:=&w.repo
+    codes:[4]store.Hash // none, then three
+    for &code,i in codes[1:] {
+        record,_:=store.put(&f.s,{u8(i)})
+        entry,_:=folder_put(&f.s,{{name="m",kind=.File,address=record,size=1,files=1,id={0=1}}})
+        code=entry.address
+    }
+    other:=identity_make()
+    commit_with :: proc(t:^testing.T,s:^store.Store,by:^Identity,id:Commit_Id,tree:store.Hash,parents:[]Revision,code:store.Hash,wip:bool) -> Revision {
+        list:=make([dynamic]Attachment,context.temp_allocator)
+        if wip {
+            mark,_:=store.put(s,transmute([]u8)string(WIP_MARK))
+            attachment_add(&list,{ATTACHED_WIP,mark})
+        }
+        if code!={} {attachment_add(&list,{ATTACHED_NEXUS_CODE,code})}
+        c:=Commit{id=id,tree=tree,author=by.key,created=1,written=1,parents=parents,attachments=list[:]}
+        revision,e:=commit_put(s,&c,by)
+        testing.expect_value(t,e,Error.None)
+        return revision
+    }
+    tree,_:=tree_empty(&f.s)
+    for c in ([]struct {name:string,base,ours,theirs,want:int,error:Error}{
+        {"new there",0,0,1,1,.None},{"new there over a parent's",1,0,2,2,.None},{"changed there",1,1,2,2,.None},
+        {"changed here",1,2,1,2,.None},{"the same",0,1,1,1,.None},{"none there",0,1,0,1,.None},
+        {"changed apart",1,2,3,2,.Code_Apart},{"new on both",0,1,2,1,.Code_Apart},
+    }) {
+        parent:=commit_with(t,&f.s,&r.identity,random_id(Commit_Id),tree,nil,codes[c.base],false)
+        ours:=commit_with(t,&f.s,&r.identity,random_id(Commit_Id),tree,{parent},codes[c.ours],false)
+        theirs:=commit_with(t,&f.s,&other,random_id(Commit_Id),tree,{parent},codes[c.theirs],true)
+        testing.expect_value(t,repo_enter(r),Error.None)
+        tx,te:=tx_begin(r)
+        testing.expect_value(t,te,Error.None)
+        testing.expect_value(t,tx_rewrite(&tx,repo_working(r),ours),Error.None)
+        testing.expect_value(t,tx_commit(&tx,.Restore,"set up"),Error.None)
+        repo_leave(r)
+        taken,e:=commit_take(r,ours,theirs,"take")
+        testing.expectf(t,e==c.error,"%s: %v",c.name,e)
+        if e!=.None {
+            testing.expectf(t,repo_working(r)==ours,"%s: nothing is written",c.name)
+            continue
+        }
+        testing.expectf(t,(taken==ours)==(c.want==c.ours) && repo_working(r)==taken,"%s: written only for what it brings",c.name)
+        got,_:=commit_get(&f.s,taken,context.temp_allocator)
+        testing.expectf(t,len(got.attachments)==int(c.want>0) && commit_code(&got)==codes[c.want],"%s: %v",c.name,got.attachments)
+        empty,ee:=commit_empty(r,&got)
+        testing.expectf(t,ee==.None && empty==(c.want==0 || c.want==c.base),"%s: empty is %v",c.name,empty)
+        if taken!=ours {testing.expectf(t,slice.contains(got.coauthors,other.key),"%s: who made it is named",c.name)}
+        again,ae:=commit_take(r,taken,theirs,"again")
+        testing.expectf(t,ae==.None && again==taken,"%s: it holds it already: %v",c.name,ae)
+    }
+}
+
 @(test)
 conflicts_simplify_and_resolve_by_edit :: proc(t:^testing.T) {
     a,b,c:=Revision{0=1},Revision{0=2},Revision{0=3}

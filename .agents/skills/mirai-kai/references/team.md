@@ -33,8 +33,8 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 | Role | Reads | Writes |
 | --- | --- | --- |
 | `None` | Public repos, repos listing it | Per-repo granted writes only |
-| `Reader` | Team repos and locks | None |
-| `Writer` | Team repos and locks | Uploads, shared branches, locks, cache, new repos |
+| `Reader` | What branches, live sessions and proposals of team repos show, and locks | None |
+| `Writer` | Team repos whole and locks | Uploads, shared branches, locks, cache, new repos |
 | `Admin` | All repos, invites, tokens, audit log | Members, roles, repos, invites, tokens, force locks, protected paths, obliterate |
 
 - The server reads a connection's role again at most every 2 s (`ROLE_SECONDS`): that bounds how
@@ -46,12 +46,19 @@ Code: `kai/{machine,told,team}.odin`, `kai/authority`, `kai/remote/machine.odin`
 - Outsiders of a public repository see only published branches and the history they reach: never
   device heads, locks, the journal or introductions to peers. Each repository has its own store on
   the server, so chunks never leak across repositories.
+- **Who writes nothing in a repository gets no backup of it**, member or not: no device head is
+  listed, and `Graph`, `Get`, `Missing` and `Packed` treat any chunk that nothing shown reaches as
+  one the server does not hold (`kai/hub/shown.odin`). A token that reads the team gets all of it.
 
 ## Who a repository is for
 
 Access (`Team`, `Public`, `Listed`), `--least <role>` and per-member roles (`none` excludes a team
 member) are set by admins with `mirai kai team repo <team> access <repo> ...` (`kai.repo`). Writers
 can list new repositories; only admins change the access of listed ones.
+
+Making one public is refused while its shared branches reach, or ever did, a file named like a
+secret (`kai/secrets.odin`). The client looks first and `--force` skips that; the server looks too,
+and passes only what was [removed for good](#removed-for-good).
 
 ## Shared branches and device heads
 
@@ -90,6 +97,26 @@ can list new repositories; only admins change the access of listed ones.
 - A member's head never expires by age. The sweep retires it once a branch reaches it, or 30 days
   (`DEPARTED_DAYS`) after its device left the team.
 
+## Uncommitted work
+
+`@` is a commit that each snapshot writes again, so `kai wip-push` sends it as a head like any
+other: no branch moves and no operation is written.
+
+- What goes up is a copy that says so (the attachment `KWIP`). `wip-pull` looks at those of machines
+  alone: it takes no branch, whatever its name, and no backup of a commit, which `pull` takes.
+- With no changes `wip-push` ends what it had sent before, so nobody goes on with dropped work, and
+  says how many backups of other changes stay. New Nexus code (`NXAS`) alone is a change.
+- The next `wip-push`, the backup of its commit and a publish of it each end the older one
+  (`heads_replaced`, `heads_settle`). `kai heads` does not call it abandoned while a workspace goes
+  on with its commit.
+- `kai wip-pull <person@device>` takes what that head did to its parents into `@`, uncommitted, with
+  its author as a coauthor and conflicts where both edited. One `undo` gives your files back. The
+  start of the machine's key, 4 hex digits or more, names it too. A commit has one `NXAS`: when both
+  sides changed it apart nothing is taken (`Code_Apart`).
+- It needs what the work stands on (`Stale` otherwise): `pull` brings main, and
+  `pull <person@device>` the commits of that machine with the work in them. In a partial workspace
+  the files it wrote come to disk, whatever the list says.
+
 ## The journal
 
 - `mirai kai log --published [branch] [-n N]` prints the last moves of the shared branches;
@@ -108,8 +135,10 @@ can list new repositories; only admins change the access of listed ones.
     --confirm <repo>
   ```
 - The marks are tombstones that the sweep, `--verify` and history checks accept: history is never
-  rewritten. A ref to a tree that names one, or an upload of one, fails `Gone`. Members reclaim them
-  at their next pull and checkouts skip them with a warning.
+  rewritten. A ref to a tree that names one, or an upload of one, fails `Gone`, and no `Get` serves
+  one. Members reclaim them at their next pull and checkouts skip them with a warning.
+- Their chunks leave the server though an upload is under way, but for those a file that stays has
+  too. Asking again sweeps again when some are left.
 
 ## The team's log
 

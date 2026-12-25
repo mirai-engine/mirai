@@ -150,6 +150,8 @@ Every hour the server sweeps each team's stores and reclaims nothing live:
   `--cache-ttl` (14 days) and `--cache-quota`.
 - `--reclaim` sweeps in full at startup and on every cycle, but for what an earlier process wrote
   within `store.GRACE`.
+- What was [removed for good](team.md#removed-for-good) goes in any sweep, whatever protects it by
+  age or upload (`store.Sweep_Options.dead`), but for chunks something live reaches.
 
 A store keeps a file of `store.RESERVE` that only takes room, so that a sweep of a full volume can
 still compact; here only a store larger than it does (`reserve_of`), so many small repositories

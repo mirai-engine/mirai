@@ -1,6 +1,7 @@
 package kai
 
 import "base:runtime"
+import "core:slice"
 import "mirai:store"
 
 // The graph of commits as dense arrays, derived from the commits and extended
@@ -147,6 +148,27 @@ graph_mark :: proc(g:^Graph_Index,tips:[]Revision,marked:[]bool,found:^[dynamic]
         }
     }
     return .None
+}
+
+// Whether each commit h reaches is kept, a flag for each commit g holds, or has
+// a later version that is: one of its id written after it.
+graph_replaced :: proc(g:^Graph_Index,s:^store.Store,h:Revision,kept:[]bool) -> bool {
+    marked:=slice.clone(kept,context.temp_allocator)
+    rest:=make([dynamic]Revision,context.temp_allocator)
+    if graph_mark(g,{h},marked,&rest)!=.None {return false}
+    written:=make(map[Commit_Id]i64,context.temp_allocator)
+    for r in rest {
+        c,e:=commit_get(s,r,context.temp_allocator)
+        if e!=.None {return false}
+        written[c.id]=max(written[c.id],c.written)
+    }
+    for id,i in g.commit_id {
+        if !kept[i] {continue}
+        at:=written[id] or_continue
+        c,e:=commit_get(s,g.revisions[i],context.temp_allocator)
+        if e==.None && c.written>at {delete_key(&written,id)}
+    }
+    return len(written)==0
 }
 
 // Of tips, where branches stand, those main took in as it moved from old to

@@ -146,7 +146,7 @@ cmd_team :: proc(t:^remote.Machine,a:^Args) -> int {
         team_fresh(t,id,false)
         repo,re:=client.repo_find(t,id,positionals[3])
         if re==.None && positionals[2]=="access" {
-            change:client.Access_Change
+            change:=client.Access_Change{force=.Force in a.flags}
             if access,word:=client.access_of(positionals[4]);word {
                 change.access=access
                 if least,given:=client.role_of(a.least);given {change.least=least}

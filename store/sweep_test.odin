@@ -634,3 +634,49 @@ a_sweep_says_why_it_is_incomplete :: proc(t:^testing.T) {
         testing.expectf(t,error==.None && swept.incomplete_reason==reason,"%v: %v %v",reason,error,swept)
     }
 }
+
+// What its caller calls dead goes however fresh it is, whoever wrote it and
+// whatever since says, but for what a root still reaches; and what a lent pack
+// held counts among what the folder gave back.
+@(test)
+a_sweep_takes_the_dead_it_is_told_however_fresh :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-sweep-told");if folder=="" {return}
+    now:=time.now()
+    other,opened:=test_store(t,folder);if !opened {return}
+    theirs,_:=put(&other,test_bytes(1<<20,1))
+    close(&other)
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    told,_:=put(&s,test_bytes(1<<20,2))
+    uploaded,_:=put(&s,test_bytes(1<<20,3))
+    rooted,_:=put(&s,test_bytes(1<<20,4))
+    testing.expect_value(t,commit(&s),Error.None)
+    dead:=make(map[Hash]struct{},context.temp_allocator)
+    buffer:=make([]u8,CHUNK_MAX,context.temp_allocator)
+    leaves:=make([dynamic]Hash,context.temp_allocator)
+    for a in ([]Hash{theirs,told,rooted}) {
+        bytes,re:=chunk_read(&s,a,buffer)
+        n,pe:=node_parse(bytes)
+        testing.expect(t,re==.None && pe==.None && n.level==0)
+        dead[a]={}
+        for e in n.entries {
+            dead[e.address]={}
+            if a!=rooted {append(&leaves,e.address)}
+        }
+    }
+    options:=Sweep_Options{now=now,reclaim=true,wait=true,since=time.time_add(now,-time.Hour)}
+    kept,ke:=sweep(&s,{rooted},options)
+    testing.expect(t,ke==.None && chunk_here(&s,theirs) && chunk_here(&s,told) && chunk_here(&s,uploaded),"since keeps all of it")
+    // One a reader holds mapped is freed as this value closes.
+    o,oe:=object_open(&s,told)
+    testing.expect_value(t,oe,Error.None)
+    object_close(&o)
+    before,_:=usage(&s)
+    options.dead=dead
+    swept,se:=sweep(&s,{rooted},options)
+    after,_:=usage(&s)
+    testing.expect(t,se==.None && !chunk_here(&s,theirs) && !chunk_here(&s,told),"what is dead goes")
+    for a in leaves {testing.expect(t,!chunk_here(&s,a),"with all it held")}
+    testing.expect(t,chunk_here(&s,uploaded) && chunk_here(&s,rooted),"and nothing else")
+    testing.expectf(t,swept.held>0 && swept.bytes_freed>=2<<20 && swept.bytes_freed==before.bytes-after.bytes,"%d freed, the folder shrank by %d: %v",swept.bytes_freed,before.bytes-after.bytes,kept)
+}

@@ -162,6 +162,8 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     join(t,x,g,guest)
     testing.expect(t,met(x,host,guest))
     testing.expect_value(t,remote.watch(other,team),kai.Error.None)
+    // Read now, so the next one of this member is of its connection's end.
+    testing.expect(t,presence_event(h,x.ben.identity.key))
     join(t,x,other,second)
     testing.expect(t,met(x,host,guest,second))
     // It joins again from another node, which takes the place of the first.

@@ -418,7 +418,7 @@ a_pause_holds_a_server_at_its_point_until_released :: proc(t:^testing.T) {
     defer machine_close(&a)
     defer machine_close(&b)
     team,repo,_:=rig_team(t,&a)
-    secret,_:=remote.invite_make(&a.l,team,.Reader,"bo",3600)
+    secret,_:=remote.invite_make(&a.l,team,.Writer,"bo",3600)
     _,re_join:=remote.invite_redeem(&b.l,team,secret,"bo","laptop")
     testing.expect_value(t,re_join,kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,team,{id=repo,name="game",access=.Public}),kai.Error.None)

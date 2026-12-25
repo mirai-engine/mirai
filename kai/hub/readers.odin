@@ -10,7 +10,7 @@ import "mirai:store"
 // slow read holds up neither the answers of the others nor the next request.
 // Each answer carries the id of its Get and comes when it is ready: whoever
 // asks matches them by id (remote.Gets). The connection's thread says whether
-// the asker may read, so what it knows of a role stays its own.
+// the asker may read and whom it is there, so what it knows of a role stays its own.
 
 READERS :: 4    // threads one connection reads with, started as its Gets wait
 READS_MAX :: 32 // Gets one connection has unanswered: past them it is read no further
@@ -20,6 +20,7 @@ Read_Job :: struct {
     id:u32,
     team:kai.Team_Id,
     repo:kai.Repo_Id,
+    to:Shown_To,            // whom they are given to
     addresses:[]store.Hash, // the queue's
 }
 
@@ -41,7 +42,7 @@ Readers :: struct {
 // Queues a Get the caller may make: false when memory ran out. It never waits,
 // for the caller holds the server's fence: readers_wait made room before.
 @(private)
-readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> bool {
+readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,to:Shown_To,addresses:[]store.Hash) -> bool {
     if se.readers==nil {
         rd,e:=new(Readers)
         if e!=nil {return false}
@@ -68,7 +69,7 @@ readers_take :: proc(se:^Caller,id:u32,team:kai.Team_Id,repo:kai.Repo_Id,address
         delete(own)
         return false
     }
-    rd.queue[(rd.first+rd.count)%READS_MAX]={id,team,repo,own}
+    rd.queue[(rd.first+rd.count)%READS_MAX]={id,team,repo,to,own}
     rd.count+=1
     sync.cond_signal(&rd.ready)
     return true
@@ -152,5 +153,13 @@ read_serve :: proc(rd:^Readers,out:^kai.Chunk_Out,job:Read_Job) -> bool {
     }
     defer store_done(sv,k)
     pause(sv,.Read_Serve)
-    return kai.chunks_serve(out,job.id,&k.s,job.addresses)
+    gone,refs,refused:=repo_gone(sv,job.team,job.repo)
+    may:map[store.Hash]struct{}
+    read:=refused==.None
+    if read && (job.to!=.Whole || len(gone)>0) {may,read=shown_of(sv,k,job.to,&refs,gone,job.addresses)}
+    if !read {
+        se:=Caller{sv=sv,c=rd.c}
+        return refuse(&se,job.id,.Failed,SHOWN_WHY)
+    }
+    return kai.chunks_serve(out,job.id,&k.s,job.addresses,job.to!=.Whole || len(gone)>0?&may:nil)
 }

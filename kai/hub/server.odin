@@ -269,6 +269,8 @@ server_free :: proc(sv:^Server) {
             if k.open {store.close(&k.s)}
             delete(k.proposals)
             kai.graph_destroy(&k.graph)
+            shown_destroy(&k.shown,sv.allocator)
+            shown_destroy(&k.shown_live,sv.allocator)
             delete(k.packs)
             free(k,sv.allocator)
         }

@@ -16,7 +16,8 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
 - `Commit_Id` persists across rewrites while the revision address is content-addressed; predecessors
   live in `Operation`, never in `Commit`. Coauthors are informational: the signing author is
   accountable.
-- A commit carries a bounded list of opaque attachments (AI turn records). Pushes upload them and
+- A commit carries a bounded list of [attachments](../../../../docs/KAI_FORMAT.md#records) (AI turn
+  records, the code of a Nexus change, which is walked as the folder it is). Pushes upload them and
   sweeps keep them with the commit; pulls skip them unless read explicitly.
 
 ## Trees
@@ -154,7 +155,8 @@ What `std/diff`, `kai` and `kai/client` keep of a project's history. Exceeding a
   back one, or a checkout, that came in since.
 - **Partial workspaces** (`clone --only`, `kai only <path...> | --all | --drop-unused`) hold the
   listed paths plus `.kaiignore` and the manifest. Omitted entries stay in snapshots, commits and
-  publishes as `STAT_ABSENT`: absent is never deleted.
+  publishes as `STAT_ABSENT`: absent is never deleted. `kai clean` keeps in the store the files
+  they have on disk and gives up the absent ones the server confirms it holds (`span_workspace`).
 
 ## What is not versioned
 
@@ -204,7 +206,7 @@ and close a connection on demand (no daemon). A failure leaves cause and fix in 
 ## Verbs
 
 `mirai kai` prints the forms and `mirai rpc describe kai` the schemas. Each verb is the `kai.*`
-method of its name, except `only` and `serve`
+method of its name, except `only`, `wip-push`, `wip-pull`, `watch` and `serve`
 ([server.md](server.md)). `kai.team`, `kai.member`, `kai.repo`,
 `kai.invite` and `kai.token` are the parts of `team`. What the names do not say:
 
@@ -217,8 +219,13 @@ method of its name, except `only` and `serve`
   abandoned; `--retire <id>|all` ends them. `artifacts` lists, records and drops the
   [builds of a commit](server.md#builds-by-commit). `server-stats <team>` is the last sweep of its
   stores, for an admin.
-- `--json` on `status`, `diff`, `log`, `commit`, `branch`, `publish`, `pull`, `heads`, `artifacts`,
-  `clean` and `server-stats` prints one JSON document alone on stdout; the rest goes to stderr.
+- `wip-push` backs up the uncommitted `@` as a [device head](team.md#uncommitted-work), and
+  `wip-pull <person@device>` merges what another machine sent so into yours.
+- `watch [--once]` prints what moves in the project's [team](sync.md#watch-and-notes), or only the
+  first change.
+- `--json` on `status`, `diff`, `log`, `commit`, `branch`, `publish`, `pull`, `heads`, `wip-push`,
+  `wip-pull`, `artifacts`, `clean` and `server-stats` prints one JSON document alone on stdout; the
+  rest goes to stderr. `watch --json` prints one a line for each event.
 - `commit` closes `@` (or the given files) and backs it up as a device head; `--offline` skips
   the backup. `--amend` adds your changes to the last commit instead, and `-m` describes it again;
   `--amend <commit> -m <text>` only describes an older one (`describe` of `kai.commit`).

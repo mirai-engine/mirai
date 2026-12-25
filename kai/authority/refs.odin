@@ -459,22 +459,23 @@ repo_seen :: proc(o:^Team,repo:kai.Repo_Id,who:kai.Key) -> (role:kai.Role,error:
 
 // The refs of a repository: of who reads it (team_repo_role; who is zero for
 // a reader with no key), or of a caller that vouches for a token that reads
-// the team (scoped). Who reads a public repository as anyone does, with no
-// role of its own in it, is given what was published and no more: its
-// branches, with no head of a device (its owner's work, published or not),
-// no lock and no journal, which name its members; published says so.
-refs_read :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator,published:^bool=nil) -> (refs:Refs,error:Error) {
+// the team (scoped). Who writes nothing there is told of no head of a device,
+// its owner's work, published or not. Who reads a public repository as anyone
+// does, with no role of its own in it, is given its branches and no more: no
+// lock and no journal, which name its members.
+refs_read :: proc(b:Backing,team:kai.Team_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
     o,_:=team_load(b,team,allocator) or_return
-    whole:=scoped
+    whole,writes:=scoped,scoped
     if scoped {
         if _,listed:=team_repo(&o,repo);!listed {return {},.Missing}
     } else {
         _=repo_seen(&o,repo,who) or_return
         whole=team_repo_peer(&o,repo,who)
+        writes=team_repo_role(&o,repo,who)>=.Writer
     }
     refs,_=refs_load(b,team,repo,allocator) or_return
-    if !whole {refs.heads,refs.locks,refs.moves=nil,nil,nil}
-    if published!=nil {published^=!whole}
+    if !writes {refs.heads=nil}
+    if !whole {refs.locks,refs.moves=nil,nil}
     return
 }
 

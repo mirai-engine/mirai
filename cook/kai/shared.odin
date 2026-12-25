@@ -40,8 +40,9 @@ Shared_Cache :: struct {
     s:^store.Store, // where what is kept is read from to be given
 }
 
-// The key a cache ref is shared under.
-cache_key :: proc(toolchain:store.Hash,namespace,name:string) -> store.Hash {
+// The key a cache ref is shared under: with what it runs on, of a cache whose
+// results do (kcache.space_key), which a build for another system names.
+cache_key :: proc(toolchain:store.Hash,namespace,name:string,target:=kcache.TARGET_HOST) -> store.Hash {
     h:blake3.Hasher
     blake3.init(&h)
     blake3.update(&h,transmute([]u8)string(LABEL_CACHE_KEY))
@@ -51,7 +52,7 @@ cache_key :: proc(toolchain:store.Hash,namespace,name:string) -> store.Hash {
     zero:=[1]u8{0}
     blake3.update(&h,zero[:])
     blake3.update(&h,transmute([]u8)name)
-    return store.Hash(blake3.final(&h))
+    return kcache.space_key(namespace,store.Hash(blake3.final(&h)),target)
 }
 
 // The source of the imports and cooks of the project at root for a caller
@@ -164,7 +165,7 @@ shared_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]stri
     }
     for name,k in names {keys[k]=cache_key(c.keys[builder],namespace,name)}
     check:=Peer_Refs{namespace,names}
-    if !kcache.fetch(&c.client,into,keys,outputs,peer_accept,&check,trusted=builder==.Shaders) {
+    if !kcache.fetch(&c.client,into,keys,outputs,builder==.Shaders?nil:peer_accept,&check,kcache.space_of(namespace)) {
         for &x in status {x=.Failed}
         return
     }
@@ -186,7 +187,7 @@ shared_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
     c:=(^Shared_Cache)(user)
     builder,shared:=builder_of(namespace)
     if !shared {return}
-    kcache.give(&c.client,c.s,cache_key(c.keys[builder],namespace,name),object,trusted=builder==.Shaders)
+    kcache.give(&c.client,c.s,cache_key(c.keys[builder],namespace,name),object,kcache.space_of(namespace))
 }
 
 @(private)
@@ -266,14 +267,16 @@ toolchain_hash :: proc() -> store.Hash {
 @(private)
 Peer_Refs :: struct {namespace:string,names:[]string}
 
-// Only data formats used by cook/cache can come from peers. The asset parser
-// requires a MIRA header and the id must reproduce the requested cache ref.
+// Only data formats used by cook/cache can come from peers, and what the hosted
+// cache gives as one is held to the same. The asset parser requires a MIRA header
+// and the id must reproduce the requested cache ref. How large a peer's may be
+// kcache checks first.
 @(private)
 peer_accept :: proc(user:rawptr,index:int,s:^store.Store,output:store.Hash) -> bool {
     refs:=(^Peer_Refs)(user)
     if refs.namespace!="cache-meshes" && refs.namespace!="cache-textures" {return false}
     a:asset.Asset
-    if asset.asset_open_object(&a,s,output,limit=remote.DDC_PEER_MAX_BYTES)!=.None {return false}
+    if asset.asset_open_object(&a,s,output)!=.None {return false}
     defer asset.asset_close(&a)
     h:=a.blob.header
     if refs.namespace=="cache-meshes" {
