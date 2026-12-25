@@ -362,7 +362,7 @@ the_launch_scene_loads_whole_before_the_network_without_an_opening_view :: proc(
     defer section_fixture_close(&f)
     section_level_write(t,&f)
     if !testing.expect(t,jobs.system_init(&f.app.jobs,{threads=2})) {return}
-    defer {host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)}
+    defer {host.app_assets_releases_stop(&f.app);host.app_content_destroy(&f.app);jobs.system_destroy(&f.app.jobs)}
     steps:=[1]core.Step_Info{{name="ground",library="ground",prepare=true,call=proc(data,shared,editor,app:rawptr) {
         // The passes that ready the scene, which is already the world.
         if (cast(^Section_World)data).root.scene==SECTION_ROOT {(cast(^host.App)app).building+=1}
