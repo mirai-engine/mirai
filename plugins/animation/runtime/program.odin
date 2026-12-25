@@ -29,7 +29,7 @@ Program_Playing :: struct {
     asset:base.Asset_Id,
     library:base.Asset_Id,        // the .anim the program plays
     revision:u64,
-    checked:u64,
+    checked:u64 `mirai:"transient"`, // revision of the registry its kind was looked up in + 1
     kind:aa.Fourcc,  // of its asset
     matched:bool,    // its asset is a .character with locomotion
     players:[PROGRAM_PLAYERS]Program_Player,
