@@ -1136,10 +1136,12 @@ document_world_copy :: proc(s:^Session,snapshot:^asset.Asset=nil) -> rawptr {
             host.app_world_free(s.app,world)
             return nil
         }
+        simulation_prepare(s,host.app_world_ref(s.app,world))
         return world
     }
-    // Physics takes the edits since the last frame as its own, or the copy reads them as written by another.
-    simulation_settle(s,edited_world(s))
+    // Physics takes the edits since the last frame as its own, or the copy reads them as written by another. The
+    // first tick has the collision of the document, also when no frame of the editor loaded it before.
+    simulation_prepare(s,edited_world(s))
     if !core.world_copy(s.info,world,s.edit_world) {host.app_world_free(s.app,world);return nil}
     return world
 }

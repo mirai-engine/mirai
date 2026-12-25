@@ -173,6 +173,14 @@ collider_meshes_free :: proc(meshes:^Collider_Meshes) {
     meshes^={}
 }
 
+// Waits, between frames, for the files and trees under way. False without any.
+@(private)
+collider_meshes_wait :: proc(meshes:^Collider_Meshes,app:^host.App) -> (waited:bool) {
+    for _,file in meshes.files {if host.content_wait(app,&file.load) {waited=true}}
+    for _,entry in meshes.entries {if host.content_wait(app,&entry.load) {waited=true}}
+    return
+}
+
 @(private="file")
 collider_mesh_free :: proc(entry:^Collider_Mesh) {
     host.content_cancel(&entry.load)

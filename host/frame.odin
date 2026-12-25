@@ -300,6 +300,8 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     zone:=profile_part(app,"game",.Game)
     defer base.profile_end(zone)
     app.profiler.memory_world=world
+    app.stepping=step
+    defer app.stepping=false
     loop:=core.Loop.Game
     frame:=platform.input_frame(app.platform)
     ref:=app_world_ref(app,world)

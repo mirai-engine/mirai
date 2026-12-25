@@ -3,6 +3,7 @@ package physics_editor
 import "core:fmt"
 import "core:mem"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
@@ -10,6 +11,7 @@ import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 
 @(private)
@@ -136,6 +138,46 @@ settle_drops_only_the_given_entities_to_rest_as_one_undo_step :: proc(t:^testing
     testing.expect(t,history.redo(&f.edits,w,&f.selection))
     testing.expect_value(t,editor.entity_world(w,low),low_pose)
     testing.expect_value(t,editor.entity_world(w,high),high_pose)
+}
+
+// The first Play of an editor that drew no frame starts on the ground of a mesh file, as the next one does: its
+// file and its tree load in jobs, one after the other, and a tick that asks for them would run without it.
+@(test)
+the_first_play_starts_with_the_collision_of_the_mesh_files :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"physics-first-play")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    ID :: base.Asset_Id{0x666c6f6f72,2}
+    vertices:=[4]asset.Vertex{{position={-5,0,-5}},{position={5,0,-5}},{position={-5,0,5}},{position={5,0,5}}}
+    order:=[6]u32{0,2,1,1,2,3}
+    mesh:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&mesh,context.temp_allocator)) {return}
+    testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/floor.mesh",root),&types,{id=ID,geometry=mesh}),asset.Error.None)
+    f:=new(Settle_Test)
+    defer free(f)
+    if !settle_test_open(t,f) {return}
+    defer settle_test_close(f)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    if !testing.expect(t,jobs.system_init(&f.app.jobs,{threads=2})) {return}
+    defer jobs.system_destroy(&f.app.jobs)
+    defer host.app_content_destroy(&f.app)
+    defer phys.collider_meshes_free(&f.shared.meshes)
+    f.app.assets=&assets
+    floor:=settle_test_box(f,"Floor",{},{2,1,2},false)
+    core.add(&f.world.statics,floor,erender.Mesh_Renderer{mesh=ID})
+    core.add(&f.world.colliders,floor,phys.collider_auto())
+    core.settle(&f.info,&f.world,nil)
+    history.edits_rebase(&f.edits,editor.edited_world(&f.session))
+    for start in ([2]string{"cold","warm"}) {
+        run:=editor.run_create(&f.session,1,0,1)
+        if !testing.expect(t,run!=nil,start) {return}
+        defer {host.app_world_free(&f.app,run.world);run^={}}
+        state:=&(cast(^Settle_Test_World)run.world).state
+        hit,found:=phys.raycast({state},{8,5,1},{0,-1,0})
+        testing.expectf(t,found && hit.entity==floor,"a %s Play has the floor before its first tick: %v",start,hit)
+    }
 }
 
 // What cannot settle is refused with what failed, with the document and its history as they were;

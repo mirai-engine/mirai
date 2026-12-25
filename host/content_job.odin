@@ -114,28 +114,47 @@ content_cancel :: proc(job:^Content_Job) {
 
 @(private)
 content_jobs_adopt :: proc(app:^App,c:^Content) {
+    content_jobs_start(c)
     for job:=c.pending;job!=nil; {
         next:=job.next
-        // Dispatch outside simulation. With no helpers or a full deque the
-        // caller itself can execute a background job.
-        if job.start!=nil {
-            if jobs.worker_count(job.system)>1 {
-                jobs.run(job.system,jobs.OWNER,.Background,job.start,job.data,&job.counter)
-            } else {job.start(job.data,jobs.OWNER)}
-            job.start=nil
-        }
-        if !jobs.pending(&job.counter) {
-            for file in job.files {
-                prior:=&c.files[file.id]
-                job.replaces||=prior.found && prior^!=file.stamp
-                prior^=file.stamp
-            }
-            content_unlink(job)
-            if job.ready!=nil {job.ready(app,job.data)}
-            c.generations+=1
-            job.adopted=c.generations
-            if job.replaces {c.reloaded=c.generations}
-        }
+        if !jobs.pending(&job.counter) {content_job_adopt(app,c,job)}
         job=next
     }
+}
+
+// Between frames, for a world about to start: waits for one job and publishes
+// it. Every job asked for goes on meanwhile. False when it was not pending.
+content_wait :: proc(app:^App,job:^Content_Job) -> bool {
+    if job.link==nil {return false}
+    content_jobs_start(app.content)
+    jobs.wait(job.system,jobs.OWNER,&job.counter)
+    content_job_adopt(app,app.content,job)
+    return true
+}
+
+// Dispatch outside simulation. With no helpers or a full deque the caller
+// itself can execute a background job.
+@(private="file")
+content_jobs_start :: proc(c:^Content) {
+    for job:=c.pending;job!=nil;job=job.next {
+        if job.start==nil {continue}
+        if jobs.worker_count(job.system)>1 {
+            jobs.run(job.system,jobs.OWNER,.Background,job.start,job.data,&job.counter)
+        } else {job.start(job.data,jobs.OWNER)}
+        job.start=nil
+    }
+}
+
+@(private="file")
+content_job_adopt :: proc(app:^App,c:^Content,job:^Content_Job) {
+    for file in job.files {
+        prior:=&c.files[file.id]
+        job.replaces||=prior.found && prior^!=file.stamp
+        prior^=file.stamp
+    }
+    content_unlink(job)
+    if job.ready!=nil {job.ready(app,job.data)}
+    c.generations+=1
+    job.adopted=c.generations
+    if job.replaces {c.reloaded=c.generations}
 }

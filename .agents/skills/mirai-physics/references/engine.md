@@ -56,7 +56,8 @@ without blocking.
   that names the setting. `hulls` left at zero are 256 plus one per piece.
 - **A tick never waits for a file or for a tree:** they are made in jobs and the body appears later,
   some per tick, statics first. A replay does wait, to be the same. A mesh generated only to collide
-  is built where it is asked, or ahead with `collider_tree_build` and `collider_tree_give`.
+  is built where it is asked, or ahead with `collider_tree_build` and `collider_tree_give`. Before
+  Play and `physics.settle` start, `prepare_world` waits for the collision of the document.
 - `physics_prepare` opens `core.World_Queries`. `physics_step` (`simulate`) syncs the rows that
   changed, applies requests, steps, and writes back `Transform`, `core.Motion` and
   `Character_State`. In Edit it only syncs.

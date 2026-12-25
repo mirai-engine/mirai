@@ -185,7 +185,8 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
 
 - **Animations** are compressed and cached
   ([storage](../../mirai-std/references/anim-storage.md)), in a job when there are workers. A first
-  load gives nil and is pending; a reload leaves the old generation playable. What the data of a
+  load gives nil and is pending; a reload leaves the old generation playable. An explicit step loads
+  at once, so its ticks do not depend on what was loaded before. What the data of a
   scene names loads ahead; an id named only in code loads when used and is not cooked.
 - **Retargets** (`content_animation_retarget`) are the `.anim` played on another skeleton. They load
   like one, are evicted when idle and over budget, and on failure say why instead of playing the
