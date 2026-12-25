@@ -192,13 +192,14 @@ preview_view :: proc(a:^host.Assets,info:^effect.Particle_Info,side:u32,
 }
 
 // The box an effect reaches in the longest life of its particles, around
-// its emitter: its shape, where its speed, its velocity and its forces carry
+// its emitter: its shape at its offset, where its speed, its velocity and its forces carry
 // a particle as drag slows it, and its largest particle. Noise, attractors
 // and programs take particles further than it says.
 effect_reach :: proc(a:^host.Assets,info:^effect.Particle_Info) -> (low,high:[3]f32) {
     shape:=max(info.shape_size.x,info.shape_size.y,info.shape_size.z,0)
     low,high=-shape,shape
     if info.shape==.Surface {low,high={-0.5,-0.5,-0.5},{0.5,0.5,0.5}}
+    low,high=low+info.shape_offset,high+info.shape_offset
     life:=max(info.lifetime[0],info.lifetime[1],0.05)
     speed:=max(abs(info.speed[0]),abs(info.speed[1]))+abs(info.radial_speed)
     pull:=info.acceleration+vfx.GRAVITY*info.gravity

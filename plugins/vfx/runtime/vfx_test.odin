@@ -1462,6 +1462,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         collision:effect.Particle_Collision,
         shape:effect.Particle_Shape,
         program:u32,
+        offset:[3]f32,
         reach:[3]f32, // a place a particle reaches
         unbounded:bool,
     }
@@ -1472,6 +1473,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         {name="drag into the wind",drag=3,reach={50*LIFE,SPEED*LIFE,0}},
         {name="inherit",inherit=0.5,reach={0.5*60*LIFE,SPEED*LIFE,0}},
         {name="collision",collision=.World,gravity=1,reach={SPEED*LIFE,0,0}},
+        {name="offset",shape=.Cylinder,offset={0,-300,400},reach={0,-300,400}},
         {name="program",program=1,unbounded=true},
         {name="surface",shape=.Surface,unbounded=true},
     }
@@ -1484,6 +1486,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         info.info=effect.PARTICLE_DEFAULTS
         m:=&info.info
         m.lifetime,m.speed,m.gravity,m.drag,m.inherit_velocity,m.collision,m.shape=LIFE,SPEED,c.gravity,c.drag,c.inherit,c.collision,c.shape
+        m.shape_offset=c.offset
         info.program.id=c.program
         // It moved a metre along x in the frame.
         desc:=Emitter_Desc{id=1,capacity=64,spec=&info,transform=1,previous=1}
@@ -2061,6 +2064,58 @@ stateless_scrubbing_replays_the_same_birth_and_differentiates_its_motion :: proc
     h:=f32(1.0/EVAL_HZ)
     mean:=(math.exp(-2*(1-h))-decay)/(2*h)
     testing.expect(t,abs(p.velocity.x-mean)<1e-5 && abs(p.velocity.y+2*(1-mean))<1e-5)
+}
+
+// A cylinder fills shape_size.x around its axis and shape_size.y to each side of its center,
+// or only its side with a shell of 1; shape_offset moves any shape with the axes of its entity,
+// and speed and radial_speed take a particle straight out of the axis.
+@(test)
+stateless_cylinders_and_offsets_place_births_around_their_entity :: proc(t:^testing.T) {
+    COUNT,RADIUS,HALF :: 256,f32(2),f32(3)
+    spec:=Emitter_Info{info=effect.PARTICLE_DEFAULTS}
+    m:=&spec.info
+    m.lifetime,m.shape,m.shape_size={4,4},.Cylinder,{RADIUS,HALF,9}
+    d:=Emitter_Desc{spec=&spec,id=5,stateless=true,capacity=COUNT,transform=1,spawns=test_burst(COUNT)}
+    for shell in ([]f32{0,1}) {
+        m.shell,m.speed,m.radial_speed=shell,{},0
+        inner,low,high:=max(f32),max(f32),min(f32)
+        start:[COUNT][3]f32
+        for &place,i in start {
+            p,_,live:=stateless_eval(&d,u32(i))
+            place=p.position
+            across:=linalg.length(place.xz)
+            testing.expect(t,live && across<=RADIUS+1e-4 && abs(place.y)<=HALF)
+            inner,low,high=min(inner,across),min(low,place.y),max(high,place.y)
+        }
+        testing.expect(t,inner<0.5 if shell==0 else inner>RADIUS-1e-4)
+        testing.expect(t,low<-0.9*HALF && high>0.9*HALF)
+        for &spawn in d.spawns {if spawn.count>0 {spawn.age=1}}
+        for radial in ([]bool{false,true}) {
+            m.speed,m.radial_speed={},0
+            if radial {m.radial_speed=5} else {m.speed={5,5}}
+            for from,i in start {
+                p,_,_:=stateless_eval(&d,u32(i))
+                want:=[3]f32{from.x,0,from.z}*(5/linalg.length(from.xz))
+                testing.expect(t,linalg.length(p.position-from-want)<1e-3)
+            }
+        }
+        for &spawn in d.spawns {spawn.age=0}
+    }
+    // The offset goes with the turn and the scale of the entity, and leaves what else a birth has.
+    turn:=mm.quat_axis_angle([3]f32{0,0,1},math.PI/2)
+    d.transform=mm.transform_matrix({position={1,2,3},rotation=turn,scale={2,2,2}})
+    m.radial_speed=5
+    for local in ([]bool{false,true}) {
+        m.local_space=local
+        for shape in effect.Particle_Shape {
+            m.shape,m.shape_offset=shape,{}
+            before,_,_:=stateless_eval(&d,7)
+            m.shape_offset={0,4,-1}
+            after,_,_:=stateless_eval(&d,7)
+            testing.expectf(t,linalg.length(after.position-before.position-{-8,0,-2})<1e-4,"%v: %v",shape,after.position-before.position)
+            testing.expect_value(t,after.velocity,before.velocity)
+        }
+    }
 }
 
 @(test)

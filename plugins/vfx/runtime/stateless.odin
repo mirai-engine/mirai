@@ -140,7 +140,8 @@ particle_unit :: proc "contextless" (v,fallback:[3]f32) -> [3]f32 {
 }
 
 @(private)
-stateless_shape :: proc(m:^effect.Particle_Info,seed:^u32) -> (position,direction:[3]f32) {
+// radial: from the center of the shape, or the axis of a cylinder, to position.
+stateless_shape :: proc(m:^effect.Particle_Info,seed:^u32) -> (position,direction,radial:[3]f32) {
     r :: particle_random
     shell:=m.shell
     reach:=math.lerp(math.pow(r(seed),f32(1.0/3)),1,shell)
@@ -153,7 +154,7 @@ stateless_shape :: proc(m:^effect.Particle_Info,seed:^u32) -> (position,directio
         direction={side*math.cos(angle),z,side*math.sin(angle)}
         if m.shape==.Hemisphere {direction.y=abs(z)}
         if m.shape==.Sphere || m.shape==.Hemisphere {position=direction*m.shape_size.x*reach}
-    case .Cone,.Circle:
+    case .Cone,.Circle,.Cylinder:
         angle:=r(seed)*2*math.PI
         across:=math.lerp(math.sqrt(r(seed)),1,shell)
         direction={math.cos(angle),0,math.sin(angle)}
@@ -162,6 +163,10 @@ stateless_shape :: proc(m:^effect.Particle_Info,seed:^u32) -> (position,directio
             tilt:=m.shape_angle*across
             direction*=math.sin(tilt)
             direction.y=math.cos(tilt)
+        }
+        if m.shape==.Cylinder {
+            radial=position
+            position.y=(r(seed)*2-1)*m.shape_size.y
         }
     case .Box:
         for &x in position {x=r(seed)*2-1}
@@ -173,6 +178,8 @@ stateless_shape :: proc(m:^effect.Particle_Info,seed:^u32) -> (position,directio
     case .Line:
         position.x=(r(seed)*2-1)*m.shape_size.x
     }
+    if m.shape!=.Cylinder {radial=position}
+    position+=m.shape_offset
     return
 }
 
@@ -341,11 +348,11 @@ stateless_eval :: proc(d:^Emitter_Desc,instance_id:u32) -> (p:Gpu_Particle,look:
     m:=&d.info
     seed:=particle_hash(particle_seed(d)*9781+birth*26699)
     p.seed=particle_hash(seed~0x9e3779b9)
-    local,direction:=stateless_shape(m,&seed)
+    local,direction,radial:=stateless_shape(m,&seed)
     center:=[3]f32{d.transform[0,3],d.transform[1,3],d.transform[2,3]}
     offset,along,axis:=local,direction,[3]f32{0,1,0}
     if !m.local_space {
-        offset=emitter_vector(d,offset)
+        offset,radial=emitter_vector(d,offset),emitter_vector(d,radial)
         along=particle_unit(emitter_vector(d,direction),direction)
         axis=particle_unit(emitter_vector(d,axis),axis)
     }
@@ -354,13 +361,13 @@ stateless_eval :: proc(d:^Emitter_Desc,instance_id:u32) -> (p:Gpu_Particle,look:
     extra:[3]f32
     for &value,i in extra {value=math.lerp(m.velocity[0][i],m.velocity[1][i],r(&seed))}
     if !m.local_space {extra=emitter_vector(d,extra)}
-    v+=extra+m.radial_speed*particle_unit(offset,along)
+    v+=extra+m.radial_speed*particle_unit(radial,along)
     if m.orbit_radius>0 {
-        radial:=offset-axis*linalg.dot(offset,axis)
+        out:=offset-axis*linalg.dot(offset,axis)
         across:=along-axis*linalg.dot(along,axis)
         side:=[3]f32{0,0,1} if abs(axis.z)<0.99 else [3]f32{1,0,0}
         fallback:=particle_unit(across,linalg.normalize(linalg.cross(axis,side)))
-        offset+=m.orbit_radius*particle_unit(radial,fallback)
+        offset+=m.orbit_radius*particle_unit(out,fallback)
     }
     p.lifetime=math.lerp(max(m.lifetime.x,0.001),max(m.lifetime.y,0.001),r(&seed))
     if p.age>=p.lifetime {return {},{},false}

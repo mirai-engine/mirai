@@ -50,6 +50,7 @@ struct Particle_Emitter {
     uint4 random;         // seed, event target slot+1, particles per event, groups of births
     uint4 program;        // Vfx program (0: none), first slot of the drawn lists
     float4 shape;         // size, w cone half-angle
+    float4 shape_offset;  // m, in the axes of the emitter
     uint4 kinds;          // shape, render, collision, event
     float4 lifetime_speed;
     float4 size_rotation;
@@ -133,6 +134,7 @@ struct Particle_Event {
 #define PARTICLE_SHAPE_CIRCLE 5u
 #define PARTICLE_SHAPE_LINE 6u
 #define PARTICLE_SHAPE_SURFACE 7u
+#define PARTICLE_SHAPE_CYLINDER 8u
 
 #define PARTICLE_RENDER_BILLBOARD 0u
 #define PARTICLE_RENDER_VELOCITY 1u
@@ -702,8 +704,9 @@ float3 random_direction(inout uint seed) {
     return float3(s * cos(a), z, s * sin(a));
 }
 
-// A point of the shape and the direction a particle leaves it in, local to the emitter.
-void shape_sample(uint slot, inout uint seed, out float3 position, out float3 direction) {
+// A point of the shape, the direction a particle leaves it in and radial, from the center of the
+// shape or the axis of a cylinder to the point, local to the emitter.
+void shape_sample(uint slot, inout uint seed, out float3 position, out float3 direction, out float3 radial) {
     float3 size = particle_emitters[slot].shape.xyz;
     float shell = particle_emitters[slot].spin.z;
     float reach = lerp(pow(random01(seed), 1.0 / 3.0), 1.0, shell);
@@ -737,7 +740,8 @@ void shape_sample(uint slot, inout uint seed, out float3 position, out float3 di
         position = u * size;
         break;
     }
-    case PARTICLE_SHAPE_CIRCLE: {
+    case PARTICLE_SHAPE_CIRCLE:
+    case PARTICLE_SHAPE_CYLINDER: {
         float a = random01(seed) * 2.0 * PI;
         float across = lerp(sqrt(random01(seed)), 1.0, shell);
         direction = float3(cos(a), 0.0, sin(a));
@@ -754,12 +758,15 @@ void shape_sample(uint slot, inout uint seed, out float3 position, out float3 di
     default:
         break;
     }
+    radial = position;
+    if (particle_emitters[slot].kinds.x == PARTICLE_SHAPE_CYLINDER) position.y = (random01(seed) * 2.0 - 1.0) * size.y;
+    position += particle_emitters[slot].shape_offset.xyz;
 }
 
 uint particle_birth_seed(uint slot, uint birth) { return hash_u32(hash_u32(particle_emitters[slot].random.x * 9781u + birth * 26699u) ^ 0x9E3779B9u); }
 
-// Offset from the birth origin. A point uses the launch direction.
-float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 direction,
+// offset is from the birth origin, radial as shape_sample gives it. A point uses the launch direction.
+float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 radial, float3 direction,
                        float3 inherited, inout float3 position, bool local_space = false) {
     float2 speed = particle_emitters[slot].lifetime_speed.zw;
     float3 velocity = direction * lerp(speed.x, speed.y, random01(seed));
@@ -768,15 +775,14 @@ float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 directi
     velocity += local_space ? local : transform_vector(particle_emitters[slot].world, local);
     velocity += inherited;
     float impulse = asfloat(particle_emitters[slot].modes.z);
-    if (impulse != 0.0) velocity += impulse * particle_unit(offset, direction);
+    if (impulse != 0.0) velocity += impulse * particle_unit(radial, direction);
     float radius = particle_emitters[slot].swirl.w;
     if (radius > 0.0) {
         float3 axis = local_space ? float3(0, 1, 0) : particle_axis(slot);
-        float3 radial = offset;
-        radial -= axis * dot(radial, axis);
+        float3 outward = offset - axis * dot(offset, axis);
         float3 across = direction - axis * dot(direction, axis);
         float3 side = abs(axis.z) < 0.99 ? float3(0, 0, 1) : float3(1, 0, 0);
-        position += radius * particle_unit(radial, particle_unit(across, normalize(cross(axis, side))));
+        position += radius * particle_unit(outward, particle_unit(across, normalize(cross(axis, side))));
     }
     return velocity;
 }
@@ -785,17 +791,22 @@ float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 directi
 // Interpolating vectors keeps radial impulses independent of world translation.
 float3 particle_shape_launch(uint slot, inout uint seed, out float3 position,
                              float t = 1.0, float3 inherited = float3(0.0)) {
-    float3 local, direction;
-    shape_sample(slot, seed, local, direction);
+    float3 local, direction, radial;
+    shape_sample(slot, seed, local, direction, radial);
     bool carried = (particle_emitters[slot].range.w & PARTICLE_FLAG_LOCAL) != 0u;
     float3 offset = local;
     if (!carried) {
         offset = transform_vector(particle_emitters[slot].world, local);
-        if (t < 1.0) offset = lerp(transform_vector(particle_emitters[slot].previous, local), offset, t);
+        float3 turned = transform_vector(particle_emitters[slot].world, radial);
+        if (t < 1.0) {
+            offset = lerp(transform_vector(particle_emitters[slot].previous, local), offset, t);
+            turned = lerp(transform_vector(particle_emitters[slot].previous, radial), turned, t);
+        }
+        radial = turned;
         direction = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
     }
     position = offset;
-    return particle_launch(slot, seed, offset, direction, inherited, position, carried);
+    return particle_launch(slot, seed, offset, radial, direction, inherited, position, carried);
 }
 
 float3 particle_vortex(uint slot, float3 position) {

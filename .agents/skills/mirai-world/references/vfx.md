@@ -12,6 +12,8 @@ what each field does), with their parameters.
 
 - Look for a field before writing a program: vortex, orbit, curl noise, radial speed, drag, flipbook
   with motion vectors and ribbon fade are there.
+- **Shape** of birth (point, sphere, cone, box, circle, cylinder, line, surface of a mesh), moved
+  per layer by `shape_offset`: no extra entity to raise a layer.
 - **Render** as sprite, mesh, ribbon, beam, or only light. Meshes blend by the `alpha_mode` of their
   material; `blend` is for the others.
 - Paths (`rate`, `layers.1.rate`, `bursts.0.count`, `parameters.heat`) name a value in overrides,
