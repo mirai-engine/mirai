@@ -100,6 +100,10 @@ change together. A game waits for what it draws only while it opens and when `Vi
 view jumped: set it on a teleport. As the player moves, terrain that arrives where nothing shows
 takes jobs of the frame, the coarsest nodes first, and is refined behind them.
 
+One order covers every terrain (`pieces_order`): what is near a viewer goes before the distant roots
+of any source. Past `Terrain_Settings.samples` the pages of the farthest idle sources leave first,
+and never those a piece is reading or building from (`pages_reclaim`).
+
 - `Terrain_Resident_Stats.visual` and `.fixed` count what each kind of call waited for (`waited`,
   `wait_ns`).
 - A job reads its source through views of its own, never through the table of the sources. A change

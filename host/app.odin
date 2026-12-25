@@ -241,6 +241,7 @@ App :: struct {
     pixel_density:f32,
     camera:render.Camera,      // what the next frame is drawn from: the render library sets it
     output:rhi.Texture,        // where the frame also goes: the shared texture of a player another process shows
+    building:int,              // pieces of the world of this frame that jobs still make, which its steps add (a terrain): a capture that waits goes on while there are any
     ui_only:bool,              // the next frame draws only the screen UI: something covers the scene
     camera_cut:bool,
     camera_carried:render.Mat4, // the camera was carried with what it sees since the last frame; zero: it was not

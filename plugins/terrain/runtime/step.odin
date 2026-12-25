@@ -638,6 +638,7 @@ pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:
                 reading.urgent||=urgent
                 continue
             }
+            if resident.turn && !ahead && entry.source.kind==.Heightfield {settled^=false;return false}
             slot:=ahead?work_slot_ahead(data):work_slot(data,urgent,false)
             if slot==nil {settled^=false;return false}
             _,count:=grid_page_extent(g,i)
@@ -646,12 +647,12 @@ pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:
             // visual request can evict the pages it just read.
             if !ahead && need>0 {
                 for job in data.work {
-                    if job.id!=entry.id && (job.kind==.Page || job.kind==.Build && job.reads) {settled^=false;return false}
+                    if job.id!=entry.id && (job.kind==.Page || job.kind==.Build && job.reads) {resident.turn,settled^=true,false;return false}
                 }
             }
             if need>0 && (ahead || !pages_reclaim(data,resident,entry,need)) {
                 if ahead {return false}
-                if work_busy(data) {settled^=false;return false}
+                if work_drawing(data) {resident.turn,settled^=true,false;return false}
                 budget_report(data,entry,problems,e,resident.assets)
                 return false
             }
@@ -787,39 +788,82 @@ node_pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
     return ready
 }
 
-// Starts the jobs of the pending pieces of a source: a build, or the reading
-// of the pages it needs first; lets go of the pieces no owner wants or shows.
+// A piece that waits to be built, and what puts it before those of any source (pieces_order).
 @(private)
-terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,phase:core.Phase,stream:bool,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
-    s:=&entry.source
-    q:=&source.quad
-    chunks:=q.first[1]
-    write:=0
-    stamp:=pages_stamp(data,entry)
-    // What covers comes first, the coarsest before the rest; then the chunks before nodes.
-    Order :: struct {source:^Resident_Source,stream:bool}
-    order:=Order{source,stream}
-    context.user_ptr=&order
-    slice.sort_by(source.pending[:],proc(a,b:u32) -> bool {
-        order:=(^Order)(context.user_ptr)
-        chunks:=u32(order.source.quad.first[1])
-        x,y:=&order.source.chunks[a],&order.source.chunks[b]
-        if x.urgent!=y.urgent {return x.urgent}
-        if x.paging!=y.paging {return x.paging}
-        if x.wanted.preview!=y.wanted.preview {return x.wanted.preview}
-        if x.covers!=y.covers {return x.covers}
-        if x.covers {
-            deep,flat:=quad_depth(&order.source.quad,int(a)),quad_depth(&order.source.quad,int(b))
-            if deep!=flat {return deep>flat}
+Pending_Piece :: struct {
+    rank:u32,
+    near:f32,
+    depth:u32,  // the coarsest first; 0: as they are
+    source:u32, // in Terrain_Resident.sources
+    index:u32,
+}
+
+// Gathers the pending pieces of every source by what comes first, whatever
+// source they are of: the distant ones of a Volume last. Of each, what
+// nothing shows for, what holds blocks and what covers, then the nearest, and
+// the coarsest where they are as near. A chunk of a Volume shows only under
+// nodes that are built, so those come with it, and those that already show
+// after the rest. A Heightfield goes by depth before distance, the chunks
+// before the nodes that cover nothing: its opening cut already has the detail
+// near each view. Without memory nothing is gathered.
+// covering: a Volume still has a node to build where nothing shows. holding:
+// a piece holds blocks for its build.
+@(private)
+pieces_order :: proc(data:^Terrain_Data,resident:^Terrain_Resident,stream:bool) -> (covering,holding:bool) {
+    clear(&resident.order)
+    waits:=false
+    for &source in resident.sources {waits||=len(source.pending)>0}
+    if !waits {return}
+    for &source,at in resident.sources {
+        q:=&source.quad
+        source.near,source.covering=max(f32),false
+        for &chunk in source.chunks[q.first[q.depth]:] {source.near=min(source.near,piece_near(&chunk,stream))}
+        entry:=data_find(data,source.id)
+        if entry==nil {continue}
+        field:=entry.source.kind==.Heightfield
+        volume:=!field && source_paged(&entry.source)
+        for index in source.pending {
+            chunk:=&source.chunks[index]
+            near:=piece_near(chunk,stream)
+            far:=volume && stream && near>scene.RESIDENT_KEEP
+            rank:u32
+            for later in ([?]bool{far,!chunk.urgent,!chunk.paging,!chunk.wanted.preview,!chunk.covers,int(index)>=q.first[1] && (chunk.shown || field)}) {rank=rank<<1|u32(later)}
+            depth:=u32(quad_depth(q,int(index)))
+            if field {rank,depth=rank<<4|(chunk.covers?QUAD_DEPTH_MAX-depth:0),0} else {rank<<=4}
+            if append(&resident.order,Pending_Piece{rank,near,depth,u32(at),index})!=1 {
+                clear(&resident.order)
+                return false,false
+            }
+            holding||=chunk.paging
+            covering||=volume && (chunk.urgent || chunk.covers)
+            source.covering||=volume && chunk.urgent && !far
         }
-        if (a<chunks)!=(b<chunks) {return a<chunks}
-        near,far:=piece_near(x,order.stream),piece_near(y,order.stream)
-        return near<far || near==far && a<b
+    }
+    slice.sort_by(resident.order[:],proc(a,b:Pending_Piece) -> bool {
+        if a.rank!=b.rank {return a.rank<b.rank}
+        if a.near!=b.near {return a.near<b.near}
+        if a.depth!=b.depth {return a.depth>b.depth}
+        return a.source!=b.source?a.source<b.source:a.index<b.index
     })
-    // Refinements must not hold the blocks the next batch of roots needs.
-    covering:=s.kind==.Volume && source_paged(s) && len(source.pending)>0 &&
-              source.chunks[source.pending[0]].urgent
-    for index in source.pending {
+    for piece in resident.order {clear(&resident.sources[piece.source].pending)}
+    return
+}
+
+// Starts the jobs of the pending pieces of every source: a build, or the
+// reading of the pages it needs first; lets go of the pieces no owner wants
+// or shows.
+@(private)
+terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:core.Phase,stream:bool,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+    covering,holding:=pieces_order(data,resident,stream)
+    resident.turn=false
+    for piece in resident.order {
+        source:=&resident.sources[piece.source]
+        entry:=data_find(data,source.id)
+        s:=&entry.source
+        q:=&source.quad
+        chunks:=q.first[1]
+        stamp:=pages_stamp(data,entry)
+        index:=piece.index
         i:=int(index)
         chunk:=&source.chunks[i]
         keep:=false
@@ -836,12 +880,16 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         case !(chunk.urgent && resident.wait) && chunk.waits==stamp: keep=true;waiting.pages+=1
         case:
             urgent:=chunk.urgent
+            // What covers where nothing shows takes any slot, waited for or not. Of a
+            // Heightfield only what its opening cut leaves (work_room).
+            covers:=urgent || chunk.covers
             border:^Piece_Border
             edges:[SIDES]Edge_Read
             owner:=resident_owner_find(resident,source.owner,source.id)
             if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
             chunk.waits=0
-            room:=urgent || (!covering || chunk.paging) && work_room(data)
+            // Refinements must not hold the blocks the roots around them need.
+            room:=urgent || (!source.covering || chunk.paging) && (covers && s.kind==.Volume || work_room(data))
             if s.kind==.Volume {
                 // Where its directory holds no surface a piece is empty: nothing is read or built.
                 low,high:=node_pages_region(s,q,i)
@@ -854,38 +902,45 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                     break build
                 }
                 if !room {keep=true;waiting.slots+=1;break build}
-                // A node must fit before it takes any blocks. A partial read fills
-                // the slots, and resumes before new nodes on the next pass.
-                if i>=chunks && source_paged(s) && !chunk.paging {
-                    if work_slot(data,urgent,false)==nil {keep=true;waiting.slots+=1;break build}
+                // A piece must fit before it takes any blocks. A partial read of a
+                // node fills the slots, and resumes before new nodes on the next pass.
+                if source_paged(s) && !chunk.paging && !source_region_held(s,low,high) {
+                    if resident.turn {keep=true;waiting.turn+=1;break build}
+                    if work_slot(data,covers,false)==nil {keep=true;waiting.slots+=1;break build}
                     need:=source_region_cost(s,low,high)-pages_room(data,{entry,low,high})
+                    // While a Volume covers nothing somewhere, detail leaves it half of the samples.
+                    if covering && !covers && need>-int(data.settings.samples)/2 {keep=true;waiting.turn+=1;break build}
                     if need>0 && source.leave {
                         pages_leave(data,resident,entry)
                         if !source.leave {need=source_region_cost(s,low,high)-pages_room(data,{entry,low,high})}
                     }
                     if need>0 {
-                        if work_busy(data) {keep=true;waiting.turn+=1;break build}
                         if !pages_reclaim(data,resident,entry,need) {
+                            if holding || work_drawing(data) {resident.turn=true;keep=true;waiting.turn+=1;break build}
                             budget_report(data,entry,problems,source.owner,resident.assets)
-                            chunk.waits=stamp
+                            chunk.waits=pages_stamp(data,entry)
                             keep=true
                             waiting.pages+=1
                             break build
                         }
                     }
-                    chunk.paging=true
+                    chunk.paging=i>=chunks
                 }
-                ready,settled:=pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains)
+                ready,settled:=pages_ready(data,resident,entry,low,high,covers,phase,problems,terrains)
                 // And what it reads of the Volumes beside it, while there is room for them: without them its own stand in.
                 if ready {for &edge,k in edges {
                     from,to:=edge_region(s,&edge,k,low,high) or_continue
                     beside:=data_find(data,edge.id)
-                    ready,settled=pages_ready(data,resident,beside,from,to,urgent,phase,problems,terrains)
+                    ready,settled=pages_ready(data,resident,beside,from,to,covers,phase,problems,terrains)
                     ready||=settled && !pages_coming(data,beside.id)
                     if !ready {break}
                 }}
                 if !ready {
-                    if settled {chunk.waits=pages_stamp(data,entry)}
+                    if settled {
+                        // Two nodes that each hold a part and cannot go on: this one gives its own back.
+                        if chunk.paging && !work_drawing(data) {chunk.paging,source.leave=false,true}
+                        chunk.waits=pages_stamp(data,entry)
+                    }
                     keep=true
                     waiting.pages+=1
                     break build
@@ -911,7 +966,8 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 if !node_pages_ready(data,resident,entry,i,border,chunk.wanted.tiles,urgent,phase,problems,terrains) {keep=true;waiting.pages+=1;break build}
             }
             // No call waits for a piece that shows something already: what collides there is built apart.
-            slot:=work_slot(data,urgent,!urgent)
+            // Unshown covering roots still run across all workers so distant Volume peaks finish in frames, not seconds.
+            slot:=work_slot(data,covers,!covers)
             if slot==nil {
                 keep=true
                 waiting.slots+=1
@@ -931,9 +987,8 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
             chunk.paging=false
             if !chunk.working {source.leave=true}
         }
-        if keep {source.pending[write]=index;write+=1} else {source.dirty[index]=false}
+        if keep {append(&source.pending,index)} else {source.dirty[index]=false}
     }
-    base.truncate(&source.pending,write)
 }
 
 // Lets go of the pages of a paged source that no resident chunk reads, once
@@ -955,15 +1010,9 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         if each.id!=entry.id {continue}
         chunks:=each.quad.first[1]
         for chunk,index in each.chunks {
-            switch {
-            // And those of a chunk whose ground is read ahead of its turn.
-            case index<chunks: if chunk.resident || chunk.working || index<len(each.grounds) && each.grounds[index].seen==resident.covered && .Reads in each.grounds[index].marks {chunk_pages_mark(s,index)}
-            // A Volume node keeps blocks while paging, building or needed for a move.
-            case s.kind==.Volume: if chunk.working || chunk.paging || index<len(each.grounds) && each.grounds[index].seen==resident.covered && .Reads in each.grounds[index].marks {
-                low,high:=node_pages_region(s,&each.quad,index)
-                region_pages_mark(s,low,high)
-            }
-            }
+            if index>=chunks && s.kind!=.Volume {break}
+            // A Volume node keeps blocks only while it pages, builds or is needed for a move.
+            if index<chunks && chunk.resident || piece_reads(resident,&each,index) {piece_pages_mark(s,&each.quad,index)}
         }
     }
     before:=source_cost(s)
@@ -1554,11 +1603,11 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
     stream:=settings.resident_distance>0
     // A call that waits builds in it what is wanted where nothing shows.
     for round:=0;;round+=1 {
-        read,built,urgent:=data.stats.pages_read,resident.stats.built,data.phase.urgent
+        urgent:=data.phase.urgent
         zone:=host.profile_part(app,"terrain schedule")
         data_pending_spread(data,resident)
         resident.stats.pending={}
-        for &source in resident.sources {if entry:=data_find(data,source.id);entry!=nil {terrain_schedule(data,resident,entry,&source,phase,stream,problems,terrains)}}
+        terrain_schedule(data,resident,phase,stream,problems,terrains)
         base.profile_end(zone)
         took:=false
         zone={}
@@ -1578,10 +1627,15 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
         }
         resident_cut(resident,data)
         base.profile_end(zone)
+        // Each round may open one more node over a chunk near a viewer (owner_cut).
         if !took {break}
         if data.phase.urgent!=urgent {data.phase.rounds+=1}
-        // A wide cut may need more batches than the tree has levels.
-        if round>QUAD_DEPTH_MAX && read==data.stats.pages_read && built==resident.stats.built {break}
+        if round>QUAD_DEPTH_MAX {break}
+    }
+    // Without a job nothing comes: what is left does not fit the budget.
+    if work_drawing(data) {
+        left:=resident.stats.pending
+        app.building+=int(left.working+left.staged+left.pages+left.slots+left.turn)
     }
 }
 
