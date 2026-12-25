@@ -1565,3 +1565,55 @@ a_predicted_hide_is_confirmed_by_its_tick :: proc(t:^testing.T) {
     }
     testing.expect_value(t,p.sessions[1].stats.corrected,corrected)
 }
+
+// What the server takes out of the scene that no replica stands for goes without the history of the
+// predictions, and stays gone when a correction goes back to a tick that had it.
+@(test)
+a_scene_entity_that_goes_keeps_the_history_and_stays_gone_through_a_correction :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,{},{}) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    body:=pair_thing(server,&p.info,17,true)
+    pair_thing(client,&p.info,17,false)
+    crate:=pair_thing(server,&p.info,5,false)
+    its_crate:=pair_thing(client,&p.info,5,false)
+    its_lid:=pair_part(client,&p.info,its_crate,"Lid")
+    world_seen(&p.sessions[0],core.world_ref(server,&p.info))
+    for _ in 0..<50 {pair_frame(p,reconcile=true)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    core.edit(&server.seats,core.entity_at(&server.nets,0)).body=body
+    for _ in 0..<40 {pair_frame(p,reconcile=true)}
+    s:=&p.sessions[1]
+    c:=&s.client
+    r:=replica_with(s,17)
+    if !testing.expect(t,r!=nil && r.mode==.Predicted && c.any) {return}
+    resets:=s.stats.history_resets
+    core.destroy(&server.entities,crate)
+    for _ in 0..<20 {
+        if !core.alive(&client.entities,its_crate) {break}
+        pair_frame(p,reconcile=true)
+    }
+    if !testing.expect(t,!core.alive(&client.entities,its_crate)) {return}
+    testing.expect_value(t,s.stats.history_resets,resets)
+    ref:=core.world_ref(client,&p.info)
+    // The ticks that ran again have copies without it, and those before them with it.
+    for back in ([]u32{4,4,10}) {
+        testing.expect(t,client_rollback(s,ref,&p.apps[1],c.newest-back),"the history reaches back past the removal")
+        testing.expect(t,!core.alive(&client.entities,its_crate) && !core.alive(&client.entities,its_lid))
+        testing.expect_value(t,core.entity_of(&client.entities,5),core.NONE)
+    }
+    testing.expect(t,core.alive(&client.entities,r.entity) && c.any)
+    testing.expect_value(t,c.gone_count,1)
+    // What the history no longer reaches is forgotten as another goes; without room, the history goes.
+    for _ in 0..<c.history+1 {pair_frame(p,reconcile=true)}
+    scene_entity_gone(s,ref,pair_thing(client,&p.info,90,false))
+    testing.expect_value(t,c.gone_count,1)
+    for &gone in c.gone {gone.tick=c.newest}
+    c.gone_count=len(c.gone)
+    scene_entity_gone(s,ref,pair_thing(client,&p.info,91,false))
+    testing.expect(t,c.gone_count==0 && !c.any)
+    testing.expect_value(t,s.stats.history_resets,resets+1)
+}

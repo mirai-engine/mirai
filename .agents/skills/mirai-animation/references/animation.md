@@ -32,7 +32,8 @@ set.
   ([own body](../../mirai-gameplay/references/control.md#following-cameras)).
 - **`Hit_Zone_Set`** names a row of shapes on bones with tags. Ask `hit_zones_ray` after the physics
   ray. With `multiplayer.Rewind`, the automatic `animation_multiplayer` bridge records the
-  server's bone placements. Pass its `Zone_History`, the set and pose tables, the target and
+  server's bone placements, also of rigs that hang from the entity with `Rewind` (`zones_next`
+  goes through them). Pass its `Zone_History`, the set and pose tables, the target and
   the tick from `multiplayer.rewind_tick` to `hit_zones_ray_at` with the ray and optional radius.
   For other queries, `zones_at` interpolates placements up to a teleport. A system reading the
   previous tick before recording declares `stale="Zone_History"`.

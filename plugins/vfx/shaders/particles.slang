@@ -779,7 +779,7 @@ float3 particle_launch(uint slot, inout uint seed, float3 offset, float3 radial,
     float radius = particle_emitters[slot].swirl.w;
     if (radius > 0.0) {
         float3 axis = local_space ? float3(0, 1, 0) : particle_axis(slot);
-        float3 outward = offset - axis * dot(offset, axis);
+        float3 outward = radial - axis * dot(radial, axis);
         float3 across = direction - axis * dot(direction, axis);
         float3 side = abs(axis.z) < 0.99 ? float3(0, 0, 1) : float3(1, 0, 0);
         position += radius * particle_unit(outward, particle_unit(across, normalize(cross(axis, side))));

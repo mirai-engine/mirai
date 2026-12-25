@@ -367,6 +367,7 @@ Audio_Scene :: struct {
     medium:core.Ref(Audio_Medium),
     settings:core.Ref(Audio_Settings),
     targets:^core.Table(core.Pose_Target,.Read),
+    parents:^core.Table(core.Parent,.Read),
 }
 
 @(step="late",stage="end",after="camera_view")
@@ -389,7 +390,7 @@ audio_sources :: proc(
     }
     if voices!=nil && voices.paused {return}
     time:=core.world_storage_read_of(space.world,core.Time)
-    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false,space.targets},frame.dt,voices,listeners,app,problems,time)
+    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false,space.targets,space.parents},frame.dt,voices,listeners,app,problems,time)
 }
 
 VOICE_LEAD :: mixer.CHUNK_FRAMES
@@ -408,6 +409,7 @@ Hearing :: struct {
     now:u64, // mixer clock read once for the pass
     loaded:bool, // content loaded since the last pass: entries see whether theirs loaded again
     targets:^core.Table(core.Pose_Target,.Read), // how far behind the replicas are shown
+    parents:^core.Table(core.Parent,.Read),      // and with them what hangs from them
 }
 
 @(private)
@@ -1172,7 +1174,7 @@ source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
     entry.shapes=shapes_of(host.content_sound_set_info(app,source.sound),&entry.sound,entry.values)
     entry_speed(&entry,source,h.now)
     if source.start_tick!=0 && time.ptr!=nil {
-        if tick:=core.tick_shown(h.targets,e,time.ptr^);tick>source.start_tick {
+        if tick:=core.tick_shown(h.targets,h.parents,e,time.ptr^);tick>source.start_tick {
             elapsed:=f64(tick-source.start_tick)*f64(time.dt)
             for &offset,i in entry.times[:entry.sound.count] {
                 offset=layer_time(&entry,i,elapsed)

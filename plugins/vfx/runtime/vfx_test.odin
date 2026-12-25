@@ -110,7 +110,7 @@ expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f3
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
     core.events_read(&births.queue,&f.births_cursor)
-    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),core.read(&f.remotes),core.read(&f.targets),core.ref(&f.network),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
+    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),core.read(&f.remotes),core.read(&f.targets),core.read(&f.parents),core.ref(&f.network),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.queue)
     fixture_settle(f)
 }
@@ -2104,7 +2104,8 @@ stateless_cylinders_and_offsets_place_births_around_their_entity :: proc(t:^test
     // The offset goes with the turn and the scale of the entity, and leaves what else a birth has.
     turn:=mm.quat_axis_angle([3]f32{0,0,1},math.PI/2)
     d.transform=mm.transform_matrix({position={1,2,3},rotation=turn,scale={2,2,2}})
-    m.radial_speed=5
+    // An orbit_radius goes out from the axis of the shape, wherever the offset puts it.
+    m.radial_speed,m.orbit_radius=5,1.5
     for local in ([]bool{false,true}) {
         m.local_space=local
         for shape in effect.Particle_Shape {
@@ -2373,26 +2374,33 @@ a_client_plays_recent_triggers_once_and_passes_over_old_ones :: proc(t:^testing.
         behind:u16, // ticks it is shown behind that clock
         births:u64,
         generation:u32,
+        part:bool, // it hangs from what is shown behind, and the network knows only that
     }
     for c in ([]Case{
-        {"a burst as it is shown",true,false,5,.Burst,12,12,7,0},
-        {"a burst that waits for its state",true,false,5,.Burst,40,12,7,0},
-        {"a restart",true,false,5,.Restart,2,2,0,1},
-        {"the trigger it had",true,false,4,.Burst,2,2,0,0},
-        {"one before that it had",true,false,3,.Burst,2,2,0,0},
-        {"one that comes back past an old burst",true,false,9,.Burst,600,12,0,0},
-        {"one that joins past an old burst",false,false,4,.Burst,600,12,0,0},
-        {"one that joins past an old restart",false,false,4,.Restart,600,12,0,0},
-        {"one made as it bursts",false,false,1,.Burst,12,12,7,0},
-        {"what a client predicts, burst by the server alone",true,true,5,.Burst,12,0,7,0},
-        {"what a client predicts, past an old burst",false,true,4,.Burst,600,0,0,0},
+        {"a burst as it is shown",true,false,5,.Burst,12,12,7,0,false},
+        {"a burst of a part, as late as its body is shown",true,false,5,.Burst,65,12,7,0,true},
+        {"a burst that waits for its state",true,false,5,.Burst,40,12,7,0,false},
+        {"a restart",true,false,5,.Restart,2,2,0,1,false},
+        {"the trigger it had",true,false,4,.Burst,2,2,0,0,false},
+        {"one before that it had",true,false,3,.Burst,2,2,0,0,false},
+        {"one that comes back past an old burst",true,false,9,.Burst,600,12,0,0,false},
+        {"one that joins past an old burst",false,false,4,.Burst,600,12,0,0,false},
+        {"one that joins past an old restart",false,false,4,.Restart,600,12,0,0,false},
+        {"one made as it bursts",false,false,1,.Burst,12,12,7,0,false},
+        {"what a client predicts, burst by the server alone",true,true,5,.Burst,12,0,7,0,false},
+        {"what a client predicts, past an old burst",false,true,4,.Burst,600,0,0,0,false},
     }) {
         f,ok:=emitters_fixture(t)
         if !ok {return}
         f.network.role=.Client
         e:=fixture_emitter(f,{loop=true})
         if !c.owned {core.add(&f.remotes,e,core.Remote{})}
-        core.add(&f.targets,e,core.Pose_Target{behind=c.behind,rotation=1,scale=1})
+        shown:=e
+        if c.part {
+            shown=core.create(&f.entities)
+            core.add(&f.parents,e,core.Parent{entity=shown})
+        }
+        core.add(&f.targets,shown,core.Pose_Target{behind=c.behind,rotation=1,scale=1})
         fixture_settle(f)
         time:=TICK
         time.tick=5000

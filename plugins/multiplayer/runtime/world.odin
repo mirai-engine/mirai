@@ -412,9 +412,7 @@ client_gone :: proc(s:^Net_Session,w:core.World_Ref,message:Net_Gone) {
         for &r in c.replicas[:c.replica_high] {
             if r.object!=0 && r.entity==e {continue ids}
         }
-        // An unlinked scene entity has no replica to remove it again after a restore.
-        history_reset(s,w)
-        core.destroy(es,e)
+        scene_entity_gone(s,w,e)
     }
 }
 

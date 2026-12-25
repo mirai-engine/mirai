@@ -947,15 +947,17 @@ a_replica_tells_a_fresh_command_at_the_tick_it_is_shown_and_a_late_one_never :: 
         behind:u16, // ticks it shows the entity behind its own
         loop:bool,
         told:int, // markers in the tick it hears it
+        part:bool, // it hangs from what is shown behind
     }
     for c in ([]Case{
-        {"shown as it happens",20,20,false,1},
-        {"looping",20,20,true,1},
-        {"between two states",20,17,false,1},
-        {"past a marker",20,10,false,2},
-        {"predicted, a round trip ahead",8,0,false,2},
-        {"joined later",80,20,false,0},
-        {"joined later, looping",80,20,true,0},
+        {"a part of what is shown as it happens",20,20,false,1,true},
+        {"shown as it happens",20,20,false,1,false},
+        {"looping",20,20,true,1,false},
+        {"between two states",20,17,false,1,false},
+        {"past a marker",20,10,false,2,false},
+        {"predicted, a round trip ahead",8,0,false,2,false},
+        {"joined later",80,20,false,0,false},
+        {"joined later, looping",80,20,true,0,false},
     }) {
         server,client:Clip_Test
         defer clip_test_destroy(&server)
@@ -965,7 +967,12 @@ a_replica_tells_a_fresh_command_at_the_tick_it_is_shown_and_a_late_one_never :: 
         animation.asset,animation.playing=id,false
         door,copy:=clip_actor(&server,animation),clip_actor(&client,animation)
         core.add(&client.remotes,copy,core.Remote{})
-        core.add(&client.shown,copy,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
+        shown_at:=copy
+        if c.part {
+            shown_at=timeline_named(&client,"mount")
+            core.add(&client.parents,copy,core.Parent{entity=shown_at})
+        }
+        core.add(&client.shown,shown_at,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
         server.time.tick=100
         play_clip(&server.requests,door,"open",loop=c.loop)
         clip_tick(&server,DT)

@@ -420,7 +420,7 @@ animation_tick :: proc(
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,
-        time,problems,sources,saved_actions,synced,paces,clock,shown) {return}
+        time,problems,sources,saved_actions,synced,paces,clock,shown,parents) {return}
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}
@@ -567,7 +567,7 @@ animation_tick :: proc(
         clip_age:f32
         followed,recent:bool
         if replica!=nil && content!=nil && !source_pending && !programmed {
-            clip_age,recent,followed=clip_follow(state,&animation,content,replica^,core.tick_shown(shown,e,time),time.dt,&edit)
+            clip_age,recent,followed=clip_follow(state,&animation,content,replica^,core.tick_shown(shown,parents,e,time),time.dt,&edit)
             if followed {state.fading_asset=extras[SOURCE_EXTRAS-1]}
         }
         sought:=edit.seek

@@ -74,11 +74,12 @@ Pose_Target :: struct {
 }
 
 // The tick of the owner an entity is shown at here: Time.tick, less what another end shows it
-// behind. What follows a replicated tick (a clip, a sound, a burst) measures from this one, as the
-// pose does.
-tick_shown :: proc "contextless" (targets:^Table(Pose_Target,$A),e:Entity,time:Time) -> u64 {
-    if targets==nil {return time.tick}
-    target,_:=get(targets,e)
+// behind. What hangs from an entity shown behind is as far behind as its nearest ancestor that has a
+// Pose_Target. What follows a replicated tick (a clip, a sound, a burst) measures from this one, as
+// the pose does.
+tick_shown :: proc(targets:^Table(Pose_Target,$A),parents:^Table(Parent,$B),e:Entity,time:Time) -> u64 {
+    if targets==nil || count(targets)==0 {return time.tick}
+    target,_:=get(targets,e if parents==nil else ancestor_with(parents,targets,e))
     return time.tick-min(u64(target.behind),time.tick)
 }
 

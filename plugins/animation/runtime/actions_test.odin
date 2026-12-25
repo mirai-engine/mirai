@@ -160,6 +160,7 @@ Actions_World :: struct {
     played:core.Table(Animation_Played),
     remotes:core.Table(core.Remote),
     shown:core.Table(core.Pose_Target),
+    parents:core.Table(core.Parent),
     requests:Animation_Requests,
     events:Animation_Events,
     playback:Playback,
@@ -287,19 +288,26 @@ a_replica_plays_an_action_at_the_tick_it_is_shown_and_tells_a_fresh_one :: proc(
         ahead:u64,   // ticks the client runs past the start when it hears it
         behind:u16,  // ticks it shows the entity behind its own
         markers,begun,ended:int, // told in the tick it hears it
+        part:bool,   // it hangs from what is shown behind
     }
     for c in ([]Case{
-        {"shown as it happens",20,20,1,2,0},
-        {"between two states",21,20,1,2,1},
-        {"on its own tick",1,0,1,2,1},
-        {"joined later",24,20,0,0,0},
+        {"shown as it happens",20,20,1,2,0,false},
+        {"a part of what is shown as it happens",20,20,1,2,0,true},
+        {"between two states",21,20,1,2,1,false},
+        {"on its own tick",1,0,1,2,1,false},
+        {"joined later",24,20,0,0,0,false},
     }) {
         f:Action_Test
         profile:=action_test_profile();defer action_profile_free(&profile)
         defer action_test_destroy(&f)
         if !action_test_init(t,&f,profile) {return}
         core.add(&f.remotes,f.entity,core.Remote{})
-        core.add(&f.shown,f.entity,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
+        shown:=f.entity
+        if c.part {
+            shown=core.create(&f.entities)
+            core.add(&f.parents,f.entity,core.Parent{entity=shown})
+        }
+        core.add(&f.shown,shown,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
         played:Animation_Played
         played.slots[0]={action=base.name_hash("interrupt"),tick=100,serial=1}
         core.add(&f.played,f.entity,played)
@@ -308,7 +316,7 @@ a_replica_plays_an_action_at_the_tick_it_is_shown_and_tells_a_fresh_one :: proc(
             clear(&f.events.items)
             time:=core.Time{tick=100+c.ahead+u64(i),dt=DT,playing=true}
             if !testing.expect(t,actions_prepare(&f.actions,&f.requests,&f.cache,core.read(&f.descriptions),
-                &f.playback,&f.events,&f.app,core.read(&f.remotes),&f.played,time,nil,shown=core.read(&f.shown))) {return}
+                &f.playback,&f.events,&f.app,core.read(&f.remotes),&f.played,time,nil,shown=core.read(&f.shown),parents=core.read(&f.parents))) {return}
             stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,DT)
             slot:=f.actions.states[0].slots[0]
             want:=DT*f32(c.ahead-u64(c.behind)+u64(i)+1)

@@ -2579,7 +2579,7 @@ particle_shapes_start_where_the_cpu_says :: proc(t:^testing.T) {
         emitter.previous=emitter.transform
         m:=&emitter.info
         m.shape,m.shape_size,m.shape_angle,m.shell,m.shape_offset=shape,{0.5,0.8,0.3},0.4,0.3,{0.1,0.6,-0.2}
-        m.lifetime,m.speed,m.radial_speed={5,5},{0.2,0.2},1
+        m.lifetime,m.speed,m.radial_speed,m.orbit_radius={5,5},{0.2,0.2},1,0.7
         emitter.spawns=test_burst(COUNT)
         particles,_,_:=range_frames(t,f,{emitter},emitter.id,emitter.capacity)
         emitter.stateless=true

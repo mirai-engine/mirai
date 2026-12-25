@@ -622,7 +622,9 @@ link_take :: proc(
         if begun^!={} {
             if time.tick_since(begun^)>SEND_SECONDS*time.Second {return false}
         } else if wait>0?time.tick_since(started)>wait:stop==nil && c.patience>0 && time.tick_since(started)>=c.patience {return false}
-        sync.cond_wait_with_timeout(&c.ready,&u.lock,c.patience>0?c.patience:LINK_TICK)
+        slice:=c.patience>0?c.patience:LINK_TICK
+        if wait>0 && begun^=={} {slice=clamp(wait-time.tick_since(started),time.Millisecond,slice)}
+        sync.cond_wait_with_timeout(&c.ready,&u.lock,slice)
     }
     return true
 }

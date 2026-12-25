@@ -719,17 +719,81 @@ a_burst_of_account_events_is_read_once :: proc(t:^testing.T) {
         context.allocator=runtime.heap_allocator() // as the worker of a request has
         if !testing.expect_value(t,account_listen(q,&l,false),vcs.Error.None) {return}
     }
-    sync.mutex_lock(&sv.lock)
-    for _ in 0..<40 {hub.account_event(&sv,reg.user)}
-    sync.mutex_unlock(&sv.lock)
-    reads:=0
-    for from:=time.tick_now();time.tick_since(from)<1500*time.Millisecond; {
-        if next:=sync.atomic_exchange(&q.watch.pending,nil);next!=nil {
-            reads+=1
-            testing.expect_value(t,next.me.handle,"alice")
-            account_task_free(next)
+    soonest:=max(time.Duration)
+    for _ in 0..<3 {
+        sync.mutex_lock(&sv.lock)
+        for _ in 0..<40 {hub.account_event(&sv,reg.user)}
+        sync.mutex_unlock(&sv.lock)
+        reads:=0
+        for from:=time.tick_now();time.tick_since(from)<600*time.Millisecond; {
+            if next:=sync.atomic_exchange(&q.watch.pending,nil);next!=nil {
+                reads+=1
+                soonest=min(soonest,time.tick_since(from))
+                testing.expect_value(t,next.me.handle,"alice")
+                account_task_free(next)
+            }
+            time.sleep(100*time.Microsecond)
         }
-        time.sleep(100*time.Microsecond)
+        testing.expect_value(t,reads,1)
     }
-    testing.expect_value(t,reads,1)
+    // An invitation shows as soon as the burst is over.
+    testing.expectf(t,soonest<remote.RECEIVE_SLICE,"read %v after the burst",soonest)
+}
+
+// With the launcher closed, an account that was open outlives an outage of its server: it is
+// watched again without showing the launcher.
+@(test)
+a_hidden_launcher_watches_its_account_again_after_an_outage :: proc(t:^testing.T) {
+    root:=strings.concatenate({base.test_folder(t,"account-hidden-hub"),"/server"},context.temp_allocator)
+    start :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,root:string,port:int) -> bool {
+        why,ok:=hub.server_start(sv,{root=root,host="127.0.0.1",port=port,open=true,extension=service.extension(v)})
+        return testing.expectf(t,ok,"%s",why)
+    }
+    sv:hub.Server
+    v:service.Service
+    if !start(t,&sv,&v,root,-1) {return}
+    running:=true
+    defer if running {hub.server_stop(&sv)}
+    port:=sv.port
+    server:=kai_server_text(&sv)
+    k:=kai_fixture(t,"account-hidden")
+    if k==nil {return}
+    s:=&k.s
+    if !test_commands_open(t,s,&k.editor.api) {return}
+    defer test_commands_close(s)
+    p:=new(Projects)
+    defer free(p)
+    account_test_shown(s,p)
+    defer s.projects=nil
+    team:=s.kai.team
+    a:=&team.account
+    // Without an account, a hidden launcher asks its server nothing.
+    p.shown=false
+    a.refresh=true
+    account_poll(s,team)
+    testing.expect(t,a.task==nil)
+    p.shown,a.visible,a.refresh=true,true,false
+    if !account_test_gesture(t,s,server,"account.register",
+        `"handle":"alice","display_name":"Alice","device":"Desktop"`) || !testing.expect(t,a.codes!=nil) {return}
+    account_codes_confirm(a)
+    if !account_test_read(t,s) || !testing.expect(t,account_signed_in(team) && a.view.watch!=nil) {return}
+
+    p.shown=false
+    hub.server_stop(&sv)
+    running=false
+    sync.atomic_store(&a.view.watch.cancel,true)
+    for from:=time.tick_now();!sync.atomic_load(&a.view.watch.ended) && time.tick_since(from)<5*time.Second; {
+        time.sleep(time.Millisecond)
+    }
+    if !account_test_read(t,s) {return}
+    testing.expect(t,account_signed_in(team) && a.view.watch==nil,"an outage keeps the account it had")
+    testing.expect(t,a.retry!={} && a.backoff==ACCOUNT_RETRY)
+    account_poll(s,team)
+    testing.expect(t,a.task==nil,"it waits before it asks again")
+    sv,v={},{}
+    if !start(t,&sv,&v,root,port) {return}
+    running=true
+    a.retry=time.tick_now()
+    if !account_test_read(t,s) {return}
+    testing.expect(t,account_signed_in(team) && a.view.watch!=nil && a.backoff==0 && a.retry=={})
 }

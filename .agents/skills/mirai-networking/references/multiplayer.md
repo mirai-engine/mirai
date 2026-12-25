@@ -32,7 +32,7 @@ correct. Import `multiplayer "plugins:multiplayer/runtime"`. `Net_Session` lives
   coalesce. Clocks and bindings stay local.
 - **Shown tick.** What measures from a replicated tick (a clip, a sound, a trigger) uses
   `core.tick_shown`, the tick of the server the replica is shown at (`Pose_Target.behind`), never
-  `Time.tick`: an interpolated replica is in the past.
+  `Time.tick`: an interpolated replica is in the past, and what hangs from it with it.
 - **One-shots.** `multiplayer.play_sound` sends an unreliable `Cue_Net` from a server step.
   Optional `at` is in metres with centimetre precision. Volume and pitch each span 0 to 2.
   `about` limits recipients to observers of that replica. Set `skip_owner` for a sound its seat
@@ -129,7 +129,8 @@ loaded save too) the server compares the world with the document of the scene: w
 gone already, and the rest it follows through the Id table. It broadcasts removals and sends the
 accumulated list when a client acknowledges that world. This also covers entities without
 `Replicate`. A scene without a document (of the editor) counts from what the world has then.
-Runtime spawns are outside the list.
+Runtime spawns are outside the list. A removal keeps the prediction history: the client remembers
+it (`GONE_KEPT`) and takes the entity out again of the older copies a correction restores.
 
 ## Networked Play
 

@@ -363,7 +363,7 @@ stateless_eval :: proc(d:^Emitter_Desc,instance_id:u32) -> (p:Gpu_Particle,look:
     if !m.local_space {extra=emitter_vector(d,extra)}
     v+=extra+m.radial_speed*particle_unit(radial,along)
     if m.orbit_radius>0 {
-        out:=offset-axis*linalg.dot(offset,axis)
+        out:=radial-axis*linalg.dot(radial,axis)
         across:=along-axis*linalg.dot(along,axis)
         side:=[3]f32{0,0,1} if abs(axis.z)<0.99 else [3]f32{1,0,0}
         fallback:=particle_unit(across,linalg.normalize(linalg.cross(axis,side)))

@@ -8,7 +8,8 @@ where the shooter saw the target: the server rewinds the targets.
 Put `multiplayer.Rewind` on what can be hit (the bodies of players) and shoot with a weapon of
 `abilities` ([weapons.md](../character/weapons.md)). The server judges each pellet at the tick the
 player who fired saw, against the hit zones of the targets then (headshots included), and a wall
-stops it. The game calls nothing. `Net_Settings.rewind_entities` is how many entities with `Rewind`
+stops it. The rigs that hang from a target (a modular body) count too, as hits of the target. The
+game calls nothing. `Net_Settings.rewind_entities` is how many entities with `Rewind`
 a tick remembers; more are reported as a problem.
 
 ## By hand, for a test that is not a weapon

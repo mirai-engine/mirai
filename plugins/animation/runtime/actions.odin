@@ -753,7 +753,8 @@ action_drive :: proc(runtime:^Action_Runtime,state:^Action_State,index:int,at:f3
 // which slot, by priority and cancel policy.
 actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,characters:^Character_Assets,animations:^core.Table(Animation,.Read),playback:^Playback,events:^Animation_Events,app:^host.App,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),time:core.Time,problems:^core.Problems,sources:^Source_Assets=nil,saved:^core.Table(Action_Progress)=nil,
     synced:^core.Table(Synced_Rig,.Read)=nil,paces:^core.Table(core.Own_Pace,.Read)=nil,
-    clock:=core.CLOCK_DEFAULT,shown:^core.Table(core.Pose_Target,.Read)=nil) -> bool {
+    clock:=core.CLOCK_DEFAULT,shown:^core.Table(core.Pose_Target,.Read)=nil,
+    parents:^core.Table(core.Parent,.Read)=nil) -> bool {
     allocator:=app.allocator
     context.allocator=allocator;runtime.frame+=1
     if !actions_discover(runtime,animations,playback,events,app.assets,problems) {return false}
@@ -889,7 +890,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
         if !time.playing || state.retry || state.seen!=runtime.frame || state.plan<0 || int(state.plan)>=len(runtime.plans) || core.owned(remotes,state.entity) {continue}
         record,found:=core.get(played,state.entity);if !found {continue}
         plan:=&runtime.plans[state.plan]
-        tick:=core.tick_shown(shown,state.entity,time)
+        tick:=core.tick_shown(shown,parents,state.entity,time)
         for started,slot in record.slots {
             if started.tick==state.heard[slot] && started.serial==state.heard_serial[slot] &&
                 started.section==state.heard_section[slot] && started.stop==state.heard_stop[slot] {continue}

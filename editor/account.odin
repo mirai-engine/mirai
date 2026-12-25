@@ -38,7 +38,7 @@ Account_View :: struct {
     revoking:[64]u8,
     scroll:f32,
     retry:time.Tick,
-    backoff:time.Duration, // last wait for a seat to watch from; zero once it watches
+    backoff:time.Duration, // last wait for a seat to watch from, or for the server while hidden; zero once it watches
     inspected:[65]u8, // last invitation previewed automatically
 }
 
@@ -128,8 +128,21 @@ account_new_invitation :: proc(previous,next:^Account_Task,now:i64) -> bool {
 }
 
 @(private)
+account_backoff :: proc(a:^Account_View) -> time.Tick {
+    a.backoff=clamp(2*a.backoff,ACCOUNT_RETRY,ACCOUNT_RETRY_MAX)
+    return time.tick_add(time.tick_now(),a.backoff)
+}
+
+@(private)
 account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
     a:=&t.account
+    // Hidden, an outage keeps the last account read: the watch comes back to it, and an invitation
+    // that came meanwhile is told from those it had.
+    if !a.visible && q.error==.Unreachable && account_signed_in(t) && q.params.server==account_server(t) {
+        account_task_free(q)
+        a.retry=account_backoff(a)
+        return
+    }
     if s.app!=nil && s.app.platform!=nil && q.params.server==account_server(t) &&
        !platform.input_frame(s.app.platform).window.focused &&
        account_new_invitation(a.view,q,time.to_unix_seconds(time.now())) {
@@ -143,14 +156,11 @@ account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
     }
     // Unauthorized without a watch: the server has no pending request of this device.
     if q.me.user_id!="" || q.error==.Unauthorized && q.watch==nil {a.pair_code,a.pair_expires={},0}
-    wait:time.Duration
+    a.retry={}
     if q.watch!=nil {a.backoff=0}
-    else if q.error==.Unreachable || a.pair_expires>time.to_unix_seconds(time.now()) {wait=ACCOUNT_RETRY}
-    else if q.me.user_id!="" {
-        a.backoff=clamp(2*a.backoff,ACCOUNT_RETRY,ACCOUNT_RETRY_MAX)
-        wait=a.backoff
-    }
-    a.retry=wait>0?time.tick_add(time.tick_now(),wait):{}
+    else if q.error==.Unreachable || a.pair_expires>time.to_unix_seconds(time.now()) {
+        a.retry=time.tick_add(time.tick_now(),ACCOUNT_RETRY)
+    } else if q.me.user_id!="" {a.retry=account_backoff(a)}
     if q.me.user_id!="" {
         if len(q.me.pending)>0 && a.approving=={} {
             copy(a.approving[:],q.me.pending[0].request_id)
@@ -188,7 +198,11 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
             account_view_set(s,t,next)
         }
         if sync.atomic_load(&w.ended) {
-            if a.task==nil {a.refresh=true}
+            if a.task==nil {
+                account_watch_free(w)
+                a.view.watch=nil
+                a.refresh=true
+            }
         } else if a.refresh && !w.pairing {
             sync.atomic_store(&w.refresh,true)
             a.refresh=false
@@ -256,7 +270,8 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.show_key,a.show_blocked=false,false
         a.refresh=true
     }
-    if !shown || s.projects.view==.Settings && s.projects.advanced {return}
+    // Hidden, only the watch of an account already open comes back.
+    if shown?s.projects.view==.Settings && s.projects.advanced:!account_signed_in(t) {return}
     if a.retry!={} && time.tick_since(a.retry)>=0 {a.refresh=true}
     if a.refresh {
         if _,_,ok:=vcs.server_parse(server);!ok {return}

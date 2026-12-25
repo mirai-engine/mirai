@@ -193,7 +193,7 @@ particles_tick :: proc(
     worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),entities:core.Commands,
     clocks:^Particle_Clocks,sync:^Particle_Sync,channels:^Particle_Channels,
     requests:^Particle_Requests,births:core.Ref(core.Births),listeners:^core.Table(Particle_Channel,.Read),
-    remotes:^core.Table(core.Remote,.Read),targets:^core.Table(core.Pose_Target,.Read),network:core.Ref(core.Network),
+    remotes:^core.Table(core.Remote,.Read),targets:^core.Table(core.Pose_Target,.Read),parents:^core.Table(core.Parent,.Read),network:core.Ref(core.Network),
     time:core.Time,frame:core.Frame_Time,assets:^host.Assets,problems:^core.Problems,sources:core.Ref(scene.Simulation_Sources),
 ) {
     if clocks.playing!=time.playing {
@@ -244,7 +244,7 @@ particles_tick :: proc(
         if time.playing && (!clock.followed || clock.burst_seq!=emitter.burst_seq || clock.active!=emitter.active) {
             remote:=!core.owned(remotes,e)
             if client || remote {
-                trigger_follow(clocks,e,clock,emitter,remote,core.tick_shown(targets,e,time),time.dt)
+                trigger_follow(clocks,e,clock,emitter,remote,core.tick_shown(targets,parents,e,time),time.dt)
             } else if !clock.followed && emitter.active && !emitter.loop && emitter.cycle_tick==0 {
                 core.edit(emitters,e).cycle_tick=time.tick
             }

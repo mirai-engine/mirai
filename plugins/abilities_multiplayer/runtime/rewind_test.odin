@@ -120,7 +120,8 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
         offset:=[3]f32{f32(tick-90)*4/RATE,1,0}
         core.edit(&w.zone_poses,target).placed[0]={world.position+offset,1}
         rewind.zone_history_record(core.ref(&session),time,core.read(&w.zone_poses),
-            core.ref(&rewinds),{&set},&history,context.allocator,&problems)
+            core.ref(&rewinds),{&set},&history,context.allocator,&problems,
+            core.read(&w.marked),core.read(&w.parents))
     }
     position,_,recorded:=multiplayer.rewind_pose(&rewinds,target,95.5)
     testing.expect(t,recorded && position=={0.5,0,-10})
@@ -168,9 +169,64 @@ without_zones_or_pellets_lag_compensation_does_nothing :: proc(t:^testing.T) {
     problems:core.Problems
     saved:=context
     context.allocator,context.temp_allocator=runtime.nil_allocator(),runtime.nil_allocator()
-    rewind.zone_history_record({},{tick=5,dt=1.0/RATE},core.read(&w.zone_poses),{},{},&history,context.allocator,&problems)
+    rewind.zone_history_record({},{tick=5,dt=1.0/RATE},core.read(&w.zone_poses),{},{},&history,context.allocator,&problems,core.read(&w.marked),core.read(&w.parents))
     shots:ab.Ability_Shots
     abilities_rewind(&shots,{marked=core.read(&w.marked),history=core.ref(&history)})
     context=saved
     testing.expect(t,history.frames==nil && problems.count==0)
+}
+
+// The zones of a rig that hangs from the entity with Rewind are judged where they were, and the hit
+// is of that entity: neither its collider nor that of the rig, where they are now, stops the shot.
+@(test)
+a_shot_at_the_rig_of_a_modular_character_hits_its_root :: proc(t:^testing.T) {
+    w:Rewind_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    physics:phys.Physics_State
+    if !testing.expect(t,phys.test_state_make(&physics)) {return}
+    defer phys.physics_state_free(&physics)
+    session:=multiplayer.Net_Session{mode=.Server,host_ready=true}
+    session.host.history,session.desc.rewind_entities=8,2
+    rewinds:multiplayer.Rewind_History
+    defer multiplayer.rewind_history_free(&rewinds)
+    history:rewind.Zone_History
+    defer rewind.zone_history_free(&history)
+    zones:[1]anim.Hit_Zones
+    zones[0].zones[0]={shape=.Sphere,size={0.3,0,0}}
+    rows:=[1]core.Record_Row{{table=ZONE_TABLE,row=1}}
+    index:=[1]u32{0}
+    set:=core.Record_Set{size=size_of(anim.Hit_Zones),rows=rows[:],index=index[:],values=mem.slice_to_bytes(zones[:])}
+    root,rig:=core.create(&w.entities),core.create(&w.entities)
+    core.add(&w.parents,rig,core.Parent{entity=root})
+    core.add(&w.marked,root,multiplayer.Rewind{})
+    core.add(&w.worlds,root,core.World_Transform{transform={rotation=1,scale=1}})
+    core.add(&w.zone_sets,rig,anim.Hit_Zone_Set{zones={ZONE_TABLE,1}})
+    core.add(&w.zone_poses,rig,anim.Hit_Zone_Pose{placed_bits=1})
+    test_world_settle(&w)
+    problems:core.Problems
+    for tick in u64(1)..=4 {
+        time:=core.Time{tick=tick,dt=1.0/RATE}
+        multiplayer.rewind_mark(core.ref(&session),time,core.ref(&w.jumps),core.read(&w.marked),{},&rewinds,context.allocator,&problems)
+        multiplayer.rewind_record(time,core.read(&w.worlds),&rewinds)
+        core.edit(&w.zone_poses,rig).placed[0]={{f32(tick),0,-10},1}
+        rewind.zone_history_record(core.ref(&session),time,core.read(&w.zone_poses),core.ref(&rewinds),
+            {&set},&history,context.allocator,&problems,core.read(&w.marked),core.read(&w.parents))
+    }
+    collision:=phys.COLLISION_SETTINGS_DEFAULT
+    for e,i in ([2]core.Entity{root,rig}) {
+        body,_:=phys.owned_body_create(&physics,{phys.Body_Owner(i+1),e,0},{4,0,-10},1)
+        phys.owned_shape_create(&physics,&collision,body,{collider=phys.collider_capsule(0.4,0.6),rotation=1})
+    }
+    rw:=Rewind_World{
+        marked=core.read(&w.marked),physics=core.ref(&physics),zone_sets=core.read(&w.zone_sets),
+        zone_poses=core.read(&w.zone_poses),zones={&set},history=core.ref(&history),rewinds=core.ref(&rewinds),
+    }
+    for c in ([]struct{x:f32,tick:f64,hits:bool}{{1,1,true},{1.5,1.5,true},{4,1,false},{4,4,true}}) {
+        shot:=ab.Ability_Shot{origin={c.x,0,0},direction={0,0,-1},range=50}
+        hit:=shot_rewind(&rw,&shot,c.tick)
+        testing.expectf(t,hit.entity==(root if c.hits else core.NONE),"at %v, judged at %v: %v",c.x,c.tick,hit)
+        if c.hits {testing.expectf(t,hit.zone==0 && abs(hit.distance-9.7)<1e-3,"%v: %v",c,hit)}
+    }
+    testing.expect_value(t,problems.count,0)
 }

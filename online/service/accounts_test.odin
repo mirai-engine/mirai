@@ -516,3 +516,39 @@ account_watches_hold_separate_seats_and_report_first_and_last_device :: proc(t:^
     me,read:=online.account_me(&guest)
     testing.expect(t,read==.None && me.user==alice.user)
 }
+
+// The hub goes on while the database of accounts is busy: an event of the account itself arrives,
+// and its friends hear once their list can be read.
+@(test)
+friends_are_read_without_the_lock_of_the_hub :: proc(t:^testing.T) {
+    sv:Rig
+    if !rig_start(t,&sv,base.test_folder(t,"friends-lock")) {return}
+    defer rig_stop(&sv)
+    a,b:remote.Session
+    defer remote.session_close(&a)
+    defer remote.session_close(&b)
+    for l in ([2]^remote.Session{&a,&b}) {
+        if !testing.expect_value(t,remote.session_open_guest(l,rig_name(&sv)),kai.Error.None) {return}
+    }
+    alice,ae:=online.account_register(&a,"alice","Alice","Desktop")
+    bob,be:=online.account_register(&b,"bob","Bob","PC")
+    if !testing.expect(t,ae==.None && be==.None) {return}
+    testing.expect_value(t,online.friend_request(&a,"bob"),kai.Error.None)
+    testing.expect_value(t,online.friend_respond(&b,alice.user,true),kai.Error.None)
+    testing.expect_value(t,online.account_watch(&a),kai.Error.None)
+    testing.expect_value(t,online.account_watch(&b),kai.Error.None)
+    Change :: struct {sv:^Service,user:kai.Principal_Id}
+    change:=Change{&sv,alice.user}
+    sync.mutex_lock(&sv.accounts.lock)
+    worker:=thread.create_and_start_with_poly_data(&change,proc(c:^Change) {
+        account_changed(c.sv,{user=c.user,profile=true})
+        free_all(context.temp_allocator)
+    })
+    // The outbox needs the lock of the hub to send this.
+    expect_account_event(t,&a)
+    sync.mutex_unlock(&sv.accounts.lock)
+    expect_account_event(t,&b)
+    thread.join(worker)
+    thread.destroy(worker)
+    testing.expect(t,bob.user!=alice.user)
+}

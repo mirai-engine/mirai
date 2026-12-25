@@ -10,6 +10,7 @@ import multiplayer "plugins:multiplayer/runtime"
 // The places of the zones of an entity in a tick.
 Zone_Rewound :: struct {
     entity:core.Entity,
+    root:core.Entity, // with multiplayer.Rewind: the entity, or its nearest ancestor that has it
     jumped:bool,
     placed_bits:u16,
     generation:u32, // zone definitions used to place the bones
@@ -50,14 +51,15 @@ zone_history_make :: proc(history:^Zone_History,slots,entities:int,allocator:run
     return true
 }
 
-// At the end of a tick on a server, after the poses: the zones of every entity with Rewind that has
-// placed ones, under the number of the tick. Nothing runs in a world without zones.
+// At the end of a tick on a server, after the poses: the placed zones of every entity with Rewind
+// and of what hangs from one (the rigs of a modular character), under the number of the tick.
+// Nothing runs in a world without zones.
 @(step="fixed",loops="game",stage="end",after="rewind_record",before="net_tick_tail")
 zone_history_record :: proc(
     session:core.Ref(multiplayer.Net_Session),time:core.Time,
     poses:^core.Table(anim.Hit_Zone_Pose,.Read),rewinds:core.Ref(multiplayer.Rewind_History),
     records:core.Records(anim.Hit_Zones),history:^Zone_History,allocator:runtime.Allocator,
-    problems:^core.Problems,
+    problems:^core.Problems,marked:^core.Table(multiplayer.Rewind,.Read),parents:^core.Table(core.Parent,.Read),
 ) {
     if core.count(poses)==0 && len(history.frames)==0 {return}
     if session.ptr==nil || !session.host_ready || session.mode!=.Server || time.resimulating || rewinds.ptr==nil {return}
@@ -75,12 +77,38 @@ zone_history_record :: proc(
     frame.tick,frame.count=time.tick,0
     saved:=&rewinds.frames[time.tick%u64(slots)]
     if saved.tick!=time.tick {return}
-    for p in saved.poses[:saved.count] {
-        pose:=core.get(poses,p.entity) or_continue
+    if core.count(marked)==0 {return}
+    for row in 0..<core.count(poses) {
+        e,pose:=core.entity_at(poses,row),&poses.values[row]
         if pose.placed_bits==0 {continue}
-        frame.entries[frame.count]={p.entity,p.jumped,pose.placed_bits,pose.generation,pose.placed}
-        frame.count+=1
+        root:=core.ancestor_with(parents,marked,e)
+        if root==core.NONE {continue}
+        for p in saved.poses[:saved.count] {
+            if p.entity!=root {continue}
+            if frame.count==len(frame.entries) {
+                core.report(problems,e,"animation.rewind","its hit zones are not remembered for lag compensation: more than %d rigs have zones under entities with Rewind; give them to fewer, or raise Net_Settings.rewind_entities",len(frame.entries))
+                return
+            }
+            frame.entries[frame.count]={e,root,p.jumped,pose.placed_bits,pose.generation,pose.placed}
+            frame.count+=1
+            break
+        }
     }
+}
+
+// The zones at a tick, as zones_at, of the next rig recorded under an entity with Rewind, itself
+// included. at starts at zero and keeps the place between calls.
+zones_next :: proc(history:^Zone_History,root:core.Entity,tick:f64,at:^int) -> (zones:Zone_Rewound,ok:bool) {
+    if history==nil || len(history.frames)==0 || !(tick>=1 && tick<f64(max(u64))) {return}
+    whole:=u64(tick)
+    frame:=&history.frames[whole%u64(len(history.frames))]
+    if frame.tick!=whole {return}
+    for at^<frame.count {
+        entry:=&frame.entries[at^]
+        at^+=1
+        if entry.root==root {return zones_at(history,entry.entity,tick)}
+    }
+    return
 }
 
 // The zones of e at a tick with fraction: between the frames of the two ticks around it, or the

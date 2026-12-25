@@ -119,6 +119,16 @@ Account_Task :: struct {
     removing:^Explore_Game,
 }
 
+@(private)
+account_watch_free :: proc(w:^Account_Watch) {
+    if w==nil {return}
+    sync.atomic_store(&w.cancel,true)
+    thread.join(w.worker)
+    thread.destroy(w.worker)
+    account_task_free(w.pending)
+    free(w,runtime.heap_allocator())
+}
+
 account_task_free :: proc(q:^Account_Task) {
     if q==nil {return}
     if q.worker!=nil {
@@ -126,13 +136,7 @@ account_task_free :: proc(q:^Account_Task) {
         thread.join(q.worker)
         thread.destroy(q.worker)
     }
-    if w:=q.watch;w!=nil {
-        sync.atomic_store(&w.cancel,true)
-        thread.join(w.worker)
-        thread.destroy(w.worker)
-        account_task_free(w.pending)
-        free(w,runtime.heap_allocator())
-    }
+    account_watch_free(q.watch)
     for page:=q.pages;page!=nil; {
         next:=page.pages
         page.pages=nil
@@ -268,6 +272,9 @@ account_listen :: proc(q:^Account_Task,l:^remote.Session,pairing:bool) -> vcs.Er
     return .None
 }
 
+// The silence that ends a burst of events: short, for an invitation shows after it.
+ACCOUNT_BURST_QUIET :: 30*time.Millisecond
+
 @(private)
 account_watch_run :: proc(w:^Account_Watch) {
     defer vcs.thread_end()
@@ -286,7 +293,7 @@ account_watch_run :: proc(w:^Account_Watch) {
         // One refresh answers a whole burst and what came during the last refresh.
         for began:=time.tick_now();(event.lost || event.kind!=.None) &&
             time.tick_since(began)<time.Second; {
-            event,e=remote.event_wait(l,remote.RECEIVE_SLICE,5*time.Second)
+            event,e=remote.event_wait(l,ACCOUNT_BURST_QUIET,5*time.Second)
             if e!=.None {return}
         }
         q,me:=new(Account_Task)

@@ -158,6 +158,16 @@ Taken :: struct {
     delay:u8, // the input delay of the tick: it sent them for that many ticks later
 }
 
+// An entity of the scene the server took out, which no replica stands for: the copies of the
+// prediction history up to tick still have it.
+@(private)
+Gone_Entity :: struct {
+    entity:core.Entity,
+    tick:u32, // last one simulated when it went
+}
+
+GONE_KEPT :: 256
+
 @(private)
 Client :: struct {
     jumps_pending:bool,
@@ -211,6 +221,8 @@ Client :: struct {
     sections:[dynamic]base.Entity_Id, // the sections of the world it told the server it has
     sections_seen:core.Seen, // what of scene.Scene_Reference it told them for
     waiting:int,        // replicas none of whose sections is loaded here
+    gone:[GONE_KEPT]Gone_Entity, // oldest first, while the history reaches back to them
+    gone_count:int,
     sections_looked:core.Seen, // what of scene.Scene_Reference the replicas last looked at their sections for
 }
 
@@ -313,6 +325,7 @@ history_follow :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     }
     history_free(s,&old)
     c.any=false
+    c.gone_count=0
     return true
 }
 
@@ -921,6 +934,7 @@ replica_unlink :: proc(w:core.World_Ref,e:core.Entity) {
 history_reset :: proc(s:^Net_Session,w:core.World_Ref) {
     if frame:=core.world_storage_of(w,core.Frame_Time);frame!=nil {frame.fence={}}
     c:=&s.client
+    c.gone_count=0
     if !c.any {return}
     c.any=false
     for &frame in c.frames {frame.valid=false}
@@ -1752,15 +1766,40 @@ sync_problem :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,table:int,last:boo
     core.report(s.problems,e,"net.sync_test","tick %d leaves %s different when it runs again from the same world and input (Net_Settings.sync_test): %s",tick,info.name,WHY)
 }
 
+// Client: an entity of the scene goes, and stays gone when a correction restores a copy that has it
+// (replicas_relink). Out of room to remember it, the history goes instead.
+@(private)
+scene_entity_gone :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity) {
+    c:=&s.client
+    if c.any {
+        kept:=0
+        for gone in c.gone[:c.gone_count] {
+            if int(i32(c.newest-gone.tick))>=c.history {continue}
+            c.gone[kept]=gone
+            kept+=1
+        }
+        c.gone_count=kept
+        if kept==len(c.gone) {history_reset(s,w)} else {
+            c.gone[kept]={e,c.newest}
+            c.gone_count+=1
+        }
+    }
+    core.destroy(core.world_entities(w),e)
+}
+
 // After the world was replaced by the copy of tick start: the replicas that
 // did not exist then are made again, and the entities of replicas that ended
-// since are destroyed. An entity this client made ahead of the server in a
-// tick that runs again is made by that tick, and taken then (spawns_settle).
+// since, and of the scene that went since, are destroyed. An entity this
+// client made ahead of the server in a tick that runs again is made by that tick, and taken then (spawns_settle).
 @(private)
 replicas_relink :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,start:u32) {
     c:=&s.client
     es:=core.world_entities(w)
     links:=core.world_table_of(w,Net_Link)
+    // The copy has the handles of its tick: one it lacks, or has already gone, is not alive.
+    for gone in c.gone[:c.gone_count] {
+        if core.alive(es,gone.entity) {core.destroy(es,gone.entity)}
+    }
     for &r in c.replicas[:c.replica_high] {
         if r.object!=0 {r.entity=core.NONE}
     }
