@@ -283,6 +283,23 @@ chunk_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     return true
 }
 
+// Whether what the pieces of a source show changes the levels wanted of it,
+// or the ground of the editor. Those of a streamed Volume come from where its
+// viewers are alone: its pieces arrive one by one over many frames, and an
+// evaluation looks at every node.
+@(private)
+levels_follow :: proc "contextless" (resident:^Terrain_Resident,kind:Source_Kind) -> bool {
+    return resident.picking || kind==.Heightfield || !(resident.lod_distances[1]>0)
+}
+
+// Whether a piece of another terrain is built from the pages of source id: one beside it, or one it joins.
+@(private)
+pages_shared :: proc "contextless" (resident:^Terrain_Resident,id:base.Asset_Id) -> bool {
+    for &owner in resident.owners {for side in owner.sides {if side.owner>=0 && side.source==id {return true}}}
+    for &source in resident.sources {if source.join.ground==id {return true}}
+    return false
+}
+
 // Shows the build that waits in piece index.
 @(private)
 piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,index:int) {
@@ -292,7 +309,7 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
     if !chunk.shown {resident.cut=true}
     // A chunk that turns empty or stops being so changes what the levels are chosen from.
-    if !chunk.shown || (chunk.mesh=={})!=(next.mesh=={}) {resident.marks+=1}
+    if (!chunk.shown || (chunk.mesh=={})!=(next.mesh=={})) && levels_follow(resident,entry.source.kind) {resident.marks+=1}
     if next.shared {
         resident_mesh_release(resident,chunk.mesh)
         chunk.mesh,chunk.maps={},{}
@@ -467,7 +484,7 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
     chunk:=&source.chunks[index]
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
     if !chunk.shown {resident.cut=true}
-    if !chunk.shown || chunk.mesh!={} {resident.marks+=1}
+    if (!chunk.shown || chunk.mesh!={}) && levels_follow(resident,entry.source.kind) {resident.marks+=1}
     piece_release(resident,chunk)
     staged_release(resident,chunk)
     chunk.edits=data_edits(entry,index)
@@ -562,7 +579,11 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         if !installed {return}
         slot.page=nil
         data.stats.pages_read+=1
-        if resident.picking || slot.phase!=.Fixed {data_pages_arrived(entry,first,last,slot.block.returning);resident.marks+=1}
+        if resident.picking || slot.phase!=.Fixed {
+            data_pages_arrived(entry,first,last,slot.block.returning)
+            // The pieces of its own source that read it are pending already.
+            if resident.picking || pages_shared(resident,entry.id) {resident.marks+=1}
+        }
     }
     return
 }
@@ -856,13 +877,17 @@ pieces_order :: proc(data:^Terrain_Data,resident:^Terrain_Resident,stream:bool) 
 terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:core.Phase,stream:bool,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     covering,holding:=pieces_order(data,resident,stream)
     resident.turn=false
+    // Whether a piece finds a slot: one that covers takes any. Jobs that start here only take them.
+    free:[2]bool
+    asked:=true
+    entry:^Data_Source
     for piece in resident.order {
+        if asked {free,asked=[2]bool{work_room(data),work_slot(data,true,false)!=nil},false}
         source:=&resident.sources[piece.source]
-        entry:=data_find(data,source.id)
+        if entry==nil || entry.id!=source.id {entry=data_find(data,source.id)}
         s:=&entry.source
         q:=&source.quad
         chunks:=q.first[1]
-        stamp:=pages_stamp(data,entry)
         index:=piece.index
         i:=int(index)
         chunk:=&source.chunks[i]
@@ -877,30 +902,36 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,phase:cor
             if (chunk.shown || chunk.mesh!={}) && !chunk.visible {chunk_evict(resident,source,i)}
         case chunk.shown && chunk.revision==data_version(entry,i) && chunk.built==chunk.wanted && !chunk.bare:
         // Its pages are being read, or the budget holds no more: nothing to look at until a page comes or goes.
-        case !(chunk.urgent && resident.wait) && chunk.waits==stamp: keep=true;waiting.pages+=1
+        case !(chunk.urgent && resident.wait) && chunk.waits!=0 && chunk.waits==pages_stamp(data,entry): keep=true;waiting.pages+=1
         case:
             urgent:=chunk.urgent
             // What covers where nothing shows takes any slot, waited for or not. Of a
             // Heightfield only what its opening cut leaves (work_room).
             covers:=urgent || chunk.covers
+            chunk.waits=0
+            // Refinements must not hold the blocks the roots around them need.
+            room:=urgent || (!source.covering || chunk.paging) && (covers && s.kind==.Volume || free[0])
+            version:=data_version(entry,i)
+            known:=chunk.wanted.join!=0 || chunk.surface==version
+            // Most of a Volume that streams waits here for a slot, in every call: nothing else is looked at.
+            if s.kind==.Volume && known && !chunk.paging && !(room && free[int(covers)]) {keep=true;waiting.slots+=1;break build}
+            asked=room
             border:^Piece_Border
             edges:[SIDES]Edge_Read
             owner:=resident_owner_find(resident,source.owner,source.id)
             if owner!=nil && (s.kind==.Heightfield || chunk.wanted.join!=0) {edges=owner_edges(resident,data,owner)}
-            chunk.waits=0
-            // Refinements must not hold the blocks the roots around them need.
-            room:=urgent || (!source.covering || chunk.paging) && (covers && s.kind==.Volume || work_room(data))
             if s.kind==.Volume {
                 // Where its directory holds no surface a piece is empty: nothing is read or built.
                 low,high:=node_pages_region(s,q,i)
                 if i<chunks {low,high,_=chunk_pages_region(s,i)}
-                if chunk.wanted.join==0 && volume_region_sign(s,low,high,source.join.ground=={})!=0 {
+                if !known && volume_region_sign(s,low,high,source.join.ground=={})!=0 {
                     if chunk.mesh!={} && chunk.visible && chunk.edits!=data_edits(entry,i) {
                         chunk.next={revision=data_version(entry,i),built=chunk.wanted,ready=true}
                         if !chunk.listed {chunk.listed=true;append(&source.staged,u32(i))}
                     } else {piece_take_empty(resident,entry,source,i)}
                     break build
                 }
+                if chunk.wanted.join==0 {chunk.surface=version}
                 if !room {keep=true;waiting.slots+=1;break build}
                 // A piece must fit before it takes any blocks. A partial read of a
                 // node fills the slots, and resumes before new nodes on the next pass.

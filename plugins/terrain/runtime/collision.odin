@@ -719,6 +719,7 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
             continue
         }
         resident_mesh_release(resident,ground.mesh)
+        source.collides=true
         ground^={entity=e,exact=value.exact,revision=value.revision,wanted=ground.wanted,seen=ground.seen,marks=ground.marks}
     }
     for &source in resident.sources {

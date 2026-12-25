@@ -125,6 +125,19 @@ volume_within :: proc "contextless" (place:^Ground_Place,s:^Source,q:^Quad,groun
     return d<=place.distance || ground.entity!=core.NONE && d<=place.distance*LOD_HYSTERESIS
 }
 
+// Whether a node of a Volume may collide in this call: a simulation source or
+// a body reaches its box. A world has more Volumes than the simulation reaches.
+@(private)
+volume_reached :: proc(resident:^Terrain_Resident,place:^Ground_Place,s:^Source,near:f32) -> bool {
+    if !(place.distance>0) {return true}
+    low,high:=source_box(s,{},s.field.size-1)
+    if ground_distance(place,low,high)<=max(near,place.distance*LOD_HYSTERESIS) {return true}
+    for bodies in ([2][][3]f32{resident.bodies[:],resident.resting[:]}) {
+        for body in bodies {if scene.box_distance(low,high,(place.inverse*[4]f32{body.x,body.y,body.z,1}).xyz)<=near {return true}}
+    }
+    return false
+}
+
 // Chooses what a Volume collides with in this call: marks the nodes that go
 // on colliding (Member) and adds to Terrain_Resident.moves what takes it to
 // what the simulation wants. Around each simulation source and each body
@@ -139,6 +152,8 @@ volume_cover :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Reside
     n:=chunk_counts(s)
     origin:=source_origin(s)
     near:=GROUND_REACH*place.width
+    if !source.collides && !volume_reached(resident,&place,s,near) {return}
+    source.collides=true
     // What a point of the simulation reaches: a body only the ground about it.
     mark :: proc(s:^Source,q:^Quad,grounds:[]Ground_Piece,place:^Ground_Place,n:[3]int,origin:[3]f32,p:[3]f32,near,reach:f32,point:Ground_Point,pass:u32) {
         far:=near
@@ -615,9 +630,11 @@ volumes_sweep :: proc(v:^Volume_Call) {
     }
     for &source in resident.sources {
         entry:=data_find(data,source.id)
-        if entry==nil || entry.source.kind!=.Volume {continue}
+        if entry==nil || entry.source.kind!=.Volume || !source.collides {continue}
+        source.collides=false
         for &ground in source.grounds {
-            if ground.entity!=core.NONE || ground.mesh=={} || ground.seen==pass && .Reads in ground.marks {continue}
+            if ground.entity==core.NONE && ground.mesh=={} {continue}
+            if ground.entity!=core.NONE || ground.seen==pass && .Reads in ground.marks {source.collides=true;continue}
             resident_mesh_release(resident,ground.mesh)
             ground.mesh={}
         }

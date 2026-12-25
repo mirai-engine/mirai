@@ -71,7 +71,7 @@ A game is a struct in memory and a list of functions that transform it
    ownership in components; optional `description="..."` metadata). Field options live in
    `mirai:"..."` tags ([tags](../mirai-assets/references/serial.md): `transient`, `local`,
    `readonly`, `hidden`, `text`, `hex`, `color`, `angle`, `unit=`, `min=`, `max=`, `precision=`,
-   `bits=`, `section=`, `owned`, `advanced`).
+   `bits=`, `section=`, `owned`, `generated`, `advanced`).
 2. Declare nonzero defaults as `NAME_DEFAULT` or `name_default()` in the same package; any literal
    omitting a nonzero default field is a generator error
    ([initial values](references/generator.md#initial-values)).

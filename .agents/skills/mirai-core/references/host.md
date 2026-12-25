@@ -190,9 +190,12 @@ freed on return.
   `appearance` with derived rows. A log of `structure` marks releases without collision as
   `draw_only`, so physics skips them.
 - `assets_collect` frees what no marked scope names. It finds the ids in structs, arrays and slices,
-  not behind pointers or maps.
-- The assets folder of the project is watched whole; plugins and guest mounts are not. Unsupported
-  BC formats decode to uncompressed, and an array or cube sampled as 2D is `Unsupported`.
+  not behind pointers or maps. Storages are read at every mark: tag `mirai:"generated"` a long list
+  that names only generated assets, and it is passed over.
+- The assets folder of the project is watched whole; plugins and guest mounts are not. The watch has
+  room for twice the files the registry lists; past it the folder is scanned once a pass.
+  Unsupported BC formats decode to uncompressed, and an array or cube sampled as 2D is
+  `Unsupported`.
 
 ## Content
 

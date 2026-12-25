@@ -1307,3 +1307,123 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
         testing.expect_value(t,app.building,0)
     }
 }
+
+// What a still view costs does not follow how much of the world waits to be
+// built nor how far it reaches: while the roots of streamed Volumes page and
+// build, the levels are not chosen again for each page or piece that comes,
+// the directory of a piece that waits for a slot is looked at once, and a
+// Volume the simulation does not reach collides without being looked at. Once
+// all is built a call allocates nothing.
+@(test)
+a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{351,352}
+    pipeline_source(t,root,.Volume,{257,33,257},16,id)
+    counter:=Terrain_Test_Allocator{owner=runtime.heap_allocator()}
+    context.allocator={terrain_test_allocator,&counter}
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2,allocator=runtime.heap_allocator()})) {return}
+    defer jobs.system_destroy(&app.jobs)
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
+    v:Terrain_Visual;defer terrain_visual_free(&v)
+    settings:=Terrain_Settings{resident_distance=30,collision_distance=30}
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={0,20,0},{1280,720}
+    source_place(&w,view.position)
+    w.simulation.items[0],w.simulation.count={view.position,view.position,0},1
+    for x in ([2]f32{0,4000}) {
+        core.add(&w.worlds,pipeline_owner(&w,id),core.World_Transform{transform={position={x,0,0},rotation=1,scale=1}})
+    }
+    test_world_settle(&w.w)
+    for _ in 0..<8 {
+        work_wait(&w.data)
+        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+    }
+    if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+    waited,directories:=0,0
+    settled:=false
+    chosen:=v.resident.stats.visual.chosen
+    for _ in 0..<512 {
+        work_wait(&v.data)
+        if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+        waited+=int(v.resident.stats.pending.slots)
+        settled=!work_busy(&v.data)
+        for &source in v.resident.sources {settled&&=len(source.pending)==0}
+        if settled {break}
+        for &source in v.resident.sources {for index in source.pending {
+            chunk:=&source.chunks[index]
+            if chunk.surface!=0 && chunk.surface==data_version(data_find(&v.data,source.id),int(index)) {directories+=1}
+        }}
+    }
+    testing.expect(t,settled && v.data.stats.pages_read>64 && v.resident.stats.built>16)
+    testing.expectf(t,waited>0 && directories>0,"pieces wait for a slot with their directory known: %d, %d",waited,directories)
+    testing.expectf(t,v.resident.stats.visual.chosen-chosen<=2,"%d evaluations of levels for %d pages and %d pieces",v.resident.stats.visual.chosen-chosen,v.data.stats.pages_read,v.resident.stats.built)
+    if !testing.expect_value(t,len(fixed.sources),2) {return}
+    for &source in fixed.sources {
+        world,_:=core.get(&w.worlds,source.owner)
+        far:=world.position.x!=0
+        testing.expect_value(t,source.collides,!far)
+        looked:=0
+        for ground in source.grounds {looked+=int(ground.seen!=0)}
+        testing.expectf(t,(looked==0)==far,"%d nodes of the Volume at %v looked at",looked,source.owner)
+    }
+    pass,calls:=v.resident.lod_pass,counter.requests
+    for _ in 0..<4 {
+        test_visual(&v,&w,&app,settings,view)
+        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+    }
+    testing.expect_value(t,v.resident.lod_pass,pass)
+    testing.expect_value(t,counter.requests,calls)
+    testing.expect_value(t,w.problems.count,0)
+}
+
+// The rows of what the terrains draw are made again only for the materials
+// they show: a mesh that comes or goes and a material of something else, in
+// most frames of a game, leave them.
+@(test)
+only_the_materials_of_a_terrain_make_its_draws_again :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=64}));defer host.assets_destroy(&assets)
+    ground,made:=host.assets_material_generate(&assets,asset.MATERIAL_DEFAULTS)
+    other,made_too:=host.assets_material_generate(&assets,asset.MATERIAL_DEFAULTS)
+    // The table of its layers gives a terrain rows of its own.
+    _,derived:=host.assets_material_derive(&assets,host.assets_material_values(&assets,0))
+    if !testing.expect(t,made && made_too && derived) {return}
+    id:=base.Asset_Id{353,354}
+    v:Terrain_Visual
+    v.resident.assets=&assets
+    append(&v.data.entries,Data_Source{id=id})
+    append(&v.resident.sources,Resident_Source{id=id})
+    append(&v.resident.owners,Resident_Owner{source=id,drawing=true})
+    defer {delete(v.data.entries);delete(v.resident.sources);delete(v.resident.owners)}
+    s:=&v.data.entries[0].source
+    if !testing.expect(t,source_make(s,.Volume,{9,9,9},1,8)) {return}
+    defer source_destroy(s)
+    layer:=LAYER_DEFAULT
+    layer.material=ground
+    testing.expect(t,source_layer_set(s,0,layer))
+    testing.expect(t,visual_assets_changed(&v,&assets),"the first draw")
+    testing.expect(t,!visual_assets_changed(&v,&assets),"nothing changed")
+    info:=asset.MATERIAL_DEFAULTS
+    info.roughness=0.25
+    Case :: enum {Mesh,Other,Layer,All}
+    for case_ in Case {
+        before:=[2]u64{assets.revision,assets.structure}
+        switch case_ {
+        case .Mesh:
+            mesh,ok:=host.assets_mesh_generate(&assets,{positions={{0,0,0},{1,0,0},{0,0,1}},indices={0,2,1}})
+            testing.expect(t,ok && host.assets_mesh_release(&assets,mesh))
+        case .Other: testing.expect(t,host.assets_material_regenerate(&assets,other,info) && host.assets_material_release(&assets,other))
+        case .Layer: testing.expect(t,host.assets_material_regenerate(&assets,ground,info))
+        case .All:   assets.structure+=1 // changes the log does not hold
+        }
+        if case_!=.Layer {testing.expectf(t,before!={assets.revision,assets.structure},"%v changes the assets",case_)}
+        testing.expectf(t,visual_assets_changed(&v,&assets)==(case_>=.Layer),"%v",case_)
+        testing.expectf(t,!visual_assets_changed(&v,&assets),"%v is taken once",case_)
+    }
+    resident_texture_release(&v.resident,v.resident.sources[0].table)
+}

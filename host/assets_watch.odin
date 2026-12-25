@@ -33,7 +33,7 @@ app_assets_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
     assets.arrive=app.renderer!=nil && jobs.worker_count(&app.jobs)>1
     // Without a watch nothing reloads; the application still runs. A virtual store root is not watched on disk.
     if desc.assets_store==nil {
-        app.assets_watch.watch,_=platform.watch_create(app.platform,{path=root,recursive=true})
+        app.assets_watch.watch,_=platform.watch_create(app.platform,{path=root,recursive=true,file_capacity=assets_watch_capacity(assets)})
     }
     return .None,""
 }
@@ -51,6 +51,12 @@ app_assets_destroy :: proc(app:^App) {
     app.assets=nil
 }
 
+// The files the watch of a folder of assets has room for: twice those the registry has now,
+// for one that outgrows its watch is scanned whole after every pass.
+@(private)
+assets_watch_capacity :: proc(a:^Assets) -> int {return max(2*len(a.registry.files),ASSETS_WATCH_FILES)}
+ASSETS_WATCH_FILES :: 4096
+
 ASSETS_WATCH_SECONDS :: 1  // a pass over the asset folder takes about this long, at any frame rate
 ASSETS_WATCH_SLICE :: 64   // units of platform.watch_poll in the frames that look
 ASSETS_WATCH_RATE :: ASSETS_WATCH_SLICE*60 // units per second at most: the pass of a larger folder takes longer
@@ -65,6 +71,7 @@ Assets_Watch :: struct {
     pass:int,  // units the last pass that walked the folder took; 0 before the first
     quiet:u64, // passes the system answered without a walk, as the watch counts them
     missed:u64, // cumulative capacity and depth misses already handled
+    passes:u64, // of the watch, when they were
     written:[dynamic]Assets_Written,
 }
 
@@ -116,7 +123,7 @@ app_watch_project :: proc(app:^App,root:string,user:rawptr,
             app_assets_watch_now(app)
             platform.watch_destroy(app.platform,aw.watch)
         }
-        aw.watch,aw.missed=watch,0
+        aw.watch,aw.missed,aw.passes=watch,0,0
     }
     aw.user,aw.project_events=user,receive
     app_assets_watch_now(app)
@@ -134,7 +141,7 @@ app_watch_project_poll :: proc(app:^App,budget:int) {
 // Looks at a part of the asset folder, paced by time so that it costs the
 // same at any frame rate. The files that changed are refreshed in the
 // registry and reloaded in place: a transaction between frames. A folder
-// with more files than the watch remembers is scanned whole.
+// with more files than the watch remembers is scanned whole, once a pass.
 @(private)
 app_assets_watch :: proc(app:^App,dt:f32) {
     aw:=&app.assets_watch
@@ -178,9 +185,10 @@ app_assets_watch_apply :: proc(app:^App,received:[]platform.Watch_Event) {
     events:=received
     aw:=&app.assets_watch
     stats:=platform.watch_stats(app.platform,aw.watch)
+    // The misses grow file by file as the walk goes: they count once it ends.
     missed:=stats.untracked+stats.too_deep
-    overflow:=missed!=aw.missed
-    aw.missed=missed
+    overflow:=stats.passes!=aw.passes && missed!=aw.missed
+    if stats.passes!=aw.passes {aw.passes,aw.missed=stats.passes,missed}
     if aw.project_events!=nil {
         aw.project_events(aw.user,events,overflow)
         n:=0

@@ -84,7 +84,7 @@ a_tag_is_read_option_by_option :: proc(t:^testing.T) {
         {`mirai:"angle,text"`,{.Angle,.Text},{},nil},
         {`mirai:"trim,entity,inline"`,{},{.Trim,.Entity,.Inline},nil},
         {`mirai:"optional,clamp"`,{},{.Optional,.Clamp},nil},
-        {`mirai:"advanced,owned,game,hex"`,{},{.Advanced,.Owned,.Game,.Hex},nil},
+        {`mirai:"advanced,owned,generated,game,hex"`,{},{.Advanced,.Owned,.Generated,.Game,.Hex},nil},
         {`mirai:"min=-1.5,max=20,step=0.5"`,{},{},proc(f:Field) -> bool {return f.has_min && f.min==-1.5 && f.has_max && f.max==20 && f.step==0.5}},
         {`mirai:"precision=0.01,bits=12"`,{},{},proc(f:Field) -> bool {return f.precision==0.01 && f.bits==12}},
         {`mirai:"unit=m/s,name=where,kind=.anim .match"`,{},{},proc(f:Field) -> bool {return f.unit=="m/s" && f.name=="where" && f.asset_kinds==".anim .match"}},

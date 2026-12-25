@@ -83,6 +83,7 @@ Field_Hint :: enum u8 {
     Owned,    // an asset the component makes and owns: a copy of the entity takes a copy of it
     Game,     // a table or a storage of a test world that the game of a project declares
     Hex,      // a u64 the inspector edits as exact hexadecimal
+    Generated, // the assets it names are made at run time, with no file: what marks the assets in use passes over them
     Inline,   // a struct whose fields stand in place of it (field_inlined): no field of a schema has it
 }
 Field_Hints :: bit_set[Field_Hint;u16]
@@ -652,7 +653,7 @@ schema_add_floats :: proc(s:^Schema,info:^runtime.Type_Info,type:Type,count:int,
 }
 
 // The options a tag takes, as an error names them.
-FIELD_TAGS :: "transient, local, readonly, hidden, color, angle, text, trim, keyed, entity, inline, optional, clamp, advanced, owned, game, hex, min=, max=, step=, precision=, bits=, unit=, name=, kind=, names=, requires=, was=, section=, icons=, axes=, graphics=, choices=, mode= and, last, label="
+FIELD_TAGS :: "transient, local, readonly, hidden, color, angle, text, trim, keyed, entity, inline, optional, clamp, advanced, owned, generated, game, hex, min=, max=, step=, precision=, bits=, unit=, name=, kind=, names=, requires=, was=, section=, icons=, axes=, graphics=, choices=, mode= and, last, label="
 
 // What the tag of a field says: the only reader of `mirai:"..."`, for the
 // schema and for whoever walks the type information of a struct itself. The
@@ -696,6 +697,7 @@ field_tag :: proc(tag:string) -> (field:Field,problem:string) {
         case "clamp":     field.hints+={.Clamp}
         case "advanced":  field.hints+={.Advanced}
         case "owned":     field.hints+={.Owned}
+        case "generated": field.hints+={.Generated}
         case "game":      field.hints+={.Game}
         case "hex":       field.hints+={.Hex}
         case: flag=false

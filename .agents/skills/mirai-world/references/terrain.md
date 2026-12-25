@@ -104,6 +104,11 @@ One order covers every terrain (`pieces_order`): what is near a viewer goes befo
 of any source. Past `Terrain_Settings.samples` the pages of the farthest idle sources leave first,
 and never those a piece is reading or building from (`pages_reclaim`).
 
+A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
+piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece
+without a free slot is passed over, and the draws of a still cut are made again only when the
+materials of its terrain change (`visual_assets_changed`), not with every change of the assets.
+
 - `Terrain_Resident_Stats.visual` and `.fixed` count what each kind of call waited for (`waited`,
   `wait_ns`).
 - A job reads its source through views of its own, never through the table of the sources. A change

@@ -116,3 +116,32 @@ a_large_asset_folder_is_watched_without_scanning_it_again :: proc(t:^testing.T) 
     app_assets_watch_now(&app)
     testing.expect_value(t,app.assets.registry.revision,revision)
 }
+
+// A folder with more files than its watch remembers is scanned whole once a
+// pass, not at every part of the walk that sees one more of them; the watch
+// the application makes has room for what the registry lists.
+@(test)
+a_folder_larger_than_its_watch_is_scanned_once_a_pass :: proc(t:^testing.T) {
+    FILES :: 300
+    root:=base.test_folder(t,"host-watch-overflow")
+    if root=="" {return}
+    for i in 0..<FILES {testing.expect(t,os.write_entire_file(fmt.tprintf("%s/%d.txt",root,i),"x")==nil)}
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    a:Assets
+    if !testing.expect(t,assets_init(&a,{root=root,capacity=8})) {return}
+    defer assets_destroy(&a)
+    testing.expect_value(t,len(a.registry.files),FILES)
+    testing.expect(t,assets_watch_capacity(&a)>=2*FILES)
+    for capacity in ([2]int{FILES/4,2*FILES}) {
+        app:=App{platform=p,assets=&a,allocator=context.allocator}
+        app.assets_watch.watch,_=platform.watch_create(p,{path=root,file_capacity=capacity})
+        defer platform.watch_destroy(p,app.assets_watch.watch)
+        scans:=a.registry.revision
+        slices:=0
+        for ;slices<200 && platform.watch_stats(p,app.assets_watch.watch).passes<2;slices+=1 {app_assets_watch(&app,1)}
+        testing.expectf(t,slices>8,"a pass of %d files took %d slices",FILES,slices)
+        testing.expect_value(t,a.registry.revision-scans,2 if capacity<FILES else 0)
+    }
+}

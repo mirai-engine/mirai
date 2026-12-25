@@ -12,7 +12,8 @@ import "mirai:std/serial"
 // Every asset id the tables and the storages of a world hold, each once,
 // found by the type of each field, so the components of plugins and of the
 // game count like those of the engine: in structs, arrays, enumerated arrays,
-// slices and dynamic arrays; not behind pointers nor in maps. With shared and
+// slices and dynamic arrays; not behind pointers, in maps nor under a field
+// tagged `mirai:"generated"`. With shared and
 // the id of the World, also its values of the by_world storages.
 world_asset_ids :: proc(w:core.World_Ref,ids:^[dynamic]base.Asset_Id,shared:rawptr=nil,id:=core.World_Id{}) {
     seen:=make(map[base.Asset_Id]bool,context.temp_allocator)
@@ -139,7 +140,7 @@ ids_plan_add :: proc(plan:^Ids_Plan,info:^runtime.Type_Info,at:uintptr,depth:int
     }
     #partial switch v in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
-        for i in 0..<int(v.field_count) {ids_plan_add(plan,v.types[i],at+v.offsets[i],depth+1,allocator) or_return}
+        for i in 0..<int(v.field_count) {if !ids_generated(v.tags[i]) {ids_plan_add(plan,v.types[i],at+v.offsets[i],depth+1,allocator) or_return}}
     case ^runtime.Type_Info_Array:
         if !ids_hold(v.elem,depth+1) {return true}
         for i in 0..<v.count {ids_plan_add(plan,v.elem,at+uintptr(i*v.elem_size),depth+1,allocator) or_return}
@@ -175,6 +176,16 @@ ids_plan_list :: proc(plan:^Ids_Plan,elem:^runtime.Type_Info,at:uintptr,depth:in
     return true
 }
 
+// Whether a field names only assets made at run time (`mirai:"generated"`):
+// they live until they are released, so what loads and unloads passes over
+// it. A terrain holds some for each of its nodes, hundreds of thousands.
+@(private="file")
+ids_generated :: proc(tag:string) -> bool {
+    if tag=="" {return false}
+    field,_:=serial.field_tag(tag)
+    return .Generated in field.hints
+}
+
 // Whether a value of the type can hold an asset id the plan reaches.
 @(private="file")
 ids_hold :: proc(info:^runtime.Type_Info,depth:int) -> bool {
@@ -182,7 +193,7 @@ ids_hold :: proc(info:^runtime.Type_Info,depth:int) -> bool {
     if info.id==base.Asset_Id {return true}
     #partial switch v in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
-        for i in 0..<int(v.field_count) {if ids_hold(v.types[i],depth+1) {return true}}
+        for i in 0..<int(v.field_count) {if !ids_generated(v.tags[i]) && ids_hold(v.types[i],depth+1) {return true}}
     case ^runtime.Type_Info_Array:            return ids_hold(v.elem,depth+1)
     case ^runtime.Type_Info_Enumerated_Array: return ids_hold(v.elem,depth+1)
     case ^runtime.Type_Info_Slice:            return ids_hold(v.elem,depth+1)

@@ -8,7 +8,8 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 
 @(private) Marks_Model :: struct {mesh:base.Asset_Id}
-@(private) Marks_Held :: struct {list:[dynamic]base.Asset_Id}
+@(private) Marks_Made :: struct {mesh:base.Asset_Id}
+@(private) Marks_Held :: struct {list:[dynamic]base.Asset_Id,made:[]Marks_Made `mirai:"generated"`}
 @(test_world) @(private) Marks_World :: struct {using world:Test_World,models:core.Table(Marks_Model),held:Marks_Held}
 
 // What a World names stays loaded and what it stops naming unloads at the
@@ -44,6 +45,9 @@ what_no_world_names_unloads_at_the_next_mark :: proc(t:^testing.T) {
     core.add(&w.models,model,Marks_Model{meshes[0]})
     core.table_settle(&w.models,&w.entities)
     append(&w.held.list,meshes[1])
+    // Under a field of assets made at run time nothing is looked at, whatever it names.
+    w.held.made=make([]Marks_Made,1)
+    w.held.made[0].mesh=meshes[2]
 
     before:=assets.structure
     app.seconds=1

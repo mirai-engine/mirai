@@ -274,7 +274,7 @@ Terrain_Resident :: struct {
     lod_simulation:[scene.SOURCES_MAX]scene.Source, // the simulation sources at the last evaluation
     lod_simulation_count:int,
     lod_seen:core.Seen,    // the transforms
-    marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page, a source, an owner, a chunk that empties, fills or goes
+    marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page another terrain reads, a source, an owner, a chunk that empties, fills or goes (levels_follow)
     lod_distances:[2]f32, // collision and resident of Terrain_Settings then
     focus:Terrain_Focus,  // then
     room:Collider_Room,
@@ -367,6 +367,7 @@ Resident_Chunk :: struct {
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
     listed:bool,            // in Resident_Source.staged
     group:u64,              // Terrain_Resident.group when pieces_show last looked at it
+    surface:u32,            // data_version when the directory of its Volume was found to hold a surface there; 0: not looked at
     waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
 }
 // What a node collides with, whatever piece shows there: of a Heightfield
@@ -401,8 +402,9 @@ Resident_Source :: struct {
     id:base.Asset_Id,
     owner:core.Entity,       // the terrain whose pieces these are
     quad:Quad,
-    chunks:[]Resident_Chunk, // by node: the chunks, then the nodes of the quadtree
-    grounds:[]Ground_Piece,  // by node: what it collides with there
+    chunks:[]Resident_Chunk `mirai:"generated"`, // by node: the chunks, then the nodes of the quadtree
+    grounds:[]Ground_Piece `mirai:"generated"`,  // by node: what it collides with there
+    collides:bool,           // a Volume: grounds may hold an entity or triangles (volumes_sweep)
     deep:[]bool,             // by chunk: it shows well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
     dirty:[]bool,            // by node: in pending
@@ -434,6 +436,7 @@ Resident_Owner :: struct {
     material:base.Asset_Id,          // its chunks without holes show, piece_material
     tint:render.Material_Values,     // the color and the light of its entity, which its chunks take
     override:render.Material_Values, // of its layers: what its chunks show over them
+    look:u64,                        // of the materials its pieces show, when they were last drawn (visual_assets_changed); 0: not yet
     solid:bool,
     held:bool, // of a section that is loaded and off: what it collides with comes in turns before it is on
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders

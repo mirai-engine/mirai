@@ -1,5 +1,6 @@
 package terrain
 
+import "core:mem"
 import "mirai:core"
 import "mirai:host"
 import camera "mirai:engine/camera"
@@ -17,7 +18,8 @@ Terrain_Visual :: struct {
     change:u64,
     draws:[dynamic]Terrain_Draw,
     instances:[dynamic]render.Instance_Desc,
-    stamp:[7]u64,
+    stamp:[5]u64,
+    assets:[2]u64, // the revision and structure of the assets when the rows were last compared with them
     first:int,
     revision:u64,
 }
@@ -42,7 +44,7 @@ terrain_visual :: proc(
     parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),kept:^core.Table(scene.Far_Kept,.Read),
     offsets:^core.Table(render.Draw_Offset,.Read),cameras:^core.Table(render.Camera,.Read),draws:core.Ref(render.Draw_Transforms),
     sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),view:core.View,
-    camera_views:core.Ref(camera.Camera_Views),shown:core.Ref(core.Frame_Input),frame:core.Frame_Time,physics:phys.Physics_Settings,problems:^core.Problems,
+    camera_views:core.Ref(camera.Camera_Views),shown:core.Ref(core.Frame_Input),synced:core.Ref(render.Render_Sync),id:core.World_Id,frame:core.Frame_Time,physics:phys.Physics_Settings,problems:^core.Problems,
 ) {
     if app.renderer==nil || v==nil || input.ptr==nil {return}
     context.allocator=app.allocator
@@ -56,7 +58,7 @@ terrain_visual :: proc(
         return
     }
     a:=app.assets
-    stamp:=[7]u64{v.change,resident.marks,u64(resident.lod_pass),resident.stats.built,a.revision,a.structure,a.appearance}
+    stamp:=[5]u64{v.change,resident.marks,u64(resident.lod_pass),resident.stats.built,resident.stats.released}
     dirty:=stamp!=v.stamp
     for &owner in resident.owners {
         e:=owner.entity
@@ -71,6 +73,9 @@ terrain_visual :: proc(
         dirty||=eye!=owner.anchor || shown!=owner.draw_at || tint!=owner.tint
         owner.anchor,owner.draw_at,owner.tint=eye,shown,tint
     }
+    dirty|=visual_assets_changed(v,a)
+    // The derived rows it shows are kept by the render_sync after it alone: another world drawn since let go of them.
+    dirty||=synced.ptr==nil || !synced.synced || synced.world!=id || synced.assets_appearance!=a.appearance
     // Keep the material rows and placements of a stable cut. Displacement
     // writes the frame copy, so the next submission starts unposed.
     if dirty {
@@ -85,7 +90,7 @@ terrain_visual :: proc(
             if source==nil || entry==nil {continue}
             s:=&entry.source
             tint:=owner.tint
-            if s.layers_material=={} {over:=resident_layers_override(resident,source,s);render.material_values_over(&tint,&over)}
+            render.material_values_over(&tint,&owner.override)
             for index in owner.visit {
                 if !owner.nodes[index].visible {continue}
                 chunk:=&source.chunks[index]
@@ -112,6 +117,45 @@ terrain_visual :: proc(
         for &draw,i in v.draws {draw.index=first+i}
         v.revision+=1
     }
+}
+
+// Whether the assets changed what the pieces of a terrain that draws show:
+// the table of its layers or the rows of its materials. In a game the assets
+// change in most frames, as a mesh anywhere arrives or goes: making every
+// piece again for each would cost more than all that is drawn anew.
+@(private)
+visual_assets_changed :: proc(v:^Terrain_Visual,a:^host.Assets) -> (changed:bool) {
+    now:=[2]u64{a.revision,a.structure}
+    same:=now==v.assets
+    if !same {
+        // One without a name is of all that is loaded.
+        changes,known:=host.assets_structure_changes(a,v.assets[1])
+        changed=!known
+        for change in changes {changed||=change.id=={}}
+    }
+    for &owner in v.resident.owners {
+        entry:=data_find(&v.data,owner.source)
+        source:=resident_source_find(&v.resident,owner.source,owner.entity)
+        if !owner.drawing || entry==nil || source==nil {owner.look=0;continue}
+        if same && owner.look!=0 {continue}
+        s:=&entry.source
+        over:=s.layers_material=={}?resident_layers_override(&v.resident,source,s):render.MATERIAL_VALUES_DEFAULT
+        look:=base.HASH_SEED
+        for holed in ([2]bool{false,true}) {
+            material:=piece_material(s,holed)
+            row:=host.assets_material_row(a,material)
+            values:=host.assets_material_values(a,row)
+            look=base.hash_mix(base.hash64(mem.ptr_to_bytes(&values),look),u64(row))
+            overlays:=host.assets_material_overlays(a,material)
+            look=base.hash64(mem.ptr_to_bytes(&overlays),look)
+        }
+        look|=1
+        changed||=look!=owner.look || over!=owner.override
+        owner.look,owner.override=look,over
+    }
+    // Making the table of the layers changes the assets too.
+    v.assets={a.revision,a.structure}
+    return
 }
 
 @(private)

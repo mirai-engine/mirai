@@ -91,6 +91,7 @@ coverage_restore :: proc(g:^Terrain_Ground,resident:^Terrain_Resident) {
         if source==nil || r.node>=len(source.grounds) {continue}
         ground:=&source.grounds[r.node]
         if ground.mesh!={} {continue}
+        source.collides=true
         ground.entity,ground.revision,ground.join,ground.empty,ground.exact=r.entity,r.revision,r.join,r.empty,r.exact
         if m:=r.geometry;m!=nil && resident.geometry[m.id]==m {
             m.retired=false
