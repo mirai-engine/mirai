@@ -70,6 +70,7 @@ Nav_Test :: struct {
     builds:Navigation_Builds,
     content:host.Content,
     lockstep:bool,
+    held:bool,      // files and jobs are adopted only by the test
     unloaded:[dynamic]mm.Aabb, // what the ground names unloaded
     ground:core.Ground_Queries,
     run:Navigation_Agents,
@@ -2790,6 +2791,7 @@ baked_classes_report_why_their_content_was_rejected :: proc(t:^testing.T) {
 
 @(private)
 nav_adopt :: proc(f:^Nav_Test) {
+    if f.held {return}
     if f.app.assets!=nil {
         for file in f.app.assets.registry.files {
             if file.kind==NAVMESH_KIND {bake_file(&f.builds,file.id,&f.app)}
