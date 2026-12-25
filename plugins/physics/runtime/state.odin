@@ -681,11 +681,11 @@ state_copy_as :: proc(dst,src:^Physics_State,kept:bool) -> (written:int,ok:bool)
         return stamped_state_copy(dst,src,true)
     }
     wanted:=src.world.desc
-    wanted.parallel_user=nil
+    wanted.parallel_user,wanted.vof_device,wanted.vof_device_user=nil,nil,nil
     wanted.allocator=context.allocator
     if dst.ready {
         have:=dst.world.desc
-        have.parallel_user=nil
+        have.parallel_user,have.vof_device,have.vof_device_user=nil,nil,nil
         have.allocator=wanted.allocator
         if have!=wanted || dst.world.kept!=kept {
             sim.world_destroy(&dst.world)

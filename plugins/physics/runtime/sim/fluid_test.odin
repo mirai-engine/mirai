@@ -444,7 +444,7 @@ a_character_floats_with_its_head_out_and_knows_how_deep_its_head_is :: proc(t:^t
     character_set_move(&w,ch,move)
     test_steps(&w,1)
     state:=character_state(&w,ch)
-    testing.expect_value(t,state.fluid,Fluid_Flags{.In_Fluid,.Underwater})
+    testing.expect_value(t,state.fluid,Fluid_Flags{.In_Fluid,.Underwater,.Buoyant})
     expect_near(t,state.submersion,1)
     expect_near(t,state.head_depth,-(character_position(&w,ch).y+d.height),1e-4)
     // Lighter than water, it rises by itself, slowly.
@@ -459,7 +459,7 @@ a_character_floats_with_its_head_out_and_knows_how_deep_its_head_is :: proc(t:^t
     test_steps(&w,600)
     state=character_state(&w,ch)
     expect_near(t,state.head_depth,-0.3,0.02)
-    testing.expect_value(t,state.fluid,Fluid_Flags{.In_Fluid})
+    testing.expect_value(t,state.fluid,Fluid_Flags{.In_Fluid,.Buoyant})
     expect_near(t,character_velocity(&w,ch).y,0,0.01)
     // Climbing out toward the ledge, against the drag of the water, it lands on it.
     move.flags={.Airborne,.Drive_Vertical,.No_Gravity}
@@ -476,6 +476,42 @@ a_character_floats_with_its_head_out_and_knows_how_deep_its_head_is :: proc(t:^t
     expect_near(t,character_position(&w,ch).y,0.3,0.02)
     testing.expect_value(t,state.fluid,Fluid_Flags{})
     expect_near(t,state.head_depth,-(0.3+d.height),0.02)
+}
+
+// A fluid bears a character, so it can swim in it, by its density against the body's: water, ethanol and
+// mercury do, a heavy gas (SF6, 6.1 kg/m3) and the air do not, though the body is in them and its head under.
+// A body of no density is taken as the default one's.
+@(test)
+a_character_is_borne_by_a_liquid_and_never_by_a_gas :: proc(t:^testing.T) {
+    Case :: struct {name:string,fluid,body:f32,buoyant:bool}
+    cases:=[?]Case{
+        {"water",998.2,985,true},
+        {"ethanol",789.4,985,true},
+        {"mercury",13546,985,true},
+        {"half as dense as the body",492.5,985,true},
+        {"just under half",492,985,false},
+        {"sulfur hexafluoride",6.07,985,false},
+        {"air",1.204,985,false},
+        {"water, a body of no density",998.2,0,true},
+        {"sulfur hexafluoride, a body of no density",6.07,0,false},
+    }
+    for c in cases {
+        w:World
+        testing.expect(t,test_character_world(&w))
+        ocean(&w,0,c.fluid)
+        d:=CHARACTER_DESC_DEFAULT
+        d.density=c.body
+        ch:=character_create(&w,d,{0,-4,0})
+        move:=character_move(&w,ch)
+        move.flags={.Airborne}
+        character_set_move(&w,ch,move)
+        test_steps(&w,1)
+        state:=character_state(&w,ch)
+        want:=Fluid_Flags{.In_Fluid,.Underwater}
+        if c.buoyant {want+={.Buoyant}}
+        testing.expectf(t,state.fluid==want,"%s: %v",c.name,state.fluid)
+        world_destroy(&w)
+    }
 }
 
 @(private="file")
@@ -611,6 +647,81 @@ a_floating_body_says_how_much_of_it_is_under_the_surface :: proc(t:^testing.T) {
     expect_near(t,found[0].whole,1,1e-5)
     expect_near(t,found[0].volume,0.5,0.02)
     expect_near(t,found[0].surface,0,1e-5)
+}
+// The drag of a body in a fluid with a viscosity (fluid_drag_factor): Stokes's law at low Reynolds numbers,
+// the coefficient of the shape at high ones, and no change in a fluid of no viscosity.
+
+@(test)
+a_slow_sphere_feels_the_drag_of_stokes :: proc(t:^testing.T) {
+    // A sphere of 2 cm in honey (1400 kg/m3, 10 Pa s) at 1 mm/s: Re = 2.8e-3.
+    rho,mu,v,d:f32=1400,10,1e-3,0.02
+    volume:=PI*d*d*d/6
+    area:=PI*d*d/4
+    drag:=0.5*rho*CD_SPHERE*area*fluid_drag_factor(rho,mu,v,volume)*v*v
+    stokes:=3*PI*mu*d*v
+    testing.expectf(t,abs(drag/stokes-1)<0.01,"drag %v N, Stokes %v N",drag,stokes)
+}
+
+@(test)
+a_fast_body_keeps_the_coefficient_of_its_shape :: proc(t:^testing.T) {
+    // A sphere of 20 cm in water at 1 m/s: Re = 2e5, where the shape's own coefficient holds.
+    testing.expect_value(t,fluid_drag_factor(1000,1e-3,1,PI*0.008/6),1)
+    // Without a viscosity, at any speed.
+    testing.expect_value(t,fluid_drag_factor(1000,0,1e-4,1),1)
+    testing.expect_value(t,fluid_drag_factor(1000,1e-3,0,1),1)
+}
+
+// Between them it follows the sphere's curve: at Re = 1 White's correlation gives 24 + 3 + 0.4.
+@(test)
+between_stokes_and_newton_the_drag_follows_the_curve_of_the_sphere :: proc(t:^testing.T) {
+    rho,mu,d:f32=1000,1e-3,1e-3
+    v:=mu/(rho*d) // Re = 1
+    factor:=fluid_drag_factor(rho,mu,v,PI*d*d*d/6)
+    expect_near(t,factor*CD_SPHERE,27.4,0.05)
+}
+
+// A steel ball sinking in honey reaches the terminal velocity where its weight less its buoyancy is the drag
+// of its Reynolds number: Stokes's (rho_s - rho) g d^2 / (18 mu), less White's correction (1 % here, at
+// Re = 0.05).
+@(test)
+a_ball_sinks_in_honey_at_the_speed_of_stokes :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    rho,mu:f32=1400,10
+    honey:=fluid_create(&w,{shape=.Plane,position={0,100,0},density=rho,viscosity=mu})
+    testing.expect(t,honey!={})
+    r:f32=0.005
+    ball:=solid(&w,Sphere{r},{0,50,0},7800)
+    test_steps(&w,240)
+    speed:=-body_linear_velocity(&w,ball).y
+    d:=2*r
+    stokes:=(7800-rho)*9.81*d*d/(18*mu)
+    // The speed where weight - buoyancy = drag at that speed, by fixed point on White's Cd.
+    want:=stokes
+    for _ in 0..<50 {
+        re:=rho*want*d/mu
+        cd:=24/re+6/(1+cmath.sqrt(re))+0.4
+        want=cmath.sqrt(2*(7800-rho)*9.81*(PI*d*d*d/6)/(rho*cd*PI*d*d/4))
+    }
+    testing.expectf(t,abs(speed-want)<=0.02*want,"sinks at %v m/s, terminal %v (Stokes %v)",speed,want,stokes)
+    testing.expectf(t,abs(want/stokes-1)<0.015,"the terminal speed %v is Stokes's %v",want,stokes)
+}
+
+// The same ball in water (no viscosity given) sinks as before: its drag has the coefficient of a sphere.
+@(test)
+a_fluid_without_viscosity_drags_as_before :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    ocean(&w,100,1000)
+    r:f32=0.1
+    ball:=solid(&w,Sphere{r},{0,50,0},2000)
+    test_steps(&w,300)
+    volume:=4.0/3*PI*r*r*r
+    terminal:=cmath.sqrt(2*(2000-1000)*volume*9.81/(1000*CD_SPHERE*PI*r*r))
+    speed:=-body_linear_velocity(&w,ball).y
+    testing.expectf(t,abs(speed-terminal)<=0.02*terminal,"sinks at %v m/s, terminal %v",speed,terminal)
 }
 
 // A body in a round hull under the sea feels none of it, one across its wall the half outside of it, and one

@@ -86,6 +86,8 @@ world_debug_draw :: proc(w:^World,out:^Debug_Draw,flags:Debug_Draw_Flags,region:
             } else if !meets(f.bounds,region,everywhere) {
             } else if f.shape==.Path {
                 debug_fluid_path(out,fluid_points(w,i32(i)))
+            } else if f.shape==.Vessel {
+                debug_fluid_vessel(out,&f,fluid_points(w,i32(i)))
             } else if f.shape==.Round {
                 debug_fluid_round(out,&f,f.density>0?.Fluid:.Dry)
             } else {
@@ -169,6 +171,31 @@ debug_fluid_prism :: proc "contextless" (out:^Debug_Draw,f:^Fluid,points:[]Path_
     }
 }
 
+// Rings of the inside of a vessel at each point of its profile under the level and at the level, joined at
+// four sides.
+@(private)
+debug_fluid_vessel :: proc "contextless" (out:^Debug_Draw,f:^Fluid,points:[]Path_Point) {
+    SEGMENTS :: 24
+    floor:=f.position.y-f.depth
+    ring :: proc "contextless" (out:^Debug_Draw,center:Vec3,radius:f32,below:Vec3,below_radius:f32,joined:bool) {
+        for k in 0..<SEGMENTS {
+            s0,c0:=cmath.sincos(2*cmath.PI*f32(k)/SEGMENTS)
+            s1,c1:=cmath.sincos(2*cmath.PI*f32(k+1)/SEGMENTS)
+            debug_line(out,center+radius*Vec3{c0,0,s0},center+radius*Vec3{c1,0,s1},.Fluid)
+            if joined && k%(SEGMENTS/4)==0 {debug_line(out,below+below_radius*Vec3{c0,0,s0},center+radius*Vec3{c0,0,s0},.Fluid)}
+        }
+    }
+    below,below_radius:=Vec3{},f32(0)
+    for p,i in points {
+        height:=p.position.y-points[0].position.y
+        if height>=f.depth {break}
+        center:=Vec3{f.position.x,floor+height,f.position.z}
+        ring(out,center,p.position.x,below,below_radius,i>0)
+        below,below_radius=center,p.position.x
+    }
+    radius,_:=vessel_radius(points,f.depth)
+    ring(out,f.position,radius,below,below_radius,true)
+}
 
 // A round: a circle at each end, or three about each round end, and four lines along its side.
 @(private)

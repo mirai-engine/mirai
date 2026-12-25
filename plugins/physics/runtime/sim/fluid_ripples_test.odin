@@ -2,6 +2,7 @@ package mirai_physics
 
 import "base:runtime"
 import "core:testing"
+import "core:time"
 import cmath "core:math"
 import math "mirai:std/math"
 
@@ -406,4 +407,131 @@ the_exact_operator_caches_its_factors_bit_for_bit :: proc(t:^testing.T) {
         testing.expectf(t,same,"the same bits at a depth of %v m",depth)
     }
     free_all(context.temp_allocator)
+}
+
+// A wave of 8 cells on still water of a fluid of those properties, under a world of that gravity: the grid set
+// to it and stepped at 1/240 s. Gives the world and the slot of the middle.
+@(private="file")
+ripple_mode :: proc(t:^testing.T,w:^World,density,viscosity,surface_tension:f32,gravity:=Vec3{0,-9.81,0},cell:f32=0.5,width:f32=0) -> (g:^Ripple_Grid,middle:int,ok:bool) {
+    if !testing.expect(t,test_world(w)) {return}
+    world_set_gravity(w,gravity)
+    sea:=fluid_create(w,{shape=.Plane,density=density,viscosity=viscosity,surface_tension=surface_tension,waves={ripple_cell=cell}})
+    if !testing.expect(t,sea!={}) {return}
+    world_step(w,1.0/240)
+    _,index:=fluid_read(w,sea)
+    g=&w.fluid_ripples[index]
+    N::RIPPLE_CELLS
+    k:=2*f32(cmath.PI)/4 // a wave of 4 m
+    for j in 0..<i32(N) {
+        for i in 0..<i32(N) {
+            x:=f32(i-N/2)*cell
+            h:=0.01*cmath.cos(k*x)
+            if width>0 {h*=cmath.exp(-0.5*x*x/(width*width))} // a packet, away from the edges of the grid
+            g.now[ripple_slot(g.low.x+i,g.low.y+j)],g.before[ripple_slot(g.low.x+i,g.low.y+j)]=h,h
+        }
+    }
+    return g,ripple_slot(g.low.x+N/2,g.low.y+N/2),true
+}
+
+// The time to the first zero of the middle of a wave set as a crest there: a quarter of its period.
+@(private="file")
+ripple_quarter :: proc(w:^World,g:^Ripple_Grid,middle:int) -> f32 {
+    for step in 1..=2400 {
+        before:=g.now[middle]
+        world_step(w,1.0/240)
+        if g.now[middle]<=0 {return (f32(step)-0.5+before/(before-g.now[middle]))/240}
+    }
+    return -1
+}
+
+// Surface tension raises the frequency of short waves: omega^2 = g k (1 + k^2 sigma / (rho g)) ([T] 33, L^2 =
+// sigma / (rho g)). An exaggerated sigma makes it show at 4 m (k^2 L^2 = 0.25).
+@(test)
+surface_tension_quickens_the_ripples :: proc(t:^testing.T) {
+    k:=2*f32(cmath.PI)/4
+    L2:=0.25/(k*k)
+    w:World
+    defer world_destroy(&w)
+    g,middle,ok:=ripple_mode(t,&w,1000,0,L2*1000*9.81)
+    if !ok {return}
+    quarter:=ripple_quarter(&w,g,middle)
+    want:=0.25*2*f32(cmath.PI)/cmath.sqrt(9.81*k*(1+k*k*L2))
+    testing.expectf(t,abs(quarter/want-1)<0.03,"a quarter period in %v s, the capillary-gravity dispersion %v s",quarter,want)
+}
+
+// The ripples follow the gravity of the world: on the Moon a wave of 4 m swings sqrt(9.81 / 1.62) slower.
+@(test)
+the_ripples_follow_the_gravity_of_the_world :: proc(t:^testing.T) {
+    k:=2*f32(cmath.PI)/4
+    w:World
+    defer world_destroy(&w)
+    g,middle,ok:=ripple_mode(t,&w,1000,0,0,{0,-1.62,0})
+    if !ok {return}
+    quarter:=ripple_quarter(&w,g,middle)
+    want:=0.25*2*f32(cmath.PI)/cmath.sqrt(1.62*k)
+    testing.expectf(t,abs(quarter/want-1)<0.03,"a quarter period in %v s, deep water at 1.62 m/s2 %v s",quarter,want)
+}
+
+// Viscosity damps each wave by exp(-2 nu k^2 t) of its amplitude (Lamb, Hydrodynamics, §348). A packet of
+// waves of 4 m, 8 cells, in the middle of the grid, its energy (g h |k| h + (dh/dt)^2 over every cell) against
+// the same packet without viscosity: its amplitude falls within 3 % of Lamb's rate (measured 0.2425 against
+// 0.2467 1/s). The stencil of five cells takes k^2 as kappa^2 = 2 (1 - cos(k cell)) / cell^2, 5 % under k^2 at 8
+// cells a wave, and converges to it as the cells shrink (a periodic line: 0.2349, 0.2442 at 8 and 16 cells);
+// the fade of the edges of the grid across the packet adds waves along z, which damp a little more (3.5 %).
+@(test)
+viscosity_damps_the_ripples_as_lamb_says :: proc(t:^testing.T) {
+    k:=2*f32(cmath.PI)/4
+    nu:=f32(0.05)
+    seconds:=f32(4)
+    cell:=f32(0.5)
+    energy_of :: proc(t:^testing.T,viscosity,seconds:f32) -> f64 {
+        w:World
+        defer world_destroy(&w)
+        g,_,ok:=ripple_mode(t,&w,1000,viscosity,0,width=6)
+        if !ok {return 0}
+        for _ in 0..<int(seconds*240) {world_step(&w,1.0/240)}
+        v:[RIPPLE_CELLS*RIPPLE_CELLS]f32
+        ripple_exact(&w,g,0.5,0,&v)
+        sum:f64
+        for j in 0..<i32(RIPPLE_CELLS) {
+            for i in 0..<i32(RIPPLE_CELLS) {
+                slot:=ripple_slot(g.low.x+i,g.low.y+j)
+                rate:=f64(g.now[slot]-g.before[slot])*240
+                sum+=9.81*f64(g.now[slot])*f64(v[int(j)*RIPPLE_CELLS+int(i)])+rate*rate
+            }
+        }
+        return sum
+    }
+    e0,e1:=energy_of(t,0,seconds),energy_of(t,nu*1000,seconds)
+    rate:=f32(-cmath.ln(e1/e0)/(2*f64(seconds)))
+    stencil:=2*nu*2*(1-cmath.cos(k*cell))/(cell*cell)
+    lamb:=2*nu*k*k
+    testing.expectf(t,abs(rate/lamb-1)<0.03,"the amplitude falls at %v 1/s, Lamb's 2 nu k^2 %v",rate,lamb)
+    testing.expectf(t,rate>=stencil && rate<1.05*stencil,"the amplitude falls at %v 1/s, the stencil's 2 nu kappa^2 alone %v",rate,stencil)
+}
+
+// A liquid as viscous as pitch (1e8 Pa s) over cells of 5 cm: at its own viscosity a step would take ten
+// million substeps. It takes RIPPLE_VISCOUS, and what is raised goes back slowly, never under the still surface.
+@(test)
+the_ripples_of_a_very_viscous_liquid_take_few_substeps_and_go_back :: proc(t:^testing.T) {
+    w:World
+    if !testing.expect(t,test_world(&w)) {return}
+    defer world_destroy(&w)
+    world_set_gravity(&w,{0,-9.81,0})
+    tar:=fluid_create(&w,{shape=.Plane,density=1100,viscosity=1e8,waves={ripple_cell=0.05}})
+    world_step(&w,1.0/60)
+    if !testing.expect(t,fluid_ripple_push(&w,tar,0,0,0.2,0.001)) {return}
+    peak :: proc(w:^World) -> (most:f32) {
+        for h in w.fluid_ripples[0].now {most=max(most,abs(h))}
+        return
+    }
+    raised:=peak(&w)
+    start:=time.tick_now()
+    for _ in 0..<10 {world_step(&w,1.0/60)}
+    testing.expect(t,time.duration_seconds(time.tick_since(start))<10,"ten steps take few substeps")
+    left:=peak(&w)
+    testing.expectf(t,raised>0 && left>0 && left<raised,"%v m raised, %v m left",raised,left)
+    g:=&w.fluid_ripples[0]
+    middle:=g.now[ripple_slot(0,0)]
+    testing.expectf(t,middle>0,"the middle at %v m",middle)
 }

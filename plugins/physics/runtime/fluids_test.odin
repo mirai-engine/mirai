@@ -5,6 +5,7 @@ import "mirai:core"
 import volume "mirai:engine/volume"
 import "core:math/linalg"
 import mm "mirai:std/math"
+import sim "plugins:physics/runtime/sim"
 
 @(test)
 fluids_follow_their_rows_their_volumes_and_their_entities :: proc(t:^testing.T) {
@@ -311,6 +312,119 @@ the_waves_of_a_plane_are_its_own_and_the_sea_of_the_wind :: proc(t:^testing.T) {
     testing.expect(t,waves!=fluid_waves_of(raised,0.5*mm.PI,blowing))
     still:=fluid_waves_of(raised,0,{})
     testing.expect_value(t,still.count,u32(1))
+}
+
+// The properties of a fluid's substance (written by fluid_media) are what the simulation takes: its
+// density, its viscosity and its surface tension, instead of Fluid.density; a dry box stays dry whatever its
+// row says, and without properties the Fluid is the water its density says.
+@(test)
+a_fluid_takes_the_properties_of_its_substance :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    honey:=core.create(&f.entities)
+    core.add(&f.fluids,honey,FLUID_DEFAULT)
+    core.add(&f.volumes,honey,volume.plane())
+    core.add(&f.transforms,honey,core.Transform{{0,0,0},1,{1,1,1}})
+    core.add(&f.fluid_properties,honey,Fluid_Properties{temperature=293,density=1420,viscosity=10,surface_tension=0.06})
+    room:=core.create(&f.entities)
+    core.add(&f.fluids,room,Fluid{priority=1})
+    core.add(&f.volumes,room,volume.box({1,1,1}))
+    core.add(&f.transforms,room,core.Transform{{10,-5,0},1,{1,1,1}})
+    core.add(&f.fluid_properties,room,Fluid_Properties{density=1420})
+    physics_test_step(&f,0)
+    testing.expect_value(t,f.problems.count,0)
+    sample,_,_:=fluid_at({&f.state},{0,-1,0})
+    testing.expect_value(t,sample.density,f32(1420))
+    sample,_,_=fluid_at({&f.state},{10,-5,0})
+    testing.expect_value(t,sample.density,f32(0))
+    // Its viscosity reaches the drag (the simulation's own tests measure Stokes's law with it).
+    found:[2]Fluid_Info
+    testing.expect_value(t,fluids_in({&f.state},{{-1,-2,-1},{1,-1,1}},found[:]),1)
+    testing.expect(t,found[0].desc.viscosity==10 && found[0].desc.surface_tension==0.06)
+    // Without its properties it is the water its row says, again.
+    core.remove(&f.fluid_properties,honey)
+    physics_test_step(&f,0)
+    sample,_,_=fluid_at({&f.state},{0,-1,0})
+    testing.expect_value(t,sample.density,f32(1000))
+}
+
+// A Fluid in a Fluid_Vessel is the liquid of its mass at the density of its substance, up to the level that
+// holds it over its entity: when the substance warms and its density falls, the same mass rises. A vessel
+// that cannot hold liquid is reported.
+@(test)
+the_liquid_of_a_vessel_rises_as_it_expands :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    glass:=core.create(&f.entities)
+    core.add(&f.fluids,glass,FLUID_DEFAULT)
+    core.add(&f.transforms,glass,core.Transform{{2,1,0},1,{1,1,1}})
+    // 5 cm across the inside, 1.2 kg of water: about 0.153 m of it.
+    r:f32=0.05
+    core.add(&f.fluid_vessels,glass,Fluid_Vessel{mass=1.2,count=2,profile={0={r,0},1={r,0.3}}})
+    core.add(&f.fluid_properties,glass,Fluid_Properties{temperature=293,density=998.2})
+    physics_test_step(&f,0)
+    testing.expect_value(t,f.problems.count,0)
+    level :: proc(t:^testing.T,f:^Physics_Test) -> f32 {
+        found:[2]Fluid_Info
+        if fluids_in({&f.state},{{1.9,0.9,-0.1},{2.1,1.5,0.1}},found[:])!=1 {return -1}
+        testing.expect(t,found[0].desc.shape==.Vessel)
+        return found[0].top-1
+    }
+    cold:=level(t,&f)
+    testing.expectf(t,abs(cold-1.2/998.2/(mm.PI*r*r))<1e-5,"%v m of liquid",cold)
+    sample,_,_:=fluid_at({&f.state},{2,1.1,0})
+    testing.expect_value(t,sample.density,f32(998.2))
+    // At 80 C water is 971.8 kg/m3: 2.7 % more volume, 4 mm higher.
+    core.edit(&f.fluid_properties,glass).density=971.8
+    physics_test_step(&f,0)
+    warm:=level(t,&f)
+    testing.expectf(t,abs(warm/cold-998.2/971.8)<1e-5,"%v m warm, %v m cold",warm,cold)
+    capacity:=fluid_vessel_capacity({count=2,profile={0={r,0},1={r,0.3}}})
+    testing.expectf(t,abs(capacity-mm.PI*r*r*0.3)<1e-7,"holds %v m3",capacity)
+    // A profile that widens again holds nothing.
+    core.edit(&f.fluid_vessels,glass)^=Fluid_Vessel{mass=1,count=3,profile={0={0.05,0},1={0.02,0.1},2={0.05,0.2}}}
+    physics_test_step(&f,0)
+    testing.expect(t,f.problems.count>0)
+}
+
+// A vessel on a child of a dynamic body acts back on that body (vessel_carrier walks up to it): the body's mass
+// takes the rigid part of the liquid, m - m1 (Dodge table 3.2), and gives it back when the vessel goes.
+@(test)
+a_vessel_on_a_cart_weighs_on_the_cart :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    f.gravity={0,-9.81,0}
+    cart:=core.create(&f.entities)
+    core.add(&f.rigids,cart,RIGID_BODY_DYNAMIC)
+    collider:=collider_box({0.2,0.05,0.2})
+    collider.density=250
+    core.add(&f.colliders,cart,collider)
+    core.add(&f.transforms,cart,core.Transform{{0,1,0},1,{1,1,1}})
+    physics_test_step(&f,0)
+    l:=link_find(&f.state,cart)
+    if !testing.expect(t,l!=nil && l.kind==.Body) {return}
+    dry:=sim.body_mass(&f.state.world,l.body)
+    glass:=core.create(&f.entities)
+    core.add(&f.parents,glass,core.Parent{entity=cart})
+    core.add(&f.transforms,glass,core.Transform{{0,0.05,0},1,{1,1,1}})
+    core.add(&f.fluids,glass,FLUID_DEFAULT)
+    r:=f32(0.08)
+    core.add(&f.fluid_vessels,glass,Fluid_Vessel{mass=1.6,count=2,profile={0={r,0},1={r,0.3}},motion=.Mechanical})
+    physics_test_step(&f,0)
+    found:[2]Fluid_Info
+    if !testing.expect(t,fluids_in({&f.state},{{-0.1,0.9,-0.1},{0.1,1.4,0.1}},found[:])==1) {return}
+    testing.expectf(t,found[0].desc.carrier==l.body,"the vessel rides on %v, the cart is %v",found[0].desc.carrier,l.body)
+    depth:=1.6/(FLUID_DEFAULT.density*mm.PI*r*r)
+    liquid,share:=f32(1.6),sim.slosh_mass_share(r,depth)+sim.slosh_mass_share(r,depth,sim.SLOSH_XI2) // both modes
+    heavy:=sim.body_mass(&f.state.world,l.body)
+    testing.expectf(t,abs(heavy-(dry+liquid*(1-share)))<2e-3,"the cart weighs %v: dry %v and %v of rigid liquid",heavy,dry,liquid*(1-share))
+    core.remove(&f.fluid_vessels,glass)
+    core.remove(&f.fluids,glass)
+    physics_test_step(&f,0)
+    testing.expectf(t,abs(sim.body_mass(&f.state.world,l.body)-dry)<1e-4,"without the vessel the cart weighs %v, dry %v",sim.body_mass(&f.state.world,l.body),dry)
 }
 
 // A round Volume holds its fluid or its air by its own shape, however its entity turns and scales it: what a

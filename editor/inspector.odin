@@ -1050,11 +1050,13 @@ fields_rows :: proc(c:^Inspect,type:serial.Type_Index,origin:uintptr,depth:int,p
 }
 
 // Whether a field tagged mode=A|B shows: while the field mode of its struct,
-// an enum, is one of those values.
+// an enum, is one of those values; tagged mode=name:A|B, while its field name is.
 @(private)
 mode_shows :: proc(c:^Inspect,fields:[]serial.Field,origin:uintptr,modes:string) -> bool {
+    name,modes:="mode",modes
+    if colon:=strings.index_byte(modes,':');colon>=0 {name,modes=modes[:colon],modes[colon+1:]}
     for field in fields {
-        if field.name!="mode" {continue}
+        if field.name!=name {continue}
         type:=c.schema.types[field.type]
         if type.kind!=.Enum {return true}
         choices:=c.schema.choices[type.first:][:type.count]

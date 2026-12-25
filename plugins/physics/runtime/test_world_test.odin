@@ -31,6 +31,8 @@ Test_Physics :: struct {
     character_states:core.Table(Character_State),
     joint_states:core.Table(Joint_State),
     fluids:core.Table(Fluid),
+    fluid_properties:core.Table(Fluid_Properties), // what the substances of fluids are, as fluid_media writes it
+    fluid_vessels:core.Table(Fluid_Vessel),
     verticals:core.Table(core.Vertical),
     volumes:core.Table(volume.Volume), // where the fluids and the gravities are
     splines:core.Table(volume.Spline),
@@ -118,7 +120,7 @@ test_step :: proc(
         &p.transforms,&p.bodies,core.read(&p.replicas),&p.character_states,&p.joint_states,
         core.read(&p.fluids),&p.joint_requests,core.ref(&p.collision),core.ref(&p.sync_check),
         &p.simulation_hash,jumps,&h.problems,
-        gravities,core.read(&p.volumes),worlds,{},{},h.whole?{}:core.ref(&p.hierarchy),core.read(&p.splines),{},world,{},core.read(&p.carried),core.read(&p.collider_fields),
+        gravities,core.read(&p.volumes),worlds,{},{},h.whole?{}:core.ref(&p.hierarchy),core.read(&p.splines),{},world,{},core.read(&p.carried),core.read(&p.collider_fields),core.read(&p.fluid_properties),core.read(&p.fluid_vessels),{},
     )
 }
 

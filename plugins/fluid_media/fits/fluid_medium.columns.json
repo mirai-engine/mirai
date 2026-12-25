@@ -1,0 +1,169 @@
+{
+ "type": "Fluid_Medium",
+ "description": "A substance a Fluid is made of: models of its density, viscosity, surface tension and speed of sound as functions of temperature and pressure, its optics, and the source of each",
+ "columns": [
+  {
+   "name": "phase",
+   "kind": "enum",
+   "type": "Fluid_Phase",
+   "values": [
+    "Liquid",
+    "Gas",
+    "Melt"
+   ],
+   "description": "Liquid, gas, or a molten solid (a melt glows by its emissivity and temperature)"
+  },
+  {
+   "name": "molar_mass",
+   "kind": "float",
+   "description": "Of the substance or of the mixture; ideal-gas and virial densities and the ideal-gas speed of sound take it",
+   "min": 0,
+   "unit": "kg/mol"
+  },
+  {
+   "name": "critical_temperature",
+   "kind": "float",
+   "description": "Of the surface tension model Critical_Power",
+   "min": 0,
+   "unit": "K",
+   "mode": "surface_tension_model:Critical_Power"
+  },
+  {
+   "name": "valid",
+   "kind": "float",
+   "description": "The range of temperature the models were fitted or published over; outside it the properties are reported, not extrapolated in silence",
+   "count": 2,
+   "min": 0,
+   "unit": "K"
+  },
+  {
+   "name": "density_model",
+   "kind": "enum",
+   "type": "Density_Model",
+   "values": [
+    "Constant",
+    "Linear",
+    "Polynomial",
+    "Rackett",
+    "Ideal_Gas",
+    "Virial"
+   ],
+   "description": "Constant: c0. Linear: c0 + c1 (T - c2). Polynomial: sum of c(2+i) x^i, x = (T - c0)/c1, i = 0..5. Rackett (DIPPR 105): c0 / c1^(1 + (1 - T/c2)^c3). Ideal_Gas: p M / (R T). Virial (Leiden form, truncated at B): rho = M rho_m, Z = p/(rho_m R T) = 1 + B rho_m, B = c0 + c1/T + c2/T^2 in m3/mol"
+  },
+  {
+   "name": "density",
+   "kind": "float",
+   "description": "The coefficients of density_model",
+   "count": 8,
+   "mode": "density_model:Constant|Linear|Polynomial|Rackett|Virial"
+  },
+  {
+   "name": "viscosity_model",
+   "kind": "enum",
+   "type": "Viscosity_Model",
+   "values": [
+    "Constant",
+    "Exponential",
+    "Vogel",
+    "Sutherland"
+   ],
+   "description": "Dynamic viscosity in Pa s. Constant: c0. Exponential (DIPPR 101; Andrade with c2 = c3 = 0): exp(c0 + c1/T + c2 ln T + c3 T^c4). Vogel: exp(c0 + c1/(T - c2)). Sutherland: c0 (T/c1)^1.5 (c1 + c2)/(T + c2)"
+  },
+  {
+   "name": "viscosity",
+   "kind": "float",
+   "description": "The coefficients of viscosity_model",
+   "count": 5
+  },
+  {
+   "name": "surface_tension_model",
+   "kind": "enum",
+   "type": "Surface_Tension_Model",
+   "values": [
+    "None",
+    "Constant",
+    "Critical_Power",
+    "Linear"
+   ],
+   "description": "Against its own vapour or air, in N/m. None: a gas. Constant: c0. Critical_Power (IAPWS 2014 form; Guggenheim-Katayama with c2 = 0): c0 t^c1 (1 + c2 t), t = 1 - T/Tc. Linear: c0 + c1 (T - c2)"
+  },
+  {
+   "name": "surface_tension",
+   "kind": "float",
+   "description": "The coefficients of surface_tension_model",
+   "count": 4,
+   "mode": "surface_tension_model:Constant|Critical_Power|Linear"
+  },
+  {
+   "name": "sound_model",
+   "kind": "enum",
+   "type": "Sound_Model",
+   "values": [
+    "Constant",
+    "Polynomial",
+    "Ideal_Gas"
+   ],
+   "description": "Speed of sound in m/s. Constant: c0. Polynomial: as density_model Polynomial. Ideal_Gas: sqrt(c0 R T / M), c0 the ratio of heat capacities"
+  },
+  {
+   "name": "sound",
+   "kind": "float",
+   "description": "The coefficients of sound_model",
+   "count": 8
+  },
+  {
+   "name": "attenuation_model",
+   "kind": "enum",
+   "type": "Attenuation_Model",
+   "values": [
+    "Classical",
+    "Relaxing",
+    "Francois_Garrison",
+    "Iso_9613"
+   ],
+   "description": "Np/m of pressure amplitude. Classical: c0 times Kirchhoff's w^2/(2 rho c^3) (4/3 mu + c1 c2), c1 = gamma - 1, c2 = kappa/cp in kg/(m s). Relaxing (gas): c0 mu w^2/(2 rho c^3) plus Kneser's relaxation of Cv/R c2 over c3 in s = 1/rate; rate as p, from 293.15 K: 1/c4 at 101325 Pa (Landau-Teller slope c6) + c7 x + c5 x^2 (slope c1), x water vapor's mole fraction. Francois_Garrison: salinity c0 per mille, pH c1, depth c2 m. Iso_9613 (air). Humidity: the substance's"
+  },
+  {
+   "name": "attenuation",
+   "kind": "float",
+   "description": "The coefficients of attenuation_model",
+   "count": 8,
+   "mode": "attenuation_model:Classical|Relaxing|Francois_Garrison"
+  },
+  {
+   "name": "refractive_index",
+   "kind": "float",
+   "description": "At 650, 550 and 450 nm (red, green, blue)",
+   "count": 3,
+   "min": 1,
+   "default": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "absorption",
+   "kind": "float",
+   "description": "Beer-Lambert absorption coefficient at 650, 550 and 450 nm",
+   "count": 3,
+   "min": 0,
+   "unit": "1/m"
+  },
+  {
+   "name": "emissivity",
+   "kind": "float",
+   "description": "Of a melt, normal spectral at 650, 550 and 450 nm: it radiates that share of a black body at its temperature, and being opaque reflects the rest at normal incidence (Kirchhoff); 0 0 0 unknown, so neither",
+   "min": 0,
+   "max": 1,
+   "count": 3,
+   "mode": "phase:Melt"
+  },
+  {
+   "name": "source",
+   "kind": "string",
+   "length": 512,
+   "description": "The papers or tables each model comes from"
+  }
+ ]
+}

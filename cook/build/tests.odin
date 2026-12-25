@@ -147,6 +147,8 @@ test_build_plan :: proc(root,compiler,folder,executable:string,flags:[]string,al
     if stack:=test_link_flag(flags);tests && stack!="" {append(&identity,stack)}
     if tests {b.states_added,b.states_seen=test_states_asked(flags)}
     if b.states_added {append(&identity,"-define:ODIN_TEST_LOG_STATE_CHANGES=true")}
+    // It is compiled under a staging name: the PDB it names is the one it is published with.
+    pdb_name_published(&identity,b.executable)
     b.flags=identity[:]
     if test_build_current(&b) {return}
     slash:=strings.last_index_byte(b.executable,'/')

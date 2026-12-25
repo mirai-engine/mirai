@@ -949,3 +949,11 @@ gpu_backend :: proc(app:^host.App) -> (backend:Gpu_Backend,ok:bool) {
     if app.device==nil {return}
     return rhi.device_info(app.device).backend,true
 }
+
+// Records a pass of the Geometry stage of a world now, between frames, and waits until the GPU ran it: work a step
+// needs back before it goes on, as a simulation inside a fixed step (buffer_read brings it back). Its uploads come
+// out of `staging` bytes, which must hold them all, each aligned for a binding; pass_params is not there. False
+// without a renderer, inside a frame, or when the pass failed.
+compute_now :: proc(renderer:^Renderer,world:core.World_Id,record:Stage_Proc,user:rawptr,staging:u64,name:="compute now") -> bool {
+    return renderer!=nil && gpu.compute_now(renderer,world_key(world),record,user,staging,name)
+}
