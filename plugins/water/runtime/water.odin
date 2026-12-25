@@ -47,7 +47,7 @@ Water :: struct {
     attenuation_color:[3]f32 `mirai:"color"`,        // what the water leaves of white light that crosses attenuation_distance of it
     attenuation_distance:f32 `mirai:"min=0,unit=m"`,
     scatter_color:[3]f32 `mirai:"color"`,            // of what it stops, the share it scatters towards the eye; under opacity, the color of its surface too
-    opacity:f32 `mirai:"min=0,max=1"`,               // hides what lies behind the surface without darkening underwater diving (0: clear transmission, <1 keeps dry-box glass cuts, 1: opaque surface)
+    opacity:f32 `mirai:"min=0,max=1"`,               // hides what lies under the surface from above; under 1, a view from under it still sees the sky through it whole (0: clear transmission, <1 keeps dry-box glass cuts, 1: opaque surface)
     roughness:f32 `mirai:"min=0,max=1"`,             // surface roughness of the water (0: default 0.02 smooth water; higher values give a softer, stylized satin sheen)
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun: 1 as the surface makes it; over 1 only its bright lines grow, which adds light
     caustics_size:f32 `mirai:"min=0.25,max=8"`,       // how much wider that pattern is than the small waves of the surface make it: wider, its light and shade lie farther apart and it stays plain deeper down. A spectral ocean makes its own
@@ -387,7 +387,7 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
     desc:=host.assets_material_values(assets,0)
     transmission,roughness,surface_tint:=surface_tint_for(look)
     desc.roughness,desc.transmission,desc.ior,desc.thickness=roughness,transmission,WATER_IOR,1
-    if transmission<1 {desc.base_color=surface_tint}
+    if transmission<1 {desc.base_color,desc.clear_exit=surface_tint,true}
     desc.attenuation_color,desc.attenuation_distance,desc.scatter_color=look.attenuation_color,look.attenuation_distance,look.scatter_color
     name:=ocean!=nil?OCEAN_PROGRAM:name
     program:=render.program_find(assets,name,.Surface) if name!="" else nil

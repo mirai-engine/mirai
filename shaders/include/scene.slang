@@ -1518,6 +1518,14 @@ float3 surface_through(Material m, float3 base_color, float3 reflectance, float3
     return m.transmission * (1.0 - reflectance) * layers * base_color;
 }
 
+// What of the light outside reaches a view that leaves a solid through its
+// surface from inside: as surface_through, or all it does not reflect where
+// the material filters only what enters it.
+float3 surface_exit(Material m, float3 base_color, float reflectance) {
+    if ((materials[m.row].volume.flags & MATERIAL_CLEAR_EXIT) != 0u) return float3(1.0 - reflectance);
+    return surface_through(m, base_color, float3(reflectance));
+}
+
 // What a solid leaves of the light that crosses `path` of it.
 float3 material_absorption(Material m, float path) {
     return m.attenuation_distance > 0.0 ? pow(max(m.attenuation_color, float3(1e-4)), float3(path / m.attenuation_distance)) : float3(1.0);

@@ -140,7 +140,7 @@ float3 glass_leave(int2 p, float2 uv, float depth, Glass g, Material m, Solid_Wa
         float3 tangent = -g.view + dot(g.view, g.normal) * g.normal;
         float3 outside = tangent * m.ior - g.normal * sqrt(saturate(1.0 - m.ior * m.ior * (1.0 - cosine * cosine)));
         face += covered * scene_refracted(g.position, normalize(outside), depth, g.roughness, uv)
-            * surface_through(m, g.base_color, float3(reflection));
+            * surface_exit(m, g.base_color, reflection);
     }
     float3 inside = around * way.through + way.sent;
     return face + covered * inside * reflection;

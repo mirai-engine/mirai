@@ -440,7 +440,7 @@ Gpu_Material_Stylized :: struct {
 // What a solid of glass scatters of what it stops (asset.Material_Info.scatter_color).
 Gpu_Material_Volume :: struct {
 	scatter:  Vec3,
-	flags:    u32, // MATERIAL_PROGRAM_* bits of what its program does (changing, abi.Program.reads: no pass keeps what a ray found of it); of a decal, what it writes and its order (MATERIAL_DECAL_SHIFT, MATERIAL_DECAL_ORDER_SHIFT)
+	flags:    u32, // MATERIAL_PROGRAM_* bits of what its program does (changing, abi.Program.reads: no pass keeps what a ray found of it); MATERIAL_CLEAR_EXIT; of a decal, what it writes and its order (MATERIAL_DECAL_SHIFT, MATERIAL_DECAL_ORDER_SHIFT)
 }
 
 Gpu_Material_Blocks :: struct {

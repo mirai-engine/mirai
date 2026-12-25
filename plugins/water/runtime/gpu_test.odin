@@ -535,6 +535,79 @@ a_zone_of_a_lake_keeps_the_sky_out :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Water.opacity hides the seabed from above and nothing of the sky from below: the window of the view up
+// through the surface is as bright as that of clear water.
+@(test)
+the_opacity_of_a_water_hides_its_bed_and_not_the_sky :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	OPACITIES :: [2]f32{0, 0.82}
+	ANGLES :: [2]f32{0, 0.6} // from straight up, within the critical angle of 0.848
+	bed: [2][3]f32 // what a pale bed adds to the view of a black one
+	sky: [2][len(ANGLES)][3]f32
+	for opacity, i in OPACITIES {
+		look := Water{attenuation_color = {0.9, 0.95, 1}, attenuation_distance = 10, scatter_color = {0.03, 0.2, 1}, opacity = opacity, sun_scale = 1, ambient_scale = 1}
+		core.add(&w.waters, sea, look)
+		for tint, k in ([2]f32{0.8, 0}) {
+			shown := gpu.Instance_Desc{object_id = 10, mesh = f.cube, transform = mm.transform_matrix({{0, 0.5, 0}, mm.QUAT_IDENTITY, {20, 1, 20}}), tint = {tint, tint, tint}}
+			pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, {shown})
+			if !ok {return}
+			delete(pixels)
+			bed[i] += (1 if k == 0 else -1) * light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+		}
+		for angle, k in ANGLES {
+			up := gpu.Camera{position = {0, 2, 0}, forward = {math.sin(angle), math.cos(angle), 0}, up = {0, 0, 1}, fov_y = 20, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+			pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, camera = up)
+			if !ok {return}
+			delete(pixels)
+			sky[i][k] = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+		}
+	}
+	for c in 0 ..< 3 {
+		testing.expectf(t, bed[0][c] > 0.05 && bed[1][c] < 0.05 * bed[0][c], "channel %d: from above the opaque water shows %v of the bed, the clear one %v", c, bed[1][c], bed[0][c])
+		for angle, k in ANGLES {
+			testing.expectf(t, sky[0][k][c] > 0.3 && abs(sky[1][k][c] - sky[0][k][c]) < 0.02 * sky[0][k][c], "channel %d, %v rad from straight up: the sky from under the opaque water %v, under the clear one %v", c, angle, sky[1][k][c], sky[0][k][c])
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// Past the critical angle the surface reflects the water its maps say, not its own scatter_color, though the
+// reflected view goes on far past the walls of a lake.
+@(test)
+the_surface_reflects_the_water_of_its_maps_inside :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	loss, scatter := [4][4]f32{0 ..< 4 = {0.3, 0.3, 0.3, 1}}, [4][4]f32{0 ..< 4 = {0, 0.3, 0, 1}}
+	lake := core.create(&w.entities)
+	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
+	core.add(&w.transforms, lake, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	core.add(&w.waters, lake, Water{attenuation_color = {0.5, 0.5, 0.5}, attenuation_distance = 2, scatter_color = {1, 0, 0}, sun_scale = 1, ambient_scale = 1,
+		loss_map = map_texture(t, f, loss[:], 2, true), scatter_map = map_texture(t, f, scatter[:], 2, true), map_bounds = {-20, -20, 40, 40}})
+	// 1.1 rad from straight up, half a metre under the surface.
+	camera := gpu.Camera{position = {0, 3.5, 0}, forward = {math.sin(f32(1.1)), math.cos(f32(1.1)), 0}, up = {0, 1, 0}, fov_y = 20, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	for basin in ([]struct {body: volume.Volume, y: f32}{{volume.plane(), 4}, {volume.box({12, 3, 12}), 1}}) {
+		core.add(&w.volumes, lake, basin.body)
+		core.add(&w.transforms, lake, core.Transform{{0, basin.y, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, camera = camera)
+		if !ok {return}
+		delete(pixels)
+		seen := light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+		testing.expectf(t, seen.g > 0.05 && seen.r < 0.05 * seen.g, "%v: under the surface the view sees %v, not the green its map scatters", basin.body.shape, seen)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A round room that pierces the surface opens a round hole in it: in the corners of its box the sea goes on.
 @(test)
 a_round_room_opens_a_round_hole_in_the_surface :: proc(t: ^testing.T) {

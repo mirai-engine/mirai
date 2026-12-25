@@ -176,7 +176,8 @@ Solid_Way solid_way(Material m, uint instance, float3 origin, float3 direction, 
     Media_Water own = media_water(solid_loss(m), 1.0);
     own.scatter = materials[m.row].volume.scatter * own.loss;
     top = solid_top(instance, top);
-    int body = frame.media.band_texture.z != 0u ? media_body_at(origin + direction * (0.5 * path)) : MEDIA_AIR;
+    // The body near the start: far along a ray to the sky or reflected into the deep, a lake has ended.
+    int body = frame.media.band_texture.z != 0u ? media_body_at(origin + direction * min(0.5 * path, 1.0)) : MEDIA_AIR;
     bool mapped = media_mapped(body);
     float at = 0.0;
     [loop]

@@ -516,11 +516,12 @@ MATERIAL_BLOCK_WORDS     :: 28
 #assert(POINTS_PROGRAM_CAPACITY <= 1 << 16)
 #assert(INSTANCE_VALUES_HEADER + asset.MESH_MAX_SLOTS + INSTANCE_VALUES_MAX * INSTANCE_ROW_WORDS < 1 << 14)
 MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
-// The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
+// The bits of what a row and its program do (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
 MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
 MATERIAL_PROGRAM_VERTEX       :: u32(1) << 9  // it has a function vertex (Program.vertex), which moves the vertices of the instances of batches that show it
 MATERIAL_PROGRAM_VERTEX_TIMED :: u32(1) << 10 // that function reads the time
+MATERIAL_CLEAR_EXIT           :: u32(1) << 11 // a view that leaves the solid from inside crosses its surface untinted (render.Material_Desc.clear_exit)
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2

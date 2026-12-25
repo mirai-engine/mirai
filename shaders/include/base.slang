@@ -194,7 +194,8 @@ public struct Material_Diffuse_Transmission { public float3 color; public float 
 public struct Material_Subsurface { public float3 color; public float weight; public float radius; }; // color: the share of radius (metres) each channel spreads over
 public struct Material_Stylized { public float3 shade; public float softness; }; // shade: what it takes of the light around; softness: its terminator, in the cosine
 // What a solid scatters of what it stops; MATERIAL_PROGRAM_* bits of what its
-// program does and, from MATERIAL_DECAL_SHIFT, DECAL_WRITE_* of what a decal writes.
+// program does, MATERIAL_CLEAR_EXIT and, from MATERIAL_DECAL_SHIFT, DECAL_WRITE_*
+// of what a decal writes.
 public struct Material_Volume { public float3 scatter; public uint flags; };
 public struct Material_Blocks {
     public Material_Coat coat;

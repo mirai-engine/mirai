@@ -367,7 +367,9 @@ LODs arrive prebuilt from import
   even with the surface outside the frustum. When a pane lies on that path, `glass.comp`
   attenuates the background behind it and `glass_inside` handles the segment in front.
   At the exit, zero transmission at maximum distance skips the reflected probe lookup.
-  Local in-scattering and the refracted view still contribute.
+  Local in-scattering and the refracted view still contribute. The exit filters the view by the
+  transmission and base color of the material, but for a row with `Material_Desc.clear_exit`
+  (`surface_exit`), which loses only what Fresnel reflects.
 - **Light of a layer:** `glass_light.comp` lights the sun and emission per pixel;
   `glass_points.comp` lights the local and extension lights at one point of each 2x2 (its first
   lit pixel, lobes widened by the normal spread), over its reflectance, and reads the probes

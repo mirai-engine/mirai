@@ -48,6 +48,7 @@ Material_Desc :: struct {
 	using info:    asset.Material_Info,
 	textures:      [asset.Material_Map_Kind]Texture_Handle,
 	program_id:    u32, // compiled Surface program; 0: the standard model
+	clear_exit:    b32, // of a solid of glass: its transmission and base color filter only the view that enters it; one that leaves from inside loses what the surface reflects
 	custom_params: [16]Vec4,
 }
 
@@ -750,6 +751,7 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 		custom_params = m.custom_params,
 	}
 	if transmission > 0 && m.thickness > 0 {result.volume.scatter = linalg.clamp(m.scatter_color, 0, 1)}
+	if m.clear_exit {result.volume.flags |= abi.MATERIAL_CLEAR_EXIT}
 	if mode == .Decal {
 		order := u32(u16(i16(clamp(m.decal.order, i32(min(i16)), i32(max(i16))))))
 		result.volume.flags |= u32(transmute(u8)(m.decal.writes & asset.DECAL_WRITES_ALL)) << abi.MATERIAL_DECAL_SHIFT | order << abi.MATERIAL_DECAL_ORDER_SHIFT
