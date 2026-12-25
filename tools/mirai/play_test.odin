@@ -10,8 +10,9 @@ import "core:testing"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/serial"
 
-PLAY_TEST_USAGE :: "play test [project] [scenario... [--rollback] | --packaged [--clients N] " +
+PLAY_TEST_USAGE :: "play test [project] [scenario... [--rollback] [--gpu] | --packaged [--clients N] " +
     "[--ticks N] [--latency MS] [--jitter MS] [--loss PCT]] [--timeout S] [--release] [--store folder]"
 
 // The folder and extension of the scenarios of a project, as the editor reads
@@ -21,7 +22,8 @@ PLAY_SCENARIO_EXTENSION :: ".mirai"
 
 // mirai play test: plays the scenarios of a project, gameplay tests written as
 // files, in a headless editor: the session of the project (mirai session), or
-// one it opens for them and closes. A scenario is named by its name in
+// one it opens for them and closes, which takes a GPU only for a scenario that
+// needs one (play_scenario_gpu) or with --gpu. A scenario is named by its name in
 // tests/scenarios or by its path; none: all of tests/scenarios. Prints a line
 // per scenario and, for one that fails, the step and what its method
 // answered. Exit 0 when all pass, 1 when one fails, 2 when they cannot run.
@@ -36,9 +38,10 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     }
     folder:="."
     names:=make([dynamic]string,context.temp_allocator)
-    rollback,first:=false,true
+    rollback,gpu,first:=false,false,true
     for arg in remaining {
         if arg=="--rollback" {rollback=true;continue}
+        if arg=="--gpu" {gpu=true;continue}
         if !positional(arg) {return argument_unknown("play test",arg)}
         if first {
             first=false
@@ -54,9 +57,15 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     files,problem:=play_scenario_files(folder,names[:])
     if problem!="" {fmt.eprintfln("mirai play test: %s",problem);return 2}
 
-    file,reused,code:=session_borrow(root,folder,mode,"play test",store_root,timeout.startup)
+    if !gpu {gpu=play_scenarios_gpu(files)}
+
+    file,reused,code:=session_borrow(root,folder,mode,"play test",store_root,timeout.startup,no_gpu=!gpu)
     if code!=0 {return code}
     defer if !reused {session_close(folder,file,true)}
+    if gpu && file.device=="" {
+        fmt.eprintfln("mirai play test: the open session has no GPU and the scenarios need one; close it with mirai session stop %s",folder)
+        return 2
+    }
 
     Step :: struct {method,name:string,passed:bool,tick:u64,result:json.Value,error:string}
     Report :: struct {
@@ -109,6 +118,40 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     return failed>0?1:0
 }
 
+// Whether some scenario of files needs a GPU. One that cannot be read needs
+// none: the editor says what is wrong with it.
+play_scenarios_gpu :: proc(files:[]string) -> bool {
+    for path in files {
+        text,error:=os.read_entire_file(path,context.temp_allocator)
+        if error==nil && play_scenario_gpu(string(text)) {return true}
+    }
+    return false
+}
+
+// Whether a step of a scenario needs the renderer, or the mixer, which a
+// headless editor has with it: a method that is not one of those the game
+// alone answers, a play.step that draws, or the exposure of the view.
+play_scenario_gpu :: proc(text:string) -> bool {
+    Step :: struct {method:string,params:serial.Json `mirai:"optional"`}
+    scenario:struct {steps:[]Step}
+    if serial.text_decode(text,&scenario,context.temp_allocator,skip_unknown=true)!="" {return false}
+    for step in scenario.steps {
+        switch step.method {
+        case "play.step":
+            Segment :: struct {draw:bool `mirai:"optional"`}
+            asked:struct {draw:bool `mirai:"optional"`,segments:[]Segment `mirai:"optional"`}
+            if step.params!="" {_=serial.text_decode(string(step.params),&asked,context.temp_allocator,skip_unknown=true)}
+            if asked.draw {return true}
+            for segment in asked.segments {if segment.draw {return true}}
+        case "play.check","play.view","play.input","play.pause","play.status","play.push","play.seek","play.history",
+             "play.events","play.player","play.ui","play.join","play.network.status","scene.write","scene.inspect":
+        case: return true
+        }
+        if strings.contains(string(step.params),"ev100") {return true}
+    }
+    return false
+}
+
 // The scenario files of names: a name of tests/scenarios (with or without
 // its extension) or a path; none: every file of tests/scenarios, by name.
 play_scenario_files :: proc(folder:string,names:[]string) -> (files:[]string,problem:string) {
@@ -134,6 +177,41 @@ play_scenario_files :: proc(folder:string,names:[]string) -> (files:[]string,pro
         append(&list,path)
     }
     return list[:],""
+}
+
+// What a run of scenarios opens its session with: no GPU while the game alone
+// answers every step of every file, one when any step of any file draws or
+// hears.
+@(test)
+a_run_of_scenarios_takes_a_gpu_only_for_a_step_that_needs_one :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"scenarios")
+    if folder=="" {return}
+    Case :: struct {name,steps:string,gpu:bool}
+    cases:=[?]Case{
+        {"walk",`{"method":"play.step","params":{"for":"1s","keys":["W"]}},{"method":"play.check","params":{"conditions":[{"no_problems":true}]}}`,false},
+        {"edit",`{"name":"capture","method":"scene.write","params":{"world":"Game","entities":[{"name":"draw"}]}},{"method":"scene.inspect","params":{"world":"Game"}}`,false},
+        {"bare",`{"method":"play.status"}`,false},
+        {"undrawn",`{"method":"play.step","params":{"draw":false,"segments":[{"ticks":2,"draw":false}]}}`,false},
+        {"drawn",`{"method":"play.step","params":{"for":2,"draw":true}}`,true},
+        {"segment",`{"method":"play.step","params":{"segments":[{"ticks":2},{"ticks":2,"draw":true}]}}`,true},
+        {"image",`{"method":"play.step"},{"method":"capture","params":{"path":"a.png"}}`,true},
+        {"record",`{"method":"play.record"}`,true},
+        {"sound",`{"method":"play.audio"}`,true},
+        {"audit",`{"method":"play.audit"}`,true},
+        {"exposure",`{"method":"play.check","params":{"conditions":[{"view":"ev100","compare":"Less","value":9}]}}`,true},
+        {"plugin",`{"method":"play.unknown"}`,true},
+    }
+    files:[len(cases)]string
+    for c,i in cases {
+        files[i]=fmt.tprintf("%s/%s.mirai",folder,c.name)
+        text:=fmt.tprintf(`{{"scene":"a.scene","start":{{"players":1}},"steps":[%s]}}`,c.steps)
+        if !testing.expect(t,os.write_entire_file(files[i],transmute([]u8)text)==nil) {return}
+        testing.expectf(t,play_scenarios_gpu(files[i:i+1])==c.gpu,"%s takes a GPU: %v",c.name,!c.gpu)
+    }
+    broken:=fmt.tprintf("%s/broken.mirai",folder)
+    testing.expect(t,os.write_entire_file(broken,transmute([]u8)string(`{"steps":[`))==nil)
+    testing.expect(t,!play_scenarios_gpu({broken}) && !play_scenarios_gpu({files[0],files[1],files[2],files[3]}))
+    testing.expect(t,play_scenarios_gpu({files[0],broken,files[4]}))
 }
 
 @(test)

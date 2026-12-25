@@ -661,7 +661,9 @@ navigation_build :: proc(
     if !builds_begin(b,n,time,sync_check,problems) {return}
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
     if physics.ptr==nil || !physics.ready || settings.ptr==nil {return}
-    if n.uid==0 && b.uid!=0 && n.kept[0]==b.uid && n.build_tick==b.ticks {
+    same:=n.uid==0 && b.uid!=0 && n.kept[0]==b.uid && n.build_tick==b.ticks
+    // A replay can take the physics alone from its copy of the tick, when a load between ticks wrote it.
+    if same || b.replaying && n.uid!=0 && n.uid==b.uid {
         n.uid=b.uid
         if !static_resume(n,b,physics) {b.cursor=n.cursor}
     }

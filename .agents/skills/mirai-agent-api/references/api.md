@@ -78,8 +78,9 @@ codes.
 
 `mirai play test [project] [scenario...]` runs the named
 [scenarios](../../../../docs/game/testing/scenario.md), or all of `tests/scenarios`. `--rollback`
-checks a snapshot and replay on each tick. A `network` header steps several peers. It exits 0 on
-pass, 1 on failure and 2 if it could not run.
+checks a snapshot and replay on each tick. A `network` header steps several peers. The session it
+opens takes no GPU, nor its turn, unless a step needs one (`play_scenario_gpu`) or with `--gpu`. It
+exits 0 on pass, 1 on failure and 2 if it could not run.
 
 ## `mirai ui` and `mirai scene`
 

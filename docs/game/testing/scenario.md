@@ -85,11 +85,12 @@ mirai play test . shell --timeout 60  # one scenario by name; no name: all of te
 mirai play audit . --preset Medium --ticks 60 --timeout 60
 ```
 
-Both commands accept `--timeout S` in seconds for opening the session and for each RPC.
+Both accept `--timeout S`, in seconds, for opening the session and for each RPC. `play test` opens
+one without a GPU unless a step draws, captures, audits or reads audio; `--gpu` forces one.
 Use `mirai play test . --rollback` or `rollback:true` in `play.scenario.run`. Each standalone
 tick replays from prediction history with its input and `time.resimulating` set. At least one
-fixed tick must run. A mismatch reports the first tick, table or storage and both state hashes.
-The check includes allocation and row order and skips transient fields and host state.
+fixed tick must run. A mismatch reports the first tick, table or storage and both hashes. The
+check includes allocation and row order, not transient fields or host state.
 
 A `play.step` with `"draw": true` draws the game after each tick, including hidden runs,
 without reading back pixels. Set it on the step to draw all segments or on individual segments.
@@ -100,10 +101,9 @@ without reading back pixels. Set it on the step to draw all segments or on indiv
 Set `include_step_results:true` for passing results too. Run long traces or filmstrips separately
 to fit the response buffer.
 
-A failed step returns `evidence` with step index, name, method, tick, seconds, entity count and
-available player and camera positions. It lists up to 16 active `problems` with recorded ticks
-and 16 `recent_events` from the last 60 ticks. Set `capture_on_fail:true` to save a game image
-and get `evidence.capture_path` when capture succeeds.
+A failed step returns `evidence`: step index, name, method, tick, seconds, entity count, player
+and camera positions, up to 16 active `problems` and 16 `recent_events` of the last 60 ticks. Set
+`capture_on_fail:true` to save a game image and get `evidence.capture_path`.
 
 The run fails if a game is already playing for the caller or the build fails. Outside a turn
 the editor opens the scenario scene as needed. In a turn that scene must already be open.

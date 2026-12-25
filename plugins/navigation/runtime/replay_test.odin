@@ -3,6 +3,7 @@ package navigation
 import "core:testing"
 import "mirai:core"
 import volume "mirai:engine/volume"
+import phys "plugins:physics/runtime"
 import "mirai:std/jobs"
 import "mirai:std/ai"
 
@@ -106,6 +107,48 @@ navigation_replays_worker_launches_publications_and_crossings :: proc(t:^testing
     testing.expect(t,launched && published)
     testing.expect(t,moving && crossing)
     testing.expect(t,carved && zone && f.nav.stats.dropped>0)
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// Ticks played again one after the other take only what was written between
+// them from their copies: the physics alone after a load, whose copy begins
+// its log of changes again. The collision is the one the meshes know, and no
+// tile is looked at again.
+@(test)
+a_replay_keeps_the_tiles_when_the_physics_alone_is_a_copy :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    nav_test_box(f,{4,-0.5,0},{8,0.5,4})
+    nav_test_settled(t,f)
+    f.sync_check.on=true
+    f.tick=40
+    stage:=new(Nav_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    info:=test_world_info(&f.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+    defer core.prediction_destroy(&history)
+    nav_test_settle(f)
+    if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&f.w))) {return}
+    for &revision in f.storage_revisions {revision+=1}
+    agents_test_step(f)
+    nav_test_settle(f)
+    between:phys.Physics_State
+    defer phys.physics_state_free(&between)
+    if !testing.expect(t,phys.physics_state_copy(&between,&f.state)) {return}
+    agents_test_step(f)
+    nav_test_settle(f)
+    looked,pending:=f.nav.stats,f.nav.classes[0].pending
+    nav_adopt(f)
+    if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),stage)) {return}
+    f.tick=40
+    agents_test_step(f,replay=true)
+    nav_test_settle(f)
+    if !testing.expect(t,phys.physics_state_copy(&f.state,&between)) {return}
+    agents_test_step(f,replay=true)
+    testing.expect_value(t,f.nav.stats,looked)
+    testing.expect_value(t,f.nav.classes[0].pending,pending)
     testing.expect_value(t,f.problems.count,0)
 }
 

@@ -181,8 +181,8 @@ process_end :: proc(pid:int,wait:time.Duration) {
 // closes it when reused is false; code is not 0 after saying why there is none.
 // What the command draws in a session it reuses waits, saying for whom, for a
 // measurement it is no part of to end (workspace.measurement_wait), as
-// opening one waits for its turn of the GPU.
-session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_root:="",timeout:=180) -> (file:api.Port_File,reused:bool,code:int) {
+// opening one waits for its turn of the GPU. no_gpu: one it opens takes none.
+session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_root:="",timeout:=180,no_gpu:=false) -> (file:api.Port_File,reused:bool,code:int) {
     alive:bool
     file,alive=session_find(folder)
     reused=alive && session_answers(file.port)
@@ -197,8 +197,10 @@ session_borrow :: proc(root,folder:string,mode:Build_Mode,command:string,store_r
             fmt.eprintfln("mirai %s: %s",command,ended)
             return file,false,1
         }
-        given:=[2]string{"--store",store_root}
-        file,code=session_open(root,folder,mode,false,timeout,given[:] if store_root!="" else nil)
+        given:=make([dynamic]string,context.temp_allocator)
+        if store_root!="" {append(&given,"--store",store_root)}
+        if no_gpu {append(&given,"--no-gpu")}
+        file,code=session_open(root,folder,mode,false,timeout,given[:])
     }
     return
 }
