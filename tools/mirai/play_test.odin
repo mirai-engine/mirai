@@ -327,16 +327,16 @@ capture_and_audit_request_the_same_graphics_presets :: proc(t:^testing.T) {
 
 @(test)
 packaged_play_options_bound_the_peers_and_link :: proc(t:^testing.T) {
-    o,problem:=packaged_options({"demo","--packaged","--clients=3","--ticks","120",
+    o,problem:=packaged_options({"demo","--packaged","--clients=8","--ticks","120",
         "--latency","20","--jitter=10","--loss","2.5"})
     testing.expect_value(t,problem,"")
-    testing.expect_value(t,o,Packaged_Play{"demo",3,120,20,10,2.5})
+    testing.expect_value(t,o,Packaged_Play{"demo",PACKAGED_CLIENTS,120,20,10,2.5})
     o,problem=packaged_options({"--packaged"})
     testing.expect_value(t,problem,"")
     testing.expect_value(t,o,Packaged_Play{folder=".",clients=1,ticks=60})
     for args in ([][]string{
         {"--packaged","--packaged"},{"--packaged","--rollback"},{"demo","scenario"},
-        {"--clients","0"},{"--clients=4"},{"--clients=2","--clients=2"},
+        {"--clients","0"},{"--clients=9"},{"--clients=2","--clients=2"},
         {"--ticks","-1"},{"--ticks=0"},{"--ticks=100001"},{"--latency=10001"},
         {"--jitter=-1"},{"--loss"},{"--loss=101"},{"--loss=nan"},{"--loss=-1"},
     }) {

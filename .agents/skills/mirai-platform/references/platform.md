@@ -197,9 +197,10 @@ next call continues; nothing is lost. The budget is counted in listed files.
 - Where the system notifies (Windows by subtree, macOS with `kqueue`) a quiet pass lists nothing.
   macOS falls back to ordinary walks for a watch with links, unsupported entries or too many
   descriptors. Linux always walks.
-- The first pass reports nothing unless `report_existing`. What does not fit in the capacities is
-  not watched and is counted (`untracked`). Links to folders are not walked, nor more than
-  `WATCH_DEPTH` levels.
+- The first pass reports nothing unless `report_existing`. The room for files grows as they appear,
+  up to `file_capacity` (`WATCH_FILES`) and `path_bytes`. What does not fit is not watched and is
+  counted in every pass that walks (`untracked`), and the host scans the whole registry for it.
+  Links to folders are not walked, nor more than `WATCH_DEPTH` levels.
 - If the watched folder disappears its files come out as `Removed`, and as `Created` if it returns.
 
 ## Paths

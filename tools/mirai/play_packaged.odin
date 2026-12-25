@@ -9,6 +9,8 @@ import "mirai:project"
 import "mirai:std/subprocess"
 import "mirai:transport"
 
+PACKAGED_CLIENTS :: 8 // most clients of a run, each a process of its own
+
 Packaged_Play :: struct {
     folder:string,
     clients,ticks,latency,jitter:int,
@@ -19,7 +21,7 @@ packaged_options :: proc(args:[]string) -> (o:Packaged_Play,problem:string) {
     o={clients=1,ticks=60}
     packaged,loss_given:=false,false
     options:=[?]struct {name:string,field:^int,low,high:int}{
-        {"--clients",&o.clients,1,3},{"--ticks",&o.ticks,1,100000},
+        {"--clients",&o.clients,1,PACKAGED_CLIENTS},{"--ticks",&o.ticks,1,100000},
         {"--latency",&o.latency,0,10000},{"--jitter",&o.jitter,0,10000},
     }
     args_loop: for i:=0;i<len(args);i+=1 {
@@ -140,7 +142,7 @@ packaged_run :: proc(o:Packaged_Play,server,game:string,seconds:int) -> (problem
     port:=socket.address.port
     transport.udp_close(&socket)
     if port==0 {return "no UDP port available"}
-    storage:[4]Packaged_Peer
+    storage:[PACKAGED_CLIENTS+1]Packaged_Peer
     peers:=storage[:o.clients+1]
     defer {
         for &p in peers {subprocess.stdin_close(&p.process)}

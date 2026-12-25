@@ -176,6 +176,35 @@ watch_keeps_working_when_its_capacity_is_exhausted :: proc(t:^testing.T) {
     testing.expect_value(t,watch_stats(p,tight).untracked,u64(4))
 }
 
+// The room of a watch grows with its folder, in the middle of a pass and of its events, up to the
+// capacities it was given.
+@(test)
+watch_makes_room_for_a_burst_of_files :: proc(t:^testing.T) {
+    p:=test_headless(t)
+    defer destroy(p)
+    folder:=base.test_folder(t,"watch-burst")
+    FILES :: WATCH_FILES_FIRST*2+100
+    // Longer than the 66 bytes a path is counted as, so the text grows by itself too.
+    long:=strings.repeat("n",90,context.temp_allocator)
+    write(t,folder,"first.txt","x")
+    watch,error:=watch_create(p,{path=folder,recursive=true})
+    testing.expect_value(t,error,Watch_Error.None)
+    defer watch_destroy(p,watch)
+    lines,_:=pass(t,p,watch)
+    expect_lines(t,lines)
+    for i in 0..<FILES {write(t,folder,fmt.tprintf("d%d/%s%d.txt",i%8,long,i),"")}
+    lines,_=pass(t,p,watch)
+    testing.expect_value(t,len(lines),FILES)
+    for i in 1..<len(lines) {testing.expectf(t,lines[i]!=lines[i-1],"%s twice",lines[i])}
+    testing.expect_value(t,watch_stats(p,watch).files,FILES+1)
+    testing.expect_value(t,watch_stats(p,watch).untracked,u64(0))
+    lines,_=pass(t,p,watch)
+    expect_lines(t,lines)
+    write(t,folder,fmt.tprintf("d7/%s7.txt",long),"changed")
+    lines,_=pass(t,p,watch)
+    expect_lines(t,lines,fmt.tprintf("Changed d7/%s7.txt",long))
+}
+
 @(test)
 watch_does_not_walk_a_folder_nobody_touched :: proc(t:^testing.T) {
     p:=test_headless(t)
