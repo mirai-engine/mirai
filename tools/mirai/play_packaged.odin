@@ -57,6 +57,7 @@ Packaged_Peer :: struct {
     process:subprocess.Process,
     path:string,
     offset:i64,
+    open:bool, // it reported its session
     ready:bool,
     tick,from:int,
 }
@@ -86,7 +87,7 @@ packaged_status :: proc(p:^Packaged_Peer,line:string,clients:int,server:bool) ->
     }
     if role!=(server?"Server":"Client") || problems!="0" || refused!="0" ||
        tick<p.tick || joined<0 || connections<0 {return false}
-    p.tick=tick
+    p.tick,p.open=tick,true
     if net=="Connecting" {return !server && !p.ready}
     if net!="Connected" || (server && (connections>clients || joined!=connections)) {return false}
     ready:=server?connections==clients:joined==1
@@ -158,22 +159,31 @@ packaged_run :: proc(o:Packaged_Play,server,game:string,seconds:int) -> (problem
             }
         }
     }
-    for &p,i in peers {
-        p.path=project.path(temp,fmt.tprintf("%d.status",i),allocator=context.temp_allocator)
+    // The clients start once the server serves: it opens its port with its world loaded, and a client gives up
+    // on a port nobody answers.
+    packaged_start :: proc(o:Packaged_Play,peers:[]Packaged_Peer,i:int,server,game:string,port:u16) -> string {
+        p:=&peers[i]
+        error:os.Error
         if i==0 {
-            error=packaged_launch(&p,server,{"--dedicated","--server",fmt.tprint(port)})
+            error=packaged_launch(p,server,{"--dedicated","--server",fmt.tprint(port)})
         } else {
-            error=packaged_launch(&p,game,{"--no-gpu","--new-player","--connect",
+            error=packaged_launch(p,game,{"--no-gpu","--new-player","--connect",
                 fmt.tprintf("127.0.0.1:%d",port),"--latency",fmt.tprint(o.latency),
                 "--jitter",fmt.tprint(o.jitter),"--loss",fmt.tprint(o.loss)})
         }
-        if error!=nil {return fmt.tprintf("cannot start peer %d: %v",i,error)}
+        return error==nil?"":fmt.tprintf("cannot start peer %d: %v",i,error)
     }
+    for &p,i in peers {p.path=project.path(temp,fmt.tprintf("%d.status",i),allocator=context.temp_allocator)}
+    if why:=packaged_start(o,peers,0,server,game,port);why!="" {return why}
+    started:=1
     start:=time.tick_now()
     joined:=false
     for {
         waiting:=-1
-        for &p,i in peers {
+        for ;peers[0].open && started<len(peers);started+=1 {
+            if why:=packaged_start(o,peers,started,server,game,port);why!="" {return why}
+        }
+        for &p,i in peers[:started] {
             if state,err:=subprocess.wait(&p.process,0);err!=os.General_Error.Timeout {
                 return fmt.tprintf("peer %d exited early: %d (%v)",i,state.exit_code,err)
             }

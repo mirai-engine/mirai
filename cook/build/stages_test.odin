@@ -3,6 +3,7 @@ package build
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:project"
@@ -278,6 +279,12 @@ a_seat_camera_is_settled_with_its_driving_before_its_move :: proc(t:^testing.T) 
         }
         testing.expectf(t,at==len(order),"expected %v in this order in %v",order,calls)
     }
+    // A server or a client without a renderer has loaded its launch scene when it opens the network, whose
+    // handshake nothing answers for while the scene loads.
+    inputs:=calls_of(output.game_world,"game_input")
+    launch,launches:=slice.linear_search(inputs,"scene_launch")
+    net,opens:=slice.linear_search(inputs,"net_begin")
+    testing.expectf(t,launches && opens && launch<net,"scene_launch goes before net_begin in %v",inputs)
     for binding in ([]string{"info.world_query_open=p_physics.world_query_open",
                              "info.ground_query_open=p_terrain.ground_query_open",
                              "foliage_interaction_provider:p_foliage.Foliage_Interaction_Provider"}) {

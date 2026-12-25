@@ -92,7 +92,9 @@ The first tick then finds the same content whether or not it was loaded before.
   of the editor. Play also calls it on the document it copies.
 - Mark `prepare` on a step that makes what the simulation stands on, as those of `physics` and
   `terrain`. It must do nothing else with a dt of zero.
-- Without an opening view the launch scene loads whole in the first frame.
+- A dedicated server, or a player without a renderer, loads the launch scene whole and readies it at
+  the head of the first frame (`scene_launch`), before the network opens: a load never holds up a
+  handshake.
 
 ## The player
 
