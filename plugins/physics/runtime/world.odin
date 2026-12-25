@@ -17,22 +17,6 @@ step_world :: proc(w:core.World_Ref,app:^host.App,dt:f32) -> bool {
     return state!=nil && state.ready
 }
 
-// Between frames, readies a world that is about to play: takes what was written as step_world with zero dt, and
-// waits for the collision files and trees it asks for until every body they allow is made. The first tick has
-// then the same ground whether or not something loaded them before.
-prepare_world :: proc(w:core.World_Ref,app:^host.App) -> bool {
-    made:Physics_Stats
-    for {
-        step_world(w,app,0) or_return
-        state:=core.world_storage_of(w,Physics_State)
-        if !state.pending_links && state.sealed_key!=0 {return true}
-        meshes:=core.world_storage_of(core.world_ref(app.shared,app.info,.Shared),Collider_Meshes)
-        // Without a file to wait for, the batch of the step was full, or nothing more has room.
-        if !(meshes!=nil && collider_meshes_wait(meshes,app)) && state.stats==made {return true}
-        made=state.stats
-    }
-}
-
 // Advances by dt a simulation that no world steps, made with state_make: a bake, or the test of a library that
 // makes its bodies itself (owned bodies, breakables). The requests of areas (fields, radial forces and
 // impulses, strain) reach its bodies, which fall with gravity; one that names an entity does nothing and says so.

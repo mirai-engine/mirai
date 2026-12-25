@@ -145,8 +145,7 @@ content_animation_replay_pending :: proc "contextless" (
 
 // Starts loading the file of entry: false when it cannot be read. What already holds its streams (a
 // cooked .anim or a compression of the cache) is built at once, and so is a compression without
-// job threads or in an explicit step (App.stepping), whose ticks would else depend on how long the
-// job takes; else a job compresses and content_animation_finish takes what it built.
+// job threads or under .Sync_Simulation (Content_Policy); else a job compresses and content_animation_finish takes what it built.
 @(private)
 content_animation_start :: proc(app:^App,entry:^Content_Animation) -> bool {
     c:=app.content
@@ -161,7 +160,7 @@ content_animation_start :: proc(app:^App,entry:^Content_Animation) -> bool {
     }
     load.read_ns=time.duration_nanoseconds(time.tick_since(started))
     entry.load=load
-    if load.compress && load.system!=nil && !app.stepping {
+    if load.compress && load.system!=nil && app.content_policy==.Async {
         jobs.run(&app.jobs,jobs.OWNER,.Background,content_animation_build,load,&load.counter)
         return true
     }

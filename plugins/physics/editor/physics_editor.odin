@@ -44,7 +44,7 @@ PHYSICS_COMPONENTS_DEFAULT :: Physics_Components{provider={added=collider_compan
 @(storage)
 Physics_Simulation :: struct {provider:editor.Simulation_Provider}
 
-PHYSICS_SIMULATION_DEFAULT :: Physics_Simulation{provider={owner=body_owner,move=body_move,release=body_release,step=phys.step_world,prepare=phys.prepare_world,limit=simulation_limit}}
+PHYSICS_SIMULATION_DEFAULT :: Physics_Simulation{provider={owner=body_owner,move=body_move,release=body_release,step=phys.step_world,limit=simulation_limit}}
 
 @(storage)
 Physics_Bodies :: struct {provider:editor.Body_Provider}

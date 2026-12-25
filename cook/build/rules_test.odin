@@ -63,6 +63,7 @@ import "mirai:ui"
         {project.path(game,"game","game.odin",allocator=context.temp_allocator),"package game\nimport editor \"project:editor\"\n"+`@(step="fixed") steady :: proc() {}
 @(step="fixed") counted :: proc() -> int {return 0}
 @(step="fixed") five :: 5
+@(step="late",prepare) readied_late :: proc() {}
 @(step="later") misplaced :: proc() {}
 @(step="fixed",loops="arcade") lost_loop :: proc() {}
 @(params) Odd :: distinct int
@@ -101,6 +102,7 @@ import "mirai:ui"
         "MOVE_ has an empty name",
         "a step steady already exists in",
         "counted returns something",
+        "readied_late has prepare, which runs a fixed step of the game",
         "@(step) on five, which is not a procedure",
         `misplaced has the phase "later"`,
         `lost_loop has the loop "arcade"`,
