@@ -78,6 +78,7 @@ Tags `mirai:"..."`:
 | `label=`, `unit=`, `min=`, `max=`, `icons=` | Name, unit, limits (also checked by API and Paste), icons. |
 | `section=Title` | A fold for the fields that follow. |
 | `mode=A\|B` | Shown only while the field `mode` of its struct has one of those values. |
+| `mode=name:A\|B` | The same, by its enum field `name`. A `.records` column carries it as its `mode` (`density_model:Linear\|Polynomial`); the grid shows the cell faint in a row it does not apply to. |
 
 - Use `section=` only in types of more than 12 rows and without reordering fields; the first field
   carries its own. On a line with several names the tag belongs to all, so the field that opens a

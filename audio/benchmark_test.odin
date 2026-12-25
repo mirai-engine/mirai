@@ -13,12 +13,22 @@ Scenario :: enum {
     // Sounds at the rate of the mixer, as every imported one is: at their own pitch they are
     // copied, at another resampled.
     Mono_Direct,Mono_Pitched,Stereo_Direct,Stereo_Pitched,
-    // Spatial voices that move every 10 ms: within 2.5 m and in sight, 30 to 50 m away, or hidden.
-    Speakers_Near,Speakers_Far,Speakers_Occluded,Headphones_Near,Headphones_Far,Headphones_Occluded,
+    // Spatial voices that move every 10 ms: within 2.5 m and in sight, 30 to 50 m away, hidden, or
+    // within 2.5 m of a listener in CO2, which takes the highs past 24 dB; or near with the 24 early reflections of
+    // a box room of 6 by 3 by 4 m, two orders of image sources, whose delays move with them.
+    Speakers_Near,Speakers_Far,Speakers_Occluded,Speakers_Gas,Speakers_Reflected,
+    // Near and reflected as Speakers_Reflected, stereo voices: by their mid and by each channel (Reflection_Width).
+    Speakers_Reflected_Stereo,
+    // Near, each a voice whose vocal tract SF6 fills (formants moved by 0.389): FORMANT_SLOTS of them move theirs.
+    Speakers_Sung,
+    Headphones_Near,Headphones_Far,Headphones_Occluded,Headphones_Gas,Headphones_Reflected,
     Mixed_Buses,
+    // Voices that send half of themselves to the room reverb, ringing for about a second: the plate and the network.
+    Room_Reverb,
 }
 
-// Time to mix 10 ms of audio (480 frames at 48 kHz) with every voice playing.
+// Time to mix 10 ms of audio (480 frames at 48 kHz) with every voice playing; the spatial scenarios at each
+// Eq_Depth, the room reverb at each Reverb_Model.
 @(test)
 benchmark_mixing_ten_milliseconds :: proc(t:^testing.T) {
     if !AUDIO_BENCHMARK {return}
@@ -29,12 +39,18 @@ benchmark_mixing_ten_milliseconds :: proc(t:^testing.T) {
     times:=make([]f64,RUNS)
     defer delete(times)
     for scenario in Scenario {
-        for count in ([?]int{64,256}) {
-            headphones:=scenario>=.Headphones_Near && scenario<=.Headphones_Occluded
-            spatial:=scenario>=.Speakers_Near && scenario<=.Headphones_Occluded
-            far:=scenario==.Speakers_Far || scenario==.Headphones_Far
-            m:=test_mixer(t,{voice_capacity=count,command_capacity=4096,output=.Headphones if headphones else .Speakers})
+        headphones:=scenario>=.Headphones_Near && scenario<=.Headphones_Reflected
+        spatial:=scenario>=.Speakers_Near && scenario<=.Headphones_Reflected
+        reflected:=scenario==.Speakers_Reflected || scenario==.Headphones_Reflected || scenario==.Speakers_Reflected_Stereo
+        far:=scenario==.Speakers_Far || scenario==.Headphones_Far
+        gas:=scenario==.Speakers_Gas || scenario==.Headphones_Gas
+        for depth in Eq_Depth do for model in Reverb_Model do for width in Reflection_Width do for count in ([?]int{64,256}) {
+            if depth!=.Steam_Audio && !spatial || model!=.Plate && scenario!=.Room_Reverb {continue}
+            if width!=.Mid && scenario!=.Speakers_Reflected_Stereo {continue}
+            m:=test_mixer(t,{voice_capacity=count,command_capacity=16384,output=.Headphones if headphones else .Speakers,eq_depth=depth,reverb_model=model,reflection_width=width})
             defer mixer_destroy(m)
+            if scenario==.Room_Reverb {testing.expect(t,reverb_set(m,{room_size=0.125,wet=1,width=1}))}
+            if gas {testing.expect(t,listener_air_set(m,0,{0.005173,0.2055,6.4669},266))}
             mono:=test_mono(t,m,RATE,proc(i:int) -> f32 {return 0.01*math.sin_f32(f32(i)*0.05)})
             stereo:=test_stereo(t,m,RATE,proc(i:int) -> f32 {return 0.01*math.sin_f32(f32(i)*0.05)})
             buses:[3]Bus
@@ -57,15 +73,22 @@ benchmark_mixing_ten_milliseconds :: proc(t:^testing.T) {
                 case .Mono_Pitched:desc.pitch=0.8+f32(i%8)*0.05
                 case .Stereo_Direct:sound=stereo
                 case .Stereo_Pitched:sound=stereo;desc.pitch=0.8+f32(i%8)*0.05
-                case .Speakers_Near,.Speakers_Far,.Speakers_Occluded,.Headphones_Near,.Headphones_Far,.Headphones_Occluded:
+                case .Speakers_Near,.Speakers_Far,.Speakers_Occluded,.Speakers_Gas,.Speakers_Reflected,.Speakers_Reflected_Stereo,.Speakers_Sung,.Headphones_Near,.Headphones_Far,.Headphones_Occluded,.Headphones_Gas,.Headphones_Reflected:
                     desc.spatial=true;desc.doppler=1
                     desc.position=bench_place(i,0,far)
                     if scenario==.Speakers_Occluded || scenario==.Headphones_Occluded {desc.occlusion=1}
+                    if scenario==.Speakers_Sung {desc.formants=0.389}
+                    if scenario==.Speakers_Reflected_Stereo {sound=stereo;desc.attenuation.spread=2}
+                case .Room_Reverb:desc.reverb=0.5
                 case .Mixed_Buses:
                     sound=stereo if i%4==1 else mono;desc.pitch=0.9 if i%2==0 else 1
                     desc.bus=buses[i%3];desc.spatial=i%4==0;desc.position={f32(i%16)-8,0,-2}
                 }
                 voice=voice_play(m,sound,desc)
+                if reflected {
+                    images:=bench_images(desc.position)
+                    testing.expect(t,voice_set_reflections(m,voice,images[:]))
+                }
             }
             testing.expect_value(t,mixer_stats(m).commands_dropped,u64(0))
             mixer_render(m,out)
@@ -81,9 +104,28 @@ benchmark_mixing_ten_milliseconds :: proc(t:^testing.T) {
                 sample=f64(time.duration_microseconds(time.tick_since(start)))
             }
             slice.sort(times)
-            fmt.printfln("%-17v %3d voices: median %7.1f us, best %7.1f us, 99th percentile %7.1f us (%.2f%% of 10 ms)",scenario,count,times[RUNS/2],times[0],times[RUNS*99/100],times[RUNS/2]/100)
+            fmt.printfln("%-25v %-11v %-7v %-6v %3d voices: median %7.1f us, best %7.1f us, 99th percentile %7.1f us (%.2f%% of 10 ms)",scenario,depth,model,width,count,times[RUNS/2],times[0],times[RUNS*99/100],times[RUNS/2]/100)
         }
     }
+}
+
+// The 24 image sources of a source at p in a box of 6 by 3 by 4 m about the origin, up to two reflections: the
+// lattice of Allen and Berkley 1979, each wall giving back 0.9, 0.8 and 0.7 of the bands.
+@(private="file")
+bench_images :: proc(p:[3]f32) -> (images:[REFLECTIONS_MAX]Reflection) {
+    half:=[3]f32{3,1.5,2}
+    k:=0
+    for nx in -2..=2 do for ny in -2..=2 do for nz in -2..=2 {
+        order:=abs(nx)+abs(ny)+abs(nz)
+        if order==0 || order>2 {continue}
+        n:=[3]int{nx,ny,nz}
+        for axis in 0..<3 {
+            images[k].position[axis]=p[axis]+2*half[axis]*f32(n[axis]) if n[axis]%2==0 else 2*half[axis]*f32(n[axis])-p[axis]
+        }
+        images[k].reflectance=[3]f32{0.9,0.8,0.7}*[3]f32{0.9,0.8,0.7} if order==2 else {0.9,0.8,0.7}
+        k+=1
+    }
+    return
 }
 
 // Where spatial voice i is in run: around the listener, ahead, drifting.

@@ -76,6 +76,7 @@ Audio_World :: struct {
     reverbs:core.Table(Audio_Reverb),
     volumes:core.Table(volume.Volume),
     sections:core.Table(scene.Scene_Reference),
+    tracts:core.Table(Vocal_Tract),
     view:core.View,
 }
 
@@ -107,7 +108,7 @@ world_destroy :: proc(w:^Heard_World) {
 
 @(private="file")
 world_run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,dt:f32=1.0/60) {
-    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
+    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,{},nil,nil,{},{}}
     sources_update(core.read(&w.sources),&w.states,hearing,dt,&w.voices,listener,app,nil)
     test_world_settle(&w.data)
 }
@@ -184,25 +185,25 @@ a_sound_request_plays_once_and_not_again_when_its_tick_runs_again :: proc(t:^tes
     testing.expect(t,reserve(&copied.items,SOUND_REQUESTS)==nil)
     testing.expect(t,core.value_copy(&copied,&sounds,type_info_of(Sound_Requests)))
     testing.expect(t,len(copied.items)==1 && copied.items[0].sound==STEPS && copied.items[0].placed,"a copy of the world carries what waits")
-    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     testing.expect_value(t,len(sounds.items),0)
-    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     // A rollback brings back the copy, and the tick asks again as it runs again.
     play(&copied,STEPS,at=[3]f32{1,0,0})
-    audio_requests(&copied,replay,fixed,&played,{},&f.app,&problems)
+    audio_requests(&copied,replay,fixed,&played,{},{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     testing.expect_value(t,len(copied.items),0)
     testing.expect_value(t,problems.count,0)
     play(&sounds,HUM,bus=Audio_Bus(AUDIO_BUS_CAPACITY))
-    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},{},&f.app,&problems)
     testing.expect(t,mixer.mixer_stats(m).voices_played==1 && core.problem_find(&problems,core.NONE,"audio.bus")!=nil,"a bus over the capacity plays nothing and says so")
     nan,inf:=math.nan_f32(),math.inf_f32(1)
     play(&sounds,HUM,volume=nan)
     play(&sounds,HUM,pitch=-1)
     play(&sounds,HUM,at=[3]f32{0,inf,0})
-    audio_requests(&sounds,tick,fixed,&played,{},&f.app,&problems)
+    audio_requests(&sounds,tick,fixed,&played,{},{},&f.app,&problems)
     refused:=core.problem_find(&problems,core.NONE,"audio.request")
     testing.expect(t,mixer.mixer_stats(m).voices_played==1 && refused!=nil && refused.count==3,"what is not a number plays nothing and says so")
 }
@@ -227,7 +228,7 @@ a_sound_plays_by_its_path_in_the_assets :: proc(t:^testing.T) {
         played:=mixer.mixer_stats(f.app.mixer).voices_played
         play(&sounds,c.path)
         play(&sounds,c.path,at=[3]f32{1,0,0})
-        audio_requests(&sounds,tick,{},nil,{},&f.app,&problems)
+        audio_requests(&sounds,tick,{},nil,{},{},&f.app,&problems)
         testing.expectf(t,(mixer.mixer_stats(f.app.mixer).voices_played==played+2)==c.plays,"%q plays: %v",c.path,!c.plays)
         testing.expectf(t,(core.problem_find(&problems,core.NONE,"audio.sound")==nil)==c.plays,"%q says why it does not play",c.path)
     }
@@ -280,7 +281,7 @@ a_set_that_plays_all_starts_every_layer_after_its_delay_to_the_sample :: proc(t:
     out:=make([]f32,1100*2,context.temp_allocator)
     mixer.mixer_render(m,out[:200])
     play(&sounds,STEPS)
-    audio_requests(&sounds,core.Time{},{},nil,{},&f.app,&problems)
+    audio_requests(&sounds,core.Time{},{},nil,{},{},&f.app,&problems)
     testing.expect_value(t,problems.count,0)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(2))
     // A loaded sound decodes as it plays: here, before every render.
@@ -328,11 +329,11 @@ a_rollback_plays_each_sound_of_a_tick_once_and_what_only_the_correction_asks :: 
     for step in steps {
         for left:=step.noise;left>0;left-=SOUND_REQUESTS/2 {
             for _ in 0..<min(left,SOUND_REQUESTS/2) {play(&sounds,"missing.sound")}
-            audio_requests(&sounds,core.Time{tick=step.tick},core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
+            audio_requests(&sounds,core.Time{tick=step.tick},core.Frame_Time{phase=.Fixed},&played,{},{},&f.app,nil)
         }
         for ask in step.asks {play(&sounds,ask.sound,at=ask.at,by=ask.by)}
         time:=core.Time{tick=step.tick,dt=1.0/60,playing=!step.editor,resimulating=step.again}
-        audio_requests(&sounds,time,core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
+        audio_requests(&sounds,time,core.Frame_Time{phase=.Fixed},&played,{},{},&f.app,nil)
         testing.expectf(t,mixer.mixer_stats(m).voices_played==step.played,"%s: %d played, wants %d",step.what,mixer.mixer_stats(m).voices_played,step.played)
         mixer.mixer_update(m)
     }
@@ -368,7 +369,7 @@ a_cue_plays_its_sound_once_per_entity_and_tick_through_a_rollback :: proc(t:^tes
             for ask in run.asks {
                 cue_play(&sounds,&births,cue,channel,mm.Transform{position={ask.x,0,0},rotation=1,scale=1},ask.by)
             }
-            audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=run.again},core.Frame_Time{phase=.Fixed},&played,{},&f.app,nil)
+            audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=run.again},core.Frame_Time{phase=.Fixed},&played,{},{},&f.app,nil)
             mixer.mixer_update(f.app.mixer)
         }
         testing.expectf(t,mixer.mixer_stats(f.app.mixer).voices_played==c.played,"%s: %d played, wants %d",c.name,mixer.mixer_stats(f.app.mixer).voices_played,c.played)
@@ -406,11 +407,11 @@ each_sound_request_keeps_what_became_of_it :: proc(t:^testing.T) {
     play(&sounds,HUM,bus=Audio_Bus(AUDIO_BUS_CAPACITY))
     play(&sounds,"missing.sound")
     play(&sounds,base.Asset_Id{9,9},at=[3]f32{0,0,4})
-    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true},fixed,&played,core.ref(&listeners),&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true},fixed,&played,core.ref(&listeners),{},&f.app,nil)
     play(&sounds,HUM,by=E)
-    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=true},fixed,&played,core.ref(&listeners),&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10,dt=1.0/60,playing=true,resimulating=true},fixed,&played,core.ref(&listeners),{},&f.app,nil)
     play(&sounds,"hum.sound")
-    audio_requests(&sounds,core.Time{tick=10},{},&played,core.ref(&listeners),&f.app,nil)
+    audio_requests(&sounds,core.Time{tick=10},{},&played,core.ref(&listeners),{},&f.app,nil)
     Want :: struct {sound:base.Asset_Id,outcome:One_Shot_Outcome,distance:f32}
     wants:=[]Want{{HUM,.Played,0},{HUM,.Culled_Distance,1000},{HUM,.Rejected_Mixer,0},{{9,9},.Missing_Asset,1}}
     older,newer:=sounds_played(&played)
@@ -467,14 +468,14 @@ the_sounds_played_stay_out_of_the_copies_of_the_world :: proc(t:^testing.T) {
     E:=core.entity_make(5,1)
     fixed:=core.Frame_Time{phase=.Fixed}
     play(&world.sounds,HUM,by=E)
-    audio_requests(&world.sounds,core.Time{tick=4,playing=true},fixed,played,{},app,nil)
+    audio_requests(&world.sounds,core.Time{tick=4,playing=true},fixed,played,{},{},app,nil)
     voices:=mixer.mixer_stats(app.mixer).voices_played
     testing.expect_value(t,played.count,u64(1))
     // The rollback restores the World and runs the tick again.
     testing.expect(t,core.world_copy(&info,world,&snapshot))
     testing.expect(t,host.app_world_storage(app,world,Sounds_Played)==played && played.count==1,"the copy brought back no ring")
     play(&world.sounds,HUM,by=E)
-    audio_requests(&world.sounds,core.Time{tick=4,playing=true,resimulating=true},fixed,played,{},app,nil)
+    audio_requests(&world.sounds,core.Time{tick=4,playing=true,resimulating=true},fixed,played,{},{},app,nil)
     testing.expect_value(t,mixer.mixer_stats(app.mixer).voices_played,voices)
     testing.expect(t,played.count==1 && played.deduped==1)
 }
@@ -663,7 +664,9 @@ half_wall_probe :: proc(user:rawptr,origin,direction:[3]f32,length,radius:f32,ig
 }
 
 // A source as wide as its radius behind the edge of a wall is partly hidden,
-// and what hides it lets through what its material says.
+// and what hides it lets through what its material says, or what bends
+// around its edge 0.3 m off the line to it where that is more (diffraction_around):
+// in the lows and the middle band, more than the material lets through.
 @(test)
 a_wide_source_behind_the_edge_of_a_wall_is_partly_hidden :: proc(t:^testing.T) {
     f:=new(Fixture)
@@ -686,7 +689,24 @@ a_wide_source_behind_the_edge_of_a_wall_is_partly_hidden :: proc(t:^testing.T) {
     testing.expectf(t,state.occlusion>0.2 && state.occlusion<0.95,"part of it is hidden: %v",state.occlusion)
     entry:=core.entity_map_get(&w.voices.entries,e)
     testing.expect(t,entry!=nil)
-    testing.expectf(t,abs(entry.transmission[0]-0.5)<1e-5 && abs(entry.transmission[2]-0.04)<1e-5,"the material of the wall: %v",entry.transmission)
+    bent,found:=diffraction_around(&Hearing{query=w.query},e,{0,0,-10},{},343)
+    testing.expectf(t,found && bent[0]>0.5 && bent[1]>0.25,"around the edge: %v",bent)
+    // The edge sources along an edge that goes on, as this one does, give what the UTD gives within 1.5 dB.
+    sources,_:=diffraction_around(&Hearing{query=w.query,diffraction=.Btm},e,{0,0,-10},{},343)
+    for b in 0..<mixer.BANDS {testing.expectf(t,abs(20*math.log10(sources[b]/bent[b]))<1.5,"BTM %v, UTD %v",sources,bent)}
+    for want,b in ([mixer.BANDS]f32{0.5,0.25,0.04}) {
+        testing.expectf(t,abs(entry.transmission[b]-max(want,bent[b]))<1e-3,"the wall or its edge: %v, bent %v",entry.transmission,bent)
+    }
+    // With diffraction Off it is heard only through the wall, and with Utd around its edge again.
+    for form in ([2]mixer.Edge_Diffraction{.Off,.Utd}) {
+        testing.expect(t,mixer.mixer_set_diffraction(f.app.mixer,form))
+        world_run(&w,&listener,&f.app)
+        entry=core.entity_map_get(&w.voices.entries,e)
+        for want,b in ([mixer.BANDS]f32{0.5,0.25,0.04}) {
+            expected:=want if form==.Off else max(want,bent[b])
+            testing.expectf(t,abs(entry.transmission[b]-expected)<1e-3,"%v: %v",form,entry.transmission)
+        }
+    }
     // Each frame tests a few of its points again: it stays where it is while nothing moves.
     before:=state.occlusion
     for _ in 0..<OCCLUSION_SAMPLES/OCCLUSION_SAMPLES_PER_FRAME {world_run(&w,&listener,&f.app)}
@@ -735,8 +755,9 @@ the_reverb_is_that_of_the_volumes_the_listener_is_in :: proc(t:^testing.T) {
     settings:Audio_Settings
     w.view=core.View{position={0,15,0},rotation=1}
     mixer_reverb:Mixer_Reverb
-    run :: proc(p:^Audio_World,settings:^Audio_Settings,dt:f32,r:^Mixer_Reverb,app:^host.App) {
-        audio_reverb(core.read(&p.reverbs),core.read(&p.volumes),core.read(&p.worlds),nil,nil,nil,core.read(&p.listeners),core.ref(&p.view),core.ref(settings),{},{dt=dt},r,app.mixer,{})
+    rooms:Audio_Rooms
+    run :: proc(p:^Audio_World,settings:^Audio_Settings,dt:f32,r:^Mixer_Reverb,app:^host.App,rooms:^Audio_Rooms=nil) {
+        audio_reverb(core.read(&p.reverbs),core.read(&p.volumes),core.read(&p.worlds),nil,nil,nil,core.read(&p.listeners),core.ref(&p.view),core.ref(settings),{},{dt=dt},r,app.mixer,{},core.ref(rooms))
     }
     run(&w,&settings,0.1,&mixer_reverb,&f.app)
     got,_:=mixer.reverb_get(f.app.mixer)
@@ -748,6 +769,53 @@ the_reverb_is_that_of_the_volumes_the_listener_is_in :: proc(t:^testing.T) {
     for _ in 0..<40 {run(&w,&settings,0.1,&mixer_reverb,&f.app)}
     got,_=mixer.reverb_get(f.app.mixer)
     testing.expect(t,got==(^Reverb)(&hall)^,"and gets there")
+    // A room measured to ring for some times gives them to the mixer, which rings as they say instead of its
+    // room_size and damping; unmeasured again, none.
+    testing.expect(t,mixer.room_times(f.app.mixer)=={})
+    rooms.listeners[0]={0.2,0.15,0.1}
+    run(&w,&settings,0.1,&mixer_reverb,&f.app,&rooms)
+    for want,b in ([mixer.BANDS]f32{0.2,0.15,0.1}) {testing.expectf(t,abs(mixer.room_times(f.app.mixer)[b]-want)<1e-6,"%v",mixer.room_times(f.app.mixer))}
+    rooms.listeners[0]={}
+    run(&w,&settings,0.1,&mixer_reverb,&f.app,&rooms)
+    testing.expect(t,mixer.room_times(f.app.mixer)=={})
+}
+
+// The times of the rooms of several listeners are their average in log time over those measured; one in a medium of
+// its own, or measured in only some bands, counts for none.
+@(test)
+rooms_ring_for_the_average_of_their_listeners :: proc(t:^testing.T) {
+    rooms:Audio_Rooms
+    rooms.listeners[0]={0.2,0.1,0.05}
+    rooms.listeners[1]={0.8,0.4,0.2}
+    rooms.listeners[2]={1,0,1}
+    // Their levels so too, of the rooms whose times count: the third, unmeasured in a band, counts for none.
+    rooms.levels[0]={1,2,4}
+    rooms.levels[1]={4,8,16}
+    rooms.levels[2]={9,9,9}
+    // The walls the scattering network rings in are those of the first room heard.
+    rooms.nodes[0].count,rooms.nodes[1].count=4,6
+    times,levels,nodes:=rooms_times(&rooms,nil,nil,3)
+    testing.expect_value(t,nodes.count,4)
+    for want,b in ([mixer.BANDS]f32{0.4,0.2,0.1}) {testing.expectf(t,abs(times[b]-want)<1e-5,"%v",times)}
+    for want,b in ([mixer.BANDS]f32{2,4,8}) {testing.expectf(t,abs(levels[b]-want)<1e-5,"%v",levels)}
+    medium:Audio_Medium
+    medium.listeners[1]=Medium{weight=1,sound_speed=1482}
+    medium.listeners[0]=Medium{weight=1,sound_speed=1482}
+    medium.listeners[1]={}
+    times,levels,nodes=rooms_times(&rooms,&medium,nil,3)
+    testing.expect_value(t,nodes.count,6)
+    medium.listeners[0]={}
+    medium.listeners[1]=Medium{weight=1,sound_speed=1482}
+    times,levels,_=rooms_times(&rooms,&medium,nil,3)
+    for want,b in rooms.listeners[0] {testing.expectf(t,abs(times[b]-want)<1e-6,"%v",times)}
+    for want,b in rooms.levels[0] {testing.expectf(t,abs(levels[b]-want)<1e-5,"%v",levels)}
+    // A room measured in time but not in level rings at its wet.
+    rooms.levels[0]={}
+    _,levels,_=rooms_times(&rooms,&medium,nil,3)
+    testing.expect_value(t,levels,[mixer.BANDS]f32{})
+    none_times,none_levels,_:=rooms_times(nil,nil,nil,3)
+    no_times,_,_:=rooms_times(&rooms,nil,nil,0)
+    testing.expect(t,none_times=={} && none_levels=={} && no_times=={})
 }
 
 @(test)
@@ -837,7 +905,7 @@ the_medium_of_each_listener_dulls_the_master_or_its_voices :: proc(t:^testing.T)
     mixed:Mixer_Reverb
     settings:Audio_Settings
     hear :: proc(room:^Audio_World,settings:^Audio_Settings,medium:^Audio_Medium,mixed:^Mixer_Reverb,app:^host.App) -> Reverb {
-        for _ in 0..<60 {audio_reverb(core.read(&room.reverbs),core.read(&room.volumes),core.read(&room.worlds),nil,core.read(&room.sections),nil,core.read(&room.listeners),core.ref(&room.view),core.ref(settings),core.ref(medium),{dt=0.1},mixed,app.mixer,{})}
+        for _ in 0..<60 {audio_reverb(core.read(&room.reverbs),core.read(&room.volumes),core.read(&room.worlds),nil,core.read(&room.sections),nil,core.read(&room.listeners),core.ref(&room.view),core.ref(settings),core.ref(medium),{dt=0.1},mixed,app.mixer,{},{})}
         got,_:=mixer.reverb_get(app.mixer)
         return got
     }
@@ -887,9 +955,30 @@ the_output_follows_the_setting_and_the_default_plays_while_it_is_not_connected :
     applied:Mixer_Output
     problems:core.Problems
     output:Audio_Output
-    // Without an output of the system there is nothing to change.
+    // Without an output of the system there is nothing to change but how the mixer mixes: the depth of its
+    // EQ follows the setting, and one that is none of its values is Steam Audio's.
     audio_output(output,&applied,&app,&problems)
     testing.expect(t,!applied.set)
+    output.eq_depth=.Deep
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_eq_depth(m),Eq_Depth.Deep)
+    output.eq_depth=Eq_Depth(9)
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_eq_depth(m),Eq_Depth.Steam_Audio)
+    output.eq_depth=.Steam_Audio
+    output.reverb_model=.Network
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_reverb_model(m),Reverb_Model.Network)
+    output.reverb_model=Reverb_Model(9)
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_reverb_model(m),Reverb_Model.Plate)
+    output.reverb_model=.Plate
+    output.reflection_width=.Stereo
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_reflection_width(m),Reflection_Width.Stereo)
+    output.reflection_width=Reflection_Width(9)
+    audio_output(output,&applied,&app,&problems)
+    testing.expect_value(t,mixer.mixer_reflection_width(m),Reflection_Width.Mid)
     if !testing.expect_value(t,platform.audio_device_open(p,m,{driver="dummy"}),platform.Audio_Error.None) {return}
     audio_output(output,&applied,&app,&problems)
     testing.expect(t,applied.set && problems.count==0)
@@ -1017,7 +1106,7 @@ a_placed_request_plays_as_a_source_at_its_place :: proc(t:^testing.T) {
     sounds:Sound_Requests
     defer core.value_free(&sounds,type_info_of(Sound_Requests))
     play(&sounds,HUM,at=at)
-    audio_requests(&sounds,core.Time{},{},nil,{},&f.app,nil)
+    audio_requests(&sounds,core.Time{},{},nil,{},{},&f.app,nil)
     requested:=heard(m)
     listener:Mixer_Listeners
     source:=AUDIO_SOURCE_DEFAULT;source.sound,source.spatial=HUM,true
@@ -1085,7 +1174,7 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
     for _ in 0..<100 {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,{},nil,nil,{},{}}
         {
             context.allocator,context.temp_allocator=mem.tracking_allocator(&track),mem.tracking_allocator(&track)
             sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,nil)
@@ -1134,8 +1223,8 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
         test_world_settle(&sw.data)
         step_audio :: proc(w:^Heard_World,l:^Mixer_Listeners,app:^host.App,paused:bool,frames:int) -> []f32 {
             test_world_settle(&w.data)
-            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},{}}
-            audio_sources(core.read(&w.sources),&w.states,space,{dt=1.0/60},{paused=paused},&w.voices,l,app,nil)
+            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},{},{},nil}
+            audio_sources(core.read(&w.sources),&w.states,space,{dt=1.0/60},{paused=paused},&w.voices,l,{},app,nil)
             test_world_settle(&w.data)
             out:=make([]f32,frames*2,context.temp_allocator)
             mixer.mixer_render(app.mixer,out)
@@ -1195,7 +1284,7 @@ a_source_of_hostile_values_is_refused :: proc(t:^testing.T) {
         w:Heard_World
         e,made:=world_init(t,&w,source,{0,0,-2})
         if !made {return}
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,{},nil,nil,{},{}}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,&problems)
         testing.expectf(t,core.entity_map_get(&w.voices.entries,e)==nil && core.problem_find(&problems,e,"audio.source")!=nil,"%s is refused",c.name)
         world_destroy(&w)
@@ -1218,7 +1307,7 @@ a_request_is_heard_as_its_set_says :: proc(t:^testing.T) {
         sounds:Sound_Requests
         play(&sounds,STEPS,at=[3]f32{0,0,-50})
         play(&sounds,STEPS,at=[3]f32{0,0,-200})
-        audio_requests(&sounds,core.Time{},{},nil,core.ref(&listener),&f.app,&problems)
+        audio_requests(&sounds,core.Time{},{},nil,core.ref(&listener),{},&f.app,&problems)
         stats:=mixer.mixer_stats(m)
         testing.expectf(t,stats.voices_played==(2 if c.plays else 0),"within %v m: %d played",c.max_distance,stats.voices_played)
         testing.expect_value(t,problems.count,0)
@@ -1274,8 +1363,9 @@ each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^test
     wall:=false
     w.query={user=&wall,probe=east_wall_probe}
     medium:Audio_Medium
-    run :: proc(w:^Heard_World,listeners:^Mixer_Listeners,medium:^Audio_Medium,app:^host.App) {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false}
+    atmosphere:Audio_Atmosphere
+    run :: proc(w:^Heard_World,listeners:^Mixer_Listeners,medium:^Audio_Medium,app:^host.App,atmosphere:^Audio_Atmosphere=nil) {
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false,core.ref(atmosphere),nil,nil,{},{}}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listeners,app,nil)
         test_world_settle(&w.data)
         out:[mixer.CHUNK_FRAMES*2]f32
@@ -1336,6 +1426,41 @@ each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^test
     medium.listeners[0]=Medium{lowpass=800,weight=1}
     run(&w,&listeners,&medium,&f.app)
     testing.expect(t,listeners.slots[0].medium==[mixer.BANDS]f32{1,1,1} && listeners.slots[1].medium==[mixer.BANDS]f32{1,1,1})
+
+    // In a medium with its own acoustics, each hears through its own, halfway at half its weight; in the
+    // air, through the air.
+    medium.listeners[0]=Medium{weight=1,sound_speed=1482,absorption={0,0.001,0.01}}
+    medium.listeners[1]=Medium{weight=0.5,sound_speed=1482,absorption={0,0.001,0.01}}
+    run(&w,&listeners,&medium,&f.app)
+    testing.expect(t,listeners.slots[0].sound_speed==1482 && listeners.slots[0].absorption==[mixer.BANDS]f32{0,0.001,0.01})
+    halfway:=(mixer.AIR_SPEED+1482)/2
+    testing.expectf(t,abs(listeners.slots[1].sound_speed-halfway)<1e-3,"halfway: %v m/s, not %v",listeners.slots[1].sound_speed,halfway)
+    // Out of the medium, the standard air of AUDIO_ATMOSPHERE_DEFAULT: its fields are f32, so its bands are
+    // AIR_ABSORPTION within their rounding.
+    standard :: proc(l:Mixer_Listener) -> bool {
+        if abs(l.sound_speed-mixer.AIR_SPEED)>1e-3 {return false}
+        want:=mixer.AIR_ABSORPTION
+        for a,i in l.absorption {
+            if abs(a-want[i])>1e-5*want[i] {return false}
+        }
+        return true
+    }
+    medium.listeners={}
+    run(&w,&listeners,&medium,&f.app)
+    testing.expectf(t,standard(listeners.slots[0]),"%v",listeners.slots[0])
+
+    // The air of an Audio_Atmosphere: dry at 0 C, about Cramer's 331.46 m/s, and less of the highs taken.
+    // One the models do not take is reported, and the standard air heard.
+    atmosphere=Audio_Atmosphere{temperature=273.15,humidity=0,pressure=101325}
+    run(&w,&listeners,&medium,&f.app,&atmosphere)
+    cold,_,_:=mixer.air_bands(atmosphere_air(atmosphere))
+    testing.expectf(t,abs(listeners.slots[0].sound_speed-331.46)<0.02 && listeners.slots[1].absorption==cold,"%v m/s, %v",listeners.slots[0].sound_speed,listeners.slots[1].absorption)
+    testing.expect(t,listeners.air.atmosphere==atmosphere,"taken once, when it changes")
+    atmosphere.pressure=-5
+    problems:core.Problems
+    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(&medium),{},w.query,0,false,core.ref(&atmosphere),nil,nil,{},{}}
+    sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listeners,&f.app,&problems)
+    testing.expect(t,listeners.slots[0].sound_speed==mixer.AIR_SPEED && problems.count>0,"refused, reported, the standard air heard")
 }
 
 // A one-shot far from the first player and near the second plays, from the
@@ -1356,11 +1481,36 @@ a_request_near_any_listener_plays_from_the_nearest :: proc(t:^testing.T) {
     defer core.value_free(&sounds,type_info_of(Sound_Requests))
     play(&sounds,STEPS,at=[3]f32{295,0,0})
     play(&sounds,STEPS,at=[3]f32{150,0,0})
-    audio_requests(&sounds,core.Time{},{},nil,core.ref(&listeners),&f.app,&problems)
+    audio_requests(&sounds,core.Time{},{},nil,core.ref(&listeners),{},&f.app,&problems)
     testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(1))
     out:[mixer.CHUNK_FRAMES*2]f32
     mixer.mixer_render(m,out[:])
     testing.expectf(t,m.voices[0].listener==1 && m.voices[0].direct_gain>0.15,"heard from the second, 5 m away: from %d at %v",m.voices[0].listener,m.voices[0].direct_gain)
+}
+
+// A one-shot placed under the water, heard from the air right above it at the surface, plays at what crosses the
+// surface of its amplitude, as one in the air plays whole: the splash of a stone that sinks.
+@(test)
+a_request_under_the_water_crosses_the_surface :: proc(t:^testing.T) {
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
+    m:=f.app.mixer
+    listeners:=Mixer_Listeners{slots={0={rotation=1}},count=1,air={impedance=413,speed=343,set=true}}
+    medium:Audio_Medium
+    medium.regions[0]={lo={-5,-10,-5},hi={5,0,5},impedance=998.2*1482,sound_speed=1482}
+    medium.count=1
+    sounds:Sound_Requests
+    defer core.value_free(&sounds,type_info_of(Sound_Requests))
+    play(&sounds,STEPS,at=[3]f32{0,-2,0})
+    play(&sounds,STEPS,at=[3]f32{0,2,0})
+    audio_requests(&sounds,core.Time{},{},nil,core.ref(&listeners),core.ref(&medium),&f.app,nil)
+    testing.expect_value(t,mixer.mixer_stats(m).voices_played,u64(2))
+    out:[mixer.CHUNK_FRAMES*2]f32
+    mixer.mixer_render(m,out[:])
+    across:=math.sqrt(mixer.boundary_transmission(413,998.2*1482))
+    testing.expectf(t,abs(m.voices[0].volume/m.voices[1].volume-across)<1e-5,"under %v, above %v: wants %v of it",m.voices[0].volume,m.voices[1].volume,across)
 }
 
 // A Layered set plays every sound at once, a voice each, started on the same
@@ -1663,4 +1813,163 @@ fresh_short_layered_oneshot_plays_from_start :: proc(t:^testing.T) {
         if abs(out[k*2])>1e-4 {nonzero+=1}
     }
     testing.expectf(t,nonzero>=short_frames-mixer.CHUNK_FRAMES,"short one-shot played %d frames, want ~%d",nonzero,short_frames)
+}
+
+// A spatial source whose image sources Audio_Reflections holds gives them to its voice as it starts, again each
+// time they change, and none once it has none; the mixer takes every one of them.
+@(test)
+a_source_gives_its_voices_its_reflections :: proc(t:^testing.T) {
+    f:Fixture
+    if !fixture_init(t,&f) {return}
+    defer fixture_destroy(&f)
+    listener:Mixer_Listeners
+    source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,true
+    w:Heard_World
+    e,made:=world_init(t,&w,source,{0,0,-2});defer world_destroy(&w)
+    if !made {return}
+    reflections:Audio_Reflections
+    reflections.sources[0]={source=e,serial=7,count=1}
+    reflections.sources[0].images[0]={position={0,0,-6},reflectance={0.8,0.8,0.8}}
+    reflections.count=1
+    run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,reflections:^Audio_Reflections) {
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,{},reflections,nil,{},{}}
+        sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listener,app,nil)
+        test_world_settle(&w.data)
+    }
+    run(&w,&listener,&f.app,&reflections)
+    entry:=core.entity_map_get(&w.voices.entries,e)
+    testing.expectf(t,entry!=nil && entry.real && entry.reflections==7,"as it starts: %v",entry.reflections if entry!=nil else 0)
+    reflections.sources[0].serial=8
+    reflections.sources[0].images[0].position={0,0,-7}
+    run(&w,&listener,&f.app,&reflections)
+    testing.expect_value(t,core.entity_map_get(&w.voices.entries,e).reflections,u32(8))
+    reflections.count=0
+    run(&w,&listener,&f.app,&reflections)
+    testing.expect_value(t,core.entity_map_get(&w.voices.entries,e).reflections,u32(0))
+    testing.expect_value(t,mixer.mixer_stats(f.app.mixer).commands_dropped,u64(0))
+}
+
+// A source with a Vocal_Tract starts its voice with its formants as the speed of sound around it says (1 in the air)
+// and follows it as it changes; one without has none. With the formants Off it goes back to as recorded, and a
+// voice that starts then moves none.
+@(test)
+a_voice_in_a_gas_moves_its_formants :: proc(t:^testing.T) {
+    f:Fixture
+    if !fixture_init(t,&f) {return}
+    defer fixture_destroy(&f)
+    listener:Mixer_Listeners
+    source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,true
+    w:Heard_World
+    e,made:=world_init(t,&w,source,{0,0,-2});defer world_destroy(&w)
+    if !made {return}
+    core.add(&w.tracts,e,Vocal_Tract{})
+    test_world_settle(&w.data)
+    run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,form:=mixer.Formant_Form.Wall) {
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,{},nil,core.read(&w.tracts),{},{}}
+        mixer.mixer_set_formant_form(app.mixer,form)
+        sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listener,app,nil)
+        test_world_settle(&w.data)
+    }
+    run(&w,&listener,&f.app)
+    testing.expect_value(t,core.entity_map_get(&w.voices.entries,e).formants,f32(1))
+    core.edit(&w.tracts,e).sound_speed=136
+    run(&w,&listener,&f.app)
+    testing.expect_value(t,core.entity_map_get(&w.voices.entries,e).formants,136/mixer.AIR_SPEED)
+    testing.expect_value(t,tract_scale(core.read(&w.tracts),core.entity_make(99,1)),f32(0))
+    run(&w,&listener,&f.app,.Off)
+    testing.expect_value(t,core.entity_map_get(&w.voices.entries,e).formants,f32(1))
+    quiet:=AUDIO_SOURCE_DEFAULT;quiet.sound,quiet.loop,quiet.spatial=HUM,true,true
+    other:=core.create(&w.entities)
+    core.add(&w.sources,other,quiet)
+    core.add(&w.tracts,other,Vocal_Tract{sound_speed=136})
+    placed:=mm.TRANSFORM_IDENTITY
+    placed.position={0,0,-3}
+    core.add(&w.worlds,other,core.World_Transform{placed,placed})
+    test_world_settle(&w.data)
+    run(&w,&listener,&f.app,.Off)
+    if entry:=core.entity_map_get(&w.voices.entries,other);testing.expect(t,entry!=nil) {
+        testing.expect_value(t,entry.formants,f32(0))
+    }
+}
+
+// A source under the water heard from right above it at the surface keeps the root of what crosses it of its
+// amplitude: 3.3 % (-29.5 dB) between air of 413 kg/(m2 s) and water of 998.2 x 1482. A listener under the water,
+// by its weight, hears it whole, and the air through the rest; a place in no region sounds in the air.
+@(test)
+a_source_in_another_medium_is_heard_across_the_boundary :: proc(t:^testing.T) {
+    air:=Mixer_Air{impedance=413,speed=343}
+    water:=f32(998.2*1482)
+    medium:Audio_Medium
+    medium.regions[0]={lo={-5,-10,-5},hi={5,0,5},impedance=water,sound_speed=1482}
+    medium.count=1
+    under,above:=[3]f32{0,-2,0},[3]f32{0,0,0}
+    across:=math.sqrt(mixer.boundary_transmission(air.impedance,water))
+    got:=medium_crossing(&medium,0,above,under,air)[0]
+    testing.expectf(t,abs(got-across)<1e-6 && abs(20*math.log10(across)+29.5)<0.05,"%v",got)
+    testing.expect_value(t,medium_crossing(&medium,0,above,{0,1,9},air),mixer.CROSSING_WHOLE)
+    medium.listeners[0]={weight=1,impedance=water,sound_speed=1482}
+    testing.expect_value(t,medium_crossing(&medium,0,{1,-1,0},under,air),mixer.CROSSING_WHOLE)
+    medium.listeners[0].weight=0.5
+    half:=medium_crossing(&medium,0,above,under,air)[1]
+    testing.expectf(t,abs(half*half-(0.5+0.5*across*across))<1e-6,"half under: %v",half)
+    testing.expect_value(t,medium_crossing(nil,0,above,under,air),mixer.CROSSING_WHOLE)
+    testing.expect_value(t,medium_crossing(&medium,0,above,under,{}),mixer.CROSSING_WHOLE)
+}
+
+// A listener 5 cm under the water, 5 m aside from a source 1.6 m up in the air, hears the bent ray alike at every
+// band; the full form adds the wave the critical angle leaves along the surface, which reaches it in the lows and
+// not in the highs.
+@(test)
+the_full_crossing_brings_the_lows_past_the_critical_angle :: proc(t:^testing.T) {
+    air:=Mixer_Air{impedance=413,speed=343}
+    water:=f32(998.2*1482)
+    medium:Audio_Medium
+    medium.regions[0]={lo={-10,-10,-10},hi={10,0,10},impedance=water,sound_speed=1482}
+    medium.count=1
+    medium.listeners[0]={weight=1,impedance=water,sound_speed=1482}
+    listener,source:=[3]f32{0,-0.05,0},[3]f32{5,1.6,0}
+    plane:=medium_crossing(&medium,0,listener,source,air,.Plane_Wave)
+    full:=medium_crossing(&medium,0,listener,source,air,.Evanescent)
+    testing.expectf(t,plane[0]==plane[1] && plane[1]==plane[2],"the ray: %v",plane)
+    testing.expectf(t,full[0]>2*plane[0] && full[1]>plane[1] && abs(full[2]/plane[2]-1)<0.01,"plane %v, full %v",plane,full)
+}
+
+// The voice of a spatial source in the water, heard from the air, plays at what crosses, less than straight
+// above it at the surface; once out of the water, whole again, the same voice.
+@(test)
+the_voice_of_a_source_in_the_water_is_quieter_in_the_air :: proc(t:^testing.T) {
+    f:Fixture
+    if !fixture_init(t,&f) {return}
+    defer fixture_destroy(&f)
+    m:=f.app.mixer
+    listener:Mixer_Listeners
+    source:=AUDIO_SOURCE_DEFAULT;source.sound,source.loop,source.spatial=HUM,true,true
+    w:Heard_World
+    e,made:=world_init(t,&w,source,{0,-2,0});defer world_destroy(&w)
+    if !made {return}
+    medium:Audio_Medium
+    medium.regions[0]={lo={-5,-10,-5},hi={5,0,5},impedance=998.2*1482,sound_speed=1482}
+    medium.count=1
+    run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,medium:^Audio_Medium) {
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false,{},nil,nil,{},{}}
+        sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listener,app,nil)
+        test_world_settle(&w.data)
+    }
+    out:[mixer.CHUNK_FRAMES*2]f32
+    run(&w,&listener,&f.app,&medium)
+    mixer.mixer_render(m,out[:])
+    entry:=core.entity_map_get(&w.voices.entries,e)
+    if !testing.expect(t,entry!=nil && entry.real) {return}
+    // The air the listener hears through is that of the atmosphere, 20 C and 50 % by default: within 1 % of Kuttruff's 414.
+    testing.expectf(t,abs(listener.air.impedance/414-1)<0.01,"the air: %v kg/(m2 s)",listener.air.impedance)
+    across:=medium_crossing(&medium,0,listener.slots[0].position,{0,-2,0},listener.air)[0]
+    testing.expectf(t,across<math.sqrt(mixer.boundary_transmission(listener.air.impedance,998.2*1482)),"crosses %v",across)
+    at:=base.handle_index(base.Handle(entry.sound.voices[0]))
+    testing.expectf(t,abs(m.voices[at].volume-entry.sound.volume*across)<1e-6,"in the water: %v, wants %v",m.voices[at].volume,entry.sound.volume*across)
+    voice:=entry.sound.voices[0]
+    medium.count=0
+    run(&w,&listener,&f.app,&medium)
+    mixer.mixer_render(m,out[:])
+    entry=core.entity_map_get(&w.voices.entries,e)
+    testing.expectf(t,entry.sound.voices[0]==voice && abs(m.voices[at].volume-entry.sound.volume)<1e-6,"out of it: %v",m.voices[at].volume)
 }

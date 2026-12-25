@@ -232,6 +232,21 @@ two_addresses_of_one_procedure_share_its_name :: proc(t:^testing.T) {
     testing.expectf(t,named && first.name==second.name && strings.contains(first.name,"+0x"),"%q and %q",first.name,second.name)
 }
 
+// Built with its debug information, a procedure of the test executable is
+// named with its file and line: its symbols are found where the build put
+// them, under the name the executable has (on Windows, the PDB it names).
+@(test)
+a_procedure_of_a_debug_build_is_named_with_its_file_and_line :: proc(t:^testing.T) {
+    when !SAMPLER_SUPPORTED || !ODIN_DEBUG {return} else {
+        symbols:Sampler_Symbols
+        if !testing.expect(t,sampler_symbols_open(&symbols)) {return}
+        defer sampler_symbols_close(&symbols)
+        symbol,named:=sampler_symbol(&symbols,uintptr(rawptr(sampler_test_spin))+4,false)
+        testing.expectf(t,named && strings.contains(symbol.name,"sampler_test_spin"),"it is named %q",symbol.name)
+        testing.expectf(t,strings.has_suffix(symbol.file,"sampler_test.odin") && symbol.line>0,"it is at %s:%d",symbol.file,symbol.line)
+    }
+}
+
 // A module loaded after the list of modules was read: the loader's counts
 // say so, and once read again the list is current.
 @(test)

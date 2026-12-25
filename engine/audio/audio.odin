@@ -45,6 +45,9 @@ Mixer :: mixer.Mixer
 Voice :: mixer.Voice
 Attenuation_Model :: mixer.Attenuation_Model
 Output_Kind :: mixer.Output_Kind
+Eq_Depth :: mixer.Eq_Depth
+Reverb_Model :: mixer.Reverb_Model
+Reflection_Width :: mixer.Reflection_Width
 Reverb :: mixer.Reverb
 Bus_Effect :: mixer.Bus_Effect
 Bus_Effect_Proc :: mixer.Bus_Effect_Proc
@@ -102,6 +105,7 @@ Audio_Source :: struct {
     reverb:f32 `mirai:"min=0,max=1"`, // share of it the room of the listener reverberates
     directivity:f32 `mirai:"min=0,max=1"`, // 0: the same all around; 0.5: loudest toward -Z of the entity and silent behind; 1: silent at its sides
     directivity_power:f32 `mirai:"min=0"`,  // how narrow the directivity is: 1 as it is, higher narrower
+    talker:bool, // sends each band as a person speaking toward -Z does (Chu and Warnock 2002), directivity and its power left aside
     priority:u8, // when more sources play than the mixer has voices, the higher keep theirs before the louder
     parameters:[PARAMETERS]f32, // values of the parameters of its .sound_set, in their order; parameter_set sets one by its name
 }
@@ -146,6 +150,24 @@ AUDIO_REVERB_DEFAULT :: Audio_Reverb{room_size=0.6,damping=0.4,wet=1,width=1,zon
 
 #assert(offset_of(Audio_Reverb,zone)==size_of(Reverb))
 
+// A source whose sound is a voice: its formants move as the vocal tract that makes it, filled with what surrounds
+// the entity, moves them (mixer.voice_set_formants), by the speed of sound there over that of the air the voice was
+// recorded in (mixer.AIR_SPEED); its pitch stays. A plugin that knows the media writes sound_speed (water). Its
+// voices are heard mixer.FORMANT_FRAME samples late, in the air too, so they never jump as it goes in and out.
+@(component,description="Makes the Audio_Source of this entity a voice whose formants move with the speed of sound of the gas or liquid it is in: lower in SF6 or CO2, higher in helium.")
+Vocal_Tract :: struct {
+    sound_speed:f32 `mirai:"transient,readonly,unit=m/s"`, // of what fills it, as a plugin that knows the media writes it; 0: the air
+}
+
+// The scale of the formants of the voice of a source with a Vocal_Tract: 1 in the air; 0 for one without.
+tract_scale :: proc(tracts:^core.Table(Vocal_Tract,$A),e:core.Entity) -> f32 {
+    if tracts==nil {return 0}
+    tract,has:=core.get(tracts,e)
+    if !has {return 0}
+    if !(tract.sound_speed>0) {return 1}
+    return clamp(tract.sound_speed/mixer.AIR_SPEED,mixer.FORMANT_SCALE_MIN,mixer.FORMANT_SCALE_MAX)
+}
+
 // What the library derived from the source. Only audio_sources writes it.
 @(component,life="runtime")
 Audio_Source_State :: struct {
@@ -177,7 +199,25 @@ Medium :: struct {
     // A snapshot of Audio_Settings the buses blend to by the weight while the
     // listener is in it (medium_snapshots); empty, or one the settings lack: none.
     snapshot:[AUDIO_SNAPSHOT_NAME]u8 `mirai:"text"`,
+    // How sound crosses it, when sound_speed is above 0: its speed and what it
+    // takes of each band (mixer.BAND_MIDDLES), in place of the air's, by the
+    // weight (medium_air). 0: the air's.
+    sound_speed:f32 `mirai:"min=0,unit=m/s"`,
+    absorption:[mixer.BANDS]f32 `mirai:"min=0,unit=1/m"`, // nepers a meter
+    // Its characteristic impedance, rho c: what a sound from a source in another medium crosses into, by the weight
+    // (medium_crossing). 0: the air's.
+    impedance:f32 `mirai:"min=0,unit=kg/(m2 s)"`,
 }
+
+// A body of a fluid other than the air that sounds cross into: the box it fills, up to its surface at the top of
+// it, its characteristic impedance (rho c) and its speed of sound.
+Medium_Region :: struct {
+    lo,hi:[3]f32,   // m: the box, its surface at hi.y
+    impedance:f32,  // kg/(m2 s)
+    sound_speed:f32,// m/s
+}
+
+AUDIO_MEDIUM_REGIONS :: 16 // the bodies Audio_Medium can name; past them, the rest sound as the air
 
 // The medium of each listener, by its slot (listener_positions). While every
 // listener is under one, audio_buses filters the master bus by the highest of
@@ -187,10 +227,26 @@ Medium :: struct {
 // that of its room, and audio_buses blends the buses to the snapshot each
 // names by its weight and share of the listeners. One plugin writes it
 // (water), before audio_reverb, audio_buses and audio_sources; zero: the air.
+// It also names the bodies of fluid (regions[:count]), so that what a listener hears from a spatial source or a
+// placed one-shot in another medium crosses the boundary (medium_crossing); a place in none sounds in the air.
 @(storage)
 Audio_Medium :: struct {
     listeners:[AUDIO_LISTENERS_MAX]Medium,
+    regions:[AUDIO_MEDIUM_REGIONS]Medium_Region,
+    count:int,
 }
+
+// The air the listeners hear through outside a medium: what it takes of each band and how fast it carries
+// sound follow from it (mixer.air_bands: ISO 9613-1 and Cramer 1993). By default mixer.AIR_STANDARD:
+// 293.15 K, 50 % and 101325 Pa.
+@(storage,life="setting")
+Audio_Atmosphere :: struct {
+    temperature:f32 `mirai:"min=150,max=400,unit=K"`,
+    humidity:f32 `mirai:"min=0,max=100,unit=%"`, // relative
+    pressure:f32 `mirai:"min=1000,max=200000,unit=Pa"`,
+}
+
+AUDIO_ATMOSPHERE_DEFAULT :: Audio_Atmosphere{temperature=293.15,humidity=50,pressure=101325}
 
 // How a bus sounds. A bus without an entry plays as its voices come into the
 // master; an entry of zeros says nothing. What plays into it goes through its
@@ -233,12 +289,60 @@ AUDIO_VOLUMES_DEFAULT :: Audio_Volumes{1,1,1,1,1,{1,1,1}}
 
 AUDIO_OUTPUT_NAME_BYTES :: 128
 
-// Where the sound plays: an option of the player, which audio_output brings
-// the output of the application to.
+// Where the sound plays and how deep the EQ of its voices goes: options of
+// the player, which audio_output brings the mixer of the application to.
 @(storage,life="machine")
 Audio_Output :: struct {
     device:[AUDIO_OUTPUT_NAME_BYTES]u8 `mirai:"text"`, // the name of the output as the system lists it (platform.audio_device_names); empty: the default of the system
     kind:Output_Kind, // headphones hear where each sound is, ahead, behind, above or below; speakers pan it
+    eq_depth:Eq_Depth, // how far under its loudest band a sound in the distance or in a medium is heard to lose its highs: Steam_Audio 24 dB in three filters; Deep 72 dB in up to five, each band met at its middle
+    reflection_width:Reflection_Width, // what of a stereo sound its early reflections give back: Mid, the average of its channels (one crossover); Stereo, each channel from its side (two)
+    reflection_head:mixer.Reflection_Head, // what the head does to the early reflections on headphones: Sphere, Rayleigh's sphere, its shadow and the time between the ears; Pinna, the echoes of the outer ear too; Torso, those and the echo of the torso (Algazi et al. 2002)
+    reverb_model:Reverb_Model, // the room reverb: Plate rings 0.86 to 8.9 s; Network any time of each band from 0.1 s, as a measured room (Audio_Rooms) asks; Scattering, the walls of the measured room as a scattering delay network (De Sena et al. 2015)
+    network_filter:mixer.Network_Filter, // the filters of the lines of the network: Two_Stage, a shelf that meets the ends of the range first and the EQ (Välimäki et al. 2024); Equalizer, the EQ alone at each band's middle
+    diffraction:mixer.Edge_Diffraction, // a hidden source around the edge of what hides it: Utd, a thin screen of an infinite edge; Btm, the edge sources of Svensson et al. as far as the edge goes (costlier); Off, only through what hides it
+    crossing:mixer.Medium_Crossing, // a sound across the surface of a fluid: Plane_Wave the bent ray, the same at every band; Evanescent also the lows that past the critical angle reach a listener close under it
+    formants:mixer.Formant_Form, // a voice with a Vocal_Tract in another gas: Wall, its formants move as Fant's tract with resonating walls (the first held up); Scaled, each by the speed of sound alone; Off, as recorded
+}
+
+// How long the room of each listener rings at the middle of each band (mixer.BAND_MIDDLES), by its slot, as a
+// plugin measures it (acoustics): it takes the place of the room_size and damping of the reverb of that room.
+// Zero: unmeasured.
+// levels: the energy of the tail of each room at each band over the direct sound of a source 1 m away, as the
+// same plugin measures it; zero: unmeasured, the reverb as loud as its wet.
+@(storage)
+Audio_Rooms :: struct {
+    listeners:[AUDIO_LISTENERS_MAX][mixer.BANDS]f32,
+    levels:[AUDIO_LISTENERS_MAX][mixer.BANDS]f32,
+    nodes:[AUDIO_LISTENERS_MAX]mixer.Room_Nodes, // its walls, for Reverb_Model.Scattering (mixer.room_nodes_set)
+}
+
+// Early reflections of the spatial sources, as a plugin finds them in the room of the listener that hears each
+// (acoustics): the image sources of each, which its voices play (mixer.voice_set_reflections). A source of none
+// has none. serial grows with each set written, so the voices of a source whose images changed are told again.
+// Each world has its own, as its rooms and its sources.
+@(storage,life="world_host")
+Audio_Reflections :: struct {
+    sources:[REFLECTING_SOURCES]Reflecting_Source,
+    count:int,
+    serial:u32, // the last given
+}
+REFLECTING_SOURCES :: 32
+Reflecting_Source :: struct {
+    source:core.Entity,
+    serial:u32, // of its images as they were written last; never 0
+    count:u8,
+    images:[mixer.REFLECTIONS_MAX]mixer.Reflection,
+    keys:[mixer.REFLECTIONS_MAX]u32, // what its writer knows each image by, so one keeps its index while it lasts; 0: none there
+}
+
+// The reflections of source e, nil when it has none.
+reflections_of :: proc(r:^Audio_Reflections,e:core.Entity) -> ^Reflecting_Source {
+    if r==nil {return nil}
+    for &s in r.sources[:r.count] {
+        if s.source==e {return &s}
+    }
+    return nil
 }
 
 // The output the mixer was last brought to: one per application, as the mixer.
@@ -278,6 +382,8 @@ Voice_Entry :: struct {
     rotation:quaternion128,
     transmission:[mixer.BANDS]f32,
     listener:u8,
+    reflections:u32, // the serial of the images its voices were given (Audio_Reflections); 0: none
+    formants:f32,    // the scale of the formants of its voices (Vocal_Tract); 0: as recorded
 }
 
 // What a voice starts with and cannot change while it sounds: another starts it again.
@@ -317,12 +423,23 @@ Voice_Rank :: struct {
 Mixer_Listeners :: struct {
     slots:[AUDIO_LISTENERS_MAX]Mixer_Listener,
     count:int, // 0: none was placed yet
+    air:Mixer_Air,
 }
 Mixer_Listener :: struct {
     position:[3]f32,
     rotation:quaternion128,
     velocity:[3]f32,
     medium:[mixer.BANDS]f32, // what the mixer dulls its voices by: lowpass_bands while not every listener is under a medium
+    absorption:[mixer.BANDS]f32, // of the medium it hears through (medium_air)
+    sound_speed:f32,
+}
+// The air of Audio_Atmosphere as it was taken last: computed when the atmosphere changes, not each frame.
+Mixer_Air :: struct {
+    atmosphere:Audio_Atmosphere,
+    absorption:[mixer.BANDS]f32,
+    speed:f32,
+    set:bool,
+    impedance:f32, // rho c, kg/(m2 s) (mixer.air_density)
 }
 
 // The reverb of the mixer as it was told last, on its way to that of the
@@ -364,13 +481,15 @@ Audio_Scene :: struct {
     queries:core.Ref(core.World_Queries),
     medium:core.Ref(Audio_Medium),
     settings:core.Ref(Audio_Settings),
+    atmosphere:core.Ref(Audio_Atmosphere),
+    tracts:^core.Table(Vocal_Tract,.Read),
 }
 
 @(step="late",stage="end",after="camera_view")
 audio_sources :: proc(
     sources:^core.Table(Audio_Source,.Read),states:^core.Table(Audio_Source_State),
     space:Audio_Scene,frame:core.Frame_Time,clock:core.Clock,voices:^Voices,
-    listeners:^Mixer_Listeners,app:^host.App,problems:^core.Problems,
+    listeners:^Mixer_Listeners,reflections:core.Ref(Audio_Reflections),app:^host.App,problems:^core.Problems,
 ) {
     if voices!=nil && app.mixer!=nil && clock.paused!=voices.paused {
         voices.paused=clock.paused
@@ -385,7 +504,7 @@ audio_sources :: proc(
         }
     }
     if voices!=nil && voices.paused {return}
-    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems)
+    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false,space.atmosphere,reflections.ptr,space.tracts,{},{}},frame.dt,voices,listeners,app,problems)
 }
 
 VOICE_LEAD :: mixer.CHUNK_FRAMES
@@ -403,6 +522,11 @@ Hearing :: struct {
     query:core.World_Query, // what hides a source
     now:u64, // mixer clock read once for the pass
     loaded:bool, // content loaded since the last pass: entries see whether theirs loaded again
+    atmosphere:core.Ref(Audio_Atmosphere),
+    reflections:^Audio_Reflections,
+    tracts:^core.Table(Vocal_Tract,.Read),
+    diffraction:mixer.Edge_Diffraction, // how a hidden source bends around the edge of what hides it
+    formants:mixer.Formant_Form, // how the formants of a voice with a Vocal_Tract move; Off, not at all
 }
 
 @(private)
@@ -415,10 +539,12 @@ sources_update :: proc(sources:^core.Table(Audio_Source,$A),states:^core.Table(A
     }
     hearing:=hearing
     hearing.now=mixer.mixer_clock(m)
+    hearing.diffraction=mixer.mixer_diffraction(m)
+    hearing.formants=mixer.mixer_formant_form(m)
     content:=host.content_generation(app)
     hearing.loaded=content!=voices.content
     voices.content=content
-    listener_update(listeners,m,&hearing,dt)
+    listener_update(listeners,m,&hearing,dt,problems)
     // The voices of the sources that went stop.
     changes,at,left:=core.changes(sources,&voices.seen),0,Voice_Entry{}
     for _ in core.entity_map_left(&voices.entries,sources,changes,&at,&left) {sound_voices_stop(m,&left.sound)}
@@ -500,7 +626,7 @@ entry_gain :: proc(m:^Mixer,source:Audio_Source,entry:^Voice_Entry,listeners:^Mi
         loudest=max(loudest,g*entry.shapes[i].gain)
     }
     if entry.sound.count==0 {loudest=1}
-    gain:=source.volume*entry.sound.volume*loudest*mixer.bus_volume(m,mixer.Bus(entry.kind.bus))
+    gain:=source.volume*entry.sound.volume*voices_crossing(&entry.sound)*loudest*mixer.bus_volume(m,mixer.Bus(entry.kind.bus))
     if entry.kind.spatial {gain*=mixer.attenuation_gain(entry.kind.attenuation,listeners_distance(listeners,entry.position))}
     return gain
 }
@@ -552,13 +678,23 @@ voice_real :: proc(voices:^Voices,m:^Mixer,h:^Hearing,listeners:^Mixer_Listeners
     times:=entry_times(entry,start)
     heard:=source
     heard.spatial=entry.kind.spatial
+    entry.sound.crossing={}
     if heard.spatial {
         world,_:=core.get(h.worlds,e)
         entry.transmission=hidden(h,listeners.slots[entry.listener].position,e,world,0,&state,true)
+        entry.sound.crossing=medium_crossing(h.medium.ptr,int(entry.listener),listeners.slots[entry.listener].position,world.position,listeners.air,mixer.mixer_crossing(m))
     }
-    desc:=voice_desc(heard,{entry.sound.volume,entry.sound.pitch},entry.position,entry.rotation,state.occlusion,entry.transmission,entry.listener)
+    desc:=voice_desc(heard,{entry.sound.volume*voices_crossing(&entry.sound),entry.sound.pitch},entry.position,entry.rotation,state.occlusion,entry.transmission,entry.listener)
     desc.start_frame=start
+    desc.crossing=voices_crossing_shape(&entry.sound)
+    desc.formants=tract_scale(h.tracts,e) if h.formants!=.Off else 0
+    entry.formants=desc.formants
+    // Its reflections reach the mixer with its start: its first sound keeps its echoes.
+    mixer.mixer_batch_begin(m)
+    defer mixer.mixer_batch_end(m)
     if !voices_play(m,&entry.sound,desc,&entry.shapes,&times,&entry.lengths) {return false}
+    entry.reflections=0
+    if heard.spatial {entry_reflect(m,h,entry,e)}
     entry.real=true
     state.voice=entry.sound.voices[0]
     state_put(states,e,state)
@@ -599,16 +735,24 @@ state_put :: proc(states:^core.Table(Audio_Source_State),e:core.Entity,state:Aud
 }
 
 // The reverb of the mixer goes to that of the volumes where the listeners are
-// over about REVERB_FADE: of several, their average, each with its medium.
+// over about REVERB_FADE: of several, their average, each with its medium. The
+// times their rooms are measured to ring for, their average in log time, take
+// the place of its room_size and damping (room_times_set); a listener in a
+// medium of its own has none.
 @(step="late",stage="end",after="camera_view")
 audio_reverb :: proc(
     reverbs:^core.Table(Audio_Reverb,.Read),volumes:^core.Table(volume.Volume,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),listeners:^core.Table(Audio_Listener,.Read),
     view:core.Ref(core.View),settings:core.Ref(Audio_Settings),medium:core.Ref(Audio_Medium),frame:core.Frame_Time,reverb:^Mixer_Reverb,m:^Mixer,id:core.World_Id,
+    rooms:core.Ref(Audio_Rooms),
 ) {
     if m==nil || reverb==nil {return}
     bus:=BUS_MASTER
     if settings.ptr!=nil {bus=settings.reverb_bus}
     positions,count:=listener_positions(worlds,listeners,view)
+    times,levels,nodes:=rooms_times(rooms.ptr,medium.ptr,settings.ptr,count)
+    if mixer.room_times(m)!=times {mixer.room_times_set(m,times)}
+    if mixer.room_nodes(m)!=nodes {mixer.room_nodes_set(m,nodes)}
+    if mixer.room_levels(m)!=levels {mixer.room_levels_set(m,levels)}
     changed:=core.touched(reverbs,&reverb.seen[0]) | core.touched(volumes,&reverb.seen[1]) |
         core.touched(parents,&reverb.seen[2]) | core.touched(sections,&reverb.seen[3]) |
         core.touched(splines,&reverb.seen[4])
@@ -647,6 +791,31 @@ audio_reverb :: proc(
     }
     if reverb.set && reverb.reverb==now && reverb.bus==bus {return}
     if mixer.reverb_set(m,now,mixer.Bus(bus)) {reverb.reverb,reverb.bus,reverb.set=now,bus,true}
+}
+
+// The times the rooms of count listeners ring for, their average in log time over those measured and in no medium
+// of their own, and the walls of the first of them; zero when none is.
+rooms_times :: proc(rooms:^Audio_Rooms,medium:^Audio_Medium,settings:^Audio_Settings,count:int) -> (times,levels:[mixer.BANDS]f32,nodes:mixer.Room_Nodes) {
+    if rooms==nil {return}
+    heard,leveled:=0,0
+    sum,level_sum:[mixer.BANDS]f32
+    for i in 0..<min(count,AUDIO_LISTENERS_MAX) {
+        own:=rooms.listeners[i]
+        if !(own[0]>0 && own[1]>0 && own[2]>0) || !(own[0]<=max(f32) && own[1]<=max(f32) && own[2]<=max(f32)) {continue}
+        if medium!=nil && medium_own(settings,medium.listeners[i]).weight>0 {continue}
+        for t,b in own {sum[b]+=math.ln(t)}
+        if heard==0 {nodes=rooms.nodes[i]}
+        heard+=1
+        // The levels of the rooms whose times are heard, those of each that has them all.
+        if level:=rooms.levels[i];level[0]>0 && level[1]>0 && level[2]>0 && level[0]<=max(f32) && level[1]<=max(f32) && level[2]<=max(f32) {
+            for l,b in level {level_sum[b]+=math.ln(l)}
+            leveled+=1
+        }
+    }
+    if heard==0 {return}
+    for s,b in sum {times[b]=math.exp(s/f32(heard))}
+    if leveled>0 {for s,b in level_sum {levels[b]=math.exp(s/f32(leveled))}}
+    return
 }
 
 reverb_mix :: proc(value:^Audio_Reverb,by:Audio_Reverb,weight:f32,add:bool) {
@@ -787,6 +956,22 @@ audio_output :: proc(output:Audio_Output,applied:^Mixer_Output,app:^host.App,pro
     if app.mixer==nil {return}
     kind:=output.kind if output.kind<=max(Output_Kind) else .Speakers
     if mixer.mixer_output(app.mixer)!=kind {mixer.mixer_set_output(app.mixer,kind)}
+    depth:=output.eq_depth if output.eq_depth<=max(Eq_Depth) else .Steam_Audio
+    if mixer.mixer_eq_depth(app.mixer)!=depth {mixer.mixer_set_eq_depth(app.mixer,depth)}
+    width:=output.reflection_width if output.reflection_width<=max(Reflection_Width) else .Mid
+    if mixer.mixer_reflection_width(app.mixer)!=width {mixer.mixer_set_reflection_width(app.mixer,width)}
+    head:=output.reflection_head if output.reflection_head<=max(mixer.Reflection_Head) else .Sphere
+    if mixer.mixer_reflection_head(app.mixer)!=head {mixer.mixer_set_reflection_head(app.mixer,head)}
+    diffraction:=output.diffraction if output.diffraction<=max(mixer.Edge_Diffraction) else .Utd
+    if mixer.mixer_diffraction(app.mixer)!=diffraction {mixer.mixer_set_diffraction(app.mixer,diffraction)}
+    crossing:=output.crossing if output.crossing<=max(mixer.Medium_Crossing) else .Plane_Wave
+    formants:=output.formants if output.formants<=max(mixer.Formant_Form) else .Wall
+    if mixer.mixer_formant_form(app.mixer)!=formants {mixer.mixer_set_formant_form(app.mixer,formants)}
+    if mixer.mixer_crossing(app.mixer)!=crossing {mixer.mixer_set_crossing(app.mixer,crossing)}
+    filter:=output.network_filter if output.network_filter<=max(mixer.Network_Filter) else .Two_Stage
+    if mixer.mixer_network_filter(app.mixer)!=filter {mixer.mixer_set_network_filter(app.mixer,filter)}
+    model:=output.reverb_model if output.reverb_model<=max(Reverb_Model) else .Plate
+    if mixer.mixer_reverb_model(app.mixer)!=model {mixer.mixer_set_reverb_model(app.mixer,model)}
     p:=app.platform
     if !platform.audio_device_is_open(p) {return}
     changes:=platform.audio_device_changes(p)
@@ -931,18 +1116,89 @@ listener_poses :: proc(h:^Hearing) -> (poses:Mixer_Listeners,cut:bool) {
 // The mixer hears from where the listeners are, each at the velocity it moved
 // at in the frame and dulled by its medium; only what differs is sent.
 @(private)
-listener_update :: proc(listeners:^Mixer_Listeners,m:^Mixer,h:^Hearing,dt:f32) {
+listener_update :: proc(listeners:^Mixer_Listeners,m:^Mixer,h:^Hearing,dt:f32,problems:^core.Problems=nil) {
     found,cut:=listener_poses(h)
     if found.count==0 {return}
     if found.count!=listeners.count && !mixer.listeners_set_count(m,found.count) {return}
+    atmosphere:=h.atmosphere.ptr^ if h.atmosphere.ptr!=nil else AUDIO_ATMOSPHERE_DEFAULT
+    if !listeners.air.set || atmosphere!=listeners.air.atmosphere {
+        air:=atmosphere_air(atmosphere)
+        absorption,speed,ok:=mixer.air_bands(air)
+        if !ok {core.report(problems,core.NONE,"audio.atmosphere","Audio_Atmosphere: %v K, %v %%, %v Pa is not an air the models take, so the listeners hear through 20 C, 50 %% and 101325 Pa; give a temperature from 150 to 400 K, a humidity from 0 to 100 %% and a pressure from 1 to 200 kPa",air.kelvin,air.humidity,air.pascals)}
+        listeners.air={atmosphere,absorption,speed,true,f32(mixer.air_density(air if ok else mixer.AIR_STANDARD))*speed}
+    }
+    found.air=listeners.air
     for &l,i in found.slots[:found.count] {
         l.medium=medium_bands(h.settings.ptr,h.medium.ptr,found.count,i)
+        l.absorption,l.sound_speed=medium_air(h.medium.ptr,i,listeners.air.absorption,listeners.air.speed)
         held:=listeners.slots[i]
+        if (i>=listeners.count || held.absorption!=l.absorption || held.sound_speed!=l.sound_speed) && !mixer.listener_air_set(m,i,l.absorption,l.sound_speed) {
+            l.absorption,l.sound_speed=held.absorption,held.sound_speed
+        }
         if i<listeners.count && dt>0 && !cut {l.velocity=(l.position-held.position)/dt}
         if i<listeners.count && held==l {continue}
         if !mixer.listener_set(m,l.position,l.rotation,l.velocity,i,l.medium) {l=held}
     }
     listeners^=found
+}
+
+// How sound crosses the medium of the listener of slot: that of its medium by its weight over the air's
+// (air_absorption, air_speed: of Audio_Atmosphere), when its medium has a sound_speed; else the air's.
+medium_air :: proc "contextless" (medium:^Audio_Medium,slot:int,air_absorption:[mixer.BANDS]f32,air_speed:f32) -> (absorption:[mixer.BANDS]f32,sound_speed:f32) {
+    absorption,sound_speed=air_absorption,air_speed
+    if medium==nil || slot<0 || slot>=AUDIO_LISTENERS_MAX {return}
+    own:=medium.listeners[slot]
+    weight:=clamp(own.weight,0,1)
+    if !(own.sound_speed>0) || !(weight>0) {return}
+    for &a,i in absorption {a=a*(1-weight)+max(own.absorption[i],0)*weight}
+    sound_speed=sound_speed*(1-weight)+own.sound_speed*weight
+    return
+}
+
+// The body of fluid of medium at a point, the first of its regions that holds it; nil: the air.
+medium_region_at :: proc "contextless" (medium:^Audio_Medium,point:[3]f32) -> ^Medium_Region {
+    if medium==nil {return nil}
+    for &r in medium.regions[:clamp(medium.count,0,AUDIO_MEDIUM_REGIONS)] {
+        if point.x>=r.lo.x && point.x<=r.hi.x && point.y>=r.lo.y && point.y<=r.hi.y && point.z>=r.lo.z && point.z<=r.hi.z && r.impedance>0 && r.sound_speed>0 {return &r}
+    }
+    return nil
+}
+
+// What of the amplitude of each band of a sound at source crosses into the medium of the listener of slot at
+// listener: the root of mixer.crossing_bands in form from the fluid of the source (medium_region_at; the air:
+// impedance and speed of air) into that of the listener's medium, by its weight, and into the air by the rest,
+// across the surface of the body the one under it is in. 1 within one medium; air (rho c of the air, Mixer_Air) 0: 1.
+medium_crossing :: proc "contextless" (medium:^Audio_Medium,slot:int,listener,source:[3]f32,air:Mixer_Air,form:=mixer.Medium_Crossing.Plane_Wave) -> (bands:[mixer.BANDS]f32) {
+    bands=mixer.CROSSING_WHOLE
+    if medium==nil || !(air.impedance>0) || !(air.speed>0) {return}
+    from:=medium_region_at(medium,source)
+    weight:f32
+    to:Medium
+    if slot>=0 && slot<AUDIO_LISTENERS_MAX {
+        to=medium.listeners[slot]
+        if to.impedance>0 && to.sound_speed>0 {weight=clamp(to.weight,0,1)}
+    }
+    // The surface between them: that of the body the source is in, else of the one the listener is in.
+    surface:=from.hi.y if from!=nil else listener.y
+    if from==nil {
+        if under:=medium_region_at(medium,listener);under!=nil {surface=under.hi.y}
+    }
+    z1,c1:=air.impedance,air.speed
+    if from!=nil {z1,c1=from.impedance,from.sound_speed}
+    across:=math.sqrt((listener.x-source.x)*(listener.x-source.x)+(listener.z-source.z)*(listener.z-source.z))
+    h1,h2:=abs(surface-source.y),abs(surface-listener.y)
+    cross :: proc "contextless" (z1,c1,z2,c2,h1,h2,across:f32,form:mixer.Medium_Crossing) -> [mixer.BANDS]f32 {
+        return mixer.CROSSING_WHOLE if z1==z2 && c1==c2 else mixer.crossing_bands(z1,c1,z2,c2,h1,h2,across,form)
+    }
+    energy:=weight*cross(z1,c1,to.impedance,to.sound_speed,h1,h2,across,form)+(1-weight)*cross(z1,c1,air.impedance,air.speed,h1,h2,across,form)
+    for &b,i in bands {b=math.sqrt(energy[i])}
+    return
+}
+
+// The air of an atmosphere, its fields as they are: a humidity of 0 is dry air (AUDIO_ATMOSPHERE_DEFAULT holds the
+// standard one).
+atmosphere_air :: proc "contextless" (a:Audio_Atmosphere) -> mixer.Air {
+    return {f64(a.temperature),f64(a.humidity),f64(a.pressure)}
 }
 
 // The slot of the listener a spatial source at position is heard from, of
@@ -1134,7 +1390,7 @@ entry_speed :: proc "contextless" (entry:^Voice_Entry,source:Audio_Source,now:u6
 kind_of :: proc "contextless" (source:Audio_Source,placed:bool) -> Voice_Kind {
     return {
         sound=source.sound,bus=source.bus,spatial=source.spatial && placed,attenuation=attenuation_of(source),
-        directivity={clamp(source.directivity,0,1),max(source.directivity_power,0)},doppler=source.doppler,plays=source.plays,
+        directivity={clamp(source.directivity,0,1),max(source.directivity_power,0),source.talker},doppler=source.doppler,plays=source.plays,
     }
 }
 
@@ -1163,7 +1419,7 @@ source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
     if entry.kind.spatial {
         entry.position=world.position
         entry.listener=listener_pick(listeners,world.position,AUDIO_LISTENERS_MAX)
-        if entry.kind.directivity.weight>0 {entry.rotation=world.rotation}
+        if mixer.directivity_on(entry.kind.directivity) {entry.rotation=world.rotation}
     }
     // Without memory to keep it the source cannot be followed: it does not play.
     if _,kept:=core.entity_map_put(&voices.entries,e,entry);!kept {
@@ -1191,9 +1447,106 @@ hidden :: proc(h:^Hearing,listener:[3]f32,e:core.Entity,world:core.World_Transfo
         step:=dt/occlusion.fade
         state.occlusion+=clamp(target-state.occlusion,-step,step)
     }
-    if state.occlusion>0 {transmission=transmission_through(h,e,world.position,listener)}
+    if state.occlusion>0 {
+        transmission=transmission_through(h,e,world.position,listener)
+        speed:=mixer.AIR_SPEED
+        if h.atmosphere.ptr!=nil {if _,c,ok:=mixer.air_bands(atmosphere_air(h.atmosphere.ptr^));ok {speed=c}}
+        if h.diffraction!=.Off {
+            if bent,found:=diffraction_around(h,e,world.position,listener,speed);found {
+                for &t,b in transmission {t=max(t,bent[b])}
+            }
+        }
+    }
     return
 }
+
+// What bends to the listener of each band of a source hidden from it at from, around the nearest edge of what hides
+// it (mixer.diffraction_bands, the UTD of Tsingos et al. 2001 for a thin screen): the edge is where the way around
+// the first body the listener's line to the source meets becomes clear, looked for along EDGE_WAYS directions across
+// that line from where it is met, doubling from EDGE_FIRST to EDGE_REACH and then halved EDGE_HALVINGS times, the
+// shortest way of them kept; its face goes back toward where the line was met. 1 of each when no way is clear: it
+// goes through, or not at all, as transmission_through says. Up to EDGE_WAYS (EDGE_STEPS + EDGE_HALVINGS) * 2
+// probes. With h.diffraction Btm, the edge sources of Svensson et al. 1999 (mixer.btm_bands) along it as far as it
+// goes each way, found by as many probes again through it, across its face just back from the edge.
+diffraction_around :: proc(h:^Hearing,source:core.Entity,from,listener:[3]f32,speed:f32) -> (bands:[mixer.BANDS]f32,found:bool) {
+    bands={1,1,1}
+    q:=h.query
+    if q.probe==nil {return}
+    offset:=from-listener
+    straight:=linalg.length(offset)
+    if !(straight>OCCLUSION_CLEARANCE) {return}
+    axis:=offset/straight
+    hit,met:=q.probe(q.user,listener+axis*OCCLUSION_CLEARANCE,axis,straight-OCCLUSION_CLEARANCE,0,source,~u32(0))
+    if !met {return}
+    base:=listener+axis*(OCCLUSION_CLEARANCE+max(hit.distance,0))
+    helper:=[3]f32{0,1,0} if abs(axis.y)<0.9 else [3]f32{1,0,0}
+    across:=linalg.normalize(linalg.cross(axis,helper))
+    up:=linalg.cross(axis,across)
+    clear :: proc(q:core.World_Query,source:core.Entity,from,point,listener:[3]f32) -> bool {
+        return !blocked(q,source,listener,point,OCCLUSION_CLEARANCE) && !blocked(q,source,point,from,0)
+    }
+    best:=f32(max(f32))
+    edge,away:[3]f32
+    for way in 0..<EDGE_WAYS {
+        angle:=2*math.PI*f32(way)/EDGE_WAYS
+        u:=across*math.cos(angle)+up*math.sin(angle)
+        shut,open:=f32(0),f32(-1)
+        for step,d:=0,EDGE_FIRST;step<EDGE_STEPS;step,d=step+1,d*2 {
+            if clear(q,source,from,base+u*d,listener) {open=d;break}
+            shut=d
+        }
+        if open<0 {continue}
+        for _ in 0..<EDGE_HALVINGS {
+            middle:=(shut+open)/2
+            if clear(q,source,from,base+u*middle,listener) {open=middle} else {shut=middle}
+        }
+        point:=base+u*open
+        if way:=linalg.length(from-point)+linalg.length(point-listener);way<best {best,edge,away=way,point,u}
+    }
+    if best==max(f32) {return}
+    // Across the edge: its face goes back along -away; the source on the side of the smaller angle.
+    e:=linalg.normalize(linalg.cross(away,axis))
+    x:=-away
+    y:=linalg.cross(e,x)
+    angle :: proc(v,x,y:[3]f32) -> f32 {
+        a:=math.atan2(linalg.dot(v,y),linalg.dot(v,x))
+        return a if a>=0 else a+2*math.PI
+    }
+    ai,ad:=angle(from-edge,x,y),angle(listener-edge,x,y)
+    if ai>ad {ai,ad=2*math.PI-ai,2*math.PI-ad}
+    rho,r:=linalg.length(from-edge),linalg.length(listener-edge)
+    if h.diffraction!=.Btm {return mixer.diffraction_bands(2,rho,r,ai,ad,straight,speed),true}
+    // How far the edge goes each way: the body is there just back from it while a probe through it there, across
+    // its face, meets it.
+    holds :: proc(q:core.World_Query,source:core.Entity,at,away,across:[3]f32) -> bool {
+        _,hit:=q.probe(q.user,at-away*EDGE_TEST+across*EDGE_TEST,-across,2*EDGE_TEST,0,source,~u32(0))
+        return hit
+    }
+    ends:[2]f32
+    for side,i in ([2]f32{-1,1}) {
+        held,gone:=f32(0),f32(-1)
+        for step,d:=0,EDGE_FIRST;step<EDGE_STEPS;step,d=step+1,d*2 {
+            if !holds(q,source,edge+e*side*d,away,y) {gone=d;break}
+            held=d
+        }
+        if gone<0 {
+            ends[i]=held*side
+            continue
+        }
+        for _ in 0..<EDGE_HALVINGS {
+            middle:=(held+gone)/2
+            if holds(q,source,edge+e*side*middle,away,y) {held=middle} else {gone=middle}
+        }
+        ends[i]=(held+gone)/2*side
+    }
+    return mixer.btm_bands(2*math.PI,rho,r,ai,ad,ends[0],ends[1],straight,speed),true
+}
+
+EDGE_WAYS :: 6
+EDGE_FIRST :: f32(0.25) // m
+EDGE_STEPS :: 6         // to 8 m
+EDGE_HALVINGS :: 4
+EDGE_TEST :: f32(0.05)  // m past the edge a probe across it starts
 
 // An entry in the frame: one whose sound was loaded again, or is still to
 // load, starts again; one whose voices ended or one of them was stolen goes
@@ -1236,8 +1589,17 @@ voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
         entry_speed(entry,source,h.now)
         if entry.real {voices_tune(m,&entry.sound,source,&entry.shapes,entry.kind.spatial,false)}
     }
+    scale:=tract_scale(h.tracts,e)
+    // With the formants Off a voice that moves them goes back to as recorded.
+    if h.formants==.Off && scale>0 {scale=1}
+    if entry.real && entry.formants>0 && scale>0 && scale!=entry.formants {
+        for voice in entry.sound.voices[:entry.sound.count] {
+            if voice!={} {mixer.voice_set_formants(m,voice,scale)}
+        }
+        entry.formants=scale
+    }
     if !entry.kind.spatial {return}
-    rotation:=world.rotation if entry.kind.directivity.weight>0 else 1
+    rotation:=world.rotation if mixer.directivity_on(entry.kind.directivity) else 1
     slot:=listener_pick(listeners,world.position,entry.listener)
     switched:=slot!=entry.listener
     entry.listener=slot
@@ -1250,6 +1612,14 @@ voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
     if switched {
         for voice in entry.sound.voices[:entry.sound.count] {
             if voice!={} {mixer.voice_set_listener(m,voice,int(slot))}
+        }
+    }
+    if crossing:=medium_crossing(h.medium.ptr,int(slot),listeners.slots[slot].position,world.position,listeners.air,mixer.mixer_crossing(m));crossing!=entry.sound.crossing {
+        entry.sound.crossing=crossing
+        voices_tune(m,&entry.sound,source,&entry.shapes,true,false)
+        shape:=voices_crossing_shape(&entry.sound)
+        for voice in entry.sound.voices[:entry.sound.count] {
+            if voice!={} {mixer.voice_set_crossing(m,voice,shape)}
         }
     }
     occlusion:=state.occlusion
@@ -1267,6 +1637,23 @@ voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
         }
         entry.position,entry.moving,entry.rotation=world.position,velocity!={},rotation
     }
+    entry_reflect(m,h,entry,e)
+}
+
+// Gives the voices of a spatial source the image sources Audio_Reflections holds for it, when they are not those
+// they were given last; none when it holds none.
+@(private)
+entry_reflect :: proc(m:^Mixer,h:^Hearing,entry:^Voice_Entry,e:core.Entity) {
+    serial:u32
+    images:[]mixer.Reflection
+    if r:=reflections_of(h.reflections,e);r!=nil {serial,images=r.serial,r.images[:r.count]}
+    if serial==entry.reflections {return}
+    told:=true
+    for voice in entry.sound.voices[:entry.sound.count] {
+        if voice!={} {told&&=mixer.voice_set_reflections(m,voice,images)}
+    }
+    // A queue that was full tells them again next frame.
+    if told {entry.reflections=serial}
 }
 
 // What plays for the sound of a source: one of a Random set, or every layer
@@ -1305,7 +1692,7 @@ voice_desc :: proc "contextless" (source:Audio_Source,pick:[2]f32,position:[3]f3
     desc.reverb,desc.priority=source.reverb,source.priority
     if source.spatial {
         desc.spatial,desc.position,desc.rotation,desc.attenuation,desc.doppler=true,position,rotation,attenuation_of(source),source.doppler
-        desc.directivity={clamp(source.directivity,0,1),max(source.directivity_power,0)}
+        desc.directivity={clamp(source.directivity,0,1),max(source.directivity_power,0),source.talker}
         desc.occlusion,desc.transmission,desc.listener=occlusion,transmission,listener
     } else {
         desc.pan=source.pan
@@ -1326,14 +1713,16 @@ voice_start :: proc(m:^Mixer,app:^host.App,source:Audio_Source,e:core.Entity,pro
 }
 
 @(private)
-voices_picked :: proc(m:^Mixer,app:^host.App,source:Audio_Source,pick:host.Sound_Pick,e:core.Entity,problems:^core.Problems,position:[3]f32,listener:u8) -> (v:Sound_Voices) {
+voices_picked :: proc(m:^Mixer,app:^host.App,source:Audio_Source,pick:host.Sound_Pick,e:core.Entity,problems:^core.Problems,position:[3]f32,listener:u8,crossing:=mixer.CROSSING_WHOLE,fall:f32=0) -> (v:Sound_Voices) {
     v=voices_of(pick)
     lengths:[LAYERS]f32
     for sound,i in v.sounds[:v.count] {lengths[i]=mixer.sound_seconds(m,sound)}
     shapes:=shapes_of(host.content_sound_set_info(app,source.sound),&v,parameters_clean(source.parameters))
     times:=layers_start(&v)
     busy:=mixer.mixer_stats(m).feeds_busy
-    if !voices_play(m,&v,voice_desc(source,{pick.volume,pick.pitch},position,1,0,mixer.TRANSMISSION_DEFAULT,listener),&shapes,&times,&lengths) {
+    desc:=voice_desc(source,{pick.volume,pick.pitch},position,1,0,mixer.TRANSMISSION_DEFAULT,listener)
+    desc.crossing,desc.fall=crossing,fall
+    if !voices_play(m,&v,desc,&shapes,&times,&lengths) {
         if mixer.mixer_stats(m).feeds_busy!=busy {
             core.report(problems,e,"audio.voices","%s did not start: every feed of the mixer decodes a voice, those stolen that still fade out included; play fewer sounds at once",e==core.NONE?"audio.play":"its Audio_Source")
         } else {
@@ -1357,6 +1746,7 @@ Sound_Request :: struct {
     bus:Audio_Bus,
     volume,pitch:f32,
     by:core.Entity, // what plays it: one sound of it per tick; NONE: one per tick within SOUND_SAME_DISTANCE
+    fall:f32, // dB it falls over its length besides what the sound does (mixer.Voice_Desc.fall)
 }
 
 // Requests: any step pushes with play; audio_requests starts them at the end
@@ -1371,18 +1761,19 @@ Sound_Requests :: struct {using queue:core.Queue(Sound_Request)}
 // the assets ("arena/crash.sound") or its id; at a point of the world, or not
 // placed; by the entity that makes it (its hit, its shot), which tells it
 // apart from the same sound of another in the same tick. What must stop, loop
-// or follow a thing is an Audio_Source.
+// or follow a thing is an Audio_Source. fall takes it down by that many dB over
+// its length, as a ring that dies faster (below 0, slower).
 play :: proc{play_path,play_id}
 
-play_id :: proc(sounds:^Sound_Requests,sound:base.Asset_Id,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE) {
+play_id :: proc(sounds:^Sound_Requests,sound:base.Asset_Id,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE,fall:f32=0) {
     position,placed:=at.?
-    core.offer(&sounds.queue,Sound_Request{sound=sound,at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by})
+    core.offer(&sounds.queue,Sound_Request{sound=sound,at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by,fall=fall})
 }
 
 // A path that does not fit SOUND_PATH_CAPACITY plays as one the assets do not have.
-play_path :: proc(sounds:^Sound_Requests,path:string,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE) {
+play_path :: proc(sounds:^Sound_Requests,path:string,at:Maybe([3]f32)=nil,bus:=BUS_EFFECTS,volume:f32=1,pitch:f32=1,by:=core.NONE,fall:f32=0) {
     position,placed:=at.?
-    r:=Sound_Request{at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by}
+    r:=Sound_Request{at=position,placed=placed,bus=bus,volume=volume,pitch=pitch,by=by,fall=fall}
     if len(path)<SOUND_PATH_CAPACITY {base.text_set(r.path[:],path)}
     core.offer(&sounds.queue,r)
 }
@@ -1455,7 +1846,7 @@ played_add :: proc "contextless" (played:^Sounds_Played,key:Sound_Played) {
 // hit) plays then. No copy of the world holds a request it played, since
 // copies are made between ticks.
 @(step="fixed late",stage="end",loops="game editor")
-audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,heard:core.Ref(Mixer_Listeners),app:^host.App,problems:^core.Problems) {
+audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Time,played:^Sounds_Played,heard:core.Ref(Mixer_Listeners),medium:core.Ref(Audio_Medium),app:^host.App,problems:^core.Problems) {
     listeners:=heard.ptr
     requests:=core.take(&sounds.queue)
     // After the requests are read: making room may move them.
@@ -1466,8 +1857,8 @@ audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Ti
     // The clock went back, as a save loads: the ticks kept are of another run.
     if keyed && !time.resimulating && played.count>0 && played.keys[(played.count-1)%SOUNDS_PLAYED_CAPACITY].tick>time.tick {played.count=0}
     for &r in requests {
-        if !(r.volume>=0 && r.volume<=max(f32) && r.pitch>=0 && r.pitch<=max(f32) && abs(r.at.x)<=max(f32) && abs(r.at.y)<=max(f32) && abs(r.at.z)<=max(f32)) {
-            core.report(problems,core.NONE,"audio.request","audio.play was refused: volume %v, pitch %v, at %v; give it a volume and a pitch of 0 or more and a place of finite numbers",r.volume,r.pitch,r.at)
+        if !(r.volume>=0 && r.volume<=max(f32) && r.pitch>=0 && r.pitch<=max(f32) && abs(r.fall)<=max(f32) && abs(r.at.x)<=max(f32) && abs(r.at.y)<=max(f32) && abs(r.at.z)<=max(f32)) {
+            core.report(problems,core.NONE,"audio.request","audio.play was refused: volume %v, pitch %v, fall %v, at %v; give it a volume and a pitch of 0 or more, and a fall and a place of finite numbers",r.volume,r.pitch,r.fall,r.at)
             continue
         }
         key:=Sound_Played{tick=time.tick,sound=r.sound,by=r.by,at=r.at,placed=r.placed}
@@ -1486,14 +1877,14 @@ audio_requests :: proc(sounds:^Sound_Requests,time:core.Time,frame:core.Frame_Ti
             played.deduped+=1
             continue
         }
-        key.outcome=request_play(app,source,r,listeners,problems)
+        key.outcome=request_play(app,source,r,listeners,medium.ptr,problems)
         if keyed {played_add(played,key)}
     }
 }
 
 // Plays a request with the sound of source; what became of it.
 @(private)
-request_play :: proc(app:^host.App,source:Audio_Source,r:Sound_Request,listeners:^Mixer_Listeners,problems:^core.Problems) -> One_Shot_Outcome {
+request_play :: proc(app:^host.App,source:Audio_Source,r:Sound_Request,listeners:^Mixer_Listeners,medium:^Audio_Medium,problems:^core.Problems) -> One_Shot_Outcome {
     source:=source
     pick,picked:=sound_pick(app.mixer,app,source,core.NONE,problems)
     if !picked {return .Missing_Asset if bus_ready(app.mixer,source.bus) else .Rejected_Mixer}
@@ -1502,10 +1893,17 @@ request_play :: proc(app:^host.App,source:Audio_Source,r:Sound_Request,listeners
     source.rolloff,source.reverb,source.priority=hearing.rolloff,hearing.reverb,hearing.priority
     // Placed beyond where every listener hears it, it does not start; it is heard from the nearest.
     slot:=u8(0)
+    shape:=mixer.CROSSING_WHOLE
     if r.placed && listeners!=nil && listeners.count>0 {
         if !(listeners_distance(listeners,r.at)<hearing.max_distance) {return .Culled_Distance}
         slot=listener_pick(listeners,r.at,AUDIO_LISTENERS_MAX)
+        // A sound in another medium than its listener's crosses the surface between them, once: it stays where
+        // it started.
+        crossing:Sound_Voices
+        crossing.crossing=medium_crossing(medium,int(slot),listeners.slots[slot].position,r.at,listeners.air,mixer.mixer_crossing(app.mixer))
+        pick.volume*=voices_crossing(&crossing)
+        shape=voices_crossing_shape(&crossing)
     }
-    v:=voices_picked(app.mixer,app,source,pick,core.NONE,problems,r.at,slot)
+    v:=voices_picked(app.mixer,app,source,pick,core.NONE,problems,r.at,slot,shape,r.fall)
     return .Played if v.count>0 else .Rejected_Mixer
 }
