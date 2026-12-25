@@ -19,7 +19,7 @@ import mm "mirai:std/math"
 pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=false,tick:=u64(0)) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,tick=tick},{phase=phase},view,meshes=&w.collision_meshes)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,dt=playing?1.0/60:0,tick=tick},{phase=phase},view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -1086,7 +1086,7 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         if c.near {view.position={-55,3,0}}
         source_place(&w,view.position)
         pipeline_owner(&w,id,solid=false)
-        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+        terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
         // Near the surface the first view reads near chunks synchronously and finishes distant roots across frames.
         if c.near {
             for _ in 0..<16 {
@@ -1266,7 +1266,7 @@ the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind
         c:=c
         if c.playing {
             // The game already runs: no call waits for what it shows.
-            terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+            terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
             if !testing.expect(t,resident_sync(resident,&w.data,&assets,app.allocator,&w.problems)) {return}
             resident.looked=true
         }
@@ -1341,7 +1341,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     test_world_settle(&w.w)
     for _ in 0..<8 {
         work_wait(&w.data)
-        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+        terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
     }
     if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
     waited,directories:=0,0
@@ -1374,7 +1374,7 @@ a_still_view_over_streamed_volumes_chooses_once_while_their_pieces_arrive :: pro
     pass,calls:=v.resident.lod_pass,counter.requests
     for _ in 0..<4 {
         test_visual(&v,&w,&app,settings,view)
-        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+        terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
     }
     testing.expect_value(t,v.resident.lod_pass,pass)
     testing.expect_value(t,counter.requests,calls)

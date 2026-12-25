@@ -94,7 +94,7 @@ prediction_restores_both_sides_of_collision_publication :: proc(t:^testing.T) {
                 testing.expect_value(t,dig(&w.terrain_requests,{kind=.Raise,center={0,0,0},radius=1,amount=1},owner),Edit_Error.None)
             }
             test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,settings,
-                {playing=true,resimulating=run!=0,tick=u64(tick)},view=view,cold=true)
+                {playing=true,dt=1.0/60,resimulating=run!=0,tick=u64(tick)},view=view,cold=true)
             test_world_settle(&w.w)
             testing.expect_value(t,core.count(&w.chunks)+core.count(&w.generated),0)
             testing.expect_value(t,resident.stats.built,0)

@@ -81,6 +81,12 @@ ground_marks :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32)
 @(private)
 ground_member :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32) -> bool {return ground.seen==pass && .Member in ground.marks}
 
+// Whether what waits for its turn has it in this call. Never in one that
+// readies the World (host.world_prepare): how many of those run depends on
+// what was loaded before.
+@(private)
+ground_turn :: #force_inline proc "contextless" (time:core.Time) -> bool {return time.playing && time.dt>0 && time.tick%GROUND_TURN==0}
+
 // What the terrains collide with, chosen again: once in each fixed call, and
 // out of Play in the call that chooses what shows. sources: those of the
 // simulation; out of Play, what the editor streams around.
@@ -189,7 +195,7 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         i:=int(waits.node)
         at.source.grounds[i].marks+={.Reads}
         slot:=ground_working(data,at.owner.entity,at.source.id,i,pass)
-        now:=k==0 && (time.playing?time.tick%GROUND_TURN==0:slot!=nil && !work_pending(slot))
+        now:=k==0 && (time.playing?ground_turn(time):slot!=nil && !work_pending(slot))
         if time.playing && !now {continue}
         if slot==nil && (now || reading<len(ahead)) {
             slot=ground_start(c,data,resident,at.owner,at.entry,at.source,i,now,false,phase,physics,problems,terrains)
@@ -261,17 +267,16 @@ ground_place :: proc(s:^Source,worlds:^core.Table(core.World_Transform,.Read),ow
     place.stream=settings.resident_distance>0
     // Without a resident distance no reach is read: every source is kept for its place.
     place.near=scene.sources_near_of(sources,placed,place.stream?settings.resident_distance:1)
-    // Without simulation sources all is near (scene.sources_distance).
-    if settings.collision_distance>0 && place.near.count>0 {place.distance=settings.collision_distance/place.scale}
+    if settings.collision_distance>0 {place.distance=settings.collision_distance/place.scale}
     place.ok=true
     return
 }
 
 // How far a box of a source is from the nearest simulation source, in its
-// space; 0 without sources.
+// space; max(f32) without sources, so that a collision distance leaves only
+// what is under the bodies.
 @(private)
 ground_distance :: proc "contextless" (place:^Ground_Place,low,high:[3]f32) -> f32 {
-    if place.near.count==0 {return 0}
     nearest:=max(f32)
     for point in place.near.points[:place.near.count] {nearest=min(nearest,scene.box_distance(low,high,point))}
     return nearest

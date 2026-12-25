@@ -287,7 +287,7 @@ volumes_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         }
     }
     for k in 0..<waiting {
-        turn:=k==0 && time.playing && time.tick%GROUND_TURN==0
+        turn:=k==0 && ground_turn(time)
         volumes_prepare(&v,ahead[k:k+1],false,false,turn,terrains)
         if (turn || !time.playing) && volume_ready(&v,ahead[k]) {volume_apply(&v,ahead[k])}
     }

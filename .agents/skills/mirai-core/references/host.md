@@ -91,7 +91,10 @@ The first tick then finds the same content whether or not it was loaded before.
   (`app_scene_replaced`): in a player with or without a renderer, a `--dedicated` server and a run
   of the editor. Play also calls it on the document it copies.
 - Mark `prepare` on a step that makes what the simulation stands on, as those of `physics` and
-  `terrain`. It must do nothing else with a dt of zero.
+  `terrain`, or says where that is (`scene_simulation_sources`). It must do nothing else with a dt
+  of zero, and nothing by `Time.tick`: how many passes run depends on what was loaded before.
+- There may be no seat with a body yet, so `scene.Simulation_Sources` can be empty: bound what a
+  pass builds without it, as `terrain` does with `collision_distance` (only what is under bodies).
 - A dedicated server, or a player without a renderer, loads the launch scene whole and readies it at
   the head of the first frame (`scene_launch`), before the network opens: a load never holds up a
   handshake.

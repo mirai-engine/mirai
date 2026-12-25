@@ -732,7 +732,7 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     pass:=resident.pass
     dig(&copy_world.terrain_requests,{kind=.Raise,center={-6,0,-6},radius=0.4,amount=1},owner)
     request_save(&copy_world.terrain_requests,owner)
-    terrain_test_tick(copy_world,&resident,&app,{playing=true,resimulating=true})
+    terrain_test_tick(copy_world,&resident,&app,{playing=true,dt=1.0/60,resimulating=true})
     testing.expect_value(t,source_value(&copy_world.data.entries[0].source,{2,0,2}) or_else 0,f32(2))
     testing.expect_value(t,resident.pass,pass+1)
     testing.expect_value(t,copy_world.data.stats.saves,u64(1))
@@ -779,7 +779,7 @@ volume_runtime_keeps_empty_chunk_identity_and_updates_collision_when_material_ap
     for e,i in resident.owners[0].chunks {testing.expect_value(t,e,identities[i])}
     testing.expect_value(t,len(w.digs.items),0)
     dig(&w.terrain_requests,{kind=.Carve,center={0,0,0},radius=30,amount=1},owner)
-    terrain_test_update(&w,&resident,&app,{playing=true})
+    terrain_test_update(&w,&resident,&app,{playing=true,dt=1.0/60})
     // What it took is published once: the box of the source and what Add gave it.
     testing.expect_value(t,len(w.digs.items),1)
     if len(w.digs.items)==1 {

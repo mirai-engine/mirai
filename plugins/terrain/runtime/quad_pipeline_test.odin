@@ -533,7 +533,7 @@ play_opens_on_the_edited_ground_even_if_the_editor_still_shows_its_old_mesh :: p
     i:=quad_index(&entry.quad,1,{2,2})
     old:=edit.sources[0].chunks[i].mesh
     testing.expect(t,old!={})
-    test_step(&game.terrain,core.commands_of(test_world_ref(&game.w)),&play,&app,&game.problems,{},{playing=true},view=view)
+    test_step(&game.terrain,core.commands_of(test_world_ref(&game.w)),&play,&app,&game.problems,{},{playing=true,dt=1.0/60},view=view)
     test_world_settle(&game.w)
     visual:Terrain_Visual;defer terrain_visual_free(&visual)
     if !testing.expect(t,test_visual(&visual,game,&app,view=view)) {return}
@@ -660,7 +660,7 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
                     slot.counter.pending=1
                 }
             }
-            terrain_test_tick(&w,&resident,&app,{playing=true,tick=u64(tick)},view,settings)
+            terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick)},view,settings)
             if !testing.expect(t,test_visual(&visual,&w,&app,settings,view)) {return}
             for slot in visual.data.work {slot.counter.pending=0}
             if kind==.Volume {
@@ -686,7 +686,7 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
         testing.expect_value(t,w.problems.count,0)
         core.disable(&w.terrains,terrain)
         test_world_settle(&w.w)
-        terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+        terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60},view,settings)
         test_visual(&visual,&w,&app,settings,view)
         testing.expect_value(t,len(visual.resident.owners),0)
         testing.expect_value(t,len(w.chunks.values),0)
@@ -733,7 +733,7 @@ a_view_waits_for_its_terrain_only_when_it_opens_or_jumps :: proc(t:^testing.T) {
             ahead:=view.position+{40,0,0}
             w.streaming.items[0],w.streaming.count={view.position,ahead,0},1
             w.streaming.revision+=1
-            terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+            terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60},view,settings)
             before:=stats^
             if !testing.expect(t,test_visual(&visual,&w,&app,settings,view)) {return}
             owner:=&visual.resident.owners[int(step)]
@@ -808,7 +808,7 @@ a_source_that_changes_or_goes_leaves_the_jobs_of_the_others_alone :: proc(t:^tes
         owners:[2]core.Entity
         for id,i in ids {owners[i]=quad_owner(&w,id,{f32(i)*600-300,0,0});core.edit(&w.terrains,owners[i]).solid=false}
         test_world_settle(&w.w)
-        terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+        terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60},view,settings)
         // What the first view does not wait for stays in its jobs from here on.
         gate:Work_Gate
         work_gate_close(&gate,&app.jobs)
@@ -834,7 +834,7 @@ a_source_that_changes_or_goes_leaves_the_jobs_of_the_others_alone :: proc(t:^tes
         if goes {
             core.destroy(&w.entities,owners[0])
             test_world_settle(&w.w)
-            terrain_test_tick(&w,&resident,&app,{playing=true},view,settings)
+            terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60},view,settings)
             testing.expect_value(t,len(w.data.entries),1)
         } else {
             testing.expect(t,data_edit(&w.data,data_find(&w.data,ids[0]),{kind=.Raise,center={0,0,0},radius=4,amount=3}).changed)

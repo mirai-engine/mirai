@@ -26,6 +26,7 @@ saved.
 
 - What is drawn never collides. Collision is chosen each tick only from the state of the world
   (simulation sources, bodies, settings) and the locally adopted content generation.
+  With `collision_distance` and no simulation source, only what is under the bodies collides.
   Pending ground has no collider. Prediction can fall until it loads or the server corrects it.
 - A game submits visual pieces as frame instances from `Terrain_Visual`. The editor keeps
   `Terrain_Chunk` children for picking. A dedicated server builds collision alone.

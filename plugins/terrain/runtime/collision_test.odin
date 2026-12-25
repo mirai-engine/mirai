@@ -6,6 +6,7 @@ import "core:math"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import scene "mirai:engine/scene"
 import phys "plugins:physics/runtime"
 import "mirai:host"
 import "mirai:std/base"
@@ -863,7 +864,7 @@ a_paged_terrain_keeps_its_draws_across_a_wrapped_prediction_ring :: proc(t:^test
             }
             core.revisions_moved(w.storage_revisions[:])
             test_step(&w.terrain,core.commands_of(ref),&resident,&app,&w.problems,settings,
-                time={playing=true,tick=u64(tick),resimulating=replay},view=view,cold=true)
+                time={playing=true,dt=1.0/60,tick=u64(tick),resimulating=replay},view=view,cold=true)
             test_world_settle(&w.w)
             if app.content!=nil {app.content.replay=nil}
             if tick>0 && !testing.expect(t,len(w.data.entries)==1 && source_paged(&w.data.entries[0].source)) {return}
@@ -1001,17 +1002,113 @@ terrain_reloaded_in_play_can_replace_a_synchronous_editor_load :: proc(t:^testin
     cover_owner(&edit,id)
     terrain_test_update(&edit,&editor,&app)
     test_world_copy(&play.w,&edit.w)
-    terrain_test_tick(&play,&game,&app,{playing=true})
+    terrain_test_tick(&play,&game,&app,{playing=true,dt=1.0/60})
     generation:=host.content_generation(&app)
     testing.expect(t,!host.content_reloaded_after(&app,generation))
     cover_source(t,root,33,8,id,cover_height)
     if !testing.expect(t,host.assets_refresh(&assets,{"source.terrain"})) {return}
-    terrain_test_tick(&play,&game,&app,{playing=true,tick=1})
+    terrain_test_tick(&play,&game,&app,{playing=true,dt=1.0/60,tick=1})
     testing.expect(t,host.content_reloaded_after(&app,generation),"pending replacement")
     host.app_content_adopt(&app)
-    terrain_test_tick(&play,&game,&app,{playing=true,tick=2})
+    terrain_test_tick(&play,&game,&app,{playing=true,dt=1.0/60,tick=2})
     testing.expect_value(t,play.data.entries[0].source.samples.x,u32(33))
     testing.expect_value(t,edit.data.entries[0].source.samples.x,u32(17))
     testing.expect(t,host.content_reloaded_after(&app,generation),"adopted replacement")
     testing.expect(t,!host.content_reloaded_after(&app,host.content_generation(&app)))
+}
+
+// What readies a World before its first tick (host.world_prepare), when no
+// seat drives a body yet.
+@(private="file")
+Prepare_Run :: struct {
+    w:^Terrain_Test_World,
+    resident:Terrain_Resident,
+    settings:Terrain_Settings,
+    busy,passes:int, // passes that something else keeps coming, and those that ran
+}
+
+// With a collision distance a World whose simulation has no source yet is
+// readied with the ground under its bodies alone, not with that of the whole
+// terrain; with one, with what is within the distance of it. How many passes
+// that takes changes nothing: none gives a turn.
+@(test)
+a_world_is_readied_with_the_ground_near_its_simulation_whatever_the_passes :: proc(t:^testing.T) {
+    SIDE :: 512
+    AT :: [3]f32{101,2,99}
+    Case :: struct {name:string,resident:f32,character,source:bool}
+    cases:=[?]Case{
+        {"nobody",0,false,false},
+        {"nobody, streamed",60,false,false},
+        {"a character without a seat",0,true,false},
+        {"a character without a seat, streamed",60,true,false},
+        {"a source",0,false,true},
+        {"a source, streamed",60,false,true},
+    }
+    root:=base.test_folder(t,"terrain-prepare")
+    ids:=[2]base.Asset_Id{{921,922},{921,923}}
+    cover_source(t,root,SIDE+1,16,ids[0],proc "contextless" (x,z:int) -> f32 {return 0},"heightfield")
+    {
+        source:Source;testing.expect(t,source_make(&source,.Volume,{SIDE+1,33,SIDE+1},1,16));defer source_destroy(&source)
+        source.revision=1
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        testing.expect_value(t,source_save(&source,fmt.tprintf("%s/volume.terrain",root),ids[1],&types),asset.Error.None)
+    }
+    for id,k in ids {for c in cases {
+        name:=fmt.tprintf("%s, %s",k==0?"Heightfield":"Volume",c.name)
+        covers:[2]u64
+        for busy,r in ([2]int{0,3*GROUND_TURN}) {
+            assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+            w:Terrain_Test_World
+            if !terrain_test_world_init(t,&w) {return}
+            defer terrain_test_world_free(&w)
+            w.settings={bodies=16,shapes=2048,contacts=16,joints=1,characters=1,hulls=1,meshes=1024,heightfields=1024}
+            run:=Prepare_Run{w=&w,settings={resident_distance=c.resident,collision_distance=40},busy=busy}
+            info:=test_world_info(&w.w)
+            steps:=[1]core.Step_Info{{name="terrain",library="terrain",prepare=true,call=proc(data,shared,editor,app:rawptr) {
+                run,app:=cast(^Prepare_Run)shared,cast(^host.App)app
+                w,time:=run.w,core.Time{playing=true}
+                run.passes+=1
+                host.load_report(app,.Physics,run.passes<=run.busy)
+                test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&run.resident,app,&w.problems,run.settings,time=time,meshes=&w.collision_meshes,cold=true)
+                test_world_settle(&w.w)
+                terrain_test_physics(w,app,time)
+                test_world_settle(&w.w)
+            }}}
+            order:=[1]i32{0}
+            info.steps=steps[:]
+            info.order[.Game][.Fixed]=order[:]
+            app:=host.App{info=info,shared=&run,assets=&assets,allocator=context.allocator}
+            testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()}))
+            defer jobs.system_destroy(&app.jobs)
+            defer host.app_content_destroy(&app)
+            defer terrain_resident_free(&run.resident)
+            defer work_wait(&w.data)
+            cover_owner(&w,id)
+            if c.character {
+                e:=core.create(&w.entities)
+                core.add(&w.transforms,e,core.Transform{position=AT,rotation=1,scale=1})
+                core.add(&w.worlds,e,core.World_Transform{transform={position=AT,rotation=1,scale=1}})
+                core.add(&w.characters,e,phys.character_default())
+                core.add(&w.colliders,e,phys.collider_character())
+                test_world_settle(&w.w)
+            }
+            if c.source {w.simulation.items[0],w.simulation.count={AT,AT,0},1}
+            testing.expectf(t,host.world_prepare(&app,&w.w),"%s: %d passes",name,run.passes)
+            testing.expect(t,run.passes>busy)
+            entry:=data_find(&w.data,id)
+            if !testing.expectf(t,entry!=nil,"%s: its source is loaded",name) {return}
+            // Nothing past the distance, and every chunk under what is there.
+            somebody:=c.character || c.source
+            q:=quad_of(&entry.source)
+            for ground in w.grounds.values[:core.count(&w.grounds)] {
+                low,high:=node_box(&entry.source,&q,entry.source.coarse.ranges,int(ground.node))
+                testing.expectf(t,somebody && scene.box_distance(low,high,AT)<=40*LOD_HYSTERESIS,"%s: node %d collides, %v to %v",name,ground.node,low,high)
+                covers[r]=base.hash_mix(covers[r],u64(ground.node)<<1|u64(ground.exact))
+            }
+            hit,ok:=phys.raycast({&w.state},AT+{0,100,0},{0,-1,0},200,ignore=c.character?w.characters.entities[0]:core.NONE)
+            testing.expectf(t,ok==somebody && (!ok || piece_depth(&w,hit)==0),"%s: %v under it",name,hit)
+            for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s: %s",name,core.problem_text(&problem))}
+        }
+        testing.expectf(t,covers[0]==covers[1],"%s: more passes collide with something else",name)
+    }}
 }

@@ -92,7 +92,7 @@ scene_sources :: proc(
     sources.revision+=1
 }
 
-@(step="fixed",loops="game editor",stage="input",stale="World_Transform")
+@(step="fixed",prepare,loops="game editor",stage="input",stale="World_Transform")
 scene_simulation_sources :: proc(
     sources:^Simulation_Sources,seats:^core.Table(input.Seat,.Read),marks:^core.Table(Streaming_Source,.Read),
     worlds:^core.Table(core.World_Transform,.Read),motions:^core.Table(core.Motion,.Read),problems:^core.Problems,
