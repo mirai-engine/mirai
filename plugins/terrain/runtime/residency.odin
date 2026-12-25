@@ -369,9 +369,8 @@ owner_walk :: proc(resident:^Terrain_Resident,data:^Terrain_Data,owner:^Resident
 // elsewhere what it showed, until all that replaces it is built. Marks as
 // urgent, ahead of the rest, only what covers where nothing shows: of a
 // Heightfield the first cut around the viewers and the ground they stand on
-// (opening_cut), of a Volume its roots. A call that waits for them
-// (Terrain_Resident.wait) takes in place of the roots of a Volume, which has
-// no coarse grid, the pieces it wants near a viewer. The rest arrives from
+// (opening_cut), of a Volume its roots. A call that waits for them also
+// takes the pieces it wants near a viewer. The rest arrives from
 // jobs over the frames. No body and no simulation source
 // makes a piece urgent: what they stand on collides apart from what shows
 // (volume_collision.odin). It lets go of what it neither wants nor shows.
@@ -401,8 +400,8 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
                 chunk.urgent=node.preview && chunk.resident && (!chunk.shown || stale)
             case chunk.shown:
             case node.covered:
+            case chunk.resident && i>=q.first[q.depth]: chunk.urgent=true
             case resident.wait: chunk.urgent=(!stream || node.reach<=URGENT_REACH) && (node.cut || node.open && !node.initial)
-            case: chunk.urgent=chunk.resident && i>=q.first[q.depth]
             }
             chunk.covers=!node.covered && !chunk.shown && chunk.resident && i>=q.first[1]
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}

@@ -192,11 +192,10 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
             ground.seen,ground.marks=0,{}
         }
         adopted.leave=false
-        adopted.node_paging=0
         if adopted.table!={} {hold(shares,adopted.table)}
         for &chunk,i in adopted.chunks {
             again:=from.dirty[i] || chunk.working || chunk.next.ready
-            chunk.next,chunk.listed,chunk.working,chunk.waits,chunk.group={},false,false,0,0
+            chunk.next,chunk.listed,chunk.paging,chunk.working,chunk.waits,chunk.group={},false,false,false,0,0
             for id in held(&chunk) {hold(shares,id)}
             if chunk.mesh!={} {resident.stats.meshes+=1}
             // Built from a change of its chunk this data does not have: a version of another line.
