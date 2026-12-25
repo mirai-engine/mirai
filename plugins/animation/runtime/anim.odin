@@ -420,7 +420,7 @@ animation_tick :: proc(
     zone:=host.profile_part(app,"animation.clocks")
     defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,
-        time,problems,sources,saved_actions,synced,paces,clock) {return}
+        time,problems,sources,saved_actions,synced,paces,clock,shown) {return}
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
         if state==nil && (core.has(animations,value.entity) || rig_find(playback,value.entity)>=0) {state=state_get(playback,value.entity)}

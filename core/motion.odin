@@ -77,6 +77,7 @@ Pose_Target :: struct {
 // behind. What follows a replicated tick (a clip, a sound, a burst) measures from this one, as the
 // pose does.
 tick_shown :: proc "contextless" (targets:^Table(Pose_Target,$A),e:Entity,time:Time) -> u64 {
+    if targets==nil {return time.tick}
     target,_:=get(targets,e)
     return time.tick-min(u64(target.behind),time.tick)
 }

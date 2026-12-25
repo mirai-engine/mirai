@@ -18,7 +18,7 @@ Clip_Played_Flags :: bit_set[enum u8 {Playing,Loop,Stop};u8]
 // at (core.tick_shown), as its pose, and advances normally from the next one. One it sees as it
 // happens it plays from the command, telling what the command passed; who joins later goes where
 // the clock is without a word.
-CLIP_RECENT :: 0.25 // seconds past its command a clip still plays from it on a replica
+CLIP_RECENT :: 0.25 // seconds past its command a clip or an action still plays from it on a replica
 @(component,life="runtime",replicated,description="The last clock set on a standalone .anim.")
 Clip_Played :: struct {
     asset:base.Asset_Id,

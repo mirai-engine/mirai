@@ -41,7 +41,7 @@ mirai play test . --packaged --clients 2 --ticks 120 --latency 35 --jitter 8 --l
 This builds the dedicated server and game, then launches the packaged programs without a GPU.
 Clients use separate player identities and connect to the server over loopback UDP. The server
 uses its normal network bind on a temporary port. The default is one client and 60 ticks.
-Use 1 to 3 clients, 1 to 100000 ticks, 0 to 10000 ms for latency and jitter, and 0 to 100 percent
+Use 1 to 8 clients, 1 to 100000 ticks, 0 to 10000 ms for latency and jitter, and 0 to 100 percent
 loss. Impairment defaults to zero. `--timeout` limits the run in seconds (default 180).
 
 Each peer must advance at least the requested ticks after all have joined. The runner checks

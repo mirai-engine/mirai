@@ -82,3 +82,37 @@ a_project_watch_supplies_both_project_and_asset_changes :: proc(t:^testing.T) {
     _,listed=asset.registry_find(&a.registry,{7,8})
     testing.expect(t,!listed)
 }
+
+// A folder of more files than the watch has room for at first, and a burst of them later, are told
+// file by file: the registry is never scanned whole for them, and rests when nothing changes.
+@(test)
+a_large_asset_folder_is_watched_without_scanning_it_again :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"host-watch-large")
+    if root=="" {return}
+    write :: proc(t:^testing.T,root:string,from,to:int) {
+        for i in from..<to {
+            folder:=fmt.tprintf("%s/pack%d",root,i/100)
+            if i%100==0 {os.make_directory_all(folder)}
+            if !testing.expect(t,os.write_entire_file(fmt.tprintf("%s/%d.txt",folder,i),"")==nil) {return}
+        }
+    }
+    write(t,root,0,5000)
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=App{platform=p,allocator=context.allocator}
+    failed,why:=app_assets_create(&app,{assets_root=root})
+    if !testing.expectf(t,failed==.None,"%s",why) {return}
+    defer app_assets_destroy(&app)
+    revision:=app.assets.registry.revision
+    for _ in 0..<3 {app_assets_watch_now(&app)}
+    testing.expect_value(t,app.assets.registry.revision,revision)
+    listed:=len(app.assets.registry.files)
+    write(t,root,5000,5600)
+    app_assets_watch_now(&app)
+    testing.expect_value(t,len(app.assets.registry.files),listed+600)
+    testing.expect_value(t,app.assets_watch.missed,u64(0))
+    revision=app.assets.registry.revision
+    app_assets_watch_now(&app)
+    testing.expect_value(t,app.assets.registry.revision,revision)
+}
