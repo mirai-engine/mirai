@@ -4,16 +4,24 @@ import math "mirai:std/math"
 
 // Voxelization of the triangles into a heightfield: per column of cells, the
 // solid spans in height cells from Nav_Grid.base, sorted bottom up and merged
-// where they touch. A span keeps the area of the surface on its top.
+// where they touch. A span keeps the area of the surface on its top, and how
+// far under its last cell that surface lies: whole cells say what is open,
+// and steps compare the surfaces themselves.
 
 @(private) NAV_SPAN_MAX :: 0xffff
+@(private) NAV_LEVELS :: 255 // levels in a height cell, the unit of steps
 
 @(private)
 Nav_Span :: struct {
     min,max:u16, // height cells of the bottom and the top of the solid
     area:u8,
+    under:u8,    // levels from the surface up to max
     next:u32,    // the span above in the column, plus one; 0 when none
 }
+
+// The level of a surface that lies under the top of height cell y.
+@(private)
+nav_level :: #force_inline proc "contextless" (y:u16,under:u8) -> int {return int(y)*NAV_LEVELS-int(under)}
 
 // The integer below x clamped to [low, high]; NaN gives low.
 @(private)
@@ -143,11 +151,13 @@ nav_rasterize_triangle :: proc(s:^Nav_Build_Scratch,g:^Nav_Grid,a,b,c:math.Vec3,
             low_y,high_y:=cell.p[0].y,cell.p[0].y
             for i in 1..<cell.n {low_y=min(low_y,cell.p[i].y);high_y=max(high_y,cell.p[i].y)}
             bottom:=nav_floor(f64(low_y)/f64(g.ch)-g.base,-1,NAV_SPAN_MAX+1)
-            top:=nav_ceil(f64(high_y)/f64(g.ch)-g.base,-1,NAV_SPAN_MAX+1)
+            surface:=f64(high_y)/f64(g.ch)-g.base
+            top:=nav_ceil(surface,-1,NAV_SPAN_MAX+1)
             if top<0 || bottom>NAV_SPAN_MAX {continue}
             bottom=clamp(bottom,0,NAV_SPAN_MAX-1)
             top=clamp(top,bottom+1,NAV_SPAN_MAX)
-            if !nav_add_span(s,int(x)+int(z)*int(g.side),u16(bottom),u16(top),area,g.climb) {return false}
+            under:=nav_floor((f64(top)-surface)*NAV_LEVELS+0.5,0,NAV_LEVELS)
+            if !nav_add_span(s,int(x)+int(z)*int(g.side),{min=u16(bottom),max=u16(top),area=area,under=u8(under)},int(g.climb)) {return false}
         }
     }
     return true
@@ -157,7 +167,7 @@ nav_rasterize_triangle :: proc(s:^Nav_Build_Scratch,g:^Nav_Grid,a,b,c:math.Vec3,
 // tops of merged spans are within a step the walkable area wins; otherwise
 // the area of the higher top.
 @(private="file")
-nav_add_span :: proc(s:^Nav_Build_Scratch,column:int,bottom,top:u16,area:u8,merge:i32) -> bool {
+nav_add_span :: proc(s:^Nav_Build_Scratch,column:int,added:Nav_Span,climb:int) -> bool {
     index:u32
     if s.span_free!=0 {
         index=s.span_free
@@ -167,7 +177,7 @@ nav_add_span :: proc(s:^Nav_Build_Scratch,column:int,bottom,top:u16,area:u8,merg
         if _,error:=append(&s.spans,Nav_Span{});error!=nil {return false}
         index=u32(len(s.spans))
     }
-    span:=Nav_Span{min=bottom,max=top,area=area}
+    span:=added
     previous:u32
     current:=s.columns[column]
     for current!=0 {
@@ -178,13 +188,18 @@ nav_add_span :: proc(s:^Nav_Build_Scratch,column:int,bottom,top:u16,area:u8,merg
             current=other.next
             continue
         }
-        if abs(i32(span.max)-i32(other.max))<=merge {
+        rise:=nav_level(other.max,other.under)-nav_level(span.max,span.under)
+        if abs(rise)<=climb {
             span.area=max(span.area,other.area)
-        } else if other.max>span.max {
+        } else if rise>0 {
             span.area=other.area
         }
         span.min=min(span.min,other.min)
-        span.max=max(span.max,other.max)
+        if other.max>span.max {
+            span.max,span.under=other.max,other.under
+        } else if other.max==span.max {
+            span.under=min(span.under,other.under)
+        }
         next:=other.next
         s.spans[current-1].next=s.span_free
         s.span_free=current

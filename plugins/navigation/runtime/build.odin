@@ -1544,7 +1544,7 @@ gather :: proc(build:^Build,class:int,c:^Class_Mesh,b:^Navigation_Builds,physics
         complete,enough=gather_triangles(build,physics,box,c.filter)
         if !enough {return}
         config:=c.config
-        build.geometry=base.hash_combine(base.hash64(mem.ptr_to_bytes(&config),0),triangles_hash(transmute([][3]f32)build.vertices[:],build.indices[:]))
+        build.geometry=base.hash_combine(base.hash64(mem.ptr_to_bytes(&config),ai.NAV_BUILD_REVISION),triangles_hash(transmute([][3]f32)build.vertices[:],build.indices[:]))
     }
     clear(&build.volumes)
     // The deep ground under the water first: an area of a Nav_Area or an obstacle there wins.

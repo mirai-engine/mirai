@@ -37,6 +37,9 @@ A rewrite of Recast and Detour in Odin ([license][notices]).
 
 - The result depends only on its input. Heights are measured from `y = 0`, and triangles beyond the
   tile count up to `nav_build_margin`.
+- A step compares the heights of the surfaces (`nav_level`) with the climb, never the voxels they
+  round up to. Raise `NAV_BUILD_REVISION` when the same input gives another tile, so baked ones
+  build again.
 - A scratch per thread, reused. Keep the `Nav_Tile_Field` to change areas without voxelizing again.
 
 ## Avoidance between agents (`avoidance.odin`)

@@ -10,15 +10,21 @@ package ai
 @(private) nav_dx :: #force_inline proc "contextless" (dir:int) -> int {return dir-1 if dir&1==0 else 0}
 @(private) nav_dz :: #force_inline proc "contextless" (dir:int) -> int {return 2-dir if dir&1==1 else 0}
 
+@(private)
+Nav_Compact_Links :: bit_field u32 {
+    con:u32|24, // per direction, 6 bits: the span of the neighbor column it links to, NAV_NOT_CONNECTED when none
+    under:u8|8, // levels from the surface up to y
+}
+
 // A walkable span: the top of a solid and the open space above it.
 @(private)
 Nav_Compact_Span :: struct {
-    con:u32, // per direction, 6 bits: the span of the neighbor column it links to, NAV_NOT_CONNECTED when none
+    links:Nav_Compact_Links,
     y,h:u16, // height cells of the floor and of the space above it
 }
 
 @(private)
-nav_con :: #force_inline proc "contextless" (span:Nav_Compact_Span,dir:int) -> int {return int(span.con>>uint(dir*6))&NAV_NOT_CONNECTED}
+nav_con :: #force_inline proc "contextless" (span:Nav_Compact_Span,dir:int) -> int {return int(span.links.con>>uint(dir*6))&NAV_NOT_CONNECTED}
 
 // The span that a span of column (x, z) links to in direction dir.
 @(private)
@@ -33,8 +39,9 @@ nav_span_top :: #force_inline proc "contextless" (s:^Nav_Build_Scratch,span:Nav_
 
 // Recast's three filters, in its order: a step on a walkable surface takes
 // its area, a span at a drop deeper than a step (or between neighbors further
-// apart than a step) is a ledge, and a span without room for the agent above
-// is not walkable.
+// apart than a step and a height cell, which lets pass the treads of stairs
+// one column deep) is a ledge, and a span without room for the agent above is
+// not walkable.
 @(private)
 nav_filter_spans :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
     side:=int(g.side)
@@ -42,14 +49,15 @@ nav_filter_spans :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
     for c in 0..<side*side {
         below_walkable:=false
         below_area:u8
-        below_top:int
+        below_level:int
         for i:=s.columns[c];i!=0;i=s.spans[i-1].next {
             span:=&s.spans[i-1]
             walkable:=span.area!=NAV_AREA_BLOCKED
-            if !walkable && below_walkable && abs(int(span.max)-below_top)<=climb {span.area=below_area}
+            level:=nav_level(span.max,span.under)
+            if !walkable && below_walkable && abs(level-below_level)<=climb {span.area=below_area}
             below_walkable=walkable
             below_area=span.area
-            below_top=int(span.max)
+            below_level=level
         }
     }
     for z in 0..<side {
@@ -58,31 +66,33 @@ nav_filter_spans :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
                 span:=&s.spans[i-1]
                 if span.area==NAV_AREA_BLOCKED {continue}
                 bottom,top:=int(span.max),nav_span_top(s,span^)
-                lowest:=NAV_SPAN_MAX
-                reach_low,reach_high:=bottom,bottom
+                level:=nav_level(span.max,span.under)
+                ledge:=false
+                reach_low,reach_high:=level,level
                 for dir in 0..<4 {
                     nx,nz:=x+nav_dx(dir),z+nav_dz(dir)
                     if nx<0 || nz<0 || nx>=side || nz>=side {
-                        lowest=min(lowest,-climb-bottom)
+                        ledge=true
                         continue
                     }
                     n:=s.columns[nx+nz*side]
                     // The open space below the first span of the neighbor is a drop.
                     neighbor_top:=int(s.spans[n-1].min) if n!=0 else NAV_SPAN_MAX
-                    if min(top,neighbor_top)-max(bottom,-climb)>height {lowest=min(lowest,-climb-bottom)}
+                    if min(top,neighbor_top)-bottom>height {ledge=true}
                     for ;n!=0;n=s.spans[n-1].next {
                         other:=s.spans[n-1]
-                        neighbor_bottom:=int(other.max)
                         neighbor_top=nav_span_top(s,other)
-                        if min(top,neighbor_top)-max(bottom,neighbor_bottom)<=height {continue}
-                        lowest=min(lowest,neighbor_bottom-bottom)
-                        if abs(neighbor_bottom-bottom)<=climb {
-                            reach_low=min(reach_low,neighbor_bottom)
-                            reach_high=max(reach_high,neighbor_bottom)
+                        if min(top,neighbor_top)-max(bottom,int(other.max))<=height {continue}
+                        neighbor_level:=nav_level(other.max,other.under)
+                        if neighbor_level<level-climb {
+                            ledge=true
+                        } else if neighbor_level<=level+climb {
+                            reach_low=min(reach_low,neighbor_level)
+                            reach_high=max(reach_high,neighbor_level)
                         }
                     }
                 }
-                if lowest< -climb || reach_high-reach_low>climb {span.area=NAV_AREA_BLOCKED}
+                if ledge || reach_high-reach_low>climb+NAV_LEVELS {span.area=NAV_AREA_BLOCKED}
             }
         }
     }
@@ -110,7 +120,7 @@ nav_build_compact :: proc(s:^Nav_Build_Scratch,g:^Nav_Grid) -> Nav_Build_Status 
         for i:=s.columns[c];i!=0;i=s.spans[i-1].next {
             span:=s.spans[i-1]
             if span.area==NAV_AREA_BLOCKED {continue}
-            s.compact[index]={y=span.max,h=u16(clamp(nav_span_top(s,span)-int(span.max),0,NAV_SPAN_MAX))}
+            s.compact[index]={links={under=span.under},y=span.max,h=u16(clamp(nav_span_top(s,span)-int(span.max),0,NAV_SPAN_MAX))}
             s.area[index]=span.area
             index+=1
         }
@@ -130,6 +140,7 @@ nav_link_compact :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
             c:=x+z*side
             for i in int(s.cells[c])..<int(s.cells[c+1]) {
                 span:=s.compact[i]
+                level:=nav_level(span.y,span.links.under)
                 con:u32=0xffffff
                 for dir in 0..<4 {
                     nx,nz:=x+nav_dx(dir),z+nav_dz(dir)
@@ -139,7 +150,7 @@ nav_link_compact :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
                         other:=s.compact[k]
                         bottom:=max(int(span.y),int(other.y))
                         top:=min(int(span.y)+int(span.h),int(other.y)+int(other.h))
-                        if top-bottom<height || abs(int(other.y)-int(span.y))>climb {continue}
+                        if top-bottom<height || abs(nav_level(other.y,other.links.under)-level)>climb {continue}
                         if k-first<NAV_NOT_CONNECTED {
                             shift:=uint(dir*6)
                             con=con&~(u32(NAV_NOT_CONNECTED)<<shift)|u32(k-first)<<shift
@@ -147,7 +158,7 @@ nav_link_compact :: proc "contextless" (s:^Nav_Build_Scratch,g:^Nav_Grid) {
                         break
                     }
                 }
-                s.compact[i].con=con
+                s.compact[i].links.con=con
             }
         }
     }
