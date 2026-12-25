@@ -374,6 +374,24 @@ packaged_status_requires_a_clean_handshake_and_continued_connection :: proc(t:^t
     }
 }
 
+// The clients of a packaged run start once its server reports its session: one that comes while the server still
+// loads its map gives up on a port nobody answers. A server and a client of a script stand for the game.
+@(test)
+packaged_clients_wait_for_a_server_that_still_loads :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {
+        folder:=base.test_folder(t,"packaged-start")
+        if folder=="" {return}
+        script :: proc(t:^testing.T,path,body:string) -> bool {
+            text:=fmt.tprintf("#!/bin/sh\ncd \"$(dirname \"$0\")\"\nreport() {{ echo \"status tick=$1 role=$2 net=Connected connections=$3 joined=$4 problems=0 refused=0\" >> \"$out\"; }}\nout=\"$3\"\n%s\n",body)
+            return testing.expect(t,os.write_entire_file(path,transmute([]u8)text,os.perm(0o755))==nil)
+        }
+        server,client:=fmt.tprintf("%s/server",folder),fmt.tprintf("%s/client",folder)
+        if !script(t,server,"sleep 0.4; touch serving; report 0 Server 0 0; while [ ! -e joined ]; do sleep 0.05; done; report 10 Server 1 1; sleep 0.2; report 90 Server 1 1; cat > /dev/null") {return}
+        if !script(t,client,"[ -e serving ] || exit 5; touch joined; report 10 Client 0 1; sleep 0.2; report 90 Client 0 1; cat > /dev/null") {return}
+        testing.expect_value(t,packaged_run({clients=1,ticks=10},server,client,20),"")
+    }
+}
+
 @(test)
 packaged_reader_waits_for_complete_lines_and_catches_late_problems :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"packaged")

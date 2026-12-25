@@ -67,12 +67,30 @@ result_of :: proc(results:^Scene_Results,scene:base.Asset_Id,path:string="") -> 
     return
 }
 
+// Whether the launch scene still has to load in one go: a dedicated server, or a player without a renderer, has
+// no opening view to keep drawing while it comes in phases.
+@(private)
+launch_at_once :: proc(world:core.World_Ref,app:^host.App,launch:^Scene_Launch) -> bool {
+    if launch.taken || app.launch.scene=="" || app.renderer!=nil {return false}
+    frame:=core.world_storage_of(world,core.Frame_Input)
+    return frame==nil || !frame.awaiting_view
+}
+
+// Loads and readies that scene at the head of the first frame, before the network opens: no connection waits
+// for its answers meanwhile, and a server that answers has its world.
+@(step="input",stage="begin")
+scene_launch :: proc(world:core.World_Ref,app:^host.App,requests:^Scene_Requests,results:^Scene_Results,launch:^Scene_Launch,loads:^Scene_Loads,loading:^Scene_Loading,root:core.Ref(Scene_Root),problems:^core.Problems,warms:^Prefab_Warms) {
+    if !launch_at_once(world,app,launch) {return}
+    scene_requests(world,app,requests,results,launch,loads,loading,root,problems,warms)
+    if !app.quit {_=host.world_prepare(app,world.data)}
+}
+
 // Loads the scenes asked for, first the one the player was launched with, one
 // at a time and in phases (loading.odin): a request waits while another loads.
 // Its result comes in the frame the scene replaces the world.
 @(step="input",loops="game editor")
 scene_requests :: proc(world:core.World_Ref,app:^host.App,requests:^Scene_Requests,results:^Scene_Results,launch:^Scene_Launch,loads:^Scene_Loads,loading:^Scene_Loading,root:core.Ref(Scene_Root),problems:^core.Problems,warms:^Prefab_Warms) {
-    launched:=!launch.taken && app.launch.scene!=""
+    launched,at_once:=!launch.taken && app.launch.scene!="",launch_at_once(world,app,launch)
     if launched {
         launch.taken=true
         request_path(requests,app.launch.scene)
@@ -133,9 +151,6 @@ scene_requests :: proc(world:core.World_Ref,app:^host.App,requests:^Scene_Reques
     }
     job:^Load_Job
     if error==.None {job,error=load_begin(app,id,r)}
-    // A dedicated server, or a player without a renderer, has no opening view to keep drawing: its first tick is of the scene.
-    frame:=core.world_storage_of(world,core.Frame_Input)
-    at_once:=launched && app.renderer==nil && !(frame!=nil && frame.awaiting_view)
     if error!=.None || loads==nil || at_once {
         if job!=nil {
             load_step(job,all=true)

@@ -32,7 +32,7 @@ import wire "mirai:net"
 // the outbox follows it (outbox_follow), so send drops what is asked again,
 // and the tail neither publishes nor sends.
 
-@(step="input",loops="game",stage="begin",before="clock_requests")
+@(step="input",loops="game",stage="begin",before="clock_requests",after="scene_launch")
 net_begin :: proc(launch:^Match_Launch,world:core.World_Ref,app:^host.App,session:^Net_Session,
                   settings:^Net_Settings,inputs:^Remote_Inputs,problems:^core.Problems) {
     previous:=session.problems

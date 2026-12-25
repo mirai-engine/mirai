@@ -99,6 +99,9 @@ their result.
 
 - A networked run is in real time, and an input script waits until it has joined. Failing to open or
   to join exits with `PLAYER_NET`.
+- Without a renderer the port opens once the launch scene is loaded and ready, so a server that
+  answers has its world. A client gives up after `connect_timeout`: start it once the server says
+  its port, as `mirai play test --packaged` does.
 - `--invite lan` does not touch the router. The ping is twice `--latency`.
 - Only the server saves.
 

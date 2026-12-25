@@ -475,11 +475,12 @@ load_warm_begin :: proc(job:^Load_Job,all:bool) {
 // Blocking loads have no frame between the reads and the uploads. Bound both
 // the file bytes and the number of textures, since a small file can expand
 // to a large mip chain. A single oversized texture always gets its turn.
+// Without a renderer nothing uploads: all of it is one batch.
 @(private)
 load_prepare_batch :: proc(job:^Load_Job,all:bool) {
     app:=job.app
     job.next,job.end=job.taken,len(job.items)
-    if all {
+    if all && app.renderer!=nil {
         count,left:=0,i64(host.LOAD_FRAME_BYTES)
         for i:=job.taken;i<len(job.items);i+=1 {
             source:=&job.items[i].prepared.source
