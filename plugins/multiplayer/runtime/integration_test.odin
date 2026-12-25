@@ -12,6 +12,7 @@ import "mirai:core"
 import "mirai:transport"
 import phys "plugins:physics/runtime"
 import "mirai:engine/render"
+import "mirai:engine/audio"
 import "mirai:engine/scene"
 import volume "mirai:engine/volume"
 import "mirai:host"
@@ -84,6 +85,8 @@ Net_Test_Tables :: struct {
 Net_Test_World :: struct {
     using world:Test_World,
     using net:Net_Test_Tables,
+    hidden:core.Table(render.Hidden),
+    sources:core.Table(audio.Audio_Source),
 }
 
 // What the fixed loop of a test takes that its World does not hold.
@@ -111,6 +114,7 @@ net_test_info :: proc(t:^testing.T,follows:=false,loc:=#caller_location) -> (inf
             {name="Net_World_Ready",library="multiplayer",type=Net_World_Ready,info=type_info_of(Net_World_Ready),from=.Client,reliable=true},
             {name="Net_Player",library="multiplayer",type=Net_Player,info=type_info_of(Net_Player),from=.Client,reliable=true},
             {name="Net_Section",library="multiplayer",type=Net_Section,info=type_info_of(Net_Section),from=.Client,reliable=true},
+            {name="Cue_Net",library="multiplayer",type=Cue_Net,info=type_info_of(Cue_Net),from=.Server},
             {name="Net_Gone",library="multiplayer",type=Net_Gone,info=type_info_of(Net_Gone),from=.Server,reliable=true},
         })
     }

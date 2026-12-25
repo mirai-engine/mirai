@@ -4,6 +4,7 @@ import "core:math/linalg"
 import "core:mem"
 import "mirai:core"
 import input "mirai:engine/input"
+import "mirai:engine/render"
 import wire "mirai:net"
 import "mirai:std/base"
 
@@ -65,11 +66,12 @@ Net_Tables :: struct {
     motions:^core.Table(core.Motion),
     moves:^core.Table(input.Move_Input),
     replicas:^core.Table(core.Pose_Target),
+    hidden:^core.Table(render.Hidden),
 }
 
 @(private)
 net_tables :: proc(w:core.World_Ref) -> Net_Tables {
-    return {core.world_table_of(w,core.Parent),core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target)}
+    return {core.world_table_of(w,core.Parent),core.world_table_of(w,core.Transform),core.world_table_of(w,core.Motion),core.world_table_of(w,input.Move_Input),core.world_table_of(w,core.Pose_Target),core.world_table_of(w,render.Hidden)}
 }
 
 // The velocities of what a simulation moves, as this end has them now.
@@ -113,10 +115,32 @@ components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Ty
             continue
         }
         value:=s.scratch[:info.info.size]
-        mem.zero_slice(value)
+        if info.default!=nil {info.default(raw_data(value))} else {mem.zero_slice(value)}
         wire.object_read(&s.host,command,fragment,raw_data(value),max(u64))
         core.raw_add(table,info.info,e,raw_data(value))
     }
+}
+
+// Disabled entities keep their own visibility while their rows are off.
+@(private)
+pose_hidden :: proc "contextless" (n:Net_Tables,e:core.Entity) -> bool {
+    if n.hidden==nil {return false}
+    _,off,found:=core.raw_state(core.raw(n.hidden),e)
+    return found && !off
+}
+
+@(private)
+pose_visibility :: proc(hidden:^core.Table(render.Hidden),e:core.Entity,hide:bool) {
+    if hidden==nil {return}
+    // A pending change or a disabled entity can hide the row from set_hidden.
+    if row_staged(core.raw(hidden),e)==hide {
+        if hide {
+            if _,off,_:=core.raw_state(core.raw(hidden),e);off {core.enable(hidden,e)}
+        }
+        return
+    }
+    if core.has(hidden,e)!=hide {render.set_hidden(hidden,e,hide);return}
+    if hide {core.add(hidden,e,render.Hidden{})} else {core.remove(hidden,e)}
 }
 
 // An ancestor can govern scope through a non-replicated parent. Only the direct

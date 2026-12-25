@@ -80,29 +80,30 @@ BUS_UI :: Audio_Bus(4)
 // voices, those of higher priority and then the loudest at the listener are
 // mixed; the others, and those not heard at all, keep their time without a
 // voice and come back where they would be.
-@(component,description="Plays a .sound or a .sound_set: placed at the entity when spatial, or as it is.")
+@(component,replicated,description="Plays a .sound or a .sound_set: placed at the entity when spatial, or as it is.")
 Audio_Source :: struct {
     sound:base.Asset_Id, // a .sound or a .sound_set
     bus:Audio_Bus,
     volume:f32 `mirai:"min=0"`,
     pitch:f32 `mirai:"min=0"`, // speed it plays at, which moves its pitch with it, as a slowed song; 0 is taken as 1
-    pan:f32 `mirai:"min=-1,max=1"`, // -1 left to 1 right, when not spatial
+    pan:f32 `mirai:"local,min=-1,max=1"`, // -1 left to 1 right, when not spatial
     loop:bool,
     playing:bool,
     plays:u32, // a change starts the sound again from its start, also one that ended
+    start_tick:u64 `mirai:"hidden"`, // loop phase origin in simulation ticks, zero starts locally
     spatial:bool, // placed at the entity and heard from the listener: from its direction, attenuated and dulled by the air
-    attenuation:Attenuation_Model, // how it falls between min_distance and max_distance
-    min_distance:f32 `mirai:"min=0,unit=m"`,
-    max_distance:f32 `mirai:"min=0,unit=m"`,
-    rolloff:f32 `mirai:"min=0"`, // how fast it falls: 1 is the curve as its model says it
-    near_radius:f32 `mirai:"min=0,unit=m"`, // nearer, it is heard less from its direction, so passing through the listener does not jump between ears
-    spread:f32 `mirai:"min=0,unit=m"`, // of a stereo sound: how far apart its channels are heard across it, wide up close and a point far away; 0: one source
-    delay:bool, // starts later by its distance over the speed of sound, as thunder after its flash
-    doppler:f32 `mirai:"min=0"`, // 0: none; 1: the physical shift of pitch as it and the listener move
-    reverb:f32 `mirai:"min=0,max=1"`, // share of it the room of the listener reverberates
-    directivity:f32 `mirai:"min=0,max=1"`, // 0: the same all around; 0.5: loudest toward -Z of the entity and silent behind; 1: silent at its sides
-    directivity_power:f32 `mirai:"min=0"`,  // how narrow the directivity is: 1 as it is, higher narrower
-    priority:u8, // when more sources play than the mixer has voices, the higher keep theirs before the louder
+    attenuation:Attenuation_Model `mirai:"local"`, // how it falls between min_distance and max_distance
+    min_distance:f32 `mirai:"local,min=0,unit=m"`,
+    max_distance:f32 `mirai:"local,min=0,unit=m"`,
+    rolloff:f32 `mirai:"local,min=0"`, // how fast it falls: 1 is the curve as its model says it
+    near_radius:f32 `mirai:"local,min=0,unit=m"`, // nearer, it is heard less from its direction, so passing through the listener does not jump between ears
+    spread:f32 `mirai:"local,min=0,unit=m"`, // of a stereo sound: how far apart its channels are heard across it, wide up close and a point far away; 0: one source
+    delay:bool `mirai:"local"`, // starts later by its distance over the speed of sound, as thunder after its flash
+    doppler:f32 `mirai:"local,min=0"`, // 0: none; 1: the physical shift of pitch as it and the listener move
+    reverb:f32 `mirai:"local,min=0,max=1"`, // share of it the room of the listener reverberates
+    directivity:f32 `mirai:"local,min=0,max=1"`, // 0: the same all around; 0.5: loudest toward -Z of the entity and silent behind; 1: silent at its sides
+    directivity_power:f32 `mirai:"local,min=0"`,  // how narrow the directivity is: 1 as it is, higher narrower
+    priority:u8 `mirai:"local"`, // when more sources play than the mixer has voices, the higher keep theirs before the louder
     parameters:[PARAMETERS]f32, // values of the parameters of its .sound_set, in their order; parameter_set sets one by its name
 }
 
@@ -289,6 +290,7 @@ Voice_Kind :: struct {
     directivity:mixer.Directivity,
     doppler:f32,
     plays:u32,
+    start_tick:u64,
 }
 
 // The voices of the sources of a world, which the mixer of the application
@@ -385,7 +387,8 @@ audio_sources :: proc(
         }
     }
     if voices!=nil && voices.paused {return}
-    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems)
+    time:=core.world_storage_read_of(space.world,core.Time)
+    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems,time)
 }
 
 VOICE_LEAD :: mixer.CHUNK_FRAMES
@@ -406,7 +409,7 @@ Hearing :: struct {
 }
 
 @(private)
-sources_update :: proc(sources:^core.Table(Audio_Source,$A),states:^core.Table(Audio_Source_State),hearing:Hearing,dt:f32,voices:^Voices,listeners:^Mixer_Listeners,app:^host.App,problems:^core.Problems) {
+sources_update :: proc(sources:^core.Table(Audio_Source,$A),states:^core.Table(Audio_Source_State),hearing:Hearing,dt:f32,voices:^Voices,listeners:^Mixer_Listeners,app:^host.App,problems:^core.Problems,time:core.Ref(core.Time)={}) {
     m:=app.mixer
     if m==nil || voices==nil {return}
     if cap(voices.ranks)==0 && (!core.entity_map_reserve(&voices.entries,VOICE_RESERVE) || reserve(&voices.ranks,VOICE_RESERVE)!=nil) {
@@ -426,14 +429,14 @@ sources_update :: proc(sources:^core.Table(Audio_Source,$A),states:^core.Table(A
     for row in core.each_changed(sources,&changes) {
         e:=core.entity_at(sources,row)
         state,_:=core.get(states,e)
-        source_set(voices,m,app,&hearing,listeners,core.at(sources,row),e,&state,problems)
+        source_set(voices,m,app,&hearing,listeners,core.at(sources,row),e,&state,problems,time)
         state_put(states,e,state)
     }
     for i:=len(voices.entries.entities)-1;i>=0;i-=1 {
         e:=voices.entries.entities[i]
         source,_:=core.get(sources,e)
         state,_:=core.get(states,e)
-        voice_follow(voices,m,app,&hearing,listeners,source,e,dt,&state,problems)
+        voice_follow(voices,m,app,&hearing,listeners,source,e,dt,&state,problems,time)
         state_put(states,e,state)
     }
     voices_assign(voices,m,&hearing,listeners,sources,states)
@@ -569,7 +572,12 @@ voice_real :: proc(voices:^Voices,m:^Mixer,h:^Hearing,listeners:^Mixer_Listeners
 // mixer clock now; below 0, seconds before its delay lets it start.
 @(private)
 entry_time :: proc "contextless" (entry:^Voice_Entry,layer:int,now:u64) -> f64 {
-    elapsed:=f64(now-min(now,entry.clock))/mixer.MIXER_RATE
+    return layer_time(entry,layer,f64(now-min(now,entry.clock))/mixer.MIXER_RATE)
+}
+
+@(private)
+layer_time :: proc "contextless" (entry:^Voice_Entry,layer:int,seconds:f64) -> f64 {
+    elapsed:=seconds
     time:=entry.times[layer]
     if time<0 {
         if elapsed<=-time {return time+elapsed}
@@ -1081,7 +1089,7 @@ source_problem :: proc "contextless" (s:Audio_Source) -> string {
 // A source as it was written: its voices stop, start again when its kind is
 // another, or take its volume, pitch, loop, pan, send and parameters.
 @(private)
-source_set :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,state:^Audio_Source_State,problems:^core.Problems) {
+source_set :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,state:^Audio_Source_State,problems:^core.Problems,time:core.Ref(core.Time)) {
     entry:=core.entity_map_get(&voices.entries,e)
     if !source.playing {
         if entry!=nil {
@@ -1111,7 +1119,7 @@ source_set :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^M
     }
     if state.ended && state.plays==source.plays {return}
     state.ended,state.plays,state.voice=false,source.plays,{}
-    source_start(voices,m,app,h,listeners,source,e,problems)
+    source_start(voices,m,app,h,listeners,source,e,problems,time)
 }
 
 // The time of each sound of an entry goes on from now at the pitch its voice
@@ -1134,7 +1142,7 @@ entry_speed :: proc "contextless" (entry:^Voice_Entry,source:Audio_Source,now:u6
 kind_of :: proc "contextless" (source:Audio_Source,placed:bool) -> Voice_Kind {
     return {
         sound=source.sound,bus=source.bus,spatial=source.spatial && placed,attenuation=attenuation_of(source),
-        directivity={clamp(source.directivity,0,1),max(source.directivity_power,0)},doppler=source.doppler,plays=source.plays,
+        directivity={clamp(source.directivity,0,1),max(source.directivity_power,0)},doppler=source.doppler,plays=source.plays,start_tick=source.start_tick,
     }
 }
 
@@ -1142,7 +1150,7 @@ kind_of :: proc "contextless" (source:Audio_Source,placed:bool) -> Voice_Kind {
 // voices_assign gives it voices; one whose sound does not load yet waits in
 // it for a later frame.
 @(private)
-source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,problems:^core.Problems) {
+source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,problems:^core.Problems,time:core.Ref(core.Time)) {
     if problem:=source_problem(source);problem!="" {
         core.report(problems,e,"audio.source","its Audio_Source plays nothing: %s",problem)
         return
@@ -1160,6 +1168,12 @@ source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
     entry.targets=entry.values
     entry.shapes=shapes_of(host.content_sound_set_info(app,source.sound),&entry.sound,entry.values)
     entry_speed(&entry,source,h.now)
+    if source.loop && source.start_tick!=0 && time.ptr!=nil && time.tick>source.start_tick {
+        elapsed:=f64(time.tick-source.start_tick)*f64(time.dt)
+        for &offset,i in entry.times[:entry.sound.count] {
+            offset=layer_time(&entry,i,elapsed)
+        }
+    }
     if entry.kind.spatial {
         entry.position=world.position
         entry.listener=listener_pick(listeners,world.position,AUDIO_LISTENERS_MAX)
@@ -1202,14 +1216,14 @@ hidden :: proc(h:^Hearing,listener:[3]f32,e:core.Entity,world:core.World_Transfo
 // and with voices what hides it from that listener, all of it tested again at
 // once when it goes to another.
 @(private)
-voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,dt:f32,state:^Audio_Source_State,problems:^core.Problems) {
+voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,dt:f32,state:^Audio_Source_State,problems:^core.Problems,time:core.Ref(core.Time)) {
     entry:=core.entity_map_get(&voices.entries,e)
     world,placed:=core.get(h.worlds,e)
     if !voices_sounds_valid(m,&entry.sound) || h.loaded && entry.generation!=host.content_sound_generation(app,source.sound) || entry.kind.spatial!=(source.spatial && placed) {
         sound_voices_stop(m,&entry.sound)
         core.entity_map_remove(&voices.entries,e)
         state.voice={}
-        source_start(voices,m,app,h,listeners,source,e,problems)
+        source_start(voices,m,app,h,listeners,source,e,problems,time)
         return
     }
     if entry.real {

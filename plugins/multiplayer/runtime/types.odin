@@ -108,6 +108,7 @@ Pose :: struct {
     off:wire.Fragment_Mask `mirai:"bits=29"`, // a bit by replicated component of its type: turned off by itself
     absent:wire.Fragment_Mask `mirai:"bits=29"`, // a bit by replicated component of its type the entity lacks: the replica drops it
     disabled:bool,
+    hidden:bool, // render.Hidden on this entity, independent of its ancestors
     predict:bool, // Replicate.predict
 }
 #assert(COMPONENTS<=29)
@@ -317,7 +318,7 @@ GONE_IDS :: 16
 // loads it, and each one that goes while it has it, whether it sees it or not.
 @(net_message,reliable)
 Net_Gone :: struct {
-    section:base.Entity_Id, // of the entity of its reference
+    section:base.Entity_Id, // reference Id, or zero for the root scene
     changes:u32,
     count:u8,
     ids:[GONE_IDS]base.Entity_Id,

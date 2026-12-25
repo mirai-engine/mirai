@@ -621,7 +621,9 @@ replica_turns :: #force_inline proc "contextless" (r:^Replica) -> bool {return r
 replica_turn :: proc(w:core.World_Ref,r:^Replica) {
     disabled,held:=core.world_table_of(w,core.Disabled),core.world_table_of(w,scene.Section_Held)
     e:=r.entity
-    if disabled==nil || !core.alive(core.world_entities(w),e) {return}
+    if !core.alive(core.world_entities(w),e) {return}
+    pose_visibility(core.world_table_of(w,render.Hidden),e,r.pose.hidden)
+    if disabled==nil {return}
     off:=row_staged(core.raw(disabled),e)
     switch {
     case r.pose.disabled && !off:
@@ -1247,7 +1249,7 @@ client_upload :: proc(s:^Net_Session,w:core.World_Ref) {
         t:=net_type(s,r.type)
         local,has_pose:=core.get(transforms,r.entity)
         if !has_pose {continue}
-        pose:=Pose{parent=r.pose.parent,jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
+        pose:=Pose{parent=r.pose.parent,jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,hidden=pose_hidden(n,r.entity),position=local.position,rotation=local.rotation,scale=local.scale}
         pose.off,pose.absent=components_off(w,r.entity,t)
         motion,_:=motion_read(n,r.entity)
         if pose!=r.pose && wire.object_write(&s.host,r.object,0,&pose)==.None {

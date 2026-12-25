@@ -37,6 +37,8 @@ Emission :: struct {
 Emitter_Clock :: struct {
     layer_group:int, // secondary clocks of the primary emitter
     time:f64,             // seconds of this generation; a paused clock stays
+    burst_seq:u16, // last trigger consumed by the primary clock
+    active:bool, // previous active flag, including after a non-looping cycle ends
     generation:u32,       // a restart starts another: the renderer drops the particles of the one before
     paused:bool,          // nothing moves: neither the clock nor its particles
     culled:bool,          // of the primary clock: too far from every simulation source, or past the max_instances of its effect: as paused, and not drawn
