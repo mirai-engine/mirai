@@ -815,7 +815,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 if name!="" && request.serial!=0 {command.clip=base.name_hash(name)}
             } else {
                 command.command,command.clip,command.restart=.Play,base.name_hash(name),true
-                command.speed,command.loop=1,false
+                command.speed,command.loop,command.next_clip=1,false,request.next_clip
             }
             core.offer(&requests.timeline,command)
             continue

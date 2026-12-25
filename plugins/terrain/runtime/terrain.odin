@@ -343,7 +343,7 @@ Terrain_Pending :: struct {
     staged:u32,  // built: the pieces beside it that show with it (pieces_show)
     pages:u32,   // its pages, read in jobs or past Terrain_Settings.samples
     slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
-    turn:u32,    // a node of a Volume: its turn to read pages
+    turn:u32,    // a Volume node waiting for room for its blocks
 }
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
@@ -358,6 +358,7 @@ Resident_Chunk :: struct {
     covers:bool,            // a node that would cover where nothing shows: before any chunk
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
+    paging:bool,            // a Volume node holds its blocks until its build starts
     working:bool,           // a job builds it
     maps:Piece_Maps,        // the textures of the maps of its mesh (surface.odin)
     shape:Piece_Shape,
@@ -406,7 +407,6 @@ Resident_Source :: struct {
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
     leave:bool,              // a chunk was let go: pages may leave with it
-    node_paging:int,         // 1-based index of the Volume node currently paging/building; 0: none
     override:render.Material_Values, // of its layers
     override_info:Source_Info,         // the layers it was made from
     override_assets:[2]u64,            // and the revision and structure of the assets

@@ -112,6 +112,8 @@ Each tick, for the users this end decides:
 - **Lag compensation** is automatic with `abilities_multiplayer`: the server judges each pellet of a
   remote seat at the tick its player saw, against the hit zones and colliders then of the entities
   with `multiplayer.Rewind`, and against the rest of the world now. The game calls nothing.
+  The [animation bridge](../../mirai-animation/references/animation.md#components-and-shared-data)
+  owns the shared `Zone_History` and provides `hit_zones_ray_at` for games without abilities.
 
 ## API
 

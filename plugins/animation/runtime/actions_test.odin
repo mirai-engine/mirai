@@ -83,7 +83,7 @@ prepare :: proc(actions:^Action_Runtime,requests:^Animation_Requests,cache:^Char
     return actions_prepare(actions,requests,cache,core.read(descriptions),playback,events,app,remotes if remotes!=nil else core.read(&local),played if played!=nil else &unheard,{tick=tick,dt=.1,playing=playing},problems)
 }
 // How many events of a kind the tick left.
-@(private="file")
+@(private)
 count :: proc(events:^Animation_Events,kind:Animation_Event_Kind) -> (n:int) {
     for event in events.items {if event.kind==kind {n+=1}}
     return
@@ -769,6 +769,7 @@ Played_World :: struct {
     meshes:core.Table(erender.Mesh_Renderer),sources:core.Table(Pose_Source),animations:core.Table(Animation),targets:core.Table(Animation_Target),
     progress:core.Table(Animation_Progress),attachments:core.Table(Bone_Attachment),worlds:core.Table(core.World_Transform),
     played:core.Table(Animation_Played),remotes:core.Table(core.Remote),
+    clips:core.Table(Clip_Played),
     requests:Animation_Requests,events:Animation_Events,playback:Playback,
     modifiers:Modifier_Runtime,actions:Action_Runtime,motion:Motion_Runtime,
     saved_actions:core.Table(Action_Progress),

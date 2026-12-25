@@ -1,7 +1,7 @@
 {
   "name": "abilities_multiplayer",
   "version": "0.1.0",
-  "dependencies": ["abilities", "multiplayer", "animation", "physics"],
+  "dependencies": ["abilities", "multiplayer", "animation", "animation_multiplayer", "physics"],
   "parts": ["Runtime"],
   "automatic": true
 }

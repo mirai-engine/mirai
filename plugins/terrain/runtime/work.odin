@@ -390,11 +390,11 @@ work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Gri
     return true
 }
 
-// Whether a job reads page index of a grid of the source id.
+// The job reading page index of a grid of the source id, if any.
 @(private)
-work_reading :: proc(data:^Terrain_Data,id:base.Asset_Id,grid:Grid_Kind,index:int) -> bool {
-    for slot in data.work {if slot.kind==.Page && slot.id==id && slot.grid==grid && slot.index==index {return true}}
-    return false
+work_page_find :: proc(data:^Terrain_Data,id:base.Asset_Id,grid:Grid_Kind,index:int) -> ^Work_Slot {
+    for slot in data.work {if slot.kind==.Page && slot.id==id && slot.grid==grid && slot.index==index {return slot}}
+    return nil
 }
 
 @(private)

@@ -439,6 +439,7 @@ Animation_Sample_Runtime :: struct {
 
 @(params)
 Animation_Lod_Outputs :: struct {
+    clips:^core.Table(Clip_Played),
     fields:core.Ref(Field_Playback),
     zone_sets:^core.Table(Hit_Zone_Set,.Read),
 }
@@ -473,7 +474,7 @@ animation_sample :: proc(
     animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
         run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
         run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,
-        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions,tables.synced)
+        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions,tables.synced,lod.outputs.clips)
 }
 
 // In the snapshot of a save, which owns only the tables of this library: it reads Playback and

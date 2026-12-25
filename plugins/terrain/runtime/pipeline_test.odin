@@ -1058,12 +1058,84 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
     }
 }
 
+// Two 64-cell roots share their halo. The larger spans five blocks and the last sample.
+@(test)
+volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{323,325}
+    pipeline_source(t,root,.Volume,{129,9,9},16,id)
+    ONE :: (5*BLOCK+1)*9*9
+    BOTH :: 129*9*9
+    Case :: struct {samples:u32,jump,near:bool}
+    for c in ([]Case{{BOTH,false,false},{ONE,false,false},{BOTH,true,false},{ONE,true,false},{BOTH,false,true}}) {
+        counter:=Terrain_Test_Allocator{owner=runtime.heap_allocator()}
+        context.allocator={terrain_test_allocator,&counter}
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=128}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2,allocator=runtime.heap_allocator()})) {return}
+        defer jobs.system_destroy(&app.jobs)
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
+        v:Terrain_Visual;defer terrain_visual_free(&v)
+        settings:=Terrain_Settings{resident_distance=30,samples=c.samples}
+        view:=core.VIEW_DEFAULT
+        view.position,view.size={-300,20,0},{1280,720}
+        if c.near {view.position={-55,3,0}}
+        source_place(&w,view.position)
+        pipeline_owner(&w,id,solid=false)
+        terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+        // Near the surface the first view needs chunks and roots from the same blocks.
+        if c.near {
+            if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+            testing.expect_value(t,w.problems.count,0)
+            testing.expect_value(t,v.data.stats.pages_read,u64(9))
+            continue
+        }
+        // This source arrives while the camera is already moving.
+        if !testing.expect(t,resident_sync(&v.resident,&w.data,&assets,app.allocator,&w.problems)) {return}
+        v.resident.looked=true
+        if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+        if !testing.expect_value(t,len(v.resident.sources),1) {return}
+        source:=&v.resident.sources[0]
+        roots:=source.chunks[source.quad.first[source.quad.depth]:]
+        if !testing.expect_value(t,len(roots),2) {return}
+        pages:=0
+        for slot in v.data.work {if slot.kind==.Page {pages+=1}}
+        testing.expect_value(t,pages,c.samples==ONE?5:9)
+        for chunk in roots {testing.expect(t,chunk.reach>URGENT_REACH && chunk.urgent)}
+        // Reclaim while both roots still have page jobs. Their blocks must stay pinned.
+        source.leave=true
+        view.cut=c.jump
+        for call in 0..<16 {
+            testing.expect(t,pages_room(&v.data)>=0)
+            work_wait(&v.data)
+            test_visual(&v,&w,&app,settings,view)
+            if call==0 && !c.jump {
+                testing.expect(t,roots[0].working)
+                testing.expect_value(t,roots[1].working,c.samples!=ONE)
+            }
+            if call==0 && c.jump {
+                for chunk in roots {testing.expectf(t,chunk.shown,"%v: distant root missing at cut",c)}
+            }
+            view.cut=false
+            if !work_busy(&v.data) && len(source.pending)==0 {break}
+        }
+        for chunk in roots {testing.expect(t,chunk.shown && chunk.mesh!={})}
+        testing.expect_value(t,len(source.pending),0)
+        testing.expect_value(t,w.problems.count,0)
+        calls:=counter.requests
+        for _ in 0..<4 {test_visual(&v,&w,&app,settings,view)}
+        testing.expect_value(t,counter.requests,calls)
+    }
+}
+
 // A streamed Volume with multiple roots whose whole file exceeds
 // Terrain_Settings.samples still builds every root without a terrain.budget
-// problem: roots page one at a time and release their blocks once shown,
-// leaving only the chunks near the viewer in memory.
+// problem. Completed roots release their blocks for the next batch.
 @(test)
-streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc(t:^testing.T) {
+streamed_volume_roots_reuse_blocks_without_exceeding_sample_budget :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{323,324}
     pipeline_source(t,root,.Volume,{257,33,257},16,id)
@@ -1088,12 +1160,16 @@ streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc
         app.stats.frames+=1
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
         test_world_settle(&w.w)
+        if len(resident.sources)>0 && app.stats.frames==1 {
+            source:=&resident.sources[0]
+            for chunk in source.chunks[source.quad.first[source.quad.depth]:] {testing.expect(t,chunk.shown)}
+        }
         if !work_busy(&w.data) && len(resident.sources)>0 && len(resident.sources[0].pending)==0 {break}
     }
     if !testing.expect_value(t,len(resident.sources),1) {return}
     source:=&resident.sources[0]
     testing.expect_value(t,len(source.pending),0)
-    testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")==nil,"roots should build one at a time without hitting terrain.budget")
+    testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")==nil,"roots should reuse the sample budget")
     testing.expect_value(t,w.problems.count,0)
     testing.expectf(t,int(w.data.samples)<int(settings.samples),"samples settled well below budget: %d of %d",w.data.samples,settings.samples)
 }
