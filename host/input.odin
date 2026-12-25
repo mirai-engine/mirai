@@ -12,8 +12,10 @@ local_clock :: proc(w:core.World_Ref) -> bool {
     return network.ptr==nil || network.role==.Standalone
 }
 
-// A root replacement, never a section, needs a new view even if it kept the seats.
-app_scene_replaced :: proc(w:core.World_Ref) {
+// A root replacement, never a section, needs its content ready before the next
+// tick, and a new view even if it kept the seats.
+app_scene_replaced :: proc(app:^App,w:core.World_Ref) {
+    if at:=world_slot_of(app,w.data);at>=0 {app.worlds[at].replaced=true}
     if input:=core.world_storage_of(w,core.Frame_Input);input!=nil && input.view_ready {
         input.view_ready=false
         input.awaiting_view=true

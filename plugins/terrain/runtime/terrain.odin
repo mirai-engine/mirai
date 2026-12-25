@@ -657,8 +657,8 @@ entry_copy :: proc(target,entry:^Data_Source) -> bool {
 // One immutable source per file version. Only the adopted generation can
 // install it. Its compressed blocks are shared by every snapshot and view.
 @(private)
-data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id) -> ^Source_Load {
-    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job)
+data_load_begin :: proc(resident:^Terrain_Resident,app:^host.App,id:base.Asset_Id,replaces:=false) -> ^Source_Load {
+    return host.content_file(app,&resident.loads,id,TERRAIN_KIND,source_load_job,replaces=replaces)
 }
 
 // A job: the source of a load, its coarse grid and its chunks, in memory of its own.

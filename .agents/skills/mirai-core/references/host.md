@@ -80,6 +80,20 @@ app_frame_end     mixer, drawing, pacing
   their own rings. Loads keep the last profile of each kind
   ([`profile.*`](../../mirai-agent-api/references/methods.md#profiling)).
 
+### Before the first tick
+
+`world_prepare(app,world)` readies a world: it runs the `fixed` steps marked
+[`prepare`](generator.md#attributes) with a dt of zero and waits for their content
+(`content_barrier`) until they ask for no more and none reports itself busy (`host.load_report`).
+The first tick then finds the same content whether or not it was loaded before.
+
+- `app_game_frame` calls it before the first tick of a scene that replaced the world
+  (`app_scene_replaced`): in a player with or without a renderer, a `--dedicated` server and a run
+  of the editor. Play also calls it on the document it copies.
+- Mark `prepare` on a step that makes what the simulation stands on, as those of `physics` and
+  `terrain`. It must do nothing else with a dt of zero.
+- Without an opening view the launch scene loads whole in the first frame.
+
 ## The player
 
 `player_run(info,project_folder,engine_root,args)` is the `main` of shipped games and of
@@ -185,8 +199,7 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
 
 - **Animations** are compressed and cached
   ([storage](../../mirai-std/references/anim-storage.md)), in a job when there are workers. A first
-  load gives nil and is pending; a reload leaves the old generation playable. An explicit step loads
-  at once, so its ticks do not depend on what was loaded before. What the data of a
+  load gives nil and is pending; a reload leaves the old generation playable. What the data of a
   scene names loads ahead; an id named only in code loads when used and is not cooked.
 - **Retargets** (`content_animation_retarget`) are the `.anim` played on another skeleton. They load
   like one, are evicted when idle and over budget, and on failure say why instead of playing the
@@ -194,6 +207,9 @@ use; `.strings` live in `host/texts.odin`. The `generation` of an entry moves wh
 - Use `host.content_file` or declare file inputs to `host.content_submit`. Read results only through
   `host.content_available` after `app_content_adopt`. Replays use the recorded generation.
   Keep the job at a stable address until its owner calls `host.content_cancel`.
+- **An explicit step** loads in the tick that asks (`Content_Policy.Sync_Simulation`), both
+  animations and `content_submit`, so its ticks do not depend on what was loaded before. Ask
+  `content_available` after submitting instead of assuming the result is pending.
 - A missing font fails the `.ui` that names it. Fonts are never unloaded.
 
 ## Shaders at run time

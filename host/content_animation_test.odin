@@ -339,7 +339,7 @@ an_explicit_step_finds_the_animation_it_asks_for :: proc(t:^testing.T) {
     defer {delete(app.worlds);assets_marks_free(&app.asset_marks)}
     record:Frame_Record
     app_game_frame(app,&w,step=true,record=&record)
-    testing.expect(t,w.ready && app.content.stats.compressed==1 && !app.stepping)
+    testing.expect(t,w.ready && app.content.stats.compressed==1 && app.content_policy==.Async)
     w.ready=false
     app_game_frame(app,&w,replay=&record)
     testing.expect(t,w.ready)

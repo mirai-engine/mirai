@@ -110,7 +110,7 @@ local_actions_wait_for_a_draw_of_their_world_and_replay_the_decision :: proc(t:^
     app_game_frame(&app,w,replay=&waiting)
     testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
     info.loops[.Game][.Input]=proc(data,_,_,a:rawptr) {
-        app_scene_replaced(app_world_ref(cast(^App)a,data))
+        app_scene_replaced(cast(^App)a,app_world_ref(cast(^App)a,data))
     }
     before:=w.frame_time
     app_game_frame(&app,w,dt=3,record=&held)

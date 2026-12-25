@@ -25,7 +25,6 @@ Simulation_Provider :: struct {
     move:proc(w:core.World_Ref,e:core.Entity,position:[3]f32,rotation:mm.Quat) -> bool, // heads the body of its owner e there while held
     release:proc(w:core.World_Ref,e:core.Entity) -> bool,
     step:proc(w:core.World_Ref,app:^host.App,dt:f32) -> bool, // advances its simulation alone by dt; 0 takes what was written as its own
-    prepare:proc(w:core.World_Ref,app:^host.App) -> bool, // step with dt 0, and waits for the collision that loads: w is about to play
     // Readies a copy of the document so that only moving move, each with a core.Motion that says
     // when it rests, and every other body is still. A problem names what is wrong and how to fix
     // it; at is the index in moving it is about, -1 for none.
@@ -460,11 +459,6 @@ simulation_owner :: proc(s:^Session,w:core.World_Ref,e:core.Entity) -> core.Enti
 // What was written becomes the simulation's own, without simulating time.
 simulation_settle :: proc(s:^Session,w:core.World_Ref) {
     if p:=providers(s);p.simulates {p.simulation.step(w,s.app,0)}
-}
-
-// simulation_settle for a world about to play, with all its collision.
-simulation_prepare :: proc(s:^Session,w:core.World_Ref) {
-    if p:=providers(s);p.simulates {p.simulation.prepare(w,s.app)}
 }
 
 // The game of the plugin that plays one runs (Play_Provider.active).

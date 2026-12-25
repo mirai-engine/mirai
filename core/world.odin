@@ -4,6 +4,7 @@ import "base:runtime"
 import "base:intrinsics"
 import "core:hash/xxhash"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -121,6 +122,7 @@ Step_Info :: struct {
     library:string,
     phases:Phases,
     loops:Loops,
+    prepare:bool, // of fixed: it also readies a World before its first tick, with a dt of zero (host.world_prepare)
     call:Step_Proc, // the function as its loops call it: its binding, its settle and its time
     plugin:string,  // the plugin whose package declares it; empty for the engine and the project
     game:bool,      // the game of the project declares it, not the engine or a plugin
@@ -245,14 +247,15 @@ storage_check :: proc(dst,src:rawptr,info:^runtime.Type_Info,name:string) {
 }
 
 // Runs, outside the loops, the functions of a phase of a loop that the given
-// libraries declare, in the order of the loop and with its binding and its
-// settle: the part of a world a tool advances by itself, as the physics of a
-// preview or the animation of a copy. While they run it stands for the host:
+// libraries declare (nil: every one), in the order of the loop and with its
+// binding and its settle: the part of a world a tool advances by itself, as
+// the physics of a preview or the animation of a copy. With prepare, only the
+// functions that ready a World (Step_Info.prepare). While they run it stands for the host:
 // the Time of the World is time, and its Frame_Time a frame of time.dt in
 // that phase, as the editor loop runs it; both are given back after. They
 // run one after another on the calling thread. False for a World_Ref that is
 // not of a World or without app.
-world_run :: proc(w:World_Ref,shared,editor,app:rawptr,loop:Loop,phase:Phase,libraries:[]string,time:Time) -> bool {
+world_run :: proc(w:World_Ref,shared,editor,app:rawptr,loop:Loop,phase:Phase,libraries:[]string,time:Time,prepare:=false) -> bool {
     if w.data==nil || w.info==nil || w.place!=.World || app==nil {return false}
     clock,frame:=world_storage_of(w,Time),world_storage_of(w,Frame_Time)
     kept_clock:Time
@@ -268,12 +271,8 @@ world_run :: proc(w:World_Ref,shared,editor,app:rawptr,loop:Loop,phase:Phase,lib
     settle(w.info,w.data,editor)
     for index in w.info.order[loop][phase] {
         s:=&w.info.steps[index]
-        for library in libraries {
-            if s.library==library {
-                s.call(w.data,shared,editor,app)
-                break
-            }
-        }
+        if prepare && !s.prepare || libraries!=nil && !slice.contains(libraries,s.library) {continue}
+        s.call(w.data,shared,editor,app)
     }
     if clock!=nil {clock^=kept_clock}
     if frame!=nil {frame^=kept_frame}

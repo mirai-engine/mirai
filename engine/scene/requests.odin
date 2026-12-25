@@ -133,7 +133,10 @@ scene_requests :: proc(world:core.World_Ref,app:^host.App,requests:^Scene_Reques
     }
     job:^Load_Job
     if error==.None {job,error=load_begin(app,id,r)}
-    if error!=.None || loads==nil {
+    // A dedicated server, or a player without a renderer, has no opening view to keep drawing: its first tick is of the scene.
+    frame:=core.world_storage_of(world,core.Frame_Input)
+    at_once:=launched && app.renderer==nil && !(frame!=nil && frame.awaiting_view)
+    if error!=.None || loads==nil || at_once {
         if job!=nil {
             load_step(job,all=true)
             _,error=load_end(job,world)

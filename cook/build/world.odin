@@ -36,7 +36,7 @@ import "mirai:std/serial"
 // and the game/ of the project go into World and Shared; the editor and the
 // editor/ of plugins and of the project into Editor_World.
 
-CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,requires,server,shared,locks,life,replay_driver,replicated,description,queue,single,far,net_message,from,reliable,params,names,name_bits,name,name_requires,stale,steps,record,actions,draw,ui,was,test_world,editor"
+CUSTOM_ATTRIBUTES :: "component,storage,step,loops,stage,after,before,requires,server,prepare,shared,locks,life,replay_driver,replicated,description,queue,single,far,net_message,from,reliable,params,names,name_bits,name,name_requires,stale,steps,record,actions,draw,ui,was,test_world,editor"
 
 PHASES :: [7]string{"input","fixed","frame","late","ui","render","release"}
 UI_PHASE :: 4 // where the interfaces are built: the engine and the editor draw in it, a game shows .ui documents
@@ -231,6 +231,7 @@ Step :: struct {
     after,before:[dynamic]string,
     required:[dynamic]^Type,
     stale:[dynamic]^Type,
+    prepare:bool, // also readies a World before its first tick (core.Step_Info.prepare)
     server:bool, // runs only where the rules are decided: core.Network.role is not .Client
     params:[dynamic]Param,
     rank:int, // libraries, then declarations
@@ -1693,6 +1694,9 @@ steps_read :: proc(g:^Generator,pkg:^Package,selected:map[string]bool=nil) {
             if after,has_after:=options["after"];has_after {names_split(&s.after,after)}
             if before,has_before:=options["before"];has_before {names_split(&s.before,before)}
             _,s.server=options["server"]
+            if _,s.prepare=options["prepare"];s.prepare && !(s.phases[FIXED_PHASE] && s.loops[0]) {
+                append(&g.errors,fmt.aprintf("%s: %s has prepare, which runs a fixed step of the game with a dt of zero before the first tick: give it step=\"fixed\" and the game loop, or take prepare out",where_,name))
+            }
             if order,has_order:=options["order"];has_order {
                 append(&g.errors,fmt.aprintf("%s: %s has order=%s, and steps are not ordered by number: give it a stage (begin input intent apply simulate react end; intent when it names none) and order it inside the stage with after=\"step\" or before=\"step\"",where_,name,order))
             }
@@ -3395,7 +3399,7 @@ runner_write :: proc(g:^Generator,w:^strings.Builder,editor:bool,core_alias,host
             // file, which read the same on every machine, not a path of this one.
             file=fmt.tprintf("%s/%s",s.pkg.path,file[strings.last_index_byte(file,'/')+1:])
         }
-        row:=fmt.tprintf("{{name=%q,library=%q,phases={{%s}},loops={{%s}},call=%scall_%s,plugin=%q,game=%v,file=%q,line=%d}}",s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),prefix,s.name,project.import_plugin(s.pkg.path),game_package(s.pkg),file,s.line)
+        row:=fmt.tprintf("{{name=%q,library=%q,phases={{%s}},loops={{%s}},prepare=%v,call=%scall_%s,plugin=%q,game=%v,file=%q,line=%d}}",s.name,s.pkg.name,strings.to_string(phase_set),strings.to_string(loop_set),s.prepare,prefix,s.name,project.import_plugin(s.pkg.path),game_package(s.pkg),file,s.line)
         if test==nil {fmt.sbprintf(&bindings,"    info.steps[%d]=%s\n",si,row)}
         else {fmt.sbprintf(w,"    %s,\n",row)}
     }
