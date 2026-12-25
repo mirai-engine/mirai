@@ -13,6 +13,11 @@
 // from all of it to what the way down lets through.
 static const float MEDIA_SURFACE_FADE = 0.25;
 
+// Metres from the eye the bodies take and scatter nothing of what the view
+// sees (render.frame_eye_medium): the ways of the view alone start past it,
+// not those of the light.
+float media_clear() { return frame.media.pattern_more.w; }
+
 static const int MEDIA_AIR = -1; // media_next: in no body
 static const int MEDIA_DRY = -2; // in a dry room
 

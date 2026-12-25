@@ -52,6 +52,7 @@ Water :: struct {
     caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun: 1 as the surface makes it; over 1 only its bright lines grow, which adds light
     caustics_size:f32 `mirai:"min=0.25,max=8"`,       // how much wider that pattern is than the small waves of the surface make it: wider, its light and shade lie farther apart and it stays plain deeper down. A spectral ocean makes its own
     caustics_speed:f32 `mirai:"min=0,max=4"`,         // of the speed of real waves of that size, how fast it moves; Fluid_Waves do not change it. A spectral ocean moves its own
+    start_distance:f32 `mirai:"min=0,unit=m"`,       // of a water with a Fluid, from a camera under its surface: nearer than this the view through it is clear, and past it the water absorbs and scatters as it says (0: from the eye). What light comes down through it, and its look from above, stay
     loss_map:base.Asset_Id `mirai:"section=Map,kind=.tex"`, // of a water with a Fluid, from place to place over map_bounds: rgb the 1/m it absorbs in place of its attenuation, a what its caustics are times
     scatter_map:base.Asset_Id `mirai:"kind=.tex"`,   // the same of what it scatters: rgb the 1/m, no more than it absorbs, in place of its scatter_color, a what the light of the sun is times in it
     map_bounds:[4]f32 `mirai:"unit=m"`,              // of the maps in the world: x and z of their lowest corner, then their size along x and z; past it their border goes on
@@ -763,7 +764,7 @@ water_render :: proc(
         // around. The fog adds the shafts of the sun and local lights in the water.
         taken:=absorption(look)
         density,color:=scattering(taken,look.scatter_color)
-        medium:=fog.Medium{box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken}
+        medium:=fog.Medium{box=box,density=density,color=color,anisotropy=MEDIUM_ANISOTROPY,priority=desc.priority,carved=true,glass=true,shade=taken,start_distance=look.start_distance}
         if desc.shape==.Round {medium.shape=shape}
         pending[pending_count]={medium=medium,body=-1}
         pending_count+=1
@@ -825,13 +826,10 @@ water_render :: proc(
     // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
     // steps, or the clock of the application without Play), so the surface over the eye is found there.
     if eye_in && eye.normal.y>0 {eye.height=eye_surface(state,kept[:state.count],eye_entity,view.position,eye.height)}
-    // The eye under the surface of a water: the view exposes for the light that comes down around it.
-    if eye_in && eye.density>0 {
-        render.frame_eye_medium(app.renderer,eye.height-view.position.y)
-    }
     // Pass every water surface's wave top and higher-priority dry cuts so glass
     // clips the surface per fragment and integrates only wet ray segments.
     margins:[ROOMS]f32
+    clear:f32 // m from the eye, of the water it is under the surface of or in a dry room of
     for &room,i in state.rooms[:state.room_count] {margins[i]=room_margin(&room,view.position)}
     for info,i in kept[:state.count] {
         cuts:[ROOMS]render.Media_Body
@@ -853,8 +851,11 @@ water_render :: proc(
         } else if follows {
             surface=eye.height
         }
+        if look,custom:=core.get(waters,info.entity);custom && (inside || follows) && view.position.y<surface {clear=max(clear,look.start_distance)}
         render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface,cuts[:count])
     }
+    // The eye under the surface of a water: the view exposes for the light that comes down around it.
+    render.frame_eye_medium(app.renderer,eye_in && eye.density>0?eye.height-view.position.y:0,clear)
     for info,i in kept[:state.count] {
         lake:=info.desc.shape==.Plane?nil:&kept[i]
         seen:=views || band_seen(view,info.top,phys.waves_reach(info.desc.waves))

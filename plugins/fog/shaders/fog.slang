@@ -51,7 +51,7 @@ struct Fog_Volume {
     float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: its glass takes each colour by shade), w 0
     float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w 0
     float4 shade;  // rgb 1/m its glass takes of each colour of the light that crosses it on its way to the eye; w 0
-    float4 start;  // x metres from the eye where its medium begins; what is times in it: y the light of the sun, z the light around; w 0
+    float4 start;  // x metres from the eye of the view where its medium begins; what is times in it: y the light of the sun, z the light around; w 0
     int4 cells[FOG_WISP_OCTAVES];    // each layer of wisps at the origin, or the grid of a field (fog_field)
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, or the corner and size of cells of the field
 };

@@ -176,6 +176,15 @@ a_fog_gives_the_shaders_where_it_begins_and_how_it_dims_the_light :: proc(t:^tes
         got:=volumes_relative(&state,{0},{},&params)[0].start
         testing.expectf(t,got==c.expected && params.dims==c.dims,"%v: %v, dims %d",c,got,params.dims)
     }
+    // The start of a medium with glass is that of its surface: only as far as it is clear to the eye of the view.
+    for c in ([]struct{glass:bool,start,clear,expected:f32}{{true,6,6,6},{true,6,0,0},{true,0,6,0},{true,-1,6,0},{false,6,0,6}}) {
+        state:Fog_Gpu
+        defer fog_gpu_free(&state)
+        medium_gpu(&state,{box=pose,density=1,glass=c.glass,start_distance=c.start})
+        params:Gpu_Params
+        got:=volumes_relative(&state,{0},{},&params,c.clear)[0].start.x
+        testing.expectf(t,got==c.expected,"%v: %v",c,got)
+    }
     default:=FOG_VOLUME_DEFAULT
     testing.expect(t,default.start_distance==0 && default.sun_scale==1 && default.ambient_scale==1)
 }

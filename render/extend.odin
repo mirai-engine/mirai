@@ -282,7 +282,13 @@ resource_declared :: proc "contextless" (r: ^Renderer, resource: Render_Resource
 // view drawn from that eye takes the sky as what that water, as it is there,
 // lets down to it (sky_card of exposure_adapt.comp), so it exposes for what is
 // around it. Without asking, in the air. Ask in each frame it lasts.
-frame_eye_medium :: proc(r: ^Renderer, depth: f32) {r.eye_depth = depth if depth > 0 && depth < 1e30 else 0}
+// clear: metres from that eye the bodies take and scatter nothing of what the
+// view sees; the light that comes down through them stays. An eye in a dry
+// room under the surface gives it with a depth of 0.
+frame_eye_medium :: proc(r: ^Renderer, depth: f32, clear: f32 = 0) {
+	r.eye_depth = depth if depth > 0 && depth < 1e30 else 0
+	r.eye_clear = clear if clear > 0 && clear < 1e30 else 0
+}
 
 // The height of the surface of a solid of glass over an eye of the next
 // frame, as the extension that shapes it knows it: a sheet whose top is not

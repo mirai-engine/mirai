@@ -136,7 +136,7 @@ float3 solid_segment(int2 p, float2 uv, float3 color, float from, float to, bool
     float stretch = length(ray);
     float3 eye = ray / stretch;
     float top = params.medium_top;
-    float start = stretch * from;
+    float start = max(stretch * from, media_clear());
     bool opaque = !(to > 0.0);
     float raw = opaque ? opaque_depth_at(g_depth, p) : 0.0;
     bool empty = opaque && depth_empty(raw);

@@ -140,9 +140,10 @@ fog_take :: proc "contextless" (volumes:[]Placed,media:int,frustum:^mm.Frustum,e
 // The volumes a view takes for its shaders, whose places are relative to the
 // origin the renderer draws from: built in the world, they move by it. The
 // layers of the wisps of each, where they are at the time of the frame; and
-// what the constants of the view say of them.
+// what the constants of the view say of them. clear: metres from the eye of
+// the view the media with glass are clear to it.
 @(private)
-volumes_relative :: proc "contextless" (state:^Fog_Gpu,taken:[]i32,origin:[3]f32,params:^Gpu_Params) -> (volumes:[CAPACITY]Gpu_Volume) {
+volumes_relative :: proc "contextless" (state:^Fog_Gpu,taken:[]i32,origin:[3]f32,params:^Gpu_Params,clear:f32=0) -> (volumes:[CAPACITY]Gpu_Volume) {
     params.grid.w=u32(len(taken))
     for at,i in taken {
         p:=&state.volumes[at]
@@ -157,7 +158,10 @@ volumes_relative :: proc "contextless" (state:^Fog_Gpu,taken:[]i32,origin:[3]f32
         }
         bits:=u32(v.carve.y)
         if bits&CARVE_DRY!=0 {set_add(&params.dry,i)}
-        if bits&CARVE_GLASS!=0 {set_add(&params.glass,i)}
+        if bits&CARVE_GLASS!=0 {
+            set_add(&params.glass,i)
+            v.start.x=min(v.start.x,clear)
+        }
         if v.start.yz!={1,1} {params.dims=1}
         volumes[i]=v
     }
@@ -201,6 +205,7 @@ Medium :: struct {
     sun_only:bool,     // the sun alone lights it, in shafts: the light around it is drawn by the plugin that adds it
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it; the zones of the water of the frame (render.Media_Zone) change it where they are
     shade:[3]f32,      // with glass: 1/m that glass takes of each colour of the light that crosses it on its way to the eye
+    start_distance:f32, // m from the eye, as Fog_Volume.start_distance; with glass, no farther than its surface is clear to the eye of each view (render.frame_eye_medium)
 }
 
 // fog.slang Fog_Params.
@@ -523,7 +528,7 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
         params={0,clamp(medium.anisotropy,-0.95,0.95),0,low},
         carve={f32(medium.priority),f32(bits),max(shade.r,shade.g,shade.b),0},
         shade={shade.r,shade.g,shade.b,0},
-        start={0,1,1,0},
+        start={max(medium.start_distance,0),1,1,0},
     }
     _,err:=append(&state.volumes,entry)
     return err==nil
@@ -584,7 +589,7 @@ fog_record :: proc(pass:^render.Pass,user:rawptr) {
     frustum.planes[.Far]={}
     slots:[CAPACITY]i32
     taken:=slots[:fog_take(state.volumes[:],state.media,pass.pass.nested_count==0?&frustum:nil,pass.camera.position,pass.origin,&slots)]
-    volumes:=volumes_relative(state,taken,pass.origin,&params)
+    volumes:=volumes_relative(state,taken,pass.origin,&params,pass.pass.frame.media.pattern_more.w)
     buffer,fields:=render.pass_media_fields(pass)
     pipelines:=state.pipelines
     count:=min(len(fields),CAPACITY-len(taken))

@@ -553,7 +553,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         r.node_count=0;r.node_stages={};r.node_uses={};r.lit_writes={}
         r.blend_reads_depth=false
         r.blend_reads_opaque=false
-        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_depth=0;r.solid_top_count=0
+        r.main_pipeline=0;r.decal_emission_asked=false;r.eye_depth,r.eye_clear=0,0;r.solid_top_count=0
         r.media_count=0;r.media_zone_count=0;r.media_pattern={};r.media_band={}
         r.dynamic_lights.lingering=r.dynamic_lights.asked>0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
@@ -574,7 +574,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     if r.world_kept {r.scene.changes={}}
     r.world_switched,r.world_kept=false,false
     r.frame_changes={}
-    r.frame_eye=frame.camera.position
     // The origin follows the eye of the first view of the window; what the
     // frame places comes relative to it. Every view projects from its own eye.
     if !frame.offscreen && !frame.ui_only {
@@ -584,6 +583,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     }
     zone=render_zone_begin(r,"poses")
     frame,framed:=origin_frame(r,frame)
+    r.frame_eye=frame.camera.position
     if work==.Compose {frame.ui_only=true}
     if framed {
         displaced_prepare(r)
@@ -1121,6 +1121,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	f.origin = origin_cells(r.origin)
 	f.ground, f.ground_slabs, f.ground_table = ground_frame(r)
 	f.media = media_frame(r)
+	if camera.position == r.frame_eye {f.media.pattern_more.w = r.eye_clear}
 	f.scene_box = {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, 0}}
 	if !p.view.has_previous {p.view.prev_view_proj, p.view.prev_depth_plane, p.view.prev_eye = unjittered, f.depth_plane, camera.position}
 	f.prev_view_proj, f.prev_depth_plane = p.view.prev_view_proj, p.view.prev_depth_plane

@@ -795,7 +795,7 @@ Renderer :: struct {
 	blend_reads_opaque: bool, // some blend samples opaque depth while testing against the depth attachment
 	use_log:         rhi.Access_Log, // what the stage of a view being recorded reaches (uses.odin)
 	resource_names:  [EXTENSION_RESOURCE_CAPACITY]u64, // of resource_declare, by Extension0 on: the hash of each name; 0: free
-	eye_depth:       f32, // frame_eye_medium of the next frame
+	eye_depth, eye_clear: f32, // frame_eye_medium of the next frame
 	solid_tops:      [SOLID_TOPS]Solid_Top, // frame_solid_top of the next frame
 	solid_top_count: int,
 	media:           [MEDIA_BODIES + MEDIA_CUTS]Media_Body, // frame_media of the next frame, wet and dry in priority order
@@ -804,7 +804,7 @@ Renderer :: struct {
 	media_count:     int,
 	media_pattern:   Media_Pattern,
 	media_band:      Media_Band,
-	frame_eye:       Vec3, // Frame_Desc.camera.position of the frame drawn: the views drawn from it are in that medium
+	frame_eye:       Vec3, // Frame_Desc.camera.position of the frame drawn, from its origin: the views drawn from it are in that medium
 	plans:           [RENDER_PIPELINE_CAPACITY]Render_Plan, // of the pipelines asked for
 	standard_pipelines: [Standard_Pipeline]Render_Pipeline_Handle,
 	main_pipeline:   Render_Pipeline_Handle, // of the views of the window in the next frame; 0: Full

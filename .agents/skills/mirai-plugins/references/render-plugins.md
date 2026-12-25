@@ -147,7 +147,8 @@ views it culls none. A zero-density `Replace` clears what is below it. `sun_scal
 Add them with `medium_add` before `fog_render`; [water](../../mirai-world/references/water.md) does.
 `shape` is what one fills of its box (`Media_Shape`). `dry` carves the media marked `carved` with
 lower priority. `sun_only` takes only sun shafts. With `glass`, the glass of the surface takes what
-the medium stops of the view, by `shade` (1/m per color). What sun and sky reach a cell comes from
+the medium stops of the view, by `shade` (1/m per color), and `start_distance` counts only for the
+view whose eye `render.frame_eye_medium` says is under it. What sun and sky reach a cell comes from
 the bodies the frame publishes
 ([`frame_media`](../../mirai-rendering/references/views.md#extension-hooks-and-constants)), the same
 for surfaces, glass, particles and fog.

@@ -119,7 +119,7 @@ Gpu_Media :: struct {
 	pattern_map:      Vec4,   // x texels a metre, yz the texel of the origin, w strength
 	pattern_varied:   Vec4,   // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
 	pattern_depths:   Vec4,   // m under the surface of its planes 0 to 3
-	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across
+	pattern_more:     Vec4,   // x of plane 4; y m of the patches (0 one reading); z texels across; w m from the eye of the view the bodies are clear to it (frame_eye_medium)
 	pattern_local:    Vec4,   // of the square what scales it covers: xy its lowest corner, z m across (0 none)
 	band:             Vec4,   // of the square of the band of the waves: xy its lowest corner, z m across (0 none); w m the waves reach
 	band_texture:     [4]u32, // x in the texture table; y zones, in the order they apply; z 1 when some body has maps; w places

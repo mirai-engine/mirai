@@ -36,6 +36,7 @@ Ray_Gap fog_gap(Fog_Volume v, float3 origin, float3 ray, float near, float far, 
     return gap;
 }
 
+// The way of a ray from the eye, or of a part of one, in a volume past where its medium begins.
 // body: of the frame, whose maps change its water (media_body_at).
 struct Wet_Path { float start, end; float3 loss; Ray_Gap gap; uint volume; int body; };
 int wet_body(float3 position) { return frame.media.band_texture.z != 0u ? media_body_at(position) : MEDIA_AIR; }
@@ -43,6 +44,7 @@ Wet_Path wet_path(uint i, float3 origin, float3 ray, float reach = FOG_ENDLESS, 
     Wet_Path path;
     Fog_Volume v = fog_volumes[i];
     fog_volume_segment(v, origin, origin + ray * reach, path.start, path.end);
+    fog_start_segment(v, origin, origin + ray * reach, path.start);
     path.start *= reach;
     path.end *= reach;
     path.gap = fog_gap(v, origin, ray, path.start, path.end, volumes);

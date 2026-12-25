@@ -90,9 +90,9 @@ Media_Between media_over(Texture3D<float4> media, Media_Grid g, float3 position,
         result.kept = fog.aaa;
     }
     if (frame.media.counts.x != 0u && (from == 0.0 || water_from > 0.0)) {
-        float path = eye_distance(position);
+        float path = eye_distance(position), wet = path - media_clear();
         if (water_from > 0.0) path *= saturate(1.0 - water_from / max(view_depth(position), 1e-6));
-        result.kept *= medium_through(position, to_eye(position), path);
+        result.kept *= medium_through(position, to_eye(position), min(path, wet));
     }
     return result;
 }

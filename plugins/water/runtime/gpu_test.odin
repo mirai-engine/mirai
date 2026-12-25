@@ -579,6 +579,117 @@ the_opacity_of_a_water_hides_its_bed_and_not_the_sky :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Water.start_distance: what the view under the water sees nearer than it is as with no water on its way, and
+// what lies past it loses and gets only what the rest of the way takes and scatters; for what is opaque and
+// what is blended, from a dry room and far from the centre of the world too. From above it changes nothing.
+@(test)
+a_water_begins_at_its_start_distance_for_a_view_under_it :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	f.fog = new(fog.Fog_Gpu)
+	defer {
+		fog.fog_gpu_free(f.fog)
+		free(f.fog)
+	}
+	w := &f.world
+	START, CLEAR :: f32(6), f32(1000)
+	light := Frame_Light{sun = {0, 0.8, 0.6}, sky = {1, 1, 1}}
+	look := Water{attenuation_color = {0.5, 0.7, 0.9}, attenuation_distance = 4, scatter_color = {0.2, 0.6, 0.8}, sun_scale = 1, ambient_scale = 1}
+	loss := absorption(look)
+	sea, room := core.create(&w.entities), core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.volumes, room, volume.box({1, 1, 1}))
+	desc := host.assets_material_values(&f.assets, 0)
+	desc.alpha_mode, desc.roughness = .Blend, 1
+	blended, made := host.assets_material_derive(&f.assets, desc)
+	// The forward pass takes the medium by itself (media_over), as particles do.
+	desc.alpha_mode = .Additive
+	glowing, kept := host.assets_material_derive(&f.assets, desc)
+	if !testing.expect(t, made && kept) {return}
+	Case :: struct {name: string, at: [3]f32, material: u32, room, glows: bool}
+	for c in ([]Case{
+		{name = "opaque"}, {name = "blended", material = blended}, {name = "glowing", material = glowing, glows = true},
+		{name = "from a dry room", room = true}, {name = "far away", at = {4096, 0, -6144}},
+	}) {
+		eye := c.at + {0, 14, 0}
+		core.add(&w.transforms, sea, core.Transform{c.at + {0, 20, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		core.add(&w.transforms, room, core.Transform{eye, mm.QUAT_IDENTITY, {1, 1, 1}})
+		if c.room {core.add(&w.fluids, room, phys.Fluid{density = 0, priority = 8})} else {core.remove(&w.fluids, room)}
+		camera := gpu.Camera{position = eye, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+		for distance in ([]f32{4, 12}) {
+			target :: proc(t: ^testing.T, f: ^Gpu_Fixture, light: Frame_Light, camera: gpu.Camera, distance: f32, c: Case) -> (through, sent: [3]f32, ok: bool) {
+				for tint in ([2]f32{0.8, 0}) {
+					shown := gpu.Instance_Desc{object_id = 10, mesh = f.cube, material = gpu.Material_Handle(c.material), tint = {tint, tint, tint},
+						emission = {tint, tint, tint} if c.glows else {},
+						transform = mm.transform_matrix({camera.position - {0, 0, distance + 0.5}, mm.QUAT_IDENTITY, {4, 4, 1}})}
+					pixels := water_frame(t, f, light, {shown}, camera = camera) or_return
+					delete(pixels)
+					sent = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+					through = sent if tint > 0 else through - sent
+				}
+				return through, sent, true
+			}
+			through, sent: [3][3]f32
+			for start, i in ([3]f32{CLEAR, 0, START}) {
+				look.start_distance = start
+				core.add(&w.waters, sea, look)
+				ok: bool
+				if through[i], sent[i], ok = target(t, f, light, camera, distance, c); !ok {return}
+			}
+			inside := f32(1) if c.room else 0 // m of the way in the room
+			for channel in 0 ..< 3 {
+				whole, rest := math.exp(-loss[channel] * (distance - inside)), math.exp(-loss[channel] * max(distance - START, 0))
+				testing.expectf(t, through[0][channel] > 0.02, "%s at %v m: a target nothing hides shows %v", c.name, distance, through[0])
+				from_eye, from_start := through[1][channel] / through[0][channel], through[2][channel] / through[0][channel]
+				testing.expectf(t, abs(from_eye - whole) < 0.02, "%s at %v m, channel %d: from the eye the water lets %v through, not %v", c.name, distance, channel, from_eye, whole)
+				testing.expectf(t, abs(from_start - rest) < 0.02, "%s at %v m, channel %d: past its start the water lets %v through, not %v", c.name, distance, channel, from_start, rest)
+			}
+			if c.glows {continue} // the water behind shows through it
+			veil := [3]f32{sent[0].b, sent[1].b, sent[2].b}
+			if distance < START {
+				testing.expectf(t, veil[1] > veil[0] + 0.02 && abs(veil[2] - veil[0]) < 1e-3, "%s at %v m: no veil before the start: %v", c.name, distance, veil)
+			} else {
+				testing.expectf(t, veil[2] > veil[0] + 0.02 && veil[2] < veil[1] - 0.02, "%s at %v m: the veil of the way past the start alone: %v", c.name, distance, veil)
+			}
+		}
+	}
+	// The shafts the fog lights in the water begin there too: what a frame with the fog has over one without.
+	core.remove(&w.fluids, room)
+	core.add(&w.transforms, sea, core.Transform{{0, 20, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	wall := gpu.Instance_Desc{object_id = 10, mesh = f.cube, transform = mm.transform_matrix({{0, 14, -4.5}, mm.QUAT_IDENTITY, {4, 4, 1}})}
+	ahead := gpu.Camera{position = {0, 14, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	shafts: [2]f32
+	lit := f.fog
+	for start, i in ([2]f32{0, START}) {
+		look.start_distance = start
+		core.add(&w.waters, sea, look)
+		for with, k in ([2]^fog.Fog_Gpu{lit, nil}) {
+			f.fog = with
+			pixels, ok := water_frame(t, f, {sun = {0, 0.8, -0.6}}, {wall}, camera = ahead)
+			f.fog = lit
+			if !ok {return}
+			delete(pixels)
+			shafts[i] += (1 if k == 0 else -1) * light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2).b
+		}
+	}
+	testing.expectf(t, shafts[0] > 0.005 && abs(shafts[1]) < 1e-3, "the shafts before a wall at 4 m: %v from the eye, %v past the start", shafts[0], shafts[1])
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	above: [2][3]f32
+	for start, i in ([2]f32{0, 30}) {
+		look.start_distance = start
+		core.add(&w.waters, sea, look)
+		pixels, ok := water_frame(t, f, light)
+		if !ok {return}
+		delete(pixels)
+		above[i] = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, linalg.length(above[1] - above[0]) < 1e-3, "from above the start changes the water: %v, not %v", above[1], above[0])
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // Past the critical angle the surface reflects the water its maps say, not its own scatter_color, though the
 // reflected view goes on far past the walls of a lake.
 @(test)

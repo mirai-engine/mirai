@@ -182,9 +182,11 @@ resource_declare :: proc(renderer:^Renderer,name:string) -> Render_Resource {
 // Tells the next frame that the eye of its camera (that of the View of the
 // world) is this many metres under the surface of a body of frame_media: the
 // views drawn from it meter the light that water lets down to it. Without
-// asking, in the air. Ask in each frame it lasts.
-frame_eye_medium :: proc(renderer:^Renderer,depth:f32) {
-    if renderer!=nil {gpu.frame_eye_medium(renderer,depth)}
+// asking, in the air. Ask in each frame it lasts. clear: metres from that eye
+// the bodies take and scatter nothing of what it sees; the light that comes
+// down through them stays. In a dry room under the surface, a depth of 0.
+frame_eye_medium :: proc(renderer:^Renderer,depth:f32,clear:f32=0) {
+    if renderer!=nil {gpu.frame_eye_medium(renderer,depth,clear)}
 }
 
 // Relight cached hits when the bodies of media (frame_media) change. The

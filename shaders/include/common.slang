@@ -81,7 +81,7 @@ struct Media_Frame {
     float4 pattern_map;     // x texels a metre, yz the texel of the origin, w its strength: what it changes of the sun (media_pattern)
     float4 pattern_varied;  // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
     float4 pattern_depths;  // m under the surface of its planes 0 to 3
-    float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0
+    float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w m from the eye of the view the bodies are clear to it (media_clear)
     float4 pattern_local;   // of the square what scales it covers: xy its lowest corner (x, z), z m across, 0 none; w 0
     float4 band;            // of the square the band of the waves covers: xy its lowest corner (x, z), z m across, 0 none; w m the waves reach over and under the still surface
     uint4 band_texture;     // x in the texture table: r the height of the surface over its still height, gb x and z of its normal; y how many zones, z 1 when some body has maps; w how many places
