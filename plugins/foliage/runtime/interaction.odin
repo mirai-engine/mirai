@@ -59,7 +59,7 @@ Foliage_Interactions :: struct {
     entries:core.Pool(Interaction_Entry),
     overrides:[dynamic]Foliage_Layer_Interactable,
     overrides_revision:u64,
-    registry:u64, // version of the prefab files last read for Interactables
+    registry:u64 `mirai:"transient"`, // version of the prefab files last read for Interactables
 }
 
 foliage_interactions_destroy :: proc(fi:^Foliage_Interactions) {
