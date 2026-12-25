@@ -34,7 +34,7 @@ mirai_matching_selects_a_walking_clip :: proc(t:^testing.T) {
     time:=core.Time{dt=1.0/60,playing=true}
     tick :: proc(f:^Animation_Input_Fixture,entity:core.Entity,speed:f32,graphs:^anim.Character_Assets,progress:^core.Table(anim.Animation_Progress),problems:^core.Problems,time:core.Time,mode:=locomotion.MODE_WALKING) -> (anim.Animation_Match,bool) {
         anim.match_goal(&f.requests,{rig=entity,mode=u16(mode),velocity={0,0,-speed},desired={0,0,-speed},facing={0,0,-1},acceleration=20,braking=20})
-        anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
+        anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),nil,core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
         anim.animation_sample(
             {core.read(&f.animations),nil,core.read(&f.attachments),core.read(progress),nil,
                 &f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),
@@ -128,7 +128,7 @@ mirai_starting_to_its_side_turns_no_bone_faster_than_its_walk :: proc(t:^testing
         anim.match_goal(&f.requests,{rig=actor,mode=u16(locomotion.MODE_WALKING),velocity=velocity^,desired=wish,facing=linalg.normalize0(wish) if wish!={} else mm.quat_forward(rotation),acceleration=20,braking=20,turn_rate=8.7})
         along:=playing.travel if playing.travel!={} else mm.FORWARD
         anim.motion_locomotion(&f.requests,{rig=actor,velocity={playing.velocity.x,0,playing.velocity.z},source_velocity=mm.quat_rotate(rotation,along*playing.speed),weight=1,enabled=matching && !playing.forced && playing.speed>0})
-        anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
+        anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),nil,core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,graphs,&f.skeletons,f.app,problems)
         anim.animation_sample(
             {core.read(&f.animations),nil,core.read(&f.attachments),core.read(progress),nil,
                 &f.played,&f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),

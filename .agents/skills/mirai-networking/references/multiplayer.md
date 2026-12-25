@@ -18,13 +18,21 @@ correct. Import `multiplayer "plugins:multiplayer/runtime"`. `Net_Session` lives
   pose, motion and driver).
 - **Disabled** on the server disables the replica and keeps it. Its pose, motion and driver wait
   until it is on; its components go on. An entity held by its section is ended.
-- **Presentation.** `Pose.hidden` mirrors `render.Hidden` without a fragment or a type change.
+- **Presentation.** `Pose.hidden` mirrors `render.Hidden` without a fragment or a type change. A
+  client takes it when the server changes it: a local hide stays in between. Of a predicted
+  replica, the change is compared with what its tick had (`Correction_Field.Hidden`).
   A new replicated component takes its declared defaults before the wire fields. Existing rows
   retain their local fields. `Audio_Source` sends playback, bus, spatial mode and parameters.
-  A nonzero `start_tick` anchors loop catch-up at the current pitch. A `Particle_Emitter` sends
-  the asset, preset, active and loop flags and its latest trigger. A new `burst_seq` starts
-  `burst_count` births in `burst_layer` (zero for all, otherwise layer + 1), or restarts for
-  zero count. Multiple triggers between updates coalesce. Clocks and bindings stay local.
+  A nonzero `start_tick` anchors a source at the current pitch: a loop joins in phase, and a
+  one-shot past its end is `ended` without a voice. A `Particle_Emitter` sends the asset, preset,
+  active and loop flags and its latest trigger: `burst_seq`, its `burst_kind` (a start, a restart
+  or a burst), `burst_tick`, and `cycle_tick`, where a cycle without loop began. Every client, also
+  one that predicts the entity, plays a trigger newer than the last its clock took, unless it is
+  older than `TRIGGER_RECENT`; its own are in the clock already. Multiple triggers between updates
+  coalesce. Clocks and bindings stay local.
+- **Shown tick.** What measures from a replicated tick (a clip, a sound, a trigger) uses
+  `core.tick_shown`, the tick of the server the replica is shown at (`Pose_Target.behind`), never
+  `Time.tick`: an interpolated replica is in the past.
 - **One-shots.** `multiplayer.play_sound` sends an unreliable `Cue_Net` from a server step.
   Optional `at` is in metres with centimetre precision. Volume and pitch each span 0 to 2.
   `about` limits recipients to observers of that replica. Set `skip_owner` for a sound its seat
@@ -32,6 +40,12 @@ correct. Import `multiplayer "plugins:multiplayer/runtime"`. `Net_Session` lives
   `audio.play` and marker sounds stay local.
 - **How a client makes it:** by the `Id` of the scene, by its prefab, or empty. A component with a
   reference to an entity that has not arrived waits for it.
+- **References.** An `Entity` field that names a part of a replicated entity (the mesh below a
+  body) travels as that object and the names of the path down to it (`references.odin`), and each
+  end finds its own part. When nothing here has the name, a row whose own field names something
+  alive without an object stays, as its scene or prefab placed it, and takes its other fields. One
+  that names something made in play that neither replicates nor hangs from what does is
+  `net.reference` on the server.
 - **`Collection(T,capacity)`:** a list of fixed slots by id, which sends only what changed.
 - **Message:** `@(net_message)` with one
   [direction](../../mirai-core/references/generator.md#attributes); `multiplayer.send` and
@@ -110,10 +124,12 @@ What is in a section goes only to clients that have it loaded, or to a section i
 object can arrive before the section and takes its place when it loads. What the server destroyed or
 moved is also removed there. An entity in too many sections is `net.sections`.
 
-`Net_Gone.section == 0` names the root. At adoption or scene replacement the server records
-root entities with an Id, including editor scenes. It follows removals through the Id table,
-broadcasts them and sends the accumulated list when a client acknowledges that world. This
-also covers entities without `Replicate`. Runtime spawns are outside the initial list.
+`Net_Gone.section == 0` names the root. As the session opens and at each scene replacement (a
+loaded save too) the server compares the world with the document of the scene: what it lacks is
+gone already, and the rest it follows through the Id table. It broadcasts removals and sends the
+accumulated list when a client acknowledges that world. This also covers entities without
+`Replicate`. A scene without a document (of the editor) counts from what the world has then.
+Runtime spawns are outside the list.
 
 ## Networked Play
 
@@ -142,8 +158,8 @@ late     send and receive
   what touches it or soon will, and its predicted spawns); or *interpolated*, a bit in the past,
   with pose and components of the same tick. Changing between the last two fades.
 - **A state that confirms** what was predicted at its tick writes nothing (`components_known`): the
-  present is ahead of it. A reference to an entity that does not replicate agrees the same way, and
-  a component with one stays through a correction. Of the rest, it leaves the replica.
+  present is ahead of it. What names nothing here yet is not compared. A component that waits for a
+  reference to an object leaves the replica until it arrives.
 - **Correction** restores a prediction slot and repeats the fixed ticks after the server tick.
   Past the budget of time it places the entity where the server says. The ring shares unchanged
   tables and storages and saves sparse row changes against a common layout. Stamps capture

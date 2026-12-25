@@ -43,7 +43,7 @@ pose_bake_failing_copy_allocator :: proc(data:rawptr,mode:runtime.Allocator_Mode
 @(private)
 pose_bake_test_sample :: proc(data,shared,editor,app_data:rawptr) {
     w,s,app:=(^Pose_Bake_Test_World)(data),(^Pose_Bake_Test_Shared)(shared),(^host.App)(app_data)
-    anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,host.app_world_storage(app,data,core.Problems))
+    anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),nil,core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,host.app_world_storage(app,data,core.Problems))
     anim.animation_sample(
         {core.read(&w.animations),nil,core.read(&w.attachments),core.read(&w.progress),nil,
             &w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),

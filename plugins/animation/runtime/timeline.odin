@@ -14,8 +14,11 @@ Timeline_Command :: enum u8 {Seek,Play,Pause,Resume,Stop}
 
 Clip_Played_Flags :: bit_set[enum u8 {Playing,Loop,Stop};u8]
 
-// A snapshot of the base clock after its command tick. The replica samples this tick directly
-// and advances normally from the next one, so no markers are replayed during catch-up.
+// A snapshot of the base clock after its command tick. A replica samples it at the tick it is shown
+// at (core.tick_shown), as its pose, and advances normally from the next one. One it sees as it
+// happens it plays from the command, telling what the command passed; who joins later goes where
+// the clock is without a word.
+CLIP_RECENT :: 0.25 // seconds past its command a clip still plays from it on a replica
 @(component,life="runtime",replicated,description="The last clock set on a standalone .anim.")
 Clip_Played :: struct {
     asset:base.Asset_Id,
@@ -48,7 +51,7 @@ clip_publish :: proc(clips:^core.Table(Clip_Played),state:^Playing,edit:Clip_Edi
 
 @(private)
 clip_follow :: proc(state:^Playing,animation:^Animation,content:^host.Content_Animation,
-    row:Clip_Played,time:core.Time,edit:^Clip_Edit) -> (fade_age:f32,ok:bool) {
+    row:Clip_Played,tick:u64,dt:f32,edit:^Clip_Edit) -> (age:f32,recent,ok:bool) {
     selection:=Clip_Selection{asset=row.asset,clip=row.clip,next_clip=row.next_clip,
         weight=1,fade=row.fade,loop=.Loop in row.flags}
     if selection.asset==animation.asset {selection.asset={}}
@@ -56,10 +59,11 @@ clip_follow :: proc(state:^Playing,animation:^Animation,content:^host.Content_An
     if clip==0 {return}
     stop:=.Stop in row.flags
     playing:=.Playing in row.flags && !stop
-    elapsed:=f32(time.tick-min(time.tick,row.start_tick))*time.dt if playing else 0
+    elapsed:=f32(tick-min(tick,row.start_tick))*dt if playing else 0
     at:=row.start_time+elapsed*row.speed if !stop else 0
     if !finite(at) || !finite(row.speed) || !finite(row.fade) || row.fade<0 {return}
-    fade_age=elapsed+time.dt if playing else row.fade
+    age=elapsed+dt if playing else row.fade
+    recent=playing && elapsed<CLIP_RECENT
     duration:=lib.clip_duration(&content.lib,clip)
     if playing && !selection.loop && selection.next_clip!=0 &&
         (row.speed>0 && at>duration || row.speed<0 && at<0) {
@@ -67,17 +71,22 @@ clip_follow :: proc(state:^Playing,animation:^Animation,content:^host.Content_An
         clip=clip_handle(content,selection)
         if clip==0 {return}
         next:=lib.clip_duration(&content.lib,clip)
-        fade_age=(at if row.speed<0 else at-duration)/row.speed
+        age,recent=(at if row.speed<0 else at-duration)/row.speed,false
         at+=next if row.speed<0 else -duration
         duration=next
     }
+    // Where the command put the clock: a tick before the snapshot. Rounded, it is still the start.
+    if recent {at=row.start_time-dt*row.speed}
+    if abs(at)<1e-4 {at=0}
     at,_=lib.loop_time(.Loop if selection.loop else .Once,duration,at)
+    // Resumed, it goes on from where it is.
+    if recent && state.clip==int(clip)-1 && abs(state.time-at)<1e-4 {at=-1}
     state.selection,state.playing,state.speed=selection,playing,row.speed
     state.clip_serial=0
     animation.playing,animation.speed,animation.loop=playing,row.speed,selection.loop
-    animation.fade=row.fade if fade_age<row.fade else 0
+    animation.fade=row.fade if recent || age<row.fade else 0
     edit^={seek=at,stop=stop}
-    return fade_age,true
+    return age,recent,true
 }
 
 Clip_Selection :: struct {

@@ -815,6 +815,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 slot.stamps[fragment],slot.layouts[fragment]=stamp,layout
                 if names {references_published=false}
             }
+            if names {references_check(s,w,objects,e,slot.type,fragment,info.name,value)}
         }
         if references_published {slot.bindings=bindings}
     }

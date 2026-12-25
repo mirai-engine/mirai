@@ -19,6 +19,7 @@ Correction_Field :: enum u8 {
     Linear,    // meters per second apart
     Angular,   // radians per second apart
     Component, // a replicated component: words of its quantized state that differ
+    Hidden,    // whether render.Hidden is on it: 1
 }
 
 // A state of the server that differed from what the client predicted for its tick.

@@ -407,6 +407,7 @@ animation_tick :: proc(
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,budget:Animation_Budget_Config,
     progress:^core.Table(Animation_Progress,.Read)=nil,saved_actions:^core.Table(Action_Progress)=nil,
     synced:^core.Table(Synced_Rig,.Read)=nil,clips:^core.Table(Clip_Played)=nil,
+    shown:^core.Table(core.Pose_Target,.Read)=nil,
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
@@ -563,11 +564,11 @@ animation_tick :: proc(
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
         if !skeletal && content==nil {continue}
-        fade_age:f32
-        caught_up:bool
+        clip_age:f32
+        followed,recent:bool
         if replica!=nil && content!=nil && !source_pending && !programmed {
-            fade_age,caught_up=clip_follow(state,&animation,content,replica^,time,&edit)
-            if caught_up {state.fading_asset=extras[SOURCE_EXTRAS-1]}
+            clip_age,recent,followed=clip_follow(state,&animation,content,replica^,core.tick_shown(shown,e,time),time.dt,&edit)
+            if followed {state.fading_asset=extras[SOURCE_EXTRAS-1]}
         }
         sought:=edit.seek
         if programmed && edit.restart && sought<0 {sought=0}
@@ -629,10 +630,10 @@ animation_tick :: proc(
                 if state.program.has_root {state.root=state.program.root}
             } else {
                 state.program.ready=false;state.program.has_root=false
-                advance(playback,state,content,animation,events,dt,problems,sought,
+                advance(playback,state,content,animation,events,clip_age if recent else dt,problems,sought,
                     selection=state.selection,restart=edit.restart,stop=edit.stop,fires=edit.fires,
-                    catch_up=fade_age if caught_up else -1)
-                if caught_up {state.clip_heard=replica.serial}
+                    catch_up=clip_age if followed && !recent else -1)
+                if followed {state.clip_heard=replica.serial}
                 if clips!=nil && owned && time.playing && !source_pending && state.clip>=0 &&
                     (edit.commands>0 || initial && state.playing) && animation_character(app.assets,animation)=={} {
                     clip_publish(clips,state,edit,content,time.tick,problems)
@@ -998,7 +999,7 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     if started && current.speed<0 && !animation.loop && seek<0 {lib.player_restart(library,current)}
     weight:=mm.saturate(animation.weight)
     if caught_up {
-        current.fresh=false
+        current.fresh=stop
         current.done=animation.playing && !animation.loop && (current.speed<0 && current.time<=0 ||
             current.speed>0 && current.time>=lib.clip_duration(library,handle))
         state.ended=current.done

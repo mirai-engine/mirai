@@ -76,6 +76,7 @@ Audio_World :: struct {
     reverbs:core.Table(Audio_Reverb),
     volumes:core.Table(volume.Volume),
     sections:core.Table(scene.Scene_Reference),
+    targets:core.Table(core.Pose_Target),
     view:core.View,
 }
 
@@ -106,9 +107,10 @@ world_destroy :: proc(w:^Heard_World) {
 }
 
 @(private="file")
-world_run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,dt:f32=1.0/60) {
-    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
-    sources_update(core.read(&w.sources),&w.states,hearing,dt,&w.voices,listener,app,nil)
+world_run :: proc(w:^Heard_World,listener:^Mixer_Listeners,app:^host.App,dt:f32=1.0/60,time:=core.Time{}) {
+    time:=time
+    hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,core.read(&w.targets)}
+    sources_update(core.read(&w.sources),&w.states,hearing,dt,&w.voices,listener,app,nil,core.ref(&time))
     test_world_settle(&w.data)
 }
 
@@ -997,6 +999,54 @@ one_more_play_plays_a_source_again :: proc(t:^testing.T) {
     testing.expect(t,state.voice!=voice && mixer.voice_valid(m,state.voice) && w.voices.stats.started==3,"while it plays it starts over")
 }
 
+// A source is where it would be since its start_tick, loop or not: whoever joins or sees it again
+// after it ended hears nothing, and one shown behind the clock hears its start.
+@(test)
+a_source_with_a_start_tick_is_heard_from_then_on_and_never_after_its_end :: proc(t:^testing.T) {
+    f:=new(Fixture)
+    defer free(f)
+    if !fixture_init(t,f) {return}
+    defer fixture_destroy(f)
+    length:=mixer.sound_seconds(f.app.mixer,host.content_sound(&f.app,HUM))
+    TICK :: f32(1)/1000
+    ticks:=u64(length/TICK)
+    if !testing.expect(t,ticks>8) {return}
+    Case :: struct {name:string,loop:bool,start,tick:u64,behind:u16,plays:bool,at:u64}
+    for c in ([]Case{
+        {"without a start",false,0,900+ticks*2,0,true,0},
+        {"started now",false,900,900,0,true,0},
+        {"halfway",false,900,900+ticks/2,0,true,ticks/2},
+        {"finished",false,900,901+ticks,0,false,0},
+        {"finished long ago",false,900,900+ticks*20,0,false,0},
+        {"shown as it starts",false,900,1000+ticks*2,u16(100+ticks*2),true,0},
+        {"a loop goes on",true,900,900+ticks+ticks/2,0,true,ticks+ticks/2},
+    }) {
+        listener:Mixer_Listeners
+        source:=AUDIO_SOURCE_DEFAULT
+        source.sound,source.loop,source.start_tick=HUM,c.loop,c.start
+        w:Heard_World
+        e,made:=world_init(t,&w,source)
+        defer world_destroy(&w)
+        if !made {return}
+        core.add(&w.targets,e,core.Pose_Target{behind=c.behind,rotation=1,scale={1,1,1}})
+        test_world_settle(&w.data)
+        for _ in 0..<2 {world_run(&w,&listener,&f.app,time={tick=c.tick,dt=TICK})}
+        state,_:=core.get(&w.states,e)
+        entry:=core.entity_map_get(&w.voices.entries,e)
+        testing.expectf(t,(entry!=nil)==c.plays && state.ended!=c.plays,"%s: %v",c.name,state)
+        if entry!=nil {testing.expectf(t,abs(entry.times[0]-f64(c.at)*f64(TICK))<1e-4,"%s: at %v",c.name,entry.times[0])}
+        testing.expectf(t,w.voices.stats.started==u64(c.plays),"%s: started %d",c.name,w.voices.stats.started)
+        if c.plays {continue}
+        // Another play is heard.
+        edited:=core.edit(&w.sources,e)
+        edited.plays+=1
+        edited.start_tick=c.tick
+        world_run(&w,&listener,&f.app,time={tick=c.tick,dt=TICK})
+        state,_=core.get(&w.states,e)
+        testing.expectf(t,!state.ended && w.voices.stats.started==1,"%s: played again",c.name)
+    }
+}
+
 // A placed request is the voice of a source there: on speakers, near and in
 // sight, both come out sample for sample alike, through the same cheap path.
 @(test)
@@ -1085,7 +1135,7 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
     mem.tracking_allocator_init(&track,context.allocator)
     defer mem.tracking_allocator_destroy(&track)
     for _ in 0..<100 {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,core.read(&w.targets)}
         {
             context.allocator,context.temp_allocator=mem.tracking_allocator(&track),mem.tracking_allocator(&track)
             sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,nil)
@@ -1134,7 +1184,7 @@ the_loudest_sources_hold_the_voices_and_the_others_keep_their_time :: proc(t:^te
         test_world_settle(&sw.data)
         step_audio :: proc(w:^Heard_World,l:^Mixer_Listeners,app:^host.App,paused:bool,frames:int) -> []f32 {
             test_world_settle(&w.data)
-            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},{}}
+            space:=Audio_Scene{core.world_read(test_world_ref(&w.data)),core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},{},{}}
             audio_sources(core.read(&w.sources),&w.states,space,{dt=1.0/60},{paused=paused},&w.voices,l,app,nil)
             test_world_settle(&w.data)
             out:=make([]f32,frames*2,context.temp_allocator)
@@ -1195,7 +1245,7 @@ a_source_of_hostile_values_is_refused :: proc(t:^testing.T) {
         w:Heard_World
         e,made:=world_init(t,&w,source,{0,0,-2})
         if !made {return}
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),{},{},w.query,0,false,core.read(&w.targets)}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,&listener,&f.app,&problems)
         testing.expectf(t,core.entity_map_get(&w.voices.entries,e)==nil && core.problem_find(&problems,e,"audio.source")!=nil,"%s is refused",c.name)
         world_destroy(&w)
@@ -1275,7 +1325,7 @@ each_source_is_heard_from_its_nearest_listener_of_a_split_screen :: proc(t:^test
     w.query={user=&wall,probe=east_wall_probe}
     medium:Audio_Medium
     run :: proc(w:^Heard_World,listeners:^Mixer_Listeners,medium:^Audio_Medium,app:^host.App) {
-        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false}
+        hearing:=Hearing{core.read(&w.worlds),core.read(&w.occlusions),core.read(&w.materials),core.read(&w.listeners),core.ref(&w.view),core.ref(medium),{},w.query,0,false,{}}
         sources_update(core.read(&w.sources),&w.states,hearing,1.0/60,&w.voices,listeners,app,nil)
         test_world_settle(&w.data)
         out:[mixer.CHUNK_FRAMES*2]f32

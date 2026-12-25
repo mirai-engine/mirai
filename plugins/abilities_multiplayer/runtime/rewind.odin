@@ -55,6 +55,9 @@ shot_rewind :: proc(w:^Rewind_World,shot:^ab.Ability_Shot,tick:f64) -> ab.Shot_H
     for e in marked {
         if e==shot.aim || e==shot.user {continue}
         if zones,found:=rewind.zones_at(w.history.ptr,e,tick);found {
+            // Placed by other definitions than those now, before a reload: they are of no shape.
+            pose,_:=core.get(w.zone_poses,e)
+            if pose.generation!=zones.generation || zones.generation!=core.records_generation(w.zones) {continue}
             set,has:=core.get(w.zone_sets,e)
             hit:=anim.zones_ray(anim.zones_of(w.zones,set.zones) if has else nil,zones.placed[:],zones.placed_bits,shot.origin,shot.direction,best.distance,shot.radius) or_continue
             best={entity=e,point=hit.point,normal=hit.normal,distance=hit.distance,zone=i8(hit.zone),tags=hit.tags}

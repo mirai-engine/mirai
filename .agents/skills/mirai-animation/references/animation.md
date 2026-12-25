@@ -20,7 +20,8 @@ set.
 - **`Pose_Source`** shares the finished pose of a rig of the same skeleton, or
   [follows](#following-a-rig-of-another-skeleton) one of another by bone name. For other
   proportions, [retarget](#retarget).
-- **`Bone_Attachment`** puts an entity on a bone or socket. `anim.attach` changes the socket with a
+- **`Bone_Attachment`** puts an entity on a bone or socket. `anim.attach` changes the socket (kept
+  in `Attachment_Socket`, which replicates and reaches who joins later) with a
   blend.
 - **`Synced_Rig`** plays by name the actions of its `master` on the same clock (a weapon with its
   hands).
@@ -149,7 +150,8 @@ the entity, a name is a child, and an external entity names the timeline in its 
 
 - On a replicated entity, `play`, `play_clip` and `animation_command` publish the base clock of a
   standalone `.anim` in `Clip_Played`. Issue commands on the owner. Replicas sample the last
-  command at the current tick, including a chained clip, without replaying past markers.
+  command at the tick they are shown at, including a chained clip. One heard within `CLIP_RECENT`
+  tells its markers from the command on, and a later one replays none.
   Field tracks sample there and subsequent marker crossings drive `Marker_Cue` as usual.
 - **`@field/<Component>.<field>`** writes numbers, booleans, members of a set and vectors.
   `@field/<Component>` of a tag adds it from 0.5 up and removes it below.

@@ -141,6 +141,15 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
         testing.expectf(t,(hit.entity==target)==c.hits,"aimed at tick %d, judged at %v: %v",c.aimed_at,c.judged,hit)
         if c.hits {testing.expectf(t,hit.zone==0 && abs(hit.point.z+9.7)<1e-3,"%v: at the front of its zone: %v",c,hit)}
     }
+    // Zones placed by definitions that loaded again since are of no shape the ray may test.
+    aimed:=ab.Ability_Shot{user=shooter,aim=shooter,origin={at(91).x,1,0},direction={0,0,-1},range=50}
+    set.generation+=1
+    testing.expect(t,shot_rewind(&rw,&aimed,viewed).entity!=target,"the records loaded again")
+    core.edit(&w.zone_poses,target).generation=set.generation
+    testing.expect(t,shot_rewind(&rw,&aimed,viewed).entity!=target,"its zones were placed again since")
+    set.generation-=1
+    core.edit(&w.zone_poses,target).generation=set.generation
+    testing.expect(t,shot_rewind(&rw,&aimed,viewed).entity==target)
     before,kept:=rewind.zones_at(&history,target,95.5)
     testing.expect(t,kept && abs(before.placed[0].position.x-at(95).x)<1e-5)
     // Between two ticks it is between their places.

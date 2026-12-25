@@ -770,6 +770,8 @@ Played_World :: struct {
     progress:core.Table(Animation_Progress),attachments:core.Table(Bone_Attachment),worlds:core.Table(core.World_Transform),
     played:core.Table(Animation_Played),remotes:core.Table(core.Remote),
     clips:core.Table(Clip_Played),
+    sockets:core.Table(Attachment_Socket),
+    shown:core.Table(core.Pose_Target),
     requests:Animation_Requests,events:Animation_Events,playback:Playback,
     modifiers:Modifier_Runtime,actions:Action_Runtime,motion:Motion_Runtime,
     saved_actions:core.Table(Action_Progress),

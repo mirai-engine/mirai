@@ -10,9 +10,12 @@ Cue_Net :: struct {
     position:[3]f32 `mirai:"precision=0.01"`,
     placed:bool,
     bus:audio.Audio_Bus,
-    volume,pitch:u8,
+    volume,pitch:u8, // in 1/CUE_UNIT
     skip_owner:bool,
 }
+
+// 0, 1 and 2 are exact, and 2 still fits a byte.
+CUE_UNIT :: 127
 
 // A server one-shot for everyone who sees about, including a listen host.
 // Leave the owner's predicted sound to that end with skip_owner.
@@ -24,7 +27,7 @@ play_sound :: proc(outbox:^Net_Outbox,sound:base.Asset_Id,at:Maybe([3]f32)=nil,
     position,placed:=at.?
     for x in position {if !(abs(x)<=max(f32)) {return false}}
     cue:=Cue_Net{sound=sound,position=position,placed=placed,bus=bus,skip_owner=skip_owner,
-                 volume=u8(volume*127.5+0.5),pitch=u8(pitch*127.5+0.5)}
+                 volume=u8(volume*CUE_UNIT+0.5),pitch=u8(pitch*CUE_UNIT+0.5)}
     return send(outbox,cue,about)
 }
 
@@ -37,6 +40,6 @@ net_sound_cues :: proc(world:core.World_Ref,inbox:core.Inbox(Cue_Net),
         if cue.skip_owner && item.about!=core.NONE && locally_owned(world,item.about) {continue}
         at:Maybe([3]f32)
         if cue.placed {at=cue.position}
-        audio.play(sounds,cue.sound,at,cue.bus,f32(cue.volume)/127.5,f32(cue.pitch)/127.5,item.about)
+        audio.play(sounds,cue.sound,at,cue.bus,f32(cue.volume)/CUE_UNIT,f32(cue.pitch)/CUE_UNIT,item.about)
     }
 }

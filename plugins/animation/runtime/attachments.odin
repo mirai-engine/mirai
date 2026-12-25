@@ -20,7 +20,7 @@ Attachment_Binding :: struct {
     skeleton:base.Asset_Id,
     stamp:u64 `mirai:"transient"`, // of the row it was bound from, which a replay writes again
     revision,bone,bound:u64,
-    asked:u64, // the serial of the attach it is bound by; 0: none
+    asked:u64, // base.name_hash of the Attachment_Socket it is bound by; 0: none
     generation:u32,
     index:int,
     offset:mm.Transform,
@@ -36,13 +36,12 @@ Attachment_Binding :: struct {
     draw_previous,draw_current:Attachment_Sample,
 }
 
-// A socket a game asked a Bone_Attachment to be at instead of its own (attach); serial grows with
-// each change, which binds it again.
-Attach_Asked :: struct {
-    entity:core.Entity,
-    socket:[64]u8,
-    blend:f32,
-    serial:u64,
+// The socket a Bone_Attachment is at instead of its own, as attach asked: a drawn weapon. The end
+// that decides the entity says it to the others, and to who joins later.
+@(component,life="runtime",replicated,description="The socket attach asked this Bone_Attachment to be at instead of its own.")
+Attachment_Socket :: struct {
+    socket:[64]u8 `mirai:"text,readonly"`, // empty: back at its own
+    blend:f32 `mirai:"readonly,unit=s"`,   // of the switch to it
 }
 
 Attach_Request :: struct {
@@ -54,7 +53,8 @@ Attach_Request :: struct {
 // Moves the entity of a Bone_Attachment to socket of the skeleton of its rig (from the hip to the
 // hand) over blend seconds, 0 to ATTACH_BLEND_MAX (0: at once), from where it is toward the socket
 // as the bone moves; an empty socket takes it back to the bone or socket of its Bone_Attachment,
-// which says where it rests. Asking for where it is does nothing, so a game may ask every tick.
+// which says where it rests. Asking for where it is does nothing, so a game may ask every tick. On
+// a client, only for what it decides or what the body it predicts holds: the server says the rest.
 attach :: proc(requests:^Animation_Requests,entity:core.Entity,socket:string,blend:f32=0) {
     if requests==nil {return}
     asked:=Attach_Request{entity=entity,blend=blend}
@@ -62,28 +62,50 @@ attach :: proc(requests:^Animation_Requests,entity:core.Entity,socket:string,ble
     core.push(&requests.attaches,asked)
 }
 
-// Takes the attach requests: the socket each Bone_Attachment is asked to be at.
+// Takes the attach requests: the socket each Bone_Attachment is asked to be at. True when one
+// changed.
 @(private)
-attaches_take :: proc(runtime:^Modifier_Runtime,requests:^Animation_Requests,problems:^core.Problems) {
+attaches_take :: proc(sockets:^core.Table(Attachment_Socket),requests:^Animation_Requests,
+    attachments:^core.Table(Bone_Attachment,$A),remotes:^core.Table(core.Remote,.Read),
+    hierarchy:core.Ref(core.Hierarchy),playing:bool,problems:^core.Problems) -> (changed:bool) {
+    if sockets!=nil {
+        for e in sockets.entities[:core.count(sockets)] {
+            config,found:=core.get(attachments,e)
+            if (!found || !config.enabled) && core.owned(remotes,e) {core.remove(sockets,e);changed=true}
+        }
+    }
     for asked in core.take(&requests.attaches) {
         if !(asked.blend>=0 && asked.blend<=ATTACH_BLEND_MAX) {
             core.report(problems,asked.entity,"animation.attach","attach was refused: its socket name is longer than 63 bytes or its blend %v is not 0 to %v seconds; ask with a shorter name and a blend in that range",asked.blend,ATTACH_BLEND_MAX)
             continue
         }
-        at:=-1
-        for a,i in runtime.attached {if a.entity==asked.entity {at=i;break}}
-        if at>=0 && runtime.attached[at].socket==asked.socket {continue}
-        if at<0 {
-            if asked.socket[0]==0 {continue}
-            if append(&runtime.attached,Attach_Asked{entity=asked.entity})!=1 {
-                memory_problem(problems,asked.entity,"the socket attach asked");continue
-            }
-            at=len(runtime.attached)-1
+        config,found:=core.get(attachments,asked.entity)
+        if !found {
+            core.report(problems,asked.entity,"animation.attach","attach was asked of an entity without a Bone_Attachment; give it one, or ask for the entity that has it")
+            continue
         }
-        runtime.attach_serial+=1
-        a:=&runtime.attached[at]
-        a.socket,a.blend,a.serial=asked.socket,asked.blend,runtime.attach_serial
+        // What the editor previews does not reach the game.
+        if !playing || !config.enabled || sockets==nil {continue}
+        if !core.owned(remotes,asked.entity) && remote_above(remotes,hierarchy,config.rig) {continue}
+        now,has:=core.peek(sockets,asked.entity)
+        if has && now.socket==asked.socket || !has && asked.socket[0]==0 {continue}
+        row:=Attachment_Socket{asked.socket,asked.blend}
+        if has {
+            core.staged(sockets,asked.entity)^=row
+        } else if !core.add(sockets,asked.entity,row) {
+            memory_problem(problems,asked.entity,"the socket attach asked")
+            continue
+        }
+        changed=true
     }
+    return
+}
+
+// Whether another end decides an entity or something it hangs from.
+@(private)
+remote_above :: proc(remotes:^core.Table(core.Remote,.Read),hierarchy:core.Ref(core.Hierarchy),e:core.Entity) -> bool {
+    for at:=e;at!=core.NONE;at=core.parent_of(hierarchy,at) {if !core.owned(remotes,at) {return true}}
+    return false
 }
 
 // Whether an action rig plays is inside a span of that name of its clip, from its Span_Begin to its
@@ -98,14 +120,6 @@ span_open :: proc(actions:^Action_Runtime,rig:core.Entity,name:u64) -> bool {
     if state==nil || name==0 {return false}
     for &slot in state.slots {if action_window_open(actions,&slot,name) {return true}}
     return false
-}
-
-// Where the attachment of an entity is asked to be, by attach: nil when it rests where its
-// Bone_Attachment says.
-@(private)
-attach_asked :: proc(runtime:^Modifier_Runtime,entity:core.Entity) -> ^Attach_Asked {
-    for &a in runtime.attached {if a.entity==entity {return &a}}
-    return nil
 }
 
 // The offset an attachment takes this tick from the bone it is on: toward its own along a switch,
@@ -124,15 +138,9 @@ attachment_offset :: proc(attachment:^Attachment_Binding,bone:mm.Transform,dt:f3
 
 @(private)
 modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core.Table(Bone_Attachment,$A),
+    sockets:^core.Table(Attachment_Socket,$B),
     skeletons:^Skeleton_Assets,playback:^Playback,loaded:^host.Assets,allocator:mem.Allocator,
     problems:^core.Problems) -> bool {
-    #reverse for a,i in runtime.attached {
-        config,found:=core.get(attachments,a.entity)
-        if !found {
-            core.report(problems,a.entity,"animation.attach","attach was asked of an entity without a Bone_Attachment; give it one, or ask for the entity that has it")
-        }
-        if !found || !config.enabled {unordered_remove(&runtime.attached,i)}
-    }
     for &row in runtime.rigs {
         rig:=modifier_view(runtime,&row)
         #reverse for &binding,i in rig.attachments {
@@ -161,15 +169,15 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
         definition:=skeleton_content(skeletons,loaded,allocator,playback.rigs[shown].skeleton)
         if definition==nil {if current>=0 {attachment_remove(runtime,&rig,current)};continue}
         stamp:=core.stamp(attachments,row)
-        asked:=attach_asked(runtime,entity)
-        serial:=asked.serial if asked!=nil else 0
+        asked,switched:=core.peek(sockets,entity)
+        at:=base.name_hash(base.text_get(asked.socket[:])) if asked.socket[0]!=0 else 0
         if current>=0 {
             cached:=&rig.attachments[current]
             if cached.stamp==stamp && cached.skeleton==definition.id &&
-                cached.revision==definition.revision && cached.asked==serial {continue}
+                cached.revision==definition.revision && cached.asked==at {continue}
         }
         binding:=Attachment_Binding{entity=entity,stamp=stamp,revision=definition.revision,
-            skeleton=definition.id,offset=config.offset,index=-1,asked=serial,follow_index=-1,
+            skeleton=definition.id,offset=config.offset,index=-1,asked=at,follow_index=-1,
             rest_blend=clamp(config.blend,0,ATTACH_BLEND_MAX) if config.blend>0 else 0}
         if config.follow_span[0]!=0 {
             binding.follow_span=base.name_hash(base.text_get(config.follow_span[:]))
@@ -185,13 +193,13 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
             if binding.follow_span==was.follow_span && binding.follow_bone==was.follow_bone {
                 binding.follow,binding.following=was.follow,was.following
             }
-            if was.asked!=serial && asked!=nil && asked.blend>0 && was.placed_ok {
+            if was.asked!=at && switched && asked.blend>0 && was.placed_ok {
                 binding.from,binding.from_world,binding.blend=was.placed,true,asked.blend
-            } else if was.asked==serial {
+            } else if was.asked==at {
                 binding.from,binding.from_world,binding.blend,binding.blended=was.from,was.from_world,was.blend,was.blended
             }
         }
-        if asked!=nil && asked.socket[0]!=0 {
+        if at!=0 {
             for &socket in definition.sockets {
                 if socket.name!=asked.socket {continue}
                 binding.bone=bone_ref_hash({socket.bone})
@@ -222,7 +230,7 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
         if current>=0 && binding.rest_blend>0 {
             // Moved to another socket by its component, it switches as attach does.
             was:=rig.attachments[current]
-            if was.asked==serial && was.placed_ok && (binding.bone!=was.bone || binding.offset!=was.offset) {
+            if was.asked==at && was.placed_ok && (binding.bone!=was.bone || binding.offset!=was.offset) {
                 binding.from,binding.from_world,binding.blend,binding.blended=was.placed,true,binding.rest_blend,0
             }
         }
