@@ -257,6 +257,7 @@ Playing :: struct {
     fading_asset:base.Asset_Id,
     clip_event:Clip_Life,
     clip_serial:u64,
+    clip_heard:u32, // last Clip_Played serial sampled on a replica
     restore_time:Maybe(f32),
     was_playing:bool,
     previewed:bool,            // played in the editor in the last tick
@@ -323,6 +324,7 @@ Playback :: struct {
     rigs_stamp:u64,
     rigs_seen:[3]core.Seen, // the meshes and the pose sources the rigs were made from
     rigs_registry:u64, // revision of the mesh and skeleton dependencies
+    clip_descriptions:core.Seen,
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations
     hierarchy_stamp:u64 `mirai:"transient"`, // moves when any of them does
@@ -404,7 +406,7 @@ animation_tick :: proc(
     characters:^Character_Assets,actions:^Action_Runtime,motion:^Motion_Runtime,sources:^Source_Assets,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),
     paces:^core.Table(core.Own_Pace,.Read),clock:core.Clock,budget:Animation_Budget_Config,
     progress:^core.Table(Animation_Progress,.Read)=nil,saved_actions:^core.Table(Action_Progress)=nil,
-    synced:^core.Table(Synced_Rig,.Read)=nil,
+    synced:^core.Table(Synced_Rig,.Read)=nil,clips:^core.Table(Clip_Played)=nil,
 ) {
     playback.frame+=1
     playback.events_from=len(events.items)
@@ -436,18 +438,42 @@ animation_tick :: proc(
         return
     }
     rig_count:=len(playback.rigs)
+    if time.playing && clips!=nil && core.touched(animations,&playback.clip_descriptions) {
+        for e in clips.entities[:core.count(clips)] {
+            if !core.owned(remotes,e) {continue}
+            description,present:=core.get(animations,e)
+            if !present || animation_character(app.assets,description)!={} {core.remove(clips,e)}
+        }
+    }
+    // A spawned replica may have only the replicated clock until its prefab arrives.
+    described:=rig_count+core.count(animations)
+    total:=described
+    if time.playing && clips!=nil && remotes!=nil && core.count(remotes)>0 {total+=core.count(clips)}
     clear(&playback.work.rows);clear(&playback.work.contents)
-    if reserve(&playback.work.rows,rig_count+core.count(animations))!=nil {memory_problem(problems,core.NONE,"the poses of the animated entities, so nothing is animated in this tick");return}
-    for row in 0..<rig_count+core.count(animations) {
+    if reserve(&playback.work.rows,total)!=nil {memory_problem(problems,core.NONE,"the poses of the animated entities, so nothing is animated in this tick");return}
+    for row in 0..<total {
         skeletal:=row<rig_count
-        e:=playback.rigs[row].entity if skeletal else core.entity_at(animations,row-rig_count)
+        e:core.Entity
+        if row>=described {
+            e=core.entity_at(clips,row-described)
+            if core.has(animations,e) || core.owned(remotes,e) {continue}
+        } else {
+            e=playback.rigs[row].entity if skeletal else core.entity_at(animations,row-rig_count)
+        }
         if !skeletal && rig_find(playback,e)>=0 {continue}
         // An entity with a pace of its own advances by its own time.
         pace:=core.pace_of(clock,paces,e) if time.playing else 1
         dt:=tick_dt*pace
         if !core.has(transforms,e) {continue}
         animation,animated:=core.get(animations,e)
-        if !animated {animation=ANIMATION_DEFAULT;animation.playing=false}
+        owned:=core.owned(remotes,e)
+        replica:^Clip_Played
+        if !owned && clips!=nil && time.playing {
+            if index:=core.row_of(clips,e);index>=0 && animation_character(app.assets,animation)=={} {
+                replica=&clips.values[index]
+            }
+        }
+        if !animated {animation=ANIMATION_DEFAULT;animation.playing=false;animated=replica!=nil}
         if !time.playing {animation.playing=animation.playing && animation.preview}
         if !animation_valid(animation) {
             core.report(problems,e,"animation.invalid","Animation of this entity has a value that is not finite, so it does not play; fix it")
@@ -469,8 +495,21 @@ animation_tick :: proc(
         if time.playing && state.seen==0 && !state.started && progress!=nil {
             if value,ok:=core.get(progress,e);ok {kept=value}
         }
-        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,characters,actions,problems,kept,time.resimulating)
+        initial:=!state.started || state.clip<0
+        edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,
+            characters,actions,problems,kept,time.resimulating,remote_base=replica!=nil)
+        if replica==nil {
+            state.clip_heard=0
+        } else if replica.serial==0 || state.clip_heard!=0 && i32(replica.serial-state.clip_heard)<=0 {
+            replica=nil
+        }
         extras:=playing_extras(state)
+        if replica!=nil {
+            extras[0]=replica.asset if replica.asset!=animation.asset else {}
+            if extras[0]!=selection_was.asset && replica.fade>0 {
+                extras[SOURCE_EXTRAS-1]=selection_was.asset
+            }
+        }
         content,source_error:=animation_content(sources,app,state,animation,characters,extras,time.resimulating)
         source_pending:=source_error==.Pending
         // Until its sources load it plays on what it played (a weapon's set swapped into library
@@ -524,6 +563,12 @@ animation_tick :: proc(
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
         if !skeletal && content==nil {continue}
+        fade_age:f32
+        caught_up:bool
+        if replica!=nil && content!=nil && !source_pending && !programmed {
+            fade_age,caught_up=clip_follow(state,&animation,content,replica^,time,&edit)
+            if caught_up {state.fading_asset=extras[SOURCE_EXTRAS-1]}
+        }
         sought:=edit.seek
         if programmed && edit.restart && sought<0 {sought=0}
         if programmed && edit.fires {core.report(problems,e,"animation.seek_events","a seek with fire_events of this entity told nothing: it plays locomotion, which is no one clip; seek without it, or play the clip over it (play_clip)")}
@@ -585,7 +630,13 @@ animation_tick :: proc(
             } else {
                 state.program.ready=false;state.program.has_root=false
                 advance(playback,state,content,animation,events,dt,problems,sought,
-                    selection=state.selection,restart=edit.restart,stop=edit.stop,fires=edit.fires)
+                    selection=state.selection,restart=edit.restart,stop=edit.stop,fires=edit.fires,
+                    catch_up=fade_age if caught_up else -1)
+                if caught_up {state.clip_heard=replica.serial}
+                if clips!=nil && owned && time.playing && !source_pending && state.clip>=0 &&
+                    (edit.commands>0 || initial && state.playing) && animation_character(app.assets,animation)=={} {
+                    clip_publish(clips,state,edit,content,time.tick,problems)
+                }
                 if root:=clip_root(content,lib.Clip(state.clip+1));animation.root_motion!=.None && (root.translation || root.rotation) {
                     state.root=root;state.root.in_place=animation.root_motion==.In_Place
                 }
@@ -891,7 +942,8 @@ state_get :: proc(playback:^Playback,e:core.Entity) -> ^Playing {
 }
 
 @(private)
-advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,events:^Animation_Events,dt:f32,problems:^core.Problems,seek:f32=-1,selection:Maybe(Clip_Selection)=nil,restart:bool=false,stop:bool=false,fires:bool=false) {
+advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,events:^Animation_Events,dt:f32,problems:^core.Problems,seek:f32=-1,selection:Maybe(Clip_Selection)=nil,restart:bool=false,stop:bool=false,fires:bool=false,catch_up:f32=-1) {
+    caught_up:=catch_up>=0
     animation:=animation
     library:=&content.lib
     name:=base.text_get(animation.clip[:])
@@ -924,13 +976,16 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     if switching {
         lib.fader_play(&state.fader,handle,animation.speed,state.clip<0?0:animation.fade)
         if jump>=0 {current.time=jump}
+        if caught_up && state.fader.outgoing_count>0 {
+            state.fader.elapsed,state.fader.outgoing[0].elapsed=catch_up,catch_up
+        }
         state.clip=index
         started=true
         state.ended=false
     } else {
         if current.clip!=handle {current.clip,current.done=handle,false}
         if restart || jump>=0 {
-            current.time,current.fresh,current.done=max(jump,0),true,false
+            current.time,current.fresh,current.done=max(jump,0),!caught_up,false
             if state.clip_event.clip!=0 {clip_spans_inside(playback,events,&state.clip_event,content,current^,problems,animation,false)}
         }
         if restart || seek>=0 {started,state.ended=true,false}
@@ -942,6 +997,13 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     // Played backwards once from time 0, a clip starts at its end.
     if started && current.speed<0 && !animation.loop && seek<0 {lib.player_restart(library,current)}
     weight:=mm.saturate(animation.weight)
+    if caught_up {
+        current.fresh=false
+        current.done=animation.playing && !animation.loop && (current.speed<0 && current.time<=0 ||
+            current.speed>0 && current.time>=lib.clip_duration(library,handle))
+        state.ended=current.done
+        if current.done {state.clip_event={}}
+    }
     if state.clip_event.clip==0 && (animation.playing && !current.done || fires) {
         clip_begin(playback,events,&state.clip_event,{entity=state.entity,serial=state.clip_serial,
             clip=chosen.clip if chosen.clip!=0 else lib.clip_data(library,current.clip).name,
@@ -949,7 +1011,7 @@ advance :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animatio
     }
     if fires {clip_seek_tell(playback,events,&state.clip_event,content,current,seek,problems,weight*lib.fader_current_weight(state.fader),animation)}
     state.prev_fader=state.fader
-    if animation.playing {
+    if animation.playing && !caught_up {
         from,fresh,by:=current.time,current.fresh,dt*current.speed if !current.done else 0
         batch:[EVENT_BATCH]lib.Event
         // Of two clips that cross-fade, the one coming in tells what it crosses, from its first

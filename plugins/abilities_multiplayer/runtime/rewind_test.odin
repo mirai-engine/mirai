@@ -10,6 +10,7 @@ import "mirai:std/base"
 import "mirai:transport"
 import ab "plugins:abilities/runtime"
 import anim "plugins:animation/runtime"
+import rewind "plugins:animation_multiplayer/runtime"
 import multiplayer "plugins:multiplayer/runtime"
 import phys "plugins:physics/runtime"
 
@@ -44,8 +45,8 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
     physics:phys.Physics_State
     if !testing.expect(t,phys.test_state_make(&physics)) {return}
     defer phys.physics_state_free(&physics)
-    history:Zone_History
-    defer zone_history_free(&history)
+    history:rewind.Zone_History
+    defer rewind.zone_history_free(&history)
     network:transport.Sim_Network
     if !testing.expect(t,transport.sim_init(&network,2)) {return}
     defer transport.sim_destroy(&network)
@@ -118,12 +119,12 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
         world,_:=core.get(&w.worlds,target)
         offset:=[3]f32{f32(tick-90)*4/RATE,1,0}
         core.edit(&w.zone_poses,target).placed[0]={world.position+offset,1}
-        abilities_rewind_record(core.ref(&session),time,core.read(&w.zone_poses),
-            core.ref(&rewinds),&history,context.allocator,&problems)
+        rewind.zone_history_record(core.ref(&session),time,core.read(&w.zone_poses),
+            core.ref(&rewinds),{&set},&history,context.allocator,&problems)
     }
     position,_,recorded:=multiplayer.rewind_pose(&rewinds,target,95.5)
     testing.expect(t,recorded && position=={0.5,0,-10})
-    after,marked:=zones_at(&history,target,96)
+    after,marked:=rewind.zones_at(&history,target,96)
     testing.expect(t,marked && after.jumped)
     // Its collider is where it is now.
     collision:=phys.COLLISION_SETTINGS_DEFAULT
@@ -140,10 +141,10 @@ a_shooter_behind_hits_where_the_target_was :: proc(t:^testing.T) {
         testing.expectf(t,(hit.entity==target)==c.hits,"aimed at tick %d, judged at %v: %v",c.aimed_at,c.judged,hit)
         if c.hits {testing.expectf(t,hit.zone==0 && abs(hit.point.z+9.7)<1e-3,"%v: at the front of its zone: %v",c,hit)}
     }
-    before,kept:=zones_at(&history,target,95.5)
+    before,kept:=rewind.zones_at(&history,target,95.5)
     testing.expect(t,kept && abs(before.placed[0].position.x-at(95).x)<1e-5)
     // Between two ticks it is between their places.
-    zones_now,found:=zones_at(&history,target,97.5)
+    zones_now,found:=rewind.zones_at(&history,target,97.5)
     testing.expect(t,found && abs(zones_now.placed[0].position.x-at(97).x-5.0/RATE)<1e-4)
     testing.expect_value(t,problems.count,0)
 }
@@ -154,11 +155,11 @@ without_zones_or_pellets_lag_compensation_does_nothing :: proc(t:^testing.T) {
     w:Rewind_Test_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    history:Zone_History
+    history:rewind.Zone_History
     problems:core.Problems
     saved:=context
     context.allocator,context.temp_allocator=runtime.nil_allocator(),runtime.nil_allocator()
-    abilities_rewind_record({},{tick=5,dt=1.0/RATE},core.read(&w.zone_poses),{},&history,context.allocator,&problems)
+    rewind.zone_history_record({},{tick=5,dt=1.0/RATE},core.read(&w.zone_poses),{},{},&history,context.allocator,&problems)
     shots:ab.Ability_Shots
     abilities_rewind(&shots,{marked=core.read(&w.marked),history=core.ref(&history)})
     context=saved

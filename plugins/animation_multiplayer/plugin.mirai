@@ -1,0 +1,7 @@
+{
+  "name": "animation_multiplayer",
+  "version": "0.1.0",
+  "dependencies": ["animation", "multiplayer"],
+  "parts": ["Runtime"],
+  "automatic": true
+}

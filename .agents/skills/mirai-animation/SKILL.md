@@ -11,7 +11,8 @@ description: Animate characters and objects in Mirai - `.anim`, `.character`, sk
 `animation` is an optional plugin (runtime and editor) over `std/anim`. The runtime evaluates poses
 in the game loop; the editor edits assets through the API with names and undo history, and previews
 run the same runtime on a world copy. With physics, `animation_physics` feeds `Character`
-locomotion automatically.
+locomotion automatically. With multiplayer, `animation_multiplayer` records bone hit zones for
+lag compensation.
 
 ## Map
 
@@ -91,8 +92,9 @@ locomotion automatically.
 - **One stack, one queue:** layers, actions, `stop`, `set`, `look`, modifiers and warp targets go
   through `Animation_Requests`; events come in `Animation_Events`. Root motion is a channel of the
   stack.
-- **The owner of an entity plays and the replicas follow** (`Animation_Played`). Saves resume the
-  active actions with their serials.
+- **The owner plays and replicas follow** through `Animation_Played` for character actions and
+  `Clip_Played` for the base timeline of a standalone clip. Saves resume active actions with
+  their serials.
 - **Stable frames do not allocate.** Changes blend by inertialization, evaluating only the new clip.
 - **Assets are read through the registry**, never by disk path, so edits not yet flushed are seen.
   `.anim` files keep exact keys and what plays is a compressed copy made in the background.
@@ -109,6 +111,7 @@ locomotion automatically.
 | --- | --- |
 | Types | `mirai check plugins/animation/runtime plugins/animation/editor plugins/animation_physics/runtime -collection:plugins=plugins` |
 | Runtime CPU | `mirai test plugins/animation/runtime [file_test.odin] --no-gpu` (`character_test`, `matching_test`, `actions_test`, `motion_warp_test`, `rig_shapes_test`, `dynamics_test`, `lod_test`, `budget_test`, `retarget_test`, `follow_test`, `runtime_test`, `skeleton_test`, `source_content_test`) |
+| Clip replication & bone rewind | `mirai test --no-gpu plugins/animation/runtime timeline_test.odin plugins/animation_multiplayer/runtime` |
 | Physics bridge & grounding | `mirai test plugins/animation_physics/runtime --no-gpu` and `mirai test demo/game grounding_physics_test.odin --no-gpu` |
 | Editor & API | `mirai test plugins/animation/editor --no-gpu -collection:plugins=plugins` + `mirai rpc describe animation.` on built demo editor |
 | Offline assets | `mirai asset verify <file>...` (pass individual `.character` paths) |
