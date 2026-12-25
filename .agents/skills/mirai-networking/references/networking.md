@@ -77,7 +77,8 @@ declare the same ones.
 - **State is quantized once** and is the same for every peer; a mask says which fields changed. Tags
   choose precision (`bits`, `min`, `max`, `precision`).
 - An `Entity` travels as its object and stays pending until it arrives
-  (`object_references_pending`).
+  (`object_references_pending`). Without an object it travels as a name the game gives and finds
+  (`Host.references`, bit `REFERENCE_NAME`), or as `UNREPLICATED`.
 - A state that does not fit in a datagram travels in parts, and a part is never a baseline.
 
 ## Replication

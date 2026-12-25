@@ -44,6 +44,8 @@ Emitters_World :: struct {
     clocks:Particle_Clocks,
     requests:Particle_Requests,
     settings:Particle_Settings,
+    targets:core.Table(core.Pose_Target),
+    network:core.Network,
 }
 
 @(private="file")
@@ -108,7 +110,7 @@ expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f3
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
     core.events_read(&births.queue,&f.births_cursor)
-    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
+    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),core.read(&f.remotes),core.read(&f.targets),core.ref(&f.network),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.queue)
     fixture_settle(f)
 }
@@ -2299,4 +2301,156 @@ replicated_emitters_consume_each_burst_or_restart_once_and_keep_local_bindings :
     stop(&f.requests,remote)
     fixture_tick(f,TICK)
     testing.expect(t,clock.active && !clock.done && clock.time<1)
+}
+
+// A replica plays what another end started of its emitter once, and only what is recent when it is
+// seen: not what a late joiner or an entity that comes back missed. Each case is the row that
+// arrives, of an emitter seen before or not.
+@(test)
+a_client_plays_recent_triggers_once_and_passes_over_old_ones :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        seen:bool, // its clock took trigger 4 before
+        owned:bool, // the client predicts it: no core.Remote
+        seq:u16,
+        kind:Particle_Trigger,
+        ago:u64, // ticks since the trigger, on the clock of the client
+        behind:u16, // ticks it is shown behind that clock
+        births:u64,
+        generation:u32,
+    }
+    for c in ([]Case{
+        {"a burst as it is shown",true,false,5,.Burst,12,12,7,0},
+        {"a burst that waits for its state",true,false,5,.Burst,40,12,7,0},
+        {"a restart",true,false,5,.Restart,2,2,0,1},
+        {"the trigger it had",true,false,4,.Burst,2,2,0,0},
+        {"one before that it had",true,false,3,.Burst,2,2,0,0},
+        {"one that comes back past an old burst",true,false,9,.Burst,600,12,0,0},
+        {"one that joins past an old burst",false,false,4,.Burst,600,12,0,0},
+        {"one that joins past an old restart",false,false,4,.Restart,600,12,0,0},
+        {"one made as it bursts",false,false,1,.Burst,12,12,7,0},
+        {"what a client predicts, burst by the server alone",true,true,5,.Burst,12,0,7,0},
+        {"what a client predicts, past an old burst",false,true,4,.Burst,600,0,0,0},
+    }) {
+        f,ok:=emitters_fixture(t)
+        if !ok {return}
+        f.network.role=.Client
+        e:=fixture_emitter(f,{loop=true})
+        if !c.owned {core.add(&f.remotes,e,core.Remote{})}
+        core.add(&f.targets,e,core.Pose_Target{behind=c.behind,rotation=1,scale=1})
+        fixture_settle(f)
+        time:=TICK
+        time.tick=5000
+        if c.seen {
+            core.edit(&f.emitters,e).burst_seq=4
+            fixture_settle(f)
+            fixture_tick(f,time)
+            testing.expectf(t,clock_find(&f.clocks,e).emitted==0,"%s: it began with births",c.name)
+        }
+        time.tick=6000
+        row:=core.edit(&f.emitters,e)
+        row.burst_seq,row.burst_kind,row.burst_count,row.burst_tick=c.seq,c.kind,7,time.tick-c.ago
+        fixture_settle(f)
+        for _ in 0..<3 {
+            fixture_tick(f,time)
+            time.tick+=1
+        }
+        clock:=clock_find(&f.clocks,e)
+        testing.expectf(t,clock.emitted==c.births && clock.generation==c.generation && clock.burst_seq==c.seq,
+            "%s: %d births, generation %d, trigger %d",c.name,clock.emitted,clock.generation,clock.burst_seq)
+    }
+}
+
+// What a client predicts of its own emitter is in its clock already: the row of the server that
+// confirms it plays nothing again, and one more of the server alone does.
+@(test)
+a_predicted_burst_is_not_repeated_by_the_server_and_leaves_room_for_its_own :: proc(t:^testing.T) {
+    f,ok:=emitters_fixture(t)
+    if !ok {return}
+    f.network.role=.Client
+    e:=fixture_emitter(f,{loop=true})
+    time:=TICK
+    time.tick=100
+    burst(&f.requests,e,5)
+    fixture_tick(f,time)
+    predicted,_:=core.get(&f.emitters,e)
+    testing.expect(t,predicted.burst_seq==1 && predicted.burst_kind==.Burst && predicted.burst_tick==100)
+    clock:=clock_find(&f.clocks,e)
+    testing.expect_value(t,clock.emitted,u64(5))
+    // The state of the server for that tick, some ticks later.
+    time.tick=110
+    core.edit(&f.emitters,e)^=predicted
+    fixture_tick(f,time)
+    testing.expect_value(t,clock.emitted,u64(5))
+    row:=core.edit(&f.emitters,e)
+    row.burst_seq,row.burst_count,row.burst_tick=2,11,105
+    fixture_tick(f,time)
+    testing.expect_value(t,clock.emitted,u64(16))
+    burst(&f.requests,e,1)
+    fixture_tick(f,time)
+    testing.expect(t,clock.emitted==17 && core.at(&f.emitters,0).burst_seq==3)
+}
+
+// A cycle without loop that is over begins again for every end by start and by run_tree, and one
+// that is under way takes no trigger. Who joins after it ended sees nothing of it, and who joins
+// as it begins sees it whole.
+@(test)
+a_finished_emitter_starts_again_on_its_replicas_but_not_for_who_joins_later :: proc(t:^testing.T) {
+    for tree in ([2]bool{false,true}) {
+        server,made:=emitters_fixture(t)
+        if !made {return}
+        client,also:=emitters_fixture(t)
+        if !also {return}
+        client.network.role,server.network.role=.Client,.Server
+        once:=Particle_Emitter{active=true,preset=.Fire}
+        source:=fixture_emitter(server,once)
+        replica:=fixture_emitter(client,once)
+        core.add(&client.remotes,replica,core.Remote{})
+        fixture_settle(client)
+        time:=TICK
+        time.tick=1
+        frame :: proc(server,client:^Emitters_Fixture,time:^core.Time,ticks:int) {
+            for _ in 0..<ticks {
+                fixture_tick(server,time^)
+                core.edit_at(&client.emitters,0)^=core.at(&server.emitters,0)
+                fixture_tick(client,time^)
+                time.tick+=1
+            }
+        }
+        frame(server,client,&time,5)
+        testing.expect_value(t,core.at(&server.emitters,0).cycle_tick,u64(1))
+        a,b:=clock_find(&server.clocks,source),clock_find(&client.clocks,replica)
+        whole:=a.emitted
+        if !testing.expect(t,whole>0 && b.emitted==whole) {return}
+        ask :: proc(f:^Emitters_Fixture,e:core.Entity,tree:bool) {
+            if tree {run_tree(&f.requests,e)} else {start(&f.requests,e)}
+        }
+        ask(server,source,tree)
+        frame(server,client,&time,1)
+        testing.expect_value(t,core.at(&server.emitters,0).burst_seq,u16(0))
+        for i in 1..=3 {
+            b.time,b.done=200,true
+            a.time,a.done=200,true
+            before:=[2]u64{a.emitted,b.emitted}
+            ask(server,source,tree)
+            frame(server,client,&time,5)
+            row:=core.at(&server.emitters,0)
+            testing.expect(t,row.burst_seq==u16(i) && row.burst_kind==.Start && row.cycle_tick==row.burst_tick)
+            testing.expectf(t,a.emitted>before[0] && b.emitted-before[1]==a.emitted-before[0],
+                "start %d gave %d births and %d on the replica",i,a.emitted-before[0],b.emitted-before[1])
+        }
+        for ago in ([2]u64{1,3600}) {
+            late,joined:=emitters_fixture(t)
+            if !joined {return}
+            late.network.role=.Client
+            row:=core.at(&server.emitters,0)
+            seen:=fixture_emitter(late,row)
+            core.add(&late.remotes,seen,core.Remote{})
+            fixture_settle(late)
+            time.tick=row.burst_tick+ago
+            for _ in 0..<5 {fixture_tick(late,time);time.tick+=1}
+            clock:=clock_find(&late.clocks,seen)
+            testing.expectf(t,(clock.emitted>0)==(ago==1),"joined %d ticks later: %d births",ago,clock.emitted)
+        }
+    }
 }

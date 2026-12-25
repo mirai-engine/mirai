@@ -254,7 +254,7 @@ named_modifier_goals_follow_their_operation_through_a_reordered_profile :: proc(
     profiles:Character_Assets;defer character_assets_free(&profiles)
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
     prepare :: proc(w:^Rig_Shapes_World,profiles:^Character_Assets,skeletons:^Skeleton_Assets,app:^host.App) -> bool {
-        return modifier_prepare(&w.modifiers,&w.animations,&w.attachments,profiles,skeletons,&w.playback,app.assets,app.allocator,nil)
+        return modifier_prepare(&w.modifiers,&w.animations,&w.attachments,no_sockets(),profiles,skeletons,&w.playback,app.assets,app.allocator,nil)
     }
     if !testing.expect(t,prepare(&w,&profiles,&skeletons,&app)) {return}
     modifier(&w.requests,{rig=rig,kind=.Look,target=spatial_point({1,2,3}),weight=1,enabled=true,goal=true},"head")

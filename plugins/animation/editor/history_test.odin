@@ -46,7 +46,7 @@ history_test_tick :: proc(data,shared,editor_data,app_data:rawptr) {
         anim.match_goal(&w.requests,{rig=e,mode=1,velocity=velocity,desired=velocity,facing={0,0,-1},acceleration=10,braking=10})
     }
     core.settle(app.info,data,editor_data)
-    anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,problems)
+    anim.animation_prepare(core.read(&w.animations),core.read(&w.attachments),nil,core.read(&w.meshes),core.read(&w.sources),&w.modifier_runtime,&w.playback,&s.characters,&s.skeletons,app,problems)
     anim.animation_sample(
         {core.read(&w.animations),nil,core.read(&w.attachments),core.read(&w.progress),nil,
             &w.played,&w.transforms,core.read(&w.parents),core.ref(&w.hierarchy),

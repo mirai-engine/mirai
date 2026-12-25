@@ -87,7 +87,8 @@ motion_read :: proc(n:Net_Tables,e:core.Entity) -> (motion:Motion_State,awake:bo
 // when the pose changed (it came back), and one the pose says the entity
 // lacks (Pose.absent) goes. One that names an entity this end does not have,
 // not here yet or not replicated, leaves the entity until it does: it would
-// name something else.
+// name something else. But one whose own copy names there what no object is
+// (references_kept) stays, and takes the rest of its fields.
 @(private)
 components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Type,command:^wire.Command,mask:u64) {
     pending:=t.references!=0?wire.object_references_pending(&s.host,command):0
@@ -107,7 +108,9 @@ components_apply :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity,t:^Net_Ty
         }
         if mask&bits==0 && (row!=nil || !posed) {continue}
         if pending&bits!=0 {
-            if row!=nil {core.raw_remove(table,e)}
+            if row!=nil && references_kept(s,w,command,fragment,row,pending) {
+                wire.object_read(&s.host,command,fragment,row,mask&~pending)
+            } else if row!=nil {core.raw_remove(table,e)}
             continue
         }
         if row!=nil {
@@ -183,11 +186,11 @@ pose_apply :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:
 // A shown replica heads for a state of the network in the tick, pushing what
 // it touches; one farther than it goes in a tick is put there first.
 @(private)
-pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State,jumped:=false) {
+pose_follow :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,e:core.Entity,t:^Net_Type,pose:Pose,motion:Motion_State,behind:u16,jumped:=false) {
     pose_parent(s,n,e,pose.parent)
     components_turn(w,e,t,pose.off)
     value:=core.Pose_Target{
-        follow=true,position=pose.position,rotation=pose.rotation,scale=pose.scale,
+        follow=true,behind=behind,position=pose.position,rotation=pose.rotation,scale=pose.scale,
         linear=motion.linear,angular=motion.angular,
     }
     held:=core.staged(n.replicas,e)

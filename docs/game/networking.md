@@ -52,8 +52,8 @@ Lantern :: struct {
 
 The pose includes `render.Hidden`. Use `core.place(placer,e,position,teleport=true)` to snap it.
 Joining removes destroyed scene entities with an Id, even those without `Replicate`.
-Set `Audio_Source.start_tick` to a nonzero `time.tick` for loop catch-up. Attenuation stays local.
-`Particle_Emitter` sends the latest burst or restart. Bindings and overrides stay local.
+Set `Audio_Source.start_tick` to a nonzero `time.tick`: late joiners hear loops in phase and no
+one-shot that ended. `Particle_Emitter` sends its latest start, burst or restart while recent.
 Use `multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the server for a
 one-shot the owner predicted. Observers hear it. Ordinary `audio.play` stays local.
 

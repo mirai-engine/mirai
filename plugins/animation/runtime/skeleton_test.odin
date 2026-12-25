@@ -32,6 +32,7 @@ Rig_World :: struct {
     targets:core.Table(Animation_Target),
     progress:core.Table(Animation_Progress),
     attachments:core.Table(Bone_Attachment),
+    sockets:core.Table(Attachment_Socket),
     worlds:core.Table(core.World_Transform),
     time:core.Time,
     frame_time:core.Frame_Time,
@@ -82,7 +83,7 @@ rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Fram
     if app.assets!=nil {rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))}
     animation_tick(core.read(&f.animations),&f.transforms,core.read(&f.parents),{},core.read(&f.labels),&f.requests,&f.events,core.read(&f.targets),&f.playback,app,time,frame,&f.cache,&f.problems,&f.characters,&f.actions,&f.motion,&f.sources,core.read(&f.remotes),&f.played,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&f.progress))
     if core.count(&f.attachments)>0 {
-        modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,app.assets,
+        modifier_attachments_prepare(&f.modifiers,&f.attachments,no_sockets(),&f.cache,&f.playback,app.assets,
             app.allocator,&f.problems)
     }
 }
@@ -1047,7 +1048,7 @@ attached_rigs_finish_after_their_host_even_when_sampled_first :: proc(t:^testing
     core.add(&w.attachments,child,attachment)
     rig_test_settle(&w)
     prepare :: proc(w:^Rig_Test,app:^host.App) {
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),
+        animation_prepare(core.read(&w.animations),core.read(&w.attachments),nil,core.read(&w.meshes),
             core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,app,&w.problems)
     }
     mesh:=host.assets_mesh(&assets,mesh_id)
@@ -1119,7 +1120,7 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
     }
     for s,i in steps {
         target:=s.entity if s.entity!=core.NONE else held
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),
+        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.sockets),core.read(&w.meshes),
             core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,&app,&w.problems)
         if i>0 {attach(&w.requests,target,s.socket,s.blend)}
         time:=core.Time{dt=.1,playing=true,tick=u64(i)}
@@ -1129,9 +1130,10 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
                 core.read(&w.targets),core.read(&w.remotes),{}},
             {&w.requests,&w.events,&w.modifiers,&w.playback,&w.characters,&w.cache,&w.actions,
                 &w.motion,&w.sources},
-            {ANIMATION_BUDGET_CONFIG_DEFAULT,{},{},nil,nil,nil},
+            {ANIMATION_BUDGET_CONFIG_DEFAULT,{},{sockets=&w.sockets},nil,nil,nil},
             &app,time,{},core.CLOCK_DEFAULT,&w.problems)
         animation_finish(&w.playback,rig_test_inputs(&w,time))
+        rig_test_settle(&w)
         placed,_:=core.get(&w.transforms,held)
         testing.expectf(t,linalg.length(placed.position-s.at)<1e-4,"%s: at %v, not %v",s.what,placed.position,s.at)
         if s.problem!="" {
@@ -1141,7 +1143,52 @@ attach_switches_the_socket_of_a_bone_attachment_at_once_or_over_a_blend :: proc(
         }
         w.problems={}
     }
-    testing.expect(t,len(attach_asked_all(&w.modifiers))==1,"what was asked of an entity without a Bone_Attachment is let go")
+    testing.expect(t,core.count(&w.sockets)==1,"what was asked of an entity without a Bone_Attachment is let go")
+}
+
+// The end that decides an entity says the socket it is at (Attachment_Socket), and every other end
+// takes it from there: a client asks only for what it decides or what the body it predicts holds.
+@(test)
+attach_is_decided_by_the_end_that_decides_the_entity_or_its_rig :: proc(t:^testing.T) {
+    Case :: struct {name:string,held,body,playing,enabled,kept:bool}
+    for c in ([]Case{
+        {"its own",false,false,true,true,true},
+        {"held by the body it predicts",true,false,true,true,true},
+        {"held by the body of another",true,true,true,true,false},
+        {"turned off",false,false,true,false,false},
+        {"in the editor",false,false,false,true,false},
+    }) {
+        w:Rig_Test
+        if !rig_test_init(t,&w) {return}
+        defer rig_test_destroy(&w)
+        body,held:=core.create(&w.entities),core.create(&w.entities)
+        attachment:=BONE_ATTACHMENT_DEFAULT
+        attachment.rig,attachment.enabled=body,c.enabled
+        core.add(&w.attachments,held,attachment)
+        if c.held {core.add(&w.remotes,held,core.Remote{})}
+        if c.body {core.add(&w.remotes,body,core.Remote{})}
+        rig_test_settle(&w)
+        take :: proc(w:^Rig_Test,playing:bool) -> bool {
+            changed:=attaches_take(&w.sockets,&w.requests,core.read(&w.attachments),core.read(&w.remotes),{},playing,&w.problems)
+            rig_test_settle(w)
+            return changed
+        }
+        attach(&w.requests,held,"",.1)
+        testing.expectf(t,!take(&w,c.playing) && core.count(&w.sockets)==0,"%s: at rest already",c.name)
+        attach(&w.requests,held,"hand",.1)
+        attach(&w.requests,held,"hand",.1)
+        testing.expect_value(t,take(&w,c.playing),c.kept)
+        row,has:=core.get(&w.sockets,held)
+        testing.expectf(t,has==c.kept && (!has || base.text_get(row.socket[:])=="hand" && row.blend==.1),"%s: %v",c.name,row)
+        attach(&w.requests,held,"hand")
+        testing.expectf(t,!take(&w,c.playing),"%s: it is there",c.name)
+        testing.expect_value(t,w.problems.count,0)
+        if !c.kept {continue}
+        core.edit(&w.attachments,held).enabled=false
+        rig_test_settle(&w)
+        take(&w,c.playing)
+        testing.expectf(t,core.has(&w.sockets,held)==c.held,"%s: turned off, its owner lets go of it",c.name)
+    }
 }
 
 // A change of the socket of a Bone_Attachment blends over its blend from where it was. Through a
@@ -1191,7 +1238,7 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
             base.text_set(core.edit(&w.attachments,held).socket[:],s.socket);rig_test_settle(&w)
         }
         time:=core.Time{dt=.1,playing=true}
-        animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),
+        animation_prepare(core.read(&w.animations),core.read(&w.attachments),nil,core.read(&w.meshes),
             core.read(&w.skins),&w.modifiers,&w.playback,&w.characters,&w.cache,&app,&w.problems)
         rig_test_sample(&w,&app,time)
         if s.span {
@@ -1219,9 +1266,6 @@ bone_attachments_blend_a_change_of_socket_and_hold_on_a_bone_through_a_span :: p
         testing.expectf(t,w.problems.count==0,"%s: %v",s.what,core.problems_list(&w.problems))
     }
 }
-
-@(private="file")
-attach_asked_all :: proc(runtime:^Modifier_Runtime) -> []Attach_Asked {return runtime.attached[:]}
 
 @(test)
 pose_ops_compose_in_local_and_model_space_before_sockets_are_placed :: proc(t:^testing.T) {

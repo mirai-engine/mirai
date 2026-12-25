@@ -90,7 +90,7 @@ Audio_Source :: struct {
     loop:bool,
     playing:bool,
     plays:u32, // a change starts the sound again from its start, also one that ended
-    start_tick:u64 `mirai:"hidden"`, // loop phase origin in simulation ticks, zero starts locally
+    start_tick:u64 `mirai:"hidden"`, // simulation tick it started at: heard from then on, and ended once past its length; zero starts locally
     spatial:bool, // placed at the entity and heard from the listener: from its direction, attenuated and dulled by the air
     attenuation:Attenuation_Model `mirai:"local"`, // how it falls between min_distance and max_distance
     min_distance:f32 `mirai:"local,min=0,unit=m"`,
@@ -366,6 +366,7 @@ Audio_Scene :: struct {
     queries:core.Ref(core.World_Queries),
     medium:core.Ref(Audio_Medium),
     settings:core.Ref(Audio_Settings),
+    targets:^core.Table(core.Pose_Target,.Read),
 }
 
 @(step="late",stage="end",after="camera_view")
@@ -388,7 +389,7 @@ audio_sources :: proc(
     }
     if voices!=nil && voices.paused {return}
     time:=core.world_storage_read_of(space.world,core.Time)
-    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false},frame.dt,voices,listeners,app,problems,time)
+    sources_update(sources,states,{space.worlds,space.occlusions,space.materials,space.listeners,space.view,space.medium,space.settings,core.world_query_read(space.world,space.queries),0,false,space.targets},frame.dt,voices,listeners,app,problems,time)
 }
 
 VOICE_LEAD :: mixer.CHUNK_FRAMES
@@ -406,6 +407,7 @@ Hearing :: struct {
     query:core.World_Query, // what hides a source
     now:u64, // mixer clock read once for the pass
     loaded:bool, // content loaded since the last pass: entries see whether theirs loaded again
+    targets:^core.Table(core.Pose_Target,.Read), // how far behind the replicas are shown
 }
 
 @(private)
@@ -1119,7 +1121,7 @@ source_set :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^M
     }
     if state.ended && state.plays==source.plays {return}
     state.ended,state.plays,state.voice=false,source.plays,{}
-    source_start(voices,m,app,h,listeners,source,e,problems,time)
+    source_start(voices,m,app,h,listeners,source,e,state,problems,time)
 }
 
 // The time of each sound of an entry goes on from now at the pitch its voice
@@ -1148,9 +1150,10 @@ kind_of :: proc "contextless" (source:Audio_Source,placed:bool) -> Voice_Kind {
 
 // The entry of a source that starts, virtual at the start of its sound until
 // voices_assign gives it voices; one whose sound does not load yet waits in
-// it for a later frame.
+// it for a later frame. One with a start_tick is where it would be by now, and
+// ends here when that is past its end.
 @(private)
-source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,problems:^core.Problems,time:core.Ref(core.Time)) {
+source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:^Mixer_Listeners,source:Audio_Source,e:core.Entity,state:^Audio_Source_State,problems:^core.Problems,time:core.Ref(core.Time)) {
     if problem:=source_problem(source);problem!="" {
         core.report(problems,e,"audio.source","its Audio_Source plays nothing: %s",problem)
         return
@@ -1168,10 +1171,13 @@ source_start :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
     entry.targets=entry.values
     entry.shapes=shapes_of(host.content_sound_set_info(app,source.sound),&entry.sound,entry.values)
     entry_speed(&entry,source,h.now)
-    if source.loop && source.start_tick!=0 && time.ptr!=nil && time.tick>source.start_tick {
-        elapsed:=f64(time.tick-source.start_tick)*f64(time.dt)
-        for &offset,i in entry.times[:entry.sound.count] {
-            offset=layer_time(&entry,i,elapsed)
+    if source.start_tick!=0 && time.ptr!=nil {
+        if tick:=core.tick_shown(h.targets,e,time.ptr^);tick>source.start_tick {
+            elapsed:=f64(tick-source.start_tick)*f64(time.dt)
+            for &offset,i in entry.times[:entry.sound.count] {
+                offset=layer_time(&entry,i,elapsed)
+            }
+            if picked && !source.loop && entry_ended(&entry,h.now) {state.ended=true;return}
         }
     }
     if entry.kind.spatial {
@@ -1223,7 +1229,7 @@ voice_follow :: proc(voices:^Voices,m:^Mixer,app:^host.App,h:^Hearing,listeners:
         sound_voices_stop(m,&entry.sound)
         core.entity_map_remove(&voices.entries,e)
         state.voice={}
-        source_start(voices,m,app,h,listeners,source,e,problems,time)
+        source_start(voices,m,app,h,listeners,source,e,state,problems,time)
         return
     }
     if entry.real {

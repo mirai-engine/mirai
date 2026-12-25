@@ -122,6 +122,9 @@ Session_Request :: struct {
     open:Open_Request,
 }
 
+// The field host of a session hides the package.
+@(private) Session_Assets :: host.Assets
+
 // The network of a World: each one serves, joins or opens nothing on its own.
 // The application keeps one for each World (by_world), outside it: the
 // sockets do not go with a copy of the World, and it closes when the World is freed.
@@ -187,6 +190,8 @@ Net_Session :: struct {
     status_tick:u64,
     status_ticks:u64, // ticks between two blocks of the status file: --status-ticks, 60 by default
     info:^core.World_Info,
+    world:core.World_Ref, // of the step of the network that runs, for the names of references
+    assets:^Session_Assets, // of the application, for the document of the scene
     told:Told,
 }
 
@@ -243,7 +248,7 @@ session_request :: proc(s:^Net_Session,w:core.World_Ref) -> ^Open_Request {
 session_start :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,settings:^Net_Settings) {
     s.opened=true
     s.info=w.info
-    s.allocator=app.allocator
+    s.allocator,s.assets=app.allocator,app.assets
     if request:=session_request(s,w);request!=nil {
         s.wanted=request^
     } else {

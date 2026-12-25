@@ -269,7 +269,7 @@ net_test_own :: proc(w:^Net_Test_World,e:core.Entity,connection:Connection) -> c
 }
 
 net_test_session :: proc(s:^Net_Session,w:rawptr,info:^core.World_Info,app:^host.App,network:^transport.Sim_Network,endpoint:int,mode:wire.Mode,through:transport.Transport={},settings:=Net_Settings{max_objects=8,predicted_capacity=8,replication={history_seconds=0.25},resimulate_budget=600}) -> bool {
-    s.allocator,s.info=context.allocator,info
+    s.allocator,s.info,s.assets=context.allocator,info,app.assets
     tick_dt:=app.tick_dt>0?app.tick_dt:1.0/60
     s.desc=settings_resolve(settings,tick_dt)
     if !protocol_build(s,core.world_ref(w,info)) {return false}
