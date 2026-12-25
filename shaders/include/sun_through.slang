@@ -303,7 +303,9 @@ float sun_pattern_choice(float2 turns) {
 // the first from 1 at the surface, under the last the last; a second reading
 // turned by the angle of a 3-4-5 triangle chosen against the first in patches
 // (sun_pattern_turn), and what scales it over a square (the focus of ripples).
-// strength: of what it changes, pattern_map.w but in a zone.
+// strength: of what it changes, pattern_map.w but in a zone. Over 1 it gathers
+// more light where the pattern is bright and leaves its shade as it is: the
+// pattern is never under 0, and neither is the light.
 float media_pattern(float2 crossed, float under, float strength) {
     if (!(under > 0.0)) return 1.0;
     float texels = frame.media.pattern_more.z;
@@ -345,7 +347,7 @@ float media_pattern(float2 crossed, float under, float strength) {
         }
         g = lerp(pa, pb, t);
     }
-    return 1.0 + (g - 1.0) * strength;
+    return 1.0 + (g - 1.0) * (g > 1.0 ? strength : min(strength, 1.0));
 }
 
 // What of the sun reaches a point through the bodies of media.

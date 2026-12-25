@@ -78,7 +78,7 @@ struct Media_Zone {
 struct Media_Frame {
     uint4 counts;           // x bodies, in priority order; y 1 + the body the pattern lies under, z 1 + the body of the band, 0 none; w MEDIA_SHAFTS_EVEN
     uint4 pattern_textures; // in the texture table: of the pattern its planes 0 to 3 (rgba) and 4 (r), of what scales it over a square the same
-    float4 pattern_map;     // x texels a metre, yz the texel of the origin, w its strength: what it changes of the sun by 1 + (pattern - 1) strength
+    float4 pattern_map;     // x texels a metre, yz the texel of the origin, w its strength: what it changes of the sun (media_pattern)
     float4 pattern_varied;  // of its second reading: xy the texel of the origin where the turned grid repeats, zw the origin in turns of the patches
     float4 pattern_depths;  // m under the surface of its planes 0 to 3
     float4 pattern_more;    // x of plane 4; y m of the patches of the second reading, 0 one reading; z texels across it; w 0

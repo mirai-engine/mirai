@@ -51,10 +51,11 @@ $P scene.write '{"entities":[
 - `Fluid_Waves` makes waves on a sea or a lake, from the `Wind` of the world (a `Wind` with no
   `Volume` blows everywhere) and its own trains; bodies float on them and swimmers ride them.
 - `Water` changes the look: its `material` (a `.mat`), how it absorbs and scatters light (which
-  gives its shafts) and caustics. `caustics_size` spreads their light and shade apart: 1 in a pool,
-  2 by default, 3 or 4 on ground 15 m deep or more. `caustics_speed` is how fast they move, which
-  the waves of `Fluid_Waves` do not change; a spectral ocean makes and moves its own. Through the
-  API, `{}` adds it at its starting value, `water.WATER_DEFAULT`.
+  gives its shafts) and caustics. `caustics` is their strength: 1 is what the surface makes, and
+  over 1 only their bright lines grow. `caustics_size` spreads their light and shade apart: 1 in a
+  pool, 2 by default, 3 or 4 on ground 15 m deep or more. `caustics_speed` is how fast they move,
+  which the waves of `Fluid_Waves` do not change; a spectral ocean makes and moves its own. Through
+  the API, `{}` adds it at its starting value, `water.WATER_DEFAULT`.
 - Code: `phys.Fluid{density=1025}` with `volume.plane()` is a sea, `phys.FLUID_DEFAULT` with
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.

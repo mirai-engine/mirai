@@ -49,7 +49,7 @@ Water :: struct {
     scatter_color:[3]f32 `mirai:"color"`,            // of what it stops, the share it scatters towards the eye; under opacity, the color of its surface too
     opacity:f32 `mirai:"min=0,max=1"`,               // hides what lies behind the surface without darkening underwater diving (0: clear transmission, <1 keeps dry-box glass cuts, 1: opaque surface)
     roughness:f32 `mirai:"min=0,max=1"`,             // surface roughness of the water (0: default 0.02 smooth water; higher values give a softer, stylized satin sheen)
-    caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun
+    caustics:f32 `mirai:"min=0,max=4"`,              // how much the pattern of light under the surface changes the light of the sun: 1 as the surface makes it; over 1 only its bright lines grow, which adds light
     caustics_size:f32 `mirai:"min=0.25,max=8"`,       // how much wider that pattern is than the small waves of the surface make it: wider, its light and shade lie farther apart and it stays plain deeper down. A spectral ocean makes its own
     caustics_speed:f32 `mirai:"min=0,max=4"`,         // of the speed of real waves of that size, how fast it moves; Fluid_Waves do not change it. A spectral ocean moves its own
     loss_map:base.Asset_Id `mirai:"section=Map,kind=.tex"`, // of a water with a Fluid, from place to place over map_bounds: rgb the 1/m it absorbs in place of its attenuation, a what its caustics are times

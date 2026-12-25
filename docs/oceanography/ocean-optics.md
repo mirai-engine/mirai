@@ -149,7 +149,10 @@ $$
   (`caustics_sharp`) takes one reading. The stored intensity is capped at 6 after this average.
 - **Between planes.** The pattern is interpolated in $\log_2$ of the depth. Above 1.5 m it is
   interpolated linearly from 1.
-- **Applied.** As $L_\odot[1 + (P\,F_{rip} - 1)\kappa]$, with $\kappa$ = `Water.caustics`.
+- **Applied.** As $L_\odot[1 + (g - 1)k]$, with $g = P\,F_{rip}$ and $\kappa$ = `Water.caustics`:
+  $k = \kappa$ where $g > 1$ and $\min(\kappa, 1)$ elsewhere. Up to $\kappa = 1$ it keeps the mean
+  light. **[E]** Above it only the bright lines grow, which adds light; scaling the shade too would
+  take it under zero where $g < 1 - 1/\kappa$.
 
 **Breaking the repeats [E].** Under an ocean, the pattern is one repeat of cascade 2, read where
 that cascade is drawn. Under the detail waves, it repeats with their small patch, so a second

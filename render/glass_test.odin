@@ -2296,9 +2296,10 @@ glass_reuses_only_unchanged_rows_of_a_deeper_snapshot :: proc(t: ^testing.T) {
 // Under the water a frame publishes (frame_media), the sun reaches what it lights by one way down whatever
 // draws it: an opaque floor, a blended pane and a glass pane take what the water over them takes of each
 // colour and the share its surface lets in; a floor in a dry room under the sea loses only the water over
-// the room; a sun pattern scales it by 1 + (pattern - 1) strength; a band of flat waves over the sea,
-// whether a point is in it or under it, changes nothing; within the reach of waves past their map a surface
-// is at the surface, as the sheet of the water far away; and the first 25 cm under the surface fade in.
+// the room; a sun pattern scales it by its strength, which over 1 never darkens its shade further; a band
+// of flat waves over the sea, whether a point is in it or under it, changes nothing; within the reach of
+// waves past their map a surface is at the surface, as the sheet of the water far away; and the first 25 cm
+// under the surface fade in.
 @(test)
 the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc(t: ^testing.T) {
 	f: Fixture
@@ -2323,30 +2324,38 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		bodies:  []Media_Body,
 		at:      Vec3,
 		water:   f32, // metres of water the sun crosses down to it
-		pattern: f32, // strength of a sun pattern of a half at every depth; 0: none
+		pattern: f32, // strength of a sun pattern the same at every depth; 0: none
 		band:    f32, // how far from the still surface a band of flat waves over the sea reaches; 0: none
 		away:    bool, // the map of that band lies away from the point
+		bright:  bool, // that sun pattern is of twice the sun, not of a half
+		scale:   f32, // what the pattern makes of the sun
 	}
 	cases := []Case{
-		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0, false},
-		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0, false},
-		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0, false},
-		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0, false},
-		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false},
-		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0, false},
-		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1, false},
-		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5, false},
-		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0, false},
-		{"a blended pane within the reach of waves whose map lies away", 1, {sea}, {0, 1, 0}, 0, 0, 1.5, true},
+		{"an opaque floor two metres down", 0, {sea}, {1, 0, 0.5}, 2, 0, 0, false, false, 1},
+		{"a blended pane a metre down", 1, {sea}, {0, 1, 0}, 1, 0, 0, false, false, 1},
+		{"a glass pane a metre down", 2, {sea}, {0, 1, 0}, 1, 0, 0, false, false, 1},
+		{"a floor in a dry room under the sea", 0, {room, sea}, {1, 0, 0.5}, 0.5, 0, 0, false, false, 1},
+		{"an opaque floor under a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false, false, 0.5},
+		{"a blended pane under half that pattern", 1, {sea}, {0, 1, 0}, 1, 0.5, 0, false, false, 0.75},
+		{"an opaque floor under a band of waves it is out of", 0, {sea}, {1, 0, 0.5}, 2, 0, 1, false, false, 1},
+		{"a blended pane in a band of flat waves", 1, {sea}, {0, 1, 0}, 1, 0, 1.5, false, false, 1},
+		{"a blended pane a tenth of a metre down", 1, {shallow}, {0, 1, 0}, 0.1, 0, 0, false, false, 1},
+		{"a blended pane within the reach of waves whose map lies away", 1, {sea}, {0, 1, 0}, 0, 0, 1.5, true, false, 1},
+		{"an opaque floor under four times a pattern of a half", 0, {sea}, {1, 0, 0.5}, 2, 4, 0, false, false, 0.5},
+		{"an opaque floor under half a pattern of two", 0, {sea}, {1, 0, 0.5}, 2, 0.5, 0, false, true, 1.5},
+		{"an opaque floor under a pattern of two", 0, {sea}, {1, 0, 0.5}, 2, 1, 0, false, true, 2},
+		{"a blended pane under 1.7 times a pattern of two", 1, {sea}, {0, 1, 0}, 1, 1.7, 0, false, true, 2.7},
 	}
-	// A pattern of a half: planes 0 to 3 in one texture, plane 4 in the red of another.
-	halves: [4 * 4 * 4]f16
-	for &h in halves {h = 0.5}
-	planes: [2]Texture_Handle
-	for &plane, i in planes {
-		ok: bool
-		plane, ok = texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test sun pattern" if i == 0 else "test sun pattern deepest", mem.slice_data_cast([]u8, halves[:]))
-		if !testing.expect(t, ok, r.error) {return}
+	// Patterns of a half and of twice the sun: planes 0 to 3 in one texture, plane 4 in the red of another.
+	patterns: [2][2]Texture_Handle
+	for &planes, i in patterns {
+		texels: [4 * 4 * 4]f16
+		for &texel in texels {texel = 0.5 if i == 0 else 2}
+		for &plane, k in planes {
+			ok: bool
+			plane, ok = texture_add_dynamic(r, 4, 4, .RGBA16F, false, "test sun pattern" if k == 0 else "test sun pattern deepest", mem.slice_data_cast([]u8, texels[:]))
+			if !testing.expect(t, ok, r.error) {return}
+		}
 	}
 	// A band of waves as flat as the still surface: no height over it, a normal straight up.
 	flat: [4 * 4 * 4]f16
@@ -2361,7 +2370,7 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		lit: [2]Vec3
 		for bodies, i in ([2][]Media_Body{nil, c.bodies}) {
 			for _ in 0 ..< 3 {
-				pattern := Media_Pattern{planes = planes, depths = {1, 2, 4, 8, 16}, side = 4, strength = c.pattern} if c.pattern > 0 else {}
+				pattern := Media_Pattern{planes = patterns[1 if c.bright else 0], depths = {1, 2, 4, 8, 16}, side = 4, strength = c.pattern} if c.pattern > 0 else {}
 				frame_media(r, bodies, pattern, {texture = band, low = {50, 50} if c.away else {-10, -10}, side = 20, reach = c.band} if c.band > 0 else {})
 				testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)
 			}
@@ -2369,7 +2378,7 @@ the_sun_under_the_water_reaches_opaques_blends_glass_and_dry_rooms_alike :: proc
 		}
 		for k in 0 ..< 3 {
 			// Under the first MEDIA_SURFACE_FADE (0.25 m) of water the sun fades in from all of it.
-			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * (1 - 0.5 * c.pattern), min(c.water / 0.25, 1))
+			expected := math.lerp(f32(1), (1 if c.away else entering) * math.exp(-loss[k] * c.water) * c.scale, min(c.water / 0.25, 1))
 			testing.expectf(t, lit[0][k] > 0.02 && abs(lit[1][k] / lit[0][k] - expected) < 0.03 * expected, "%s: the sun through the water %v of %v, expected %v", c.name, lit[1] / lit[0], lit[0], expected)
 		}
 	}
