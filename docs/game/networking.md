@@ -7,7 +7,7 @@ description: Multiplayer in a Mirai game - replicated entities and components, n
 # Game networking
 
 List `multiplayer` in `project.mirai` plugins. Import `multiplayer "plugins:multiplayer/runtime"`.
-The plugin handles sockets. One build runs alone, serves or joins. Clients predict what they drive.
+Clients predict what they drive. Use the same build and assets on both ends.
 
 ## Map
 
@@ -17,10 +17,9 @@ The plugin handles sockets. One build runs alone, serves or joins. Clients predi
 
 ## Run it
 
-In Play, set **Players share** to **Network** and pick 1–4 players. **Listen** hosts with P1
-in the editor. **Dedicated** runs a separate windowless server with no seats. All players join
-as clients on the scene frozen at Play. **Ping ms** applies to each client. Closing an extra
-client leaves the others connected. Stop ends the whole game, even during startup.
+In Play, set **Players share** to **Network** for 1–4 players. **Listen** hosts with P1.
+**Dedicated** starts a windowless server without seats. Clients use the frozen scene and
+**Ping ms**. Closing one leaves the rest connected. Stop ends all sessions, even at startup.
 
 ```bash
 mirai play <project> --server                           # serves and plays
@@ -36,8 +35,7 @@ Choose `--server [port]` or `--connect`. Anyone who can reach the server can joi
 `--invite`. Its code (printed and available via `multiplayer.invite_code`) includes LAN and router
 addresses. Both modes encrypt connections. Use `--until-empty` to exit when everyone leaves.
 `--status <file>` logs escaped `problem <id> <text>` records. Headless logs show each code once.
-Before opening a session set `settings.mirai`, for example
-`{"Net_Settings": {"max_clients": 8}, "Spawn_Settings": {"prefab": "<Asset_Id>"}}`.
+For example, set `{"Net_Settings": {"max_clients": 8}}` in `settings.mirai` before opening.
 
 ## Replicate
 
@@ -52,12 +50,15 @@ Lantern :: struct {
 }
 ```
 
-Clients need the same prefab assets as the server. Use `core.place(placer,e,position,teleport=true)`
-on the server to snap replicas even if they miss the teleport tick.
+The pose includes `render.Hidden`. Use `core.place(placer,e,position,teleport=true)` to snap it.
+Joining removes destroyed scene entities with an Id, even those without `Replicate`.
+Set `Audio_Source.start_tick` to a nonzero `time.tick` for loop catch-up. Attenuation stays local.
+`Particle_Emitter` sends the latest burst or restart. Bindings and overrides stay local.
+Use `multiplayer.play_sound(outbox,sound,at,about=body,skip_owner=true)` on the server for a
+one-shot the owner predicted. Observers hear it. Ordinary `audio.play` stays local.
 
-**[Walking on a submarine](world/vehicles.md).** Replicate hull and diver at the same rate.
-Give the seat the diver so only its owner predicts it. Keep the camera on that body.
-Replay hull motion and switch `core.Parent` with swim mode. The recipe covers airlock order.
+[Moving platforms](world/vehicles.md) need matching hull and diver rates. Give the seat and
+camera to the diver, replay hull motion and switch `core.Parent` with swim mode.
 
 ## Decide on the server
 
@@ -76,5 +77,4 @@ play and on listen hosts, requests and server broadcasts reach the local inbox n
 - A client's change to what the server simulates is overwritten; send a message for the server.
 - Check `engine.diagnostics` for `net.*` problems such as a missing `Transform`, an undeclared
   `net_message` or too few `max_objects` slots. Clients need as many slots as the server.
-- A client cannot save, spawn bodies or change scene: the server does, clients follow.
-- A different build of the game is rejected on connecting.
+- The server saves, spawns bodies and changes scenes. A different build cannot join.

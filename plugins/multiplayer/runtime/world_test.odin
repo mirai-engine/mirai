@@ -7,6 +7,8 @@ import "core:testing"
 import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:engine/scene"
+import "mirai:engine/render"
+import "mirai:engine/audio"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:transport"
@@ -1136,4 +1138,168 @@ a_static_replica_receives_an_id_assigned_after_creation :: proc(t:^testing.T) {
     core.settle(&p.info,server,nil)
     for _ in 0..<20 {pair_frame(p)}
     testing.expect(t,r.entity==replica && core.entity_of(&client.entities,771)==replica)
+}
+
+@(test)
+hidden_follows_creation_changes_and_correction_without_retyping :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=pair_thing(server,&p.info,17,true)
+    replica:=pair_thing(client,&p.info,17,false)
+    render.set_hidden(&server.hidden,e,true)
+    for _ in 0..<50 {pair_frame(p)}
+    if !testing.expect(t,core.has(&client.hidden,replica)) {return}
+    retyped:=p.sessions[0].stats.retyped
+    for hide in ([3]bool{false,true,false}) {
+        render.set_hidden(&server.hidden,e,hide)
+        for _ in 0..<6 {pair_frame(p)}
+        testing.expect_value(t,core.has(&client.hidden,replica),hide)
+        c:=&p.sessions[1]
+        testing.expect(t,client_rollback(c,core.world_ref(client,&p.info),&p.apps[1],c.client.newest-8))
+        testing.expect_value(t,core.has(&client.hidden,replica),hide)
+    }
+    testing.expect_value(t,p.sessions[0].stats.retyped,retyped)
+}
+
+@(test)
+root_removals_reach_new_and_current_clients_in_registry_and_temporary_scenes :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for scene_id in ([2]base.Asset_Id{LEVEL_A,{}}) {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,scene_id,scene_id) {return}
+        defer pair_destroy(p)
+        server,client:=&p.worlds[0],&p.worlds[1]
+        for id in 1..=GONE_IDS+4 {
+            pair_thing(server,&p.info,base.Entity_Id(id),id%2==0)
+            pair_thing(client,&p.info,base.Entity_Id(id),false)
+        }
+        ref:=core.world_ref(server,&p.info)
+        if scene_id=={} {world_seen(&p.sessions[0],ref)} else {
+            server.root.changes+=1
+            world_follow(&p.sessions[0],ref)
+        }
+        for id in 1..=GONE_IDS+2 {
+            core.destroy(&server.entities,core.entity_of(&server.entities,base.Entity_Id(id)))
+        }
+        client.loading.phase=.Reading
+        for _ in 0..<25 {pair_frame(p)}
+        testing.expect(t,!p.sessions[1].client.answered)
+        client.loading={}
+        for _ in 0..<50 {pair_frame(p)}
+        for id in 1..=GONE_IDS+2 {
+            testing.expect_value(t,core.entity_of(&client.entities,base.Entity_Id(id)),core.NONE)
+        }
+        for id in GONE_IDS+3..=GONE_IDS+4 {
+            key:=base.Entity_Id(id)
+            testing.expect(t,core.entity_of(&client.entities,key)!=core.NONE)
+            core.destroy(&server.entities,core.entity_of(&server.entities,key))
+        }
+        for _ in 0..<25 {pair_frame(p)}
+        for id in GONE_IDS+3..=GONE_IDS+4 {
+            testing.expect_value(t,core.entity_of(&client.entities,base.Entity_Id(id)),core.NONE)
+        }
+        for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+    }
+}
+
+@(test)
+replicated_sources_keep_authored_attenuation_and_bare_spatial_defaults :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=pair_thing(server,&p.info,17,true)
+    bare:=pair_thing(server,&p.info,18,true)
+    replica:=pair_thing(client,&p.info,17,false)
+    local:=audio.AUDIO_SOURCE_DEFAULT
+    local.max_distance,local.pan,local.priority=81,-0.25,99
+    core.add(&client.sources,replica,local)
+    source:=audio.AUDIO_SOURCE_DEFAULT
+    source.sound,source.bus,source.spatial,source.loop=LEVEL_A,audio.BUS_MUSIC,true,true
+    source.volume,source.pitch,source.plays,source.start_tick=0.75,1.25,7,2
+    source.parameters[0]=0.625
+    core.add(&server.sources,e,source)
+    core.add(&server.sources,bare,source)
+    for _ in 0..<60 {pair_frame(p)}
+    dynamic_source,found:=core.get(&client.sources,core.entity_of(&client.entities,18))
+    testing.expect(t,found && dynamic_source==source)
+    r:=replica_with(&p.sessions[1],17)
+    if !testing.expect(t,r!=nil) {return}
+    testing.expect(t,p.sessions[1].protocol.types[r.type].max_bits<=8*wire.MAX_STATE_BYTES)
+    for playing in ([3]bool{true,false,true}) {
+        source.playing=playing
+        source.plays+=1
+        source.volume+=0.125
+        source.pitch+=0.125
+        source.start_tick=p.tick
+        source.sound=LEVEL_B
+        core.edit(&server.sources,e)^=source
+        for _ in 0..<15 {pair_frame(p)}
+        got,has:=core.get(&client.sources,replica)
+        want:=source
+        want.max_distance,want.pan,want.priority=local.max_distance,local.pan,local.priority
+        testing.expect(t,has && got==want)
+    }
+}
+
+@(test)
+explicit_cues_follow_scope_skip_the_predicted_owner_and_ignore_replay :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server:=&p.worlds[0]
+    p.shares[0].outbox=&server.outbox
+    for _ in 0..<50 {pair_frame(p)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    body:=pair_thing(server,&p.info,17,true)
+    core.edit(&server.seats,core.entity_at(&server.nets,0)).body=body
+    unseen:=pair_thing(server,&p.info,18,true)
+    core.edit(&server.objects,unseen).audience=.Near
+    core.edit(&server.transforms,unseen).position.x=1000
+    local_body:=pair_thing(server,&p.info,19,true)
+    core.add(&server.seats,core.create(&server.entities),input.Seat{body=local_body})
+    for _ in 0..<45 {pair_frame(p)}
+    if !testing.expect(t,replica_with(&p.sessions[1],18)==nil) {return}
+    at:=[3]f32{1.252,-4.5,7}
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A,at,audio.BUS_VOICE,0.5,1.5,body))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_B,about=body,skip_owner=true))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_B,about=unseen))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A,about=local_body,skip_owner=true))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A))
+    testing.expect(t,!play_sound(&server.outbox,LEVEL_A,volume=3))
+    index:=-1
+    for m,i in p.info.messages {if m.type==Cue_Net {index=i}}
+    heard:[2]audio.Sound_Requests
+    defer for &sounds in heard {core.value_free(&sounds,type_info_of(audio.Sound_Requests))}
+    for _ in 0..<40 {
+        pair_frame(p)
+        for &w,i in p.worlds {
+            messages_fill(&p.sessions[i],&w.messages)
+            inbox:=core.inbox(&w.messages,index,Cue_Net)
+            ref:=core.world_ref(&w,&p.info)
+            net_sound_cues(ref,inbox,&heard[i],w.time)
+            net_sound_cues(ref,inbox,&heard[i],{resimulating=true})
+        }
+    }
+    testing.expect_value(t,len(heard[0].queue.items),4)
+    for r in heard[0].queue.items {testing.expect(t,r.by!=local_body)}
+    if !testing.expect_value(t,len(heard[1].queue.items),3) {return}
+    placed:=0
+    for r in heard[1].queue.items {
+        testing.expect_value(t,r.sound,LEVEL_A)
+        if !r.placed {continue}
+        placed+=1
+        testing.expect(t,r.bus==audio.BUS_VOICE && abs(r.at.x-1.25)<0.001)
+        testing.expect(t,abs(r.volume-0.5)<0.005 && abs(r.pitch-1.5)<0.005)
+    }
+    testing.expect_value(t,placed,1)
 }

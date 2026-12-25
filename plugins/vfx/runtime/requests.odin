@@ -80,12 +80,39 @@ clock_start :: proc(c:^Emitter_Clock,looping:bool) {
     c.time,c.pending,c.done,c.program_until,c.emitting=0,0,false,0,false
 }
 
+@(private)
+start_layers :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,looping:bool) {
+    for layer in 0..=int(clock.layers) {
+        if c:=clock_find(clocks,e,layer);c!=nil {clock_start(c,looping)}
+    }
+}
+
+// A zero count is a restart. Only an accepted trigger advances the sequence.
+@(private)
+trigger_layers :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,
+                       count:u32,named:u8) -> (applied:bool) {
+    for layer in 0..=int(clock.layers) {
+        if named!=0 && int(named)!=layer+1 {continue}
+        c:=clock_find(clocks,e,layer)
+        if c==nil {continue}
+        if count==0 {
+            clock_restart(c)
+        } else {
+            if c.paused {continue}
+            births_add(c,c.time,count,count,0)
+            c.done=false
+        }
+        applied=true
+    }
+    return
+}
+
 // The requests since the last step, applied in order.
 @(private)
 requests_apply :: proc(
     requests:^Particle_Requests,emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
     clocks:^Particle_Clocks,effects:Clock_Effects,problems:^core.Problems,playing:bool,
-    hierarchy:core.Ref(core.Hierarchy),
+    hierarchy:core.Ref(core.Hierarchy),remotes:^core.Table(core.Remote,.Read),
 ) {
     for &request in core.take(&requests.queue) {
         if request.command==.Run_Tree {
@@ -93,6 +120,7 @@ requests_apply :: proc(
             restart_live:=request.count!=0
             for e:=request.entity;e!=core.NONE;e=core.subtree_next(hierarchy,request.entity,e) {
                 if !core.has(emitters,e) {continue}
+                if playing && !core.owned(remotes,e) {matched+=1;continue}
                 emitter:=core.edit(emitters,e)
                 clock:=clocks_resolve(clocks,effects,overrides,e,emitter^)
                 if clock==nil {continue}
@@ -104,6 +132,10 @@ requests_apply :: proc(
                     if restart_live {
                         clock_restart(c)
                     } else {clock_start(c,emitter.loop)}
+                }
+                if playing && restart_live {
+                    emitter.burst_seq+=1
+                    emitter.burst_count,emitter.burst_layer=0,0
                 }
                 matched+=1
             }
@@ -122,31 +154,24 @@ requests_apply :: proc(
         if error==.None {
             #partial switch request.command {
             case .Start,.Stop:
+                if playing && !core.owned(remotes,request.entity) {continue}
                 emitter:=core.edit(emitters,request.entity)
                 active:=request.command==.Start
                 if playing {emitter.active=active} else {emitter.preview=active}
-                if active {
-                    for layer in 0..=int(clock.layers) {
-                        c:=clock_find(clocks,request.entity,layer)
-                        if c!=nil {clock_start(c,emitter.loop)}
-                    }
-                }
-            case .Restart,.Pause,.Resume,.Burst:
+                if active {start_layers(clocks,request.entity,clock,emitter.loop)}
+            case .Restart,.Burst:
                 if int(request.layer)>int(clock.layers)+1 {error=.Invalid_Value;break}
+                if request.command==.Burst && request.count==0 {continue}
+                if playing && !core.owned(remotes,request.entity) {continue}
+                if trigger_layers(clocks,request.entity,clock,request.count,request.layer) && playing {
+                    emitter:=core.edit(emitters,request.entity)
+                    emitter.burst_seq+=1
+                    emitter.burst_count,emitter.burst_layer=request.count,request.layer
+                }
+            case .Pause,.Resume:
                 for layer in 0..=int(clock.layers) {
-                    if request.command==.Burst && request.layer!=0 && int(request.layer)!=layer+1 {continue}
                     c:=clock_find(clocks,request.entity,layer)
-                    if c==nil {continue}
-                    #partial switch request.command {
-                    case .Restart: clock_restart(c)
-                    case .Pause: c.paused=true
-                    case .Resume: c.paused=false
-                    case .Burst:
-                        if !c.paused && request.count>0 {
-                            births_add(c,c.time,request.count,request.count,0)
-                            c.done=false
-                        }
-                    }
+                    if c!=nil {c.paused=request.command==.Pause}
                 }
             case .Value,.Value_Remove,.Values_Clear:
                 // The row an earlier request of this step adds, too.

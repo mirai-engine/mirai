@@ -18,6 +18,18 @@ correct. Import `multiplayer "plugins:multiplayer/runtime"`. `Net_Session` lives
   pose, motion and driver).
 - **Disabled** on the server disables the replica and keeps it. Its pose, motion and driver wait
   until it is on; its components go on. An entity held by its section is ended.
+- **Presentation.** `Pose.hidden` mirrors `render.Hidden` without a fragment or a type change.
+  A new replicated component takes its declared defaults before the wire fields. Existing rows
+  retain their local fields. `Audio_Source` sends playback, bus, spatial mode and parameters.
+  A nonzero `start_tick` anchors loop catch-up at the current pitch. A `Particle_Emitter` sends
+  the asset, preset, active and loop flags and its latest trigger. A new `burst_seq` starts
+  `burst_count` births in `burst_layer` (zero for all, otherwise layer + 1), or restarts for
+  zero count. Multiple triggers between updates coalesce. Clocks and bindings stay local.
+- **One-shots.** `multiplayer.play_sound` sends an unreliable `Cue_Net` from a server step.
+  Optional `at` is in metres with centimetre precision. Volume and pitch each span 0 to 2.
+  `about` limits recipients to observers of that replica. Set `skip_owner` for a sound its seat
+  or driver predicted. A listen host shares the inbox path. Replay neither sends nor plays it.
+  `audio.play` and marker sounds stay local.
 - **How a client makes it:** by the `Id` of the scene, by its prefab, or empty. A component with a
   reference to an entity that has not arrived waits for it.
 - **`Collection(T,capacity)`:** a list of fixed slots by id, which sends only what changed.
@@ -97,6 +109,11 @@ change of scene.
 What is in a section goes only to clients that have it loaded, or to a section its box crosses. An
 object can arrive before the section and takes its place when it loads. What the server destroyed or
 moved is also removed there. An entity in too many sections is `net.sections`.
+
+`Net_Gone.section == 0` names the root. At adoption or scene replacement the server records
+root entities with an Id, including editor scenes. It follows removals through the Id table,
+broadcasts them and sends the accumulated list when a client acknowledges that world. This
+also covers entities without `Replicate`. Runtime spawns are outside the initial list.
 
 ## Networked Play
 
