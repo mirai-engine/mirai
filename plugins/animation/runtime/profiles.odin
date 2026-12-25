@@ -12,7 +12,7 @@ import mm "mirai:std/math"
 
 POSE_CONSTRAINTS :: 256
 
-@(component,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
+@(component,replicated,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
 Bone_Attachment :: struct {
     rig:core.Entity,
     socket:[64]u8 `mirai:"text,names=socket"`,

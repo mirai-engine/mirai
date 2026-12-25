@@ -18,7 +18,7 @@ import "base:runtime"
 // head) follows it on the bones they share by name or path, keeping its own animation on the
 // bones only it has. A character of other proportions plays the clips itself: they are retargeted
 // onto its skeleton (asset.animation_retarget).
-@(component,description="Takes the finished pose of another rig: clothing of its skeleton that shares it, or a head of another skeleton that follows it on the bones they share by name.")
+@(component,replicated,description="Takes the finished pose of another rig: clothing of its skeleton that shares it, or a head of another skeleton that follows it on the bones they share by name.")
 Pose_Source :: struct {rig:core.Entity}
 
 // A bone by its path, or by its name when no other bone has it. A text that
