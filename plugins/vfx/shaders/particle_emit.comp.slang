@@ -144,7 +144,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
             Mirai_Vfx_Surface s = particle_surface_sample(particle_resource(slot, 0u), seed, frame_dt);
             if (!s.valid) return;
             position = s.position - s.velocity * since_birth;
-            velocity = particle_launch(slot, seed, position - center, s.normal,
+            float3 radial = position - center;
+            position += transform_vector(particle_emitters[slot].world, particle_emitters[slot].shape_offset.xyz);
+            velocity = particle_launch(slot, seed, position - center, radial, s.normal,
                                        particle_inherited(slot, s.velocity, moved), position);
         } else {
             velocity = particle_shape_launch(slot, seed, position, t, particle_inherited(slot, moved, moved));
@@ -170,9 +172,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
         // Each birth of a channel starts a ribbon of its own.
         uint ribbon = particle_own_ribbon(seed);
         for (uint k = 0u; k < b.count; k++) {
-            float3 local, direction;
-            shape_sample(slot, seed, local, direction);
+            float3 local, direction, around;
+            shape_sample(slot, seed, local, direction, around);
             float3 offset = transform_vector(particle_emitters[slot].world, local);
+            float3 radial = transform_vector(particle_emitters[slot].world, around);
             float3 along = transform_vector(particle_emitters[slot].world, direction);
             float normal_scale = max(abs(b.normal.x), max(abs(b.normal.y), abs(b.normal.z)));
             float4 pose = particle_birth_pose(slot, 1.0);
@@ -182,12 +185,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
                 float3 front = cross(side, up);
                 along = direction.x * side + direction.y * up + direction.z * front;
                 offset = local.x * side + local.y * up + local.z * front;
+                radial = around.x * side + around.y * up + around.z * front;
                 // Turned as the cone it leaves: its +Y along the normal of the birth.
                 pose = particle_pose_of_world(slot, particle_quat_of(side, up, front));
             }
             float3 position = b.position + offset;
             along = particle_unit(along, direction);
-            float3 velocity = particle_launch(slot, seed, offset, along, b.velocity, position);
+            float3 velocity = particle_launch(slot, seed, offset, radial, along, b.velocity, position);
             if (!particle_start(slot, seed, INVALID, position, velocity, born >= 0.0 ? start - born : 0.0, max(-born, 0.0), frame_step.w - b.age, pose, b.color, b.size, b.values, ribbon)) break;
         }
         return;
@@ -207,13 +211,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local 
     // The frame too: the events of one step are numbered from 0 in every frame.
     uint seed = hash_u32(particle_emitters[slot].random.x * 7907u + (params.step + (late ? 1u : 0u)) * 3203u + id.x * 104729u + ev.color + frame.frame_index * 2654435761u);
     for (uint k = 0u; k < count; k++) {
-        float3 local, direction;
-        shape_sample(slot, seed, local, direction);
+        float3 local, direction, around;
+        shape_sample(slot, seed, local, direction, around);
         float3 offset = transform_vector(particle_emitters[slot].world, local);
+        float3 radial = transform_vector(particle_emitters[slot].world, around);
         float3 position = ev.position + offset;
         float3 along = particle_unit(transform_vector(particle_emitters[slot].world, direction), direction);
         float3 inherited = particle_inherited(slot, ev.velocity, emitter_velocity(slot, frame_step.x));
-        float3 velocity = particle_launch(slot, seed, offset, along, inherited, position);
+        float3 velocity = particle_launch(slot, seed, offset, radial, along, inherited, position);
         if (!particle_start(slot, seed, INVALID, position, velocity, 0.0, 0.0, late ? frame_step.w : frame_step.w - frame_step.x + float(params.step) * frame_step.y, particle_birth_pose(slot, 1.0), float4(1.0), 1.0, float4(0.0), ev.ribbon, leader, late)) break;
     }
 }

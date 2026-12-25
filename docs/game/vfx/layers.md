@@ -2,12 +2,16 @@
 
 ## Standard modules
 
-A `.particle` v16 layer can combine eight built-in behaviors without a custom program.
+A `.particle` v17 layer can combine eight built-in behaviors without a custom program.
 
 - Use `vortex_strength` and `vortex_pull` to swirl around local +Y, or `orbit_speed` and
   `orbit_radius` to rotate around it.
 - Set `noise` and `noise_octaves` for curl turbulence and `radial_speed` for a radial burst.
 - Set `ribbon_taper` and `ribbon_fade` for the tail and `velocity_align` to turn a moving sprite.
+- Move a layer from its entity with `shape_offset`, in meters along the entity's axes. Its
+  `radial_speed` still starts at the center of the shape.
+- Choose `Cylinder` for columns and rings with height: `shape_size.x` is the radius,
+  `shape_size.y` half the height, and a `shell` of 1 leaves only the side.
 - Use `drag` and `spin_drag` for damping. Choose `Life`, `Loop`, `Clamp`, `Random_Frame` or
   `Random_Start` with `flipbook_mode`.
 

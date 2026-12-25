@@ -223,6 +223,9 @@ the_preview_of_a_document_shows_what_its_rows_hold_and_frames_where_its_particle
     info.stretch,info.velocity_align=1,1
     low,high=effect_reach(nil,&info)
     testing.expect(t,low.z<=-20 && high.x>=20)
+    info={lifetime={1,1},shape=.Cylinder,shape_size={1,2,0},shape_offset={0,10,-5}}
+    low,high=effect_reach(nil,&info)
+    testing.expect(t,low.y<=8 && low.y>0 && high.y>=12 && low.z<=-6 && high.z<0)
 }
 
 @(test)

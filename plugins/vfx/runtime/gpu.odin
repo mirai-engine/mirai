@@ -149,6 +149,7 @@ Gpu_Emitter :: struct {
     random:[4]u32,      // seed, event target slot+1 (0: none), particles per event, groups of births
     program:[4]u32,     // Vfx program (0: none), first slot of the drawn lists, 0, 0
     shape:[4]f32,       // size, w cone half-angle
+    shape_offset:[4]f32, // m, in the axes of the emitter
     kinds:[4]u32,       // Particle_Shape, Particle_Render, Particle_Collision, Particle_Event
     lifetime_speed:[4]f32,
     size_rotation:[4]f32,
@@ -185,7 +186,7 @@ Gpu_Emitter :: struct {
     style:[4]f32,       // ribbon taper and fade, velocity alignment, spin drag
     modes:[4]u32,       // noise octaves, flipbook mode, radial speed (f32 bits), curl table byte offset
 }
-#assert(size_of(Gpu_Emitter)==1072)
+#assert(size_of(Gpu_Emitter)==1088)
 
 // What the emitters of a frame share, first in its rows (particle_frame of particles.slang).
 Gpu_Frame :: struct {
@@ -996,6 +997,7 @@ emitter_row :: proc(g:^Gpu_Emitter,s:^Pool_Slot,capacity:u32) {
     g.program={d.program.id,capacity,u32(m.medium),u32(ATTRIBUTES_AT)}
     g.emitter_uid={u32(s.uid),u32(s.uid>>32)}
     g.shape={m.shape_size.x,m.shape_size.y,m.shape_size.z,m.shape_angle}
+    g.shape_offset.xyz=m.shape_offset
     g.kinds={u32(m.shape),u32(m.render),u32(m.collision),u32(event)}
     g.lifetime_speed={max(m.lifetime[0],0.001),max(m.lifetime[1],0.001),m.speed[0],m.speed[1]}
     g.size_rotation={m.size[0],m.size[1],m.rotation[0],m.rotation[1]}
@@ -1550,7 +1552,7 @@ emitter_reach :: proc(d:^Emitter_Desc,gravity,wind,motion:f32) -> f32 {
     for value in m.size_over_life.values {curve=max(curve,value)}
     scaled:=effect.particle_scale(m)
     size:=max(m.size.x,m.size.y)*curve*max(scaled.x,scaled.y,scaled.z)
-    radius:=linalg.length(m.shape_size)*scale+m.orbit_radius*carried+noise+
+    radius:=(linalg.length(m.shape_offset)+linalg.length(m.shape_size))*scale+m.orbit_radius*carried+noise+
         (speed+acceleration*life)*life
     radius+=size*max(d.mesh_extent*scale,1)+
         (speed+acceleration*life+drift+abs(m.orbit_speed)*radius)*m.stretch

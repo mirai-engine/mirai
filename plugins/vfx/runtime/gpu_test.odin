@@ -2566,6 +2566,40 @@ custom_attributes_rebase_once_even_while_paused_and_the_arena_grows :: proc(t:^t
     testing.expect(t,seen)
 }
 
+// The GPU starts a particle of each shape where stateless_eval says, at its offset too.
+@(test)
+particle_shapes_start_where_the_cpu_says :: proc(t:^testing.T) {
+    f, initialized := gpu_fixture(t, 64, 48)
+    if !initialized {return}
+    COUNT :: 32
+    for shape in effect.Particle_Shape {
+        if shape==.Surface {continue}
+        emitter:=test_emitter(u64(shape)+1,{0.25,0.5,0})
+        emitter.transform=mm.transform_matrix({position={0.25,0.5,0},rotation=mm.quat_axis_angle([3]f32{0,0,1},0.7),scale={1,1,1}})
+        emitter.previous=emitter.transform
+        m:=&emitter.info
+        m.shape,m.shape_size,m.shape_angle,m.shell,m.shape_offset=shape,{0.5,0.8,0.3},0.4,0.3,{0.1,0.6,-0.2}
+        m.lifetime,m.speed,m.radial_speed={5,5},{0.2,0.2},1
+        emitter.spawns=test_burst(COUNT)
+        particles,_,_:=range_frames(t,f,{emitter},emitter.id,emitter.capacity)
+        emitter.stateless=true
+        seen:=0
+        for p in particles {
+            if p.lifetime<=0 {continue}
+            emitter.spawns[0].age=p.age
+            for i in 0..<u32(COUNT) {
+                want,_,live:=stateless_eval(&emitter,i)
+                if !live || want.seed!=p.seed {continue}
+                seen+=1
+                place:=p.position+f.sync.pool.origin
+                testing.expectf(t,linalg.length(place-want.position)<1e-3,"%v: %v, not %v",shape,place,want.position)
+                testing.expectf(t,linalg.length(p.velocity-want.velocity)<1e-2,"%v: speed %v, not %v",shape,p.velocity,want.velocity)
+            }
+        }
+        testing.expectf(t,seen==COUNT,"%v: %d particles",shape,seen)
+    }
+}
+
 @(test)
 a_channel_birth_aligns_the_cone_with_its_surface_normal :: proc(t:^testing.T) {
     f, initialized := gpu_fixture(t, 64, 48)

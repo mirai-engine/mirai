@@ -32,7 +32,7 @@ PARTICLE_MAX_PARAMETERS :: 32 // of the program of a layer
 PARTICLE_EFFECT_PARAMETERS :: 256 // of all the layers of an effect
 PARTICLE_MESHES :: 4
 
-Particle_Shape :: enum u32 {Point,Sphere,Hemisphere,Cone,Box,Circle,Line,Surface}
+Particle_Shape :: enum u32 {Point,Sphere,Hemisphere,Cone,Box,Circle,Line,Surface,Cylinder}
 // Light: the particles draw nothing and give only their lights (light).
 Particle_Render :: enum u32 {Billboard,Velocity,Horizontal,Ribbon,Mesh,Beam,Light}
 // How a sprite, a ribbon or a beam covers what is behind it: Additive adds
@@ -99,7 +99,8 @@ Particle_Light :: struct {
 }
 
 // The shape faces +Y of the entity, where a cone opens; the particles leave
-// it along its normal, or along +Y from a box and a line. A Surface starts
+// it along its normal (outward from the axis of a circle and a cylinder), or
+// along +Y from a box and a line. A Surface starts
 // them on the triangles of a mesh, by their area, and they leave along its
 // normal with the velocity of the surface times inherit_velocity; a skinned
 // mesh moves its triangles, and the particles start where they are drawn.
@@ -115,12 +116,13 @@ Particle_Info :: struct {
     rate_over_distance:f32 `mirai:"min=0,unit=1/m"`, // per metre the entity travels
     bursts:[PARTICLE_BURSTS]Particle_Burst,
     shape:Particle_Shape `mirai:"section=Shape"`,
-    shape_size:[3]f32 `mirai:"min=0,unit=m"`, // radius in x, half extents of a box, half length of a line
+    shape_size:[3]f32 `mirai:"min=0,unit=m"`, // radius in x, half extents of a box, half length of a line; half height of a cylinder in y
+    shape_offset:[3]f32 `mirai:"unit=m"`,     // from the entity to the center of the shape, in its axes
     shape_angle:f32 `mirai:"angle,min=0"`,    // of a cone, from its axis
-    shell:f32 `mirai:"min=0,max=1"`,          // 0: from the volume of the shape, 1: from its surface
+    shell:f32 `mirai:"min=0,max=1"`,          // 0: from the volume of the shape, 1: from its surface (of a cylinder, its side)
     lifetime:[2]f32 `mirai:"section=Motion,min=0,unit=s"`, // each particle takes a value between both
     speed:[2]f32 `mirai:"unit=m/s"`,          // along the normal of the shape
-    radial_speed:f32 `mirai:"unit=m/s"`,     // away from the birth origin, negative inward
+    radial_speed:f32 `mirai:"unit=m/s"`,     // away from the center of the shape, or from the axis of a cylinder, negative inward
     velocity:[2][3]f32 `mirai:"unit=m/s"`,    // in the space of the entity, between both, besides speed
     size:[2]f32 `mirai:"section=Look,min=0,unit=m"`,
     rotation:[2]f32 `mirai:"angle"`,
@@ -298,7 +300,7 @@ particle_validate :: proc(desc:Particle_Desc) -> Particle_Problem {
 @(private="file")
 particle_info_problem :: proc(p:^Particle_Info,coupled:bool) -> Particle_Problem {
     if field,ok:=particle_finite(p);!ok {return {field,"Use finite numbers"}}
-    if p.shape>max(Particle_Shape) {return {"shape","Use Point, Sphere, Hemisphere, Cone, Box, Circle, Line or Surface"}}
+    if p.shape>max(Particle_Shape) {return {"shape","Use Point, Sphere, Hemisphere, Cone, Box, Circle, Line, Surface or Cylinder"}}
     if p.render>max(Particle_Render) {return {"render","Use Billboard, Velocity, Horizontal, Ribbon, Mesh, Beam or Light"}}
     if p.blend>max(Particle_Blend) {return {"blend","Use Additive, Alpha, Multiply or Distort"}}
     if p.distortion<0 {return {"distortion","Use a distance of zero or more metres"}}
