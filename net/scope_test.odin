@@ -364,22 +364,24 @@ deep_families_follow_the_root_and_motion_only_ages_on_filter_ticks :: proc(t:^te
 }
 
 // Each spatial object is once where its radius says, linked both ways, and the
-// maximum radius is of those in cells alone, so it never passes a cell.
+// maximum radius of a tier is of those in its cells alone, so it never passes
+// one of them.
 @(private="file")
 grid_consistent :: proc(t:^testing.T,h:^Host,loc:=#caller_location) -> bool {
     r:=&h.back.repl
     cell:=h.desc.replication.cell_size
-    widest:=f32(0)
+    widest:[2]f32
     larges:=0
     for o in 0..<r.high {
         place:=Grid_Place.None
-        if r.live[o]==1 && r.filter[o]==.Spatial {place=r.radius[o]>cell?.Large:.Cell}
+        if r.live[o]==1 && r.filter[o]==.Spatial {place=r.radius[o]<=cell?.Cell:r.radius[o]<=8*cell?.Coarse:.Large}
         if !testing.expectf(t,r.grid_place[o]==place,"object %v of radius %v is in %v, not in %v",o,r.radius[o],r.grid_place[o],place,loc=loc) {return false}
         if place==.None {continue}
         head:=r.grid_large
-        if place==.Cell {
-            widest=max(widest,r.radius[o])
-            head,_=base.hash_map_get(&r.grid,grid_position_key(r.position[o],cell))
+        if place!=.Large {
+            tier:=place==.Coarse?1:0
+            widest[tier]=max(widest[tier],r.radius[o])
+            head,_=base.hash_map_get(&r.grid,grid_position_key(r.position[o],place,cell))
         } else {
             larges+=1
         }
@@ -393,12 +395,12 @@ grid_consistent :: proc(t:^testing.T,h:^Host,loc:=#caller_location) -> bool {
     }
     listed:=0
     for at:=r.grid_large;at>=0 && listed<=r.high;at=r.grid_next[at] {listed+=1}
-    return testing.expect_value(t,listed,larges,loc=loc) && testing.expect_value(t,r.max_radius,widest,loc=loc) && testing.expect(t,r.max_radius<=cell,loc=loc)
+    return testing.expect_value(t,listed,larges,loc=loc) && testing.expect_value(t,r.max_radius,widest,loc=loc) && testing.expect(t,r.max_radius[0]<=cell && r.max_radius[1]<=8*cell,loc=loc)
 }
 
 // The connection looks from the origin as far as 10 m, over cells of 8 m where the widest small object has 2 m.
 @(test)
-a_large_object_scopes_like_a_small_one_without_widening_the_cells_of_the_rest :: proc(t:^testing.T) {
+an_object_of_any_tier_scopes_like_a_small_one_without_widening_the_cells_of_the_rest :: proc(t:^testing.T) {
     s:=new(Scene);defer free(s)
     scene_init(s,1,{max_objects=32,cell_size=8,filter_interval=1,hysteresis=1,leave_margin=-1});defer scene_destroy(s)
     connection_set_view(s.server,s.on_server[0],{},10)
@@ -408,30 +410,43 @@ a_large_object_scopes_like_a_small_one_without_widening_the_cells_of_the_rest ::
     chain,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial,position={500,0,0},radius=200})
     child,_:=object_create(s.server,{type=s.tp.prop,parent=chain})
     other,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial,position={-900,0,0},radius=300})
-    Case :: struct {name:string,x,radius:f32,filter:Filter,visibility:u32,inside:bool,place:Grid_Place,widest:f32}
+    Case :: struct {name:string,x,radius:f32,filter:Filter,visibility:u32,inside:bool,place:Grid_Place,widest:[2]f32}
     cases:=[]Case{
-        {"far",500,200,.Spatial,0,false,.Large,2},
-        {"its edge enters",209,200,.Spatial,0,true,.Large,2},
-        {"its edge leaves",211,200,.Spatial,0,false,.Large,2},
-        {"it grows in reach",211,202,.Spatial,0,true,.Large,2},
-        {"it shrinks into a cell, out",211,4,.Spatial,0,false,.Cell,4},
-        {"small, it moves in",13,4,.Spatial,0,true,.Cell,4},
-        {"small, it moves out",15,4,.Spatial,0,false,.Cell,4},
-        {"as wide as a cell",17,8,.Spatial,0,true,.Cell,8},
-        {"just wider than a cell",18.25,8.5,.Spatial,0,true,.Large,2},
-        {"back in the same cell",18.25,1,.Spatial,0,false,.Cell,2},
-        {"large and moved at once",-150,200,.Spatial,0,true,.Large,2},
-        {"in reach, of a bit the connection lacks",-150,200,.Spatial,1,false,.Large,2},
-        {"always",-5000,200,.Always,0,true,.None,2},
-        {"spatial again",-5000,200,.Spatial,0,false,.Large,2},
-        {"none",0,200,.None,0,false,.None,2},
-        {"large from none",0,200,.Spatial,0,true,.Large,2},
-        {"always at the view",0,200,.Always,0,true,.None,2},
-        {"small from always",0,1,.Spatial,0,true,.Cell,2},
-        {"the largest radius",1e30,max(f32),.Spatial,0,true,.Large,2},
-        {"no radius that far",1e30,0,.Spatial,0,false,.Cell,2},
-        {"no radius",10,0,.Spatial,0,true,.Cell,2},
-        {"large to the end",209,200,.Spatial,0,true,.Large,2},
+        {"far",500,200,.Spatial,0,false,.Large,{2,0}},
+        {"its edge enters",209,200,.Spatial,0,true,.Large,{2,0}},
+        {"its edge leaves",211,200,.Spatial,0,false,.Large,{2,0}},
+        {"it grows in reach",211,202,.Spatial,0,true,.Large,{2,0}},
+        {"it shrinks into a cell, out",211,4,.Spatial,0,false,.Cell,{4,0}},
+        {"small, it moves in",13,4,.Spatial,0,true,.Cell,{4,0}},
+        {"small, it moves out",15,4,.Spatial,0,false,.Cell,{4,0}},
+        {"as wide as a cell",17,8,.Spatial,0,true,.Cell,{8,0}},
+        {"just wider than a cell",18.25,8.5,.Spatial,0,true,.Coarse,{2,8.5}},
+        {"coarse, it moves out in its cell",19,8.5,.Spatial,0,false,.Coarse,{2,8.5}},
+        {"coarse, it grows in reach",19,10,.Spatial,0,true,.Coarse,{2,10}},
+        {"coarse, it shrinks out of reach",19,8.5,.Spatial,0,false,.Coarse,{2,8.5}},
+        {"coarse, it moves out by cells",300,40,.Spatial,0,false,.Coarse,{2,40}},
+        {"coarse, it moves in from another cell",-49,40,.Spatial,0,true,.Coarse,{2,40}},
+        {"as wide as a coarse cell",73,64,.Spatial,0,true,.Coarse,{2,64}},
+        {"just wider than a coarse cell",74,64.5,.Spatial,0,true,.Large,{2,0}},
+        {"coarse from large",74,63,.Spatial,0,false,.Coarse,{2,63}},
+        {"small from coarse",12,3,.Spatial,0,true,.Cell,{3,0}},
+        {"coarse in the cell at the origin",12,9,.Spatial,0,true,.Coarse,{2,9}},
+        {"coarse, of a bit the connection lacks",12,9,.Spatial,1,false,.Coarse,{2,9}},
+        {"always from coarse",12,9,.Always,0,true,.None,{2,0}},
+        {"coarse from always",12,9,.Spatial,0,true,.Coarse,{2,9}},
+        {"back in the same cell",18.25,1,.Spatial,0,false,.Cell,{2,0}},
+        {"large and moved at once",-150,200,.Spatial,0,true,.Large,{2,0}},
+        {"in reach, of a bit the connection lacks",-150,200,.Spatial,1,false,.Large,{2,0}},
+        {"always",-5000,200,.Always,0,true,.None,{2,0}},
+        {"spatial again",-5000,200,.Spatial,0,false,.Large,{2,0}},
+        {"none",0,200,.None,0,false,.None,{2,0}},
+        {"large from none",0,200,.Spatial,0,true,.Large,{2,0}},
+        {"always at the view",0,200,.Always,0,true,.None,{2,0}},
+        {"small from always",0,1,.Spatial,0,true,.Cell,{2,0}},
+        {"the largest radius",1e30,max(f32),.Spatial,0,true,.Large,{2,0}},
+        {"no radius that far",1e30,0,.Spatial,0,false,.Cell,{2,0}},
+        {"no radius",10,0,.Spatial,0,true,.Cell,{2,0}},
+        {"coarse until it is moved",30,24,.Spatial,0,true,.Coarse,{2,24}},
     }
     r:=&s.server.back.repl
     pr:=&s.server.back.peers[0].repl
@@ -453,8 +468,14 @@ a_large_object_scopes_like_a_small_one_without_widening_the_cells_of_the_rest ::
         testing.expectf(t,!bitset_test(pr.scope,index(other)),"%s: the other large object is out of reach",c.name)
         if !grid_consistent(t,s.server) {return}
     }
-    // Moving a large object touches no cell.
+    // Moving a coarse object inside its cell or a large one anywhere touches no cell.
     updates:=r.grid_updates
+    for i in 0..<20 {object_set_position(s.server,chain,{10+f32(i),0,0});scene_tick(s,&tick)}
+    testing.expect_value(t,r.grid_updates,updates)
+    object_set_radius(s.server,chain,200)
+    scene_tick(s,&tick)
+    testing.expect_value(t,r.grid_updates,updates+1)
+    updates=r.grid_updates
     for i in 0..<20 {object_set_position(s.server,chain,{209-f32(i)*8,0,0});scene_tick(s,&tick)}
     testing.expect_value(t,r.grid_updates,updates)
     for _ in 0..<20 {scene_tick(s,&tick)}
@@ -490,18 +511,19 @@ roaming_objects_of_any_size_keep_the_grid_whole_and_its_memory_still :: proc(t:^
         context.allocator=mem.tracking_allocator(&track)
         s:=new(Scene);defer free(s)
         scene_init(s,2,{max_objects=64,cell_size=8,filter_interval=1,hysteresis=1,leave_margin=-1});defer scene_destroy(s)
-        // The first is short enough to look its cells up, the second goes over the objects.
+        // The first is short enough to look the cells of both tiers up, the second goes over the objects.
         connection_set_view(s.server,s.on_server[0],{200,0,200},4)
         connection_set_view(s.server,s.on_server[1],{0,0,0},60)
-        // Below, at and just past a cell, a chain of conveyors and the largest there is.
-        RADII :: [?]f32{0,1,8,8.001,40,200,max(f32)}
+        // Below, at and just past a cell of each tier, a chain of conveyors and the largest there is.
+        RADII :: [?]f32{0,1,8,8.001,40,64,64.01,200,max(f32)}
         radii:=RADII
         state:=u64(31)
         place :: proc(state:^u64) -> [3]f32 {return {f32(rng_unit(state))*800-400,0,f32(rng_unit(state))*800-400}}
         objects:[40]Object
         r:=&s.server.back.repl
         tick:=u32(0)
-        seen,larges:=0,0
+        seen:=0
+        places:[Grid_Place]int
         allocations:=i64(0)
         for step in 0..<400 {
             for &object in objects {
@@ -525,7 +547,7 @@ roaming_objects_of_any_size_keep_the_grid_whole_and_its_memory_still :: proc(t:^
             if !grid_consistent(t,s.server) {return}
             for o in 0..<r.high {
                 if r.live[o]!=1 || r.filter[o]!=.Spatial {continue}
-                larges+=int(r.grid_place[o]==.Large)
+                places[r.grid_place[o]]+=1
                 for &p,i in s.server.back.peers[:2] {
                     inside:=view_reaches(r,&p.repl,o)
                     seen+=int(inside)
@@ -535,7 +557,7 @@ roaming_objects_of_any_size_keep_the_grid_whole_and_its_memory_still :: proc(t:^
             // What grows by use has grown by then.
             if step==200 {allocations=track.total_allocation_count}
         }
-        testing.expect(t,seen>0 && larges>0)
+        testing.expect(t,seen>0 && places[.Cell]>0 && places[.Coarse]>0 && places[.Large]>0)
         testing.expect_value(t,track.total_allocation_count,allocations)
     }
     testing.expect_value(t,len(track.allocation_map),0)

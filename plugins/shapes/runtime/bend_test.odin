@@ -173,8 +173,9 @@ counted_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,
 // A world bends as many meshes as the budget holds, each entity with a copy it
 // finds again and that stays its own when others go, and past it says how many
 // it draws unbent. Room comes only with a copy more than there ever were: a
-// frame that stays as it was asks for no memory and writes nothing, and what
-// one leaves another takes.
+// frame that stays as it was asks for no memory and writes nothing, nor does it
+// ask when entities of any index take turns, and what one leaves, however it
+// stops being bent, another takes in the same frame.
 @(test)
 a_world_bends_up_to_its_budget_and_says_what_it_leaves_unbent :: proc(t:^testing.T) {
     counted:=Counted{owner=context.allocator}
@@ -298,6 +299,40 @@ a_world_bends_up_to_its_budget_and_says_what_it_leaves_unbent :: proc(t:^testing
     core.add(&w.hidden,again,render.Hidden{})
     frame(w,&state,app,&poses,problems)
     testing.expect(t,core.entity_map_get(&state.bent,again)==nil && len(state.bent.values)==BEND_BUDGET-1,"hidden, it has no copy")
+
+    // At the budget, one stops being bent and another starts, in one frame: it is bent at once, nothing is said and
+    // no memory is asked for, though each that comes is the first of its page of entity indices. The first copy
+    // after the world grew made room for all of them; the map of the renderer, of others, gets its own here.
+    Leaves :: enum {Hidden,Mesh,World,Shape,Bend}
+    comes:[Leaves]core.Entity
+    for &e in comes {
+        for _ in 0..<core.ROWS_PAGE {core.create(&w.entities)}
+        e=core.create(&w.entities)
+        core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube})
+        core.add(&w.worlds,e,core.World_Transform{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
+    }
+    for _ in 0..<core.ROWS_PAGE {core.create(&w.entities)}
+    bend_new(w,-8)
+    frame(w,&state,app,&poses,problems)
+    testing.expect(t,core.entity_map_reserve(&poses.poses,BEND_BUDGET,core.raw_indices(core.raw(&w.bends))))
+    for how,i in Leaves {
+        said_before,last:=said.count,comes[how]
+        goes:=entities[100+i]
+        switch how {
+        case .Hidden: core.add(&w.hidden,goes,render.Hidden{})
+        case .Mesh:   core.remove(&w.meshes,goes)
+        case .World:  core.remove(&w.worlds,goes)
+        case .Shape:  core.add(&w.shapes,goes,Shape{})
+        case .Bend:   core.remove(&w.bends,goes)
+        }
+        core.add(&w.bends,last,bend_of(-9-i))
+        test_world_settle(w)
+        asked=counted.asked
+        frame(w,&state,app,&poses,problems)
+        testing.expectf(t,counted.asked==asked,"%v: it asks for memory %d times",how,counted.asked-asked)
+        testing.expectf(t,said.count==said_before && problems.count==1,"%v: it says %d are unbent",how,said.count-said_before)
+        testing.expectf(t,core.entity_map_get(&state.bent,goes)==nil && core.entity_map_get(&state.bent,last)!=nil && len(state.bent.values)==BEND_BUDGET && len(state.jobs)==1,"%v: the one that comes takes the room of the one that goes",how)
+    }
     shapes_bend_release(&state,renderer,&poses)
     testing.expect(t,len(state.bent.values)==0 && len(poses.poses.values)==0,"a world that goes leaves no copy")
 }

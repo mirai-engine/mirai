@@ -59,8 +59,9 @@ spline_mesh_bends :: proc(lay:Spline_Mesh,spline:^volume.Spline,length:f32,out:^
         here:=min(share*f32(i),reached[steps])
         for at<steps-1 && reached[at+1]<here {at+=1}
         between:=(here-reached[at])/max(reached[at+1]-reached[at],1e-9)
-        p,tangent:=mm.path_at(points,at/SPLINE_MESH_STEPS,(f32(at%SPLINE_MESH_STEPS)+between)/SPLINE_MESH_STEPS)
-        tangent=linalg.normalize0(tangent)*share
+        segment,t:=at/SPLINE_MESH_STEPS,(f32(at%SPLINE_MESH_STEPS)+between)/SPLINE_MESH_STEPS
+        p,_:=mm.path_at(points,segment,t)
+        tangent:=mm.path_direction(points,segment,t)*share
         if i<count {out[i]={start=p.position,start_tangent=tangent,start_roll=p.roll,scale=lay.scale,forward=lay.forward,mesh_up=lay.mesh_up}}
         if i>0 {out[i-1].end,out[i-1].end_tangent,out[i-1].end_roll=p.position,tangent,p.roll}
     }

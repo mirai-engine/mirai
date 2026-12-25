@@ -167,14 +167,16 @@ water_along_a_path_holds_between_its_banks_and_carries_what_floats :: proc(t:^te
 
 // A river follows from above the tangents its points are given, its water on
 // its curve and none where it would go without them, and those that rise do
-// not raise it: it falls from point to point all the same. One that is not a
-// number makes none.
+// not raise it: it falls from point to point all the same. One straight up or
+// down over level points is left no length, and is a cusp, not automatic: the
+// water stops at its point and still flows its way. One that is not a number
+// makes none.
 @(test)
 a_river_follows_its_tangents_and_never_rises :: proc(t:^testing.T) {
     w:World
     testing.expect(t,test_world(&w))
     defer world_destroy(&w)
-    path:=[]Path_Point{{position={0,2,0},width=4,height=2,speed=1,leave={90,30,0}},{position={0,1,-40},width=4,height=2,speed=1,arrive={-90,-60,0}}}
+    path:=[]Path_Point{{position={0,2,0},width=4,height=2,speed=1,tangent=.Broken,leave={90,30,0}},{position={0,1,-40},width=4,height=2,speed=1,tangent=.Broken,arrive={-90,-60,0}}}
     river:=fluid_create(&w,{shape=.Path,density=1000},path)
     points:[FLUID_PATH_POINTS]Path_Point
     if !testing.expect(t,river!={} && fluid_path(&w,river,&points)==2) {return}
@@ -188,6 +190,16 @@ a_river_follows_its_tangents_and_never_rises :: proc(t:^testing.T) {
     }
     _,straight:=fluid_sample(&w,{0,1,-20})
     testing.expect(t,!straight,"no water between the points, which it goes round")
+    for c in ([]struct{name:string,tangent:math.Path_Tangent,upright:f32}{{"up",.Broken,9},{"down",.Broken,-9},{"in line",.Aligned,-9},{"automatic",.Auto,-9}}) {
+        level:=[]Path_Point{{position={0,1,0},width=4,height=2,speed=1},{position={0,1,-40},width=4,height=2,speed=1,tangent=c.tangent,arrive={0,c.upright,0},leave={0,c.upright,0}},{position={30,1,-40},width=4,height=2,speed=1}}
+        if !testing.expectf(t,fluid_set(&w,river,{shape=.Path,density=1000},level) && fluid_path(&w,river,&points)==3,"%s: a river",c.name) {continue}
+        q:=points[1]
+        _,_,_,into:=math.path_segment(points[:3],0)
+        testing.expectf(t,q.tangent==c.tangent && q.arrive=={} && q.leave=={} && (into=={})==(c.tangent!=.Auto),"%s: %v, the curve comes in with %v",c.name,q,into)
+        // Outside the turn the nearest place is the point itself.
+        sample,ok:=fluid_sample(&w,{-0.5,0.5,-40.5})
+        testing.expectf(t,ok && length(sample.current)>0.99,"%s: it flows at %v",c.name,sample.current)
+    }
     bad:=[2]Path_Point{path[0],path[1]}
     bad[1].arrive.x=cmath.nan_f32()
     testing.expect_value(t,fluid_create(&w,{shape=.Path,density=1000},bad[:]),Fluid_Handle{})

@@ -68,7 +68,7 @@ a_mesh_repeats_along_its_spline_as_often_as_it_fits :: proc(t:^testing.T) {
     // A belt that climbs a quarter turn, with the tangents of its arc: round, and in pieces of one length.
     RADIUS :: f32(4)
     long:=mm.arc_tangent(0.5*math.PI,RADIUS)
-    climb:=volume.Spline{count=2,points={0={width=1,leave={0,0,-long}},1={position={0,RADIUS,-RADIUS},width=1,arrive={0,long,0}}}}
+    climb:=volume.Spline{count=2,points={0={width=1,tangent=.Broken,leave={0,0,-long}},1={position={0,RADIUS,-RADIUS},width=1,tangent=.Broken,arrive={0,long,0}}}}
     count=spline_mesh_bends(SPLINE_MESH_DEFAULT,&climb,1,&out)
     testing.expect_value(t,count,6)
     for &b in out[:max(count,0)] {
@@ -77,6 +77,14 @@ a_mesh_repeats_along_its_spline_as_often_as_it_fits :: proc(t:^testing.T) {
             testing.expectf(t,abs(linalg.length(p-{0,RADIUS,0})-RADIUS)<0.01,"%v is off the arc",p)
         }
         testing.expectf(t,abs(linalg.length(b.end-b.start)-1.044)<0.01,"a piece of %v m",linalg.length(b.end-b.start))
+    }
+
+    // Two straights that meet, and end, in cusps: the mesh keeps its section there, across the way of the curve.
+    cusps:=volume.Spline{count=3,points={0={width=1,tangent=.Broken},1={position={0,0,-6},width=1,tangent=.Broken},2={position={6,0,-6},width=1,tangent=.Broken}}}
+    count=spline_mesh_bends(SPLINE_MESH_DEFAULT,&cusps,1,&out)
+    testing.expect_value(t,count,12)
+    for &b,i in out[:max(count,0)] {
+        testing.expectf(t,abs(linalg.length(b.start_tangent)-1)<1e-3 && abs(linalg.length(b.end_tangent)-1)<1e-3,"piece %d goes from %v to %v",i,b.start_tangent,b.end_tangent)
     }
 }
 

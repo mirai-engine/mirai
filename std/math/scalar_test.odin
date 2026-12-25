@@ -3,6 +3,7 @@ package mirai_math
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "mirai:std/base"
 
 @(test)
 remap_and_steps_map_ranges :: proc(t:^testing.T) {
@@ -287,18 +288,18 @@ test_split_apart :: proc(points,cut:[]Path_Point,segment:int,t:f32) -> (apart:f3
     return
 }
 
-// Without tangents a path is the Catmull-Rom curve seen from above, and one
-// given on a side of a point changes the segment of that side alone. An arc
+// With automatic tangents a path is the Catmull-Rom curve seen from above, and
+// one given on a side of a point changes the segment of that side alone. An arc
 // between two straights joins them in one direction, each with a tangent as
 // long as its own segment takes: the straights stay straight and the arc round.
-// The box of a segment holds its curve whatever way its tangents carry it, also
-// over points at one height, and a sampled path takes the length it has.
+// A sampled path takes the length it has.
 @(test)
 a_path_follows_the_tangents_it_is_given :: proc(t:^testing.T) {
     automatic:=[]Path_Point{{position={0,0,0},width=2},{position={6,1,-4},width=1,roll=1},{position={0,1,-8},width=1},{position={6,3,-12},width=4}}
     sided:=[4]Path_Point{}
     copy(sided[:],automatic)
-    sided[1].leave={0,9,0}
+    _,_,_,arrive:=path_segment(automatic,0)
+    sided[1].tangent,sided[1].arrive,sided[1].leave=.Broken,arrive,{0,9,0}
     for k in 0..=32 {
         u:=f32(k)/32
         for i in 0..<3 {
@@ -318,8 +319,8 @@ a_path_follows_the_tangents_it_is_given :: proc(t:^testing.T) {
     round:=arc_tangent(0.5*math.PI,RADIUS)
     belt:=[]Path_Point{
         {position={0,2,10}},
-        {position={0,2,0},arrive={0,0,-10},leave={0,0,-round}},
-        {position={RADIUS,2,-RADIUS},arrive={round,0,0},leave={20,0,0}},
+        {position={0,2,0},tangent=.Aligned,arrive={0,0,-10},leave={0,0,-round}},
+        {position={RADIUS,2,-RADIUS},tangent=.Aligned,arrive={round,0,0},leave={20,0,0}},
         {position={RADIUS+20,2,-RADIUS}},
     }
     for k in 0..=64 {
@@ -346,26 +347,115 @@ a_path_follows_the_tangents_it_is_given :: proc(t:^testing.T) {
         testing.expectf(t,far<c.off,"an arc of %v degrees is %v of its radius off",c.degrees,far)
     }
 
-    for c in ([]struct{name:string,points:[]Path_Point,low,high:f32}{ // of y
-        {"level",{{position={0,1,0}},{position={4,1,0}}},1,1},
-        {"a hump over two points at one height",{{leave={0,12,0}},{position={4,0,0},arrive={0,-12,0}}},0,4},
-        {"a dip and a hump",{{leave={0,-9,6}},{position={4,0,0},arrive={0,-9,-6}}},-3,3},
-        {"straight up",{{leave={0,8,0}},{position={0,8,0},arrive={0,8,0}}},0,8},
-        {"automatic",automatic[1:3],1,1},
-    }) {
-        box:=path_segment_box(c.points,0)
-        testing.expectf(t,abs(box.min.y-c.low)<1e-5 && abs(box.max.y-c.high)<1e-5,"%s: %v",c.name,box)
-        for k in 0..=64 {
-            p,_:=path_at(c.points,0,f32(k)/64)
-            testing.expectf(t,aabb_contains_point(aabb_expand(box,1e-5),p.position),"%s: %v out of %v",c.name,p.position,box)
-        }
-    }
-
-    hump:=[]Path_Point{{leave={0,60,0},width=1},{position={4,0,0},arrive={0,-60,0},width=1}}
+    hump:=[]Path_Point{{tangent=.Broken,leave={0,60,0},width=1},{position={4,0,0},tangent=.Broken,arrive={0,-60,0},width=1}}
     samples:[128]Path_Point
     count:=path_sample(hump,1,samples[:])
     testing.expect(t,count>20 && samples[0].leave=={} && samples[count-1].arrive=={},"a hump of 30 m takes samples for its length, without tangents")
-    for i in 1..<count {testing.expectf(t,linalg.length(samples[i].position-samples[i-1].position)<3,"a gap at %d",i)}
+    for i in 1..<count {testing.expectf(t,samples[i].tangent==.Auto && linalg.length(samples[i].position-samples[i-1].position)<3,"a gap at %d",i)}
+}
+
+// A tangent given of no length is a cusp, not an automatic one: the curve stops
+// at its point, and still goes a way there, out of it or into it.
+@(test)
+a_tangent_of_no_length_is_a_cusp :: proc(t:^testing.T) {
+    corner:=[]Path_Point{{},{position={4,0,0}},{position={4,3,9}}}
+    for mode in Path_Tangent {
+        corner[1].tangent=mode
+        _,_,_,into:=path_segment(corner,0)
+        _,out,_,_:=path_segment(corner,1)
+        testing.expectf(t,(into=={})==(mode!=.Auto) && (out=={})==(mode!=.Auto),"%v: %v and %v",mode,into,out)
+        before,after:=path_direction(corner,0,1),path_direction(corner,1,0)
+        testing.expectf(t,abs(linalg.length(before)-1)<1e-5 && abs(linalg.length(after)-1)<1e-5,"%v: it goes %v and then %v",mode,before,after)
+    }
+    bowed:=[]Path_Point{{tangent=.Broken},{position={4,0,0},tangent=.Broken,arrive={0,-6,0}}}
+    still:=[]Path_Point{{tangent=.Broken},{tangent=.Broken}}
+    both:=[]Path_Point{{tangent=.Broken},{position={0,0,-2},tangent=.Broken}}
+    for c in ([]struct{name:string,points:[]Path_Point,segment:int,t:f32,way:Vec3}{
+        {"out of a cusp, toward the tangent at the other end",bowed,0,0,linalg.normalize(Vec3{12,6,0})},
+        {"where the curve goes on",bowed,0,1,{0,-1,0}},
+        {"out of a cusp into another",both,0,0,{0,0,-1}},{"into it",both,0,1,{0,0,-1}},
+        {"no length",still,0,0.5,{}},{"no segment",both,1,0,{}},{"none before",both,-1,1,{}},
+    }) {
+        way:=path_direction(c.points,c.segment,c.t)
+        testing.expectf(t,linalg.length(way-c.way)<1e-5,"%s: %v",c.name,way)
+    }
+}
+
+// The box of a segment holds its curve and is no larger, whatever way its
+// tangents carry it: the Bezier polygon of the arch here is a third higher, and
+// that of the S more than three times as wide.
+@(test)
+the_box_of_a_path_segment_is_that_of_its_curve :: proc(t:^testing.T) {
+    S :: f32(0.8660254) // 9 * t * (1 - t) * (2 t - 1) at its highest
+    for c in ([]struct{name:string,points:[]Path_Point,low,high:f32}{ // of y
+        {"level",{{position={0,1,0}},{position={4,1,0}}},1,1},
+        {"an arch",{{tangent=.Broken,leave={0,12,0}},{position={4,0,0},tangent=.Broken,arrive={0,-12,0}}},0,3},
+        {"an S",{{tangent=.Broken,leave={0,-9,6}},{position={4,0,0},tangent=.Broken,arrive={0,-9,-6}}},-S,S},
+        {"an S with every axis turning",{{position={1,0,2},tangent=.Aligned,leave={-30,-9,45}},{position={-3,0,5},tangent=.Aligned,arrive={-24,-9,60}}},-S,S},
+        {"straight up",{{tangent=.Broken,leave={0,8,0}},{position={0,8,0},tangent=.Broken,arrive={0,8,0}}},0,8},
+        {"past one end",{{tangent=.Broken},{position={0,8,0},tangent=.Broken,arrive={0,-27,0}}},0,10.62845},
+        {"between cusps",{{tangent=.Broken},{position={2,8,-3},tangent=.Broken}},0,8},
+        {"automatic",{{position={0,3,0}},{position={6,1,-4}},{position={0,1,-8}}},1,3},
+        {"as large as the squares of f32 are not",{{tangent=.Broken,leave={0,4e30,0}},{position={4,0,0},tangent=.Broken,arrive={0,-4e30,0}}},0,1e30},
+    }) {
+        box:=path_segment_box(c.points,0)
+        near:=1e-4*max(1,abs(c.high))
+        testing.expectf(t,abs(box.min.y-c.low)<near && abs(box.max.y-c.high)<near,"%s: %v",c.name,box)
+        seen:=Aabb{max(f32),-max(f32)}
+        for k in 0..=1024 {
+            p,_:=path_at(c.points,0,f32(k)/1024)
+            testing.expectf(t,aabb_contains_point(aabb_expand(box,1e-2*near),p.position),"%s: %v out of %v",c.name,p.position,box)
+            seen=aabb_merge(seen,{p.position,p.position})
+        }
+        for axis in 0..<3 {testing.expectf(t,seen.min[axis]-box.min[axis]<near && box.max[axis]-seen.max[axis]<near,"%s: %v around %v",c.name,box,seen)}
+    }
+}
+
+// The nearest place of a cubic is as near as the nearest of its samples, also
+// where its tangents fold it far out of the straight between its ends.
+@(test)
+the_nearest_place_of_a_cubic_is_no_farther_than_any_sample :: proc(t:^testing.T) {
+    SAMPLES :: 2048
+    for c in ([]struct{name:string,a,m0,b,m1:Vec3}{
+        {"straight",{0,0,0},{0,0,-12},{0,0,-12},{0,0,-12}},
+        {"a bend",{0,0,0},{0,0,-8},{5,1,-5},{8,0,0}},
+        {"between cusps",{0,0,0},{},{4,0,3},{}},
+        {"a loop",{0,0,0},{90,0,0},{1,0,0.5},{0,20,-90}},
+        {"folded three times",{0,0,0},{120,0,0},{1,2,0},{120,0,0}},
+        {"from a point back to it",{0,0,0},{60,0,30},{0,0,0},{-20,40,0}},
+        {"no length",{1,2,3},{},{1,2,3},{}},
+    }) {
+        rng:=base.rng_make(7)
+        for _ in 0..<64 {
+            // Beside the curve, where the wrong fold is about as near.
+            p:=hermite(c.a,c.m0,c.b,c.m1,random_f32(&rng))+random_in_sphere(&rng)*0.3
+            nearest:=max(f32)
+            for k in 0..=SAMPLES {nearest=min(nearest,linalg.length(hermite(c.a,c.m0,c.b,c.m1,f32(k)/SAMPLES)-p))}
+            at,far:=hermite_nearest(c.a,c.m0,c.b,c.m1,p)
+            testing.expectf(t,at>=0 && at<=1 && abs(linalg.length(hermite(c.a,c.m0,c.b,c.m1,at)-p)-math.sqrt(far))<1e-3,"%s: %v m away at %v",c.name,math.sqrt(far),at)
+            testing.expectf(t,math.sqrt(far)<nearest+1e-3,"%s: %v m from %v, and a sample is %v",c.name,math.sqrt(far),p,nearest)
+        }
+    }
+    nan:=math.nan_f32()
+    for p in ([]Vec3{{nan,0,0},{max(f32),max(f32),0}}) {
+        _,far:=hermite_nearest(Vec3{},Vec3{0,0,-1},Vec3{0,0,-1},Vec3{0,0,-1},p)
+        testing.expectf(t,!(far<max(f32)),"%v is nowhere near: %v",p,far)
+    }
+}
+
+// The tangent of an arc is finite whatever it is asked for: zero for a whole
+// turn or more, or for what is not a number or has no finite length.
+@(test)
+the_tangent_of_an_arc_is_always_finite :: proc(t:^testing.T) {
+    nan,inf:=math.nan_f32(),math.inf_f32(1)
+    for c in ([]struct{angle,radius:f32,zero:bool}{
+        {math.PI,5,false},{-math.PI,5,false},{6.28,5,false},{6.283185,1,false},
+        {math.TAU,5,true},{-math.TAU,5,true},{7,5,true},{1e30,5,true},{0,5,true},{1,0,true},
+        {nan,5,true},{inf,5,true},{-inf,5,true},{1,nan,true},{1,inf,true},{1,-inf,true},{0,inf,true},{6.28,max(f32),true},
+    }) {
+        long:=arc_tangent(c.angle,c.radius)
+        testing.expectf(t,abs(long)<=max(f32) && (long==0)==c.zero && (c.zero || (long>0)==(c.angle>0)),"%v: %v",c,long)
+    }
 }
 
 // A path cut anywhere stays where it was, its automatic tangents too, also
@@ -376,7 +466,8 @@ a_path_split_keeps_its_curve :: proc(t:^testing.T) {
     for c in ([]struct{name:string,points:[]Path_Point}{
         {"two points",{{position={0,0,0},width=1},{position={0,0,-12},width=3,roll=1}}},
         {"automatic",{{position={0,0,0},width=2},{position={6,1,-4},width=1,roll=1},{position={0,1,-8},width=1},{position={6,3,-12},width=4},{position={9,-4,-12},width=1}}},
-        {"given",{{leave={0,12,0}},{position={4,0,0},arrive={0,-12,0},leave={5,0,0}},{position={9,2,3},arrive={0,0,7}}}},
+        {"given",{{tangent=.Broken,leave={0,12,0}},{position={4,0,0},tangent=.Broken,arrive={0,-12,0},leave={5,0,0}},{position={9,2,3},tangent=.Broken,arrive={0,0,7}}}},
+        {"a cusp between automatic ones",{{position={0,0,0}},{position={0,0,-5},tangent=.Aligned},{position={5,2,-5}}}},
         {"there and back",{{position={0,0,0}},{position={0,0,-5}},{position={0,0,0}}}},
     }) {
         for segment in 0..<len(c.points)-1 {
@@ -389,6 +480,13 @@ a_path_split_keeps_its_curve :: proc(t:^testing.T) {
                 copy(own[:],c.points)
                 testing.expect_value(t,path_split(own[:len(c.points)],segment,at,own[:]),count)
                 testing.expectf(t,own==room,"%s: in its own room",c.name)
+                // What was given stays as it was given, a cusp a cusp; the new point and one that was automatic are in line.
+                for p,i in room[:count] {
+                    was:=i==segment+1?Path_Point{}:c.points[i>segment?i-1:i]
+                    beside:=i>=segment && i<=segment+2
+                    testing.expectf(t,p.tangent==(was.tangent==.Auto && beside?.Aligned:was.tangent),"%s: point %d of segment %d is %v",c.name,i,segment,p.tangent)
+                    if was.tangent!=.Auto {testing.expectf(t,(p.arrive=={})==(was.arrive=={}) && (p.leave=={})==(was.leave=={}),"%s: point %d from %v to %v",c.name,i,was,p)}
+                }
                 room={}
             }
         }

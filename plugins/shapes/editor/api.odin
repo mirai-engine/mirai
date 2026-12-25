@@ -36,7 +36,7 @@ Corner_Params :: struct {
     op:Corner_Op,
     at:[3]f32 `mirai:"unit=m,label=World point: the corner nearest it, seen from above for a Spline, is the one changed; a corner is inserted at the point of the nearest edge, which on a Spline is on its curve"`,
     to:[3]f32 `mirai:"optional,unit=m,label=World point where a moved corner goes, taken onto the plane of a Shape or of the loop of an Outline; for Arrive and Leave where the end of the tangent goes, a third of the tangent from its point"`,
-    alone:bool `mirai:"optional,label=Of Arrive and Leave: the tangent of the other side stays as it is and the curve may turn sharply there; without it the other turns in line and keeps its length"`,
+    alone:bool `mirai:"optional,label=Of Arrive and Leave: the point becomes Broken and the tangent of the other side stays as it is, so the curve may turn sharply there; without it the other turns in line and keeps its length unless the point is Broken already, which Automatic undoes"`,
 }
 
 Corner_Result :: struct {
@@ -50,7 +50,7 @@ api_register :: proc(s:^editor.Session) {
     editor.tool_entry(s,TOOL,"Shapes",.Prism,{key=.K,set=true})
     defaults:=Stamp_Params{size=SETTINGS_DEFAULT.size}
     editor.api_method_register(s,{params=type_info_of(Stamp_Params),result=type_info_of(Stamp_Result),name="shapes.stamp",summary="Sweeps a stamp (square, circle, star, heart...) along world points over the polygons of the shapes of a plane, as the Stamp mode of the Shapes tool: adding joins the area to the first shape it touches at the first point or makes one, cutting takes it out of every polygon of the plane, splitting it into shapes or deleting it. One step of undo.",defaults=&defaults,run=api_stamp})
-    editor.api_method_register(s,{params=type_info_of(Corner_Params),result=type_info_of(Corner_Result),name="shapes.corner",summary="Moves, inserts or removes a corner of the polygon of a Shape or a point of a Spline at world points, as the Corners mode of the Shapes tool; a point inserted on a Spline takes the width and height in proportion. Arrive and Leave give the point of a Spline the tangent its curve comes in or goes out with, and Automatic takes both back. A change that would make the edges of a polygon cross is refused. One step of undo.",run=api_corner})
+    editor.api_method_register(s,{params=type_info_of(Corner_Params),result=type_info_of(Corner_Result),name="shapes.corner",summary="Moves, inserts or removes a corner of the polygon of a Shape or a point of a Spline at world points, as the Corners mode of the Shapes tool; a point inserted on a Spline takes the width and height in proportion. Arrive and Leave give the point of a Spline the tangent its curve comes in or goes out with (a cusp when to is the point itself), and Automatic takes both back. A change that would make the edges of a polygon cross is refused. One step of undo.",run=api_corner})
 }
 
 @(private)

@@ -491,6 +491,18 @@ void batch_placement(uint words, float3 anchor, out float4 world[3], out float4 
     batch_instance_placement(p, indices[words + 3u], uint2(indices[words + 4u], indices[words + 5u]), world, inverse);
 }
 
+// The transform alone of that instance, with the basis of its batch where it has one.
+void batch_placement_world(uint words, float3 anchor, float4 basis[3], out float4 world[3]) {
+    float3 p = asfloat(uint3(indices[words], indices[words + 1u], indices[words + 2u])) + anchor;
+    if (basis[0].w == 0.0) {
+        batch_axes_world(batch_instance_axes(indices[words + 3u], uint2(indices[words + 4u], indices[words + 5u])), p, world);
+        return;
+    }
+    world[0] = float4(basis[0].xyz, p.x);
+    world[1] = float4(basis[1].xyz, p.y);
+    world[2] = float4(basis[2].xyz, p.z);
+}
+
 // The box in the world of a box of its own space under a transform.
 void box_transformed(float4 world[3], float3 bounds_min, float3 bounds_max, out float3 low, out float3 high) {
     float3 center = transform_point(world, (bounds_min + bounds_max) * 0.5);
@@ -514,8 +526,11 @@ uint scene_mesh_word(uint index) {
 // The instance an index names, of the scene or of a batch: that of a batch
 // is the row of its batch with its own transforms and box, at rest, and its
 // own wetness when its batch has colors (its tint: instance_tint). Its
-// prev_world is where it is, even of a batch that moves (scene_instance_moving).
-Instance scene_instance(uint index) {
+// prev_world is where it is; with MOVING, where one of a batch that moves was
+// in the frame before (render.Batch_Flag.Moving). The stages that draw motion
+// or test where an instance was ask for it: the others, rays above all, hold
+// scene_instance at every hit and take no code of a second placement.
+Instance scene_instance<let MOVING : bool = false>(uint index) {
     if (!instance_batched(index)) return instances[index];
     Instance inst = batch_row(batch_of(index));
     uint k = index - frame.instance_count - batch_first(inst);
@@ -523,29 +538,16 @@ Instance scene_instance(uint index) {
     if (colors != 0u) inst.wet = float(indices[colors - 1u + k] >> 24u) / 255.0;
     if (inst.custom != 0u) inst.custom += k * 4u;
     float4 basis[3] = inst.prev_world;
-    batch_placement(batch_records(inst) + k * BATCH_WORDS, batch_anchor(inst), inst.world, inst.world_inv);
+    float3 anchor = batch_anchor(inst);
+    uint previous = batch_previous(inst);
+    batch_placement(batch_records(inst) + k * BATCH_WORDS, anchor, inst.world, inst.world_inv);
     batch_basis_placement(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), basis, inst.world, inst.world_inv);
     inst.prev_world = inst.world;
+    if (MOVING && previous != 0u) batch_placement_world(previous + k * BATCH_WORDS, anchor, basis, inst.prev_world);
     float3 low, high;
     transformed_bounds(inst.world, meshes[instance_mesh(inst)], low, high);
     inst.bounds_min.xyz = low;
     inst.bounds_max.xyz = high;
-    return inst;
-}
-
-// The same instance, whose prev_world is where one of a batch that moves was
-// in the frame before (render.Batch_Flag.Moving). The stages that draw motion
-// or test where an instance was take it: the others, rays above all, inline
-// scene_instance at every hit and pay for one placement alone.
-Instance scene_instance_moving(uint index) {
-    Instance inst = scene_instance(index);
-    if (!instance_batched(index)) return inst;
-    Instance row = batch_row(batch_of(index));
-    uint previous = batch_previous(row);
-    if (previous == 0u) return inst;
-    float4 inverse[3];
-    batch_placement(previous + (index - frame.instance_count - batch_first(row)) * BATCH_WORDS, batch_anchor(row), inst.prev_world, inverse);
-    batch_basis_placement(instance_pivot(inst.prev_world), row.prev_world, inst.prev_world, inverse);
     return inst;
 }
 

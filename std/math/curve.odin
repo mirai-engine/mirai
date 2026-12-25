@@ -47,23 +47,84 @@ b_spline :: proc "contextless" (p0,p1,p2,p3:$T,t:f32) -> T {
 
 // The length of the tangents at both ends of a Hermite segment that follows an
 // arc of a circle, turning angle rad at radius: a quarter turn stays within
-// 0.03 % of the radius from the circle, and a tighter one closer. The arc turns
-// less than a whole turn. The same on every platform.
+// 0.03 % of the radius from the circle, and a tighter one closer. Zero for an
+// arc of a whole turn or more, or one whose length is not finite. The same on
+// every platform.
 arc_tangent :: proc "contextless" (angle,radius:f32) -> f32 {
+    if !(abs(angle)<math.TAU) {return 0}
     sin,cos:=sincos_det(0.25*angle)
-    return 4*radius*sin/cos // 4 * radius * tan(angle / 4)
+    long:=4*sin/cos*radius // 4 * tan(angle / 4) * radius
+    return abs(long)<=max(f32)?long:0
+}
+
+// Where the cubic Hermite from a to b, with derivatives m0 and m1 there, passes
+// nearest p, seen from above when all are of two axes: its t and the square of
+// the distance there, not finite when p is not. Chords find the stretch, more of
+// them the farther the tangents carry the curve from the straight, up to
+// NEAREST_CHORDS_MOST, and Newton the place in it.
+hermite_nearest :: proc "contextless" (a,m0,b,m1,p:[$N]f32) -> (t,far:f32) {
+    // The curve as c0 + c1 t + c2 t^2 + c3 t^3, from p.
+    c0,c1,c2,c3:=a-p,m0,3*(b-a)-2*m0-m1,2*(a-b)+m0+m1
+    at :: #force_inline proc "contextless" (c0,c1,c2,c3:[N]f32,t:f32) -> [N]f32 {return c0+t*(c1+t*(c2+t*c3))}
+    // A chord is as far from its curve as the second derivative, the most at an end, over the square of how
+    // many there are: about a hundredth of the straight for the bends of automatic tangents.
+    chords:=NEAREST_CHORDS
+    bend:=math.sqrt(math.sqrt(max(linalg.length2(c2),linalg.length2(c2+3*c3))/(9*linalg.length2(b-a))))
+    if bend>1 {chords=int(min(math.ceil(NEAREST_CHORDS*bend),NEAREST_CHORDS_MOST))}
+    far=max(f32)
+    from:=c0
+    for k in 1..=chords {
+        to:=at(c0,c1,c2,c3,f32(k)/f32(chords))
+        chord:=to-from
+        long:=linalg.length2(chord)
+        s:=long>0?clamp(-linalg.dot(from,chord)/long,0,1):0
+        if d:=linalg.length2(from+chord*s);d<far {far,t=d,(f32(k-1)+s)/f32(chords)}
+        from=to
+    }
+    // Newton on the derivative of the square distance, which is zero at the nearest place, or half of the stretch
+    // that holds it where Newton leaves it, as beside a cusp.
+    found:=t
+    low,high:=max(t-1/f32(chords),0),min(t+1/f32(chords),1)
+    for _ in 0..<NEAREST_STEPS {
+        c:=at(c0,c1,c2,c3,t)
+        d1:=c1+t*(2*c2+t*3*c3)
+        slope:=linalg.dot(c,d1)
+        curve:=linalg.length2(d1)+linalg.dot(c,2*c2+t*6*c3)
+        if slope>0 {high=t} else {low=t}
+        next:=curve>0?clamp(t-slope/curve,0,1):-1
+        if !(next>=low && next<=high) {next=0.5*(low+high)}
+        if abs(next-t)<1e-6 {break}
+        t=next
+    }
+    first:=linalg.length2(at(c0,c1,c2,c3,found))
+    far=linalg.length2(at(c0,c1,c2,c3,t))
+    if first<far {t,far=found,first}
+    return
+}
+@(private) NEAREST_CHORDS :: 8
+@(private) NEAREST_CHORDS_MOST :: 64
+@(private) NEAREST_STEPS :: 8 // two or three are enough away from a cusp
+
+// How the curve of a path passes one of its points. Four bytes, as every field
+// of a Path_Point: its bytes are hashed as they lie and none is padding.
+Path_Tangent :: enum u32 {
+    Auto,    // with the tangents of path_segment, whatever arrive and leave hold
+    Aligned, // with arrive and leave, which who edits one keeps in one line: smooth, with a length on each side
+    Broken,  // with arrive and leave, each on its own: it may turn sharply
 }
 
 // A point of a path, with what lies along it there: its width and height, the
 // speed of what goes along it (water, a walker) and how it leans; and the
 // tangents the curve comes in and goes out with, apart, so an arc meets a
-// straight in one direction with a length for each.
+// straight in one direction with a length for each. One given of no length is
+// a cusp: the curve stops there and may turn any way.
 Path_Point :: struct {
     position:Vec3,
     width,height:f32,
     speed:f32, // m/s toward the last point
     roll:f32,  // rad, around the path, of a mesh laid along it
-    arrive,leave:Vec3, // m, the derivative by t of the segment that ends here and of the one that starts here; zero: automatic (path_segment)
+    tangent:Path_Tangent, // whether the curve takes arrive and leave
+    arrive,leave:Vec3,    // m, unless Auto: the derivative by t of the segment that ends here and of the one that starts here
 }
 
 // The segment of a path from points[segment] to the next as a cubic Hermite:
@@ -83,8 +144,8 @@ path_segment :: proc "contextless" (points:[]Path_Point,segment:int) -> (a,m0,b,
     }
     a,m0=points[segment].position,points[segment].leave
     b,m1=points[segment+1].position,points[segment+1].arrive
-    if m0=={} {m0=automatic(segment>0?points[segment-1].position:2*a-b,a,b)}
-    if m1=={} {m1=automatic(a,b,segment+2<len(points)?points[segment+2].position:2*b-a)}
+    if points[segment].tangent==.Auto {m0=automatic(segment>0?points[segment-1].position:2*a-b,a,b)}
+    if points[segment+1].tangent==.Auto {m1=automatic(a,b,segment+2<len(points)?points[segment+2].position:2*b-a)}
     return
 }
 
@@ -106,24 +167,36 @@ path_at :: proc "contextless" (points:[]Path_Point,segment:int,t:f32) -> (p:Path
     return
 }
 
+// The way a path goes at t, from 0 to 1, of a segment, unit: that of its
+// derivative (path_at) and, at a cusp, where that is zero, the way the curve
+// comes out of it or goes into it. Zero for a segment of no length or one the
+// points do not have.
+path_direction :: proc "contextless" (points:[]Path_Point,segment:int,t:f32) -> Vec3 {
+    _,tangent:=path_at(points,segment,t)
+    if way:=linalg.normalize0(tangent);way!={} {return way}
+    a,m0,b,m1:=path_segment(points,segment)
+    if way:=linalg.normalize0(3*(b-a)-(t<0.5?m1:m0));way!={} {return way}
+    return linalg.normalize0(b-a)
+}
+
 // Puts one more point in a path, at t of a segment, and leaves its curve where
 // it was: De Casteljau cuts the segment, and the points at both ends of it are
-// given the tangents that were automatic, which the new point would change.
+// given the tangents that were automatic, which the new point would change. The
+// new one and those are Aligned.
 // out may be points with room after them. Returns how many points it wrote:
 // zero for a segment the points do not have, a t not between 0 and 1 or an out
 // without room for one more.
 path_split :: proc "contextless" (points:[]Path_Point,segment:int,t:f32,out:[]Path_Point) -> int #no_bounds_check {
     n:=len(points)
     if segment<0 || segment>=n-1 || !(t>0 && t<1) || len(out)<=n {return 0}
-    // Zero would read as automatic: a tangent without length is one too short to move the curve or give a direction.
-    given :: proc "contextless" (v:Vec3) -> Vec3 {return v=={}?{0,1e-30,0}:v}
     a,b:=points[segment],points[segment+1]
     _,m0,_,m1:=path_segment(points,segment)
     middle,tangent:=path_at(points,segment,t)
-    if segment>0 {_,_,_,m:=path_segment(points,segment-1);a.arrive=given(m)}
-    if segment+2<n {_,m,_,_:=path_segment(points,segment+1);b.leave=given(m)}
-    a.leave,middle.arrive=given(m0*t),given(tangent*t)
-    middle.leave,b.arrive=given(tangent*(1-t)),given(m1*(1-t))
+    // An automatic tangent is the same on both sides of its point.
+    if a.tangent==.Auto {a.tangent,a.arrive=.Aligned,m0}
+    if b.tangent==.Auto {b.tangent,b.leave=.Aligned,m1}
+    a.leave,b.arrive=m0*t,m1*(1-t)
+    middle.tangent,middle.arrive,middle.leave=.Aligned,tangent*t,tangent*(1-t)
     copy(out[segment+3:],points[segment+2:])
     copy(out,points[:segment])
     out[segment],out[segment+1],out[segment+2]=a,middle,b
@@ -132,7 +205,7 @@ path_split :: proc "contextless" (points:[]Path_Point,segment:int,t:f32,out:[]Pa
 
 // A path through its points sampled by length: the points and, between two,
 // more on its curve (path_at) about piece apart, or farther when out cannot
-// hold that many, all without tangents. Returns how many it wrote: zero for
+// hold that many, all with automatic tangents. Returns how many it wrote: zero for
 // fewer than two points, a piece that is not above zero, or an out with no room
 // for one more sample than the points.
 path_sample :: proc "contextless" (points:[]Path_Point,piece:f32,out:[]Path_Point) -> int {
@@ -141,7 +214,7 @@ path_sample :: proc "contextless" (points:[]Path_Point,piece:f32,out:[]Path_Poin
     long :: proc "contextless" (points:[]Path_Point,i:int) -> f32 #no_bounds_check {
         a,m0,b,m1:=path_segment(points,i)
         straight:=linalg.length(b-a)
-        if points[i].leave=={} && points[i+1].arrive=={} {return straight}
+        if points[i].tangent==.Auto && points[i+1].tangent==.Auto {return straight}
         return 0.5*(straight+(linalg.length(m0)+linalg.length(3*(b-a)-m0-m1)+linalg.length(m1))/3)
     }
     n:=len(points)
@@ -160,17 +233,30 @@ path_sample :: proc "contextless" (points:[]Path_Point,piece:f32,out:[]Path_Poin
         }
     }
     out[count]=points[n-1]
-    out[count].arrive,out[count].leave={},{}
+    out[count].tangent,out[count].arrive,out[count].leave=.Auto,{},{}
     return count+1
 }
 
-// The box of the curve of a path (path_at) from points[segment] to the next:
-// that of its Bezier polygon, which holds the curve. Zero for a segment the
-// points do not have.
+// The box of the curve of a path (path_at) from points[segment] to the next, as
+// small as holds it: its ends and where each axis turns between them. Zero for
+// a segment the points do not have.
 path_segment_box :: proc "contextless" (points:[]Path_Point,segment:int) -> Aabb {
     a,m0,b,m1:=path_segment(points,segment)
-    c0,c1:=a+m0/3,b-m1/3
-    return {vec3_min(vec3_min(a,b),vec3_min(c0,c1)),vec3_max(vec3_max(a,b),vec3_max(c0,c1))}
+    box:=Aabb{vec3_min(a,b),vec3_max(a,b)}
+    for axis in 0..<3 {
+        // from + out t + c2 t^2 + c3 t^3 turns where its derivative is zero. In f64: the squares of any f32 fit.
+        from,to,out,into:=f64(a[axis]),f64(b[axis]),f64(m0[axis]),f64(m1[axis])
+        c2,c3:=3*(to-from)-2*out-into,2*(from-to)+out+into
+        square:=c2*c2-3*c3*out
+        if !(square>0) {continue}
+        q:=-(c2+math.copy_sign(math.sqrt(square),c2))
+        for t in ([2]f64{q/(3*c3),out/q}) {
+            if !(t>0 && t<1) {continue}
+            turn:=f32(from+t*(out+t*(c2+t*c3)))
+            box.min[axis],box.max[axis]=min(box.min[axis],turn),max(box.max[axis],turn)
+        }
+    }
+    return box
 }
 
 // The box of the curve of a path, as wide as the path on each side.

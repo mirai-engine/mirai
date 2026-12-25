@@ -25,9 +25,11 @@ at the world scale of the child when installing the generated mesh.
 A `Spline` with a `material` draws a ribbon over the ground, without collision, that follows it when
 it changes. A `Shape` on the same entity wins (`shapes.both`).
 
-Every reader of a curve goes through `mm.path_segment`, which gives the tangents of its points or
-the automatic ones: the ribbon, the bends, the river of `physics` and the box of a segment. A river
-takes its tangents from above and never rises by them. The loop of an `Outline` has no curve.
+Every reader of a curve goes through `mm.path_segment`, which gives `arrive` and `leave` of a point
+whose `tangent` is `Aligned` or `Broken` and the automatic ones of one that is `Auto`: the ribbon,
+the bends, the river of `physics` and the box of a segment. A river takes its tangents from above
+and never rises by them; one that levelling leaves no length is a cusp, not `Auto`. The loop of an
+`Outline` has no curve.
 
 ## Bends
 
@@ -36,8 +38,10 @@ a derived child with a `Bend`, one Hermite segment that the GPU bends; `pcg_shap
 To collide it needs a `Collider` of kind `External`.
 
 A world keeps one copy for each entity it draws bent, up to `BEND_BUDGET`; it makes room as they
-come, not in frames that stay as they are. What it leaves unbent it reports: `shapes.bend_budget`
-past the budget, `shapes.bend_memory` when the renderer refuses the vertices.
+come, not in frames that stay as they are. The copies of what is hidden or draws no mesh any more go
+before others are asked for, so one that comes takes their room in the same frame. What it leaves
+unbent it reports: `shapes.bend_budget` past the budget, `shapes.bend_memory` when the renderer
+refuses the vertices.
 
 ## Editing
 
@@ -50,5 +54,7 @@ terrain or `destruct`.
 
 Shortcut **K**: stamp, corners (also of splines and outlines) and brushes. The point of a path that
 is picked has a move gizmo and the ends of its tangents, shown at the control points of the curve.
-Each gesture is one step of undo. API: `shapes.stamp` and `shapes.corner`; brushes are entities of
-the scene.
+Moving one makes the point `Aligned` and turns the other in line; with Alt it makes it `Broken`,
+which it stays in later drags, until Automatic. One moved onto the point is a cusp and leaves the
+other as it is. Each gesture is one step of undo. API: `shapes.stamp` and `shapes.corner`; brushes
+are entities of the scene.

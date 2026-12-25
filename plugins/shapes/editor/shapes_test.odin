@@ -393,6 +393,39 @@ shapes_api_edits_the_points_of_a_spline_from_above :: proc(t:^testing.T) {
     testing.expect(t,failed && core.at(&w.splines,core.row_of(&w.splines,e)).count==3,"a loop keeps three points")
 }
 
+// What a point of a path becomes when one of its tangents is moved: one moved
+// onto the point is a cusp and leaves the other side, one moved alone breaks
+// the point, and a broken one stays so, whatever moves, until Automatic.
+@(test)
+a_tangent_moved_keeps_what_the_point_is :: proc(t:^testing.T) {
+    AT :: [3]f32{0,0,-6}
+    AUTOMATIC :: [3]f32{3,0,-3} // half of the way from the point before to the one after
+    Tangents :: struct {tangent:mm.Path_Tangent,arrive,leave:[3]f32}
+    smooth,broken,cusp:=Tangents{.Aligned,{0,0,-3},{0,0,-6}},Tangents{.Broken,{0,3,0},{6,0,0}},Tangents{.Aligned,{0,0,-3},{}}
+    for c in ([]struct{name:string,from:Tangents,op:Corner_Op,to:[3]f32,alone:bool,now:Tangents}{
+        {"an automatic one out",{},.Leave,{2,0,0},false,{.Aligned,{linalg.length(AUTOMATIC),0,0},{6,0,0}}},
+        {"an automatic one out alone",{},.Leave,{2,0,0},true,{.Broken,AUTOMATIC,{6,0,0}}},
+        {"an automatic one onto its point",{},.Leave,{},false,{.Aligned,AUTOMATIC,{}}},
+        {"out turns in",smooth,.Leave,{2,0,0},false,{.Aligned,{3,0,0},{6,0,0}}},
+        {"in turns out",smooth,.Arrive,{-2,0,0},false,{.Aligned,{6,0,0},{6,0,0}}},
+        {"out onto its point leaves in",smooth,.Leave,{},false,cusp},
+        {"in onto its point leaves out",smooth,.Arrive,{},false,{.Aligned,{},{0,0,-6}}},
+        {"too short to give a line leaves in",smooth,.Leave,{1e-30,0,0},false,{.Aligned,{0,0,-3},{3e-30,0,0}}},
+        {"out of a cusp again",cusp,.Leave,{2,0,0},false,{.Aligned,{3,0,0},{6,0,0}}},
+        {"in beside a cusp",cusp,.Arrive,{-2,0,0},false,{.Aligned,{6,0,0},{}}},
+        {"one alone",smooth,.Leave,{0,1,0},true,{.Broken,{0,0,-3},{0,3,0}}},
+        {"a broken one, not alone",broken,.Leave,{0,0,-1},false,{.Broken,{0,3,0},{0,0,-3}}},
+        {"a broken one onto its point",broken,.Arrive,{},false,{.Broken,{},{6,0,0}}},
+        {"a broken one given back",broken,.Automatic,{},false,{}},
+    }) {
+        corners:=Corners{spline=true,path={count=3,points={0={width=1},1={position=AT,width=1,tangent=c.from.tangent,arrive=c.from.arrive,leave=c.from.leave},2={position={6,0,-6},width=1}}}}
+        testing.expectf(t,corner_apply(&corners,c.op,1,AT+c.to,0,c.alone)==.None,"%s",c.name)
+        q:=corners.path.points[1]
+        testing.expectf(t,q.tangent==c.now.tangent && linalg.length(q.arrive-c.now.arrive)<1e-5 && linalg.length(q.leave-c.now.leave)<1e-5,"%s: %v %v %v",c.name,q.tangent,q.arrive,q.leave)
+        if c.op!=.Automatic {testing.expectf(t,linalg.length(corner_at(&corners,1,c.op==.Leave?.Leave:.Arrive)-AT-c.to)<1e-5,"%s: its end is where it was moved to",c.name)}
+    }
+}
+
 // A path in space: a drag takes a point anywhere, and the end of a tangent of
 // one bends the curve on that side, turning the other with it unless it goes
 // alone; a point inserted leaves a curve with given tangents where it was, and
@@ -442,7 +475,7 @@ a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing
     long:=linalg.length(corner_tangent(&corners,1,.Arrive))
     corner_drag_begin(&drag,{entity=e,vertex=1,part=.Leave},corners)
     testing.expect_value(t,corner_drag_move(s,&drag,corner_at(&corners,1,.Leave)),shapes.Shape_Error.None)
-    testing.expect(t,!drag.opened && path(w,e).points[1].leave=={},"and leaves an automatic tangent automatic")
+    testing.expect(t,!drag.opened && path(w,e).points[1].tangent==.Auto,"and leaves an automatic tangent automatic")
     corner_drag_move(s,&drag,{1,5,-6})
     corner_drag_move(s,&drag,{2,4,-6})
     corner_drag_end(s,&drag)
@@ -453,6 +486,15 @@ a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing
     commit(t,f,3,"a tangent alone")
     q=path(w,e).points[1]
     testing.expectf(t,linalg.length(q.leave-{6,0,0})<1e-4 && linalg.length(q.arrive-{0,6,0})<1e-4,"alone: %v and %v",q.arrive,q.leave)
+    // Another drag, without Alt, leaves the corner broken.
+    corners,_=corners_of(f.ref,e)
+    corner_drag_begin(&drag,{entity=e,vertex=1,part=.Leave},corners)
+    corner_drag_move(s,&drag,{2,5,-6})
+    corner_drag_end(s,&drag)
+    commit(t,f,4,"a tangent of a broken corner")
+    q=path(w,e).points[1]
+    testing.expectf(t,q.tangent==.Broken && linalg.length(q.leave-{6,3,0})<1e-4 && linalg.length(q.arrive-{0,6,0})<1e-4,"broken: %v and %v",q.arrive,q.leave)
+    testing.expect(t,history.undo(&f.edits,f.ref,&f.selection))
 
     before:=path(w,e)
     testing.expect_value(t,corner_edit(s,e,.Insert,1,along=0.25),shapes.Shape_Error.None)
@@ -468,20 +510,20 @@ a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing
     testing.expect_value(t,corner_edit(s,e,.Automatic,1),shapes.Shape_Error.None)
     commit(t,f,4,"automatic")
     q=path(w,e).points[1]
-    testing.expect(t,q.arrive=={} && q.leave=={} && q.position==[3]f32{0,4,-6},"the tangents go back to the curve and the point stays")
+    testing.expect(t,q.tangent==.Auto && q.arrive=={} && q.leave=={} && q.position==[3]f32{0,4,-6},"the tangents go back to the curve and the point stays")
     // Without tangents one inserted takes none, on the curve.
     testing.expect_value(t,corner_edit(s,e,.Insert,1,along=0.5),shapes.Shape_Error.None)
     commit(t,f,5,"an insertion among automatic ones")
     corners,_=corners_of(f.ref,e)
     made:=corners.path.points[2]
-    testing.expect(t,made.arrive=={} && made.leave=={} && corners.path.points[1].leave=={} && made.width==1 && made.height==0.25)
+    testing.expect(t,made.tangent==.Auto && corners.path.points[1].tangent==.Auto && made.width==1 && made.height==0.25)
     for _ in 0..<5 {testing.expect(t,history.undo(&f.edits,f.ref,&f.selection))}
     testing.expect(t,path(w,e)==start,"five steps back is the path it was")
 
     corners,_=corners_of(f.ref,e)
     corner_drag_begin(&drag,{entity=e,vertex=2,part=.Arrive},corners)
     corner_drag_move(s,&drag,{0,9,0})
-    testing.expect(t,path(w,e).points[2].arrive!={} && path(w,e).points[2].leave=={},"the last point has only what comes in")
+    testing.expect(t,path(w,e).points[2].tangent==.Aligned && path(w,e).points[2].arrive!={},"the last point has what comes in")
     corner_drag_cancel(s,&drag)
     test_world_settle(w)
     testing.expect(t,path(w,e)==start,"Escape puts it back")
@@ -499,7 +541,8 @@ a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing
     at,to:=mm.transform_point(world,{0,0,-6}),mm.transform_point(world,{1,1,-6})
     testing.expect(t,!run(s,{op=.Leave,at=at,to=to,alone=true}))
     q=path(w,e).points[1]
-    testing.expectf(t,linalg.length(q.leave-{3,3,0})<1e-4 && q.arrive=={},"%v",q)
+    _,_,_,arrive:=mm.path_segment(start.points[:3],0)
+    testing.expectf(t,q.tangent==.Broken && linalg.length(q.leave-{3,3,0})<1e-4 && q.arrive==arrive,"%v",q)
     testing.expect(t,!run(s,{op=.Automatic,at=at}) && path(w,e)==start)
     testing.expect(t,run(s,{op=.Arrive,at=mm.transform_point(world,{}),to=to}),"nothing comes into the first point")
     core.add(&w.volumes,e,volume.outline(2))

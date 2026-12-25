@@ -470,9 +470,8 @@ corners_draw :: proc(s:^editor.Session,tool:^Shapes_Tool,t:mm.Transform,c:^Corne
     if pick.entity==core.NONE {return}
     for part in ([]Corner_Part{.Arrive,.Leave}) {
         if !corner_has(c,pick.vertex,part) {continue}
-        q:=c.path.points[pick.vertex]
-        given:=(part==.Arrive?q.arrive:q.leave)!={}
-        color:=hover.vertex==pick.vertex && hover.part==part?taken:given?mark:edge
+        automatic:=c.path.points[pick.vertex].tangent==.Auto
+        color:=hover.vertex==pick.vertex && hover.part==part?taken:automatic?edge:mark
         end:=corner_world(t,c,pick.vertex,part)
         erender.debug_line(&tool.lines,corner_world(t,c,pick.vertex),end,color)
         square(s,&tool.lines,end,x,y,color)
@@ -547,7 +546,7 @@ shapes_panel :: proc(s:^editor.Session,tool:^Shapes_Tool,world:core.World_Ref,in
             if pick:=tool.pick;pick.entity!=core.NONE {
                 path,_:=editor.entity_get(world,pick.entity,volume.Spline)
                 q:=path.points[clamp(pick.vertex,0,volume.SPLINE_POINTS-1)]
-                if ui.button(ctx,ui.id(ctx,"automatic"),{label="Automatic tangents",variant="field",width=-1,center=true,disabled=q.arrive=={} && q.leave=={}}).clicked {corner_edit(s,pick.entity,.Automatic,pick.vertex)}
+                if ui.button(ctx,ui.id(ctx,"automatic"),{label="Automatic tangents",variant="field",width=-1,center=true,disabled=q.tangent==.Auto}).clicked {corner_edit(s,pick.entity,.Automatic,pick.vertex)}
             }
         case .Brush:
             editor.held_field_row(s,h,"brush")

@@ -33,7 +33,7 @@ Gbuffer_Vertex draw_vertex_none() {
 // highlight: the mask of the editor's highlight, which draws level 0 as it
 // is, out of any cut.
 Gbuffer_Vertex gbuffer_draw_vertex(uint vertex_id, uint index, bool highlight) {
-    Instance inst = scene_instance(index);
+    Instance inst = scene_instance<true>(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c;
     uint local;

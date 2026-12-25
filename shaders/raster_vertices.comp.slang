@@ -168,7 +168,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Visible_Cluster entry = visible[e];
 
     Cluster c = cluster_at(entry.cluster);
-    Instance inst = scene_instance_moving(entry.instance);
+    Instance inst = scene_instance<true>(entry.instance);
     // A list is full for good once it is passed: no vertex is placed for a
     // cluster it has no room for, which a round after takes. The last finds
     // what the cluster would write, which it counts.

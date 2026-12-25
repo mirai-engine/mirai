@@ -155,6 +155,16 @@ batch_basis_rows :: proc "contextless" (desc: ^Batch_Desc) -> (rows: [3]Vec4) {
 	return
 }
 
+// The largest scale the rows of a transform give along an axis of the mesh.
+@(private)
+rows_scale :: proc "contextless" (rows: [3]Vec4) -> f32 {
+	return max(
+		linalg.length(Vec3{rows[0].x, rows[1].x, rows[2].x}),
+		linalg.length(Vec3{rows[0].y, rows[1].y, rows[2].y}),
+		linalg.length(Vec3{rows[0].z, rows[1].z, rows[2].z}),
+	)
+}
+
 // What an instance of a batch shows of its own (batch_set): a tint, which
 // multiplies that of its batch, and how wet it is, 0 dry to 1 soaked, as an
 // instance of the scene is (scene_set_instance_wet); a byte each.
@@ -198,7 +208,7 @@ Batch_Record :: struct {
 	anchor:                 Vec3,
 	bounds_min, bounds_max: Vec3,
 	reach:                  f32, // half the diagonal of the box of its largest instance
-	scale:                  f32, // the largest scale of its instances
+	scale:                  f32, // the largest scale of its instances; of one the GPU fills, max_scale of batch_reserve
 	small:                  bool, // every instance within SMALL_INSTANCE_REACH of its centre
 	drawn:                  i32,  // its row among those drawn; -1 when it is not drawn
 	reserved_values:        u32,  // material values before the first draw
@@ -687,8 +697,7 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 		}
 		reach := linalg.length(z - a) * 0.5
 		record.reach = max(record.reach, reach)
-		scale := Vec3{linalg.length(Vec3{rows[0].x, rows[1].x, rows[2].x}), linalg.length(Vec3{rows[0].y, rows[1].y, rows[2].y}), linalg.length(Vec3{rows[0].z, rows[1].z, rows[2].z})}
-		record.scale = max(record.scale, scale.x, scale.y, scale.z)
+		record.scale = max(record.scale, rows_scale(rows))
 		record.small &&= reach <= SMALL_INSTANCE_REACH
 		words := transmute([BATCH_WORDS]u32)instance
 		append(&s.indices, ..words[:])
@@ -808,12 +817,16 @@ batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Ba
 // at most capacity. No ray meets them: of the flags it takes Casts_Shadow,
 // for the maps of the sun alone, which draw what the stage of the view wrote
 // (write too what stands out of the view and casts into it), and Moving,
-// which holds as much room again for where each was in the frame before. A
-// load transaction when the room changes: one of the same capacity, that
-// moves or not as before, changes only its box and description, without
-// memory, and with those as they are, nothing. On an error, which says what
-// is wrong and how to fix it, nothing changes.
-batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, capacity: u32, low, high: Vec3) -> (Batch_Handle, string) {
+// which holds as much room again for where each was in the frame before.
+// max_scale: the largest scale its stage writes along an axis of an instance,
+// of one without a basis. It bounds how wide an instance is, and so the levels
+// of the sun that draw it, and how far its sway and its programs move it: one
+// written larger loses its shadow in the far levels.
+// A load transaction when the room changes: one of the same capacity, that
+// moves or not as before, changes only its box, scale and description,
+// without memory, and with those as they are, nothing. On an error, which
+// says what is wrong and how to fix it, nothing changes.
+batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, capacity: u32, low, high: Vec3, max_scale: f32 = 1) -> (Batch_Handle, string) {
 	s := &r.scene
 	b := &s.batch
 	index := -1
@@ -832,13 +845,18 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	if !finite(low.x) || !finite(low.y) || !finite(low.z) || !finite(high.x) || !finite(high.y) || !finite(high.z) || low.x > high.x || low.y > high.y || low.z > high.z {
 		return handle, "batch_reserve: the box is not finite, or its low corner is above its high one; give the box of the world its instances stay in"
 	}
+	if !finite(max_scale) || max_scale <= 0 {
+		return handle, fmt.tprintf("batch_reserve: a largest scale of %v; give the largest its stage writes along an axis of an instance, above 0", max_scale)
+	}
+	desc := desc
+	scale := rows_scale(batch_basis_rows(&desc)) if desc.basis != {} else max_scale
 	words := batch_room_words(capacity, desc.flags)
 	kept := index >= 0 && b.records[index].filled && b.records[index].count == capacity && batch_pool_words(&b.records[index]) == words
-	// One that holds that room, box and description already changes nothing.
+	// One that holds that room, box, scale and description already changes nothing.
 	if kept {
 		record := &b.records[index]
 		anchor := origin_snap(low * 0.5 + high * 0.5)
-		if !record.gone && record.world == world && record.desc == desc && record.anchor == anchor && record.bounds_min == origin_point(low, anchor) && record.bounds_max == origin_point(high, anchor) {return handle, ""}
+		if !record.gone && record.world == world && record.desc == desc && record.scale == scale && record.anchor == anchor && record.bounds_min == origin_point(low, anchor) && record.bounds_max == origin_point(high, anchor) {return handle, ""}
 	}
 	if !kept && !pool_room(r, .Index, int(words)) {
 		s.refused.batches += 1
@@ -871,7 +889,9 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	record.used, record.gone, record.world = true, false, world
 	record.anchor = origin_snap(low * 0.5 + high * 0.5)
 	record.bounds_min, record.bounds_max = origin_point(low, record.anchor), origin_point(high, record.anchor)
-	record.reach, record.small, record.scale, record.colored, record.customized = linalg.length(high - low) * 0.5, false, 1, false, false
+	mesh := s.meshes[desc.mesh]
+	record.reach, record.small, record.scale = linalg.length(mesh.bounds_max - mesh.bounds_min) * 0.5 * scale, false, scale
+	record.colored, record.customized = false, false
 	if !kept {
 		record.count, record.filled = capacity, true
 		record.words = first + 1
@@ -1125,8 +1145,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	reach := moved.reach * record.scale if programmed else 0
 	basis := batch_basis_rows(desc)
 	basis[1].w = reach
-	// The scales the GPU writes are not known: the box of the batch bounds its largest instance.
-	widest := 2 * record.reach if record.filled else linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale
+	widest := linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale
 	b.rows[k] = Gpu_Instance{
 		world = {
 			{bits(record.words), bits(record.count), bits(record.slot), bits(record.tree)},

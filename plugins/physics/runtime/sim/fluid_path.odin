@@ -40,43 +40,11 @@ Path_Spot :: struct {
     inside:bool,
 }
 
-@(private) PATH_PIECES :: 8 // chords of a segment the nearest point starts from, before Newton refines it
-
 // The nearest point over (x, z) of segment j of a path: its t and the square of its distance seen from above.
 @(private)
-path_segment_nearest :: proc "contextless" (points:[]Path_Point,j:int,x,z:f32) -> (t,far:f32) #no_bounds_check {
+path_segment_nearest :: proc "contextless" (points:[]Path_Point,j:int,x,z:f32) -> (t,far:f32) {
     a,m0,b,m1:=math.path_segment(points,j)
-    // The curve seen from above as c0 + c1 t + c2 t^2 + c3 t^3, from (x, z).
-    flat :: #force_inline proc "contextless" (v:Vec3) -> [2]f32 {return {v.x,v.z}}
-    c0:=flat(a)-{x,z}
-    c1:=flat(m0)
-    c2:=flat(3*(b-a)-2*m0-m1)
-    c3:=flat(2*(a-b)+m0+m1)
-    at :: #force_inline proc "contextless" (c0,c1,c2,c3:[2]f32,t:f32) -> [2]f32 {return c0+t*(c1+t*(c2+t*c3))}
-    far=max(f32)
-    from:=at(c0,c1,c2,c3,0)
-    for k in 1..=PATH_PIECES {
-        u:=f32(k)/PATH_PIECES
-        to:=at(c0,c1,c2,c3,u)
-        chord:=to-from
-        long:=chord.x*chord.x+chord.y*chord.y
-        s:=long>0?clamp(-(from.x*chord.x+from.y*chord.y)/long,0,1):0
-        off:=from+chord*s
-        if d:=off.x*off.x+off.y*off.y;d<far {far,t=d,u+(s-1)/PATH_PIECES}
-        from=to
-    }
-    // Newton on the derivative of the square distance, which is zero at the nearest point.
-    for _ in 0..<3 {
-        c:=at(c0,c1,c2,c3,t)
-        d1:=c1+t*(2*c2+t*3*c3)
-        d2:=2*c2+t*6*c3
-        slope:=c.x*d1.x+c.y*d1.y
-        curve:=d1.x*d1.x+d1.y*d1.y+c.x*d2.x+c.y*d2.y
-        if !(curve>0) {break}
-        t=clamp(t-slope/curve,0,1)
-    }
-    c:=at(c0,c1,c2,c3,t)
-    return t,min(far,c.x*c.x+c.y*c.y)
+    return math.hermite_nearest(a.xz,m0.xz,b.xz,m1.xz,[2]f32{x,z})
 }
 
 // The spot of a path over (x, z). From a segment where the last spot was, it looks there and at the two
@@ -107,10 +75,11 @@ path_spot :: proc "contextless" (points:[]Path_Point,x,z:f32,hint:i32=-1) -> (sp
         }
     }
     if j<0 {return} // (x, z) is not finite
-    p,tangent:=math.path_at(points,j,t)
-    spot={point=p,along=normalize(tangent),segment=i32(j)}
+    p,_:=math.path_at(points,j,t)
+    along:=math.path_direction(points,j,t)
+    spot={point=p,along=along,segment=i32(j)}
     off:=Vec3{x,p.position.y,z}-p.position
-    spot.inside=best<=0.25*p.width*p.width && !(j==0 && t<=0 && dot(off,tangent)<0) && !(j==last && t>=1 && dot(off,tangent)>0)
+    spot.inside=best<=0.25*p.width*p.width && !(j==0 && t<=0 && dot(off,along)<0) && !(j==last && t>=1 && dot(off,along)>0)
     return
 }
 

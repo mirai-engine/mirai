@@ -141,8 +141,9 @@ debug_kind :: proc "contextless" (shape:^Shape,body:^Body) -> Debug_Kind {
 @(private)
 debug_fluid_path :: proc "contextless" (out:^Debug_Draw,points:[]Path_Point) {
     bank :: proc "contextless" (points:[]Path_Point,j,piece:int) -> [2]Vec3 {
-        p,tangent:=math.path_at(points,j,f32(piece)/DEBUG_PATH_PIECES)
-        across:=0.5*p.width*normalize(Vec3{-tangent.z,0,tangent.x})
+        p,_:=math.path_at(points,j,f32(piece)/DEBUG_PATH_PIECES)
+        along:=math.path_direction(points,j,f32(piece)/DEBUG_PATH_PIECES)
+        across:=0.5*p.width*normalize(Vec3{-along.z,0,along.x})
         return {p.position+across,p.position-across}
     }
     last:=len(points)-2

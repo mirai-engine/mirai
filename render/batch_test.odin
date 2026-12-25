@@ -142,6 +142,10 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 		handle, problem := batch_reserve(r, 0, 7, c.desc, c.capacity, c.low, c.high)
 		testing.expectf(t, handle == 0 && problem != "", "%v is refused", c)
 	}
+	for scale in ([?]f32{0, -1, nan, math.inf_f32(1)}) {
+		handle, problem := batch_reserve(r, 0, 7, {mesh = mesh}, 8, 0, 1, scale)
+		testing.expectf(t, handle == 0 && problem != "", "a largest scale of %v is refused", scale)
+	}
 	testing.expect_value(t, len(r.scene.indices), pool)
 	handle, problem := batch_reserve(r, 0, 7, {mesh = mesh}, 100, {-10, 0, -10}, {10, 2, 10})
 	if !testing.expect_value(t, problem, "") {return}
@@ -239,7 +243,6 @@ a_batch_the_gpu_fills_moves_and_casts_without_the_rays :: proc(t: ^testing.T) {
 				previous := record.words + WORDS if c.moves else 0
 				testing.expectf(t, batch_previous(record) == previous && batch_row_word(row, 8) == previous, "%v: its row names where its instances were at %d, not %d", c.flags, batch_row_word(row, 8), previous)
 				testing.expectf(t, batch_row_word(row, 11) == c.class, "%v: class %d", c.flags, batch_row_word(row, 11))
-				testing.expectf(t, row.world_inv[2].w >= linalg.length(Vec3{20, 2, 20}) - 1e-3, "%v: the box bounds an instance of any scale: %v", c.flags, row.world_inv[2].w)
 				testing.expectf(t, record.classes == 0 && record.tree_nodes == 0 && len(b.traced) == 0 && len(b.hw) == 0 && b.hw_count == 0 && b.reserved_rays == 0,
 					"%v, hardware %v: no ray meets it", c.flags, hardware)
 				testing.expectf(t, len(s.blas_nodes) == initial[1] && s.tlas_nodes[0].bounds_min.x > s.tlas_nodes[0].bounds_max.x, "%v: neither a tree nor the TLAS holds it", c.flags)
@@ -268,6 +271,56 @@ a_batch_the_gpu_fills_moves_and_casts_without_the_rays :: proc(t: ^testing.T) {
 		testing.expect(t, refused != "" && len(s.indices) == initial[0])
 	}
 	testing.expect_value(t, len(tracker.bad_free_array), 0)
+}
+
+// What the levels of the sun leave out by how narrow it is (batch_widest of
+// scene.slang) is an instance, not the box of the world the batch stays in: a
+// batch the GPU fills is as wide as one the CPU gives of the same largest
+// instance, by its largest scale or its basis, however large its box; that
+// scale alone changes its row without taking memory.
+@(test)
+a_batch_the_gpu_fills_is_as_wide_as_its_largest_instance :: proc(t: ^testing.T) {
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	b := &r.scene.batch
+	mesh := batch_box(r)
+	turned := mm.quat_to_mat3(mm.quat_axis_angle({0, 1, 0}, 0.5))
+	Case :: struct {
+		half:  f32, // of the box of the world it stays in, metres
+		basis: matrix[3, 3]f32,
+		scale: f32, // the largest its stage writes
+		wide:  f32, // times the diagonal of the mesh
+	}
+	cases := [?]Case{
+		{1, {}, 1, 1},
+		{250, {}, 1, 1},
+		{250, {}, 2.5, 2.5},
+		{250, {}, 0.25, 0.25},
+		{5000, {}, 2.5, 2.5},
+		{250, turned * 3, 1, 3},
+	}
+	filled, given: Batch_Handle
+	problem: string
+	for c in cases {
+		desc := Batch_Desc{mesh = mesh, tint = 1, flags = {.Casts_Shadow}, basis = c.basis}
+		words := b.records[0].words if filled != 0 else 0
+		filled, problem = batch_reserve(r, filled, 0, desc, 100, -c.half, c.half, c.scale)
+		if !testing.expect_value(t, problem, "") {return}
+		testing.expectf(t, words == 0 || b.records[0].words == words, "%v: it takes no memory", c)
+		instances := [2]Batch_Instance{batch_instance(-c.half, 1, c.scale), batch_instance(c.half, 1, 0.5 * c.scale)}
+		given, problem = batch_set(r, given, 0, desc, instances[:])
+		if !testing.expect_value(t, problem, "") {return}
+		batches_build(r)
+		revision := b.revision
+		_, problem = batch_reserve(r, filled, 0, desc, 100, -c.half, c.half, c.scale)
+		testing.expectf(t, problem == "" && b.revision == revision, "%v: as it is, nothing changes", c)
+		wide, as_given := b.rows[b.records[0].drawn].world_inv[2].w, b.rows[b.records[1].drawn].world_inv[2].w
+		expected := c.wide * linalg.length(Vec3{1, 1, 1})
+		testing.expectf(t, abs(wide - expected) < 1e-3 && abs(as_given - expected) < 1e-3, "%v: %v metres wide, %v from the CPU, not %v", c, wide, as_given, expected)
+	}
 }
 
 // With the memory ending at each request in turn, a room for what moves is

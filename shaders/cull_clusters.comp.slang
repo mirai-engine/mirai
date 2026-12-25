@@ -85,9 +85,8 @@ uint depth_bucket(float3 low, float3 high) {
 // has room, and counts it in its bin; one of a tested bin, in the depth
 // bucket of its box too. The lanes of a wave take their slots and add to the
 // counts they share with an atomic each.
-void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low, float3 high) {
+void cluster_visible(uint index, Instance inst, Mesh mesh, uint ordinal, Cluster c, float3 low, float3 high) {
     uint phase = min(params.phase, 1u);
-    Instance inst = scene_instance(index);
     uint row = material_of(inst, cluster_material(mesh, c));
     uint given = material_given(inst.material_values, row);
     Material m = material_row_at(row, inst.material_values, given);
@@ -156,7 +155,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         index = work.x;
         ordinal = (work.y >> 6u) + lane.x;
     }
-    Instance inst = scene_instance_moving(index);
+    Instance inst = scene_instance<true>(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
     if (!MIRAI_CULL_CANDIDATES) cluster_tested(draw_kind(inst), cluster_triangle_count(c));
@@ -213,5 +212,5 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
             }
         }
     }
-    cluster_visible(index, mesh, ordinal, c, low, high);
+    cluster_visible(index, inst, mesh, ordinal, c, low, high);
 }

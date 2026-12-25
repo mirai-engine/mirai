@@ -14,8 +14,8 @@ import mm "mirai:std/math"
 // Its points are in the frame of its entity, each with the width of what goes
 // along it there, its height over the ground and the speed of what goes along
 // it (the water of a river). The curve goes through them with automatic
-// tangents, or with those a point gives for the side it comes in or goes out
-// by (mm.path_segment). It is sampled by length (spline_sample) and
+// tangents, or with those of a point that is Aligned or Broken
+// (mm.Path_Tangent). It is sampled by length (spline_sample) and
 // each sample lies on the ground under it (spline_lay), or where the curve is
 // where there is no ground.
 
@@ -24,7 +24,7 @@ SPLINE_POINTS :: 64
 @(component,description="A path through its points on the ground under them, each with a width, a height over the ground and the speed of what goes along it. A Fluid on its entity makes it water along the path (a river); its material draws it as a ribbon on the ground (a road, a path).")
 Spline :: struct {
     count:u16 `mirai:"max=64"`,
-    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point, roll in rad, arrive and leave in m: the tangents of the curve into and out of the point, zero automatic
+    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point, roll in rad; arrive and leave in m, the tangents of the curve into and out of a point whose tangent is Aligned (in one line, smooth) or Broken (each on its own, a corner), not read while it is Auto
     material:base.Asset_Id `mirai:"kind=.mat"`, // of the ribbon drawn along it, its UVs in meters; none: not drawn
 }
 
@@ -67,24 +67,16 @@ spline_reach :: proc(s:^Spline,place:mm.Transform) -> (mm.Aabb,bool) {
     return box,true
 }
 
-@(private) NEAREST_STEPS :: 8 // straight pieces of each span that spline_nearest measures
-
 // Where the curve of a spline placed at place passes nearest point, as a key:
 // i+f is f of the way along the span from its point i to its point i+1. False
 // for a spline that spline_sample does not sample or a point not finite.
 spline_nearest :: proc(s:^Spline,place:mm.Transform,point:[3]f32) -> (key:f32,ok:bool) {
     points:=spline_points(s)
     best:=max(f32)
-    for i in 0..<max(len(points)-1,0) {
-        from:=mm.transform_point(place,points[i].position)
-        for k in 1..=NEAREST_STEPS {
-            at,_:=mm.path_at(points,i,f32(k)/NEAREST_STEPS)
-            to:=mm.transform_point(place,at.position)
-            d:=to-from
-            f:=clamp(linalg.dot(point-from,d)/max(linalg.dot(d,d),1e-12),0,1)
-            if far:=linalg.length2(point-from-d*f);far<best {best,key=far,f32(i)+(f32(k-1)+f)/NEAREST_STEPS}
-            from=to
-        }
+    for i in 0..<len(points)-1 {
+        a,m0,b,m1:=mm.path_segment(points,i)
+        t,far:=mm.hermite_nearest(mm.transform_point(place,a),mm.transform_vector(place,m0),mm.transform_point(place,b),mm.transform_vector(place,m1),point)
+        if far<best {best,key=far,f32(i)+t}
     }
     return key,best<max(f32)
 }

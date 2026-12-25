@@ -278,8 +278,9 @@ fluid_reaches :: proc "contextless" (w:^World,from,into:i32) -> bool {
         for j in 0..<len(points)-1 {
             n:=pieces(length(points[j+1].position-points[j].position))
             for k in 0..=n {
-                p,tangent:=math.path_at(points,j,f32(k)/f32(n))
-                across:=0.5*p.width*FLUID_MEET_INSET*normalize(Vec3{-tangent.z,0,tangent.x})
+                p,_:=math.path_at(points,j,f32(k)/f32(n))
+                along:=math.path_direction(points,j,f32(k)/f32(n))
+                across:=0.5*p.width*FLUID_MEET_INSET*normalize(Vec3{-along.z,0,along.x})
                 for side in ([3]f32{-1,0,1}) {
                     for depth in ([3]f32{1-FLUID_MEET_INSET,0.5,FLUID_MEET_INSET}) {
                         if held(w,into,p.position+side*across-{0,depth*p.height,0}) {return true}
@@ -329,7 +330,8 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
         for k in 1..<f.path_count {
             a,b:=&stored[k-1],&stored[k]
             b.position.y=min(b.position.y,a.position.y)
-            // A tangent given falls no more than keeps the curve monotone between the two (math.path_segment).
+            // A tangent given falls no more than keeps the curve monotone between the two (math.path_segment), and
+            // stays given when that leaves it no length.
             steepest:=3*(b.position.y-a.position.y)
             a.leave.y,b.arrive.y=clamp(a.leave.y,steepest,0),clamp(b.arrive.y,steepest,0)
         }

@@ -410,7 +410,7 @@ a_spline_samples_only_valid_points_and_lies_on_the_ground :: proc(t:^testing.T) 
         testing.expectf(t,reaches==c.samples,"%s: its reach",c.name)
     }
     // Its reach holds every sample of its curve with its width, at any height, also where a tangent given carries it.
-    curve:=Spline{count=4,points={0={position={0,0,0},width=2},1={position={6,0,-4},width=1,leave={40,5,0}},2={position={0,0,-8},width=1},3={position={6,0,-12},width=4}}}
+    curve:=Spline{count=4,points={0={position={0,0,0},width=2},1={position={6,0,-4},width=1,tangent=.Broken,leave={40,5,0}},2={position={0,0,-8},width=1},3={position={6,0,-12},width=4}}}
     turned:=mm.Transform{{10,-3,5},mm.quat_axis_angle({0,1,0},0.7),{2,1,2}}
     reach,_:=spline_reach(&curve,turned)
     out:[256]mm.Path_Point
@@ -435,6 +435,9 @@ a_spline_finds_where_its_curve_passes_nearest_a_point :: proc(t:^testing.T) {
     moved:=mm.Transform{{10,0,0},mm.QUAT_IDENTITY,{1,1,1}}
     turned:=mm.Transform{{10,-3,5},mm.quat_axis_angle({0,1,0},0.7),{2,1,2}}
     curve:=Spline{count=4,points={0={position={0,0,0},width=2},1={position={6,0,-4},width=1},2={position={0,0,-8},width=1},3={position={6,0,-12},width=4}}}
+    // Folded far out of the straight between its points, which a few straight pieces would cut.
+    folded:=Spline{count=2,points={0={width=1,tangent=.Broken,leave={120,0,0}},1={position={1,0,2},width=1,tangent=.Broken,arrive={120,0,0}}}}
+    on :: proc(s:^Spline,t:f32) -> [3]f32 {at,_:=mm.path_at(s.points[:s.count],0,t);return at.position}
     Case :: struct {name:string,spline:Spline,place:mm.Transform,point:[3]f32,key:f32,found:bool}
     for c in ([]Case{
         {"along",SPLINE_DEFAULT,moved,{10,5,-3},0.25,true},
@@ -442,6 +445,9 @@ a_spline_finds_where_its_curve_passes_nearest_a_point :: proc(t:^testing.T) {
         {"after the last",SPLINE_DEFAULT,moved,{9,0,-30},1,true},
         {"a point of a turned curve",curve,turned,mm.transform_point(turned,curve.points[2].position)+{0,2,0},2,true},
         {"the last of a turned curve",curve,turned,mm.transform_point(turned,curve.points[3].position),3,true},
+        {"the first fold",folded,turned,mm.transform_point(turned,on(&folded,0.19)),0.19,true},
+        {"the way back",folded,turned,mm.transform_point(turned,on(&folded,0.55)),0.55,true},
+        {"the last fold",folded,turned,mm.transform_point(turned,on(&folded,0.81)),0.81,true},
         {"one point",{count=1,points={0={width=1}}},moved,{},0,false},
         {"too many",{count=SPLINE_POINTS+1},moved,{},0,false},
         {"a point not a number",SPLINE_DEFAULT,moved,{nan,0,0},0,false},
@@ -450,7 +456,7 @@ a_spline_finds_where_its_curve_passes_nearest_a_point :: proc(t:^testing.T) {
     }) {
         s:=c.spline
         key,found:=spline_nearest(&s,c.place,c.point)
-        testing.expectf(t,found==c.found && (!found || abs(key-c.key)<0.02),"%s: %v %v",c.name,key,found)
+        testing.expectf(t,found==c.found && (!found || abs(key-c.key)<0.01),"%s: %v %v",c.name,key,found)
     }
 }
 

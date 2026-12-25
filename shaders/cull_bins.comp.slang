@@ -109,7 +109,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
         if (mine) place = offsets[untested] + at + WavePrefixCountBits(mine);
     }
     if (!valid) return;
-    Instance inst = scene_instance_moving(entry.x);
+    Instance inst = scene_instance<true>(entry.x);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = cluster_at(entry.y);
     Visible_Cluster v;

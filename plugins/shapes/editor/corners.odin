@@ -155,8 +155,10 @@ corners_write :: proc(s:^editor.Session,w:core.World_Ref,e:core.Entity,c:^Corner
 // edge at is. A polygon and the loop of an outline take what a Shape allows,
 // in their plane. A path keeps two points; one inserted on its curve is
 // automatic, or, where a tangent of its edge is given, cuts the curve and
-// leaves it where it was. A tangent that turns turns that of the other side of
-// its point with it, which keeps its length, unless alone.
+// leaves it where it was. A tangent that is moved makes its point Aligned, and
+// turns that of the other side with it, which keeps its length; alone it makes
+// it Broken, which it stays until Automatic, and the other side stays as it is.
+// One moved onto its point is a cusp, not an automatic one.
 corner_apply :: proc(c:^Corners,op:Corner_Op,index:int,at:[3]f32={},along:f32=0,alone:=false) -> shapes.Shape_Error {
     vertex :: proc(s:^shapes.Shape,op:Corner_Op,index:int,at:[2]f32) -> shapes.Shape_Error {
         #partial switch op {
@@ -187,7 +189,7 @@ corner_apply :: proc(c:^Corners,op:Corner_Op,index:int,at:[3]f32={},along:f32=0,
         a,b:=q^,p.points[(index+1)%count]
         // Never on a point there is.
         along:=clamp(along,0.01,0.99)
-        if !c.closed && (a.leave!={} || b.arrive!={}) {
+        if !c.closed && (a.tangent!=.Auto || b.tangent!=.Auto) {
             if mm.path_split(p.points[:count],index,along,p.points[:])==0 {return .Invalid}
         } else {
             made:mm.Path_Point
@@ -205,17 +207,22 @@ corner_apply :: proc(c:^Corners,op:Corner_Op,index:int,at:[3]f32={},along:f32=0,
         p.points[count-1]={}
         p.count-=1
     case .Arrive,.Leave:
-        part,opposite:=op==.Leave?Corner_Part.Leave:Corner_Part.Arrive,op==.Leave?Corner_Part.Arrive:Corner_Part.Leave
+        part:=op==.Leave?Corner_Part.Leave:Corner_Part.Arrive
         if !corner_has(c,index,part) {return .Invalid}
-        turned:=corner_has(c,index,opposite) && !alone
-        long:=turned?linalg.length(corner_tangent(c,index,opposite)):0
+        if q.tangent==.Auto {
+            // An automatic tangent is the same on both sides of its point.
+            automatic:=corner_tangent(c,index,part)
+            q.tangent,q.arrive,q.leave=.Aligned,automatic,automatic
+        }
+        if alone {q.tangent=.Broken}
         mine,other:=&q.arrive,&q.leave
         if op==.Leave {mine,other=other,mine}
         mine^=3*(op==.Leave?at-q.position:q.position-at)
-        if turned {other^=linalg.normalize0(mine^)*long}
+        // One of no length gives no line to turn the other into.
+        if way:=linalg.normalize0(mine^);q.tangent==.Aligned && way!={} {other^=way*linalg.length(other^)}
     case .Automatic:
         if c.closed {return .Invalid}
-        q.arrive,q.leave={},{}
+        q.tangent,q.arrive,q.leave=.Auto,{},{}
     }
     return .None
 }

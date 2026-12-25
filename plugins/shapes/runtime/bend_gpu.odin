@@ -66,7 +66,8 @@ shapes_bend_render :: proc(
 }
 
 // The copies as the bends are in this frame, and the jobs that write those
-// that changed. It asks for memory only for a copy more than there ever were.
+// that changed. It asks for memory only for a copy more than there ever were,
+// or the first one after its world grew.
 @(private)
 bends_follow :: proc(
     state:^Bend_Gpu,bends:^core.Table(Bend,.Read),shapes:^core.Table(Shape,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),
@@ -78,24 +79,34 @@ bends_follow :: proc(
     // Those whose Bend went leave first: their room and the index of their entity may be of another now.
     c,at,left:=core.changes(bends,&state.bends_seen),0,Bent{}
     for e in core.entity_map_left(&state.bent,bends,c,&at,&left) {render.posed_release_deform(poses,app.renderer,e,left.pose)}
-    drawn:[Bend_Drawn]int
+    made:=render.vertices_made(app.renderer)
+    waiting:=0 // for a copy, of the mesh they have now
     if state.pipeline!=0 {
-        made:=render.vertices_made(app.renderer)
         for row in 0..<core.count(bends) {
-            e:=core.entity_at(bends,row)
-            bend:=core.at(bends,row)
-            static,has_mesh:=core.get(meshes,e)
-            if !has_mesh || !bend_valid(bend) || core.has(shapes,e) || !core.has(worlds,e) || render.is_hidden(hidden,parents,e) {continue}
-            source,known:=render.mesh_handle(app.assets,static)
-            // A mesh whose geometry still goes to the GPU has no vertices to copy yet.
-            if !known || render.mesh_uploading(app.renderer,source) {continue}
-            drawn[bend_place_copy(state,e,bend,source,app,poses,made)]+=1
+            e,bend:=core.entity_at(bends,row),core.at(bends,row)
+            source:=bend_source(e,bend,shapes,meshes,worlds,parents,hidden,app) or_continue
+            bent:=core.entity_map_get(&state.bent,e)
+            if bent==nil || bent.source!=source {waiting+=1;continue}
+            bent.seen=state.frame
+            bend_write(state,bent,bend,app,made)
         }
     }
+    // The copies nothing draws any more go before any is asked for: their room is of those that wait, in this frame.
     #reverse for bent,i in state.bent.values {
         if bent.seen==state.frame {continue}
         render.posed_release_deform(poses,app.renderer,state.bent.entities[i],bent.pose)
         core.entity_map_remove_at(&state.bent,i)
+    }
+    drawn:[Bend_Drawn]int
+    if waiting>0 && !bend_room(state,waiting,core.raw_indices(core.raw(bends)),app.allocator) {
+        drawn[.Refused]=waiting
+    } else if waiting>0 {
+        for row in 0..<core.count(bends) {
+            e,bend:=core.entity_at(bends,row),core.at(bends,row)
+            if core.entity_map_index(&state.bent,e)>=0 {continue}
+            source:=bend_source(e,bend,shapes,meshes,worlds,parents,hidden,app) or_continue
+            drawn[bend_copy(state,e,bend,source,app,poses,made)]+=1
+        }
     }
     if drawn[.Budget]>0 {
         core.report(problems,core.NONE,"shapes.bend_budget","%d entities with a Bend are drawn unbent: a world bends %d meshes at once, each a copy with vertices of its own. Lay fewer pieces: raise the scale of a Spline_Mesh or give it a longer mesh, or import as one mesh what never changes its curve",drawn[.Budget],BEND_BUDGET)
@@ -105,54 +116,57 @@ bends_follow :: proc(
     }
 }
 
-// Room for one more copy, half more than there are at a time, up to the budget.
+// The mesh an entity with a Bend draws bent; none for one that draws no mesh, or a Shape in its place, or whose
+// mesh has no vertices to copy yet, its geometry still on its way to the GPU.
 @(private)
-bend_room :: proc(state:^Bend_Gpu,allocator:mem.Allocator) -> Bend_Drawn {
-    held:=len(state.bent.values)
-    if held>=BEND_BUDGET {return .Budget}
-    if held<cap(state.jobs) {return .Bent}
+bend_source :: proc(
+    e:core.Entity,bend:Bend,shapes:^core.Table(Shape,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),app:^host.App,
+) -> (source:render.Mesh_Handle,ok:bool) {
+    static:=core.get(meshes,e) or_return
+    if !bend_valid(bend) || core.has(shapes,e) || !core.has(worlds,e) || render.is_hidden(hidden,parents,e) {return}
+    source=render.mesh_handle(app.assets,static) or_return
+    return source,!render.mesh_uploading(app.renderer,source)
+}
+
+// Room for `more` copies, twice what there is at a time and up to the budget, of any entity of index below
+// indices, so putting them asks for no memory. False without memory.
+@(private)
+bend_room :: proc(state:^Bend_Gpu,more,indices:int,allocator:mem.Allocator) -> bool {
     context.allocator=allocator
-    room:=min(max(held+held/2,BEND_ROOM),BEND_BUDGET)
+    room:=min(len(state.bent.values)+more,BEND_BUDGET)
+    if room>cap(state.jobs) {room=min(max(room,2*cap(state.jobs),BEND_ROOM),BEND_BUDGET)}
     // The jobs last: their capacity is the room there is.
-    if reserve(&state.bent.values,room)!=nil || reserve(&state.bent.entities,room)!=nil || reserve(&state.jobs,room)!=nil {return .Refused}
+    return core.entity_map_reserve(&state.bent,room,indices) && reserve(&state.jobs,room)==nil
+}
+
+// A copy of the mesh of e, which has none, written bent.
+@(private)
+bend_copy :: proc(state:^Bend_Gpu,e:core.Entity,bend:Bend,source:render.Mesh_Handle,app:^host.App,poses:^render.Posed_Meshes,made:u64) -> Bend_Drawn {
+    if len(state.bent.values)>=BEND_BUDGET {return .Budget}
+    rest_min,rest_max,bounded:=render.mesh_bounds(app.renderer,source)
+    if !bounded {return .Refused}
+    pose,created:=render.posed_acquire_deform(poses,app.renderer,e,source)
+    if !created {return .Refused}
+    bent,kept:=core.entity_map_put(&state.bent,e,Bent{source=source,pose=pose,rest_min=rest_min,rest_max=rest_max,seen=state.frame})
+    if !kept {
+        render.posed_release_deform(poses,app.renderer,e,pose)
+        return .Refused
+    }
+    bend_write(state,bent,bend,app,made)
     return .Bent
 }
 
-// The copy of the mesh of e, made when there is none or its mesh changed,
-// and written when what bends it changed.
+// Has a copy written when what bends it changed or its vertices moved: a new one, whose params are zero, always.
 @(private)
-bend_place_copy :: proc(state:^Bend_Gpu,e:core.Entity,bend:Bend,source:render.Mesh_Handle,app:^host.App,poses:^render.Posed_Meshes,made:u64) -> Bend_Drawn {
-    bent:=core.entity_map_get(&state.bent,e)
-    if bent!=nil && bent.source!=source {
-        render.posed_release_deform(poses,app.renderer,e,bent.pose)
-        core.entity_map_remove(&state.bent,e)
-        bent=nil
-    }
-    fresh:=bent==nil
-    if fresh {
-        if refused:=bend_room(state,app.allocator);refused!=.Bent {return refused}
-        rest_min,rest_max,bounded:=render.mesh_bounds(app.renderer,source)
-        if !bounded {return .Refused}
-        pose,created:=render.posed_acquire_deform(poses,app.renderer,e,source)
-        if !created {return .Refused}
-        context.allocator=app.allocator
-        kept:bool
-        bent,kept=core.entity_map_put(&state.bent,e,Bent{source=source,pose=pose,rest_min=rest_min,rest_max=rest_max})
-        if !kept {
-            render.posed_release_deform(poses,app.renderer,e,pose)
-            return .Refused
-        }
-    }
-    bent.seen=state.frame
+bend_write :: proc(state:^Bend_Gpu,bent:^Bent,bend:Bend,app:^host.App,made:u64) {
     params:=bend_gpu_params(bend,bent.rest_min,bent.rest_max)
-    if fresh || params!=bent.params || made!=bent.made {
-        low,high:=bend_bounds(bend,bent.rest_min,bent.rest_max)
-        if render.deformable_update(app.renderer,bent.pose,low,high) {
-            bent.params,bent.made=params,made
-            append(&state.jobs,Bend_Job{bent.pose,params})
-        }
+    if params==bent.params && made==bent.made {return}
+    low,high:=bend_bounds(bend,bent.rest_min,bent.rest_max)
+    if render.deformable_update(app.renderer,bent.pose,low,high) {
+        bent.params,bent.made=params,made
+        append(&state.jobs,Bend_Job{bent.pose,params})
     }
-    return .Bent
 }
 
 @(private)

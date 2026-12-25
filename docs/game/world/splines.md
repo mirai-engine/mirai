@@ -25,12 +25,20 @@ $P scene.write '{"entities":[
 
 - `points` are in the frame of the entity; the curve goes through each of them, smooth, and ends
   at the first and the last. `count` is how many.
-- The curve is automatic until a point says otherwise: `arrive` and `leave` (metres) are the
-  tangents it comes into the point and goes out of it with, each side on its own. Zero is
-  automatic. In one line they join smoothly whatever the length of each; apart they make a corner.
-  Between a straight and an arc of `radius` that turns `angle`, the straight takes a tangent as long
-  as itself and the arc one of `mm.arc_tangent(angle, radius)`, up to a quarter turn for each
-  segment. `mm.path_split` puts a point on a curve and leaves the curve where it was.
+- The curve is automatic until the `tangent` of a point says otherwise:
+
+  | `tangent` | The curve passes the point |
+  | --- | --- |
+  | `Auto` (the default) | smooth, by the points beside it; `arrive` and `leave` are not read |
+  | `Aligned` | smooth, coming in by `arrive` and going out by `leave`, in one line |
+  | `Broken` | with a corner: `arrive` and `leave` each go their own way |
+
+  `arrive` and `leave` are in metres, each side with its own length; `[0,0,0]` is a sharp cusp.
+  Write both: the editor keeps an `Aligned` pair in line, a scene takes what it is given.
+- Between a straight and an arc of `radius` that turns `angle`, the point is `Aligned`: the straight
+  takes a tangent as long as itself and the arc one of `mm.arc_tangent(angle, radius)`, up to a
+  quarter turn for each segment. `mm.path_split` puts a point on a curve and leaves the curve where
+  it was.
 - Each point has a width (in metres from side to side), a height: how far over the ground that
   point lies, and a speed: of what goes along it there toward the last point. A road lies a few
   centimetres over it; a river is that deep and flows that fast.
@@ -46,9 +54,11 @@ $P scene.write '{"entities":[
 - In the editor: Create has a Spline card, a selected spline shows its points, and the Corners
   mode of the Shapes tool (key K, then 2) drags, inserts (double click on the curve) and removes
   (Ctrl click) them. The one clicked last has the gizmo, to move it up too, and the ends of its
-  tangents: drag one to bend the curve there, with Alt to leave the other side as it is; Delete on
-  it, or Automatic tangents in the panel, gives both back to the curve. The width and height of
-  each point are in the inspector. Through the API, `shapes.corner` does the same at world points.
+  tangents: drag one to bend the curve there and the other turns in line (`Aligned`). With Alt the
+  other side stays as it is, and the corner stays `Broken` in the drags that follow. Delete on it,
+  or Automatic tangents in the panel, gives both back to the curve (`Auto`). The width, height and
+  `tangent` of each point are in the inspector. Through the API, `shapes.corner` does the same at
+  world points.
 - A `Terrain_Conform` on the entity shapes the Heightfield under it: a level bed across its width
   that follows the ground along its middle, `depth` under it (a river channel; negative raises an
   embankment), meeting the ground over `sides` and painted with the layer of its `paint`. The
@@ -81,6 +91,8 @@ $P scene.write '{"entities":[{"name":"Rail","components":{
 
 ## Pitfalls that fail silently
 
+- `arrive` or `leave` on a point whose `tangent` is `Auto`, the default, changes nothing: say
+  `Aligned` or `Broken` with them.
 - A spline of one point, or a point without width: no road is drawn, the problem
   `shapes.invalid`; no river is made, the problem `physics.fluid_path`.
 - A spline without a material, a `Fluid` or a `Spline_Mesh` draws nothing: it is a route for code.

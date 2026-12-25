@@ -23,4 +23,5 @@ the_state_of_a_fluid_has_no_padding :: proc(t:^testing.T) {
     }
     unpadded(t,type_info_of(Fluid),"Fluid")
     unpadded(t,type_info_of(Ripple_Grid),"Ripple_Grid")
+    unpadded(t,type_info_of(Path_Point),"Path_Point")
 }

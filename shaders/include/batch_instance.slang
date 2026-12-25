@@ -20,6 +20,34 @@ float4 batch_rotation(uint packed) {
     return sum > 1.0 ? normalize(q) : q;
 }
 
+// The axes of an instance, turned by its packed rotation, and its packed
+// scales along them (x | y << 16, then z).
+struct Batch_Axes {
+    float3 x, y, z;
+    float3 scale;
+};
+
+[ForceInline]
+Batch_Axes batch_instance_axes(uint rotation, uint2 packed) {
+    float4 q = batch_rotation(rotation);
+    Batch_Axes a;
+    // Positive half floats, without the 16-bit types a device may lack: the
+    // bits of the half moved into those of a float, times 2^112.
+    a.scale = float3(asfloat((packed.x & 0x7fffu) << 13u), asfloat(((packed.x >> 16u) & 0x7fffu) << 13u), asfloat((packed.y & 0x7fffu) << 13u)) * asfloat(0x77800000u);
+    a.x = float3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.w * q.z), 2.0 * (q.x * q.z - q.w * q.y));
+    a.y = float3(2.0 * (q.x * q.y - q.w * q.z), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.w * q.x));
+    a.z = float3(2.0 * (q.x * q.z + q.w * q.y), 2.0 * (q.y * q.z - q.w * q.x), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+    return a;
+}
+
+// The transform at p of an instance of those axes.
+[ForceInline]
+void batch_axes_world(Batch_Axes a, float3 p, out float4 world[3]) {
+    world[0] = float4(a.x.x * a.scale.x, a.y.x * a.scale.y, a.z.x * a.scale.z, p.x);
+    world[1] = float4(a.x.y * a.scale.x, a.y.y * a.scale.y, a.z.y * a.scale.z, p.y);
+    world[2] = float4(a.x.z * a.scale.x, a.y.z * a.scale.y, a.z.z * a.scale.z, p.z);
+}
+
 // The transform of an instance as a Batch_Instance holds it: its place, its
 // packed rotation and its packed scales (x | y << 16, then z); and its inverse,
 // 0 along an axis of a scale of 0: a hidden instance (render.batch_instance_hidden)
@@ -36,20 +64,12 @@ void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 
         inverse[2] = float4(0.0, 0.0, 1.0, -p.z);
         return;
     }
-    float4 q = batch_rotation(rotation);
-    // Positive half floats, without the 16-bit types a device may lack: the
-    // bits of the half moved into those of a float, times 2^112.
-    float3 scale = float3(asfloat((packed.x & 0x7fffu) << 13u), asfloat(((packed.x >> 16u) & 0x7fffu) << 13u), asfloat((packed.y & 0x7fffu) << 13u)) * asfloat(0x77800000u);
-    float3 x = float3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.w * q.z), 2.0 * (q.x * q.z - q.w * q.y));
-    float3 y = float3(2.0 * (q.x * q.y - q.w * q.z), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.w * q.x));
-    float3 z = float3(2.0 * (q.x * q.z + q.w * q.y), 2.0 * (q.y * q.z - q.w * q.x), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
-    world[0] = float4(x.x * scale.x, y.x * scale.y, z.x * scale.z, p.x);
-    world[1] = float4(x.y * scale.x, y.y * scale.y, z.y * scale.z, p.y);
-    world[2] = float4(x.z * scale.x, y.z * scale.y, z.z * scale.z, p.z);
-    float3 s = max(scale, float3(1e-30));
-    inverse[0] = scale.x > 0.0 ? float4(x / s.x, -dot(x, p) / s.x) : float4(0.0);
-    inverse[1] = scale.y > 0.0 ? float4(y / s.y, -dot(y, p) / s.y) : float4(0.0);
-    inverse[2] = scale.z > 0.0 ? float4(z / s.z, -dot(z, p) / s.z) : float4(0.0);
+    Batch_Axes a = batch_instance_axes(rotation, packed);
+    batch_axes_world(a, p, world);
+    float3 s = max(a.scale, float3(1e-30));
+    inverse[0] = a.scale.x > 0.0 ? float4(a.x / s.x, -dot(a.x, p) / s.x) : float4(0.0);
+    inverse[1] = a.scale.y > 0.0 ? float4(a.y / s.y, -dot(a.y, p) / s.y) : float4(0.0);
+    inverse[2] = a.scale.z > 0.0 ? float4(a.z / s.z, -dot(a.z, p) / s.z) : float4(0.0);
 }
 
 // The transform of an instance at p with a basis of its batch in place of
@@ -95,10 +115,10 @@ void batch_instance_write(RWStructuredBuffer<uint> pool, uint at, float3 p, floa
 
 // Writes instance k of a batch that moves (render.Batch_Flag.Moving), whose
 // target (render.Batch_Target) starts at first and previous: at p turned by q
-// now, and at p_before turned by q_before in the frame before, from the same
-// anchor.
-void batch_instance_write_moving(RWStructuredBuffer<uint> pool, uint first, uint previous, uint k, float3 p, float4 q, float3 p_before, float4 q_before, float3 scale) {
+// and scaled by scale now, and by those of before in the frame before, from
+// the same anchor. A scale_before of 0: it grows from a point.
+void batch_instance_write_moving(RWStructuredBuffer<uint> pool, uint first, uint previous, uint k, float3 p, float4 q, float3 scale, float3 p_before, float4 q_before, float3 scale_before) {
     batch_instance_write(pool, first + k * BATCH_WORDS, p, q, scale);
-    batch_instance_write(pool, previous + k * BATCH_WORDS, p_before, q_before, scale);
+    batch_instance_write(pool, previous + k * BATCH_WORDS, p_before, q_before, scale_before);
 }
 #endif

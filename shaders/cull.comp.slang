@@ -96,7 +96,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         // The slots after the last instance of a batch fill its last group.
         if (i - frame.instance_count - batch_first(row) >= batch_count(row)) return;
     }
-    Instance inst = scene_instance_moving(i);
+    Instance inst = scene_instance<true>(i);
     Mesh mesh = meshes[instance_mesh(inst)];
     // What the vertex hook moves of an instance of a batch stays in its box grown by its reach.
     if (batched) {

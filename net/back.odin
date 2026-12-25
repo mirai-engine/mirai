@@ -160,7 +160,7 @@ Repl :: struct {
     grid:base.Hash_Map(i32), // cell key -> the first object of the cell; only cells with objects are in it
     grid_large:i32,          // the first of the large objects, -1 if none
     grid_next,grid_prev:[]i32,
-    grid_cell:[]u64,         // per object, the key of its cell while its place is Cell
+    grid_cell:[]u64,         // per object, the key of its cell while its place is Cell or Coarse
     grid_place:[]Grid_Place,
     grid_dirty:[]u64,
     grid_pending,radius_stale:bool,
@@ -168,7 +168,7 @@ Repl :: struct {
     wanted:[]u64,
     special,dying:[]u32,
     special_count,dying_count:int,
-    max_radius:f32, // of the objects in cells: at most cell_size
+    max_radius:[2]f32, // per tier of cells, of the objects in them: at most cell_size and COARSE_SCALE times it, zero in one without objects
     words,previous:[MAX_STATE_WORDS]u32,
     type_stats:[]Type_Stats,
     object_bits,shared_bits:[]u64,
@@ -729,8 +729,8 @@ repl_op :: proc(h:^Host,frame:^Frame,op:^Op) {
             r.position[o]={op.v[0],op.v[1],op.v[2]}
             if r.filter[o]==.Spatial && previous!=r.position[o] {
                 scope_mark(r,o)
-                key:=grid_position_key(r.position[o],h.desc.replication.cell_size)
-                if r.grid_place[o]!=.Large && r.grid_cell[o]!=key {grid_mark(r,o)}
+                place:=r.grid_place[o]
+                if place==.None || place!=.Large && r.grid_cell[o]!=grid_position_key(r.position[o],place,h.desc.replication.cell_size) {grid_mark(r,o)}
             }
         }
     case .Object_Radius:
@@ -739,9 +739,10 @@ repl_op :: proc(h:^Host,frame:^Frame,op:^Op) {
             r.radius[o]=op.v[0]
             if r.filter[o]==.Spatial {
                 cell:=h.desc.replication.cell_size
-                if (previous>cell)!=(r.radius[o]>cell) {grid_mark(r,o)}
-                if r.radius[o]>r.max_radius && r.radius[o]<=cell {r.max_radius=r.radius[o]}
-                else if previous==r.max_radius {r.radius_stale=true}
+                place:=grid_place_for(r.radius[o],cell)
+                if place!=grid_place_for(previous,cell) {grid_mark(r,o)}
+                grid_widen(r,place,r.radius[o])
+                grid_narrow(r,previous)
                 scope_mark(r,o)
             }
         }
@@ -844,7 +845,7 @@ object_end :: proc(h:^Host,o:int) {
     r.live[o]=2
     scope_mark(r,o)
     grid_mark(r,o)
-    if r.max_radius>0 && r.radius[o]==r.max_radius {r.radius_stale=true}
+    grid_narrow(r,r.radius[o])
     bitset_clear(r.always,o)
     for &p in h.back.peers {
         if p.state==.Connected && p.repl.link[o]!=.None {link_sync(h,&p,o)}

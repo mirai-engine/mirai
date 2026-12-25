@@ -12,10 +12,11 @@ import "mirai:std/base"
 // only by its owner, by distance to the connection's view, or by none; of
 // those, by the connections that have one of its groups and share one of its
 // visibility bits, when it has any. An object with a parent follows its
-// parent. Spatial objects update the grid only when their cell changes; those
-// with a radius beyond a cell are in a list of their own that every view tests,
-// so that one of them does not widen the cells a view looks in for the rest.
-// One that is seen stays seen up to a margin beyond the view, and past it for a
+// parent. Spatial objects update the grid only when their cell changes. It has
+// two tiers of cells, and an object is in the finest whose cells are as wide as
+// its radius, so that a wide one does not widen the cells a view looks in for
+// the rest; those too wide for both are in a list that every view tests. One
+// that is seen stays seen up to a margin beyond the view, and past it for a
 // number of evaluations before its replica is destroyed.
 //
 // Priority. Every tick, each object with something to send to a connection
@@ -24,30 +25,56 @@ import "mirai:std/base"
 // written until the byte budget of the tick runs out; being sent resets the
 // accumulator, so nothing waits forever.
 
+@(private) COARSE_SCALE :: 8 // cells of the first tier along a cell of the second
+
+// Where a spatial object is found: in the list of its cell, of the first tier (Cell) with a radius up to
+// cell_size or of the second (Coarse) up to COARSE_SCALE times it, or in the one of large objects.
+@(private)
+Grid_Place :: enum u8 {None,Cell,Coarse,Large}
+
+@(private)
+grid_place_for :: #force_inline proc "contextless" (radius,cell:f32) -> Grid_Place {
+    if radius<=cell {return .Cell}
+    return f64(radius)<=f64(cell)*COARSE_SCALE?.Coarse:.Large
+}
+
 // The grid holds only the cells that have spatial objects, each the head of
-// a list of its objects, so a lookup of an empty cell is short.
+// a list of its objects, so a lookup of an empty cell is short. The tier is
+// the lowest bit of a key, which the hash spreads the most.
 @(private)
-cell_key :: #force_inline proc "contextless" (x,y,z:i32) -> u64 {
-    return (u64(u32(x))&0x1fffff)<<43 | (u64(u32(y))&0x1fffff)<<22 | (u64(u32(z))&0x3fffff)
+cell_key :: #force_inline proc "contextless" (tier:int,x,y,z:i32) -> u64 {
+    return (u64(u32(x))&0x1fffff)<<43 | (u64(u32(y))&0x1fffff)<<22 | (u64(u32(z))&0x1fffff)<<1 | u64(tier&1)
 }
 
 @(private)
-grid_coordinate :: #force_inline proc "contextless" (position:f64,cell:f32) -> i32 {
-    return i32(clamp(math.floor(position/f64(cell)),f64(min(i32)),f64(max(i32))))
+grid_coordinate :: #force_inline proc "contextless" (position,cell:f64) -> i32 {
+    return i32(clamp(math.floor(position/cell),f64(min(i32)),f64(max(i32))))
 }
 @(private)
-grid_position_key :: #force_inline proc "contextless" (position:[3]f32,cell:f32) -> u64 {
-    return cell_key(grid_coordinate(f64(position.x),cell),grid_coordinate(f64(position.y),cell),grid_coordinate(f64(position.z),cell))
+grid_position_key :: #force_inline proc "contextless" (position:[3]f32,place:Grid_Place,cell:f32) -> u64 {
+    tier:=int(place==.Coarse)
+    size:=f64(cell)*(tier==0?1:COARSE_SCALE)
+    return cell_key(tier,grid_coordinate(f64(position.x),size),grid_coordinate(f64(position.y),size),grid_coordinate(f64(position.z),size))
 }
-
-// Where a spatial object is found: in the list of its cell or, with a radius beyond a cell, in the one of large objects.
-@(private)
-Grid_Place :: enum u8 {None,Cell,Large}
 
 @(private)
 grid_mark :: #force_inline proc "contextless" (r:^Repl,o:int) {
     bitset_set(r.grid_dirty,o)
     r.grid_pending=true
+}
+
+// Queries of the tier of a place look far enough to find an object of this radius.
+@(private)
+grid_widen :: #force_inline proc "contextless" (r:^Repl,place:Grid_Place,radius:f32) {
+    #partial switch place {
+    case .Cell:   r.max_radius[0]=max(r.max_radius[0],radius)
+    case .Coarse: r.max_radius[1]=max(r.max_radius[1],radius)
+    }
+}
+// An object no longer has this radius: if it was the widest of its tier, the next one has to be found.
+@(private)
+grid_narrow :: #force_inline proc "contextless" (r:^Repl,radius:f32) {
+    if radius>0 && (radius==r.max_radius[0] || radius==r.max_radius[1]) {r.radius_stale=true}
 }
 
 @(private)
@@ -77,17 +104,18 @@ grid_update :: proc(h:^Host) {
                 o:=index*64+bitset_first(rest)
                 r.grid_updates+=1
                 if r.live[o]!=1 || r.filter[o]!=.Spatial {grid_remove(r,o);continue}
-                place:Grid_Place=r.radius[o]>cell?.Large:.Cell
-                key:=grid_position_key(r.position[o],cell)
+                place:=grid_place_for(r.radius[o],cell)
+                key:=grid_position_key(r.position[o],place,cell)
+                // Also of one that stays: its slot may have passed to an object of another radius in the same cell.
+                grid_widen(r,place,r.radius[o])
                 if r.grid_place[o]==place && (place==.Large || r.grid_cell[o]==key) {continue}
                 grid_remove(r,o)
                 head:=&r.grid_large
-                if place==.Cell {
+                if place!=.Large {
                     new_cell:bool
                     head,new_cell=base.hash_map_insert(&r.grid,key)
                     if head==nil {continue}
                     if new_cell {head^=-1}
-                    r.max_radius=max(r.max_radius,r.radius[o])
                 }
                 r.grid_cell[o],r.grid_place[o],r.grid_next[o],r.grid_prev[o]=key,place,head^,-1
                 if head^>=0 {r.grid_prev[head^]=i32(o)}
@@ -98,12 +126,28 @@ grid_update :: proc(h:^Host) {
         r.grid_pending=false
     }
     if r.radius_stale {
-        r.max_radius=0
-        for o in 0..<r.high {
-            if r.grid_place[o]==.Cell {r.max_radius=max(r.max_radius,r.radius[o])}
-        }
+        r.max_radius={}
+        for o in 0..<r.high {grid_widen(r,r.grid_place[o],r.radius[o])}
         r.radius_stale=false
     }
+}
+
+@(private)
+Grid_Box :: struct {lo,hi:[3]i32,cells:i64}
+
+// The cells within reach of a position; false when they are more than limit.
+@(private)
+grid_box :: proc "contextless" (position:[3]f32,reach,cell:f64,limit:i64) -> (box:Grid_Box,ok:bool) {
+    size:[3]i64
+    for axis in 0..<3 {
+        box.lo[axis]=grid_coordinate(f64(position[axis])-reach,cell)
+        box.hi[axis]=grid_coordinate(f64(position[axis])+reach,cell)
+        size[axis]=i64(box.hi[axis])-i64(box.lo[axis])+1
+    }
+    // Divided, since the product may not fit.
+    if size.x>limit/size.y/size.z {return}
+    box.cells=size.x*size.y*size.z
+    return box,true
 }
 
 @(private) ORPHAN :: max(u32)
@@ -163,6 +207,24 @@ scope_distance_squared :: #force_inline proc "contextless" (a,b:[3]f32) -> f64 {
 view_reaches :: #force_inline proc "contextless" (r:^Repl,pr:^Peer_Repl,o:int) -> bool {
     reach:=f64(pr.view_radius)+f64(r.radius[o])
     return scope_distance_squared(r.position[o],pr.position)<=reach*reach
+}
+
+// Adds to wanted the objects of a list that the view of a connection reaches.
+@(private)
+grid_reach :: #force_inline proc(r:^Repl,pr:^Peer_Repl,wanted:[]u64,head:i32) {
+    for o:=head;o>=0;o=r.grid_next[o] {
+        if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
+    }
+}
+@(private)
+grid_probe :: proc(r:^Repl,pr:^Peer_Repl,wanted:[]u64,tier:int,box:Grid_Box) {
+    for z in i64(box.lo.z)..=i64(box.hi.z) {
+        for y in i64(box.lo.y)..=i64(box.hi.y) {
+            for x in i64(box.lo.x)..=i64(box.hi.x) {
+                if head,found:=base.hash_map_get(&r.grid,cell_key(tier,i32(x),i32(y),i32(z)));found {grid_reach(r,pr,wanted,head)}
+            }
+        }
+    }
 }
 
 // Whether a connection has none of the groups of an object that has some.
@@ -251,33 +313,21 @@ scope_update :: proc(h:^Host,p:^Peer) {
             if r.live[o]==1 && r.filter[o]==.Spatial {bitset_set(wanted,o)}
         }
     } else if pr.has_view {
-        cell:=d.cell_size
-        reach:=f64(pr.view_radius)+f64(r.max_radius)
-        x0,x1:=grid_coordinate(f64(pr.position.x)-reach,cell),grid_coordinate(f64(pr.position.x)+reach,cell)
-        y0,y1:=grid_coordinate(f64(pr.position.y)-reach,cell),grid_coordinate(f64(pr.position.y)+reach,cell)
-        z0,z1:=grid_coordinate(f64(pr.position.z)-reach,cell),grid_coordinate(f64(pr.position.z)+reach,cell)
-        width,height,depth:=i64(x1)-i64(x0)+1,i64(y1)-i64(y0)+1,i64(z1)-i64(z0)+1
+        cell,reach:=f64(d.cell_size),f64(pr.view_radius)
         // Past twice as many cells as objects, going over the objects is cheaper.
-        cells:=i64(r.grid.capacity)*2
-        if width>cells/height/depth {
+        limit:=i64(r.grid.capacity)*2
+        fine,ok:=grid_box(pr.position,reach+f64(r.max_radius[0]),cell,limit)
+        coarse:Grid_Box
+        has_coarse:=r.max_radius[1]>0 // no object of the second tier has a radius of zero
+        if ok && has_coarse {coarse,ok=grid_box(pr.position,reach+f64(r.max_radius[1]),cell*COARSE_SCALE,limit-fine.cells)}
+        if !ok {
             for o in 0..<r.high {
                 if r.live[o]==1 && r.filter[o]==.Spatial && view_reaches(r,pr,o) {bitset_set(wanted,o)}
             }
         } else {
-            for z in i64(z0)..=i64(z1) {
-                for y in i64(y0)..=i64(y1) {
-                    for x in i64(x0)..=i64(x1) {
-                        head,found:=base.hash_map_get(&r.grid,cell_key(i32(x),i32(y),i32(z)))
-                        if !found {continue}
-                        for o:=head;o>=0;o=r.grid_next[o] {
-                            if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
-                        }
-                    }
-                }
-            }
-            for o:=r.grid_large;o>=0;o=r.grid_next[o] {
-                if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
-            }
+            grid_probe(r,pr,wanted,0,fine)
+            if has_coarse {grid_probe(r,pr,wanted,1,coarse)}
+            grid_reach(r,pr,wanted,r.grid_large)
         }
     }
     handle:=peer_handle(h,p)
