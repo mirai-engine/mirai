@@ -13,6 +13,9 @@ import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
 
+ACCOUNT_RETRY :: 3*time.Second
+ACCOUNT_RETRY_MAX :: 60*time.Second // while the server has no seat for the watch
+
 ACCOUNT_LOSS :: "If you lose every approved device and all recovery codes, you lose access to your account."
 
 Account_View :: struct {
@@ -35,6 +38,7 @@ Account_View :: struct {
     revoking:[64]u8,
     scroll:f32,
     retry:time.Tick,
+    backoff:time.Duration, // last wait for a seat to watch from; zero once it watches
     inspected:[65]u8, // last invitation previewed automatically
 }
 
@@ -131,17 +135,23 @@ account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
        account_new_invitation(a.view,q,time.to_unix_seconds(time.now())) {
         platform.window_flash(s.app.platform,.Until_Focused)
     }
-    a.retry={}
-    if q.error==.Unreachable {a.retry=time.tick_add(time.tick_now(),3*time.Second)}
-    if q.method=="account.pair" && q.watch==nil {a.refresh=true}
     account_task_free(a.view)
     a.view=q
     if q.method=="account.pair" {
         copy(a.pair_code[:],q.pair.short_code)
         a.pair_expires=q.pair.expires_at
     }
+    // Unauthorized without a watch: the server has no pending request of this device.
+    if q.me.user_id!="" || q.error==.Unauthorized && q.watch==nil {a.pair_code,a.pair_expires={},0}
+    wait:time.Duration
+    if q.watch!=nil {a.backoff=0}
+    else if q.error==.Unreachable || a.pair_expires>time.to_unix_seconds(time.now()) {wait=ACCOUNT_RETRY}
+    else if q.me.user_id!="" {
+        a.backoff=clamp(2*a.backoff,ACCOUNT_RETRY,ACCOUNT_RETRY_MAX)
+        wait=a.backoff
+    }
+    a.retry=wait>0?time.tick_add(time.tick_now(),wait):{}
     if q.me.user_id!="" {
-        a.pair_code,a.pair_expires={},0
         if len(q.me.pending)>0 && a.approving=={} {
             copy(a.approving[:],q.me.pending[0].request_id)
         }
@@ -179,9 +189,8 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         }
         if sync.atomic_load(&w.ended) {
             if a.task==nil {a.refresh=true}
-            if w.pairing {a.pair_code,a.pair_expires={},0}
-        } else if a.refresh {
-            if !w.pairing {sync.atomic_store(&w.refresh,true)}
+        } else if a.refresh && !w.pairing {
+            sync.atomic_store(&w.refresh,true)
             a.refresh=false
         }
     }
@@ -233,7 +242,7 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         case:
             if q.error!=.None {notify(s,q.why)}
             else if q.method=="friends.invite" {notify(s,"Invitation sent")}
-            if !account_signed_in(t) {a.refresh=true}
+            account_changed_here(t)
             account_task_free(q)
         }
     }
@@ -278,6 +287,11 @@ account_codes_build :: proc(s:^Session,a:^Account_View) {
 account_signed_in :: proc(t:^Kai_Team) -> bool {
     v:=t.account.view
     return v!=nil && v.params.server==account_server(t) && v.me.user_id!=""
+}
+
+// The watch reports what this account changes. Without one, read the account again.
+account_changed_here :: proc(t:^Kai_Team) {
+    if !account_signed_in(t) || t.account.view.watch==nil {t.account.refresh=true}
 }
 
 account_page :: proc(s:^Session) {

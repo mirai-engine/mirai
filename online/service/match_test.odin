@@ -435,3 +435,68 @@ public_catalog_pages_newest_first_with_ties_and_new_uploads :: proc(t:^testing.T
     testing.expect_value(t,page.games[1].game_id,hub.id_text(online.Game_Id{0=2}))
     play_request(t,&sv,path+"?after=bad","",400)
 }
+
+// However a match ends, its invitations go with it and the invited friend hears of it.
+@(test)
+ended_matches_take_their_invitations :: proc(t:^testing.T) {
+    sv:Rig
+    if !rig_start(t,&sv,base.test_folder(t,"match-invites")) {return}
+    defer rig_stop(&sv)
+    a,b:remote.Session
+    for l in ([2]^remote.Session{&a,&b}) {
+        if !testing.expect_value(t,remote.session_open_guest(l,rig_name(&sv)),kai.Error.None) {return}
+    }
+    defer remote.session_close(&a)
+    defer remote.session_close(&b)
+    alice,ae:=online.account_register(&a,"alice","Alice","Desktop")
+    bob,be:=online.account_register(&b,"bob","Bob","Desktop")
+    if !testing.expect(t,ae==.None && be==.None) {return}
+    testing.expect_value(t,online.friend_request(&a,"bob"),kai.Error.None)
+    testing.expect_value(t,online.friend_respond(&b,alice.user,true),kai.Error.None)
+    if !testing.expect_value(t,online.account_watch(&b),kai.Error.None) {return}
+    host:=kai.identity_make()
+    m:=online.Release_Manifest{game_id={0=1},release_id={0=1},created_at=1,
+        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
+    m.artifacts[0]={entry={0='a'},size=1,digest={0=1},revision={0=1},tree={0=3}}
+    testing.expect_value(t,online.release_manifest_sign(&m,&host),kai.Error.None)
+    testing.expect_value(t,release_publish(sv.backing,host.key,&m,{{0=1}}),authority.Error.None)
+    ip:=kai.ip_of(net.IP4_Loopback)
+    announce :: proc(t:^testing.T,sv:^Rig,l:^online.Match_Lease,host:^kai.Identity,device:kai.Key,
+                     id:u8,ip:kai.Ip) {
+        l.match_id={0=id}
+        online.match_lease_sign(.Announce,l,host)
+        _,e:=match_host(sv,.Announce,l,device,ip)
+        testing.expect_value(t,e,authority.Error.None)
+    }
+    l:=online.Match_Lease{game_id={0=1},release_id={0=1},host_dh={0=1},epoch=1,max_players=2,joining_open=1}
+    End :: enum u8 {Close,Expire,Replace,Restart}
+    for how in End {
+        id:=u8(how)+1
+        announce(t,&sv,&l,&host,a.identity.key,id,ip)
+        testing.expect_value(t,online.friend_match_invite(&a,bob.user,{0=id},86400),kai.Error.None)
+        expect_account_event(t,&b)
+        rows,e:=online.friend_invites_poll(&b)
+        testing.expectf(t,e==.None && len(rows)==1,"%v: %d invitations before",how,len(rows))
+        soon:=time.to_unix_seconds(time.now())+online.MATCH_LEASE_SECONDS+10
+        switch how {
+        case .Close:
+            online.match_lease_sign(.Close,&l,&host)
+            _,closed:=match_host(&sv,.Close,&l,a.identity.key,ip)
+            testing.expect_value(t,closed,authority.Error.None)
+        case .Expire: match_expire(&sv,soon)
+        case .Replace:
+            for &x in sv.matches.live {if x.id=={0=id} {x.expires=1}}
+            announce(t,&sv,&l,&host,a.identity.key,id+100,ip)
+        case .Restart:
+            for &x in sv.matches.live {x={}}
+            // One announced as the sweep runs keeps its invitations.
+            service_sweep(&sv,sv.server,1)
+            rows,e=online.friend_invites_poll(&b)
+            testing.expect(t,e==.None && len(rows)==1)
+            service_sweep(&sv,sv.server,soon)
+        }
+        expect_account_event(t,&b)
+        rows,e=online.friend_invites_poll(&b)
+        testing.expectf(t,e==.None && len(rows)==0,"%v: %d invitations after",how,len(rows))
+    }
+}

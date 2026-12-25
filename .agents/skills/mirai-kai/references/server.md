@@ -113,8 +113,10 @@ its stores.
 - **Before identity:** a machine that proves no key costs nothing. One without a connection is let
   go after `LINK_IDLE` (10 s), with bounds in all and per address. Then limits are per key.
   When accounts are enabled, authenticated connections have 512 additional seats alongside
-  the 256 ordinary connections. Anonymous guests share at most 32 ordinary seats, four per
-  address. Measure scaling with
+  the 256 ordinary connections. One account holds at most 32 of them. An eighth of the seats,
+  in all and per account, takes no watch, so requests are still answered; a watch past that
+  gets `Busy`. Anonymous guests share at most 32 ordinary seats, four per address. Measure
+  scaling with
   `KAI_SEATS=<N> mirai test kai/hub seats_test.odin --no-gpu`.
 - **Watchers:** a watcher that does not drain its outbox is disconnected.
 - **Relay:** `--relay-rate` is the bytes a second that [live sessions](sync.md#live-sessions) may

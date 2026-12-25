@@ -33,7 +33,11 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
         if len(name)!=len(MATCH_PREFIX)+32 ||
            !kai.hex_parse(name[len(MATCH_PREFIX):],id[:]) {continue}
         m,v,err:=match_read(b,id)
-        if err==.None && i64(m.expires_at)<=now-3600 {
+        if err!=.None {continue}
+        // One announced since now was read is no ended match.
+        if ended:=match_active(&m,now);ended!=.Expired && ended!=.Gone {continue}
+        match_end(sv,id) // the server may have been stopped as it ended
+        if i64(m.expires_at)<=now-3600 {
             b.put(b.data,name,nil,v)
         }
     }

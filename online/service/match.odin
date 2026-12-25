@@ -11,6 +11,7 @@ import "mirai:kai/authority"
 import "mirai:kai/hub"
 import wire "mirai:net"
 import "mirai:online"
+import "mirai:third_party/sqlite"
 import "mirai:transport"
 
 @(private)
@@ -80,14 +81,39 @@ match_invitation :: proc(sv:^Service,user:kai.Principal_Id,id:online.Match_Id,no
     return nil,"",.Unauthorized
 }
 
+// Under matches.lock when it has a live entry. An ended match takes its invitations with it.
+@(private)
+match_end :: proc(sv:^Service,id:online.Match_Id,live:^Match_Live=nil) {
+    id:=id // the caller may pass that of live, cleared here
+    if live!=nil {
+        host:=live.account
+        live^={}
+        account_changed(sv,{user=host})
+    }
+    // The hub lock precedes the account lock, so the friends hear of it once this one is free.
+    friends:=make([dynamic]kai.Principal_Id,context.temp_allocator)
+    {
+        a:=&sv.accounts
+        sync.mutex_guard(&a.lock)
+        rows,e:=sql_prepare(a.db,"DELETE FROM friend_invites WHERE match_id=? RETURNING to_user",id)
+        if e!=.None {return}
+        defer sqlite.finalize(rows)
+        for {
+            found,err:=sql_row(rows)
+            if !found || err!=.None {break}
+            // Out of memory, the row still goes: that friend misses only the event.
+            if user,read:=sql_blob(rows,0,kai.Principal_Id);read==.None {append(&friends,user)}
+        }
+    }
+    for user in friends {account_changed(sv,{user=user})}
+}
+
 @(private)
 match_expire :: proc(sv:^Service,now:i64) {
     sync.mutex_guard(&sv.matches.lock)
     for &x in sv.matches.live {
         if x.id=={} || x.expires>now {continue}
-        user:=x.account
-        x={}
-        account_changed(sv,{user=user})
+        match_end(sv,x.id,&x)
     }
 }
 
@@ -151,7 +177,11 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
     by_ip,by_account,by_release:=0,0,0
     for &x in s.live {
         if x.id==id {live=&x;continue}
-        if x.expires<=now {spare=&x;continue}
+        if x.expires<=now {
+            if x.id!={} {match_end(sv,x.id,&x)}
+            spare=&x
+            continue
+        }
         if kind!=.Announce {continue}
         if x.account==account {by_account+=1}
         if x.ip==ip {by_ip+=1}
@@ -173,11 +203,7 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
     m:=match_update(sv.backing,kind,l,now,hash) or_return
     reply.expires_at=m.expires_at
     if kind==.Close {
-        if live!=nil {
-            owner:=live.account
-            live^={}
-            account_changed(sv,{user=owner})
-        }
+        match_end(sv,id,live)
         return
     }
     previous:=live.account

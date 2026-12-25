@@ -181,7 +181,10 @@ an_introduction_lasts_as_long_as_guest_and_host_may_meet :: proc(t:^testing.T) {
     testing.expect_value(t,remote.member_remove(h,team,x.cai.identity.key),kai.Error.None)
     testing.expect(t,met(x,host,second),"who left the team is let go")
     remote.session_close(other)
-    if testing.expect(t,presence_event(h,x.ben.identity.key)) {testing.expect(t,met(x,host),"and whose connection ended")}
+    // The first event may still be of its arrival.
+    left:=false
+    for !left && presence_event(h,x.ben.identity.key) {left=met(x,host)}
+    testing.expect(t,left,"and whose connection ended")
     // A host that opens on another node is another session.
     if !live_device_again(t,&x.ben,&x.sv) {return}
     testing.expect_value(t,remote.watch(other,team),kai.Error.None)

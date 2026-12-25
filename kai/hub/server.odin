@@ -27,6 +27,8 @@ import "mirai:store"
 
 SERVER_CONNECTIONS :: 256
 ACCOUNT_SEATS :: 512         // additional connections of authenticated devices
+ACCOUNT_SEATS_PER_USER :: 32 // of them, those of one account
+ACCOUNT_RESERVE :: 8         // one in this many, of all and of an account, holds no watch
 GUEST_SEATS :: 32            // anonymous connections, in all
 GUESTS_PER_ADDRESS :: 4      // and from one address
 GUEST_FRAME :: 256<<10       // bytes of the longest message a guest sends: every request but chunks fits
@@ -67,6 +69,7 @@ Server_Options :: struct {
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
     connections:int,    // 0: SERVER_CONNECTIONS
     accounts:int,       // 0: ACCOUNT_SEATS when the extension resolves accounts
+    accounts_per_user:int, // 0: ACCOUNT_SEATS_PER_USER
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
     sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
@@ -117,6 +120,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if sv.options.max_teams<=0 {sv.options.max_teams=TEAMS_DEFAULT}
     if sv.options.stop<=0 {sv.options.stop=STOP_SECONDS*time.Second}
     if sv.options.connections<=0 {sv.options.connections=SERVER_CONNECTIONS}
+    if sv.options.accounts_per_user<=0 {sv.options.accounts_per_user=ACCOUNT_SEATS_PER_USER}
     if sv.options.guests<=0 {sv.options.guests=GUEST_SEATS}
     if sv.options.guests_per_address<=0 {sv.options.guests_per_address=GUESTS_PER_ADDRESS}
     if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
@@ -399,25 +403,25 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
     // Check and install under the same lock as revoke's slot scan.
     user,revoked:=authority.resolve(sv.backing.accounts,c.peer)
-    same,guests,near,accounts,regular:=0,0,0,0,0
+    same,guests,near,regular:=0,0,0,0
     from:=rate_ip(kai.ip_of(sv.slots[slot].address))
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
         if x.c.peer==c.peer {same+=1}
-        if x.account_seat {accounts+=1} else {regular+=1}
+        if x.account=={} {regular+=1}
         if x.guest {
             guests+=1
             if rate_ip(kai.ip_of(x.address))==from {near+=1}
         }
     }
-    account:=user!={} && accounts<sv.options.accounts
+    account:=user!={} && account_seat_free(sv,user)
     guest:=user=={} && !member
     general:=member || guest && guests<sv.options.guests && near<sv.options.guests_per_address
     admitted:=!revoked && same<CONNECTIONS_PER_KEY &&
               (account || general && regular<sv.options.connections)
     if admitted {
         x:=&sv.slots[slot]
-        x.c,x.guest,x.account_seat=c,guest,account
+        x.c,x.guest,x.account=c,guest,account?user:{}
     }
     sync.mutex_unlock(&sv.lock)
     sync.rw_mutex_shared_unlock(&sv.fence)

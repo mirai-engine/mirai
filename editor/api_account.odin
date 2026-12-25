@@ -213,13 +213,36 @@ account_worker :: proc(q:^Account_Task) {
         return
     }
     local_view:=q.ticket==0 && q.method=="account.me"
-    if q.error==.None && local_view {q.error=online.account_watch(&l)}
+    watch,pairing:bool
+    if q.error==.None && local_view {watch,pairing,q.error=account_view_watch(&l)}
     if q.error==.None {q.error=account_execute(q,&l)}
     if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
-    if q.error==.None && q.ticket==0 && (local_view || q.method=="account.pair") {
-        if local_view || online.account_pair_watch(&l)==.None {q.error=account_listen(q,&l)}
+    if q.error==.None && q.ticket==0 && q.method=="account.pair" {
+        pairing=online.account_pair_watch(&l)==.None
+        watch=pairing
+    }
+    if watch && (q.error==.None || pairing) {
+        if e:=account_listen(q,&l,pairing);e!=.None {q.error=e}
     }
     if q.error!=.None {q.me={};q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}
+}
+
+// Subscribes to the account of this device or, while it has none, to its pending
+// pairing request, which leaves the error Unauthorized.
+@(private)
+account_view_watch :: proc(l:^remote.Session) -> (watch,pairing:bool,error:vcs.Error) {
+    error=online.account_watch(l)
+    if error==.Unauthorized {
+        #partial switch e:=online.account_pair_watch(l);e {
+        case .None: return true,true,.Unauthorized
+        case .Missing:
+        case .Unauthorized: error=online.account_watch(l) // approved between both requests
+        case: error=e
+        }
+    }
+    // A server without a seat for the watch still answers the snapshot.
+    if error==.Unreachable && l.refusal==.Busy {return false,false,.None}
+    return error==.None,false,error
 }
 
 // The displayed snapshot owns the subscription. Its worker publishes just the
@@ -232,10 +255,10 @@ Account_Watch :: struct {
 }
 
 @(private)
-account_listen :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
+account_listen :: proc(q:^Account_Task,l:^remote.Session,pairing:bool) -> vcs.Error {
     w,e:=new(Account_Watch)
     if e!=nil {return .Out_Of_Memory}
-    w.session,w.pairing=l^,q.method=="account.pair"
+    w.session,w.pairing=l^,pairing
     w.session.cancel=&w.cancel
     c:=runtime.default_context()
     c.allocator,c.logger=context.allocator,context.logger
@@ -259,6 +282,12 @@ account_watch_run :: proc(w:^Account_Watch) {
         if w.pairing {
             if event.lost {continue}
             return
+        }
+        // One refresh answers a whole burst and what came during the last refresh.
+        for began:=time.tick_now();(event.lost || event.kind!=.None) &&
+            time.tick_since(began)<time.Second; {
+            event,e=remote.event_wait(l,remote.RECEIVE_SLICE,5*time.Second)
+            if e!=.None {return}
         }
         q,me:=new(Account_Task)
         if me!=nil {return}
@@ -425,6 +454,6 @@ api_account :: proc(s:^Session,call:^api.Call) {
     case "friends.invites": api.call_result(call,Api_Match_Invites)^=q.invites
     case:
         api.call_result(call,Api_Account_Success).ok=true
-        if q.params.server==account_server(t) && !account_signed_in(t) {a.refresh=true}
+        if q.params.server==account_server(t) {account_changed_here(t)}
     }
 }

@@ -38,10 +38,12 @@ Subscribe with `online.account_watch` before reading the account, friends and in
 one session. Read them again when `remote.event_wait` returns an `Account` event or `lost`.
 The first and last watch of an account change its presence for accepted friends when enabled.
 A pending device can watch only its own pairing decision until the request expires.
+A watch refused as `Busy` leaves the session usable: read without it and subscribe again later.
 
 `account.me` includes the newest joinable hosted match, or the newest active one when full or
 closed to joining. Only the host account can send `friends.invite` with `user_id` and `match_id`.
-The server supplies the token to the addressed friend through `friends.invites`. The CLI takes
+The server supplies the token to the addressed friend through `friends.invites`, and drops the
+invitations of a match, telling those friends, when it closes or its lease expires. The CLI takes
 `mirai friends invite USER_ID --match MATCH_ID`.
 
 ## Push

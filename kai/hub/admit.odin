@@ -16,7 +16,8 @@ import "mirai:kai/authority"
 @(private)
 Slot :: struct {
     open:bool,
-    guest,account_seat:bool, // admission budget, independent of team permissions
+    guest:bool, // admission budget, independent of team permissions
+    account:kai.Principal_Id, // whose account seat it holds; zero: an ordinary one
     address:net.Address,
     c:^kai.Conn,       // once admitted
     watching:bool,
@@ -146,19 +147,44 @@ outbox_open :: proc(se:^Caller) -> bool {
     return true
 }
 
+// Under sv.lock. Whether a connection of user may take an account seat or, with
+// watch, watch from the one it has: watches never take the last of them.
+@(private)
+account_seat_free :: proc(sv:^Server,user:kai.Principal_Id,watch:=false) -> bool {
+    all,own:=sv.options.accounts,sv.options.accounts_per_user
+    if watch {
+        all-=all/ACCOUNT_RESERVE
+        own-=own/ACCOUNT_RESERVE
+    }
+    for &x in sv.slots {
+        if x.account=={} || watch && !x.watching {continue}
+        all-=1
+        if x.account==user {own-=1}
+    }
+    return all>0 && own>0
+}
+
+// Under sv.lock. A member whose account may watch no more does it from an ordinary seat.
+@(private)
+team_watch_seat :: proc(sv:^Server,x:^Slot) -> bool {
+    if x.account=={} || x.watching || account_seat_free(sv,x.account,true) {return true}
+    regular:=0
+    for &other in sv.slots {if other.c!=nil && other.account=={} {regular+=1}}
+    if regular>=sv.options.connections {return false}
+    x.account={}
+    return true
+}
+
 // Under sv.lock. The extension authenticates the principal, or a pending
 // device (zero principal) which may only hear about its own pairing.
 account_watch :: proc(se:^Caller,id:u32,user:kai.Principal_Id) -> authority.Error {
     sv:=se.sv
     x:=&sv.slots[se.slot]
     if se.outbox!=nil {return .Invalid_Argument}
-    if user!={} && !x.account_seat {
-        held:=0
-        for slot in sv.slots {if slot.account_seat {held+=1}}
-        if held>=sv.options.accounts {return .Busy}
-        x.guest,x.account_seat=false,true
-    }
+    if user!={} && (!account_seat_free(sv,user,true) ||
+                    x.account=={} && !account_seat_free(sv,user)) {return .Busy}
     if !outbox_open(se) {return .Out_Of_Memory}
+    if user!={} {x.guest,x.account=false,user}
     x.watching,x.watch_user,x.watch_id,x.outbox=true,user,id,se.outbox
     return .None
 }
@@ -293,9 +319,13 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         if se.outbox!=nil && sv.slots[se.slot].watch_team=={} {
             return settle(se,id,.Invalid_Argument)
         }
-        if !outbox_open(se) {return settle(se,id,.Out_Of_Memory)}
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
+        e:=!team_watch_seat(sv,x)?authority.Error.Busy:!outbox_open(se)?.Out_Of_Memory:.None
+        if e!=.None {
+            sync.mutex_unlock(&sv.lock)
+            return settle(se,id,e)
+        }
         ended_team,ended:=x.watch_team,x.live.repo
         live_forget(sv,x)
         left:=x.watching && ended_team!=team?ended_team:{}
