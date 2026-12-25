@@ -460,9 +460,11 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
 @(private)
 piece_levels :: #force_inline proc "contextless" (s:^Source,q:^Quad,index:int) -> bool {return s.kind==.Heightfield}
 
-// Lets go of what a slot holds; it is free again.
+// Lets go of what a slot holds; it is free again, with room for a build of
+// common size alone (chunk_mesh_trim).
 @(private)
 work_release :: proc(slot:^Work_Slot) {
+    chunk_mesh_trim(&slot.mesh)
     phys.collider_tree_free(&slot.tree)
     shared_free(slot.page)
     slot.page=nil

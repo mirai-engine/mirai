@@ -192,7 +192,7 @@ heightfield_tangents_are_those_mikktspace_gives_the_grid :: proc(t:^testing.T) {
     testing.expect(t,chunk_build(&source,{0,0,0},&mesh))
     m:=&mesh.geometry
     given:=make([][4]f32,len(m.normals),context.temp_allocator)
-    heightfield_tangents(m.normals[:],given)
+    piece_tangents(m.normals[:],given)
     corners:=make([][4]f32,len(m.indices),context.temp_allocator)
     testing.expect(t,geom.corner_tangents(m.positions[:],m.normals[:],m.uvs[:],m.indices[:],corners))
     worst:=f32(1)
@@ -220,7 +220,7 @@ a_heightfield_chunk_prepares_its_render_geometry_where_it_is_built :: proc(t:^te
     testing.expect(t,asset.mesh_level_decode(mesh.render.geometry,0,&vertices,&indices))
     testing.expect_value(t,len(indices),len(m.indices))
     tangents:=make([][4]f32,len(m.normals),context.temp_allocator)
-    heightfield_tangents(m.normals[:],tangents)
+    piece_tangents(m.normals[:],tangents)
     // The constructor orders the triangles by place: each corner is the vertex of the chunk where it is.
     for index,k in indices {
         v:=vertices[index]

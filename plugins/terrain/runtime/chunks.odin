@@ -28,7 +28,7 @@ Chunk_Mesh :: struct {
     locked:[dynamic]bool, // by vertex: on a side of its region, which another piece may share, where its levels keep it
     render:host.Mesh_Render_Geometry, // what the renderer takes of geometry, made by the job that built it
     render_ready:bool,                // render is that of geometry as it is
-    grid:bool,                        // of the samples of a Heightfield: its tangents follow its grid and its collider is a heightfield
+    grid:bool,                        // of the samples of a Heightfield: its collider is a heightfield
     // A piece of a Heightfield: the border of a chunk, and the lines it joins.
     border:Piece_Border,
     lines:Piece_Lines,
@@ -77,6 +77,33 @@ chunk_mesh_destroy :: proc(mesh:^Chunk_Mesh) {
     delete(mesh.side);delete(mesh.inner);delete(mesh.other);delete(mesh.positions_a);delete(mesh.positions_b)
     surface_maps_destroy(&mesh.maps)
     mesh^={}
+}
+
+// Lets go of the geometry made for the renderer, and of every buffer once
+// together they hold more than CHUNK_MESH_KEEP: a piece of common size is
+// built again in the room it had, one far larger leaves none of its behind.
+chunk_mesh_trim :: proc(mesh:^Chunk_Mesh) {
+    mesh.render_ready=false
+    host.assets_render_geometry_clear(&mesh.render)
+    if chunk_mesh_bytes(mesh)<=CHUNK_MESH_KEEP {return}
+    allocator:=mesh.uv1s.allocator
+    chunk_mesh_destroy(mesh)
+    chunk_mesh_init(mesh,allocator)
+}
+CHUNK_MESH_KEEP :: 2<<20 // bytes
+
+// What the buffers of a chunk mesh hold, without its render geometry.
+@(private)
+chunk_mesh_bytes :: proc(mesh:^Chunk_Mesh) -> (bytes:int) {
+    room :: #force_inline proc "contextless" (list:[dynamic]$T) -> int {return cap(list)*size_of(T)}
+    for b in ([]^geom.Mesh_Buffer{&mesh.geometry,&mesh.welded,&mesh.halo}) {bytes+=geom.mesh_buffer_bytes(b)}
+    bytes+=cap(mesh.halo_edges)*size_of([3]geom.Vec3)
+    bytes+=room(mesh.disabled_edges)+room(mesh.disabled_borders)+room(mesh.uv1s)+room(mesh.heights)+room(mesh.remap)
+    bytes+=room(mesh.holes)+room(mesh.materials)+room(mesh.surfaces)+room(mesh.samples)+room(mesh.locked)
+    for i in 0..<4 {bytes+=room(mesh.border.sides[i])+room(mesh.border.corners[i])}
+    bytes+=room(mesh.lines.xs)+room(mesh.lines.zs)+room(mesh.lines.column)+room(mesh.lines.row)
+    bytes+=room(mesh.side)+room(mesh.inner)+room(mesh.other)+room(mesh.positions_a)+room(mesh.positions_b)
+    return bytes+room(mesh.maps.control)+room(mesh.maps.normal)+room(mesh.maps.paint)
 }
 
 chunk_counts :: proc "contextless" (s:^Source) -> (counts:[3]int) {
@@ -452,22 +479,22 @@ detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:^[
 // shadows asks for, its locked vertices kept where they are. Any thread.
 chunk_render_prepare :: proc(mesh:^Chunk_Mesh,limits:host.Assets_Limits,levels:=false) -> bool {
     if len(mesh.geometry.indices)==0 {return false}
-    tangents:[][4]f32
-    if mesh.grid {
-        tangents=make([][4]f32,len(mesh.geometry.normals),context.temp_allocator)
-        heightfield_tangents(mesh.geometry.normals[:],tangents)
-    }
+    tangents:=make([][4]f32,len(mesh.geometry.normals),context.temp_allocator)
+    piece_tangents(mesh.geometry.normals[:],tangents)
     mesh.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&mesh.geometry),mesh.uv1s[:],1,&mesh.render,limits,tangents,levels,levels?mesh.locked[:]:nil)
     return mesh.render_ready
 }
 
-// The tangents of the vertices of a Heightfield piece, whose uvs are their
-// place over its maps: +x across the normal, and the bitangent up the image,
-// towards -z, as Mirai's v grows with z. What MikkTSpace gives such a grid,
-// without its cost.
-heightfield_tangents :: proc "contextless" (normals:[][3]f32,out:[][4]f32) {
+// The tangents of the vertices of a piece: +x across the normal, and the
+// bitangent towards -z. Of a Heightfield, whose uvs are their place over its
+// maps, what MikkTSpace gives such a grid, without its cost. The uvs of a
+// Volume are the weights of its layers and give no direction: its layers lie
+// over the world by their own axes (terrain_projection.slang).
+piece_tangents :: proc "contextless" (normals:[][3]f32,out:[][4]f32) {
     for n,i in normals {
-        t:=linalg.normalize0([3]f32{1,0,0}-n*n.x)
+        // The side of a Volume can face +x itself.
+        along:=abs(n.x)<0.9999?[3]f32{1,0,0}:[3]f32{0,0,-1}
+        t:=linalg.normalize0(along-n*linalg.dot(n,along))
         out[i]={t.x,t.y,t.z,1}
     }
 }
@@ -670,9 +697,9 @@ chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,picking:=false,levels:=fal
     options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking,label="terrain chunk",kind=.Terrain}
     if mesh.render_ready {
         options.render_geometry=&mesh.render
-    } else if mesh.grid {
+    } else {
         tangents:=make([][4]f32,len(mesh.geometry.normals),context.temp_allocator)
-        heightfield_tangents(mesh.geometry.normals[:],tangents)
+        piece_tangents(mesh.geometry.normals[:],tangents)
         options.tangents=tangents
     }
     slots:=[1]base.Asset_Id{}

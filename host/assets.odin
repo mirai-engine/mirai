@@ -146,6 +146,15 @@ assets_render_geometry_destroy :: proc(out:^Mesh_Render_Geometry) {
     out^={}
 }
 
+// Lets go of what out holds, once the renderer took it: its lists go back to
+// the allocator. out can be made again; it keeps the blocks of its arena,
+// where only the small lists of a mesh go.
+assets_render_geometry_clear :: proc(out:^Mesh_Render_Geometry) {
+    render.mesh_ahead_destroy(&out.ahead)
+    mem.dynamic_arena_reset(&out.arena)
+    out.geometry,out.slots={},0
+}
+
 // Makes into out, initialized, the render geometry of a mesh with slots
 // slots, as assets_mesh_generate would (levels: in a DAG of clusters, else
 // level 0 alone), with the cuts of its rays as the
@@ -1247,11 +1256,8 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
             indices[at]=vertex
         }
     }
-    render.mesh_ahead_destroy(&out.ahead)
-    mem.dynamic_arena_reset(&out.arena)
+    assets_render_geometry_clear(out)
     allocator:=mem.dynamic_arena_allocator(&out.arena)
-    out.geometry={}
-    out.ahead={}
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
     if origins_out!=nil {clear(origins_out)}

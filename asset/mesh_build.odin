@@ -95,9 +95,10 @@ slot_ranges :: proc(vertices:[]Vertex,indices:[]u32,out:^[dynamic]u32,ranges:^[d
 // The clusters of a DAG as mesh_encode takes them: their triangles as
 // indices of the mesh, the clusters of each level after those of the levels
 // before, and within a level the groups nothing replaces last, so the root
-// that must hold them takes as few others as it can.
+// that must hold them takes as few others as it can. False without memory.
 @(private="file")
-dag_sources :: proc(dag:^geom.Cluster_Dag,clusters:^[dynamic]Cluster_Source,indices:^[dynamic]u32) {
+dag_sources :: proc(dag:^geom.Cluster_Dag,clusters:^[dynamic]Cluster_Source,indices:^[dynamic]u32) -> bool {
+    if reserve(clusters,len(dag.clusters))!=nil || reserve(indices,len(dag.triangles))!=nil {return false}
     for level in 0..<u32(max(dag.levels,1)) {for roots in ([]bool{false,true}) {
         for c in dag.clusters {
             if c.level!=level || (c.parent.error==CLUSTER_ROOT)!=roots {continue}
@@ -109,6 +110,7 @@ dag_sources :: proc(dag:^geom.Cluster_Dag,clusters:^[dynamic]Cluster_Source,indi
             append(clusters,source)
         }
     }}
+    return true
 }
 
 // The geometry of a mesh of level 0 alone (geom.cluster_level_build): its
@@ -131,7 +133,7 @@ mesh_build :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,allocator
     if geom.cluster_level_build(&dag,positions,ordered[:],ranges[:],scratch)!=.None {return false}
     clusters:=make([dynamic]Cluster_Source,scratch)
     cluster_indices:=make([dynamic]u32,scratch)
-    dag_sources(&dag,&clusters,&cluster_indices)
+    if !dag_sources(&dag,&clusters,&cluster_indices) {return false}
     return mesh_encode(source,clusters[:],cluster_indices[:],out,allocator,origins_out=origins_out)
 }
 
@@ -182,7 +184,7 @@ mesh_build_dag :: proc(source:Mesh_Source,indices:[]u32,out:^Mesh_Geometry,alloc
     if built!=.None || dag.levels>MESH_MAX_LEVELS {return false}
     clusters:=make([dynamic]Cluster_Source,scratch)
     cluster_indices:=make([dynamic]u32,scratch)
-    dag_sources(&dag,&clusters,&cluster_indices)
+    if !dag_sources(&dag,&clusters,&cluster_indices) {return false}
     flagged:=source
     if len(dag.made)>0 && !mesh_made_append(&flagged,dag.made[:]) {return false}
     whole:=len(islands.islands)>0

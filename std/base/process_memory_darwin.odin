@@ -24,3 +24,6 @@ process_memory :: proc "contextless" () -> Process_Memory {
     if darwin.task_info(darwin.mach_task_self(),TASK_VM_INFO,darwin.task_info_t(&info),&count)!=.Success {return {}}
     return {info.resident_size,info.phys_footprint}
 }
+
+// The heap of macOS gives the pages of large blocks back by itself.
+process_heap_give_back :: proc "contextless" () {}

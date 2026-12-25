@@ -40,7 +40,9 @@ cannot depend on each other. It can be nested.
 ## Temporary memory
 
 In a task, `context.temp_allocator` is that of its thread and is freed when it returns. What fits in
-`temp_bytes` does not allocate.
+`temp_bytes` does not allocate; the blocks past it return to the allocator of the system with the
+task. `host.app_create` has glibc unmap freed blocks of 1 MiB or more
+(`base.process_heap_give_back`): otherwise the heap of each thread keeps them.
 
 ## Without threads
 

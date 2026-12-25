@@ -1,7 +1,27 @@
 #+build linux
 package base
 
+import "core:c"
 import "core:sys/posix"
+
+foreign import libc "system:c"
+@(default_calling_convention="c")
+foreign libc {
+    mallopt :: proc(parameter,value:c.int) -> c.int ---
+}
+
+// glibc gives each thread heaps of its own and takes from them any block up
+// to a size that grows, up to 32 MiB, with the largest block freed: after the
+// first large one, the pages of the next stay in the heaps of the threads
+// that freed them. A size set by hand stays: from it on a block is a mapping
+// of its own, which goes when it is freed, and the free end of a heap goes
+// past it.
+process_heap_give_back :: proc "contextless" () {
+    M_TRIM_THRESHOLD :: -1
+    M_MMAP_THRESHOLD :: -3
+    _=mallopt(M_MMAP_THRESHOLD,PROCESS_HEAP_LARGE)
+    _=mallopt(M_TRIM_THRESHOLD,PROCESS_HEAP_LARGE)
+}
 
 // From the VmRSS, RssAnon and VmSwap lines of /proc/self/status, in kB.
 process_memory :: proc "contextless" () -> (m:Process_Memory) {

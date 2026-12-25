@@ -21,3 +21,6 @@ process_memory :: proc "contextless" () -> Process_Memory {
     if !K32GetProcessMemoryInfo(win32.GetCurrentProcess(),&counters,counters.cb) {return {}}
     return {u64(counters.working_set),u64(counters.pagefile)}
 }
+
+// The heap of Windows gives the pages of large blocks back by itself.
+process_heap_give_back :: proc "contextless" () {}

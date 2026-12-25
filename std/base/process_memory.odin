@@ -7,3 +7,6 @@ package base
 // and the swapped ones; macOS: the physical footprint). Zeros when the system
 // does not say. Reading it allocates nothing.
 Process_Memory :: struct {resident,private:u64}
+
+// Bytes from which process_heap_give_back returns a freed block.
+PROCESS_HEAP_LARGE :: 1<<20

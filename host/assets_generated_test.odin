@@ -1,5 +1,6 @@
 package host
 
+import "core:mem"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
@@ -241,6 +242,39 @@ a_far_mesh_made_ahead_is_published_and_released :: proc(t:^testing.T) {
     entry:=assets_mesh(&assets,id)
     testing.expect(t,entry!=nil && entry.bounds_max==[3]f32{2,0,2} && entry.index_count==6 && entry.vertex_count>=4)
     testing.expect(t,assets_mesh_release(&assets,id) && !assets_mesh_generated(&assets,id))
+}
+
+// The render geometry of a mesh, cleared once taken, holds no more than after
+// a small one, however large it was; it is made again as before.
+@(test)
+cleared_render_geometry_gives_its_lists_back :: proc(t:^testing.T) {
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    made:Mesh_Render_Geometry
+    assets_render_geometry_init(&made,mem.tracking_allocator(&track))
+    defer assets_render_geometry_destroy(&made)
+    baseline:i64
+    for side,at in ([]int{4,160,4,160}) {
+        positions:=make([]geom.Vec3,side*side,context.temp_allocator)
+        normals:=make([]geom.Vec3,side*side,context.temp_allocator)
+        tangents:=make([][4]f32,side*side,context.temp_allocator)
+        indices:=make([dynamic]u32,context.temp_allocator)
+        for z in 0..<side {for x in 0..<side {
+            i:=x+side*z
+            positions[i],normals[i],tangents[i]={f32(x),0,f32(z)},{0,1,0},{1,0,0,1}
+            if x+1<side && z+1<side {append(&indices,u32(i),u32(i+side),u32(i+1),u32(i+1),u32(i+side),u32(i+side+1))}
+        }}
+        testing.expect(t,assets_render_geometry_make({positions=positions,normals=normals,indices=indices[:]},nil,1,&made,{renderer=true},tangents))
+        testing.expect_value(t,int(made.geometry.levels[0].triangle_count),len(indices)/3)
+        held,asked:=track.current_memory_allocated,track.total_allocation_count
+        assets_render_geometry_clear(&made)
+        // The first makes the list of the blocks it keeps.
+        testing.expect(t,at==0 || track.total_allocation_count==asked)
+        testing.expect(t,len(made.geometry.levels)==0 && len(made.ahead.positions)==0)
+        if at==0 {baseline=track.current_memory_allocated+(128<<10)}
+        testing.expectf(t,track.current_memory_allocated<=baseline,"a mesh of side %d leaves %d of %d bytes",side,track.current_memory_allocated,held)
+    }
 }
 
 // A writable generated texture is refused for what no renderer would make,

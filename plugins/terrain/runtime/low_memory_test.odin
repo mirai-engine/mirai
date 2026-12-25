@@ -1,6 +1,8 @@
 package terrain
 
 import "base:runtime"
+import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:testing"
 import "mirai:core"
@@ -64,4 +66,50 @@ a_head_without_memory_loads_no_source :: proc(t:^testing.T) {
         testing.expectf(t,error==.Out_Of_Memory && len(data.entries)==0 && data.samples==0,"with %d requests served: %v, %d sources loaded",served,error,len(data.entries))
     }
     testing.expect(t,loaded && refused,"refused without memory, and loaded with it")
+}
+
+// The builds of a slot, each let go as a call takes it: once one of common
+// size ran, the next of its size asks its buffers for nothing, and one far
+// larger leaves the slot with no more than CHUNK_MESH_KEEP.
+@(test)
+a_slot_keeps_the_room_of_a_common_build_and_gives_back_a_large_one :: proc(t:^testing.T) {
+    s:Source;defer source_destroy(&s)
+    testing.expect(t,source_make(&s,.Volume,{129,65,129},1,16))
+    testing.expect(t,grid_prepare(&s.field,{},{128,64,128},s.allocator))
+    for z in 0..<129 {for y in 0..<65 {for x in 0..<129 {
+        value:=f32(y)-30+4*math.sin(f32(x)*0.9)*math.cos(f32(z)*0.8)
+        block_set(&s.field,{x,y,z},clamp(value,-4,4))
+    }}}
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,context.allocator)
+    defer mem.tracking_allocator_destroy(&track)
+    slot:Work_Slot
+    chunk_mesh_init(&slot.mesh,mem.tracking_allocator(&track))
+    defer chunk_mesh_destroy(&slot.mesh)
+    Case :: struct {cells:int,large,warm:bool}
+    for c in ([]Case{{16,false,false},{16,false,true},{128,true,false},{16,false,false},{16,false,true}}) {
+        chunk_mesh_clear(&slot.mesh)
+        asked:=track.total_allocation_count
+        low:=[3]int{0,16,0}
+        testing.expect(t,chunk_volume_surface(&s,low,low+{c.cells,min(c.cells,32),c.cells},&slot.mesh,false,{}))
+        testing.expectf(t,!c.warm || track.total_allocation_count==asked,"%v asks %d times",c,track.total_allocation_count-asked)
+        testing.expect(t,chunk_render_prepare(&slot.mesh,{renderer=true}))
+        testing.expectf(t,(chunk_mesh_bytes(&slot.mesh)>CHUNK_MESH_KEEP)==c.large,"%v holds %d bytes",c,chunk_mesh_bytes(&slot.mesh))
+        work_release(&slot)
+        testing.expectf(t,track.current_memory_allocated<=CHUNK_MESH_KEEP,"%v leaves %d bytes",c,track.current_memory_allocated)
+        testing.expect(t,!slot.mesh.render_ready)
+    }
+}
+
+// The tangents of a piece are unit and across their normals whichever way
+// its surface faces, the walls of a Volume among them.
+@(test)
+the_tangents_of_a_piece_lie_across_its_normals :: proc(t:^testing.T) {
+    normals:=[?][3]f32{{0,1,0},{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},linalg.normalize([3]f32{1,1e-4,0}),linalg.normalize([3]f32{1,2,-3})}
+    tangents:[len(normals)][4]f32
+    piece_tangents(normals[:],tangents[:])
+    for n,i in normals {
+        tangent:=tangents[i].xyz
+        testing.expectf(t,abs(linalg.length(tangent)-1)<1e-4 && abs(linalg.dot(tangent,n))<1e-3 && tangents[i].w==1,"%v: %v",n,tangents[i])
+    }
 }

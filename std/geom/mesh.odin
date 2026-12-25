@@ -44,6 +44,11 @@ mesh_buffer_clear :: proc(b:^Mesh_Buffer) {
     clear(&b.positions);clear(&b.normals);clear(&b.uvs);clear(&b.colors);clear(&b.indices);clear(&b.materials)
 }
 
+// The bytes its lists have room for.
+mesh_buffer_bytes :: proc "contextless" (b:^Mesh_Buffer) -> int {
+    return (cap(b.positions)+cap(b.normals))*size_of(Vec3)+cap(b.uvs)*size_of(Vec2)+cap(b.colors)*size_of(Vec4)+(cap(b.indices)+cap(b.materials))*size_of(u32)
+}
+
 mesh_buffer_view :: proc(b:^Mesh_Buffer) -> Mesh {
     return {b.positions[:],b.normals[:],b.uvs[:],b.colors[:],b.indices[:],b.materials[:]}
 }

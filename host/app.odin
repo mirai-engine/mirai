@@ -306,6 +306,8 @@ World_Slot :: struct {
 app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
     allocator:=desc.allocator.procedure!=nil?desc.allocator:context.allocator
     allocation_error:runtime.Allocator_Error
+    // Before the threads of the application take from the heap.
+    base.process_heap_give_back()
     if app,allocation_error=new(App,allocator);allocation_error!=nil {return nil,.Out_Of_Memory,"out of memory"}
     app.counter.inner=allocator
     app.allocator={allocation_counter_proc,&app.counter}

@@ -526,6 +526,7 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
 @(private)
 install :: proc(u:^Update,b:^Shape_Build,world:^core.World_Id,trees:^physics.Collider_Meshes) {
     defer if b.tree.triangles!=nil {physics.collider_tree_free(&b.tree)}
+    defer host.assets_render_geometry_clear(&b.render)
     entry:=core.entity_map_get(&u.cache.entries,b.entity)
     if entry==nil {return}
     if b.error!=.None {

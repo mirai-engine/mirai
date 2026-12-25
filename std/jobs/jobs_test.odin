@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:mem"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "mirai:std/base"
 
@@ -419,6 +420,34 @@ temporary_memory_of_a_job_grows_when_needed_and_is_released_after_it :: proc(t:^
     testing.expect_value(t,probe.failed,i32(0))
     stats:=system_stats(&js)
     testing.expect(t,stats.temp_peak>=600+4096)
+}
+
+// A job past the first block of its thread takes more from the allocator and
+// gives all of it back as it ends; one within it asks for nothing.
+@(test)
+temporary_memory_past_the_first_block_returns_to_the_allocator :: proc(t:^testing.T) {
+    testing.set_fail_timeout(t,60*time.Second)
+    track:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&track,runtime.heap_allocator())
+    defer mem.tracking_allocator_destroy(&track)
+    js:Job_System
+    if !testing.expect(t,system_init(&js,{threads=2,temp_bytes=64<<10,allocator=mem.tracking_allocator(&track)})) {return}
+    defer system_destroy(&js)
+    Case :: struct {bytes,count:int,grows:bool}
+    for c in ([]Case{{1<<10,16,false},{4<<20,4,true},{100<<10,40,true},{1<<10,16,false}}) {
+        c:=c
+        held,asked:=track.current_memory_allocated,track.total_allocation_count
+        counters:[8]Counter
+        // The owner does not help: its temporary memory is of its own thread.
+        for &counter in counters {
+            run(&js,OWNER,.Background,proc(c:^Case,worker:int) {
+                for _ in 0..<c.count {_,_=make([]u8,c.bytes,context.temp_allocator)}
+            },&c,&counter)
+        }
+        for &counter in counters {for pending(&counter) {thread.yield()}}
+        testing.expectf(t,track.current_memory_allocated==held,"%v leaves %d bytes",c,track.current_memory_allocated-held)
+        testing.expectf(t,(track.total_allocation_count>asked)==c.grows,"%v asked the allocator %d times",c,track.total_allocation_count-asked)
+    }
 }
 
 @(test)
