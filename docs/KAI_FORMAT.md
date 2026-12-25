@@ -89,7 +89,7 @@ bytes that break a rule are `Corrupt`.
 ## Wire
 
 - UDP, by the [transport](../transport/README.md) of the engine, whose handshake names the protocol
-  `kai/24` (`PROTOCOL`, `kai/link.odin`). Each connection is a stream of it: a message is its length
+  `kai/25` (`PROTOCOL`, `kai/link.odin`). Each connection is a stream of it: a message is its length
   (`u32`) and that many bytes, its kind first.
 - An end that asks for another protocol is refused with `Error.Version`, which says to update. There
   is no second version to fall back to: every change of a message moves the number.

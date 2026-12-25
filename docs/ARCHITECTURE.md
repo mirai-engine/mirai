@@ -439,7 +439,7 @@ Numbered layers; a package only imports lower layers.
   `place`, the only way to teleport) and world queries (`World_Queries`).
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   commits, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
-  what a machine was told of its teams, and the wire to a team's server (`kai/24`: each connection
+  what a machine was told of its teams, and the wire to a team's server (`kai/25`: each connection
   is a stream of `transport`, and chunk transfers). Its formats and what later versions owe to them
   are in [KAI_FORMAT.md](KAI_FORMAT.md). Kai is ready for a repository of its own: `store`,
   `std/diff`, `transport`, `kai`, `kai/*` and `tools/kai` import only each other, `std/base`,
