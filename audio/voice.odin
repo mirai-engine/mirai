@@ -1,5 +1,6 @@
 package mirai_audio
 
+import "core:math"
 import "core:sync"
 import "mirai:std/base"
 
@@ -41,11 +42,22 @@ Voice_Desc :: struct {
     // of each band (low, mid, high) what hides it lets through.
     occlusion:f32,
     transmission:[BANDS]f32,
+    // What crosses of each band over the loudest, from the fluid it sounds in into its listener's (crossing_bands):
+    // its volume carries the loudest. 0: whole.
+    crossing:[BANDS]f32,
     reverb:f32, // share of the voice sent to the reverb of the mixer, after its gains
     listener:u8, // the slot of the listener it is heard from (listener_set); one that does not hear is the first
     lowpass:f32, // Hz: cutoff of a low-pass of the voice (12 dB per octave); 0: none
+    // The speed of sound in the vocal tract of a voice over that in the air it was recorded in: above 0 its
+    // formants move by it (formants.odin, voice_set_formants), the voice FORMANT_FRAME samples late; 0: as recorded.
+    formants:f32,
+    // dB it falls over the length of the sound besides what the sound does, evenly in dB (exponentially), whatever its
+    // pitch: a sound that dies away exponentially dies faster by it, or slower below 0. Clamped to [FALL_MIN,FALL_MAX].
+    fall:f32,
 }
-VOICE_DEFAULT :: Voice_Desc{volume=1,pitch=1,rotation=1,attenuation=ATTENUATION_DEFAULT,directivity={power=1},transmission=TRANSMISSION_DEFAULT}
+FALL_MIN :: f32(-30)
+FALL_MAX :: f32(600)
+VOICE_DEFAULT :: Voice_Desc{volume=1,pitch=1,rotation=1,attenuation=ATTENUATION_DEFAULT,directivity={power=1},transmission=TRANSMISSION_DEFAULT,crossing=CROSSING_WHOLE}
 
 // Frames of the ramp to silence of a voice that is stopped without a fade
 // are those left in the chunk being mixed: at most CHUNK_FRAMES.
@@ -79,7 +91,7 @@ voice_shadow_free :: proc(m:^Mixer,index:u32) {
 // the world is invalid, no voice or feed is available, or the command queue is full.
 voice_play :: proc(m:^Mixer,sound:Sound,desc:Voice_Desc=VOICE_DEFAULT) -> Voice {
     slot:=sound_slot(m,sound)
-    if slot==nil || !bus_valid(m,desc.bus) || desc.spatial && !voice_desc_finite(desc) || desc.listener>=LISTENERS_MAX || !(desc.delay>=0 && desc.delay<=max(f32)) || !finite(desc.lowpass) {return 0}
+    if slot==nil || !bus_valid(m,desc.bus) || desc.spatial && !voice_desc_finite(desc) || desc.listener>=LISTENERS_MAX || !(desc.delay>=0 && desc.delay<=max(f32)) || !finite(desc.lowpass) || !(desc.formants>=0) || !finite(desc.formants) || !finite(desc.fall) {return 0}
     feed:=i32(-1)
     if slot.source.kind!=.None {
         if m.free_feed_count==0 {m.counters.feeds_busy+=1;return 0}
@@ -115,11 +127,13 @@ voice_play :: proc(m:^Mixer,sound:Sound,desc:Voice_Desc=VOICE_DEFAULT) -> Voice 
         start_frame=desc.start_frame,
         delay=u32(min(max(f64(desc.delay),0)*f64(m.sample_rate)+0.5,f64(max(u32)))),
         position=desc.position,velocity=desc.velocity,rotation=quat_unit(desc.rotation),
-        attenuation=desc.attenuation,directivity={clamp(desc.directivity.weight,0,1),max(desc.directivity.power,0)},doppler=max(desc.doppler,0),
-        occlusion=clamp(desc.occlusion,0,1),transmission=transmission_clamp(desc.transmission),
+        attenuation=desc.attenuation,directivity={clamp(desc.directivity.weight,0,1),max(desc.directivity.power,0),desc.directivity.talker},doppler=max(desc.doppler,0),
+        occlusion=clamp(desc.occlusion,0,1),transmission=transmission_clamp(desc.transmission),crossing=transmission_clamp(desc.crossing) if desc.crossing!={} else CROSSING_WHOLE,
         reverb=max(desc.reverb,0),
         listener=desc.listener,
         lowpass=max(desc.lowpass,0),
+        formants=0 if desc.formants==0 else clamp(desc.formants,FORMANT_SCALE_MIN,FORMANT_SCALE_MAX),
+        fall=clamp(desc.fall,FALL_MIN,FALL_MAX)*(math.LN10/20)/f32(slot.frames) if slot.frames>0 else 0,
     }
     frames:=slot.frames
     offset:u32
@@ -226,6 +240,13 @@ voice_set_occlusion :: proc(m:^Mixer,voice:Voice,occlusion:f32,transmission:[BAN
     return voice_send(m,voice,{kind=.Voice_Occlusion,value=clamp(occlusion,0,1),vectors={0=transmission_clamp(transmission)}})
 }
 
+// What crosses of each band of a spatial voice over the loudest, from the fluid it sounds in into its listener's.
+// False for a value that is not a number.
+voice_set_crossing :: proc(m:^Mixer,voice:Voice,crossing:[BANDS]f32) -> bool {
+    if !finite3(crossing) {return false}
+    return voice_send(m,voice,{kind=.Voice_Crossing,vectors={0=transmission_clamp(crossing)}})
+}
+
 // Which listener a spatial voice is heard from: its place, gains and pitch
 // follow that one from the next chunk, ramped across it. False for a slot of
 // none of LISTENERS_MAX.
@@ -246,5 +267,5 @@ voice_desc_finite :: proc "contextless" (d:Voice_Desc) -> bool {
     for x in numbers {
         if !finite(x) {return false}
     }
-    return finite3(d.position) && finite3(d.velocity) && finite3(d.transmission)
+    return finite3(d.position) && finite3(d.velocity) && finite3(d.transmission) && finite3(d.crossing)
 }

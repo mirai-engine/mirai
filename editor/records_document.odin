@@ -398,11 +398,36 @@ records_cell :: proc(s:^Session,r:^Records_Document,app:^host.App,row:int,c:^ass
         }
     }
     shown,faint:=records_cell_text(s,e,c,field,value)
+    if !records_applies(e,c,row) {faint=true}
     if ui.box(ctx,{width=ui.GROW,height=ui.GROW,padding={RECORDS_PAD-4,0,4,0},align_y=.Center}) {
         align:=ui.Align.End if c.count==0 && (c.kind==.Int || c.kind==.Float) else .Start
         ui.text(ctx,shown,{size=ui.metric(ctx,"font_small"),color=ui.tone(ctx,"text_faint") if faint else ui.tone(ctx,"text"),align_x=align,align_y=.Center,ellipsis=true},ui.GROW)
     }
     return false
+}
+
+// Whether a column applies to a row: its mode names an enum column of the table and the values it applies for
+// (density_model:Linear|Polynomial); one that does not is shown faint, as a value that says nothing.
+@(private="file")
+records_applies :: proc(e:^records.Edit,c:^asset.Records_Column,row:int) -> bool {
+    mode:=serial.text_field(c.mode[:])
+    colon:=strings.index_byte(mode,':')
+    if colon<0 {return true}
+    name,values:=mode[:colon],mode[colon+1:]
+    for &other,at in e.columns {
+        if records.column_name(&other)!=name || other.kind!=.Enum {continue}
+        field,ok:=records.column_field(e,at)
+        if !ok {return true}
+        type:=e.schema.types[field.type]
+        value:=records.row_bytes(e,row)[field.offset:][:type.size]
+        choices:=e.schema.choices[type.first:][:type.count]
+        chosen:=choice_at(raw_data(value),len(value),choices)
+        if chosen<0 {return true}
+        rest:=values
+        for want in strings.split_iterator(&rest,"|") {if want==choices[chosen].name {return true}}
+        return false
+    }
+    return true
 }
 
 // What a cell shows of a value; faint: the value says nothing (zero, none).

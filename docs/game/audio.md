@@ -60,17 +60,17 @@ below `AUDIO_BUS_CAPACITY` (`BUS_AMBIENCE :: audio.Audio_Bus(5)`). `Audio_Settin
 `underwater` by listeners under it, in place of `Water_Acoustics`) and a master limiter, in Project
 Settings, View > Audio Mixer or `audio.audio_bus_setting_set`. `echo`'s `Bus_Echoes` echoes a bus.
 
-`Audio_Volumes` is the player's choice per bus, 0 to 1 (`more[]` for added buses), kept with their
-options: a slider bound to `Audio_Volumes.music` writes it itself; the game writes nothing. So is
-`Audio_Output.kind`: `.Speakers` (default: panned) or `.Headphones` (ahead, behind, above).
+`Audio_Volumes` (per bus, 0 to 1, `more[]` for added buses) and `Audio_Output` are player options
+the game never writes. `kind`: `.Speakers` (panned) or `.Headphones` (ahead, behind, above);
+`eq_depth`: far or muffled highs at most 24 dB under (`.Steam_Audio`) or 72 dB (`.Deep`, as CO₂).
 
 ## Rooms and occlusion
-- `Audio_Reverb` on an entity with a `Volume` (`engine/volume`) is the room where the listener
-  is (several: their average); it blends over `blend`, higher `priority` on top. Without a
-  `Volume` it is the level's. `Audio_Source.reverb` is how much of a source goes to it.
-- `Audio_Occlusion` beside a spatial `Audio_Source` muffles it behind solids (needs `physics`) as
-  far as it is hidden (`radius`: its size). `Audio_Material` on a body says how much of its lows,
-  mids and highs get through; without one, as a wall.
+- `Audio_Reverb` with a `Volume` is the room where the listener is (several: their average,
+  `blend`, `priority`; else the level's); `Audio_Source.reverb`, how much goes to it. `acoustics`:
+  `Measured_Reverb` rings it as rays measure it (`Acoustic_Surface`); sources echo off its walls
+  (`Acoustics_Settings.order`); `Audio_Output.reverb_model`: `.Plate` 0.86-8.9 s, `.Network` 0.1+ s.
+- `Audio_Occlusion` muffles a spatial `Audio_Source` behind solids (needs `physics`; `radius`: its
+  size); `Audio_Material` on a body: what of its bands pass. `Vocal_Tract`: formants move in a gas.
 
 ## Pitfalls
 - An ended one-shot stays `ended`; `plays += 1` plays it again (also while it sounds). `sound`,

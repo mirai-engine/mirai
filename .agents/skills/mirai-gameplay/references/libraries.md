@@ -111,8 +111,14 @@ the frame its own for cameras and UI. `Input_Map` joins the defaults of the code
 - `Audio_Reverb` zones share one bus. `Audio_Medium` muffles underwater, for all if every listener
   is submerged, else per voice. A `Medium.snapshot` replaces both instead of adding up; the game
   does not drive that snapshot.
+- A medium with a `sound_speed` carries its own speed and absorption per band, by its weight over
+  the air's (`medium_air`). The air's come from the `Audio_Atmosphere` setting (20 °C, 50 %,
+  101.325 kPa by default; one the models refuse -> `audio.atmosphere`). A voice heard from another
+  medium (`Audio_Medium.sources`, up to `AUDIO_MEDIUM_SOURCES`) is scaled by the root of
+  `mixer.boundary_transmission` (rho c of each side, Kuttruff eq. 2.7-2.8).
 - `Audio_Mix` snapshots add up. `Audio_Occlusion` asks the world and `Audio_Material` says what
   passes through. Sends between buses cannot form a cycle.
+- `Audio_Output.eq_depth`, a machine setting, says how deep the EQ of spatial voices goes.
 
 ## `gui`
 

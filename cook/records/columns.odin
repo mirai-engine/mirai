@@ -28,6 +28,7 @@ Column_Params :: struct {
     values:[]string `mirai:"optional,label=Of an enum: the names of its values, in order; a row keeps its value by its name"`,
     asset_kind:string `mirai:"optional,label=Of an asset: the extensions it takes, separated by spaces (.tex)"`,
     description:string `mirai:"optional"`,
+    mode:string `mirai:"optional,label=When it applies: an enum column of the table, a colon and the values it applies for, separated by |, as density_model:Linear|Polynomial; empty: always (the editor shows it faint, the inspector hides it, where it does not)"`,
     default:serial.Json `mirai:"optional,label=What a new row holds in it, as records.set takes the field; a column added gives it to the rows there are too"`,
 }
 
@@ -94,6 +95,7 @@ column_put :: proc(c:^asset.Records_Column,e:^Edit,p:^Column_Params,given_keys:[
     if given(keys,"values",len(p.values)>0) {if message=text(c.values[:],strings.join(p.values," ",context.temp_allocator),"values");message!="" {return}}
     if given(keys,"asset_kind",p.asset_kind!="") {if message=text(c.asset_kind[:],p.asset_kind,"asset_kind");message!="" {return}}
     if given(keys,"description",p.description!="") {if message=text(c.description[:],p.description,"description");message!="" {return}}
+    if given(keys,"mode",p.mode!="") {if message=text(c.mode[:],p.mode,"mode");message!="" {return}}
     return ""
 }
 
