@@ -46,11 +46,22 @@ Content_Retarget_Fault :: struct {
 // The library a rig of `skeleton` plays the .anim `id` as: the .anim itself when its clips bind
 // there by name, else its retarget. Call it only for an .anim with clips of another skeleton
 // (asset.animation_retarget_needed): it keeps an entry for the pair. nil while it is made
-// (pending) and when it fails (fault); the .anim itself still loading is pending too.
+// (pending) and when it fails (fault); the .anim itself still loading is pending too. A frame or
+// tick that plays again finds what it found, made, failed or pending (Content.replay): it neither
+// starts a retarget nor marks one used.
 content_animation_retarget :: proc(app:^App,id,skeleton:base.Asset_Id) -> (content:^Content_Animation,pending:bool,fault:Content_Retarget_Fault) {
     c:=app_content(app)
     if c==nil || id=={} || skeleton=={} {return}
     key:=asset.animation_retarget_id(id,skeleton)
+    if c.replay!=nil {
+        ref,known:=c.index[key]
+        if !known || ref.kind!=.Animation {
+            // One that found no slot failed then too.
+            if len(c.free[.Animation])==0 && len(c.animations)==cap(c.animations) {return nil,false,{.Out_Of_Memory,skeleton}}
+            return nil,true,{}
+        }
+        return content_retarget_state(app,&c.animations[ref.index])
+    }
     entry,fresh:=content_slot(c,&c.animations,key,.Animation)
     if entry==nil {fault={.Out_Of_Memory,skeleton};return}
     if fresh {
@@ -65,11 +76,17 @@ content_animation_retarget :: proc(app:^App,id,skeleton:base.Asset_Id) -> (conte
     if asked && entry.failed && entry.retarget.failure==.Budget && entry.load==nil && content_retarget_fits(app,entry.retarget.need) {
         if !content_animation_start(app,entry) {entry.retarget.failure=.Invalid}
     }
-    if content_animation_entry_pending(c,entry) {pending=true;return}
+    return content_retarget_state(app,entry)
+}
+
+// What the frame or tick under way finds of a retarget the content holds.
+@(private="file")
+content_retarget_state :: proc(app:^App,entry:^Content_Animation) -> (content:^Content_Animation,pending:bool,fault:Content_Retarget_Fault) {
+    if content_animation_entry_pending(app.content,entry) {pending=true;return}
     if entry.failed {fault={entry.retarget.failure,entry.retarget.failed};return}
     if entry.retarget.direct {
-        content=content_animation(app,id)
-        pending=content==nil && content_animation_pending(app,id)
+        content=content_animation(app,entry.id)
+        pending=content==nil && content_animation_pending(app,entry.id)
         return
     }
     return entry,false,{}

@@ -19,6 +19,10 @@ Retarget_Crotch :: struct {
 }
 RETARGET_CROTCH_NONE :: Retarget_Crotch{source_pelvis=-1,target_pelvis=-1,source_feet={-1,-1,-1,-1},target_feet={-1,-1,-1,-1},scale=1,legs={{-1,-1,-1},{-1,-1,-1}}}
 
+// The length under which the thigh or the shin of a pose turns nowhere (two_bone_ik).
+@(private="file")
+RETARGET_LEG_MINIMUM :: 1e-6
+
 Retarget_Error :: enum u8 {
     None,
     Invalid, // a skeleton, a body, a buffer or a value that is not valid
@@ -64,7 +68,8 @@ retarget_crotch_prepare :: proc "contextless" (source,target:Skeleton,source_bod
 }
 
 // Raises the pelvis of a pose of the target to what crotch asks for the pose of the source, and
-// turns its legs so that its feet stay where they were. local is the pose and world receives it
+// turns its legs so that its feet stay where they were; a leg whose knee lies on its hip or its
+// foot in the pose cannot turn, and moves with the pelvis. local is the pose and world receives it
 // in the space of the roots; source_world is the pose of the source in the space of its roots.
 // False, with the pose partly changed, for buffers or values that are not valid.
 retarget_crotch_pose :: proc "contextless" (target:Skeleton,crotch:Retarget_Crotch,source_world,local,world:[]math.Transform) -> bool {
@@ -94,6 +99,8 @@ retarget_crotch_pose :: proc "contextless" (target:Skeleton,crotch:Retarget_Crot
     edit_move(target.parents,local,world,crotch.target_pelvis,crotch.target_up*raise) or_return
     for leg,i in crotch.legs {
         if leg[0]<0 {continue}
+        hip,knee,foot:=world[leg[0]].position,world[leg[1]].position,world[leg[2]].position
+        if !(linalg.length(knee-hip)>RETARGET_LEG_MINIMUM && linalg.length(foot-knee)>RETARGET_LEG_MINIMUM) {continue}
         edit_limb_ik(target.parents,local,world,leg[0],leg[1],leg[2],feet[i]) or_return
     }
     return anim_pose_valid(local)

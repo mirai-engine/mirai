@@ -78,6 +78,31 @@ retarget_crotch_keeps_the_hips_of_a_long_bodied_target_off_the_floor_in_a_crouch
     for value,i in target_local {testing.expect(t,value==retargeted[i])}
 }
 
+// A rig may keep the knee on the hip, or the foot on the knee: that leg turns nowhere, and the
+// pose is raised all the same, the other leg keeping its foot.
+@(test)
+retarget_crotch_raises_a_body_with_a_leg_of_no_length :: proc(t:^testing.T) {
+    source_body:=test_body(1,.1,.05,.45,.42,.08,.12)
+    for folded in ([2]int{3,4}) {
+        target_body:=test_body(.5,.05,.2,.15,.12,.03,.06)
+        target_body.rest[folded].position={}
+        source,target:=test_skeleton(&source_body),test_skeleton(&target_body)
+        source_world,world:[10]math.Transform
+        crotch,error:=retarget_crotch_prepare(source,target,source_body.body,target_body.body,source_world[:],world[:])
+        if !testing.expect_value(t,error,Retarget_Error.None) {continue}
+        // The source crouches a little; the knee of the other leg bends, so it can follow.
+        source_world[1].position.y-=.01
+        crotch.target_rest+=.02
+        local:=target_body.rest
+        local[6].rotation=math.quat_axis_angle({1,0,0},.8);local[7].rotation=math.quat_axis_angle({1,0,0},-1.6)
+        testing.expect(t,pose_world(target.parents,local[:],world[:]))
+        before,foot:=world[1].position.y,world[8].position
+        testing.expectf(t,retarget_crotch_pose(target,crotch,source_world[:],local[:],world[:]),"bone %d on its parent",folded)
+        testing.expect(t,world[1].position.y>before+.005)
+        testing.expect(t,linalg.length(world[8].position-foot)<1e-4,"the other foot stays")
+    }
+}
+
 @(test)
 retarget_crotch_rejects_hips_on_the_floor_and_values_that_are_not_finite :: proc(t:^testing.T) {
     source_body:=test_body(1,.1,.05,.45,.42,.08,.12)
