@@ -144,7 +144,7 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     defer gets_end(&g)
     own: for {
         for g.count<GET_WINDOW {
-            batch,any:=share_take(&sh,true,g.count==0)
+            batch,any:=share_take(&sh,.Download,g.count==0)
             if !any {break}
             if error=gets_send(&g,batch);error!=.None {break own}
         }
@@ -161,17 +161,19 @@ get_shared :: proc(l:^Session,s:^store.Store,team:kai.Team_Id,repo:kai.Repo_Id,a
     return error
 }
 
-// The next batch of a download for a source, false when there is none left
-// for it. own: the caller is the download's own connection, which also takes
-// what the others gave back and, with wait, waits while one of them has a
-// batch out, until the download's cancel is set.
+// Only the download's own connection takes returned batches on the fly.
+// Upload retries belong to put_shared after all workers finish, so the
+// original connection sends them once and counts the extra work.
 @(private)
-share_take :: proc(sh:^Share,own:bool,wait:=false) -> (batch:[]store.Hash,ok:bool) {
+Share_Role :: enum {Download,Source,Upload}
+
+@(private)
+share_take :: proc(sh:^Share,role:Share_Role,wait:=false) -> (batch:[]store.Hash,ok:bool) {
     sync.mutex_lock(&sh.lock)
     defer sync.mutex_unlock(&sh.lock)
     for {
-        if own && sh.l.cancel!=nil && sync.atomic_load(sh.l.cancel) {return nil,false}
-        if own && len(sh.back)>0 {
+        if role!=.Source && sh.l.cancel!=nil && sync.atomic_load(sh.l.cancel) {return nil,false}
+        if role==.Download && len(sh.back)>0 {
             n:=min(len(sh.back),SHARE_BATCH)
             batch=slice.clone(sh.back[len(sh.back)-n:],context.temp_allocator)
             base.truncate(&sh.back,len(sh.back)-n)
@@ -180,10 +182,10 @@ share_take :: proc(sh:^Share,own:bool,wait:=false) -> (batch:[]store.Hash,ok:boo
         if sh.at<len(sh.addresses) {
             batch=sh.addresses[sh.at:min(len(sh.addresses),sh.at+SHARE_BATCH)]
             sh.at+=len(batch)
-            if !own {sh.busy+=1}
+            if role==.Source {sh.busy+=1}
             return batch,true
         }
-        if !own || !wait || sh.busy==0 {return nil,false}
+        if role!=.Download || !wait || sh.busy==0 {return nil,false}
         sync.cond_wait_with_timeout(&sh.moved,&sh.lock,RECEIVE_SLICE)
     }
 }
@@ -225,7 +227,7 @@ share_run :: proc(job:^Share_Job) {
     for !sync.atomic_load(&sh.stop) {
         free_all(context.temp_allocator)
         for g.count<GET_WINDOW {
-            batch,any:=share_take(sh,false)
+            batch,any:=share_take(sh,.Source)
             if !any {break}
             if e:=gets_send(&g,batch);e!=.None {
                 share_return(sh,batch,nil,e)
@@ -292,7 +294,7 @@ put_share :: proc(l:^Session,sh:^Share,took:^[dynamic]store.Hash=nil) -> kai.Err
     p:=put_begin(l,sh.team,sh.repo) or_return
     defer kai.chunk_out_destroy(&p.out,l.allocator)
     for {
-        batch,any:=share_take(sh,true)
+        batch,any:=share_take(sh,.Upload)
         if !any {break}
         if took!=nil {
             if n,e:=append(took,..batch);e!=nil || n!=len(batch) {

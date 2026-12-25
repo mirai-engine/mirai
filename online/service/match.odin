@@ -23,7 +23,8 @@ Match_Live :: struct {
     game:online.Game_Id,
     release:online.Release_Id,
     epoch,seq:u64le,
-    expires:i64,
+    created,expires:i64,
+    joinable:bool,
     pending:[online.MATCH_PENDING]struct {guest:kai.Key,expires:i64,anonymous:bool}, // admitted, by guest_dh
 }
 
@@ -48,6 +49,46 @@ match_token :: proc(sv:^Service,id:online.Match_Id,created:i64) -> (token:[32]u8
     hmac.sum(.SHA256,token[:],mem.ptr_to_bytes(&msg),key[:])
     crypto.zero_explicit(&key,size_of(key))
     return
+}
+
+// Under matches.lock. Prefer the newest joinable lease when several devices host.
+@(private)
+account_match :: proc(sv:^Service,user:kai.Principal_Id,now:i64) -> (m:online.Account_Match) {
+    newest:i64
+    for &x in sv.matches.live {
+        if x.account!=user || x.expires<=now {continue}
+        if m.joinable && !x.joinable || x.joinable==m.joinable && x.created<=newest {continue}
+        m={x.id,x.game,x.release,x.joinable}
+        newest=x.created
+    }
+    return
+}
+
+// The caller supplies only the intended match. No host capability crosses
+// the account connection until the recipient reads the addressed invitation.
+@(private)
+match_invitation :: proc(sv:^Service,user:kai.Principal_Id,id:online.Match_Id,now:i64) -> (
+    live:^Match_Live,token:string,error:authority.Error,
+) {
+    for &x in sv.matches.live {
+        if x.id!=id {continue}
+        if x.account!=user || !x.joinable || x.expires<=now {break}
+        secret:=match_token(sv,id,x.created)
+        if authority.secret_hash(secret)!=x.token_hash {return nil,"",.Corrupt}
+        return &x,hub.id_text(secret),.None
+    }
+    return nil,"",.Unauthorized
+}
+
+@(private)
+match_expire :: proc(sv:^Service,now:i64) {
+    sync.mutex_guard(&sv.matches.lock)
+    for &x in sv.matches.live {
+        if x.id=={} || x.expires>now {continue}
+        user:=x.account
+        x={}
+        account_changed(sv,{user=user})
+    }
 }
 
 // Whether this is the host of a match, or a guest admitted to one that it may still come to.
@@ -132,9 +173,18 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
     m:=match_update(sv.backing,kind,l,now,hash) or_return
     reply.expires_at=m.expires_at
     if kind==.Close {
-        if live!=nil {live^={}}
+        if live!=nil {
+            owner:=live.account
+            live^={}
+            account_changed(sv,{user=owner})
+        }
         return
     }
+    previous:=live.account
+    joinable:=match_admit_check(&m,now,false)==.None
+    changed:=live.id!=id || live.epoch!=m.epoch || live.joinable!=joinable ||
+             live.expires<=now || kind==.Announce && previous!=account
+    live.created,live.joinable=i64(m.created_at),joinable
     live.seq=l.seq
     if live.id!=m.match_id || live.epoch!=m.epoch || m.joining_open==0 {
         live.pending={}
@@ -148,6 +198,10 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
         live.game,live.release=m.game_id,m.release_id
     }
     live.token_hash=m.invite_token_hash
+    if changed {
+        account_changed(sv,{user=live.account})
+        if previous!=live.account {account_changed(sv,{user=previous})}
+    }
     return
 }
 

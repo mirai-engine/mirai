@@ -24,9 +24,7 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
             sql_run(a.db,"DELETE FROM device_requests WHERE expires_at<=?",now)
         }
     }
-    sync.mutex_lock(&sv.matches.lock)
-    for &x in sv.matches.live {if x.expires<=now {x={}}}
-    sync.mutex_unlock(&sv.matches.lock)
+    match_expire(sv,now)
     b:=sv.backing
     names,e:=b.list(b.data,MATCH_PREFIX,context.temp_allocator)
     if e!=.None {return}

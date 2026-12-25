@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 import "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:online"
@@ -15,7 +14,7 @@ ACCOUNT_USAGE :: "account register HANDLE DISPLAY [--device NAME] [--confirm-sav
     "approve REQUEST_ID PUBLIC_KEY CODE [--deny] | revoke PUBLIC_KEY [--force] | " +
     "recover HANDLE CODE [--device NAME] [--server host:port#key]"
 FRIENDS_USAGE :: "friends list | add @HANDLE | accept ID | decline ID | remove ID | " +
-    "block @HANDLE|ID [--unblock] | invite ID --game ID --release ID --match ID --token TOKEN " +
+    "block @HANDLE|ID [--unblock] | invite ID --match ID " +
     "[--expires SECONDS] | invites [--server host:port#key]"
 ACCOUNT_WARNING :: "Losing all approved devices and recovery codes loses your account and handle."
 
@@ -23,7 +22,7 @@ cmd_account :: proc(root:string,args:[]string) -> int {return account_command(ar
 cmd_friends :: proc(root:string,args:[]string) -> int {return account_command(args,true)}
 
 Account_Options :: struct {
-    verb,server,device,name,presence,game,release,match,token:string,
+    verb,server,device,name,presence,match:string,
     args:[]string,
     deny,force,unblock,confirm:bool,
     seconds:int,
@@ -69,10 +68,7 @@ account_parse :: proc(args:[]string,friends:bool) -> (p:Account_Options,ok:bool)
             p.device=v
         case flag=="--display-name" && p.verb=="profile": p.name=v
         case flag=="--presence" && p.verb=="profile" && (v=="on" || v=="off"): p.presence=v
-        case flag=="--game" && p.verb=="invite": p.game=v
-        case flag=="--release" && p.verb=="invite": p.release=v
         case flag=="--match" && p.verb=="invite": p.match=v
-        case flag=="--token" && p.verb=="invite": p.token=v
         case flag=="--expires" && p.verb=="invite":
             seconds,valid:=strconv.parse_int(v)
             if !valid || seconds<1 || seconds>86400 {return}
@@ -80,7 +76,7 @@ account_parse :: proc(args:[]string,friends:bool) -> (p:Account_Options,ok:bool)
         case: return
         }
     }
-    if p.verb=="invite" && (p.game=="" || p.release=="" || p.match=="" || p.token=="") {return}
+    if p.verb=="invite" && p.match=="" {return}
     if p.verb=="profile" && p.name=="" && p.presence=="" {return}
     if p.server=="" {p.server=kai.default_server()}
     return p,true
@@ -179,6 +175,10 @@ account_action :: proc(l:^remote.Session,p:Account_Options,b:^strings.Builder,
         }
         fmt.sbprintf(b,"@%s %s user_id=%s presence=%s\n",me.handle,me.display_name,
                      release_hex(me.user[:]),me.presence_opt_in?"on":"off")
+        if m:=&me.active_match;m.match_id!={} {
+            fmt.sbprintf(b,"match=%s game=%s release=%s joinable=%t\n",release_hex(m.match_id[:]),
+                         release_hex(m.game_id[:]),release_hex(m.release_id[:]),m.joinable)
+        }
         for &d in me.devices {
             fmt.sbprintf(b,"%s %s public_key=%s%s\n",d.revoked_at==0?"Approved":"Revoked",
                          d.device_name,release_hex(d.public_key[:]),
@@ -221,13 +221,9 @@ account_action :: proc(l:^remote.Session,p:Account_Options,b:^strings.Builder,
         if !kai.hex_parse(a[0],user[:]) || user=={} {return .Invalid_Argument}
         if p.verb=="remove" {return online.friend_remove(l,user)}
         if p.verb!="invite" {return online.friend_respond(l,user,p.verb=="accept")}
-        game:online.Game_Id
-        release:online.Release_Id
         match:online.Match_Id
-        if !kai.hex_parse(p.game,game[:]) || !kai.hex_parse(p.release,release[:]) ||
-           !kai.hex_parse(p.match,match[:]) {return .Invalid_Argument}
-        expires:=time.to_unix_seconds(time.now())+i64(p.seconds)
-        online.friend_match_invite(l,user,game,release,match,p.token,expires) or_return
+        if !kai.hex_parse(p.match,match[:]) {return .Invalid_Argument}
+        online.friend_match_invite(l,user,match,p.seconds) or_return
         fmt.sbprintf(b,"Match invitation sent. Grants no project or repository access.")
     case "invites":
         rows:=online.friend_invites_poll(l) or_return

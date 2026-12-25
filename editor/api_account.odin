@@ -29,8 +29,8 @@ Api_Account_Params :: struct {
     user_id:string `mirai:"optional,label=Friend ID in hex"`,
     accept:bool `mirai:"optional,label=Accept a request or decline when false"`,
     unblock:bool `mirai:"optional,label=Remove a block"`,
-    game_id,release_id,match_id:string `mirai:"optional,label=32 hex digits"`,
-    invite_token:string `mirai:"optional,label=Match invitation token"`,
+    match_id:string `mirai:"optional,label=Hosted match ID from account.me"`,
+    game_id,release_id,invite_token:string `mirai:"transient"`,
     expires:int `mirai:"optional,label=Lifetime in seconds from 1 to 86400 (default 600)"`,
 }
 
@@ -40,11 +40,13 @@ Api_Account_Device :: struct {
     current:bool,
 }
 Api_Account_Pending :: struct {device_name,request_id,public_key:string,expires_at:i64}
+Api_Account_Match :: struct {match_id,game_id,release_id:string,joinable:bool}
 Api_Account :: struct {
     user_id,handle,display_name:string,
     presence_opt_in:bool,
     devices:[]Api_Account_Device,
     pending:[]Api_Account_Pending,
+    active_match:Api_Account_Match,
 }
 Api_Pair :: struct {request_id,public_key,short_code:string,expires_at:i64}
 Api_Friend :: struct {user_id,handle,display_name:string,status:online.Friend_Status,online:bool}
@@ -59,7 +61,7 @@ Api_Account_Success :: struct {ok:bool}
 account_api_register :: proc(s:^Session,st:^Api_State) {
     done:=type_info_of(Api_Account_Success)
     for m in ([]struct{name,summary:string,result:^runtime.Type_Info,flags:api.Method_Flags}{
-        {"account.me","Lists this account, devices and pending approvals.",
+        {"account.me","Lists this account, devices, pending approvals and hosted match.",
          type_info_of(Api_Account),{.Read_Only}},
         {"account.register","Account UI only. Register a username and save the recovery codes.",
          done,{.Destructive}},
@@ -77,7 +79,7 @@ account_api_register :: proc(s:^Session,st:^Api_State) {
         {"friends.respond","Accepts or declines a request by user_id and accept.",done,{}},
         {"friends.remove","Removes a friendship or request by user_id.",done,{.Destructive}},
         {"friends.block","Blocks or unblocks a username or user_id.",done,{.Destructive}},
-        {"friends.invite","Invites user_id to a match without granting project rights.",done,{}},
+        {"friends.invite","Invites user_id to your hosted match_id.",done,{}},
         {"friends.invites","Lists unexpired incoming match invitations.",
          type_info_of(Api_Match_Invites),{.Read_Only}},
     }) {
@@ -90,6 +92,8 @@ account_api_register :: proc(s:^Session,st:^Api_State) {
 // or has serialized the RPC response. Network waits never block the frame.
 Account_Task :: struct {
     arena:vmem.Arena,
+    allocator:runtime.Allocator,
+    watch:^Account_Watch,
     worker:^thread.Thread,
     cancel,done:bool,
     ticket:u64,
@@ -122,6 +126,13 @@ account_task_free :: proc(q:^Account_Task) {
         thread.join(q.worker)
         thread.destroy(q.worker)
     }
+    if w:=q.watch;w!=nil {
+        sync.atomic_store(&w.cancel,true)
+        thread.join(w.worker)
+        thread.destroy(w.worker)
+        account_task_free(w.pending)
+        free(w,runtime.heap_allocator())
+    }
     for page:=q.pages;page!=nil; {
         next:=page.pages
         page.pages=nil
@@ -129,7 +140,7 @@ account_task_free :: proc(q:^Account_Task) {
         page=next
     }
     vmem.arena_destroy(&q.arena)
-    free(q)
+    free(q,q.allocator)
 }
 
 account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket:u64) -> string {
@@ -146,6 +157,7 @@ account_start :: proc(t:^Kai_Team,method:string,params:Api_Account_Params,ticket
     q,e:=new(Account_Task)
     oom :: "Not enough memory for the account request"
     if e!=nil {return oom}
+    q.allocator=context.allocator
     defer {if a.task!=q {account_task_free(q)}}
     if vmem.arena_init_growing(&q.arena)!=nil {return oom}
     for x in ([]^string{&p.server,&p.handle,&p.display_name,&p.device,&p.presence,&p.request_id,
@@ -200,9 +212,68 @@ account_worker :: proc(q:^Account_Task) {
         q.why=match_worker(q,&l)
         return
     }
+    local_view:=q.ticket==0 && q.method=="account.me"
+    if q.error==.None && local_view {q.error=online.account_watch(&l)}
     if q.error==.None {q.error=account_execute(q,&l)}
     if q.ticket==0 && q.me.user_id!="" {account_labels(q)}
-    if q.error!=.None {q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}
+    if q.error==.None && q.ticket==0 && (local_view || q.method=="account.pair") {
+        if local_view || online.account_pair_watch(&l)==.None {q.error=account_listen(q,&l)}
+    }
+    if q.error!=.None {q.me={};q.why=fmt.tprintf("%s %s",vcs.error_text(q.error),l.why)}
+}
+
+// The displayed snapshot owns the subscription. Its worker publishes just the
+// newest complete snapshot, independently of downloads and interactive requests.
+Account_Watch :: struct {
+    session:remote.Session,
+    worker:^thread.Thread,
+    pending:^Account_Task,
+    pairing,cancel,refresh,ended:bool,
+}
+
+@(private)
+account_listen :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
+    w,e:=new(Account_Watch)
+    if e!=nil {return .Out_Of_Memory}
+    w.session,w.pairing=l^,q.method=="account.pair"
+    w.session.cancel=&w.cancel
+    c:=runtime.default_context()
+    c.allocator,c.logger=context.allocator,context.logger
+    w.worker=thread.create_and_start_with_poly_data(w,account_watch_run,c)
+    if w.worker==nil {free(w);return .Out_Of_Memory}
+    q.watch,l^=w,{}
+    return .None
+}
+
+@(private)
+account_watch_run :: proc(w:^Account_Watch) {
+    defer vcs.thread_end()
+    defer sync.atomic_store(&w.ended,true)
+    l:=&w.session
+    defer remote.session_close(l)
+    for !sync.atomic_load(&w.cancel) {
+        free_all(context.temp_allocator)
+        event,e:=remote.event_wait(l,remote.RECEIVE_SLICE,5*time.Second)
+        if e!=.None {return}
+        if !sync.atomic_exchange(&w.refresh,false) && !event.lost && event.kind==.None {continue}
+        if w.pairing {
+            if event.lost {continue}
+            return
+        }
+        q,me:=new(Account_Task)
+        if me!=nil {return}
+        q.allocator,q.method=context.allocator,"account.me"
+        if vmem.arena_init_growing(&q.arena)!=nil {free(q);return}
+        {
+            context.temp_allocator=vmem.arena_allocator(&q.arena)
+            q.params.server,me=strings.clone(l.server,context.temp_allocator)
+            if me!=nil {account_task_free(q);return}
+            q.error=account_execute(q,l)
+            if q.error==.None {account_labels(q)}
+        }
+        if q.error!=.None {account_task_free(q);return}
+        account_task_free(sync.atomic_exchange(&w.pending,q))
+    }
 }
 
 account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
@@ -245,21 +316,21 @@ account_execute :: proc(q:^Account_Task,l:^remote.Session) -> vcs.Error {
         if q.method=="friends.block" {return online.friend_block(l,user,!p.unblock)}
         if q.method=="friends.respond" {return online.friend_respond(l,user,p.accept)}
         if q.method=="friends.remove" {return online.friend_remove(l,user)}
-        game:online.Game_Id
-        release:online.Release_Id
         match:online.Match_Id
-        if !vcs.hex_parse(p.game_id,game[:]) || !vcs.hex_parse(p.release_id,release[:]) ||
-           !vcs.hex_parse(p.match_id,match[:]) || p.expires<0 || p.expires>86400 ||
-           !vcs.name_valid(p.invite_token) {return .Invalid_Argument}
-        seconds:=p.expires==0?600:p.expires
-        return online.friend_match_invite(l,user,game,release,match,p.invite_token,
-                                         time.to_unix_seconds(time.now())+i64(seconds))
+        if !vcs.hex_parse(p.match_id,match[:]) || p.expires<0 || p.expires>86400 {
+            return .Invalid_Argument
+        }
+        return online.friend_match_invite(l,user,match,p.expires==0?600:p.expires)
     case "account.me","friends.list","friends.invites":
         if q.method=="account.me" {
             m:=online.account_me(l) or_return
             r:=&q.me
             r.user_id,r.handle=ka.hex(m.user[:]),m.handle
             r.display_name,r.presence_opt_in=m.display_name,m.presence_opt_in
+            if x:=&m.active_match;x.match_id!={} {
+                r.active_match={ka.hex(x.match_id[:]),ka.hex(x.game_id[:]),
+                                ka.hex(x.release_id[:]),x.joinable}
+            }
             devices,de:=make([]Api_Account_Device,len(m.devices),a)
             pending,pe:=make([]Api_Account_Pending,len(m.pending),a)
             if de!=nil || pe!=nil {return .Out_Of_Memory}
@@ -354,6 +425,6 @@ api_account :: proc(s:^Session,call:^api.Call) {
     case "friends.invites": api.call_result(call,Api_Match_Invites)^=q.invites
     case:
         api.call_result(call,Api_Account_Success).ok=true
-        if q.params.server==account_server(t) {a.refresh=true}
+        if q.params.server==account_server(t) && !account_signed_in(t) {a.refresh=true}
     }
 }

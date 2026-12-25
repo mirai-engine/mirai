@@ -17,6 +17,7 @@ import "mirai:online"
 import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:transport"
+import "mirai:store"
 import "mirai:ui"
 
 @(private="file")
@@ -92,10 +93,45 @@ account_test_gesture :: proc(t:^testing.T,s:^Session,server,name,fields:string) 
     return ok
 }
 
+@(private="file")
+account_test_host :: proc(t:^testing.T,sv:^hub.Server,v:^service.Service,publisher:^remote.Session,
+                          owner:vcs.Identity,id:u8) -> (token:string) {
+    bytes:=transmute([]u8)string("game")
+    digest:=store.address_of_bytes(bytes)
+    m:=online.Release_Manifest{game_id={0=id},release_id={0=2},created_at=1,
+        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
+    m.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+    testing.expect_value(t,online.release_manifest_sign(&m,&publisher.identity),vcs.Error.None)
+    if !testing.expect_value(t,online.release_publish(publisher,&m,{bytes}),vcs.Error.None) {return}
+    c:=new(wire.Play_Client)
+    defer free(c)
+    if !testing.expect(t,wire.play_open(c,transport.address_ip4(127,0,0,1,v.play.port),
+                       transport.Key(sv.identity.key),transport.Key(owner.seed))) {return}
+    defer wire.play_close(c)
+    f:=wire.Play_Frame{msg=.Announce,lease={match_id={0=id},game_id={0=id},release_id={0=2},
+        host_dh={0=5},epoch=1,max_players=4,current_players=1,guests_allowed=1,joining_open=1}}
+    host:=vcs.identity_make()
+    testing.expect_value(t,online.match_lease_sign(.Announce,&f.lease,&host),vcs.Error.None)
+    if !testing.expect(t,wire.play_ask(c,&f) && f.status==.Ok) {return}
+    return ka.hex(f.leased.invite_token[:])
+}
+
+@(private="file")
+account_test_push :: proc(t:^testing.T,s:^Session,ready:proc(q:^Account_Task) -> bool,
+                          loc:=#caller_location) -> bool {
+    team:=s.kai.team
+    for start:=time.tick_now();time.tick_since(start)<3*time.Second; {
+        account_poll(s,team)
+        if ready(team.account.view) {return true}
+        time.sleep(time.Millisecond)
+    }
+    return testing.expect(t,false,"the watch updates the launcher without a manual refresh",loc=loc)
+}
+
 @(test)
 account_rpc_devices_and_friends :: proc(t:^testing.T) {
     sv:hub.Server
-    v:service.Service
+    v:=service.Service{config={release_open=true,play_port=-1}}
     if !kai_server_open(t,&sv,"account-rpc-hub",extension=service.extension(&v)) {return}
     defer hub.server_stop(&sv)
     server:=kai_server_text(&sv)
@@ -143,22 +179,25 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
     account_test_call(t,s,server,"friends.respond",fmt.tprintf(`%s,"accept":true`,target))
     friends:=account_test_call(t,s,server,"friends.list","")
     testing.expect(t,strings.contains(friends,"bob") && strings.contains(friends,"Accepted"))
-    id:=ka.hex(pair.request_id[:])
-    account_test_call(t,s,server,"friends.invite",fmt.tprintf(
-        `%s,"game_id":"%s","release_id":"%s","match_id":"%s","invite_token":"test"`,
-        target,id,id,id))
+    token:=account_test_host(t,&sv,&v,&bob,s.kai.team.machine.identity,3)
+    if token=="" {return}
+    hosted:=account_test_call(t,s,server,"account.me","")
+    id:=hub.id_text(online.Match_Id{0=3})
+    testing.expect(t,strings.contains(hosted,id) && !strings.contains(hosted,token))
+    account_test_call(t,s,server,"friends.invite",fmt.tprintf(`%s,"match_id":"%s"`,target,id))
     invites,ie:=online.friend_invites_poll(&bob)
-    testing.expect(t,ie==.None && len(invites)==1)
-    testing.expect_value(t,online.friend_match_invite(&bob,user,{0=1},{0=2},{0=3},"reply",
-        time.to_unix_seconds(time.now())+120),vcs.Error.None)
+    testing.expect(t,ie==.None && len(invites)==1 && invites[0].invite_token==token)
+    reply:=account_test_host(t,&sv,&v,&bob,bob.identity,4)
+    if reply=="" {return}
+    testing.expect_value(t,online.friend_match_invite(&bob,user,{0=4},120),vcs.Error.None)
     received:=account_test_call(t,s,server,"friends.invites","")
-    testing.expect(t,strings.contains(received,"reply"))
+    testing.expect(t,strings.contains(received,reply))
     account_test_call(t,s,server,"friends.block",target)
     testing.expect(t,strings.contains(account_test_call(t,s,server,"friends.list",""),"Blocked"))
     account_test_call(t,s,server,"friends.block",fmt.tprintf(`%s,"unblock":true`,target))
     account_test_call(t,s,server,"friends.request",`"handle":"bob"`)
     account_test_call(t,s,server,"friends.remove",target)
-    testing.expect(t,!strings.contains(account_test_call(t,s,server,"friends.invites",""),"reply"))
+    testing.expect(t,!strings.contains(account_test_call(t,s,server,"friends.invites",""),reply))
 
     other:=kai_fixture(t,"account-rpc-new")
     if other==nil {return}
@@ -181,7 +220,7 @@ account_rpc_devices_and_friends :: proc(t:^testing.T) {
 @(test)
 account_registration_codes_and_pending :: proc(t:^testing.T) {
     sv:hub.Server
-    v:service.Service
+    v:=service.Service{config={release_open=true,play_port=-1}}
     if !kai_server_open(t,&sv,"account-view-hub",extension=service.extension(&v)) {return}
     defer hub.server_stop(&sv)
     server:=kai_server_text(&sv)
@@ -319,9 +358,7 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     me,e:=online.account_me(&second)
     testing.expect(t,e==.None && len(me.pending)==0 && len(me.devices)==2)
     projects_view_set(s,.Friends)
-    if !testing.expect(t,a.task!=nil) {return}
-    account_test_wait(a.task)
-    account_poll(s,kai_team)
+    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {return len(q.me.pending)==0}) {return}
     frame(t,s,{size={900,900},pointer_absent=true})
     _,device_badge:=ui.widget_rect(&ctx,ui.id(&ctx,"pending",int(Projects_View.Account)))
     testing.expect(t,!device_badge && a.view.labels.notices.friends==1)
@@ -345,9 +382,32 @@ account_registration_codes_and_pending :: proc(t:^testing.T) {
     if !testing.expect(t,a.task!=nil) {return}
     account_test_wait(a.task)
     account_poll(s,kai_team)
-    if a.task!=nil {account_test_wait(a.task);account_poll(s,kai_team)}
-    testing.expect(t,a.view.labels.notices.friends==0 &&
-                   a.view.friends.friends[0].status==.Accepted)
+    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {
+        return q.labels.notices.friends==0 && q.friends.friends[0].status==.Accepted
+    }) {return}
+    testing.expect_value(t,online.account_profile_set(&bob,"Bob",true),vcs.Error.None)
+    testing.expect_value(t,online.account_watch(&bob),vcs.Error.None)
+    token:=account_test_host(t,&sv,&v,&bob,kai_team.machine.identity,5)
+    if token=="" || !account_test_push(t,s,proc(q:^Account_Task) -> bool {
+        return q.friends.friends[0].online && q.me.active_match.joinable
+    }) {return}
+    frame(t,s,{size={900,900},pointer_absent=true})
+    ui.id_push(&ctx,ui.id(&ctx,a.view.friends.friends[0].user_id))
+    send:=ui.id(&ctx,"send")
+    ui.id_pop(&ctx)
+    click(t,s,send)
+    if !testing.expect(t,a.match==nil && a.task!=nil && a.task.method=="friends.invite") {return}
+    account_test_wait(a.task)
+    account_poll(s,kai_team)
+    received,ie:=online.friend_invites_poll(&bob)
+    testing.expect(t,ie==.None && len(received)==1 && received[0].invite_token==token)
+    if account_test_host(t,&sv,&v,&bob,bob.identity,6)=="" {return}
+    alice:vcs.Principal_Id
+    testing.expect(t,vcs.hex_parse(a.view.me.user_id,alice[:]))
+    testing.expect_value(t,online.friend_match_invite(&bob,alice,{0=6}),vcs.Error.None)
+    if !account_test_push(t,s,proc(q:^Account_Task) -> bool {
+        return q.labels.notices.friends==1 && len(q.invites.invites)==1
+    }) {return}
 
     // Account device overflow menu and constrained forms at narrow (640px) and wide (1440px) viewports.
     projects_view_set(s,.Account)
@@ -394,6 +454,20 @@ launcher_counts_only_pending_requests_and_live_invitations :: proc(t:^testing.T)
     testing.expect_value(t,q.labels.friends[1],"@alice · Offline")
     testing.expect_value(t,q.labels.matches[0],"Match invitation from @alice")
     testing.expect_value(t,q.labels.matches[1],"Match invitation")
+}
+
+@(test)
+launcher_attention_only_for_new_live_invites_on_the_same_account :: proc(t:^testing.T) {
+    old:=Account_Task{params={server="hub"},me={user_id="alice"},
+                      invites={invites={{invite_id="first",expires_at=20}}}}
+    next:=Account_Task{params=old.params,me=old.me,
+                       invites={invites={{invite_id="replacement",expires_at=20}}}}
+    testing.expect(t,!account_new_invitation(nil,&old,10))
+    testing.expect(t,!account_new_invitation(&old,&old,10))
+    testing.expect(t,account_new_invitation(&old,&next,10))
+    testing.expect(t,!account_new_invitation(&old,&next,20))
+    next.me.user_id="bob"
+    testing.expect(t,!account_new_invitation(&old,&next,10))
 }
 
 @(test)

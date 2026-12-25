@@ -25,7 +25,7 @@ import "mirai:transport"
 // Any thread may use a Conn. The lock of a link is the innermost one: nothing
 // that runs under it takes another.
 
-PROTOCOL :: "kai/24" // what both ends must agree on: every change of a message moves it
+PROTOCOL :: "kai/25" // what both ends must agree on: every change of a message moves it
 
 LINK_STREAMS :: 16              // connections between two machines at once
 LINK_STREAM_BYTES :: 64<<10     // bytes one may always hold each way, however little the others leave
