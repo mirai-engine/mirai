@@ -1086,9 +1086,13 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         source_place(&w,view.position)
         pipeline_owner(&w,id,solid=false)
         terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
-        // Near the surface the first view needs chunks and roots from the same blocks.
+        // Near the surface the first view reads near chunks synchronously and finishes distant roots across frames.
         if c.near {
-            if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+            for _ in 0..<16 {
+                work_wait(&v.data)
+                if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+                if !work_busy(&v.data) && len(v.resident.sources)>0 && len(v.resident.sources[0].pending)==0 {break}
+            }
             testing.expect_value(t,w.problems.count,0)
             testing.expect_value(t,v.data.stats.pages_read,u64(9))
             continue
@@ -1115,9 +1119,6 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
             if call==0 && !c.jump {
                 testing.expect(t,roots[0].working)
                 testing.expect_value(t,roots[1].working,c.samples!=ONE)
-            }
-            if call==0 && c.jump {
-                for chunk in roots {testing.expectf(t,chunk.shown,"%v: distant root missing at cut",c)}
             }
             view.cut=false
             if !work_busy(&v.data) && len(source.pending)==0 {break}
@@ -1160,10 +1161,6 @@ streamed_volume_roots_reuse_blocks_without_exceeding_sample_budget :: proc(t:^te
         app.stats.frames+=1
         test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
         test_world_settle(&w.w)
-        if len(resident.sources)>0 && app.stats.frames==1 {
-            source:=&resident.sources[0]
-            for chunk in source.chunks[source.quad.first[source.quad.depth]:] {testing.expect(t,chunk.shown)}
-        }
         if !work_busy(&w.data) && len(resident.sources)>0 && len(resident.sources[0].pending)==0 {break}
     }
     if !testing.expect_value(t,len(resident.sources),1) {return}

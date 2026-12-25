@@ -857,7 +857,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 // A node must fit before it takes any blocks. A partial read fills
                 // the slots, and resumes before new nodes on the next pass.
                 if i>=chunks && source_paged(s) && !chunk.paging {
-                    if work_slot(data,urgent,false)==nil {keep=true;waiting.slots+=1;break build}
+                    if work_slot(data,urgent || chunk.covers,false)==nil {keep=true;waiting.slots+=1;break build}
                     need:=source_region_cost(s,low,high)-pages_room(data,{entry,low,high})
                     if need>0 && source.leave {
                         pages_leave(data,resident,entry)
@@ -911,7 +911,8 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 if !node_pages_ready(data,resident,entry,i,border,chunk.wanted.tiles,urgent,phase,problems,terrains) {keep=true;waiting.pages+=1;break build}
             }
             // No call waits for a piece that shows something already: what collides there is built apart.
-            slot:=work_slot(data,urgent,!urgent)
+            // Unshown covering roots still run across all workers so distant Volume peaks finish in frames, not seconds.
+            slot:=work_slot(data,urgent || chunk.covers,!urgent && !chunk.covers)
             if slot==nil {
                 keep=true
                 waiting.slots+=1
@@ -1554,7 +1555,7 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
     stream:=settings.resident_distance>0
     // A call that waits builds in it what is wanted where nothing shows.
     for round:=0;;round+=1 {
-        read,built,urgent:=data.stats.pages_read,resident.stats.built,data.phase.urgent
+        urgent:=data.phase.urgent
         zone:=host.profile_part(app,"terrain schedule")
         data_pending_spread(data,resident)
         resident.stats.pending={}
@@ -1578,10 +1579,10 @@ schedule_pieces :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Res
         }
         resident_cut(resident,data)
         base.profile_end(zone)
+        // Each round may open one more node over a chunk near a viewer (owner_cut).
         if !took {break}
         if data.phase.urgent!=urgent {data.phase.rounds+=1}
-        // A wide cut may need more batches than the tree has levels.
-        if round>QUAD_DEPTH_MAX && read==data.stats.pages_read && built==resident.stats.built {break}
+        if round>QUAD_DEPTH_MAX {break}
     }
 }
 

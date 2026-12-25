@@ -400,8 +400,8 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
                 chunk.urgent=node.preview && chunk.resident && (!chunk.shown || stale)
             case chunk.shown:
             case node.covered:
-            case chunk.resident && i>=q.first[q.depth]: chunk.urgent=true
             case resident.wait: chunk.urgent=(!stream || node.reach<=URGENT_REACH) && (node.cut || node.open && !node.initial)
+            case: chunk.urgent=chunk.resident && i>=q.first[q.depth]
             }
             chunk.covers=!node.covered && !chunk.shown && chunk.resident && i>=q.first[1]
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
