@@ -109,7 +109,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
         if (mine) place = offsets[untested] + at + WavePrefixCountBits(mine);
     }
     if (!valid) return;
-    Instance inst = scene_instance(entry.x);
+    Instance inst = scene_instance_moving(entry.x);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = cluster_at(entry.y);
     Visible_Cluster v;
@@ -126,9 +126,9 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
 #ifdef MIRAI_HOOK_VERTEX
     if (instance_batched(entry.x)) {
         uint row = place * MOVED_CLUSTER_WORDS;
-        store_motion(row + 1u, gbuffer_moved(entry.x, inst, frame.time.x));
+        store_motion(row + 1u, gbuffer_moved(entry.x, inst, inst.world, frame.time.x));
         if ((frame.flags & FRAME_FLAG_MOTION) != 0u)
-            store_motion(row + 5u, gbuffer_moved(entry.x, inst, frame.time.y));
+            store_motion(row + 5u, gbuffer_moved(entry.x, inst, inst.prev_world, frame.time.y));
     }
 #endif
     raster_entries[place * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(entry.z, batch_program_slot(entry.x, v.material));

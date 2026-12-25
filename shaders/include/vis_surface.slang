@@ -17,7 +17,7 @@
 Fragment visibility_surface(uint id, float2 pixel, out Raster_Input input, out float3 plane) {
     uint e = visibility_entry(id);
     Visible_Cluster entry = visible[e];
-    Instance inst = scene_instance(entry.instance);
+    Instance inst = scene_instance_moving(entry.instance);
     if (MIRAI_SIMPLE_INPUTS) inst.pose_slot = INVALID;
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);

@@ -156,7 +156,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
         index = work.x;
         ordinal = (work.y >> 6u) + lane.x;
     }
-    Instance inst = scene_instance(index);
+    Instance inst = scene_instance_moving(index);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = mesh_cluster(mesh, ordinal);
     if (!MIRAI_CULL_CANDIDATES) cluster_tested(draw_kind(inst), cluster_triangle_count(c));

@@ -31,8 +31,11 @@ import "mirai:std/base"
 // count before them in the pool, which no CPU writes: each view zeroes the
 // count before its Instances stage, where an extension writes the instances
 // the view draws (pass_batch_target), and the cull reads how many it wrote
-// (batch_count of scene.slang). No ray nor map meets it: they would need
-// its instances on the CPU.
+// (batch_count of scene.slang). The maps of the sun, drawn after that stage,
+// take the shadow of those of a batch that casts. No ray meets them: a tree
+// or a TLAS would need them on the CPU. One that moves (Batch_Flag.Moving)
+// has as much room again after its instances, for where each was in the frame
+// before, which the same stage writes and its motion vectors read.
 
 BATCH_GROUP :: abi.BATCH_GROUP
 BATCH_WORDS :: abi.BATCH_WORDS
@@ -47,6 +50,7 @@ Batch_Flag :: enum u8 {
 	Casts_Shadow, // the shadow rays of lights meet its instances
 	Ray_Visible,  // the rays of reflections, of the indirect light and of the probe volume see them
 	Rays_Only,    // no view draws its instances: only the rays of the flags above meet them
+	Moving,       // of batch_reserve alone: its stage also writes where each instance was in the frame before (Batch_Target.previous)
 }
 Batch_Flags :: bit_set[Batch_Flag;u8]
 
@@ -211,7 +215,7 @@ Batch_Record :: struct {
 	programmed:             bool, // while drawn: the function vertex of the program of a row it shows moves its vertices
 	listed:                 [Batch_List]u32, // its entry in each list of Batch_State, plus one; 0: none
 	queued:                 bool, // in Batch_State.queue
-	filled:                 bool, // the GPU fills it (batch_reserve): count is its room, and the word before words its count
+	filled:                 bool, // the GPU fills it (batch_reserve): count is its room, the word before words its count, and one that moves has as many words after them (batch_previous)
 }
 
 // The batches of the renderer and the tables of those drawn: the next frame
@@ -339,10 +343,11 @@ rows_bounds :: proc "contextless" (rows: [3]Vec4, low, high: Vec3) -> (Vec3, Vec
 // The light changes around what the instances of a batch block and reflect,
 // as around an instance that comes or goes: none for one the rays of the
 // probes do not meet (probes_see_ray_class). One that casts shadows changes
-// them in its box (occluder_changed).
+// them in its box (occluder_changed). One the GPU fills changes neither: no
+// ray meets it, and the maps of the sun, drawn every frame, keep no history.
 @(private)
 batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
-	if record.count == 0 || record.world != r.world_key {return}
+	if record.count == 0 || record.filled || record.world != r.world_key {return}
 	offset := batch_offset(r, record)
 	probes_see := probes_see_ray_class(batch_classes(record.desc.flags, record.small))
 	if probes_see {scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))}
@@ -356,10 +361,24 @@ batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
 @(private)
 batch_offset :: #force_inline proc "contextless" (r: ^Renderer, record: ^Batch_Record) -> Vec3 {return record.anchor - r.origin}
 
-// The words of the pool a batch holds: its instances, and of one the GPU fills its count.
+// The words of the pool a batch holds: its instances, and of one the GPU fills its room (batch_room_words).
 @(private)
 batch_pool_words :: #force_inline proc "contextless" (record: ^Batch_Record) -> u32 {
-	return record.count * BATCH_WORDS + (1 if record.filled else 0)
+	return batch_room_words(record.count, record.desc.flags) if record.filled else record.count * BATCH_WORDS
+}
+
+// The words of the room of a batch the GPU fills: its count, its instances
+// and, of one that moves, those of the frame before.
+@(private)
+batch_room_words :: #force_inline proc "contextless" (capacity: u32, flags: Batch_Flags) -> u32 {
+	return 1 + capacity * BATCH_WORDS * (2 if .Moving in flags else 1)
+}
+
+// The first word of where the instances of a batch that moves were in the
+// frame before; 0: it stays where it is.
+@(private)
+batch_previous :: #force_inline proc "contextless" (record: ^Batch_Record) -> u32 {
+	return record.words + record.count * BATCH_WORDS if .Moving in record.desc.flags else 0
 }
 
 @(private)
@@ -451,7 +470,7 @@ batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]
 @(private)
 batch_tree_build :: proc(r: ^Renderer, record: ^Batch_Record) {
 	s := &r.scene
-	if record.count == 0 || record.tree_nodes > 0 || batch_classes(record.desc.flags, false) == 0 {return}
+	if record.count == 0 || record.filled || record.tree_nodes > 0 || batch_classes(record.desc.flags, false) == 0 {return}
 	mesh := s.meshes[record.desc.mesh]
 	items, items_error := make([]mm.Aabb, record.count, r.allocator)
 	if items_error != nil {set_error(r, "batch tree of %d instances: out of memory", record.count);return}
@@ -601,6 +620,9 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 		index = found
 	}
 	if problem := batch_desc_problem(s, desc, "batch_set"); problem != "" {return handle, problem}
+	if .Moving in desc.flags {
+		return handle, "batch_set: only the GPU writes where the instances of a batch were in the frame before; take Moving out, or fill the batch in the Instances stage with batch_reserve"
+	}
 	if len(colors) != 0 && len(colors) != len(instances) {
 		return handle, fmt.tprintf("batch_set: %d colors for %d instances; give one for each instance, or none", len(colors), len(instances))
 	}
@@ -783,10 +805,14 @@ batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Ba
 // stays in, as drawn: a new batch for handle 0, or the batch handle names,
 // which keeps it. Each view draws the instances an extension writes into it
 // in its Instances stage (pass_batch_target), none when nothing writes them,
-// at most capacity; no ray nor shadow map meets them. A load transaction
-// when the room changes: one of the same capacity changes only its box and
-// description, without memory, and with those as they are, nothing. On an error, which says what is wrong and how
-// to fix it, nothing changes.
+// at most capacity. No ray meets them: of the flags it takes Casts_Shadow,
+// for the maps of the sun alone, which draw what the stage of the view wrote
+// (write too what stands out of the view and casts into it), and Moving,
+// which holds as much room again for where each was in the frame before. A
+// load transaction when the room changes: one of the same capacity, that
+// moves or not as before, changes only its box and description, without
+// memory, and with those as they are, nothing. On an error, which says what
+// is wrong and how to fix it, nothing changes.
 batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, capacity: u32, low, high: Vec3) -> (Batch_Handle, string) {
 	s := &r.scene
 	b := &s.batch
@@ -797,8 +823,8 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 		index = found
 	}
 	if problem := batch_desc_problem(s, desc, "batch_reserve"); problem != "" {return handle, problem}
-	if desc.flags != {} {
-		return handle, "batch_reserve: no ray nor shadow map meets the instances of a batch the GPU fills; give it no Batch_Flags, or give its instances on the CPU with batch_set"
+	if desc.flags & {.Ray_Visible, .Rays_Only} != {} {
+		return handle, "batch_reserve: no ray meets the instances of a batch the GPU fills; take Ray_Visible and Rays_Only out, or give its instances on the CPU with batch_set"
 	}
 	if capacity == 0 || capacity > BATCH_INDICES_MAX {
 		return handle, fmt.tprintf("batch_reserve: room for %d instances; give between 1 and %d, or several batches", capacity, BATCH_INDICES_MAX)
@@ -806,29 +832,35 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	if !finite(low.x) || !finite(low.y) || !finite(low.z) || !finite(high.x) || !finite(high.y) || !finite(high.z) || low.x > high.x || low.y > high.y || low.z > high.z {
 		return handle, "batch_reserve: the box is not finite, or its low corner is above its high one; give the box of the world its instances stay in"
 	}
-	kept := index >= 0 && b.records[index].filled && b.records[index].count == capacity
+	words := batch_room_words(capacity, desc.flags)
+	kept := index >= 0 && b.records[index].filled && b.records[index].count == capacity && batch_pool_words(&b.records[index]) == words
 	// One that holds that room, box and description already changes nothing.
 	if kept {
 		record := &b.records[index]
 		anchor := origin_snap(low * 0.5 + high * 0.5)
 		if !record.gone && record.world == world && record.desc == desc && record.anchor == anchor && record.bounds_min == origin_point(low, anchor) && record.bounds_max == origin_point(high, anchor) {return handle, ""}
 	}
-	if !kept && !pool_room(r, .Index, int(capacity) * BATCH_WORDS + 1) {
+	if !kept && !pool_room(r, .Index, int(words)) {
 		s.refused.batches += 1
 		return handle, fmt.tprintf("batch_reserve: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); give less room", capacity)
+	}
+	// Its record before its room: without memory for one, the other is not taken.
+	made := index < 0 && len(b.free) == 0
+	if made {
+		if _, err := append(&b.records, Batch_Record{drawn = -1}); err != nil {return handle, "batch_reserve: out of memory for batch records"}
 	}
 	// Its count, then its instances: words no CPU writes, which each view
 	// zeroes and fills. A batch it replaces gives its words back only after.
 	first: u32
 	if !kept {
 		taken: bool
-		if first, taken = pool_take(&s.indices, &s.pool_free[.Index], capacity * BATCH_WORDS + 1); !taken {return handle, "batch_reserve: out of memory for the room of its instances"}
+		if first, taken = pool_take(&s.indices, &s.pool_free[.Index], words); !taken {
+			if made {pop(&b.records)}
+			return handle, "batch_reserve: out of memory for the room of its instances"
+		}
 	}
 	if index < 0 {
-		if len(b.free) > 0 {index = int(pop(&b.free))} else {
-			if _, err := append(&b.records, Batch_Record{drawn = -1}); err != nil {return 0, "out of memory for batch records"}
-			index = len(b.records) - 1
-		}
+		index = len(b.records) - 1 if made else int(pop(&b.free))
 	} else if !kept {
 		record := &b.records[index]
 		batch_changed_near(r, record)
@@ -1093,13 +1125,15 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	reach := moved.reach * record.scale if programmed else 0
 	basis := batch_basis_rows(desc)
 	basis[1].w = reach
+	// The scales the GPU writes are not known: the box of the batch bounds its largest instance.
+	widest := 2 * record.reach if record.filled else linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale
 	b.rows[k] = Gpu_Instance{
 		world = {
 			{bits(record.words), bits(record.count), bits(record.slot), bits(record.tree)},
 			{bits(record.order), desc.fade_distance, desc.cull_distance, desc.sway},
-			{0, 0, 0, bits(classes)},
+			{bits(batch_previous(record)), 0, 0, bits(classes)},
 		},
-		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
+		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), widest}},
 		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
 		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT) | (INSTANCE_FLAG_GLASS if a.translucent.lit_blend else 0), material, u32(desc.object_id), flags},
@@ -1114,7 +1148,8 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	if had := b.boxes[k]; linalg.min(low, had.min) != low || linalg.max(high, had.max) != high {batch_bounds_leave(b, had)}
 	b.boxes[k] = {low, high}
 	if !b.bounds_stale {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, low), linalg.max(b.bounds_max, high)}
-	record.classes, record.tested = classes, a.tested
+	// The row of one the GPU fills gives its class to the maps of the sun alone.
+	record.classes, record.tested = classes if !record.filled else 0, a.tested
 	record.needs = a.needs if layers != 0 else {}
 	// Its blends are drawn as those of an instance; glass, which needs the layers of a solid, is not.
 	record.blended = a.translucent.forward && layers != 0 && !record.filled

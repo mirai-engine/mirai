@@ -12,10 +12,11 @@ import "mirai:std/base"
 // only by its owner, by distance to the connection's view, or by none; of
 // those, by the connections that have one of its groups and share one of its
 // visibility bits, when it has any. An object with a parent follows its
-// parent. Spatial objects update the
-// grid only when their cell changes. One that is seen stays seen up to a margin
-// beyond the view, and past it for a number of evaluations before its replica
-// is destroyed.
+// parent. Spatial objects update the grid only when their cell changes; those
+// with a radius beyond a cell are in a list of their own that every view tests,
+// so that one of them does not widen the cells a view looks in for the rest.
+// One that is seen stays seen up to a margin beyond the view, and past it for a
+// number of evaluations before its replica is destroyed.
 //
 // Priority. Every tick, each object with something to send to a connection
 // adds its priority to an accumulator of that connection, more if the
@@ -39,6 +40,10 @@ grid_position_key :: #force_inline proc "contextless" (position:[3]f32,cell:f32)
     return cell_key(grid_coordinate(f64(position.x),cell),grid_coordinate(f64(position.y),cell),grid_coordinate(f64(position.z),cell))
 }
 
+// Where a spatial object is found: in the list of its cell or, with a radius beyond a cell, in the one of large objects.
+@(private)
+Grid_Place :: enum u8 {None,Cell,Large}
+
 @(private)
 grid_mark :: #force_inline proc "contextless" (r:^Repl,o:int) {
     bitset_set(r.grid_dirty,o)
@@ -47,17 +52,19 @@ grid_mark :: #force_inline proc "contextless" (r:^Repl,o:int) {
 
 @(private)
 grid_remove :: proc(r:^Repl,o:int) {
-    if !r.grid_listed[o] {return}
+    if r.grid_place[o]==.None {return}
     before,after:=r.grid_prev[o],r.grid_next[o]
     if before>=0 {
         r.grid_next[before]=after
+    } else if r.grid_place[o]==.Large {
+        r.grid_large=after
     } else if after>=0 {
         base.hash_map_set(&r.grid,r.grid_cell[o],after)
     } else {
         base.hash_map_remove(&r.grid,r.grid_cell[o])
     }
     if after>=0 {r.grid_prev[after]=before}
-    r.grid_listed[o],r.grid_prev[o],r.grid_next[o]=false,-1,-1
+    r.grid_place[o],r.grid_prev[o],r.grid_next[o]=.None,-1,-1
 }
 
 @(private)
@@ -70,13 +77,19 @@ grid_update :: proc(h:^Host) {
                 o:=index*64+bitset_first(rest)
                 r.grid_updates+=1
                 if r.live[o]!=1 || r.filter[o]!=.Spatial {grid_remove(r,o);continue}
+                place:Grid_Place=r.radius[o]>cell?.Large:.Cell
                 key:=grid_position_key(r.position[o],cell)
-                if r.grid_listed[o] && r.grid_cell[o]==key {continue}
+                if r.grid_place[o]==place && (place==.Large || r.grid_cell[o]==key) {continue}
                 grid_remove(r,o)
-                head,new_cell:=base.hash_map_insert(&r.grid,key)
-                if head==nil {continue}
-                if new_cell {head^=-1}
-                r.grid_cell[o],r.grid_listed[o],r.grid_next[o],r.grid_prev[o]=key,true,head^,-1
+                head:=&r.grid_large
+                if place==.Cell {
+                    new_cell:bool
+                    head,new_cell=base.hash_map_insert(&r.grid,key)
+                    if head==nil {continue}
+                    if new_cell {head^=-1}
+                    r.max_radius=max(r.max_radius,r.radius[o])
+                }
+                r.grid_cell[o],r.grid_place[o],r.grid_next[o],r.grid_prev[o]=key,place,head^,-1
                 if head^>=0 {r.grid_prev[head^]=i32(o)}
                 head^=i32(o)
             }
@@ -87,7 +100,7 @@ grid_update :: proc(h:^Host) {
     if r.radius_stale {
         r.max_radius=0
         for o in 0..<r.high {
-            if r.live[o]==1 && r.filter[o]==.Spatial {r.max_radius=max(r.max_radius,r.radius[o])}
+            if r.grid_place[o]==.Cell {r.max_radius=max(r.max_radius,r.radius[o])}
         }
         r.radius_stale=false
     }
@@ -261,6 +274,9 @@ scope_update :: proc(h:^Host,p:^Peer) {
                         }
                     }
                 }
+            }
+            for o:=r.grid_large;o>=0;o=r.grid_next[o] {
+                if view_reaches(r,pr,int(o)) {bitset_set(wanted,int(o))}
             }
         }
     }

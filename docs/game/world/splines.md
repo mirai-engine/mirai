@@ -25,6 +25,12 @@ $P scene.write '{"entities":[
 
 - `points` are in the frame of the entity; the curve goes through each of them, smooth, and ends
   at the first and the last. `count` is how many.
+- The curve is automatic until a point says otherwise: `arrive` and `leave` (metres) are the
+  tangents it comes into the point and goes out of it with, each side on its own. Zero is
+  automatic. In one line they join smoothly whatever the length of each; apart they make a corner.
+  Between a straight and an arc of `radius` that turns `angle`, the straight takes a tangent as long
+  as itself and the arc one of `mm.arc_tangent(angle, radius)`, up to a quarter turn for each
+  segment. `mm.path_split` puts a point on a curve and leaves the curve where it was.
 - Each point has a width (in metres from side to side), a height: how far over the ground that
   point lies, and a speed: of what goes along it there toward the last point. A road lies a few
   centimetres over it; a river is that deep and flows that fast.
@@ -38,9 +44,11 @@ $P scene.write '{"entities":[
   curve between its points and never rises from the first to the last, however the ground goes:
   add a point where it must follow a dip. Give it no `material`.
 - In the editor: Create has a Spline card, a selected spline shows its points, and the Corners
-  mode of the Shapes tool (key K, then 2) drags, inserts (double click on the line) and removes
-  (Ctrl click) them; the width and height of each point are in the inspector. Through the API,
-  `shapes.corner` does the same at world points.
+  mode of the Shapes tool (key K, then 2) drags, inserts (double click on the curve) and removes
+  (Ctrl click) them. The one clicked last has the gizmo, to move it up too, and the ends of its
+  tangents: drag one to bend the curve there, with Alt to leave the other side as it is; Delete on
+  it, or Automatic tangents in the panel, gives both back to the curve. The width and height of
+  each point are in the inspector. Through the API, `shapes.corner` does the same at world points.
 - A `Terrain_Conform` on the entity shapes the Heightfield under it: a level bed across its width
   that follows the ground along its middle, `depth` under it (a river channel; negative raises an
   embankment), meeting the ground over `sides` and painted with the layer of its `paint`. The
@@ -67,6 +75,9 @@ $P scene.write '{"entities":[{"name":"Rail","components":{
 - The bent mesh collides when the `Collider` is `External`; another kind that reads the mesh would
   collide with it straight, and says so in the problem `shapes.bend_collider`.
 - A mesh needs edges along its length to bend: one long box stays straight.
+- One `Spline_Mesh` lays up to 128 copies and a world bends up to 4096 meshes at once, each with
+  vertices of its own. Past that they are drawn unbent and the problem `shapes.bend_budget` says how
+  many: use a longer mesh or a larger `scale`.
 
 ## Pitfalls that fail silently
 

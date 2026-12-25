@@ -6,6 +6,7 @@ import "core:mem"
 import "mirai:render/abi"
 import "core:math/linalg"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "mirai:rhi"
 import mm "mirai:std/math"
@@ -113,8 +114,8 @@ a_batch_keeps_its_handle_and_reuses_its_words_and_a_wrong_one_changes_nothing ::
 
 // A batch the GPU fills holds its room and its count in the pool, which the
 // row of its table names and each view zeroes; its room changes only when
-// asked for another, it takes no flag of rays, and neither rays nor the
-// picker meet it.
+// asked for another, it takes no flag of the rays that see it, and neither
+// rays nor the picker meet it.
 @(test)
 a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
@@ -127,7 +128,10 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	nan := math.nan_f32()
 	refused := [?]Refused{
 		{{mesh = mesh, flags = {.Ray_Visible}}, 8, 0, 1},
-		{{mesh = mesh, flags = {.Casts_Shadow}}, 8, 0, 1},
+		{{mesh = mesh, flags = {.Casts_Shadow, .Ray_Visible}}, 8, 0, 1},
+		{{mesh = mesh, flags = {.Casts_Shadow, .Rays_Only}}, 8, 0, 1},
+		{{mesh = mesh, flags = {.Moving}}, 0, 0, 1},
+		{{mesh = mesh, flags = {.Moving}}, BATCH_INDICES_MAX + 1, 0, 1},
 		{{mesh = mesh}, 0, 0, 1},
 		{{mesh = mesh}, BATCH_INDICES_MAX + 1, 0, 1},
 		{{mesh = mesh}, 8, {nan, 0, 0}, 1},
@@ -179,6 +183,133 @@ a_batch_the_gpu_fills_holds_its_room_and_its_count :: proc(t: ^testing.T) {
 	testing.expect(t, batch_remove(r, handle))
 	batches_build(r)
 	testing.expect_value(t, len(r.scene.indices), pool)
+}
+
+// What each flag a batch the GPU fills takes gives it: one that moves holds
+// as many words again, where its instances were, which its row names; one
+// that casts gives its row a class of the maps of the sun. By either tracer
+// it is in no tree, list of the rays nor TLAS, and what comes, goes or changes
+// starts no history again.
+@(test)
+a_batch_the_gpu_fills_moves_and_casts_without_the_rays :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	ROOM :: 100
+	WORDS :: ROOM * BATCH_WORDS
+	Case :: struct {
+		flags: Batch_Flags,
+		room:  int, // words of the pool
+		moves: bool,
+		class: u32, // of its row
+	}
+	cases := [?]Case{
+		{{}, WORDS + 1, false, 0},
+		{{.Moving}, 2 * WORDS + 1, true, 0},
+		{{.Casts_Shadow}, WORDS + 1, false, RAY_SHADOW_ONLY},
+		{{.Casts_Shadow, .Moving}, 2 * WORDS + 1, true, RAY_SHADOW_ONLY},
+	}
+	for hardware in ([2]bool{false, true}) {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = mem.tracking_allocator(&tracker)
+		scene_init(r)
+		defer scene_destroy(r)
+		r.hardware_rt = hardware
+		s, b := &r.scene, &r.scene.batch
+		mesh := batch_box(r)
+		initial := [2]int{len(s.indices), len(s.blas_nodes)}
+		s.changes, s.occluders = {}, {}
+		handle: Batch_Handle
+		// Alone, then each in the place of the one before.
+		for replaces in ([2]bool{false, true}) {
+			for c in cases {
+				problem: string
+				handle, problem = batch_reserve(r, handle, 0, {mesh = mesh, tint = 1, flags = c.flags}, ROOM, {-10, 0, -10}, {10, 2, 10})
+				if !testing.expect_value(t, problem, "") {return}
+				batches_build(r)
+				batches_trees_build(r)
+				batches_build(r)
+				record := &b.records[0]
+				row := b.rows[0]
+				free := 0
+				for range in s.pool_free[.Index] {free += int(range.count)}
+				held := len(s.indices) - free - initial[0] - int(b.groups.count)
+				testing.expectf(t, held == c.room, "%v holds %d words, not %d", c.flags, held, c.room)
+				previous := record.words + WORDS if c.moves else 0
+				testing.expectf(t, batch_previous(record) == previous && batch_row_word(row, 8) == previous, "%v: its row names where its instances were at %d, not %d", c.flags, batch_row_word(row, 8), previous)
+				testing.expectf(t, batch_row_word(row, 11) == c.class, "%v: class %d", c.flags, batch_row_word(row, 11))
+				testing.expectf(t, row.world_inv[2].w >= linalg.length(Vec3{20, 2, 20}) - 1e-3, "%v: the box bounds an instance of any scale: %v", c.flags, row.world_inv[2].w)
+				testing.expectf(t, record.classes == 0 && record.tree_nodes == 0 && len(b.traced) == 0 && len(b.hw) == 0 && b.hw_count == 0 && b.reserved_rays == 0,
+					"%v, hardware %v: no ray meets it", c.flags, hardware)
+				testing.expectf(t, len(s.blas_nodes) == initial[1] && s.tlas_nodes[0].bounds_min.x > s.tlas_nodes[0].bounds_max.x, "%v: neither a tree nor the TLAS holds it", c.flags)
+				testing.expect_value(t, len(b.counts), 1)
+				// The same again, its box moved, keeps its words.
+				words, revision := record.words, b.revision
+				_, problem = batch_reserve(r, handle, 0, {mesh = mesh, tint = 1, flags = c.flags}, ROOM, {-10, 0, -10}, {10, 2, 10})
+				testing.expectf(t, problem == "" && b.revision == revision, "%v: as it is, nothing changes", c.flags)
+				_, problem = batch_reserve(r, handle, 0, {mesh = mesh, tint = 1, flags = c.flags}, ROOM, {990, 0, -10}, {1010, 2, 10})
+				testing.expectf(t, problem == "" && record.words == words && batch_previous(record) == previous, "%v: its box alone takes no memory", c.flags)
+				if !replaces {
+					testing.expect(t, batch_remove(r, handle))
+					handle = 0
+				}
+				testing.expectf(t, s.changes == {} && s.occluders == {}, "%v: the light around it keeps its history", c.flags)
+			}
+		}
+		testing.expect(t, batch_remove(r, handle))
+		batches_build(r)
+		testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
+		// The CPU says where its instances are, not where they were.
+		instances := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, 1)}
+		_, refused := batch_set(r, 0, 0, {mesh = mesh, flags = {.Moving}}, instances[:])
+		testing.expect(t, refused != "")
+		_, refused = batch_stage(r, 0, {mesh = mesh, flags = {.Moving}}, instances[:])
+		testing.expect(t, refused != "" && len(s.indices) == initial[0])
+	}
+	testing.expect_value(t, len(tracker.bad_free_array), 0)
+}
+
+// With the memory ending at each request in turn, a room for what moves is
+// refused, says so and leaves what the renderer had: no words, no record, and
+// the batch it would replace.
+@(test)
+a_batch_the_gpu_fills_without_memory_is_refused_and_leaves_what_there_was :: proc(t: ^testing.T) {
+	for replaces in ([2]bool{false, true}) {
+		limit := Memory_Limit{owner = context.allocator, remaining = max(int)}
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = {memory_limit_proc, &limit}
+		scene_init(r)
+		defer scene_destroy(r)
+		s, b := &r.scene, &r.scene.batch
+		mesh := batch_box(r)
+		handle: Batch_Handle
+		problem: string
+		if replaces {
+			handle, problem = batch_reserve(r, 0, 0, {mesh = mesh}, 8, 0, 1)
+			if !testing.expect_value(t, problem, "") {return}
+			batches_build(r)
+		}
+		held := [4]int{len(s.indices), len(b.records), len(b.free), len(b.queue)}
+		record := b.records[0] if replaces else {}
+		refused := 0
+		for served in 0 ..< 16 {
+			limit.remaining = served
+			made: Batch_Handle
+			made, problem = batch_reserve(r, handle, 0, {mesh = mesh, flags = {.Moving, .Casts_Shadow}}, 50_000, 0, 1)
+			limit.remaining = max(int)
+			if problem == "" {
+				testing.expect(t, batch_remove(r, made))
+				break
+			}
+			refused += 1
+			testing.expectf(t, made == handle && strings.contains(problem, "out of memory"), "%d requests served: %s", served, problem)
+			testing.expectf(t, held == [4]int{len(s.indices), len(b.records), len(b.free), len(b.queue)}, "%d requests served leave what there was", served)
+			testing.expectf(t, !replaces || b.records[0] == record, "%d requests served leave the batch it would replace", served)
+		}
+		testing.expectf(t, problem == "" && refused > 0, "refused %d times, then: %s", refused, problem)
+	}
 }
 
 @(test)

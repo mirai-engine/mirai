@@ -383,7 +383,10 @@ fluids_sync :: proc(
             shaped=true
         } else if row:=splines!=nil?core.row_of(splines,e):-1;row>=0 {
             points=laid[:copy(laid[:],volume.spline_points(&splines.values[row]))]
-            for &p in points {p.position=volume.spline_lay(ground,world,p.position,p.height)}
+            for &p in points {
+                p.position=volume.spline_lay(ground,world,p.position,p.height)
+                p.arrive,p.leave=mm.transform_vector(world,p.arrive),mm.transform_vector(world,p.leave)
+            }
             desc.shape,desc.position,desc.current=.Path,{},fluid.current
             shaped=true
         }

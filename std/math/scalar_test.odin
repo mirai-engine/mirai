@@ -234,7 +234,9 @@ curves_pass_through_their_points :: proc(t:^testing.T) {
 // and fits what holds them, whatever the points are.
 @(test)
 a_sampled_path_goes_through_its_points_and_fits :: proc(t:^testing.T) {
-    points:=[]Path_Point{{{0,0,0},2,1,1,0},{{0,0,-10},4,1,3,0},{{10,-1,-10},4,3,1,0}}
+    points:=[]Path_Point{
+        {position={0,0,0},width=2,height=1,speed=1},{position={0,0,-10},width=4,height=1,speed=3},{position={10,-1,-10},width=4,height=3,speed=1},
+    }
     out:[64]Path_Point
     count:=path_sample(points,1,out[:])
     testing.expect(t,count>=21 && count<=23,"about a piece apart")
@@ -257,7 +259,7 @@ a_sampled_path_goes_through_its_points_and_fits :: proc(t:^testing.T) {
     nan:=math.nan_f32()
     for c in ([]struct{points:[]Path_Point,piece:f32,room:int}{
         {points[:1],1,64},{points,0,64},{points,nan,64},{points,1,3},
-        {{{{nan,0,0},1,1,0,0},{{0,0,1},1,1,0,0}},1,64},{{{{0,0,0},1,1,0,0},{{1e38,0,0},1,1,0,0}},1,64},{{{{0,0,0},1,1,0,0},{{0,0,0},1,1,0,0}},1,64},
+        {{{position={nan,0,0}},{position={0,0,1}}},1,64},{{{},{position={1e38,0,0}}},1,64},{{{},{}},1,64},
     }) {
         written:=path_sample(c.points,c.piece,out[:c.room])
         testing.expect(t,written==0 || written>=len(c.points) && written<=c.room)
@@ -265,6 +267,135 @@ a_sampled_path_goes_through_its_points_and_fits :: proc(t:^testing.T) {
     for segment in ([]int{-1,2,max(int)}) {
         p,_:=path_at(points,segment,0.5)
         testing.expect_value(t,p,Path_Point{})
+    }
+}
+
+// The most two paths of one curve part, m: a segment of points and what
+// path_split made of it at t, or any other segment, which only moves by one.
+@(private="file")
+test_split_apart :: proc(points,cut:[]Path_Point,segment:int,t:f32) -> (apart:f32) {
+    for i in 0..<len(points)-1 {
+        for k in 0..=32 {
+            u:=f32(k)/32
+            before,_:=path_at(points,i,u)
+            at,along:=i>segment?i+1:i,u
+            if i==segment {at,along=u<t?i:i+1,u<t?u/t:(u-t)/(1-t)}
+            after,_:=path_at(cut,at,along)
+            apart=max(apart,linalg.length(after.position-before.position),abs(after.width-before.width),abs(after.roll-before.roll))
+        }
+    }
+    return
+}
+
+// Without tangents a path is the Catmull-Rom curve seen from above, and one
+// given on a side of a point changes the segment of that side alone. An arc
+// between two straights joins them in one direction, each with a tangent as
+// long as its own segment takes: the straights stay straight and the arc round.
+// The box of a segment holds its curve whatever way its tangents carry it, also
+// over points at one height, and a sampled path takes the length it has.
+@(test)
+a_path_follows_the_tangents_it_is_given :: proc(t:^testing.T) {
+    automatic:=[]Path_Point{{position={0,0,0},width=2},{position={6,1,-4},width=1,roll=1},{position={0,1,-8},width=1},{position={6,3,-12},width=4}}
+    sided:=[4]Path_Point{}
+    copy(sided[:],automatic)
+    sided[1].leave={0,9,0}
+    for k in 0..=32 {
+        u:=f32(k)/32
+        for i in 0..<3 {
+            p0:=i>0?automatic[i-1].position:2*automatic[0].position-automatic[1].position
+            p3:=i<2?automatic[i+2].position:2*automatic[3].position-automatic[2].position
+            p,tangent:=path_at(automatic,i,u)
+            curve,along:=catmull_rom(p0,automatic[i].position,automatic[i+1].position,p3,u),catmull_rom_tangent(p0,automatic[i].position,automatic[i+1].position,p3,u)
+            testing.expectf(t,linalg.length(p.position.xz-curve.xz)<1e-5 && linalg.length(tangent.xz-along.xz)<1e-4,"segment %d at %v: %v, not %v",i,u,p.position,curve)
+            given,_:=path_at(sided[:],i,u)
+            testing.expectf(t,(given.position==p.position)==(i!=1 || k==0 || k==32),"a tangent out of point 1 at %v of segment %d",u,i)
+        }
+    }
+    _,out:=path_at(sided[:],1,0)
+    testing.expect_value(t,out,Vec3{0,9,0})
+
+    RADIUS :: f32(5)
+    round:=arc_tangent(0.5*math.PI,RADIUS)
+    belt:=[]Path_Point{
+        {position={0,2,10}},
+        {position={0,2,0},arrive={0,0,-10},leave={0,0,-round}},
+        {position={RADIUS,2,-RADIUS},arrive={round,0,0},leave={20,0,0}},
+        {position={RADIUS+20,2,-RADIUS}},
+    }
+    for k in 0..=64 {
+        u:=f32(k)/64
+        first,_:=path_at(belt,0,u)
+        arc,_:=path_at(belt,1,u)
+        last,_:=path_at(belt,2,u)
+        testing.expectf(t,first.position.x==0 && last.position.z==-RADIUS && arc.position.y==2,"the straights stay straight and all of it level at %v",u)
+        testing.expectf(t,abs(linalg.length(arc.position-Vec3{RADIUS,2,0})-RADIUS)<3e-4*RADIUS,"the arc is round at %v: %v",u,arc.position)
+    }
+    for i in 1..=2 {
+        _,into:=path_at(belt,i-1,1)
+        _,from:=path_at(belt,i,0)
+        testing.expectf(t,linalg.dot(linalg.normalize(into),linalg.normalize(from))>0.99999 && abs(linalg.length(into)-linalg.length(from))>1,"point %d: from %v to %v",i,into,from)
+    }
+    for c in ([]struct{degrees,off:f32}{{15,1e-6},{45,1e-5},{90,3e-4}}) {
+        angle:=c.degrees*RAD_PER_DEG
+        long:=arc_tangent(angle,RADIUS)
+        far:f32
+        for k in 0..=32 {
+            p:=hermite(Vec2{RADIUS,0},Vec2{0,long},Vec2{math.cos(angle),math.sin(angle)}*RADIUS,Vec2{-math.sin(angle),math.cos(angle)}*long,f32(k)/32)
+            far=max(far,abs(linalg.length(p)-RADIUS)/RADIUS)
+        }
+        testing.expectf(t,far<c.off,"an arc of %v degrees is %v of its radius off",c.degrees,far)
+    }
+
+    for c in ([]struct{name:string,points:[]Path_Point,low,high:f32}{ // of y
+        {"level",{{position={0,1,0}},{position={4,1,0}}},1,1},
+        {"a hump over two points at one height",{{leave={0,12,0}},{position={4,0,0},arrive={0,-12,0}}},0,4},
+        {"a dip and a hump",{{leave={0,-9,6}},{position={4,0,0},arrive={0,-9,-6}}},-3,3},
+        {"straight up",{{leave={0,8,0}},{position={0,8,0},arrive={0,8,0}}},0,8},
+        {"automatic",automatic[1:3],1,1},
+    }) {
+        box:=path_segment_box(c.points,0)
+        testing.expectf(t,abs(box.min.y-c.low)<1e-5 && abs(box.max.y-c.high)<1e-5,"%s: %v",c.name,box)
+        for k in 0..=64 {
+            p,_:=path_at(c.points,0,f32(k)/64)
+            testing.expectf(t,aabb_contains_point(aabb_expand(box,1e-5),p.position),"%s: %v out of %v",c.name,p.position,box)
+        }
+    }
+
+    hump:=[]Path_Point{{leave={0,60,0},width=1},{position={4,0,0},arrive={0,-60,0},width=1}}
+    samples:[128]Path_Point
+    count:=path_sample(hump,1,samples[:])
+    testing.expect(t,count>20 && samples[0].leave=={} && samples[count-1].arrive=={},"a hump of 30 m takes samples for its length, without tangents")
+    for i in 1..<count {testing.expectf(t,linalg.length(samples[i].position-samples[i-1].position)<3,"a gap at %d",i)}
+}
+
+// A path cut anywhere stays where it was, its automatic tangents too, also
+// when the points are cut in their own room and where a tangent has no length.
+@(test)
+a_path_split_keeps_its_curve :: proc(t:^testing.T) {
+    room:[8]Path_Point
+    for c in ([]struct{name:string,points:[]Path_Point}{
+        {"two points",{{position={0,0,0},width=1},{position={0,0,-12},width=3,roll=1}}},
+        {"automatic",{{position={0,0,0},width=2},{position={6,1,-4},width=1,roll=1},{position={0,1,-8},width=1},{position={6,3,-12},width=4},{position={9,-4,-12},width=1}}},
+        {"given",{{leave={0,12,0}},{position={4,0,0},arrive={0,-12,0},leave={5,0,0}},{position={9,2,3},arrive={0,0,7}}}},
+        {"there and back",{{position={0,0,0}},{position={0,0,-5}},{position={0,0,0}}}},
+    }) {
+        for segment in 0..<len(c.points)-1 {
+            for at in ([]f32{0.1,0.5,0.875}) {
+                count:=path_split(c.points,segment,at,room[:])
+                testing.expect_value(t,count,len(c.points)+1)
+                apart:=test_split_apart(c.points,room[:count],segment,at)
+                testing.expectf(t,apart<2e-5,"%s: segment %d cut at %v moves %v m",c.name,segment,at,apart)
+                own:[8]Path_Point
+                copy(own[:],c.points)
+                testing.expect_value(t,path_split(own[:len(c.points)],segment,at,own[:]),count)
+                testing.expectf(t,own==room,"%s: in its own room",c.name)
+                room={}
+            }
+        }
+    }
+    two:=[]Path_Point{{width=1},{position={0,0,-1},width=1}}
+    for c in ([]struct{segment:int,t:f32,room:int}{{-1,0.5,8},{1,0.5,8},{max(int),0.5,8},{0,0,8},{0,1,8},{0,math.nan_f32(),8},{0,0.5,2}}) {
+        testing.expectf(t,path_split(two,c.segment,c.t,room[:c.room])==0 && room[0]=={},"%v",c)
     }
 }
 

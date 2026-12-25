@@ -1,6 +1,8 @@
 package shapes_editor
 
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -195,22 +197,22 @@ a_corner_drag_is_one_step_and_a_move_that_crosses_does_not_apply :: proc(t:^test
     s,w:=&f.session,&f.world
     e:=shapes_test_shape(f,shapes.SHAPE_DEFAULT)
     drag:Corner_Drag
-    corner_drag_begin(&drag,e,2,{shape=shapes.SHAPE_DEFAULT})
-    testing.expect_value(t,corner_drag_move(s,&drag,{1,1}),shapes.Shape_Error.None)
-    testing.expect_value(t,corner_drag_move(s,&drag,{-1,-0.2}),shapes.Shape_Error.Self_Intersecting)
+    corner_drag_begin(&drag,{entity=e,vertex=2},{shape=shapes.SHAPE_DEFAULT})
+    testing.expect_value(t,corner_drag_move(s,&drag,{1,1,0}),shapes.Shape_Error.None)
+    testing.expect_value(t,corner_drag_move(s,&drag,{-1,-0.2,0}),shapes.Shape_Error.Self_Intersecting)
     testing.expect_value(t,core.at(&w.shapes,core.row_of(&w.shapes,e)).points[2],[2]f32{1,1})
-    testing.expect_value(t,corner_drag_move(s,&drag,{1.5,1}),shapes.Shape_Error.None)
+    testing.expect_value(t,corner_drag_move(s,&drag,{1.5,1,0}),shapes.Shape_Error.None)
     corner_drag_end(s,&drag)
     if !testing.expect(t,history.edits_commit(&f.edits,f.ref,&f.selection)) {return}
     testing.expect_value(t,f.edits.cursor,1)
     testing.expect_value(t,core.at(&w.shapes,core.row_of(&w.shapes,e)).points[2],[2]f32{1.5,1})
 
     // A removal is a step of its own.
-    testing.expect_value(t,corner_edit(s,e,.Remove,0,{},"Remove corner"),shapes.Shape_Error.None)
+    testing.expect_value(t,corner_edit(s,e,.Remove,0),shapes.Shape_Error.None)
     if !testing.expect(t,history.edits_commit(&f.edits,f.ref,&f.selection)) {return}
     testing.expect_value(t,f.edits.cursor,2)
     testing.expect_value(t,core.at(&w.shapes,core.row_of(&w.shapes,e)).point_count,u16(3))
-    testing.expect_value(t,corner_edit(s,e,.Remove,0,{},"Remove corner"),shapes.Shape_Error.Invalid)
+    testing.expect_value(t,corner_edit(s,e,.Remove,0),shapes.Shape_Error.Invalid)
     testing.expect_value(t,f.edits.cursor,2)
 
     testing.expect(t,history.undo(&f.edits,f.ref,&f.selection))
@@ -337,9 +339,9 @@ a_ray_meets_a_brush_primitive_where_it_enters_and_leaves :: proc(t:^testing.T) {
     }
 }
 
-// The points of a Spline lie in its local XZ, edited by the one corner tool:
-// the API takes them by world points from above, inserts with the width and
-// height in proportion, lets the path cross itself and keeps two. With a
+// The points of a Spline are edited by the one corner tool: the API takes them
+// by world points from above, inserts with the width and height in proportion,
+// moves them in space, lets the path cross itself and keeps two. With a
 // Volume Outline they are a loop: its closing edge takes a corner, its edges
 // may not cross and it keeps three.
 @(test)
@@ -373,7 +375,7 @@ shapes_api_edits_the_points_of_a_spline_from_above :: proc(t:^testing.T) {
     // Across the path: a spline may cross itself.
     _,failed=run(s,{op=.Move,at={0,0,-6},to={2,5,-14}})
     spline=core.at(&w.splines,core.row_of(&w.splines,e))
-    testing.expectf(t,!failed && abs(spline.points[1].position.x-2)<1e-4 && abs(spline.points[1].position.z+14)<1e-4,"%v",spline.points[1])
+    testing.expectf(t,!failed && linalg.length(spline.points[1].position-{2,5,-14})<1e-4,"%v",spline.points[1])
     run(s,{op=.Remove,at={2,0,-14}})
     _,failed=run(s,{op=.Remove,at={0,0,0}})
     testing.expect(t,failed && core.at(&w.splines,core.row_of(&w.splines,e)).count==2,"a spline keeps two points")
@@ -391,3 +393,116 @@ shapes_api_edits_the_points_of_a_spline_from_above :: proc(t:^testing.T) {
     testing.expect(t,failed && core.at(&w.splines,core.row_of(&w.splines,e)).count==3,"a loop keeps three points")
 }
 
+// A path in space: a drag takes a point anywhere, and the end of a tangent of
+// one bends the curve on that side, turning the other with it unless it goes
+// alone; a point inserted leaves a curve with given tangents where it was, and
+// Automatic gives them back. Each is one step, a press that goes nowhere none,
+// and Escape puts all of it back. The ends have one side, and the loop of an
+// Outline no curve.
+@(test)
+a_path_moves_in_space_and_bends_by_the_tangents_of_its_points :: proc(t:^testing.T) {
+    f:=new(Shapes_Test)
+    defer free(f)
+    if !shapes_test_open(t,f) {return}
+    defer shapes_test_close(f)
+    s,w:=&f.session,&f.world
+    e:=shapes_test_shape(f,{})
+    core.remove(&w.shapes,e)
+    start:=volume.Spline{count=3,points={0={position={0,0,0},width=1},1={position={0,0,-6},width=1,height=0.5},2={position={6,0,-6},width=1}}}
+    core.add(&w.splines,e,start)
+    place:=core.Transform{position={3,1,2},rotation=mm.quat_axis_angle({0,1,0},0.5*math.PI),scale={2,1,4}}
+    core.edit(&w.transforms,e)^=place
+    test_world_settle(w)
+    history.edits_rebase(&f.edits,f.ref)
+    path :: proc(w:^Shapes_Test_World,e:core.Entity) -> volume.Spline {return core.at(&w.splines,core.row_of(&w.splines,e))}
+    commit :: proc(t:^testing.T,f:^Shapes_Test,cursor:int,what:string,loc:=#caller_location) {
+        history.edits_commit(&f.edits,f.ref,&f.selection)
+        testing.expectf(t,f.edits.cursor==cursor,"%s: %d steps, not %d",what,f.edits.cursor,cursor,loc=loc)
+    }
+
+    // The ray under a point of the window takes it on its own level, wherever its entity is.
+    world:=editor.entity_world(f.ref,e)
+    corners,_:=corners_of(f.ref,e)
+    shown:=mm.transform_point(world,start.points[1].position+{1,0.5,2})
+    under,hit:=corner_under(world,&corners,{entity=e,vertex=1},{origin=shown+{3,10,-2},direction={-3,-10,2}})
+    testing.expectf(t,hit && linalg.length(under-{1,0,-4})<1e-4,"%v",under)
+
+    drag:Corner_Drag
+    corner_drag_begin(&drag,{entity=e,vertex=1},corners)
+    testing.expect_value(t,corner_drag_move(s,&drag,{0,0,-6}),shapes.Shape_Error.None)
+    testing.expect(t,!drag.opened,"a press that goes nowhere opens no step")
+    testing.expect_value(t,corner_drag_move(s,&drag,{1,2,-6}),shapes.Shape_Error.None)
+    testing.expect_value(t,corner_drag_move(s,&drag,{0,4,-6}),shapes.Shape_Error.None)
+    corner_drag_end(s,&drag)
+    commit(t,f,1,"a point dragged in space")
+    testing.expect_value(t,path(w,e).points[1].position,[3]f32{0,4,-6})
+
+    // Out of the point along +X; what comes in, automatic until now, turns in line and keeps its length.
+    corners,_=corners_of(f.ref,e)
+    long:=linalg.length(corner_tangent(&corners,1,.Arrive))
+    corner_drag_begin(&drag,{entity=e,vertex=1,part=.Leave},corners)
+    testing.expect_value(t,corner_drag_move(s,&drag,corner_at(&corners,1,.Leave)),shapes.Shape_Error.None)
+    testing.expect(t,!drag.opened && path(w,e).points[1].leave=={},"and leaves an automatic tangent automatic")
+    corner_drag_move(s,&drag,{1,5,-6})
+    corner_drag_move(s,&drag,{2,4,-6})
+    corner_drag_end(s,&drag)
+    commit(t,f,2,"a tangent")
+    q:=path(w,e).points[1]
+    testing.expectf(t,linalg.length(q.leave-{6,0,0})<1e-4 && linalg.length(q.arrive-{long,0,0})<1e-4,"in line: %v and %v",q.arrive,q.leave)
+    testing.expect_value(t,corner_edit(s,e,.Arrive,1,{0,2,-6},alone=true),shapes.Shape_Error.None)
+    commit(t,f,3,"a tangent alone")
+    q=path(w,e).points[1]
+    testing.expectf(t,linalg.length(q.leave-{6,0,0})<1e-4 && linalg.length(q.arrive-{0,6,0})<1e-4,"alone: %v and %v",q.arrive,q.leave)
+
+    before:=path(w,e)
+    testing.expect_value(t,corner_edit(s,e,.Insert,1,along=0.25),shapes.Shape_Error.None)
+    commit(t,f,4,"an insertion")
+    after:=path(w,e)
+    testing.expect_value(t,after.count,u16(4))
+    for k in 0..=8 {
+        a,_:=mm.path_at(before.points[:3],1,0.25+0.75*f32(k)/8)
+        b,_:=mm.path_at(after.points[:4],2,f32(k)/8)
+        testing.expectf(t,linalg.length(a.position-b.position)<1e-4,"the curve moves from %v to %v",a.position,b.position)
+    }
+    testing.expect(t,history.undo(&f.edits,f.ref,&f.selection))
+    testing.expect_value(t,corner_edit(s,e,.Automatic,1),shapes.Shape_Error.None)
+    commit(t,f,4,"automatic")
+    q=path(w,e).points[1]
+    testing.expect(t,q.arrive=={} && q.leave=={} && q.position==[3]f32{0,4,-6},"the tangents go back to the curve and the point stays")
+    // Without tangents one inserted takes none, on the curve.
+    testing.expect_value(t,corner_edit(s,e,.Insert,1,along=0.5),shapes.Shape_Error.None)
+    commit(t,f,5,"an insertion among automatic ones")
+    corners,_=corners_of(f.ref,e)
+    made:=corners.path.points[2]
+    testing.expect(t,made.arrive=={} && made.leave=={} && corners.path.points[1].leave=={} && made.width==1 && made.height==0.25)
+    for _ in 0..<5 {testing.expect(t,history.undo(&f.edits,f.ref,&f.selection))}
+    testing.expect(t,path(w,e)==start,"five steps back is the path it was")
+
+    corners,_=corners_of(f.ref,e)
+    corner_drag_begin(&drag,{entity=e,vertex=2,part=.Arrive},corners)
+    corner_drag_move(s,&drag,{0,9,0})
+    testing.expect(t,path(w,e).points[2].arrive!={} && path(w,e).points[2].leave=={},"the last point has only what comes in")
+    corner_drag_cancel(s,&drag)
+    test_world_settle(w)
+    testing.expect(t,path(w,e)==start,"Escape puts it back")
+
+    // The same through the API, at world points.
+    run :: proc(s:^editor.Session,params:Corner_Params) -> (failed:bool) {
+        method:=api.Method{params_id=Corner_Params,result_id=Corner_Result}
+        params:=params
+        copy(params.entity[:],"0000000000000007")
+        result:Corner_Result
+        call:=api.Call{method=&method,params=&params,result=&result,raw=`{"to":[0,0,0]}`,allocator=context.temp_allocator}
+        api_corner(s,&call)
+        return call.failed
+    }
+    at,to:=mm.transform_point(world,{0,0,-6}),mm.transform_point(world,{1,1,-6})
+    testing.expect(t,!run(s,{op=.Leave,at=at,to=to,alone=true}))
+    q=path(w,e).points[1]
+    testing.expectf(t,linalg.length(q.leave-{3,3,0})<1e-4 && q.arrive=={},"%v",q)
+    testing.expect(t,!run(s,{op=.Automatic,at=at}) && path(w,e)==start)
+    testing.expect(t,run(s,{op=.Arrive,at=mm.transform_point(world,{}),to=to}),"nothing comes into the first point")
+    core.add(&w.volumes,e,volume.outline(2))
+    test_world_settle(w)
+    testing.expect(t,run(s,{op=.Leave,at=at,to=to}) && path(w,e)==start,"a loop has no curve")
+}

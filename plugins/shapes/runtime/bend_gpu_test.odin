@@ -16,18 +16,6 @@ import mm "mirai:std/math"
 @(private="file")
 ROOT :: #directory+"/../../.."
 
-@(private)
-@(test_world)
-Bend_Gpu_World :: struct {
-    using world:Test_World,
-    bends:core.Table(Bend),
-    shapes:core.Table(Shape),
-    meshes:core.Table(render.Mesh_Renderer),
-    worlds:core.Table(core.World_Transform),
-    parents:core.Table(core.Parent),
-    hidden:core.Table(render.Hidden),
-}
-
 // The copy the stage shapes_bend writes of a mesh with a Bend holds every
 // vertex where bend_place puts it, with the normal of the bent surface
 // there, as two steps across the surface at rest bent by bend_place find it,
@@ -62,6 +50,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     state:Bend_Gpu
     poses:render.Posed_Meshes
     defer render.posed_meshes_free(&poses)
+    defer core.value_free(&state,type_info_of(Bend_Gpu))
     defer shapes_bend_release(&state,renderer,&poses)
 
     quarter:=BEND_DEFAULT
@@ -74,7 +63,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     id:=core.World_Id{index=1}
     frame :: proc(t:^testing.T,w:^Bend_Gpu_World,state:^Bend_Gpu,app:^host.App,poses:^render.Posed_Meshes,id:core.World_Id) {
         test_world_settle(w)
-        shapes_bend_render(state,core.read(&w.bends),core.read(&w.shapes),core.read(&w.meshes),core.read(&w.worlds),core.read(&w.parents),core.read(&w.hidden),app,id,poses)
+        shapes_bend_render(state,core.read(&w.bends),core.read(&w.shapes),core.read(&w.meshes),core.read(&w.worlds),core.read(&w.parents),core.read(&w.hidden),app,id,poses,nil)
         host.assets_commit(app.assets)
         camera:=gpu.Camera{position={0,3,4},forward=linalg.normalize([3]f32{0,-0.6,-1}),up={0,1,0},fov_y=60,near=0.05,far=100,exposure=gpu.UNIT_EXPOSURE}
         testing.expect(t,gpu.scene_update(app.renderer,0,nil,true),app.renderer.error)
@@ -116,23 +105,24 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
         }
     }
     frame(t,&w,&state,&app,&poses,id)
-    if !testing.expect(t,state.bent[0].valid && state.bent[0].entity==e,"the entity has a copy") {return}
+    bent:=core.entity_map_get(&state.bent,e)
+    if !testing.expect(t,bent!=nil,"the entity has a copy") {return}
     pose:=core.entity_map_get(&poses.poses,e)
-    testing.expect(t,pose!=nil && pose.pose==state.bent[0].pose,"and draws it")
-    check(t,renderer,device,&state.bent[0],quarter,"quarter")
+    testing.expect(t,pose!=nil && pose.pose==bent.pose,"and draws it")
+    check(t,renderer,device,bent,quarter,"quarter")
     // Once the vertex buffer of the scene stays, nothing changed: no job. Another Bend: written again where it
     // puts the vertices.
     frame(t,&w,&state,&app,&poses,id)
     frame(t,&w,&state,&app,&poses,id)
-    testing.expect_value(t,state.job_count,0)
+    testing.expect_value(t,len(state.jobs),0)
     hanging:=quarter
     hanging.end,hanging.start_tangent,hanging.end_tangent={0,-2,0},{0,-2,0},{0,-2,0}
     core.edit(&w.bends,e)^=hanging
     frame(t,&w,&state,&app,&poses,id)
-    testing.expect_value(t,state.job_count,1)
-    check(t,renderer,device,&state.bent[0],hanging,"hanging")
+    testing.expect_value(t,len(state.jobs),1)
+    check(t,renderer,device,bent,hanging,"hanging")
     // Without the Bend, the entity draws its own mesh and the copy goes.
     core.remove(&w.bends,e)
     frame(t,&w,&state,&app,&poses,id)
-    testing.expect(t,!state.bent[0].valid && core.entity_map_get(&poses.poses,e)==nil,"the copy goes with its Bend")
+    testing.expect(t,len(state.bent.values)==0 && core.entity_map_get(&poses.poses,e)==nil,"the copy goes with its Bend")
 }

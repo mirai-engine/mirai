@@ -57,7 +57,7 @@ Replication_Desc :: struct {
     send_every:int,        // ticks between sends, default 1
     baseline_interval:int, // ticks before a connection takes a new baseline of an object, default 4; negative disables deltas
     filter_interval:int,   // ticks between evaluations of what a connection sees, default 2
-    cell_size:f32,         // meters, default 32
+    cell_size:f32,         // meters, default 32; every view tests every spatial object of a larger radius
     hysteresis:int,        // evaluations out of view before an object leaves a connection, default 8, at most 256
     leave_margin:f32,      // fraction of the reach of a view an object in it may go beyond before it counts as out, default 0.1; negative: none
     lease_ticks:int,       // ticks a delegated authority lasts without sending state, default 120

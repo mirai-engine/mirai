@@ -1,8 +1,13 @@
 package shapes
 
+import "base:runtime"
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
+import "mirai:core"
+import render "mirai:engine/render"
+import "mirai:host"
+import gpu "mirai:render"
 import "mirai:std/geom"
 import mm "mirai:std/math"
 
@@ -140,4 +145,159 @@ a_bend_out_of_range_is_refused_and_a_degenerate_one_stays_finite :: proc(t:^test
         }
         testing.expectf(t,finite,"%s: finite",c.name)
     }
+}
+
+@(private)
+@(test_world)
+Bend_Gpu_World :: struct {
+    using world:Test_World,
+    bends:core.Table(Bend),
+    shapes:core.Table(Shape),
+    meshes:core.Table(render.Mesh_Renderer),
+    worlds:core.Table(core.World_Transform),
+    parents:core.Table(core.Parent),
+    hidden:core.Table(render.Hidden),
+}
+
+// An allocator that counts what is asked of its owner.
+@(private="file")
+Counted :: struct {owner:runtime.Allocator,asked:int}
+
+@(private="file")
+counted_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+    c:=(^Counted)(data)
+    if mode!=.Free && mode!=.Query_Info {c.asked+=1}
+    return c.owner.procedure(c.owner.data,mode,size,alignment,old_memory,old_size,loc)
+}
+
+// A world bends as many meshes as the budget holds, each entity with a copy it
+// finds again and that stays its own when others go, and past it says how many
+// it draws unbent. Room comes only with a copy more than there ever were: a
+// frame that stays as it was asks for no memory and writes nothing, and what
+// one leaves another takes.
+@(test)
+a_world_bends_up_to_its_budget_and_says_what_it_leaves_unbent :: proc(t:^testing.T) {
+    counted:=Counted{owner=context.allocator}
+    context.allocator={counted_proc,&counted}
+    renderer:=new(gpu.Renderer) // without a device: what it is given stays on the CPU
+    defer free(renderer)
+    renderer.allocator=context.allocator
+    assets:=new(host.Assets)
+    defer free(assets)
+    if !testing.expect(t,gpu.scene_init(renderer) && host.assets_init(assets,{root="assets",capacity=4,renderer=renderer})) {return}
+    defer gpu.scene_destroy(renderer)
+    defer host.assets_destroy(assets)
+    corners:=[3]gpu.Mesh_Vertex{{position={0,0,0},normal={0,1,0}},{position={1,0,0},normal={0,1,0}},{position={0,0,1},normal={0,1,0}}}
+    for shape in ([]render.Shape{.Cube,.Sphere}) {
+        handle,added:=gpu.mesh_add(renderer,corners[:],{0,1,2})
+        if !testing.expect(t,added) {return}
+        assets.shapes[shape]={handle=handle,vertex_count=3,index_count=3,bounds_max={1,0,1}}
+        assets.shapes_ready[shape]=true
+    }
+    app:=new(host.App)
+    defer free(app)
+    app.allocator,app.renderer,app.assets=context.allocator,renderer,assets
+    w:=new(Bend_Gpu_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    poses:render.Posed_Meshes
+    defer render.posed_meshes_free(&poses)
+    problems:=new(core.Problems)
+    defer free(problems)
+    state:=Bend_Gpu{pipeline=1}
+    defer core.value_free(&state,type_info_of(Bend_Gpu))
+    defer shapes_bend_release(&state,renderer,&poses)
+    frame :: proc(w:^Bend_Gpu_World,state:^Bend_Gpu,app:^host.App,poses:^render.Posed_Meshes,problems:^core.Problems) {
+        test_world_settle(w)
+        clear(&poses.changed)
+        bends_follow(state,core.read(&w.bends),core.read(&w.shapes),core.read(&w.meshes),core.read(&w.worlds),core.read(&w.parents),core.read(&w.hidden),app,poses,problems)
+    }
+    bend_new :: proc(w:^Bend_Gpu_World,i:int) -> core.Entity {
+        e:=core.create(&w.entities)
+        core.add(&w.meshes,e,render.Mesh_Renderer{shape=.Cube})
+        core.add(&w.worlds,e,core.World_Transform{transform=mm.TRANSFORM_IDENTITY,previous=mm.TRANSFORM_IDENTITY})
+        core.add(&w.bends,e,bend_of(i))
+        return e
+    }
+    // One of its own for each: what tells whose copy a copy is.
+    bend_of :: proc(i:int) -> Bend {
+        b:=BEND_DEFAULT
+        b.end.x=f32(i)
+        return b
+    }
+    // Every entity with a Bend has one copy, posed as its mesh, of its own Bend; at most `most` have none.
+    own :: proc(t:^testing.T,w:^Bend_Gpu_World,state:^Bend_Gpu,poses:^render.Posed_Meshes,most:int,what:string) {
+        without:=0
+        for row in 0..<core.count(&w.bends) {
+            e:=core.entity_at(&w.bends,row)
+            bent,posed:=core.entity_map_get(&state.bent,e),core.entity_map_get(&poses.poses,e)
+            if bent==nil {
+                without+=1
+                testing.expectf(t,posed==nil,"%s: an entity without a copy draws one",what)
+            } else if posed==nil || posed.pose!=bent.pose || bent.params.end!=core.at(&w.bends,row).end {
+                testing.expectf(t,false,"%s: row %d has the copy of another",what,row)
+                return
+            }
+        }
+        testing.expectf(t,without==most && len(state.bent.values)==core.count(&w.bends)-most && len(poses.poses.values)==len(state.bent.values),"%s: %d without a copy, %d copies of %d",what,without,len(state.bent.values),core.count(&w.bends))
+    }
+
+    OVER :: 5
+    entities:[BEND_BUDGET+OVER]core.Entity
+    grown,room:=0,0
+    for &e,i in entities {
+        e=bend_new(w,i)
+        // Well past the 256 a fixed array once held, one bend at a time.
+        if i>=400 {continue}
+        frame(w,&state,app,&poses,problems)
+        testing.expect_value(t,len(state.jobs),1)
+        if cap(state.jobs)!=room {grown,room=grown+1,cap(state.jobs)}
+    }
+    testing.expectf(t,grown<=6 && room>=400 && room<=600,"room for %d copies in %d times",room,grown)
+    for e in entities[BEND_BUDGET:] {core.disable(&w.bends,e)}
+    frame(w,&state,app,&poses,problems)
+    own(t,w,&state,&poses,0,"at the budget")
+    testing.expect(t,len(state.bent.values)==BEND_BUDGET && len(state.jobs)==BEND_BUDGET-400 && problems.count==0,"the whole budget is bent, and nothing is said")
+
+    asked:=counted.asked
+    for _ in 0..<4 {frame(w,&state,app,&poses,problems)}
+    testing.expect(t,counted.asked==asked && len(state.jobs)==0,"a frame that stays as it was asks for no memory and writes nothing")
+    core.edit(&w.bends,entities[300])^=bend_of(-1)
+    frame(w,&state,app,&poses,problems)
+    testing.expect(t,len(state.jobs)==1 && state.jobs[0].params.end.x==-1,"a Bend that changes is written, alone")
+    core.edit(&w.bends,entities[300])^=bend_of(300)
+
+    for e in entities[BEND_BUDGET:] {core.enable(&w.bends,e)}
+    frame(w,&state,app,&poses,problems)
+    own(t,w,&state,&poses,OVER,"past the budget")
+    said:=core.problem_find(problems,core.NONE,"shapes.bend_budget")
+    testing.expect(t,said!=nil && problems.count==1,"past the budget it says so, once")
+    frame(w,&state,app,&poses,problems)
+    testing.expect(t,said!=nil && said.count==2 && problems.count==1 && len(state.jobs)==0,"and again while it lasts, taking no copy from another")
+
+    // Some go: those left without take their room, in the same frame, and an entity that takes the index of one
+    // that went is another.
+    for e in entities[:OVER] {core.destroy(&w.entities,e)}
+    frame(w,&state,app,&poses,problems)
+    own(t,w,&state,&poses,0,"after some went")
+    testing.expect(t,said!=nil && said.count==2 && len(state.jobs)==OVER)
+    core.destroy(&w.entities,entities[OVER])
+    test_world_settle(w)
+    again:=bend_new(w,-7)
+    testing.expect(t,core.entity_index(again)==core.entity_index(entities[OVER]) && again!=entities[OVER])
+    frame(w,&state,app,&poses,problems)
+    own(t,w,&state,&poses,0,"another in the place of one that went")
+    held:=core.entity_map_get(&state.bent,again)
+    before:=held!=nil?held.pose:0
+    // Another mesh takes another copy; hidden, it has none.
+    core.edit(&w.meshes,again).shape=.Sphere
+    frame(w,&state,app,&poses,problems)
+    own(t,w,&state,&poses,0,"another mesh")
+    testing.expect(t,!gpu.pose_valid(renderer,before) && len(state.jobs)==1,"the copy of the mesh before goes")
+    core.add(&w.hidden,again,render.Hidden{})
+    frame(w,&state,app,&poses,problems)
+    testing.expect(t,core.entity_map_get(&state.bent,again)==nil && len(state.bent.values)==BEND_BUDGET-1,"hidden, it has no copy")
+    shapes_bend_release(&state,renderer,&poses)
+    testing.expect(t,len(state.bent.values)==0 && len(poses.poses.values)==0,"a world that goes leaves no copy")
 }

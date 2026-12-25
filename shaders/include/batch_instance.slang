@@ -92,4 +92,13 @@ void batch_instance_write(RWStructuredBuffer<uint> pool, uint at, float3 p, floa
     pool[at + 4u] = half_nearest(scale.x) | half_nearest(scale.y) << 16u;
     pool[at + 5u] = half_nearest(scale.z);
 }
+
+// Writes instance k of a batch that moves (render.Batch_Flag.Moving), whose
+// target (render.Batch_Target) starts at first and previous: at p turned by q
+// now, and at p_before turned by q_before in the frame before, from the same
+// anchor.
+void batch_instance_write_moving(RWStructuredBuffer<uint> pool, uint first, uint previous, uint k, float3 p, float4 q, float3 p_before, float4 q_before, float3 scale) {
+    batch_instance_write(pool, first + k * BATCH_WORDS, p, q, scale);
+    batch_instance_write(pool, previous + k * BATCH_WORDS, p_before, q_before, scale);
+}
 #endif

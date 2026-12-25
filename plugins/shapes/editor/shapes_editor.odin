@@ -8,6 +8,7 @@ import "mirai:editor"
 import "mirai:editor/history"
 import "mirai:host"
 import erender "mirai:engine/render"
+import volume "mirai:engine/volume"
 import shapes "plugins:shapes/runtime"
 import "mirai:std/base"
 import "mirai:std/geom"
@@ -18,7 +19,8 @@ import "base:runtime"
 
 // The Shapes tool: stamps squares, circles, stars and the other kinds onto the
 // polygons of the shapes of a plane, drags, inserts and removes the corners of
-// a polygon or the points of a spline, and places brushes of solids on the
+// a polygon or the points of a spline, bends the curve of a spline by the
+// tangents of the point picked, and places brushes of solids on the
 // surface under the pointer. The camera stays free; stamps work on the plane
 // of the shape selected, its local XY at z = 0, or on the plane z = 0 of the
 // world with no shape selected. Every write goes through the steps of the
@@ -61,6 +63,9 @@ Shapes_Tool :: struct {
     stroke:Stroke,
     drag:Corner_Drag,
     hover:Corner_Hover,
+    pick:Corner_Pick,         // the point of a path, or its tangent, the gizmo is on
+    gizmo:editor.Tool_Gizmo,
+    grip:mm.Transform,        // where the gizmo is
     lines_storage:[dynamic]erender.Debug_Vertex,
     lines:erender.Debug_Lines,
 }
@@ -102,8 +107,9 @@ shapes_frame :: proc(s:^editor.Session,tool:^Shapes_Tool,world:core.World_Ref,ex
         return
     }
     keys:core.Keys
-    if tool_busy(tool) {keys+={.Escape}}
-    if tool.mode==.Corners && tool.hover.vertex>=0 {keys+={.Delete,.Backspace}}
+    picked:=tool.mode==.Corners && tool.pick.entity!=core.NONE
+    if tool_busy(tool) || picked {keys+={.Escape}}
+    if tool.mode==.Corners && tool.hover.vertex>=0 || picked {keys+={.Delete,.Backspace}}
     editor.tool_keys(s,TOOL,keys)
     editor.tool_lend(s,TOOL)
     if editor.tool_aside(s,TOOL) {
@@ -122,7 +128,7 @@ shapes_frame :: proc(s:^editor.Session,tool:^Shapes_Tool,world:core.World_Ref,ex
 tool_cancel :: proc(s:^editor.Session,tool:^Shapes_Tool) {
     if tool.stroke.active {stroke_cancel(s,tool)}
     if tool.drag.active {corner_drag_cancel(s,&tool.drag)}
-    tool.hover={vertex=-1,edge=-1}
+    tool.hover,tool.pick,tool.gizmo=CORNER_HOVER_NONE,{},{}
 }
 
 // The shape selected last, if any: the one the tool works on and whose plane it uses.
@@ -239,34 +245,69 @@ corners_frame :: proc(s:^editor.Session,tool:^Shapes_Tool,w:core.World_Ref,input
             return
         }
         t:=editor.entity_world(w,drag.entity)
+        done:=!core.mouse_down(input,.Left)
+        to,hit:=corner_under(t,&drag.corners,drag.pick,ray)
+        to+=drag.grab
+        if drag.gizmo {
+            done=editor.tool_gizmo(s,&tool.gizmo,&tool.grip,.Move)==.Ended
+            hit=shapes.scale_usable(t.scale)
+            if hit {to=mm.transform_inverse_point(t,tool.grip.position)-corner_lift(&drag.corners,drag.vertex)}
+        }
         // A move the shape refuses leaves the corner where it was last taken.
-        if p,hit:=local_point(corner_plane(t,&drag.corners,drag.vertex),ray);hit {corner_drag_move(s,drag,p)}
-        corners_draw(s,tool,t,&drag.corners,{entity=drag.entity,vertex=drag.vertex,edge=-1})
-        if !core.mouse_down(input,.Left) {corner_drag_end(s,drag)}
+        if hit && (drag.opened || input.mouse_position!=drag.press) {corner_drag_move(s,drag,to,.Alt in ctx.input.modifiers)}
+        corners_draw(s,tool,t,&drag.corners,{pick=drag.pick,edge=-1})
+        if drag.gizmo {editor.tool_gizmo_draw(s,&tool.gizmo,tool.grip,.Move)}
+        if done {corner_drag_end(s,drag)}
         return
     }
-    tool.hover={vertex=-1,edge=-1}
+    // A drag that ended without the release of its button left the gizmo holding it.
+    tool.gizmo.drag={}
+    tool.hover=CORNER_HOVER_NONE
     e,corners,found:=selected_corners(s,w)
+    pick:=&tool.pick
+    if !found || pick.entity!=e || !corners_path(&corners) || !corner_has(&corners,pick.vertex,pick.part) || ui.escape(ctx) {pick^={}}
     if !found {
         if tool.begin {select_under(s,w,input)}
         return
     }
     t:=editor.entity_world(w,e)
-    if tool.over {tool.hover=corner_hover(s,&corners,t,input.mouse_position)}
-    tool.hover.entity=e
-    corners_draw(s,tool,t,&corners,tool.hover)
-    hover:=tool.hover
-    removing:=hover.vertex>=0 && ctx.edit.id==0 && (core.key_pressed(input,.Delete) || core.key_pressed(input,.Backspace))
+    if tool.over {tool.hover=corner_hover(s,&corners,t,pick^,input.mouse_position)}
+    hover:=&tool.hover
+    hover.entity=e
+    held:=hover.vertex>=0?hover.pick:pick^
+    removing:=held.entity!=core.NONE && ctx.edit.id==0 && (core.key_pressed(input,.Delete) || core.key_pressed(input,.Backspace))
     if tool.begin && hover.vertex>=0 && .Primary in ctx.input.modifiers {removing=true}
+    began:=false
+    if pick.entity!=core.NONE && !removing {
+        tool.grip={corner_world(t,&corners,pick.vertex,pick.part),t.rotation,{1,1,1}}
+        if tool.over {began=editor.tool_gizmo(s,&tool.gizmo,&tool.grip,.Move)==.Began} else {tool.gizmo.hot=.None}
+        // The arrows of the gizmo are over the corners and the edges under them.
+        if tool.gizmo.hot!=.None {hover^=CORNER_HOVER_NONE}
+    }
+    corners_draw(s,tool,t,&corners,hover^)
+    if pick.entity!=core.NONE {editor.tool_gizmo_draw(s,&tool.gizmo,tool.grip,.Move)}
     switch {
+    case removing && held.part!=.Point:
+        corner_edit(s,e,.Automatic,held.vertex)
     case removing:
-        corner_refused(s,.Remove,corner_edit(s,e,.Remove,hover.vertex,{},"Remove corner"))
+        corner_refused(s,.Remove,corner_edit(s,e,.Remove,held.vertex))
+        pick^={}
+    case began:
+        corner_drag_begin(drag,pick^,corners)
+        drag.gizmo,drag.press=true,input.mouse_position
     case !tool.begin:
     case hover.vertex>=0:
-        corner_drag_begin(drag,e,hover.vertex,corners)
+        if corners_path(&corners) {pick^=hover.pick}
+        corner_drag_begin(drag,hover.pick,corners)
+        drag.press=input.mouse_position
+        if at,hit:=corner_under(t,&corners,hover.pick,ray);hit {drag.grab=corner_at(&corners,hover.vertex,hover.part)-at}
     case hover.edge>=0:
-        if ctx.input.clicks>=2 {corner_refused(s,.Insert,corner_edit(s,e,.Insert,hover.edge,hover.at,"Insert corner"))}
+        if ctx.input.clicks<2 {return}
+        error:=corner_edit(s,e,.Insert,hover.edge,hover.at,hover.along)
+        corner_refused(s,.Insert,error)
+        if error==.None && corners_path(&corners) {pick^={e,hover.edge+1,.Point}}
     case:
+        pick^={}
         select_under(s,w,input)
     }
 }
@@ -390,19 +431,15 @@ brush_draw :: proc(tool:^Shapes_Tool,kind:shapes.Brush_Kind,place:mm.Transform,c
     }
 }
 
-// The edges of the corners of an entity placed at t and a square at each
-// corner, the one under the pointer and the edge it would insert on marked.
+// The edges of the corners of an entity placed at t, a path as its curve goes,
+// and a square at each corner and at the ends of the tangents of the one
+// picked, faint while automatic; the one under the pointer and the edge it
+// would insert on marked.
 @(private)
 corners_draw :: proc(s:^editor.Session,tool:^Shapes_Tool,t:mm.Transform,c:^Corners,hover:Corner_Hover) {
     edge,mark,taken:=color_of(editor.BRUSH_CHANGE),color_of(editor.BRUSH_CHANGE),color_of(editor.BRUSH_ADD)
     edge.a*=0.6
-    edges:=make([dynamic][2]int,context.temp_allocator)
-    corner_edges(c,&edges)
-    for e in edges {
-        erender.debug_line(&tool.lines,corner_world(t,c,e[0]),corner_world(t,c,e[1]),e[0]==hover.edge?taken:edge)
-    }
-    plane:=corner_plane(t,c,-1)
-    x,y:=mm.quat_rotate(plane.rotation,{1,0,0}),mm.quat_rotate(plane.rotation,{0,1,0})
+    x,y:=mm.quat_rotate(t.rotation,{1,0,0}),mm.quat_rotate(t.rotation,c.spline?{0,0,1}:{0,1,0})
     square :: proc(s:^editor.Session,lines:^erender.Debug_Lines,center,x,y:[3]f32,color:[4]f32) {
         // A meter along the plane, in points of the window: the square keeps its size on screen.
         a,seen_a:=editor.viewport_screen(s.viewport,center)
@@ -413,13 +450,32 @@ corners_draw :: proc(s:^editor.Session,tool:^Shapes_Tool,t:mm.Transform,c:^Corne
         corners:=[4][3]f32{center+(-x-y)*h,center+(x-y)*h,center+(x+y)*h,center+(-x+y)*h}
         for i in 0..<4 {erender.debug_line(lines,corners[i],corners[(i+1)%4],color)}
     }
-    for i in 0..<corner_count(c) {
-        square(s,&tool.lines,corner_world(t,c,i),x,y,i==hover.vertex?taken:mark)
-    }
+    edges:=make([dynamic][2]int,context.temp_allocator)
+    corner_edges(c,&edges)
+    pieces:=corners_path(c)?EDGE_PIECES:1
     for e in edges {
-        if hover.vertex>=0 || e[0]!=hover.edge {continue}
-        a,b:=corner_at(c,e[0]),corner_at(c,e[1])
-        square(s,&tool.lines,linalg.lerp(corner_world(t,c,e[0]),corner_world(t,c,e[1]),segment_along(a,b,hover.at)),x,y,taken)
+        over:=hover.vertex<0 && e[0]==hover.edge
+        from:=mm.transform_point(t,edge_at(c,e,0,true))
+        for k in 1..=pieces {
+            to:=mm.transform_point(t,edge_at(c,e,f32(k)/f32(pieces),true))
+            erender.debug_line(&tool.lines,from,to,over?taken:edge)
+            from=to
+        }
+        if over {square(s,&tool.lines,mm.transform_point(t,edge_at(c,e,hover.along,true)),x,y,taken)}
+    }
+    for i in 0..<corner_count(c) {
+        square(s,&tool.lines,corner_world(t,c,i),x,y,hover.part==.Point && i==hover.vertex?taken:mark)
+    }
+    pick:=tool.pick
+    if pick.entity==core.NONE {return}
+    for part in ([]Corner_Part{.Arrive,.Leave}) {
+        if !corner_has(c,pick.vertex,part) {continue}
+        q:=c.path.points[pick.vertex]
+        given:=(part==.Arrive?q.arrive:q.leave)!={}
+        color:=hover.vertex==pick.vertex && hover.part==part?taken:given?mark:edge
+        end:=corner_world(t,c,pick.vertex,part)
+        erender.debug_line(&tool.lines,corner_world(t,c,pick.vertex),end,color)
+        square(s,&tool.lines,end,x,y,color)
     }
 }
 
@@ -488,6 +544,11 @@ shapes_panel :: proc(s:^editor.Session,tool:^Shapes_Tool,world:core.World_Ref,in
             editor.held_field_row(s,h,"angle")
             editor.held_field_row(s,h,"material","","Of the shapes a stamp makes outside every shape")
         case .Corners:
+            if pick:=tool.pick;pick.entity!=core.NONE {
+                path,_:=editor.entity_get(world,pick.entity,volume.Spline)
+                q:=path.points[clamp(pick.vertex,0,volume.SPLINE_POINTS-1)]
+                if ui.button(ctx,ui.id(ctx,"automatic"),{label="Automatic tangents",variant="field",width=-1,center=true,disabled=q.arrive=={} && q.leave=={}}).clicked {corner_edit(s,pick.entity,.Automatic,pick.vertex)}
+            }
         case .Brush:
             editor.held_field_row(s,h,"brush")
             editor.held_field_row(s,h,"combine")
@@ -504,6 +565,6 @@ SIZE_DESCRIPTION :: "Half the width of a square or a box; the radius of a circle
 @(private)
 mode_set :: proc(s:^editor.Session,tool:^Shapes_Tool,mode:Shapes_Mode) {
     tool.mode=mode
-    tool.hover={vertex=-1,edge=-1}
+    tool.hover,tool.pick=CORNER_HOVER_NONE,{}
     editor.tool_take(s,TOOL)
 }

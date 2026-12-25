@@ -648,11 +648,13 @@ batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle,initial:=false) {
 
 // Gives a batch of the world `world` whose instances the GPU writes in each
 // view (the Instances stage, pass_batch_target) its mesh, materials, how it is
-// drawn (no Batch_Flags: no ray nor shadow map meets it), room for capacity
-// instances and the box of the world they stay in, as drawn: a new one for
-// handle 0, or the one handle names, which keeps it. A load transaction when
-// its room changes; one of the same room takes no memory. The error says what
-// is wrong and how to fix it, and changes nothing.
+// drawn, room for capacity instances and the box of the world they stay in, as
+// drawn: a new one for handle 0, or the one handle names, which keeps it. No
+// ray meets it; of the Batch_Flags it takes Casts_Shadow, for the sun alone,
+// and Moving, for instances that move: its stage also writes where each was in
+// the frame before (Batch_Target.previous), so TAA and upscalers follow it. A
+// load transaction when its room changes; one of the same room takes no
+// memory. The error says what is wrong and how to fix it, and changes nothing.
 batch_reserve :: proc(renderer:^Renderer,world:core.World_Id,handle:Batch_Handle,desc:Batch_Desc,capacity:u32,low,high:[3]f32) -> (Batch_Handle,string) {
     if renderer==nil {return handle,"batch_reserve: there is no renderer"}
     return gpu.batch_reserve(renderer,handle,world_key(world),desc,capacity,low,high)

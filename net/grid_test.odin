@@ -24,18 +24,18 @@ spatial_grid_updates_only_changed_cells_and_frees_emptied_ones :: proc(t:^testin
         scene_tick(s,&tick)
         scene_tick(s,&tick)
         o:=base.handle_index(base.Handle(objects[0]))
-        if !testing.expect(t,r.grid_listed[o] && r.grid_cell[o]==grid_position_key({f32(move+1)*8,0,-8},8)) {return}
+        if !testing.expect(t,r.grid_place[o]==.Cell && r.grid_cell[o]==grid_position_key({f32(move+1)*8,0,-8},8)) {return}
     }
     object_set_filter(s.server,objects[0],.Always)
     for _ in 0..<6 {scene_tick(s,&tick)}
-    testing.expect(t,!r.grid_listed[base.handle_index(base.Handle(objects[0]))])
+    testing.expect_value(t,r.grid_place[base.handle_index(base.Handle(objects[0]))],Grid_Place.None)
     object_destroy(s.server,objects[1])
     for _ in 0..<12 {scene_tick(s,&tick)}
-    testing.expect(t,!r.grid_listed[base.handle_index(base.Handle(objects[1]))])
+    testing.expect_value(t,r.grid_place[base.handle_index(base.Handle(objects[1]))],Grid_Place.None)
     for o in 0..<r.high {
         if r.live[o]!=1 || r.filter[o]!=.Spatial {continue}
         head,listed:=base.hash_map_get(&r.grid,r.grid_cell[o])
-        testing.expect(t,r.grid_listed[o] && listed)
+        testing.expect(t,r.grid_place[o]==.Cell && listed)
         found:=0
         for at:=head;at>=0;at=r.grid_next[at] {found+=int(at==i32(o))}
         testing.expect_value(t,found,1)
@@ -69,7 +69,7 @@ spatial_grid_keeps_lookups_short_while_objects_roam_over_new_cells :: proc(t:^te
             known:=false
             for cell in cells[:occupied] {known||=cell==key}
             if !known {cells[occupied]=key;occupied+=1}
-            if !testing.expect(t,r.grid_listed[o] && r.grid_cell[o]==key && base.hash_map_contains(&r.grid,key),"the cell of an object is found") {return}
+            if !testing.expect(t,r.grid_place[o]==.Cell && r.grid_cell[o]==key && base.hash_map_contains(&r.grid,key),"the cell of an object is found") {return}
             inside:=view_reaches(r,pr,o)
             seen+=int(inside)
             if !testing.expectf(t,bitset_test(pr.scope,o)==inside,"object %v is in scope %v, its view reaches it %v",o,bitset_test(pr.scope,o),inside) {return}
@@ -109,7 +109,7 @@ spatial_grid_handles_finite_extreme_positions_without_overflow_or_unbounded_loop
 @(test)
 object_radius_changes_scope_and_maximum_without_rebuilding_spatial_cells :: proc(t:^testing.T) {
     s:=new(Scene);defer free(s)
-    scene_init(s,1,{max_objects=32,cell_size=8,filter_interval=1,hysteresis=1});defer scene_destroy(s)
+    scene_init(s,1,{max_objects=32,cell_size=16,filter_interval=1,hysteresis=1});defer scene_destroy(s)
     connection_set_view(s.server,s.on_server[0],{},1)
     near,_:=object_create(s.server,{type=s.tp.prop,filter=.Spatial,position={10,0,0},radius=0})
     objects:[10]Object

@@ -442,10 +442,8 @@ uint batch_order(Instance row) { return asuint(row.world[1].x); }    // the inst
 float batch_fade(Instance row) { return row.world[1].y; }            // metres from the eye where it starts to fade out
 float batch_cull(Instance row) { return row.world[1].z; }            // metres from the eye where it is gone; 0: never
 float batch_sway(Instance row) { return row.world[1].w; }            // metres of the space of its mesh the hook sways a point in its wind at most; 0: it casts at rest
-uint batch_visible(Instance row) { return asuint(row.world[2].x); }  // its first entry of the visible list
-uint batch_levels(Instance row) { return asuint(row.world[2].y); }   // of detail of its mesh, a draw record and a visible list each
-uint batch_draw(Instance row) { return asuint(row.world[2].z); }     // its first draw record after those of the instances
-uint batch_classes(Instance row) { return asuint(row.world[2].w); }  // of rays that meet it (RAY_* of trace.slang)
+uint batch_previous(Instance row) { return asuint(row.world[2].x); } // the first word of where its instances were in the frame before, in the pool; 0: it stays (render.Batch_Flag.Moving)
+uint batch_classes(Instance row) { return asuint(row.world[2].w); }  // of rays that meet it (RAY_* of trace.slang); of one the GPU fills, of the maps of the sun alone
 float4 batch_vertex(Instance row) { return row.world_inv[0]; }       // what the vertex hook of the generation reads of it
 float3 batch_anchor(Instance row) { return row.world_inv[1].xyz; }   // what its instances in the pool, its tree and its box are relative to, relative to the origin
 float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres the vertex hook moves a point of its instances at most
@@ -483,6 +481,9 @@ uint batch_program_slot(uint index, uint row) {
 }
 bool batch_programmed(uint index, uint row) { return batch_program_slot(index, row) != 0u; }
 
+// Where a transform puts the origin of its mesh.
+float3 instance_pivot(float4 world[3]) { return float3(world[0].w, world[1].w, world[2].w); }
+
 // The transform of the instance of a batch whose words start at `words`,
 // moved by the anchor of its batch, and its inverse.
 void batch_placement(uint words, float3 anchor, out float4 world[3], out float4 inverse[3]) {
@@ -512,7 +513,8 @@ uint scene_mesh_word(uint index) {
 
 // The instance an index names, of the scene or of a batch: that of a batch
 // is the row of its batch with its own transforms and box, at rest, and its
-// own wetness when its batch has colors (its tint: instance_tint).
+// own wetness when its batch has colors (its tint: instance_tint). Its
+// prev_world is where it is, even of a batch that moves (scene_instance_moving).
 Instance scene_instance(uint index) {
     if (!instance_batched(index)) return instances[index];
     Instance inst = batch_row(batch_of(index));
@@ -528,6 +530,22 @@ Instance scene_instance(uint index) {
     transformed_bounds(inst.world, meshes[instance_mesh(inst)], low, high);
     inst.bounds_min.xyz = low;
     inst.bounds_max.xyz = high;
+    return inst;
+}
+
+// The same instance, whose prev_world is where one of a batch that moves was
+// in the frame before (render.Batch_Flag.Moving). The stages that draw motion
+// or test where an instance was take it: the others, rays above all, inline
+// scene_instance at every hit and pay for one placement alone.
+Instance scene_instance_moving(uint index) {
+    Instance inst = scene_instance(index);
+    if (!instance_batched(index)) return inst;
+    Instance row = batch_row(batch_of(index));
+    uint previous = batch_previous(row);
+    if (previous == 0u) return inst;
+    float4 inverse[3];
+    batch_placement(previous + (index - frame.instance_count - batch_first(row)) * BATCH_WORDS, batch_anchor(row), inst.prev_world, inverse);
+    batch_basis_placement(instance_pivot(inst.prev_world), row.prev_world, inst.prev_world, inverse);
     return inst;
 }
 

@@ -158,16 +158,17 @@ Repl :: struct {
     changed,child,next_child,special_slot:[]u32,
     changed_count:int,
     grid:base.Hash_Map(i32), // cell key -> the first object of the cell; only cells with objects are in it
+    grid_large:i32,          // the first of the large objects, -1 if none
     grid_next,grid_prev:[]i32,
-    grid_cell:[]u64,         // per object, the key of its cell while grid_listed
-    grid_listed:[]bool,
+    grid_cell:[]u64,         // per object, the key of its cell while its place is Cell
+    grid_place:[]Grid_Place,
     grid_dirty:[]u64,
     grid_pending,radius_stale:bool,
     grid_updates:u64,
     wanted:[]u64,
     special,dying:[]u32,
     special_count,dying_count:int,
-    max_radius:f32,
+    max_radius:f32, // of the objects in cells: at most cell_size
     words,previous:[MAX_STATE_WORDS]u32,
     type_stats:[]Type_Stats,
     object_bits,shared_bits:[]u64,
@@ -244,8 +245,9 @@ back_init :: proc(h:^Host) -> Error {
         r.always=host_make(h,u64,(n+63)/64);r.wanted=host_make(h,u64,(n+63)/64)
         if !base.hash_map_init(&r.grid,max(n,1),h.allocator) {h.failed=true}
         r.grid_next=host_make(h,i32,n);r.grid_prev=host_make(h,i32,n)
-        r.grid_cell=host_make(h,u64,n);r.grid_listed=host_make(h,bool,n)
+        r.grid_cell=host_make(h,u64,n);r.grid_place=host_make(h,Grid_Place,n)
         r.grid_dirty=host_make(h,u64,(n+63)/64)
+        r.grid_large=-1
         for &next in r.grid_next {next=-1}
         for &prev in r.grid_prev {prev=-1}
         r.scope_dirty=host_make(h,bool,n);r.changed=host_make(h,u32,n)
@@ -277,7 +279,7 @@ back_destroy :: proc(h:^Host) {
     delete(r.epoch,a);delete(r.type_stats,a);delete(r.object_bits,a);delete(r.shared_bits,a);delete(r.owner,a);delete(r.holder,a)
     delete(r.priority,a);delete(r.radius,a);delete(r.position,a);delete(r.nonzero,a);delete(r.filter,a);delete(r.auto,a);delete(r.groups,a);delete(r.visibility,a)
     delete(r.parent,a);delete(r.refs,a);delete(r.lease,a);delete(r.watchers,a);delete(r.always,a);delete(r.wanted,a)
-    base.hash_map_destroy(&r.grid);delete(r.grid_next,a);delete(r.grid_prev,a);delete(r.grid_cell,a);delete(r.grid_listed,a);delete(r.grid_dirty,a)
+    base.hash_map_destroy(&r.grid);delete(r.grid_next,a);delete(r.grid_prev,a);delete(r.grid_cell,a);delete(r.grid_place,a);delete(r.grid_dirty,a)
     delete(r.scope_dirty,a);delete(r.changed,a);delete(r.child,a);delete(r.next_child,a);delete(r.special_slot,a)
     delete(r.create_buffer,a)
     delete(r.special,a);delete(r.dying,a);delete(r.deferred.data,a)
@@ -649,7 +651,6 @@ repl_op :: proc(h:^Host,frame:^Frame,op:^Op) {
         }
         r.high=max(r.high,o+1)
         grid_mark(r,o)
-        if r.filter[o]==.Spatial {r.max_radius=max(r.max_radius,r.radius[o])}
         scope_mark(r,o)
     case .Object_Retype:
         o,ok:=object_from(r,op.handle)
@@ -729,7 +730,7 @@ repl_op :: proc(h:^Host,frame:^Frame,op:^Op) {
             if r.filter[o]==.Spatial && previous!=r.position[o] {
                 scope_mark(r,o)
                 key:=grid_position_key(r.position[o],h.desc.replication.cell_size)
-                if !r.grid_listed[o] || r.grid_cell[o]!=key {grid_mark(r,o)}
+                if r.grid_place[o]!=.Large && r.grid_cell[o]!=key {grid_mark(r,o)}
             }
         }
     case .Object_Radius:
@@ -737,7 +738,9 @@ repl_op :: proc(h:^Host,frame:^Frame,op:^Op) {
             previous:=r.radius[o]
             r.radius[o]=op.v[0]
             if r.filter[o]==.Spatial {
-                if r.radius[o]>r.max_radius {r.max_radius=r.radius[o]}
+                cell:=h.desc.replication.cell_size
+                if (previous>cell)!=(r.radius[o]>cell) {grid_mark(r,o)}
+                if r.radius[o]>r.max_radius && r.radius[o]<=cell {r.max_radius=r.radius[o]}
                 else if previous==r.max_radius {r.radius_stale=true}
                 scope_mark(r,o)
             }

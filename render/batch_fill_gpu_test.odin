@@ -15,6 +15,7 @@ import mm "mirai:std/math"
 Fill_Test :: struct {
 	handle:  Batch_Handle,
 	written: u32, // instances the stage writes; 0: no pass
+	came:    f32, // metres along x each came since the frame before, of a batch that moves
 	target:  Batch_Target,
 	bound:   bool, // pass_batch_target bound it in the Instances stage
 	refused: bool, // and refused it in the Lit stage
@@ -22,8 +23,9 @@ Fill_Test :: struct {
 
 @(private = "file")
 Fill_Params :: struct {
-	target: [4]u32,
-	anchor: [4]f32,
+	target:   [4]u32,
+	anchor:   [4]f32,
+	previous: [4]u32,
 }
 
 @(private = "file")
@@ -38,7 +40,7 @@ fill_record :: proc(s: ^Stage_Pass, user: rawptr) {
 	target, ok := pass_batch_target(s, 0, f.handle)
 	f.bound, f.target = ok, target
 	if !ok || pipeline == 0 {return}
-	params := Fill_Params{{target.first, target.count, target.capacity, f.written}, {target.anchor.x, target.anchor.y, target.anchor.z, 0}}
+	params := Fill_Params{{target.first, target.count, target.capacity, f.written}, {target.anchor.x, target.anchor.y, target.anchor.z, f.came}, {0 = target.previous}}
 	pass_pipeline(s, pipeline)
 	pass_batch_target(s, 0, f.handle)
 	if pass_params(s, &params, size_of(params)) {pass_dispatch(s, (f.written + 63) / 64)}
@@ -96,12 +98,81 @@ a_batch_the_gpu_fills_draws_what_the_instances_stage_of_the_view_writes :: proc(
 		testing.expectf(t, r.stats.visible_instances == 1 + c.drawn, "%v: %d instances seen besides the floor", c, r.stats.visible_instances - 1)
 		if c.pass {
 			testing.expect(t, fill.bound && fill.refused, "the target is bound in the Instances stage alone")
-			testing.expect(t, fill.target.capacity == 8 && fill.target.count + 1 == fill.target.first)
+			testing.expect(t, fill.target.capacity == 8 && fill.target.count + 1 == fill.target.first && fill.target.previous == 0)
 		}
 	}
-	_, refused := batch_reserve(r, handle, r.world_key, {mesh = box, flags = {.Casts_Shadow}}, 8, 0, 1)
+	_, refused := batch_reserve(r, handle, r.world_key, {mesh = box, flags = {.Ray_Visible}}, 8, 0, 1)
 	testing.expect(t, refused != "", "no ray meets what the GPU fills")
 	testing.expect(t, batch_remove(r, handle))
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A row of boxes over a floor, seen from above with the sun low along z: the
+// motion of a pixel of one is as far as its stage says it came since the
+// frame before, zero for a batch that does not move, and the floor behind it
+// is in its shadow only while the batch casts.
+@(test)
+a_batch_the_gpu_fills_has_the_motion_and_the_sun_shadow_it_is_given :: proc(t: ^testing.T) {
+	W, H :: 128, 96
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, W, H, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	box := fill_box(r)
+	floor := Instance_Desc{object_id = 1, mesh = box, transform = Mat4{40, 0, 0, 8, 0, 0.2, 0, -0.1, 0, 0, 40, 0, 0, 0, 0, 1}, tint = {0.5, 0.5, 0.5}}
+	scene_given(r, {floor}, nil, {direction = {0, 1, 1}, color = {1, 1, 1}, illuminance = math.PI, enabled = true}, {})
+	camera := Camera{position = {8, 14, 0.01}, forward = {0, -1, -0.0007}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	view, proj, _ := camera_matrices(camera, f32(W) / f32(H))
+	at :: proc(vp: Mat4, p: Vec3) -> [2]f32 {
+		clip := vp * Vec4{p.x, p.y, p.z, 1}
+		return {(clip.x / clip.w * 0.5 + 0.5) * W, (0.5 - clip.y / clip.w * 0.5) * H}
+	}
+	vp := proj * view
+	// The top of the fifth box, and the floor its shadow falls on, along -z.
+	top, shaded := Vec3{8, 1, 0}, Vec3{8, 0, -1}
+	STEP :: f32(0.5)
+	Case :: struct {flags: Batch_Flags, came: f32}
+	cases := [?]Case{{{}, STEP}, {{.Moving}, 0}, {{.Moving}, STEP}, {{.Moving, .Casts_Shadow}, STEP}, {{.Casts_Shadow}, STEP}}
+	fill: Fill_Test
+	lit: f32
+	for c in cases {
+		error: string
+		fill.handle, error = batch_reserve(r, fill.handle, r.world_key, {mesh = box, tint = {0.9, 0.2, 0.1}, flags = c.flags}, 16, {-1, 0, -1}, {33, 1, 1})
+		if !testing.expect_value(t, error, "") {return}
+		fill.written, fill.came = 9, c.came
+		for _ in 0 ..< 3 {
+			testing.expect(t, frame_node(r, {stage = .Instances, name = "fill_record", record = fill_record, user = &fill}))
+			testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Motion}}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		testing.expectf(t, fill.bound && (fill.target.previous != 0) == (.Moving in c.flags), "%v: %v", c, fill.target)
+		motion := make([][2]f16, W * H, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.motion, mem.slice_data_cast([]u8, motion)), rhi.device_error(f.device))
+		p := at(vp, top)
+		moved := motion[int(p.y) * W + int(p.x)]
+		given := [2]f32{f32(moved.x) * W, f32(moved.y) * H}
+		expected := at(vp, top - {c.came, 0, 0}) - p if .Moving in c.flags else 0
+		testing.expectf(t, abs(given.x - expected.x) < 0.1 && abs(given.y - expected.y) < 0.1, "%v: a motion of %v pixels, not %v", c, given, expected)
+		for _ in 0 ..< 3 {
+			testing.expect(t, frame_node(r, {stage = .Instances, name = "fill_record", record = fill_record, user = &fill}))
+			testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+		}
+		rhi.device_wait_idle(f.device)
+		pixels := make([][4]f16, W * H, context.temp_allocator)
+		testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, pixels)), rhi.device_error(f.device))
+		q := at(vp, shaded)
+		light := f32(pixels[int(q.y) * W + int(q.x)].g)
+		if c.flags == {} {lit = light}
+		if .Casts_Shadow in c.flags {
+			testing.expectf(t, light < 0.3 * lit, "%v: the floor behind the box is in its shadow: %v, %v lit", c, light, lit)
+		} else {
+			testing.expectf(t, light > 0.1 && abs(light - lit) < 0.05 * lit, "%v: the floor behind the box is lit: %v, %v without flags", c, light, lit)
+		}
+	}
+	testing.expect(t, len(r.scene.batch.hw) == 0 && len(r.scene.batch.traced) == 0, "no ray meets it")
+	testing.expect(t, batch_remove(r, fill.handle))
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

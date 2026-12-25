@@ -38,7 +38,6 @@ struct Gbuffer_Cluster {
     bool placed; // its instance and its vertices as in the frame before: it rests where it did
     bool still;
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
-    float3 pivot;         // of the instance, in the world
     float4 moved, before; // mirai_batch_instance now and in the frame before; zero: at rest
 #if defined(MIRAI_READ_MOVED) || defined(MIRAI_RASTER_MOVED)
     uint positions;       // first world position, in words of visible_moved, or 0
@@ -108,7 +107,6 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
         && all(inst.world[0] == inst.prev_world[0]) && all(inst.world[1] == inst.prev_world[1]) && all(inst.world[2] == inst.prev_world[2]);
     k.still = k.placed;
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
-    k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = float4(0.0);
     k.before = float4(0.0);
 #if defined(MIRAI_READ_MOVED) || defined(MIRAI_RASTER_MOVED)
@@ -122,10 +120,11 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
 }
 
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
-// What the vertex hook moves an instance by at a time: nothing of one of the scene.
-float4 gbuffer_moved(uint index, Instance inst, float time) {
+// What the vertex hook moves an instance by at a time, when it stood at
+// `world`: nothing of one of the scene.
+float4 gbuffer_moved(uint index, Instance inst, float4 world[3], float time) {
     if (!instance_batched(index)) return float4(0.0);
-    return mirai_batch_instance(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w),
+    return mirai_batch_instance(instance_pivot(world),
                                batch_vertex(batch_row(batch_of(index))), instance_custom(inst), time);
 }
 
@@ -168,11 +167,15 @@ Gbuffer_Cluster gbuffer_cluster(uint index, Instance inst, Mesh mesh, Cluster c,
     return gbuffer_cluster_of(index, inst, mesh, material_of(inst, cluster_material(mesh, c)), along);
 }
 
-// Where the vertex hook puts a point of the world of an instance now, or in the frame before.
-float3 gbuffer_hooked(Gbuffer_Cluster k, float3 world, float4 color, bool now) {
+// Where the vertex hook puts a point of the world of an instance now, or in
+// the frame before, about where the instance stood then.
+float3 gbuffer_hooked(Gbuffer_Cluster k, Instance inst, float3 world, float4 color, bool now) {
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
     float4 moved = now ? k.moved : k.before;
-    if (any(moved != 0.0)) return mirai_batch_vertex(world, k.pivot, color, moved);
+    if (any(moved != 0.0)) {
+        float3 pivot = now ? instance_pivot(inst.world) : instance_pivot(inst.prev_world);
+        return mirai_batch_vertex(world, pivot, color, moved);
+    }
 #endif
     return world;
 }
@@ -220,10 +223,10 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
 #endif
 #if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
     // Cached dispatches already hold every moved vertex; overflow uses the general pipeline.
-    p.world = MIRAI_SIMPLE_INPUTS ? p.rest : gbuffer_hooked(k, p.rest, p.v.color, true);
+    p.world = MIRAI_SIMPLE_INPUTS ? p.rest : gbuffer_hooked(k, inst, p.rest, p.v.color, true);
 #else
     // Uncached corners, including overflow, evaluate the hook from the same rest position.
-    p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
+    p.world = gbuffer_hooked(k, inst, p.rest, p.v.color, true);
 #endif
     p.previous = float3(0.0);
     if (motion && !k.still && !gbuffer_keeps_rest(k)) {
@@ -252,9 +255,9 @@ float3 gbuffer_corner_world_previous(Instance inst, Gbuffer_Cluster k, Gbuffer_C
 #endif
     float3 place = gbuffer_keeps_rest(k) ? p.rest : transform_point(inst.prev_world, p.previous);
 #if defined(MIRAI_VIS_SHADE) && defined(MIRAI_READ_MOVED) && !defined(GBUFFER_PROGRAMMED)
-    return MIRAI_SIMPLE_INPUTS ? place : gbuffer_hooked(k, place, p.v.color, false);
+    return MIRAI_SIMPLE_INPUTS ? place : gbuffer_hooked(k, inst, place, p.v.color, false);
 #else
-    return gbuffer_hooked(k, place, p.v.color, false);
+    return gbuffer_hooked(k, inst, place, p.v.color, false);
 #endif
 }
 

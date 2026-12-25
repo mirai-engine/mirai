@@ -109,7 +109,7 @@ water_along_a_path_holds_between_its_banks_and_carries_what_floats :: proc(t:^te
     defer world_destroy(&w)
     // 40 m toward -z falling 2 m, 4 m wide and 2 m deep, at 1 m/s; then 20 m toward -x, level.
     desc:=Fluid_Desc{shape=.Path,density=1000}
-    path:=[]Path_Point{{{0,2,0},4,2,1,0},{{0,0,-40},4,2,1,0},{{-20,0,-40},4,2,1,0}}
+    path:=[]Path_Point{{position={0,2,0},width=4,height=2,speed=1},{position={0,0,-40},width=4,height=2,speed=1},{position={-20,0,-40},width=4,height=2,speed=1}}
     river:=fluid_create(&w,desc,path)
     testing.expect(t,river!={})
     back,_:=fluid_desc(&w,river)
@@ -147,14 +147,14 @@ water_along_a_path_holds_between_its_banks_and_carries_what_floats :: proc(t:^te
     testing.expectf(t,abs(at.y-height)<0.4,"and floats on the surface at %v, %v",at,height)
     nan:=cmath.nan_f32()
     many:[FLUID_PATH_POINTS+1]Path_Point
-    for &p,i in many {p={{0,0,-f32(i)},1,1,0,0}}
+    for &p,i in many {p={position={0,0,-f32(i)},width=1,height=1}}
     for refused in ([][]Path_Point{
-        {{{0,0,0},1,1,0,0}},
-        {{{0,0,0},1,1,0,0},{{0,1,0},1,1,0,0}},
-        {{{0,0,0},0,1,0,0},{{0,0,4},1,1,0,0}},
-        {{{0,0,0},1,0,0,0},{{0,0,4},1,1,0,0}},
-        {{{nan,0,0},1,1,0,0},{{0,0,4},1,1,0,0}},
-        {{{0,0,0},1,1,nan,0},{{0,0,4},1,1,0,0}},
+        {{position={0,0,0},width=1,height=1}},
+        {{position={0,0,0},width=1,height=1},{position={0,1,0},width=1,height=1}},
+        {{position={0,0,0},width=0,height=1},{position={0,0,4},width=1,height=1}},
+        {{position={0,0,0},width=1},{position={0,0,4},width=1,height=1}},
+        {{position={nan,0,0},width=1,height=1},{position={0,0,4},width=1,height=1}},
+        {{position={0,0,0},width=1,height=1,speed=nan},{position={0,0,4},width=1,height=1}},
         many[:],
     }) {testing.expect_value(t,fluid_create(&w,{shape=.Path,density=1000},refused),Fluid_Handle{})}
     testing.expect_value(t,fluid_create(&w,{shape=.Path},path),Fluid_Handle{})
@@ -163,6 +163,34 @@ water_along_a_path_holds_between_its_banks_and_carries_what_floats :: proc(t:^te
         _,ok:=fluid_sample(&w,p)
         testing.expectf(t,!ok,"no water at %v",p)
     }
+}
+
+// A river follows from above the tangents its points are given, its water on
+// its curve and none where it would go without them, and those that rise do
+// not raise it: it falls from point to point all the same. One that is not a
+// number makes none.
+@(test)
+a_river_follows_its_tangents_and_never_rises :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    path:=[]Path_Point{{position={0,2,0},width=4,height=2,speed=1,leave={90,30,0}},{position={0,1,-40},width=4,height=2,speed=1,arrive={-90,-60,0}}}
+    river:=fluid_create(&w,{shape=.Path,density=1000},path)
+    points:[FLUID_PATH_POINTS]Path_Point
+    if !testing.expect(t,river!={} && fluid_path(&w,river,&points)==2) {return}
+    testing.expect(t,points[0].leave==Vec3{90,0,0} && points[1].arrive==Vec3{-90,-3,0},"a tangent rises nothing and falls three times the fall at most")
+    last:=max(f32)
+    for k in 0..=32 {
+        at,_:=math.path_at(points[:2],0,f32(k)/32)
+        sample,ok:=fluid_sample(&w,at.position-{0,0.5,0})
+        testing.expectf(t,ok && abs(sample.height-at.position.y)<1e-3 && sample.height<=last+1e-5,"at %v: %v after %v",at.position,sample.height,last)
+        last=sample.height
+    }
+    _,straight:=fluid_sample(&w,{0,1,-20})
+    testing.expect(t,!straight,"no water between the points, which it goes round")
+    bad:=[2]Path_Point{path[0],path[1]}
+    bad[1].arrive.x=cmath.nan_f32()
+    testing.expect_value(t,fluid_create(&w,{shape=.Path,density=1000},bad[:]),Fluid_Handle{})
 }
 
 // A river 1 km long of eleven points over bumpy ground, fast at its middle
@@ -176,7 +204,7 @@ a_long_river_never_rises_and_flows_at_the_speed_of_its_points :: proc(t:^testing
     defer world_destroy(&w)
     bumps:=[11]f32{0,3,-1,2,-2,1,-3,0,-4,-1,-5}
     points:[11]Path_Point
-    for &p,i in points {p={{30*cmath.sin(f32(i)),bumps[i],-100*f32(i)},6,2,i==5?4:1,0}}
+    for &p,i in points {p={position={30*cmath.sin(f32(i)),bumps[i],-100*f32(i)},width=6,height=2,speed=i==5?4:1}}
     river:=fluid_create(&w,{shape=.Path,density=1000},points[:])
     testing.expect(t,river!={})
     last:=max(f32)
@@ -207,7 +235,7 @@ a_body_floats_in_the_water_it_is_in_and_in_both_across_a_border :: proc(t:^testi
     w:World
     testing.expect(t,test_world(&w))
     defer world_destroy(&w)
-    river:=fluid_create(&w,{shape=.Path,density=1000},{{{-20,0,0},4,1,1,0},{{-20,0,-40},4,1,1,0},{{20,0,-40},4,1,1,0},{{20,0,0},4,1,1,0}})
+    river:=fluid_create(&w,{shape=.Path,density=1000},{{position={-20,0,0},width=4,height=1,speed=1},{position={-20,0,-40},width=4,height=1,speed=1},{position={20,0,-40},width=4,height=1,speed=1},{position={20,0,0},width=4,height=1,speed=1}})
     lake:=box_prism(&w,{0,-1,-20},{8,1,8})
     left:=box_prism(&w,{-2,-1,40},{2,1,2})
     right:=box_prism(&w,{2,-1,40},{2,1,2})
@@ -236,8 +264,8 @@ two_paths_whose_ends_meet_hold_water_across_the_join :: proc(t:^testing.T) {
     testing.expect(t,test_world(&w))
     defer world_destroy(&w)
     water:=Fluid_Desc{shape=.Path,density=1000}
-    up:=fluid_create(&w,water,{{{0,3,0},4,1,0,0},{{10,2,-10},4,1,0,0},{{10,1,-30},4,1,0,0}})
-    down:=fluid_create(&w,water,{{{10,1,-30},4,1,0,0},{{10,0,-50},4,1,0,0}})
+    up:=fluid_create(&w,water,{{position={0,3,0},width=4,height=1},{position={10,2,-10},width=4,height=1},{position={10,1,-30},width=4,height=1}})
+    down:=fluid_create(&w,water,{{position={10,1,-30},width=4,height=1},{position={10,0,-50},width=4,height=1}})
     testing.expect(t,up!={} && down!={})
     for x in ([]f32{8.1,9,10,11,11.9}) {
         for z in ([]f32{-29.9,-30,-30.1}) {

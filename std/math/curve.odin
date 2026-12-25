@@ -45,89 +45,132 @@ b_spline :: proc "contextless" (p0,p1,p2,p3:$T,t:f32) -> T {
     return (p0*(u*u*u)+p1*(3*t3-6*t2+4)+p2*(-3*t3+3*t2+3*t+1)+p3*t3)*(1.0/6)
 }
 
+// The length of the tangents at both ends of a Hermite segment that follows an
+// arc of a circle, turning angle rad at radius: a quarter turn stays within
+// 0.03 % of the radius from the circle, and a tighter one closer. The arc turns
+// less than a whole turn. The same on every platform.
+arc_tangent :: proc "contextless" (angle,radius:f32) -> f32 {
+    sin,cos:=sincos_det(0.25*angle)
+    return 4*radius*sin/cos // 4 * radius * tan(angle / 4)
+}
+
 // A point of a path, with what lies along it there: its width and height, the
-// speed of what goes along it (water, a walker) and how it leans.
+// speed of what goes along it (water, a walker) and how it leans; and the
+// tangents the curve comes in and goes out with, apart, so an arc meets a
+// straight in one direction with a length for each.
 Path_Point :: struct {
     position:Vec3,
     width,height:f32,
     speed:f32, // m/s toward the last point
     roll:f32,  // rad, around the path, of a mesh laid along it
+    arrive,leave:Vec3, // m, the derivative by t of the segment that ends here and of the one that starts here; zero: automatic (path_segment)
+}
+
+// The segment of a path from points[segment] to the next as a cubic Hermite:
+// its ends and the derivative by t at each, the tangents given or else the
+// automatic ones. Those are in x and z those of the Catmull-Rom curve through
+// the points, whose ends go on straight, and in y the slopes of the monotone
+// cubic of Fritsch and Carlson, so a path that never rises from point to point
+// never rises between them. Zero for a segment the points do not have.
+path_segment :: proc "contextless" (points:[]Path_Point,segment:int) -> (a,m0,b,m1:Vec3) #no_bounds_check {
+    if segment<0 || segment>=len(points)-1 {return}
+    // The slope of y at a point between two rises, zero where it turns or
+    // stops, and at most three times the lesser rise, which keeps it monotone.
+    automatic :: proc "contextless" (before,at,after:Vec3) -> Vec3 {
+        d0,d1:=at.y-before.y,after.y-at.y
+        rise:=d0*d1>0?clamp(0.5*(d0+d1),-3*min(abs(d0),abs(d1)),3*min(abs(d0),abs(d1))):0
+        return {0.5*(after.x-before.x),rise,0.5*(after.z-before.z)}
+    }
+    a,m0=points[segment].position,points[segment].leave
+    b,m1=points[segment+1].position,points[segment+1].arrive
+    if m0=={} {m0=automatic(segment>0?points[segment-1].position:2*a-b,a,b)}
+    if m1=={} {m1=automatic(a,b,segment+2<len(points)?points[segment+2].position:2*b-a)}
+    return
 }
 
 // The point of a path at t, from 0 to 1, of its segment from points[segment]
-// to the next, and the derivative of its position by t. x and z go along the
-// Catmull-Rom curve through the points, whose ends go on straight; y goes
-// between the heights of the two points without passing them (the monotone
-// cubic of Fritsch and Carlson), so a path that never rises from point to point
-// never rises between them; the rest goes in proportion. Zero for
-// a segment the points do not have.
+// to the next (path_segment), and the derivative of its position by t; the
+// rest goes in proportion, and the tangents of the point stay zero. Zero for a
+// segment the points do not have.
 path_at :: proc "contextless" (points:[]Path_Point,segment:int,t:f32) -> (p:Path_Point,tangent:Vec3) #no_bounds_check {
     if segment<0 || segment>=len(points)-1 {return}
     a,b:=points[segment],points[segment+1]
-    before,_,_,after:=path_span(points,segment)
-    // The slope of y at a point between two rises, zero where it turns or
-    // stops, and at most three times the lesser rise, which keeps it monotone.
-    slope :: proc "contextless" (y0,y1,y2:f32) -> f32 {
-        d0,d1:=y1-y0,y2-y1
-        if !(d0*d1>0) {return 0}
-        return clamp(0.5*(d0+d1),-3*min(abs(d0),abs(d1)),3*min(abs(d0),abs(d1)))
+    from,m0,to,m1:=path_segment(points,segment)
+    // From the rise, so a level segment stays exactly level.
+    p={
+        position=from+(to-from)*(3*t*t-2*t*t*t)+m0*(t*t*t-2*t*t+t)+m1*(t*t*t-t*t),
+        width=a.width+(b.width-a.width)*t,height=a.height+(b.height-a.height)*t,
+        speed=a.speed+(b.speed-a.speed)*t,roll=a.roll+(b.roll-a.roll)*t,
     }
-    m0:=slope(before.y,a.position.y,b.position.y)
-    m1:=slope(a.position.y,b.position.y,after.y)
-    p={catmull_rom(before,a.position,b.position,after,t),a.width+(b.width-a.width)*t,a.height+(b.height-a.height)*t,a.speed+(b.speed-a.speed)*t,a.roll+(b.roll-a.roll)*t}
-    // Hermite from the rise, so a level segment stays exactly level.
-    p.position.y=a.position.y+(b.position.y-a.position.y)*(3*t*t-2*t*t*t)+m0*(t*t*t-2*t*t+t)+m1*(t*t*t-t*t)
-    tangent=catmull_rom_tangent(before,a.position,b.position,after,t)
-    tangent.y=(a.position.y-b.position.y)*(6*t*t-6*t)+m0*(3*t*t-4*t+1)+m1*(3*t*t-2*t)
+    tangent=(from-to)*(6*t*t-6*t)+m0*(3*t*t-4*t+1)+m1*(3*t*t-2*t)
     return
 }
 
-// The four points of the Catmull-Rom span of a path from points[segment] to the
-// next, the ends going on straight. Zero for a segment the points do not have.
-path_span :: proc "contextless" (points:[]Path_Point,segment:int) -> (before,a,b,after:Vec3) #no_bounds_check {
-    if segment<0 || segment>=len(points)-1 {return}
-    a,b=points[segment].position,points[segment+1].position
-    before=segment>0?points[segment-1].position:2*a-b
-    after=segment+2<len(points)?points[segment+2].position:2*b-a
-    return
+// Puts one more point in a path, at t of a segment, and leaves its curve where
+// it was: De Casteljau cuts the segment, and the points at both ends of it are
+// given the tangents that were automatic, which the new point would change.
+// out may be points with room after them. Returns how many points it wrote:
+// zero for a segment the points do not have, a t not between 0 and 1 or an out
+// without room for one more.
+path_split :: proc "contextless" (points:[]Path_Point,segment:int,t:f32,out:[]Path_Point) -> int #no_bounds_check {
+    n:=len(points)
+    if segment<0 || segment>=n-1 || !(t>0 && t<1) || len(out)<=n {return 0}
+    // Zero would read as automatic: a tangent without length is one too short to move the curve or give a direction.
+    given :: proc "contextless" (v:Vec3) -> Vec3 {return v=={}?{0,1e-30,0}:v}
+    a,b:=points[segment],points[segment+1]
+    _,m0,_,m1:=path_segment(points,segment)
+    middle,tangent:=path_at(points,segment,t)
+    if segment>0 {_,_,_,m:=path_segment(points,segment-1);a.arrive=given(m)}
+    if segment+2<n {_,m,_,_:=path_segment(points,segment+1);b.leave=given(m)}
+    a.leave,middle.arrive=given(m0*t),given(tangent*t)
+    middle.leave,b.arrive=given(tangent*(1-t)),given(m1*(1-t))
+    copy(out[segment+3:],points[segment+2:])
+    copy(out,points[:segment])
+    out[segment],out[segment+1],out[segment+2]=a,middle,b
+    return n+1
 }
 
 // A path through its points sampled by length: the points and, between two,
 // more on its curve (path_at) about piece apart, or farther when out cannot
-// hold that many. Returns how many it wrote: zero for fewer than two points, a
-// piece that is not above zero, or an out with no room for one more sample
-// than the points.
+// hold that many, all without tangents. Returns how many it wrote: zero for
+// fewer than two points, a piece that is not above zero, or an out with no room
+// for one more sample than the points.
 path_sample :: proc "contextless" (points:[]Path_Point,piece:f32,out:[]Path_Point) -> int {
+    // About as long as a segment is: straight, or, with a tangent given, which
+    // may carry it far from there, between that and its Bezier polygon.
+    long :: proc "contextless" (points:[]Path_Point,i:int) -> f32 #no_bounds_check {
+        a,m0,b,m1:=path_segment(points,i)
+        straight:=linalg.length(b-a)
+        if points[i].leave=={} && points[i+1].arrive=={} {return straight}
+        return 0.5*(straight+(linalg.length(m0)+linalg.length(3*(b-a)-m0-m1)+linalg.length(m1))/3)
+    }
     n:=len(points)
     room:=len(out)-n
     if n<2 || room<1 || !(piece>0) {return 0}
     whole:f32
-    for i in 1..<n {whole+=linalg.length(points[i].position-points[i-1].position)}
+    for i in 0..<n-1 {whole+=long(points,i)}
     // Each span takes at most one piece more than its share, so the pieces fit.
     piece:=max(piece,whole/f32(room))
     count:=0
     for i in 0..<n-1 {
-        steps:=clamp(int(min(math.ceil(linalg.length(points[i+1].position-points[i].position)/piece),1<<30)),1,len(out)-1-count-(n-2-i))
+        steps:=clamp(int(min(math.ceil(long(points,i)/piece),1<<30)),1,len(out)-1-count-(n-2-i))
         for k in 0..<steps {
             out[count],_=path_at(points,i,f32(k)/f32(steps))
             count+=1
         }
     }
     out[count]=points[n-1]
+    out[count].arrive,out[count].leave={},{}
     return count+1
 }
 
-// The box of the curve of a path (path_at) from points[segment] to the next.
-// Its x and z are a cubic Bezier through those two points, so they stay within
-// the box of the two and its two inner control points; y stays between their
-// heights. Zero for a segment the points do not have.
-path_segment_box :: proc "contextless" (points:[]Path_Point,segment:int) -> Aabb #no_bounds_check {
-    if segment<0 || segment>=len(points)-1 {return {}}
-    before,a,b,after:=path_span(points,segment)
-    inner:=[2]Vec3{a+(b-before)/6,b-(after-a)/6}
-    box:=Aabb{vec3_min(vec3_min(a,b),vec3_min(inner[0],inner[1])),vec3_max(vec3_max(a,b),vec3_max(inner[0],inner[1]))}
-    box.min.y,box.max.y=min(a.y,b.y),max(a.y,b.y)
-    return box
+// The box of the curve of a path (path_at) from points[segment] to the next:
+// that of its Bezier polygon, which holds the curve. Zero for a segment the
+// points do not have.
+path_segment_box :: proc "contextless" (points:[]Path_Point,segment:int) -> Aabb {
+    a,m0,b,m1:=path_segment(points,segment)
+    c0,c1:=a+m0/3,b-m1/3
+    return {vec3_min(vec3_min(a,b),vec3_min(c0,c1)),vec3_max(vec3_max(a,b),vec3_max(c0,c1))}
 }
 
 // The box of the curve of a path, as wide as the path on each side.

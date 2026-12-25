@@ -21,7 +21,7 @@ Path_Point :: math.Path_Point
 path_valid :: proc "contextless" (path:[]Path_Point) -> bool {
     if len(path)<2 || len(path)>FLUID_PATH_POINTS {return false}
     for p,i in path {
-        if !finite(p.position) || !finite(p.speed) || !(p.width>0 && p.width<=max(f32)) || !(p.height>0 && p.height<=max(f32)) {return false}
+        if !finite(p.position) || !finite(p.arrive) || !finite(p.leave) || !finite(p.speed) || !(p.width>0 && p.width<=max(f32)) || !(p.height>0 && p.height<=max(f32)) {return false}
         if i>0 {
             q:=path[i-1].position
             if !((p.position.x-q.x)*(p.position.x-q.x)+(p.position.z-q.z)*(p.position.z-q.z)>1e-6) {return false}
@@ -45,16 +45,13 @@ Path_Spot :: struct {
 // The nearest point over (x, z) of segment j of a path: its t and the square of its distance seen from above.
 @(private)
 path_segment_nearest :: proc "contextless" (points:[]Path_Point,j:int,x,z:f32) -> (t,far:f32) #no_bounds_check {
-    a,b:=points[j].position,points[j+1].position
-    before:=j>0?points[j-1].position:2*a-b
-    after:=j+2<len(points)?points[j+2].position:2*b-a
+    a,m0,b,m1:=math.path_segment(points,j)
     // The curve seen from above as c0 + c1 t + c2 t^2 + c3 t^3, from (x, z).
     flat :: #force_inline proc "contextless" (v:Vec3) -> [2]f32 {return {v.x,v.z}}
-    p0,p1,p2,p3:=flat(before),flat(a),flat(b),flat(after)
-    c0:=p1-{x,z}
-    c1:=0.5*(p2-p0)
-    c2:=0.5*(2*p0-5*p1+4*p2-p3)
-    c3:=0.5*(3*p1-p0-3*p2+p3)
+    c0:=flat(a)-{x,z}
+    c1:=flat(m0)
+    c2:=flat(3*(b-a)-2*m0-m1)
+    c3:=flat(2*(a-b)+m0+m1)
     at :: #force_inline proc "contextless" (c0,c1,c2,c3:[2]f32,t:f32) -> [2]f32 {return c0+t*(c1+t*(c2+t*c3))}
     far=max(f32)
     from:=at(c0,c1,c2,c3,0)

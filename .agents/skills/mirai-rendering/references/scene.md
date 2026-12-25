@@ -84,11 +84,12 @@ instances (read via `scene_instance` past `instance_count`, anchored to snapped 
 - **Incremental tables:** `batches_build` updates only queued batches (`batch_queue`) and uploads
   dirty row ranges (`batches_upload`); full rebuild only on world/origin/class/mesh change.
 - **GPU-filled (`batch_reserve`):** Reserves capacity + count word (zeroed per view before
-  `Instances` stage; `pass_batch_target` writes instances; no ray/shadow flags; nested views draw
-  what main view wrote).
+  `Instances` stage; `pass_batch_target` writes instances; optional `Moving` allocates companion
+  `previous` words read via `scene_instance_moving`; `Casts_Shadow` casts sun-map raster shadows
+  without enrolling in RT/TLAS/CPU BVH; no ray flags; nested views draw what main view wrote).
 - **Cull & rays:** Batch AABB -> instance AABB -> cluster cut + dither fade + `batch_min_pixels`.
-  `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`, `Rays_Only` (requires a ray flag). HW builds native
-  TLAS instances at rest via `tlas_batches.comp`.
+  `Batch_Flags`: `Casts_Shadow`, `Ray_Visible`, `Rays_Only` (requires a ray flag), `Moving`. HW
+  builds native TLAS instances at rest via `tlas_batches.comp`.
 
 ## Meshes and textures one at a time
 

@@ -168,7 +168,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Visible_Cluster entry = visible[e];
 
     Cluster c = cluster_at(entry.cluster);
-    Instance inst = scene_instance(entry.instance);
+    Instance inst = scene_instance_moving(entry.instance);
     // A list is full for good once it is passed: no vertex is placed for a
     // cluster it has no room for, which a round after takes. The last finds
     // what the cluster would write, which it counts.
@@ -181,7 +181,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         bool hooked = full == 0u && instance_batched(entry.instance) && shadow_map_sways(sun_level(entry.program), frame.cut.z)
             && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
             && shadow_map_moves(sun_level(entry.program), batch_swayed(batch_row(batch_of(entry.instance))));
-        cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, frame.time.x) : float4(0.0);
+        cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, inst.world, frame.time.x) : float4(0.0);
 #endif
     }
     GroupMemoryBarrierWithGroupSync();
@@ -217,7 +217,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     }
     k.along = entry.along;
 #ifdef MIRAI_HOOK_VERTEX
-    k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = cluster_moved;
 #endif
 #ifdef GBUFFER_PROGRAMMED
@@ -370,7 +369,8 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
             uint at = moved_positions + local * gbuffer_position_stride();
             store_position(at, v.position);
             if ((frame.flags & FRAME_FLAG_MOTION) != 0u && !k.still) {
-                // A batch keeps its transform. Only the hook moves it in time.
+                // Where its instance stood, moved as the hook did then.
+                inst.world = inst.prev_world;
                 k.moved = k.before;
                 store_position(at + 3u, gbuffer_local_place(inst, mesh, c, b, k, local).world);
             }

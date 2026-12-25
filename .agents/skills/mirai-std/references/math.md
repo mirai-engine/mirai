@@ -48,6 +48,10 @@ For many phases, `sincos_turns_det` takes the angle in turns, from 0 to 1.
 `Ease` is the only enum of easings and its values are stored. A value keyed over time is a track of
 [std/anim](anim.md#tracks-keys-and-clips-trackodin-clipodin).
 
+A path of `Path_Point` is one cubic Hermite per segment (`path_segment`), with the tangents its
+points give or automatic ones; anything that reads the curve starts there. `path_split` keeps the
+curve and `arc_tangent` rounds a segment.
+
 ## Random and noise (`random.odin`, `noise.odin`)
 
 Distributions over `base.Rng`, the same on every platform. Noise goes from about -1 to 1.

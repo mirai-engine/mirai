@@ -131,8 +131,8 @@ fluid_valid :: proc(w:^World,h:Fluid_Handle) -> bool {
 // FLUID_PATH_POINTS points, a dry prism with waves or ripples, a dry path, one with waves or a current along it, with
 // fewer than two points or more than FLUID_PATH_POINTS, a point without width or depth or over the one
 // before it, values that are not finite, waves of no length or of no direction) or World_Desc.fluid_capacity
-// is exhausted. points: of a Path, in the world, one higher than the one before lowered to it; of a Prism,
-// its loop (only x and z count).
+// is exhausted. points: of a Path, in the world, one higher than the one before lowered to it and a tangent
+// that rises made level; of a Prism, its loop (only x and z count).
 fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_Handle {
     if !fluid_desc_valid(desc,points) || !fluid_scratch_make(w) {return {}}
     index:=w.fluid_free
@@ -326,7 +326,13 @@ fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation
         f.bounds.min.y=f.bounds.max.y-f.depth
     case .Path:
         f.path_count=u32(copy(stored[:],points))
-        for k in 1..<f.path_count {stored[k].position.y=min(stored[k].position.y,stored[k-1].position.y)}
+        for k in 1..<f.path_count {
+            a,b:=&stored[k-1],&stored[k]
+            b.position.y=min(b.position.y,a.position.y)
+            // A tangent given falls no more than keeps the curve monotone between the two (math.path_segment).
+            steepest:=3*(b.position.y-a.position.y)
+            a.leave.y,b.arrive.y=clamp(a.leave.y,steepest,0),clamp(b.arrive.y,steepest,0)
+        }
         f.bounds=path_aabb(stored[:f.path_count])
     }
 }

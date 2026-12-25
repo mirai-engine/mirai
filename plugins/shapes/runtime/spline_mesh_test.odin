@@ -8,6 +8,7 @@ import render "mirai:engine/render"
 import volume "mirai:engine/volume"
 import "mirai:host"
 import "mirai:std/base"
+import mm "mirai:std/math"
 import physics "plugins:physics/runtime"
 
 @(private)
@@ -63,6 +64,20 @@ a_mesh_repeats_along_its_spline_as_often_as_it_fits :: proc(t:^testing.T) {
     }
     testing.expectf(t,nearest<0.15,"%v m from the middle point",nearest)
     testing.expectf(t,most>0.8 && most<=1,"it leans as the middle point: %v",most)
+
+    // A belt that climbs a quarter turn, with the tangents of its arc: round, and in pieces of one length.
+    RADIUS :: f32(4)
+    long:=mm.arc_tangent(0.5*math.PI,RADIUS)
+    climb:=volume.Spline{count=2,points={0={width=1,leave={0,0,-long}},1={position={0,RADIUS,-RADIUS},width=1,arrive={0,long,0}}}}
+    count=spline_mesh_bends(SPLINE_MESH_DEFAULT,&climb,1,&out)
+    testing.expect_value(t,count,6)
+    for &b in out[:max(count,0)] {
+        for k in 0..=4 {
+            p:=hermite_point(&b,f32(k)/4)
+            testing.expectf(t,abs(linalg.length(p-{0,RADIUS,0})-RADIUS)<0.01,"%v is off the arc",p)
+        }
+        testing.expectf(t,abs(linalg.length(b.end-b.start)-1.044)<0.01,"a piece of %v m",linalg.length(b.end-b.start))
+    }
 }
 
 @(test)

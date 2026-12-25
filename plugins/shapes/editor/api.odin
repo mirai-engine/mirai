@@ -5,6 +5,7 @@ import "mirai:editor"
 import "mirai:editor/api"
 import shapes "plugins:shapes/runtime"
 import "mirai:std/base"
+import mm "mirai:std/math"
 
 @(storage)
 Shapes_Api :: struct {provider:editor.Api_Provider}
@@ -33,8 +34,9 @@ Stamp_Result :: struct {
 Corner_Params :: struct {
     entity:editor.Api_Entity_Text `mirai:"text,entity,label=A Shape with a polygon or a Spline"`,
     op:Corner_Op,
-    at:[3]f32 `mirai:"unit=m,label=World point: the corner nearest it is moved or removed; a corner is inserted at the point of the nearest edge"`,
-    to:[3]f32 `mirai:"optional,unit=m,label=Where a moved corner goes, taken onto the plane of the shape: its local XY, or the local XZ of a Spline"`,
+    at:[3]f32 `mirai:"unit=m,label=World point: the corner nearest it, seen from above for a Spline, is the one changed; a corner is inserted at the point of the nearest edge, which on a Spline is on its curve"`,
+    to:[3]f32 `mirai:"optional,unit=m,label=World point where a moved corner goes, taken onto the plane of a Shape or of the loop of an Outline; for Arrive and Leave where the end of the tangent goes, a third of the tangent from its point"`,
+    alone:bool `mirai:"optional,label=Of Arrive and Leave: the tangent of the other side stays as it is and the curve may turn sharply there; without it the other turns in line and keeps its length"`,
 }
 
 Corner_Result :: struct {
@@ -48,7 +50,7 @@ api_register :: proc(s:^editor.Session) {
     editor.tool_entry(s,TOOL,"Shapes",.Prism,{key=.K,set=true})
     defaults:=Stamp_Params{size=SETTINGS_DEFAULT.size}
     editor.api_method_register(s,{params=type_info_of(Stamp_Params),result=type_info_of(Stamp_Result),name="shapes.stamp",summary="Sweeps a stamp (square, circle, star, heart...) along world points over the polygons of the shapes of a plane, as the Stamp mode of the Shapes tool: adding joins the area to the first shape it touches at the first point or makes one, cutting takes it out of every polygon of the plane, splitting it into shapes or deleting it. One step of undo.",defaults=&defaults,run=api_stamp})
-    editor.api_method_register(s,{params=type_info_of(Corner_Params),result=type_info_of(Corner_Result),name="shapes.corner",summary="Moves, inserts or removes a corner of the polygon of a Shape or a point of a Spline at world points, as the Corners mode of the Shapes tool; a point inserted on a Spline takes the width and height in proportion. A change that would make the edges of a polygon cross is refused. One step of undo.",run=api_corner})
+    editor.api_method_register(s,{params=type_info_of(Corner_Params),result=type_info_of(Corner_Result),name="shapes.corner",summary="Moves, inserts or removes a corner of the polygon of a Shape or a point of a Spline at world points, as the Corners mode of the Shapes tool; a point inserted on a Spline takes the width and height in proportion. Arrive and Leave give the point of a Spline the tangent its curve comes in or goes out with, and Automatic takes both back. A change that would make the edges of a polygon cross is refused. One step of undo.",run=api_corner})
 }
 
 @(private)
@@ -97,18 +99,18 @@ api_corner :: proc(s:^editor.Session,call:^api.Call) {
     if !named {return}
     corners,found:=corners_of(w,e)
     if !found {api.call_failf(call,api.INVALID_PARAMS,"entity %s has no corners: give it a Shape with a polygon or a Spline",base.text_get(p.entity[:]));return}
-    if p.op==.Move && !editor.tool_call_given(call,"to") {api.call_fail(call,api.INVALID_PARAMS,"to: a move needs the world point the corner goes to");return}
+    tangent:=p.op==.Arrive || p.op==.Leave || p.op==.Automatic
+    if tangent && !corners_path(&corners) {api.call_failf(call,api.INVALID_PARAMS,"op %v: entity %s has no curve; only the points of a Spline that is not the loop of an Outline have tangents",p.op,base.text_get(p.entity[:]));return}
+    if (p.op==.Move || p.op==.Arrive || p.op==.Leave) && !editor.tool_call_given(call,"to") {api.call_failf(call,api.INVALID_PARAMS,"to: %v needs the world point to go to",p.op);return}
     t:=editor.entity_world(w,e)
     if !shapes.scale_usable(t.scale) {api.call_failf(call,api.INVALID_PARAMS,"entity %s has a scale with a zero axis",base.text_get(p.entity[:]));return}
-    plane:=corner_plane(t,&corners,-1)
-    at,to:=local_of(plane,p.at),local_of(plane,p.to)
-    vertex,edge,on_edge:=corner_near(&corners,at)
+    vertex,edge,along,at:=corner_near(&corners,mm.transform_inverse_point(t,p.at))
     index:=p.op==.Insert?edge:vertex
     if index<0 {api.call_failf(call,api.INVALID_PARAMS,"entity %s has no corners",base.text_get(p.entity[:]));return}
-    if p.op==.Insert {at=on_edge}
-    if p.op==.Move {at=to}
-    if !editor.api_edit_begin(s,call,p.op==.Move?"Move corner":p.op==.Insert?"Insert corner":"Remove corner") {return}
-    error:=corner_edit(s,e,p.op,index,at,"")
+    if tangent && p.op!=.Automatic && !corner_has(&corners,index,p.op==.Arrive?.Arrive:.Leave) {api.call_failf(call,api.INVALID_PARAMS,"at: nothing %s point %d of the Spline, its %s",p.op==.Arrive?"comes into":"goes out of",index,p.op==.Arrive?"first":"last");return}
+    if p.op!=.Insert {at=mm.transform_inverse_point(t,p.to)}
+    if !editor.api_edit_begin(s,call,CORNER_LABELS[p.op]) {return}
+    error:=corner_edit(s,e,p.op,index,at,along,p.alone)
     switch {
     case error==.None:
     case p.op==.Remove && error==.Invalid: api.call_fail(call,api.INVALID_PARAMS,"at: a loop keeps at least three corners, a Spline two")

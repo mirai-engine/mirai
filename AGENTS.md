@@ -8,9 +8,11 @@ requested design, implemented behavior and validation coverage. A worktree uses 
 
 - **Mirai engine.** Native 3D engine with editor, plugins and Odin/API/CLI/MCP workflow (no visual
   scripting or Blueprints). Platforms: Windows, Linux, macOS ARM64 (no consoles/mobile).
-- **Target games.** Stylized or semi-realistic games such as Astro Bot, Fortnite, Uncharted 4 and
-  Ghost of Tsushima. Photogrammetry, hyperrealism and cinema are not goals: add no feature,
-  default or cost that only serves them, and judge a look by how it reads in play.
+- **Target games.** Grounded stylized or semi-realistic games such as Astro Bot, modern Fortnite
+  (Ch. 5/6 grounded stylized PBR: real proportions, clean medium-frequency materials, crisp bevels
+  and GI lighting — not Ch. 1 cartoony or Borderlands ink), Uncharted 4 and Ghost of Tsushima.
+  Photogrammetry, hyperrealism and cinema are not goals: add no feature, default or cost that only
+  serves them, and judge a look by how it reads in play.
 - **All in Odin.** C libs allowed; C++ prebuilt only (**never write/compile C++**). Tools are
   `mirai` subcommands; external tools are
   [uv Python scripts](.agents/skills/mirai-projects/references/projects.md#external-scripts).

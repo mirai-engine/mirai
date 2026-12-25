@@ -100,9 +100,15 @@ pass_buffer :: proc(s: ^Stage_Pass, slot: u32, desc: Extension_Buffer_Desc) -> (
 // instance k is BATCH_WORDS words from first + k * BATCH_WORDS, a
 // Batch_Instance whose position is relative to anchor; the word count, which
 // the view zeroed, says how many of them there are, and the cull takes at most
-// capacity. A shader writes them all before the cull reads them.
+// capacity. A shader writes them all before the cull reads them, and the maps
+// of the sun after it. Of a batch that moves (Batch_Flag.Moving), where
+// instance k was in the frame before is another Batch_Instance, relative to
+// the same anchor, BATCH_WORDS words from previous + k * BATCH_WORDS: a
+// shader writes both (batch_instance_write_moving), the same one twice for
+// what stands still or was not there.
 Batch_Target :: struct {
 	first, count, capacity: u32,
+	previous:               u32,  // 0: the batch does not move
 	anchor:                 Vec3, // relative to the origin of the frame (Stage_Pass.origin)
 }
 
@@ -118,7 +124,7 @@ pass_batch_target :: proc(s: ^Stage_Pass, slot: u32, handle: Batch_Handle) -> (t
 	record := &r.scene.batch.records[index]
 	if !record.filled || record.drawn < 0 || record.world != s.world {return}
 	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, r.scene.index_buffer)
-	return {first = record.words, count = record.words - 1, capacity = record.count, anchor = batch_offset(r, record)}, true
+	return {first = record.words, count = record.words - 1, capacity = record.count, previous = batch_previous(record), anchor = batch_offset(r, record)}, true
 }
 
 // Whether the world holds a buffer under a description, with that size.

@@ -13,7 +13,9 @@ import mm "mirai:std/math"
 //
 // Its points are in the frame of its entity, each with the width of what goes
 // along it there, its height over the ground and the speed of what goes along
-// it (the water of a river). Its curve is sampled by length (spline_sample) and
+// it (the water of a river). The curve goes through them with automatic
+// tangents, or with those a point gives for the side it comes in or goes out
+// by (mm.path_segment). It is sampled by length (spline_sample) and
 // each sample lies on the ground under it (spline_lay), or where the curve is
 // where there is no ground.
 
@@ -22,7 +24,7 @@ SPLINE_POINTS :: 64
 @(component,description="A path through its points on the ground under them, each with a width, a height over the ground and the speed of what goes along it. A Fluid on its entity makes it water along the path (a river); its material draws it as a ribbon on the ground (a road, a path).")
 Spline :: struct {
     count:u16 `mirai:"max=64"`,
-    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point, roll in rad
+    points:[SPLINE_POINTS]mm.Path_Point `mirai:"section=Points"`, // in the frame of the entity; width and height in m, speed in m/s toward the last point, roll in rad, arrive and leave in m: the tangents of the curve into and out of the point, zero automatic
     material:base.Asset_Id `mirai:"kind=.mat"`, // of the ribbon drawn along it, its UVs in meters; none: not drawn
 }
 
@@ -46,7 +48,8 @@ spline_points :: proc(s:^Spline) -> []mm.Path_Point {
     if count<2 || count>SPLINE_POINTS {return nil}
     for p in s.points[:count] {
         q:=p.position
-        if !(q.x-q.x==0 && q.y-q.y==0 && q.z-q.z==0) || !(p.width>0 && p.width<max(f32)) || !(abs(p.height)<max(f32)) || !(abs(p.roll)<max(f32)) {return nil}
+        reach:=linalg.abs(p.arrive)+linalg.abs(p.leave)
+        if !(q.x-q.x==0 && q.y-q.y==0 && q.z-q.z==0) || !(reach.x+reach.y+reach.z<max(f32)) || !(p.width>0 && p.width<max(f32)) || !(abs(p.height)<max(f32)) || !(abs(p.roll)<max(f32)) {return nil}
     }
     return s.points[:count]
 }
