@@ -41,9 +41,10 @@ Methods of a domain live in its skill:
 - `editor.input` needs a manual session with GPU. Each event runs one frame and its held keys
   replace the previous ones. Cmd is `Left_Super`.
 - `view.viewport` returns the image saved with a chat message; use `capture` for a fresh one.
-- **`capture`** changes neither document nor history and waits for programs and textures. Its
-  `debug` overlays (`bounds`, `trajectory`, `skeleton`, `match`, `collision`, `contacts`, `joints`,
-  `hitboxes`, `navigation`) also work in filmstrips (`every`, `count`, `follow`, `segments`).
+- **`capture`** changes neither document nor history and waits for programs and textures, and
+  with automatic frames up to 10 s for the terrain in view, also in Edit. Its `debug` overlays
+  (`bounds`, `trajectory`, `skeleton`, `match`, `collision`, `contacts`, `joints`, `hitboxes`,
+  `navigation`) also work in filmstrips (`every`, `count`, `follow`, `segments`).
   Without `path` it writes in `.mirai/captures/`.
 - `render.inspect_entity` explains culling, LOD, textures and skinning. Find runtime entities with
   `scene.inspect`, `world:"Game"` and `include_runtime:true`.

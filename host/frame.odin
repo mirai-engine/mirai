@@ -267,6 +267,7 @@ app_frame_begin :: proc(app:^App) -> bool {
     app_shaders_watch(app)
     ui_input_camera(&app.ui_input,app.camera,app_scene_points(app))
     app.played_count=0
+    app.building=0
     app.first_view={}
     app.stats.watch_ms=f32(time.duration_milliseconds(time.tick_since(polled)))
     if frame.window.close_requested {app.quit=true}
@@ -1021,9 +1022,12 @@ pending_assets :: proc(app:^App) -> int {
 // no screen UI, world panels, debug lines or outlines. editor is the World of
 // the editor when its loop is the one that draws world, as the window does.
 // wait above 0: its frames stream the textures of what it sees and it goes on
-// past frames, up to that long, while one is pending, then frames more for
-// them to settle. debug: lines of the caller drawn over every frame, with a
-// size too. wide, with a size: also the image before the tonemap, linear
+// past frames, up to that long, while one is pending or a piece of the world
+// is still built (App.building), then frames more for them to settle. A world
+// of the editor out of Play also steps, with its clocks where they are, so
+// that its terrain goes on being built. debug: lines of the caller drawn over
+// every frame, with a size too. wide, with a size: also the image before the
+// tonemap, linear
 // RGBA 32-bit float (render.View_Wide.Scene), in allocator. False:
 // app_draw_problem says why. Between frames.
 app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:rawptr=nil,allocator:=context.allocator,wait:=time.Duration(0),debug:[]render.Debug_Lines=nil,wide:^[]f32=nil) -> (pixels:[]u8,width,height:int,ok:bool) {
@@ -1072,6 +1076,8 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
             app_textures_stream(app)
             app_assets_releases_step(app)
         }
+        app.building=0
+        if editor!=nil {world_edit_step(app,ref,editor)}
         if readback && !alone {run_phase(app,loop,.Ui,{.Ui},world,editor)}
         offscreen_origin(app,ref)
         run_phase(app,loop,.Render,{.Render},world,editor)
@@ -1094,7 +1100,7 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
         app.view_count=0
         if !drawn {break}
         if wait>0 {
-            pending:=render.textures_update(r)+pending_assets(app)
+            pending:=render.textures_update(r)+pending_assets(app)+app.building
             count=capture_frames_settle(count,frame,settle,pending,render.renderer_gi_settling(r) || render.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
         }
         // The last frame drew a program as its rows while its pipelines were made: one more with them.
@@ -1137,6 +1143,19 @@ capture_frames_settle :: proc "contextless" (count,frame,settle,pending:int,ligh
         next=max(next,frame+2)
     }
     return next
+}
+
+// The fixed phase of a world out of Play in a frame of its own, as the loop of
+// the editor runs it, with its clocks where they are.
+@(private)
+world_edit_step :: proc(app:^App,ref:core.World_Ref,editor:rawptr) {
+    t,f:=core.world_storage_of(ref,core.Time),core.world_storage_of(ref,core.Frame_Time)
+    if t==nil || f==nil || t.playing {return}
+    kept:=f.dt
+    t.dt,f.dt=0,0
+    run_phase(app,.Editor,.Fixed,{.Fixed},ref.data,editor)
+    core.world_events_age(ref)
+    if after:=core.world_storage_of(ref,core.Frame_Time);after!=nil {after.dt=kept}
 }
 
 // Why the renderer drew nothing or an image could not be read, for whoever

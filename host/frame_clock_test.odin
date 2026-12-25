@@ -57,3 +57,27 @@ outside_play_the_render_clock_advances_the_dt_of_each_frame_and_not_the_time_bet
     waited:=clock_test_frame(&app,&w,40*time.Millisecond)
     testing.expectf(t,waited>=0.035,"without a fixed dt the clock is the real one: %v s",waited)
 }
+
+// A capture of a world out of Play runs its fixed phase as the loop of the
+// editor does, so its terrain goes on being built, and leaves its clocks. One
+// that plays does not step.
+@(test)
+a_world_drawn_off_the_window_steps_only_out_of_play_and_keeps_its_clocks :: proc(t:^testing.T) {
+    for playing in ([2]bool{false,true}) {
+        w:Clock_Test_World
+        if !test_world_init(t,&w) {return}
+        defer test_world_destroy(&w)
+        info:=test_world_info(&w)
+        info.loops[.Editor][.Fixed]=proc(data,_,_,app:rawptr) {
+            w:=cast(^Clock_Test_World)data
+            if w.time.dt==0 && w.frame_time.dt==0 && w.frame_time.phase==.Fixed {(cast(^App)app).building+=1}
+        }
+        app:=App{info=info}
+        defer delete(app.worlds)
+        w.time.playing,w.time.tick,w.frame_time.dt=playing,7,0.25
+        world_edit_step(&app,test_world_ref(&w),&w)
+        testing.expect_value(t,app.building,playing?0:1)
+        testing.expect_value(t,w.time.tick,u64(7))
+        testing.expect_value(t,w.frame_time.dt,f32(0.25))
+    }
+}

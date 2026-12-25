@@ -205,6 +205,13 @@ work_busy :: proc "contextless" (data:^Terrain_Data) -> bool {
     return false
 }
 
+// Whether a job of what shows, whose blocks come back once it is taken, holds a slot.
+@(private)
+work_drawing :: proc "contextless" (data:^Terrain_Data) -> bool {
+    for slot in data.work {if slot.kind!=.None && !slot.ground {return true}}
+    return false
+}
+
 // Whether a job that can wait finds a slot (work_slot): it leaves half of
 // them free. Without one it neither reads nor builds in this call.
 @(private)

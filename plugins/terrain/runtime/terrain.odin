@@ -279,6 +279,8 @@ Terrain_Resident :: struct {
     focus:Terrain_Focus,  // then
     room:Collider_Room,
     cut:bool,               // what the owners show is to be chosen again: the cuts or what is built changed
+    order:[dynamic]Pending_Piece, // the pieces of every source a call schedules, by what comes first
+    turn:bool,              // a piece waits for others to give back blocks: those after it take none in this call
     splits:[dynamic]Split,  // the nodes an evaluation looks at: the order of the budget and of the colliders
     places:[dynamic]Lod_Place, // of each owner: what resident_lod sees it from, empty outside it, whose sources may go after it
     lod_pass:u32,           // the evaluations of levels so far: the one that last looked at a node (Owner_Node.visit)
@@ -343,7 +345,7 @@ Terrain_Pending :: struct {
     staged:u32,  // built: the pieces beside it that show with it (pieces_show)
     pages:u32,   // its pages, read in jobs or past Terrain_Settings.samples
     slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
-    turn:u32,    // a Volume node waiting for room for its blocks
+    turn:u32,    // a piece of a Volume waiting for room for its blocks
 }
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
@@ -407,6 +409,8 @@ Resident_Source :: struct {
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
     leave:bool,              // a chunk was let go: pages may leave with it
+    near:f32,                // the nearest of its roots (piece_near), when pieces were last scheduled
+    covering:bool,           // a Volume: near a viewer a piece where nothing shows is still to be built then: its detail waits
     override:render.Material_Values, // of its layers
     override_info:Source_Info,         // the layers it was made from
     override_assets:[2]u64,            // and the revision and structure of the assets
@@ -934,7 +938,7 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.order);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.resting);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
 }
 @(private)

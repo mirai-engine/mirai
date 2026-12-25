@@ -12,6 +12,7 @@ import phys "plugins:physics/runtime"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import mm "mirai:std/math"
 
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
@@ -1196,4 +1197,113 @@ completed_volume_builds_leave_slots_for_the_ground_under_bodies :: proc(t:^testi
     }
     testing.expectf(t,peak>0 && peak<=VOLUME_AHEAD_JOBS,"completed builds took %d of %d ground slots",peak,GROUND_SLOTS)
     testing.expect_value(t,w.problems.count,0)
+}
+
+// A dense Volume: solid under a bumpy surface, so every block across it holds values.
+@(private="file")
+pipeline_hills :: proc(t:^testing.T,root,name:string,samples:[3]int,cells:int,id:base.Asset_Id) {
+    source:Source;testing.expect(t,source_make(&source,.Volume,samples,1,cells));defer source_destroy(&source)
+    for z in 0..<samples.z {for x in 0..<samples.x {
+        for y in 0..<samples.y {source_set(&source,{x,y,z},clamp(f32(y-samples.y/2)-pipeline_bump(x,z),-3,3))}
+    }}
+    source.revision=1
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/%s.terrain",root,name),id,&types),asset.Error.None)
+}
+
+// A viewer goes from one Volume to another. What is around it shows in a few
+// calls whichever source was listed first and however many roots of the
+// others still wait, in Play as out of it. With a budget that the pages
+// around one Volume alone almost fill, those of the Volumes left behind make
+// room, each shows in turn, nothing exceeds the budget, and once it is still
+// a call allocates nothing.
+@(test)
+the_volume_around_the_viewer_shows_first_and_takes_the_room_of_those_left_behind :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    big,near:=base.Asset_Id{351,1},base.Asset_Id{351,2}
+    pipeline_hills(t,root,"big",{513,17,513},8,big)
+    pipeline_hills(t,root,"near",{65,17,65},8,near)
+    crowd:[4]base.Asset_Id
+    for &id,i in crowd {id={352,u64(i+1)};pipeline_hills(t,root,fmt.tprintf("crowd%d",i),{65,17,65},8,id)}
+    Case :: struct {name:string,playing:bool,sources:[]base.Asset_Id,apart,reach:f32,samples:u32,stops:[]int,covers,calls:int}
+    cases:=[]Case{
+        {"far roots first, out of Play",false,{big,near},2000,40,0,{1},8,192},
+        {"far roots first, in Play",true,{big,near},2000,40,0,{1},8,192},
+        {"budget, out of Play",false,crowd[:],90,300,170_000,{0,1,2,3,0},24,192},
+        {"budget, in Play",true,crowd[:],90,300,170_000,{0,1,2,3,0},24,192},
+    }
+    for c in cases {
+        counter:=Terrain_Test_Allocator{owner=runtime.heap_allocator()}
+        context.allocator={terrain_test_allocator,&counter}
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=4096}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if !testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()})) {return}
+        defer jobs.system_destroy(&app.jobs)
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data)
+        fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
+        v:Terrain_Visual;defer terrain_visual_free(&v)
+        settings:=Terrain_Settings{resident_distance=c.reach,samples=c.samples,chunks=65536}
+        view:=core.VIEW_DEFAULT
+        view.size={1280,720}
+        for id,i in c.sources {
+            place:=core.World_Transform{transform=mm.TRANSFORM_IDENTITY}
+            place.position.x=f32(i)*c.apart
+            core.add(&w.worlds,pipeline_owner(&w,id,solid=false),place)
+        }
+        test_world_settle(&w.w)
+        data,resident:=&w.data,&fixed
+        if c.playing {data,resident=&v.data,&v.resident}
+        call :: proc(t:^testing.T,c:^Case,w:^Terrain_Test_World,fixed:^Terrain_Resident,v:^Terrain_Visual,app:^host.App,settings:Terrain_Settings,view:core.View) {
+            work_wait(c.playing?&v.data:&w.data)
+            app.stats.frames+=1
+            app.building=0
+            terrain_test_tick(w,fixed,app,{playing=c.playing},view,settings)
+            if c.playing {test_visual(v,w,app,settings,view)}
+        }
+        c:=c
+        if c.playing {
+            // The game already runs: no call waits for what it shows.
+            terrain_test_tick(&w,&fixed,&app,{playing=true},view,settings)
+            if !testing.expect(t,resident_sync(resident,&w.data,&assets,app.allocator,&w.problems)) {return}
+            resident.looked=true
+        }
+        for stop in c.stops {
+            view.position={f32(stop)*c.apart,4,0}
+            source_place(&w,view.position)
+            covers,shows:=-1,-1
+            for n in 1..=c.calls {
+                call(t,&c,&w,&fixed,&v,&app,settings,view)
+                testing.expectf(t,int(data.samples)<=int(data.settings.samples),"%s, at %d: %d samples of %d",c.name,stop,data.samples,data.settings.samples)
+                if len(resident.owners)<=stop {continue}
+                owner:=&resident.owners[stop]
+                source:=resident_source_find(resident,owner.source,owner.entity)
+                at:=chunk_index(&data_find(data,owner.source).source,{4,1,4})
+                if covers<0 && owner.nodes[at].covered {covers=n}
+                if owner.nodes[at].visible && source.chunks[at].shown {shows=n;break}
+            }
+            testing.expectf(t,covers>0 && covers<=c.covers,"%s: source %d covers the viewer in call %d, not in %d",c.name,stop,covers,c.covers)
+            testing.expectf(t,shows>0,"%s: the chunk under the viewer of source %d never shows in %d calls: %v",c.name,stop,c.calls,resident.stats.pending)
+        }
+        if c.samples==0 {
+            waiting:=resident_source_find(resident,big,resident.owners[0].entity)
+            testing.expectf(t,len(waiting.pending)>0,"%s: the far roots still wait",c.name)
+            testing.expectf(t,app.building>0,"%s: a capture waits for them",c.name)
+            continue
+        }
+        for _ in 0..<512 {
+            call(t,&c,&w,&fixed,&v,&app,settings,view)
+            if !work_drawing(data) && resident.stats.pending=={} {break}
+        }
+        testing.expectf(t,resident.stats.pending=={},"%s: %v",c.name,resident.stats.pending)
+        for &owner,o in resident.owners {for node,i in owner.nodes[:owner.quad.first[1]] {testing.expectf(t,node.visible,"%s: chunk %d of source %d does not show",c.name,i,o)}}
+        for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"%s: %s",c.name,core.problem_text(&problem))}
+        call(t,&c,&w,&fixed,&v,&app,settings,view)
+        requests:=counter.requests
+        for _ in 0..<4 {call(t,&c,&w,&fixed,&v,&app,settings,view)}
+        testing.expect_value(t,counter.requests,requests)
+        testing.expect_value(t,app.building,0)
+    }
 }

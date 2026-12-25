@@ -337,6 +337,21 @@ chunk_pages_mark :: proc(s:^Source,index:int) {
     if ok {region_pages_mark(s,low,high)}
 }
 
+// Marks what a build of a piece of a Volume, a chunk or a node, reads.
+@(private)
+piece_pages_mark :: proc(s:^Source,q:^Quad,index:int) {
+    if index<q.first[1] {chunk_pages_mark(s,index);return}
+    low,high:=node_pages_region(s,q,index)
+    region_pages_mark(s,low,high)
+}
+
+// Whether a piece pages, builds or is to collide ahead of its turn: its pages stay.
+@(private)
+piece_reads :: proc "contextless" (resident:^Terrain_Resident,source:^Resident_Source,index:int) -> bool {
+    chunk:=&source.chunks[index]
+    return chunk.working || chunk.paging || index<len(source.grounds) && source.grounds[index].seen==resident.covered && .Reads in source.grounds[index].marks
+}
+
 // Marks the pages of the grids of a source over an inclusive region of
 // samples, for source_pages_leave to keep.
 @(private)
@@ -425,24 +440,60 @@ pages_reading :: proc "contextless" (data:^Terrain_Data,id:base.Asset_Id) -> boo
     return false
 }
 
+// The source whose pages leave for room after index at, the farthest from the
+// viewers first; nil past the last.
+@(private)
+reclaim_next :: proc "contextless" (data:^Terrain_Data,resident:^Terrain_Resident,near:^f32,at:^int) -> (next:^Data_Source) {
+    best,found:=f32(-1),-1
+    for &entry,i in data.entries {
+        distance:=max(f32)
+        for &source in resident.sources {if source.id==entry.id {distance=min(distance,source.near)}}
+        if distance>near^ || distance==near^ && i<=at^ || distance<=best {continue}
+        best,found,next=distance,i,&entry
+    }
+    near^,at^=best,found
+    return
+}
+
 // Reclaim only the shortfall. A built mesh and a collider own their results.
 // Only live readers still need the pages. Prefer idle sources, then wait for
-// those reads if necessary, never for publication or cluster levels.
+// those reads if necessary, never for publication or cluster levels. A visual
+// request (no keep) leaves its own source, those whose pages are coming and
+// the Volume pieces that page or build as they are.
 @(private)
 pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,shortfall:int,keep:[]Ground_Region=nil) -> bool {
     need:=shortfall
     for pass in 0..<3 {
         wait:=pass==2
         if wait && len(keep)==0 {break}
-        for &other in data.entries {
-            if len(keep)==0 && (&other==entry || other.source.kind!=.Heightfield) {continue}
+        near,at:=max(f32),-1
+        for other:=reclaim_next(data,resident,&near,&at);other!=nil;other=reclaim_next(data,resident,&near,&at) {
+            if len(keep)==0 && (other==entry || pages_coming(data,other.id)) {continue}
             s:=&other.source
             if !source_paged(s) || !wait && pages_reading(data,other.id) {continue}
             if wait {work_wait(data,other.id)}
             // A neighbor may read a provisional border while the page is absent.
             // Reclaim interiors first. Only those need no mesh notification on return.
-            if pass==0 {
-                if s.kind!=.Heightfield {continue}
+            if s.kind==.Volume {
+                if len(keep)==0 {
+                    for &source in resident.sources {
+                        if source.id!=other.id {continue}
+                        for _,index in source.chunks {if piece_reads(resident,&source,index) {piece_pages_mark(s,&source.quad,index)}}
+                    }
+                }
+                if pass==0 {
+                    for &owner in resident.owners {
+                        if owner.source!=other.id {continue}
+                        for side,k in owner.sides {
+                            if side.owner<0 {continue}
+                            axis:=side_axis(k)
+                            low,high:=[3]int{},s.field.size-1
+                            if k&1==0 {high[axis]=min(high[axis],VOLUME_HALO)} else {low[axis]=max(high[axis]-VOLUME_HALO,0)}
+                            region_pages_mark(s,low,high)
+                        }
+                    }
+                }
+            } else if pass==0 {
                 high:=[3]int{int(s.samples.x)-1,0,int(s.samples.z)-1}
                 for axis in ([2]int{0,2}) {
                     edge:=high
@@ -455,7 +506,7 @@ pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_
                     for cut in source.join.cuts {region_pages_mark(s,{cut.low.x,0,cut.low.y},{cut.high.x,0,cut.high.y})}
                 }
             }
-            for region in keep {if region.entry==&other {region_pages_mark(s,region.low,region.high)}}
+            for region in keep {if region.entry==other {region_pages_mark(s,region.low,region.high)}}
             before:=source_cost(s)
             data.stats.pages_left+=u64(source_pages_leave(s,need,pass==0))
             freed:=before-source_cost(s)
