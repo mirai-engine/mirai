@@ -16,11 +16,13 @@ import "mirai:kai/authority"
 @(private)
 Slot :: struct {
     open:bool,
-    guest:bool,        // once admitted: its device is a member of no team (Caller.guest)
+    guest:bool, // admission budget, independent of team permissions
+    account:kai.Principal_Id, // whose account seat it holds; zero: an ordinary one
     address:net.Address,
     c:^kai.Conn,       // once admitted
     watching:bool,
     watch_team:kai.Team_Id,
+    watch_user:kai.Principal_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
@@ -131,6 +133,69 @@ event_put :: proc(x:^Slot,team:kai.Team_Id,kind:kai.Event_Kind,parts:..[]u8) -> 
     ob.used+=2+n
     sync.cond_signal(&ob.ready)
     return true
+}
+
+@(private)
+outbox_open :: proc(se:^Caller) -> bool {
+    if se.outbox!=nil {return true}
+    ob,oe:=new(Outbox)
+    if oe!=nil {return false}
+    ob.sv,ob.c=se.sv,se.c
+    ob.thread=thread.create_and_start_with_poly_data(ob,outbox_run,server_context(se.sv))
+    if ob.thread==nil {free(ob);return false}
+    se.outbox=ob
+    return true
+}
+
+// Under sv.lock. Whether a connection of user may take an account seat or, with
+// watch, watch from the one it has: watches never take the last of them.
+@(private)
+account_seat_free :: proc(sv:^Server,user:kai.Principal_Id,watch:=false) -> bool {
+    all,own:=sv.options.accounts,sv.options.accounts_per_user
+    if watch {
+        all-=all/ACCOUNT_RESERVE
+        own-=own/ACCOUNT_RESERVE
+    }
+    for &x in sv.slots {
+        if x.account=={} || watch && !x.watching {continue}
+        all-=1
+        if x.account==user {own-=1}
+    }
+    return all>0 && own>0
+}
+
+// Under sv.lock. A member whose account may watch no more does it from an ordinary seat.
+@(private)
+team_watch_seat :: proc(sv:^Server,x:^Slot) -> bool {
+    if x.account=={} || x.watching || account_seat_free(sv,x.account,true) {return true}
+    regular:=0
+    for &other in sv.slots {if other.c!=nil && other.account=={} {regular+=1}}
+    if regular>=sv.options.connections {return false}
+    x.account={}
+    return true
+}
+
+// Under sv.lock. The extension authenticates the principal, or a pending
+// device (zero principal) which may only hear about its own pairing.
+account_watch :: proc(se:^Caller,id:u32,user:kai.Principal_Id) -> authority.Error {
+    sv:=se.sv
+    x:=&sv.slots[se.slot]
+    if se.outbox!=nil {return .Invalid_Argument}
+    if user!={} && (!account_seat_free(sv,user,true) ||
+                    x.account=={} && !account_seat_free(sv,user)) {return .Busy}
+    if !outbox_open(se) {return .Out_Of_Memory}
+    if user!={} {x.guest,x.account=false,user}
+    x.watching,x.watch_user,x.watch_id,x.outbox=true,user,id,se.outbox
+    return .None
+}
+
+// Under sv.lock. No account details or capabilities travel in an invalidation.
+account_event :: proc(sv:^Server,user:kai.Principal_Id,device:=kai.Key{}) {
+    for &x in sv.slots {
+        if !x.watching || x.watch_team!={} || x.watch_user!=user {continue}
+        if user=={} && (device=={} || x.c.peer!=device) {continue}
+        event_put(&x,{},.Account)
+    }
 }
 
 // Sends what waits in a watcher's outbox, on a thread of its own, until it ends.
@@ -251,19 +316,16 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,team:kai.Team_Id,r:^kai.Rea
         se.standing={}
         if !whole(r) {return false}
         if x,_:=session_standing(se,team);!x.member {return settle(se,id,.Unauthorized)}
-        if se.outbox==nil {
-            ob,oe:=new(Outbox)
-            if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
-            ob.sv,ob.c=sv,se.c
-            ob.thread=thread.create_and_start_with_poly_data(ob,outbox_run,server_context(sv))
-            if ob.thread==nil {
-                free(ob)
-                return refuse(se,id,.Failed,"the server ran out of threads: try again later")
-            }
-            se.outbox=ob
+        if se.outbox!=nil && sv.slots[se.slot].watch_team=={} {
+            return settle(se,id,.Invalid_Argument)
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
+        e:=!team_watch_seat(sv,x)?authority.Error.Busy:!outbox_open(se)?.Out_Of_Memory:.None
+        if e!=.None {
+            sync.mutex_unlock(&sv.lock)
+            return settle(se,id,e)
+        }
         ended_team,ended:=x.watch_team,x.live.repo
         live_forget(sv,x)
         left:=x.watching && ended_team!=team?ended_team:{}

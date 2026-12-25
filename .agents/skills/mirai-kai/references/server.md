@@ -112,8 +112,11 @@ its stores.
 
 - **Before identity:** a machine that proves no key costs nothing. One without a connection is let
   go after `LINK_IDLE` (10 s), with bounds in all and per address. Then limits are per key.
-  Outsiders share few seats, with
-  short frames. The values are constants in `kai/hub`; measure scaling with
+  When accounts are enabled, authenticated connections have 512 additional seats alongside
+  the 256 ordinary connections. One account holds at most 32 of them. An eighth of the seats,
+  in all and per account, takes no watch, so requests are still answered; a watch past that
+  gets `Busy`. Anonymous guests share at most 32 ordinary seats, four per address. Measure
+  scaling with
   `KAI_SEATS=<N> mirai test kai/hub seats_test.odin --no-gpu`.
 - **Watchers:** a watcher that does not drain its outbox is disconnected.
 - **Relay:** `--relay-rate` is the bytes a second that [live sessions](sync.md#live-sessions) may
@@ -167,7 +170,7 @@ them.
 
 ## Deployment
 
-Upgrade the hub, launcher and publishing clients together: wire `kai/24`, manifest v3 and MREL v2
+Upgrade the hub, launcher and publishing clients together: wire `kai/25`, manifest v3 and MREL v2
 archives, `mirai-play/3`. Back up first. Install a signed release from Explore before reopening
 publishing. Older manifests lack a signed tree and cannot be reused, installed or rolled back to:
 republish all three targets with the same game ID and publisher account.

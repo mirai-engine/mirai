@@ -213,3 +213,16 @@ a_member_never_serves_a_shader :: proc(t:^testing.T) {
     got:[1]store.Hash
     testing.expect_value(t,cache_get(&l,TEAM,{key},got[:],true),kai.Error.Unauthorized)
 }
+
+@(test)
+only_the_primary_download_reuses_returned_batches :: proc(t:^testing.T) {
+    l:Session
+    sh:=Share{l=&l,back=make([dynamic]store.Hash,context.temp_allocator)}
+    append(&sh.back,store.Hash{0=1})
+    for role in ([]Share_Role{.Upload,.Source,.Download}) {
+        batch,ok:=share_take(&sh,role)
+        if role==.Download {
+            testing.expect(t,ok && len(batch)==1 && batch[0][0]==1 && len(sh.back)==0)
+        } else {testing.expect(t,!ok && len(sh.back)==1)}
+    }
+}

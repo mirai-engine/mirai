@@ -53,7 +53,7 @@ tick allocates nothing.
 
 ## Author an effect
 
-Edit the `.particle` v16 document or use `particle.set` and `particle.inspect`. For debris, use
+Edit the `.particle` v17 document or use `particle.set` and `particle.inspect`. For debris, use
 `Mesh` with up to four weighted meshes and `Velocity` facing. See [assets](assets.md).
 
 Sprites start unlit and `stateless`. For scene shadows, use `lit=true` or the `Smoke` preset.

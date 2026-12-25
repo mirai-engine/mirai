@@ -448,6 +448,16 @@ window_hide :: proc(p:^Platform) {
     if p.headless {input_apply(p,Window_Event{kind=.Hidden});return}
     _=sdl.HideWindow(p.window.handle)
 }
+Window_Flash :: enum u8 {Cancel,Briefly,Until_Focused}
+
+window_flash :: proc(p:^Platform,kind:Window_Flash) {
+    if p==nil || p.headless || p.window.handle==nil || kind>max(Window_Flash) {return}
+    operations:=[Window_Flash]sdl.FlashOperation{
+        .Cancel=.CANCEL,.Briefly=.BRIEFLY,.Until_Focused=.UNTIL_FOCUSED,
+    }
+    _=sdl.FlashWindow(p.window.handle,operations[kind])
+}
+
 window_minimize :: proc(p:^Platform) {
     if p.headless {input_apply(p,Window_Event{kind=.Minimized});return}
     _=sdl.MinimizeWindow(p.window.handle)

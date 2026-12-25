@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:log"
 import "core:os"
 import "core:strconv"
+import "core:sync"
 import "core:testing"
 import "mirai:kai"
 import "mirai:kai/remote"
@@ -61,4 +62,72 @@ many_watchers_say_what_a_seat_costs :: proc(t:^testing.T) {
     resident,private:=held.resident-min(held.resident,before.resident),held.private-min(held.private,before.private)
     log.infof("%d watchers, %d threads of the server: resident +%d KiB (%d a watcher), private +%d KiB (%d a watcher), both ends counted",
         seated,2*seated,resident>>10,resident>>10/u64(seated),private>>10,private>>10/u64(seated))
+}
+
+// One account takes its share of the account seats and no more, and watches leave
+// some, in all and of each account, for who only asks.
+@(test)
+account_seats_are_shared_and_never_all_watch :: proc(t:^testing.T) {
+    WATCH :: kai.Msg(kai.MSG_EXTENSION)
+    ASK :: kai.Msg(kai.MSG_EXTENSION+1)
+    owners:[3]kai.Identity
+    for &x in owners {x=kai.identity_make()}
+    who :: proc(data:rawptr,key:kai.Key) -> (kai.Principal_Id,bool) {
+        for x,i in (^[3]kai.Identity)(data) {if x.key==key {return {0=u8(i+1)},false}}
+        return {},false
+    }
+    sv:Server
+    // Of 16 seats 14 watch, and of the 8 of an account 7.
+    if !rig_start(t,&sv,base.test_folder(t,"account-seats"),{connections=1,guests=1,accounts=16,
+        accounts_per_user=8,extension={
+        data=&owners,
+        open=proc(data:rawptr,sv:^Server) -> string {
+            sv.backing.accounts={data,who}
+            return ""
+        },
+        request=proc(data:rawptr,se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+            if kind!=WATCH {return answer(se,id)}
+            user,_:=who(data,se.key)
+            sync.mutex_lock(&se.sv.lock)
+            e:=account_watch(se,id,user)
+            sync.mutex_unlock(&se.sv.lock)
+            return settle(se,id,e)
+        },
+    }}) {return}
+    defer server_stop(&sv)
+    sessions:[17]remote.Session
+    defer for &l in sessions {remote.session_close(&l)}
+    open :: proc(t:^testing.T,sv:^Server,l:^remote.Session,owner:kai.Identity,seated:=true,loc:=#caller_location) {
+        testing.expect_value(t,remote.session_open(l,rig_name(sv),owner),kai.Error.None,loc=loc)
+        _,e:=remote.call(l,ASK,nil)
+        testing.expect_value(t,e,seated?kai.Error.None:.Unreachable,loc=loc)
+    }
+    // A connection refused the watch still asks.
+    watch :: proc(t:^testing.T,l:^remote.Session,seated:bool,loc:=#caller_location) {
+        e:=remote.watch_extension(l,WATCH)
+        testing.expect_value(t,e,seated?kai.Error.None:.Unreachable,loc=loc)
+        testing.expect_value(t,l.refusal,seated?kai.Refusal.None:.Busy,loc=loc)
+        _,e=remote.call(l,ASK,nil)
+        testing.expect_value(t,e,kai.Error.None,loc=loc)
+    }
+    for i in 0..<8 {
+        open(t,&sv,&sessions[i],owners[0])
+        watch(t,&sessions[i],i<7)
+    }
+    open(t,&sv,&sessions[8],owners[0],false)
+    for i in 9..<16 {
+        open(t,&sv,&sessions[i],owners[1])
+        watch(t,&sessions[i],true)
+    }
+    last:=&sessions[16]
+    open(t,&sv,last,owners[2])
+    watch(t,last,false)
+    // A member watches its team from an ordinary seat instead, while there is one.
+    team:=kai.random_id(kai.Team_Id)
+    testing.expect_value(t,remote.team_create(last,team,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.watch(last,team),kai.Error.None)
+    remote.session_close(&sessions[8])
+    open(t,&sv,&sessions[8],owners[2])
+    testing.expect_value(t,remote.watch(&sessions[8],team),kai.Error.Unreachable)
+    testing.expect_value(t,sessions[8].refusal,kai.Refusal.Busy)
 }

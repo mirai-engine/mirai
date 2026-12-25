@@ -26,6 +26,7 @@ Msg :: enum u8 {
     Account_Pair_Request, Account_Pair_Approve, Account_Device_Revoke, Account_Recover,
     Friend_Request, Friend_Respond, Friend_Remove, Friend_Block, Friend_List,
     Friend_Match_Invite, Friend_Invites_Poll,
+    Account_Watch, Account_Pair_Watch,
 }
 
 @(private)

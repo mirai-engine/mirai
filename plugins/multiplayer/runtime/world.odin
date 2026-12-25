@@ -34,9 +34,11 @@ import "base:runtime"
 // What the session takes as the world it opens in.
 @(private)
 world_seen :: proc(s:^Net_Session,w:core.World_Ref) {
+    s.world=w
+    s.host.references={s,reference_name,reference_user}
     root:=core.world_storage_of(w,scene.Scene_Root)
     if root==nil {return}
-    if s.mode==.Server {s.server.scene,s.server.changes=root.scene,root.changes} else {s.client.seen=root.changes}
+    if s.mode==.Server {server_root(s,w,root^)} else {s.client.seen=root.changes}
 }
 
 @(private)
@@ -52,6 +54,7 @@ world_loading :: proc(w:core.World_Ref) -> bool {
 // since the last one.
 @(private)
 world_follow :: proc(s:^Net_Session,w:core.World_Ref) {
+    s.world=w
     if !s.host_ready {return}
     root:=core.world_storage_of(w,scene.Scene_Root)
     if root==nil {return}
@@ -77,13 +80,56 @@ world_strip :: proc(w:core.World_Ref) {
     core.world_settle(w)
 }
 
+// What of the scene the clients load is in the world, to tell them as it goes, and what is gone
+// already: destroyed before the session opened, or missing in a saved game. The document of the
+// scene says what they have; without one (a scene of the editor), what the world has now does.
+@(private)
+server_root :: proc(s:^Net_Session,w:core.World_Ref,root:scene.Scene_Root) {
+    server:=&s.server
+    server.scene,server.changes=root.scene,root.changes
+    core.entity_map_clear(&server.root)
+    clear(&server.root_gone)
+    ids:=core.world_table_of(w,core.Id)
+    if !s.follows || ids==nil {return}
+    core.changes(ids,&server.root_seen)
+    documents:scene.Documents
+    if s.assets!=nil {documents=scene.assets_documents(s.assets)}
+    locals:=scene.scene_locals(documents,root.scene)
+    if reserve(&server.root_gone,len(locals))!=nil {
+        core.report(s.problems,core.NONE,"net.memory","out of memory for the root scene removals")
+        return
+    }
+    for id in locals {
+        e:=core.entity_of(core.world_entities(w),id)
+        if e==core.NONE {append(&server.root_gone,id);continue}
+        if _,ok:=core.entity_map_put(&server.root,e,id);!ok {
+            core.report(s.problems,e,"net.memory","out of memory tracking root scene removals")
+            return
+        }
+    }
+    if len(locals)>0 {return}
+    hierarchy:=core.ref(core.world_storage_of(w,core.Hierarchy))
+    refs:=core.world_table_of(w,scene.Scene_Reference)
+    for e,i in ids.entities {
+        id:=ids.values[i].value
+        if id==0 || section_of(hierarchy,refs,e)!=core.NONE {continue}
+        if _,ok:=core.entity_map_put(&server.root,e,id);!ok {
+            core.report(s.problems,e,"net.memory","out of memory tracking root scene removals")
+            break
+        }
+    }
+    if reserve(&server.root_gone,len(server.root.values))!=nil {
+        core.report(s.problems,core.NONE,"net.memory","out of memory reserving root scene removals")
+    }
+}
+
 // Server: the objects of the world before end, unbound so that none names an
 // entity of this one while it goes, and every connection waits for the world,
 // with none of its sections.
 @(private)
 server_world :: proc(s:^Net_Session,w:core.World_Ref,root:scene.Scene_Root) {
     server:=&s.server
-    server.scene,server.changes=root.scene,root.changes
+    server_root(s,w,root)
     for &slot in server.objects {
         if slot.object==0 {continue}
         wire.object_bind(&s.host,slot.object,0)
@@ -169,7 +215,9 @@ own_deliver :: proc(s:^Net_Session,w:core.World_Ref,command:^wire.Command,inputs
         message:Net_World_Ready
         if s.mode!=.Server || !wire.event_read(h,command,&message) {return true}
         peer:=&s.server.peers[object_index(Object(command.connection))]
-        if peer.connection==command.connection && peer.told && message.changes==s.server.changes {
+        if peer.connection==command.connection && peer.told && !peer.ready &&
+           message.changes==s.server.changes {
+            append(&s.server.gone,Gone_Due{connection=command.connection,section=0})
             peer.ready=true
             server_world_update(s)
         }
@@ -351,7 +399,8 @@ client_sections :: proc(s:^Net_Session,w:core.World_Ref) {
 @(private)
 client_gone :: proc(s:^Net_Session,w:core.World_Ref,message:Net_Gone) {
     c:=&s.client
-    if message.changes!=c.changes || !section_loaded(w,message.section) {return}
+    if message.changes!=c.changes {return}
+    if message.section!=0 && !section_loaded(w,message.section) {return}
     es:=core.world_entities(w)
     section:=core.entity_of(es,message.section)
     hierarchy:=core.ref(core.world_storage_of(w,core.Hierarchy))
@@ -363,7 +412,7 @@ client_gone :: proc(s:^Net_Session,w:core.World_Ref,message:Net_Gone) {
         for &r in c.replicas[:c.replica_high] {
             if r.object!=0 && r.entity==e {continue ids}
         }
-        core.destroy(es,e)
+        scene_entity_gone(s,w,e)
     }
 }
 

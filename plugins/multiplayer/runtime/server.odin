@@ -41,6 +41,7 @@ Server_Object :: struct {
     jump:u32,             // last discontinuity, retained across skipped publications
     held_jump:bool,        // its holder put it somewhere else: this end has yet to make that jump (net_held_jumps)
     off,absent:wire.Fragment_Mask, // the components off and those its entity lacked when it last published (Pose.off, Pose.absent)
+    hidden:bool,
     disabled:bool,         // it was off when it last published (Pose.disabled)
     visibility:u32,        // the bits the host was told (Visibility.mask)
     retype:bool,           // its entity gained what its type does not list: its type widens to it
@@ -96,6 +97,9 @@ Server :: struct {
     sections_full:bool,      // it said there are more sections than groups
     loaded:[]u64,            // by connection index, a bit per group: the sections each connection has loaded
     groups:[dynamic]Group_Change,
+    root:core.Entity_Map(base.Entity_Id), // authored root entities still in this scene
+    root_seen:core.Seen,
+    root_gone:[dynamic]base.Entity_Id, // append order keeps Gone_Due.sent stable
     gone:[dynamic]Gone_Due,
     notices:[dynamic]Gone_Notice, // which the host had no room for
 }
@@ -153,6 +157,10 @@ server_init :: proc(s:^Net_Session,allocator:runtime.Allocator) -> bool {
     if s.server.loaded,error=make([]u64,wire.MAX_CONNECTIONS*loaded_words(&s.server),allocator);error!=nil {return false}
     s.server.section_holding=make([dynamic]scene.Section_Box,allocator)
     s.server.groups=make([dynamic]Group_Change,allocator)
+    s.server.root_gone.allocator=allocator
+    s.server.root.values.allocator=allocator
+    s.server.root.entities.allocator=allocator
+    s.server.root.rows.allocator=allocator
     s.server.gone=make([dynamic]Gone_Due,allocator)
     s.server.notices=make([dynamic]Gone_Notice,allocator)
     return true
@@ -170,6 +178,8 @@ server_destroy :: proc(s:^Net_Session) {
     scene.section_boxes_destroy(&s.server.section_boxes)
     delete(s.server.section_holding)
     delete(s.server.groups)
+    core.entity_map_destroy(&s.server.root)
+    delete(s.server.root_gone)
     delete(s.server.gone)
     delete(s.server.notices)
     s.server={}
@@ -253,7 +263,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     t:=net_type(s,type)
     ids:=core.world_table_of(w,core.Id)
     of_prefab,_:=scene.prefab_instance(w,e)
-    pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,predict=slot.predict}
+    pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,disabled=disabled,hidden=pose_hidden(n,e),predict=slot.predict}
     pose.off,pose.absent=components_off(w,e,t)
     // Through rawptr: the host lets go of these locals below, which the escape analysis of Odin cannot tell.
     sources:[wire.MAX_FRAGMENTS]rawptr
@@ -269,7 +279,7 @@ object_retype :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,slot:^Server_
     if wire.object_retype(h,slot.object,type,sources)!=.None {return false}
     for fragment in 0..<count {wire.object_set_source(h,slot.object,fragment,nil)}
     slot.type,slot.off,slot.absent,slot.disabled,slot.moving=type,pose.off,pose.absent,disabled,true
-    slot.id=pose.id
+    slot.id,slot.hidden=pose.id,pose.hidden
     // What it publishes from now on is compared with what this creation carried.
     slot.stamps,slot.layouts,slot.bindings={},{},0
     s.stats.retyped+=1
@@ -399,6 +409,7 @@ server_commands :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comm
                 slot.held_jump,s.server.held_jumps=true,true
             }
             pose_apply(s,w,n,slot.entity,t,pose,motion,false)
+            pose_visibility(n.hidden,slot.entity,pose.hidden)
             components_apply(s,w,slot.entity,t,&command,command.mask)
         case .Authority_Changed:
             slot:=&s.server.objects[object_index(command.object)]
@@ -438,10 +449,13 @@ server_gone :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets) {
         due:=due
         peer:=&server.peers[object_index(Object(due.connection))]
         if peer.connection!=due.connection || !peer.ready {continue}
-        ids:=make([dynamic]base.Entity_Id,context.temp_allocator)
-        documents:scene.Documents
-        if assets!=nil {documents=scene.assets_documents(assets)}
-        scene.section_gone(w,documents,core.entity_of(es,due.section),&ids)
+        ids:=server.root_gone
+        if due.section!=0 {
+            ids=make([dynamic]base.Entity_Id,context.temp_allocator)
+            documents:scene.Documents
+            if assets!=nil {documents=scene.assets_documents(assets)}
+            scene.section_gone(w,documents,core.entity_of(es,due.section),&ids)
+        }
         for due.sent<len(ids) {
             message:=Net_Gone{section=due.section,changes=server.changes}
             message.count=u8(copy(message.ids[:],ids[due.sent:]))
@@ -462,12 +476,17 @@ server_gone :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets) {
 // group (more sections than groups) tells every client.
 @(private)
 gone_tell :: proc(s:^Net_Session,w:core.World_Ref,section:core.Entity,id:base.Entity_Id) {
-    references:=core.world_table_of(w,scene.Scene_Reference)
-    if !s.follows || id==0 || references==nil {return}
-    reference,found:=core.get(references,section)
-    if !found || reference.loaded=={} {return}
+    if !s.follows || id==0 {return}
     server:=&s.server
-    message:=Net_Gone{section=core.id_of(core.world_table_of(w,core.Id),section),changes=server.changes,count=1}
+    message:=Net_Gone{changes=server.changes,count=1}
+    if section!=core.NONE {
+        references:=core.world_table_of(w,scene.Scene_Reference)
+        if references==nil {return}
+        reference,found:=core.get(references,section)
+        if !found || reference.loaded=={} {return}
+        message.section=core.id_of(core.world_table_of(w,core.Id),section)
+        if message.section==0 {return}
+    }
     message.ids[0]=id
     group:=section_group(s,message.section,false)
     if group==0 {
@@ -619,6 +638,15 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
     hierarchy:=core.ref(core.world_storage_of(w,core.Hierarchy))
     seats:=core.world_table_of(w,input.Seat)
     carried:=core.world_table_of(w,core.Carried)
+    if len(server.root.values)>0 {
+        changes,at,id:=core.changes(ids,&server.root_seen),0,base.Entity_Id(0)
+        for _ in core.entity_map_left(&server.root,ids,changes,&at,&id) {
+            if _,err:=append(&server.root_gone,id);err!=nil {
+                core.report(s.problems,core.NONE,"net.memory","could not record a root scene removal")
+            }
+            gone_tell(s,w,core.NONE,id)
+        }
+    }
     // What a message of the tick is about publishes the state of the tick, which the client shows before it reads the message.
     for item in outbox.queue.items {
         if object:=wire.object_of_user(h,u64(item.about));item.about!=core.NONE && object!=0 {server.objects[object_index(object)].said=true}
@@ -727,7 +755,10 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
         riding:=carried!=nil && core.raw_row(core.raw(carried),e)>=0
         moved:=!riding && row_changed(core.raw(transforms),e,&slot.stamps[0],&slot.layouts[0])
         // Off, its pose goes once, as it turns off, and what changed meanwhile goes as it turns on.
-        send:=!riding && (core.id_of(ids,e)!=slot.id || disabled!=slot.disabled || !disabled && (moved || off!=slot.off || absent!=slot.absent || config.predict!=slot.predict))
+        hidden:=pose_hidden(n,e)
+        send:=hidden!=slot.hidden || !riding && (
+            core.id_of(ids,e)!=slot.id || disabled!=slot.disabled ||
+            !disabled && (moved || off!=slot.off || absent!=slot.absent || config.predict!=slot.predict))
         if send || moved {
             written:=true
             if send {
@@ -735,9 +766,12 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 if placed!=nil {
                     if instance:=(^scene.Prefab_Instance)(core.raw_find(core.raw(placed),type_info_of(scene.Prefab_Instance),e));instance!=nil {prefab=instance.prefab}
                 }
-                pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,predict=config.predict}
+                pose:=Pose{parent=pose_frame(s,n,e),jump=slot.jump,id=core.id_of(ids,e),prefab=prefab,sections=section_ids(ids,slot.sections),position=local.position,rotation=local.rotation,scale=local.scale,off=off,absent=absent,disabled=disabled,hidden=hidden,predict=config.predict}
                 written=wire.object_write(h,object,0,&pose)==.None
-                if written {slot.id,slot.off,slot.absent,slot.disabled,slot.predict=pose.id,off,absent,disabled,config.predict}
+                if written {
+                    slot.id,slot.off,slot.absent=pose.id,off,absent
+                    slot.disabled,slot.hidden,slot.predict=disabled,hidden,config.predict
+                }
                 if written {s.stats.fragments_published+=1}
             }
             position:=local.position
@@ -781,6 +815,7 @@ server_publish :: proc(s:^Net_Session,w:core.World_Ref,outbox:^Net_Outbox,tick:u
                 slot.stamps[fragment],slot.layouts[fragment]=stamp,layout
                 if names {references_published=false}
             }
+            if names {references_check(s,w,objects,e,slot.type,fragment,info.name,value)}
         }
         if references_published {slot.bindings=bindings}
     }
@@ -947,7 +982,7 @@ server_create :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,owners:Owners
     hierarchy:=core.ref(core.world_storage_of(w,core.Hierarchy))
     references,worlds:=core.world_table_of(w,scene.Scene_Reference),core.world_table_of(w,core.World_Transform)
     sections:=sections_of(s,&s.server.section_boxes,&s.server.section_holding,worlds,hierarchy,e,section_of(hierarchy,references,e))
-    pose:=Pose{parent=pose_frame(s,n,e),id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,sections),position=local.position,rotation=local.rotation,scale=local.scale,predict=config.predict}
+    pose:=Pose{parent=pose_frame(s,n,e),id=core.id_of(ids,e),prefab=of_prefab.prefab,sections=section_ids(ids,sections),position=local.position,rotation=local.rotation,scale=local.scale,hidden=pose_hidden(n,e),predict=config.predict}
     pose.off,pose.absent=components_off(w,e,t)
     position:=local.position
     if world,has:=core.get(core.world_table_of(w,core.World_Transform),e);has {position=world.position}
@@ -989,7 +1024,7 @@ server_create :: proc(s:^Net_Session,w:core.World_Ref,n:Net_Tables,owners:Owners
     for fragment in 0..<count {wire.object_set_source(h,object,fragment,nil)}
     s.server.objects[object_index(object)]={
         object=object,entity=e,type=type,moving=true,owner=desc.owner,filter=filter_of(config.audience),priority=config.priority,radius=config.radius,ancestor=ancestor,parent=parent,position=position,
-        id=pose.id,off=pose.off,absent=pose.absent,sections=sections,told=true,member=member_of(w,e,sections[0]),visibility=desc.visibility,predict=config.predict,
+        id=pose.id,hidden=pose.hidden,off=pose.off,absent=pose.absent,sections=sections,told=true,member=member_of(w,e,sections[0]),visibility=desc.visibility,predict=config.predict,
     }
     placed:=&s.server.objects[object_index(object)].placed
     row_changed(core.raw(worlds),e,&placed[0],&placed[1])

@@ -132,7 +132,7 @@ Refusal :: enum u8 {
 // repo, guest key, role u8, node [32]u8. Presence: the key of a member whose first connection began
 // to watch the team or whose last one ended, to the watchers that know it (Presence says who is
 // online now).
-Event_Kind :: enum u8 {None,Refs,Team,Note,Meet,Sessions,Session_Meet,Presence}
+Event_Kind :: enum u8 {None,Refs,Team,Note,Meet,Sessions,Session_Meet,Presence,Account}
 
 SOURCES_MAX :: 4 // members one download is introduced to
 

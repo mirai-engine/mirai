@@ -7,15 +7,17 @@ import "core:testing"
 import "mirai:kai"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
+import wire "mirai:net"
 import "mirai:online"
 import "mirai:online/service"
 import "mirai:std/base"
 import "mirai:store"
+import "mirai:transport"
 
 @(test)
 account_commands_on_independent_machines :: proc(t:^testing.T) {
     sv:hub.Server
-    v:service.Service
+    v:=service.Service{config={release_open=true,play_port=-1}}
     why,started:=hub.server_start(&sv,{host="127.0.0.1",port=-1,open=true,
         root=base.test_folder(t,"cli-account-hub"),extension=service.extension(&v)})
     if !testing.expectf(t,started,"%s",why) {return}
@@ -92,9 +94,8 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
         defer store.close(&s)
         identity,ie:=kai.machine_identity(&s)
         if !testing.expect(t,ie==.None && remote.session_open(l,server,identity)==.None) {return false}
-        // The server knows of a session by what it asks.
-        _,me:=online.account_me(l)
-        return testing.expect_value(t,me,kai.Error.None)
+        // Online presence requires an active Account_Watch session.
+        return testing.expect_value(t,online.account_watch(l),kai.Error.None)
     }
     a,b:remote.Session
     if !connect(t,server,third,&a) {return}
@@ -108,10 +109,28 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     testing.expect_value(t,remote.team_create(&a,team,"Studio","Alice","PC",sv.operator),
                          kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a,team,{id={0=1},name="game"}),kai.Error.None)
-    run(t,server,third,true,true,"invite",target,"--game",alice,"--release",target,
-        "--match",request,"--token","sample","--expires","120")
+    bytes:=transmute([]u8)string("game")
+    digest:=store.address_of_bytes(bytes)
+    manifest:=online.Release_Manifest{game_id={0=1},release_id={0=2},publisher=reg.user,created_at=1,
+        engine_version={0='1'},net_version=1,visibility=.Public,artifact_count=1}
+    manifest.artifacts[0]={entry={0='a'},size=i64le(len(bytes)),digest=digest,revision=digest,tree=digest}
+    testing.expect_value(t,online.release_manifest_sign(&manifest,&a.identity),kai.Error.None)
+    if !testing.expect_value(t,online.release_publish(&a,&manifest,{bytes}),kai.Error.None) {return}
+    play_client:=new(wire.Play_Client)
+    defer free(play_client)
+    if !testing.expect(t,wire.play_open(play_client,transport.address_ip4(127,0,0,1,v.play.port),
+                       transport.Key(sv.identity.key),transport.Key(a.identity.seed))) {return}
+    defer wire.play_close(play_client)
+    match_id:=[16]u8{0=7}
+    frame:=wire.Play_Frame{msg=.Announce,lease={match_id=match_id,game_id={0=1},release_id={0=2},
+        host_dh={0=5},epoch=1,max_players=4,current_players=1,guests_allowed=1,joining_open=1}}
+    host_id:=kai.identity_make()
+    testing.expect_value(t,online.match_lease_sign(.Announce,&frame.lease,&host_id),kai.Error.None)
+    if !testing.expect(t,wire.play_ask(play_client,&frame) && frame.status==.Ok) {return}
+    token:=release_hex(frame.leased.invite_token[:])
+    run(t,server,third,true,true,"invite",target,"--match",release_hex(match_id[:]),"--expires","120")
     invites,_:=run(t,server,other,true,true,"invites")
-    testing.expect(t,strings.contains(invites,"token=sample"))
+    testing.expect(t,strings.contains(invites,fmt.tprintf("token=%s",token)))
     _,_,oe:=remote.team_read(&b,team)
     _,_,re:=remote.refs_read(&b,team,{0=1})
     testing.expect_value(t,oe,kai.Error.Missing)
@@ -120,7 +139,7 @@ account_commands_on_independent_machines :: proc(t:^testing.T) {
     blocked,_:=run(t,server,other,true,true,"list")
     testing.expect(t,strings.contains(blocked,"Blocked @alice"))
     empty,_:=run(t,server,other,true,true,"invites")
-    testing.expect(t,!strings.contains(empty,"sample"))
+    testing.expect(t,!strings.contains(empty,token))
     run(t,server,other,true,true,"block",alice,"--unblock")
     run(t,server,third,true,true,"add","bob")
     run(t,server,other,true,true,"decline",alice)

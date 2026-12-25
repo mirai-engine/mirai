@@ -6,6 +6,7 @@ import "core:mem"
 import "core:testing"
 import "mirai:core"
 import "mirai:platform"
+import "mirai:std/jobs"
 
 @(private)
 @(test_world)
@@ -262,12 +263,88 @@ rollback_repeats_a_sequence_across_content_adoption_and_returns_to_live :: proc(
     for i in 0..<3 {
         if i==1 {app_content_adopt(&app)}
         platform.frame_begin(p)
-        app_game_frame(&app,&w,step=true,rollback=&check)
+        // A frame of the clock: an explicit step would wait for the job. The state is the speed of the clock.
+        app_game_frame(&app,&w,dt=f64(app.tick_dt)/f64(w.clock.scale),rollback=&check)
     }
     testing.expect(t,!check.failed && check.checked==3 && seen.count==5)
     testing.expect_value(t,seen.ticks,[8]u64{0,1,0,1,2,0,0,0})
     testing.expect_value(t,w.clock.scale,f32(10))
     testing.expect_value(t,w.frame_time.dilation,f32(0))
+}
+
+// Content a chain of two jobs makes, as a collision file and the tree built from it: the state of the test below.
+@(private="file")
+Chain :: struct {jobs:[2]Content_Job,values:[2]int,passes:int,found:[4]bool,played:[4]bool}
+
+// Asks for what its chain still needs, and says whether it has it all.
+@(private="file")
+chain_ask :: proc(app:^App,c:^Chain) -> bool {
+    for &job,i in c.jobs {
+        if c.values[i]==0 && job.link==nil && !content_submit(app,&job,proc(value:^int,worker:int) {value^=1},&c.values[i]) {return false}
+        if !content_available(app,&job) {return false}
+    }
+    return true
+}
+
+// The first tick of a scene that replaced the world has the content its fixed steps ask for, in a run without a
+// renderer as in any other: only those that ready a World run before it, with a dt of zero. A tick of the clock
+// goes on without what it asks for later; an explicit step has it in the same tick, and so when it plays again.
+@(test)
+the_content_of_the_simulation_is_ready_before_the_first_tick_and_in_an_explicit_step :: proc(t:^testing.T) {
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect(t,error==.None && p!=nil) {return}
+    defer platform.destroy(p)
+    from:Ticks_Test_World
+    if !test_world_init(t,&from) {return}
+    defer test_world_destroy(&from)
+    info:=test_world_info(&from)
+    fixed :: proc(data,shared,editor,app_ptr:rawptr) {
+        app,w,c:=cast(^App)app_ptr,cast(^Ticks_Test_World)data,cast(^Chain)shared
+        ready:=chain_ask(app,c)
+        if w.time.dt==0 {c.passes+=1} else if w.time.resimulating {c.played[w.time.tick]=ready} else {c.found[w.time.tick]=ready}
+    }
+    other :: proc(data,shared,editor,app:rawptr) {(cast(^Ticks_Test_World)data).presses+=1}
+    steps:=[2]core.Step_Info{{name="ground",library="ground",call=fixed,prepare=true},{name="rules",library="rules",call=other}}
+    order:=[2]i32{0,1}
+    info.steps=steps[:]
+    info.order[.Game][.Fixed]=order[:]
+    info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {fixed(data,shared,editor,app);other(data,shared,editor,app)}
+    chain:Chain
+    content:Content
+    app:=App{info=info,shared=&chain,content=&content,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=4}
+    defer {for &job in chain.jobs {content_cancel(&job)};delete(app.worlds)}
+    if !testing.expect(t,jobs.system_init(&app.jobs,{threads=2})) {return}
+    defer jobs.system_destroy(&app.jobs)
+    w:=cast(^Ticks_Test_World)app_world_create(&app)
+    if !testing.expect(t,w!=nil) {return}
+    defer app_world_free(&app,w)
+    frame :: proc(app:^App,w:^Ticks_Test_World,step:=false,record:^Frame_Record=nil,replay:^Frame_Record=nil) {
+        platform.frame_begin(app.platform)
+        app_game_frame(app,w,ALL_PHASES-{.Ui,.Render},step=step,dt=f64(app.tick_dt),record=record,replay=replay)
+    }
+    // A dedicated server: its scene comes in the input of a frame that also ticks.
+    info.loops[.Game][.Input]=proc(data,_,_,a:rawptr) {app_scene_replaced(cast(^App)a,app_world_ref(cast(^App)a,data))}
+    frame(&app,w)
+    info.loops[.Game][.Input]=nil
+    testing.expectf(t,chain.found[0] && w.time.tick==1,"the first tick has the content: %v at tick %d",chain.found,w.time.tick)
+    testing.expect(t,chain.passes==3 && w.presses==1,"each pass asks for the next of the chain, and no other step runs")
+    frame(&app,w)
+    testing.expect(t,chain.passes==3,"a world is readied once")
+    for step in ([2]bool{false,true}) {
+        for &job in chain.jobs {content_cancel(&job)}
+        chain.jobs,chain.values={},{}
+        tick:=w.time.tick
+        record:Frame_Record
+        frame(&app,w,step=step,record=&record)
+        testing.expectf(t,chain.found[tick]==step,"step %v: found %v",step,chain.found[tick])
+        testing.expect(t,app.content_policy==.Async)
+        w.time.tick,w.time.resimulating=tick,true
+        frame(&app,w,replay=&record)
+        w.time.resimulating=false
+        testing.expectf(t,chain.played[tick]==step,"step %v played again: found %v",step,chain.played[tick])
+        testing.expect(t,content_barrier(&app)!=step)
+        testing.expect(t,!content_barrier(&app),"nothing is left")
+    }
 }
 
 @(test)

@@ -75,7 +75,7 @@ span_fixture_tick :: proc(f:^Span_Fixture,source:=core.NONE,kind:=anim.Animation
     core.events_read(&births.queue,&f.births_cursor)
     vfx.particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),
         core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),
-        core.read(&f.listeners),time,{dt=time.dt,alpha=1},nil,&f.problems,core.ref(&f.sources))
+        core.read(&f.listeners),nil,nil,nil,{},time,{dt=time.dt,alpha=1},nil,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.queue)
     clear(&f.events.items)
 }

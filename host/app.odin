@@ -227,6 +227,7 @@ App :: struct {
     // only its own functions in those phases.
     played:[GAME_FRAMES_KEPT]Played_World,
     played_count:int,
+    content_policy:Content_Policy, // where the content the simulation asks for loads: app_game_frame sets it for the frame it runs
     first_view:core.World_Id, // world waiting for this frame's draw before local play
     opening:^Player_Opening, // the player is drawing its launch scene behind the loading screen
 
@@ -301,6 +302,7 @@ App :: struct {
 World_Slot :: struct {
     data:rawptr, // nil while free
     generation:u32,
+    replaced:bool, // a scene replaced it: world_prepare readies it before its next tick
 }
 
 // cause: what failed and why, in the temporary allocator; empty with no error.
@@ -553,7 +555,7 @@ world_register :: proc(app:^App,at:int,data:rawptr) -> bool {
     slot:=&app.worlds[at]
     slot.generation+=1
     if slot.generation==0 {slot.generation=1}
-    slot.data=data
+    slot.data,slot.replaced=data,false
     if id:=core.world_storage_of(app_world_ref(app,data),core.World_Id);id!=nil {id^={u32(at),slot.generation}}
     return core.world_attach(app.info,data,app.shared,app.allocator)
 }

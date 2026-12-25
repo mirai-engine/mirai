@@ -526,7 +526,6 @@ section_gone :: proc(w:core.World_Ref,documents:Documents,e:core.Entity,out:^[dy
 }
 
 // The Ids of the entities of a scene, from documents; nil when it cannot be read.
-@(private)
 scene_locals :: proc(documents:Documents,scene:base.Asset_Id) -> []base.Entity_Id {
     if documents.open==nil {return nil}
     file:=documents.open(documents.user,scene)

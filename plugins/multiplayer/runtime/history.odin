@@ -12,6 +12,7 @@ Authoritative :: struct {
     tick:u32,
     mask,available:u64,
     checked:bool,
+    hides:bool, // Pose.hidden changed with it
 }
 
 // The states of the server kept for a predicted replica: a row of the
@@ -43,6 +44,7 @@ authoritative_capture :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
         record^={object=r.object,tick=command.tick,mask=command.mask}
     }
     record.available,record.checked=r.available,false
+    record.hides||=r.hides
     copy(words,command.words)
 }
 
@@ -136,7 +138,8 @@ components_known :: proc(s:^Net_Session,t:^Net_Type,command:^wire.Command,words:
 @(private)
 record_components_differ :: proc(s:^Net_Session,r:^Replica,tick:u32,command:^wire.Command,absent:wire.Fragment_Mask) -> (table,words:int,differs:bool) {
     t:=net_type(s,r.type)
-    mask:=components_mask(s,t)&command.mask
+    // What names nothing here yet is not taken, whatever was predicted.
+    mask:=components_mask(s,t)&command.mask&~wire.object_references_pending(&s.host,command)
     for k in 0..<t.count {
         if absent&(wire.Fragment_Mask(1)<<uint(k))!=0 {mask&~=wire.type_fragment_mask(&s.protocol,t.type,t.first+k)}
     }
@@ -182,6 +185,9 @@ authoritative_apply :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,baseline:bo
             wire.object_read(&s.host,&command,0,&pose,max(u64))
             if t.motion>=0 {wire.object_read(&s.host,&command,t.motion,&motion,max(u64))}
             pose_apply(s,w,n,r.entity,t,pose,motion,false)
+            if command.tick==tick {
+                if authority,_:=authority_slot(s,&r,int(tick)%s.client.history);authority.hides {pose_visibility(n.hidden,r.entity,pose.hidden)}
+            }
         }
     }
     core.world_settle(w)
@@ -211,9 +217,11 @@ parents_refresh :: proc(s:^Net_Session,w:core.World_Ref,r:^Replica) {
 
 @(private)
 references_refresh :: proc(s:^Net_Session,w:core.World_Ref) {
-    revision:=wire.object_binding_revision(&s.host)
-    if revision==s.client.bindings {return}
-    s.client.bindings=revision
+    // The tree too: a part of an object comes with its prefab, after the object is bound.
+    revision,tree:=wire.object_binding_revision(&s.host),u64(0)
+    if hierarchy:=core.world_storage_of(w,core.Hierarchy);hierarchy!=nil {tree=hierarchy.version}
+    if revision==s.client.bindings && tree==s.client.hierarchy {return}
+    s.client.bindings,s.client.hierarchy=revision,tree
     es:=core.world_entities(w)
     for &r in s.client.replicas[:s.client.replica_high] {
         if r.object==0 || !core.alive(es,r.entity) {continue}

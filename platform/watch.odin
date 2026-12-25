@@ -16,8 +16,8 @@ Watch_Desc :: struct {
     recursive:bool,
     hidden:bool,          // also names that start with a dot; they are skipped otherwise, folders included
     report_existing:bool, // report the files that were already there as Created
-    file_capacity:int,    // files remembered; 4096 when zero
-    path_bytes:int,       // bytes of their relative paths, plus two per file; 66 per file when zero
+    file_capacity:int,    // most files remembered, their room made as they appear; WATCH_FILES when zero
+    path_bytes:int,       // most bytes of their relative paths, plus two per file; 66 per file when zero
 }
 Watch_Error :: enum u8 {None,Capacity_Exhausted,Not_Found,Out_Of_Memory}
 Watch_Event_Kind :: enum u8 {Created,Changed,Removed}
@@ -33,6 +33,9 @@ Watch_Stats :: struct {
 }
 
 WATCH_DEPTH :: 32
+WATCH_FILES :: 1<<16
+@(private)
+WATCH_FILES_FIRST :: 1024 // the room a watch starts with
 WATCH_PATH_BYTES :: 1024 // longest path of a watched file, root included
 // The budget of a poll is counted in files listed. Opening a folder costs
 // the system about as much as listing this many of them, and sweeping this
@@ -63,7 +66,7 @@ Watch_Slot :: struct {
     recursive,hidden,report_existing:bool,
     files:[]Watch_File, // open addressing, a power of two at most half full
     file_count,file_capacity:int,
-    text:[]u8,text_used,text_dead:int,
+    text:[]u8,text_used,text_dead,text_capacity:int,
     path:[WATCH_PATH_BYTES]u8,root_length,path_length:int, // root, a slash, and the folder or file being visited
     levels:[WATCH_DEPTH]Watch_Level,depth:int,
     phase:Watch_Phase,
@@ -72,7 +75,6 @@ Watch_Slot :: struct {
     sweep:int,
     // An entry already read from its folder that could not be finished in the last poll.
     held:bool,held_entry:Dir_Entry,held_name:[WATCH_PATH_BYTES]u8,
-    compact:bool,
     notify:Dir_Notify,
     notified:bool, // the system tells when something under the folder changes
     stats:Watch_Stats,
@@ -118,11 +120,13 @@ watch_create :: proc(p:^Platform,desc:Watch_Desc) -> (watch:Watch,error:Watch_Er
     w:=&p.watches.slots[index]
     generation:=w.generation
     w^={generation=generation,used=true,recursive=desc.recursive,hidden=desc.hidden,report_existing=desc.report_existing,first_pass=true}
-    w.file_capacity=desc.file_capacity if desc.file_capacity>0 else 4096
+    w.file_capacity=desc.file_capacity if desc.file_capacity>0 else WATCH_FILES
+    w.text_capacity=desc.path_bytes if desc.path_bytes>0 else w.file_capacity*66
+    first:=min(w.file_capacity,WATCH_FILES_FIRST)
     slots:=4
-    for slots<w.file_capacity*2 {slots*=2}
+    for slots<first*2 {slots*=2}
     files,files_error:=make([]Watch_File,slots,p.allocator)
-    text,text_error:=make([]u8,desc.path_bytes if desc.path_bytes>0 else w.file_capacity*66,p.allocator)
+    text,text_error:=make([]u8,min(w.text_capacity,first*66),p.allocator)
     when ODIN_OS==.Darwin {
         // Space for the directories too, with the map at most half full.
         capacity:=clamp(w.file_capacity*4,64,8192)
@@ -168,7 +172,6 @@ watch_stats :: proc(p:^Platform,watch:Watch) -> Watch_Stats {
 watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (count:int,pass_complete:bool) {
     w:=watch_slot(p,watch)
     if w==nil {return 0,false}
-    if w.compact {watch_compact(w)}
     left:=budget
     for left>0 && count<len(events) {
         switch w.phase {
@@ -249,14 +252,13 @@ watch_poll :: proc(p:^Platform,watch:Watch,budget:int,events:[]Watch_Event) -> (
                 }
                 continue
             }
-            if w.file_count>=w.file_capacity || w.text_used+2+relative_length>len(w.text) {
-                if w.text_dead>0 && w.file_count<w.file_capacity {
-                    // Room can be made, but not now: the events of this call point into the text.
-                    w.held=true;w.held_entry=entry;w.compact=true
+            if !watch_fits(w,relative_length) {
+                if count>0 {
+                    // Room is made in the next call: the events of this one point into the text.
+                    w.held=true;w.held_entry=entry
                     return count,false
                 }
-                w.stats.untracked+=1
-                continue
+                if !watch_room(p,w,relative_length) {w.stats.untracked+=1;continue}
             }
             file:=watch_insert(w,hash,relative)
             file.size=entry.size;file.modified=entry.modified;file.pass=u16(w.pass)
@@ -295,6 +297,41 @@ watch_find :: proc(w:^Watch_Slot,hash:u64,relative:string) -> ^Watch_File {
         if file.hash==hash && string(w.text[file.offset:][:file.length])==relative {return file}
     }
 }
+// Whether one more file fits in the room there is, with a relative path of length bytes.
+@(private)
+watch_fits :: proc(w:^Watch_Slot,length:int) -> bool {
+    return w.file_count<w.file_capacity && w.file_count*2<len(w.files) && w.text_used+2+length<=len(w.text)
+}
+// Makes room for one more file: the paths of removed files go, and the tables double up to the
+// capacities of the watch. False when the file does not fit in them, or without memory.
+@(private)
+watch_room :: proc(p:^Platform,w:^Watch_Slot,length:int) -> bool {
+    if w.file_count>=w.file_capacity {return false}
+    if w.text_used+2+length>len(w.text) {
+        if w.text_dead*4>=len(w.text) || len(w.text)>=w.text_capacity {watch_compact(w)}
+        if used:=w.text_used+2+length;used>len(w.text) && used<=w.text_capacity {
+            text,error:=make([]u8,min(max(len(w.text)*2,used),w.text_capacity),p.allocator)
+            if error!=nil {return false}
+            copy(text,w.text[:w.text_used])
+            delete(w.text,p.allocator)
+            w.text=text
+        }
+    }
+    if w.file_count*2>=len(w.files) {
+        files,error:=make([]Watch_File,len(w.files)*2,p.allocator)
+        if error!=nil {return false}
+        mask:=len(files)-1
+        for file in w.files {
+            if file.length==0 {continue}
+            i:=int(file.hash)&mask
+            for files[i].length!=0 {i=(i+1)&mask}
+            files[i]=file
+        }
+        delete(w.files,p.allocator)
+        w.files=files
+    }
+    return watch_fits(w,length)
+}
 // The caller has checked that the file and its path fit.
 @(private)
 watch_insert :: proc(w:^Watch_Slot,hash:u64,relative:string) -> ^Watch_File {
@@ -330,7 +367,6 @@ watch_remove :: proc(w:^Watch_Slot,index:int) {
 // is alive when the file found by its name is the one stored at its place.
 @(private)
 watch_compact :: proc(w:^Watch_Slot) {
-    w.compact=false
     if w.text_dead==0 {return}
     used:=0
     for at:=0;at<w.text_used; {

@@ -34,16 +34,33 @@ import "plugins:vfx/runtime/effect"
 
 GRAVITY :: [3]f32{0,-9.81,0} // of the particles of an effect view, which are of no place (fields.odin)
 
+// What the latest trigger of an emitter was.
+Particle_Trigger :: enum u8 {
+    Start,   // a new cycle of the layers of burst_count, a bit each
+    Restart, // another generation
+    Burst,   // burst_count births now
+}
+
+// Seconds a replica still shows a trigger of another end after its tick: past the states that
+// came late, and never what ended before it was seen.
+TRIGGER_RECENT :: 1.0
+
 // What every effect does at its entity, whatever the effect.
-@(component)
+@(component,replicated)
 Particle_Emitter :: struct {
     particle:base.Asset_Id, // a .particle; none: effect.PARTICLE_DEFAULTS
     active:bool,            // it emits while the world plays (start and stop set it); clearing it lets the particles alive finish
     loop:bool,              // the cycle of the effect starts again when it ends
-    preview:bool,           // in the editor, while the world does not play, it emits and starts over when it is done
+    preview:bool `mirai:"local"`, // emits and repeats in the editor
     preset:effect.Particle_Preset,
-    destroy_when_done:bool, // while playing, the entity and what hangs from it go once every emitter there is done
-    bindings:[RESOURCES]Binding, // named Vfx program resource bindings (entity or grid)
+    burst_seq:u16 `mirai:"hidden,readonly"`, // latest trigger, wrapping
+    burst_kind:Particle_Trigger `mirai:"hidden,readonly"`,
+    burst_count:u32 `mirai:"hidden,readonly"`,
+    burst_layer:u8 `mirai:"hidden,readonly"`, // layer + 1, zero for all
+    burst_tick:u64 `mirai:"hidden,readonly"`, // of the latest trigger
+    cycle_tick:u64 `mirai:"hidden,readonly"`, // its cycle without loop began at; 0: not known
+    destroy_when_done:bool `mirai:"local"`, // remove the subtree once all its emitters finish
+    bindings:[RESOURCES]Binding `mirai:"local"`, // named program resources (entity or grid)
 }
 
 PARTICLE_EMITTER_DEFAULT :: Particle_Emitter{active=true,loop=true,preview=true}
@@ -176,6 +193,7 @@ particles_tick :: proc(
     worlds:^core.Table(core.World_Transform,.Read),hierarchy:core.Ref(core.Hierarchy),entities:core.Commands,
     clocks:^Particle_Clocks,sync:^Particle_Sync,channels:^Particle_Channels,
     requests:^Particle_Requests,births:core.Ref(core.Births),listeners:^core.Table(Particle_Channel,.Read),
+    remotes:^core.Table(core.Remote,.Read),targets:^core.Table(core.Pose_Target,.Read),parents:^core.Table(core.Parent,.Read),network:core.Ref(core.Network),
     time:core.Time,frame:core.Frame_Time,assets:^host.Assets,problems:^core.Problems,sources:core.Ref(scene.Simulation_Sources),
 ) {
     if clocks.playing!=time.playing {
@@ -212,7 +230,8 @@ particles_tick :: proc(
     prune(clocks,emitters,c_emitters)
     prune(clocks,worlds,c_worlds)
     dt:=time.playing?time.dt:max(frame.dt,0)
-    requests_apply(requests,emitters,overrides,clocks,effects,problems,time.playing,hierarchy)
+    requests_apply(requests,emitters,overrides,clocks,effects,problems,time,hierarchy,remotes)
+    client:=network.ptr!=nil && network.role==.Client
     done:[dynamic]core.Entity
     done.allocator=context.temp_allocator
     // Which emitters wait: those past the cull_distance of their effect from
@@ -222,6 +241,15 @@ particles_tick :: proc(
     for e,emitter,world in core.each_joined(&placed) {
         clock:=clocks_resolve(clocks,effects,overrides,e,emitter)
         if clock==nil {continue}
+        if time.playing && (!clock.followed || clock.burst_seq!=emitter.burst_seq || clock.active!=emitter.active) {
+            remote:=!core.owned(remotes,e)
+            if client || remote {
+                trigger_follow(clocks,e,clock,emitter,remote,core.tick_shown(targets,parents,e,time),time.dt)
+            } else if !clock.followed && emitter.active && !emitter.loop && emitter.cycle_tick==0 {
+                core.edit(emitters,e).cycle_tick=time.tick
+            }
+            clock.burst_seq,clock.active,clock.followed=emitter.burst_seq,emitter.active,true
+        }
         clock.culled=false
         reach,most:=clock.emission.cull_distance,clock.emission.max_instances
         if reach<=0 && most==0 {continue}
@@ -246,7 +274,7 @@ particles_tick :: proc(
             }
             all_done&&=layer_clock.done
         }
-        if time.playing && all_done && emitter.destroy_when_done {append(&done,e)}
+        if time.playing && all_done && emitter.destroy_when_done && core.owned(remotes,e) {append(&done,e)}
     }
     for e in done {
         if subtree_done(emitters,clocks,hierarchy,e) {core.destroy(entities,e)}

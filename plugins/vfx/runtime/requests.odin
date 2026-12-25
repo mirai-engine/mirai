@@ -71,40 +71,100 @@ request_value_remove :: proc(requests:^Particle_Requests,e:core.Entity,name:stri
 }
 request_values_clear :: proc(requests:^Particle_Requests,e:core.Entity) {core.push(&requests.queue,Particle_Request{entity=e,command=.Values_Clear})}
 
+// Begins the cycle of the layers of an emitter whose own is over; a bit each of those that began.
 @(private)
-clock_start :: proc(c:^Emitter_Clock,looping:bool) {
-    if !c.done && (looping || c.time<f64(c.emission.duration)) {return}
-    // Keep any finishing tail at its actual age across a cycle reset.
-    for &b in c.births[:c.birth_count] {b.time-=c.time}
-    c.last-=c.time
-    c.time,c.pending,c.done,c.program_until,c.emitting=0,0,false,0,false
+start_layers :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,looping:bool) -> (began:u32) {
+    for layer in 0..=int(clock.layers) {
+        c:=clock_find(clocks,e,layer)
+        if c==nil || !c.done && (looping || c.time<f64(c.emission.duration)) {continue}
+        clock_begin(c)
+        began|=u32(1)<<uint(layer)
+    }
+    return
+}
+#assert(effect.PARTICLE_LAYERS<=32)
+
+// Applies a trigger to the clocks of an emitter, of layer named-1 or, for 0, of all.
+@(private)
+trigger_layers :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,
+                       kind:Particle_Trigger,count:u32,named:u8) -> (applied:bool) {
+    for layer in 0..=int(clock.layers) {
+        if named!=0 && int(named)!=layer+1 {continue}
+        c:=clock_find(clocks,e,layer)
+        if c==nil {continue}
+        switch kind {
+        case .Start:
+            if count&(u32(1)<<uint(layer))==0 {continue}
+            clock_begin(c)
+        case .Restart: clock_restart(c)
+        case .Burst:
+            if c.paused {continue}
+            births_add(c,c.time,count,count,0)
+            c.done=false
+        }
+        applied=true
+    }
+    return
+}
+
+// The emitter tells the other ends of a trigger its clock took here already.
+@(private)
+trigger_tell :: proc(emitter:^Particle_Emitter,clock:^Emitter_Clock,kind:Particle_Trigger,count:u32,layer:u8,tick:u64) {
+    emitter.burst_seq+=1
+    emitter.burst_kind,emitter.burst_count,emitter.burst_layer,emitter.burst_tick=kind,count,layer,tick
+    if kind!=.Burst {emitter.cycle_tick=tick}
+    clock.burst_seq,clock.active,clock.followed=emitter.burst_seq,emitter.active,true
+}
+
+// Takes what another end started of an emitter since its clock last looked, also of one this client
+// predicts: its own triggers are in the clock already (trigger_tell). What ended before it was seen
+// is passed over; tick: the one the emitter is shown at.
+@(private)
+trigger_follow :: proc(clocks:^Particle_Clocks,e:core.Entity,clock:^Emitter_Clock,emitter:Particle_Emitter,
+                       remote:bool,tick:u64,dt:f32) {
+    age:=f64(tick-min(emitter.cycle_tick,tick))*f64(dt)
+    if (remote || !clock.followed) && emitter.active && !clock.active {
+        if emitter.loop || emitter.cycle_tick==0 || age<=TRIGGER_RECENT {
+            start_layers(clocks,e,clock,emitter.loop)
+        } else {
+            for layer in 0..=int(clock.layers) {
+                if c:=clock_find(clocks,e,layer);c!=nil {clock_begin(c);c.time=age}
+            }
+        }
+    }
+    newer:=i16(emitter.burst_seq-clock.burst_seq)>0 if clock.followed else emitter.burst_seq!=0
+    if newer && f64(tick-min(emitter.burst_tick,tick))*f64(dt)<=TRIGGER_RECENT {
+        trigger_layers(clocks,e,clock,emitter.burst_kind,emitter.burst_count,emitter.burst_layer)
+    }
 }
 
 // The requests since the last step, applied in order.
 @(private)
 requests_apply :: proc(
     requests:^Particle_Requests,emitters:^core.Table(Particle_Emitter),overrides:^core.Table(Particle_Override),
-    clocks:^Particle_Clocks,effects:Clock_Effects,problems:^core.Problems,playing:bool,
-    hierarchy:core.Ref(core.Hierarchy),
+    clocks:^Particle_Clocks,effects:Clock_Effects,problems:^core.Problems,time:core.Time,
+    hierarchy:core.Ref(core.Hierarchy),remotes:^core.Table(core.Remote,.Read),
 ) {
+    playing:=time.playing
     for &request in core.take(&requests.queue) {
         if request.command==.Run_Tree {
             matched:=0
             restart_live:=request.count!=0
             for e:=request.entity;e!=core.NONE;e=core.subtree_next(hierarchy,request.entity,e) {
                 if !core.has(emitters,e) {continue}
+                if playing && !core.owned(remotes,e) {matched+=1;continue}
                 emitter:=core.edit(emitters,e)
                 clock:=clocks_resolve(clocks,effects,overrides,e,emitter^)
                 if clock==nil {continue}
                 if playing {emitter.active=true} else {emitter.preview=true}
                 for layer in 0..=int(clock.layers) {
-                    c:=clock_find(clocks,e,layer)
-                    if c==nil {continue}
-                    c.paused=false
-                    if restart_live {
-                        clock_restart(c)
-                    } else {clock_start(c,emitter.loop)}
+                    if c:=clock_find(clocks,e,layer);c!=nil {c.paused=false}
                 }
+                kind,began:=Particle_Trigger.Restart,u32(0)
+                if restart_live {
+                    trigger_layers(clocks,e,clock,.Restart,0,0)
+                } else {kind,began=.Start,start_layers(clocks,e,clock,emitter.loop)}
+                if playing && (restart_live || began!=0) {trigger_tell(emitter,clock,kind,began,0,time.tick)}
                 matched+=1
             }
             if matched==0 {
@@ -122,31 +182,26 @@ requests_apply :: proc(
         if error==.None {
             #partial switch request.command {
             case .Start,.Stop:
+                if playing && !core.owned(remotes,request.entity) {continue}
                 emitter:=core.edit(emitters,request.entity)
                 active:=request.command==.Start
                 if playing {emitter.active=active} else {emitter.preview=active}
                 if active {
-                    for layer in 0..=int(clock.layers) {
-                        c:=clock_find(clocks,request.entity,layer)
-                        if c!=nil {clock_start(c,emitter.loop)}
-                    }
+                    began:=start_layers(clocks,request.entity,clock,emitter.loop)
+                    if playing && began!=0 {trigger_tell(emitter,clock,.Start,began,0,time.tick)}
                 }
-            case .Restart,.Pause,.Resume,.Burst:
+            case .Restart,.Burst:
                 if int(request.layer)>int(clock.layers)+1 {error=.Invalid_Value;break}
+                if request.command==.Burst && request.count==0 {continue}
+                if playing && !core.owned(remotes,request.entity) {continue}
+                kind:=Particle_Trigger.Burst if request.command==.Burst else .Restart
+                if trigger_layers(clocks,request.entity,clock,kind,request.count,request.layer) && playing {
+                    trigger_tell(core.edit(emitters,request.entity),clock,kind,request.count,request.layer,time.tick)
+                }
+            case .Pause,.Resume:
                 for layer in 0..=int(clock.layers) {
-                    if request.command==.Burst && request.layer!=0 && int(request.layer)!=layer+1 {continue}
                     c:=clock_find(clocks,request.entity,layer)
-                    if c==nil {continue}
-                    #partial switch request.command {
-                    case .Restart: clock_restart(c)
-                    case .Pause: c.paused=true
-                    case .Resume: c.paused=false
-                    case .Burst:
-                        if !c.paused && request.count>0 {
-                            births_add(c,c.time,request.count,request.count,0)
-                            c.done=false
-                        }
-                    }
+                    if c!=nil {c.paused=request.command==.Pause}
                 }
             case .Value,.Value_Remove,.Values_Clear:
                 // The row an earlier request of this step adds, too.

@@ -45,7 +45,7 @@ data_has_one_writing_library_and_commands_make_entities :: proc(t:^testing.T) {
 @(step="fixed") state_step :: proc(state:^State,requests:^Requests,board:^Board,reports:^Reports) {}
 @(step="fixed") things_make :: proc(commands:Commands,entities:Ref(Entities),things:^Table(Thing,.Read)) {}
 @(step="fixed") things_count :: proc(entities:Ref(Entities),things:^Table(Thing)) {}
-@(step="fixed") things_age :: proc(things:^Table(Thing)) {}
+@(step="fixed",prepare) things_age :: proc(things:^Table(Thing)) {}
 `
     game_source:=`package game
 import "mirai:core"
@@ -69,6 +69,7 @@ import "mirai:core"
         testing.expect(t,strings.contains(text,"if cursor_changed {w.storage_revisions[") && strings.contains(text,"p_core.ref(&view_reports))") && strings.contains(text,"if ticked && p_core.events_age(&w.reports.log) {w.storage_revisions[") && strings.contains(text,"info.events_age=events_age"),text)
         // One of the frame keeps its cursor in the World, which a World replaced under it rewinds.
         testing.expect(t,strings.contains(text,"p_core.events_read(&view_reports.log,&w.frame_cursors[0])") && strings.contains(text,"w.frame_cursors[1]=min(w.frame_cursors[1],p_core.log_end(w.reports.lost.log))") && strings.contains(text,"info.events_rewind=events_rewind"),text)
+        testing.expect(t,strings.contains(text,`name="things_age",library="core",phases={.Fixed,},loops={.Game,},prepare=true,`) && strings.contains(text,`name="things_count",library="core",phases={.Fixed,},loops={.Game,},prepare=false,`),text)
         // The settle is one loop of core over the tables of the World: none is written for it.
         testing.expect(t,!strings.contains(text,"settle :: proc") && !strings.contains(text,"info.settle"),text)
         count:=strings.index(text,"p_core.things_count(")

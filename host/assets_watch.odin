@@ -110,7 +110,7 @@ app_watch_project :: proc(app:^App,root:string,user:rawptr,
     if app.assets==nil || app.platform==nil || receive==nil {return false}
     aw:=&app.assets_watch
     if aw.project_events==nil {
-        watch,error:=platform.watch_create(app.platform,{path=root,recursive=true,file_capacity=1<<16})
+        watch,error:=platform.watch_create(app.platform,{path=root,recursive=true})
         if error!=.None {return false}
         if aw.watch!=0 {
             app_assets_watch_now(app)

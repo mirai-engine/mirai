@@ -9,8 +9,12 @@ import "mirai:editor/api"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:online"
+import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
+
+ACCOUNT_RETRY :: 3*time.Second
+ACCOUNT_RETRY_MAX :: 60*time.Second // while the server has no seat for the watch
 
 ACCOUNT_LOSS :: "If you lose every approved device and all recovery codes, you lose access to your account."
 
@@ -33,7 +37,8 @@ Account_View :: struct {
     pair_expires:i64,
     revoking:[64]u8,
     scroll:f32,
-    checked:time.Tick,
+    retry:time.Tick,
+    backoff:time.Duration, // last wait for a seat to watch from, or for the server while hidden; zero once it watches
     inspected:[65]u8, // last invitation previewed automatically
 }
 
@@ -107,6 +112,73 @@ account_codes_confirm :: proc(a:^Account_View) {
     a.refresh=true
 }
 
+@(private)
+account_new_invitation :: proc(previous,next:^Account_Task,now:i64) -> bool {
+    if previous==nil || previous.me.user_id=="" || previous.me.user_id!=next.me.user_id ||
+       previous.params.server!=next.params.server {return false}
+    for invite in next.invites.invites {
+        if invite.expires_at<=now {continue}
+        seen:=false
+        for old in previous.invites.invites {
+            if old.invite_id==invite.invite_id {seen=true;break}
+        }
+        if !seen {return true}
+    }
+    return false
+}
+
+@(private)
+account_backoff :: proc(a:^Account_View) -> time.Tick {
+    a.backoff=clamp(2*a.backoff,ACCOUNT_RETRY,ACCOUNT_RETRY_MAX)
+    return time.tick_add(time.tick_now(),a.backoff)
+}
+
+@(private)
+account_view_set :: proc(s:^Session,t:^Kai_Team,q:^Account_Task) {
+    a:=&t.account
+    // Hidden, an outage keeps the last account read: the watch comes back to it, and an invitation
+    // that came meanwhile is told from those it had.
+    if !a.visible && q.error==.Unreachable && account_signed_in(t) && q.params.server==account_server(t) {
+        account_task_free(q)
+        a.retry=account_backoff(a)
+        return
+    }
+    if s.app!=nil && s.app.platform!=nil && q.params.server==account_server(t) &&
+       !platform.input_frame(s.app.platform).window.focused &&
+       account_new_invitation(a.view,q,time.to_unix_seconds(time.now())) {
+        platform.window_flash(s.app.platform,.Until_Focused)
+    }
+    account_task_free(a.view)
+    a.view=q
+    if q.method=="account.pair" {
+        copy(a.pair_code[:],q.pair.short_code)
+        a.pair_expires=q.pair.expires_at
+    }
+    // Unauthorized without a watch: the server has no pending request of this device.
+    if q.me.user_id!="" || q.error==.Unauthorized && q.watch==nil {a.pair_code,a.pair_expires={},0}
+    a.retry={}
+    if q.watch!=nil {a.backoff=0}
+    else if q.error==.Unreachable || a.pair_expires>time.to_unix_seconds(time.now()) {
+        a.retry=time.tick_add(time.tick_now(),ACCOUNT_RETRY)
+    } else if q.me.user_id!="" {a.retry=account_backoff(a)}
+    if q.me.user_id!="" {
+        if len(q.me.pending)>0 && a.approving=={} {
+            copy(a.approving[:],q.me.pending[0].request_id)
+        }
+    }
+    if q.me.user_id!="" && t.machine.name=="" {
+        for d in q.me.devices {
+            if d.current {
+                if remote.machine_profile_set(&t.machine,q.me.display_name,d.device_name)==.None {
+                    t.reread=true
+                }
+                break
+            }
+        }
+    }
+    editor_ui_wake(s)
+}
+
 account_poll :: proc(s:^Session,t:^Kai_Team) {
     a:=&t.account
     if a.reply!=nil {account_task_free(a.reply);a.reply=nil}
@@ -117,8 +189,25 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
             editor_ui_wake(s)
         }
     }
-    if shown && !a.visible {a.refresh=true}
+    if shown && !a.visible && (a.view==nil || a.view.watch==nil) {a.refresh=true}
     a.visible=shown
+    if v:=a.view;v!=nil && v.watch!=nil && v.params.server==account_server(t) {
+        w:=v.watch
+        if next:=sync.atomic_exchange(&w.pending,nil);next!=nil {
+            next.watch,v.watch=w,nil
+            account_view_set(s,t,next)
+        }
+        if sync.atomic_load(&w.ended) {
+            if a.task==nil {
+                account_watch_free(w)
+                a.view.watch=nil
+                a.refresh=true
+            }
+        } else if a.refresh && !w.pairing {
+            sync.atomic_store(&w.refresh,true)
+            a.refresh=false
+        }
+    }
     if q:=a.task;q!=nil {
         if !sync.atomic_load(&q.done) {return}
         if q.ticket!=0 {
@@ -163,32 +252,11 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
             a.codes=q
             if s.projects!=nil {projects_view_set(s,.Account)}
         case q.method=="account.me" || q.method=="account.pair" && q.error==.None:
-            account_task_free(a.view)
-            a.view=q
-            if q.method=="account.pair" {
-                copy(a.pair_code[:],q.pair.short_code)
-                a.pair_expires=q.pair.expires_at
-            }
-            if q.me.user_id!="" {
-                a.pair_code,a.pair_expires={},0
-                if len(q.me.pending)>0 && a.approving=={} {
-                    copy(a.approving[:],q.me.pending[0].request_id)
-                }
-            }
-            if q.me.user_id!="" && t.machine.name=="" {
-                for d in q.me.devices {
-                    if d.current {
-                        if remote.machine_profile_set(&t.machine,q.me.display_name,d.device_name)==.None {
-                            t.reread=true
-                        }
-                        break
-                    }
-                }
-            }
+            account_view_set(s,t,q)
         case:
             if q.error!=.None {notify(s,q.why)}
             else if q.method=="friends.invite" {notify(s,"Invitation sent")}
-            a.refresh=true
+            account_changed_here(t)
             account_task_free(q)
         }
     }
@@ -202,18 +270,13 @@ account_poll :: proc(s:^Session,t:^Kai_Team) {
         a.show_key,a.show_blocked=false,false
         a.refresh=true
     }
-    if !shown || s.projects.view==.Settings && s.projects.advanced {return}
-    if a.pair_expires>time.to_unix_seconds(time.now()) && time.tick_since(a.checked)>5*time.Second {
-        a.refresh=true
-    }
-    if a.view!=nil && (a.view.me.user_id!="" || a.view.error!=.Unauthorized) &&
-       time.tick_since(a.checked)>15*time.Second {
-        a.refresh=true
-    }
+    // Hidden, only the watch of an account already open comes back.
+    if shown?s.projects.view==.Settings && s.projects.advanced:!account_signed_in(t) {return}
+    if a.retry!={} && time.tick_since(a.retry)>=0 {a.refresh=true}
     if a.refresh {
         if _,_,ok:=vcs.server_parse(server);!ok {return}
         a.refresh=false
-        a.checked=time.tick_now()
+        a.retry={}
         if why:=account_start(t,"account.me",{server=server},0);why!="" {notify(s,why)}
     }
 }
@@ -239,6 +302,11 @@ account_codes_build :: proc(s:^Session,a:^Account_View) {
 account_signed_in :: proc(t:^Kai_Team) -> bool {
     v:=t.account.view
     return v!=nil && v.params.server==account_server(t) && v.me.user_id!=""
+}
+
+// The watch reports what this account changes. Without one, read the account again.
+account_changed_here :: proc(t:^Kai_Team) {
+    if !account_signed_in(t) || t.account.view.watch==nil {t.account.refresh=true}
 }
 
 account_page :: proc(s:^Session) {

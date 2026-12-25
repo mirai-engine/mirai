@@ -14,16 +14,22 @@ import "mirai:third_party/sqlite"
 
 @(private)
 request_account :: proc(sv:^Service,se:^hub.Caller,kind:online.Msg,id:u32,r:^kai.Reader) -> bool {
-    connected:=make([dynamic]kai.Key,context.temp_allocator)
+    if kind==.Account_Watch || kind==.Account_Pair_Watch {
+        if !hub.whole(r) {return hub.settle(se,id,.Invalid_Argument)}
+        return hub.settle(se,id,watch_begin(sv,se,id,kind==.Account_Pair_Watch))
+    }
+    present:map[kai.Principal_Id]bool
     if kind==.Friend_List {
+        present=make(map[kai.Principal_Id]bool,context.temp_allocator)
         sync.mutex_lock(&sv.lock)
-        for x in sv.slots {if x.c!=nil {append(&connected,x.c.peer)}}
+        for &x in sv.slots {if x.watching && x.watch_user!={} {present[x.watch_user]=true}}
         sync.mutex_unlock(&sv.lock)
     }
     w:=kai.writer_make(context.temp_allocator)
-    revoke:kai.Key
+    change:Account_Change
     e:=account_transaction(sv,se.key,hub.rate_ip(kai.ip_of(se.c.remote.address)),kind,r,&w,
-                           connected[:],&revoke)
+                           present,&change)
+    revoke:=change.revoke
     if e!=.None {
         if e==.Last_Admin {
             return hub.refuse(se,id,.Unauthorized,online.LAST_DEVICE_REFUSAL)
@@ -57,7 +63,13 @@ request_account :: proc(sv:^Service,se:^hub.Caller,kind:online.Msg,id:u32,r:^kai
 
 @(private)
 account_transaction :: proc(sv:^Service,key:kai.Key,ip:kai.Ip,kind:online.Msg,r:^kai.Reader,w:^kai.Writer,
-                            connected:[]kai.Key,revoke:^kai.Key) -> authority.Error {
+                            present:map[kai.Principal_Id]bool,change:^Account_Change) -> authority.Error {
+    committed:=false
+    defer {if committed {account_changed(sv,change^)}}
+    // Match admission takes these locks in the same order.
+    match:=kind==.Account_Me || kind==.Friend_Match_Invite
+    if match {sync.mutex_lock(&sv.matches.lock)}
+    defer {if match {sync.mutex_unlock(&sv.matches.lock)}}
     binding:=kind==.Account_Register || kind==.Account_Recover ||
              kind==.Account_Pair_Approve || kind==.Account_Device_Revoke
     if binding {sync.mutex_lock(&sv.membership_lock)}
@@ -84,10 +96,12 @@ account_transaction :: proc(sv:^Service,key:kai.Key,ip:kai.Ip,kind:online.Msg,r:
         now=time.to_unix_seconds(time.now())
     }
     sql_run(db,"BEGIN IMMEDIATE") or_return
-    committed:=false
     defer {if !committed {sql_run(db,"ROLLBACK")}}
     failed_attempt:=false
-    e:=account_apply(sv,user,key,kind,r,w,now,connected,revoke,&failed_attempt,members)
+    if kind!=.Account_Me && kind!=.Friend_List && kind!=.Friend_Invites_Poll {
+        change.user=user
+    }
+    e:=account_apply(sv,user,key,kind,r,w,now,present,change,&failed_attempt,members)
     if e!=.None {return e}
     if !hub.whole(r) {return .Invalid_Argument}
     if w.failed {return .Out_Of_Memory}
@@ -145,7 +159,8 @@ code_digest :: proc(code:string,id:=online.Pair_Request_Id{},key:=kai.Key{}) -> 
 
 @(private)
 account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.Msg,
-                      r:^kai.Reader,w:^kai.Writer,now:i64,connected:[]kai.Key,revoke:^kai.Key,
+                      r:^kai.Reader,w:^kai.Writer,now:i64,present:map[kai.Principal_Id]bool,
+                      change:^Account_Change,
                       failed_attempt:^bool,members:[][]authority.Member) -> authority.Error {
     db:=sv.accounts.db
     #partial switch kind {
@@ -170,6 +185,7 @@ account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.
         }
     case .Account_Recover:
         uid:=by_handle(db,kai.read_sized(r)) or_return
+        change.user=uid
         code,device:=kai.read_sized(r),kai.read_sized(r)
         if len(code)!=32 {return .Invalid_Argument}
         sql_run(db,`UPDATE recovery_codes SET used_at=?
@@ -179,6 +195,7 @@ account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.
         bind_device(db,uid,key,device,now,members) or_return
     case .Account_Pair_Request:
         uid:=by_handle(db,kai.read_sized(r)) or_return
+        change.user=uid
         if !hub.rate_take(&sv.accounts.pair_users,([16]u8)(uid),now,60,12) {return .Busy}
         device:=kai.read_sized(r)
         if !kai.name_valid(device) {return .Invalid_Argument}
@@ -205,15 +222,18 @@ account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.
         code:=kai.read_sized(r)
         approve:=kai.read_value(r,u8)
         if !hub.whole(r) || approve>1 {return .Invalid_Argument}
-        s:=sql_prepare(db,`SELECT device_name,expires_at,code_hash FROM device_requests
+        s:=sql_prepare(db,`SELECT device_name,expires_at,code_hash,attempts+1=max_attempts
+            FROM device_requests
             WHERE request_id=? AND public_key=? AND user_id=? AND status=0
             AND attempts<max_attempts`,id,target,user) or_return
         defer sqlite.finalize(s)
         if !(sql_row(s) or_return) {return .Unauthorized}
         if sqlite.column_int64(s,1)<=now {return .Expired}
+        change.pair=target
         if approve==0 {return sql_run(db,"DELETE FROM device_requests WHERE request_id=?",id)}
         digest:=sql_blob(s,2,[32]u8) or_return
         if len(code)!=8 || digest!=code_digest(code,id,target) {
+            if sqlite.column_int64(s,3)==0 {change.pair={}}
             failed_attempt^=true
             return sql_run(db,"UPDATE device_requests SET attempts=attempts+1 WHERE request_id=?",id)
         }
@@ -231,10 +251,11 @@ account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.
             if force==0 {return .Last_Admin}
             account_team_check(db,members,user,target,true) or_return
         }
-        revoke^=target
+        change.revoke=target
         return sql_run(db,"DELETE FROM device_requests WHERE public_key=?",target)
     case .Account_Profile_Set:
         name:=kai.read_sized(r)
+        change.profile=true
         presence:=kai.read_value(r,u8)
         if !kai.name_valid(name) || presence>1 {return .Invalid_Argument}
         return sql_run(db,"UPDATE users SET display_name=?,presence_opt_in=? WHERE id=?",
@@ -272,7 +293,14 @@ account_apply :: proc(sv:^Service,user:kai.Principal_Id,key:kai.Key,kind:online.
             if w.failed {return .Out_Of_Memory}
             w.data[start],w.data[start+1]=u8(count),u8(count>>8)
         }
-    case: return social_apply(db,user,kind,r,w,now,connected)
+        m:=account_match(sv,user,now)
+        kai.write_value(w,m.match_id)
+        if m.match_id!={} {
+            kai.write_value(w,m.game_id)
+            kai.write_value(w,m.release_id)
+            kai.write_value(w,u8(m.joinable))
+        }
+    case: return social_apply(sv,user,kind,r,w,now,present,change)
     }
     return .None
 }
@@ -285,14 +313,11 @@ blocked :: proc(db:^sqlite.Db,a,b:kai.Principal_Id) -> (yes:bool,e:authority.Err
 }
 
 @(private)
-social_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,kind:online.Msg,r:^kai.Reader,
-                     w:^kai.Writer,now:i64,connected:[]kai.Key) -> authority.Error {
+social_apply :: proc(sv:^Service,user:kai.Principal_Id,kind:online.Msg,r:^kai.Reader,
+                     w:^kai.Writer,now:i64,present:map[kai.Principal_Id]bool,
+                     change:^Account_Change) -> authority.Error {
+    db:=sv.accounts.db
     if kind==.Friend_List {
-        present:=make(map[kai.Principal_Id]bool,context.temp_allocator)
-        for k in connected {
-            uid,revoked:=device_binding(db,k) or_return
-            if !revoked && uid!={} {present[uid]=true}
-        }
         rows:=sql_prepare(db,`SELECT u.id,u.handle,u.display_name,f.state,u.presence_opt_in
           FROM users u JOIN (
             SELECT CASE WHEN user_low=?1 THEN user_high ELSE user_low END AS other,
@@ -333,6 +358,7 @@ social_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,kind:online.Msg,r:^kai.
         if kind==.Friend_Block && other=={} {other=by_handle(db,kai.read_sized(r)) or_return}
     }
     if r.short || user==other || other=={} {return .Invalid_Argument}
+    change.other=other
     low,high:=user,other
     if mem.compare(low[:],high[:])>0 {low,high=high,low}
     #partial switch kind {
@@ -356,21 +382,20 @@ social_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,kind:online.Msg,r:^kai.
             block:=kai.read_value(r,u8)
             if block>1 {return .Invalid_Argument}
             if block==0 {
+                change.other={}
                 return sql_run(db,"DELETE FROM blocks WHERE blocker=? AND blocked=?",user,other)
             }
             sql_run(db,"INSERT OR IGNORE INTO blocks VALUES(?,?,?)",user,other,now) or_return
         }
         sql_run(db,"DELETE FROM friendships WHERE user_low=? AND user_high=?",low,high) or_return
+        if sqlite.changes(db)==0 {change.other={}}
         return sql_run(db,`DELETE FROM friend_invites WHERE (from_user=?1 AND to_user=?2)
                           OR (from_user=?2 AND to_user=?1)`,low,high)
     case .Friend_Match_Invite:
-        game:=kai.read_value(r,online.Game_Id)
-        release:=kai.read_value(r,online.Release_Id)
         match:=kai.read_value(r,online.Match_Id)
-        token:=kai.read_sized(r)
-        expires:=i64(kai.read_value(r,i64le))
-        if game=={} || release=={} || match=={} || !kai.name_valid(token) ||
-           expires<=now || expires>now+86400 {return .Invalid_Argument}
+        seconds:=i64(kai.read_value(r,u32le))
+        if !hub.whole(r) || match=={} || seconds<1 || seconds>86400 {return .Invalid_Argument}
+        m,token:=match_invitation(sv,user,match,now) or_return
         ok:=sql_scalar(db,`SELECT count(*) FROM friendships
             WHERE user_low=? AND user_high=? AND status=1`,low,high) or_return
         if ok==0 || (blocked(db,user,other) or_return) {return .Unauthorized}
@@ -379,7 +404,7 @@ social_apply :: proc(db:^sqlite.Db,user:kai.Principal_Id,kind:online.Msg,r:^kai.
         sql_run(db,`DELETE FROM friend_invites WHERE expires_at<=?
             OR (from_user=? AND to_user=? AND match_id=?)`,now,user,other,match) or_return
         return sql_run(db,"INSERT INTO friend_invites VALUES(?,?,?,?,?,?,?,?,?)",
-                       id,user,other,game,release,match,token,now,expires)
+                       id,user,other,m.game,m.release,match,token,now,now+seconds)
     case: return .Invalid_Argument
     }
     return .None

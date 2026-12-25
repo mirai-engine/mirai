@@ -24,9 +24,7 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
             sql_run(a.db,"DELETE FROM device_requests WHERE expires_at<=?",now)
         }
     }
-    sync.mutex_lock(&sv.matches.lock)
-    for &x in sv.matches.live {if x.expires<=now {x={}}}
-    sync.mutex_unlock(&sv.matches.lock)
+    match_expire(sv,now)
     b:=sv.backing
     names,e:=b.list(b.data,MATCH_PREFIX,context.temp_allocator)
     if e!=.None {return}
@@ -35,7 +33,11 @@ service_sweep :: proc(data:rawptr,server:^hub.Server,now:i64) {
         if len(name)!=len(MATCH_PREFIX)+32 ||
            !kai.hex_parse(name[len(MATCH_PREFIX):],id[:]) {continue}
         m,v,err:=match_read(b,id)
-        if err==.None && i64(m.expires_at)<=now-3600 {
+        if err!=.None {continue}
+        // One announced since now was read is no ended match.
+        if ended:=match_active(&m,now);ended!=.Expired && ended!=.Gone {continue}
+        match_end(sv,id) // the server may have been stopped as it ended
+        if i64(m.expires_at)<=now-3600 {
             b.put(b.data,name,nil,v)
         }
     }

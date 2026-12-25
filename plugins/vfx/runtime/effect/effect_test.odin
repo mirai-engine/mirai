@@ -17,6 +17,7 @@ particle_effects_keep_their_values_parameters_hidden_fields_and_assets :: proc(t
     info.rate,info.render,info.material,info.sub_particle,info.trigger=120,.Ribbon,{3,4},{5,6},.Death
     info.bursts[1]={time=0.5,count=9,cycles=2,interval=0.1}
     info.velocity={{-1,2,0},{1,3,0}}
+    info.shape,info.shape_offset=.Cylinder,{0.5,-1.5,2}
     info.size_over_life.values[1]=0.25
     info.light={color={1,0.5,0.2},intensity=400,range=8,radius=0.1,fraction=0.5,max_lights=12,indirect=1,scattering=0.5}
     info.blend,info.distortion=.Distort,0.12
@@ -130,6 +131,9 @@ invalid_effects_say_which_field_and_how_to_correct_it :: proc(t:^testing.T) {
     cases:=[?]Case{
         {proc(p:^Particle_Info) {p.speed[1]=math.inf_f32(1)},"speed"},
         {proc(p:^Particle_Info) {p.shell=2},"shell"},
+        {proc(p:^Particle_Info) {p.shape=Particle_Shape(9)},"shape"},
+        {proc(p:^Particle_Info) {p.shape_offset.y=math.nan_f32()},"shape_offset"},
+        {proc(p:^Particle_Info) {p.shape_offset.z=math.inf_f32(-1)},"shape_offset"},
         {proc(p:^Particle_Info) {p.size_over_life.times[2]=0.1},"size_over_life"},
         {proc(p:^Particle_Info) {p.color_over_life.times[0]=-1},"color_over_life"},
         {proc(p:^Particle_Info) {p.size_over_life.values[3]=-1},"size_over_life"},

@@ -1,123 +1,18 @@
 package abilities_multiplayer
 
-import "base:runtime"
-import "core:math/linalg"
 import "mirai:core"
 import inp "mirai:engine/input"
-import mm "mirai:std/math"
 import ab "plugins:abilities/runtime"
 import anim "plugins:animation/runtime"
+import rewind "plugins:animation_multiplayer/runtime"
 import multiplayer "plugins:multiplayer/runtime"
 import phys "plugins:physics/runtime"
 
 // Lag compensation of the rays of abilities. On a server, a pellet that the seat of a remote player
 // aimed is judged where that player saw the others: at the tick its input says it showed them
-// (multiplayer.rewind_tick), against the hit zones of each entity with multiplayer.Rewind as they
-// were then, or its colliders at its pose then without zones, and against the rest of the world as
-// it is. The zones of rewound entities are kept per tick in a ring as deep as the history of the
-// poses (multiplayer.Rewind_History). It runs by itself between abilities_step and abilities_shots;
-// nothing in the world moves, and the game calls nothing.
-
-// The places of the zones of an entity in a tick.
-Zone_Rewound :: struct {
-    entity:core.Entity,
-    jumped:bool,
-    placed_bits:u16,
-    placed:[anim.HIT_ZONES]anim.Zone_Placed,
-}
-
-Zone_Frame :: struct {
-    tick:u64, // 0: empty
-    count:int,
-    entries:[]Zone_Rewound, // room for as many entities as the poses of multiplayer.Rewind_History
-}
-
-// Server: a frame per tick, by tick modulo its length, as many as Rewind_History has. Of this end:
-// neither copied with the world nor sent.
-@(storage,life="world_host")
-Zone_History :: struct {
-    frames:[]Zone_Frame,
-    entries:[]Zone_Rewound,
-    allocator:runtime.Allocator,
-}
-
-zone_history_free :: proc(history:^Zone_History) {
-    delete(history.frames,history.allocator)
-    delete(history.entries,history.allocator)
-    history^={}
-}
-
-// The ring of slots ticks with room for the zones of entities entities each, made when the session
-// first records zones, as a load: a stable tick does not allocate. False without memory.
-zone_history_make :: proc(history:^Zone_History,slots,entities:int,allocator:runtime.Allocator) -> bool {
-    zone_history_free(history)
-    history.allocator=allocator
-    error:runtime.Allocator_Error
-    if history.frames,error=make([]Zone_Frame,slots,allocator);error!=nil {return false}
-    if history.entries,error=make([]Zone_Rewound,slots*entities,allocator);error!=nil {zone_history_free(history);return false}
-    for &frame,index in history.frames {frame.entries=history.entries[index*entities:][:entities]}
-    return true
-}
-
-// At the end of a tick on a server, after the poses: the zones of every entity with Rewind that has
-// placed ones, under the number of the tick. Nothing runs in a world without zones.
-@(step="fixed",loops="game",stage="end",after="rewind_record",before="net_tick_tail")
-abilities_rewind_record :: proc(
-    session:core.Ref(multiplayer.Net_Session),time:core.Time,
-    poses:^core.Table(anim.Hit_Zone_Pose,.Read),rewinds:core.Ref(multiplayer.Rewind_History),
-    history:^Zone_History,allocator:runtime.Allocator,problems:^core.Problems,
-) {
-    if core.count(poses)==0 && len(history.frames)==0 {return}
-    if session.ptr==nil || !session.host_ready || session.mode!=.Server || time.resimulating || rewinds.ptr==nil {return}
-    slots:=len(rewinds.frames)
-    if slots==0 {return}
-    entities:=len(rewinds.frames[0].poses)
-    if len(history.frames)!=slots || len(history.frames[0].entries)!=entities {
-        if !zone_history_make(history,slots,entities,allocator) {
-            core.report(problems,core.NONE,"abilities.rewind","the hit zones of %d ticks for lag compensation were not made (out of memory); free memory, or lower Net_Settings.replication.history_seconds or rewind_entities",slots-1)
-            return
-        }
-    }
-    frame:=&history.frames[time.tick%u64(slots)]
-    frame.tick,frame.count=time.tick,0
-    saved:=&rewinds.frames[time.tick%u64(slots)]
-    if saved.tick!=time.tick {return}
-    for p in saved.poses[:saved.count] {
-        pose:=core.get(poses,p.entity) or_continue
-        if pose.placed_bits==0 {continue}
-        frame.entries[frame.count]={p.entity,p.jumped,pose.placed_bits,pose.placed}
-        frame.count+=1
-    }
-}
-
-// The zones of e at a tick with fraction: between the frames of the two ticks around it, or the
-// one before a teleport (multiplayer.REWIND_TELEPORT). False when the history does not have it.
-zones_at :: proc(history:^Zone_History,e:core.Entity,tick:f64) -> (zones:Zone_Rewound,ok:bool) {
-    if history==nil || tick<0 {return}
-    whole:=u64(tick)
-    zones=zone_find(history,e,whole) or_return
-    after,has_after:=zone_find(history,e,whole+1)
-    fraction:=f32(tick-f64(whole))
-    if !has_after || after.jumped || fraction<=0 || after.placed_bits!=zones.placed_bits {return zones,true}
-    for &at,i in zones.placed {
-        if zones.placed_bits&(u16(1)<<u16(i))==0 {continue}
-        next:=after.placed[i]
-        if linalg.length(next.position-at.position)>multiplayer.REWIND_TELEPORT {continue}
-        at={linalg.lerp(at.position,next.position,fraction),mm.quat_nlerp(at.rotation,next.rotation,fraction)}
-    }
-    return zones,true
-}
-
-@(private)
-zone_find :: proc(history:^Zone_History,e:core.Entity,tick:u64) -> (zones:Zone_Rewound,ok:bool) {
-    if len(history.frames)==0 || tick==0 {return}
-    frame:=&history.frames[tick%u64(len(history.frames))]
-    if frame.tick!=tick {return}
-    for &entry in frame.entries[:frame.count] {
-        if entry.entity==e {return entry,true}
-    }
-    return
-}
+// (multiplayer.rewind_tick), against the hit zones of each entity with multiplayer.Rewind and of the
+// rigs that hang from it as they were then, or its colliders at its pose then without zones, and against
+// the rest of the world as it is. It runs between abilities_step and abilities_shots without moving the world.
 
 // What the lag compensation of a tick reads.
 @(params)
@@ -126,7 +21,7 @@ Rewind_World :: struct {
     net_seats:^core.Table(multiplayer.Net_Seat,.Read),
     inputs:core.Ref(multiplayer.Remote_Inputs),
     rewinds:core.Ref(multiplayer.Rewind_History),
-    history:core.Ref(Zone_History),
+    history:core.Ref(rewind.Zone_History),
     marked:^core.Table(multiplayer.Rewind,.Read),
     physics:core.Ref(phys.Physics_State),
     zone_sets:^core.Table(anim.Hit_Zone_Set,.Read),
@@ -152,20 +47,35 @@ abilities_rewind :: proc(shots:^ab.Ability_Shots,w:Rewind_World) {
 }
 
 // Where a pellet stops when the entities with Rewind are where they were at tick: their zones then
-// (their colliders then, without zones), and the rest of the world as it is now.
+// (their colliders then, without zones), and the rest of the world as it is now. The zones of a rig
+// that hangs from one of them are hits of that one.
 shot_rewind :: proc(w:^Rewind_World,shot:^ab.Ability_Shot,tick:f64) -> ab.Shot_Hit {
     present:=ab.Shot_World{physics=w.physics,zone_sets=w.zone_sets,zone_poses=w.zone_poses,zones=w.zones}
     marked:=w.marked.entities[:core.count(w.marked)]
-    best:=ab.shot_cast(&present,shot,marked)
+    passes:=make([dynamic]core.Entity,0,2*len(marked),context.temp_allocator)
+    append(&passes,..marked)
+    for e in marked {
+        at:=0
+        for zones in rewind.zones_next(w.history.ptr,e,tick,&at) {
+            if zones.entity!=e {append(&passes,zones.entity)}
+        }
+    }
+    best:=ab.shot_cast(&present,shot,passes[:])
     for e in marked {
         if e==shot.aim || e==shot.user {continue}
-        if zones,found:=zones_at(w.history.ptr,e,tick);found {
-            set,has:=core.get(w.zone_sets,e)
+        at:=0
+        zoned:=false
+        for zones in rewind.zones_next(w.history.ptr,e,tick,&at) {
+            zones:=zones
+            zoned=true
+            // Placed by other definitions than those now, before a reload: they are of no shape.
+            pose,_:=core.get(w.zone_poses,zones.entity)
+            if pose.generation!=zones.generation || zones.generation!=core.records_generation(w.zones) {continue}
+            set,has:=core.get(w.zone_sets,zones.entity)
             hit:=anim.zones_ray(anim.zones_of(w.zones,set.zones) if has else nil,zones.placed[:],zones.placed_bits,shot.origin,shot.direction,best.distance,shot.radius) or_continue
             best={entity=e,point=hit.point,normal=hit.normal,distance=hit.distance,zone=i8(hit.zone),tags=hit.tags}
-            continue
         }
-        if w.rewinds.ptr==nil {continue}
+        if zoned || w.rewinds.ptr==nil {continue}
         position,rotation:=multiplayer.rewind_pose(w.rewinds.ptr,e,tick) or_continue
         hit:=phys.raycast_at(w.physics,e,position,rotation,shot.origin,shot.direction,best.distance) or_continue
         if hit.distance<best.distance {best={entity=e,point=hit.point,normal=hit.normal,distance=hit.distance,zone=-1}}

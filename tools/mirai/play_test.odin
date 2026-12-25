@@ -12,7 +12,8 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
 
-PLAY_TEST_USAGE :: "play test [project] [scenario... [--rollback] [--gpu] | --packaged [--clients N] " +
+PLAY_TEST_USAGE :: "play test [project] [scenario... [--rollback] [--gpu | --no-gpu] | " +
+    "--packaged [--clients N] " +
     "[--ticks N] [--latency MS] [--jitter MS] [--loss PCT]] [--timeout S] [--release] [--store folder]"
 
 // The folder and extension of the scenarios of a project, as the editor reads
@@ -22,9 +23,10 @@ PLAY_SCENARIO_EXTENSION :: ".mirai"
 
 // mirai play test: plays the scenarios of a project, gameplay tests written as
 // files, in a headless editor: the session of the project (mirai session), or
-// one it opens for them and closes, which takes a GPU only for a scenario that
-// needs one (play_scenario_gpu) or with --gpu. A scenario is named by its name in
-// tests/scenarios or by its path; none: all of tests/scenarios. Prints a line
+// a CPU session followed by a GPU session for steps that need it. --gpu runs
+// everything on a GPU and --no-gpu skips GPU scenarios unless named explicitly.
+// Name a scenario in tests/scenarios or give its path. Omit names for the whole
+// folder. Prints a line
 // per scenario and, for one that fails, the step and what its method
 // answered. Exit 0 when all pass, 1 when one fails, 2 when they cannot run.
 cmd_play_test :: proc(root:string,args:[]string) -> int {
@@ -33,15 +35,20 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
     if !taken {return 2}
     remaining,timeout,timeout_problem:=play_timeout_take(rest)
     if timeout_problem!="" {fmt.eprintfln("mirai play test: %s",timeout_problem);return 2}
+    gpu,no_gpu:=slice.contains(remaining,"--gpu"),slice.contains(remaining,"--no-gpu")
+    if gpu && no_gpu {
+        fmt.eprintln("mirai play test: --gpu and --no-gpu are mutually exclusive")
+        return 2
+    }
     if slice.contains(remaining,"--packaged") {
         return play_packaged(root,remaining,mode,store_root,timeout.startup)
     }
     folder:="."
     names:=make([dynamic]string,context.temp_allocator)
-    rollback,gpu,first:=false,false,true
+    rollback,first:=false,true
     for arg in remaining {
         if arg=="--rollback" {rollback=true;continue}
-        if arg=="--gpu" {gpu=true;continue}
+        if arg=="--gpu" || arg=="--no-gpu" {continue}
         if !positional(arg) {return argument_unknown("play test",arg)}
         if first {
             first=false
@@ -53,27 +60,52 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
         fmt.eprintfln("mirai play test: %s is not a project (%s is missing); give the project first",folder,project.PROJECT_FILE)
         return 2
     }
-    folder=project.path_absolute(folder)
+    folder=project.path_absolute(folder,context.temp_allocator)
     files,problem:=play_scenario_files(folder,names[:])
     if problem!="" {fmt.eprintfln("mirai play test: %s",problem);return 2}
 
-    if !gpu {gpu=play_scenarios_gpu(files)}
-
-    file,reused,code:=session_borrow(root,folder,mode,"play test",store_root,timeout.startup,no_gpu=!gpu)
-    if code!=0 {return code}
-    defer if !reused {session_close(folder,file,true)}
-    if gpu && file.device=="" {
-        fmt.eprintfln("mirai play test: the open session has no GPU and the scenarios need one; close it with mirai session stop %s",folder)
+    cpu_files,gpu_files,skipped:=play_scenario_batches(files,gpu,no_gpu)
+    if len(names)>0 && len(skipped)>0 {
+        fmt.eprintfln("mirai play test: %s needs a GPU; remove --no-gpu",skipped[0])
         return 2
     }
+    for path in skipped {fmt.printfln("SKIP %s (needs GPU)",path)}
+    failed:=0
+    for batch,i in ([2][]string{cpu_files,gpu_files}) {
+        if len(batch)==0 {continue}
+        // session_borrow checks for an answering editor before opening one. Reuse it
+        // in the requested order, checking its device before running even the first step.
+        needs_gpu:=i==1
+        file,reused,code:=session_borrow(root,folder,mode,"play test",store_root,
+                                         timeout.startup,no_gpu=!needs_gpu)
+        if code!=0 {return code}
+        defer if !reused {session_close(folder,file,true)}
+        paths:=batch
+        if reused && !needs_gpu && len(gpu_files)>0 {paths,needs_gpu=files,true}
+        if needs_gpu && file.device=="" {
+            fmt.eprintfln("mirai play test: the open session has no GPU and the scenarios need "+
+                          "one; close it with mirai session stop %s",folder)
+            return 2
+        }
+        failures,ran:=play_scenario_run(folder,file,paths,rollback,timeout)
+        if !ran {return 2}
+        failed+=failures
+        if reused {break}
+    }
+    total:=len(files)-len(skipped)
+    detail:=len(skipped)>0?fmt.tprintf(" (%d skipped)",len(skipped)):""
+    fmt.printfln("%d of %d scenarios passed%s.",total-failed,total,detail)
+    return failed>0?1:0
+}
 
+play_scenario_run :: proc(folder:string,file:api.Port_File,files:[]string,rollback:bool,
+                          timeout:Play_Timeout) -> (failed:int,ok:bool) {
     Step :: struct {method,name:string,passed:bool,tick:u64,result:json.Value,error:string}
     Report :: struct {
         path:string,passed:bool,failure:string,tick,rollback_ticks:u64,steps:int,ran:[]Step,
         evidence:struct {peer:json.Value,recent_events:[]json.Value},
     }
     Result :: struct {scenarios:[]Report}
-    failed:=0
     scratch:virtual.Arena
     defer virtual.arena_destroy(&scratch)
     for path in files {
@@ -85,12 +117,12 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
             context.temp_allocator,watch={file.pid,session_log_path(folder),"mirai play test"})
         if !called {
             fmt.eprintfln("mirai play test: %s: %s",path,api.error_text(err,context.temp_allocator))
-            return 2
+            return failed,false
         }
         result:Result
         if json.unmarshal_string(response,&result,allocator=context.temp_allocator)!=nil || len(result.scenarios)!=1 {
             fmt.eprintfln("mirai play test: %s: the editor answered %s",path,response)
-            return 2
+            return failed,false
         }
         report:=result.scenarios[0]
         if report.passed {
@@ -114,18 +146,25 @@ cmd_play_test :: proc(root:string,args:[]string) -> int {
             fmt.printfln("  %s answered %s",last.method,string(answer))
         }
     }
-    fmt.printfln("%d of %d scenarios passed.",len(files)-failed,len(files))
-    return failed>0?1:0
+    return failed,true
 }
 
-// Whether some scenario of files needs a GPU. One that cannot be read needs
-// none: the editor says what is wrong with it.
-play_scenarios_gpu :: proc(files:[]string) -> bool {
+// Preserve order within each session. Unreadable files go to the editor for diagnostics.
+play_scenario_batches :: proc(files:[]string,gpu,no_gpu:bool) ->
+                         (cpu_files,gpu_files,skipped:[]string) {
+    if gpu {return nil,files,nil}
+    cpu:=make([dynamic]string,context.temp_allocator)
+    drawn:=make([dynamic]string,context.temp_allocator)
     for path in files {
         text,error:=os.read_entire_file(path,context.temp_allocator)
-        if error==nil && play_scenario_gpu(string(text)) {return true}
+        if error==nil && play_scenario_gpu(string(text)) {
+            append(&drawn,path)
+        } else {
+            append(&cpu,path)
+        }
     }
-    return false
+    if no_gpu {return cpu[:],nil,drawn[:]}
+    return cpu[:],drawn[:],nil
 }
 
 // Whether a step of a scenario needs the renderer, or the mixer, which a
@@ -179,9 +218,6 @@ play_scenario_files :: proc(folder:string,names:[]string) -> (files:[]string,pro
     return list[:],""
 }
 
-// What a run of scenarios opens its session with: no GPU while the game alone
-// answers every step of every file, one when any step of any file draws or
-// hears.
 @(test)
 a_run_of_scenarios_takes_a_gpu_only_for_a_step_that_needs_one :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"scenarios")
@@ -198,20 +234,46 @@ a_run_of_scenarios_takes_a_gpu_only_for_a_step_that_needs_one :: proc(t:^testing
         {"record",`{"method":"play.record"}`,true},
         {"sound",`{"method":"play.audio"}`,true},
         {"audit",`{"method":"play.audit"}`,true},
+        {"qa",`{"method":"play.qa.start"}`,true},
         {"exposure",`{"method":"play.check","params":{"conditions":[{"view":"ev100","compare":"Less","value":9}]}}`,true},
         {"plugin",`{"method":"play.unknown"}`,true},
     }
-    files:[len(cases)]string
+    files:[len(cases)+1]string
+    plain:=make([dynamic]string,context.temp_allocator)
+    drawn:=make([dynamic]string,context.temp_allocator)
     for c,i in cases {
         files[i]=fmt.tprintf("%s/%s.mirai",folder,c.name)
         text:=fmt.tprintf(`{{"scene":"a.scene","start":{{"players":1}},"steps":[%s]}}`,c.steps)
         if !testing.expect(t,os.write_entire_file(files[i],transmute([]u8)text)==nil) {return}
-        testing.expectf(t,play_scenarios_gpu(files[i:i+1])==c.gpu,"%s takes a GPU: %v",c.name,!c.gpu)
+        testing.expectf(t,play_scenario_gpu(text)==c.gpu,"%s takes a GPU: %v",c.name,!c.gpu)
+        if c.gpu {append(&drawn,files[i])} else {append(&plain,files[i])}
     }
     broken:=fmt.tprintf("%s/broken.mirai",folder)
     testing.expect(t,os.write_entire_file(broken,transmute([]u8)string(`{"steps":[`))==nil)
-    testing.expect(t,!play_scenarios_gpu({broken}) && !play_scenarios_gpu({files[0],files[1],files[2],files[3]}))
-    testing.expect(t,play_scenarios_gpu({files[0],broken,files[4]}))
+    files[len(cases)]=broken
+    append(&plain,broken)
+    cpu,gpu,skipped:=play_scenario_batches(files[:],false,false)
+    testing.expect(t,slice.equal(cpu,plain[:]) && slice.equal(gpu,drawn[:]) && len(skipped)==0)
+    cpu,gpu,skipped=play_scenario_batches(files[:],false,true)
+    testing.expect(t,slice.equal(cpu,plain[:]) && len(gpu)==0 && slice.equal(skipped,drawn[:]))
+    cpu,gpu,skipped=play_scenario_batches(files[:],true,false)
+    testing.expect(t,len(cpu)==0 && slice.equal(gpu,files[:]) && len(skipped)==0)
+    cpu,gpu,skipped=play_scenario_batches(drawn[:],false,true)
+    testing.expect(t,len(cpu)==0 && len(gpu)==0 && slice.equal(skipped,drawn[:]))
+}
+
+@(test)
+play_test_rejects_conflicting_device_flags_and_named_gpu_steps_without_a_gpu :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    testing.expect_value(t,cmd_play_test("",{"--gpu","--no-gpu"}),2)
+    folder:=base.test_folder(t,"play-test-device")
+    if folder=="" {return}
+    manifest:=project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)
+    path:=project.path(folder,"capture.mirai",allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(manifest,"{}")==nil) {return}
+    text:=`{"steps":[{"method":"capture"}]}`
+    if !testing.expect(t,os.write_entire_file(path,transmute([]u8)text)==nil) {return}
+    testing.expect_value(t,cmd_play_test("",{folder,path,"--no-gpu"}),2)
 }
 
 @(test)
@@ -265,16 +327,16 @@ capture_and_audit_request_the_same_graphics_presets :: proc(t:^testing.T) {
 
 @(test)
 packaged_play_options_bound_the_peers_and_link :: proc(t:^testing.T) {
-    o,problem:=packaged_options({"demo","--packaged","--clients=3","--ticks","120",
+    o,problem:=packaged_options({"demo","--packaged","--clients=8","--ticks","120",
         "--latency","20","--jitter=10","--loss","2.5"})
     testing.expect_value(t,problem,"")
-    testing.expect_value(t,o,Packaged_Play{"demo",3,120,20,10,2.5})
+    testing.expect_value(t,o,Packaged_Play{"demo",PACKAGED_CLIENTS,120,20,10,2.5})
     o,problem=packaged_options({"--packaged"})
     testing.expect_value(t,problem,"")
     testing.expect_value(t,o,Packaged_Play{folder=".",clients=1,ticks=60})
     for args in ([][]string{
         {"--packaged","--packaged"},{"--packaged","--rollback"},{"demo","scenario"},
-        {"--clients","0"},{"--clients=4"},{"--clients=2","--clients=2"},
+        {"--clients","0"},{"--clients=9"},{"--clients=2","--clients=2"},
         {"--ticks","-1"},{"--ticks=0"},{"--ticks=100001"},{"--latency=10001"},
         {"--jitter=-1"},{"--loss"},{"--loss=101"},{"--loss=nan"},{"--loss=-1"},
     }) {
@@ -309,6 +371,24 @@ packaged_status_requires_a_clean_handshake_and_continued_connection :: proc(t:^t
         expected:=!peer.ready || count==2
         testing.expect_value(t,packaged_status(&peer,line,2,true),expected)
         if expected {testing.expect_value(t,peer.ready,count==2)}
+    }
+}
+
+// The clients of a packaged run start once its server reports its session: one that comes while the server still
+// loads its map gives up on a port nobody answers. A server and a client of a script stand for the game.
+@(test)
+packaged_clients_wait_for_a_server_that_still_loads :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {
+        folder:=base.test_folder(t,"packaged-start")
+        if folder=="" {return}
+        script :: proc(t:^testing.T,path,body:string) -> bool {
+            text:=fmt.tprintf("#!/bin/sh\ncd \"$(dirname \"$0\")\"\nreport() {{ echo \"status tick=$1 role=$2 net=Connected connections=$3 joined=$4 problems=0 refused=0\" >> \"$out\"; }}\nout=\"$3\"\n%s\n",body)
+            return testing.expect(t,os.write_entire_file(path,transmute([]u8)text,os.perm(0o755))==nil)
+        }
+        server,client:=fmt.tprintf("%s/server",folder),fmt.tprintf("%s/client",folder)
+        if !script(t,server,"sleep 0.4; touch serving; report 0 Server 0 0; while [ ! -e joined ]; do sleep 0.05; done; report 10 Server 1 1; sleep 0.2; report 90 Server 1 1; cat > /dev/null") {return}
+        if !script(t,client,"[ -e serving ] || exit 5; touch joined; report 10 Client 0 1; sleep 0.2; report 90 Client 0 1; cat > /dev/null") {return}
+        testing.expect_value(t,packaged_run({clients=1,ticks=10},server,client,20),"")
     }
 }
 

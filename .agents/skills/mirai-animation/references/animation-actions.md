@@ -45,8 +45,9 @@ grounding or IK while a span is open.
   crosses; going back or jumping does not. It is not replicated.
 - **Blending** is inertial: the new clip shows at once and the difference decays, so only one clip
   is evaluated ([inertialization](../../mirai-std/references/anim-motion.md#inertialization)).
-- **Network:** the owner records what it accepted in `Animation_Played` and the replicas play it at
-  its tick.
+- **Network:** the owner records what it accepted in `Animation_Played` and the replicas play it
+  from its tick, as far in as the tick they are shown at. One heard within `CLIP_RECENT` tells the
+  markers and spans it passed, and a later one does not.
 - **Reloading the set** interrupts the actions under way.
 
 ## Root and movement

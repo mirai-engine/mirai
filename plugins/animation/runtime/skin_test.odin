@@ -416,7 +416,7 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
     play :: proc(w:^Skin_Loop_World,poses:^Rig_Poses,app:^host.App,cache:^Skin_Runtime,state:^Skin_Instances,posed:^erender.Posed_Meshes,skeletons:^Skeleton_Assets,characters:^Character_Assets,sources:^Source_Assets,view:^core.View,problems:^core.Problems,ticks:int) {
         for _ in 0..<ticks {
             time:=core.Time{tick=w.playback.frame,dt=1.0/60,playing=true}
-            animation_prepare(core.read(&w.animations),core.read(&w.attachments),core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,characters,skeletons,app,problems)
+            animation_prepare(core.read(&w.animations),core.read(&w.attachments),nil,core.read(&w.meshes),core.read(&w.skins),&w.modifiers,&w.playback,characters,skeletons,app,problems)
             animation_sample(
                 {core.read(&w.animations),nil,core.read(&w.attachments),core.read(&w.progress),nil,
                     &w.played,&w.transforms,core.read(&w.parents),{},core.read(&w.labels),

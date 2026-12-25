@@ -112,7 +112,7 @@ root_motion_walks_and_turns_a_physical_character_and_leaves_other_bodies_as_they
     anim.play_clip(&f.requests,driven,"advance",fade=0,loop=false)
     progress:core.Table(anim.Animation_Progress);defer core.table_destroy(&progress)
     characters:anim.Character_Assets;defer anim.character_assets_free(&characters)
-    anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,nil)
+    anim.animation_prepare(core.read(&f.animations),core.read(&f.attachments),nil,core.read(&f.meshes),core.read(&f.sources),&f.modifiers,&f.playback,&characters,&f.skeletons,f.app,nil)
     anim.animation_sample(
         {core.read(&f.animations),nil,core.read(&f.attachments),core.read(&progress),nil,&f.played,
             &f.transforms,core.read(&f.parents),core.ref(&f.hierarchy),core.read(&f.names),

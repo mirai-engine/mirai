@@ -1346,7 +1346,7 @@ terrain_edits :: proc(terrains:^core.Table(Terrain),worlds:^core.Table(core.Worl
     compact(&requests.layers,kept)
 }
 
-@(step="fixed",loops="game editor",stage="simulate",before="physics_prepare",stale="World_Transform")
+@(step="fixed",prepare,loops="game editor",stage="simulate",before="physics_prepare",stale="World_Transform")
 terrain_update :: proc(
     commands:core.Commands,terrains:^core.Table(Terrain),chunks:^core.Table(Terrain_Chunk),
     locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),ids:^core.Table(core.Id,.Read),colliders:^core.Table(phys.Collider),
@@ -1394,9 +1394,8 @@ terrain_update :: proc(
             work_wait(data,entry.id)
             load:^Source_Load
             if time.playing {
-                load=data_load_begin(resident,app,entry.id)
                 // Play may have inherited its first version from a synchronous editor read.
-                if load!=nil && load.ticket.link!=nil {load.ticket.replaces=true}
+                load=data_load_begin(resident,app,entry.id,replaces=true)
                 if load==nil || !host.content_available(app,&load.ticket) {data.registry=~app.assets.registry.revision;continue}
             }
             data_reload(data,&entry,app.assets,problems,terrains,load)

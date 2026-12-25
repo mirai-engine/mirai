@@ -3,13 +3,16 @@ package physics_editor
 import "core:fmt"
 import "core:mem"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:host"
+import "mirai:platform"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import phys "plugins:physics/runtime"
 
 @(private)
@@ -19,6 +22,7 @@ Settle_Test_World :: struct {
     using physics:phys.Test_Physics,
     ids:core.Table(core.Id),
     time:core.Time,
+    frame_time:core.Frame_Time,
     id:core.World_Id,
 }
 
@@ -26,6 +30,7 @@ Settle_Test_World :: struct {
 Settle_Test_Shared :: struct {
     meshes:phys.Collider_Meshes,
     problems:core.By_World(core.Problems),
+    grounded:[3]bool, // whether each tick found the floor at x=8 before it stepped
 }
 
 @(private) Settle_Test_Editor :: struct {simulation:Physics_Simulation}
@@ -35,6 +40,9 @@ Settle_Test_Shared :: struct {
 settle_test_physics :: proc(data,shared,editor,app:rawptr) {
     w:=cast(^Settle_Test_World)data
     a:=cast(^host.App)app
+    if w.time.dt>0 && w.time.tick<3 {
+        _,(cast(^Settle_Test_Shared)shared).grounded[w.time.tick]=phys.raycast({&w.state},{8,5,1},{0,-1,0})
+    }
     phys.physics_step(&w.state,core.ref(&w.settings),&w.requests,&w.events,&(cast(^Settle_Test_Shared)shared).meshes,a,w.time,
         core.read(&w.rigids),core.read(&w.colliders),core.read(&w.characters),&w.moves,&w.joints,core.read(&w.statics),core.read(&w.parents),core.read(&w.names),
         &w.transforms,&w.bodies,core.read(&w.replicas),&w.character_states,&w.joint_states,{},nil,{},{},nil,nil,host.app_world_storage(a,data,core.Problems),{},{},{},{},{},{},{},{},{},{},nil,nil)
@@ -61,9 +69,10 @@ Settle_Test :: struct {
 @(private="file")
 settle_test_open :: proc(t:^testing.T,f:^Settle_Test) -> bool {
     f.info=test_info(t,Settle_Test_World) or_return
-    f.steps={{name="physics_step",library="physics",call=settle_test_physics}}
+    f.steps={{name="physics_step",library="physics",call=settle_test_physics,prepare=true}}
     f.info.steps=f.steps[:]
-    f.info.order[.Editor][.Fixed]=f.order[:]
+    f.info.order[.Game][.Fixed],f.info.order[.Editor][.Fixed]=f.order[:],f.order[:]
+    f.info.loops[.Game][.Fixed]=settle_test_physics
     if !testing.expect(t,core.world_init(&f.info,.World,&f.world,context.allocator)) {
         test_info_destroy(&f.info)
         return false
@@ -136,6 +145,98 @@ settle_drops_only_the_given_entities_to_rest_as_one_undo_step :: proc(t:^testing
     testing.expect(t,history.redo(&f.edits,w,&f.selection))
     testing.expect_value(t,editor.entity_world(w,low),low_pose)
     testing.expect_value(t,editor.entity_world(w,high),high_pose)
+}
+
+// An application whose assets are the mesh file of a floor, and a document with a mesh collider of it, 20 m wide.
+@(private="file")
+SETTLE_FLOOR :: base.Asset_Id{0x666c6f6f72,2}
+@(private="file")
+settle_test_floor :: proc(t:^testing.T,f:^Settle_Test,assets:^host.Assets,name:string) -> (floor:core.Entity,ok:bool) {
+    root:=base.test_folder(t,name)
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    vertices:=[4]asset.Vertex{{position={-5,0,-5}},{position={5,0,-5}},{position={-5,0,5}},{position={5,0,5}}}
+    order:=[6]u32{0,2,1,1,2,3}
+    mesh:asset.Mesh_Geometry
+    testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],&mesh,context.temp_allocator)) or_return
+    testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/floor.mesh",root),&types,{id=SETTLE_FLOOR,geometry=mesh}),asset.Error.None) or_return
+    testing.expect(t,host.assets_init(assets,{root=root,capacity=8})) or_return
+    f.app.assets=assets
+    testing.expect(t,jobs.system_init(&f.app.jobs,{threads=2})) or_return
+    floor=settle_test_box(f,"Floor",{},{2,1,2},false)
+    core.add(&f.world.statics,floor,erender.Mesh_Renderer{mesh=SETTLE_FLOOR})
+    core.add(&f.world.colliders,floor,phys.collider_auto())
+    core.settle(&f.info,&f.world,nil)
+    return floor,true
+}
+
+@(private="file")
+settle_test_floor_close :: proc(f:^Settle_Test,assets:^host.Assets) {
+    phys.collider_meshes_free(&f.shared.meshes)
+    host.app_content_destroy(&f.app)
+    if jobs.worker_count(&f.app.jobs)>0 {jobs.system_destroy(&f.app.jobs)}
+    host.assets_destroy(assets)
+}
+
+// The first Play of an editor that drew no frame starts on the ground of a mesh file, as the next one does: its
+// file and its tree load in jobs, one after the other, and a tick that asks for them would run without it.
+@(test)
+the_first_play_starts_with_the_collision_of_the_mesh_files :: proc(t:^testing.T) {
+    f:=new(Settle_Test)
+    defer free(f)
+    if !settle_test_open(t,f) {return}
+    defer settle_test_close(f)
+    assets:host.Assets
+    defer settle_test_floor_close(f,&assets)
+    floor,made:=settle_test_floor(t,f,&assets,"physics-first-play")
+    if !made {return}
+    history.edits_rebase(&f.edits,editor.edited_world(&f.session))
+    for start in ([2]string{"cold","warm"}) {
+        run:=editor.run_create(&f.session,1,0,1)
+        if !testing.expect(t,run!=nil,start) {return}
+        defer {host.app_world_free(&f.app,run.world);run^={}}
+        state:=&(cast(^Settle_Test_World)run.world).state
+        hit,found:=phys.raycast({state},{8,5,1},{0,-1,0})
+        testing.expectf(t,found && hit.entity==floor,"a %s Play has the floor before its first tick: %v",start,hit)
+    }
+}
+
+// A dedicated server, or a player without a renderer, that starts with nothing loaded stands on the map in its
+// first tick, though no editor and no opening view readied it. A mesh collider first asked for later appears in
+// the explicit step that asks, with its tree.
+@(test)
+a_cold_server_starts_with_the_collision_of_the_mesh_files :: proc(t:^testing.T) {
+    f:=new(Settle_Test)
+    defer free(f)
+    if !settle_test_open(t,f) {return}
+    defer settle_test_close(f)
+    assets:host.Assets
+    defer settle_test_floor_close(f,&assets)
+    _,made:=settle_test_floor(t,f,&assets,"physics-cold-server")
+    if !made {return}
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    f.app.platform,f.app.max_ticks=p,4
+    w:=cast(^Settle_Test_World)host.app_world_create(&f.app)
+    if !testing.expect(t,w!=nil && core.world_copy(&f.info,w,&f.world)) {return}
+    defer host.app_world_free(&f.app,w)
+    host.app_scene_replaced(&f.app,host.app_world_ref(&f.app,w))
+    frame :: proc(app:^host.App,w:^Settle_Test_World,step:bool) {
+        platform.frame_begin(app.platform)
+        host.app_game_frame(app,w,host.ALL_PHASES-{.Ui,.Render},step=step,dt=f64(app.tick_dt))
+    }
+    frame(&f.app,w,false)
+    testing.expect(t,w.time.tick==1 && f.shared.grounded[0],"the first tick has the floor")
+    // At another scale, so with another tree.
+    late:=core.create(&w.entities)
+    core.add(&w.transforms,late,core.Transform{{30,0,0},1,{1,1,1.5}})
+    core.add(&w.statics,late,erender.Mesh_Renderer{mesh=SETTLE_FLOOR})
+    core.add(&w.colliders,late,phys.collider_auto())
+    core.settle(&f.info,w,nil)
+    frame(&f.app,w,true)
+    hit,found:=phys.raycast({&w.state},{31,5,1},{0,-1,0})
+    testing.expectf(t,found && hit.entity==late,"an explicit step makes the body it asks for: %v",hit)
 }
 
 // What cannot settle is refused with what failed, with the document and its history as they were;

@@ -13,6 +13,8 @@ import "mirai:core"
 import erender "mirai:engine/render"
 import scene "mirai:engine/scene"
 import "mirai:host"
+import wire "mirai:net"
+import "mirai:std/serial"
 import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:std/geom"
@@ -26,6 +28,7 @@ Emitters_World :: struct {
     using world:Test_World,
     ids:core.Table(core.Id),
     emitters:core.Table(Particle_Emitter),
+    remotes:core.Table(core.Remote),
     worlds:core.Table(core.World_Transform),
     overrides:core.Table(Particle_Override),
     hidden:core.Table(erender.Hidden),
@@ -41,6 +44,8 @@ Emitters_World :: struct {
     clocks:Particle_Clocks,
     requests:Particle_Requests,
     settings:Particle_Settings,
+    targets:core.Table(core.Pose_Target),
+    network:core.Network,
 }
 
 @(private="file")
@@ -105,7 +110,7 @@ expect_births :: proc(t:^testing.T,f:^Emitters_Fixture,name:string,expected:[]f3
 fixture_tick :: proc(f:^Emitters_Fixture,time:core.Time,frame:=FRAME) {
     births:=f.births
     core.events_read(&births.queue,&f.births_cursor)
-    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),{entities=&f.entities},&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
+    particles_tick(&f.emitters,&f.overrides,core.read(&f.worlds),core.ref(&f.hierarchy),core.commands_of(test_world_ref(&f.w)),&f.clocks,&f.sync,&f.channels,&f.requests,core.ref(&births),core.read(&f.listeners),core.read(&f.remotes),core.read(&f.targets),core.read(&f.parents),core.ref(&f.network),time,frame,f.app.assets,&f.problems,core.ref(&f.sources))
     core.events_age(&f.births.queue)
     fixture_settle(f)
 }
@@ -208,6 +213,7 @@ a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
     saved:Particle_Clocks
     defer core.value_free(&saved,type_info_of(Particle_Clocks))
     testing.expect(t,core.value_copy(&saved,&f.clocks,type_info_of(Particle_Clocks)))
+    saved_emitter,_:=core.get(&f.emitters,e)
     for at in 5..<20 {tick(f,e,at)}
     fixture_sync(f,id,TICK)
     shown:=shown_find(&f.sync,e,0)
@@ -215,8 +221,10 @@ a_rollback_does_not_start_the_same_burst_twice :: proc(t:^testing.T) {
     testing.expect_value(t,shown.started,u64(57))
     // The rollback: the clocks of five ticks in, and the ticks again with the same request.
     testing.expect(t,core.value_copy(&f.clocks,&saved,type_info_of(Particle_Clocks)))
+    core.edit(&f.emitters,e)^=saved_emitter
     for at in 5..<20 {tick(f,e,at)}
     clock=clock_find(&f.clocks,e)
+    testing.expect_value(t,clock.burst_seq,u16(1))
     testing.expect_value(t,clock.emitted,u64(57))
     started_before:=shown_find(&f.sync,e,0).started
     spawns:=births_since(clock,&started_before)
@@ -884,12 +892,15 @@ replaying_requests_and_culling_changes_only_clocks_and_birth_pairing :: proc(t:^
         time.tick,time.seconds,time.resimulating=1,f64(time.dt),replay
         fixture_tick(f,time)
     }
+    before_request,_:=core.get(&f.emitters,second)
     tick(f,second,false)
+    after_request,_:=core.get(&f.emitters,second)
     a,b,c:=clock_find(&f.clocks,first)^,clock_find(&f.clocks,second)^,clock_find(&f.clocks,second,1)^
     testing.expect(t,a.culled && !b.culled && b.time>0 && c.emitted>=4)
     channel:=f.clocks.channels[0]
     testing.expect_value(t,channel.emitted,u64(1))
     if !testing.expect(t,core.value_copy(&f.clocks,&saved,type_info_of(Particle_Clocks))) {return}
+    core.edit(&f.emitters,second)^=before_request
     // A missed stamp must be read without filling the renderer cache.
     delete_key(&f.sync.effects,id)
     other:=base.Asset_Id{1,2}
@@ -908,6 +919,8 @@ replaying_requests_and_culling_changes_only_clocks_and_birth_pairing :: proc(t:^
     testing.expect_value(t,tracker.total_allocation_count,i64(0))
     testing.expect_value(t,base.hash64(mem.ptr_to_bytes(&f.sync)),before)
     testing.expect(t,len(f.sync.effects)==1 && f.sync.effects[other]==stamp)
+    replayed,_:=core.get(&f.emitters,second)
+    testing.expect_value(t,replayed,after_request)
     testing.expect(t,clock_find(&f.clocks,first)^==a && clock_find(&f.clocks,second)^==b)
     testing.expect(t,clock_find(&f.clocks,second,1)^==c && f.clocks.channels[0]==channel)
     testing.expect_value(t,f.channels.channels[channel.name].next,u64(1))
@@ -1449,6 +1462,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         collision:effect.Particle_Collision,
         shape:effect.Particle_Shape,
         program:u32,
+        offset:[3]f32,
         reach:[3]f32, // a place a particle reaches
         unbounded:bool,
     }
@@ -1459,6 +1473,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         {name="drag into the wind",drag=3,reach={50*LIFE,SPEED*LIFE,0}},
         {name="inherit",inherit=0.5,reach={0.5*60*LIFE,SPEED*LIFE,0}},
         {name="collision",collision=.World,gravity=1,reach={SPEED*LIFE,0,0}},
+        {name="offset",shape=.Cylinder,offset={0,-300,400},reach={0,-300,400}},
         {name="program",program=1,unbounded=true},
         {name="surface",shape=.Surface,unbounded=true},
     }
@@ -1471,6 +1486,7 @@ emitter_bounds_hold_what_forces_and_motion_reach :: proc(t:^testing.T) {
         info.info=effect.PARTICLE_DEFAULTS
         m:=&info.info
         m.lifetime,m.speed,m.gravity,m.drag,m.inherit_velocity,m.collision,m.shape=LIFE,SPEED,c.gravity,c.drag,c.inherit,c.collision,c.shape
+        m.shape_offset=c.offset
         info.program.id=c.program
         // It moved a metre along x in the frame.
         desc:=Emitter_Desc{id=1,capacity=64,spec=&info,transform=1,previous=1}
@@ -2050,6 +2066,59 @@ stateless_scrubbing_replays_the_same_birth_and_differentiates_its_motion :: proc
     testing.expect(t,abs(p.velocity.x-mean)<1e-5 && abs(p.velocity.y+2*(1-mean))<1e-5)
 }
 
+// A cylinder fills shape_size.x around its axis and shape_size.y to each side of its center,
+// or only its side with a shell of 1; shape_offset moves any shape with the axes of its entity,
+// and speed and radial_speed take a particle straight out of the axis.
+@(test)
+stateless_cylinders_and_offsets_place_births_around_their_entity :: proc(t:^testing.T) {
+    COUNT,RADIUS,HALF :: 256,f32(2),f32(3)
+    spec:=Emitter_Info{info=effect.PARTICLE_DEFAULTS}
+    m:=&spec.info
+    m.lifetime,m.shape,m.shape_size={4,4},.Cylinder,{RADIUS,HALF,9}
+    d:=Emitter_Desc{spec=&spec,id=5,stateless=true,capacity=COUNT,transform=1,spawns=test_burst(COUNT)}
+    for shell in ([]f32{0,1}) {
+        m.shell,m.speed,m.radial_speed=shell,{},0
+        inner,low,high:=max(f32),max(f32),min(f32)
+        start:[COUNT][3]f32
+        for &place,i in start {
+            p,_,live:=stateless_eval(&d,u32(i))
+            place=p.position
+            across:=linalg.length(place.xz)
+            testing.expect(t,live && across<=RADIUS+1e-4 && abs(place.y)<=HALF)
+            inner,low,high=min(inner,across),min(low,place.y),max(high,place.y)
+        }
+        testing.expect(t,inner<0.5 if shell==0 else inner>RADIUS-1e-4)
+        testing.expect(t,low<-0.9*HALF && high>0.9*HALF)
+        for &spawn in d.spawns {if spawn.count>0 {spawn.age=1}}
+        for radial in ([]bool{false,true}) {
+            m.speed,m.radial_speed={},0
+            if radial {m.radial_speed=5} else {m.speed={5,5}}
+            for from,i in start {
+                p,_,_:=stateless_eval(&d,u32(i))
+                want:=[3]f32{from.x,0,from.z}*(5/linalg.length(from.xz))
+                testing.expect(t,linalg.length(p.position-from-want)<1e-3)
+            }
+        }
+        for &spawn in d.spawns {spawn.age=0}
+    }
+    // The offset goes with the turn and the scale of the entity, and leaves what else a birth has.
+    turn:=mm.quat_axis_angle([3]f32{0,0,1},math.PI/2)
+    d.transform=mm.transform_matrix({position={1,2,3},rotation=turn,scale={2,2,2}})
+    // An orbit_radius goes out from the axis of the shape, wherever the offset puts it.
+    m.radial_speed,m.orbit_radius=5,1.5
+    for local in ([]bool{false,true}) {
+        m.local_space=local
+        for shape in effect.Particle_Shape {
+            m.shape,m.shape_offset=shape,{}
+            before,_,_:=stateless_eval(&d,7)
+            m.shape_offset={0,4,-1}
+            after,_,_:=stateless_eval(&d,7)
+            testing.expectf(t,linalg.length(after.position-before.position-{-8,0,-2})<1e-4,"%v: %v",shape,after.position-before.position)
+            testing.expect_value(t,after.velocity,before.velocity)
+        }
+    }
+}
+
 @(test)
 stateless_slots_share_draws_but_never_take_simulation_ranges :: proc(t:^testing.T) {
     sync:Particle_Sync
@@ -2232,4 +2301,219 @@ analytical_motion_matches_integrated_curl_drag_orbit_and_carried_axes :: proc(t:
     p,_,live:=stateless_eval(&d,0)
     testing.expect(t,live && linalg.length(p.position-[3]f32{4,5,0})<1e-4 &&
         linalg.length(p.velocity-[3]f32{0,4-h,0})<1e-4)
+}
+
+@(test)
+replicated_emitters_consume_each_burst_or_restart_once_and_keep_local_bindings :: proc(t:^testing.T) {
+    f,ok:=emitters_fixture(t)
+    if !ok {return}
+    _,info:=core.world_table(test_world_ref(&f.w),Particle_Emitter)
+    if !testing.expect(t,info!=nil && info.replicated==.All) {return}
+    schema:serial.Schema
+    serial.schema_init(&schema)
+    defer serial.schema_destroy(&schema)
+    fragment,described:=serial.schema_add(&schema,Particle_Emitter)
+    if !testing.expect(t,described) {return}
+    protocol:wire.Protocol
+    if !testing.expect(t,wire.protocol_init(&protocol)) {return}
+    defer wire.protocol_destroy(&protocol)
+    kind,registered:=wire.type_register(&protocol,"emitter",{{schema=&schema,type=fragment}})
+    if !testing.expect(t,registered) {return}
+    _,sealed:=wire.protocol_seal(&protocol)
+    if !testing.expect(t,sealed) {return}
+    link:=new(wire.Host)
+    defer free(link)
+    link.desc.protocol=&protocol
+    words:[wire.MAX_STATE_WORDS]u32
+    command:=wire.Command{kind=.Object_Updated,type=kind,words=words[:],mask=max(u64)}
+    owner:=fixture_emitter(f,{particle={42,3},loop=true,preset=.Fire})
+    remote:=fixture_emitter(f,{active=true,preview=true,destroy_when_done=true})
+    core.add(&f.remotes,remote,core.Remote{})
+    core.edit(&f.emitters,remote).bindings[0].entity=owner
+    fixture_settle(f)
+    for count,i in ([3]u32{7,0,13}) {
+        if count==0 {restart(&f.requests,owner)} else {burst(&f.requests,owner,count,0)}
+        fixture_tick(f,TICK)
+        source,_:=core.get(&f.emitters,owner)
+        testing.expect_value(t,source.burst_seq,u16(i+1))
+        testing.expect(t,wire.object_pack(link,kind,0,&source,words[:]))
+        target:=core.edit(&f.emitters,remote)
+        testing.expect(t,wire.object_read(link,&command,0,target))
+        testing.expect(t,target.particle==source.particle && target.loop && !target.active &&
+                         target.preset==.Fire && target.burst_seq==source.burst_seq)
+        testing.expect(t,target.preview && target.destroy_when_done && target.bindings[0].entity==owner)
+        burst(&f.requests,remote,99)
+        for _ in 0..<3 {fixture_tick(f,TICK)}
+        a,b:=clock_find(&f.clocks,owner),clock_find(&f.clocks,remote)
+        testing.expect_value(t,b.emitted,a.emitted)
+        testing.expect_value(t,b.generation,a.generation)
+        testing.expect_value(t,b.burst_seq,u16(i+1))
+    }
+    // An inactive non-looping emitter can already be past its cycle when Start arrives.
+    target:=core.edit(&f.emitters,remote)
+    target.active,target.loop=true,false
+    clock:=clock_find(&f.clocks,remote)
+    clock.time,clock.done=100,true
+    stop(&f.requests,remote)
+    fixture_tick(f,TICK)
+    testing.expect(t,clock.active && !clock.done && clock.time<1)
+}
+
+// A replica plays what another end started of its emitter once, and only what is recent when it is
+// seen: not what a late joiner or an entity that comes back missed. Each case is the row that
+// arrives, of an emitter seen before or not.
+@(test)
+a_client_plays_recent_triggers_once_and_passes_over_old_ones :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        seen:bool, // its clock took trigger 4 before
+        owned:bool, // the client predicts it: no core.Remote
+        seq:u16,
+        kind:Particle_Trigger,
+        ago:u64, // ticks since the trigger, on the clock of the client
+        behind:u16, // ticks it is shown behind that clock
+        births:u64,
+        generation:u32,
+        part:bool, // it hangs from what is shown behind, and the network knows only that
+    }
+    for c in ([]Case{
+        {"a burst as it is shown",true,false,5,.Burst,12,12,7,0,false},
+        {"a burst of a part, as late as its body is shown",true,false,5,.Burst,65,12,7,0,true},
+        {"a burst that waits for its state",true,false,5,.Burst,40,12,7,0,false},
+        {"a restart",true,false,5,.Restart,2,2,0,1,false},
+        {"the trigger it had",true,false,4,.Burst,2,2,0,0,false},
+        {"one before that it had",true,false,3,.Burst,2,2,0,0,false},
+        {"one that comes back past an old burst",true,false,9,.Burst,600,12,0,0,false},
+        {"one that joins past an old burst",false,false,4,.Burst,600,12,0,0,false},
+        {"one that joins past an old restart",false,false,4,.Restart,600,12,0,0,false},
+        {"one made as it bursts",false,false,1,.Burst,12,12,7,0,false},
+        {"what a client predicts, burst by the server alone",true,true,5,.Burst,12,0,7,0,false},
+        {"what a client predicts, past an old burst",false,true,4,.Burst,600,0,0,0,false},
+    }) {
+        f,ok:=emitters_fixture(t)
+        if !ok {return}
+        f.network.role=.Client
+        e:=fixture_emitter(f,{loop=true})
+        if !c.owned {core.add(&f.remotes,e,core.Remote{})}
+        shown:=e
+        if c.part {
+            shown=core.create(&f.entities)
+            core.add(&f.parents,e,core.Parent{entity=shown})
+        }
+        core.add(&f.targets,shown,core.Pose_Target{behind=c.behind,rotation=1,scale=1})
+        fixture_settle(f)
+        time:=TICK
+        time.tick=5000
+        if c.seen {
+            core.edit(&f.emitters,e).burst_seq=4
+            fixture_settle(f)
+            fixture_tick(f,time)
+            testing.expectf(t,clock_find(&f.clocks,e).emitted==0,"%s: it began with births",c.name)
+        }
+        time.tick=6000
+        row:=core.edit(&f.emitters,e)
+        row.burst_seq,row.burst_kind,row.burst_count,row.burst_tick=c.seq,c.kind,7,time.tick-c.ago
+        fixture_settle(f)
+        for _ in 0..<3 {
+            fixture_tick(f,time)
+            time.tick+=1
+        }
+        clock:=clock_find(&f.clocks,e)
+        testing.expectf(t,clock.emitted==c.births && clock.generation==c.generation && clock.burst_seq==c.seq,
+            "%s: %d births, generation %d, trigger %d",c.name,clock.emitted,clock.generation,clock.burst_seq)
+    }
+}
+
+// What a client predicts of its own emitter is in its clock already: the row of the server that
+// confirms it plays nothing again, and one more of the server alone does.
+@(test)
+a_predicted_burst_is_not_repeated_by_the_server_and_leaves_room_for_its_own :: proc(t:^testing.T) {
+    f,ok:=emitters_fixture(t)
+    if !ok {return}
+    f.network.role=.Client
+    e:=fixture_emitter(f,{loop=true})
+    time:=TICK
+    time.tick=100
+    burst(&f.requests,e,5)
+    fixture_tick(f,time)
+    predicted,_:=core.get(&f.emitters,e)
+    testing.expect(t,predicted.burst_seq==1 && predicted.burst_kind==.Burst && predicted.burst_tick==100)
+    clock:=clock_find(&f.clocks,e)
+    testing.expect_value(t,clock.emitted,u64(5))
+    // The state of the server for that tick, some ticks later.
+    time.tick=110
+    core.edit(&f.emitters,e)^=predicted
+    fixture_tick(f,time)
+    testing.expect_value(t,clock.emitted,u64(5))
+    row:=core.edit(&f.emitters,e)
+    row.burst_seq,row.burst_count,row.burst_tick=2,11,105
+    fixture_tick(f,time)
+    testing.expect_value(t,clock.emitted,u64(16))
+    burst(&f.requests,e,1)
+    fixture_tick(f,time)
+    testing.expect(t,clock.emitted==17 && core.at(&f.emitters,0).burst_seq==3)
+}
+
+// A cycle without loop that is over begins again for every end by start and by run_tree, and one
+// that is under way takes no trigger. Who joins after it ended sees nothing of it, and who joins
+// as it begins sees it whole.
+@(test)
+a_finished_emitter_starts_again_on_its_replicas_but_not_for_who_joins_later :: proc(t:^testing.T) {
+    for tree in ([2]bool{false,true}) {
+        server,made:=emitters_fixture(t)
+        if !made {return}
+        client,also:=emitters_fixture(t)
+        if !also {return}
+        client.network.role,server.network.role=.Client,.Server
+        once:=Particle_Emitter{active=true,preset=.Fire}
+        source:=fixture_emitter(server,once)
+        replica:=fixture_emitter(client,once)
+        core.add(&client.remotes,replica,core.Remote{})
+        fixture_settle(client)
+        time:=TICK
+        time.tick=1
+        frame :: proc(server,client:^Emitters_Fixture,time:^core.Time,ticks:int) {
+            for _ in 0..<ticks {
+                fixture_tick(server,time^)
+                core.edit_at(&client.emitters,0)^=core.at(&server.emitters,0)
+                fixture_tick(client,time^)
+                time.tick+=1
+            }
+        }
+        frame(server,client,&time,5)
+        testing.expect_value(t,core.at(&server.emitters,0).cycle_tick,u64(1))
+        a,b:=clock_find(&server.clocks,source),clock_find(&client.clocks,replica)
+        whole:=a.emitted
+        if !testing.expect(t,whole>0 && b.emitted==whole) {return}
+        ask :: proc(f:^Emitters_Fixture,e:core.Entity,tree:bool) {
+            if tree {run_tree(&f.requests,e)} else {start(&f.requests,e)}
+        }
+        ask(server,source,tree)
+        frame(server,client,&time,1)
+        testing.expect_value(t,core.at(&server.emitters,0).burst_seq,u16(0))
+        for i in 1..=3 {
+            b.time,b.done=200,true
+            a.time,a.done=200,true
+            before:=[2]u64{a.emitted,b.emitted}
+            ask(server,source,tree)
+            frame(server,client,&time,5)
+            row:=core.at(&server.emitters,0)
+            testing.expect(t,row.burst_seq==u16(i) && row.burst_kind==.Start && row.cycle_tick==row.burst_tick)
+            testing.expectf(t,a.emitted>before[0] && b.emitted-before[1]==a.emitted-before[0],
+                "start %d gave %d births and %d on the replica",i,a.emitted-before[0],b.emitted-before[1])
+        }
+        for ago in ([2]u64{1,3600}) {
+            late,joined:=emitters_fixture(t)
+            if !joined {return}
+            late.network.role=.Client
+            row:=core.at(&server.emitters,0)
+            seen:=fixture_emitter(late,row)
+            core.add(&late.remotes,seen,core.Remote{})
+            fixture_settle(late)
+            time.tick=row.burst_tick+ago
+            for _ in 0..<5 {fixture_tick(late,time);time.tick+=1}
+            clock:=clock_find(&late.clocks,seen)
+            testing.expectf(t,(clock.emitted>0)==(ago==1),"joined %d ticks later: %d births",ago,clock.emitted)
+        }
+    }
 }

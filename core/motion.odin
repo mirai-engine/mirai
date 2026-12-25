@@ -63,6 +63,7 @@ carried_under :: proc(carried:^Table(Carried,$A),parents:^Table(Parent,$B),e:Ent
 @(component,life="runtime",description="A pose another owner asks for this entity.")
 Pose_Target :: struct {
     follow:bool `mirai:"transient,readonly"`,
+    behind:u16 `mirai:"transient,readonly,hidden"`, // ticks the state shown is behind Time.tick (tick_shown)
     placed:u32 `mirai:"transient,readonly,hidden"`, // grows with every place asked
     rest:bool `mirai:"transient,readonly,hidden"`,  // the place asked leaves it at rest
     position:[3]f32 `mirai:"transient,readonly,unit=m"`,
@@ -70,6 +71,16 @@ Pose_Target :: struct {
     scale:[3]f32 `mirai:"transient,readonly"`,
     linear:[3]f32 `mirai:"transient,readonly,hidden,unit=m/s"`,
     angular:[3]f32 `mirai:"transient,readonly,hidden,unit=rad/s"`,
+}
+
+// The tick of the owner an entity is shown at here: Time.tick, less what another end shows it
+// behind. What hangs from an entity shown behind is as far behind as its nearest ancestor that has a
+// Pose_Target. What follows a replicated tick (a clip, a sound, a burst) measures from this one, as
+// the pose does.
+tick_shown :: proc(targets:^Table(Pose_Target,$A),parents:^Table(Parent,$B),e:Entity,time:Time) -> u64 {
+    if targets==nil || count(targets)==0 {return time.tick}
+    target,_:=get(targets,e if parents==nil else ancestor_with(parents,targets,e))
+    return time.tick-min(u64(target.behind),time.tick)
 }
 
 @(storage)

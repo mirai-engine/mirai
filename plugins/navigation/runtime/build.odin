@@ -100,6 +100,7 @@ Build_State :: struct {
     bake_root:base.Asset_Id,
     bake_registry:u64,
     bakes_seen:core.Seen,
+    bakes_waiting:bool, // a sidecar was still opening, or had no memory, at the last look
     coarse_revision,coarse_sections:u64, // what the coarse graph was last checked against
     region_busy:bool,
     region_class:int,
@@ -737,7 +738,6 @@ navigation_build :: proc(
         clear(&b.bakes)
         for &keys in b.evicted {clear(&keys)}
     }
-    if fresh {b.bakes_seen={}}
     bakes_update(n,b,root,references,app,problems,fresh,adopt)
     // A check leaves the live collision log intact. Resume its cursor,
     // not the cursor into the copy that was just replayed.
@@ -1544,7 +1544,7 @@ gather :: proc(build:^Build,class:int,c:^Class_Mesh,b:^Navigation_Builds,physics
         complete,enough=gather_triangles(build,physics,box,c.filter)
         if !enough {return}
         config:=c.config
-        build.geometry=base.hash_combine(base.hash64(mem.ptr_to_bytes(&config),0),triangles_hash(transmute([][3]f32)build.vertices[:],build.indices[:]))
+        build.geometry=base.hash_combine(base.hash64(mem.ptr_to_bytes(&config),ai.NAV_BUILD_REVISION),triangles_hash(transmute([][3]f32)build.vertices[:],build.indices[:]))
     }
     clear(&build.volumes)
     // The deep ground under the water first: an area of a Nav_Area or an obstacle there wins.
@@ -1933,11 +1933,12 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
     references:^core.Table(scene.Scene_Reference,.Read),app:^host.App,problems:^core.Problems,
     fresh,adopt:bool,
 ) {
-    if app.assets==nil {clear(&b.bakes);b.bakes_seen={};return}
+    if app.assets==nil {clear(&b.bakes);b.bakes_waiting=true;return}
     registry:=&app.assets.registry
     scene_id:=root.scene if root.ptr!=nil else base.Asset_Id{}
     if !core.touched(references,&b.bakes_seen) && b.bake_root==scene_id &&
-       b.bake_registry==registry.revision && !fresh {return}
+       b.bake_registry==registry.revision && !fresh && !b.bakes_waiting {return}
+    b.bakes_waiting=false
     b.bake_root,b.bake_registry=scene_id,registry.revision
     kept:=0
     for row in -1..<core.count(references) {
@@ -1953,10 +1954,10 @@ bakes_update :: proc(n:^Navigation,b:^Navigation_Builds,root:core.Ref(scene.Scen
         at:=0
         for at<len(b.bakes) && b.bakes[at].id!=id {at+=1}
         if at<kept {continue}
-        if !adopt && bake_file(b,id,app)==nil {b.bakes_seen={};continue}
+        if !adopt && bake_file(b,id,app)==nil {b.bakes_waiting=true;continue}
         if at==len(b.bakes) {
             if _,err:=append(&b.bakes,Bake_Version{id,host.file_stamp(app.assets,id)});err!=nil {
-                b.bakes_seen={}
+                b.bakes_waiting=true
                 core.report(problems,core.NONE,"navigation.memory","No memory to track scene bakes")
                 return
             }

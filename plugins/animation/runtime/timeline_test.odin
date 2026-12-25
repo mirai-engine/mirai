@@ -1,6 +1,7 @@
 package anim
 
 import "core:testing"
+import "core:fmt"
 import "core:log"
 import "core:mem"
 import "mirai:asset"
@@ -606,6 +607,7 @@ each_slot_of_a_stack_plays_its_own_clip_or_action :: proc(t:^testing.T) {
     play(&w.requests,e,"swing_a",next_clip="swing")
     play(&w.requests,e,"swing_b",next_clip="swing")
     clip_tick(&w,.1)
+    testing.expect(t,core.has(&w.played,e) && !core.has(&w.clips,e))
     interrupted:=0
     for event in w.events.items {
         if event.kind==.Interrupted && event.clip==base.name_hash("wave") {interrupted+=1}
@@ -796,4 +798,224 @@ a_skipped_clip_loses_none_of_its_markers :: proc(t:^testing.T) {
     }
     testing.expect_value(t,fired,COUNT)
     testing.expect_value(t,w.problems.count,0)
+}
+
+// Deliver only the last replicated row. A join at a marker must not replay it. The following
+// tick crosses the next marker through the ordinary cue and field systems.
+@(test)
+standalone_clips_replicate_the_clock_and_drive_the_remote_timeline :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x39}
+    keys:=[]lib.Keyframe{{time=0},{time=1,value={4,0,0,0}}}
+    if !timeline_content(t,&app,id,{{"",.Position,keys},{"@field/Timeline_Lamp.time",.Float,keys}},
+        {{time=.25,name="old"},{time=.5,name="old"},{time=.75,name="click"}}) {return}
+    server,client:Clip_Test
+    defer clip_test_destroy(&server)
+    defer clip_test_destroy(&client)
+    if !clip_test_init(t,&server,&app) || !clip_test_init(t,&client,&app) {return}
+    animation:=ANIMATION_DEFAULT
+    animation.asset,animation.playing=id,false
+    door,copy:=clip_actor(&server,animation),clip_actor(&client,animation)
+    core.add(&client.remotes,copy,core.Remote{})
+    core.add(&client.lamps,copy,Timeline_Lamp{})
+    server.time.tick=20
+    play_clip(&server.requests,door,"open",loop=false,fade=.125)
+    clip_tick(&server)
+    row,ok:=core.get(&server.clips,door)
+    if !testing.expect(t,ok && row.serial==1 && row.asset==id && row.clip==base.name_hash("open") &&
+        row.start_tick==20 && row.start_time==.25 && row.fade==.125 && row.flags=={.Playing}) {return}
+    core.add(&client.clips,copy,row)
+    test_world_settle(&client.w)
+    client.time.tick=21
+    clip_tick(&client)
+    at,_:=core.get(&client.transforms,copy)
+    lamp,_:=core.get(&client.lamps,copy)
+    testing.expect(t,at.position.x==2 && lamp.time==2 && count(&client.events,.Marker)==0)
+    clear(&client.events.items)
+    animation_command(&client.requests,copy,.Stop)
+    clip_tick(&client)
+    lamp,_=core.get(&client.lamps,copy)
+    testing.expect(t,lamp.time==3 && count(&client.events,.Marker)==1)
+    cues:Cue_World
+    if !test_world_init(t,&cues) {return}
+    defer test_world_destroy(&cues)
+    cue:Marker_Cue
+    base.text_set(cue.marker[:],"click")
+    base.text_set(cue.cue.channel[:],"spark")
+    core.add(&cues.cues,copy,cue)
+    core.table_settle(&cues.cues,&client.entities)
+    animation_cues(core.read(&client.animations),core.ref(&client.events),{},
+        core.ref(&client.shared.characters),core.read(&cues.cues),&cues.index,
+        core.read(&client.transforms),core.read(&client.parents),core.read(&client.worlds),
+        &cues.sounds,&cues.births,client.time,client.problems)
+    testing.expect(t,len(cues.births.items)==1 && cues.births.items[0].by==copy)
+
+    Case :: struct {command:Timeline_Command,seek:Maybe(f32),delay:u64,at:f32,flags:Clip_Played_Flags}
+    for c,i in ([]Case{
+        {.Pause,nil,4,.25,{}},{.Seek,.5,3,.5,{}},{.Resume,nil,1,1,{.Playing}},
+        {.Stop,nil,3,0,{.Stop}},
+    }) {
+        animation_command(&server.requests,door,c.command,time=c.seek)
+        clip_tick(&server)
+        next,_:=core.get(&server.clips,door)
+        testing.expect(t,next.serial==u32(i+2) && next.flags==c.flags)
+        core.edit(&client.clips,copy)^=next
+        client.time.tick=next.start_tick+c.delay
+        clip_tick(&client)
+        progress,found:=animation_progress_now(core.ref(&client.playback),copy)
+        testing.expectf(t,found && progress.time==c.at && progress.playing==(.Playing in c.flags),
+            "%v at %v",c,progress)
+    }
+    core.edit(&client.clips,copy)^=row
+    clip_tick(&client)
+    testing.expect(t,!animation_playing(core.ref(&client.playback),copy),"an old play stays stopped")
+    testing.expect(t,client.problems.count==0 && server.problems.count==0)
+}
+
+@(test)
+late_clips_wrap_clamp_and_chain_in_either_direction_without_a_prefab :: proc(t:^testing.T) {
+    directory:=base.test_folder(t,"clip-replicas")
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    id:=base.Asset_Id{0x71,0x40}
+    keys:=[]lib.Keyframe{{time=0},{time=1,value={4,0,0,0}}}
+    next:=[]lib.Keyframe{{time=0},{time=2,value={8,0,0,0}}}
+    clips:=[]asset.Animation_Clip_Desc{
+        {name="open",tracks={{property=.Position,keys=keys}}},
+        {name="close",tracks={{property=.Position,keys=next}}},
+    }
+    if !testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/door.anim",directory),&types,
+        {id=id,clips=clips}),asset.Error.None) {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    Case :: struct {speed:f32,loop:bool,chain:string,delay:u64,clip:string,at:f32,ended:bool}
+    for c in ([]Case{
+        {-1,false,"",1,"open",.5,false},{-1,false,"",8,"open",0,true},
+        {2,true,"",4,"open",.5,false},{-1,true,"",4,"open",.75,false},
+        {1,false,"close",5,"close",.5,false},{-1,false,"close",5,"close",1.5,false},
+        {1,false,"close",20,"close",2,true},
+    }) {
+        w:Clip_Test
+        defer clip_test_destroy(&w)
+        if !clip_test_init(t,&w,&app) {return}
+        animation:=ANIMATION_DEFAULT
+        animation.asset,animation.playing=id,false
+        door:=clip_actor(&w,animation)
+        if c.speed==1 && c.chain!="" {
+            play(&w.requests,door,"open",next_clip=c.chain)
+        } else {
+            play_clip(&w.requests,door,"open",loop=c.loop,speed=c.speed,next_clip=c.chain)
+        }
+        clip_tick(&w)
+        row,ok:=core.get(&w.clips,door)
+        if !testing.expect(t,ok && row.speed==c.speed && (.Loop in row.flags)==c.loop) {return}
+        replica:=timeline_named(&w,"replica")
+        core.add(&w.remotes,replica,core.Remote{})
+        core.add(&w.clips,replica,row)
+        test_world_settle(&w.w)
+        w.time.tick=row.start_tick+c.delay
+        clip_tick(&w)
+        state:=constraint_playing(core.ref(&w.playback),replica)
+        if !testing.expect(t,state!=nil) {return}
+        testing.expectf(t,state.time==c.at && state.selection.clip==base.name_hash(c.clip) &&
+            state.ended==c.ended && w.problems.count==0,"%v got %v at %v, ended %v",
+            c,state.selection,state.time,state.ended)
+    }
+}
+
+// A replica is sampled at the tick it is shown at, as its pose, so a command it sees as it happens
+// tells there what it told on its owner, its first instant included, and keeps the time of its owner
+// at that tick. Who joins later goes where the clock is without a word.
+@(test)
+a_replica_tells_a_fresh_command_at_the_tick_it_is_shown_and_a_late_one_never :: proc(t:^testing.T) {
+    assets:host.Assets
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    id:=base.Asset_Id{0x71,0x41}
+    keys:=[]lib.Keyframe{{time=0},{time=2,value={4,0,0,0}}}
+    if !timeline_content(t,&app,id,{{"",.Position,keys}},{{time=0,name="start"},{time=.09,name="step"},{time=1.5,name="far"}}) {return}
+    DT :: f32(1)/64
+    Case :: struct {
+        name:string,
+        ahead:u64, // ticks the client runs past the owner's when it hears the command
+        behind:u16, // ticks it shows the entity behind its own
+        loop:bool,
+        told:int, // markers in the tick it hears it
+        part:bool, // it hangs from what is shown behind
+    }
+    for c in ([]Case{
+        {"a part of what is shown as it happens",20,20,false,1,true},
+        {"shown as it happens",20,20,false,1,false},
+        {"looping",20,20,true,1,false},
+        {"between two states",20,17,false,1,false},
+        {"past a marker",20,10,false,2,false},
+        {"predicted, a round trip ahead",8,0,false,2,false},
+        {"joined later",80,20,false,0,false},
+        {"joined later, looping",80,20,true,0,false},
+    }) {
+        server,client:Clip_Test
+        defer clip_test_destroy(&server)
+        defer clip_test_destroy(&client)
+        if !clip_test_init(t,&server,&app) || !clip_test_init(t,&client,&app) {return}
+        animation:=ANIMATION_DEFAULT
+        animation.asset,animation.playing=id,false
+        door,copy:=clip_actor(&server,animation),clip_actor(&client,animation)
+        core.add(&client.remotes,copy,core.Remote{})
+        shown_at:=copy
+        if c.part {
+            shown_at=timeline_named(&client,"mount")
+            core.add(&client.parents,copy,core.Parent{entity=shown_at})
+        }
+        core.add(&client.shown,shown_at,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
+        server.time.tick=100
+        play_clip(&server.requests,door,"open",loop=c.loop)
+        clip_tick(&server,DT)
+        testing.expect_value(t,count(&server.events,.Marker),1)
+        row,ok:=core.get(&server.clips,door)
+        if !testing.expect(t,ok) {return}
+        core.add(&client.clips,copy,row)
+        test_world_settle(&client.w)
+        client.time.tick=100+c.ahead
+        shown:=100+c.ahead-u64(c.behind)
+        for server.time.tick<=shown {clip_tick(&server,DT)}
+        total:=0
+        for i in 0..<12 {
+            clear(&client.events.items)
+            clip_tick(&client,DT)
+            told:=count(&client.events,.Marker)
+            total+=told
+            if i==0 {testing.expectf(t,told==c.told,"%s: %d markers, not %d",c.name,told,c.told)}
+            a,_:=animation_progress_now(core.ref(&server.playback),door)
+            b,_:=animation_progress_now(core.ref(&client.playback),copy)
+            testing.expectf(t,abs(a.time-b.time)<1e-4 && b.playing,"%s, tick %d: at %v, its owner at %v",c.name,i,b.time,a.time)
+            clip_tick(&server,DT)
+        }
+        testing.expectf(t,total==(c.told==0?0:2),"%s: %d markers in all",c.name,total)
+        // Paused and resumed it tells nothing again, and restarted it does.
+        follow :: proc(server,client:^Clip_Test,door,copy:core.Entity,behind:u16) -> int {
+            client.time.tick=server.time.tick+u64(behind)
+            clip_tick(server,DT)
+            core.edit(&client.clips,copy)^=core.at(&server.clips,0)
+            clear(&client.events.items)
+            clip_tick(client,DT)
+            return count(&client.events,.Marker)
+        }
+        animation_command(&server.requests,door,.Pause)
+        testing.expect_value(t,follow(&server,&client,door,copy,c.behind),0)
+        animation_command(&server.requests,door,.Resume)
+        testing.expect_value(t,follow(&server,&client,door,copy,c.behind),0)
+        play_clip(&server.requests,door,"open",loop=c.loop,restart=true)
+        testing.expectf(t,follow(&server,&client,door,copy,c.behind)==1,"%s: restarted",c.name)
+        animation_command(&server.requests,door,.Stop)
+        testing.expect_value(t,follow(&server,&client,door,copy,c.behind),0)
+        play_clip(&server.requests,door,"open",loop=c.loop)
+        testing.expectf(t,follow(&server,&client,door,copy,c.behind)==1,"%s: played after a stop",c.name)
+        testing.expect(t,client.problems.count==0 && server.problems.count==0)
+    }
 }

@@ -19,7 +19,7 @@ pulls need no server; backups, publishes, new pulls and team changes do. Optiona
 | --- | --- | --- |
 | `std/diff` | 0 | Line histogram diff and three-way merge (imports nothing of Mirai). |
 | `transport` | 0 | The [UDP transport](../../../transport/README.md) of the engine, which carries every connection of Kai (`core:`). |
-| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/24`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
+| `kai` | 4 | Records, trees, conflicts, op log, workspaces, drivers, connections (`link.odin`, `kai/25`), chunk transfers and `Span`/`history_lacking` (`std/*`, `store`, `transport`). |
 | `kai/authority` | 5 | Server documents (team, refs/locks, uploads, build records, audit log) over a `Backing` with no I/O, clock or RNG (`kai`). |
 | `kai/remote` | 6 | Client `Session`, push/pull, `Peers` (members as sources) and `Machine` (what this machine was told of its teams). |
 | `kai/cache` | 7 | Team build-cache client (`kai_cache`). |

@@ -12,7 +12,7 @@ import mm "mirai:std/math"
 
 POSE_CONSTRAINTS :: 256
 
-@(component,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
+@(component,replicated,description="Attaches this entity to a named bone or socket in another entity's skeleton, with an additional local offset; it can blend between them and hold on another bone through a span.")
 Bone_Attachment :: struct {
     rig:core.Entity,
     socket:[64]u8 `mirai:"text,names=socket"`,
@@ -95,9 +95,7 @@ Modifier_Runtime :: struct {
 
     rows:[dynamic]i32,
     curve_full:[dynamic]lib.Pose_Accumulator,
-    inputs:[7]u64 `mirai:"transient"`, // table and asset stamps used for binding
-    attached:[dynamic]Attach_Asked, // the sockets attach asked for, by entity
-    attach_serial:u64,
+    inputs:[8]u64 `mirai:"transient"`, // table and asset stamps used for binding
     time:f64,
     request_error:Modifier_Request_Error,
     request_error_rig:core.Entity,
@@ -286,7 +284,6 @@ modifier_rig_prepare :: proc(runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Po
 @(private)
 modifiers_start :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets) {
     runtime.time,runtime.request_error,runtime.request_error_rig=0,.None,core.NONE
-    if len(runtime.attached)>0 {clear(&runtime.attached);runtime.attach_serial+=1}
     for &row in runtime.rigs {
         rig:=modifier_view(runtime,&row)
         lod_restart(rig)
@@ -303,15 +300,16 @@ modifiers_start :: proc(runtime:^Modifier_Runtime,characters:^Character_Assets) 
 }
 
 modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animation,$A),
-    attachments:^core.Table(Bone_Attachment,$B),characters:^Character_Assets,
+    attachments:^core.Table(Bone_Attachment,$B),sockets:^core.Table(Attachment_Socket,$C),
+    characters:^Character_Assets,
     skeletons:^Skeleton_Assets,playback:^Playback,loaded:^host.Assets,allocator:mem.Allocator,
     problems:^core.Problems) -> bool {
     if loaded==nil {return false}
     context.allocator=allocator
     revision:=assets_stamp(loaded)
-    headers:=[7]u64{core.layout(animations),core.version(animations),revision,
+    headers:=[8]u64{core.layout(animations),core.version(animations),revision,
         core.layout(attachments),core.version(attachments),playback.rigs_stamp,
-        runtime.attach_serial}
+        core.layout(sockets) if sockets!=nil else 0,core.version(sockets) if sockets!=nil else 0}
     if runtime.inputs==headers {return true}
     pending:=false
     if runtime.inputs[0]!=headers[0] || runtime.inputs[1]!=headers[1] || runtime.inputs[2]!=headers[2] {
@@ -356,8 +354,8 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
     }
     if runtime.inputs[2]!=headers[2] || runtime.inputs[3]!=headers[3] ||
         runtime.inputs[4]!=headers[4] || runtime.inputs[5]!=headers[5] ||
-        runtime.inputs[6]!=headers[6] {
-        if !modifier_attachments_prepare(runtime,attachments,skeletons,playback,loaded,
+        runtime.inputs[6]!=headers[6] || runtime.inputs[7]!=headers[7] {
+        if !modifier_attachments_prepare(runtime,attachments,sockets,skeletons,playback,loaded,
             allocator,problems) {
             memory_problem(problems,core.NONE,"the bone attachments")
             return false
@@ -392,9 +390,9 @@ has_modifiers :: proc(pose:Pose_Profile) -> bool {
         len(pose.spline_ik)+len(pose.correctives)+len(pose.follow)+len(pose.curve_poses)>0
 }
 
-@(step="fixed",loops="game editor",stage="apply")
+@(step="fixed",loops="game editor",stage="apply",stale="Attachment_Socket")
 animation_prepare :: proc(animations:^core.Table(Animation,.Read),
-    attachments:^core.Table(Bone_Attachment,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),
+    attachments:^core.Table(Bone_Attachment,.Read),sockets:^core.Table(Attachment_Socket,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),
     sources:^core.Table(Pose_Source,.Read),runtime:^Modifier_Runtime,playback:^Playback,
     characters:^Character_Assets,skeletons:^Skeleton_Assets,app:^host.App,problems:^core.Problems) {
     playback.prepared=false
@@ -403,7 +401,7 @@ animation_prepare :: proc(animations:^core.Table(Animation,.Read),
         memory_problem(problems,core.NONE,"the list of rigs, so nothing is animated in this tick")
         return
     }
-    playback.prepared=modifier_prepare(runtime,animations,attachments,characters,skeletons,playback,
+    playback.prepared=modifier_prepare(runtime,animations,attachments,sockets,characters,skeletons,playback,
         app.assets,app.allocator,problems)
 }
 
@@ -439,6 +437,9 @@ Animation_Sample_Runtime :: struct {
 
 @(params)
 Animation_Lod_Outputs :: struct {
+    clips:^core.Table(Clip_Played),
+    sockets:^core.Table(Attachment_Socket),
+    shown:^core.Table(core.Pose_Target,.Read), // how far behind the replicas are
     fields:core.Ref(Field_Playback),
     zone_sets:^core.Table(Hit_Zone_Set,.Read),
 }
@@ -461,10 +462,9 @@ animation_sample :: proc(
     playback:=run.playback
     if !playback.prepared {playback.frame+=1;return}
     // A socket requested since preparation must already carry the prop on its first sample.
-    serial:=run.modifiers.attach_serial
-    attaches_take(run.modifiers,run.requests,problems)
-    if serial!=run.modifiers.attach_serial {
-        playback.prepared=modifier_prepare(run.modifiers,tables.animations,tables.attachments,
+    if attaches_take(lod.outputs.sockets,run.requests,tables.attachments,tables.remotes,tables.hierarchy,time.playing,problems) {
+        run.modifiers.inputs[7]=max(u64)
+        playback.prepared=modifier_prepare(run.modifiers,tables.animations,tables.attachments,lod.outputs.sockets,
             run.characters,run.skeletons,playback,app.assets,app.allocator,problems)
         if !playback.prepared {playback.frame+=1;return}
     }
@@ -473,7 +473,7 @@ animation_sample :: proc(
     animation_tick(tables.animations,tables.transforms,tables.parents,tables.hierarchy,tables.names,
         run.requests,run.events,tables.targets,playback,app,time,frame,run.skeletons,problems,
         run.characters,run.actions,run.motion,run.content_sources,tables.remotes,tables.played,
-        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions,tables.synced)
+        tables.paces,clock,lod.budget,tables.progress,tables.saved_actions,tables.synced,lod.outputs.clips,lod.outputs.shown)
 }
 
 // In the snapshot of a save, which owns only the tables of this library: it reads Playback and

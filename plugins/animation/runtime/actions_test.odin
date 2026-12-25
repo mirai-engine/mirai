@@ -83,7 +83,7 @@ prepare :: proc(actions:^Action_Runtime,requests:^Animation_Requests,cache:^Char
     return actions_prepare(actions,requests,cache,core.read(descriptions),playback,events,app,remotes if remotes!=nil else core.read(&local),played if played!=nil else &unheard,{tick=tick,dt=.1,playing=playing},problems)
 }
 // How many events of a kind the tick left.
-@(private="file")
+@(private)
 count :: proc(events:^Animation_Events,kind:Animation_Event_Kind) -> (n:int) {
     for event in events.items {if event.kind==kind {n+=1}}
     return
@@ -159,6 +159,8 @@ Actions_World :: struct {
     transforms:core.Table(core.Transform),
     played:core.Table(Animation_Played),
     remotes:core.Table(core.Remote),
+    shown:core.Table(core.Pose_Target),
+    parents:core.Table(core.Parent),
     requests:Animation_Requests,
     events:Animation_Events,
     playback:Playback,
@@ -273,6 +275,60 @@ an_action_another_end_started_plays_once_as_far_into_it_as_that_end_is :: proc(t
             nil,core.read(&w.remotes),&w.played,tick=12))
         slot:=client.states[0].slots[0]
         testing.expect(t,slot.serial==2 && slot.finishing==stopping)
+    }
+}
+
+// A replica plays an action from the tick it is shown at, as its pose and not ahead of it: one it
+// sees as it happens tells the markers and spans its owner told, and who joins later tells none.
+@(test)
+a_replica_plays_an_action_at_the_tick_it_is_shown_and_tells_a_fresh_one :: proc(t:^testing.T) {
+    DT :: f32(.1)
+    Case :: struct {
+        name:string,
+        ahead:u64,   // ticks the client runs past the start when it hears it
+        behind:u16,  // ticks it shows the entity behind its own
+        markers,begun,ended:int, // told in the tick it hears it
+        part:bool,   // it hangs from what is shown behind
+    }
+    for c in ([]Case{
+        {"shown as it happens",20,20,1,2,0,false},
+        {"a part of what is shown as it happens",20,20,1,2,0,true},
+        {"between two states",21,20,1,2,1,false},
+        {"on its own tick",1,0,1,2,1,false},
+        {"joined later",24,20,0,0,0,false},
+    }) {
+        f:Action_Test
+        profile:=action_test_profile();defer action_profile_free(&profile)
+        defer action_test_destroy(&f)
+        if !action_test_init(t,&f,profile) {return}
+        core.add(&f.remotes,f.entity,core.Remote{})
+        shown:=f.entity
+        if c.part {
+            shown=core.create(&f.entities)
+            core.add(&f.parents,f.entity,core.Parent{entity=shown})
+        }
+        core.add(&f.shown,shown,core.Pose_Target{follow=true,behind=c.behind,rotation=1,scale=1})
+        played:Animation_Played
+        played.slots[0]={action=base.name_hash("interrupt"),tick=100,serial=1}
+        core.add(&f.played,f.entity,played)
+        test_world_settle(&f.w)
+        for i in 0..<3 {
+            clear(&f.events.items)
+            time:=core.Time{tick=100+c.ahead+u64(i),dt=DT,playing=true}
+            if !testing.expect(t,actions_prepare(&f.actions,&f.requests,&f.cache,core.read(&f.descriptions),
+                &f.playback,&f.events,&f.app,core.read(&f.remotes),&f.played,time,nil,shown=core.read(&f.shown),parents=core.read(&f.parents))) {return}
+            stack_step(&f.actions,&f.state,f.description,&f.content,&f.playback,&f.events,DT)
+            slot:=f.actions.states[0].slots[0]
+            want:=DT*f32(c.ahead-u64(c.behind)+u64(i)+1)
+            testing.expectf(t,slot.active && abs(slot.time-want)<1e-4,"%s, tick %d: at %v, its owner at %v",c.name,i,slot.time,want)
+            markers,begun,ended:=count(&f.events,.Marker),count(&f.events,.Span_Begin),count(&f.events,.Span_End)
+            if i==0 {
+                testing.expectf(t,markers==c.markers && begun==c.begun && ended==c.ended,
+                    "%s: %d markers and %d spans begun and %d ended, not %v",c.name,markers,begun,ended,c)
+            } else {
+                testing.expectf(t,markers==0 && begun==0,"%s, tick %d: told again",c.name,i)
+            }
+        }
     }
 }
 
@@ -769,6 +825,9 @@ Played_World :: struct {
     meshes:core.Table(erender.Mesh_Renderer),sources:core.Table(Pose_Source),animations:core.Table(Animation),targets:core.Table(Animation_Target),
     progress:core.Table(Animation_Progress),attachments:core.Table(Bone_Attachment),worlds:core.Table(core.World_Transform),
     played:core.Table(Animation_Played),remotes:core.Table(core.Remote),
+    clips:core.Table(Clip_Played),
+    sockets:core.Table(Attachment_Socket),
+    shown:core.Table(core.Pose_Target),
     requests:Animation_Requests,events:Animation_Events,playback:Playback,
     modifiers:Modifier_Runtime,actions:Action_Runtime,motion:Motion_Runtime,
     saved_actions:core.Table(Action_Progress),

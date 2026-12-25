@@ -318,6 +318,33 @@ a_frame_played_again_finds_the_content_it_found_when_it_played :: proc(t:^testin
     }
 }
 
+// An explicit step has the animation it asks for in the same tick, whatever the threads and the cache, and so
+// when it plays again: the ticks of a scenario do not depend on what was loaded before.
+@(test)
+an_explicit_step_finds_the_animation_it_asks_for :: proc(t:^testing.T) {
+    f:=new(Animation_Fixture)
+    defer free(f)
+    if !animation_fixture(t,f,"animation-step",threads=2) {return}
+    defer animation_fixture_destroy(f)
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    w:Content_Frame_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    info.loops[.Game][.Fixed]=content_frame_fixed
+    app:=&f.app
+    app.info,app.platform,app.tick_dt,app.max_ticks=info,p,1.0/60,4
+    defer {delete(app.worlds);assets_marks_free(&app.asset_marks)}
+    record:Frame_Record
+    app_game_frame(app,&w,step=true,record=&record)
+    testing.expect(t,w.ready && app.content.stats.compressed==1 && app.content_policy==.Async)
+    w.ready=false
+    app_game_frame(app,&w,replay=&record)
+    testing.expect(t,w.ready)
+}
+
 // Each load compresses its clips on the threads that run the loads: more loads than threads end,
 // whoever waits for them, with the streams a load without threads makes.
 @(test)

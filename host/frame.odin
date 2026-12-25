@@ -300,6 +300,11 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     zone:=profile_part(app,"game",.Game)
     defer base.profile_end(zone)
     app.profiler.memory_world=world
+    // An explicit step has in its tick the content it asks for, and what others asked for before it: its ticks
+    // do not depend on how long a job takes. A frame that plays again follows what it did.
+    if replay!=nil?replay.stepped:step {app.content_policy=.Sync_Simulation}
+    defer app.content_policy=.Async
+    if app.content_policy==.Sync_Simulation && replay==nil {_=content_barrier(app)}
     loop:=core.Loop.Game
     frame:=platform.input_frame(app.platform)
     ref:=app_world_ref(app,world)
@@ -394,6 +399,10 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
             _=platform.input_tick_take(app.platform)
             app.has_script_input=false
         }
+    }
+    if at:=world_slot_of(app,world);due>0 && at>=0 && app.worlds[at].replaced {
+        _=world_prepare(app,world)
+        if record!=nil {record.content=content_generation(app)}
     }
     app.stats.ticks_dropped+=u64(dropped)
     // A paused frame leaves the counts of the frames that ran, so they hold after it.

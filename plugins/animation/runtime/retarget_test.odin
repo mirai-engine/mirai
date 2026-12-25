@@ -280,7 +280,9 @@ rigs_of_a_skeleton_share_one_retarget_of_a_library_made_on_another :: proc(t:^te
     used:=library.retarget.used
     a.app.content.frame+=1
     plan:=&f.shared.libraries.plans[one.source_plan-1]
-    replay,error:=source_plan_content(&f.shared.libraries,&a.app,plan,true)
+    a.app.content.replay=host.content_generation(&a.app)
+    replay,error:=source_plan_content(&f.shared.libraries,&a.app,plan)
+    a.app.content.replay=nil
     testing.expect(t,plan.set==0 && plan.retarget && error==.None && replay==library &&
         library.retarget.used==used)
     for rig in ([2]core.Entity{first,second}) {
@@ -397,7 +399,9 @@ clips_of_a_skeleton_whose_moved_bones_match_bind_by_name_without_a_retarget :: p
         testing.expectf(t,abs(bend-.8)<.02,"%s: the knee bends %v",c.name,bend)
         // A tick played again finds what it found, without asking for it.
         if !c.entry {continue}
-        again,pending,_:=source_retarget(&a.app,RETARGET_KICK,c.skeleton,true)
+        a.app.content.replay=host.content_generation(&a.app)
+        again,pending,_:=host.content_animation_retarget(&a.app,RETARGET_KICK,c.skeleton)
+        a.app.content.replay=nil
         testing.expectf(t,!pending && again==(kick if c.direct else entry),"%s: pending when played again",c.name)
     }
 }
@@ -527,4 +531,51 @@ a_restored_copy_of_a_world_plays_the_same_retargeted_poses :: proc(t:^testing.T)
     }
     retarget_problems(t,&f)
     testing.expect(t,poses[19]>.1)
+}
+
+// A tick played again after a job ended a retarget, made or failed, finds what it found: a clip
+// request that waited waits again, and one a retarget that failed ended does not come back.
+@(test)
+a_tick_played_again_finds_each_retarget_as_it_was :: proc(t:^testing.T) {
+    Case :: struct {name:string,clips:base.Asset_Id,mesh:int,skeleton:base.Asset_Id,budget:int,failure:asset.Animation_Retarget_Failure}
+    for c in ([4]Case{
+        {"made",RETARGET_MOVES,1,RETARGET_TARGET,0,.None},
+        {"direct",RETARGET_KICK,3,RETARGET_COPY,0,.None},
+        {"unread",RETARGET_ORPHAN,1,RETARGET_TARGET,0,.Unread},
+        {"without room",RETARGET_KICK,1,RETARGET_TARGET,1,.Budget},
+    }) {
+        a:=new(Retarget_Assets);defer free(a);if !retarget_assets(t,a,"retarget-replay") {return};defer retarget_assets_destroy(a)
+        f:Retarget_Test;if !retarget_init(t,&f,&a.app) {return};defer retarget_destroy(&f)
+        a.app.retarget_budget=c.budget
+        rig:=retarget_rig(&f,a,a.meshes[c.mesh],c.clips,0)
+        info:=test_world_info(&f.w)
+        stage:Played_World
+        if !test_world_init(t,&stage) {return}
+        defer test_world_destroy(&stage)
+        history:core.Prediction_History
+        if !testing.expect(t,core.prediction_init(&history,info,1)) {return}
+        defer core.prediction_destroy(&history)
+        host.app_content_adopt(&a.app)
+        play_clip(&f.requests,rig,"kick",asset=c.clips)
+        for tick in 0..<u64(6) {
+            if !testing.expect(t,core.prediction_save(&history,0,test_world_ref(&f.w))) {return}
+            seen:=host.content_generation(&a.app)
+            f.time.tick=tick
+            clip_tick(&f.clip,RETARGET_DT)
+            hash,waits:=core.world_state_hash(&f.w,info),len(f.requests.timeline.items)
+            testing.expectf(t,waits==(1 if tick<2 else 0),"%s: %d requests wait after tick %d",c.name,waits,tick)
+            if tick==1 {
+                retarget_job_wait(&a.app,c.clips,c.skeleton)
+                host.app_content_adopt(&a.app)
+                entry:=retarget_entry(&a.app,c.clips,c.skeleton)
+                testing.expectf(t,entry!=nil && entry.load==nil && entry.retarget.failure==c.failure,"%s: the job ended",c.name)
+            }
+            if !testing.expect(t,core.prediction_restore(&history,0,test_world_ref(&f.w),&stage)) {return}
+            f.time.tick,f.time.resimulating,a.app.content.replay=tick,true,seen
+            clip_tick(&f.clip,RETARGET_DT)
+            f.time.resimulating,a.app.content.replay=false,nil
+            testing.expectf(t,len(f.requests.timeline.items)==waits,"%s: %d requests wait after tick %d played again, not %d",c.name,len(f.requests.timeline.items),tick,waits)
+            testing.expectf(t,core.world_state_hash(&f.w,info)==hash,"%s: tick %d diverged",c.name,tick)
+        }
+    }
 }

@@ -20,7 +20,8 @@ set.
 - **`Pose_Source`** shares the finished pose of a rig of the same skeleton, or
   [follows](#following-a-rig-of-another-skeleton) one of another by bone name. For other
   proportions, [retarget](#retarget).
-- **`Bone_Attachment`** puts an entity on a bone or socket. `anim.attach` changes the socket with a
+- **`Bone_Attachment`** puts an entity on a bone or socket. `anim.attach` changes the socket (kept
+  in `Attachment_Socket`, which replicates and reaches who joins later) with a
   blend.
 - **`Synced_Rig`** plays by name the actions of its `master` on the same clock (a weapon with its
   hands).
@@ -30,8 +31,12 @@ set.
 - **`Skin_Part`** hides a bone and what hangs from it in its own camera only
   ([own body](../../mirai-gameplay/references/control.md#following-cameras)).
 - **`Hit_Zone_Set`** names a row of shapes on bones with tags. Ask `hit_zones_ray` after the physics
-  ray, or `zones_ray` over a past pose
-  ([rays](../../mirai-abilities/references/abilities.md#rays-and-weapons)).
+  ray. With `multiplayer.Rewind`, the automatic `animation_multiplayer` bridge records the
+  server's bone placements, also of rigs that hang from the entity with `Rewind` (`zones_next`
+  goes through them). Pass its `Zone_History`, the set and pose tables, the target and
+  the tick from `multiplayer.rewind_tick` to `hit_zones_ray_at` with the ray and optional radius.
+  For other queries, `zones_at` interpolates placements up to a teleport. A system reading the
+  previous tick before recording declares `stale="Zone_History"`.
 - **`Bone_Ref`** is a path, a unique short name, `@part` or `@region` of the
   [body][body]. One that does not resolve never falls back to the root.
 - `Animation_Progress` and `Action_Progress` are what a save carries of the clip and of the actions.
@@ -144,6 +149,11 @@ Clips without a skeleton (doors, lifts, lights,
 [cinematics](../../mirai-gameplay/references/cinematics.md)) bind each track by its target: empty is
 the entity, a name is a child, and an external entity names the timeline in its `Animation_Target`.
 
+- On a replicated entity, `play`, `play_clip` and `animation_command` publish the base clock of a
+  standalone `.anim` in `Clip_Played`. Issue commands on the owner. Replicas sample the last
+  command at the tick they are shown at, including a chained clip. One heard within `CLIP_RECENT`
+  tells its markers from the command on, and a later one replays none.
+  Field tracks sample there and subsequent marker crossings drive `Marker_Cue` as usual.
 - **`@field/<Component>.<field>`** writes numbers, booleans, members of a set and vectors.
   `@field/<Component>` of a tag adds it from 0.5 up and removes it below.
 - A clip writes only while it moves, seeks, fades or starts: stopped or ended, it leaves the entity

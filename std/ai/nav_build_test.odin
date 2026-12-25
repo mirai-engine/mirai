@@ -292,6 +292,66 @@ stairs_within_the_climb_connect_and_a_higher_step_does_not :: proc(t:^testing.T)
     testing.expect(t,!test_connected(&data,top,middle))
 }
 
+// A step joins two floors when the agent climbs it, by the heights of the
+// floors and not by the voxels they round up to: wherever the lower floor
+// lies in its voxel. A ramp and a flight of stairs with treads one or two
+// cells deep join their ends.
+@(test)
+steps_join_by_their_height_and_not_by_their_voxels :: proc(t:^testing.T) {
+    Shape :: enum {Step,Ramp,Stairs}
+    Case :: struct {
+        shape:Shape,
+        rise:f32,   // m of the step, of each stair, or per metre of the ramp
+        climb,cell_height:f32,
+        joined:bool,
+    }
+    cases:=[?]Case{
+        {.Step,0,0.3,0.1,true},{.Step,0.25,0.3,0.1,true},{.Step,0.3,0.3,0.1,true},
+        {.Step,0.31,0.3,0.1,false},{.Step,0.37,0.3,0.1,false},{.Step,0.39,0.3,0.1,false},{.Step,0.45,0.3,0.1,false},
+        // A climb that is no whole number of voxels, and one under a voxel.
+        {.Step,0.35,0.35,0.2,true},{.Step,0.38,0.35,0.2,false},
+        {.Step,0.1,0.1,0.25,true},{.Step,0.15,0.1,0.25,false},
+        {.Ramp,0.3,0.3,0.1,true},{.Ramp,0.7,0.3,0.1,true},{.Ramp,0.99,0.3,0.1,true},
+        {.Stairs,0.18,0.3,0.1,true},
+    }
+    for c in cases {
+        for base in ([5]f32{0,0.03,0.05,0.1,7.27}) {
+            m:Test_Mesh
+            defer test_mesh_destroy(&m)
+            // The lowest triangle, far from the floors, sets where the voxels start.
+            test_plane(&m,-0.5,-0.5,-0.4,-0.4,0)
+            low,high,top:=f32(3),f32(3),base+c.rise
+            switch c.shape {
+            case .Step: test_quad(&m,{3,base,0.5},{3,top,0.5},{3,top,5.5},{3,base,5.5})
+            case .Ramp:
+                high=6
+                top=base+c.rise*(high-low)
+                test_quad(&m,{low,base,0.5},{low,base,5.5},{high,top,5.5},{high,top,0.5})
+            case .Stairs:
+                for k in 0..<8 {
+                    x,y:=high,base+c.rise*f32(k+1)
+                    high+=0.28
+                    test_plane(&m,x,0.5,high,5.5,y)
+                    test_quad(&m,{x,y-c.rise,0.5},{x,y,0.5},{x,y,5.5},{x,y-c.rise,5.5})
+                }
+                top=base+c.rise*8
+            }
+            test_plane(&m,0.5,0.5,low,5.5,base)
+            test_plane(&m,high,0.5,9,5.5,top)
+            config:=test_config()
+            config.tile_size,config.cell_size,config.cell_height=64,0.15,c.cell_height
+            config.agent_radius,config.agent_height,config.agent_climb=0.3,1.8,c.climb
+            config.agent_max_slope=0.25*math.PI
+            data,status:=test_build(t,&m,config=config)
+            defer nav_tile_data_free(&data)
+            testing.expect_value(t,status,Nav_Build_Status.Built)
+            from,to:=test_find_poly(&data,{1.5,base,3}),test_find_poly(&data,{8,top,3})
+            testing.expectf(t,from>=0 && to>=0,"%v on %v: no floor on a side",c,base)
+            testing.expectf(t,test_connected(&data,from,to)==c.joined,"%v on %v: joined %v",c,base,!c.joined)
+        }
+    }
+}
+
 @(test)
 a_slope_steeper_than_the_maximum_is_not_walkable :: proc(t:^testing.T) {
     for slope in ([2]f32{0.577,1.732}) {
@@ -772,7 +832,7 @@ a_tile_built_again_from_its_field_is_the_one_its_triangles_give :: proc(t:^testi
         if !testing.expect(t,ok) {return}
         for _ in 0..<1+base.hostile_int(&h,12) {
             switch base.hostile_int(&h,4) {
-            case 0: damaged.spans[base.hostile_int(&h,len(damaged.spans))]={con=u32(base.hostile_next(&h)),y=u16(base.hostile_next(&h)),h=u16(base.hostile_next(&h))}
+            case 0: damaged.spans[base.hostile_int(&h,len(damaged.spans))]={links=transmute(Nav_Compact_Links)u32(base.hostile_next(&h)),y=u16(base.hostile_next(&h)),h=u16(base.hostile_next(&h))}
             case 1: damaged.areas[base.hostile_int(&h,len(damaged.areas))]=u8(base.hostile_int(&h,int(NAV_AREA_MAX)+1))
             case 2: damaged.spans[base.hostile_int(&h,len(damaged.spans))].h=u16(base.hostile_int(&h,40))
             case 3: damaged.base=f64(base.hostile_f32(&h))

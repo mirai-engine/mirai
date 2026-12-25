@@ -287,15 +287,26 @@ user_remove :: proc(f:^Front,user:u64,index:u32) {
     }
 }
 // What an Entity field travels as when it names something this end does not
-// replicate: the other end has no object for it, so the reference stays
-// pending there (object_references_pending), instead of reading as none.
+// replicate: a name with this bit, which Host.references gives and finds, or
+// UNREPLICATED when it has none. While the other end finds nothing by it the
+// reference stays pending there (object_references_pending), instead of
+// reading as none. No object has the bit: its generation never gets there.
+REFERENCE_NAME :: u64(1)<<63
 UNREPLICATED :: max(u64)
+
+// How the game names across the network what has no object, as a part of
+// something that has one. Called in the simulation half only.
+Reference_Names :: struct {
+    data:rawptr,
+    name:proc(data:rawptr,user:u64) -> u64, // with REFERENCE_NAME
+    user:proc(data:rawptr,name:u64) -> u64, // 0: nothing here has it
+}
 
 @(private)
 front_to_reference :: proc(h:^Host,user:u64) -> u64 {
     if user==0 {return 0}
-    object:=front_to_object(h,user)
-    return object==0?UNREPLICATED:object
+    if object:=front_to_object(h,user);object!=0 {return object}
+    return h.references.name==nil?UNREPLICATED:h.references.name(h.references.data,user)
 }
 
 @(private)
@@ -308,6 +319,9 @@ front_to_object :: proc(h:^Host,user:u64) -> u64 {
 }
 @(private)
 front_to_user :: proc(h:^Host,object:u64) -> u64 {
+    if object&REFERENCE_NAME!=0 {
+        return object==UNREPLICATED || h.references.user==nil?0:h.references.user(h.references.data,object)
+    }
     o:=front_object(h,Object(object))
     return o==nil?0:o.user
 }
@@ -520,7 +534,11 @@ object_pack :: proc(h:^Host,type:Type_Id,fragment:int,source:rawptr,words:[]u32)
     return true
 }
 
-// Change bits containing nonzero references whose object has not been bound yet.
+// Whether what an Entity field travels as names something here.
+object_user_named :: proc(h:^Host,reference:u64) -> bool {return front_to_user(h,reference)!=0}
+
+// Change bits containing nonzero references that name nothing here yet: an
+// object not bound, or a name (REFERENCE_NAME) nothing has.
 object_references_pending :: proc(h:^Host,command:^Command,fragment:=-1) -> (mask:u64) {
     protocol:=h.desc.protocol
     if protocol==nil || command==nil || int(command.type)>=type_count(protocol) {return}

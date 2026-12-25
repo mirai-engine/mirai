@@ -4,6 +4,10 @@ import "mirai:core"
 import mm "mirai:std/math"
 import erender "mirai:engine/render"
 
+// Of worlds that ask no attach.
+@(private)
+no_sockets :: proc() -> ^core.Table(Attachment_Socket,.Read) {return nil}
+
 // Gives a state built by hand outside a Playback a World pose of its own, in the temp allocator, as
 // rig_poses_layout gives one in Rig_Poses: at first its Local pose.
 @(private)

@@ -273,13 +273,13 @@ mesh_file_of :: proc(meshes:^Collider_Meshes,app:^host.App,mesh:base.Asset_Id,ki
         mesh_file_free(made)
         return
     }
-    if !host.content_submit(app,&made.load,mesh_file_read,made,inputs={{mesh,&made.source}}) {
+    if !host.content_submit(app,&made.load,mesh_file_read,made,inputs={{mesh,&made.source}},replaces=replaced) {
         delete_key(&meshes.files,key)
         mesh_file_free(made)
         return
     }
-    made.load.replaces||=replaced
-    return nil,true
+    if !host.content_available(app,&made.load) {return nil,true}
+    return made,false
 }
 
 // A job: reads the collision of a mesh file.
@@ -429,13 +429,12 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
     meshes.built+=1
     if file!=nil {
         entry.allocator=runtime.heap_allocator()
-        if !host.content_submit(s.app,&entry.load,collider_mesh_build,entry) {
+        if !host.content_submit(s.app,&entry.load,collider_mesh_build,entry,replaces=replaced) {
             delete_key(&meshes.entries,key)
             collider_mesh_free(entry)
             return
         }
-        entry.load.replaces=replaced
-        return nil,true
+        if !host.content_available(s.app,&entry.load) {return nil,true}
     } else {
         // A shape may have been pruned since this tick ran. Rebuild it
         // from the same in-memory geometry as on the original tick.

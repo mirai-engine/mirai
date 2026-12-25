@@ -22,6 +22,10 @@ import math "mirai:std/math"
 // Cells across the heightfield of a build: the tile and its border on both sides.
 NAV_BUILD_MAX_CELLS :: 4096
 
+// Goes into the hash of what a kept tile was built from: raised when the same
+// input gives another tile, so those of the builder before are built again.
+NAV_BUILD_REVISION :: 1
+
 // The memory of one builder, reused from build to build: a build may grow it
 // and the builds that follow at the same size do not allocate. One per thread.
 Nav_Build_Scratch :: struct {
@@ -266,7 +270,8 @@ Nav_Grid :: struct {
     corner:[2]i32,          // global cell of the first column of the heightfield, x and z
     low,high:[2]f32,        // the heightfield on XZ, from origin
     base:f64,               // global height cell of span height 0, set by the rasterization
-    height,climb,radius:i32,
+    height,radius:i32,
+    climb:i32,              // levels
     slope_cos2:f64,         // squared cosine of the steepest walkable slope
     max_error:f32,          // cells
     max_edge:i32,           // cells; 0: no limit
@@ -295,11 +300,12 @@ nav_build_grid :: proc "contextless" (c:Nav_Build_Config,coord:[2]i32) -> (g:Nav
     }
     radius:=f64(c.agent_radius)/f64(c.cell_size)
     height:=f64(c.agent_height)/f64(c.cell_height)
-    climb:=f64(c.agent_climb)/f64(c.cell_height)
-    if radius>NAV_BUILD_MAX_CELLS || height>NAV_SPAN_MAX || climb>NAV_SPAN_MAX {return}
+    climb:=f64(c.agent_climb)/f64(c.cell_height)*NAV_LEVELS
+    if radius>NAV_BUILD_MAX_CELLS || height>NAV_SPAN_MAX || climb>NAV_SPAN_MAX*NAV_LEVELS {return}
     g.radius=i32(nav_ceil(radius,0,NAV_BUILD_MAX_CELLS))
     g.height=max(i32(nav_ceil(height,0,NAV_SPAN_MAX)),1)
-    g.climb=i32(nav_floor(climb,0,NAV_SPAN_MAX))
+    // Two levels over the climb: what rounding both surfaces adds to a step of exactly that height.
+    g.climb=i32(nav_floor(climb,0,NAV_SPAN_MAX*NAV_LEVELS))+2
     g.border=g.radius+3
     if i64(c.tile_size)+2*i64(g.border)>NAV_BUILD_MAX_CELLS {return}
     g.tile=c.tile_size

@@ -1,11 +1,14 @@
 package navigation
 
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
+import "mirai:host"
 import volume "mirai:engine/volume"
 import phys "plugins:physics/runtime"
 import "mirai:std/jobs"
 import "mirai:std/ai"
+import "mirai:std/base"
 
 // Drive asks on tick 31. A job that finishes between live execution and replay
 // must remain in flight, then publish on the same tick on both paths.
@@ -235,5 +238,62 @@ a_partial_rewind_retires_workers_from_the_future :: proc(t:^testing.T) {
     testing.expect(t,f.nav.uid!=uid && f.nav.stats.discarded>0)
     nav_test_settled(t,f)
     testing.expect(t,f.nav.stats.built>0 && !builds_busy(&f.builds))
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// A scene without references asks again for a bake that was still opening. The
+// ticks before its adoption play again without it, as the host fences them.
+@(test)
+a_bake_that_opens_late_loads_in_the_same_tick_live_and_in_replay :: proc(t:^testing.T) {
+    f:=nav_fixture(t)
+    nav_test_box(f,{3,-0.5,3},{2,0.5,2})
+    nav_test_settled(t,f)
+    assets:host.Assets
+    if !host.assets_init(&assets,{root=base.test_folder(t,"replay_bake"),capacity=8}) {testing.fail(t);return}
+    defer host.assets_destroy(&assets)
+    id:=navmesh_id({4,5})
+    bytes,err:=bake_bytes(&f.nav,id,&assets.types,allocator=context.temp_allocator)
+    if !testing.expect_value(t,err,asset.Error.None) {return}
+    testing.expect_value(t,asset.registry_memory_set(&assets.registry,"source.navmesh",bytes),asset.Error.None)
+    navigation_free(&f.nav)
+    f.nav={}
+    f.app.assets,f.root.scene=&assets,{4,5}
+    f.held,f.sync_check.on=true,true
+    f.tick=40
+    stage:=new(Nav_World)
+    defer free(stage)
+    if !test_world_init(t,stage) {return}
+    defer test_world_destroy(stage)
+    info:=test_world_info(&f.w)
+    history:core.Prediction_History
+    if !testing.expect(t,core.prediction_init(&history,info,3)) {return}
+    defer core.prediction_destroy(&history)
+    expected:[3]u64
+    generation:[3]u32
+    // The first tick asks for the file, the next still waits and the last reads it.
+    for i in 0..<3 {
+        if i==2 {host.app_content_adopt(&f.app)}
+        generation[i]=host.content_generation(&f.app)
+        nav_test_settle(f)
+        for &revision in f.storage_revisions {revision+=1}
+        if !testing.expect(t,core.prediction_save(&history,i,test_world_ref(&f.w))) {return}
+        for &revision in f.storage_revisions {revision+=1}
+        agents_test_step(f)
+        nav_test_settle(f)
+        expected[i]=core.world_state_hash(&f.w,info)
+        testing.expect_value(t,len(f.builds.bakes),i==2?1:0)
+    }
+    trace:=make([]u64,1+core.copy_marks_count(info),context.temp_allocator)
+    for i in 0..<3 {
+        if !testing.expect(t,core.prediction_restore(&history,i,test_world_ref(&f.w),stage)) {return}
+        f.tick=40+u64(i)
+        f.content.replay=generation[i]
+        agents_test_step(f,replay=true)
+        f.content.replay=nil
+        nav_test_settle(f)
+        actual,first:=core.world_state_hash_trace(&f.w,info,trace)
+        testing.expectf(t,actual==expected[i],"tick %d differs at %s",i,first)
+        testing.expect_value(t,len(f.builds.bakes),i==2?1:0)
+    }
     testing.expect_value(t,f.problems.count,0)
 }

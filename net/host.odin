@@ -235,6 +235,7 @@ Host :: struct {
     staging:^Frame,
     inbox:^Command_Buffer,
     front:Front,
+    references:Reference_Names, // the game sets it after host_init
     connection_stats:[]Connection_Stats,
     connection_handles:[]Connection,
     // What message_send and the reliable messages of the library queued for each connection and

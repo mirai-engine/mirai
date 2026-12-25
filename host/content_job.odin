@@ -1,9 +1,19 @@
 package host
 
+import "base:intrinsics"
 import "base:runtime"
+import "core:log"
+import "mirai:core"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/jobs"
+
+// Where the content a World asks for loads. A frame of the clock never waits:
+// a job loads it, and the ticks after the one that asked have it. An explicit
+// step has it in the tick that asks, so that its ticks repeat whatever the
+// time a job takes and whatever was loaded before. That of a scene whose first
+// tick is to come loads in jobs and is waited for (world_prepare).
+Content_Policy :: enum u8 {Async,Sync_Simulation}
 
 File_Stamp :: struct {size,time:i64,found:bool}
 
@@ -22,7 +32,7 @@ Content_File :: struct {id:base.Asset_Id,stamp:File_Stamp,file:Assets_Source,tic
 // A file with one result per version. Entries stay at stable addresses
 // while the world, earlier predictions or workers can still read them.
 content_file :: proc(app:^App,files:^[dynamic]^$T,id:base.Asset_Id,kind:asset.Fourcc,
-    work:proc(data:^T,worker:int),ready:proc(app:^App,data:^T)=nil) -> ^T {
+    work:proc(data:^T,worker:int),ready:proc(app:^App,data:^T)=nil,replaces:=false) -> ^T {
     if app==nil || app.assets==nil || files==nil || work==nil {return nil}
     stamp:=file_stamp(app.assets,id)
     for item in files^ {if item.id==id && item.stamp==stamp {return item}}
@@ -32,7 +42,7 @@ content_file :: proc(app:^App,files:^[dynamic]^$T,id:base.Asset_Id,kind:asset.Fo
     if append(files,item)!=1 {free(item);return nil}
     item.id,item.stamp=id,stamp
     if record,ok:=asset.registry_find(&app.assets.registry,id);ok && record.kind==kind {
-        if !content_submit(app,&item.ticket,work,item,ready,{{id,&item.file}}) {
+        if !content_submit(app,&item.ticket,work,item,ready,{{id,&item.file}},replaces) {
             pop(files)
             free(item)
             return nil
@@ -61,14 +71,16 @@ Content_Job :: struct {
     ready:proc(app:^App,data:rawptr),
 }
 
-content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T,ready:proc(app:^App,data:^T)=nil,inputs:[]Content_Input=nil) -> (ok:bool) {
+// Under .Sync_Simulation the job ran and its result is there when it returns: ask content_available. replaces:
+// it is made again of something else than its files, and invalidates snapshots as a new version of them does.
+content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),data:^T,ready:proc(app:^App,data:^T)=nil,inputs:[]Content_Input=nil,replaces:=false) -> (ok:bool) {
     if app==nil || job==nil || job.link!=nil || work==nil || data==nil {return false}
     c:=app_content(app)
     if c==nil {return false}
     // Track the file independently of the many cuts, collider kinds and
     // scales that can ask for it. A different recipe is not a reload.
     files:[dynamic]Content_Dependency
-    replaced:=false
+    replaced:=replaces
     if c.allocator.procedure!=nil {context.allocator=c.allocator}
     defer if !ok {delete(files);for input in inputs {assets_source_free(input.source)}}
     for input in inputs {
@@ -88,6 +100,14 @@ content_submit :: proc(app:^App,job:^Content_Job,work:proc(data:^$T,worker:int),
     job.ready=cast(proc(app:^App,data:rawptr))ready
     if job.next!=nil {job.next.link=&job.next}
     c.pending=job
+    if app.content_policy==.Sync_Simulation {
+        context.allocator=c.allocator if c.allocator.procedure!=nil else context.allocator
+        job.start=nil
+        work(data,jobs.OWNER)
+        content_job_adopt(app,c,job)
+        // Made in the tick, it is there whenever that tick plays again.
+        job.adopted=0
+    }
     return true
 }
 
@@ -114,28 +134,98 @@ content_cancel :: proc(job:^Content_Job) {
 
 @(private)
 content_jobs_adopt :: proc(app:^App,c:^Content) {
+    content_jobs_start(c)
     for job:=c.pending;job!=nil; {
         next:=job.next
-        // Dispatch outside simulation. With no helpers or a full deque the
-        // caller itself can execute a background job.
-        if job.start!=nil {
-            if jobs.worker_count(job.system)>1 {
-                jobs.run(job.system,jobs.OWNER,.Background,job.start,job.data,&job.counter)
-            } else {job.start(job.data,jobs.OWNER)}
-            job.start=nil
-        }
-        if !jobs.pending(&job.counter) {
-            for file in job.files {
-                prior:=&c.files[file.id]
-                job.replaces||=prior.found && prior^!=file.stamp
-                prior^=file.stamp
-            }
-            content_unlink(job)
-            if job.ready!=nil {job.ready(app,job.data)}
-            c.generations+=1
-            job.adopted=c.generations
-            if job.replaces {c.reloaded=c.generations}
-        }
+        if !jobs.pending(&job.counter) {content_job_adopt(app,c,job)}
         job=next
     }
+}
+
+// Outside the steps of a loop: waits for everything the content loads in jobs
+// and publishes it, also what publishing it asks for. False without any.
+content_barrier :: proc(app:^App) -> (loaded:bool) {
+    c:=app.content
+    if c==nil {return}
+    for c.pending!=nil {
+        content_jobs_start(c)
+        job:=c.pending
+        jobs.wait(job.system,jobs.OWNER,&job.counter)
+        content_job_adopt(app,c,job)
+        loaded=true
+    }
+    for &entry in c.animations {
+        if entry.load==nil {continue}
+        jobs.wait(&app.jobs,jobs.OWNER,&entry.load.counter)
+        content_animation_finish(app,&entry,job=true)
+        loaded=true
+    }
+    return
+}
+
+// Passes world_prepare runs at most: a file, its tree and its body take three, and a map with more bodies than
+// a pass makes takes one for each batch.
+@(private) WORLD_PREPARE_PASSES :: 256
+
+// Outside the steps of a loop, readies a World whose first tick is to come: runs the fixed steps that make what
+// the simulation stands on (@(step,prepare)), of these libraries when given, with a dt of zero, and waits for
+// the content they ask for until they ask for no more and none is busy (load_report). The first tick is then the
+// same whether or not something loaded that content before. A World a scene replaced is readied by its next tick
+// (app_game_frame): that of a player, a dedicated server or a run of the editor. False when it could not run the
+// steps, or they never ended.
+world_prepare :: proc(app:^App,world:rawptr,libraries:[]string=nil) -> bool {
+    if app==nil || app.info==nil || world==nil {return false}
+    zone:=profile_part(app,"world prepare")
+    defer base.profile_end(zone)
+    if at:=world_slot_of(app,world);at>=0 {app.worlds[at].replaced=false}
+    policy:=app.content_policy
+    app.content_policy=.Async
+    defer app.content_policy=policy
+    // Played again, it has the content it waited for, which came after what its frame saw.
+    c:=app_content(app)
+    seen:Maybe(u32)
+    if c!=nil {seen,c.replay=c.replay,nil}
+    defer if c!=nil {c.replay=seen}
+    ref:=app_world_ref(app,world)
+    time:core.Time
+    if clock:=core.world_storage_read_of(core.world_read(ref),core.Time);clock.ptr!=nil {time=clock.ptr^}
+    time.dt=0
+    // Of what the libraries report as busy, only the last pass counts for the frame.
+    busy:=&app.load_profile.reported_busy
+    others:=intrinsics.atomic_exchange(busy,0)
+    defer intrinsics.atomic_or(busy,others)
+    for _ in 0..<WORLD_PREPARE_PASSES {
+        intrinsics.atomic_store(busy,0)
+        if !core.world_run(ref,app.shared,nil,app,.Game,.Fixed,libraries,time,prepare=true) {return false}
+        if !content_barrier(app) && intrinsics.atomic_load(busy)==0 {return true}
+    }
+    log.warnf("the simulation was still loading after %d passes: the world starts with what is ready",WORLD_PREPARE_PASSES)
+    return false
+}
+
+// Dispatch outside simulation. With no helpers or a full deque the caller
+// itself can execute a background job.
+@(private="file")
+content_jobs_start :: proc(c:^Content) {
+    for job:=c.pending;job!=nil;job=job.next {
+        if job.start==nil {continue}
+        if jobs.worker_count(job.system)>1 {
+            jobs.run(job.system,jobs.OWNER,.Background,job.start,job.data,&job.counter)
+        } else {job.start(job.data,jobs.OWNER)}
+        job.start=nil
+    }
+}
+
+@(private="file")
+content_job_adopt :: proc(app:^App,c:^Content,job:^Content_Job) {
+    for file in job.files {
+        prior:=&c.files[file.id]
+        job.replaces||=prior.found && prior^!=file.stamp
+        prior^=file.stamp
+    }
+    content_unlink(job)
+    if job.ready!=nil {job.ready(app,job.data)}
+    c.generations+=1
+    job.adopted=c.generations
+    if job.replaces {c.reloaded=c.generations}
 }

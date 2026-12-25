@@ -37,6 +37,9 @@ Emission :: struct {
 Emitter_Clock :: struct {
     layer_group:int, // secondary clocks of the primary emitter
     time:f64,             // seconds of this generation; a paused clock stays
+    burst_seq:u16, // of the primary clock: the last trigger it took, its own or of another end
+    active:bool, // previous active flag, including after a non-looping cycle ends
+    followed:bool, // burst_seq and active are of its emitter
     generation:u32,       // a restart starts another: the renderer drops the particles of the one before
     paused:bool,          // nothing moves: neither the clock nor its particles
     culled:bool,          // of the primary clock: too far from every simulation source, or past the max_instances of its effect: as paused, and not drawn
@@ -94,6 +97,15 @@ keys_at :: proc "contextless" (times:[]f32,values:[]$T,x:f32) -> T {
         previous_time,previous=times[i],values[i]
     }
     return previous
+}
+
+// Another cycle of the generation the clock is in.
+@(private)
+clock_begin :: proc(c:^Emitter_Clock) {
+    // Keep any finishing tail at its actual age across a cycle reset.
+    for &b in c.births[:c.birth_count] {b.time-=c.time}
+    c.last-=c.time
+    c.time,c.pending,c.done,c.program_until,c.emitting=0,0,false,0,false
 }
 
 // Starts the clock again: another generation, which the renderer starts empty.

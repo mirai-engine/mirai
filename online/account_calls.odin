@@ -33,6 +33,16 @@ account_text :: proc(texts:..string) -> kai.Writer {
 @(private)
 account_done :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 
+// Subscribe before taking the snapshot. Account events and lost both invalidate it.
+account_watch :: proc(l:^remote.Session) -> kai.Error {
+    return remote.watch_extension(l,kai.Msg(Msg.Account_Watch))
+}
+
+// An unlinked device may only wait for its own pending request to resolve.
+account_pair_watch :: proc(l:^remote.Session) -> kai.Error {
+    return remote.watch_extension(l,kai.Msg(Msg.Account_Pair_Watch))
+}
+
 // The caller must show the codes once and get confirmation that they were saved.
 account_register :: proc(l:^remote.Session,handle,display_name,device_name:string) -> (
     result:Registration,e:kai.Error,
@@ -131,6 +141,15 @@ read_account :: proc(r:^kai.Reader) -> (a:Account,e:kai.Error) {
         if !kai.name_valid(d.device_name) || d.public_key=={} ||
            d.request_id=={} || d.expires_at<=0 {return {},.Corrupt}
     }
+    m:=&a.active_match
+    m.match_id=kai.read_value(r,Match_Id)
+    if m.match_id!={} {
+        m.game_id=kai.read_value(r,Game_Id)
+        m.release_id=kai.read_value(r,Release_Id)
+        joinable:=kai.read_value(r,u8)
+        if m.game_id=={} || m.release_id=={} || joinable>1 {return {},.Corrupt}
+        m.joinable=joinable!=0
+    }
     if !account_done(r) {return {},.Corrupt}
     a.devices,a.pending=devices,pending
     return
@@ -193,16 +212,13 @@ friend_list :: proc(l:^remote.Session) -> (friends:[]Friend,e:kai.Error) {
     return rows[:],.None
 }
 
-friend_match_invite :: proc(l:^remote.Session,to_user:kai.Principal_Id,game:Game_Id,
-                            release:Release_Id,match:Match_Id,token:string,
-                            expires_at:i64) -> kai.Error {
+friend_match_invite :: proc(l:^remote.Session,to_user:kai.Principal_Id,match:Match_Id,
+                            seconds:int=600) -> kai.Error {
+    if to_user=={} || match=={} || seconds<1 || seconds>86400 {return .Invalid_Argument}
     w:=kai.writer_make(context.temp_allocator)
     kai.write_value(&w,to_user)
-    kai.write_value(&w,game)
-    kai.write_value(&w,release)
     kai.write_value(&w,match)
-    kai.write_sized(&w,token)
-    kai.write_value(&w,i64le(expires_at))
+    kai.write_value(&w,u32le(seconds))
     return account_write(l,.Friend_Match_Invite,&w)
 }
 
@@ -218,8 +234,9 @@ friend_invites_poll :: proc(l:^remote.Session) -> (invites:[]Friend_Invite,e:kai
         x.match_id=kai.read_value(&r,Match_Id)
         x.invite_token=kai.read_sized(&r)
         x.expires_at=i64(kai.read_value(&r,i64le))
+        token:[32]u8
         if r.short || x.invite_id=={} || x.from_user=={} || x.game_id=={} || x.release_id=={} ||
-           x.match_id=={} || !kai.name_valid(x.invite_token) || x.expires_at<=0 {
+           x.match_id=={} || !kai.hex_parse(x.invite_token,token[:]) || token=={} || x.expires_at<=0 {
             return nil,remote.session_fail(l,.Corrupt)
         }
         if _,me:=append(&rows,x);me!=nil {return nil,.Out_Of_Memory}

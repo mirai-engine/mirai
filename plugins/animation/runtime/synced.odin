@@ -104,7 +104,7 @@ synced_follow :: proc(
         if !ready {
             description,found:=core.get(animations,slave)
             if !found || actions_sources_pending(follower,description,playback,sources,app,
-                characters,problems,time.resimulating) {break}
+                characters,problems) {break}
             ready=true
         }
         action:=&master.profile.actions[slot.action]

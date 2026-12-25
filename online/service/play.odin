@@ -121,6 +121,7 @@ play_run :: proc(sv:^Service) {
         for &j in p.jobs {play_answer(p,&j)}
         if now-swept>=1 {
             swept=now
+            match_expire(sv,time.to_unix_seconds(time.now()))
             over:=make([dynamic]transport.Connection,context.temp_allocator)
             for c,link in p.links {
                 if link.device!={}?now-link.since>PLAY_CONN_LIFE:!match_awaits(sv,link.node) {append(&over,c)}

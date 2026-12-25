@@ -107,7 +107,7 @@ simulation_limit :: proc(w:core.World_Ref,app:^host.App,moving:[]core.Entity) ->
         if !core.has(motions,e) {core.add(motions,e,core.Motion{awake=true})}
     }
     core.world_settle(w)
-    made:=phys.step_world(w,app,0)
+    made:=host.world_prepare(app,w.data,{"physics"})
     if problems:=host.app_world_storage(app,w.data,core.Problems);problems!=nil && problems.count>0 {
         return -1,fmt.tprintf("Physics could not make the bodies of the scene: %s",core.problem_text(&problems.entries[0]))
     }

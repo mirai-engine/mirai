@@ -1,12 +1,17 @@
 package multiplayer
 
+import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:mem"
 import "core:testing"
+import "mirai:asset"
 import "mirai:core"
 import input "mirai:engine/input"
 import "mirai:engine/scene"
+import "mirai:engine/render"
+import "mirai:engine/audio"
 import "mirai:host"
 import wire "mirai:net"
 import "mirai:transport"
@@ -1136,4 +1141,479 @@ a_static_replica_receives_an_id_assigned_after_creation :: proc(t:^testing.T) {
     core.settle(&p.info,server,nil)
     for _ in 0..<20 {pair_frame(p)}
     testing.expect(t,r.entity==replica && core.entity_of(&client.entities,771)==replica)
+}
+
+@(test)
+hidden_follows_creation_changes_and_correction_without_retyping :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=pair_thing(server,&p.info,17,true)
+    replica:=pair_thing(client,&p.info,17,false)
+    render.set_hidden(&server.hidden,e,true)
+    for _ in 0..<50 {pair_frame(p)}
+    if !testing.expect(t,core.has(&client.hidden,replica)) {return}
+    retyped:=p.sessions[0].stats.retyped
+    for hide in ([3]bool{false,true,false}) {
+        render.set_hidden(&server.hidden,e,hide)
+        for _ in 0..<6 {pair_frame(p)}
+        testing.expect_value(t,core.has(&client.hidden,replica),hide)
+        c:=&p.sessions[1]
+        testing.expect(t,client_rollback(c,core.world_ref(client,&p.info),&p.apps[1],c.client.newest-8))
+        testing.expect_value(t,core.has(&client.hidden,replica),hide)
+    }
+    testing.expect_value(t,p.sessions[0].stats.retyped,retyped)
+}
+
+@(test)
+root_removals_reach_new_and_current_clients_in_registry_and_temporary_scenes :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for scene_id in ([2]base.Asset_Id{LEVEL_A,{}}) {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,scene_id,scene_id) {return}
+        defer pair_destroy(p)
+        server,client:=&p.worlds[0],&p.worlds[1]
+        for id in 1..=GONE_IDS+4 {
+            pair_thing(server,&p.info,base.Entity_Id(id),id%2==0)
+            pair_thing(client,&p.info,base.Entity_Id(id),false)
+        }
+        ref:=core.world_ref(server,&p.info)
+        if scene_id=={} {world_seen(&p.sessions[0],ref)} else {
+            server.root.changes+=1
+            world_follow(&p.sessions[0],ref)
+        }
+        for id in 1..=GONE_IDS+2 {
+            core.destroy(&server.entities,core.entity_of(&server.entities,base.Entity_Id(id)))
+        }
+        client.loading.phase=.Reading
+        for _ in 0..<25 {pair_frame(p)}
+        testing.expect(t,!p.sessions[1].client.answered)
+        client.loading={}
+        for _ in 0..<50 {pair_frame(p)}
+        for id in 1..=GONE_IDS+2 {
+            testing.expect_value(t,core.entity_of(&client.entities,base.Entity_Id(id)),core.NONE)
+        }
+        for id in GONE_IDS+3..=GONE_IDS+4 {
+            key:=base.Entity_Id(id)
+            testing.expect(t,core.entity_of(&client.entities,key)!=core.NONE)
+            core.destroy(&server.entities,core.entity_of(&server.entities,key))
+        }
+        for _ in 0..<25 {pair_frame(p)}
+        for id in GONE_IDS+3..=GONE_IDS+4 {
+            testing.expect_value(t,core.entity_of(&client.entities,base.Entity_Id(id)),core.NONE)
+        }
+        for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+    }
+}
+
+@(test)
+replicated_sources_keep_authored_attenuation_and_bare_spatial_defaults :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=pair_thing(server,&p.info,17,true)
+    bare:=pair_thing(server,&p.info,18,true)
+    replica:=pair_thing(client,&p.info,17,false)
+    local:=audio.AUDIO_SOURCE_DEFAULT
+    local.max_distance,local.pan,local.priority=81,-0.25,99
+    core.add(&client.sources,replica,local)
+    source:=audio.AUDIO_SOURCE_DEFAULT
+    source.sound,source.bus,source.spatial,source.loop=LEVEL_A,audio.BUS_MUSIC,true,true
+    source.volume,source.pitch,source.plays,source.start_tick=0.75,1.25,7,2
+    source.parameters[0]=0.625
+    core.add(&server.sources,e,source)
+    core.add(&server.sources,bare,source)
+    for _ in 0..<60 {pair_frame(p)}
+    dynamic_source,found:=core.get(&client.sources,core.entity_of(&client.entities,18))
+    testing.expect(t,found && dynamic_source==source)
+    r:=replica_with(&p.sessions[1],17)
+    if !testing.expect(t,r!=nil) {return}
+    testing.expect(t,p.sessions[1].protocol.types[r.type].max_bits<=8*wire.MAX_STATE_BYTES)
+    for playing in ([3]bool{true,false,true}) {
+        source.playing=playing
+        source.plays+=1
+        source.volume+=0.125
+        source.pitch+=0.125
+        source.start_tick=p.tick
+        source.sound=LEVEL_B
+        core.edit(&server.sources,e)^=source
+        for _ in 0..<15 {pair_frame(p)}
+        got,has:=core.get(&client.sources,replica)
+        want:=source
+        want.max_distance,want.pan,want.priority=local.max_distance,local.pan,local.priority
+        testing.expect(t,has && got==want)
+    }
+}
+
+@(test)
+explicit_cues_follow_scope_skip_the_predicted_owner_and_ignore_replay :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server:=&p.worlds[0]
+    p.shares[0].outbox=&server.outbox
+    for _ in 0..<50 {pair_frame(p)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    body:=pair_thing(server,&p.info,17,true)
+    core.edit(&server.seats,core.entity_at(&server.nets,0)).body=body
+    unseen:=pair_thing(server,&p.info,18,true)
+    core.edit(&server.objects,unseen).audience=.Near
+    core.edit(&server.transforms,unseen).position.x=1000
+    local_body:=pair_thing(server,&p.info,19,true)
+    core.add(&server.seats,core.create(&server.entities),input.Seat{body=local_body})
+    for _ in 0..<45 {pair_frame(p)}
+    if !testing.expect(t,replica_with(&p.sessions[1],18)==nil) {return}
+    at:=[3]f32{1.252,-4.5,7}
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A,at,audio.BUS_VOICE,0.5,1.5,body))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_B,about=body,skip_owner=true))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_B,about=unseen))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A,about=local_body,skip_owner=true))
+    testing.expect(t,play_sound(&server.outbox,LEVEL_A))
+    testing.expect(t,!play_sound(&server.outbox,LEVEL_A,volume=3))
+    index:=-1
+    for m,i in p.info.messages {if m.type==Cue_Net {index=i}}
+    heard:[2]audio.Sound_Requests
+    defer for &sounds in heard {core.value_free(&sounds,type_info_of(audio.Sound_Requests))}
+    for _ in 0..<40 {
+        pair_frame(p)
+        for &w,i in p.worlds {
+            messages_fill(&p.sessions[i],&w.messages)
+            inbox:=core.inbox(&w.messages,index,Cue_Net)
+            ref:=core.world_ref(&w,&p.info)
+            net_sound_cues(ref,inbox,&heard[i],w.time)
+            net_sound_cues(ref,inbox,&heard[i],{resimulating=true})
+        }
+    }
+    testing.expect_value(t,len(heard[0].queue.items),4)
+    for r in heard[0].queue.items {testing.expect(t,r.by!=local_body)}
+    if !testing.expect_value(t,len(heard[1].queue.items),3) {return}
+    placed:=0
+    for r in heard[1].queue.items {
+        testing.expect_value(t,r.sound,LEVEL_A)
+        if !r.placed {continue}
+        placed+=1
+        testing.expect(t,r.bus==audio.BUS_VOICE && abs(r.at.x-1.25)<0.001)
+        testing.expect(t,abs(r.volume-0.5)<0.005 && abs(r.pitch-1.5)<0.005)
+    }
+    for r in heard[1].queue.items {testing.expect(t,r.placed || r.volume==1 && r.pitch==1,"what a cue leaves as it is arrives so")}
+    testing.expect_value(t,placed,1)
+}
+
+// The document of the scene says what a client loads: what the world of the server lacks of it as
+// the session opens, or as a saved game takes its place, goes from every client, and what was made
+// in play is not of the scene.
+@(test)
+what_a_server_lost_of_its_scene_before_it_opened_or_was_restored_goes_from_its_clients :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    folder:=base.test_folder(t,"net-root-gone")
+    if folder=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    level:asset.Scene;asset.scene_init(&level,&types,LEVEL_A)
+    for id in 1..=5 {asset.scene_entity_add(&level,base.Entity_Id(id),0,"Thing")}
+    testing.expect_value(t,asset.scene_save(&level,fmt.tprintf("%s/level.scene",folder)),asset.Error.None)
+    asset.scene_destroy(&level)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=folder,capacity=4})) {return}
+    defer host.assets_destroy(&assets)
+    for restored in ([2]bool{false,true}) {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+        defer pair_destroy(p)
+        server,client:=&p.worlds[0],&p.worlds[1]
+        for id in 1..=5 {pair_thing(client,&p.info,base.Entity_Id(id),false)}
+        // Its own, which no scene has.
+        pair_thing(client,&p.info,70,false)
+        // 3 and 5 are gone already, and 60 was made in play.
+        for id in ([]base.Entity_Id{1,2,4,60}) {pair_thing(server,&p.info,id,id==1)}
+        p.sessions[0].assets=&assets
+        ref:=core.world_ref(server,&p.info)
+        if restored {
+            // Clients that are in the world hear of the one a saved game brings.
+            for _ in 0..<30 {pair_frame(p)}
+            server.root.changes+=1
+            for _ in 0..<30 {pair_frame(p)}
+            if !testing.expect(t,len(client.scene_requests.queue.items)>0) {return}
+            clear(&client.scene_requests.queue.items)
+            client.root.changes+=1
+        } else {world_seen(&p.sessions[0],ref)}
+        for _ in 0..<80 {pair_frame(p)}
+        expect :: proc(t:^testing.T,client:^Net_Test_World,ids:[]base.Entity_Id,restored:bool,at:string) {
+            for id in ([]base.Entity_Id{1,2,3,4,5,70}) {
+                has:=core.entity_of(&client.entities,id)!=core.NONE
+                testing.expectf(t,has==slice.contains(ids,id),"%s, restored %v: %v is there %v",at,restored,id,has)
+            }
+        }
+        expect(t,client,{1,2,4,70},restored,"on entering")
+        testing.expect_value(t,len(p.sessions[0].server.root.values),3)
+        core.destroy(&server.entities,core.entity_of(&server.entities,2))
+        for _ in 0..<25 {pair_frame(p)}
+        expect(t,client,{1,4,70},restored,"in play")
+        for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+    }
+}
+
+@(private="file")
+pair_part :: proc(w:^Net_Test_World,info:^core.World_Info,parent:core.Entity,name:string) -> core.Entity {
+    e:=core.create(&w.entities)
+    core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+    label:core.Name
+    base.text_set(label.text[:],name)
+    core.add(&w.names,e,label)
+    core.add(&w.parents,e,core.Parent{entity=parent})
+    core.settle(info,w,nil)
+    return e
+}
+
+// A component that names a part of a replicated entity which does not replicate itself (the mesh
+// of a body) names on each end the part it has there, found by its path. One nothing can name
+// leaves the row the client has, and is a problem of the server; one that arrives later resolves
+// as its prefab does.
+@(test)
+a_reference_to_a_part_of_an_object_names_the_same_part_on_every_end :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for owned in ([2]bool{false,true}) {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+        defer pair_destroy(p)
+        server,client:=&p.worlds[0],&p.worlds[1]
+        prop:=pair_thing(server,&p.info,40,false)
+        world_seen(&p.sessions[0],core.world_ref(server,&p.info))
+        body,held:=pair_thing(server,&p.info,17,true),pair_thing(server,&p.info,18,true)
+        first:=pair_part(server,&p.info,body,"Mesh")
+        second:=pair_part(server,&p.info,body,"Mesh")
+        hand:=pair_part(server,&p.info,second,"Hand")
+        core.add(&server.values,held,Net_Test_Value{force=1,target=second})
+        core.settle(&p.info,server,nil)
+        // The handles of the client are others, and it lacks the hand until later.
+        for _ in 0..<3 {core.create(&client.entities)}
+        its_body,its_held:=pair_thing(client,&p.info,17,false),pair_thing(client,&p.info,18,false)
+        its_first:=pair_part(client,&p.info,its_body,"Mesh")
+        its_second:=pair_part(client,&p.info,its_body,"Mesh")
+        its_prop:=pair_thing(client,&p.info,40,false)
+        core.add(&client.values,its_held,Net_Test_Value{target=its_prop})
+        core.settle(&p.info,client,nil)
+        run :: proc(p:^Pair,ticks:int) {for _ in 0..<ticks {pair_frame(p,reconcile=true)}}
+        run(p,50)
+        if owned {
+            if !testing.expect_value(t,core.count(&server.nets),1) {return}
+            core.edit(&server.seats,core.entity_at(&server.nets,0)).body=held
+            core.settle(&p.info,server,nil)
+            run(p,30)
+            r:=replica_with(&p.sessions[1],18)
+            if !testing.expect(t,r!=nil && r.mode==.Predicted) {return}
+        }
+        value :: proc(p:^Pair,e:core.Entity) -> Net_Test_Value {
+            row,found:=core.get(&p.worlds[1].values,e)
+            return row if found else {force=-1}
+        }
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{1,its_second})
+        write :: proc(p:^Pair,e:core.Entity,row:Net_Test_Value) {
+            core.edit(&p.worlds[0].values,e)^=row
+            core.settle(&p.info,&p.worlds[0],nil)
+            run(p,40)
+        }
+        write(p,held,{2,first})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{2,its_first})
+        // Not here yet: what the row names without an object stays, and the rest follows.
+        write(p,held,{3,hand})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{3,its_first})
+        its_hand:=pair_part(client,&p.info,its_second,"Hand")
+        run(p,40)
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{3,its_hand})
+        for &problems in p.problems {testing.expect_value(t,problems.count,0)}
+        // Of the scene: each end has its own, and what the client names stays.
+        write(p,held,{4,prop})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{4,its_hand})
+        testing.expect_value(t,p.problems[0].count,0)
+        // Made in play, and unknown to the clients.
+        stray:=pair_part(server,&p.info,core.NONE,"Stray")
+        write(p,held,{5,stray})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{5,its_hand})
+        testing.expect(t,core.problem_find(&p.problems[0],held,"net.reference")!=nil)
+        // What cannot be taken corrects nothing.
+        corrected:=p.sessions[1].stats.corrected
+        write(p,held,{6,stray})
+        testing.expectf(t,p.sessions[1].stats.corrected-corrected<=2,"owned %v: %d corrections",owned,p.sessions[1].stats.corrected-corrected)
+        write(p,held,{7,body})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{7,its_body})
+        // Its row names an object now: it is no longer what its own prefab placed.
+        write(p,held,{8,stray})
+        testing.expect_value(t,value(p,its_held).force,f32(-1))
+        write(p,held,{9,hand})
+        testing.expect_value(t,value(p,its_held),Net_Test_Value{9,its_hand})
+        testing.expect_value(t,p.problems[1].count,0)
+    }
+}
+
+// A name from the wire is of any value: it finds a part or nothing.
+@(test)
+any_name_of_a_part_is_safe_to_look_for :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server:=&p.worlds[0]
+    body:=pair_thing(server,&p.info,17,true)
+    at:=body
+    parts:[REFERENCE_DEPTH+2]core.Entity
+    for &part in parts {
+        at=pair_part(server,&p.info,at,"Bone")
+        part=at
+    }
+    for _ in 0..<3 {pair_frame(p)}
+    s:=&p.sessions[0]
+    for part,i in parts {
+        name:=reference_name(s,u64(part))
+        testing.expectf(t,(name!=wire.UNREPLICATED)==(i<REFERENCE_DEPTH),"depth %d: %x",i+1,name)
+        testing.expect_value(t,reference_user(s,name),u64(part) if i<REFERENCE_DEPTH else 0)
+    }
+    seed:=u64(1)
+    for _ in 0..<4096 {
+        seed=base.hash_combine(seed,0x9e3779b97f4a7c15)
+        testing.expect_value(t,reference_user(s,seed|wire.REFERENCE_NAME),u64(0))
+    }
+    testing.expect_value(t,reference_user(s,wire.UNREPLICATED),u64(0))
+}
+
+// The visibility of a replica is that of the server when that changes, and what this client hides
+// or shows by itself in between stays, through the states that arrive and through corrections.
+@(test)
+a_local_hide_stays_until_the_server_changes_the_visibility :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    for owned in ([2]bool{false,true}) {
+        p:=new(Pair)
+        defer free(p)
+        if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+        defer pair_destroy(p)
+        server,client:=&p.worlds[0],&p.worlds[1]
+        e:=pair_thing(server,&p.info,17,true)
+        replica:=pair_thing(client,&p.info,17,false)
+        // Its pose goes in every tick.
+        frames :: proc(p:^Pair,e:core.Entity,count:int) {
+            for _ in 0..<count {
+                core.edit(&p.worlds[0].transforms,e).position.y+=0.001
+                pair_frame(p,reconcile=true)
+            }
+        }
+        frames(p,e,50)
+        if owned {
+            if !testing.expect_value(t,core.count(&server.nets),1) {return}
+            core.edit(&server.seats,core.entity_at(&server.nets,0)).body=e
+            frames(p,e,30)
+        }
+        r:=replica_with(&p.sessions[1],17)
+        if !testing.expect(t,r!=nil && r.mode==(owned?Mode.Predicted:Mode.Interpolated)) {return}
+        render.set_hidden(&client.hidden,replica,true)
+        frames(p,e,30)
+        testing.expectf(t,core.has(&client.hidden,replica),"owned %v: hidden here alone",owned)
+        c:=&p.sessions[1]
+        testing.expect(t,client_rollback(c,core.world_ref(client,&p.info),&p.apps[1],c.client.newest-8))
+        testing.expectf(t,core.has(&client.hidden,replica),"owned %v: and through a correction",owned)
+        render.set_hidden(&client.hidden,replica,false)
+        frames(p,e,20)
+        for hide in ([3]bool{true,false,true}) {
+            render.set_hidden(&server.hidden,e,hide)
+            frames(p,e,20)
+            testing.expectf(t,core.has(&client.hidden,replica)==hide,"owned %v: the server says %v",owned,hide)
+        }
+        render.set_hidden(&client.hidden,replica,false)
+        frames(p,e,20)
+        testing.expectf(t,!core.has(&client.hidden,replica),"owned %v: shown here alone",owned)
+    }
+}
+
+// What both ends hide in the same tick, the client some ticks before it hears of it, never
+// flickers: each change of the server is compared with what its tick had here.
+@(test)
+a_predicted_hide_is_confirmed_by_its_tick :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,LEVEL_A,LEVEL_A) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    e:=pair_thing(server,&p.info,17,true)
+    replica:=pair_thing(client,&p.info,17,false)
+    for _ in 0..<50 {pair_frame(p,reconcile=true)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    core.edit(&server.seats,core.entity_at(&server.nets,0)).body=e
+    for _ in 0..<30 {pair_frame(p,reconcile=true)}
+    r:=replica_with(&p.sessions[1],17)
+    if !testing.expect(t,r!=nil && r.mode==.Predicted) {return}
+    // Shorter than the way there and back, so states of the past arrive over each change.
+    hidden_at :: proc(tick,start:u64) -> bool {return tick>=start && (tick-start)/4%2==0 && tick-start<32}
+    start:=p.tick+LEAD+2
+    corrected:=p.sessions[1].stats.corrected
+    for _ in 0..<70 {
+        render.set_hidden(&server.hidden,e,hidden_at(p.tick+1,start))
+        render.set_hidden(&client.hidden,replica,hidden_at(p.tick+1+LEAD,start))
+        core.settle(&p.info,server,nil);core.settle(&p.info,client,nil)
+        pair_frame(p,reconcile=true)
+        testing.expectf(t,core.has(&client.hidden,replica)==hidden_at(p.tick+LEAD,start),"tick %d of %d",p.tick+LEAD,start)
+    }
+    testing.expect_value(t,p.sessions[1].stats.corrected,corrected)
+}
+
+// What the server takes out of the scene that no replica stands for goes without the history of the
+// predictions, and stays gone when a correction goes back to a tick that had it.
+@(test)
+a_scene_entity_that_goes_keeps_the_history_and_stays_gone_through_a_correction :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    p:=new(Pair)
+    defer free(p)
+    if !pair_init(t,p,{},{}) {return}
+    defer pair_destroy(p)
+    server,client:=&p.worlds[0],&p.worlds[1]
+    body:=pair_thing(server,&p.info,17,true)
+    pair_thing(client,&p.info,17,false)
+    crate:=pair_thing(server,&p.info,5,false)
+    its_crate:=pair_thing(client,&p.info,5,false)
+    its_lid:=pair_part(client,&p.info,its_crate,"Lid")
+    world_seen(&p.sessions[0],core.world_ref(server,&p.info))
+    for _ in 0..<50 {pair_frame(p,reconcile=true)}
+    if !testing.expect_value(t,core.count(&server.nets),1) {return}
+    core.edit(&server.seats,core.entity_at(&server.nets,0)).body=body
+    for _ in 0..<40 {pair_frame(p,reconcile=true)}
+    s:=&p.sessions[1]
+    c:=&s.client
+    r:=replica_with(s,17)
+    if !testing.expect(t,r!=nil && r.mode==.Predicted && c.any) {return}
+    resets:=s.stats.history_resets
+    core.destroy(&server.entities,crate)
+    for _ in 0..<20 {
+        if !core.alive(&client.entities,its_crate) {break}
+        pair_frame(p,reconcile=true)
+    }
+    if !testing.expect(t,!core.alive(&client.entities,its_crate)) {return}
+    testing.expect_value(t,s.stats.history_resets,resets)
+    ref:=core.world_ref(client,&p.info)
+    // The ticks that ran again have copies without it, and those before them with it.
+    for back in ([]u32{4,4,10}) {
+        testing.expect(t,client_rollback(s,ref,&p.apps[1],c.newest-back),"the history reaches back past the removal")
+        testing.expect(t,!core.alive(&client.entities,its_crate) && !core.alive(&client.entities,its_lid))
+        testing.expect_value(t,core.entity_of(&client.entities,5),core.NONE)
+    }
+    testing.expect(t,core.alive(&client.entities,r.entity) && c.any)
+    testing.expect_value(t,c.gone_count,1)
+    // What the history no longer reaches is forgotten as another goes; without room, the history goes.
+    for _ in 0..<c.history+1 {pair_frame(p,reconcile=true)}
+    scene_entity_gone(s,ref,pair_thing(client,&p.info,90,false))
+    testing.expect_value(t,c.gone_count,1)
+    for &gone in c.gone {gone.tick=c.newest}
+    c.gone_count=len(c.gone)
+    scene_entity_gone(s,ref,pair_thing(client,&p.info,91,false))
+    testing.expect(t,c.gone_count==0 && !c.any)
+    testing.expect_value(t,s.stats.history_resets,resets+1)
 }

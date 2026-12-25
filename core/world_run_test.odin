@@ -46,6 +46,14 @@ world_run_calls_the_functions_of_the_libraries_asked_in_the_order_of_the_loop ::
     testing.expect_value(t,len(w.entities.doomed),0)
     testing.expect(t,w.time.dt==0.5 && w.time.tick==7)
     testing.expect(t,w.frame.phase==.Render && w.frame.accumulator==0.125)
+    // What readies a World: those of any library that say so, or of the ones given.
+    w.seen={}
+    steps[0].prepare,steps[2].prepare=true,true
+    testing.expect(t,world_run(world_ref(&w,info),nil,nil,&app,.Editor,.Fixed,nil,{},prepare=true))
+    testing.expect_value(t,w.seen,[4]f32{100,0,100,0})
+    w.seen={}
+    testing.expect(t,world_run(world_ref(&w,info),nil,nil,&app,.Editor,.Fixed,{"anim","core"},{},prepare=true))
+    testing.expect_value(t,w.seen,[4]f32{100,0,0,0})
     testing.expect(t,!world_run(world_ref(&w,info),nil,nil,nil,.Editor,.Fixed,{"anim"},{}))
     testing.expect(t,!world_run(world_ref(&w,info,.Shared),nil,nil,&app,.Editor,.Fixed,{"anim"},{}))
 }

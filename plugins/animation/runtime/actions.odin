@@ -442,7 +442,8 @@ action_window_open :: proc(runtime:^Action_Runtime,slot:^Action_Playing,name:u64
 }
 
 // An action started, stopped or moved to a section by the end that decides its entity: base.name_hash
-// of its name and section, and the tick it was asked at.
+// of its name and section, and the tick it was asked at. A replica takes it at the tick it is shown
+// at (core.tick_shown), as its pose; one heard within CLIP_RECENT tells what it passed since.
 Action_Started :: struct {action,section,tick,next_clip,serial:u64,stop:bool}
 // What the end that decides an entity asked of its actions, by slot of its stack: the other ends
 // play each from the tick it was asked, so what a mind or a server plays reaches every player.
@@ -720,7 +721,7 @@ action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int
 @(private)
 actions_sources_pending :: proc(state:^Action_State,description:Animation,playback:^Playback,
     sources:^Source_Assets,app:^host.App,characters:^Character_Assets,
-    problems:^core.Problems,resimulating:bool) -> bool {
+    problems:^core.Problems) -> bool {
     if state.retry || sources==nil {return state.retry}
     playing:=state_get(playback,state.entity)
     if playing==nil {
@@ -730,7 +731,7 @@ actions_sources_pending :: proc(state:^Action_State,description:Animation,playba
     }
     prior:=playing.source_plan
     if row:=rig_find(playback,state.entity);row>=0 {playing.rig=playback.rigs[row].skeleton}
-    _,error:=animation_content(sources,app,playing,description,characters,resimulating=resimulating)
+    _,error:=animation_content(sources,app,playing,description,characters)
     playing.source_plan=prior
     state.retry=error==.Pending
     return state.retry
@@ -752,7 +753,8 @@ action_drive :: proc(runtime:^Action_Runtime,state:^Action_State,index:int,at:f3
 // which slot, by priority and cancel policy.
 actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,characters:^Character_Assets,animations:^core.Table(Animation,.Read),playback:^Playback,events:^Animation_Events,app:^host.App,remotes:^core.Table(core.Remote,.Read),played:^core.Table(Animation_Played),time:core.Time,problems:^core.Problems,sources:^Source_Assets=nil,saved:^core.Table(Action_Progress)=nil,
     synced:^core.Table(Synced_Rig,.Read)=nil,paces:^core.Table(core.Own_Pace,.Read)=nil,
-    clock:=core.CLOCK_DEFAULT) -> bool {
+    clock:=core.CLOCK_DEFAULT,shown:^core.Table(core.Pose_Target,.Read)=nil,
+    parents:^core.Table(core.Parent,.Read)=nil) -> bool {
     allocator:=app.allocator
     context.allocator=allocator;runtime.frame+=1
     if !actions_discover(runtime,animations,playback,events,app.assets,problems) {return false}
@@ -815,7 +817,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 if name!="" && request.serial!=0 {command.clip=base.name_hash(name)}
             } else {
                 command.command,command.clip,command.restart=.Play,base.name_hash(name),true
-                command.speed,command.loop=1,false
+                command.speed,command.loop,command.next_clip=1,false,request.next_clip
             }
             core.offer(&requests.timeline,command)
             continue
@@ -843,7 +845,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
             continue
         }
         if actions_sources_pending(state,animations.values[row],playback,sources,app,characters,
-            problems,time.resimulating) {requests.plays.items[pending]=request;pending+=1;continue}
+            problems) {requests.plays.items[pending]=request;pending+=1;continue}
         plan:=&runtime.plans[state.plan];profile:=plan.profile;index:=-1
         for value,i in profile.actions {if value.name==request.action {index=i;break}}
         if index<0 {
@@ -882,24 +884,26 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
             }
         }
     }
-    // An entity another end decides plays what that end asked, as far into it as that end is.
+    // An entity another end decides plays what that end asked, as far into it as that end was at
+    // the tick the entity is shown at.
     for &state in runtime.states {
         if !time.playing || state.retry || state.seen!=runtime.frame || state.plan<0 || int(state.plan)>=len(runtime.plans) || core.owned(remotes,state.entity) {continue}
         record,found:=core.get(played,state.entity);if !found {continue}
         plan:=&runtime.plans[state.plan]
+        tick:=core.tick_shown(shown,parents,state.entity,time)
         for started,slot in record.slots {
             if started.tick==state.heard[slot] && started.serial==state.heard_serial[slot] &&
                 started.section==state.heard_section[slot] && started.stop==state.heard_stop[slot] {continue}
             description,exists:=core.get(animations,state.entity)
             if !exists || actions_sources_pending(&state,description,playback,sources,app,characters,
-                problems,time.resimulating) {break}
+                problems) {break}
             state.heard[slot],state.heard_section[slot]=started.tick,started.section
             state.heard_serial[slot],state.heard_stop[slot]=started.serial,started.stop
             index:=action_named(plan,started.action)
             section:=action_section_index(plan,index,started.section)
             if index<0 || int(plan.slots[index])!=slot {continue}
             if action_ask(runtime,&state,index,section,started.stop,
-                f32(time.tick-started.tick)*time.dt if time.tick>started.tick else 0,
+                f32(tick-min(tick,started.tick))*time.dt,
                 true,playback,events,problems,started.serial) && !started.stop {
                 state.slots[slot].next_clip=started.next_clip
             }
@@ -1035,7 +1039,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         handle:=lib.clip_find(&content.lib,asked.clip)
         duration:=lib.clip_duration(&content.lib,handle)
         // A play asked in this tick starts at the span of its section, and tells it started.
-        entered:=slot.entering
+        entered,recent:=slot.entering,false
         if entered {
             if start,_,spanned:=section_span(plan,content,handle,int(slot.section));spanned {slot.time=start}
         }
@@ -1100,8 +1104,23 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
             if slot.starting {action_emit(runtime,active,&slot,.Started,slot.time,playback,events,problems)}
             slot.entering=false
             if slot.starting {slot.origin,slot.origin_section,slot.elapsed=slot.time,slot.section,slot.late}
+            asked_at:=slot.time
+            recent=slot.late>0 && slot.late<CLIP_RECENT
             slot.time=min(slot.time+slot.late*speed,duration);slot.late=0
             if slot.section>=0 {action_emit(runtime,active,&slot,.Section,slot.time,playback,events,problems)}
+            if recent {
+                // Heard as it happens, it tells what it passed since it was asked.
+                to:=slot.time
+                if _,end,spanned:=section_span(plan,content,handle,int(slot.section));spanned {to=min(to,end)}
+                action_windows(runtime,active,&slot,content,handle,asked_at,to,playback,events,problems,true)
+                passed:=lib.player_make(handle,speed)
+                passed.time=asked_at
+                batch:[EVENT_BATCH]lib.Event
+                written,dropped:=lib.player_advance(&content.lib,&passed,(to-asked_at)/speed,batch[:])
+                for &event in batch[:written] {event.fraction=0}
+                emit_events(playback,events,state.entity,content,batch[:written],dropped,problems,
+                    definition.weight*animation.weight,u32(i+1),0,animation,plan.names[slot.action].name,slot.serial)
+            }
             action_windows(runtime,active,&slot,content,handle,slot.time,slot.time,playback,events,problems,true)
         }
         if slot.starting || layer.clip!=asked.clip {
@@ -1112,7 +1131,7 @@ actions_sample :: proc(runtime:^Action_Runtime,state:^Playing,animation:Animatio
         current:=&layer.player
         if slot.seeking {
             current.time,layer.from=slot.time,slot.time
-            current.fresh,current.done,slot.seeking=entered,false,false
+            current.fresh,current.done,slot.seeking=entered && !recent,false,false
             if !entered {
                 // A resumed action is already inside its windows. Rebuild them silently
                 // so the next crossing closes them once and the root starts here.

@@ -179,7 +179,7 @@ profile_reload_allocation_failure_preserves_dynamics_state_controls_and_recovers
     append(&w.playback.states,rig_test_state(entity,3,1))
     profiles:Character_Assets;defer character_assets_free(&profiles)
     skeletons:Skeleton_Assets;defer skeleton_assets_free(&skeletons)
-    if !testing.expect(t,modifier_prepare(&w.modifiers,core.read(&w.animations),core.read(&w.attachments),&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
+    if !testing.expect(t,modifier_prepare(&w.modifiers,core.read(&w.animations),core.read(&w.attachments),no_sockets(),&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
     if !testing.expect(t,test_rigs_apply(&w.playback.states[0],&w.modifiers,&profiles,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60)) {return}
     modifier(&w.requests,{rig=entity,kind=.Bone_Dynamics,weight=.4,enabled=true},"tail")
     modifier_take(&w.modifiers,core.ref(&profiles),&w.requests,nil,.1)
@@ -190,14 +190,14 @@ profile_reload_allocation_failure_preserves_dynamics_state_controls_and_recovers
     assets.revision+=1
     record,found:=asset.registry_find(&assets.registry,id);if !testing.expect(t,found) {return};record.time+=1
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=runtime.nil_allocator()
-    prepared:=modifier_prepare(&w.modifiers,core.read(&w.animations),&w.attachments,&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)
+    prepared:=modifier_prepare(&w.modifiers,core.read(&w.animations),&w.attachments,no_sockets(),&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)
     context=saved;app.allocator=saved.allocator;profiles.allocator=saved.allocator
     testing.expect(t,!prepared)
     testing.expect(t,current.revision==revision && w.modifiers.inputs==inputs &&
         raw_data(current.dynamics_states)==buffer)
     testing.expect_value(t,modifier_states(current,.Bone_Dynamics)[0],control)
     testing.expect_value(t,core.pool_items(&w.modifiers.nodes,current.dynamics_states[0].nodes)[2].point,joint)
-    if !testing.expect(t,modifier_prepare(&w.modifiers,&w.animations,&w.attachments,&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
+    if !testing.expect(t,modifier_prepare(&w.modifiers,&w.animations,&w.attachments,no_sockets(),&profiles,&skeletons,&w.playback,app.assets,app.allocator,nil)) {return}
     testing.expect_value(t,test_modifier_weight(&w.modifiers,entity,.Bone_Dynamics,"tail"),f32(.4))
     testing.expect(t,test_rigs_apply(&w.playback.states[0],&w.modifiers,&profiles,{},nil,nil,mm.TRANSFORM_IDENTITY,1.0/60))
 }

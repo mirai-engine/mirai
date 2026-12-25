@@ -68,6 +68,7 @@ Record :: struct {
     scale:[3]f32,
     linear,angular:[3]f32,
     center:[3]f32, // of mass, in the frame of the body
+    hidden:bool,   // render.Hidden on the entity (Pose.hidden)
     stamps,layouts:[wire.MAX_FRAGMENTS]u64,
     bindings:u64,
 }
@@ -95,6 +96,8 @@ Replica :: struct {
     adopted:bool,      // its entity was in the scene before the replica: it outlives it
     waits:bool,        // none of its sections is loaded here: it has no entity until one loads
     corrected:bool,    // it was predicted when the correction under way began
+    hides:bool,        // Pose.hidden changed with its newest state: only then does this end take it
+    hidden_before:bool, // its visibility here when the correction under way began
     differs:bool,      // the comparison of this frame found it off, or it turns predicted: the world goes back for it
     switched:bool,     // it changed timeline in this frame: what it was drawn off by fades slower
     touched_set,verified_set:bool,
@@ -155,6 +158,16 @@ Taken :: struct {
     delay:u8, // the input delay of the tick: it sent them for that many ticks later
 }
 
+// An entity of the scene the server took out, which no replica stands for: the copies of the
+// prediction history up to tick still have it.
+@(private)
+Gone_Entity :: struct {
+    entity:core.Entity,
+    tick:u32, // last one simulated when it went
+}
+
+GONE_KEPT :: 256
+
 @(private)
 Client :: struct {
     jumps_pending:bool,
@@ -186,6 +199,7 @@ Client :: struct {
     quiet:u32,          // newest tick of the server that old; valid when quiet_set
     quiet_set:bool,
     bindings:u64,
+    hierarchy:u64,      // version of core.Hierarchy the pending references were last looked for in
     budget:f32,         // ticks this client may still simulate again
     frame_left:int,     // of them, in this frame
     sync_world:rawptr,  // with sync_test: the world as the first time left it
@@ -207,6 +221,8 @@ Client :: struct {
     sections:[dynamic]base.Entity_Id, // the sections of the world it told the server it has
     sections_seen:core.Seen, // what of scene.Scene_Reference it told them for
     waiting:int,        // replicas none of whose sections is loaded here
+    gone:[GONE_KEPT]Gone_Entity, // oldest first, while the history reaches back to them
+    gone_count:int,
     sections_looked:core.Seen, // what of scene.Scene_Reference the replicas last looked at their sections for
 }
 
@@ -309,6 +325,7 @@ history_follow :: proc(s:^Net_Session,w:core.World_Ref) -> bool {
     }
     history_free(s,&old)
     c.any=false
+    c.gone_count=0
     return true
 }
 
@@ -352,8 +369,9 @@ replica_state :: proc(s:^Net_Session,r:^Replica,command:^wire.Command) {
     copy(replica_words(s,r),command.words)
     r.available|=command.mask
     t:=net_type(s,r.type)
-    jump:=r.pose.jump
+    jump,hidden:=r.pose.jump,r.pose.hidden
     wire.object_read(&s.host,command,0,&r.pose,max(u64))
+    r.hides=hidden!=r.pose.hidden
     if jump!=r.pose.jump && !r.waits && r.mode!=.Here {
         // How far behind it is shown stays: its states come as far apart after the jump as before it.
         if r.samples>=0 {wire.interpolation_clear(&s.client.interpolation,int(r.samples))}
@@ -605,6 +623,7 @@ replica_spawn :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Rep
     // A body that is made with the next step takes its pose and its velocities from the replica.
     pose_apply(s,w,net_tables(w),e,t,r.pose,r.motion,false)
     replica_turn(w,r)
+    if replica_turns(r) {replica_hide(w,r)}
     s.stats.spawned+=1
 }
 
@@ -612,6 +631,13 @@ replica_spawn :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Rep
 // what each end simulates past its creation.
 @(private)
 replica_turns :: #force_inline proc "contextless" (r:^Replica) -> bool {return r.role!=.Held && r.simulation!=.Each}
+
+// The entity of a replica takes the visibility the server gives it when that changes, and only
+// then: what this client hides or shows by itself in between stays.
+@(private)
+replica_hide :: proc(w:core.World_Ref,r:^Replica) {
+    if core.alive(core.world_entities(w),r.entity) {pose_visibility(core.world_table_of(w,render.Hidden),r.entity,r.pose.hidden)}
+}
 
 // The entity of a replica is off while the server's is (Pose.disabled),
 // whatever it was here: the network gives it Disabled or takes it back. What
@@ -621,7 +647,8 @@ replica_turns :: #force_inline proc "contextless" (r:^Replica) -> bool {return r
 replica_turn :: proc(w:core.World_Ref,r:^Replica) {
     disabled,held:=core.world_table_of(w,core.Disabled),core.world_table_of(w,scene.Section_Held)
     e:=r.entity
-    if disabled==nil || !core.alive(core.world_entities(w),e) {return}
+    if !core.alive(core.world_entities(w),e) {return}
+    if disabled==nil {return}
     off:=row_staged(core.raw(disabled),e)
     switch {
     case r.pose.disabled && !off:
@@ -821,7 +848,11 @@ replica_update :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,comma
             }
             components_apply(s,w,r.entity,t,command,mask)
         }
-        if replica_turns(r) {replica_turn(w,r)}
+        if replica_turns(r) {
+            replica_turn(w,r)
+            // Of what it predicts, the tick says whether it was hidden here already (client_reconcile).
+            if r.hides && r.mode!=.Predicted {replica_hide(w,r)}
+        }
     }
     r.pending=r.mode==.Predicted
 }
@@ -857,6 +888,7 @@ replica_retype :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,r:^Re
             }
         }
         components_apply(s,w,r.entity,after,command,mask)
+        if r.hides && replica_turns(r) {replica_hide(w,r)}
     }
     replica_classify(s,w,r)
     replica_sample(s,r,r.available)
@@ -902,6 +934,7 @@ replica_unlink :: proc(w:core.World_Ref,e:core.Entity) {
 history_reset :: proc(s:^Net_Session,w:core.World_Ref) {
     if frame:=core.world_storage_of(w,core.Frame_Time);frame!=nil {frame.fence={}}
     c:=&s.client
+    c.gone_count=0
     if !c.any {return}
     c.any=false
     for &frame in c.frames {frame.valid=false}
@@ -1008,6 +1041,8 @@ client_place :: proc(s:^Net_Session,w:core.World_Ref,tick:f64,shown:[]Shown,resi
     c:=&s.client
     es:=core.world_entities(w)
     n:=net_tables(w)
+    now:=f64(0)
+    if clock:=core.world_storage_of(w,core.Time);clock!=nil {now=f64(u32(clock.tick))}
     for &r,index in c.replicas[:c.replica_high] {
         if r.object==0 || r.mode!=.Interpolated || r.samples<0 || !core.alive(es,r.entity) {continue}
         delay:=r.delay
@@ -1022,7 +1057,9 @@ client_place :: proc(s:^Net_Session,w:core.World_Ref,tick:f64,shown:[]Shown,resi
         if core.entity_off(es,r.entity) {continue}
         if sample,ok:=replica_blend(s,&r,at);ok {
             feed_state(c,r.object,sample.pose,sample.motion)
-            pose_follow(s,w,n,r.entity,net_type(s,r.type),sample.pose,sample.motion,r.jumped)
+            // Whole ticks: a replica at rest asks the same place in every tick.
+            behind:=u16(clamp(now-math.floor(at),0,f64(max(u16))))
+            pose_follow(s,w,n,r.entity,net_type(s,r.type),sample.pose,sample.motion,behind,r.jumped)
         }
     }
 }
@@ -1230,7 +1267,7 @@ records_capture :: proc(s:^Net_Session,w:core.World_Ref,tick:u32) {
         record^={}
         now,has_pose:=replica_now(s,n,&r)
         if !has_pose {continue}
-        record^={object=r.object,parent=pose_frame(s,n,r.entity),position=now.position,rotation=now.rotation,scale=now.scale,linear=now.linear,angular=now.angular,center=motion.center}
+        record^={object=r.object,parent=pose_frame(s,n,r.entity),position=now.position,rotation=now.rotation,scale=now.scale,linear=now.linear,angular=now.angular,center=motion.center,hidden=pose_hidden(n,r.entity)}
         record_components(s,w,&r,tick)
     }
 }
@@ -1247,7 +1284,7 @@ client_upload :: proc(s:^Net_Session,w:core.World_Ref) {
         t:=net_type(s,r.type)
         local,has_pose:=core.get(transforms,r.entity)
         if !has_pose {continue}
-        pose:=Pose{parent=r.pose.parent,jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,position=local.position,rotation=local.rotation,scale=local.scale}
+        pose:=Pose{parent=r.pose.parent,jump=r.pose.jump+u32(r.held_jump),id=r.pose.id,prefab=r.pose.prefab,sections=r.pose.sections,hidden=pose_hidden(n,r.entity),position=local.position,rotation=local.rotation,scale=local.scale}
         pose.off,pose.absent=components_off(w,r.entity,t)
         motion,_:=motion_read(n,r.entity)
         if pose!=r.pose && wire.object_write(&s.host,r.object,0,&pose)==.None {
@@ -1444,7 +1481,7 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
             continue
         }
         if x.mode!=.Predicted || x.slot<0 {continue}
-        handled,inside:=false,false
+        handled,inside,hide:=false,false,false
         stale:wire.Command
         for index in 0..<c.history {
             authority,words:=authority_slot(s,&x,index)
@@ -1454,6 +1491,8 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
             command:=wire.Command{kind=.Object_Updated,type=x.type,object=x.object,tick=authority.tick,mask=authority.available,words=words}
             record,kept:=record_of(c,d,&x,authority.tick)
             if record==nil {
+                // Nothing was predicted for that tick: the present takes it.
+                hide||=authority.hides
                 if !kept {
                     s.stats.unverified+=1
                     if stale.words==nil || i32(authority.tick-stale.tick)>0 {stale=command}
@@ -1467,11 +1506,16 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
             t:=net_type(s,x.type)
             if t.motion>=0 {wire.object_read(&s.host,&command,t.motion,&motion,max(u64))}
             compared+=1
-            if correction,differs:=replica_differs(s,&x,authority.tick,record,&pose,&motion,&command);differs {
+            correction,differs:=replica_differs(s,&x,authority.tick,record,&pose,&motion,&command)
+            if !differs && authority.hides && record.hidden!=pose.hidden {
+                correction.field,correction.magnitude,differs=.Hidden,1,true
+            }
+            if differs {
                 correction_note(&s.diagnostics,correction)
                 back(&x,authority.tick,&target,&differing)
             }
         }
+        if hide {replica_hide(w,&x)}
         // A state older than the history is still the newest news of the replica: it goes where that state has it.
         if stale.words!=nil && !inside {replica_place_now(s,w,&x,&stale,app.tick_dt)}
         if handled || fresh {continue}
@@ -1499,6 +1543,7 @@ client_reconcile :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,dt:f32) {
             command,found:=authoritative_command(s,&x,x.check,false)
             if !found {command=replica_command(s,&x)}
             replica_place_now(s,w,&x,&command,app.tick_dt)
+            if authority,_:=authority_slot(s,&x,int(x.check)%c.history);authority.object==x.object && authority.tick==x.check && authority.hides {replica_hide(w,&x)}
         }
     }
     s.stats.resimulate_seconds+=time.duration_seconds(time.tick_since(started))
@@ -1561,7 +1606,9 @@ client_rollback :: proc(s:^Net_Session,w:core.World_Ref,app:^host.App,target:u32
     tables:=net_tables(w)
     for &x in c.replicas[:c.replica_high] {
         x.corrected=false
-        if x.object==0 || x.mode!=.Predicted {continue}
+        if x.object==0 {continue}
+        x.hidden_before=pose_hidden(tables,x.entity)
+        if x.mode!=.Predicted {continue}
         before,corrected:=replica_now(s,tables,&x)
         x.before=before
         x.corrected=corrected
@@ -1719,15 +1766,40 @@ sync_problem :: proc(s:^Net_Session,w:core.World_Ref,tick:u32,table:int,last:boo
     core.report(s.problems,e,"net.sync_test","tick %d leaves %s different when it runs again from the same world and input (Net_Settings.sync_test): %s",tick,info.name,WHY)
 }
 
+// Client: an entity of the scene goes, and stays gone when a correction restores a copy that has it
+// (replicas_relink). Out of room to remember it, the history goes instead.
+@(private)
+scene_entity_gone :: proc(s:^Net_Session,w:core.World_Ref,e:core.Entity) {
+    c:=&s.client
+    if c.any {
+        kept:=0
+        for gone in c.gone[:c.gone_count] {
+            if int(i32(c.newest-gone.tick))>=c.history {continue}
+            c.gone[kept]=gone
+            kept+=1
+        }
+        c.gone_count=kept
+        if kept==len(c.gone) {history_reset(s,w)} else {
+            c.gone[kept]={e,c.newest}
+            c.gone_count+=1
+        }
+    }
+    core.destroy(core.world_entities(w),e)
+}
+
 // After the world was replaced by the copy of tick start: the replicas that
 // did not exist then are made again, and the entities of replicas that ended
-// since are destroyed. An entity this client made ahead of the server in a
-// tick that runs again is made by that tick, and taken then (spawns_settle).
+// since, and of the scene that went since, are destroyed. An entity this
+// client made ahead of the server in a tick that runs again is made by that tick, and taken then (spawns_settle).
 @(private)
 replicas_relink :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,start:u32) {
     c:=&s.client
     es:=core.world_entities(w)
     links:=core.world_table_of(w,Net_Link)
+    // The copy has the handles of its tick: one it lacks, or has already gone, is not alive.
+    for gone in c.gone[:c.gone_count] {
+        if core.alive(es,gone.entity) {core.destroy(es,gone.entity)}
+    }
     for &r in c.replicas[:c.replica_high] {
         if r.object!=0 {r.entity=core.NONE}
     }
@@ -1754,6 +1826,10 @@ replicas_relink :: proc(s:^Net_Session,w:core.World_Ref,assets:^host.Assets,star
         }
         // The copy has the mode the replica had then; it may have changed since.
         replica_components(s,w,&r,r.mode)
+        // What the ticks do not simulate looks as it did in the present.
+        if replica_turns(&r) && (r.mode!=.Predicted || r.switched) {
+            pose_visibility(core.world_table_of(w,render.Hidden),r.entity,r.hidden_before)
+        }
     }
     core.world_settle(w)
 }

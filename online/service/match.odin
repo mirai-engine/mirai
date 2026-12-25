@@ -11,6 +11,7 @@ import "mirai:kai/authority"
 import "mirai:kai/hub"
 import wire "mirai:net"
 import "mirai:online"
+import "mirai:third_party/sqlite"
 import "mirai:transport"
 
 @(private)
@@ -23,7 +24,8 @@ Match_Live :: struct {
     game:online.Game_Id,
     release:online.Release_Id,
     epoch,seq:u64le,
-    expires:i64,
+    created,expires:i64,
+    joinable:bool,
     pending:[online.MATCH_PENDING]struct {guest:kai.Key,expires:i64,anonymous:bool}, // admitted, by guest_dh
 }
 
@@ -48,6 +50,71 @@ match_token :: proc(sv:^Service,id:online.Match_Id,created:i64) -> (token:[32]u8
     hmac.sum(.SHA256,token[:],mem.ptr_to_bytes(&msg),key[:])
     crypto.zero_explicit(&key,size_of(key))
     return
+}
+
+// Under matches.lock. Prefer the newest joinable lease when several devices host.
+@(private)
+account_match :: proc(sv:^Service,user:kai.Principal_Id,now:i64) -> (m:online.Account_Match) {
+    newest:i64
+    for &x in sv.matches.live {
+        if x.account!=user || x.expires<=now {continue}
+        if m.joinable && !x.joinable || x.joinable==m.joinable && x.created<=newest {continue}
+        m={x.id,x.game,x.release,x.joinable}
+        newest=x.created
+    }
+    return
+}
+
+// The caller supplies only the intended match. No host capability crosses
+// the account connection until the recipient reads the addressed invitation.
+@(private)
+match_invitation :: proc(sv:^Service,user:kai.Principal_Id,id:online.Match_Id,now:i64) -> (
+    live:^Match_Live,token:string,error:authority.Error,
+) {
+    for &x in sv.matches.live {
+        if x.id!=id {continue}
+        if x.account!=user || !x.joinable || x.expires<=now {break}
+        secret:=match_token(sv,id,x.created)
+        if authority.secret_hash(secret)!=x.token_hash {return nil,"",.Corrupt}
+        return &x,hub.id_text(secret),.None
+    }
+    return nil,"",.Unauthorized
+}
+
+// Under matches.lock when it has a live entry. An ended match takes its invitations with it.
+@(private)
+match_end :: proc(sv:^Service,id:online.Match_Id,live:^Match_Live=nil) {
+    id:=id // the caller may pass that of live, cleared here
+    if live!=nil {
+        host:=live.account
+        live^={}
+        account_changed(sv,{user=host})
+    }
+    // The hub lock precedes the account lock, so the friends hear of it once this one is free.
+    friends:=make([dynamic]kai.Principal_Id,context.temp_allocator)
+    {
+        a:=&sv.accounts
+        sync.mutex_guard(&a.lock)
+        rows,e:=sql_prepare(a.db,"DELETE FROM friend_invites WHERE match_id=? RETURNING to_user",id)
+        if e!=.None {return}
+        defer sqlite.finalize(rows)
+        for {
+            found,err:=sql_row(rows)
+            if !found || err!=.None {break}
+            // Out of memory, the row still goes: that friend misses only the event.
+            if user,read:=sql_blob(rows,0,kai.Principal_Id);read==.None {append(&friends,user)}
+        }
+    }
+    for user in friends {account_changed(sv,{user=user})}
+}
+
+@(private)
+match_expire :: proc(sv:^Service,now:i64) {
+    sync.mutex_guard(&sv.matches.lock)
+    for &x in sv.matches.live {
+        if x.id=={} || x.expires>now {continue}
+        match_end(sv,x.id,&x)
+    }
 }
 
 // Whether this is the host of a match, or a guest admitted to one that it may still come to.
@@ -110,7 +177,11 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
     by_ip,by_account,by_release:=0,0,0
     for &x in s.live {
         if x.id==id {live=&x;continue}
-        if x.expires<=now {spare=&x;continue}
+        if x.expires<=now {
+            if x.id!={} {match_end(sv,x.id,&x)}
+            spare=&x
+            continue
+        }
         if kind!=.Announce {continue}
         if x.account==account {by_account+=1}
         if x.ip==ip {by_ip+=1}
@@ -132,9 +203,14 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
     m:=match_update(sv.backing,kind,l,now,hash) or_return
     reply.expires_at=m.expires_at
     if kind==.Close {
-        if live!=nil {live^={}}
+        match_end(sv,id,live)
         return
     }
+    previous:=live.account
+    joinable:=match_admit_check(&m,now,false)==.None
+    changed:=live.id!=id || live.epoch!=m.epoch || live.joinable!=joinable ||
+             live.expires<=now || kind==.Announce && previous!=account
+    live.created,live.joinable=i64(m.created_at),joinable
     live.seq=l.seq
     if live.id!=m.match_id || live.epoch!=m.epoch || m.joining_open==0 {
         live.pending={}
@@ -148,6 +224,10 @@ match_host :: proc(sv:^Service,kind:wire.Play_Msg,l:^wire.Play_Lease,device:kai.
         live.game,live.release=m.game_id,m.release_id
     }
     live.token_hash=m.invite_token_hash
+    if changed {
+        account_changed(sv,{user=live.account})
+        if previous!=live.account {account_changed(sv,{user=previous})}
+    }
     return
 }
 

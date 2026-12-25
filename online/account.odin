@@ -52,12 +52,19 @@ Pending_Device :: struct {
     device_name:string,
     expires_at:i64,
 }
+Account_Match :: struct {
+    match_id:Match_Id,
+    game_id:Game_Id,
+    release_id:Release_Id,
+    joinable:bool,
+}
 Account :: struct {
     user:kai.Principal_Id,
     handle,display_name:string,
     presence_opt_in:bool,
     devices:[]Account_Device,
     pending:[]Pending_Device,
+    active_match:Account_Match,
 }
 
 Friend_Status :: enum u8 {Incoming,Outgoing,Accepted,Blocked}

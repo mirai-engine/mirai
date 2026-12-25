@@ -12,6 +12,83 @@ import "mirai:std/serial"
 
 Timeline_Command :: enum u8 {Seek,Play,Pause,Resume,Stop}
 
+Clip_Played_Flags :: bit_set[enum u8 {Playing,Loop,Stop};u8]
+
+// A snapshot of the base clock after its command tick. A replica samples it at the tick it is shown
+// at (core.tick_shown), as its pose, and advances normally from the next one. One it sees as it
+// happens it plays from the command, telling what the command passed; who joins later goes where
+// the clock is without a word.
+CLIP_RECENT :: 0.25 // seconds past its command a clip or an action still plays from it on a replica
+@(component,life="runtime",replicated,description="The last clock set on a standalone .anim.")
+Clip_Played :: struct {
+    asset:base.Asset_Id,
+    clip,next_clip:u64,
+    start_tick:u64,
+    start_time,speed,fade:f32,
+    serial:u32,
+    flags:Clip_Played_Flags,
+}
+
+@(private)
+clip_publish :: proc(clips:^core.Table(Clip_Played),state:^Playing,edit:Clip_Edit,
+    content:^host.Content_Animation,tick:u64,problems:^core.Problems) {
+    selection:=state.selection
+    if selection.clip==0 {selection.clip=lib.clip_data(&content.lib,state.fader.current.clip).name}
+    row:=Clip_Played{asset=selection.asset if selection.asset!={} else state.asset,
+        clip=selection.clip,next_clip=selection.next_clip,start_tick=tick,start_time=state.time,
+        speed=state.speed,fade=selection.fade,serial=max(edit.commands,1)}
+    if state.playing {row.flags+={.Playing}}
+    if selection.loop {row.flags+={.Loop}}
+    if edit.stop {row.flags+={.Stop}}
+    if previous:=core.staged(clips,state.entity);previous!=nil {
+        row.serial+=previous.serial
+        if row.serial==0 {row.serial=1}
+        previous^=row
+    } else if !core.add(clips,state.entity,row) {
+        memory_problem(problems,state.entity,"its replicated clip")
+    }
+}
+
+@(private)
+clip_follow :: proc(state:^Playing,animation:^Animation,content:^host.Content_Animation,
+    row:Clip_Played,tick:u64,dt:f32,edit:^Clip_Edit) -> (age:f32,recent,ok:bool) {
+    selection:=Clip_Selection{asset=row.asset,clip=row.clip,next_clip=row.next_clip,
+        weight=1,fade=row.fade,loop=.Loop in row.flags}
+    if selection.asset==animation.asset {selection.asset={}}
+    clip:=clip_handle(content,selection)
+    if clip==0 {return}
+    stop:=.Stop in row.flags
+    playing:=.Playing in row.flags && !stop
+    elapsed:=f32(tick-min(tick,row.start_tick))*dt if playing else 0
+    at:=row.start_time+elapsed*row.speed if !stop else 0
+    if !finite(at) || !finite(row.speed) || !finite(row.fade) || row.fade<0 {return}
+    age=elapsed+dt if playing else row.fade
+    recent=playing && elapsed<CLIP_RECENT
+    duration:=lib.clip_duration(&content.lib,clip)
+    if playing && !selection.loop && selection.next_clip!=0 &&
+        (row.speed>0 && at>duration || row.speed<0 && at<0) {
+        selection.clip,selection.next_clip=selection.next_clip,0
+        clip=clip_handle(content,selection)
+        if clip==0 {return}
+        next:=lib.clip_duration(&content.lib,clip)
+        age,recent=(at if row.speed<0 else at-duration)/row.speed,false
+        at+=next if row.speed<0 else -duration
+        duration=next
+    }
+    // Where the command put the clock: a tick before the snapshot. Rounded, it is still the start.
+    if recent {at=row.start_time-dt*row.speed}
+    if abs(at)<1e-4 {at=0}
+    at,_=lib.loop_time(.Loop if selection.loop else .Once,duration,at)
+    // Resumed, it goes on from where it is.
+    if recent && state.clip==int(clip)-1 && abs(state.time-at)<1e-4 {at=-1}
+    state.selection,state.playing,state.speed=selection,playing,row.speed
+    state.clip_serial=0
+    animation.playing,animation.speed,animation.loop=playing,row.speed,selection.loop
+    animation.fade=row.fade if recent || age<row.fade else 0
+    edit^={seek=at,stop=stop}
+    return age,recent,true
+}
+
 Clip_Selection :: struct {
     clip,next_clip:u64,
     asset:base.Asset_Id `mirai:"kind=.anim"`,
@@ -126,7 +203,7 @@ Slot_Clip :: struct {
 }
 
 // seek: where the commands of a tick put the clock of the base, -1 nowhere; fires: telling what it passes.
-Clip_Edit :: struct {seek:f32,fires,restart,stop:bool}
+Clip_Edit :: struct {seek:f32,fires,restart,stop:bool,commands:u32}
 
 // A clip an entity plays from its Started to its Ended or Interrupted: what its events are of, clip
 // 0 before and after, and the names of the spans of the clip it is inside of, 0 for none.
@@ -201,7 +278,7 @@ active_clip_mask :: proc "contextless" (state:^Playing) -> (mask:u16) {
 clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Command,
     running:bool,app:^host.App,sources:^Source_Assets,characters:^Character_Assets,
     actions:^Action_Runtime,problems:^core.Problems,kept:Maybe(Animation_Progress)=nil,
-    resimulating:=false) -> (edit:Clip_Edit) {
+    remote_base:=false) -> (edit:Clip_Edit) {
     edit.seek=-1
     if !running || !state.started {
         state.playing,state.speed=animation.playing,animation.speed
@@ -256,6 +333,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             targets=playing_clips
         }
         slotted:=slot!=-1 || targets!=0
+        if remote_base && !slotted {asked.handled=true;continue}
         current:Slot_Clip
         if state.stack!=nil && targets!=0 {
             at:=slot if slot>=0 else int(intrinsics.count_trailing_zeros(targets))
@@ -275,7 +353,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             extras[0],extras[SOURCE_EXTRAS-1]=selection.asset,fading
         } else if slot>=0 {extras[1+slot]=selection.asset}
         prior:=state.source_plan
-        content,error:=animation_content(sources,app,state,animation^,characters,extras,resimulating)
+        content,error:=animation_content(sources,app,state,animation^,characters,extras)
         if error==.Pending {asked.pending=true;pending=true;continue}
         if slot==-2 {
             core.report(problems,state.entity,"animation.clip_layer",
@@ -309,13 +387,15 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
         // A layer named without a clip controls the clip of its slot, which plays none.
         if slotted && asked.clip==0 && targets&playing_clips==0 {continue}
         if !slotted {
+            edit.commands+=1
             playing,speed:=state.playing,state.speed
             seek,restart:=clip_command_apply(asked,&selection,&playing,&speed)
             state.selection=selection
             state.fading_asset=fading
             state.playing,state.speed=playing,speed
             if asked.command==.Play && (asked.clip!=0 || restart) {state.clip_serial=asked.serial}
-            if asked.command==.Stop {edit.stop=true;state.clip_serial=0}
+            edit.stop=asked.command==.Stop
+            if edit.stop {state.clip_serial=0}
             if seek>=0 || restart {edit.seek,edit.fires=seek,asked.fire_events}
             edit.restart ||= restart
             continue
