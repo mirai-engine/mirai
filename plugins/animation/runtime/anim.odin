@@ -323,7 +323,7 @@ Playback :: struct {
     follow_order:[dynamic]Rig_Follow, // the rigs that follow another, each after the rig it follows
     rigs_stamp:u64,
     rigs_seen:[3]core.Seen, // the meshes and the pose sources the rigs were made from
-    rigs_registry:u64, // revision of the mesh and skeleton dependencies
+    rigs_registry:u64 `mirai:"transient"`, // revision of the mesh and skeleton dependencies
     clip_descriptions:core.Seen,
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations

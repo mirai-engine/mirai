@@ -250,3 +250,36 @@ a_restored_world_replays_the_ticks_a_far_rig_skips :: proc(t:^testing.T) {
     w.playback.states[0].world[0].position.x+=1
     testing.expect_value(t,core.world_state_hash(w,info),hash)
 }
+
+// Assets found between a tick and its replay move the revision of the registry. The world notes
+// which one it last looked its rigs and programs up in, which is not of its state.
+@(test)
+a_registry_that_grows_replays_the_same_ticks :: proc(t:^testing.T) {
+    f:=new(Played_Fixture)
+    defer free(f)
+    defer played_fixture_free(f)
+    if !played_fixture(t,f,"played_registry") {return}
+    w:=&f.w
+    for _ in 0..<3 {played_tick(w,&f.app)}
+    info:=test_world_info(w)
+    snapshot:Played_World
+    if !test_world_init(t,&snapshot) {return}
+    defer test_world_destroy(&snapshot)
+    if !testing.expect(t,test_world_copy(&snapshot,w)) {return}
+    hashes:[3]u64
+    for &hash in hashes {
+        played_tick(w,&f.app)
+        hash=core.world_state_hash(w,info)
+    }
+    registry:=&f.app.assets.registry
+    revision:=registry.revision
+    if !testing.expect(t,host.assets_scan(f.app.assets) && registry.revision!=revision) {return}
+    if !testing.expect(t,test_world_copy(w,&snapshot)) {return}
+    for hash,i in hashes {
+        w.time.resimulating=true
+        played_tick(w,&f.app)
+        w.time.resimulating=false
+        testing.expect_value(t,w.playback.rigs_registry,registry.revision)
+        if !testing.expectf(t,core.world_state_hash(w,info)==hash,"world diverged at tick %d",i) {return}
+    }
+}
