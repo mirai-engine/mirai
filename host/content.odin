@@ -126,6 +126,7 @@ content_animation_loops :: proc "contextless" (library:^anim.Library,count:int) 
 
 Content_Sound :: struct {
     using stamp:Content_Stamp,
+    info:asset.Sound_Info,
     sound:audio.Sound,
 }
 
@@ -365,22 +366,30 @@ content_ui_load :: proc(app:^App,id:base.Asset_Id,entry:^Content_Ui) -> bool {
 content_sound_load :: proc(app:^App,id:base.Asset_Id,entry:^Content_Sound) -> bool {
     a:=app.assets
     mixer:=app.mixer
-    if mixer==nil {return false}
     file:asset.Asset
     content_open(a,id,asset.KIND_SOUND,&file,entry) or_return
     defer asset.asset_close(&file)
     view,error:=asset.sound_view(&file,&a.types)
     // A sound the importer coded is at the rate of the mixer; one at another is imported again.
     if error!=.None || view.info.encoding==.Lossless && view.info.sample_rate!=audio.MIXER_RATE {return false}
+    if mixer==nil {
+        entry.info,entry.sound=view.info^,{}
+        return true
+    }
     // The mixer copies what it plays.
     sound,failed:=audio.sound_load(mixer,view.lossless if view.info.encoding==.Lossless else view.file)
     if failed==.None && !audio.sound_set_loop_start(mixer,sound,int(view.info.loop_start)) {
         audio.sound_destroy(mixer,sound)
         failed=.Invalid_Data
     }
-    if failed!=.None {return false}
+    if failed!=.None {
+        // A full mixer still permits duration queries. Keep a live handle and its
+        // matching metadata together if a replacement failed.
+        if entry.sound=={} {entry.info=view.info^}
+        return false
+    }
     content_sound_free(app,entry)
-    entry.sound=sound
+    entry.sound,entry.info=sound,view.info^
     return true
 }
 
@@ -532,19 +541,33 @@ content_animation :: proc(app:^App,id:base.Asset_Id) -> ^Content_Animation {
     return entry
 }
 
-// The sound of a .sound in the mixer of the application. Zero when it cannot
-// be loaded or the application has no mixer.
-content_sound :: proc(app:^App,id:base.Asset_Id) -> audio.Sound {
+@(private="file")
+content_sound_entry :: proc(app:^App,id:base.Asset_Id) -> ^Content_Sound {
     c:=app_content(app)
-    if c==nil || id=={} {return {}}
+    if c==nil || id=={} {return nil}
     entry,fresh:=content_slot(c,&c.sounds,id,.Sound)
-    if entry==nil {return {}}
+    if entry==nil {return nil}
     if fresh {
         scope:=load_asset_begin(&app.load_profile)
         content_loaded(c,entry,content_sound_load(app,id,entry))
         load_asset_end(&app.load_profile,scope,id,.Sound,entry.size,entry.failed)
     }
-    return entry.failed?{}:entry.sound
+    return entry
+}
+
+// The sound of a .sound in the mixer of the application. Zero without a mixer handle.
+content_sound :: proc(app:^App,id:base.Asset_Id) -> audio.Sound {
+    entry:=content_sound_entry(app,id)
+    return entry.sound if entry!=nil && !entry.failed else {}
+}
+
+// The validated header of a .sound, independent of playback.
+content_sound_info :: proc(app:^App,id:base.Asset_Id) -> ^asset.Sound_Info {
+    if app==nil || app.assets==nil || id=={} {return nil}
+    record,found:=asset.registry_find(&app.assets.registry,id)
+    if !found || record.kind!=asset.KIND_SOUND {return nil}
+    entry:=content_sound_entry(app,id)
+    return &entry.info if entry!=nil && entry.info.sample_rate>0 else nil
 }
 
 // The index in App.ui_font of the font of a .font, for Text_Style.font,
@@ -742,7 +765,7 @@ content_sound_generation :: proc(app:^App,id:base.Asset_Id) -> u32 {
         gen:=set.generation
         for variation in set.info.sounds {
             if variation.sound=={} {continue}
-            if ref,found:=c.index[variation.sound];found && ref.kind==.Sound && !c.sounds[ref.index].failed {
+            if ref,found:=c.index[variation.sound];found && ref.kind==.Sound && c.sounds[ref.index].sound!={} {
                 gen=(gen*31)~c.sounds[ref.index].generation
             }
         }
