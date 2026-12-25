@@ -720,7 +720,7 @@ action_ask :: proc(runtime:^Action_Runtime,state:^Action_State,index,section:int
 @(private)
 actions_sources_pending :: proc(state:^Action_State,description:Animation,playback:^Playback,
     sources:^Source_Assets,app:^host.App,characters:^Character_Assets,
-    problems:^core.Problems,resimulating:bool) -> bool {
+    problems:^core.Problems) -> bool {
     if state.retry || sources==nil {return state.retry}
     playing:=state_get(playback,state.entity)
     if playing==nil {
@@ -730,7 +730,7 @@ actions_sources_pending :: proc(state:^Action_State,description:Animation,playba
     }
     prior:=playing.source_plan
     if row:=rig_find(playback,state.entity);row>=0 {playing.rig=playback.rigs[row].skeleton}
-    _,error:=animation_content(sources,app,playing,description,characters,resimulating=resimulating)
+    _,error:=animation_content(sources,app,playing,description,characters)
     playing.source_plan=prior
     state.retry=error==.Pending
     return state.retry
@@ -843,7 +843,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
             continue
         }
         if actions_sources_pending(state,animations.values[row],playback,sources,app,characters,
-            problems,time.resimulating) {requests.plays.items[pending]=request;pending+=1;continue}
+            problems) {requests.plays.items[pending]=request;pending+=1;continue}
         plan:=&runtime.plans[state.plan];profile:=plan.profile;index:=-1
         for value,i in profile.actions {if value.name==request.action {index=i;break}}
         if index<0 {
@@ -892,7 +892,7 @@ actions_prepare :: proc(runtime:^Action_Runtime,requests:^Animation_Requests,cha
                 started.section==state.heard_section[slot] && started.stop==state.heard_stop[slot] {continue}
             description,exists:=core.get(animations,state.entity)
             if !exists || actions_sources_pending(&state,description,playback,sources,app,characters,
-                problems,time.resimulating) {break}
+                problems) {break}
             state.heard[slot],state.heard_section[slot]=started.tick,started.section
             state.heard_serial[slot],state.heard_stop[slot]=started.serial,started.stop
             index:=action_named(plan,started.action)

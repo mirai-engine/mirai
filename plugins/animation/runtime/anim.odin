@@ -498,7 +498,7 @@ animation_tick :: proc(
         }
         initial:=!state.started || state.clip<0
         edit:=clip_control(state,&animation,entity_requests(commands,e),time.playing,app,sources,
-            characters,actions,problems,kept,time.resimulating,remote_base=replica!=nil)
+            characters,actions,problems,kept,remote_base=replica!=nil)
         if replica==nil {
             state.clip_heard=0
         } else if replica.serial==0 || state.clip_heard!=0 && i32(replica.serial-state.clip_heard)<=0 {
@@ -511,13 +511,13 @@ animation_tick :: proc(
                 extras[SOURCE_EXTRAS-1]=selection_was.asset
             }
         }
-        content,source_error:=animation_content(sources,app,state,animation,characters,extras,time.resimulating)
+        content,source_error:=animation_content(sources,app,state,animation,characters,extras)
         source_pending:=source_error==.Pending
         // Until its sources load it plays on what it played (a weapon's set swapped into library
         // takes over once loaded), or, having played nothing, as an Animation without asset: a rig
         // holds its rest pose.
         if source_error==.Pending {
-            previous,played,library,kept:=source_previous(sources,app,state,animation,time.resimulating)
+            previous,played,library,kept:=source_previous(sources,app,state,animation)
             if kept {content,animation.asset,animation.library,source_error=previous,played,library,.None} else {animation.asset,animation.library,source_error={},{},.None}
         }
         // A rig whose clips cannot be retargeted onto it holds its rest pose, never plays them as

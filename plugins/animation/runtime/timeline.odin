@@ -278,7 +278,7 @@ active_clip_mask :: proc "contextless" (state:^Playing) -> (mask:u16) {
 clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Command,
     running:bool,app:^host.App,sources:^Source_Assets,characters:^Character_Assets,
     actions:^Action_Runtime,problems:^core.Problems,kept:Maybe(Animation_Progress)=nil,
-    resimulating:=false,remote_base:=false) -> (edit:Clip_Edit) {
+    remote_base:=false) -> (edit:Clip_Edit) {
     edit.seek=-1
     if !running || !state.started {
         state.playing,state.speed=animation.playing,animation.speed
@@ -353,7 +353,7 @@ clip_control :: proc(state:^Playing,animation:^Animation,commands:[]Animation_Co
             extras[0],extras[SOURCE_EXTRAS-1]=selection.asset,fading
         } else if slot>=0 {extras[1+slot]=selection.asset}
         prior:=state.source_plan
-        content,error:=animation_content(sources,app,state,animation^,characters,extras,resimulating)
+        content,error:=animation_content(sources,app,state,animation^,characters,extras)
         if error==.Pending {asked.pending=true;pending=true;continue}
         if slot==-2 {
             core.report(problems,state.entity,"animation.clip_layer",
