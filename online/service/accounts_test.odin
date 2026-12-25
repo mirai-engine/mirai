@@ -176,14 +176,22 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     bob,be:=online.account_register(&b,"bob","Alex","Laptop")
     if !testing.expect(t,ae==.None && be==.None) {return}
     testing.expect_value(t,publisher_handle(&sv,alice.user),"alice")
+    testing.expect_value(t,online.account_watch(&a),kai.Error.None)
+    testing.expect_value(t,online.account_watch(&b),kai.Error.None)
     testing.expect_value(t,online.friend_request(&a,"@BOB"),kai.Error.None)
+    expect_account_event(t,&b)
+    expect_account_event(t,&a)
     testing.expect_value(t,online.friend_respond(&a,bob.user,true),kai.Error.Unauthorized)
     friends,fe:=online.friend_list(&b)
     testing.expect(t,fe==.None && len(friends)==1 && friends[0].status==.Incoming)
     testing.expect_value(t,online.friend_respond(&b,alice.user,true),kai.Error.None)
+    expect_account_event(t,&a)
+    expect_account_event(t,&b)
     friends,fe=online.friend_list(&b)
     testing.expect(t,fe==.None && len(friends)==1 && !friends[0].online && friends[0].status==.Accepted)
     testing.expect_value(t,online.account_profile_set(&a,"Alice",true),kai.Error.None)
+    expect_account_event(t,&a)
+    expect_account_event(t,&b)
     friends,fe=online.friend_list(&b)
     testing.expect(t,fe==.None && len(friends)==1 && friends[0].online && friends[0].display_name=="Alice")
     team:=kai.random_id(kai.Team_Id)
@@ -198,6 +206,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     testing.expect_value(t,online.release_publish(&a,&m,{bytes}),kai.Error.None)
     testing.expect_value(t,online.account_recover(&second,"alice",alice.recovery_codes[1],"Other"),
                          kai.Error.None)
+    expect_account_event(t,&a)
     _,private:=online.release_get(&second,m.game_id)
     testing.expect_value(t,private,kai.Error.None)
     _,denied:=online.release_get(&b,m.game_id)
@@ -206,6 +215,7 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     testing.expect_value(t,online.release_manifest_sign(&m,&second.identity),kai.Error.None)
     testing.expect_value(t,online.release_publish(&second,&m,{bytes}),kai.Error.None)
     testing.expect_value(t,online.account_device_revoke(&a,second.identity.key),kai.Error.None)
+    expect_account_event(t,&a)
     _,denied=online.release_get(&second,m.game_id)
     testing.expect(t,denied!=.None)
     l:=online.Match_Lease{match_id={0=4},game_id=([16]u8)(m.game_id),
@@ -216,37 +226,61 @@ friends_share_presence_and_matches_without_team_access :: proc(t:^testing.T) {
     ip:=kai.ip_of(net.IP4_Loopback)
     reply,he:=match_host(&sv,.Announce,&l,a.identity.key,ip)
     if !testing.expect_value(t,he,authority.Error.None) {return}
+    expect_account_event(t,&a)
     q:=wire.Play_Join{invite_token=reply.invite_token,guest_dh={0=6}}
     admission:wire.Play_Admission
     _,je:=match_play(&sv,q,ip,&admission,b.identity.key)
     testing.expect(t,je==.None && admission.ticket.is_guest==0 &&
                    admission.ticket.account_id==([16]u8)(bob.user))
-    invite :: proc(l:^remote.Session,user:kai.Principal_Id,m:online.Match_Lease,token:[32]u8) -> kai.Error {
-        return online.friend_match_invite(l,user,online.Game_Id(m.game_id),
-            online.Release_Id(m.release_id),online.Match_Id(m.match_id),hub.id_text(token),
-            time.to_unix_seconds(time.now())+60)
-    }
-    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.None)
+    match:=online.Match_Id(l.match_id)
+    me,err:=online.account_me(&a)
+    testing.expect(t,err==.None && me.active_match==online.Account_Match{
+        match,m.game_id,m.release_id,true})
+    testing.expect_value(t,online.friend_match_invite(&b,alice.user,match),kai.Error.Unauthorized)
+    testing.expect_value(t,online.friend_match_invite(&a,bob.user,match,60),kai.Error.None)
+    expect_account_event(t,&a)
+    expect_account_event(t,&b)
     incoming,ie:=online.friend_invites_poll(&b)
     testing.expect(t,ie==.None && len(incoming)==1 && incoming[0].from_user==alice.user &&
                    incoming[0].invite_token==hub.id_text(q.invite_token))
-    service_sweep(&sv,sv.server,time.to_unix_seconds(time.now())+61)
+    sync.mutex_lock(&sv.accounts.lock)
+    testing.expect_value(t,sql_run(sv.accounts.db,"UPDATE friend_invites SET expires_at=1"),
+                         authority.Error.None)
+    sync.mutex_unlock(&sv.accounts.lock)
+    service_sweep(&sv,sv.server,time.to_unix_seconds(time.now()))
     n,ne:=sql_scalar(sv.accounts.db,"SELECT count(*) FROM friend_invites")
     testing.expect(t,ne==.None && n==0)
-    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.None)
+    testing.expect_value(t,online.friend_match_invite(&a,bob.user,match,60),kai.Error.None)
+    expect_account_event(t,&a)
+    expect_account_event(t,&b)
     _,_,team_error:=remote.team_read(&b,team)
     testing.expect_value(t,team_error,kai.Error.Missing)
     _,_,repo_error:=remote.refs_read(&b,team,{0=1})
     testing.expect_value(t,repo_error,kai.Error.Unauthorized)
     testing.expect_value(t,online.friend_block(&a,"@bob",true),kai.Error.None)
+    expect_account_event(t,&a)
+    expect_account_event(t,&b)
     friends,fe=online.friend_list(&a)
     testing.expect(t,fe==.None && len(friends)==1 && friends[0].status==.Blocked && !friends[0].online)
     incoming,ie=online.friend_invites_poll(&b)
     testing.expect(t,ie==.None && len(incoming)==0)
     testing.expect_value(t,online.friend_request(&b,"alice"),kai.Error.Unauthorized)
-    testing.expect_value(t,invite(&a,bob.user,l,q.invite_token),kai.Error.Unauthorized)
+    testing.expect_value(t,online.friend_match_invite(&a,bob.user,match,60),kai.Error.Unauthorized)
     _,join_error:=match_play(&sv,q,ip,&admission,b.identity.key)
     testing.expect_value(t,join_error,authority.Error.Unauthorized)
+    l.current_players=l.max_players
+    online.match_lease_sign(.Renew,&l,&host)
+    _,renewed:=match_host(&sv,.Renew,&l,a.identity.key,ip)
+    testing.expect_value(t,renewed,authority.Error.None)
+    expect_account_event(t,&a)
+    me,err=online.account_me(&a)
+    testing.expect(t,err==.None && me.active_match.match_id==match && !me.active_match.joinable)
+    online.match_lease_sign(.Close,&l,&host)
+    _,closed:=match_host(&sv,.Close,&l,a.identity.key,ip)
+    testing.expect_value(t,closed,authority.Error.None)
+    expect_account_event(t,&a)
+    me,err=online.account_me(&a)
+    testing.expect(t,err==.None && me.active_match=={})
     testing.expect_value(t,online.friend_block(&a,bob.user,false),kai.Error.None)
     testing.expect_value(t,online.friend_request(&b,"alice"),kai.Error.None)
     testing.expect_value(t,online.friend_remove(&a,bob.user),kai.Error.None)
@@ -265,8 +299,8 @@ account_abuse_limits :: proc(t:^testing.T) {
         kai.write_sized(&body,"Device")
         r:=kai.Reader{data=body.data[:]}
         reply:=kai.writer_make(context.temp_allocator)
-        revoke:kai.Key
-        return account_transaction(sv,key,ip,kind,&r,&reply,nil,&revoke)
+        change:Account_Change
+        return account_transaction(sv,key,ip,kind,&r,&reply,nil,&change)
     }
     ip:=kai.ip_of(net.IP4_Loopback)
     for i in 0..<6 {
@@ -329,8 +363,8 @@ account_team_io_leaves_sqlite_available :: proc(t:^testing.T) {
     submit :: proc(sv:^Rig,key:kai.Key,kind:online.Msg,body:kai.Writer) -> authority.Error {
         r:=kai.Reader{data=body.data[:]}
         reply:=kai.writer_make(context.temp_allocator)
-        revoke:kai.Key
-        return account_transaction(sv,key,{},kind,&r,&reply,nil,&revoke)
+        change:Account_Change
+        return account_transaction(sv,key,{},kind,&r,&reply,nil,&change)
     }
     body:=kai.writer_make(context.temp_allocator)
     for value in ([3]string{"alice","Alice","Desktop"}) {kai.write_sized(&body,value)}
@@ -417,4 +451,68 @@ ddc_producers_follow_their_account :: proc(t:^testing.T) {
     sync.mutex_lock(&sv.lock)
     testing.expect_value(t,len(sv.ddc_peers),0)
     sync.mutex_unlock(&sv.lock)
+}
+
+@(private)
+expect_account_event :: proc(t:^testing.T,l:^remote.Session,loc:=#caller_location) {
+    event,e:=remote.event_wait(l,2*time.Second)
+    testing.expect(t,e==.None && event.kind==.Account && !event.lost && event.team=={},loc=loc)
+}
+
+@(test)
+account_watches_hold_separate_seats_and_report_first_and_last_device :: proc(t:^testing.T) {
+    sv:Rig
+    if !rig_start(t,&sv,base.test_folder(t,"watch-seats"),
+                  core={connections=1,guests=1,guests_per_address=1,accounts=3}) {return}
+    defer rig_stop(&sv)
+    name:=rig_name(&sv)
+    a,b,extra,guest:remote.Session
+    defer remote.session_close(&a)
+    defer remote.session_close(&b)
+    defer remote.session_close(&extra)
+    defer remote.session_close(&guest)
+    if !testing.expect_value(t,remote.session_open_guest(&a,name),kai.Error.None) {return}
+    alice,ae:=online.account_register(&a,"alice","Alice","Desktop")
+    if !testing.expect_value(t,ae,kai.Error.None) {return}
+    testing.expect_value(t,online.account_profile_set(&a,"Alice",true),kai.Error.None)
+    if !testing.expect_value(t,online.account_watch(&a),kai.Error.None) {return}
+    if !testing.expect_value(t,remote.session_open_guest(&b,name),kai.Error.None) {return}
+    bob,be:=online.account_register(&b,"bob","Bob","PC")
+    if !testing.expect_value(t,be,kai.Error.None) {return}
+    testing.expect_value(t,online.account_profile_set(&b,"Bob",true),kai.Error.None)
+    testing.expect_value(t,online.friend_request(&b,"alice"),kai.Error.None)
+    expect_account_event(t,&a)
+    testing.expect_value(t,online.friend_respond(&a,bob.user,true),kai.Error.None)
+    expect_account_event(t,&a)
+    check :: proc(t:^testing.T,l:^remote.Session,on:bool,loc:=#caller_location) {
+        rows,e:=online.friend_list(l)
+        testing.expect(t,e==.None && len(rows)==1 && rows[0].online==on,loc=loc)
+    }
+    check(t,&a,false)
+    if !testing.expect_value(t,online.account_watch(&b),kai.Error.None) {return}
+    expect_account_event(t,&a)
+    check(t,&a,true)
+    check(t,&b,true)
+    if !testing.expect_value(t,remote.session_open_guest(&guest,name),kai.Error.None) {return}
+    testing.expect_value(t,online.account_watch(&guest),kai.Error.Unauthorized)
+    if !testing.expect_value(t,remote.session_open(&extra,name,b.identity),kai.Error.None) {return}
+    testing.expect_value(t,online.account_watch(&extra),kai.Error.None)
+    remote.session_close(&b)
+    check(t,&a,true)
+    remote.session_close(&extra)
+    expect_account_event(t,&a)
+    check(t,&a,false)
+    kai.conn_close(a.c)
+    lost,reconnected:=remote.event_wait(&a,time.Second,3*time.Second)
+    testing.expect(t,reconnected==.None && lost.lost && lost.team=={})
+    request,e:=online.account_pair_request(&guest,"alice","New")
+    if !testing.expect_value(t,e,kai.Error.None) {return}
+    expect_account_event(t,&a)
+    testing.expect_value(t,online.account_pair_watch(&guest),kai.Error.None)
+    testing.expect_value(t,online.account_pair_approve(&a,request.request_id,guest.identity.key,
+                         request.short_code,true),kai.Error.None)
+    expect_account_event(t,&guest)
+    expect_account_event(t,&a)
+    me,read:=online.account_me(&guest)
+    testing.expect(t,read==.None && me.user==alice.user)
 }

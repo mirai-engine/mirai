@@ -53,6 +53,7 @@ Session :: struct {
 @(private)
 Held :: struct {
     team:kai.Team_Id,
+    extension:kai.Msg, // empty-body watch to restore instead of a team
     live:Announcement,
     id:u32, // of the Watch: each event carries it
     events:[EVENTS_HELD][EVENT_BYTES]u8,
@@ -701,18 +702,29 @@ Event :: struct {
 // (note). The session keeps up to EVENTS_HELD events that come while a later
 // request waits for its answer, so it asks and watches on one connection.
 watch :: proc(l:^Session,team:kai.Team_Id) -> kai.Error {
+    w:=body_make(team)
+    if w.failed {return .Out_Of_Memory}
+    return watch_start(l,.Watch,w.data[:],team)
+}
+
+watch_extension :: proc(l:^Session,kind:kai.Msg) -> kai.Error {
+    if u8(kind)<kai.MSG_EXTENSION {return .Invalid_Argument}
+    return watch_start(l,kind,nil,{})
+}
+
+@(private)
+watch_start :: proc(l:^Session,kind:kai.Msg,body:[]u8,team:kai.Team_Id) -> kai.Error {
     if l.held==nil {
         me:runtime.Allocator_Error
         if l.held,me=new(Held,l.allocator);me!=nil {return .Out_Of_Memory}
     }
-    w:=body_make(team)
-    if w.failed {return .Out_Of_Memory}
-    id:=ask(l,.Watch,w.data[:]) or_return
+    id:=ask(l,kind,body) or_return
     // Its events may come before its answer.
     l.held^={id=id}
     answer:=answer_wait(l,id) or_return
     if len(answer)!=0 {return session_fail(l,.Corrupt)}
     l.held.team=team
+    if kind!=.Watch {l.held.extension=kind}
     return .None
 }
 
@@ -755,7 +767,7 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
             // A wait that ran out is no failure; anything sooner is the connection's end.
             if !sync.atomic_load(&l.c.closed) && time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
             session_fail(l,.Unreachable)
-            if grace<=0 || l.held==nil || l.held.team=={} || l.server=="" {return {},.Unreachable}
+            if grace<=0 || l.held==nil || l.held.team=={} && l.held.extension=={} || l.server=="" {return {},.Unreachable}
             watch_reconnect(l,grace) or_return
             return {lost=true,team=l.held.team},.None
         }
@@ -765,9 +777,12 @@ event_wait :: proc(l:^Session,wait:time.Duration,grace:time.Duration=0) -> (
     if len(bytes)<1+size_of(kai.Team_Id) || bytes[0]==0 || bytes[0]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
     event.kind=kai.Event_Kind(bytes[0])
     copy(event.team[:],bytes[1:])
+    if event.team!=l.held.team || (event.kind==.Account)!=(l.held.extension!={}) {
+        return {},session_fail(l,.Corrupt)
+    }
     rest:=bytes[1+size_of(kai.Team_Id):]
     #partial switch event.kind {
-    case .Team:
+    case .Team,.Account:
         if len(rest)!=0 {return {},session_fail(l,.Corrupt)}
     case .Refs,.Sessions:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
@@ -806,13 +821,13 @@ note :: proc(l:^Session,team:kai.Team_Id,to:kai.Key,bytes:[]u8) -> (delivered:in
 watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
     address,key,valid:=kai.server_parse(l.server)
     if !valid {return .Invalid_Argument}
-    team,live:=l.held.team,l.held.live
+    team,live,extension:=l.held.team,l.held.live,l.held.extension
     started:=time.tick_now()
     l.deadline=time.tick_add(started,grace)
     defer {
         l.deadline={}
         if error!=.None {
-            l.held.team={}
+            l.held.team,l.held.extension={},{}
             kai.conn_close(l.c)
         } else {kai.conn_patience(l.c,RECEIVE_SLICE)}
     }
@@ -826,7 +841,8 @@ watch_reconnect :: proc(l:^Session,grace:time.Duration) -> (error:kai.Error) {
             kai.conn_free(l.c)
             l.c,l.next=c,0
             kai.conn_patience(c,min(left,25*time.Millisecond))
-            e=watch_restore(l,team,&live)
+            if extension!={} {e=watch_extension(l,extension)}
+            else {e=watch_restore(l,team,&live)}
             if e==.None {
                 if time.tick_since(started)>=grace || l.cancel!=nil && sync.atomic_load(l.cancel) {
                     return .Unreachable

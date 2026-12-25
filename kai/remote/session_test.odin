@@ -87,6 +87,12 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
         _,e:=event_wait(l,2*time.Second)
         return e
     }
+    account_call :: proc(l:^Session) -> kai.Error {
+        watch_extension(l,kai.Msg(kai.MSG_EXTENSION)) or_return
+        _,e:=event_wait(l,2*time.Second)
+        return e
+    }
+    no_team:kai.Team_Id
     // An event that comes while a later request waits for its answer.
     watch_then_ask :: proc(l:^Session) -> kai.Error {
         watch(l,TEAM) or_return
@@ -143,6 +149,14 @@ hostile_answers_end_the_session :: proc(t:^testing.T) {
             return ephemeral_drop(l,TEAM,REPO,"draft")
         },{{.Ok,cat(ONE,{1})}},.Corrupt},
         // What a watching session is told.
+        {"account event with a payload",account_call,{{.Ok,ONE},
+            {.Event,cat(ONE,{u8(kai.Event_Kind.Account)},no_team[:],{1})}},.Corrupt},
+        {"account event with a team",account_call,{{.Ok,ONE},
+            {.Event,cat(ONE,{u8(kai.Event_Kind.Account)},team[:])}},.Corrupt},
+        {"team event on account watch",account_call,{{.Ok,ONE},
+            {.Event,cat(ONE,{u8(kai.Event_Kind.Team)},no_team[:])}},.Corrupt},
+        {"account event on team watch",watch_call,{{.Ok,ONE},
+            {.Event,cat(ONE,{u8(kai.Event_Kind.Account)},team[:])}},.Corrupt},
         {"an event with no id",watch_call,{{.Ok,ONE},{.Event,{1,0}}},.Corrupt},
         {"an event of another watch",watch_call,{{.Ok,ONE},{.Event,cat(TWO,{u8(kai.Event_Kind.Team)},team[:])}},.Corrupt},
         {"an event of no kind",watch_call,{{.Ok,ONE},{.Event,cat(ONE,{0},team[:])}},.Corrupt},

@@ -177,6 +177,7 @@ service_request :: proc(data:rawptr,se:^hub.Caller,kind:kai.Msg,id:u32,r:^kai.Re
 
 @(private)
 service_leave :: proc(data:rawptr,se:^hub.Caller) {
+    watch_leave((^Service)(data),se)
     free(se.extension,(^Service)(data).allocator)
     se.extension=nil
 }

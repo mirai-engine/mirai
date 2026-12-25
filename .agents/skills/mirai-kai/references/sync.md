@@ -6,7 +6,7 @@ services](server.md#extensions), with endpoints of their own.
 
 ## The connection
 
-- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/24`
+- UDP, by the [transport](../../../../transport/README.md) of the engine, with the protocol `kai/25`
   (`PROTOCOL`): a mismatch fails at once with `Error.Version` ("update Mirai").
 - A `Link` is one socket with its thread, and each `Conn` a stream of it. The connections between
   two machines share one handshake and one rate, none waits for another's losses, and they go on
@@ -31,6 +31,18 @@ explaining:
 
 Chunks travel as the store keeps them, without encoding again, and are checked against their address
 on receipt.
+
+### Account watches
+
+Subscribe with `online.account_watch` before reading the account, friends and invitations on
+one session. Read them again when `remote.event_wait` returns an `Account` event or `lost`.
+The first and last watch of an account change its presence for accepted friends when enabled.
+A pending device can watch only its own pairing decision until the request expires.
+
+`account.me` includes the newest joinable hosted match, or the newest active one when full or
+closed to joining. Only the host account can send `friends.invite` with `user_id` and `match_id`.
+The server supplies the token to the addressed friend through `friends.invites`. The CLI takes
+`mirai friends invite USER_ID --match MATCH_ID`.
 
 ## Push
 

@@ -26,7 +26,8 @@ import "mirai:store"
 // request against the role of the key that asks.
 
 SERVER_CONNECTIONS :: 256
-GUEST_SEATS :: 32            // connections of devices that are members of no team, in all
+ACCOUNT_SEATS :: 512         // additional connections of authenticated devices
+GUEST_SEATS :: 32            // anonymous connections, in all
 GUESTS_PER_ADDRESS :: 4      // and from one address
 GUEST_FRAME :: 256<<10       // bytes of the longest message a guest sends: every request but chunks fits
 STOP_SECONDS :: 10           // an upload under way when the server stops has this long to end
@@ -65,6 +66,7 @@ Server_Options :: struct {
     stop:time.Duration, // 0: STOP_SECONDS
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
     connections:int,    // 0: SERVER_CONNECTIONS
+    accounts:int,       // 0: ACCOUNT_SEATS when the extension resolves accounts
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
     sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
@@ -137,8 +139,14 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.teams=make(map[kai.Team_Id]^Team_Stores,allocator)
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
-    if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
-    if sv.threads,me=make([]^thread.Thread,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
+    if sv.backing.accounts.lookup!=nil && sv.options.accounts==0 {sv.options.accounts=ACCOUNT_SEATS}
+    if sv.options.accounts<0 ||
+       sv.options.connections>((1<<16)-kai.LINK_UNUSED_MAX)/2-sv.options.accounts {
+        return fail(sv,"invalid connection limits")
+    }
+    capacity:=sv.options.connections+sv.options.accounts
+    if sv.slots,me=make([]Slot,capacity,allocator);me!=nil {return fail(sv,"memory ran out")}
+    if sv.threads,me=make([]^thread.Thread,capacity,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:net.Address=net.IP4_Any
     if options.host!="" {
         address=net.parse_address(options.host)
@@ -149,7 +157,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
                                    options.port<=0?kai.KAI_PORT:options.port,options.host!=""?options.host:"0.0.0.0"))
     }
     sv.port=kai.link_port(&sv.link)
-    if !kai.link_serve(&sv.link,sv.identity,sv.options.connections,int(sv.options.relay_rate)) {return fail(sv,"memory ran out")}
+    if !kai.link_serve(&sv.link,sv.identity,capacity,int(sv.options.relay_rate)) {return fail(sv,"memory ran out")}
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         sync.atomic_store(&sv.stopping,true)
@@ -370,9 +378,10 @@ Caller :: struct {
     disk_full:bool,      // the last Full it was refused with is the disk's, not a quota's
     extension:rawptr,    // what the server's extension keeps of this connection (Extension.leave)
     upload:Sending,      // what it sends that no ref it wrote names yet
+    watch_until:time.Tick, // nonzero for a time-limited subscription
     outbox:^Outbox,      // once it watches
     readers:^Readers,    // once it asked chunks
-    guest:bool,          // its device is a member of no team and used no token: it holds a guest's seat
+    guest:bool,          // no team membership or token, so only small requests
     raw:[]u8,            // store.CHUNK_MAX bytes, made with out the first time chunks are asked or sent (caller_chunks)
     out:kai.Chunk_Out,
 }
@@ -384,26 +393,32 @@ Session_Token :: struct {team:kai.Team_Id,secret:[32]u8,scopes:authority.Scopes}
 @(private)
 server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     defer slot_end(sv,slot,c)
-    // The limits are the key's: one key holds few connections,
-    // and the devices that are members of no team hold few seats together and
-    // fewer from one address, so the seats of members are never theirs.
+    // Account seats add capacity without relaxing per-key or anonymous address limits.
     sync.rw_mutex_shared_lock(&sv.fence)
     member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
     // Check and install under the same lock as revoke's slot scan.
-    _,revoked:=authority.resolve(sv.backing.accounts,c.peer)
-    same,guests,near:=0,0,0
+    user,revoked:=authority.resolve(sv.backing.accounts,c.peer)
+    same,guests,near,accounts,regular:=0,0,0,0,0
     from:=rate_ip(kai.ip_of(sv.slots[slot].address))
     for x in sv.slots {
         if !x.open || x.c==nil {continue}
         if x.c.peer==c.peer {same+=1}
+        if x.account_seat {accounts+=1} else {regular+=1}
         if x.guest {
             guests+=1
             if rate_ip(kai.ip_of(x.address))==from {near+=1}
         }
     }
-    admitted:=!revoked && same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
-    if admitted {sv.slots[slot].c,sv.slots[slot].guest=c,!member}
+    account:=user!={} && accounts<sv.options.accounts
+    guest:=user=={} && !member
+    general:=member || guest && guests<sv.options.guests && near<sv.options.guests_per_address
+    admitted:=!revoked && same<CONNECTIONS_PER_KEY &&
+              (account || general && regular<sv.options.connections)
+    if admitted {
+        x:=&sv.slots[slot]
+        x.c,x.guest,x.account_seat=c,guest,account
+    }
     sync.mutex_unlock(&sv.lock)
     sync.rw_mutex_shared_unlock(&sv.fence)
     if !admitted {return}
@@ -430,6 +445,10 @@ server_connection :: proc(sv:^Server,slot:int,c:^kai.Conn) {
         }
         wait:=sv.options.idle>0?sv.options.idle:IDLE_SECONDS*time.Second
         if se.outbox!=nil {wait=0}
+        if se.watch_until!={} {
+            wait=time.tick_diff(time.tick_now(),se.watch_until)
+            if wait<=0 {return}
+        }
         // An upload under way when the server stops goes on to its Put_End (server_stop).
         readers_wait(se.readers)
         kind,body,ok:=kai.conn_receive(c,buffer,se.put_open?nil:&sv.stopping,wait)

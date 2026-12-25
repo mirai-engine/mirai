@@ -175,13 +175,15 @@ match_preview :: proc(s:^Session,t:^Kai_Team) {
 match_invite_friend :: proc(s:^Session,f:Api_Friend) {
     t:=s.kai.team
     a:=&t.account
-    q:=a.match
-    if !f.online || q==nil || q.why!="" || q.params.server!=account_server(t) {return}
+    if !f.online || !account_signed_in(t) {return}
+    id:string
+    if active:=a.view.me.active_match;active.joinable {id=active.match_id}
+    else if q:=a.match;q!=nil && q.why=="" && q.params.server==account_server(t) {
+        id=q.params.match_id
+    }
+    if id=="" {return}
     if launcher_button(s.gui.ctx,ui.id(s.gui.ctx,"send"),{label="Invite",variant="field",
        icon=ui.icon_user(u8(User_Icon.Gamepad)),disabled=a.task!=nil}).clicked {
-        p:=q.params
-        code,_:=wire.play_code_decode(p.invite_token)
-        p.user_id,p.invite_token=f.user_id,ka.hex(code.token[:])
-        match_start(s,"friends.invite",p)
+        match_start(s,"friends.invite",{server=account_server(t),match_id=id,user_id=f.user_id})
     }
 }
