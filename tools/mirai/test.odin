@@ -164,6 +164,19 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     test_builds_run(root,packages[:],builds,&times)
     times.build+=time.tick_since(prepared)
     layers_isolate(root)
+    when ODIN_OS==.Linux {
+        // Tests that trash a temporary project need a writable trash on its device.
+        // Keep their settings, saves and discarded projects out of the user's data.
+        temp,err:=os.temp_directory(context.temp_allocator)
+        if err!=nil {fmt.eprintfln("mirai test: cannot locate temporary storage: %v",err);return 1}
+        data:=project.path_absolute(join(temp,fmt.tprintf("mirai-test-data-%d-%d",os.get_pid(),time.to_unix_nanoseconds(time.now()))))
+        if made:=base.folder_create_new(data,{.Read_User,.Write_User,.Execute_User});made!=nil {
+            fmt.eprintfln("mirai test: cannot create %s: %v",data,made)
+            return 1
+        }
+        defer os.remove_all(data)
+        if os.set_env("XDG_DATA_HOME",data)!=nil {fmt.eprintln("mirai test: cannot set XDG_DATA_HOME");return 1}
+    }
     stream:=verbose || benchmark
     multi:=len(packages)>1
     failed:=make([dynamic]string)

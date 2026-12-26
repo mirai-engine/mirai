@@ -206,8 +206,8 @@ next call continues; nothing is lost. The budget is counted in listed files.
 ## Paths
 
 `path_*` give the folders of the executable, of the user's data (created if missing) and temporary.
-`trash(absolute path)` sends to the system trash; on Linux it does not move across devices, so a
-file on another disk fails.
+`trash(absolute path)` sends to the system trash. On Linux an item on a different device from
+the home trash needs a writable trash on its own mount. Failure leaves the item in place.
 
 ## Audio device
 

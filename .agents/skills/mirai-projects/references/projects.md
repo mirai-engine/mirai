@@ -255,6 +255,8 @@ shaders.
   and memory. Project tests, benchmarks and `--verbose` run one by one.
 - Tests run from the engine root at `-o:minimal`. On macOS those of `host` with GPU run on the main
   thread.
+- On Linux each `mirai test` invocation gives its suites a temporary `XDG_DATA_HOME`. Their
+  settings, saves and trash live on the same volume as their temporary projects.
 - **CI.** Linux runs the shared suites. Windows and macOS ARM64 run `mirai test --native --no-gpu`,
   the tests built there and absent on Linux, plus `mirai check --all`. Add a shared test whose
   behavior depends on the system in `.github/workflows/checks.yml`. To repeat the concurrency of the
