@@ -206,9 +206,13 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
     plane:=reference.planes[face]
     normal_in_incident:=q_inv_rotate(xf.q,plane.n)
     incident_face:=0
-    lowest:=max(f32)
-    for p,i in incident.planes {
-        if d:=dot(p.n,normal_in_incident);d<lowest {lowest=d;incident_face=i}
+    if incident.lanes!=nil {
+        incident_face=lanes_farthest(hull_lanes(incident,nil).normals,len(incident.planes),-normal_in_incident)
+    } else {
+        lowest:=max(f32)
+        for p,i in incident.planes {
+            if d:=dot(p.n,normal_in_incident);d<lowest {lowest=d;incident_face=i}
+        }
     }
     buffer_a,buffer_b:[CLIP_MAX]Clip_Vertex=---,---
     input,output:=buffer_a[:],buffer_b[:]
@@ -223,17 +227,31 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
         edge=next
         if edge==first {break}
     }
+    // Sides of the reference face eight at a time: only those that a corner is beyond cut anything off.
     first=reference.face_edges[face]
-    for edge:=first;true; {
-        next:=reference.edges[edge].next
-        v1:=reference.vertices[reference.edges[edge].origin]
-        v2:=reference.vertices[reference.edges[next].origin]
-        side:=cross(normalize(v2-v1),plane.n)
-        count=clip_polygon(output,input,count,{side,dot(side,v1)},plane,edge)
-        input,output=output,input
-        if count<3 {return 0,false}
-        edge=next
-        if edge==first {break}
+    for edge,done:=first,false;!done; {
+        starts,ends:[3]Wide
+        edges:[WIDE]u16=---
+        sides:=0
+        for sides<WIDE && !done {
+            next:=reference.edges[edge].next
+            lane_set3(&starts,sides,reference.vertices[reference.edges[edge].origin])
+            lane_set3(&ends,sides,reference.vertices[reference.edges[next].origin])
+            edges[sides]=edge
+            sides+=1
+            edge=next
+            done=edge==first
+        }
+        normals:=cross4(ends-starts,wide3_of(plane.n))
+        offsets:=dot4(normals,starts)
+        beyond:=Wide(min(f32))
+        for v in input[:count] {beyond=simd.max(beyond,dot4(normals,wide3_of(v.p))-offsets)}
+        for bits:=transmute(u8)simd.extract_msbs(simd.lanes_gt(beyond,Wide(0)));bits!=0;bits&=bits-1 {
+            k:=int(intrinsics.count_trailing_zeros(bits))
+            count=clip_polygon(output,input,count,{{lane_get(&normals.x,k),lane_get(&normals.y,k),lane_get(&normals.z,k)},lane_get(&offsets,k)},plane,edges[k])
+            input,output=output,input
+            if count<3 {return 0,false}
+        }
     }
     points:[CLIP_MAX]Local_Point=---
     kept:=0
@@ -313,11 +331,13 @@ hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,point
     count:=len(hull.planes)
     reaches:[HULL_MAX_FACES+WIDE]f32=---
     way:=wide3_of(toward)
+    farthest:Lane_Farthest
     for i:=0;i<count;i+=WIDE {
-        intrinsics.unaligned_store((^Wide)(&reaches[i]),dot4(lane_vectors_at(own.normals,i),way)-radius)
+        reach:=dot4(lane_vectors_at(own.normals,i),way)-radius
+        intrinsics.unaligned_store((^Wide)(&reaches[i]),reach)
+        lane_farthest_add(&farthest,reach,i)
     }
-    seed:=0
-    for i in 1..<count {if reaches[i]>reaches[seed] {seed=i}}
+    seed:=lane_farthest_index(&farthest)
     measure :: #force_inline proc "contextless" (hull:^Hull,points:Lane_Vectors,count:int,turn:Mat3,at:Vec3,i:int) -> f32 #no_bounds_check {
         plane:=hull.planes[i]
         direction:=wide3_of(turn*plane.n)
@@ -328,12 +348,17 @@ hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,point
     seeded:=measure(hull,points.vertices,len(other.vertices),turn,at,seed)
     if seeded>speculative {return {hull.planes[seed].n,seeded,seed,seed}}
     bound:=max(seeded,floor)
-    for i in 0..<count {
-        if reaches[i]<max(bound,best.separation) {continue}
-        separation:=i==seed?seeded:measure(hull,points.vertices,len(other.vertices),turn,at,i)
-        if separation>best.separation {
-            best={hull.planes[i].n,separation,i,i}
-            if separation>speculative {return}
+    // Which faces are left is found for eight at once: one by one the processor guesses it wrong too often.
+    for group:=0;group<count;group+=WIDE {
+        near:=simd.lanes_ge(intrinsics.unaligned_load((^Wide)(&reaches[group])),Wide(max(bound,best.separation)))
+        for bits:=transmute(u8)simd.extract_msbs(near);bits!=0;bits&=bits-1 {
+            i:=group+int(intrinsics.count_trailing_zeros(bits))
+            if i>=count || reaches[i]<best.separation {continue}
+            separation:=i==seed?seeded:measure(hull,points.vertices,len(other.vertices),turn,at,i)
+            if separation>best.separation {
+                best={hull.planes[i].n,separation,i,i}
+                if separation>speculative {return}
+            }
         }
     }
     // Nothing beat the floor: the seed stands for the faces, below it.
@@ -343,10 +368,10 @@ hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,point
 
 // The edges of a hull whose normals, those of the arc between its two faces, can reach `bound` in front of it at a
 // point: only they can be of the axis of an edge pair that parts the hulls by that much, with the point inside the
-// other one by the difference. After "Inscribed spheres" of Dirk Gregorius and Cairn Overturf, as in Box3D. With
+// other one by the difference; and `corner_bound` in front of `corner`, a vertex of the other hull. After "Inscribed spheres" of Dirk Gregorius and Cairn Overturf, as in Box3D. With
 // `xf`, the edges come out in the frame it leads to; the point is in that of the hull.
 @(private)
-hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset,point:Vec3,bound:f32,$MOVED:bool) #no_bounds_check {
+hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset,point:Vec3,bound:f32,corner:Vec3,corner_bound:f32,$MOVED:bool) #no_bounds_check {
     out.count=0
     add :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset:Vec3,i:int) #no_bounds_check {
         edge,twin:=hull.edges[i],hull.edges[i+1]
@@ -360,16 +385,20 @@ hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hul
         #unroll for c in 0..<3 {out.n1[c][k],out.n2[c][k],out.direction[c][k],out.start[c][k]=n1[c],n2[c],direction[c],start[c]}
     }
     if hull.edge_lanes!=nil {
-        p,limit,zero,one:=wide3_of(point),Wide(bound),Wide(0),Wide(1)
-        pairs:=len(hull.edges)/2
-        for &group,g in hull.edge_lanes {
-            a1,a2:=dot4(group.n1,p)-group.d1,dot4(group.n2,p)-group.d2
+        reach :: #force_inline proc "contextless" (group:^Hull_Edge_Lanes,point:[3]Wide,limit:Wide) -> u8 {
+            a1,a2:=dot4(group.n1,point)-group.d1,dot4(group.n2,point)-group.d2
             high,low:=simd.max(a1,a2),simd.min(a1,a2)
             // The arc peaks between the faces when the lower one is over the shadow of the higher one.
             over:=low-group.cosine*high
-            sine2:=one-group.cosine*group.cosine
-            peaks:=simd.lanes_ge(over,zero)&(simd.lanes_lt(sine2,Wide(1e-4))|simd.lanes_ge(over*over,(limit-high)*(limit+high)*sine2))
-            for bits:=transmute(u8)simd.extract_msbs(simd.lanes_ge(high,limit)|peaks);bits!=0;bits&=bits-1 {
+            sine2:=1-group.cosine*group.cosine
+            peaks:=simd.lanes_ge(over,Wide(0))&(simd.lanes_lt(sine2,Wide(1e-4))|simd.lanes_ge(over*over,(limit-high)*(limit+high)*sine2))
+            return transmute(u8)simd.extract_msbs(simd.lanes_ge(high,limit)|peaks)
+        }
+        center,limit:=wide3_of(point),Wide(bound)
+        near,near_limit:=wide3_of(corner),Wide(corner_bound)
+        pairs:=len(hull.edges)/2
+        for &group,g in hull.edge_lanes {
+            for bits:=reach(&group,center,limit)&reach(&group,near,near_limit);bits!=0;bits&=bits-1 {
                 k:=g*WIDE+int(intrinsics.count_trailing_zeros(bits))
                 if k<pairs {add(out,hull,rotation,offset,2*k)}
             }
@@ -390,7 +419,7 @@ hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hul
         }
     }
     #unroll for k in 0..<WIDE {
-        #unroll for c in 0..<3 {out.n1[c][out.count+k],out.n2[c][out.count+k],out.direction[c][out.count+k]=0,0,0}
+        #unroll for c in 0..<3 {out.n1[c][out.count+k],out.n2[c][out.count+k],out.direction[c][out.count+k],out.start[c][out.count+k]=0,0,0,0}
     }
 }
 
@@ -402,6 +431,7 @@ hull_edges_query :: #force_inline proc "contextless" (a:^Hull,edges_a,edges_b:^L
     for i in 0..<edges_a.count {
         at :: #force_inline proc "contextless" (values:^[3][$N]f32,i:int) -> Vec3 #no_bounds_check {return {values[0][i],values[1][i],values[2][i]}}
         d1,p1:=at(&edges_a.direction,i),at(&edges_a.start,i)
+        start:=wide3_of(p1)
         along,u1,v1:=wide3_of(d1),wide3_of(at(&edges_a.n1,i)),wide3_of(at(&edges_a.n2,i))
         for group:=0;group<edges_b.count;group+=WIDE {
             // The edges form a face of the Minkowski difference only if their arcs cross on the Gauss map.
@@ -409,19 +439,19 @@ hull_edges_query :: #force_inline proc "contextless" (a:^Hull,edges_a,edges_b:^L
             cba,dba:=dot4(wide3_at(&edges_b.n1,group),along),dot4(wide3_at(&edges_b.n2,group),along)
             adc,bdc:=-dot4(u1,d2),-dot4(v1,d2)
             crossed:=simd.lanes_lt(cba*dba,zero)&simd.lanes_lt(adc*bdc,zero)&simd.lanes_gt(cba*bdc,zero)
-            for bits:=transmute(u8)simd.extract_msbs(crossed);bits!=0;bits&=bits-1 {
-                j:=group+int(intrinsics.count_trailing_zeros(bits))
-                direction:=at(&edges_b.direction,j)
-                axis:=cross(d1,direction)
-                l2:=length2(axis)
-                PARALLEL :: 0.005
-                if l2<PARALLEL*PARALLEL*length2(d1)*length2(direction) {continue}
-                axis*=1/cmath.sqrt(l2)
-                if dot(axis,p1-a.center)<0 {axis=-axis}
-                separation:=dot(axis,at(&edges_b.start,j)-p1)
-                if separation>best.separation {
-                    best={axis,separation,int(edges_a.index[i]),int(edges_b.index[j])}
-                    if separation>speculative {return}
+            PARALLEL :: 0.005
+            crossed&=simd.lanes_ge(simd.max(adc*adc,bdc*bdc),PARALLEL*PARALLEL*dot4(d2,d2))
+            if simd.reduce_or(crossed)==0 {continue}
+            // They cross on the arc of A, between its two normals, and so out of A.
+            t:=simd.select(crossed,adc,zero)/simd.select(crossed,adc-bdc,Wide(1))
+            axis:=u1+(v1-u1)*[3]Wide{t,t,t}
+            axis*=1/simd.sqrt(dot4(axis,axis))
+            separation:=simd.select(crossed,dot4(axis,wide3_at(&edges_b.start,group)-start),Wide(min(f32)))
+            for bits:=transmute(u8)simd.extract_msbs(simd.lanes_gt(separation,Wide(best.separation)));bits!=0;bits&=bits-1 {
+                lane:=int(intrinsics.count_trailing_zeros(bits))
+                if found:=lane_get(&separation,lane);found>best.separation {
+                    best={{lane_get(&axis.x,lane),lane_get(&axis.y,lane),lane_get(&axis.z,lane)},found,int(edges_a.index[i]),int(edges_b.index[group+lane])}
+                    if found>speculative {return}
                 }
             }
         }
@@ -481,13 +511,16 @@ collide_hulls_lanes :: #force_inline proc "contextless" (m:^Local_Manifold,a,b:^
     // slop beyond its deepest point; but where they gave no points any axis does, once none is better than theirs.
     faces:=max(face_a.separation,face_b.separation)
     bound:=(touching && !exact?max(faces,deepest+LINEAR_SLOP):faces)-slack
+    // The vertex of each hull nearest to the best face of the other: an axis parts them by no more than it parts that.
+    corner_b:=rotation*b.vertices[hull_support(b,back*-face_a.normal)]+xf.p
+    corner_a:=a.vertices[hull_support(a,-(rotation*face_b.normal))]
     edges_a,edges_b:Lane_Edges=---,---
     edge:Sat_Axis
     for {
         edge={separation=min(f32),index_a=-1}
-        hull_edges_gather(&edges_a,a,{},{},center_b,bound+b.inner_radius,false)
+        hull_edges_gather(&edges_a,a,{},{},center_b,bound+b.inner_radius,corner_b,bound,false)
         if edges_a.count>0 {
-            hull_edges_gather(&edges_b,b,rotation,xf.p,origin_a+back*a.center,bound+a.inner_radius,true)
+            hull_edges_gather(&edges_b,b,rotation,xf.p,origin_a+back*a.center,bound+a.inner_radius,back*(corner_a-xf.p),bound,true)
             edge=hull_edges_query(a,&edges_a,&edges_b,speculative)
         }
         if touching || edge.separation>=faces || bound==min(f32) {break}

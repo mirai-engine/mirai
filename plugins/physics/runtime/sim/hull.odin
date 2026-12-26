@@ -350,26 +350,35 @@ shape_hull_of :: #force_inline proc "contextless" (w:^World,shape:^Shape,core:bo
 
 @(private) hull_proxy :: #force_inline proc "contextless" (hull:^Hull) -> Proxy {return {hull.vertices,0,0}}
 
+// The greatest of values that come eight at a time, the first of equal ones.
+@(private) Lane_Farthest :: struct {most,at:Wide,some:bool}
+@(private)
+lane_farthest_add :: #force_inline proc "contextless" (f:^Lane_Farthest,value:Wide,from:int) {
+    index:=Wide{0,1,2,3,4,5,6,7}+Wide(f32(from))
+    if !f.some {f^={value,index,true};return}
+    better:=simd.lanes_gt(value,f.most)
+    f.most,f.at=simd.select(better,value,f.most),simd.select(better,index,f.at)
+}
+@(private)
+lane_farthest_index :: #force_inline proc "contextless" (f:^Lane_Farthest) -> int {
+    top:=simd.lanes_eq(f.most,Wide(simd.reduce_max(f.most)))
+    NONE :: 1e6 // no value is the greatest of some that do not compare
+    index:=simd.reduce_min(simd.select(top,f.at,Wide(NONE)))
+    return index<NONE?int(index):0
+}
+@(private)
+lanes_farthest :: #force_inline proc "contextless" (v:Lane_Vectors,count:int,direction:Vec3) -> int #no_bounds_check {
+    way:=wide3_of(direction)
+    farthest:Lane_Farthest
+    for i:=0;i<count;i+=WIDE {lane_farthest_add(&farthest,dot4(lane_vectors_at(v,i),way),i)}
+    return lane_farthest_index(&farthest)
+}
+
 // The vertex farthest along a direction, the first of equal ones.
 @(private)
 hull_support :: proc "contextless" (hull:^Hull,direction:Vec3) -> int #no_bounds_check {
     if hull.lanes!=nil {
-        lanes:=hull_lanes(hull,nil)
-        way:=wide3_of(direction)
-        most,at:Wide=min(f32),0
-        index:=Wide{0,1,2,3,4,5,6,7}
-        for i:=0;i<len(hull.vertices);i+=WIDE {
-            value:=dot4(lane_vectors_at(lanes.vertices,i),way)
-            better:=simd.lanes_gt(value,most)
-            most,at=simd.select(better,value,most),simd.select(better,index,at)
-            index+=WIDE
-        }
-        best:=0
-        for i in 1..<WIDE {
-            value,top:=lane_get(&most,i),lane_get(&most,best)
-            if value>top || value==top && lane_get(&at,i)<lane_get(&at,best) {best=i}
-        }
-        return int(lane_get(&at,best))
+        return lanes_farthest(hull_lanes(hull,nil).vertices,len(hull.vertices),direction)
     }
     best:=0
     best_value:=dot(hull.vertices[0],direction)
