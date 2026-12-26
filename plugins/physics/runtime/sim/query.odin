@@ -408,15 +408,22 @@ triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:raw
     if shape.type==.Mesh {
         mesh:=&w.meshes[shape.resource].mesh
         swept:=spatial.aabb_translate_extend(box,translation)
-        sweep:=spatial.bvh_sweep(&mesh.bvh,box,translation,1)
-        for leaf in spatial.bvh_sweep_next(&sweep) {
+        leaf_visit :: #force_inline proc(mesh:^Mesh,leaf:[]u32,swept:Aabb,data:rawptr,visit:Triangle_Visit) -> bool #no_bounds_check {
             for index in leaf {
                 triangle:=mesh.triangles[index]
                 a,b,c:=mesh.vertices[triangle[0]],mesh.vertices[triangle[1]],mesh.vertices[triangle[2]]
                 if !math.aabb_overlaps(swept,{vmin(a,vmin(b,c)),vmax(a,vmax(b,c))}) {continue}
-                if !visit(data,a,b,c,{},mesh.flags[index]) {return}
+                if !visit(data,a,b,c,{},mesh.flags[index]) {return false}
             }
+            return true
         }
+        if translation=={} {
+            query:=spatial.bvh_query(&mesh.bvh,box)
+            for leaf in spatial.bvh_query_next(&query) {if !leaf_visit(mesh,leaf,swept,data,visit) {return}}
+            return
+        }
+        sweep:=spatial.bvh_sweep(&mesh.bvh,box,translation,1)
+        for leaf in spatial.bvh_sweep_next(&sweep) {if !leaf_visit(mesh,leaf,swept,data,visit) {return}}
     } else if shape.type==.Heightfield {
         field:=&w.heightfields[shape.resource].field
         swept:=spatial.aabb_translate_extend(box,translation)
