@@ -185,7 +185,7 @@ asset_create :: proc(s:^Session,kind:asset.Fourcc,path:string,id:base.Asset_Id) 
     file:=asset.registry_file_path(&a.registry,path,context.temp_allocator)
     switch kind {
     case ASSET_CREATE_FOLDER:
-        if os.make_directory_all(file)!=nil && !os.is_dir(file) {return fmt.tprintf("%s could not be made",path)}
+        if os.make_directory_all(file)!=nil {return fmt.tprintf("%s could not be made",path)}
         host.assets_scan(a)
         return ""
     case asset.KIND_SCENE,asset.KIND_PREFAB:

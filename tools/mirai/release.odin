@@ -316,7 +316,7 @@ release_publish_game :: proc(root,owner,scratch:string,game:online.Game_Id,ident
                              p:Release_Options,state:^Release_State,
                              native:online.Release_Target,s:^store.Store=nil) -> string {
     a:=context.temp_allocator
-    if os.make_directory_all(scratch)!=nil && !os.is_dir(scratch) {return "Cannot create .mirai"}
+    if os.make_directory_all(scratch)!=nil {return "Cannot create .mirai"}
     stage,e:=os.make_directory_temp(scratch,"release-*",a)
     if e!=nil {return "Cannot create a staging folder in .mirai"}
     defer os.remove_all(stage)

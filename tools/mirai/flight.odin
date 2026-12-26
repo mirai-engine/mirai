@@ -649,7 +649,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     out:=o.out
     if out=="" {out=join(root,"bin","flight",render_stamp(true))}
     out=project.path_absolute(out)
-    if os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.eprintfln("mirai bench: could not create %s",out);return 1}
+    if os.make_directory_all(out)!=nil {fmt.eprintfln("mirai bench: could not create %s",out);return 1}
     relative,_:=os.get_relative_path(root,folder,context.temp_allocator)
     relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
     run:=Flight_Run{project=relative,flight=path,scene=flight.scene,commit=render_commit(root),date=render_stamp(false),size=size,release=o.release,timings_only=o.timings_only,limit=o.limit}

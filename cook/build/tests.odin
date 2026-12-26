@@ -187,7 +187,7 @@ test_build_start :: proc(b:^Test_Build,environment:[]string=nil) -> bool {
     if len(b.command)==0 {return true}
     context.allocator=b.allocator
     folder:=b.executable[:max(strings.last_index_byte(b.executable,'/'),0)]
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {
+    if os.make_directory_all(folder)!=nil {
         b.failure,b.said=.Write_Failed,fmt.aprintf("could not make %s",folder)
         return false
     }

@@ -61,7 +61,7 @@ Lock :: struct {
 // what the holder wrote, when the lock is busy. what names this holder.
 lock_acquire :: proc(path,what:string,notice:proc(holder:string)=nil,wait_output:io.Writer={}) -> (lock:Lock,ok:bool) {
     folder:=os.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return}
+    if os.make_directory_all(folder)!=nil {return}
     owner:=strings.concatenate({path,".owner"},context.allocator)
     noticed:=false
     for {
@@ -125,7 +125,7 @@ lock_hand_over :: proc(lock:^Lock) {
 // its holder wrote; failed when the lock cannot be made at all.
 lock_take :: proc(path,what:string) -> (lock:Lock,taken:bool,holder:string,failed:bool) {
     folder:=os.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return {},false,"",true}
+    if os.make_directory_all(folder)!=nil {return {},false,"",true}
     owner:=strings.concatenate({path,".owner"},context.allocator)
     handle,ok,try_failed:=lock_try(path)
     if !ok {
@@ -326,7 +326,7 @@ build_acquire :: proc(root,what:string,folders:[]string,notice:proc(holder:strin
     }
     activity:=lock_path(root,BUILD_ACTIVITY_LOCK,context.temp_allocator)
     folder:=os.dir(activity)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return lock,false}
+    if os.make_directory_all(folder)!=nil {return lock,false}
     for {
         handle,taken,failed:=lock_try(activity,.Build)
         if failed {return lock,false}

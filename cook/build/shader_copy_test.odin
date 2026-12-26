@@ -25,7 +25,7 @@ a_copied_build_reuses_only_valid_bindings_of_the_new_checkout :: proc(t:^testing
     bindings :: "game/shaders/"+shaders.BINDINGS_FILE
     write :: proc(t:^testing.T,file,text:string) {
         directory:=file[:strings.last_index_byte(file,'/')]
-        testing.expect(t,os.make_directory_all(directory)==nil || os.is_dir(directory))
+        testing.expect(t,os.make_directory_all(directory)==nil)
         testing.expect(t,os.write_entire_file(file,text)==nil,file)
     }
     for folder in ([]string{source,copy}) {

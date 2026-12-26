@@ -34,7 +34,7 @@ test_commit :: proc(t:^testing.T,folder,file,text:string) -> string {
 write :: proc(t:^testing.T,folder,file,text:string) {
     full:=project.path(folder,file,allocator=context.temp_allocator)
     directory:=full[:strings.last_index_byte(full,'/')]
-    testing.expect(t,os.make_directory_all(directory)==nil || os.is_dir(directory))
+    testing.expect(t,os.make_directory_all(directory)==nil)
     testing.expect(t,os.write_entire_file(full,text)==nil,full)
 }
 

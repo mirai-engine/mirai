@@ -82,7 +82,7 @@ import "mirai:ui"
     }
     for file in files {
         dir:=file[0][:strings.last_index_any(file[0],`/\`)]
-        if !testing.expect(t,os.make_directory_all(dir)==nil || os.is_dir(dir)) {return}
+        if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
         if !testing.expect(t,os.write_entire_file(file[0],file[1])==nil) {return}
     }
     p:=project.Project{root=game,engine_root=engine}
@@ -171,7 +171,7 @@ import inp "mirai:engine/input"
     }
     for file in files {
         dir:=file[0][:strings.last_index_any(file[0],`/\`)]
-        if !testing.expect(t,os.make_directory_all(dir)==nil || os.is_dir(dir)) {return}
+        if !testing.expect(t,os.make_directory_all(dir)==nil) {return}
         if !testing.expect(t,os.write_entire_file(file[0],file[1])==nil) {return}
     }
     p:=project.Project{root=game,engine_root=engine}

@@ -337,7 +337,7 @@ a_sync_brings_only_the_files_named_into_a_copy :: proc(t:^testing.T) {
     if folder=="" {return}
     write :: proc(t:^testing.T,root,file,text:string) {
         path:=project.path(root,file)
-        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,text)==nil)
     }
     read :: proc(root,file:string) -> string {

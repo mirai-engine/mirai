@@ -188,7 +188,7 @@ cmd_build :: proc(root:string,args:[]string) -> int {
     for target in BUILD_TARGETS {
         if target.name!=args[0] {continue}
         if !project.engine_installed(root) && !ensure_c_library(root,c_library_sqlite(),nil) {return 1}
-        if os.make_directory_all(join(root,"bin"))!=nil && !os.is_dir(join(root,"bin")) {return 1}
+        if os.make_directory_all(join(root,"bin"))!=nil {return 1}
         // A failed build never replaces the previous executable.
         staging:=join(root,"bin",fmt.aprintf(".%s-build-%d%s",target.output,os.get_pid(),project.EXECUTABLE_SUFFIX))
         staged_sources:=fmt.aprintf("%s.sources.json",staging)

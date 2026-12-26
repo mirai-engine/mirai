@@ -1517,7 +1517,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     if !cross_ran {fail(&result,allocator,"could not run spirv-cross");return}
     g.metal_tools=fmt.aprintf("SPIRV-Cross %s",strings.trim_space(cross),allocator=scratch)
 
-    if os.make_directory_all(g.output)!=nil && !os.is_directory(g.output) {fail(&result,allocator,"could not create %s",g.output);return}
+    if os.make_directory_all(g.output)!=nil {fail(&result,allocator,"could not create %s",g.output);return}
     previous:=manifest_read(g.output,scratch)
     staging,staging_error:=os.make_directory_temp(path_parent(g.output),".mirai-shaders-*",scratch)
     if staging_error!=nil {fail(&result,allocator,"could not create the staging folder next to %s",g.output);return}

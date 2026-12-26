@@ -157,7 +157,7 @@ profile_write :: proc(w:core.World_Read,app:^host.App,state:^Save_State,problems
     data,write_error:=asset.document_bytes(&doc,context.temp_allocator)
     if write_error!=.None {return .Failed}
     dir:=filepath.dir(path)
-    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Write_Failed}
+    if os.make_directory_all(dir)!=nil {return .Write_Failed}
     return serial.file_write_atomic(path,data)==.None?.None:.Write_Failed
 }
 

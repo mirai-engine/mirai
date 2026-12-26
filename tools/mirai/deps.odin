@@ -245,7 +245,7 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
     files:=c_library_files(root,library)
     key:=c_library_key(files,library)
     if saved,error:=os.read_entire_file(files.key,context.temp_allocator);error==nil && string(saved)==key && base.is_file(files.library) {return true}
-    if os.make_directory_all(files.directory)!=nil && !os.is_dir(files.directory) {return false}
+    if os.make_directory_all(files.directory)!=nil {return false}
     cached:=c_library_cached(root,library,files,key)
     if base.is_file(cached) && os.copy_file(files.library,cached)==nil {
         return os.write_entire_file(files.key,key)==nil
@@ -303,7 +303,7 @@ ensure_c_library :: proc(root:string,library:C_Library,log:^strings.Builder) -> 
     }
     if !base.is_file(library_file) {return false}
     // Written aside and renamed: another checkout never copies half of it.
-    if os.make_directory_all(os.dir(cached))==nil || os.is_dir(os.dir(cached)) {
+    if os.make_directory_all(os.dir(cached))==nil {
         staged:=fmt.tprintf("%s.part-%d",cached,os.get_pid())
         if os.copy_file(staged,library_file)!=nil || os.rename(staged,cached)!=nil {_=os.remove(staged)}
     }

@@ -22,7 +22,7 @@ publish :: proc(staged,published:string,retired:="") -> bool {
     if error!=nil || info.type!=.Regular {return false}
     defer if folder!="" {_=os.remove(folder)}
     if retired=="" {
-        if os.make_directory(folder)!=nil && !os.is_dir(folder) {return false}
+        if os.make_directory(folder)!=nil {return false}
         name,ok:=binary_temp_path(folder)
         if !ok {return false}
         retired=name

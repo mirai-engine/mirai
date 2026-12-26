@@ -251,7 +251,7 @@ fixture_write :: proc(t:^testing.T,folder:string,files:[][2]string) -> (engine,g
     write :: proc(t:^testing.T,folder:string,file:[2]string) {
         path:=project.path(folder,file[0],allocator=context.temp_allocator)
         directory:=path[:strings.last_index_byte(path,'/')]
-        testing.expect(t,os.make_directory_all(directory)==nil || os.is_dir(directory))
+        testing.expect(t,os.make_directory_all(directory)==nil)
         testing.expect(t,os.write_entire_file(path,file[1])==nil,path)
     }
     for file in files {write(t,folder,file)}
@@ -510,7 +510,7 @@ an_any_of_a_type_of_what_links_against_a_library_formats_where_it_is_called :: p
     }
     for file in files {
         path:=project.path(folder,file[0])
-        testing.expect(t,os.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil || os.is_dir(path[:strings.last_index_byte(path,'/')]))
+        testing.expect(t,os.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil)
         testing.expect(t,os.write_entire_file(path,file[1])==nil,path)
     }
     out:=project.path(folder,"out")
@@ -522,7 +522,7 @@ an_any_of_a_type_of_what_links_against_a_library_formats_where_it_is_called :: p
     declared_say,_:=os.read_entire_file(project.path(decl,"thing","say.odin"),context.temp_allocator)
     testing.expectf(t,strings.contains(string(declared_say),"fmt.bprintf") && strings.contains(string(declared_say),"link_name=\"mirai.thing.count\""),"say is compiled where it is called and count through the library:\n%s",string(declared_say))
     entry_write(stage,"__engine",{"mirai:thing"})
-    testing.expect(t,os.make_directory_all(out)==nil || os.is_dir(out))
+    testing.expect(t,os.make_directory_all(out)==nil)
     memory,_:=compiler_memory()
     environment:=child_environment(repository,context.temp_allocator)
     built_library,_,library_errors,library_error:=subprocess.exec({command={compiler,"build",project.path(stage,"__engine"),"-build-mode:dll",fmt.tprintf("-collection:mirai=%s",stage),fmt.tprintf("-out:%s",library),"-o:minimal"},env=environment},context.temp_allocator,{memory=memory})
@@ -692,7 +692,7 @@ a_plugin_library_follows_the_declarations_of_the_packages_it_reaches :: proc(t:^
     write :: proc(t:^testing.T,root,file,text:string) {
         path:=project.path(root,file)
         parent:=path[:strings.last_index_byte(path,'/')]
-        testing.expect(t,os.make_directory_all(parent)==nil || os.is_dir(parent))
+        testing.expect(t,os.make_directory_all(parent)==nil)
         testing.expect(t,os.write_entire_file(path,text)==nil,path)
     }
     p:project.Project

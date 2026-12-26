@@ -31,7 +31,7 @@ user_data_folder :: proc(organization,application:string,allocator:=context.allo
     parts:=[]string{data,organization,application} if organization!="" else []string{data,application}
     joined,join_error:=filepath.join(parts,allocator)
     if join_error!=nil {return "",false}
-    if os.make_directory_all(joined)!=nil && !os.is_dir(joined) {
+    if os.make_directory_all(joined)!=nil {
         delete(joined,allocator)
         return "",false
     }

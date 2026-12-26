@@ -328,7 +328,7 @@ workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,alloca
     w.left=make([dynamic]string,allocator)
     w.skipped=make([dynamic]Ignored,allocator)
     folder:=path_join(w.root,STATE_FOLDER)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Io}
+    if os.make_directory_all(folder)!=nil {return .Io}
     w.lock=lock_take(path_join(w.root,STATE_FOLDER+"/lock")) or_return
     return .None
 }
@@ -2389,7 +2389,7 @@ folder_make :: proc(w:^Workspace,relative:string) -> Error {
     if at<0 {return .None}
     if folders_safe(w,relative[:at]) or_return {return .None}
     dir:=path_join(w.root,relative[:at])
-    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
+    if os.make_directory_all(dir)!=nil {return .Io}
     return .None
 }
 

@@ -52,7 +52,7 @@ session_sync_plan :: proc(folder,copy:string,paths:[]string) -> (plan:Session_Sy
 session_sync_apply :: proc(folder,copy:string,plan:Session_Sync) -> (problem:string) {
     for relative in plan.copy {
         to:=project.path(copy,relative,allocator=context.temp_allocator)
-        if error:=os.make_directory_all(os.dir(to));error!=nil && error!=.Exist {return fmt.tprintf("could not create the folder of %s (%v)",to,error)}
+        if error:=os.make_directory_all(os.dir(to));error!=nil {return fmt.tprintf("could not create the folder of %s (%v)",to,error)}
         _=os.remove(to)
         if error:=os.copy_file(to,project.path(folder,relative,allocator=context.temp_allocator));error!=nil {return fmt.tprintf("could not copy %s (%v)",relative,error)}
     }

@@ -1264,7 +1264,7 @@ api_profile_export :: proc(s:^Session,call:^api.Call) {
     if path=="" {
         if !s.has_project {api.call_fail(call,api.INVALID_PARAMS,"Without a project there is no .mirai folder: pass path");return}
         folder:=project.path(project.folder_path(s.project_root,.Generated,context.temp_allocator),"profiles",allocator=context.temp_allocator)
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {api.call_failf(call,api.SERVER_ERROR,"%s could not be made",folder);return}
+        if os.make_directory_all(folder)!=nil {api.call_failf(call,api.SERVER_ERROR,"%s could not be made",folder);return}
         extensions:=PROFILE_EXPORT_EXTENSIONS
         path=project.path(folder,fmt.tprintf("profile-%d.%s",c.id,extensions[p.format]),allocator=context.temp_allocator)
     }

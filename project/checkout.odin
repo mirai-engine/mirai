@@ -79,7 +79,7 @@ agents_folder :: proc(allocator:=context.allocator) -> string {
     data,error:=os.user_data_dir(context.temp_allocator)
     if error!=nil {return ""}
     folder:=forward_slashes(path(data,"Mirai",AGENTS_FOLDER,allocator=context.temp_allocator),allocator)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {
+    if os.make_directory_all(folder)!=nil {
         delete(folder,allocator)
         return ""
     }

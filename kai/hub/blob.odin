@@ -71,7 +71,7 @@ disk_blobs :: proc(d:^Disk_Blobs) -> Blob_Backend {
         }
         if e!=.Missing {return e}
         folder:=to[:strings.last_index_byte(to,'/')]
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Io}
+        if os.make_directory_all(folder)!=nil {return .Io}
         if os.rename(staged,to)!=nil {return .Io}
         // Durable with the folders a first put makes.
         for at:=folder;len(at)>=len(root);at=at[:max(0,strings.last_index_byte(at,'/'))] {

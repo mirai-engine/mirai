@@ -279,7 +279,7 @@ render_check :: proc(root:string,args:[]string) -> int {
     if o.fast {plan=render_plan_fast(plan)}
     if out=="" {out=join(root,"bin","render-check",render_stamp(true))}
     out=project.path_absolute(out)
-    if os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.eprintfln("mirai render: could not create %s",out);return 1}
+    if os.make_directory_all(out)!=nil {fmt.eprintfln("mirai render: could not create %s",out);return 1}
     // One check at a time on the machine: the base checkout is shared.
     lock,_:=workspace.lock_acquire(workspace.lock_path(root,"render-check.lock",context.temp_allocator),fmt.tprintf("pid %d, mirai render check in %s",os.get_pid(),root),proc(holder:string) {
         fmt.eprintfln("mirai render: waiting for another check to finish (%s)",holder!=""?holder:"another process")
@@ -674,7 +674,7 @@ render_base_save :: proc(root:string,report:Render_Report,commit,device:string,p
     if count==0 {return}
     text,_:=serial.text_encode(saved[:],.Pretty,context.temp_allocator)
     folder:=filepath.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) || os.write_entire_file(path,text)!=nil {
+    if os.make_directory_all(folder)!=nil || os.write_entire_file(path,text)!=nil {
         fmt.eprintfln("mirai render: could not save the base in %s",path)
     }
 }
@@ -943,7 +943,7 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
         r.loaded=true
     }
     folder:=join(out,label,render_size_name(size,scale))
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
+    if os.make_directory_all(folder)!=nil {return false}
     measures:=repeat?&r.repeats:&r.measures
     for view in plan.views {
         m:=render_measure(&e,plan,view,size,folder)

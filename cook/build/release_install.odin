@@ -189,7 +189,7 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
     repair:=stat==nil
     if !repair || !release_installed(dir,m,item,false) {
         parent:=os.dir(dir)
-        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {return {},"Cannot create install root"}
+        if os.make_directory_all(parent)!=nil {return {},"Cannot create install root"}
         stage,se:=os.make_directory_temp(parent,".download-*",a)
         if se!=nil {return {},"Cannot stage game archive"}
         defer os.remove_all(stage)
@@ -225,7 +225,7 @@ release_install :: proc(l:^remote.Session,m:^online.Release_Manifest,install_roo
             return {},"Cannot finish the installation. Try again."
         }
     } else if !release_finish_transfer(l,transfer) {return {},"Cancelled"}
-    if os.make_directory_all(saves)!=nil && !os.is_dir(saves) {return {},"Cannot create saves folder"}
+    if os.make_directory_all(saves)!=nil {return {},"Cannot create saves folder"}
     if current {release_prune(l,m,root,r.game_id)}
     r.installed_dir,r.saves_dir=dir,saves
     r.exe=project.path(dir,entry,allocator=a)

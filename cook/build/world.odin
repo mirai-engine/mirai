@@ -454,7 +454,7 @@ world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) 
         if f[0]=="shipped_world/world.odin" && !shipped {continue}
         file:=project.path(gen,f[0],allocator=context.temp_allocator)
         folder:=file[:strings.last_index_byte(file,'/')]
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return}
+        if os.make_directory_all(folder)!=nil {return}
         if _,error:=write_changed(file,f[1]);error!=nil {return}
     }
     return out,true
@@ -813,7 +813,7 @@ search_write :: proc(cache:^World_Search_Cache,path:string) {
     }
     if w.overflow!=0 {return}
     folder:=path[:max(strings.last_index_byte(path,'/'),0)]
-    if os.make_directory_all(folder)!=nil && !base.is_folder(folder) {return}
+    if os.make_directory_all(folder)!=nil {return}
     _=serial.file_write_atomic(path,serial.writer_bytes(&w))
 }
 

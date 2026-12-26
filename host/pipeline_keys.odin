@@ -64,6 +64,6 @@ pipeline_keys_write :: proc(app:^App) -> bool {
     text:=render.renderer_pipeline_keys(app.renderer,previous,today,context.temp_allocator)
     if text==previous {return true}
     folder:=os.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
+    if os.make_directory_all(folder)!=nil {return false}
     return serial.file_write_atomic(path,transmute([]u8)text)==.None
 }

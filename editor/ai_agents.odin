@@ -92,7 +92,7 @@ ai_agents_write :: proc(s:^Session) -> bool {
         return true
     }
     home:=ai_agents_home(m)
-    if home=="" || os.make_directory_all(home)!=nil && !os.is_dir(home) {return false}
+    if home=="" || os.make_directory_all(home)!=nil {return false}
     entries:[2]Ai_Agent_Disk
     capabilities:[2][len(Ai_Capability)]string
     models:[len(m.models[0])]Ai_Model_Disk

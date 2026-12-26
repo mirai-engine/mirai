@@ -220,7 +220,7 @@ package_c_source :: proc(file:string) -> bool {
 @(private="file")
 package_copy :: proc(from,to:string) -> bool {
     folder:=filepath.dir(to)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) || os.copy_file(to,from)!=nil {
+    if os.make_directory_all(folder)!=nil || os.copy_file(to,from)!=nil {
         fmt.eprintfln("mirai package: could not copy %s to %s%s",from,to,len(to)>=260 && ODIN_OS==.Windows?": the path is longer than Windows allows; package into a shorter folder":"")
         return false
     }
@@ -233,7 +233,7 @@ package_copy :: proc(from,to:string) -> bool {
 // sources of the programs nor what the linker leaves.
 @(private="file")
 package_binaries :: proc(from,to:string) -> bool {
-    if os.make_directory_all(to)!=nil && !os.is_dir(to) {return false}
+    if os.make_directory_all(to)!=nil {return false}
     entries,error:=os.read_all_directory_by_path(from,context.temp_allocator)
     if error!=nil {return false}
     for entry in entries {
@@ -252,7 +252,7 @@ package_binaries :: proc(from,to:string) -> bool {
 package_odin :: proc(compiler,to:string) -> string {
     folder:=filepath.dir(compiler)
     entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    if error!=nil || os.make_directory_all(to)!=nil && !os.is_dir(to) {return ""}
+    if error!=nil || os.make_directory_all(to)!=nil {return ""}
     skipped:=PACKAGE_ODIN_SKIPPED
     copy: for entry in entries {
         for name in skipped {if entry.name==name {continue copy}}
@@ -313,7 +313,7 @@ package_slang :: proc(from,to:string) -> bool {
 // folder that it may load, and the licenses of its folder and of the one above.
 @(private="file")
 package_spirv :: proc(tools:[]string,to:string) -> bool {
-    if os.make_directory_all(to)!=nil && !os.is_dir(to) {return false}
+    if os.make_directory_all(to)!=nil {return false}
     for tool in tools {
         if os.copy_file(join(to,filepath.base(tool)),tool)!=nil {return false}
         folder:=filepath.dir(tool)

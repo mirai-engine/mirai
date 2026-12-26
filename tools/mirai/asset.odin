@@ -721,7 +721,7 @@ asset_unpack :: proc(_:string,args:[]string) -> int {
     doc:asset.Document
     if !load("unpack",args[0],&doc) {return 1}
     if kind,authored:=authored_kind(doc.kind);authored {return failed("unpack",args[0],authored_refusal(kind))}
-    if os.make_directory_all(args[1])!=nil && !os.is_dir(args[1]) {return failed("unpack",args[1],"the folder could not be created")}
+    if os.make_directory_all(args[1])!=nil {return failed("unpack",args[1],"the folder could not be created")}
     w:serial.Writer;serial.writer_init(&w)
     if error:=asset.document_text_write(&doc,&w,{schema=true,bulk=.Files});error!=.None {return failed("unpack",args[0],asset.error_text(error))}
     if serial.file_write_atomic(join(args[1],MANIFEST),serial.writer_bytes(&w))!=.None {return failed("unpack",join(args[1],MANIFEST),"could not be written")}
@@ -1413,7 +1413,7 @@ asset_export :: proc(_:string,args:[]string) -> int {
 
     parent:=os.dir(out)
     if parent!="" && parent!="." && !os.is_dir(parent) {
-        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {
+        if os.make_directory_all(parent)!=nil {
             return failed("export",out,"the parent folder could not be created")
         }
     }

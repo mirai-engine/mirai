@@ -669,7 +669,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
         for folder in ([3]string{paths.stage,paths.decl,project.path(paths.folder,"programs",allocator=context.temp_allocator)}) {_=os.remove_all(folder)}
         _=os.remove(paths.declared)
     }
-    if os.make_directory_all(paths.folder)!=nil && !os.is_dir(paths.folder) {
+    if os.make_directory_all(paths.folder)!=nil {
         result.status,result.failure=.Failed,.Write_Failed
         return
     }
@@ -755,7 +755,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     build_programs:=desc.force || stamp.programs!=plan.programs
     for program in programs {
         folder:=project.path(paths.folder,"programs",program.package_name,allocator=context.temp_allocator)
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return engine_fail(.Write_Failed,program.name,"")}
+        if os.make_directory_all(folder)!=nil {return engine_fail(.Write_Failed,program.name,"")}
         written,error:=write_changed(project.path(folder,"main.odin",allocator=context.temp_allocator),program.source)
         if error!=nil {return engine_fail(.Write_Failed,program.name,"")}
         build_programs||=written || !base.is_file(program.output)
@@ -859,7 +859,7 @@ engine_streams :: proc(paths:Engine_Paths,name:string) -> [2]string {
 // running end. summary: what the compilers took together.
 @(private)
 engine_tasks_run :: proc(root:string,paths:Engine_Paths,libraries:[]Engine_Library,tasks:[]Engine_Task,stamp:^Engine_Stamp,built:[]Library_Stamp,kept:^store.Store,entries:[]string,compiled:^[dynamic]string,summary:^Compile_Summary) -> (failed:Engine_Result,ok:bool) {
-    if os.make_directory_all(paths.work)!=nil && !os.is_dir(paths.work) {return engine_fail(.Write_Failed,paths.work,""),false}
+    if os.make_directory_all(paths.work)!=nil {return engine_fail(.Write_Failed,paths.work,""),false}
     room:=compile_room()
     // The longest first; those that never compiled before, in their order.
     Order :: struct {task:int,wall:time.Duration}
@@ -1195,7 +1195,7 @@ engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^ma
 @(private)
 entry_write :: proc(stage,name:string,imports:[]string) -> (changed,written:bool) {
     folder:=project.path(stage,name,allocator=context.temp_allocator)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return}
+    if os.make_directory_all(folder)!=nil {return}
     b:=strings.builder_make(context.temp_allocator)
     fmt.sbprintfln(&b,"package %s\n",name)
     for path in imports {fmt.sbprintfln(&b,"import _ \"%s\"",path)}

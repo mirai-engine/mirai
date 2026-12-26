@@ -46,7 +46,7 @@ build_state_copy :: proc(source,copy:string,stop:^bool=nil) -> bool {
     if err==.Not_Exist {return true}
     if err!=nil || info.type!=.Directory {return false}
     generated:=project.folder_path(copy,.Generated,context.temp_allocator)
-    if e:=os.make_directory_all(generated);e!=nil && e!=.Exist {return false}
+    if os.make_directory_all(generated)!=nil {return false}
     walker:=os.walker_create(root)
     defer os.walker_destroy(&walker)
     for entry in os.walker_walk(&walker) {
@@ -62,7 +62,7 @@ build_state_copy :: proc(source,copy:string,stop:^bool=nil) -> bool {
         dest:=project.path(generated,relative,allocator=context.temp_allocator)
         #partial switch entry.type {
         case .Directory:
-            if error:=os.make_directory_all(dest);error!=nil && error!=.Exist {return false}
+            if os.make_directory_all(dest)!=nil {return false}
         case .Regular:
             first,_,_:=strings.partition(relative,"/")
             if (first=="build" || first=="plugins") && (strings.has_suffix(entry.name,".json") || strings.has_suffix(entry.name,".stamp") || strings.has_suffix(entry.name,".link")) {

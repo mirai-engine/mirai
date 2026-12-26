@@ -242,7 +242,7 @@ ai_instructions_write :: proc(s:^Session,text:string) -> string {
         return ""
     }
     folder:=project.path(s.project_root,".mirai","ai",allocator=context.temp_allocator)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return "The instructions could not be saved"}
+    if os.make_directory_all(folder)!=nil {return "The instructions could not be saved"}
     if serial.file_write_atomic(path,transmute([]u8)text)!=.None {return "The instructions could not be saved"}
     // They go with the stable block, which a context that has it would not get again.
     if s.ai!=nil {for &task in s.ai.tasks[:s.ai.task_count] {task.stable_native={}}}

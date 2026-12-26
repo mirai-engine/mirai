@@ -117,7 +117,7 @@ character_and_animation_offline_binding_verification :: proc(t:^testing.T) {
     m:=project.manifest_default("VerifyTest")
     testing.expect_value(t,project.manifest_write(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     assets_dir:=project.folder_path(root,.Assets,context.temp_allocator)
-    testing.expect(t,os.make_directory_all(assets_dir)==nil || os.is_dir(assets_dir))
+    testing.expect(t,os.make_directory_all(assets_dir)==nil)
 
     types:Types
     types_init(&types)

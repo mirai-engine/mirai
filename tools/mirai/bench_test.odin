@@ -432,7 +432,7 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     folder,head,base_checkout:=join(scratch,"games","dream"),join(scratch,"head"),join(scratch,"base")
     write :: proc(t:^testing.T,root,file,text:string) {
         path:=project.path(root,file)
-        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,text)==nil)
     }
     read :: proc(root,file:string) -> string {
@@ -519,7 +519,7 @@ the_head_copy_owns_its_assets_and_the_base_copy_shares_them :: proc(t:^testing.T
     }
     for file in files {
         path:=project.path(folder,file[0])
-        testing.expect(t,os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)))
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,file[1])==nil)
     }
     cases:=[?]struct {checkout:string,head:bool,assets:os.File_Type}{

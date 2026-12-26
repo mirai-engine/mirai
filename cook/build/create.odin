@@ -76,7 +76,7 @@ project_create :: proc(template,folder,name:string,plugins:^[project.MAX_PLUGINS
     _=os.remove_all(project.folder_path(root,.Generated,context.temp_allocator))
     for layout in ([]project.Folder{.Assets,.Game,.Editor,.Plugins,.Shaders}) {
         directory:=project.folder_path(root,layout,context.temp_allocator)
-        if os.make_directory_all(directory)!=nil && !os.is_dir(directory) {return .Copy_Failed}
+        if os.make_directory_all(directory)!=nil {return .Copy_Failed}
     }
     file:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
     m,error:=project.manifest_read(file)

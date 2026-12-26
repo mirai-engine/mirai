@@ -126,7 +126,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
     scratch_sweep_say(root,"test")
     times:Test_Times
     tests:=join(root,"bin","tests")
-    if os.make_directory_all(tests)!=nil && !os.is_dir(tests) {return 1}
+    if os.make_directory_all(tests)!=nil {return 1}
     // The GPU tests of every executable across all worktrees, and the applications they create,
     // read back the pipelines those before compiled (shared_device.pipeline_store_path).
     if os.get_env(project.PIPELINES_PATH_ENV,context.temp_allocator)=="" {

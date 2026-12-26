@@ -13,7 +13,7 @@ import "mirai:std/base"
 uses_write :: proc(t:^testing.T,parts:..string,text:="") {
     file:=project.path(..parts,allocator=context.temp_allocator)
     directory:=file[:strings.last_index_byte(file,'/')]
-    testing.expect(t,os.make_directory_all(directory)==nil || os.is_dir(directory))
+    testing.expect(t,os.make_directory_all(directory)==nil)
     testing.expect(t,os.write_entire_file(file,text)==nil,file)
 }
 

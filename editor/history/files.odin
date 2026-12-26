@@ -98,7 +98,7 @@ file_put :: proc(r:^asset.Registry,path:string,present:bool,bytes:[]u8) -> bool 
         return asset.registry_memory_set(r,relative,bytes)==.None
     }
     if !present {return os.remove(path)==nil || !os.exists(path)}
-    if os.make_directory_all(project_folder(path))!=nil && !os.is_dir(project_folder(path)) {return false}
+    if os.make_directory_all(project_folder(path))!=nil {return false}
     return serial.file_write_atomic(path,bytes)==.None
 }
 

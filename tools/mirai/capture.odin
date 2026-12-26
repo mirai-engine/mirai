@@ -404,7 +404,7 @@ capture_plan :: proc(root,folder:string,mode:Build_Mode,views,references:string,
     references:=references
     if references=="" {references=project.path(folder,"bin/references",allocator=context.temp_allocator)}
     references=project.path_absolute(references)
-    if os.make_directory_all(references)!=nil && !os.is_dir(references) {fmt.eprintfln("mirai capture: %s could not be made",references);return 1}
+    if os.make_directory_all(references)!=nil {fmt.eprintfln("mirai capture: %s could not be made",references);return 1}
 
     file,reused,code:=session_borrow(root,folder,mode,"capture")
     if code!=0 {return code}

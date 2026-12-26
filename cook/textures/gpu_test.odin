@@ -274,7 +274,7 @@ bench_gpu_blocks_on_demo_textures :: proc(t:^testing.T) {
         }
     }
     folder:=project.path(root,"bin/bench",allocator=context.temp_allocator)
-    if !testing.expect(t,os.make_directory_all(folder)==nil || os.is_directory(folder)) {
+    if !testing.expect(t,os.make_directory_all(folder)==nil) {
         return
     }
     path:=project.path(folder,"gpu-bcn-polish.csv",allocator=context.temp_allocator)

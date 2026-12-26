@@ -61,7 +61,7 @@ a_catalog_lists_a_file_for_each_plugin :: proc(t:^testing.T) {
     testing.expect_value(t,catalog_count(c),0)
 
     write :: proc(t:^testing.T,folder,file,text:string) {
-        testing.expect(t,os.make_directory_all(path(folder,CATALOG_PLUGINS,allocator=context.temp_allocator))==nil || os.is_dir(path(folder,CATALOG_PLUGINS,allocator=context.temp_allocator)))
+        testing.expect(t,os.make_directory_all(path(folder,CATALOG_PLUGINS,allocator=context.temp_allocator))==nil)
         testing.expect(t,os.write_entire_file(path(folder,CATALOG_PLUGINS,file,allocator=context.temp_allocator),text)==nil)
     }
     weather:=`{

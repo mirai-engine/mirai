@@ -424,10 +424,10 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     out:=o.out
     if out=="" {out=join(root,"bin","bench",render_stamp(true))}
     out=project.path_absolute(out)
-    if os.make_directory_all(out)!=nil && !os.is_dir(out) {fmt.eprintfln("mirai bench: could not create %s",out);return 1}
+    if os.make_directory_all(out)!=nil {fmt.eprintfln("mirai bench: could not create %s",out);return 1}
     if o.save_baseline!="" {
         o.save_baseline=project.path_absolute(o.save_baseline)
-        if to:=os.dir(o.save_baseline);os.make_directory_all(to)!=nil && !os.is_dir(to) {fmt.eprintfln("mirai bench: could not create %s",to);return 1}
+        if to:=os.dir(o.save_baseline);os.make_directory_all(to)!=nil {fmt.eprintfln("mirai bench: could not create %s",to);return 1}
     }
     // The base checkout is the one of mirai render check: one of them at a time moves it.
     lock,_:=workspace.lock_acquire(workspace.lock_path(root,"render-check.lock",context.temp_allocator),fmt.tprintf("pid %d, mirai bench compare in %s",os.get_pid(),root),proc(holder:string) {

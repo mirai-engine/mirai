@@ -68,7 +68,7 @@ build_static_linux_arm64 :: proc(root:string,target:Build_Target,debug:bool) -> 
     }
     musl:=join(shaders.prebuilt_folder(root,MUSL_PREBUILT),"usr","lib")
     bin:=join(root,"bin")
-    if os.make_directory_all(bin)!=nil && !os.is_dir(bin) {return 1}
+    if os.make_directory_all(bin)!=nil {return 1}
     objects:=join(bin,fmt.aprintf(".%s-linux-arm64-%d",output,os.get_pid()))
     os.make_directory_all(objects)
     defer os.remove_all(objects)

@@ -278,7 +278,7 @@ release_commit :: proc(se:^Release_Caller,m:^online.Release_Manifest) -> authori
     if len(catalog.cover)>0 || len(catalog.about)>0 {
         // Cache by release so a rollback never shows the artwork of a later build.
         path:=release_cover_path(se.service,m.game_id,m.release_id)
-        if os.make_directory_all(os.dir(path))==nil || os.is_dir(os.dir(path)) {
+        if os.make_directory_all(os.dir(path))==nil {
             if len(catalog.cover)>0 {_=base.file_write_atomic(path,catalog.cover)}
             if len(catalog.about)>0 {
                 _=base.file_write_atomic(release_cover_path(se.service,m.game_id,m.release_id,"txt"),catalog.about)

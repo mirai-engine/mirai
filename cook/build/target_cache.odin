@@ -272,7 +272,7 @@ target_link_take :: proc(job:^Job,entry:Target_Entry,bytes:[]u8) -> (ok:bool) {
             if os.remove(job.link_file)!=nil {return false}
         } else if link_record_stands(old,record.hash) {return true}
     }
-    if os.make_directory_all(root)!=nil && !os.is_dir(root) {return false}
+    if os.make_directory_all(root)!=nil {return false}
     folder,err:=os.make_directory_temp(root,"target-*",a)
     if err!=nil {return false}
     defer if !ok {_=os.remove_all(folder)}
@@ -310,7 +310,7 @@ target_cache_take :: proc(job:^Job,entry:Target_Entry) -> bool {
     if !objects_read || !target_link_take(job,entry,objects) {return false}
     _=os.remove(job.stamp_file)
     for folder in ([2]string{job.work,os.dir(job.published)}) {
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
+        if os.make_directory_all(folder)!=nil {return false}
     }
     if os.write_entire_file(job.staged,library,os.Permissions_Default)!=nil {
         _=os.remove(job.staged)

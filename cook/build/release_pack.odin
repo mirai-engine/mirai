@@ -577,7 +577,7 @@ release_unpack :: proc(p:^Release_Plan,src:Release_Source,local:^map[store.Hash]
         if stage!="" {
             to,ae:=strings.concatenate({stage,"/",f.path},context.temp_allocator)
             if ae!=nil {return .Out_Of_Memory}
-            if e:=os.make_directory_all(os.dir(to));e!=nil && e!=.Exist {return .IO}
+            if os.make_directory_all(os.dir(to))!=nil {return .IO}
             file,e:=os.open(to,{.Write,.Create,.Excl},os.Permissions_Default_File)
             if e!=nil {return .IO}
             output=file
@@ -652,7 +652,7 @@ release_archive_read :: proc(archive_path:string,tree:blake3.Hash,limit:i64,coun
     if _,err:=os.lstat(dest,context.temp_allocator);err!=.Not_Exist {return .Already_Installed}
     parent:=os.dir(dest)
     if parent=="" {parent="."}
-    if err:=os.make_directory_all(parent);err!=nil && err!=.Exist {return .IO}
+    if os.make_directory_all(parent)!=nil {return .IO}
     stage,err:=os.make_directory_temp(parent,".release-*",context.temp_allocator)
     if err!=nil {return .IO}
     defer os.remove_all(stage)

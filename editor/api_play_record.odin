@@ -150,7 +150,7 @@ api_play_record :: proc(s:^Session,call:^api.Call) {
         folder=project.path(s.project_root,".mirai","recordings",fmt.tprintf("play-%d-%d",owner,tick),allocator=context.temp_allocator)
     }
     if os.is_file(folder) {api.call_failf(call,api.INVALID_PARAMS,"%s is a file: path names the folder of the sequence",folder);return}
-    if error:=os.make_directory_all(folder);error!=nil && !os.is_dir(folder) {api.call_failf(call,api.SERVER_ERROR,"The folder %s could not be made: %s",folder,os.error_string(error));return}
+    if error:=os.make_directory_all(folder);error!=nil {api.call_failf(call,api.SERVER_ERROR,"The folder %s could not be made: %s",folder,os.error_string(error));return}
     // The frames below free the temporary memory.
     folder=strings.clone(folder,s.app.allocator)
     defer delete(folder,s.app.allocator)

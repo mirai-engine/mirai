@@ -151,7 +151,7 @@ capacities_write :: proc(c:^Capacities,path:string) -> bool {
     if path=="" {return false}
     capacities_take(c,path)
     folder:=os.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
+    if os.make_directory_all(folder)!=nil {return false}
     data:=make([]u8,size_of(Capacity_Header)+c.count*size_of(Capacity_Entry),context.temp_allocator)
     header:=Capacity_Header{magic=CAPACITY_MAGIC,entry_size=size_of(Capacity_Entry),count=u32(c.count)}
     mem.copy(raw_data(data),&header,size_of(header))

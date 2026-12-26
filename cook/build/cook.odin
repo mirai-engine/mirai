@@ -363,7 +363,7 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     }
     report.missing=missing[:]
 
-    if os.make_directory_all(desc.output)!=nil && !os.is_dir(desc.output) {cook_fail(&report,.Write_Failed,desc.output,allocator);return}
+    if os.make_directory_all(desc.output)!=nil {cook_fail(&report,.Write_Failed,desc.output,allocator);return}
     // The index of an earlier cook goes first: one that fails leaves none over half of its files.
     index:=fmt.tprintf("%s/%s",desc.output,asset.REGISTRY_INDEX)
     if os.exists(index) && os.remove(index)!=nil {cook_fail(&report,.Write_Failed,asset.REGISTRY_INDEX,allocator);return}

@@ -152,7 +152,7 @@ declare_package :: proc(d:^Declare,path:string) {
     stage:=project.path(d.desc.stage,path,allocator=context.temp_allocator)
     decl:=project.path(d.desc.decl,path,allocator=context.temp_allocator)
     for target in ([]string{stage,decl}) {
-        if os.make_directory_all(target)!=nil && !os.is_dir(target) {
+        if os.make_directory_all(target)!=nil {
             append(&d.errors,fmt.aprintf("%s: the folder could not be made",target))
             return
         }

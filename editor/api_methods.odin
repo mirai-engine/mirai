@@ -1201,7 +1201,7 @@ api_output_file :: proc(s:^Session,call:^api.Call,path:string,allocator:=context
 api_output_prepare :: proc(file:string) -> (problem:string,code:int) {
     if os.is_dir(file) {return fmt.tprintf("%s is a folder: name the file inside it",file),api.INVALID_PARAMS}
     if folder:=os.dir(file);!os.is_dir(folder) {
-        if error:=os.make_directory_all(folder);error!=nil && !os.is_dir(folder) {
+        if error:=os.make_directory_all(folder);error!=nil {
             return fmt.tprintf("The folder %s could not be made: %s",folder,os.error_string(error)),api.SERVER_ERROR
         }
     }

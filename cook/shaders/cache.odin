@@ -808,7 +808,7 @@ cache_prune :: proc(shared:string,now:time.Time,budget:=CACHE_PRUNE_BUDGET) -> (
     DAY :: 24*time.Hour
     marker:=path_join(shared,"pruned",allocator=context.temp_allocator)
     if info,err:=os.stat(marker,context.temp_allocator);err==nil && time.diff(info.modification_time,now)<DAY {return true}
-    if os.make_directory_all(shared)!=nil && !os.is_directory(shared) {return false}
+    if os.make_directory_all(shared)!=nil {return false}
     lock,taken,_,_:=workspace.lock_take(path_join(shared,"pruned.lock",allocator=context.temp_allocator),fmt.tprintf("pid %d",os.get_pid()))
     if !taken {return false}
     defer workspace.lock_release(&lock)

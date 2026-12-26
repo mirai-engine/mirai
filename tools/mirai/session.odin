@@ -573,7 +573,7 @@ SESSION_COPY_LOCK :: "copy.lock"
 // for a command that never writes in it.
 session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock:workspace.Lock,problem:string) {
     temporary:=project.path(folder,".mirai","tmp",allocator=context.temp_allocator)
-    if error:=os.make_directory_all(temporary);error!=nil && error!=.Exist {
+    if error:=os.make_directory_all(temporary);error!=nil {
         return "",{},fmt.tprintf("could not create %s (%v); check that the project folder is writable",temporary,error)
     }
     copies,copies_locked:=workspace.lock_acquire(project.path(temporary,SCRATCH_LOCK,allocator=context.temp_allocator),fmt.tprintf("pid %d, mirai session start --copy",os.get_pid()))
@@ -617,7 +617,7 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
     if !taken {return fmt.tprintf("the project copy %s is in use by %s",copy,holder)}
     defer workspace.lock_release(&writer)
     fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
-    if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
+    if error:=os.make_directory_all(copy);error!=nil {return fmt.tprintf("could not create %s (%v)",copy,error)}
     assets:=project.FOLDER_NAMES[.Assets]
     shared:=project.path(copy,assets,allocator=context.temp_allocator)
     if there,error:=os.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
@@ -661,7 +661,7 @@ session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:s
             if !base.file_clone(info.fullpath,to,info.mode) {failed=os.copy_file(to,info.fullpath)}
             if failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
         }
-        if failed!=nil && failed!=.Exist {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
+        if failed!=nil {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
         return ""
     },&m)
     if problem!="" {return}
@@ -806,7 +806,7 @@ session_sandbox_enter :: proc(folder,store_root:string) -> string {
         return fmt.tprintf("could not start a Kai sandbox on %s (%v); use --copy for a non-Kai project or when an editor holds it",folder,e)
     }
     marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
-    if os.make_directory_all(os.dir(marker))!=nil && !os.is_dir(os.dir(marker)) {
+    if os.make_directory_all(os.dir(marker))!=nil {
         _,_=ka.sandbox_leave(folder,&s)
         return fmt.tprintf("could not create %s",os.dir(marker))
     }

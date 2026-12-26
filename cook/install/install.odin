@@ -71,7 +71,7 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     base.text_set(source.url[:],url)
     base.text_set(source.commit[:],commit)
     if !plugin.automatic && !named_add(&manifest,plugin.name) {return fail(allocator,"A project names at most %d plugins",project.MAX_PLUGINS)}
-    if error:=os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator));error!=nil && error!=.Exist {return fail(allocator,"The plugins folder of the project could not be made")}
+    if os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator))!=nil {return fail(allocator,"The plugins folder of the project could not be made")}
     if error:=os.rename(staging,folder);error!=nil {return fail(allocator,"%s could not be moved to %s: %v",staging,folder,error)}
     if message:=manifest_commit(root,engine_root,&manifest,&before);message!="" {
         os.remove_all(folder)
@@ -339,7 +339,7 @@ catalog_refresh :: proc(engine_root:string,allocator:=context.allocator) -> (mes
         return
     }
     os.remove_all(folder)
-    if error:=os.make_directory_all(project.machine_folder(engine_root,context.temp_allocator));error!=nil && error!=.Exist {return fmt.aprintf("%s could not be made",folder,allocator=allocator)}
+    if os.make_directory_all(project.machine_folder(engine_root,context.temp_allocator))!=nil {return fmt.aprintf("%s could not be made",folder,allocator=allocator)}
     if _,failure:=git("","clone","--quiet","--depth","1",project.CATALOG_URL,folder);failure!="" {return fmt.aprintf("The catalog could not be cloned: %s",failure,allocator=allocator)}
     return
 }
@@ -369,7 +369,7 @@ checkout_ensure :: proc(root:string,source:^project.Source) -> string {
     defer os.remove_all(staging)
     if _,failure:=git(root,"clone","--quiet","--no-checkout","--",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
     if _,failure:=git(staging,"checkout","--quiet","--detach",commit);failure!="" {return fmt.tprintf("%s has no commit %s: %s",url,commit,failure)}
-    if error:=os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator));error!=nil && error!=.Exist {return "The plugins folder of the project could not be made"}
+    if os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator))!=nil {return "The plugins folder of the project could not be made"}
     if error:=os.rename(staging,folder);error!=nil {return fmt.tprintf("%s could not be moved to %s: %v",staging,folder,error)}
     return ""
 }
@@ -454,7 +454,7 @@ dependent_find :: proc(root,engine_root,name:string) -> string {
 @(private)
 staging_folder :: proc(root:string) -> (folder:string,ok:bool) {
     parent:=project.path(project.folder_path(root,.Generated,context.temp_allocator),"install",allocator=context.temp_allocator)
-    if error:=os.make_directory_all(parent);error!=nil && error!=.Exist {return parent,false}
+    if os.make_directory_all(parent)!=nil {return parent,false}
     made,error:=os.make_directory_temp(parent,"clone-*",context.temp_allocator)
     if error!=nil {return parent,false}
     // Git resolves local sources from the project even when the caller opened it by a relative path.

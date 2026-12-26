@@ -214,7 +214,7 @@ slot_file_write :: proc(path:string,data:[]u8,pixels:[]u8) -> Error {
     serial.write_bytes(&out,lent)
     if out.overflow!=0 {return .Write_Failed}
     dir:=filepath.dir(path)
-    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Write_Failed}
+    if os.make_directory_all(dir)!=nil {return .Write_Failed}
     return serial.file_write_atomic(path,serial.writer_bytes(&out))==.None?.None:.Write_Failed
 }
 

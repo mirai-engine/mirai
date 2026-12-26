@@ -474,7 +474,7 @@ open :: proc(s:^Store,root:string,allocator:=context.allocator) -> string {
     close(s)
     s.error_len=0
     folder:=project.path(root,".mirai/ai/chats",allocator=context.temp_allocator)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return fail(s,"Could not create the project chat folder")}
+    if os.make_directory_all(folder)!=nil {return fail(s,"Could not create the project chat folder")}
     path:=strings.clone_to_cstring(project.path(root,".mirai/ai/chat.db",allocator=context.temp_allocator),context.temp_allocator)
     if sqlite.open_v2(path,&s.db,sqlite.OPEN_READWRITE|sqlite.OPEN_CREATE|sqlite.OPEN_NOMUTEX,nil)!=sqlite.OK {
         message:=db_fail(s,"Could not open the project chat database")

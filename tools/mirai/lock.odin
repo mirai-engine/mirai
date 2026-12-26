@@ -176,6 +176,6 @@ layers_isolate :: proc(root:string) {
     if keep,found:=os.lookup_env("MIRAI_KEEP_LAYERS",context.temp_allocator);found && keep!="" && keep!="0" {return}
     if _,set:=os.lookup_env("VK_IMPLICIT_LAYER_PATH",context.temp_allocator);set {return}
     empty:=workspace.cache_folder(root,"vulkan-without-implicit-layers",context.temp_allocator)
-    if os.make_directory_all(empty)!=nil && !os.is_dir(empty) {return}
+    if os.make_directory_all(empty)!=nil {return}
     _=os.set_env("VK_IMPLICIT_LAYER_PATH",empty)
 }

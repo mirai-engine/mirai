@@ -754,7 +754,7 @@ number_read :: proc(path:string) -> (value:i64,known:bool) {
 // another time than modified when one is given.
 @(private)
 text_write :: proc(path,text:string,modified:Maybe(time.Time)=nil) {
-    if os.make_directory_all(os.dir(path))!=nil && !os.is_dir(os.dir(path)) {return}
+    if os.make_directory_all(os.dir(path))!=nil {return}
     staged:=fmt.tprintf("%s.%d.tmp",path,os.get_pid())
     file,opened:=os.open(staged,{.Write,.Create,.Trunc},os.Permissions_Read_All+{.Write_User})
     if opened!=nil {return}

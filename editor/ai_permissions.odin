@@ -45,7 +45,7 @@ ai_codex_rules_write :: proc(root:string) -> bool {
     path:=project.path(root,AI_CODEX_RULES_PATH,allocator=context.temp_allocator)
     if data,error:=os.read_entire_file(path,context.temp_allocator);error==nil && string(data)==AI_CODEX_RULES {return true}
     folder:=filepath.dir(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return false}
+    if os.make_directory_all(folder)!=nil {return false}
     return os.write_entire_file(path,transmute([]u8)string(AI_CODEX_RULES))==nil
 }
 

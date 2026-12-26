@@ -86,7 +86,7 @@ profile_baseline_save :: proc(project_root,name:string,d:Profile_Digest) -> (pat
     if !profile_baseline_name_valid(name) {return "",baseline_name_error(name)}
     path=profile_baseline_path(project_root,name)
     folder,_:=os.split_path(path)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return "",fmt.tprintf("%s could not be made",folder)}
+    if os.make_directory_all(folder)!=nil {return "",fmt.tprintf("%s could not be made",folder)}
     saved:=d
     saved.version,saved.id,saved.baseline=PROFILE_BASELINE_VERSION,0,name
     bytes,marshaled:=json.marshal(saved,{pretty=true},context.temp_allocator)

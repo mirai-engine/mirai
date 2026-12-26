@@ -135,7 +135,7 @@ ai_memory_save :: proc(s:^Session,scope,topic,text:string) -> (path,message:stri
         return "",fmt.tprintf("The text has %d bytes and %s holds at most %d: split it into topics or shorten it",len(text),name,limit)
     }
     folder:=full[:max(strings.last_index_any(full,"/\\"),0)]
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return "",fmt.tprintf("The folder of %s could not be created",name)}
+    if os.make_directory_all(folder)!=nil {return "",fmt.tprintf("The folder of %s could not be created",name)}
     if serial.file_write_atomic(full,transmute([]u8)text)!=.None {return "",fmt.tprintf("%s could not be written",name)}
     if topic!="" && scope=="project" {
         if info,error:=os.stat(full,context.temp_allocator);error==nil {

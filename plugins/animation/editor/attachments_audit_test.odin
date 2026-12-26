@@ -45,7 +45,7 @@ character_bindings_audit_flags_missing_clips_and_wrong_skeletons :: proc(t:^test
     folder:=base.test_folder(t,"character-audit")
     if folder=="" {return}
     assets_dir:=fmt.tprintf("%s/assets",folder)
-    testing.expect(t,os.make_directory_all(assets_dir)==nil || os.is_dir(assets_dir))
+    testing.expect(t,os.make_directory_all(assets_dir)==nil)
 
     assets:host.Assets
     asset.types_init(&assets.types)

@@ -425,7 +425,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
         plugins_libraries_folder(p.root,context.temp_allocator),
     }
     for folder in folders {
-        if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Write_Failed}
+        if os.make_directory_all(folder)!=nil {return .Write_Failed}
     }
     if len(job.plugins)==0 {return .None}
     job.plugin_flags=plugin_flags(p,desc.dev,a)
@@ -618,7 +618,7 @@ plugin_compiler_threads :: proc(flags:[]string,room:Compile_Room,compiling:int) 
 job_plugin_spawn :: proc(job:^Job,index,threads:int) -> bool {
     lib:=&job.plugins[index]
     a:=virtual.arena_allocator(&job.arena)
-    if os.make_directory_all(job.work)!=nil && !os.is_dir(job.work) {
+    if os.make_directory_all(job.work)!=nil {
         job_fail(job,.Write_Failed)
         return false
     }
@@ -640,7 +640,7 @@ job_plugin_spawn :: proc(job:^Job,index,threads:int) -> bool {
         job.plugin_relink[index]=false
     }
     folder:=project.path(objects_root(job.root,context.temp_allocator),name,allocator=a)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {
+    if os.make_directory_all(folder)!=nil {
         job_fail(job,.Write_Failed)
         return false
     }
@@ -773,7 +773,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
         }
     }
     folder:=os.dir(job.staged)
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return job_fail(job,.Write_Failed)}
+    if os.make_directory_all(folder)!=nil {return job_fail(job,.Write_Failed)}
     compile:=Compile{library=-1,staged=job.staged,streams=job.stream_files}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,job.compiler)
@@ -782,7 +782,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
     if job.target!=.Game {
         a:=virtual.arena_allocator(&job.arena)
         compile.folder=project.path(objects_root(job.root,context.temp_allocator),job.prefix,allocator=a)
-        if os.make_directory_all(compile.folder)!=nil && !os.is_dir(compile.folder) {return job_fail(job,.Write_Failed)}
+        if os.make_directory_all(compile.folder)!=nil {return job_fail(job,.Write_Failed)}
         compile.staged=link_staged(compile.folder,a)
         keep:=LINK_KEEP_FLAGS
         append(&command,..keep[:])
@@ -803,7 +803,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
 // built against what the target links.
 @(private)
 job_probe_start :: proc(job:^Job) -> ^Job {
-    if os.make_directory_all(job.work)!=nil && !os.is_dir(job.work) {return job_fail(job,.Write_Failed)}
+    if os.make_directory_all(job.work)!=nil {return job_fail(job,.Write_Failed)}
     if job.action==.Test || job.action==.Program {return job_test_start(job)}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,job.compiler,"check",job.package_folder if job.package_folder!="" else job.flags[1])
@@ -1300,7 +1300,7 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
         }
     }
     folder:=job.published[:strings.last_index_byte(job.published,'/')]
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {
+    if os.make_directory_all(folder)!=nil {
         job_fail(job,.Output_Locked)
         return
     }

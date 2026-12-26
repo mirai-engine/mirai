@@ -190,7 +190,7 @@ copies_run :: proc(copies:[]Copy) -> bool {
         parent,name:=os.split_path(copy.to)
         if name=="" {return false}
         if parent=="" {parent="."}
-        if os.make_directory_all(parent)!=nil && !os.is_dir(parent) {return false}
+        if os.make_directory_all(parent)!=nil {return false}
         if copy.folder {
             if base.copy_directory_all(copy.to,copy.from)!=nil {return false}
         } else if copy.binary {

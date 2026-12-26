@@ -297,7 +297,7 @@ static_clip_playing_is_distinct_from_rig_frozen :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"audit-static-clip")
     if folder=="" {return}
     assets_dir:=fmt.tprintf("%s/assets",folder)
-    testing.expect(t,os.make_directory_all(assets_dir)==nil || os.is_dir(assets_dir))
+    testing.expect(t,os.make_directory_all(assets_dir)==nil)
 
     assets:host.Assets
     asset.types_init(&assets.types)

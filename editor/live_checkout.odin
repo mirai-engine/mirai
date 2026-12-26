@@ -48,7 +48,7 @@ live_checkout_sweep :: proc(parent:string) {
 live_checkout_new :: proc(parent:string,lock:^workspace.Lock) -> string {
     private:=os.Permissions{.Read_User,.Write_User,.Execute_User}
     if parent=="" || lock==nil || lock.held {return ""}
-    if os.make_directory_all(parent,private)!=nil && !os.is_dir(parent) {return ""}
+    if os.make_directory_all(parent,private)!=nil {return ""}
     if info,e:=os.lstat(parent,context.temp_allocator);e!=nil || info.type!=.Directory {return ""}
     live_checkout_sweep(parent)
     id:=vcs.random_id([16]u8)

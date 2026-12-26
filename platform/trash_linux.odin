@@ -18,7 +18,7 @@ trash :: proc(path:string) -> bool {
     data,error:=os.user_data_dir(context.temp_allocator)
     if error!=nil {return false}
     root:=strings.concatenate({data,"/Trash"},context.temp_allocator)
-    if os.make_directory_all(root)!=nil && !os.is_dir(root) {return false}
+    if os.make_directory_all(root)!=nil {return false}
     home,item:posix.stat_t
     if posix.stat(strings.clone_to_cstring(root,context.temp_allocator),&home)!=.OK ||
        posix.lstat(strings.clone_to_cstring(path,context.temp_allocator),&item)!=.OK {return false}
@@ -28,8 +28,8 @@ trash :: proc(path:string) -> bool {
     }
     files:=strings.concatenate({root,"/files"},context.temp_allocator)
     info:=strings.concatenate({root,"/info"},context.temp_allocator)
-    if os.make_directory_all(files)!=nil && !os.is_dir(files) {return false}
-    if os.make_directory_all(info)!=nil && !os.is_dir(info) {return false}
+    if os.make_directory_all(files)!=nil {return false}
+    if os.make_directory_all(info)!=nil {return false}
     now:=posix.time(nil)
     local:posix.tm
     if posix.localtime_r(&now,&local)==nil {return false}

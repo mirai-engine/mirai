@@ -123,7 +123,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if sv.options.accounts_per_user<=0 {sv.options.accounts_per_user=ACCOUNT_SEATS_PER_USER}
     if sv.options.guests<=0 {sv.options.guests=GUEST_SEATS}
     if sv.options.guests_per_address<=0 {sv.options.guests_per_address=GUESTS_PER_ADDRESS}
-    if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
+    if os.make_directory_all(options.root)!=nil {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
     me:runtime.Allocator_Error
     if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
     fail :: proc(sv:^Server,why:string) -> (string,bool) {

@@ -51,7 +51,7 @@ agent_bun :: proc(operation:^Agent_Operation,home:string,download:bool) -> (path
     if os.is_file(private) {return private,true}
     if !download {return "",false}
     folder:=join(home,"runtime")
-    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return "",false}
+    if os.make_directory_all(folder)!=nil {return "",false}
     packages:=#partial [workspace.Target][2]string{
         .Macos_Arm64={"bun-darwin-aarch64","80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403"},
         .Windows_X64={"bun-windows-x64","0bf84e808552beea67bf1202a287a35c6c825d837b287b3f8e9dd513dba35d3d"},
@@ -126,7 +126,7 @@ cmd_agent :: proc(engine_root:string,args:[]string) -> int {
     // The agents belong to the user of the machine, not to a project or a checkout.
     if home=="" {home=project.agents_folder()}
     if home=="" {fmt.eprintln("There is no folder of user data for the agents");return 1}
-    if os.make_directory_all(home)!=nil && !os.is_dir(home) {return 1}
+    if os.make_directory_all(home)!=nil {return 1}
     target:=join(home,name)
     if agent_cancelled(&operation_state) {return 1}
     switch operation {

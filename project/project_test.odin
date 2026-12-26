@@ -14,7 +14,7 @@ import "mirai:std/serial"
 test_write :: proc(t:^testing.T,parts:..string,text:="") {
     file:=path(..parts,allocator=context.temp_allocator)
     directory:=file[:strings.last_index_byte(file,'/')]
-    testing.expect(t,os.make_directory_all(directory)==nil || os.is_dir(directory))
+    testing.expect(t,os.make_directory_all(directory)==nil)
     testing.expect(t,os.write_entire_file(file,text)==nil,file)
 }
 
@@ -31,7 +31,7 @@ test_plugin :: proc(t:^testing.T,plugins,name:string,dependencies:[]string={},pa
     part_names:=PART_NAMES
     for part in parts {
         folder:=path(plugins,name,part_names[part],allocator=context.temp_allocator)
-        testing.expect(t,os.make_directory_all(folder)==nil || os.is_dir(folder))
+        testing.expect(t,os.make_directory_all(folder)==nil)
     }
 }
 
