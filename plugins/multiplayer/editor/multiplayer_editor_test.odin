@@ -299,6 +299,7 @@ a_guest_joins_in_play_beside_the_stepped_clients_of_a_turn :: proc(t:^testing.T)
     defer core.world_destroy(&info,.Shared,&shared)
     tools:=new(Play_Editor);defer free(tools)
     app:=host.App{info=&info,shared=&shared,platform=p,allocator=context.allocator,tick_dt=1.0/60}
+    defer host.app_content_destroy(&app)
     defer delete(app.worlds)
     data:=host.app_world_create(&app)
     defer host.app_world_free(&app,data)

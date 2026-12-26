@@ -77,6 +77,7 @@ play_test_close :: proc(f:^Play_Test) {
     delete(f.s.edit_selection.entities)
     host.app_world_scratch_free(&f.app)
     host.app_world_free(&f.app,f.data)
+    host.app_content_destroy(&f.app)
     delete(f.app.worlds)
     platform.destroy(f.p)
     test_info_destroy(&f.info)

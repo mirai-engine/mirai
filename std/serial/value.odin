@@ -307,15 +307,23 @@ migration_build :: proc(b:^Build,src_index,dst_index:Type_Index,src_offset,dst_o
         dst_fields:=b.dst.fields[dst_type.first:][:dst_type.count]
         // Large structs look their fields up through a map; small ones scan.
         lookup:map[u64]int
+        defer delete(lookup)
         if len(src_fields)>32 {
-            lookup=make(map[u64]int,len(src_fields),context.temp_allocator)
-            #reverse for field,at in src_fields {lookup[field.name_hash]=at}
+            no_lookup:runtime.Allocator_Error
+            if lookup,no_lookup=make(map[u64]int,len(src_fields),context.temp_allocator);no_lookup!=nil {
+                b.refused=true
+                return
+            }
+            #reverse for field,at in src_fields {
+                if _,err:=map_insert(&lookup,field.name_hash,at);err!=nil {b.refused=true;return}
+            }
         }
         used,no_used:=make([]bool,len(src_fields),context.temp_allocator)
         if no_used!=nil {
             b.refused=true
             return
         }
+        defer delete(used,context.temp_allocator)
         for field in dst_fields {
             size:=b.dst.types[field.type].size
             at:=field_source(src_fields,lookup,field)

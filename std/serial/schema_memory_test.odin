@@ -127,6 +127,12 @@ migration_refuses_incomplete_hashes_and_retries_without_writing_the_destination 
     schema_init(&wide_destination);defer schema_destroy(&wide_destination)
     wide_from,_:=schema_add(&wide_source,Wide_Before)
     wide_to,_:=schema_add(&wide_destination,Wide_After)
+    // More than 32 fields uses the migration's temporary name index.
+    Indexed :: struct {
+        a0,a1,a2,a3,a4,a5,a6,a7,b0,b1,b2,b3,b4,b5,b6,b7:i32,
+        c0,c1,c2,c3,c4,c5,c6,c7,d0,d1,d2,d3,d4,d5,d6,d7,value:i32,
+    }
+    indexed,_:=schema_add(&source,Indexed)
     failure:=Schema_Allocation_Failure{owner=context.allocator}
     context.temp_allocator=runtime.Allocator{schema_failure_allocator,&failure}
     for budget in 0..<3 {
@@ -147,6 +153,24 @@ migration_refuses_incomplete_hashes_and_retries_without_writing_the_destination 
     input:=Before{42};output:=After{91}
     migration_apply(&migration,mem.ptr_to_bytes(&output),mem.ptr_to_bytes(&input),1)
     testing.expect_value(t,output.value,f64(42))
+
+    ready:=false
+    for budget in 0..<16 {
+        failure.remaining=budget
+        plan:Migration
+        err:=migration_init(&plan,&source,indexed,&destination,to)
+        defer migration_destroy(&plan)
+        if err!=.None {
+            testing.expect(t,err==.Out_Of_Memory && plan.ops==nil && plan.removed==nil)
+            continue
+        }
+        row:=Indexed{value=51}
+        migration_apply(&plan,mem.ptr_to_bytes(&output),mem.ptr_to_bytes(&row),1)
+        testing.expect_value(t,output.value,f64(51))
+        ready=true
+        break
+    }
+    testing.expect(t,ready,"the indexed migration retries after exhausting its temporary memory")
 
     // The ops and the pairs of a migration, with the memory of its allocator
     // ending at each request in turn: Out_Of_Memory and nothing kept or

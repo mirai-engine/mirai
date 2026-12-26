@@ -107,6 +107,7 @@ the_first_player_of_a_dedicated_game_opens_the_scene_of_the_server :: proc(t:^te
     defer core.world_destroy(&info,.Shared,&shared)
     tools:=new(Play_Editor);defer free(tools)
     app:=host.App{info=&info,shared=&shared,platform=p,allocator=context.allocator,tick_dt=1.0/60}
+    defer host.app_content_destroy(&app)
     defer delete(app.worlds)
     data:=host.app_world_create(&app)
     defer host.app_world_free(&app,data)

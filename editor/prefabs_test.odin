@@ -99,6 +99,7 @@ prefab_fixture_destroy :: proc(f:^Prefab_Fixture) {
     delete(f.s.engine_root)
     test_session_close(&f.edited)
     core.value_free(&f.inspector,type_info_of(Inspector))
+    host.app_content_destroy(&f.app)
     delete(f.app.worlds)
     asset.registry_destroy(&f.assets.registry)
     asset.types_destroy(&f.assets.types)

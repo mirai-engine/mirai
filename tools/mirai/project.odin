@@ -40,6 +40,7 @@ Build_Mode :: build.Engine_Mode
 // Takes --release out of args: the mode of every command that builds or picks
 // engine binaries, dev unless it is there.
 build_mode_take :: proc(args:[]string) -> (mode:Build_Mode,rest:[]string) {
+    if !slice.contains(args,"--release") {return .Dev,args}
     list:=make([dynamic]string)
     for arg in args {
         if arg=="--release" {mode=.Release} else {append(&list,arg)}
