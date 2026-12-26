@@ -418,8 +418,8 @@ hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hul
             add(out,hull,rotation,offset,i)
         }
     }
-    #unroll for k in 0..<WIDE {
-        #unroll for c in 0..<3 {out.n1[c][out.count+k],out.n2[c][out.count+k],out.direction[c][out.count+k],out.start[c][out.count+k]=0,0,0,0}
+    #unroll for c in 0..<3 {
+        for values in ([4][^]f32{&out.n1[c][0],&out.n2[c][0],&out.direction[c][0],&out.start[c][0]}) {intrinsics.unaligned_store((^Wide)(&values[out.count]),Wide(0))}
     }
 }
 
