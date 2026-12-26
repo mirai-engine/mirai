@@ -141,7 +141,7 @@ bool fragment_forward(Raster_Input input, Material m, float opaque, bool overflo
 
 struct Fragment {
     Material material;
-    Material_Sample values;   // roughness widened by specular antialiasing, the coat's too
+    Material_Sample values;   // roughness widened by specular antialiasing, the coat's too (independent pixels: by fragment_widen)
     float3 normal;            // shading normal, facing the viewer
     float3 to_camera;
     float material_roughness; // before that widening
@@ -194,10 +194,23 @@ Fragment fragment_evaluate(Raster_Input input, Material material, float3 to_came
     float3 emitted = sample_emission(f.values, dot(f.values.layers.coat_normal, f.to_camera));
     f.values.emission = emission_render_units(emitted, f.values.emission_relative);
     f.material_roughness = f.values.roughness;
+#ifndef MIRAI_INDEPENDENT_PIXELS
     f.values.roughness = specular_antialiasing(n, f.values.roughness);
     if (f.values.layers.coat > 0.0) f.values.layers.coat_roughness = specular_antialiasing(f.values.layers.coat_normal, f.values.layers.coat_roughness);
+#endif
     return f;
 }
+
+#ifdef MIRAI_INDEPENDENT_PIXELS
+// Specular antialiasing of a fragment without a quad, once its surface is
+// final: by the normals of its triangle or, where they change more, by the
+// variance the stage found of its shading normal (x) and of its coat's (y).
+void fragment_widen(inout Fragment f, float2 variance = 0.0) {
+    variance = max(variance, normal_variance(material_normal_gradients[0], material_normal_gradients[1]));
+    f.values.roughness = roughness_widened(f.material_roughness, variance.x);
+    if (f.values.layers.coat > 0.0) f.values.layers.coat_roughness = roughness_widened(f.values.layers.coat_roughness, variance.y);
+}
+#endif
 // m: its fragment_material. opaque: signed metres to the opaque scene
 // for a fragment drawn over it, 0 otherwise.
 Fragment fragment_evaluate(Raster_Input input, Material material, float opaque) {

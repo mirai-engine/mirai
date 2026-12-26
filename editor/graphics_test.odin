@@ -32,7 +32,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=gpu.RESOLUTION_NATIVE},"Native","Resolution"},
         {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=1440},"1440","Resolution"},
         {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=600},"","Resolution"},
-        {"Render scale",proc(g:^erender.Graphics_Settings) {},"77","Resolution"},
+        {"Render scale",proc(g:^erender.Graphics_Settings) {},"83","Resolution"},
         {"Render scale",proc(g:^erender.Graphics_Settings) {g.render_scale=50},"50","Resolution"},
         {"Render scale",proc(g:^erender.Graphics_Settings) {g.render_scale=60},"","Resolution"},
         {"Volumetric fog",proc(g:^erender.Graphics_Settings) {g.volumetric_fog=.Ultra},"Ultra","Lighting"},

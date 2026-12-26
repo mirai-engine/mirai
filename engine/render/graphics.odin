@@ -72,7 +72,7 @@ Volumetric_Fog :: enum u8 {Low,Medium,High,Ultra}
 @(storage,shared,life="machine")
 Graphics_Settings :: struct {
     resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: render_scale of those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it: lines chosen win over the scale of a preset
-    render_scale:u32 `mirai:"min=25,max=100,unit=%,graphics=Render scale,choices=50|67|77|100"`, // of the lines the views span, the share Auto draws (gpu.Settings.render_scale)
+    render_scale:u32 `mirai:"min=25,max=100,unit=%,graphics=Render scale,choices=50|67|77|83|100"`, // of the lines the views span, the share Auto draws (gpu.Settings.render_scale)
     dynamic_resolution:bool `mirai:"graphics=Dynamic resolution"`, // while the frames are capped (frame_limit, VSync) and the image is resolved in time, the views draw fewer of those lines when the GPU takes longer than a frame of the cap, down to a share of them by the preset (GRAPHICS_DYNAMIC_LEAST), and the TAA takes them to the size they are shown at; no preset changes it
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
@@ -98,10 +98,10 @@ Graphics_Settings :: struct {
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
 }
 
-// Without a device: the High preset. The views draw 77 % of the lines they
+// Without a device: the High preset. The views draw 83 % of the lines they
 // span (Auto at its render scale), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    render_scale=77,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
+    render_scale=83,dynamic_resolution=true,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
     light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,
     textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
@@ -123,7 +123,7 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
     .Low   ={render_scale=50,indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Off,light_samples=1,light_half_resolution=true,glass_layers=1,subsurface=.Off,volumetric_fog=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
     .Medium={render_scale=67,indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,volumetric_fog=.Medium,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
-    .High  ={render_scale=77,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .High  ={render_scale=83,indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,volumetric_fog=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
     .Ultra ={render_scale=100,indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,volumetric_fog=.Ultra,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }
 

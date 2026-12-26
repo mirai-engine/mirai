@@ -204,7 +204,7 @@ the_render_scale_of_a_preset_draws_while_the_resolution_is_auto :: proc(t:^testi
     cases:=[?]Case{
         {.Low,0,0,{1280,720}},
         {.Medium,0,0,{1716,965}},
-        {.High,0,0,{1972,1109}},
+        {.High,0,0,{2124,1195}},
         {.Ultra,0,0,{2560,1440}},
         {.Medium,gpu.RESOLUTION_NATIVE,0,{2560,1440}},
         {.Low,1080,0,{1920,1080}},
@@ -269,16 +269,16 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
         // Two pixels per point: never above one per point.
         {{2880,1800},{},2,1080,"taa",true,{1440,900},"TAA"},
         {{2880,1800},{},2,NATIVE,"taa",true,{1440,900},"TAA"},
-        // Auto, the default: the render scale of High, 77 % of the lines spanned, on every display.
-        {uhd,{},1,0,"taa",true,{2956,1663},"TAA"},
-        {{2560,1440},{},1,0,"taa",true,{1972,1109},"TAA"},
-        {hd,{},1,0,"taa",true,{1479,832},"TAA"},
-        {{1600,900},{},1,0,"taa",true,{1232,693},"TAA"},
+        // Auto, the default: the render scale of High, 83 % of the lines spanned, on every display.
+        {uhd,{},1,0,"taa",true,{3188,1793},"TAA"},
+        {{2560,1440},{},1,0,"taa",true,{2124,1195},"TAA"},
+        {hd,{},1,0,"taa",true,{1593,896},"TAA"},
+        {{1600,900},{},1,0,"taa",true,{1328,747},"TAA"},
         // A Retina MacBook, 849 lines of points.
-        {{2896,1698},{},2,0,"taa",true,{1115,654},"TAA"},
+        {{2896,1698},{},2,0,"taa",true,{1202,705},"TAA"},
         // The viewport of the editor: of its own lines.
-        {hd,{1400,787},1,0,"taa",true,{1078,606},"TAA"},
-        {hd,{1280,600},1,0,"taa",true,{986,462},"TAA"},
+        {hd,{1400,787},1,0,"taa",true,{1162,653},"TAA"},
+        {hd,{1280,600},1,0,"taa",true,{1062,498},"TAA"},
     }
     r:=new(gpu.Renderer)
     defer free(r)
@@ -518,7 +518,7 @@ each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T)
     cases:=[]Case{
         {.Low,50,1,.Probes,.Off,.Off,.Low,.Low,false,.Low},
         {.Medium,67,7,.Probes,.Screen,.Low,.Medium,.Medium,true,.Medium},
-        {.High,77,15,.Probes,.Screen,.High,.High,.High,true,.High},
+        {.High,83,15,.Probes,.Screen,.High,.High,.High,true,.High},
         {.Ultra,100,31,.Probes,.Raytraced,.High,.Ultra,.Ultra,true,.Ultra},
     }
     for c in cases {

@@ -27,7 +27,6 @@ void decal_apply(inout Fragment f, int2 pixel, float3 smooth) {
         float3 turned = lerp(f.normal, smooth, normal.a) + normal.xyz;
         f.normal = dot(turned, turned) > 1e-12 ? fragment_facing(normalize(turned), f.to_camera) : smooth;
     }
-    if (normal.a > 0.0 || surface.a > 0.0) f.values.roughness = specular_antialiasing(f.normal, f.material_roughness);
     if (emission.a > 0.0) {
         f.values.emission = f.values.emission * (1.0 - emission.a) + emission.rgb;
     }

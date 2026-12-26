@@ -46,6 +46,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     Raster_Input input;
     float3 plane;
     Fragment f = visibility_surface(id, float2(p) + 0.5, input, plane);
+    fragment_widen(f);
     Shading s = gbuffer_shading(surface_pixel(f.values, f.normal), pixel);
     float bias = view_bias(pixel.distance);
     bool back = shading_transmits(s);

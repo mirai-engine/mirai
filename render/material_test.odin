@@ -458,6 +458,71 @@ material_normal_map_tilts_towards_its_axes :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// A flat polygon has one vertex normal: the bumps of its normal map alone widen
+// the lobe of a smooth surface, hardly that of a rough one, and nothing widens
+// it without them, nor over the outline of what lies in front. Bumps so steep
+// that their two sides hardly face the same way widen it the most.
+@(test)
+a_normal_map_widens_the_roughness_of_a_flat_polygon :: proc(t: ^testing.T) {
+	SIZE, TEXELS :: 64, 64
+	f: Fixture
+	if !fixture_init(t, &f, SIZE, SIZE, material_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	checker :: proc(t: ^testing.T, r: ^Renderer, name: string, right, left, up: u8) -> (Texture_Handle, bool) {
+		pixels: [TEXELS * TEXELS * 4]u8
+		for i in 0 ..< TEXELS * TEXELS {
+			side := (i % TEXELS / 2 + i / TEXELS / 2) % 2 == 0
+			pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = right if side else left, 128, up, 255
+		}
+		texture, added := texture_add(r, {pixels = pixels[:], width = TEXELS, height = TEXELS, normal_map = true, name = name})
+		return texture, testing.expect(t, added, r.error)
+	}
+	bumps := checker(t, r, "bumps", 190, 65, 238) or_else 0
+	steep := checker(t, r, "steep bumps", 211, 45, 224) or_else 0 // 81 degrees apart
+	if bumps == 0 || steep == 0 {return}
+	flat := DEFAULT_MATERIAL
+	flat.roughness = 0.2
+	smooth, rough, sheer := flat, flat, flat
+	smooth.textures[.Normal], rough.textures[.Normal], sheer.textures[.Normal], rough.roughness = bumps, bumps, steep, 0.9
+	if !testing.expect(t, materials_set(r, {flat, smooth, rough, sheer}), r.error) {return}
+	quad := ground_quad(r)
+	floor := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(2.4), tint = {1, 1, 1}}
+	// In front of the floor, turned 40 degrees from it: their normals are not far apart.
+	board := Instance_Desc{object_id = 2, mesh = quad, material = 1, transform = scale_matrix(0.8), tint = {1, 1, 1}}
+	board.transform[0, 0], board.transform[1, 0], board.transform[0, 1], board.transform[1, 1] = 0.613, 0.514, -0.514, 0.613
+	board.transform[1, 3] = 0.6
+	Case :: struct {name: string, material: Material_Handle, board: bool, mean, most: [2]f32} // the least and the greatest of each
+	for c in ([]Case{
+		{"flat", 1, false, {0.19, 0.21}, {0.19, 0.21}},
+		{"flat behind a board", 1, true, {0.19, 0.21}, {0.19, 0.21}},
+		{"smooth with bumps", 2, false, {0.35, 0.7}, {0.5, 0.7}},
+		{"rough with bumps", 3, false, {0.89, 0.95}, {0.89, 0.97}},
+		{"smooth with steep bumps", 4, false, {0.55, 0.7}, {0.6, 0.7}},
+	}) {
+		floor.material = c.material
+		instances := []Instance_Desc{floor, board}
+		if !testing.expect(t, scene_given(r, instances if c.board else instances[:1], nil, {}, {}), r.error) {return}
+		frames(t, &f, OVERHEAD, 2, .Normal)
+		rhi.device_wait_idle(f.device)
+		seen := make([][4]f16, SIZE * SIZE, context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, seen)), rhi.device_error(f.device)) {return}
+		mean, most: f32
+		for p in seen {mean, most = mean + f32(p.w) / f32(len(seen)), max(most, f32(p.w))}
+		testing.expectf(t, mean >= c.mean[0] && mean <= c.mean[1] && most >= c.most[0] && most <= c.most[1], "%s: roughness %.3f, up to %.3f", c.name, mean, most)
+		// The pixels side by side in a quad whose normals are far apart.
+		apart := 0
+		least := f32(1)
+		for y in 0 ..< SIZE {for x := 0; x < SIZE; x += 2 {
+			a, b := seen[y * SIZE + x], seen[y * SIZE + x + 1]
+			na, nb := Vec3{f32(a.x), f32(a.y), f32(a.z)} * 2 - 1, Vec3{f32(b.x), f32(b.y), f32(b.z)} * 2 - 1
+			if linalg.dot(na, nb) <= 0.25 {apart, least = apart + 1, min(least, f32(a.w), f32(b.w))}
+		}}
+		if c.material == 4 {testing.expectf(t, apart >= 32 && least > 0.6, "%s: roughness %.3f at the least of %d steep steps", c.name, least, apart)}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 @(test)
 material_gloss_adds_a_highlight_and_metal_tints_it :: proc(t: ^testing.T) {
 	f: Fixture

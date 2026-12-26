@@ -164,7 +164,12 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `fragment_turned`). Away-facing normals clamp to silhouette; two-sided cards with nearly
   coplanar normals keep authored direction on both faces (stable grass in wind).
 - **Specular AA:** Widens roughness by normal variance (Tokuyoshi-Kaplanyan); 2x2 direct-light
-  points widen by block spread to prevent jitter flicker.
+  points widen by block spread to prevent jitter flicker. `vis_shade` widens base and coat
+  (`fragment_widen`), each by the larger of the triangle's normal gradients and, in 8x8 tiles, the
+  steps of its final normal to the pixels beside and below in its 2x2 quad (`quad_step`, quad
+  shuffles, no group memory). A step counts by the geometry alone: on the plane of the triangle,
+  whose neighbor's faces the same way. Never gate it by the shading normals: opposite sides of a
+  steep bump are the worst fireflies. Loose pixels of mixed tiles have only the gradients.
 
 ## Alpha
 
