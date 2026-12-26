@@ -667,7 +667,7 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
         twist,rolling:=lane_get(&block.twist_impulse,0),lane_get3(&block.rolling_impulse,0)
         lane_set(&block.friction_impulse[0],0,0);lane_set(&block.friction_impulse[1],0,0)
         lane_set(&block.twist_impulse,0,0);lane_set3(&block.rolling_impulse,0,{})
-        contact_block_solve(st,block,w.desc.contact_speed)
+        contact_block_solve(st,block,&st.wide_warm[spare],w.desc.contact_speed,false)
         contact_block_restitution(st,block,w.desc.restitution_threshold)
         for &point,i in block.points[:block.count] {lane_set(&point.normal_impulse,0,lane_get(&point.normal_impulse,0)+applied[i])}
         for k in 0..<2 {lane_set(&block.friction_impulse[k],0,lane_get(&block.friction_impulse[k],0)+friction[k])}

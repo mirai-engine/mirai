@@ -49,17 +49,20 @@ import "core:sync"
 
 @(private) Point_Wide :: struct($N:int) {
     ra,rb:[3]#simd[N]f32,
-    base_separation,relative_velocity,normal_impulse,total_impulse,restitution_impulse,normal_mass,lever_arm:#simd[N]f32,
+    base_separation:#simd[N]f32,
+    separation:#simd[N]f32, // at the poses of the substep: the pass without bias, the first after they move, leaves it for the next one
+    normal_impulse,total_impulse,normal_mass,lever_arm:#simd[N]f32,
 }
 
-// A lane without a manifold has no bodies and zero data, which solves to zero impulses.
+// A lane without a manifold has no bodies and zero data, which solves to zero impulses. Every pass reads the block
+// up to the points in use; what few contacts need is last.
 @(private) Contact_Block :: struct($N:int) {
     a,b:[N]i32,             // solver bodies, -1 when static or asleep
     write_a,write_b:[N]i32, // the same for the bodies the constraint moves, else -1
     count:i32,              // points of the lane that has the most
     bounce:b32,             // some lane has restitution
     rolls:b32,              // some lane has rolling resistance
-    _:i32,
+    yields:b32,             // some lane has a push rule or a surface that moves
     inv_mass_a,inv_mass_b:#simd[N]f32,
     inv_inertia_a,inv_inertia_b:Sym3(N),
     normal:[3]#simd[N]f32,
@@ -68,17 +71,26 @@ import "core:sync"
     center_a,center_b:[3]#simd[N]f32, // where friction acts
     tangent_mass:[3]#simd[N]f32,      // inverse of the symmetric 2x2: xx, xy, yy
     friction_impulse:[2]#simd[N]f32,
-    twist_mass,twist_impulse,friction,restitution:#simd[N]f32,
+    twist_mass,twist_impulse,friction:#simd[N]f32,
+    points:[MANIFOLD_MAX_POINTS]Point_Wide(N),
+    restitution:#simd[N]f32,
+    relative_velocity,restitution_impulse:[MANIFOLD_MAX_POINTS]#simd[N]f32,
     push_cap:#simd[N]f32,             // N s of each point: a push rule over the substep, else max(f32)
+    surface:[3]#simd[N]f32,           // velocity of the surface of B less that of A, along the contact plane
     rolling_mass:Sym3(N),             // inverse of the sum of the inverse inertias
     rolling_impulse:[3]#simd[N]f32,
     rolling_resistance:#simd[N]f32,
-    surface:[3]#simd[N]f32,           // velocity of the surface of B less that of A, along the contact plane
-    points:[MANIFOLD_MAX_POINTS]Point_Wide(N),
     // A single whose side `turn_side` (1: A, 2: B) is a body seen through a twin: its motion turns by `turn`
     // into the frame of the contact (twin.odin).
     turn:Quat,
     turn_side:i32,
+}
+
+// What the accumulated impulses of a block add to the velocities of its bodies when a substep starts, as rows of
+// Solver_Body. Whoever changes the impulses last leaves it ready, so a warm start does not read the block.
+@(private) Contact_Warm :: struct($N:int) {
+    write_a,write_b:[N]i32,
+    add_a,add_b:[N]Lane_Row,
 }
 
 // Velocities and motion of the bodies of the lanes. The tails carry what shares a row with a vector.
@@ -298,7 +310,7 @@ contact_lane_adjust :: proc(w:^World,contact:^Contact,manifold:^Manifold,l:^Cont
 // Fills the lanes of a block from the manifolds that `refs` names; a lane whose contact is -1 stays empty: it has
 // no bodies and no mass, which solves to zero impulses.
 @(private)
-contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
+contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),warm:^Contact_Warm(N),refs:[]Constraint_Ref) #no_bounds_check {
     F :: #simd[N]f32
     st:=&w.step
     zero,one:F=0,1
@@ -310,7 +322,7 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[
     adjust:=w.push_rule_count>0 || w.surface_rule_count>0
     lanes_adjusted:=false
     counts:[N]i32
-    c.count,c.bounce,c.rolls=0,false,false
+    c.count,c.bounce,c.rolls,c.yields=0,false,false,false
     c.turn,c.turn_side=QUAT_IDENTITY,0
     for lane in 0..<N {
         ref:=refs[lane]
@@ -354,6 +366,7 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[
             lane_set(&push,lane,l.push)
             lane_set3(&surface,lane,l.surface)
             if l.restitution!=0 {c.bounce=true}
+            if l.push>0 || l.surface!={} {c.yields=true}
             counts[lane]|=1<<8 // adjusted
             lanes_adjusted=true
         } else {
@@ -409,7 +422,7 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[
     pairs[0]=rows_load(points_01)
     if c.count>2 {pairs[1]=rows_load(points_23)}
     m:=ma+mb
-    center_a,center_b:[3]F
+    center_a,center_b,linear,angular_a,angular_b:[3]F
     total_weight:F
     for i in 0..<int(c.count) {
         row:=pairs[i>>1][(i&1)*4:]
@@ -433,10 +446,15 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[
         rb+=offset_b
         point.ra,point.rb=ra,rb
         point.base_separation=separation-dot4(rb-ra,n)
-        point.relative_velocity=dot4(n,v_b+cross4(w_b,rb)-v_a-cross4(w_a,ra))
+        c.relative_velocity[i]=dot4(n,v_b+cross4(w_b,rb)-v_a-cross4(w_a,ra))
         point.normal_impulse=simd.select(used,impulses[i],zero)
         point.normal_mass=simd.select(simd.bit_and(used,simd.lanes_gt(k,zero)),1/simd.max(k,F(1e-30)),zero)
-        point.total_impulse,point.restitution_impulse=zero,zero
+        point.separation=separation
+        point.total_impulse,c.restitution_impulse[i]=zero,zero
+        pressed:=point.normal_impulse*n
+        linear+=pressed
+        angular_a+=cross4(ra,pressed)
+        angular_b+=cross4(rb,pressed)
     }
     scale:=1/simd.max(total_weight,F(1e-30))
     center_a*=scale
@@ -473,74 +491,98 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[
             lane_set3(&c.rolling_impulse,lane,state.rolling_impulse)
         }
     }
+    warm.write_a,warm.write_b=c.write_a,c.write_b
+    contact_block_warm(c,warm,linear,angular_a,angular_b)
+}
+
+// Leaves the warm start of a block ready, from the sum of its normal impulses and of their moments.
+@(private)
+contact_block_warm :: #force_inline proc "contextless" (c:^Contact_Block($N),warm:^Contact_Warm(N),linear,angular_a,angular_b:[3]#simd[N]f32) #no_bounds_check {
+    slide:=c.friction_impulse[0]*c.tangent1+c.friction_impulse[1]*c.tangent2
+    twist:=c.twist_impulse*c.normal
+    if c.rolls {twist+=c.rolling_impulse}
+    p:=linear+slide
+    v_a,v_b:=-c.inv_mass_a*p,c.inv_mass_b*p
+    w_a:=-sym_mul4(c.inv_inertia_a,angular_a+cross4(c.center_a,slide)+twist)
+    w_b:=sym_mul4(c.inv_inertia_b,angular_b+cross4(c.center_b,slide)+twist)
+    when N==WIDE {
+        warm.add_a=transmute([WIDE]Lane_Row)rows_transpose({v_a.x,v_a.y,v_a.z,{},w_a.x,w_a.y,w_a.z,{}})
+        warm.add_b=transmute([WIDE]Lane_Row)rows_transpose({v_b.x,v_b.y,v_b.z,{},w_b.x,w_b.y,w_b.z,{}})
+    } else {
+        for i in 0..<N {
+            add :: #force_inline proc "contextless" (v,w:Vec3) -> Lane_Row {return {v.x,v.y,v.z,0,w.x,w.y,w.z,0}}
+            va,wa,vb,wb:=lane_get3(&v_a,i),lane_get3(&w_a,i),lane_get3(&v_b,i),lane_get3(&w_b,i)
+            if c.turn_side==1 {va,wa=q_inv_rotate(c.turn,va),q_inv_rotate(c.turn,wa)}
+            if c.turn_side==2 {vb,wb=q_inv_rotate(c.turn,vb),q_inv_rotate(c.turn,wb)}
+            warm.add_a[i],warm.add_b[i]=add(va,wa),add(vb,wb)
+        }
+    }
 }
 
 @(private)
-contact_block_warm_start :: #force_inline proc "contextless" (st:^Step,c:^Contact_Block($N)) #no_bounds_check {
-    rest:=SOLVER_BODY_REST
-    a:=bodies_gather(st.bodies,c.a,&rest,false)
-    b:=bodies_gather(st.bodies,c.b,&rest,false)
-    when N==1 {contact_turn_in(c,&a,&b,false)}
-    n:=c.normal
-    linear:=c.friction_impulse[0]*c.tangent1+c.friction_impulse[1]*c.tangent2
-    twist:=c.twist_impulse*n+c.rolling_impulse
-    angular_a:=cross4(c.center_a,linear)+twist
-    angular_b:=cross4(c.center_b,linear)+twist
-    for &point in c.points[:c.count] {
-        p:=point.normal_impulse*n
-        linear+=p
-        angular_a+=cross4(point.ra,p)
-        angular_b+=cross4(point.rb,p)
+contact_warm_apply :: #force_inline proc "contextless" (st:^Step,warm:^Contact_Warm($N)) #no_bounds_check {
+    // Between the velocities of a body are its flags, which are not a number: a sum would lose them.
+    apply :: #force_inline proc "contextless" (body:^Solver_Body,add:^Lane_Row) {
+        row:=intrinsics.unaligned_load((^Wide)(&body.v))
+        sum:=row+intrinsics.unaligned_load((^Wide)(add))
+        intrinsics.unaligned_store((^Wide)(&body.v),simd.shuffle(sum,row,0,1,2,11,4,5,6,15))
     }
-    a.v-=c.inv_mass_a*linear
-    a.w-=sym_mul4(c.inv_inertia_a,angular_a)
-    b.v+=c.inv_mass_b*linear
-    b.w+=sym_mul4(c.inv_inertia_b,angular_b)
-    when N==1 {contact_turn_out(c,&a,&b)}
-    bodies_scatter(st.bodies,c.write_a,&a)
-    bodies_scatter(st.bodies,c.write_b,&b)
+    #unroll for i in 0..<N {
+        if warm.write_a[i]>=0 {apply(&st.bodies[warm.write_a[i]],&warm.add_a[i])}
+        if warm.write_b[i]>=0 {apply(&st.bodies[warm.write_b[i]],&warm.add_b[i])}
+    }
 }
 
 // One Gauss-Seidel pass. With the bias it pushes penetration out softly; without it (relax) it removes
 // the velocity the push added and applies friction.
 @(private)
-contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Block($N),contact_speed:f32) #no_bounds_check {
-    use_bias:=st.use_bias
+contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Block($N),warm:^Contact_Warm(N),contact_speed:f32,$USE_BIAS:bool) #no_bounds_check {
+    F :: #simd[N]f32
     rest:=SOLVER_BODY_REST
-    inv_h:#simd[N]f32=st.inv_h
-    push:#simd[N]f32=-contact_speed
-    zero:#simd[N]f32=0
-    one:#simd[N]f32=1
-    a:=bodies_gather(st.bodies,c.a,&rest,true)
-    b:=bodies_gather(st.bodies,c.b,&rest,true)
-    when N==1 {contact_turn_in(c,&a,&b,true)}
-    bias_rate,mass_scale,impulse_scale:=zero,one,zero
-    if use_bias {bias_rate,mass_scale,impulse_scale=c.bias_rate,c.mass_scale,c.impulse_scale}
+    inv_h:F=st.inv_h
+    push:F=-contact_speed
+    zero,one:F=0,1
+    a:=bodies_gather(st.bodies,c.a,&rest,!USE_BIAS)
+    b:=bodies_gather(st.bodies,c.b,&rest,!USE_BIAS)
+    when N==1 {contact_turn_in(c,&a,&b,!USE_BIAS)}
     n:=c.normal
     ma,mb:=c.inv_mass_a,c.inv_mass_b
-    // The anchors turned with their bodies: measured against the normal turned the other way.
-    na:=rotate_inverse4(a.dq,n)
-    nb:=rotate_inverse4(b.dq,n)
-    travel:=dot4(b.dp-a.dp,n)
+    when !USE_BIAS {
+        // The anchors turned with their bodies: measured against the normal turned the other way.
+        na:=rotate_inverse4(a.dq,n)
+        nb:=rotate_inverse4(b.dq,n)
+        travel:=dot4(b.dp-a.dp,n)
+        angular_a,angular_b:[3]F
+    }
     approach:=dot4(b.v-a.v,n)
     total_normal,twist_limit:=zero,zero
     for &point in c.points[:c.count] {
         ra,rb:=point.ra,point.rb
-        s:=travel+dot4(rb,nb)-dot4(ra,na)+point.base_separation
+        when !USE_BIAS {point.separation=travel+dot4(rb,nb)-dot4(ra,na)+point.base_separation}
+        s:=point.separation
         // Speculative: allow exactly the approach that closes the gap in this substep.
         speculative:=simd.lanes_gt(s,zero)
-        bias:=simd.select(speculative,s*inv_h,simd.max(bias_rate*s,push))
-        point_mass_scale:=simd.select(speculative,one,mass_scale)
-        point_impulse_scale:=simd.select(speculative,zero,impulse_scale)
         rna,rnb:=cross4(ra,n),cross4(rb,n)
         vn:=approach+dot4(b.w,rnb)-dot4(a.w,rna)
         old:=point.normal_impulse
-        new:=simd.min(simd.max(old-point.normal_mass*(point_mass_scale*vn+bias)-point_impulse_scale*old,zero),c.push_cap)
+        new:F
+        when USE_BIAS {
+            bias:=simd.select(speculative,s*inv_h,simd.max(c.bias_rate*s,push))
+            new=old-point.normal_mass*(simd.select(speculative,one,c.mass_scale)*vn+bias)-simd.select(speculative,zero,c.impulse_scale)*old
+        } else {
+            new=old-point.normal_mass*(vn+simd.max(s*inv_h,zero))
+        }
+        new=simd.max(new,zero)
+        if c.yields {new=simd.min(new,c.push_cap)}
         impulse:=new-old
         point.normal_impulse=new
-        total_normal+=new
-        twist_limit+=point.lever_arm*new
-        if !use_bias {point.total_impulse+=new}
+        when !USE_BIAS {
+            total_normal+=new
+            twist_limit+=point.lever_arm*new
+            point.total_impulse+=new
+            angular_a+=new*rna
+            angular_b+=new*rnb
+        }
         da:=ma*impulse
         db:=mb*impulse
         a.v-=da*n
@@ -549,7 +591,8 @@ contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Blo
         b.w+=sym_mul4(c.inv_inertia_b,impulse*rnb)
         approach+=da+db
     }
-    if !use_bias && c.rolls {
+    when !USE_BIAS {
+    if c.rolls {
         // Rolling resistance: an angular impulse against the relative spin, bounded by the pressure.
         old:=c.rolling_impulse
         spin:=b.w-a.w
@@ -562,7 +605,6 @@ contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Blo
         a.w-=sym_mul4(c.inv_inertia_a,delta)
         b.w+=sym_mul4(c.inv_inertia_b,delta)
     }
-    if !use_bias {
         // Friction against spinning about the normal, bounded by the pressure and its lever arm.
         {
             limit:=c.friction*twist_limit
@@ -575,7 +617,8 @@ contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Blo
         // Friction against sliding, as one 2D impulse at the center of pressure.
         {
             ra,rb:=c.center_a,c.center_b
-            vr:=b.v+cross4(b.w,rb)-a.v-cross4(a.w,ra)+c.surface
+            vr:=b.v+cross4(b.w,rb)-a.v-cross4(a.w,ra)
+            if c.yields {vr+=c.surface}
             vt0,vt1:=dot4(vr,c.tangent1),dot4(vr,c.tangent2)
             f0:=c.friction_impulse[0]-(c.tangent_mass[0]*vt0+c.tangent_mass[1]*vt1)
             f1:=c.friction_impulse[1]-(c.tangent_mass[1]*vt0+c.tangent_mass[2]*vt1)
@@ -591,6 +634,7 @@ contact_block_solve :: #force_inline proc "contextless" (st:^Step,c:^Contact_Blo
             b.v+=mb*p
             b.w+=sym_mul4(c.inv_inertia_b,cross4(rb,p))
         }
+        contact_block_warm(c,warm,total_normal*n,angular_a,angular_b)
     }
     when N==1 {contact_turn_out(c,&a,&b)}
     bodies_scatter(st.bodies,c.write_a,&a)
@@ -616,25 +660,26 @@ contact_block_restitution :: #force_inline proc "contextless" (st:^Step,c:^Conta
     travel:=dot4(b.dp-a.dp,n)
     approach:=dot4(b.v-a.v,n)
     bouncy:=simd.lanes_gt(c.restitution,zero)
-    for &point in c.points[:c.count] {
+    for &point,i in c.points[:c.count] {
         ra,rb:=point.ra,point.rb
         s:=travel+dot4(rb,nb)-dot4(ra,na)+point.base_separation
-        compression:=point.total_impulse-point.restitution_impulse
-        armed:=simd.bit_and(bouncy,simd.bit_and(simd.lanes_le(point.relative_velocity,threshold),simd.lanes_gt(compression,zero)))
+        compression:=point.total_impulse-c.restitution_impulse[i]
+        armed:=simd.bit_and(bouncy,simd.bit_and(simd.lanes_le(c.relative_velocity[i],threshold),simd.lanes_gt(compression,zero)))
         spec_bias:=simd.max(zero,s*inv_h)
-        velocity_bias:=simd.select(armed,c.restitution*point.relative_velocity,spec_bias)
+        velocity_bias:=simd.select(armed,c.restitution*c.relative_velocity[i],spec_bias)
         rna,rnb:=cross4(ra,n),cross4(rb,n)
         vn:=approach+dot4(b.w,rnb)-dot4(a.w,rna)
         normal_mass:=simd.select(bouncy,point.normal_mass,zero)
         old:=point.normal_impulse
-        new:=simd.min(simd.max(old-normal_mass*(vn+velocity_bias),zero),c.push_cap)
+        new:=simd.max(old-normal_mass*(vn+velocity_bias),zero)
+        if c.yields {new=simd.min(new,c.push_cap)}
         impulse:=simd.select(bouncy,new-old,zero)
         approach_impulse:=simd.min(simd.max(-normal_mass*vn,zero),simd.max(impulse,zero))
-        allowance:=c.restitution*(compression+approach_impulse)-point.restitution_impulse
+        allowance:=c.restitution*(compression+approach_impulse)-c.restitution_impulse[i]
         max_impulse:=approach_impulse+simd.max(allowance,zero)
         impulse=simd.select(armed,simd.min(impulse,max_impulse),impulse)
         point.normal_impulse=old+impulse
-        point.restitution_impulse=simd.max(point.restitution_impulse+(impulse-approach_impulse),zero)
+        c.restitution_impulse[i]=simd.max(c.restitution_impulse[i]+(impulse-approach_impulse),zero)
         point.total_impulse+=impulse
         da:=c.inv_mass_a*impulse
         db:=c.inv_mass_b*impulse
@@ -676,8 +721,8 @@ contact_block_store :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[]C
     #unroll for i in 0..<MANIFOLD_MAX_POINTS {
         if i<int(c.count) {
             point:=&c.points[i]
-            solved[i]=simd.max(point.normal_impulse-point.restitution_impulse,zero)
-            out[i],out[4+i]=point.total_impulse,-point.relative_velocity
+            solved[i]=simd.max(point.normal_impulse-c.restitution_impulse[i],zero)
+            out[i],out[4+i]=point.total_impulse,-c.relative_velocity[i]
         }
     }
     friction:=c.friction_impulse[0]*c.tangent1+c.friction_impulse[1]*c.tangent2
@@ -692,7 +737,7 @@ contacts_prepare_task :: #force_inline proc(data:rawptr,first,last,worker:int) #
     has_restitution:=false
     for index in first..<last {
         block:=&w.step.wide[index]
-        contact_block_prepare(w,block,w.step.refs[index*WIDE:][:WIDE])
+        contact_block_prepare(w,block,&w.step.wide_warm[index],w.step.refs[index*WIDE:][:WIDE])
         if block.bounce {has_restitution=true}
     }
     if has_restitution {sync.atomic_store(&w.step.any_restitution,1)}
@@ -704,18 +749,23 @@ contacts_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bou
     has_restitution:=false
     for index in first..<last {
         block:=&w.step.singles[index]
-        contact_block_prepare(w,block,w.step.ref_scratch[index:][:1])
+        contact_block_prepare(w,block,&w.step.singles_warm[index],w.step.ref_scratch[index:][:1])
         if block.bounce {has_restitution=true}
     }
     if has_restitution {sync.atomic_store(&w.step.any_restitution,1)}
 }
 
 @(private)
-contacts_pass :: #force_inline proc(w:^World,blocks:[]Contact_Block($N)) {
+contacts_pass :: #force_inline proc(w:^World,blocks:[]Contact_Block($N),warm:[]Contact_Warm(N)) #no_bounds_check {
     st:=&w.step
     switch st.pass {
-    case .Warm_Start: for &c in blocks {contact_block_warm_start(st,&c)}
-    case .Solve: for &c in blocks {contact_block_solve(st,&c,w.desc.contact_speed)}
+    case .Warm_Start: for &row in warm {contact_warm_apply(st,&row)}
+    case .Solve:
+        if st.use_bias {
+            for &c,i in blocks {contact_block_solve(st,&c,&warm[i],w.desc.contact_speed,true)}
+        } else {
+            for &c,i in blocks {contact_block_solve(st,&c,&warm[i],w.desc.contact_speed,false)}
+        }
     case .Restitution: for &c in blocks {contact_block_restitution(st,&c,w.desc.restitution_threshold)}
     }
 }
