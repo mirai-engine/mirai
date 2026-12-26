@@ -41,6 +41,14 @@ a_test_executable_is_current_by_the_content_of_what_its_build_read :: proc(t:^te
     flags:=[]string{"-o:minimal"}
     planned:=test_build_plan(root,compiler,file(root,"pkg"),executable,flags)
     if !testing.expect(t,len(planned.command)>0,"without an executable it compiles") {return}
+    names:=[]string{"one","two"}
+    ordinary:=test_build_plan(root,compiler,file(root,"pkg"),executable,flags,names=names)
+    testing.expect(t,slice.equal(ordinary.flags,planned.flags))
+    checked:=test_build_plan(root,compiler,file(root,"pkg"),executable,{"-sanitize:address"},names=names)
+    testing.expect(t,slice.contains(checked.flags,"-define:ODIN_TEST_NAMES=one,two"))
+    wrong:Test_Run
+    testing.expect(t,!test_run_start(&wrong,&checked,"pkg",{names={"one"}}))
+    testing.expect(t,len(wrong.lines)==1 && strings.contains(wrong.lines[0],"selection changed"))
     // What the compiler would leave.
     if !testing.expect(t,os.make_directory_all(file(root,"tests"))==nil) {return}
     if !testing.expect(t,os.write_entire_file(planned.compile.staged,"executable")==nil) {return}
@@ -187,6 +195,14 @@ the_code_of_a_project_compiles_into_libraries_without_its_tests :: proc(t:^testi
     }
     job:=Job{root=root,flags=target_flags(&p,.Editor,nil,context.temp_allocator,dev=true)}
     testing.expect_value(t,collection(probe_flags(&job)),root)
+    for c in ([]struct{action:Action,extra:string,inline:bool}{
+        {.Test,"-o:minimal",true},
+        {.Test,"-define:ODIN_TEST_INLINE=false",false},
+        {.Program,"-o:minimal",false},
+    }) {
+        probe:=Job{action=c.action,flags={"build",root,"-sanitize:address",c.extra}}
+        testing.expect_value(t,slice.contains(probe_flags(&probe),"-define:ODIN_TEST_INLINE=true"),c.inline)
+    }
 }
 
 // The output of the runner: which tests run and which failed with what they

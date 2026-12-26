@@ -257,6 +257,9 @@ shaders.
   thread.
 - On Linux each `mirai test` invocation gives its suites a temporary `XDG_DATA_HOME`. Their
   settings, saves and trash live on the same volume as their temporary projects.
+- With `-sanitize:address`, changing a filter rebuilds its test executable. Tests linked with
+  project libraries default to the main thread. Both avoid leaks in the
+  [Odin runner and libraries](../../../../docs/ODIN_WORKAROUNDS.md).
 - **CI.** Linux runs the shared suites. Windows and macOS ARM64 run `mirai test --native --no-gpu`,
   the tests built there and absent on Linux, plus `mirai check --all`. Add a shared test whose
   behavior depends on the system in `.github/workflows/checks.yml`. To repeat the concurrency of the

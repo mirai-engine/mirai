@@ -159,7 +159,7 @@ cmd_test :: proc(root:string,args:[]string) -> int {
             builds[i].failure=.Generate
             continue
         }
-        builds[i]=build.test_build_plan(root,compiler,p.folder,test_executable(root,p),package_flags)
+        builds[i]=build.test_build_plan(root,compiler,p.folder,test_executable(root,p),package_flags,names=p.names[:])
     }
     test_builds_run(root,packages[:],builds,&times)
     times.build+=time.tick_since(prepared)

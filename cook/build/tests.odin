@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "mirai:project"
@@ -52,6 +53,7 @@ Test_Build :: struct {
     allocator:runtime.Allocator,
     root,compiler,executable:string,
     flags:[]string,                // what identifies the build besides its sources and the compiler
+    compiled_filter:string,        // the names already passed to core:testing by the compiler
     command:[]string,              // of the compiler; none when the executable there stands
     compile:Compile,               // its compiler, which writes compile.staged
     sources_staged:string,
@@ -136,14 +138,23 @@ test_states_asked :: proc(flags:[]string) -> (added,seen:bool) {
 // false its main: no command when the executable there was built from what
 // is there now. root: the engine, what paths count relative to; flags: those
 // after the package, the collections among them.
-test_build_plan :: proc(root,compiler,folder,executable:string,flags:[]string,allocator:=context.allocator,tests:=true) -> (b:Test_Build) {
+test_build_plan :: proc(root,compiler,folder,executable:string,flags:[]string,allocator:=context.allocator,tests:=true,names:[]string=nil) -> (b:Test_Build) {
     context.allocator=allocator
     b.allocator=allocator
     b.root,b.compiler,b.executable=slashes(root,allocator),slashes(compiler,allocator),slashes(executable,allocator)
     identity:=make([dynamic]string)
     append(&identity,"build",slashes(folder,allocator))
     if tests {append(&identity,"-build-mode:test")}
-    for flag in flags {append(&identity,strings.clone(flag))}
+    // test_filter_leak: core:testing loses the builder of -tests: (docs/ODIN_WORKAROUNDS.md).
+    if tests && len(names)>0 && slice.contains(flags,"-sanitize:address") {
+        b.compiled_filter=strings.join(names,",")
+        if b.compiled_filter=="" {b.failure=.Out_Of_Memory;return}
+        append(&identity,strings.concatenate({"-define:ODIN_TEST_NAMES=",b.compiled_filter}))
+    }
+    for flag in flags {
+        if b.compiled_filter!="" && strings.has_prefix(flag,"-define:ODIN_TEST_NAMES=") {continue}
+        append(&identity,strings.clone(flag))
+    }
     if stack:=test_link_flag(flags);tests && stack!="" {append(&identity,stack)}
     if tests {b.states_added,b.states_seen=test_states_asked(flags)}
     if b.states_added {append(&identity,"-define:ODIN_TEST_LOG_STATE_CHANGES=true")}
@@ -259,6 +270,13 @@ test_run_start :: proc(r:^Test_Run,b:^Test_Build,path:string,options:Test_Option
     if len(options.names)>0 && r.remaining=="" {
         append(&r.lines,fmt.aprintf("%s: could not form the test filter",r.path))
         return false
+    }
+    if b.compiled_filter!="" {
+        if r.remaining!=b.compiled_filter {
+            append(&r.lines,fmt.aprintf("%s: the test selection changed since the build",r.path))
+            return false
+        }
+        r.remaining=""
     }
     if len(r.remaining)>test_filter_limit(r.executable) && environment!=nil {
         r.environment=make([]string,len(environment))

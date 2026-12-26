@@ -829,7 +829,7 @@ job_test_start :: proc(job:^Job) -> ^Job {
     program:=job.action==.Program
     folder:=project_programs_folder(job.root,context.temp_allocator) if program else project_tests_folder(job.root,context.temp_allocator)
     executable:=test_executable(folder,job.root,job.package_folder,a)
-    job.test_build=test_build_plan(job.engine_root,job.compiler,job.package_folder,executable,probe_flags(job),a,tests=!program)
+    job.test_build=test_build_plan(job.engine_root,job.compiler,job.package_folder,executable,probe_flags(job),a,tests=!program,names=job.test.names)
     job.started=time.now()
     job.testing=true
     // Linking the tool needs the same transitive engine and plugin dependencies as running it.
@@ -845,10 +845,16 @@ job_test_start :: proc(job:^Job) -> ^Job {
 @(private)
 probe_flags :: proc(job:^Job) -> []string {
     flags:=make([dynamic]string,context.temp_allocator)
+    inline_set:=false
     for flag in job.flags[2:] {
         // A test may find its files from #directory.
         if flag=="-build-mode:dll" || strings.has_prefix(flag,"-path-prefix-map:") {continue}
+        inline_set||=strings.has_prefix(flag,"-define:ODIN_TEST_INLINE=")
         append(&flags,fmt.tprintf("-collection:project=%s",job.root) if strings.has_prefix(flag,"-collection:project=") else flag)
+    }
+    // test_dso_tls: the libraries' core:os arenas are freed on the main thread at exit.
+    if job.action==.Test && !inline_set && slice.contains(flags[:],"-sanitize:address") {
+        append(&flags,"-define:ODIN_TEST_INLINE=true")
     }
     return flags[:]
 }
