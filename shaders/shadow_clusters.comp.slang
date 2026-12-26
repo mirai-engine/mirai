@@ -46,7 +46,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     if (chunk >= min(shadow_state[CULL_CHUNK_COUNT], params.chunk_capacity)) return;
     uint4 work = chunks[chunk];
     if (lane.x >= work.w) return;
-    uint instance = work.x, map = work.y, k = work.z + lane.x;
+    uint instance = work.x, map = shadow_level(work.y), k = work.z + lane.x;
     if (map >= sun_levels()) return;
     Instance inst = scene_instance(instance);
     Mesh mesh = meshes[instance_mesh(inst)];
@@ -76,7 +76,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         else { low = inst.bounds_min.xyz; high = inst.bounds_max.xyz; }
     }
     if (!shadow_map_draws(map, m, low, high, tightened)) return;
-    bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u;
+    bool tested = ((inst.tested >> cluster_slot(c)) & 1u) != 0u || shadow_fade(work.y) != 0u;
     Cluster_Block b = cluster_block(mesh, c);
     Visible_Cluster entry;
     entry.instance = instance;

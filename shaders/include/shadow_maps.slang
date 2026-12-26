@@ -82,7 +82,7 @@ struct Shadow_Taps {
     float2 texel;
     float2 radii;  // of the ellipse its taps cover, texels, its first along axis (shadow_map_taps)
     float2 axis;
-    float d, step, bias, skip;
+    float d, step, bias;
     float2 slope; // metres of depth per texel along each map axis
 };
 bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, float grow, out Shadow_Taps t) {
@@ -100,8 +100,6 @@ bool shadow_map_point(Shadow_Map m, float3 toward, float3 position, float3 n, fl
     t.slope = float2(normal.x, -normal.y) * (t.step / max(-normal.z, SHADOW_SLOPE_FACING));
     // Two texels, or the smallest bias the depth buffer can resolve.
     t.bias = max(2.0 * grow * t.step, (m.far - m.near) * SHADOW_DEPTH_STEPS);
-    // What lies nearer the light than this is its body, not what it shines past.
-    t.skip = m.near;
     return true;
 }
 // radius: the angle of the sun. across: width of the point across the view, metres.
@@ -130,7 +128,8 @@ float shadow_surface(Shadow_Taps t, float2 off) { return t.d + dot(off, t.slope)
 bool shadow_blocks(Shadow_Taps t, float b, float2 off, bool centered = false) {
     float2 middle = floor(t.texel + off) + 0.5 - t.texel;
     float rise = centered ? 0.0 : 2.0 * max(dot(off - middle, t.slope), 0.0);
-    return b > t.skip && b < shadow_surface(t, off) - rise - t.bias;
+    // Depth 1 also represents casters clamped to the near plane of the sun.
+    return b < shadow_surface(t, off) - rise - t.bias;
 }
 
 // Level k of the sun (Frame.sun_maps.x of them, the finest first).

@@ -13,7 +13,7 @@
 struct Visible_Cluster {
     uint instance;
     uint cluster;
-    uint program; // visible_program_word for a view, map level for shadows
+    uint program; // visible_program_word for a view, shadow_draw for shadows
     uint material;
     uint vertices;
     uint triangles;

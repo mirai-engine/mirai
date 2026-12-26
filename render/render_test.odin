@@ -294,6 +294,13 @@ render_soft_shadow_leaves_with_its_caster :: proc(t: ^testing.T) {
 	for _ in 0 ..< 12 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	shadowed, lit := read(t, &f, camera, under), read(t, &f, camera, beside)
 	testing.expectf(t, lit > shadowed + 40, "the slab shades the floor under it: %f against %f", shadowed, lit)
+	// Above the light's near plane the slab still lies on the same rays to the floor.
+	camera.far = 16
+	instances[1].transform = trs({2, 40, 0.8}, {2, 0.2, 2})
+	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
+	clamped := read(t, &f, camera, under)
+	testing.expectf(t, lit > clamped + 40, "a near-clamped caster shades the floor: %f against %f", clamped, lit)
 	// The slab goes: its shadow has no history to fade from.
 	scene_given(r, instances[:1], nil, sun, {sky = {0, 0, 0}})
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
@@ -660,6 +667,13 @@ render_a_batch_casts_no_shadow_past_its_cull_distance :: proc(t: ^testing.T) {
 	for _ in 0 ..< 8 {testing.expect(t, renderer_frame(r, {camera = far}), r.error)}
 	under, beside := floor_at(t, &f, far)
 	testing.expectf(t, beside > 40 && abs(under - beside) < 12, "past its cull distance the slab casts no shadow: %f under it, %f beside it", under, beside)
+	// The slab's nearest corner is 27.6 m away, halfway through its 25-30 m fade.
+	middle := far
+	middle.position = {0, 16, 24.5}
+	middle.forward = -middle.position
+	under, beside = floor_at(t, &f, middle)
+	testing.expectf(t, under > 0.3 * beside && under < 0.95 * beside,
+		"within its fade the slab casts a partial shadow: %f under it, %f beside it", under, beside)
 	for k in 0 ..< 2 {
 		under, beside = floor_at(t, &f, near)
 		testing.expectf(t, beside > 40 && under < 0.5 * beside, "round %d, the eye near: the slab shades the floor under it, %f against %f", k, under, beside)

@@ -97,7 +97,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     if ((inst.meta.w & INSTANCE_FLAG_BLENDED) != 0u) return;
     // What the vertex hook sways stays in its box grown by how far it sways now.
     float3 low = inst.bounds_min.xyz, high = inst.bounds_max.xyz;
-    if (shadow_culled(low - swayed, high + swayed, cull)) return;
+    // Match the view's distance fade, leaving screen size and view-body fades to the eye.
+    float fade = box_faded(low, high, batch_fade(row), cull);
+    if (fade >= 1.0) return;
     float reach = batch_cull_reach(row, inst, high.y, swayed);
     if (!shadow_map_draws(draw, m, low - reach, high + reach, reach < swayed)) return;
     Mesh mesh = meshes[instance_mesh(inst)];
@@ -119,7 +121,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
     if (kept < count) InterlockedAdd(stats[0].dropped[CULL_LIST_SHADOW_CHUNKS], count - kept);
     for (uint k = 0u; k < kept; k++) {
         uint first = k * CULL_CHUNK;
-        chunks[base + k] = uint4(instance, draw, clusters.x + first, min(CULL_CHUNK, clusters.y - first));
+        chunks[base + k] = uint4(instance, shadow_draw(draw, fade), clusters.x + first, min(CULL_CHUNK, clusters.y - first));
     }
     uint total = WaveActiveMax(kept > 0u ? base + kept : 0u);
     if (WaveIsFirstLane() && total > 0u) {

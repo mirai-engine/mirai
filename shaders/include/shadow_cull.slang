@@ -23,6 +23,12 @@ struct Params_Block {
 // what it would hide.
 #define SHADOW_CASTER_TEXELS 1.0
 
+// The level and the distance fade of the caster travel together from the
+// instance cull through the cluster list to the tested raster.
+uint shadow_draw(uint level, float fade) { return level | (uint(fade * 65535.0 + 0.5) << 16u); }
+uint shadow_level(uint draw) { return draw & 65535u; }
+uint shadow_fade(uint draw) { return draw >> 16u; }
+
 // The width and height of the atlas a map lies in, texels.
 float2 shadow_atlas_size(Shadow_Map m) { return float2(m.rect.w & 0xFFFFu, m.rect.w >> 16u); }
 

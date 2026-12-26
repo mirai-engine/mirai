@@ -166,6 +166,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     if (raster_listed_slot(raster_entries[record + RASTER_ENTRY_BIN]) != 0u) return;
 #endif
     Visible_Cluster entry = visible[e];
+#ifdef MIRAI_RASTER_SHADOW
+    entry.program = shadow_level(entry.program);
+#endif
 
     Cluster c = cluster_at(entry.cluster);
     Instance inst = scene_instance<true>(entry.instance);

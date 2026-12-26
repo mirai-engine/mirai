@@ -36,7 +36,7 @@ struct Stage_Vertex {
     // What the mask map of a masked material reads where it is: the uv of
     // its set, and its row and the values of the instance (shadow_map.frag).
     [[vk::location(0)]] float2 uv : UV0;
-    [[vk::location(1)]] nointerpolation uint2 material : MATERIAL;
+    [[vk::location(1)]] nointerpolation uint3 material : MATERIAL;
 #endif
 };
 #elif defined(MIRAI_VISIBILITY_TESTED)
@@ -52,7 +52,7 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
 #ifdef MIRAI_RASTER_SHADOW
 #ifdef MIRAI_SHADOW_TESTED
     Visible_Cluster entry = visible[raster_source_entry(vertex.source)];
-    uint level = entry.program;
+    uint level = shadow_level(entry.program);
 #else
     uint level = vertex.source;
 #endif
@@ -63,7 +63,7 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     Instance inst = scene_instance(entry.instance);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = cluster_at(entry.cluster);
-    output.material = uint2(entry.material, inst.material_values);
+    output.material = uint3(entry.material, inst.material_values, shadow_fade(entry.program));
     output.uv = block_uv_at(mesh, c, visible_block(mesh, c, entry), raster_source_local(vertex.source), mask_uv_set(entry.material));
 #endif
     return output;

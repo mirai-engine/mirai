@@ -11,9 +11,10 @@
 // The mask map, program or not, sampled with the derivatives of its uv: a
 // texel of the map wide, as the footprint of a shadow ray.
 [shader("fragment")]
-void main(float4 position : SV_Position, [[vk::location(0)]] float2 uv : UV0, [[vk::location(1)]] nointerpolation uint2 material : MATERIAL) {
+void main(float4 position : SV_Position, [[vk::location(0)]] float2 uv : UV0, [[vk::location(1)]] nointerpolation uint3 material : MATERIAL) {
     Material m = material_row(material.x, material.y);
-    if (material_apart(m) || fade_threshold(uint2(position.xy)) < material_values_fade(material.y)) discard;
+    float fade = max(material_values_fade(material.y), float(material.z) / 65535.0);
+    if (material_apart(m) || fade_threshold(uint2(position.xy)) < fade) discard;
     if (m.alpha_mode == ALPHA_MASK && !material_covers(m, material_mask(m, uv, uv, float2(0.0), false))) discard;
 }
 #else
