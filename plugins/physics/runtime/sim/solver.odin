@@ -34,12 +34,20 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
     inv_mass,linear_damping,angular_damping:f32,
     gyroscopic:bool,  // false when local inertia is isotropic or all angular axes are locked
 }
+// What a constraint reads of the mass of an awake body: a row of eight floats, which prepares lanes. The inverse
+// inertia is in the world.
+@(private) Solver_Mass :: struct {xx,yy,zz,xy,xz,yz,inv_mass:f32,_:u32}
+@(private)
+solver_mass :: #force_inline proc "contextless" (inv_mass:f32,i:Mat3) -> Solver_Mass {
+    return {xx=i[0,0],yy=i[1,1],zz=i[2,2],xy=i[0,1],xz=i[0,2],yz=i[1,2],inv_mass=inv_mass}
+}
 @(private) SOLVER_BODY_REST :: Solver_Body{dq=QUAT_IDENTITY}
 @(private) RESTITUTION_ITERATIONS :: 2
 @(private) ISOTROPIC_INERTIA_EPS :: f32(1e-3) // relative principal-inertia deviation below which w x (I w) is negligible
 
 // `bucket` orders the manifolds of a step: by color, then by number of points.
-@(private) Constraint_Ref :: struct {contact,manifold,bucket:i32}
+// a, b: the solver bodies of the contact.
+@(private) Constraint_Ref :: struct {contact,manifold,bucket,a,b:i32}
 
 @(private) OVERFLOW_COLOR :: GRAPH_COLORS
 @(private) DYNAMIC_COLORS :: GRAPH_COLORS-4
@@ -54,6 +62,7 @@ Step :: struct {
     awake_count:int,
     bodies:[]Solver_Body,
     params:[]Solver_Params,
+    masses:[]Solver_Mass,
     island_time:[]f32,   // per island: the least time its bodies have been still
     island_bodies:[]i32, // bodies of the island being split
     island_stack:[]i32,
@@ -135,6 +144,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.awake=alloc(i32,d.body_capacity,a,&ok)
     st.bodies=alloc(Solver_Body,d.body_capacity,a,&ok)
     st.params=alloc(Solver_Params,d.body_capacity,a,&ok)
+    st.masses=alloc(Solver_Mass,d.body_capacity,a,&ok)
     st.island_bodies=alloc(i32,d.body_capacity,a,&ok)
     st.island_stack=alloc(i32,d.body_capacity,a,&ok)
     st.island_group=alloc(i32,d.body_capacity,a,&ok)
@@ -185,7 +195,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
 
 @(private)
 step_destroy :: proc(st:^Step,a:mem.Allocator) {
-    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
+    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.masses,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
     delete(st.island_time,a);delete(st.island_head,a);delete(st.groups,a);delete(st.grouped,a);delete(st.moved,a);delete(st.woken,a)
     delete(st.dyn_moved,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
@@ -232,7 +242,7 @@ world_step :: proc(w:^World,dt:f32) {
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],8,w,joint_blocks_prepare_task)
     world_parallel(w,st.joint_single_count,16,w,joint_singles_prepare_task)
     st.any_restitution=0
-    world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,contacts_prepare_task)
+    world_parallel(w,st.wide_start[GRAPH_COLORS],8,w,st.avx2?contacts_prepare_avx2_task:contacts_prepare_task)
     world_parallel(w,st.single_count,32,w,contacts_singles_prepare_task)
     profile_lap(&w.profile.prepare,&mark)
     for _ in 0..<w.desc.substeps {
@@ -253,7 +263,7 @@ world_step :: proc(w:^World,dt:f32) {
         for _ in 0..<RESTITUTION_ITERATIONS {solve_stage(w,.Restitution)}
     }
     tire_joints_store(w)
-    world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,contacts_store_task)
+    world_parallel(w,st.wide_start[GRAPH_COLORS],16,w,st.avx2?contacts_store_avx2_task:contacts_store_task)
     world_parallel(w,st.single_count,64,w,contacts_singles_store_task)
     world_parallel(w,st.joint_block_start[GRAPH_COLORS],16,w,joint_blocks_store_task)
     world_parallel(w,st.joint_single_count,32,w,joint_singles_store_task)
@@ -305,23 +315,12 @@ Solve_Color :: struct {
 
 // The three ranges share a color, so no two entries write the same dynamic body.
 @(private)
-solve_color :: #force_inline proc(c:^Solve_Color,first,last:int) {
+solve_color_task :: #force_inline proc(data:rawptr,first,last,worker:int) {
+    c:=(^Solve_Color)(data)
     a,b:=len(c.scalar),len(c.scalar)+len(c.joints)
     if first<a {joints_scalar(&c.w.step,c.scalar[first:min(last,a)])}
     if first<b && last>a {joint_blocks(&c.w.step,c.joints[max(first-a,0):min(last,b)-a])}
     if last>b {contacts_pass(c.w,c.contacts[max(first-b,0):last-b])}
-}
-
-// The same code for processors with and without AVX2. It never fuses a product and a sum, so both give the
-// same bits. What a procedure with a target feature calls with lanes has to be inlined: the registers that
-// carry them are others.
-@(private)
-solve_color_task :: proc(data:rawptr,first,last,worker:int) {solve_color((^Solve_Color)(data),first,last)}
-when ODIN_ARCH==.amd64 {
-    @(private,enable_target_feature="avx2")
-    solve_color_avx2_task :: proc(data:rawptr,first,last,worker:int) {solve_color((^Solve_Color)(data),first,last)}
-} else {
-    @(private) solve_color_avx2_task :: solve_color_task
 }
 
 @(private)
@@ -377,8 +376,10 @@ solver_bodies_gather :: proc(w:^World) #no_bounds_check {
                 inv_mass=body.inv_mass,linear_damping=body.linear_damping,angular_damping=body.angular_damping,
                 gyroscopic=inertia_is_anisotropic(body.inertia,body.flags),
             }
+            st.masses[count]=solver_mass(body.inv_mass,inv_inertia)
         } else {
             params^={q0=body.rotation}
+            st.masses[count]={}
         }
     }
 }
@@ -537,7 +538,7 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
             if points==0 {continue}
             // A block runs every lane for the points of its fullest one: equal counts go together.
             bucket:=(turned?OVERFLOW_COLOR:color_assign(st,a,b))*MANIFOLD_MAX_POINTS+int(MANIFOLD_MAX_POINTS-points)
-            st.ref_scratch[count]={i,manifold,i32(bucket)}
+            st.ref_scratch[count]={i,manifold,i32(bucket),a,b}
             count+=1
             buckets[bucket]+=1
         }
@@ -727,9 +728,9 @@ step_events :: proc(w:^World) {
         shape_a,shape_b,body_a,body_b:=contact_handles(w,contact)
         event:=Contact_Begin_Event{shape_a=shape_a,shape_b=shape_b,body_a=body_a,body_b=body_b,normal=manifold.normal,surface=manifold_surface(w,contact,manifold.surface)}
         event.users,_=event_users(w,contact.shape_a,contact.shape_b)
-        for point in manifold.points[:manifold.count] {
+        for point,k in manifold.points[:manifold.count] {
             event.point+=point.point/f32(manifold.count)
-            event.impulse+=point.impulse
+            event.impulse+=manifold.impulses[k]
         }
         // In the world, where the copy of a twin touched.
         if through:=contact_through(w,contact);through!=TRANSFORM_IDENTITY {
@@ -754,10 +755,10 @@ step_hits :: proc(w:^World) {
         points:=0
         for m in 0..<contact.manifold_count {
             manifold:=m==0?&w.manifolds[i]:&w.extra_manifolds[contact.extra][m-1]
-            for p in manifold.points[:manifold.count] {
-                if p.approach<w.desc.hit_speed {continue}
-                impulse+=p.impulse
-                approach=max(approach,p.approach)
+            for p,k in manifold.points[:manifold.count] {
+                if manifold.approaches[k]<w.desc.hit_speed {continue}
+                impulse+=manifold.impulses[k]
+                approach=max(approach,manifold.approaches[k])
                 point+=p.point
                 points+=1
             }

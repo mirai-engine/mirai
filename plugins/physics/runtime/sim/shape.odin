@@ -193,6 +193,7 @@ shape_create :: proc(w:^World,body_handle:Body_Handle,desc:Shape_Desc,update_mas
     }
     shape.drag=desc.drag>0?desc.drag:shape_drag_default(type)
     if desc.one_way {shape.flags+={.One_Way}}
+    shape_special_set(shape)
     if desc.hits {shape.flags+={.Hits};w.hit_shapes+=1}
     shape.tag=desc.tag
     if body.shape_list>=0 {stamp(w,.Shapes,body.shape_list);w.shapes[body.shape_list].prev=index}
@@ -547,6 +548,14 @@ shape_set_material :: proc(w:^World,h:Shape_Handle,friction,restitution:f32) -> 
     shape,_:=shape_read(w,h)
     return shape!=nil && shape_material_set(w,h,friction,restitution,shape.rolling_resistance)
 }
+// Whether the solver has to look at the shape for its contacts: round, it rolls about its center (contact_radius),
+// and its surface may move, dominate or be seen through a twin.
+@(private)
+shape_special_set :: proc "contextless" (shape:^Shape) {
+    round:=shape.type==.Sphere || shape.type==.Capsule || shape.type==.Cylinder
+    shape.flags-={.Special}
+    if round || shape.surface_speed!={} || shape.dominance!=0 || .Twin in shape.flags {shape.flags+={.Special}}
+}
 @(private)
 shape_material_set :: proc(w:^World,h:Shape_Handle,friction,restitution,rolling_resistance:f32) -> bool {
     if !finite(friction,restitution,rolling_resistance) {return false}
@@ -570,6 +579,7 @@ shape_set_surface :: proc(w:^World,h:Shape_Handle,surface_speed:Vec3,one_way:boo
     if shape==nil {return false}
     shape.surface_speed,shape.dominance=surface_speed,i32(dominance)
     if one_way {shape.flags+={.One_Way}} else {shape.flags-={.One_Way}}
+    shape_special_set(shape)
     body_wake(w,shape.body)
     body:=&w.bodies[shape.body]
     for key:=body.contact_list;key>=0; {

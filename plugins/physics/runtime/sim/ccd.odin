@@ -613,6 +613,7 @@ continuous_body_prepare :: proc(w:^World,index:i32) {
     st.bodies[i]={v=body.linear_velocity,w=body.angular_velocity,flags=body.flags,dq=QUAT_IDENTITY}
     st.params[i]={q0=body.rotation}
     if body.type==.Dynamic {st.params[i].inv_mass,st.params[i].inv_inertia=body.inv_mass,body_inv_inertia_world(body)}
+    st.masses[i]=solver_mass(st.params[i].inv_mass,st.params[i].inv_inertia)
 }
 
 // Answers an accepted impact at the pose of the impact: updates the manifold and solves it at once with the
@@ -649,7 +650,7 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     for lane in 0..<WIDE {st.refs[spare*WIDE+lane]={contact=-1}}
     st.use_bias=false
     for m in 0..<int(contact.manifold_count) {
-        st.refs[spare*WIDE]={index,i32(m),0}
+        st.refs[spare*WIDE]={contact=index,manifold=i32(m),a=a.solver_index,b=b.solver_index}
         contacts_prepare_task(w,spare,spare+1,0)
         block:=&st.wide[spare]
         // What the step already applied is in the velocities: this answer accumulates from zero, and the

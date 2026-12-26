@@ -199,133 +199,279 @@ contact_radius :: proc "contextless" (shape:^Shape,rotation:Quat,n:Vec3) -> f32 
     return 0
 }
 
-// Fills the lanes of a block from the manifolds that `refs` names; a lane whose contact is -1 stays empty.
+@(private) Lane_Row :: [8]f32
+@(private,rodata) LANE_EMPTY:=Lane_Row{}
+
+// The rows of the lanes, turned: the k-th float of every row in out[k].
 @(private)
-contact_block_prepare :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
+rows_load :: #force_inline proc "contextless" (rows:[$N]^Lane_Row) -> (out:[8]#simd[N]f32) #no_bounds_check {
+    when N==WIDE {
+        loaded:[WIDE]Wide=---
+        #unroll for i in 0..<WIDE {loaded[i]=intrinsics.unaligned_load((^Wide)(rows[i]))}
+        return rows_transpose(loaded)
+    } else {
+        for row,lane in rows {
+            for k in 0..<8 {lane_set(&out[k],lane,row[k])}
+        }
+        return
+    }
+}
+// Writes the lanes back as rows, but for the nil ones.
+@(private)
+rows_store :: #force_inline proc "contextless" (rows:[$N]^Lane_Row,lanes:[8]#simd[N]f32) #no_bounds_check {
+    when N==WIDE {
+        turned:=rows_transpose(lanes)
+        #unroll for i in 0..<WIDE {
+            if rows[i]!=nil {intrinsics.unaligned_store((^Wide)(rows[i]),turned[i])}
+        }
+    } else {
+        lanes:=lanes
+        for row,lane in rows {
+            if row==nil {continue}
+            for k in 0..<8 {row[k]=lane_get(&lanes[k],lane)}
+        }
+    }
+}
+
+// perp in lanes.
+@(private)
+perp4 :: #force_inline proc "contextless" (n:[3]#simd[$N]f32) -> [3]#simd[N]f32 {
+    zero:#simd[N]f32=0
+    flat:=simd.lanes_lt(simd.abs(n.x),0.57735027)
+    side:=[3]#simd[N]f32{simd.select(flat,zero,n.y),simd.select(flat,n.z,-n.x),simd.select(flat,-n.y,zero)}
+    return side*(1/simd.sqrt(simd.max(dot4(side,side),1e-30)))
+}
+
+// What a contact with a Special shape, a character on both sides or the rules of the world change in its lane.
+@(private)
+Contact_Lane :: struct {
+    ma,mb:f32,
+    ia,ib:Mat3,
+    v_a,w_a,v_b,w_b,center_a,center_b:Vec3,
+    radius_a,radius_b:f32, // contact_radius
+    surface:Vec3,
+    push:f32, // N, zero for a rigid contact
+    friction,restitution:f32,
+    turn:Quat,
+    turn_side:i32,
+}
+
+@(private)
+contact_lane_adjust :: proc(w:^World,contact:^Contact,manifold:^Manifold,l:^Contact_Lane) #no_bounds_check {
+    shape_a,shape_b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
+    body_a,body_b:=&w.bodies[contact.body_a],&w.bodies[contact.body_b]
+    rotation_a:=body_a.rotation*shape_a.local.q
+    rotation_b:=body_b.rotation*shape_b.local.q
+    l.turn=QUAT_IDENTITY
+    // Only singles have bodies that turn: the others turn a static or sleeping side, which does not move.
+    if .Twin in (shape_a.flags+shape_b.flags) {
+        to:=xf_inv(contact_through(w,contact))
+        l.center_a=xf_point(to,xf_point(twin_through(w,shape_a),l.center_a))
+        l.center_b=xf_point(to,xf_point(twin_through(w,shape_b),l.center_b))
+        l.turn,l.turn_side=contact_turn(w,contact)
+        if l.turn_side==1 {
+            l.v_a,l.w_a=q_rotate(l.turn,l.v_a),q_rotate(l.turn,l.w_a)
+            l.ia=mat3_rotate(l.turn,l.ia)
+            rotation_a=l.turn*rotation_a
+        } else if l.turn_side==2 {
+            l.v_b,l.w_b=q_rotate(l.turn,l.v_b),q_rotate(l.turn,l.w_b)
+            l.ib=mat3_rotate(l.turn,l.ib)
+            rotation_b=l.turn*rotation_b
+        }
+    }
+    if l.ma>0 && l.mb>0 {
+        if w.push_rule_count>0 {l.push=push_force_of(w,shape_a.filter.layers,shape_b.filter.layers)}
+        if l.push==0 && .Character in (body_a.flags&body_b.flags) {l.push=w.character_push_force}
+        // Between two dynamic bodies the shape of more dominance is not moved by the contact.
+        if shape_a.dominance>shape_b.dominance {l.ma,l.ia=0,{}}
+        if shape_a.dominance<shape_b.dominance {l.mb,l.ib=0,{}}
+    }
+    normal:=manifold.normal
+    if shape_a.surface_speed!={} || shape_b.surface_speed!={} {
+        surface:=q_rotate(rotation_b,shape_b.surface_speed)-q_rotate(rotation_a,shape_a.surface_speed)
+        l.surface=surface-normal*dot(surface,normal)
+    }
+    l.friction,l.restitution=manifold_material(w,contact,shape_a,shape_b,manifold.surface)
+    l.radius_a,l.radius_b=contact_radius(shape_a,rotation_a,normal),contact_radius(shape_b,rotation_b,normal)
+}
+
+// Fills the lanes of a block from the manifolds that `refs` names; a lane whose contact is -1 stays empty: it has
+// no bodies and no mass, which solves to zero impulses.
+@(private)
+contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
+    F :: #simd[N]f32
     st:=&w.step
-    c^={}
-    for lane in 0..<N {c.a[lane],c.b[lane],c.write_a[lane],c.write_b[lane]=-1,-1,-1,-1}
+    zero,one:F=0,1
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    heads,points_01,points_23,solved,masses_a,masses_b,bodies_a,bodies_b,centers_a,centers_b:[N]^Lane_Row=---,---,---,---,---,---,---,---,---,---
+    friction,restitution,rolling,radius_a,radius_b,push:F
+    surface:[3]F
+    adjusted:[N]Contact_Lane=---
+    adjust:=w.push_rule_count>0 || w.surface_rule_count>0
+    lanes_adjusted:=false
+    counts:[N]i32
+    c.count,c.bounce,c.rolls=0,false,false
+    c.turn,c.turn_side=QUAT_IDENTITY,0
     for lane in 0..<N {
         ref:=refs[lane]
-        if ref.contact<0 {continue}
+        if ref.contact<0 {
+            c.a[lane],c.b[lane],c.write_a[lane],c.write_b[lane]=-1,-1,-1,-1
+            heads[lane],points_01[lane],points_23[lane],solved[lane]=empty,empty,empty,empty
+            masses_a[lane],masses_b[lane],bodies_a[lane],bodies_b[lane]=empty,empty,empty,empty
+            centers_a[lane],centers_b[lane]=empty,empty
+            continue
+        }
         contact:=&w.contacts[ref.contact]
         manifold:=ref.manifold==0?&w.manifolds[ref.contact]:&w.extra_manifolds[contact.extra][ref.manifold-1]
         state:=ref.manifold==0?&contact.manifold:&w.blocks[contact.extra].manifolds[ref.manifold-1]
-        a,b:=w.bodies[contact.body_a].solver_index,w.bodies[contact.body_b].solver_index
-        body_a:=a>=0?st.bodies[a]:SOLVER_BODY_REST
-        body_b:=b>=0?st.bodies[b]:SOLVER_BODY_REST
-        ma,mb:f32
-        ia,ib:Mat3
-        if a>=0 {ma,ia=st.params[a].inv_mass,st.params[a].inv_inertia}
-        if b>=0 {mb,ib=st.params[b].inv_mass,st.params[b].inv_inertia}
-        shape_a,shape_b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
-        rotation_a:=w.bodies[contact.body_a].rotation*shape_a.local.q
-        rotation_b:=w.bodies[contact.body_b].rotation*shape_b.local.q
-        // Only singles have bodies that turn: the others turn a static or sleeping side, which does not move.
-        if .Twin in (shape_a.flags+shape_b.flags) {
-            turn,side:=contact_turn(w,contact)
-            if side==1 {
-                body_a.v,body_a.w=q_rotate(turn,body_a.v),q_rotate(turn,body_a.w)
-                ia=mat3_rotate(turn,ia)
-                rotation_a=turn*rotation_a
-            } else if side==2 {
-                body_b.v,body_b.w=q_rotate(turn,body_b.v),q_rotate(turn,body_b.w)
-                ib=mat3_rotate(turn,ib)
-                rotation_b=turn*rotation_b
-            }
-            when N==1 {c.turn,c.turn_side=turn,side}
-        }
-        push:f32
-        if ma>0 && mb>0 {
-            if w.push_rule_count>0 {push=push_force_of(w,shape_a.filter.layers,shape_b.filter.layers)}
-            if push==0 && .Character in (w.bodies[contact.body_a].flags&w.bodies[contact.body_b].flags) {
-                push=w.character_push_force
-            }
-        }
-        // Between two dynamic bodies the shape of more dominance is not moved by the contact.
-        if ma>0 && mb>0 && shape_a.dominance!=shape_b.dominance {
-            if shape_a.dominance>shape_b.dominance {ma,ia=0,{}} else {mb,ib=0,{}}
-        }
-        normal:=manifold.normal
-        tangent1:=perp(normal)
-        tangent2:=cross(tangent1,normal)
-        if shape_a.surface_speed!={} || shape_b.surface_speed!={} {
-            surface:=q_rotate(rotation_b,shape_b.surface_speed)-q_rotate(rotation_a,shape_a.surface_speed)
-            lane_set3(&c.surface,lane,surface-normal*dot(surface,normal))
-        }
+        body_a,body_b:=&w.bodies[contact.body_a],&w.bodies[contact.body_b]
+        a,b:=ref.a,ref.b
         c.a[lane],c.b[lane]=a,b
-        c.write_a[lane],c.write_b[lane]=ma>0?a:-1,mb>0?b:-1
+        heads[lane]=(^Lane_Row)(manifold)
+        points_01[lane],points_23[lane]=(^Lane_Row)(&manifold.points[0]),(^Lane_Row)(&manifold.points[2])
+        solved[lane]=(^Lane_Row)(state)
+        masses_a[lane]=a>=0?(^Lane_Row)(&st.masses[a]):empty
+        masses_b[lane]=b>=0?(^Lane_Row)(&st.masses[b]):empty
+        bodies_a[lane]=a>=0?(^Lane_Row)(&st.bodies[a]):empty
+        bodies_b[lane]=b>=0?(^Lane_Row)(&st.bodies[b]):empty
+        centers_a[lane],centers_b[lane]=(^Lane_Row)(&body_a.center),(^Lane_Row)(&body_b.center)
+        counts[lane]=manifold.count
         c.count=max(c.count,manifold.count)
-        friction,restitution:=manifold_material(w,contact,shape_a,shape_b,state.surface)
-        if restitution!=0 {c.bounce=true}
         if contact.rolling_resistance>0 {
             c.rolls=true
-            lane_set(&c.rolling_resistance,lane,contact.rolling_resistance)
-            lane_set_sym(&c.rolling_mass,lane,mat3_inverse(ia+ib))
+            lane_set(&rolling,lane,contact.rolling_resistance)
+        }
+        if adjust || .Special in contact.flags || .Character in (body_a.flags&body_b.flags) {
+            l:=&adjusted[lane]
+            l^={center_a=body_a.center,center_b=body_b.center}
+            if a>=0 {l.ma,l.ia,l.v_a,l.w_a=st.params[a].inv_mass,st.params[a].inv_inertia,st.bodies[a].v,st.bodies[a].w}
+            if b>=0 {l.mb,l.ib,l.v_b,l.w_b=st.params[b].inv_mass,st.params[b].inv_inertia,st.bodies[b].v,st.bodies[b].w}
+            contact_lane_adjust(w,contact,manifold,l)
+            lane_set(&friction,lane,l.friction)
+            lane_set(&restitution,lane,l.restitution)
+            lane_set(&radius_a,lane,l.radius_a)
+            lane_set(&radius_b,lane,l.radius_b)
+            lane_set(&push,lane,l.push)
+            lane_set3(&surface,lane,l.surface)
+            if l.restitution!=0 {c.bounce=true}
+            counts[lane]|=1<<8 // adjusted
+            lanes_adjusted=true
+        } else {
+            lane_set(&friction,lane,contact.friction)
+            lane_set(&restitution,lane,contact.restitution)
+            if contact.restitution!=0 {c.bounce=true}
+        }
+    }
+    head,impulses:=rows_load(heads),rows_load(solved)
+    mass_a,mass_b:=rows_load(masses_a),rows_load(masses_b)
+    body_a,body_b:=rows_load(bodies_a),rows_load(bodies_b)
+    place_a,place_b:=rows_load(centers_a),rows_load(centers_b)
+    ma,mb:=mass_a[6],mass_b[6]
+    ia:=Sym3(N){mass_a[0],mass_a[1],mass_a[2],mass_a[3],mass_a[4],mass_a[5]}
+    ib:=Sym3(N){mass_b[0],mass_b[1],mass_b[2],mass_b[3],mass_b[4],mass_b[5]}
+    v_a,w_a:=[3]F{body_a[0],body_a[1],body_a[2]},[3]F{body_a[4],body_a[5],body_a[6]}
+    v_b,w_b:=[3]F{body_b[0],body_b[1],body_b[2]},[3]F{body_b[4],body_b[5],body_b[6]}
+    origin_a,origin_b:=[3]F{place_a[0],place_a[1],place_a[2]},[3]F{place_b[0],place_b[1],place_b[2]}
+    if lanes_adjusted {
+        for &l,lane in adjusted {
+            if counts[lane]&(1<<8)==0 {continue}
+            counts[lane]&~=1<<8
+            lane_set(&ma,lane,l.ma);lane_set(&mb,lane,l.mb)
+            lane_set_sym(&ia,lane,l.ia);lane_set_sym(&ib,lane,l.ib)
+            lane_set3(&v_a,lane,l.v_a);lane_set3(&w_a,lane,l.w_a)
+            lane_set3(&v_b,lane,l.v_b);lane_set3(&w_b,lane,l.w_b)
+            lane_set3(&origin_a,lane,l.center_a);lane_set3(&origin_b,lane,l.center_b)
+            c.turn,c.turn_side=l.turn,l.turn_side
+        }
+    }
+    n:=[3]F{head[0],head[1],head[2]}
+    tangent1:=perp4(n)
+    tangent2:=cross4(tangent1,n)
+    c.normal,c.tangent1,c.tangent2=n,tangent1,tangent2
+    c.inv_mass_a,c.inv_mass_b,c.inv_inertia_a,c.inv_inertia_b=ma,mb,ia,ib
+    c.friction,c.restitution,c.surface=friction,restitution,surface
+    moves_a,moves_b:=simd.lanes_gt(ma,zero),simd.lanes_gt(mb,zero)
+    both:=simd.bit_and(moves_a,moves_b)
+    for lane in 0..<N {
+        c.write_a[lane]=lane_get(&ma,lane)>0?c.a[lane]:-1
+        c.write_b[lane]=lane_get(&mb,lane)>0?c.b[lane]:-1
+    }
+    contact_soft,static_soft:=st.contact_softness,st.static_softness
+    c.bias_rate=simd.select(both,F(contact_soft.mass_scale*contact_soft.bias_rate),F(static_soft.mass_scale*static_soft.bias_rate))
+    c.mass_scale=simd.select(both,F(contact_soft.mass_scale),F(static_soft.mass_scale))
+    c.impulse_scale=simd.select(both,F(contact_soft.impulse_scale),F(static_soft.impulse_scale))
+    count:=(#simd[N]i32)(intrinsics.unaligned_load((^#simd[N]i32)(&counts)))
+    c.push_cap=simd.select(simd.lanes_gt(push,zero),push*st.h/simd.max((F)(count),one),F(max(f32)))
+    flags:=simd.bit_or(transmute(#simd[N]u32)body_a[3],transmute(#simd[N]u32)body_b[3])
+    held:=simd.lanes_ne(simd.bit_and(flags,(#simd[N]u32)(BODY_FLAG_TOI_BIT)),(#simd[N]u32)(0))
+    offset_a,offset_b:=radius_a*n,radius_b*n
+    pairs:[2][8]F=---
+    pairs[0]=rows_load(points_01)
+    if c.count>2 {pairs[1]=rows_load(points_23)}
+    m:=ma+mb
+    center_a,center_b:[3]F
+    total_weight:F
+    for i in 0..<int(c.count) {
+        row:=pairs[i>>1][(i&1)*4:]
+        used:=transmute(#simd[N]u32)simd.lanes_gt(count,(#simd[N]i32)(i32(i)))
+        place:=[3]F{row[0],row[1],row[2]}
+        separation:=row[3]
+        ra,rb:=place-origin_a,place-origin_b
+        rna,rnb:=cross4(ra,n),cross4(rb,n)
+        k:=m+dot4(rna,sym_mul4(ia,rna))+dot4(rnb,sym_mul4(ib,rnb))
+        // Points that only speculate weigh little in the place where friction acts.
+        weight:=simd.select(used,simd.clamp(2-separation/SPECULATIVE_DISTANCE,F(1e-10),one),zero)
+        center_a+=weight*ra
+        center_b+=weight*rb
+        total_weight+=weight
+        lift:=simd.bit_and(held,simd.lanes_gt(separation,F(TOI_RIGID_SEPARATION_LIMIT)))
+        separation=simd.select(lift,simd.max(separation,F(TOI_RIGID_SEPARATION)),separation)
+        point:=&c.points[i]
+        // The distance to where friction acts, once known, takes the place of the anchor without its offset.
+        point.lever_arm=zero
+        ra-=offset_a
+        rb+=offset_b
+        point.ra,point.rb=ra,rb
+        point.base_separation=separation-dot4(rb-ra,n)
+        point.relative_velocity=dot4(n,v_b+cross4(w_b,rb)-v_a-cross4(w_a,ra))
+        point.normal_impulse=simd.select(used,impulses[i],zero)
+        point.normal_mass=simd.select(simd.bit_and(used,simd.lanes_gt(k,zero)),1/simd.max(k,F(1e-30)),zero)
+        point.total_impulse,point.restitution_impulse=zero,zero
+    }
+    scale:=1/simd.max(total_weight,F(1e-30))
+    center_a*=scale
+    center_b*=scale
+    c.center_a,c.center_b=center_a,center_b
+    for i in 0..<int(c.count) {
+        point:=&c.points[i]
+        arm:=point.ra+offset_a-center_a
+        point.lever_arm=simd.select(transmute(#simd[N]u32)simd.lanes_gt(count,(#simd[N]i32)(i32(i))),simd.sqrt(dot4(arm,arm)),zero)
+    }
+    rta1,rta2:=cross4(center_a,tangent1),cross4(center_a,tangent2)
+    rtb1,rtb2:=cross4(center_b,tangent1),cross4(center_b,tangent2)
+    ia_rta2,ib_rtb2:=sym_mul4(ia,rta2),sym_mul4(ib,rtb2)
+    kxx:=m+dot4(rta1,sym_mul4(ia,rta1))+dot4(rtb1,sym_mul4(ib,rtb1))
+    kyy:=m+dot4(rta2,ia_rta2)+dot4(rtb2,ib_rtb2)
+    kxy:=dot4(rta1,ia_rta2)+dot4(rtb1,ib_rtb2)
+    det:=kxx*kyy-kxy*kxy
+    inv_det:=simd.select(simd.lanes_ne(det,zero),1/det,zero)
+    c.tangent_mass={kyy*inv_det,-kxy*inv_det,kxx*inv_det}
+    old_friction:=[3]F{impulses[5],impulses[6],impulses[7]}
+    c.friction_impulse={dot4(old_friction,tangent1),dot4(old_friction,tangent2)}
+    kt:=dot4(n,sym_mul4(sym_add4(ia,ib),n))
+    c.twist_mass=simd.select(simd.lanes_gt(kt,zero),1/simd.max(kt,F(1e-30)),zero)
+    c.twist_impulse=impulses[4]
+    c.rolling_resistance,c.rolling_mass,c.rolling_impulse=rolling,{},{}
+    if c.rolls {
+        c.rolling_mass=sym_inverse4(sym_add4(ia,ib))
+        for lane in 0..<N {
+            ref:=refs[lane]
+            if ref.contact<0 {continue}
+            contact:=&w.contacts[ref.contact]
+            if contact.rolling_resistance<=0 {continue}
+            state:=ref.manifold==0?&contact.manifold:&w.blocks[contact.extra].manifolds[ref.manifold-1]
             lane_set3(&c.rolling_impulse,lane,state.rolling_impulse)
         }
-        lane_set3(&c.normal,lane,normal)
-        lane_set3(&c.tangent1,lane,tangent1)
-        lane_set3(&c.tangent2,lane,tangent2)
-        lane_set(&c.inv_mass_a,lane,ma)
-        lane_set(&c.inv_mass_b,lane,mb)
-        lane_set_sym(&c.inv_inertia_a,lane,ia)
-        lane_set_sym(&c.inv_inertia_b,lane,ib)
-        lane_set(&c.friction,lane,friction)
-        lane_set(&c.restitution,lane,restitution)
-        lane_set(&c.push_cap,lane,push>0?push*st.h/f32(max(manifold.count,1)):max(f32))
-        softness:=ma==0 || mb==0?st.static_softness:st.contact_softness
-        lane_set(&c.bias_rate,lane,softness.mass_scale*softness.bias_rate)
-        lane_set(&c.mass_scale,lane,softness.mass_scale)
-        lane_set(&c.impulse_scale,lane,softness.impulse_scale)
-        had_toi:=body_had_toi(body_a.flags) || body_had_toi(body_b.flags)
-        offset_a:=normal*contact_radius(shape_a,rotation_a,normal)
-        offset_b:=normal*contact_radius(shape_b,rotation_b,normal)
-        center_a,center_b:Vec3
-        total_weight:f32
-        for i in 0..<int(manifold.count) {
-            point:=manifold.points[i]
-            ra,rb:=point.anchor_a,point.anchor_b
-            rna,rnb:=cross(ra,normal),cross(rb,normal)
-            k:=ma+mb+dot(rna,ia*rna)+dot(rnb,ib*rnb)
-            // Points that only speculate weigh little in the place where friction acts.
-            weight:=clamp(2-point.separation/SPECULATIVE_DISTANCE,1e-10,1)
-            center_a+=weight*ra
-            center_b+=weight*rb
-            total_weight+=weight
-            sep:=point.separation
-            if had_toi && sep>TOI_RIGID_SEPARATION_LIMIT {sep=max(sep,TOI_RIGID_SEPARATION)}
-            ra-=offset_a
-            rb+=offset_b
-            wide:=&c.points[i]
-            lane_set3(&wide.ra,lane,ra)
-            lane_set3(&wide.rb,lane,rb)
-            lane_set(&wide.base_separation,lane,sep-dot(rb-ra,normal))
-            lane_set(&wide.relative_velocity,lane,dot(normal,body_b.v+cross(body_b.w,rb)-body_a.v-cross(body_a.w,ra)))
-            lane_set(&wide.normal_impulse,lane,state.normal_impulses[i])
-            lane_set(&wide.normal_mass,lane,k>0?1/k:0)
-        }
-        center_a/=total_weight
-        center_b/=total_weight
-        lane_set3(&c.center_a,lane,center_a)
-        lane_set3(&c.center_b,lane,center_b)
-        for i in 0..<int(manifold.count) {lane_set(&c.points[i].lever_arm,lane,length(manifold.points[i].anchor_a-center_a))}
-        rta1,rta2:=cross(center_a,tangent1),cross(center_a,tangent2)
-        rtb1,rtb2:=cross(center_b,tangent1),cross(center_b,tangent2)
-        kxx:=ma+mb+dot(rta1,ia*rta1)+dot(rtb1,ib*rtb1)
-        kyy:=ma+mb+dot(rta2,ia*rta2)+dot(rtb2,ib*rtb2)
-        kxy:=dot(rta1,ia*rta2)+dot(rtb1,ib*rtb2)
-        det:=kxx*kyy-kxy*kxy
-        if det!=0 {
-            lane_set(&c.tangent_mass[0],lane,kyy/det)
-            lane_set(&c.tangent_mass[1],lane,-kxy/det)
-            lane_set(&c.tangent_mass[2],lane,kxx/det)
-        }
-        lane_set(&c.friction_impulse[0],lane,dot(state.friction_impulse,tangent1))
-        lane_set(&c.friction_impulse[1],lane,dot(state.friction_impulse,tangent2))
-        kt:=dot(normal,(ia+ib)*normal)
-        lane_set(&c.twist_mass,lane,kt>0?1/kt:0)
-        lane_set(&c.twist_impulse,lane,state.twist_impulse)
     }
 }
 
@@ -513,26 +659,35 @@ contact_turn_out :: #force_inline proc "contextless" (c:^Contact_Block($N),a,b:^
 }
 
 @(private)
-contact_block_store :: proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
+contact_block_store :: #force_inline proc(w:^World,c:^Contact_Block($N),refs:[]Constraint_Ref) #no_bounds_check {
+    F :: #simd[N]f32
+    states,results:[N]^Lane_Row
     for lane in 0..<N {
         ref:=refs[lane]
         if ref.contact<0 {continue}
         contact:=&w.contacts[ref.contact]
         manifold:=ref.manifold==0?&w.manifolds[ref.contact]:&w.extra_manifolds[contact.extra][ref.manifold-1]
         state:=ref.manifold==0?&contact.manifold:&w.blocks[contact.extra].manifolds[ref.manifold-1]
-        for i in 0..<int(manifold.count) {
-            state.normal_impulses[i]=max(lane_get(&c.points[i].normal_impulse,lane)-lane_get(&c.points[i].restitution_impulse,lane),0)
-            manifold.points[i].impulse=lane_get(&c.points[i].total_impulse,lane)
-            manifold.points[i].approach=-lane_get(&c.points[i].relative_velocity,lane)
-        }
-        state.friction_impulse=lane_get(&c.friction_impulse[0],lane)*lane_get3(&c.tangent1,lane)+lane_get(&c.friction_impulse[1],lane)*lane_get3(&c.tangent2,lane)
-        state.twist_impulse=lane_get(&c.twist_impulse,lane)
-        state.rolling_impulse=lane_get3(&c.rolling_impulse,lane)
+        states[lane],results[lane]=(^Lane_Row)(state),(^Lane_Row)(&manifold.impulses)
+        if c.rolls {state.rolling_impulse=lane_get3(&c.rolling_impulse,lane)}
     }
+    zero:F=0
+    solved,out:[8]F
+    #unroll for i in 0..<MANIFOLD_MAX_POINTS {
+        if i<int(c.count) {
+            point:=&c.points[i]
+            solved[i]=simd.max(point.normal_impulse-point.restitution_impulse,zero)
+            out[i],out[4+i]=point.total_impulse,-point.relative_velocity
+        }
+    }
+    friction:=c.friction_impulse[0]*c.tangent1+c.friction_impulse[1]*c.tangent2
+    solved[4],solved[5],solved[6],solved[7]=c.twist_impulse,friction.x,friction.y,friction.z
+    rows_store(states,solved)
+    rows_store(results,out)
 }
 
 @(private)
-contacts_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+contacts_prepare_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     has_restitution:=false
     for index in first..<last {
@@ -566,7 +721,7 @@ contacts_pass :: #force_inline proc(w:^World,blocks:[]Contact_Block($N)) {
 }
 
 @(private)
-contacts_store_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+contacts_store_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     for index in first..<last {contact_block_store(w,&w.step.wide[index],w.step.refs[index*WIDE:][:WIDE])}
 }

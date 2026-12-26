@@ -115,7 +115,7 @@ physics_inspect :: proc(call:^api.Call,w:core.World_Ref,e:core.Entity,name:strin
             points:=make([]Physics_Inspect_Point,int(manifold.count),call.allocator)
             for &point,i in points {
                 at:=manifold.points[i]
-                point={at.point,at.separation,at.impulse}
+                point={at.point,at.separation,manifold.impulses[i]}
             }
             append(&contacts,Physics_Inspect_Contact{other=other,normal=on_a?manifold.normal:-manifold.normal,points=points})
         }

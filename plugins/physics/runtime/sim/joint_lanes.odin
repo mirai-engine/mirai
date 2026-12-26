@@ -96,9 +96,9 @@ twist_angle4 :: #force_inline proc "contextless" (qa,qb:[4]#simd[$N]f32) -> #sim
 @(private) sym_add4 :: #force_inline proc "contextless" (a,b:Sym3($N)) -> Sym3(N) {
     return {a.xx+b.xx,a.yy+b.yy,a.zz+b.zz,a.xy+b.xy,a.xz+b.xz,a.yz+b.yz}
 }
-// Solves k x = b for symmetric k; zero in the lanes where k is singular, with the tolerance of mat3_solve.
+// The inverse of symmetric k; zero in the lanes where k is singular, with the tolerance of mat3_inverse.
 @(private)
-sym_solve4 :: #force_inline proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> [3]#simd[N]f32 {
+sym_inverse4 :: #force_inline proc "contextless" (k:Sym3($N)) -> Sym3(N) {
     zero:#simd[N]f32=0
     largest:#simd[N]f32=max(f32)
     scale:=simd.max(simd.max(simd.max(simd.abs(k.xx),simd.abs(k.yy)),simd.max(simd.abs(k.zz),simd.abs(k.xy))),simd.max(simd.abs(k.xz),simd.abs(k.yz)))
@@ -115,8 +115,11 @@ sym_solve4 :: #force_inline proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> 
     s:=inv/det
     ok:=simd.bit_and(simd.bit_and(valid,simd.lanes_ge(simd.abs(det),MAT3_SINGULAR)),simd.lanes_le(simd.abs(s),largest))
     s=simd.select(ok,s,zero)
-    return {s*(c_xx*b.x+c_xy*b.y+c_xz*b.z),s*(c_xy*b.x+c_yy*b.y+c_yz*b.z),s*(c_xz*b.x+c_yz*b.y+c_zz*b.z)}
+    return {s*c_xx,s*c_yy,s*c_zz,s*c_xy,s*c_xz,s*c_yz}
 }
+// Solves k x = b for symmetric k; zero in the lanes where k is singular.
+@(private)
+sym_solve4 :: #force_inline proc "contextless" (k:Sym3($N),b:[3]#simd[N]f32) -> [3]#simd[N]f32 {return sym_mul4(sym_inverse4(k),b)}
 // (ma+mb) I - [ra]x Ia [ra]x - [rb]x Ib [rb]x: the mass that resists moving the anchors apart.
 @(private)
 point_mass4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),ra,rb:[3]#simd[N]f32) -> (k:Sym3(N)) {

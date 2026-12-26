@@ -439,8 +439,7 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
     for i in 0..<int(local.count) {
         id:=local.points[i].id
         state.ids[i]=id
-        state.points[i]=local.points[i].point
-        state.separations[i]=local.points[i].separation
+        state.points[i]={local.points[i].point,local.points[i].separation}
         state.normal_impulses[i]=0
         for j in 0..<int(old.count) {
             if old.ids[j]==id && !used[j] {
@@ -456,7 +455,7 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
         nearest_distance:f32=MATCH_DISTANCE*MATCH_DISTANCE
         for j in 0..<int(old.count) {
             if used[j] {continue}
-            if d:=length2(old.points[j]-local.points[i].point);d<nearest_distance {nearest=j;nearest_distance=d}
+            if d:=length2(old.points[j].point-local.points[i].point);d<nearest_distance {nearest=j;nearest_distance=d}
         }
         if nearest>=0 {
             state.normal_impulses[i]=old.normal_impulses[nearest]
@@ -471,14 +470,12 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
 }
 
 @(private)
-manifold_to_world :: proc "contextless" (out:^Manifold,local:^Local_Manifold,xf:Transform,center_a,center_b:Vec3) #no_bounds_check {
+manifold_to_world :: proc "contextless" (out:^Manifold,local:^Local_Manifold,xf:Transform) #no_bounds_check {
     out.normal=q_rotate(xf.q,local.normal)
     out.count=local.count
     out.surface=local.surface
-    for i in 0..<int(local.count) {
-        point:=xf_point(xf,local.points[i].point)
-        out.points[i]={point-center_a,point-center_b,point,local.points[i].separation,0,0}
-    }
+    for i in 0..<int(local.count) {out.points[i]={xf_point(xf,local.points[i].point),local.points[i].separation}}
+    out.impulses,out.approaches={},{}
 }
 
 @(private) CARRY_DISTANCE :: 0.001 // m that B may move in the frame of A before its manifolds are collided again
@@ -494,8 +491,8 @@ manifolds_carry :: proc "contextless" (w:^World,contact:^Contact,relative:Transf
         local:=&out[m]
         local.normal,local.count,local.surface=state.normal,state.count,state.surface
         for i in 0..<int(state.count) {
-            half:=0.5*state.separations[i]*state.normal
-            on_a,on_b:=state.points[i]-half,xf_point(move,state.points[i]+half)
+            half:=0.5*state.points[i].separation*state.normal
+            on_a,on_b:=state.points[i].point-half,xf_point(move,state.points[i].point+half)
             local.points[i]={0.5*(on_a+on_b),dot(on_b-on_a,state.normal),state.ids[i]}
         }
     }
@@ -508,7 +505,8 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
     a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
     stamp(w,contact)
     if contact.extra>=0 {stamp(w,.Blocks,contact.extra)}
-    contact.flags-={.Started,.Stopped,.Disjoint}
+    contact.flags-={.Started,.Stopped,.Disjoint,.Special}
+    if .Special in (a.flags+b.flags) {contact.flags+={.Special}}
     was_touching:=.Touching in contact.flags
     if !math.aabb_overlaps(a.fat,b.fat) {
         contact.flags+={.Disjoint}
@@ -558,22 +556,16 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
         if count==0 {locals[0].count,locals[0].surface=0,0}
         // A contact of a copy of a twin is solved in the frame of the body of the copy.
         frame:=xf_a
-        center_a,center_b:=body_a.center,body_b.center
-        if .Twin in (a.flags+b.flags) {
-            to:=xf_inv(contact_through(w,contact))
-            frame=xf_mul(to,xf_a)
-            center_a=xf_point(to,xf_point(twin_through(w,a),center_a))
-            center_b=xf_point(to,xf_point(twin_through(w,b),center_b))
-        }
+        if .Twin in (a.flags+b.flags) {frame=xf_mul(xf_inv(contact_through(w,contact)),xf_a)}
         carried:=.Carried in contact.flags
         if !carried {manifold_state_update(&contact.manifold,&locals[0])}
-        manifold_to_world(&w.manifolds[index],&locals[0],frame,center_a,center_b)
+        manifold_to_world(&w.manifolds[index],&locals[0],frame)
         if contact.extra>=0 {
             block:=&w.blocks[contact.extra]
             for i in 1..=EXTRA_MANIFOLDS {
                 if i>=count {locals[i].count,locals[i].surface=0,0}
                 if !carried {manifold_state_update(&block.manifolds[i-1],&locals[i])}
-                manifold_to_world(&w.extra_manifolds[contact.extra][i-1],&locals[i],frame,center_a,center_b)
+                manifold_to_world(&w.extra_manifolds[contact.extra][i-1],&locals[i],frame)
             }
         }
     }

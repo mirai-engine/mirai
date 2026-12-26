@@ -202,7 +202,7 @@ twin_shape_create :: proc(w:^World,t:^Twin,source:i32) -> i32 {
     generation:=shape.generation+1
     shape^=w.shapes[source]
     shape.generation=generation
-    shape.flags=shape.flags-{.Moved}+{.Twin}
+    shape.flags=shape.flags-{.Moved}+{.Twin,.Special}
     shape_moved(w,index)
     shape.source=source
     shape.next,shape.prev=t.shapes,-1
