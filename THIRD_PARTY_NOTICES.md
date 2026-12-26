@@ -80,7 +80,9 @@ are kept here and, where the license asks for it, in the header of the file.
   `std/geom/tangents.odin`, altered. Game.
 - **Box2D and Box3D** (MIT; © Erin Catto), <https://github.com/erincatto/box2d>.
   `plugins/physics/runtime/sim`, the drag of `plugins/physics/runtime/step.odin` and
-  `std/spatial/dynamic_tree.odin`. Game.
+  `std/spatial/dynamic_tree.odin`. In `collide.odin`, the edges left out by inscribed spheres are
+  an idea of Dirk Gregorius and Cairn Overturf that Box3D uses; in `ccd.odin`, so is the rule for
+  what slides over a mesh. Game.
 - **Jolt Physics** (MIT; © 2021 Jorrit Rouwe), <https://github.com/jrouwe/JoltPhysics>.
   `gjk.odin`, `mesh.odin` and `contact.odin` of `plugins/physics/runtime/sim`, and the scale
   checks of `plugins/physics/runtime/step.odin` and `geometry.odin`. Game.

@@ -3,6 +3,7 @@ package mirai_physics
 import "core:testing"
 import "core:mem"
 import cmath "core:math"
+import math "mirai:std/math"
 
 // More new pairs than the pair buffer holds: which ones become contacts must not depend on the workers.
 @(test)
@@ -334,9 +335,10 @@ the_step_visits_only_the_awake_bodies :: proc(t:^testing.T) {
     testing.expect(t,world_stats(w).awake_bodies<=2)
 }
 
-// Flat pair hash set stays consistent with every contact list through churn and snapshot restore.
+// The pair hash set stays consistent with every contact list, and every pair whose boxes meet has its contact, through
+// churn, filters that change and a restore.
 @(test)
-pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
+every_pair_that_meets_has_one_contact_through_churn_and_restore :: proc(t:^testing.T) {
     verify_pairs :: proc(t:^testing.T,w:^World) {
         live:=0
         for &c,i in w.contacts[:w.contact_high] {
@@ -346,6 +348,14 @@ pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
             testing.expect_value(t,contact_find(w,c.shape_b,c.shape_a),i32(i))
         }
         testing.expect_value(t,live,int(w.contact_count))
+        // What moved in the last step looks for its pairs in the next one.
+        for &a,i in w.shapes[:w.shape_high] {
+            if a.generation&1==0 || .Moved in a.flags {continue}
+            for &b,j in w.shapes[:i] {
+                if b.generation&1==0 || .Moved in b.flags || a.body==b.body || !math.aabb_overlaps(a.fat,b.fat) || !shapes_should_collide(w,&a,&b) {continue}
+                testing.expectf(t,contact_find(w,i32(i),i32(j))>=0,"shapes %v and %v meet without a contact",j,i)
+            }
+        }
     }
     w,kept:World
     testing.expect(t,test_world(&w,256,2048))
@@ -357,6 +367,10 @@ pair_hash_set_matches_contacts_through_churn_and_restore :: proc(t:^testing.T) {
     for step in 0..<25 {
         world_step(&w,1.0/60)
         verify_pairs(t,&w)
+        body,_:=body_read(&w,bodies[20])
+        shape:=shape_handle(&w,body.shape_list)
+        if step==5 {shape_set_filter(&w,shape,{})}
+        if step==8 {shape_set_filter(&w,shape,FILTER_DEFAULT)}
         if step==10 {testing.expect(t,test_keep(&kept,&w))}
         if step==15 {
             for i in 0..<15 {body_destroy(&w,bodies[i])}

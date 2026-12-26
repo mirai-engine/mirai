@@ -250,6 +250,18 @@ hull_face_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^H
     return deepest,m.count>0
 }
 
+// The corner of `incident` deepest under a face of `reference`, as the only point.
+@(private)
+hull_corner_contact :: proc "contextless" (m:^Local_Manifold,reference,incident:^Hull,xf:Transform,face:int) #no_bounds_check {
+    plane:=reference.planes[face]
+    corner:=hull_support(incident,q_inv_rotate(xf.q,-plane.n))
+    p:=xf_point(xf,incident.vertices[corner])
+    separation:=plane_distance(plane,p)
+    m.normal=plane.n
+    m.points[0]={p-plane.n*(0.5*separation),separation,u32(reference.face_edges[face])<<16|u32(ID_OWNER_B|corner)}
+    m.count=1
+}
+
 // Expresses a manifold computed with B as the reference in the frame of A. Feature ids swap owners so a
 // point keeps its id when the reference face changes side.
 @(private)
@@ -487,6 +499,17 @@ collide_hulls_lanes :: #force_inline proc "contextless" (m:^Local_Manifold,a,b:^
         return edge.separation
     }
     largest:=max(faces,edge.separation)
+    // The face most against the reference one may lie beside it whole, while what is deepest under it is a corner of
+    // others.
+    if !touching && faces<0 && edge.separation<=faces {
+        if face_a.separation>=face_b.separation {
+            hull_corner_contact(m,a,b,xf,face_a.index_a)
+        } else {
+            hull_corner_contact(m,b,a,xf_inv(xf),face_b.index_b)
+            manifold_flip(m,xf)
+        }
+        return largest
+    }
     if edge.index_a<0 || (touching && edge.separation<=deepest+LINEAR_SLOP) {return largest}
     cache^={edge.separation,u16(edge.index_a),u16(edge.index_b),.Edges}
 

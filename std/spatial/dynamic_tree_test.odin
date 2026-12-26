@@ -691,7 +691,7 @@ dynamic_tree_incremental_rebuild_preserves_unmoved_subtrees_and_matches_brute_fo
     }
     testing.expect(t,trees_equal(&m.tree,&m_copy.tree))
 
-    // Move a small subset across multiple rounds so scratch.built is reused across calls.
+    // Move a small subset across multiple rounds so the scratch is reused across calls.
     for round in 0..<12 {
         moved_count,internal_count:=0,0
         for slot in 0..<MODEL_CAPACITY {
@@ -709,9 +709,14 @@ dynamic_tree_incremental_rebuild_preserves_unmoved_subtrees_and_matches_brute_fo
         testing.expect(t,ok&&rebuilt>=3)
         testing.expect(t,dynamic_tree_validate(&m.tree))
         testing.expect_value(t,m.tree.placed,i32(0))
-        // Rebuilding the second identical tree with the same moved bits yields identical bytes.
-        rebuilt2,ok2:=dynamic_tree_rebuild_incremental(&m_copy.tree,moved_bits,&scratch)
-        testing.expect(t,ok2&&rebuilt2==rebuilt&&trees_equal(&m.tree,&m_copy.tree))
+        // Rebuilding the second identical tree with the same moved bits, whatever the order of its parts, yields
+        // identical bytes.
+        parts,ok2:=dynamic_tree_rebuild_begin(&m_copy.tree,moved_bits,&scratch)
+        testing.expect(t,ok2&&scratch.leaf_count==rebuilt)
+        #reverse for _,part in scratch.parts[:parts] {dynamic_tree_rebuild_part(&m_copy.tree,&scratch,part)}
+        dynamic_tree_rebuild_end(&m_copy.tree,&scratch)
+        m_copy.tree.placed=0
+        testing.expect(t,trees_equal(&m.tree,&m_copy.tree))
         dynamic_tree_clear_moved(moved_proxies[:moved_count],internals[:internal_count],moved_bits)
         for word in moved_bits {testing.expect_value(t,word,u64(0))}
         for _ in 0..<16 {
@@ -839,4 +844,48 @@ dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: 
     expected_pairs:=DEEP*(DEEP-1)/2
     testing.expect_value(t,len(got_deep.pairs),expected_pairs)
     for k in 1..<len(got_deep.pairs) {testing.expect(t,got_deep.pairs[k]!=got_deep.pairs[k-1])}
+}
+
+// From one leaf to all of them: what moves together ends where moving one by one leaves it.
+@(test)
+dynamic_tree_moves_many_leaves_at_once :: proc(t:^testing.T) {
+    m:Model
+    testing.expect(t,model_init(&m,77))
+    defer dynamic_tree_destroy(&m.tree)
+    scratch:Tree_Rebuild_Scratch
+    testing.expect(t,tree_rebuild_scratch_init(&scratch,MODEL_CAPACITY,context.allocator))
+    defer tree_rebuild_scratch_destroy(&scratch,context.allocator)
+    moved_bits:=make([]u64,dynamic_tree_moved_words(MODEL_CAPACITY))
+    defer delete(moved_bits)
+    internals,proxies:=make([]i32,MODEL_CAPACITY),make([]i32,MODEL_CAPACITY)
+    defer {delete(internals);delete(proxies)}
+    boxes:=make([]Aabb,MODEL_CAPACITY)
+    defer delete(boxes)
+    for slot in 0..<MODEL_CAPACITY {
+        m.boxes[slot]=model_box(&m)
+        m.proxies[slot],m.live[slot]=dynamic_tree_insert(&m.tree,m.boxes[slot],u64(slot))
+        m.count+=1
+    }
+    most:=0
+    for stride in ([?]int{MODEL_CAPACITY,MODEL_CAPACITY/2,40,7,1,1}) {
+        count:=0
+        for slot:=0;slot<MODEL_CAPACITY;slot+=stride {
+            m.boxes[slot]=model_box(&m)
+            proxies[count],boxes[count]=m.proxies[slot],m.boxes[slot]
+            count+=1
+        }
+        placed:=m.tree.placed
+        parts:=dynamic_tree_move_all(&m.tree,proxies[:count],boxes[:count],moved_bits,internals,&scratch)
+        for part in 0..<parts {dynamic_tree_rebuild_part(&m.tree,&scratch,part)}
+        if parts>0 {dynamic_tree_rebuild_end(&m.tree,&scratch)}
+        most=max(most,parts)
+        testing.expect(t,dynamic_tree_validate(&m.tree))
+        testing.expect_value(t,m.tree.placed,placed)
+        for word in moved_bits {testing.expect_value(t,word,u64(0))}
+        for slot in 0..<MODEL_CAPACITY {testing.expect_value(t,dynamic_tree_aabb(&m.tree,m.proxies[slot]),m.boxes[slot])}
+        for _ in 0..<16 {
+            for kind in Expectation {testing.expect(t,model_agrees(&m,kind))}
+        }
+    }
+    testing.expect(t,most>2)
 }

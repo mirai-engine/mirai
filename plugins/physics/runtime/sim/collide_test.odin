@@ -2,6 +2,7 @@ package mirai_physics
 
 import "core:testing"
 import cmath "core:math"
+import sysinfo "core:sys/info"
 import "core:math/rand"
 
 @(private)
@@ -206,4 +207,83 @@ the_cached_axis_gives_what_the_full_search_gives_while_it_holds :: proc(t:^testi
     kept:=cache
     collide_hulls(&m,&a,&b,{{0,2.5,0},QUAT_IDENTITY},0.02,&cache)
     testing.expect(t,m.count==0 && cache==kept)
+}
+
+// A frustum of a few uneven sides, sheared: faces of three to eight corners and edges in all directions.
+@(private="file")
+random_frustum :: proc(allocator:=context.temp_allocator) -> (hull:Hull,ok:bool) {
+    sides:=3+int(rand.int31_max(6))
+    vertices:[16]Vec3
+    counts:[10]u8
+    indices:[48]u8
+    size:=Vec3{rand.float32_range(0.3,1.5),rand.float32_range(0.2,1.5),rand.float32_range(0.3,1.5)}
+    top:=rand.float32_range(0.3,1.2)
+    shear:=Vec3{rand.float32_range(-0.4,0.4),0,rand.float32_range(-0.4,0.4)}
+    for i in 0..<sides {
+        angle:=(f32(i)+rand.float32_range(-0.3,0.3))*2*cmath.PI/f32(sides)
+        ring:=Vec3{cmath.cos(angle)*size.x,0,cmath.sin(angle)*size.z}
+        vertices[i]=ring-{0,size.y,0}
+        vertices[sides+i]=ring*top+shear+{0,size.y,0}
+    }
+    counts[0],counts[1]=u8(sides),u8(sides)
+    for i in 0..<sides {
+        next:=(i+1)%sides
+        indices[i],indices[sides+i]=u8(i),u8(2*sides-1-i)
+        counts[2+i]=4
+        for corner,k in ([4]int{i,sides+i,sides+next,next}) {indices[2*sides+4*i+k]=u8(corner)}
+    }
+    ok=hull_init(&hull,{vertices[:2*sides],counts[:2+sides],indices[:6*sides]},allocator)
+    return
+}
+
+// The culled search in lanes against every axis there is: the normals of the faces and all the crosses of edges.
+@(test)
+the_search_of_two_hulls_finds_the_axis_that_parts_them_most :: proc(t:^testing.T) {
+    state:=rand.create(29)
+    context.random_generator=rand.default_random_generator(&state)
+    SPECULATIVE :: 0.02
+    parts :: proc(a,b:^Hull,xf:Transform,axis:Vec3) -> f32 {
+        near,far:=max(f32),min(f32)
+        for v in a.vertices {far=max(far,dot(axis,v))}
+        for v in b.vertices {near=min(near,dot(axis,xf_point(xf,v)))}
+        return near-far
+    }
+    when ODIN_ARCH==.amd64 {avx2:=.avx2 in sysinfo.cpu_features()} else {avx2:=false}
+    apart,touching,by_edges:=0,0,0
+    for round in 0..<12000 {
+        free_all(context.temp_allocator)
+        a,made_a:=random_frustum()
+        b,made_b:=random_frustum()
+        if !testing.expect(t,made_a && made_b) {return}
+        way:=normalize(Vec3{rand.float32_range(-1,1),rand.float32_range(-1,1),rand.float32_range(-1,1)+0.01})
+        turn:=normalize(Vec3{rand.float32_range(-1,1),rand.float32_range(-1,1),rand.float32_range(-1,1)+0.01})
+        xf:=Transform{way*rand.float32_range(0.5,2.5),q_axis_angle(turn,rand.float32_range(0,6.28))}
+        faces,most:=min(f32),min(f32)
+        for plane in a.planes {faces=max(faces,parts(&a,&b,xf,plane.n))}
+        for plane in b.planes {faces=max(faces,parts(&a,&b,xf,-q_rotate(xf.q,plane.n)))}
+        most=faces
+        for i:=0;i<len(a.edges);i+=2 {
+            d1:=a.vertices[a.edges[i+1].origin]-a.vertices[a.edges[i].origin]
+            for j:=0;j<len(b.edges);j+=2 {
+                axis:=cross(d1,q_rotate(xf.q,b.vertices[b.edges[j+1].origin]-b.vertices[b.edges[j].origin]))
+                if length2(axis)<1e-4 {continue}
+                axis=normalize(axis)
+                most=max(most,parts(&a,&b,xf,axis),parts(&a,&b,xf,-axis))
+            }
+        }
+        m,wide:Local_Manifold
+        found:=collide_hulls(&m,&a,&b,xf,SPECULATIVE,nil,false,true)
+        testing.expect_value(t,collide_hulls(&wide,&a,&b,xf,SPECULATIVE,nil,avx2,true),found)
+        testing.expectf(t,m.count==wide.count && m.normal==wide.normal && m.points==wide.points,"round %v: AVX2 gives another manifold",round)
+        if found>SPECULATIVE {
+            apart+=1
+            testing.expectf(t,m.count==0 && found<=most+1e-4,"round %v: %v apart with %v points, against %v",round,found,m.count,most)
+        } else {
+            touching+=1
+            if most>faces+1e-3 {by_edges+=1}
+            testing.expectf(t,abs(found-most)<1e-3,"round %v: %v against %v",round,found,most)
+            if most< -0.01 {testing.expectf(t,m.count>0,"round %v: no points %v deep",round,-most)}
+        }
+    }
+    testing.expectf(t,apart>300 && touching>300 && by_edges>100,"%v apart, %v touching, %v by edges",apart,touching,by_edges)
 }
