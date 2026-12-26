@@ -129,7 +129,7 @@ the_role_and_the_record_come_from_the_files_of_the_project :: proc(t:^testing.T)
     context.allocator=context.temp_allocator
     folder:=base.test_folder(t,"session")
     if folder=="" {return}
-    testing.expect(t,base.make_directory_all(project.path(folder,".mirai"))==nil)
+    testing.expect(t,os.make_directory_all(project.path(folder,".mirai"))==nil)
     pid:=os.get_pid()
     testing.expect(t,os.write_entire_file(project.path(folder,".mirai","api.json"),fmt.tprintf(`{{"port":7999,"pid":%d,"manual":true}}`,pid))==nil)
     editor:=Engine_Process{pid=pid,program="mirai-editor",project=folder,headless=true,read=true}
@@ -179,7 +179,7 @@ a_session_is_an_orphan_once_its_owner_ended :: proc(t:^testing.T) {
     testing.expect_value(t,owner,expected)
     folder:=base.test_folder(t,"session")
     if folder=="" {return}
-    testing.expect(t,base.make_directory_all(project.path(folder,".mirai"))==nil)
+    testing.expect(t,os.make_directory_all(project.path(folder,".mirai"))==nil)
     testing.expect(t,os.write_entire_file(project.path(folder,".mirai",SESSION_FILE),fmt.tprintf(`{{"pid":%d,"args":[],"owner":%d}}`,os.get_pid(),state.pid))==nil)
     record,found:=session_record(folder)
     testing.expect(t,found && record.owner==state.pid && session_owner_gone(record),"the record keeps its owner")
@@ -217,7 +217,7 @@ a_session_copy_takes_the_project_its_caches_and_its_builds_without_the_files_of_
     for files in ([][]string{kept,left}) {
         for file in files {
             path:=project.path(folder,file)
-            testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+            testing.expect(t,os.make_directory_all(os.dir(path))==nil)
             testing.expect(t,os.write_entire_file(path,file)==nil)
         }
     }
@@ -269,7 +269,7 @@ a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc
     files:=[]string{project.PROJECT_FILE,"game/game.odin","assets/scenes/main.scene","assets/props/deep/art.fbx","assets/top.tex"}
     for file in files {
         path:=project.path(folder,file)
-        testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,file)==nil)
     }
     assets:=project.path(folder,"assets")

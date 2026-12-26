@@ -38,7 +38,7 @@ a_change_inside_a_procedure_keeps_the_names_and_is_taken_in_place :: proc(t:^tes
     engine,game:=fixture_write(t,folder,files)
     p,error:=project.open(game,engine)
     if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
-    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
     // What the editor loads: the plugin libraries it links are listed beside it.
     editor:=project.project_library(p.root,"editor")
 
@@ -187,7 +187,7 @@ frame :: proc() -> support.Value {
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     defer project.close(&p)
     paths:=engine_paths(engine,.Dev)
-    if !testing.expect(t,base.make_directory_all(project.path(paths.decl,"core"))==nil) {return}
+    if !testing.expect(t,os.make_directory_all(project.path(paths.decl,"core"))==nil) {return}
     desc:=Desc{project=&p,target=.Editor,dev=true,engine=.Dev,asset_skip=true}
     Case :: struct {
         value_type:string,

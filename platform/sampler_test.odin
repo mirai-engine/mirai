@@ -17,7 +17,7 @@ sampler_test_turn :: proc "contextless" (x:f64) -> f64 {return x>1e9?1:x}
 
 // Burns the CPU in a procedure the samples must find, until told to stop. It calls through a pointer
 // so that on Windows a release build gives it unwind data, which its name comes from without symbols:
-// Odin (dev-2026-12) writes none for a procedure LLVM finds unable to unwind. Nor is it inlined there.
+// Odin (dev-2026-12a) writes none for a procedure LLVM finds unable to unwind. Nor is it inlined there.
 @(private="file")
 sampler_test_spin :: #force_no_inline proc "contextless" (spin:^Spin) {
     x:=1.0

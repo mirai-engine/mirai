@@ -23,7 +23,7 @@ launch :: proc(args:[]string,frame:proc(s:^Session) -> bool) -> int {
     options.project=root
     if report,_:=os.lookup_env(platform.CRASH_REPORT_VARIABLE,context.temp_allocator);report=="" {
         folder:=project.folder_path(root,.Generated,context.temp_allocator)
-        if error:=base.make_directory_all(folder);error==nil {
+        if error:=os.make_directory_all(folder);error==nil {
             file:=project.path(folder,"editor-crash.txt",allocator=context.temp_allocator)
             if error:=os.set_env(platform.CRASH_REPORT_VARIABLE,file);error!=nil {fmt.eprintfln("mirai: could not set up the crash report: %v",error)}
             // The events before a fault, which the report copies after the stack.

@@ -3,11 +3,12 @@ package store
 import "core:os"
 import "core:sys/windows"
 import "core:time"
+import "mirai:std/base"
 
-// Odin workaround (docs/ODIN_WORKAROUNDS.md, file_share_delete): os.open on
-// Windows does not share delete, so a file of the store held open by a reader,
-// another process or an antivirus could be neither replaced nor removed.
-// file_open shares read, write and delete.
+// Odin workaround (docs/ODIN_WORKAROUNDS.md, posix_replace): os.rename on
+// Windows cannot replace a file someone holds open, a reader, another process
+// or an antivirus, and os.remove keeps its name until they close it.
+// rename_replace and file_remove do both at once.
 
 @(private="file") FILE_RENAME_INFO_EX :: windows.FILE_INFO_BY_HANDLE_CLASS(22)
 @(private="file") FILE_DISPOSITION_INFO_EX :: windows.FILE_INFO_BY_HANDLE_CLASS(21)
@@ -62,31 +63,17 @@ platform_error :: proc(code:u32) -> os.Error {
 
 @(private)
 file_open :: proc(path:string,flags:=os.File_Flags{.Read}) -> (^os.File,os.Error) {
-    Open :: struct {path:cstring16,access,mode:u32,handle:windows.HANDLE}
-    buffer:Wide_Path
-    wide,error:=rename_path(path,&buffer)
-    if error!=.None {return nil,.Invalid_Path}
-    o:=Open{path=wide,mode=windows.OPEN_EXISTING}
-    if .Read in flags {o.access|=windows.FILE_GENERIC_READ}
-    if .Write in flags || .Create in flags {o.access|=windows.FILE_GENERIC_WRITE}
-    switch {
-    case flags&{.Create,.Excl}=={.Create,.Excl}: o.mode=windows.CREATE_NEW
-    case flags&{.Create,.Trunc}=={.Create,.Trunc}: o.mode=windows.CREATE_ALWAYS
-    case .Create in flags: o.mode=windows.OPEN_ALWAYS
-    case .Trunc in flags: o.mode=windows.TRUNCATE_EXISTING
-    }
-    code:=retrying(proc(data:rawptr) -> u32 {
+    Open :: struct {path:string,flags:os.File_Flags,file:^os.File,error:os.Error}
+    native,error:=base.file_path(path)
+    if error!=nil {return nil,error}
+    o:=Open{path=native,flags=flags}
+    _=retrying(proc(data:rawptr) -> u32 {
         o:=(^Open)(data)
-        o.handle=windows.CreateFileW(o.path,o.access,SHARE_ALL,nil,o.mode,windows.FILE_ATTRIBUTE_NORMAL,nil)
-        return 0 if o.handle!=windows.INVALID_HANDLE_VALUE else windows.GetLastError()
+        o.file,o.error=os.open(o.path,o.flags)
+        // What os makes of a denied access and of a sharing violation.
+        return windows.ERROR_ACCESS_DENIED if o.error==.Permission_Denied else 0
     },&o)
-    if code!=0 {return nil,platform_error(code)}
-    file:=os.new_file(uintptr(o.handle),path)
-    if file==nil {
-        windows.CloseHandle(o.handle)
-        return nil,.Out_Of_Memory
-    }
-    return file,nil
+    return o.file,o.error
 }
 
 // Takes the name out of its folder at once, also while a scanner holds the

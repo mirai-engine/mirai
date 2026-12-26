@@ -542,20 +542,3 @@ block_pool_allocator_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,a
     }
     return nil,nil
 }
-
-// ---------------------------------------------------------------- dynamic arena
-
-// mem.dynamic_arena_destroy, without the defect of Odin that loses a block
-// when the memory ran out: it first lists the blocks it holds among the
-// unused ones, which takes memory, and drops a block it could not list. This
-// gives each block back where it is (docs/ODIN_WORKAROUNDS.md).
-dynamic_arena_destroy :: proc(a:^mem.Dynamic_Arena) {
-    if a.current_block!=nil {mem.free(a.current_block,a.block_allocator)}
-    for block in a.used_blocks {mem.free(block,a.block_allocator)}
-    for block in a.unused_blocks {mem.free(block,a.block_allocator)}
-    for allocation in a.out_band_allocations {mem.free(allocation,a.out_band_allocations.allocator)}
-    delete(a.unused_blocks)
-    delete(a.used_blocks)
-    delete(a.out_band_allocations)
-    a^={}
-}

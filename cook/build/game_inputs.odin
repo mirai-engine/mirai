@@ -93,7 +93,7 @@ game_index_read :: proc(path:string) -> (result:Game_Index) {
 @(private)
 game_index_write :: proc(path:string,index:^Game_Index) {
     data,e:=kai.stat_encode(&index.local,context.temp_allocator)
-    if e!=.None || base.make_directory_all(os.dir(path))!=nil {return}
+    if e!=.None || os.make_directory_all(os.dir(path))!=nil {return}
     bytes,err:=make([]u8,size_of(blake3.Hash)+size_of(Game_Index_Header)+len(data),context.temp_allocator)
     if err!=nil {return}
     payload:=bytes[size_of(blake3.Hash):]
@@ -251,7 +251,7 @@ game_receipt_write :: proc(folder,inputs:string,target:online.Release_Target,opt
     file:=project.path(folder,GAME_RECEIPT,allocator=context.temp_allocator)
     // An unversioned local build must never retain a receipt from a previous build.
     if inputs=="" {return !os.exists(file) || os.remove(file)==nil}
-    if base.make_directory_all(os.dir(file))!=nil {return false}
+    if os.make_directory_all(os.dir(file))!=nil {return false}
     info,e:=release_build(folder,"","","",target==.Windows_X86_64,omit_receipt=true)
     if e!=.None {return false}
     text:=game_receipt(inputs,target,optimized,info.tree)

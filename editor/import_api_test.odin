@@ -162,7 +162,7 @@ asset_import_uses_the_whole_sources_documents_folder_and_reports_its_root_scene 
         {"assets/maps/root/Cave.map","/","Cave/Cave.scene"},
     }) {
         source:=project.path(l.root,c.source,allocator=context.temp_allocator)
-        if !testing.expect_value(t,base.make_directory_all(filepath.dir(source)),nil) ||
+        if !testing.expect_value(t,os.make_directory_all(filepath.dir(source)),nil) ||
            !testing.expect_value(t,os.write_entire_file(source,"a cave map"),nil) {return}
         params:Import_Params
         base.text_set(params.path[:],c.source)

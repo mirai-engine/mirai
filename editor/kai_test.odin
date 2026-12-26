@@ -532,7 +532,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     defaults,_:=os.read_entire_file(list,context.temp_allocator)
     kai_write(t,a,list,transmute([]u8)string("# this project leaves nothing out\n"))
     key:=fmt.tprintf("%s/keys/id_rsa",ka_.root)
-    testing.expect(t,base.make_directory_all(fmt.tprintf("%s/keys",ka_.root))==nil)
+    testing.expect(t,os.make_directory_all(fmt.tprintf("%s/keys",ka_.root))==nil)
     kai_write(t,a,key,transmute([]u8)string("key\n"))
     public:=Api_Kai_Publish_Params{team=team,access="public"}
     call,_=kai_call(a,api_kai_publish,&public,Api_Kai_Job)
@@ -615,7 +615,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     // An unrelated folder of the repository's name in the location stays:
     // the clone goes to <name>-2.
     if location:=base.test_folder(t,"kai-team-pull-collision");location!="" {
-        testing.expect(t,base.make_directory_all(fmt.tprintf("%s/%s",location,repository))==nil)
+        testing.expect(t,os.make_directory_all(fmt.tprintf("%s/%s",location,repository))==nil)
         bp:=new(Projects);defer free(bp)
         bp.location_length=copy(bp.location[:],location)
         b.projects=bp
@@ -1585,7 +1585,7 @@ editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
 
     // A project that holds another workspace is made none, and names it.
     held:=fmt.tprintf("%s/plugins/inner/%s",k.root,vcs.STATE_FOLDER)
-    testing.expect(t,base.make_directory_all(held)==nil && os.write_entire_file(fmt.tprintf("%s/workspace",held),[]u8{1})==nil)
+    testing.expect(t,os.make_directory_all(held)==nil && os.write_entire_file(fmt.tprintf("%s/workspace",held),[]u8{1})==nil)
     call,_=kai_call(s,api_kai_init,&Api_Kai_Init_Params{},Api_Kai_Init)
     testing.expectf(t,call.failed && strings.contains(call.error.message,"plugins/inner") && !ka.project_exists(k.root),"%s",call.error.message)
     testing.expect(t,os.remove_all(fmt.tprintf("%s/plugins",k.root))==nil)
@@ -1790,7 +1790,7 @@ editor_kai_says_what_the_list_leaves_out_and_why_it_refuses :: proc(t:^testing.T
     s:=&k.s
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/.env",k.root),transmute([]u8)string("TOKEN=1\n"))==nil)
-    testing.expect(t,base.make_directory_all(fmt.tprintf("%s/web/node_modules",k.root))==nil)
+    testing.expect(t,os.make_directory_all(fmt.tprintf("%s/web/node_modules",k.root))==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/web/node_modules/x.js",k.root),transmute([]u8)string("x\n"))==nil)
     testing.expect_value(t,kai_enable(s),"")
     if !testing.expect(t,kai_workspace(s)!=nil) {return}

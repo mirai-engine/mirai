@@ -710,7 +710,7 @@ game_current :: proc(binary:string,hash:u64) -> bool {
 game_stamp_write :: proc(binary:string,hash:u64) {
     file:=project.cache_path(os.dir(binary),"game.stamp",allocator=context.temp_allocator)
     stamp:=game_stamp(binary,hash)
-    if stamp=="" || base.make_directory_all(os.dir(file))!=nil ||
+    if stamp=="" || os.make_directory_all(os.dir(file))!=nil ||
        serial.file_write_atomic(file,transmute([]u8)stamp)!=.None {_=os.remove(file)}
 }
 
@@ -728,7 +728,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
                 present:=game_current(job.published,current) if job.target==.Game else current==saved && base.is_file(job.published)
                 if job.target==.Game && !present && current==saved && built!="" &&
                    !project.path_same(built,job.published) && game_current(built,current) &&
-                   base.make_directory_all(os.dir(job.published))==nil && cached_binary_publish(job.published,built) {
+                   os.make_directory_all(os.dir(job.published))==nil && cached_binary_publish(job.published,built) {
                     game_stamp_write(job.published,current)
                     return job_target_done(job,.Built)
                 }

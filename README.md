@@ -42,7 +42,7 @@ build and open the included [demo](demo) from source (Windows Git Bash, Linux, o
 ./mirai play demo   # run the demo directly
 ```
 
-Building from source requires Odin `dev-2026-12` and your platform's graphics driver. Run
+Building from source requires Odin `dev-2026-12a` and your platform's graphics driver. Run
 `./mirai doctor` to check what is missing, or see
 [platform setup](.agents/skills/mirai-projects/references/projects.md#common-commands).
 

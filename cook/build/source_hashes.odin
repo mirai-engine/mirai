@@ -113,6 +113,6 @@ source_hashes_close :: proc(h:^Source_Hashes) {
     endian.unchecked_put_u32le(data,SOURCE_HASHES_MAGIC)
     copy(data[4:],bytes)
     file:=source_hashes_file(h.root)
-    if base.make_directory_all(os.dir(file))!=nil {return}
+    if os.make_directory_all(os.dir(file))!=nil {return}
     _=serial.file_write_atomic(file,data)
 }

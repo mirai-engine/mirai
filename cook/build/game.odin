@@ -92,7 +92,7 @@ game_cover :: proc(root:string,m:^project.Manifest) -> []u8 {
 game_catalog_write :: proc(folder,path:string,data:[]u8) -> bool {
     file:=project.path(folder,path,allocator=context.temp_allocator)
     if len(data)==0 {return !os.exists(file) || os.remove(file)==nil}
-    if base.make_directory_all(os.dir(file))!=nil {return false}
+    if os.make_directory_all(os.dir(file))!=nil {return false}
     _,err:=serial.file_write_changed(file,data)
     return err==.None
 }

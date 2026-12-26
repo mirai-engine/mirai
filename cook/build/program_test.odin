@@ -54,7 +54,7 @@ main :: proc() {
     }
     for file in files {
         path:=project.path(folder,file[0])
-        if !testing.expect(t,base.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil) {return}
+        if !testing.expect(t,os.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil) {return}
         if !testing.expect(t,os.write_entire_file(path,file[1])==nil) {return}
     }
     p,error:=project.open(folder,root)
@@ -199,13 +199,13 @@ main :: proc() {
     }
     for file in files {
         path:=project.path(folder,file[0])
-        if !testing.expect(t,base.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil) {return}
+        if !testing.expect(t,os.make_directory_all(path[:strings.last_index_byte(path,'/')])==nil) {return}
         if !testing.expect(t,os.write_entire_file(path,file[1])==nil) {return}
     }
     testing.expect_value(t,strings.count(files[2][1][:strings.index(files[2][1],"arena/refused.scene")],"\n")+1,FIXTURE_REFUSED_LINE)
     // The tables that declare Ammo and Weapon, with no rows.
     data:=project.path(folder,"assets/data")
-    if !testing.expect(t,base.make_directory_all(data)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(data)==nil) {return}
     column :: proc(name:string,kind:asset.Records_Kind,type:="") -> (c:asset.Records_Column) {
         base.text_set(c.name[:],name)
         c.kind=kind

@@ -181,7 +181,7 @@ fit counts in `lost`); naming them is the reader's job.
   engine binaries have it and the dev ones do not; a project's plugins and game, only with
   `build.debug`. Without it `profile.samples` names a frame by module and the start of its procedure
   (`plugin-physics-runtime-speed-….dll+0xea410`): the stack goes on above them.
-- **Procedures without unwind data.** With `-o:speed` Odin (dev-2026-12) gives no `uwtable` to what
+- **Procedures without unwind data.** With `-o:speed` Odin (dev-2026-12a) gives no `uwtable` to what
   LLVM finds `nounwind`, so on Windows many procedures that use the stack have no `.pdata` (700 of
   2185 in the release physics plugin, `gjk_run` among them). `stack_step` (`unwind_windows.odin`)
   finds their caller from their code (`std/x86/unwind.odin`), for samples and crash reports. It

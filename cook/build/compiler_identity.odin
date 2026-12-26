@@ -66,7 +66,7 @@ compiler_identity :: proc(root,compiler:string,update_cache:bool) -> (identity:u
         fmt.sbprintf(&b,"%s\t%x\t%x",compiler,signature,identity)
         for path in named {fmt.sbprintf(&b,"\t%s",path)}
         fmt.sbprintln(&b)
-        if base.make_directory_all(os.dir(file))==nil {_=serial.file_write_atomic(file,transmute([]u8)strings.to_string(b))}
+        if os.make_directory_all(os.dir(file))==nil {_=serial.file_write_atomic(file,transmute([]u8)strings.to_string(b))}
     }
     return identity,true
 }

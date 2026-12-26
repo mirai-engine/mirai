@@ -45,7 +45,7 @@ cmd_doctor :: proc(root:string,args:[]string) -> int {
         _,output,_,_:=subprocess.exec({command={compiler,"version"}},context.allocator)
         fields:=strings.fields(string(output))
         version:=len(fields)>0?fields[len(fields)-1]:"?"
-        report(&errors,strings.has_prefix(version,build.ODIN_RELEASE),fmt.tprintf("Odin %s",version),fmt.tprintf("the engine is developed with Odin %s",build.ODIN_RELEASE))
+        report(&errors,strings.has_suffix(version,build.ODIN_COMMIT),fmt.tprintf("Odin %s",version),fmt.tprintf("the engine is developed with Odin %s (%s)",build.ODIN_RELEASE,build.ODIN_COMMIT))
     }
     memory,_:=build.compiler_memory()
     switch {

@@ -4,7 +4,6 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:project"
-import "mirai:std/base"
 
 @(test)
 release_steps_run_from_the_game_loop_with_the_id_of_the_world :: proc(t:^testing.T) {
@@ -34,7 +33,7 @@ later_release :: proc(pools:^Pools) {}
 editor_release_attempt :: proc() {}
 `
     editor:=project.path(p.engine_root,"editor",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(editor)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(editor)==nil) {return}
     testing.expect_value(t,os.write_entire_file(project.path(editor,"release.odin",allocator=context.temp_allocator),editor_source),nil)
     output=world_generate(&p,context.temp_allocator)
     testing.expectf(t,errors_have(output.errors,"editor_release_attempt runs in release"),"%v",output.errors)

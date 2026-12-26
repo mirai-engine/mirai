@@ -14,7 +14,7 @@ contracts_project :: proc(t:^testing.T,name,core_source:string,game_source:="pac
     engine:=project.path(folder,"engine",allocator=context.temp_allocator)
     game:=project.path(folder,"project",allocator=context.temp_allocator)
     for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"game",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
+        if !testing.expect(t,os.make_directory_all(path)==nil) {return}
     }
     if !testing.expect(t,os.write_entire_file(project.path(engine,"core","data.odin",allocator=context.temp_allocator),core_source)==nil) {return}
     if !testing.expect(t,os.write_entire_file(project.path(game,"game","game.odin",allocator=context.temp_allocator),game_source)==nil) {return}
@@ -292,7 +292,7 @@ a_step_of_another_package_submits_a_debug_shape :: proc(t:^testing.T) {
     if folder=="" {return}
     engine:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
     game:=project.path(folder,"project",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(project.path(game,"game",allocator=context.temp_allocator))==nil) {return}
+    if !testing.expect(t,os.make_directory_all(project.path(game,"game",allocator=context.temp_allocator))==nil) {return}
     source:=`package game
 import "mirai:core"
 import "mirai:engine/render"

@@ -123,7 +123,7 @@ programs_start :: proc(s:^Session) {
     p.project=new(project.Project)
     p.project^=opened
     first,idle:=make([dynamic]string,context.temp_allocator),make([dynamic]string,context.temp_allocator)
-    for id in gpu.Shader_Id {if gpu.preview_shader(id) {append(&first,gpu.SHADERS[id].name)}}
+    for id in gpu.PREVIEW_SHADERS {append(&first,gpu.SHADERS[id].name)}
     if s.app.renderer!=nil {
         unused:=gpu.renderer_shaders_idle(s.app.renderer)
         for id in gpu.Shader_Id {if unused[id] {append(&idle,gpu.SHADERS[id].name)}}

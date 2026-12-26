@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -eo pipefail
 RUNNER_TEMP=${RUNNER_TEMP:-/tmp}
-ODIN_RELEASE=dev-2026-12
+ODIN_RELEASE=dev-2026-12a
 case "${RUNNER_OS:-Linux}" in
   Windows)
-    name="odin-windows-amd64-$ODIN_RELEASE.zip"
-    sha256=d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8 ;;
+    name="odin-windows-amd64-$ODIN_RELEASE-christmas.zip"
+    sha256=d5553b2200d810cdaf8b0a5bb9926a9b69d5626e7d857640327395a8045400d3 ;;
   Linux)
-    name="odin-linux-amd64-$ODIN_RELEASE.tar.gz"
-    sha256=ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01 ;;
+    name="odin-linux-amd64-$ODIN_RELEASE-christmas.tar.gz"
+    sha256=891edd28dd430925b1d22de0d73e731eb9a74d049bf16ee50244e970b94c00c3 ;;
   macOS)
-    name="odin-macos-arm64-$ODIN_RELEASE.tar.gz"
-    sha256=bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe ;;
+    name="odin-macos-arm64-$ODIN_RELEASE-christmas.tar.gz"
+    sha256=01f5c5149b86472ada5637d78bd8f21d65ff33c50039516bcc6358f321c138a1 ;;
   *) exit 1 ;;
 esac
 archive="$RUNNER_TEMP/$name"

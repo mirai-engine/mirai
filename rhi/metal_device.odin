@@ -1373,7 +1373,7 @@ mtl_swapchain_create :: proc(d: ^Device, surface: Surface_Desc) -> bool {
 	}
 	sc.texture = Texture(pool_add(&d.textures, t))
 	error: Thread_Create_Error
-	sc.acquire.worker, error = device_thread_create(d, mtl_acquire_worker, sc)
+	sc.acquire.worker, error = device_thread_create(d, "gpu acquire", mtl_acquire_worker, sc)
 	if error != .None {set_error(d, "the drawable acquisition thread could not start: %s", thread_create_text(error)); return false}
 	thread.start(sc.acquire.worker)
 	d.has_swapchain = true

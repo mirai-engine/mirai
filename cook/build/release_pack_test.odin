@@ -448,7 +448,7 @@ release_sources_only_allows_a_missing_engine_head_for_local_builds :: proc(t:^te
     state,_,_,e:=subprocess.exec({working_dir=root,command={"git","init","-q"}},context.allocator)
     if !testing.expect(t,e==nil && state.exit_code==0) {return}
     owner:=project.path(root,"project")
-    testing.expect(t,base.make_directory_all(owner)==nil)
+    testing.expect(t,os.make_directory_all(owner)==nil)
     unversioned:bool
     testing.expect_value(t,release_sources(owner,root,unversioned=&unversioned),"")
     testing.expect(t,unversioned)
@@ -463,7 +463,7 @@ release_sources_reuses_only_settled_unchanged_files :: proc(t:^testing.T) {
     root:=base.test_folder(t,"game-inputs")
     owner:=project.path(root,"game")
     assets:=project.path(owner,"assets")
-    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(assets)==nil) {return}
     testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE),`{"commit":"test"}`)==nil)
     old:=time.time_add(time.now(),-time.Hour)
     manifest:=project.path(owner,project.PROJECT_FILE)
@@ -524,7 +524,7 @@ game_sources_reuse_the_snapshot_without_requiring_it :: proc(t:^testing.T) {
     root:=base.test_folder(t,"game-snapshot")
     owner:=project.path(root,"project",allocator=a)
     assets:=project.path(owner,"assets",allocator=a)
-    if !testing.expect(t,base.make_directory_all(assets)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(assets)==nil) {return}
     testing.expect(t,os.write_entire_file(project.path(root,project.ENGINE_FILE,allocator=a),`{"commit":"test"}`)==nil)
     manifest:=project.path(owner,project.PROJECT_FILE,allocator=a)
     tile:=project.path(assets,"tile.bin",allocator=a)

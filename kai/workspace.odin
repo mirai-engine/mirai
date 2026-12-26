@@ -430,7 +430,8 @@ workspace_lines :: proc(s:^store.Store,root:string) -> (repo:Repo_Id,lines:[]Rev
 head_let_go :: proc(s:^store.Store,op:store.Hash,h:Revision) -> bool {
     read_view :: proc(s:^store.Store,o:^Operation) -> (v:View,ok:bool) {
         view_init(&v,context.temp_allocator)
-        return v,view_get(s,o.view,&v)==.None
+        ok=view_get(s,o.view,&v)==.None
+        return
     }
     o:=op_get_kept(s,op) or_return
     now:=read_view(s,&o) or_return
@@ -466,7 +467,8 @@ workspace_view_of :: proc(s:^store.Store,root:string) -> (head:State_Head,v:View
     o,e:=op_get(s,op,context.temp_allocator)
     if e!=.None {return}
     view_init(&v,context.temp_allocator)
-    return head,v,view_get(s,o.view,&v)==.None
+    ok=view_get(s,o.view,&v)==.None
+    return
 }
 
 // What the workspace at root is on, read without its lock, a snapshot or a

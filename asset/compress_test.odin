@@ -1,5 +1,6 @@
 package asset
 
+import "core:os"
 import "core:testing"
 import "mirai:std/compressor/data"
 import "mirai:project"
@@ -269,7 +270,7 @@ a_project_is_compressed_as_its_manifest_says :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"project")
     if folder=="" {return}
     root:=project.path(folder,"game",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(root)==nil)
+    testing.expect(t,os.make_directory_all(root)==nil)
     testing.expect_value(t,project_codecs(root),Codecs.Compressed)
     Case :: struct {compression:string,error:project.Error_Code,result:Codecs}
     cases:=[?]Case{

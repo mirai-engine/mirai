@@ -29,7 +29,7 @@ live_code_hash_names_sources_by_content_and_relative_path :: proc(t:^testing.T) 
     }
     write :: proc(t:^testing.T,root,name,text:string) {
         path:=project.path(root,name)
-        testing.expect_value(t,base.make_directory_all(os.dir(path)),nil)
+        testing.expect_value(t,os.make_directory_all(os.dir(path)),nil)
         testing.expect_value(t,os.write_entire_file(path,transmute([]u8)text),nil)
     }
     for path in files {write(t,host,path,"one\ntwo")}
@@ -192,8 +192,8 @@ a_fresh_checkout_keeps_the_guest_chat_only_within_the_same_session :: proc(t:^te
     a:=context.temp_allocator
     from:=project.path(old.root,".mirai/ai/chat.db",allocator=a)
     to:=project.path(next.root,".mirai/ai/chat.db",allocator=a)
-    testing.expect_value(t,base.make_directory_all(os.dir(from)),nil)
-    testing.expect_value(t,base.make_directory_all(project.path(next.root,".mirai",allocator=a)),nil)
+    testing.expect_value(t,os.make_directory_all(os.dir(from)),nil)
+    testing.expect_value(t,os.make_directory_all(project.path(next.root,".mirai",allocator=a)),nil)
     testing.expect_value(t,os.write_entire_file(from,"guest"),nil)
     old.client,next.client=1,2
     testing.expect(t,live_checkout_chats(&old,&next) && os.exists(from) && !os.exists(to))

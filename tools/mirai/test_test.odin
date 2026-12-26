@@ -39,7 +39,7 @@ checkout_sources_include_new_packages_and_skip_ignored_and_deleted_files :: proc
     testing.expect(t,os.write_entire_file(join(root,".gitignore"),"ignored/\n")==nil)
     for path in ([]string{"old/a.odin","old/deleted.odin","new/b.odin","ignored/c.odin"}) {
         file:=join(root,path)
-        testing.expect(t,base.make_directory_all(os.dir(file))==nil)
+        testing.expect(t,os.make_directory_all(os.dir(file))==nil)
         testing.expect(t,os.write_entire_file(file,"package example\n")==nil)
     }
     for command in ([][]string{{"git","init","-q"},{"git","add","old"}}) {
@@ -241,7 +241,7 @@ a_package_with_no_test_to_run_is_not_built :: proc(t:^testing.T) {
         {"gpu","gpu_test.odin","package gpu\n\n@(test)\ndraws :: proc(t:^testing.T) {device:=shared_device.take_or_skip(t)}\n"},
     }
     for source in sources {
-        testing.expect(t,base.make_directory_all(join(root,source[0]))==nil)
+        testing.expect(t,os.make_directory_all(join(root,source[0]))==nil)
         testing.expect(t,os.write_entire_file(join(root,source[0],source[1]),source[2])==nil)
     }
     cases:=[?]struct{folder,name:string,no_gpu,ok,nothing:bool}{
@@ -294,7 +294,7 @@ the_failed_tests_are_those_of_before_that_did_not_run_and_those_that_failed_now 
 a_package_is_found_relative_to_the_working_folder :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     folder:=project.path_absolute(fmt.tprintf("mirai-package-%d",os.get_pid()),context.temp_allocator)
-    testing.expect(t,base.make_directory_all(folder)==nil)
+    testing.expect(t,os.make_directory_all(folder)==nil)
     defer os.remove_all(folder)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.odin",folder),`package a`)==nil)
     testing.expect_value(t,package_folder("/nowhere",os.base(folder)),folder)
@@ -313,7 +313,7 @@ test_subtrees_select_each_package_once_in_folder_order :: proc(t:^testing.T) {
         "src/cook/build/x_test.odin","src/plain.odin",
     }) {
         path:=project.path(root,file)
-        testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,"package example\n")==nil)
     }
     src:=[]string{"src/a","src/a/sub","src/cook/build","src/z"}
@@ -382,7 +382,7 @@ gpu_tests_share_one_pipeline_store_across_worktrees :: proc(t:^testing.T) {
     main:=project.path(folder,"main")
     tree:=project.path(main,".git","worktrees","side")
     side:=project.path(folder,"side")
-    testing.expect(t,base.make_directory_all(tree)==nil && base.make_directory_all(side)==nil)
+    testing.expect(t,os.make_directory_all(tree)==nil && os.make_directory_all(side)==nil)
     testing.expect(t,os.write_entire_file(project.path(tree,"commondir"),"../..\n")==nil)
     testing.expect(t,os.write_entire_file(project.path(side,".git"),fmt.tprintf("gitdir: %s\n",tree))==nil)
     expected:=project.path(main,".mirai","cache","tests",project.TEST_PIPELINES_FILE)

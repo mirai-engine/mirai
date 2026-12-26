@@ -26,10 +26,10 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     sources:=[]string{"game","editor","plugins/kit/runtime"}
     package_names:=[]string{"game","tools","kit"}
     for path in ([]string{project.path(engine,"core",allocator=context.temp_allocator),project.path(game,"assets","pets",allocator=context.temp_allocator)}) {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return}
+        if !testing.expect(t,os.make_directory_all(path)==nil) {return}
     }
     for source in sources {
-        if !testing.expect(t,base.make_directory_all(project.path(game,source,allocator=context.temp_allocator))==nil) {return}
+        if !testing.expect(t,os.make_directory_all(project.path(game,source,allocator=context.temp_allocator))==nil) {return}
     }
     if !testing.expect(t,os.write_entire_file(project.path(engine,"core","core.odin",allocator=context.temp_allocator),"package core\n")==nil) {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -42,7 +42,7 @@ a_path_of_an_asset_in_the_code_names_one_or_the_check_says_where :: proc(t:^test
     dog.doc.id={0xd0,3}
     dog.doc.kind_version=asset.SCENE_VERSION-1
     old_folder:=project.path(game,"assets","pets","old",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(old_folder)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(old_folder)==nil) {return}
     old:=project.path(old_folder,"Old.prefab",allocator=context.temp_allocator)
     testing.expect_value(t,asset.scene_save(&dog,old),asset.Error.None)
     asset.scene_destroy(&dog)

@@ -230,7 +230,7 @@ present_start :: proc(d: ^Device) -> bool {
 	p.head, p.count, p.busy, p.quit = 0, 0, false, false
 	p.interval_ns, p.last_ended_ns, p.last_shown_ns = 0, 0, 0
 	error: Thread_Create_Error
-	p.worker, error = device_thread_create(d, present_worker, d)
+	p.worker, error = device_thread_create(d, "gpu present", present_worker, d)
 	if error != .None {
 		present_backend_stop(d)
 		present_pairs_destroy(d)

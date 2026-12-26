@@ -42,7 +42,7 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     folder:=base.test_folder(t,"editor-project")
     if folder=="" {return}
     root:=project.path(folder,"game",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(project.path(root,"assets/scenes",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(root,"assets/scenes",allocator=context.temp_allocator))==nil)
     m:=project.manifest_default("Game")
     file:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
     testing.expect_value(t,project.manifest_write(file,&m).code,project.Error_Code.None)
@@ -77,7 +77,7 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     }
 
     // engine.describe says of a plugin that is off what it would give a scene, from its sources, and what turns it on.
-    testing.expect(t,base.make_directory_all(project.path(root,"plugins/beta/runtime",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(root,"plugins/beta/runtime",allocator=context.temp_allocator))==nil)
     testing.expect(t,os.write_entire_file(project.path(root,"plugins/beta/runtime/data.odin",allocator=context.temp_allocator),"package beta\n@(component,description=\"What it is.\")\nThing :: struct {}\n")==nil)
     error:=api_test_execute(state,&out,"engine.describe",`{"plugin":"beta"}`)
     testing.expect_value(t,error.code,0)

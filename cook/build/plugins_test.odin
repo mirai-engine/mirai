@@ -193,7 +193,7 @@ a_plugin_library_is_linked_against_a_stub_made_ahead :: proc(t:^testing.T) {
     if folder=="" {return}
     sources:=project.path(folder,"a folder","plugins")
     libraries:=project.path(folder,"a folder","lib")
-    testing.expect(t,base.make_directory_all(project.path(sources,"thing/runtime"))==nil && base.make_directory_all(libraries)==nil)
+    testing.expect(t,os.make_directory_all(project.path(sources,"thing/runtime"))==nil && os.make_directory_all(libraries)==nil)
     testing.expect(t,os.write_entire_file(project.path(sources,"thing/runtime/answer.odin"),"package thing\n\nanswer :: proc() -> i32 {return 42}\n")==nil)
     file:="plugin-thing-runtime-minimal-00000001"
     lib:=Plugin_Library{name="thing",path="thing/runtime",packages={"thing/runtime"},root=sources,file=file,
@@ -207,7 +207,7 @@ a_plugin_library_is_linked_against_a_stub_made_ahead :: proc(t:^testing.T) {
 
     // A program links against the stub before the library is built.
     program:=project.path(folder,"program")
-    testing.expect(t,base.make_directory_all(program)==nil)
+    testing.expect(t,os.make_directory_all(program)==nil)
     testing.expect(t,os.write_entire_file(project.path(program,"main.odin"),"package main\n\nimport \"core:os\"\nimport thing \"plugins:thing/runtime\"\n\nmain :: proc() {os.exit(int(thing.answer()))}\n")==nil)
     executable:=project.path(libraries,strings.concatenate({"program",project.EXECUTABLE_SUFFIX}))
     command:=make([dynamic]string)
@@ -308,7 +308,7 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
     if !testing.expect_value(t,len(libraries),1) {return}
     testing.expect_value(t,len(libraries[0].packages),2)
     testing.expect(t,slice.contains(libraries[0].packages,"thing/runtime") && slice.contains(libraries[0].packages,"thing/runtime/sim"))
-    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
 
     job:=plugin_job(&p,compiler)
     defer plugin_job_end(job)
@@ -329,7 +329,7 @@ a_part_with_folders_is_one_library_that_the_shared_cache_keeps :: proc(t:^testin
 
     // A program that imports the packages through the declarations links against the library.
     program:=project.path(folder,"program")
-    testing.expect(t,base.make_directory_all(program)==nil)
+    testing.expect(t,os.make_directory_all(program)==nil)
     testing.expect(t,os.write_entire_file(project.path(program,"main.odin"),"package main\n\nimport \"core:os\"\nimport thing \"plugins:thing/runtime\"\nimport \"plugins:thing/runtime/sim\"\n\nmain :: proc() {os.exit(int(thing.doubled(2))-int(sim.answer())+21)}\n")==nil)
     executable:=project.path(plugins_libraries_folder(p.root),strings.concatenate({"split",project.EXECUTABLE_SUFFIX}))
     command:=make([dynamic]string)
@@ -475,7 +475,7 @@ a_plugin_step_receives_a_params_struct_through_its_library :: proc(t:^testing.T)
     if !testing.expectf(t,job.result.status==.Running,"the library builds: %v %s",job.result.diagnostics,job.result.text) {return}
 
     program:=project.path(folder,"program")
-    testing.expect(t,base.make_directory_all(program)==nil)
+    testing.expect(t,os.make_directory_all(program)==nil)
     testing.expect(t,os.write_entire_file(project.path(program,"main.odin"),"package main\n\nimport \"core:os\"\nimport \"mirai:core\"\nimport thing \"plugins:thing/runtime\"\n\nmain :: proc() {\n    probes:core.Table(core.Probe)\n    asks:core.Asks\n    thing.thing_probe(core.Prober{probes=&probes,asks=&asks})\n    os.exit(int(probes.values[1].value)+int(asks.count))\n}\n")==nil)
     executable:=project.path(plugins_libraries_folder(p.root),strings.concatenate({"params",project.EXECUTABLE_SUFFIX}))
     command:=make([dynamic]string)
@@ -529,7 +529,7 @@ an_any_of_a_type_of_what_links_against_a_library_formats_where_it_is_called :: p
     if !testing.expectf(t,library_error==nil && built_library.exit_code==0,"the library does not build:\n%s",string(library_errors)) {return}
 
     program:=project.path(folder,"program")
-    testing.expect(t,base.make_directory_all(program)==nil)
+    testing.expect(t,os.make_directory_all(program)==nil)
     main_text:="package main\n\nimport \"core:os\"\nimport \"mirai:thing\"\n\nKind :: enum u8 {Fire,Cancel,Section}\nRequest :: struct {kind:Kind,at:i32}\n\nmain :: proc() {\n    buffer:[128]u8\n    text:=thing.report(buffer[:],\"a %v of %v, %d\",Kind.Cancel,Request{.Section,7},thing.count(41))\n    os.write(os.stdout,transmute([]u8)text)\n}\n"
     testing.expect(t,os.write_entire_file(project.path(program,"main.odin"),main_text)==nil)
     executable:=project.path(out,strings.concatenate({"program",project.EXECUTABLE_SUFFIX}))
@@ -567,7 +567,7 @@ plugin_libraries_compile_at_once_against_their_stubs :: proc(t:^testing.T) {
     engine,game:=fixture_write(t,folder,files)
     p,error:=project.open(game,engine)
     if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
-    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
 
     job:=plugin_job(&p,compiler)
     defer plugin_job_end(job)
@@ -621,7 +621,7 @@ show :: proc() -> i32 {return tool.read()}
     })
     p,error:=project.open(game,engine)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
-    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
     independent:=`package tool
 // import "project:game/support"
 read :: proc() -> i32 {return 0}
@@ -663,7 +663,7 @@ read :: proc() -> i32 {return data.answer()}
             copy:=project.path(folder,"other")
             for name in ([]string{"project.mirai","game/support/data.odin","editor/main.odin","editor/tool/tool.odin"}) {
                 dest:=project.path(copy,name)
-                testing.expect_value(t,base.make_directory_all(os.dir(dest)),nil)
+                testing.expect_value(t,os.make_directory_all(os.dir(dest)),nil)
                 testing.expect_value(t,os.copy_file(dest,project.path(game,name)),nil)
             }
             other,opened:=project.open(copy,engine)
@@ -860,7 +860,7 @@ reactivating_a_plugin_restores_its_parts_from_the_cache :: proc(t:^testing.T) {
     engine,game:=plugin_graph_write(t,folder)
     p,error:=project.open(game,engine)
     if !testing.expectf(t,error.code==.None,"the project opens: %v",error) {return}
-    testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
+    testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil)
     old:=time.time_add(time.now(),-time.Minute)
     base_source:=project.path(engine,"plugins","base_thing/runtime/base.odin")
     testing.expect_value(t,os.change_times(base_source,old,old),nil)

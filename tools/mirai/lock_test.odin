@@ -39,7 +39,7 @@ two_projects_build_side_by_side :: proc(t:^testing.T) {
     if folder=="" {return}
     engine,a,b:=join(folder,"engine"),join(folder,"a"),join(folder,"b")
     for made in ([3]string{engine,a,b}) {
-        if !testing.expect(t,base.make_directory_all(made)==nil) {return}
+        if !testing.expect(t,os.make_directory_all(made)==nil) {return}
     }
     environment,_:=subprocess.inherited_environment()
     append(&environment,strings.concatenate({LOCK_TEST_HELPER,"=",folder},context.temp_allocator))

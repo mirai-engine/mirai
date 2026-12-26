@@ -439,8 +439,7 @@ schema_push :: proc(s:^Schema,id:typeid,type:Type) -> (Type_Index,bool) {
     index:=Type_Index(len(s.types))
     type:=type
     type.id=id
-    // The type goes in first and comes out when the map has no room for it:
-    // delete_key on a map[typeid] keeps odin -o:speed from ending (ODIN_WORKAROUNDS).
+    // The type goes in first and comes out when the map has no room for it.
     if _,error:=append(&s.types,type);error==nil {
         s.lookup[id]=index
         if id in s.lookup {return index,true}

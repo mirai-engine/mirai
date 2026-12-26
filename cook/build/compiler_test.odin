@@ -52,7 +52,7 @@ plugin_fingerprints_publish_each_roots_rows_together :: proc(t:^testing.T) {
         project.path(game,"game.odin",allocator=context.temp_allocator),
     }
     for path in sources {
-        if !testing.expect(t,base.make_directory_all(os.dir(path))==nil &&
+        if !testing.expect(t,os.make_directory_all(os.dir(path))==nil &&
             os.write_entire_file(path,"package library")==nil &&
             os.change_times(path,time.unix(100,0),time.unix(100,0))==nil) {return}
     }
@@ -77,7 +77,7 @@ build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts ::
     for &root in roots {
         root=base.test_folder(t,"fingerprint-root")
         if root=="" {return}
-        if !testing.expect(t,base.make_directory_all(project.path(root,"core",allocator=context.temp_allocator))==nil) {return}
+        if !testing.expect(t,os.make_directory_all(project.path(root,"core",allocator=context.temp_allocator))==nil) {return}
     }
     hashes,linked:[2]u64
     for root,i in roots {
@@ -97,7 +97,7 @@ build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts ::
     for name,i in ([3]string{"demo","demo/.mirai/tmp/copy","a-guest"}) {
         folder:=project.path(roots[0],name,allocator=context.temp_allocator)
         file:=project.path(folder,"game","game.odin",allocator=context.temp_allocator)
-        if !testing.expect(t,base.make_directory_all(os.dir(file))==nil && os.write_entire_file(file,"package game")==nil) {return}
+        if !testing.expect(t,os.make_directory_all(os.dir(file))==nil && os.write_entire_file(file,"package game")==nil) {return}
         inputs:=[4]string{file,source,project.path(folder,"data",allocator=context.temp_allocator),project.path(roots[0],"constants",allocator=context.temp_allocator)}
         if i==2 {inputs[2],inputs[3]=inputs[3],inputs[2]}
         copies[i],_=fingerprint(roots[0],"odin",{fmt.tprintf("-collection:project=%s",folder)},inputs[:],project_folder=folder)
@@ -124,7 +124,7 @@ the_compiler_counts_by_its_content_and_the_libraries_beside_it :: proc(t:^testin
     folder:=project.path(root,".deps","odin","dist",allocator=context.temp_allocator)
     compiler:=project.path(folder,strings.concatenate({"odin",project.EXECUTABLE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)
     llvm:=project.path(folder,"libs","libLLVM.dylib",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(os.dir(llvm))==nil) {return}
+    if !testing.expect(t,os.make_directory_all(os.dir(llvm))==nil) {return}
     written :: proc(t:^testing.T,root,file,text:string,at:i64) -> u64 {
         testing.expect(t,os.write_entire_file(file,text)==nil)
         testing.expect(t,os.change_times(file,time.unix(at,0),time.unix(at,0))==nil)
@@ -353,7 +353,7 @@ build_fingerprint_gives_the_masked_identity_in_the_same_reading :: proc(t:^testi
     folder:=base.test_folder(t,"fingerprint_masked")
     if folder=="" {return}
     decl:=project.path(folder,"decl",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(decl)==nil) {return}
     source:=project.path(folder,"main.odin",allocator=context.temp_allocator)
     declared:=project.path(decl,"a.odin",allocator=context.temp_allocator)
     compiler:=project.path(folder,"compiler","odin",allocator=context.temp_allocator)
@@ -434,7 +434,7 @@ build_fingerprint_takes_the_hash_of_an_unchanged_source_from_its_stat_row :: pro
     if folder=="" {return}
     source:=project.path(folder,"code","main.odin",allocator=context.temp_allocator)
     compiler:=project.path(folder,"compiler","odin",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(os.dir(source))==nil && os.write_entire_file(source,"package main // a")==nil) {return}
+    if !testing.expect(t,os.make_directory_all(os.dir(source))==nil && os.write_entire_file(source,"package main // a")==nil) {return}
     fresh,_:=fingerprint(folder,compiler,nil,{source})
     testing.expect(t,!os.exists(source_hashes_file(folder)),"a source written now keeps no row")
     old:=time.time_add(time.now(),-time.Minute)

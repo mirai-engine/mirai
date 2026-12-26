@@ -217,12 +217,12 @@ render_projects_follow_the_checkout_only_when_inside_it :: proc(t:^testing.T) {
     game:=join(folder,"engine-games","Dreamscape")
     id,inside:=measure_project_path(root,game)
     testing.expect(t,!inside && id==game)
-    if !testing.expect(t,base.make_directory_all(game)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(game)==nil) {return}
     for checkout in ([]string{game,join(game,"assets"),root}) {
         _,built:=render_other_checkout("base",checkout,id,false)
         testing.expect(t,!built && !os.exists(join(checkout,".mirai")))
     }
-    if !testing.expect(t,base.make_directory_all(join(root,"tools","mirai"))==nil) {return}
+    if !testing.expect(t,os.make_directory_all(join(root,"tools","mirai"))==nil) {return}
     for name in ([2]string{"AGENTS.md","mirai"}) {testing.expect(t,os.write_entire_file(join(root,name),"")==nil)}
     testing.expect_value(t,measure_checkout_problem(root,game),"")
     testing.expect(t,measure_checkout_problem(root,game,root)!="")
@@ -515,7 +515,7 @@ render_base_prepare_refuses_a_folder_that_is_not_a_worktree :: proc(t:^testing.T
     if !testing.expect(t,created) {return}
     commit(t,root,"one");commit(t,root,"two")
     folder:=join(root,".worktrees","render-base")
-    testing.expect(t,base.make_directory_all(folder)==nil && os.write_entire_file(join(folder,"left.txt"),"left")==nil)
+    testing.expect(t,os.make_directory_all(folder)==nil && os.write_entire_file(join(folder,"left.txt"),"left")==nil)
     _,ok,_:=render_base_prepare(root,"main~1","demo")
     testing.expect(t,!ok)
     branch,attached:=render_git(root,"symbolic-ref","--short","HEAD")
@@ -536,7 +536,7 @@ render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T
     _,created:=render_git(root,"init","--quiet","--initial-branch=main")
     if !testing.expect(t,created) {return}
     assets:=join(root,"demo","assets","raft")
-    testing.expect(t,base.make_directory_all(assets)==nil)
+    testing.expect(t,os.make_directory_all(assets)==nil)
     testing.expect(t,os.write_entire_file(join(assets,"raft.scene"),"a scene of a raft")==nil)
     testing.expect(t,os.write_entire_file(join(root,"demo","assets","sky.scene"),"a scene of a sky")==nil)
     git(t,root,"add",".")

@@ -217,7 +217,8 @@ manifest_default :: proc(name:string) -> (m:Manifest) {
 manifest_parse :: proc(text:string) -> (m:Manifest,error:Error) {
     m=manifest_default("")
     if error=value_parse(text,&m,Manifest);error.code!=.None {return}
-    return m,manifest_validate(&m)
+    error=manifest_validate(&m)
+    return
 }
 
 // Sets over m the fields a JSON object has, as a file would: what it does not
@@ -306,7 +307,8 @@ lower_hex :: proc(text:string) -> bool {
 
 plugin_parse :: proc(text:string) -> (m:Plugin_Manifest,error:Error) {
     if error=value_parse(text,&m,Plugin_Manifest);error.code!=.None {return}
-    return m,plugin_validate(&m)
+    error=plugin_validate(&m)
+    return
 }
 
 plugin_read :: proc(path:string) -> (m:Plugin_Manifest,error:Error) {

@@ -136,9 +136,9 @@ builds_sweep_the_machine_store_once_a_day_and_remove_retired_caches :: proc(t:^t
     testing.expect(t,!kept(due,"third") && kept(due,"fresh"),"what is due goes at a close")
 
     for name in RETIRED_CACHES {
-        testing.expect(t,base.make_directory_all(workspace.cache_folder(folder,name,a))==nil)
+        testing.expect(t,os.make_directory_all(workspace.cache_folder(folder,name,a))==nil)
     }
-    testing.expect(t,base.make_directory_all(workspace.cache_folder(folder,"shaders/reflection",a))==nil)
+    testing.expect(t,os.make_directory_all(workspace.cache_folder(folder,"shaders/reflection",a))==nil)
     retired_caches_remove(folder)
     for name in RETIRED_CACHES {
         testing.expectf(t,!os.exists(workspace.cache_folder(folder,name,a)),"%s goes",name)

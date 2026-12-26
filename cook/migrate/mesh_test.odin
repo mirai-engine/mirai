@@ -82,8 +82,9 @@ mesh_sheet :: proc(side:int,flags:asset.Mesh_Flags,dag:bool) -> (g:asset.Mesh_Ge
             append(&indices,a,a+row,a+1,a+1,a+row,a+row+1)
         }
     }
-    if dag {return g,asset.mesh_build_dag({vertices=vertices[:],flags=flags},indices[:],&g)}
-    return g,asset.mesh_build({vertices=vertices[:],flags=flags},indices[:],&g)
+    if dag {ok=asset.mesh_build_dag({vertices=vertices[:],flags=flags},indices[:],&g)}
+    else {ok=asset.mesh_build({vertices=vertices[:],flags=flags},indices[:],&g)}
+    return
 }
 
 // A mesh of version 15 migrates once to one of version 16 that reads the same

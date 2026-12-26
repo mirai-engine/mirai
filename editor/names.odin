@@ -345,7 +345,9 @@ api_name_rename :: proc(s:^Session,call:^api.Call) {
         return
     }
     if error:=names_rename(s,info,t.type,name,to);error!=.None {
-        api.call_failf(call,api.INVALID_PARAMS,"%s",names_error_text(error,type,error==.Invalid_Name || error==.Taken || error==.Action_Not_Declared?to:name))
+        // or_chain_phi: a set and not `||` (docs/ODIN_WORKAROUNDS.md).
+        shown:=to if error in bit_set[Names_Error]{.Invalid_Name,.Taken,.Action_Not_Declared} else name
+        api.call_failf(call,api.INVALID_PARAMS,"%s",names_error_text(error,type,shown))
         return
     }
     api.call_result(call,Api_Name_Rename_Result).building=s.build.phase==.Running

@@ -395,7 +395,7 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
         if !reached[at] || left[at] {continue}
         if slash:=strings.last_index_byte(file.path,'/');slash>=0 && file.path[:slash]!=parent {
             parent=file.path[:slash]
-            if base.make_directory_all(fmt.tprintf("%s/%s",desc.output,parent))!=nil {
+            if os.make_directory_all(fmt.tprintf("%s/%s",desc.output,parent))!=nil {
                 work.first_error=at
                 work.results[at].error,work.results[at].detail=.Write_Failed,work_text(&work,"%s",file.path)
                 break

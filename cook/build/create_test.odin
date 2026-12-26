@@ -42,7 +42,7 @@ cleaning_the_build_cache_keeps_the_kai_workspace_and_the_project :: proc(t:^test
     join :: proc(parts:..string) -> string {return project.path(..parts,allocator=context.temp_allocator)}
     write :: proc(t:^testing.T,file:string,loc:=#caller_location) {
         dir,_:=os.split_path(file)
-        testing.expect(t,base.make_directory_all(dir)==nil,loc=loc)
+        testing.expect(t,os.make_directory_all(dir)==nil,loc=loc)
         testing.expect(t,os.write_entire_file(file,"x")==nil,loc=loc)
     }
     gone:=[]string{".mirai/build/editor.stamp",".mirai/shaders/a.metallib",".mirai/gen/world.odin",".mirai/cache/registry",".mirai/plugins/lib/a.dylib",".mirai/shader-cache/generation.json",join(".mirai",project.library_file("editor",context.temp_allocator))}

@@ -8,7 +8,6 @@ import "mirai:core"
 import erender "mirai:engine/render"
 import escene "mirai:engine/scene"
 import "mirai:project"
-import "mirai:std/base"
 import "mirai:std/serial"
 
 Schema_Generate :: proc(p:^project.Project) -> (data:[]u8,problem:string)
@@ -30,7 +29,7 @@ scene_types :: proc(p:^Project,opened:^project.Project,generate:Schema_Generate)
     sources,problem:=scene_tables(p,data)
     if problem!=.None {return fmt.tprintf("could not generate component layouts (%v)",problem)}
     if sources!=current {return "component sources changed during generation, retry the command"}
-    if base.make_directory_all(os.dir(path))!=nil ||
+    if os.make_directory_all(os.dir(path))!=nil ||
        serial.file_write_atomic(path,data)!=.None {return fmt.tprintf("cannot write %s",path)}
     return ""
 }

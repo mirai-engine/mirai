@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import img "mirai:cook/image"
 import "mirai:project"
-import "mirai:std/base"
 import "mirai:std/subprocess"
 
 // Writes the metadata, PkgInfo and official AppIcon.icns of Mirai.app under
@@ -17,7 +16,7 @@ package_macos_app_scaffold :: proc(out,version:string) -> (bundle:string,ok:bool
     contents:=join(bundle,"Contents")
     macos_dir:=join(contents,"MacOS")
     resources:=join(contents,"Resources")
-    if base.make_directory_all(macos_dir)!=nil || base.make_directory_all(resources)!=nil {
+    if os.make_directory_all(macos_dir)!=nil || os.make_directory_all(resources)!=nil {
         fmt.eprintfln("mirai package: could not create %s",bundle)
         return "",false
     }

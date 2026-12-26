@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
+import "core:os"
 import "mirai:asset"
 import "mirai:host"
 import gpu "mirai:render"
@@ -158,7 +159,7 @@ procedural_cache_set :: proc(p:^Procedural,folder:string) -> bool {
     if p==nil {return false}
     p.cache={}
     if folder=="" {return true}
-    if len(folder)>=PROCEDURAL_CACHE_BYTES || base.make_directory_all(folder)!=nil {return false}
+    if len(folder)>=PROCEDURAL_CACHE_BYTES || os.make_directory_all(folder)!=nil {return false}
     base.text_set(p.cache[:],folder)
     return true
 }

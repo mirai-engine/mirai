@@ -44,13 +44,13 @@ a_sweep_deletes_only_the_scratch_no_lock_holds_and_unchanged_for_its_age :: proc
     held_locks:=make([dynamic]string)
     for e in entries {
         path:=project.path(temporary,e.file)
-        testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.make_directory_all(os.dir(path))==nil)
         testing.expect(t,os.write_entire_file(path,e.file)==nil)
         if e.newer!="" {testing.expect(t,os.write_entire_file(project.path(temporary,e.newer),e.newer)==nil)}
         if e.lock=="" {continue}
         // On Windows an open lock shares nothing, so backdate its file before taking it.
         lock_path:=project.path(temporary,e.lock)
-        testing.expect(t,base.make_directory_all(os.dir(lock_path))==nil)
+        testing.expect(t,os.make_directory_all(os.dir(lock_path))==nil)
         testing.expect(t,os.write_entire_file(lock_path,"")==nil)
         testing.expect(t,os.change_times(lock_path,old,old)==nil)
         lock,locked:=workspace.lock_acquire(lock_path,"the test")

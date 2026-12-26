@@ -12,13 +12,13 @@ a_folder_is_made_and_filled_by_a_copy_also_when_it_is_already_there :: proc(t:^t
     at :: proc(root,name:string) -> string {return fmt.tprintf("%s/%s",root,name)}
     source:=at(root,"source")
     for path in ([]string{at(source,"inner"),at(source,"inner"),source,root}) {
-        testing.expectf(t,make_directory_all(path)==nil,"%q",path)
+        testing.expectf(t,os.make_directory_all(path)==nil,"%q",path)
     }
     for name in ([]string{"top.txt","inner/below.txt"}) {
         testing.expect(t,os.write_entire_file(at(source,name),transmute([]u8)string(name))==nil)
     }
-    testing.expect(t,make_directory_all(at(source,"top.txt"))!=nil,"a file is not a folder")
-    testing.expect(t,make_directory_all(at(source,"top.txt/below"))!=nil,"nor is what is below a file")
+    testing.expect(t,os.make_directory_all(at(source,"top.txt"))!=nil,"a file is not a folder")
+    testing.expect(t,os.make_directory_all(at(source,"top.txt/below"))!=nil,"nor is what is below a file")
     there:=at(root,"there")
     testing.expect(t,os.make_directory(there)==nil)
     for target in ([]string{at(root,"new/deep"),there}) {
@@ -44,7 +44,7 @@ a_folder_is_made_and_filled_by_a_copy_also_when_it_is_already_there :: proc(t:^t
 a_folder_lists_its_files_and_folders_with_their_size_and_time :: proc(t:^testing.T) {
     root:=test_folder(t,"folder_list")
     if root=="" {return}
-    testing.expect(t,make_directory_all(fmt.tprintf("%s/inner",root))==nil)
+    testing.expect(t,os.make_directory_all(fmt.tprintf("%s/inner",root))==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/seven.bin",root),[]u8{1,2,3,4,5,6,7})==nil)
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/inner/below.txt",root),[]u8{1})==nil)
     stated,_:=os.stat(fmt.tprintf("%s/seven.bin",root),context.temp_allocator)
@@ -80,7 +80,7 @@ a_listing_of_sources_leaves_out_hidden_names_and_links :: proc(t:^testing.T) {
     root:=test_folder(t,"source_list")
     if root=="" {return}
     at :: proc(root,name:string) -> string {return fmt.tprintf("%s/%s",root,name)}
-    for folder in ([]string{"inner",".trash","inner/.git"}) {testing.expect(t,make_directory_all(at(root,folder))==nil)}
+    for folder in ([]string{"inner",".trash","inner/.git"}) {testing.expect(t,os.make_directory_all(at(root,folder))==nil)}
     for name in ([]string{"fog.comp.slang","._fog.comp.slang",".DS_Store","inner/a.mat","inner/._a.mat",".trash/old.slang","inner/.git/HEAD"}) {
         testing.expect(t,os.write_entire_file(at(root,name),transmute([]u8)string(name))==nil)
     }

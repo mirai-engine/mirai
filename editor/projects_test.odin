@@ -78,7 +78,7 @@ a_new_project_offers_choices_and_tracks_dependencies_as_the_selection_changes ::
         m.automatic=automatic
         for dependency,i in dependencies {base.text_set(m.dependencies[i][:],dependency)}
         at:=project.path(folder,"plugins",name,allocator=context.temp_allocator)
-        testing.expect(t,base.make_directory_all(at)==nil)
+        testing.expect(t,os.make_directory_all(at)==nil)
         testing.expect_value(t,project.plugin_write(project.path(at,project.PLUGIN_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     }
     plugin(t,engine,"physics",{})
@@ -188,10 +188,10 @@ projects_read_the_branch_of_the_repository_they_are_in :: proc(t:^testing.T) {
     if folder=="" {return}
     root:=project.path_absolute(folder,context.temp_allocator)
     inner:=project.path(root,"games/racer",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(inner)==nil)
+    testing.expect(t,os.make_directory_all(inner)==nil)
     repository,_:=projects_branch(inner)
     testing.expect(t,!repository)
-    testing.expect(t,base.make_directory_all(project.path(root,".git",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(root,".git",allocator=context.temp_allocator))==nil)
     testing.expect(t,os.write_entire_file(project.path(root,".git/HEAD",allocator=context.temp_allocator),"ref: refs/heads/main\n")==nil)
     branch:[64]u8
     repository,branch=projects_branch(inner)
@@ -221,7 +221,7 @@ projects_show_their_thumbnail_or_the_view_of_their_start_scene :: proc(t:^testin
     // even when only the large captured size is on disk.
     id:=base.Asset_Id{0x7261636572,1}
     base.text_set(m.start_scene[:],"levels/main.scene")
-    testing.expect(t,base.make_directory_all(project.path(root,ASSETS_FOLDER,"levels",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(root,ASSETS_FOLDER,"levels",allocator=context.temp_allocator))==nil)
     w:serial.Writer
     serial.writer_init(&w,allocator=context.temp_allocator)
     scratch:=make([dynamic]u8,context.temp_allocator)
@@ -247,7 +247,7 @@ projects_show_their_thumbnail_or_the_view_of_their_start_scene :: proc(t:^testin
             copy(picture.pixels[(y*4+x)*4:][:4],pixel[:])
         }
     }
-    testing.expect(t,base.make_directory_all(project.path(root,"art",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(root,"art",allocator=context.temp_allocator))==nil)
     testing.expect_value(t,img.image_write(project.path(root,"art/cover.png",allocator=context.temp_allocator),picture),img.Error.None)
     if testing.expect(t,textures.project_thumbnail(root,&m,textures.THUMBNAIL_SIZE,&file,&image)) {
         testing.expect_value(t,len(image),textures.THUMBNAIL_SIZE*textures.THUMBNAIL_SIZE*4)
@@ -291,7 +291,7 @@ projects_open_runs_off_the_frame_and_reports_stages_and_cancel :: proc(t:^testin
     root:=project.path_absolute(folder,context.temp_allocator)
     engine:=project.path(root,"engine",allocator=context.temp_allocator)
     bad:=project.path(root,"bad",allocator=context.temp_allocator)
-    if !testing.expect(t,base.make_directory_all(engine)==nil && base.make_directory_all(bad)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(engine)==nil && os.make_directory_all(bad)==nil) {return}
     if !testing.expect(t,os.write_entire_file(project.path(bad,project.PROJECT_FILE,allocator=context.temp_allocator),"{invalid")==nil) {return}
     s:=Session{projects=&p,engine_root=engine}
     defer projects_cancel(&s)
@@ -350,7 +350,7 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
     engine:=project.path(root,"mirai",allocator=context.temp_allocator)
     siblings:=project.path(root,"mirai-projects",allocator=context.temp_allocator)
     make_proj :: proc(t:^testing.T,dir,name:string) {
-        testing.expect(t,base.make_directory_all(dir)==nil)
+        testing.expect(t,os.make_directory_all(dir)==nil)
         m:=project.manifest_default(name)
         testing.expect_value(t,project.manifest_write(project.path(dir,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     }
@@ -361,7 +361,7 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
     make_proj(t,p_alpha,"Alpha")
     make_proj(t,p_zeta,"Zeta")
     make_proj(t,p_beta,"Beta")
-    testing.expect(t,base.make_directory_all(project.path(siblings,"not-a-project",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(siblings,"not-a-project",allocator=context.temp_allocator))==nil)
 
     p:=new(Projects)
     defer free(p)
@@ -437,7 +437,7 @@ a_new_project_is_a_kai_workspace_unless_unchecked :: proc(t:^testing.T) {
     root:=project.path_absolute(folder,context.temp_allocator)
     engine:=project.path(root,"engine",allocator=context.temp_allocator)
     template:=project.path(engine,"templates","empty",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(template)==nil)
+    testing.expect(t,os.make_directory_all(template)==nil)
     m:=project.manifest_default("Template")
     testing.expect_value(t,project.manifest_write(project.path(template,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     plugin_folder_write(engine,"compatible","")
@@ -608,7 +608,7 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
     defer hub.server_stop(&sv)
     root:=project.path_absolute(folder,context.temp_allocator)
     proj:=project.path(root,"game",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(proj)==nil)
+    testing.expect(t,os.make_directory_all(proj)==nil)
     m:=project.manifest_default("Game")
     testing.expect_value(t,project.manifest_write(project.path(proj,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
 
@@ -657,7 +657,7 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
 
     // A non-Kai local project is scanned off-thread so projects_rows_read never blocks the UI thread.
     plain:=project.path(root,"plain",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(project.path(plain,".mirai",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.make_directory_all(project.path(plain,".mirai",allocator=context.temp_allocator))==nil)
     pm:=project.manifest_default("Plain")
     testing.expect_value(t,project.manifest_write(project.path(plain,project.PROJECT_FILE,allocator=context.temp_allocator),&pm).code,project.Error_Code.None)
     testing.expect(t,os.write_entire_file(project.path(plain,"data.bin",allocator=context.temp_allocator),make([]u8,2048,context.temp_allocator))==nil)
@@ -735,7 +735,7 @@ the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
 
     // Returning to the launcher from an open project queues the empty template with --launcher and clears on cancel.
     template:=project.path(f.root,"templates","empty",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(template)==nil)
+    testing.expect(t,os.make_directory_all(template)==nil)
     old_engine:=s.engine_root
     defer s.engine_root=old_engine
     s.engine_root=f.root
@@ -780,7 +780,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     root:=project.path_absolute(folder,context.temp_allocator)
     join :: proc(parts:..string) -> string {return project.path(..parts,allocator=context.temp_allocator)}
     manifest :: proc(t:^testing.T,at,name:string) {
-        testing.expect(t,base.make_directory_all(at)==nil)
+        testing.expect(t,os.make_directory_all(at)==nil)
         m:=project.manifest_default(name)
         testing.expect_value(t,project.manifest_write(join(at,project.PROJECT_FILE),&m).code,project.Error_Code.None)
     }
@@ -789,7 +789,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     engine:=join(root,"engine")
     manifest(t,join(engine,"demo"),"Demo")
     plain:=join(root,"plain")
-    testing.expect(t,base.make_directory_all(plain)==nil)
+    testing.expect(t,os.make_directory_all(plain)==nil)
 
     sv:hub.Server
     if !kai_server_open(t,&sv,"projects-remove-server") {return}
@@ -899,7 +899,7 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
 
     first:=project.path(f.root,"first",allocator=context.temp_allocator)
     second:=project.path(f.root,"second",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(first)==nil)
+    testing.expect(t,os.make_directory_all(first)==nil)
     m:=project.manifest_default("Game")
     testing.expect_value(t,project.manifest_write(project.path(first,project.PROJECT_FILE,allocator=context.temp_allocator),&m).code,project.Error_Code.None)
     a:ka.Project
@@ -1188,7 +1188,7 @@ explore_uninstall_selects_only_local_release_folders :: proc(t:^testing.T) {
     data,err:=os.read_entire_file(cover,a)
     if !testing.expect(t,err==nil) {return}
     packed:=project.path(build.release_install_dir(root,game,latest,a),online.RELEASE_COVER,allocator=a)
-    testing.expect(t,base.make_directory_all(os.dir(packed))==nil)
+    testing.expect(t,os.make_directory_all(os.dir(packed))==nil)
     testing.expect(t,os.write_entire_file(packed,data)==nil)
     explore_cached_cover(&row,root)
     testing.expect(t,row.thumbnail!=0 && slice.equal(row.cover,data))

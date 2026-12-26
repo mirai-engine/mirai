@@ -479,7 +479,7 @@ literal_count :: proc(expr:^ast.Expr) -> int {
 enclosing :: proc(s:^Alloc_Scan,loop:bool) -> [2]int {
     #reverse for node in s.open[:len(s.open)-1] {
         #partial switch _ in node.derived {
-        case ^ast.For_Stmt,^ast.Range_Stmt,^ast.Unroll_Range_Stmt: if loop {return {node.pos.offset,node.end.offset}}
+        case ^ast.For_Stmt,^ast.Range_Stmt: if loop {return {node.pos.offset,node.end.offset}}
         case ^ast.Block_Stmt: if !loop {return {node.pos.offset,node.end.offset}}
         case ^ast.Proc_Lit: return {}
         }

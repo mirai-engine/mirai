@@ -173,7 +173,7 @@ ai_references_content :: proc(s:^Session,task:^Ai_Task,content:^[dynamic]acp.Con
 ai_reference_path :: proc(s:^Session,name:string) -> string {
     folder:=project.folder_path(s.project_root,.Generated,context.temp_allocator)
     dir:=fmt.tprintf("%s/%s/references",folder,AI_FOLDER)
-    if base.make_directory_all(dir)!=nil {return ""}
+    if os.make_directory_all(dir)!=nil {return ""}
     return fmt.tprintf("%s/%s-%d.png",dir,name,time.to_unix_nanoseconds(time.now()))
 }
 

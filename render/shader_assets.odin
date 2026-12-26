@@ -176,7 +176,8 @@ shader_generation_current :: proc(directory:string)->bool {
 shader_manifest_read :: proc(directory:string)->(manifest:abi.Shader_Manifest,ok:bool) {
     path,_:=filepath.join({directory,abi.SHADER_MANIFEST},context.temp_allocator)
     bytes,read_error:=os.read_entire_file(path,context.temp_allocator)
-    return manifest,read_error==nil && serial.text_decode(string(bytes),&manifest,context.temp_allocator)==""
+    ok=read_error==nil && serial.text_decode(string(bytes),&manifest,context.temp_allocator)==""
+    return
 }
 Stage_Pack_Error :: enum u8 {None,Count,Version,Memory,Decode}
 // The code of count stages packed as the engine embeds them and a shipped game
@@ -361,12 +362,7 @@ renderer_abort_shader_reload :: proc(candidate:^Renderer) {
 // The stages only the previews of assets draw with: a generation that changes
 // these alone, or these and idle ones (renderer_shaders_idle), leaves the
 // image of the scene and its histories as they are.
-// A switch and not a bit_set: ranging over a constant one of Shader_Id, past
-// 128, fails in the backend of Odin (odin-lang/Odin#8047).
-preview_shader :: proc "contextless" (id:Shader_Id) -> bool {
-    #partial switch id {case .Thumbnail_Vert,.Thumbnail_Frag,.Thumbnail_Values_Frag,.Preview_Backdrop_Frag: return true}
-    return false
-}
+PREVIEW_SHADERS :: bit_set[Shader_Id;[4]u64]{.Thumbnail_Vert,.Thumbnail_Frag,.Thumbnail_Values_Frag,.Preview_Backdrop_Frag}
 
 // The stages that gather the light of the probe volume: a generation that
 // changes none of them leaves what the probes hold, which they gathered with
@@ -383,7 +379,7 @@ gi_shader :: proc "contextless" (id:Shader_Id) -> bool {
 shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> (scene,gi:bool) {
     idle:=renderer_shaders_idle(r)
     for code,id in codes^ {
-        if preview_shader(id) || idle[id] || shader_code_matches(code,r.shader_codes[id]) {continue}
+        if id in PREVIEW_SHADERS || idle[id] || shader_code_matches(code,r.shader_codes[id]) {continue}
         scene=true
         gi||=gi_shader(id)
     }

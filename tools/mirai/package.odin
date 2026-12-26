@@ -102,7 +102,7 @@ cmd_package :: proc(root:string,args:[]string) -> int {
     if sdl!="" && base.copy_directory_all(join(out,".deps",sdl),join(deps,sdl))!=nil {fmt.eprintfln("mirai package: could not copy %s/%s",deps,sdl);return 1}
 
     // The tool, built for speed: it is what people run.
-    if base.make_directory_all(join(out,"bin"))!=nil {fmt.eprintfln("mirai package: could not write to %s",out);return 1}
+    if os.make_directory_all(join(out,"bin"))!=nil {fmt.eprintfln("mirai package: could not write to %s",out);return 1}
     sources:=join(root,"bin",fmt.aprintf(".package-%d.sources.json",os.get_pid()))
     defer os.remove(sources)
     command:=tool_command(root,"tools/mirai","-o:speed",join(out,"bin",fmt.aprintf("mirai%s",project.EXECUTABLE_SUFFIX)),sources)
@@ -293,7 +293,7 @@ package_slang :: proc(from,to:string) -> bool {
     } else {
         entry:="libslang.dylib" when ODIN_OS==.Darwin else "libslang.so"
         libs,err:=os.read_all_directory_by_path(join(from,"lib"),context.temp_allocator)
-        if err!=nil || base.make_directory_all(join(to,"lib"))!=nil {return false}
+        if err!=nil || os.make_directory_all(join(to,"lib"))!=nil {return false}
         optimizer,module:=false,false
         for lib in libs {
             if strings.has_prefix(lib.name,"libslang-glslang-") {optimizer=true}
@@ -343,7 +343,7 @@ package_plugins :: proc(out:string) -> bool {
     for optimization in ([2]project.Optimization{.Minimal,.Speed}) {
         scratch:=join(out,".mirai","tmp",fmt.tprintf("plugins-%v",optimization))
         _=os.remove_all(scratch)
-        if base.make_directory_all(scratch)!=nil {fmt.eprintfln("mirai package: could not write to %s",scratch);return false}
+        if os.make_directory_all(scratch)!=nil {fmt.eprintfln("mirai package: could not write to %s",scratch);return false}
         m.build.optimization=optimization
         if error:=project.manifest_write(join(scratch,project.PROJECT_FILE),&m);error.code!=.None {fmt.eprintfln("mirai package: %s",project_error_text(scratch,error));return false}
         p,error:=project.open(scratch,out,engine_plugin_parts={.Runtime,.Editor})

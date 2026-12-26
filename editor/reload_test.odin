@@ -183,7 +183,7 @@ the_session_record_follows_an_editor_that_restarts :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"restart")
     if folder=="" {return}
     path:=project.path(folder,".mirai",api.SESSION_FILE)
-    testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+    testing.expect(t,os.make_directory_all(os.dir(path))==nil)
     read :: proc(path:string) -> (record:api.Session_Record) {
         data,_:=os.read_entire_file(path,context.temp_allocator)
         _=json.unmarshal(data,&record,allocator=context.temp_allocator)
@@ -212,7 +212,7 @@ plugin_libraries_built_again_under_their_names_are_a_build_to_take :: proc(t:^te
     s.libraries.allocator=context.allocator
     list:=project.library_plugins_file(project.project_library(root,"editor",context.temp_allocator),context.temp_allocator)
     testing.expect(t,!library_stale(&s),"nothing was built")
-    if !testing.expect_value(t,base.make_directory_all(os.dir(list)),nil) {return}
+    if !testing.expect_value(t,os.make_directory_all(os.dir(list)),nil) {return}
     builds:=[]string{
         "plugin-unloaded-runtime-minimal-0a1b2c3d 1 plugins unloaded/runtime\n",
         "plugin-unloaded-runtime-minimal-0a1b2c3d 2 plugins unloaded/runtime unloaded/runtime/sim\n",

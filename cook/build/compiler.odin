@@ -216,7 +216,10 @@ compiler_silent_failure :: proc(exit_code:int,allocator:=context.allocator) -> s
 }
 
 // The release of the Odin compiler the engine is developed with.
-ODIN_RELEASE :: "dev-2026-12"
+ODIN_RELEASE :: "dev-2026-12a"
+// The commit it is built from, which ends its `odin version`: a second release
+// of a month names itself as the first one.
+ODIN_COMMIT :: "0cb00f8"
 
 // The Odin compiler as the mirai tool finds it: MIRAI_ODIN, which is a file
 // or a name to look for in PATH; the one pinned under the deps of root

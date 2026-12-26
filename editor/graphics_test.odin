@@ -130,7 +130,7 @@ a_graphics_choice_wins_over_the_project :: proc(t:^testing.T) {
     if folder=="" {return}
     defer free_all(context.temp_allocator)
     root,engine:=project.path(folder,"project",allocator=context.temp_allocator),project.path(folder,"engine",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(root)==nil && base.make_directory_all(engine)==nil)
+    testing.expect(t,os.make_directory_all(root)==nil && os.make_directory_all(engine)==nil)
     world:Shell_Test_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)

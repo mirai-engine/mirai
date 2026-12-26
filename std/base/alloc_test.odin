@@ -327,7 +327,7 @@ dynamic_arena_without_memory_for_its_lists_gives_its_blocks_back :: proc(t:^test
         for _ in 0..<blocks {_,_=mem.alloc_bytes(48,allocator=allocator)}
         _,_=mem.alloc_bytes(256,allocator=allocator)
         a.unused_blocks.allocator={exhausted,nil}
-        dynamic_arena_destroy(&a)
+        mem.dynamic_arena_destroy(&a)
         testing.expectf(t,len(track.allocation_map)==0,"%d blocks: %d allocations held",blocks,len(track.allocation_map))
     }
 }

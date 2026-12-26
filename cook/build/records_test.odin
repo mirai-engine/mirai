@@ -27,7 +27,7 @@ records_fixture :: proc(t:^testing.T,f:^Records_Fixture,game_source:string,edito
     f.assets=project.path(root,"assets",allocator=context.temp_allocator)
     folders:=[]string{project.path(engine,"core",allocator=context.temp_allocator),f.game,project.path(root,"editor",allocator=context.temp_allocator),f.assets}
     for path in folders {
-        if !testing.expect(t,base.make_directory_all(path)==nil) {return false}
+        if !testing.expect(t,os.make_directory_all(path)==nil) {return false}
     }
     core_source:=`package core
 Record :: struct($T:typeid) {table:[2]u64,row:u64}
@@ -306,7 +306,7 @@ offline_defaults_evaluate_engine_and_plugin_components :: proc(t:^testing.T) {
     root:=project.path_absolute(#directory+"../..")
     folder:=base.test_folder(t,"offline-defaults")
     if folder=="" {return}
-    if !testing.expect(t,base.make_directory_all(project.path(folder,"game"))==nil) {return}
+    if !testing.expect(t,os.make_directory_all(project.path(folder,"game"))==nil) {return}
     if !testing.expect(t,os.write_entire_file(project.path(folder,"game","game.odin"),"package game\n")==nil) {return}
     if !testing.expect(t,os.write_entire_file(project.path(folder,"project.mirai"),`{
   "name": "Audit",

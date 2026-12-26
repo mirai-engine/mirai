@@ -95,8 +95,8 @@ watchdog_start :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	w.watch_ns = w.late_ns if w.late_ns > 0 else w.limit_ns
 	if w.watch_ns == 0 {return true}
 	error: Thread_Create_Error
-	w.timer, error = device_thread_create(d, watchdog_timer, d)
-	if error == .None {w.waiter, error = device_thread_create(d, watchdog_waiter, d)}
+	w.timer, error = device_thread_create(d, "gpu watchdog", watchdog_timer, d)
+	if error == .None {w.waiter, error = device_thread_create(d, "gpu wait", watchdog_waiter, d)}
 	if error != .None {
 		watchdog_stop(d)
 		set_error(d, "the threads of the GPU watchdog (%s) could not start: %s", WATCHDOG_VARIABLE, thread_create_text(error))
@@ -116,10 +116,10 @@ watchdog_stop :: proc(d: ^Device) {
 	w.quit = true
 	sync.cond_broadcast(&w.changed)
 	sync.mutex_unlock(&w.mutex)
-	// A thread that never started starts, finds quit and returns.
+	// thread.destroy starts a thread that never started; it finds quit and returns.
 	for &worker in ([]^^thread.Thread{&w.timer, &w.waiter}) {
 		if worker^ == nil {continue}
-		device_thread_destroy(worker^)
+		thread.destroy(worker^)
 		worker^ = nil
 	}
 	w.limit_ns, w.late_ns, w.watch_ns = 0, 0, 0

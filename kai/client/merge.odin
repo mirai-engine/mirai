@@ -56,7 +56,8 @@ merge :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string,
     files_ensure(p,t,target,progress,cancel) or_return
     for base in merge_bases(r,parents[:]) {files_ensure(p,t,base,progress,cancel) or_return}
     text:=taken.onto!=""?fmt.tprintf("Merge %s into %s",taken.from,taken.onto):fmt.tprintf("Merge %s",taken.from)
-    return taken,take(p,t,&taken,parents[:],taken.forward?"":text,{what=fmt.tprintf("merge %s",taken.from)},changed)
+    error=take(p,t,&taken,parents[:],taken.forward?"":text,{what=fmt.tprintf("merge %s",taken.from)},changed)
+    return
 }
 
 // Takes back what the commit name names did, in a commit of its own on the
@@ -91,7 +92,8 @@ revert :: proc(p:^Project,t:^remote.Machine,name:string,changed:^[dynamic]string
         return
     }
     line:=c.description!=""?c.description:commit_text(c.id)
-    return taken,take(p,t,&taken,on,fmt.tprintf("Revert: %s",line),{what=fmt.tprintf("revert %s",taken.from),without=target},changed)
+    error=take(p,t,&taken,on,fmt.tprintf("Revert: %s",line),{what=fmt.tprintf("revert %s",taken.from),without=target},changed)
+    return
 }
 
 // Where the branch stands for a commit that takes something into it: at the

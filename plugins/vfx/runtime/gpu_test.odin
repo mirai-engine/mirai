@@ -1414,7 +1414,8 @@ particle_programs_read_the_bones_of_a_skeleton :: proc(t: ^testing.T) {
 		desc = test_emitter(id, at)
 		desc.info.lifetime = {100, 100}
 		base.text_set(desc.info.program[:], "Bone_Probe")
-		return desc, testing.expect_value(t, particle_program_check(&f.assets, &desc.info, nil, nil, &desc.program), "")
+		ok = testing.expect_value(t, particle_program_check(&f.assets, &desc.info, nil, nil, &desc.program), "")
+		return
 	}
 	probe, probe_ok := probe_emitter(t, f, 1, {0, 5, 0})
 	unbound, unbound_ok := probe_emitter(t, f, 2, {10, 0, 0})
@@ -1480,7 +1481,8 @@ particle_programs_read_transform_resources_and_degenerate_turns :: proc(t: ^test
 		desc = test_emitter(id, at)
 		desc.info.lifetime = {100, 100}
 		base.text_set(desc.info.program[:], "Transform_Probe")
-		return desc, testing.expect_value(t, particle_program_check(&f.assets, &desc.info, nil, nil, &desc.program), "")
+		ok = testing.expect_value(t, particle_program_check(&f.assets, &desc.info, nil, nil, &desc.program), "")
+		return
 	}
 	interpolated, ok0 := probe_emitter(t, f, 1, {0, 5, 0})
 	degenerate, ok1 := probe_emitter(t, f, 2, {5, 5, 0})

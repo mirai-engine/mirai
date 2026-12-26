@@ -107,7 +107,7 @@ frame :: proc() -> i32 {return editor_world.frame()}
     p,error:=project.open(game,engine)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     defer project.close(&p)
-    if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
     edits:=[][3]string{
         {},
         {"lone/runtime/lone.odin","return 1","return 2"},
@@ -200,14 +200,14 @@ the_library_of_a_project_is_built_once_for_the_folders_with_its_sources :: proc(
     roots:=[2]string{first,project.path(folder,"copy")}
     projects:[2]project.Project
     for &p,i in projects {
-        if !testing.expect(t,base.make_directory_all(project.path(roots[i],"game"))==nil) {return}
+        if !testing.expect(t,os.make_directory_all(project.path(roots[i],"game"))==nil) {return}
         if !testing.expect(t,os.write_entire_file(project.path(roots[i],"game","step.odin"),source(1,3))==nil) {return}
         error:project.Error
         p,error=project.open(roots[i],engine)
         if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
     }
     defer for &p in projects {project.close(&p)}
-    if !testing.expect(t,base.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
+    if !testing.expect(t,os.make_directory_all(engine_paths(engine,.Dev).decl)==nil) {return}
 
     Damage :: enum {None,Library,List,Objects}
     Case :: struct {

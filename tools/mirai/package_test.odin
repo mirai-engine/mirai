@@ -14,7 +14,7 @@ game_cache_reports_only_complete_kits :: proc(t:^testing.T) {
     key:="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     folder:=join(root,key,name)
     marker:=join(root,"linux_x86_64.key")
-    testing.expect(t,base.make_directory_all(folder)==nil)
+    testing.expect(t,os.make_directory_all(folder)==nil)
     testing.expect(t,os.write_entire_file(marker,key)==nil)
     testing.expect_value(t,game_kit(root,name),"")
     testing.expect(t,os.write_entire_file(join(folder,".ready"),"old")==nil)

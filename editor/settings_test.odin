@@ -34,7 +34,7 @@ settings_are_written_by_layer_and_the_project_wins :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"editor-settings")
     if folder=="" {return}
     root,engine:=project.path(folder,"project",allocator=context.temp_allocator),project.path(folder,"engine",allocator=context.temp_allocator)
-    testing.expect(t,base.make_directory_all(root)==nil && base.make_directory_all(engine)==nil)
+    testing.expect(t,os.make_directory_all(root)==nil && os.make_directory_all(engine)==nil)
     world:Layer_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)

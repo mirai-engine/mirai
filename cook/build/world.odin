@@ -813,7 +813,7 @@ search_write :: proc(cache:^World_Search_Cache,path:string) {
     }
     if w.overflow!=0 {return}
     folder:=path[:max(strings.last_index_byte(path,'/'),0)]
-    if base.make_directory_all(folder)!=nil && !base.is_folder(folder) {return}
+    if os.make_directory_all(folder)!=nil && !base.is_folder(folder) {return}
     _=serial.file_write_atomic(path,serial.writer_bytes(&w))
 }
 

@@ -153,7 +153,7 @@ library_names_keep :: proc(lib:^Plugin_Library,key:u64,names:map[string]bool,loa
     cache_put_u32(&w,u32(len(loaded)))
     for file in loaded {cache_put_text(&w,file)}
     file:=library_names_file(lib)
-    if base.make_directory_all(os.dir(file))!=nil {return}
+    if os.make_directory_all(os.dir(file))!=nil {return}
     _=serial.file_write_atomic(file,w[:])
 }
 
@@ -271,7 +271,7 @@ world_cache_keep :: proc(p:^project.Project,inputs:^World_Inputs,out:^Generated)
         cache_put_u32(&w,u32(ref.column))
         cache_put_u32(&w,u32(ref.spawn)|u32(ref.shipped)<<1)
     }
-    if base.make_directory_all(os.dir(file))!=nil {return}
+    if os.make_directory_all(os.dir(file))!=nil {return}
     _=serial.file_write_atomic(file,w[:])
 }
 

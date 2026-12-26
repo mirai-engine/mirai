@@ -1372,7 +1372,7 @@ live_sources_match_the_checkout_without_ignored_files_or_git_plugins :: proc(t:^
     for path in ([]string{"game/private/x_test.odin","editor/tools_local.odin",
                          "plugins/external/plugin.mirai","shaders/x.slang"}) {
         full:=project.path(root,path,allocator=a)
-        testing.expect_value(t,base.make_directory_all(os.dir(full)),nil)
+        testing.expect_value(t,os.make_directory_all(os.dir(full)),nil)
         testing.expect_value(t,os.write_entire_file(full,"local"),nil)
         packages:=make([dynamic]string,a)
         hash,ok:=live_code_hash(root,packages=&packages)
@@ -1402,7 +1402,7 @@ guest_collab_file_put_updates_virtual_store_asset_in_memory_without_disk_writes 
 
     // Host holds the asset on disk; guest holds it virtually in store.Store with zero assets/ on disk.
     host_mat:=project.path(host_end.s.assets_root,"materials/crate.mat",allocator=a)
-    testing.expect_value(t,base.make_directory_all(os.dir(host_mat)),nil)
+    testing.expect_value(t,os.make_directory_all(os.dir(host_mat)),nil)
     testing.expect_value(t,os.write_entire_file(host_mat,initial),nil)
     testing.expect_value(t,asset.registry_refresh(&host_end.assets.registry,{"materials/crate.mat"}),asset.Error.None)
 
@@ -1483,8 +1483,8 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
 
     // Host creates a real Kai project with a large shared asset (64 KiB) and a host-only asset.
     host_dir:=project.path(folder,"host-proj",allocator=a)
-    testing.expect_value(t,base.make_directory_all(project.path(host_dir,"game",allocator=a)),nil)
-    testing.expect_value(t,base.make_directory_all(project.path(host_dir,"assets/materials",allocator=a)),nil)
+    testing.expect_value(t,os.make_directory_all(project.path(host_dir,"game",allocator=a)),nil)
+    testing.expect_value(t,os.make_directory_all(project.path(host_dir,"assets/materials",allocator=a)),nil)
     testing.expect_value(t,os.write_entire_file(project.path(host_dir,project.PROJECT_FILE,allocator=a),`{"name":"Game"}`),nil)
     testing.expect_value(t,os.write_entire_file(project.path(host_dir,"game/main.odin",allocator=a),"package game\nbase_val :: 1\n"),nil)
     shared_payload:=live_bytes(64<<10,41);defer delete(shared_payload)
@@ -1601,8 +1601,8 @@ guest_joins_across_branches_and_pulls_missing_project_reusing_store :: proc(t:^t
         target_rev:=host_rev
         if unpublished {
             unpub_dir:=project.path(folder,"unpub-host",allocator=a)
-            testing.expect_value(t,base.make_directory_all(project.path(unpub_dir,"game",allocator=a)),nil)
-            testing.expect_value(t,base.make_directory_all(project.path(unpub_dir,"assets",allocator=a)),nil)
+            testing.expect_value(t,os.make_directory_all(project.path(unpub_dir,"game",allocator=a)),nil)
+            testing.expect_value(t,os.make_directory_all(project.path(unpub_dir,"assets",allocator=a)),nil)
             testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,project.PROJECT_FILE,allocator=a),`{"name":"Fresh"}`),nil)
             testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,"game/main.odin",allocator=a),"package game\nfresh :: 1\n"),nil)
             testing.expect_value(t,os.write_entire_file(project.path(unpub_dir,"assets/shared.bin",allocator=a),shared_payload),nil)

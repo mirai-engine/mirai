@@ -75,7 +75,8 @@ animation_names :: proc(q:editor.Names_Query) -> (names:[]string,ok:bool) {
 // names_from, with current too when it is another way to name one of its bones: by path or by name.
 names_with :: proc(s:^editor.Session,kind:Names_Kind,sources:[]base.Asset_Id,current:string) -> []string {
     names:=names_from(s,kind,sources)
-    if kind<.Bone || kind==.Socket || current=="" || slice.contains(names,current) {return names}
+    // or_chain_phi: a set and not `||` (docs/ODIN_WORKAROUNDS.md).
+    if kind not_in (bit_set[Names_Kind]{.Bone,.Bone_Name,.Point}) || current=="" || slice.contains(names,current) {return names}
     if !slice.contains(names_from(s,.Point if kind==.Bone else .Bone,sources),current) {return names}
     return slice.concatenate([][]string{{current},names},context.temp_allocator)
 }
@@ -127,7 +128,7 @@ names_source :: proc(q:editor.Names_Query,kind:Names_Kind) -> base.Asset_Id {
 @(private)
 component_rig :: proc(q:editor.Names_Query) -> core.Entity {
     if q.value==nil || q.component==nil {return q.entity}
-    fields,ok:=runtime.type_info_base(type_info_of(q.component)).variant.(runtime.Type_Info_Struct)
+    fields,ok:=runtime.type_info_base(type_info_of(q.component)).variant.(^runtime.Type_Info_Struct)
     if !ok {return q.entity}
     for i in 0..<int(fields.field_count) {
         if fields.types[i].id!=core.Entity || fields.names[i]!="rig" && fields.names[i]!="source" {continue}

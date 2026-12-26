@@ -532,14 +532,9 @@ Pcg_Issue :: struct {
     grammar:pcg_lib.Grammar_Error,
 }
 
-// An issue of kind, of the layer of that id; built field by field, as a
-// constant of more than 64 bytes returned whole is stored at once (ODIN_WORKAROUNDS).
+// An issue of kind, of the layer of that id.
 @(private)
-issue_of :: proc "contextless" (kind:Pcg_Issue_Kind,layer:=u32(0)) -> (issue:Pcg_Issue) {
-    issue.kind=kind
-    issue.layer=layer
-    return
-}
+issue_of :: proc "contextless" (kind:Pcg_Issue_Kind,layer:=u32(0)) -> Pcg_Issue {return {kind=kind,layer=layer}}
 
 @(private)
 params_valid :: proc "contextless" (s:^Pcg_Source,l:Pcg_Layer_Params,index:int) -> bool {

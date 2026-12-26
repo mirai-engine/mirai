@@ -853,7 +853,7 @@ an_openexr_of_data_keeps_its_floats_and_its_alpha :: proc(t:^testing.T) {
     texels:=[]f32{2.5,0.25,4,1.75,0.5,1,8,0}
     testing.expect_value(t,movie.exr_write(path,texels,2,1,alpha=true),movie.Error.None)
     testing.expect_value(t,source_kind(path),Source_Kind.Image)
-    report,error:=import_test(t,path,{world=prefab.import_world(t),image=.Data,settings={textures=.Uncompressed}})
+    report,error:=import_test(t,path,{world=prefab.import_world(t),settings={textures=.Uncompressed,image=.Data}})
     defer importer.report_destroy(&report)
     if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
     a:asset.Asset
