@@ -646,13 +646,13 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     continuous_body_prepare(w,contact.body_b)
     a,b:=&w.bodies[contact.body_a],&w.bodies[contact.body_b]
     island_link(w,contact.body_a,contact.body_b)
-    spare:=len(st.wide)-1
+    spare:=len(st.wide.blocks)-1
     for lane in 0..<WIDE {st.refs[spare*WIDE+lane]={contact=-1}}
     st.use_bias=false
     for m in 0..<int(contact.manifold_count) {
         st.refs[spare*WIDE]={contact=index,manifold=i32(m),a=a.solver_index,b=b.solver_index}
         contacts_prepare_task(w,spare,spare+1,0)
-        block:=&st.wide[spare]
+        block,rare:=&st.wide.blocks[spare],&st.wide.rare[spare]
         // What the step already applied is in the velocities: this answer accumulates from zero, and the
         // next warm start gets both.
         applied:[MANIFOLD_MAX_POINTS]f32
@@ -664,15 +664,17 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
             lane_set(&point.normal_impulse,0,0)
         }
         friction:=[2]f32{lane_get(&block.friction_impulse[0],0),lane_get(&block.friction_impulse[1],0)}
-        twist,rolling:=lane_get(&block.twist_impulse,0),lane_get3(&block.rolling_impulse,0)
+        rolls:=block.rare && rare.rolls
+        twist,rolling:=lane_get(&block.twist_impulse,0),rolls?lane_get3(&rare.rolling_impulse,0):Vec3{}
         lane_set(&block.friction_impulse[0],0,0);lane_set(&block.friction_impulse[1],0,0)
-        lane_set(&block.twist_impulse,0,0);lane_set3(&block.rolling_impulse,0,{})
-        contact_block_solve(st,block,&st.wide_warm[spare],w.desc.contact_speed,false)
-        contact_block_restitution(st,block,w.desc.restitution_threshold)
+        lane_set(&block.twist_impulse,0,0)
+        if rolls {lane_set3(&rare.rolling_impulse,0,{})}
+        contact_block_solve(st,block,&st.wide.warm[spare],rare,w.desc.contact_speed,false)
+        contact_block_restitution(st,block,rare,w.desc.restitution_threshold)
         for &point,i in block.points[:block.count] {lane_set(&point.normal_impulse,0,lane_get(&point.normal_impulse,0)+applied[i])}
         for k in 0..<2 {lane_set(&block.friction_impulse[k],0,lane_get(&block.friction_impulse[k],0)+friction[k])}
         lane_set(&block.twist_impulse,0,lane_get(&block.twist_impulse,0)+twist)
-        lane_set3(&block.rolling_impulse,0,lane_get3(&block.rolling_impulse,0)+rolling)
+        if rolls {lane_set3(&rare.rolling_impulse,0,lane_get3(&rare.rolling_impulse,0)+rolling)}
         contacts_store_task(w,spare,spare+1,0)
     }
     for body in ([2]^Body{a,b}) {

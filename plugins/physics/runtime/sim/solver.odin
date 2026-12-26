@@ -104,13 +104,10 @@ Step :: struct {
     ref_scratch:[]Constraint_Ref, // manifolds of the step; once gathered, the first single_count found no color
     ref_count:int,
     pass:Solve_Pass,
-    block_memory:[]Contact_Block(WIDE), // holds the blocks of the step, then the singles
-    wide:[]Contact_Block(WIDE),         // by color, then a spare that continuous collision uses
+    block_memory:Contact_Blocks(WIDE), // holds the blocks of the step, then the singles
+    wide:Contact_Blocks(WIDE),         // by color, then a spare that continuous collision uses
     wide_start:[GRAPH_COLORS+1]int,
-    singles:[]Contact_Block(1),
-    warm_memory:[]Contact_Warm(WIDE), // as block_memory
-    wide_warm:[]Contact_Warm(WIDE),   // of each block of wide
-    singles_warm:[]Contact_Warm(1),
+    singles:Contact_Blocks(1),
     single_count:int,
     joint_order:[]i32,      // joints solved one at a time, by color
     joint_slots:[]i32,
@@ -184,9 +181,13 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     blocks:=(manifolds+WIDE-1)/WIDE+GRAPH_COLORS+2
     st.refs=alloc(Constraint_Ref,blocks*WIDE,a,&ok)
     st.ref_scratch=alloc(Constraint_Ref,manifolds,a,&ok)
-    // Wide blocks take the bytes of a single per manifold, and the singles share the room.
-    st.block_memory=alloc(Contact_Block(WIDE),(manifolds*size_of(Contact_Block(1))+(GRAPH_COLORS+2)*size_of(Contact_Block(WIDE)))/size_of(Contact_Block(WIDE))+1,a,&ok)
-    st.warm_memory=alloc(Contact_Warm(WIDE),blocks+(manifolds*size_of(Contact_Warm(1)))/size_of(Contact_Warm(WIDE))+1,a,&ok)
+    // Wide blocks take at most the bytes of a single per manifold, and the singles share the room.
+    room :: proc($T:typeid,$S:typeid,manifolds:int) -> int {return (manifolds*size_of(S)+(GRAPH_COLORS+2)*size_of(T))/size_of(T)+1}
+    st.block_memory={
+        alloc(Contact_Block(WIDE),room(Contact_Block(WIDE),Contact_Block(1),manifolds),a,&ok),
+        alloc(Contact_Warm(WIDE),room(Contact_Warm(WIDE),Contact_Warm(1),manifolds),a,&ok),
+        alloc(Contact_Rare(WIDE),room(Contact_Rare(WIDE),Contact_Rare(1),manifolds),a,&ok),
+    }
     st.joint_order=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_slots=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_data=alloc(Joint_Solver,d.joint_capacity,a,&ok)
@@ -214,7 +215,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
     delete(st.pair_workers,a);delete(st.pair_offsets,a)
-    delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a);delete(st.warm_memory,a)
+    delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory.blocks,a);delete(st.block_memory.warm,a);delete(st.block_memory.rare,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
@@ -316,8 +317,7 @@ Solve_Color :: struct {
     w:^World,
     scalar:[]i32,
     joints:[]Joint_Block(WIDE),
-    contacts:[]Contact_Block(WIDE),
-    warm:[]Contact_Warm(WIDE),
+    contacts:Contact_Blocks(WIDE),
 }
 
 // The three ranges share a color, so no two entries write the same dynamic body.
@@ -327,7 +327,7 @@ solve_color_task :: #force_inline proc(data:rawptr,first,last,worker:int) {
     a,b:=len(c.scalar),len(c.scalar)+len(c.joints)
     if first<a {joints_scalar(&c.w.step,c.scalar[first:min(last,a)])}
     if first<b && last>a {joint_blocks(&c.w.step,c.joints[max(first-a,0):min(last,b)-a])}
-    if last>b {contacts_pass(c.w,c.contacts[max(first-b,0):last-b],c.warm[max(first-b,0):last-b])}
+    if last>b {contacts_pass(c.w,contact_blocks_range(c.contacts,max(first-b,0),last-b))}
 }
 
 @(private)
@@ -339,16 +339,15 @@ solve_stage :: proc(w:^World,pass:Solve_Pass) {
         joints_scalar(st,st.joint_order[st.joint_color_start[OVERFLOW_COLOR]:st.joint_count])
         joint_blocks(st,st.joint_singles[:st.joint_single_count])
     }
-    contacts_pass(w,st.singles[:st.single_count],st.singles_warm[:st.single_count])
+    contacts_pass(w,st.singles)
     c:=Solve_Color{w=w}
     for color in 0..<GRAPH_COLORS {
         if pass!=.Restitution {
             c.scalar=st.joint_order[st.joint_color_start[color]:st.joint_color_start[color+1]]
             c.joints=st.joint_blocks[st.joint_block_start[color]:st.joint_block_start[color+1]]
         }
-        c.contacts=st.wide[st.wide_start[color]:st.wide_start[color+1]]
-        c.warm=st.wide_warm[st.wide_start[color]:st.wide_start[color+1]]
-        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts),8,&c,st.avx2?solve_color_avx2_task:solve_color_task)
+        c.contacts=contact_blocks_range(st.wide,st.wide_start[color],st.wide_start[color+1])
+        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts.blocks),8,&c,st.avx2?solve_color_avx2_task:solve_color_task)
     }
 }
 
@@ -580,10 +579,13 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
     }
     st.single_count=singles
     w.stats.overflow_constraints=singles
-    st.wide=st.block_memory[:blocks+1]
-    st.singles=([^]Contact_Block(1))(raw_data(st.block_memory[blocks+1:]))[:singles]
-    st.wide_warm=st.warm_memory[:blocks+1]
-    st.singles_warm=([^]Contact_Warm(1))(raw_data(st.warm_memory[blocks+1:]))[:singles]
+    memory:=st.block_memory
+    st.wide=contact_blocks_range(memory,0,blocks+1)
+    st.singles={
+        ([^]Contact_Block(1))(raw_data(memory.blocks[blocks+1:]))[:singles],
+        ([^]Contact_Warm(1))(raw_data(memory.warm[blocks+1:]))[:singles],
+        ([^]Contact_Rare(1))(raw_data(memory.rare[blocks+1:]))[:singles],
+    }
 }
 
 @(private)

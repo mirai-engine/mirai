@@ -9,8 +9,7 @@ import "core:simd"
 @(private) LANE_JOINT_KERNELS :: int(Joint_Kernel.General)
 
 @(private) Joint_Block :: struct($N:int) {
-    a,b:[N]i32,             // solver bodies, -1 when static or asleep
-    write_a,write_b:[N]i32, // the same for the bodies the joint moves, else -1
+    a,b:[N]i32,             // solver bodies, as in Contact_Block
     joint:[N]i32,           // slot of the joint, -1 in an empty lane
     kernel:Joint_Kernel,
     flags:Joint_Flags,      // of all the lanes
@@ -404,8 +403,8 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
         }
     case .General:
     }
-    bodies_scatter(st.bodies,jb.write_a,&a)
-    bodies_scatter(st.bodies,jb.write_b,&b)
+    bodies_scatter(st.bodies,jb.a,&a)
+    bodies_scatter(st.bodies,jb.b,&b)
 }
 
 // Fills the lanes of a block from the joints of `slots`; a lane whose slot is -1 stays empty.
@@ -413,7 +412,7 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
 joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds_check {
     st:=&w.step
     jb^={}
-    for lane in 0..<N {jb.a[lane],jb.b[lane],jb.write_a[lane],jb.write_b[lane],jb.joint[lane]=-1,-1,-1,-1,slots[lane]}
+    for lane in 0..<N {jb.a[lane],jb.b[lane],jb.joint[lane]=-1,-1,slots[lane]}
     for lane in 0..<N {
         index:=slots[lane]
         if index<0 {continue}
@@ -427,8 +426,7 @@ joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds
         if b>=0 {mb,ib=st.params[b].inv_mass,st.params[b].inv_inertia}
         jb.kernel=joint.kernel
         jb.flags+=joint.flags
-        jb.a[lane],jb.b[lane]=a,b
-        jb.write_a[lane],jb.write_b[lane]=ma>0?a:-1,mb>0?b:-1
+        jb.a[lane],jb.b[lane]=a<0 || ma>0?a:a|BODY_FIXED,b<0 || mb>0?b:b|BODY_FIXED
         lane_set(&jb.ma,lane,ma)
         lane_set(&jb.mb,lane,mb)
         lane_set_sym(&jb.ia,lane,ia)
