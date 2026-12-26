@@ -76,6 +76,7 @@ Step :: struct {
     grouping:u32,        // a new number for each bodies_group
     moved:[]i32,
     dyn_moved:[]i32,
+    moved_boxes:[]Aabb,
     static_moved:[]i32,
     dyn_internals:[]i32,
     static_internals:[]i32,
@@ -162,6 +163,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.grouped=alloc(u32,d.body_capacity,a,&ok)
     st.moved=alloc(i32,d.shape_capacity,a,&ok)
     st.dyn_moved=alloc(i32,d.shape_capacity,a,&ok)
+    st.moved_boxes=alloc(Aabb,d.shape_capacity,a,&ok)
     st.static_moved=alloc(i32,d.shape_capacity,a,&ok)
     st.dyn_internals=alloc(i32,d.shape_capacity,a,&ok)
     st.static_internals=alloc(i32,d.shape_capacity,a,&ok)
@@ -210,7 +212,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
 step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.masses,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
     delete(st.island_time,a);delete(st.island_head,a);delete(st.groups,a);delete(st.grouped,a);delete(st.moved,a);delete(st.woken,a)
-    delete(st.dyn_moved,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
+    delete(st.dyn_moved,a);delete(st.moved_boxes,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
@@ -709,16 +711,19 @@ finalize_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
 proxies_update :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     tree:=&w.trees[DYNAMIC_TREE]
+    count:=0
     for index in st.awake[:st.awake_count] {
         body:=&w.bodies[index]
         if .Enlarged not_in body.flags {continue}
         for s:=body.shape_list;s>=0;s=w.shapes[s].next {
             shape:=&w.shapes[s]
             if spatial.dynamic_tree_aabb(tree,shape.proxy)==shape.fat {continue}
-            spatial.dynamic_tree_move(tree,shape.proxy,shape.fat)
+            st.dyn_moved[count],st.moved_boxes[count]=shape.proxy,shape.fat
+            count+=1
             shape_moved(w,s)
         }
     }
+    if count>0 {spatial.dynamic_tree_move_all(tree,st.dyn_moved[:count],st.moved_boxes[:count],st.dyn_moved_bits,st.dyn_internals,&st.tree_scratch)}
 }
 
 // The surface of shape A a manifold of a contact is on.

@@ -275,7 +275,7 @@ dynamic_tree_rebuild :: proc(tree:^Dynamic_Tree) -> bool {
     }
     if leaves!=count {return false}
     // Halving below the depth limit leaves one leaf per node.
-    builder:=Bvh_Builder{built,1,boxes,order,1,BVH_STACK_CAPACITY}
+    builder:=Bvh_Builder{built,1,boxes,order,1,BVH_STACK_CAPACITY,false}
     bvh_node_build(&builder,0,0,count,0)
     // Every slot that is not a leaf is free, in ascending order: the nodes the build takes are the same
     // for the same leaves.
@@ -381,6 +381,29 @@ dynamic_tree_clear_moved :: proc "contextless" (moved_proxies,internals:[]i32, m
     }
 }
 
+// Gives each of `proxies` its box in `boxes`, all at once, and rebuilds the internal nodes above them: what moving
+// them one by one does, for a tree where many leaves move together. moved_bits and internals (one per proxy of the
+// tree) come and go clear. A proxy that is not a leaf is ignored.
+dynamic_tree_move_all :: proc(tree:^Dynamic_Tree, proxies:[]i32, boxes:[]Aabb, moved_bits:[]u64, internals:[]i32, scratch:^Tree_Rebuild_Scratch) {
+    assert(len(proxies)==len(boxes))
+    placed:=tree.placed
+    count:=0
+    for proxy,i in proxies {
+        if !proxy_valid(tree,proxy) {continue}
+        node_written(tree,proxy)
+        tree.nodes[proxy].aabb=boxes[i]
+        dynamic_tree_mark_moved(tree,proxy,moved_bits,internals,&count)
+    }
+    rebuilt,_:=dynamic_tree_rebuild_incremental(tree,moved_bits,scratch)
+    dynamic_tree_clear_moved(proxies,internals[:count],moved_bits)
+    // The nodes the caller placed one by one still wait for their rebuild.
+    tree.placed=placed
+    if rebuilt>0 {return}
+    for proxy in proxies {
+        if proxy_valid(tree,proxy) {ancestors_refit(tree,tree.nodes[proxy].parent)}
+    }
+}
+
 // Incrementally rebuilds only the internal nodes whose bit is set in `moved_bits` (as produced by
 // dynamic_tree_mark_moved). Unmarked subtrees stay untouched in place and are treated as single
 // build leaves; abandoned internal slots are reused in place without touching the free list or
@@ -426,7 +449,7 @@ dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, s
         return 0,true
     }
     mem.zero_slice(scratch.built[:2*leaves])
-    builder:=Bvh_Builder{scratch.built[:2*leaves],1,scratch.boxes[:leaves],scratch.order[:leaves],1,BVH_STACK_CAPACITY}
+    builder:=Bvh_Builder{scratch.built[:2*leaves],1,scratch.boxes[:leaves],scratch.order[:leaves],1,BVH_STACK_CAPACITY,true}
     bvh_node_build(&builder,0,0,leaves,0)
     made:=scratch.ids[leaves:][:builder.node_count]
     slot:=0

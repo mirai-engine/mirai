@@ -394,7 +394,8 @@ pairs_update :: proc(w:^World) {
         for i in st.moved[:moved] {stamp(w,.Shapes,i);w.shapes[i].flags-={.Moved}}
         w.moved_head=-1
     }
-    if dyn_internal_count>=2 {
+    // What the step moved it already rebuilt (proxies_update); this is for what was made or placed since.
+    if dyn_tree.placed>0 && dyn_internal_count>=2 {
         spatial.dynamic_tree_rebuild_incremental(dyn_tree,st.dyn_moved_bits,&st.tree_scratch)
     }
     spatial.dynamic_tree_clear_moved(st.dyn_moved[:dyn_moved_count],st.dyn_internals[:dyn_internal_count],st.dyn_moved_bits)
