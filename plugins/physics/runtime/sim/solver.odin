@@ -97,6 +97,9 @@ Step :: struct {
     cross_seed_count:int,
     tree_scratch:spatial.Tree_Rebuild_Scratch,
     pair_set:Pair_Set,
+    // By shape slot, the fat box with which the pairs of the shape were last found: two shapes whose boxes met then
+    // need no search. Empty for one that has to find them all again.
+    paired:[]Aabb,
     woken:[]i32,
     woken_count:int,
     pairs:[]u64,
@@ -184,6 +187,8 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.static_moved_bits=alloc(u64,moved_words,a,&ok)
     if !spatial.tree_rebuild_scratch_init(&st.tree_scratch,d.shape_capacity,a) {ok=false}
     if !pair_set_init(&st.pair_set,d.contact_capacity,a) {ok=false}
+    st.paired=alloc(Aabb,d.shape_capacity,a,&ok)
+    for &box in st.paired {box=math.AABB_EMPTY}
     st.woken=alloc(i32,d.body_capacity,a,&ok)
     st.pairs=alloc(u64,d.contact_capacity,a,&ok)
     st.pair_workers=alloc(Pair_Gather,d.worker_count,a,&ok)
@@ -228,6 +233,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
+    delete(st.paired,a)
     delete(st.pair_workers,a);delete(st.pair_offsets,a)
     delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory.blocks,a);delete(st.block_memory.warm,a);delete(st.block_memory.rare,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
@@ -883,7 +889,7 @@ proxies_update :: proc(w:^World) #no_bounds_check {
             if spatial.dynamic_tree_aabb(tree,shape.proxy)==shape.fat {continue}
             st.dyn_moved[count],st.moved_boxes[count]=shape.proxy,shape.fat
             count+=1
-            shape_moved(w,s)
+            shape_grown(w,s)
         }
     }
     if count>0 {spatial.dynamic_tree_move_all(tree,st.dyn_moved[:count],st.moved_boxes[:count],st.dyn_moved_bits,st.dyn_internals,&st.tree_scratch)}
@@ -898,9 +904,11 @@ manifold_surface :: proc "contextless" (w:^World,contact:^Contact,index:u32) -> 
 
 // Contact events with the impulse of the step, in contact order.
 @(private)
-step_events :: proc(w:^World) {
+step_events :: proc(w:^World) #no_bounds_check {
     st:=&w.step
-    for i in st.active[:st.active_count] {
+    for i,k in st.active[:st.active_count] {
+        // What the narrow phase left, but for the contacts that continuous collision answered.
+        if !st.ccd.answered && .Started not_in st.narrowed[k].flags {continue}
         contact:=&w.contacts[i]
         if contact.flags&{.Started,.Overlap,.Touching}!={.Started,.Touching} {continue}
         if .Debris in (w.bodies[contact.body_a].flags+w.bodies[contact.body_b].flags) {continue}

@@ -286,6 +286,7 @@ pair_visit :: proc(data:rawptr,user_a,user_b:u64) #no_bounds_check {
     a,b:=i32(user_a),i32(user_b)
     if a==b {return}
     w:=g.w
+    if math.aabb_overlaps(w.step.paired[a],w.step.paired[b]) {return}
     if pair_set_find(&w.step.pair_set,a,b)>=0 {return}
     if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {return}
     if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
@@ -391,7 +392,11 @@ pairs_update :: proc(w:^World) {
     }
     // Pairs that did not fit are searched again at the next step.
     if !overflow {
-        for i in st.moved[:moved] {stamp(w,.Shapes,i);w.shapes[i].flags-={.Moved}}
+        for i in st.moved[:moved] {
+            stamp(w,.Shapes,i)
+            w.shapes[i].flags-={.Moved}
+            st.paired[i]=w.shapes[i].fat
+        }
         w.moved_head=-1
     }
     // What the step moved it already rebuilt (proxies_update); this is for what was made or placed since.

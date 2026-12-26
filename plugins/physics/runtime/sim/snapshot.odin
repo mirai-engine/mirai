@@ -6,6 +6,7 @@ import "core:strings"
 import "core:hash/xxhash"
 import "mirai:std/base"
 import "mirai:std/spatial"
+import math "mirai:std/math"
 
 // An array of the state: all its slots, the type of one, the slots in use and the pool it is of.
 @(private) State_Array :: struct {bytes:[]byte,info:^runtime.Type_Info,high:i32,pool:Pool}
@@ -101,6 +102,7 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
         bytes:=base.chunks_copy(copies[pool][:counts[pool]],dst.stamps[pool],src.stamps[pool],slots[pool],whole)
         if pool==.Contacts && bytes>0 {dst.step.pair_set.dirty=true}
         if (pool==.Contacts || pool==.Bodies) && bytes>0 {dst.step.awake_contacts_stale=true}
+        if (pool==.Contacts || pool==.Shapes) && bytes>0 {for &box in dst.step.paired {box=math.AABB_EMPTY}}
         written+=bytes
     }
     dst.state=src.state

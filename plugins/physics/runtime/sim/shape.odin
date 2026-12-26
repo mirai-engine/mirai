@@ -636,6 +636,13 @@ shape_fat :: #force_inline proc "contextless" (aabb:Aabb) -> Aabb {
 // Puts a shape in the list of the moved shapes, whose pairs the next step searches.
 @(private)
 shape_moved :: proc "contextless" (w:^World,index:i32) #no_bounds_check {
+    if len(w.step.paired)>0 {w.step.paired[index]=math.AABB_EMPTY}
+    shape_grown(w,index)
+}
+
+// The shape needs pairs because its fat box changed, and nothing else: those it had it keeps.
+@(private)
+shape_grown :: proc "contextless" (w:^World,index:i32) #no_bounds_check {
     shape:=&w.shapes[index]
     if .Moved in shape.flags {return}
     stamp(w,shape)

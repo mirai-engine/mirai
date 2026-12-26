@@ -56,6 +56,7 @@ body_set_toi :: #force_inline proc "contextless" (body:^Body,set:bool) {
 // Scratch of the continuous collision of a step.
 @(private)
 Continuous :: struct {
+    answered:bool,             // some impact of the step changed its contacts
     bodies:[]CCD_Body,         // by body slot
     bounds:[]math.Aabb,        // by shape slot, of moving bodies: the box its sweep covers
     proxies:[]i32,             // by shape slot, of moving bodies: its proxy in tree
@@ -328,6 +329,7 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
 continuous_update :: proc(w:^World) #no_bounds_check {
     st:=&w.step
     c:=&st.ccd
+    c.answered=false
     count,bullets:=0,0
     for index in st.awake[:st.awake_count] {
         body:=&w.bodies[index]
@@ -643,6 +645,7 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     index:=contact_find(w,shape_a,shape_b)
     if index<0 {index=contact_create(w,shape_a,shape_b)}
     if index<0 {return}
+    w.step.ccd.answered=true
     contact:=&w.contacts[index]
     started:=.Started in contact.flags
     prepared:=int(contact.manifold_count) if bit_set_has(w.step.visited,index) else 0

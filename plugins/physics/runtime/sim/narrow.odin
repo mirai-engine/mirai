@@ -21,8 +21,9 @@ Narrow_Result :: struct {
 
 @(private)
 narrow_result :: #force_inline proc "contextless" (w:^World,contact:^Contact) -> (r:Narrow_Result) #no_bounds_check {
-    r={body_a=contact.body_a,body_b=contact.body_b,flags=contact.flags,manifolds=u8(contact.manifold_count),points=u8(contact.manifold.count)}
+    r={body_a=contact.body_a,body_b=contact.body_b,flags=contact.flags}
     if contact.flags&{.Touching,.Overlap}!={.Touching} {return}
+    r.manifolds,r.points=.Extra in contact.flags?u8(contact.manifold_count):1,u8(contact.manifold.count)
     // A sleeping dynamic body wakes, with its island, when touched by an awake dynamic body or by a kinematic body
     // that moves.
     a,b:=&w.bodies[contact.body_a],&w.bodies[contact.body_b]
@@ -37,17 +38,19 @@ narrow_result :: #force_inline proc "contextless" (w:^World,contact:^Contact) ->
 
 @(private)
 narrow_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
-    AHEAD :: 2*WIDE // contacts
     w:=(^World)(data)
     st:=&w.step
     for start:=first;start<last;start+=WIDE {
         ids:=st.active[start:min(start+WIDE,last)]
-        for i in st.active[min(start+AHEAD,last):min(start+AHEAD+WIDE,last)] {
+        // The first line of a contact ahead, and then the ones that only those with points need.
+        for i in st.active[min(start+3*WIDE,last):min(start+4*WIDE,last)] {intrinsics.prefetch_read_data(&w.contacts[i],3)}
+        for i in st.active[min(start+WIDE,last):min(start+2*WIDE,last)] {
             contact:=&w.contacts[i]
-            intrinsics.prefetch_read_data(contact,3)
+            if .Touching not_in contact.flags {continue}
             intrinsics.prefetch_read_data(&contact.manifold.points[0],3)
             intrinsics.prefetch_read_data(&contact.manifold.normal,3)
             intrinsics.prefetch_write_data(&w.manifolds[i],3)
+            intrinsics.prefetch_write_data(&w.manifolds[i].points[2],3)
         }
         settled:=w.cut_count==0?narrow_group(w,ids):0
         for i,lane in ids {
@@ -79,7 +82,7 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
         bit:=u8(1)<<uint(lane)
         lanes|=bit
         if .Special in (a.flags+b.flags) {special|=bit}
-        if contact.manifold.count==0 {still|=bit}
+        if .Touching not_in contact.flags {still|=bit}
         fats_a[lane],fats_b[lane]=(^Lane_Row)(&a.fat),(^Lane_Row)(&b.fat)
         frames_a[lane],frames_b[lane]=(^Lane_Row)(&a.local.p.z),(^Lane_Row)(&b.local.p.z)
         poses_a[lane],poses_b[lane]=(^Lane_Row)(&body_a.position),(^Lane_Row)(&body_b.position)
@@ -160,10 +163,13 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
         lane:=intrinsics.count_trailing_zeros(bits)
         index:=ids[lane]
         contact:=&w.contacts[index]
+        flags:=contact.flags-{.Started,.Stopped,.Disjoint,.Special,.Carried}
+        if special&(1<<uint(lane))!=0 {flags+={.Special}}
+        if carried&(1<<uint(lane))!=0 {flags+={.Carried}}
+        // The solver writes the impulses of those that touch.
+        if flags==contact.flags && .Touching not_in flags {continue}
         stamp(w,.Contacts,index)
-        contact.flags=contact.flags-{.Started,.Stopped,.Disjoint,.Special,.Carried}
-        if special&(1<<uint(lane))!=0 {contact.flags+={.Special}}
-        if carried&(1<<uint(lane))!=0 {contact.flags+={.Carried}}
+        contact.flags=flags
     }
     return
 }
