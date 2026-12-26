@@ -140,7 +140,7 @@ pass_buffer_write :: proc(s: ^Stage_Pass, desc: Extension_Buffer_Desc, offset: u
 	if data == nil || size <= 0 || offset % 4 != 0 || size % 4 != 0 || offset + u64(size) > desc.size {return false}
 	entry := extension_buffer_find(s.pass.r, s.world, desc)
 	if entry == nil {return false}
-	rows := rhi.frame_alloc(s.pass.r.device, u64(size), 16)
+	rows := pass_alloc(s, u64(size))
 	if rows.ptr == nil {return false}
 	mem.copy(rows.ptr, data, size)
 	rhi.cmd_copy_buffer(s.pass.cmd, rows.buffer, rows.offset, entry.buffer, offset, u64(size))
@@ -211,7 +211,7 @@ Pass_Rows :: rhi.Transient
 // passes of this frame. False when they do not fit.
 pass_rows_upload :: proc(s: ^Stage_Pass, data: rawptr, size: int) -> (rows: Pass_Rows, ok: bool) {
 	if data == nil || size <= 0 {return}
-	rows = rhi.frame_alloc(s.pass.r.device, u64(size), 16)
+	rows = pass_alloc(s, u64(size))
 	if rows.ptr == nil {return {}, false}
 	mem.copy(rows.ptr, data, size)
 	return rows, true

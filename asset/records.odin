@@ -30,6 +30,7 @@ RECORDS_DESCRIPTION :: 512
 RECORDS_VALUES :: 512  // bytes of the names of the values of an enum
 RECORDS_UNIT :: 32
 RECORDS_WAS :: 256
+RECORDS_MODE :: 128
 RECORDS_COLUMNS :: 128 // columns a table declares at most
 RECORDS_COUNT :: 256   // values a column of many holds at most
 RECORDS_LENGTH :: 1024 // bytes of a String column at most, its NUL included
@@ -72,6 +73,7 @@ Records_Column :: struct {
     asset_kind:[RECORDS_UNIT]u8 `mirai:"text"`, // Asset: the extensions it takes, separated by spaces (.tex)
     description:[RECORDS_DESCRIPTION]u8 `mirai:"text"`,
     was:[RECORDS_WAS]u8 `mirai:"text"`, // the names it had, separated by spaces: a row stored under one of them keeps its value
+    mode:[RECORDS_MODE]u8 `mirai:"text"`, // when it applies: an enum column of the table and its values, as density_model:Linear|Polynomial; empty: always
 }
 
 Records_Name :: [RECORDS_NAME]u8
