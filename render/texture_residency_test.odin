@@ -132,7 +132,7 @@ ui_images_lead_texture_requests_only_while_drawn_and_within_the_pool :: proc(t: 
 	r.textures.count, res.pending = 2, 2
 	r.textures.bytes = res.streams[0].chain[4] + res.streams[1].chain[1]
 	world, icon := texture_growth(&res.streams[0], 0), texture_growth(&res.streams[1], 0)
-	res.recording, res.turn = true, 1
+	res.recording, res.turn, res.ui_turn = true, 1, 1
 	ui_feedback(r, {{material = UI_MATERIAL_IMAGE_BIT | texture_entry(1)}, {}, {}}, nil)
 	r.settings.texture_pool_megabytes = 32
 	for c in ([]struct {room: u64, limit: int, first: Texture_Handle, count: int}{
@@ -145,7 +145,7 @@ ui_images_lead_texture_requests_only_while_drawn_and_within_the_pool :: proc(t: 
 		count := texture_requests(r, out[:c.limit], nil)
 		testing.expectf(t, count == c.count && out[0].handle == c.first, "%v got %v", c, out[:count])
 	}
-	res.turn += 1
+	res.ui_turn += 1
 	r.texture_view_bytes = 0
 	out: [1]Texture_Request
 	testing.expect_value(t, texture_requests(r, out[:], nil), 1)
@@ -448,6 +448,58 @@ when_tails_overflow_the_current_ui_gives_up_its_tail_last :: proc(t: ^testing.T)
 	testing.expect(t, reduced == 2 && pending == 2)
 	texture_targets(streams, 4096, 12, 2)
 	for stream in streams {testing.expect_value(t, stream.target, stream.levels - 1)}
+}
+
+// A streamed capture without the UI of the screen says nothing of what the window shows: however many come
+// between two of its frames, and whatever feedback is still on its way, the images of its HUD stay the last to
+// give their tails up. The next frame that draws a UI without them ends that.
+@(test)
+a_capture_without_ui_keeps_the_priority_of_the_images_of_the_hud :: proc(t: ^testing.T) {
+	hud, other := UI_MATERIAL_IMAGE_BIT | texture_entry(0), UI_MATERIAL_IMAGE_BIT | texture_entry(1)
+	draw :: proc(r: ^Renderer, frame: Frame_Desc) {
+		textures_feedback_frame(&r.textures.residency, frame)
+		for layer in frame.ui {ui_feedback(r, layer.vertices, nil)}
+	}
+	icon := []Ui_Layer{{vertices = {{material = hud}, {}, {}}}}
+	menu := []Ui_Layer{{vertices = {{material = other}, {}, {}}}}
+	live := Frame_Desc{ui = icon}
+	capture := Frame_Desc{offscreen = true, streamed = true}
+	LONG :: 2 * TEXTURE_FEEDBACK_FRAMES + 1
+	for c in ([]struct {name: string, between: Frame_Desc, count: int, kept: bool}{
+		{"one capture", capture, 1, true},
+		{"captures past a window of feedback", capture, LONG, true},
+		{"a capture with an empty layer", {offscreen = true, streamed = true, ui = {{}}}, 1, true},
+		{"a capture that draws the HUD", {offscreen = true, streamed = true, ui = icon}, LONG, true},
+		{"a capture that draws another UI", {offscreen = true, streamed = true, ui = menu}, 1, false},
+		{"a frame of the window without UI", {}, 1, false},
+		{"a frame of the window with another UI", {ui = menu}, 1, false},
+	}) {
+		r := new(Renderer)
+		defer free(r)
+		res := &r.textures.residency
+		defer delete(res.streams)
+		append(&res.streams, square_stream(128, 0, 0), square_stream(128, 0, 0), square_stream(1024, 0, -1))
+		r.textures.count, res.recording = len(res.streams), true
+		image, world := &res.streams[0], &res.streams[2]
+		code :: proc(level: f32, width: f32) -> u32 {return u32((level - width - TEXTURE_FEEDBACK_LOW) * TEXTURE_FEEDBACK_STEPS)}
+		seen := []u32{code(0, 7), TEXTURE_FEEDBACK_NONE, code(0, 10)}
+		unseen := []u32{TEXTURE_FEEDBACK_NONE, TEXTURE_FEEDBACK_NONE, code(0, 10)}
+		// The feedback of each frame is taken two frames after it.
+		pending: [2]struct {codes: []u32, ui, taken: bool}
+		pending = {{taken = true}, {taken = true}}
+		for i in 0 ..< TEXTURE_FEEDBACK_FRAMES + c.count {
+			late := pending[i % 2]
+			if !late.taken {textures_feedback_take(res, late.codes, ui = late.ui)}
+			frame := live if i < TEXTURE_FEEDBACK_FRAMES else c.between
+			draw(r, frame)
+			shows := len(frame.ui) > 0 && raw_data(frame.ui) == raw_data(icon)
+			pending[i % 2] = {seen if shows else unseen, res.ui, false}
+		}
+		// Not even the tails fit: the room is that of the image and no more.
+		texture_targets(res.streams[:], 4096, image.chain[0] + 2 * world.chain[6], res.ui_turn)
+		testing.expectf(t, (image.target == 0) == c.kept, "%s: the image of the HUD goes to level %d, the world to %d", c.name, image.target, world.target)
+		if c.kept {testing.expectf(t, image.shown, "%s: the image of the HUD is still shown", c.name)}
+	}
 }
 
 @(test)

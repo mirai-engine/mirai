@@ -59,7 +59,7 @@ Texture_Stream :: struct {
 	window: f32,  // the finest level sampled in the frames of the window under way; max(f32): none
 	missed: u32,  // read opportunities since the last request
 	stamp:  u32,  // grows with each texture that takes its entry and each range of levels it gets
-	ui_turn: u64, // last feedback turn with a UI draw of this texture, zero if none
+	ui_turn: u64, // Texture_Residency.ui_turn of its last draw by UI, zero if none
 }
 
 // A promotion needs the levels of the source in [level,held).
@@ -90,6 +90,9 @@ Texture_Residency :: struct {
 	recording: bool, // the frame being recorded writes feedback
 	whole:     bool, // and every program records it (textures_feedback_turn)
 	covered:   bool, // and it draws UI alone over a scene it does not sample (feedback_covered)
+	ui:        bool, // and it draws the UI of the screen or leaves it empty (feedback_screen_ui)
+	ui_turn:   u64,  // those of them that say what UI shows: a capture without the UI of the screen is none
+	ui_read:   bool, // the window under way took the feedback of one of them
 	turn:      u64,  // frames that wrote feedback, the one being recorded among them
 	scenes:    u64,  // those of them that sampled the scene: whose turn among the programs it is
 	added:     bool, // a streamed texture came since the last frame that wrote feedback
@@ -98,6 +101,7 @@ Texture_Residency :: struct {
 	read:      u64,  // the turn of the last feedback taken
 	read_from: [rhi.MAX_FRAMES_IN_FLIGHT]u64,
 	read_covered: [rhi.MAX_FRAMES_IN_FLIGHT]bool, // Texture_Residency.covered of the frame of each readback
+	read_ui:   [rhi.MAX_FRAMES_IN_FLIGHT]bool, // and its Texture_Residency.ui
 }
 
 TEXTURE_UPLOADS :: 8 // streamed textures that take their levels over frames at once
@@ -183,11 +187,23 @@ feedback_covered :: proc "contextless" (r: ^Renderer, frame: Frame_Desc) -> bool
 	return frame.ui_only && !r.ui_only
 }
 
+// Whether a frame says which images the UI of the screen shows: one of the
+// window always, a capture only when it draws that UI. The images a capture
+// without it shows elsewhere (panels, meshes) count with those of the screen.
+@(private = "file")
+feedback_screen_ui :: proc "contextless" (frame: Frame_Desc) -> bool {
+	if !frame.offscreen {return true}
+	for layer in frame.ui {if len(layer.vertices) > 0 {return true}}
+	return false
+}
+
 @(private)
 textures_feedback_frame :: proc(t: ^Texture_Residency, frame: Frame_Desc, covered := false) {
 	t.turn += 1
 	t.whole = frame.offscreen || frame.ui_only
 	t.covered = covered
+	t.ui = feedback_screen_ui(frame)
+	if t.ui || t.ui_turn == 0 {t.ui_turn += 1}
 	if covered {
 		// It gives no program its turn: the turns a change waits for come a frame later.
 		if t.changed >= t.turn {t.changed += 1}
@@ -236,7 +252,8 @@ textures_feedback_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 	rhi.cmd_barrier_buffer(cmd, t.feedback, .Transfer_Read)
 	rhi.cmd_copy_buffer(cmd, t.feedback, TEXTURE_FEEDBACK_FIRST * 4, t.readbacks[slot], 0, u64(count) * 4)
 	rhi.cmd_barrier_buffer(cmd, t.readbacks[slot], .Host_Read)
-	t.written[slot], t.read_from[slot], t.read_covered[slot] = count, t.turn, t.covered
+	t.written[slot], t.read_from[slot] = count, t.turn
+	t.read_covered[slot], t.read_ui[slot] = t.covered, t.ui
 }
 
 // Whether the per-pixel resolve of a Surface program (0: of the rows without
@@ -259,7 +276,7 @@ textures_feedback_read :: proc(r: ^Renderer, slot: int) {
 	t.written[slot] = 0
 	mapped := rhi.buffer_mapped(r.device, t.readbacks[slot])
 	if mapped == nil {return}
-	textures_feedback_take(t, ([^]u32)(mapped)[:count], t.read_covered[slot])
+	textures_feedback_take(t, ([^]u32)(mapped)[:count], t.read_covered[slot], t.read_ui[slot])
 	t.read = t.read_from[slot]
 }
 
@@ -272,11 +289,14 @@ textures_feedback_read :: proc(r: ^Renderer, slot: int) {
 // sampled is unseen. covered: the frame drew UI alone over a scene it did not
 // sample (feedback_covered): what it sampled is taken, and the window waits
 // for the frames that sample the scene, so nothing of it goes unseen meanwhile.
-textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := false) {
+// ui: the frame says what the UI of the screen shows (Texture_Residency.ui); a
+// window without one says nothing of the images that UI shows.
+textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := false, ui := true) {
+	t.ui_read ||= ui
 	for code, index in codes[:min(len(codes), len(t.streams))] {
 		stream := &t.streams[index]
 		// A UI image left the last draw, even if another pass still samples it.
-		if t.reduced > 0 && stream.ui_turn != 0 && stream.ui_turn + 1 == t.turn {t.retarget = true}
+		if t.reduced > 0 && t.ui && stream.ui_turn != 0 && stream.ui_turn + 1 == t.ui_turn {t.retarget = true}
 		if stream.levels == 0 || code == TEXTURE_FEEDBACK_NONE {continue}
 		lod := f32(code) / TEXTURE_FEEDBACK_STEPS + TEXTURE_FEEDBACK_LOW + stream.width
 		stream.window = min(stream.window, lod)
@@ -291,11 +311,13 @@ textures_feedback_take :: proc(t: ^Texture_Residency, codes: []u32, covered := f
 	for &stream in t.streams {
 		if stream.levels == 0 {continue}
 		seen := stream.window < max(f32)
+		if !seen && !t.ui_read && stream.ui_turn != 0 && stream.ui_turn == t.ui_turn {continue}
 		if seen != stream.shown || seen && stream.window != stream.lod {t.retarget = true}
 		stream.shown = seen
 		if seen {stream.lod = stream.window}
 		stream.window = max(f32)
 	}
+	t.ui_read = false
 }
 
 // Looks again, between frames, at the levels each streamed texture should
@@ -323,7 +345,7 @@ textures_update :: proc(r: ^Renderer) -> int {
 		if pool, limited := texture_pool_room(r); limited {
 			room = pool - min(fixed, pool)
 		}
-		t.reduced, t.pending = texture_targets(streams, max_size, room, t.turn)
+		t.reduced, t.pending = texture_targets(streams, max_size, room, t.ui_turn)
 	}
 	if t.pending > 0 && r.device != nil {textures_shrink(r)}
 	return t.pending + int(textures_feedback_pending(r))
@@ -340,16 +362,16 @@ textures_feedback_pending :: proc "contextless" (r: ^Renderer) -> bool {
 // Apply the least common mip bias that fits, first to unseen textures, then
 // to sampled ones. Only when even normal tails overflow can a stream go past
 // its tail. In that case the images drawn by UI give up their tails last.
-texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, turn := u64(0)) -> (reduced, pending: int) {
+texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, ui_turn := u64(0)) -> (reduced, pending: int) {
 	Class :: enum {Unseen, Shown, Ui}
 	Bias :: struct {
 		levels: [Class]f32,
 		emergency: bool,
-		turn: u64,
+		ui_turn: u64,
 	}
 	target :: proc(stream: ^Texture_Stream, max_size: int, bias: Bias) -> u8 {
 		group := Class.Shown if stream.shown else Class.Unseen
-		if bias.emergency && stream.shown && bias.turn != 0 && stream.ui_turn == bias.turn {
+		if bias.emergency && stream.shown && bias.ui_turn != 0 && stream.ui_turn == bias.ui_turn {
 			// Protect only the tail, even for a full-screen image.
 			_, tail := texture_level_range(stream, max_size)
 			return u8(min(tail + int(bias.levels[.Ui]), int(stream.levels) - 1))
@@ -362,7 +384,7 @@ texture_targets :: proc(streams: []Texture_Stream, max_size: int, room: u64, tur
 		}
 		return
 	}
-	bias := Bias{turn = turn}
+	bias := Bias{ui_turn = ui_turn}
 	if total(streams, max_size, bias) > room {
 		MAX_BIAS :: f32(rhi.MAX_TEXTURE_MIPS + 2)
 		tails := Bias{levels = {.Unseen = MAX_BIAS, .Shown = MAX_BIAS, .Ui = 0}}
@@ -439,8 +461,8 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 	room := texture_room(r)
 	if len(busy) > 0 {room.idle = false}
 	if room.pool == 0 {return 0}
-	priority :: proc "contextless" (stream: ^Texture_Stream, turn: u64) -> u64 {
-		ui := turn != 0 && stream.ui_turn == turn
+	priority :: proc "contextless" (stream: ^Texture_Stream, ui_turn: u64) -> u64 {
+		ui := ui_turn != 0 && stream.ui_turn == ui_turn
 		score := u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
 		return u64(ui) << 32 | u64(score)
 	}
@@ -453,8 +475,8 @@ texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_H
 		for held in busy {if held == handle {continue each}}
 		stream.missed = min(max(u32) - 1, stream.missed) + 1
 		at := count
-		score := priority(&stream, t.turn)
-		for at > 0 && priority(&t.streams[out[at - 1].handle - 1], t.turn) < score {at -= 1}
+		score := priority(&stream, t.ui_turn)
+		for at > 0 && priority(&t.streams[out[at - 1].handle - 1], t.ui_turn) < score {at -= 1}
 		if at >= len(out) {continue}
 		if count < len(out) {count += 1}
 		copy(out[at + 1:count], out[at:count - 1])

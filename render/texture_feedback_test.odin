@@ -403,7 +403,7 @@ ui_feedback_promotes_images_from_one_texel_on_every_surface :: proc(t: ^testing.
 		case 2: frame.ui_textures = mesh
 		}
 		feedback_settle(t, r, frame, wholes[:])
-		testing.expect(t, stream.shown && stream.ui_turn == r.textures.residency.turn)
+		testing.expect(t, stream.shown && stream.ui_turn == r.textures.residency.ui_turn)
 		testing.expect_value(t, stream.top, 0)
 	}
 	// Other allocations have consumed the entire soft pool. The replacement
