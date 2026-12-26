@@ -319,6 +319,8 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
 api_idle :: proc(s:^Session) -> bool {
     st:=api_state(s)
     if st==nil || !st.manual || st.stepping {return false}
+    // A poll may run no window frame at all, or allocate more after its last one.
+    defer free_all(context.temp_allocator)
     // Waiting for calls, it puts no work on the GPU.
     gpu_turn_use(s,true)
     api_poll(s)
@@ -405,10 +407,10 @@ api_wait :: proc(s:^Session,seconds:f64,user:rawptr,pending:proc(s:^Session,user
         if s.quit || time.duration_seconds(time.tick_since(started))>seconds || api.server_cancelled(&st.server) {return false}
         if api.server_progress_due(&st.server) {api.server_progress(&st.server,fmt.tprintf("%s: %.0f s",what,time.duration_seconds(time.tick_since(started))))}
         if st.manual {
-            temp:=runtime.default_temp_allocator_temp_begin()
+            context.temp_allocator=runtime.default_context().temp_allocator
+            runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
             build_poll(s)
             api_jobs(s)
-            runtime.default_temp_allocator_temp_end(temp)
             time.sleep(API_IDLE_WAIT)
         } else if api_frames(s,1,0)==0 {
             return false

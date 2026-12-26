@@ -195,6 +195,9 @@ world_prepare :: proc(app:^App,world:rawptr,libraries:[]string=nil) -> bool {
     others:=intrinsics.atomic_exchange(busy,0)
     defer intrinsics.atomic_or(busy,others)
     for _ in 0..<WORLD_PREPARE_PASSES {
+        // Bind the arena we rewind. The caller may belong to another Odin runtime.
+        context.temp_allocator=runtime.default_context().temp_allocator
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         intrinsics.atomic_store(busy,0)
         if !core.world_run(ref,app.shared,nil,app,.Game,.Fixed,libraries,time,prepare=true) {return false}
         if !content_barrier(app) && intrinsics.atomic_load(busy)==0 {return true}

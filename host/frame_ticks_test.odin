@@ -1,5 +1,6 @@
 package host
 
+import "base:runtime"
 import "core:math"
 import "core:math/rand"
 import "core:mem"
@@ -355,4 +356,40 @@ content_file_requires_an_asset_registry :: proc(t:^testing.T) {
         testing.expect(t,content_file(owner,&files,{1,2},{},proc(data:^Content_File,worker:int){})==nil)
     }
     testing.expect_value(t,len(files),0)
+}
+
+@(test)
+preparation_passes_release_scratch_and_keep_the_callers_data :: proc(t:^testing.T) {
+    w:Ticks_Test_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    info:=test_world_info(&w)
+    Probe :: struct {block:^runtime.Memory_Block,used:uint,passes:int}
+    steps:=[1]core.Step_Info{{prepare=true,call=proc(data,shared,editor,app:rawptr) {
+        probe:=cast(^Probe)shared
+        arena:=&runtime.global_default_temp_allocator_data.arena
+        clean:=arena.curr_block==probe.block && probe.block.used==probe.used
+        scratch:=make([]u8,128<<10,context.temp_allocator)
+        if clean && len(scratch)>0 {probe.passes+=1}
+        w:=cast(^Ticks_Test_World)data
+        w.ticks+=1
+        load_report(cast(^App)app,.Sections,w.ticks<32)
+    }}}
+    order:=[1]i32{0}
+    info.steps=steps[:]
+    info.order[.Game][.Fixed]=order[:]
+    temp:=&runtime.global_default_temp_allocator_data
+    context.temp_allocator=runtime.default_temp_allocator(temp)
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    kept:=make([]u8,32,context.temp_allocator)
+    kept[0]=42
+    probe:=Probe{block=temp.arena.curr_block,used=temp.arena.curr_block.used}
+    app:=App{info=info,shared=&probe,allocator=context.allocator}
+    for _ in 0..<4 {
+        w.ticks=0
+        if !testing.expect(t,world_prepare(&app,&w)) {return}
+    }
+    testing.expect_value(t,probe.passes,4*32)
+    testing.expect(t,temp.arena.curr_block==probe.block && probe.block.used==probe.used)
+    testing.expect_value(t,kept[0],42)
 }

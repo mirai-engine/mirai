@@ -151,3 +151,62 @@ failed_coverage_keeps_the_previous_selection :: proc(t:^testing.T) {
         testing.expect(t,len(g.cover)==1 && g.cover[0].node==9 && len(resident.geometry)==0)
     }
 }
+
+@(test)
+a_section_fence_releases_unreferenced_terrain_files_but_not_snapshot_pages :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=32})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator,content_policy=.Sync_Simulation}
+    defer host.app_content_destroy(&app)
+    source:Source
+    if !testing.expect(t,source_make(&source,.Heightfield,{9,1,9},1,4)) {return}
+    defer source_destroy(&source)
+    ids:[8]base.Asset_Id
+    for &id,i in ids {
+        id={71,u64(i+1)}
+        source_set(&source,{4,0,4},f32(i+1))
+        path:=fmt.tprintf("%s/%d.terrain",root,i)
+        saved:=source_save(&source,path,id,&assets.types)
+        if !testing.expect_value(t,saved,asset.Error.None) {return}
+    }
+    if !testing.expect(t,host.assets_scan(&assets)) {return}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    snapshot:Terrain_Data
+    defer terrain_data_free(&snapshot)
+    e:=core.create(&w.entities)
+    core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+    core.add(&w.terrains,e,Terrain{source=ids[0]})
+    test_world_settle(&w.w)
+    commands:=core.commands_of(test_world_ref(&w.w))
+    for id,i in ids {
+        core.edit(&w.terrains,e).source=id
+        frame:=core.Frame_Time{phase=.Fixed}
+        if i>1 {frame.fence={u64(i),.Section}}
+        test_step(&w.terrain,commands,&resident,&app,&w.problems,
+                  time={playing=true,tick=u64(i)},frame=frame,cold=true)
+        test_world_settle(&w.w)
+        if !testing.expect(t,len(w.data.entries)==1 && w.data.entries[0].id==id) {return}
+        if i==0 && !testing.expect(t,terrain_data_copy(&snapshot,&w.data)) {return}
+        if i==1 {testing.expect(t,len(resident.loads)==2,"replay can still ask for both")}
+    }
+    testing.expect_value(t,len(resident.loads),1)
+    // Each replacement invalidates replay of the earlier generation.
+    for revision in 1..=4 {
+        source.revision=u32(revision)
+        terrain_test_write(t,&assets,"7.terrain",&source,ids[7])
+        test_step(&w.terrain,commands,&resident,&app,&w.problems,
+                  time={playing=true,tick=u64(len(ids)+revision)},cold=true)
+        test_world_settle(&w.w)
+        testing.expect_value(t,w.data.entries[0].source.revision,source.revision)
+    }
+    testing.expect_value(t,len(resident.loads),1)
+    s:=&snapshot.entries[0].source
+    testing.expect(t,source_region_read(s,{4,0,4},{4,0,4}))
+    testing.expect_value(t,source_value(s,{4,0,4}) or_else 0,f32(1))
+}

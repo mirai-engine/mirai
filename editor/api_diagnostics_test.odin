@@ -1,5 +1,6 @@
 package editor
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
@@ -342,4 +343,27 @@ editor_engine_status_compact_by_default_and_exposes_host_memory :: proc(t:^testi
     }
     testing.expect_value(t,len(detailed["functions"].(json.Array)),8)
     testing.expect_value(t,int(detailed["gpu_memory"].(json.Object)["host_memory"].(json.Float)),3)
+}
+
+@(test)
+manual_polls_release_scratch_without_a_window_frame :: proc(t:^testing.T) {
+    state:=Api_State{manual=true}
+    api_storage:=Api{state=&state}
+    app:=host.App{allocator=context.allocator}
+    build:Build_State
+    importer:Importer
+    s:=Session{app=&app,api=&api_storage,build=&build,importer=&importer}
+    p:=providers(&s)
+    p.plays=true
+    p.play.poll=proc(s:^Session) {
+        scratch:=make([]u8,128<<10,context.temp_allocator)
+        s.app.stats.allocated_bytes+=u64(len(scratch))
+    }
+    temp:runtime.Default_Temp_Allocator
+    runtime.default_temp_allocator_init(&temp,256<<10,context.allocator)
+    defer runtime.default_temp_allocator_destroy(&temp)
+    context.temp_allocator=runtime.default_temp_allocator(&temp)
+    for _ in 0..<32 {if !api_idle(&s) {break}}
+    testing.expect_value(t,app.stats.allocated_bytes,32*(128<<10))
+    testing.expect_value(t,temp.arena.total_used,0)
 }

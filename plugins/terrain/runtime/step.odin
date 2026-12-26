@@ -1459,7 +1459,8 @@ terrain_update :: proc(
     // A source is read again when its file changes, on disk or in the memory
     // of the registry; the revision of an owner is the key of the history of
     // its editor.
-    if data.registry!=app.assets.registry.revision {
+    registry_changed:=data.registry!=app.assets.registry.revision
+    if registry_changed {
         data.registry=app.assets.registry.revision
         clear(&data.unread)
         for &entry in data.entries {
@@ -1627,6 +1628,21 @@ terrain_update :: proc(
         data.samples-=u32(source_cost(&entry.source))
         data_entry_free(entry)
         unordered_remove(&data.entries,i)
+    }
+    // Section changes fence prediction. Until then a replay may need a file whose
+    // last owner went away. A replaced stamp cannot be requested by content_file.
+    fenced:=!time.playing || frame.fence.reason==.Section && frame.fence.oldest==time.tick
+    if !time.resimulating && (fenced || registry_changed) {
+        for i:=len(resident.loads)-1;i>=0;i-=1 {
+            load:=resident.loads[i]
+            if !host.content_available(app,&load.ticket) {continue}
+            if terrain_stamp(app.assets,load.id)==load.stamp {
+                if !fenced || source_owner(terrains,load.id)!=core.NONE {continue}
+                if slice.contains(named[:],load.id) {continue}
+            }
+            data_load_free(load)
+            unordered_remove(&resident.loads,i)
+        }
     }
     // What the owners wrote as they showed is not a change for the next call.
     if !time.playing {_=shown_touched(terrains,&c,&resident.shown)}

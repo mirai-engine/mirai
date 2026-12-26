@@ -1079,6 +1079,9 @@ app_offscreen_world :: proc(app:^App,world:rawptr,frames:int,size:[2]i32,editor:
     light_limit:=max(settle,CAPTURE_LIGHT_MAX)
     started:=time.tick_now()
     for frame:=0;frame<count;frame+=1 {
+        // Offscreen frames skip app_frame_end. Keep the caller's scratch through readback.
+        context.temp_allocator=runtime.default_context().temp_allocator
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         if wait>0 {
             // Its frames are frames of the budget the loads share.
             app.stats.frames+=1
@@ -1203,6 +1206,8 @@ app_world_draw :: proc(app:^App,world,editor:rawptr,texture:render.Texture_Handl
     app.ui_only=false
     extras:=&app.extras
     for frame in 0..<max(frames,1) {
+        context.temp_allocator=runtime.default_context().temp_allocator
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         t.dt,t.playing=0,false
         f.dt,f.alpha=max(dt,0),1
         run_phase(app,.Editor,.Fixed,{.Fixed},world,editor)
