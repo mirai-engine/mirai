@@ -625,7 +625,7 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     if index<0 {return}
     contact:=&w.contacts[index]
     started:=.Started in contact.flags
-    prepared:=int(contact.manifold_count) if .Visited in contact.flags else 0
+    prepared:=int(contact.manifold_count) if bit_set_has(w.step.visited,index) else 0
     contact_update(w,index)
     if .Stopped in contact.flags {
         // A pair that began in this step has not said so yet: it begins and ends without events.
@@ -637,10 +637,10 @@ continuous_contact :: proc(w:^World,shape_a,shape_b:i32) {
     if contact.manifold_count==0 {return}
     if started {contact.flags+={.Started}}
     st:=&w.step
-    if .Visited not_in contact.flags {
+    if !bit_set_has(st.visited,index) {
         st.active[st.active_count]=index
         st.active_count+=1
-        contact.flags+={.Visited}
+        bit_set_on(st.visited,index)
     }
     continuous_body_prepare(w,contact.body_a)
     continuous_body_prepare(w,contact.body_b)

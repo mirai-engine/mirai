@@ -284,7 +284,9 @@ edge_contact :: proc "contextless" (m:^Local_Manifold,p1,d1,p2,d2,normal:Vec3,in
 // decides returns its separation.
 collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache=nil) -> f32 #no_bounds_check {
     m.count=0
-    if cache!=nil && sat_cache_try(m,a,b,xf,speculative,cache) {return cache.separation}
+    if cache!=nil {
+        if decided,separation:=sat_cache_try(m,a,b,xf,speculative,cache);decided {return separation}
+    }
     scratch:Sat_Cache
     cache:=cache if cache!=nil else &scratch
     cache^={}
@@ -591,48 +593,50 @@ triangle_closest_point :: proc "contextless" (a,b,c,p:Vec3) -> Vec3 {
 }
 
 // The axis that the last full search chose, tried first: true when it decides this step too, the hulls
-// still apart along it or resting on its face within LINEAR_SLOP of the depth that search found. The
-// depth is not updated on a hit, so a slow drift ends in a new search.
+// still apart along it, by the separation it returns, or resting on its face within LINEAR_SLOP of the depth
+// that search found. The depth is not updated on a hit, so a slow drift ends in a new search.
 @(private)
-sat_cache_try :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> bool #no_bounds_check {
+sat_cache_try :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> (decided:bool,separation:f32) #no_bounds_check {
     switch cache.kind {
     case .None:
-        return false
+        return
     case .Face_A:
-        if int(cache.index_a)>=len(a.planes) {return false}
+        if int(cache.index_a)>=len(a.planes) {return}
         plane:=a.planes[cache.index_a]
         support:=xf_point(xf,b.vertices[hull_support(b,q_inv_rotate(xf.q,-plane.n))])
-        if plane_distance(plane,support)>speculative {return true}
+        separation=plane_distance(plane,support)
+        if separation>speculative {return true,separation}
         deepest,touching:=hull_face_contact(m,a,b,xf,int(cache.index_a),speculative)
-        if touching && abs(deepest-cache.separation)<LINEAR_SLOP {return true}
+        if touching && abs(deepest-cache.separation)<LINEAR_SLOP {return true,cache.separation}
     case .Face_B:
-        if int(cache.index_b)>=len(b.planes) {return false}
+        if int(cache.index_b)>=len(b.planes) {return}
         inverse:=xf_inv(xf)
         plane:=b.planes[cache.index_b]
         support:=xf_point(inverse,a.vertices[hull_support(a,q_rotate(xf.q,-plane.n))])
-        if plane_distance(plane,support)>speculative {return true}
+        separation=plane_distance(plane,support)
+        if separation>speculative {return true,separation}
         deepest,touching:=hull_face_contact(m,b,a,inverse,int(cache.index_b),speculative)
         if touching && abs(deepest-cache.separation)<LINEAR_SLOP {
             manifold_flip(m,xf)
-            return true
+            return true,cache.separation
         }
     case .Edges:
-        if int(cache.index_a)+1>=len(a.edges) || int(cache.index_b)+1>=len(b.edges) {return false}
+        if int(cache.index_a)+1>=len(a.edges) || int(cache.index_b)+1>=len(b.edges) {return}
         p1:=a.vertices[a.edges[cache.index_a].origin]
         d1:=a.vertices[a.edges[cache.index_a+1].origin]-p1
         d2:=q_rotate(xf.q,b.vertices[b.edges[cache.index_b+1].origin]-b.vertices[b.edges[cache.index_b].origin])
         axis:=cross(d1,d2)
         l2:=length2(axis)
-        if l2<1e-12 {return false}
+        if l2<1e-12 {return}
         axis*=1/cmath.sqrt(l2)
         if dot(axis,p1-a.center)<0 {axis=-axis}
         // The supports along the axis prove the hulls apart; the distance of the edges alone would not.
         far_a:=dot(axis,a.vertices[hull_support(a,axis)])
         near_b:=dot(axis,xf_point(xf,b.vertices[hull_support(b,q_inv_rotate(xf.q,-axis))]))
-        if near_b-far_a>speculative {return true}
+        if near_b-far_a>speculative {return true,near_b-far_a}
     }
     m.count=0
-    return false
+    return false,0
 }
 
 // Moves a manifold found between the cores of two shapes to their surfaces, rounded by ra and rb.
@@ -1025,9 +1029,9 @@ collide_convex :: proc(m:^Local_Manifold,a,b:^Convex,xf:Transform,speculative:f3
 
 // A box or hull A against a sphere, capsule, box or hull B, `xf` B in the frame of A, one of them rounded:
 // the routine of the pair between their cores, with the speculative distance grown by the radii, inflated
-// back; GJK where the SAT does not decide.
+// back; GJK where the SAT does not decide. Returns how far apart it proved the shapes, as shapes_collide.
 @(private)
-collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,speculative:f32,sat:^Sat_Cache) #no_bounds_check {
+collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,speculative:f32,sat:^Sat_Cache) -> (gap:f32) #no_bounds_check {
     ra,rb:=a.radius,b.radius
     spec:=speculative+ra+rb
     storage_a,storage_b:Box_Hull=---,---
@@ -1055,8 +1059,10 @@ collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,specu
             if _,overlap:=collide_convex(m,&convex_a,&convex_b,xf,speculative,false);!overlap {return}
             m^=cores
         }
+        gap=separation-ra-rb
     }
     manifold_inflate(m,ra,rb)
+    return
 }
 
 // A cylinder A against a sphere, capsule, box, hull or cylinder B, `xf` B in the frame of A.

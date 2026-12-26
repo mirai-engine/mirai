@@ -252,10 +252,10 @@ Contact_Flag :: enum u32 {
     Started,  // touching began in the last step
     Stopped,
     Disjoint, // the fat boxes stopped overlapping
-    Visited,  // in the active contacts of the step being taken
     Pass,     // met a one-way shape from its back: goes through it until the shapes stop touching
     Carried,  // its manifolds are those of its last narrow phase moved to the poses of the step
     Special,  // one of its shapes is Special
+    Extra,    // it has a block of further manifolds
 }
 Contact_Flags :: bit_set[Contact_Flag;u32]
 
@@ -292,12 +292,13 @@ Contact :: struct #align(64) {
     // Pose of shape B in the frame of shape A at the last narrow phase; a null rotation when its manifolds
     // may not be carried.
     relative:Transform,
-    extra:i32, // block of further manifolds of a contact with a mesh, or -1
+    gap:f32, // m, how far apart the narrow phase proved the shapes at `relative`; zero when it did not
     manifold:Manifold_State,
     edges:[2]Contact_Edge,
     manifold_count:i32,
+    extra:i32, // block of further manifolds of a contact with a mesh, with Extra, or -1
     sat:Sat_Cache,
-    _:[4]u32,
+    _:[3]u32,
 }
 #assert(size_of(Contact)==256 && offset_of(Contact,relative)==32 && offset_of(Contact,manifold)==64)
 

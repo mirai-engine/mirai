@@ -26,7 +26,7 @@ test_pair :: proc(w:^World,first,second:Body_Handle) -> (out:[1+EXTRA_MANIFOLDS]
     b:=&w.shapes[test_first_shape(w,second)]
     if a.type<b.type {a,b=b,a}
     sat:Sat_Cache
-    count=shapes_collide(w,a,b,xf_inv_mul(shape_transform_of(w,a),shape_transform_of(w,b)),SPECULATIVE_DISTANCE,&out,&sat)
+    count,_=shapes_collide(w,a,b,xf_inv_mul(shape_transform_of(w,a),shape_transform_of(w,b)),SPECULATIVE_DISTANCE,&out,&sat)
     return
 }
 

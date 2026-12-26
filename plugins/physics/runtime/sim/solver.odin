@@ -92,8 +92,13 @@ Step :: struct {
     pair_offsets:[]int, // subtree counts, then prefix offsets if a worker runs out of room
     pair_replay:bool,
     self_count:int,
-    active:[]i32,
+    // The contacts with an awake body, a bit for each slot; stale after a copy of the state.
+    awake_contacts:[]u64,
+    awake_contacts_stale:bool,
+    active:[]i32,   // the contacts the step updates
     active_count:int,
+    narrowed:[]Narrow_Result, // of each of them, until the constraints are gathered
+    visited:[]u64,  // which they are, a bit for each slot
     any_restitution:i32, // non-zero when any prepared contact has restitution > 0
     refs:[]Constraint_Ref,        // manifold of each lane of each block; contact -1 in an empty lane
     ref_scratch:[]Constraint_Ref, // manifolds of the step; once gathered, the first single_count found no color
@@ -170,6 +175,9 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.pair_workers=alloc(Pair_Gather,d.worker_count,a,&ok)
     st.pair_offsets=alloc(int,d.shape_capacity+CROSS_SEED_CAPACITY+1,a,&ok)
     st.active=alloc(i32,d.contact_capacity,a,&ok)
+    st.narrowed=alloc(Narrow_Result,d.contact_capacity,a,&ok)
+    st.awake_contacts=alloc(u64,(d.contact_capacity+63)/64,a,&ok)
+    st.visited=alloc(u64,(d.contact_capacity+63)/64,a,&ok)
     blocks:=(manifolds+WIDE-1)/WIDE+GRAPH_COLORS+2
     st.refs=alloc(Constraint_Ref,blocks*WIDE,a,&ok)
     st.ref_scratch=alloc(Constraint_Ref,manifolds,a,&ok)
@@ -202,7 +210,7 @@ step_destroy :: proc(st:^Step,a:mem.Allocator) {
     spatial.tree_rebuild_scratch_destroy(&st.tree_scratch,a)
     pair_set_destroy(&st.pair_set,a)
     delete(st.pair_workers,a);delete(st.pair_offsets,a)
-    delete(st.pairs,a);delete(st.active,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a)
+    delete(st.pairs,a);delete(st.active,a);delete(st.narrowed,a);delete(st.awake_contacts,a);delete(st.visited,a);delete(st.refs,a);delete(st.ref_scratch,a);delete(st.block_memory,a)
     delete(st.joint_order,a);delete(st.joint_slots,a);delete(st.joint_data,a);delete(st.color_bits,a)
     delete(st.joint_blocks,a);delete(st.joint_lanes,a);delete(st.joint_scratch,a);delete(st.joint_singles,a)
     delete(st.joint_single_slots,a);delete(st.joint_solved,a)
@@ -278,12 +286,6 @@ world_step :: proc(w:^World,dt:f32) {
     joints_break(w)
     islands_sleep(w)
     step_hits(w)
-    w.stats.carried_contacts=0
-    for i in st.active[:st.active_count] {
-        stamp(w,.Contacts,i)
-        w.contacts[i].flags-={.Visited}
-        w.stats.carried_contacts+=int(.Carried in w.contacts[i].flags)
-    }
     w.stats.awake_bodies=st.awake_count
     w.stats.active_contacts=st.active_count
     w.stats.constraints=st.ref_count
@@ -518,23 +520,23 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
     count:=0
     edges:=!w.desc.sleep_disabled
     st.island_edge_count=0
-    for i in st.active[:st.active_count] {
-        contact:=&w.contacts[i]
-        if contact.flags&{.Touching,.Overlap}!={.Touching} {continue}
-        island_constraint(w,contact.body_a,contact.body_b)
+    for i,k in st.active[:st.active_count] {
+        result:=st.narrowed[k]
+        if result.flags&{.Touching,.Overlap}!={.Touching} {continue}
+        island_constraint(w,result.body_a,result.body_b)
         if edges {
-            st.island_edges[st.island_edge_count]={contact.body_a,contact.body_b}
+            st.island_edges[st.island_edge_count]={result.body_a,result.body_b}
             st.island_edge_count+=1
         }
-        a,b:=w.bodies[contact.body_a].solver_index,w.bodies[contact.body_b].solver_index
+        a,b:=w.bodies[result.body_a].solver_index,w.bodies[result.body_b].solver_index
         // A body seen through a twin turns: the contact is solved as a single.
         turned:=false
-        if .Twin in (w.shapes[contact.shape_a].flags+w.shapes[contact.shape_b].flags) {
-            _,side:=contact_turn(w,contact)
+        if .Special in result.flags {
+            _,side:=contact_turn(w,&w.contacts[i])
             turned=side==1 && a>=0 || side==2 && b>=0
         }
-        for manifold in 0..<contact.manifold_count {
-            points:=manifold==0?contact.manifold.count:w.blocks[contact.extra].manifolds[manifold-1].count
+        for manifold in 0..<i32(result.manifolds) {
+            points:=manifold==0?i32(result.points):w.blocks[w.contacts[i].extra].manifolds[manifold-1].count
             if points==0 {continue}
             // A block runs every lane for the points of its fullest one: equal counts go together.
             bucket:=(turned?OVERFLOW_COLOR:color_assign(st,a,b))*MANIFOLD_MAX_POINTS+int(MANIFOLD_MAX_POINTS-points)

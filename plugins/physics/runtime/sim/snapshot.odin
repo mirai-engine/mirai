@@ -100,6 +100,7 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     for pool in Pool {
         bytes:=base.chunks_copy(copies[pool][:counts[pool]],dst.stamps[pool],src.stamps[pool],slots[pool],whole)
         if pool==.Contacts && bytes>0 {dst.step.pair_set.dirty=true}
+        if (pool==.Contacts || pool==.Bodies) && bytes>0 {dst.step.awake_contacts_stale=true}
         written+=bytes
     }
     dst.state=src.state

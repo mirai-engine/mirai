@@ -103,11 +103,30 @@ body_awake_set :: proc "contextless" (w:^World,index:i32,awake:bool) #no_bounds_
         body.awake_prev,body.awake_next=-1,w.awake_head
         if w.awake_head>=0 {stamp(w,.Bodies,w.awake_head);w.bodies[w.awake_head].awake_prev=index}
         w.awake_head=index
+        body_contacts_awake_set(w,body,true)
         return
     }
     body.flags-={.Awake}
+    body_contacts_awake_set(w,body,false)
     if body.awake_prev>=0 {stamp(w,.Bodies,body.awake_prev);w.bodies[body.awake_prev].awake_next=body.awake_next} else {w.awake_head=body.awake_next}
     if body.awake_next>=0 {stamp(w,.Bodies,body.awake_next);w.bodies[body.awake_next].awake_prev=body.awake_prev}
+}
+
+// Keeps Step.awake_contacts with a body that woke or fell asleep.
+@(private)
+body_contacts_awake_set :: proc "contextless" (w:^World,body:^Body,awake:bool) #no_bounds_check {
+    st:=&w.step
+    if st.awake_contacts_stale || w.kept {return}
+    for key:=body.contact_list;key>=0; {
+        contact:=&w.contacts[key>>1]
+        other:=key&1==0?contact.body_b:contact.body_a
+        if awake {
+            bit_set_on(st.awake_contacts,key>>1)
+        } else if .Awake not_in w.bodies[other].flags {
+            bit_set_off(st.awake_contacts,key>>1)
+        }
+        key=contact.edges[key&1].next
+    }
 }
 
 // The awake bodies in `out`, in the order of their list, which the state holds: the order of the step.

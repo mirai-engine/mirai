@@ -10,7 +10,10 @@ when ODIN_ARCH==.amd64 {
     contacts_prepare_avx2_task :: proc(data:rawptr,first,last,worker:int) {contacts_prepare_task(data,first,last,worker)}
     @(private,enable_target_feature="avx2")
     contacts_store_avx2_task :: proc(data:rawptr,first,last,worker:int) {contacts_store_task(data,first,last,worker)}
+    @(private,enable_target_feature="avx2")
+    narrow_avx2_task :: proc(data:rawptr,first,last,worker:int) {narrow_task(data,first,last,worker)}
 } else {
+    @(private) narrow_avx2_task :: narrow_task
     @(private) solve_color_avx2_task :: solve_color_task
     @(private) contacts_prepare_avx2_task :: contacts_prepare_task
     @(private) contacts_store_avx2_task :: contacts_store_task
