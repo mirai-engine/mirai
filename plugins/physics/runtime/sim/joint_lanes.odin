@@ -277,13 +277,14 @@ joint_block_solve :: #force_inline proc "contextless" (st:^Step,jb:^Joint_Block(
     use_bias:=st.use_bias && !warm
     soft:=use_bias?st.joint_softness:Softness{0,1,0}
     pass:=Joint_Pass(N){soft.bias_rate,soft.mass_scale,soft.impulse_scale,st.inv_h,0,1,warm,use_bias}
-    ra,rb,d,qa,qb:=jb.anchor_a,jb.anchor_b,jb.apart,jb.frame_a,jb.frame_b
+    ra,rb,d:=jb.anchor_a,jb.anchor_b,jb.apart
     if jb.kernel==.Spherical && jb.flags=={} {
         joint_point4(jb,&a,&b,&pass,ra,rb,d)
         bodies_scatter(st.bodies,jb.a,&a)
         bodies_scatter(st.bodies,jb.b,&b)
         return
     }
+    qa,qb:=jb.frame_a,jb.frame_b
     ax:=quat_axis4(qa,0)
     switch jb.kernel {
     case .Fixed:
