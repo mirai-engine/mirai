@@ -410,6 +410,48 @@ rhi_halves_of_a_shader_are_half_or_float_as_the_device_runs_them :: proc(t: ^tes
 	expect_clean(t, d)
 }
 
+// The lanes of a group read those beside and below them, four in a row to a
+// square, on a device that has them (Features.compute_quads); elsewhere the
+// same shader makes its pipeline too, and each lane reads itself.
+@(test)
+rhi_lanes_read_their_quad_or_themselves_as_the_device_runs_them :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	info := rhi.device_info(d)
+	had := info.features.compute_quads
+	defer info.features.compute_quads = had
+	COUNT :: 64
+	buffer := rhi.buffer_create(d, {size = COUNT * size_of(f32), usage = {.Storage}, memory = .GPU, name = "lanes"})
+	testing.expect(t, buffer != 0, rhi.device_error(d))
+	for quads in ([]bool{true, false}) {
+		if quads && !had || !quads && ODIN_OS == .Darwin {continue}
+		info.features.compute_quads = quads
+		pipeline := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("quads.comp"), name = "lanes"})
+		testing.expect(t, pipeline != 0, rhi.device_error(d))
+		if pipeline == 0 {return}
+		data: [COUNT]f32
+		for &x, i in data {x = f32(i)}
+		testing.expect(t, rhi.buffer_upload_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		cmd, ok := rhi.frame_begin(d)
+		testing.expect(t, ok, rhi.device_error(d))
+		if !ok {return}
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		rhi.cmd_bind_buffer(cmd, 0, buffer)
+		rhi.cmd_dispatch(cmd, 1)
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+		rhi.device_wait_idle(d)
+		testing.expect(t, rhi.buffer_read_slice(d, buffer, 0, data[:]), rhi.device_error(d))
+		for x, i in data {
+			want := f32(i ~ 1) + 256 * f32(i ~ 2) if quads else f32(i) * 257
+			if x != want {testing.expectf(t, false, "quads %v, lane %d: %v, not %v", quads, i, x, want);break}
+		}
+		rhi.pipeline_destroy(d, pipeline)
+	}
+	rhi.buffer_destroy(d, buffer)
+	expect_clean(t, d)
+}
+
 @(test)
 rhi_raster_uses_y_up_clip_space :: proc(t: ^testing.T) {
 	d := test_device(t)

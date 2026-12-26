@@ -65,7 +65,7 @@ shading_halves_keep_directions_colors_and_terms_within_a_bound :: proc(t: ^testi
 }
 
 // The words of a module: its header and its instructions after it.
-@(private = "file")
+@(private)
 test_module :: proc(bound: u32, instructions: ..[]u32) -> []u32 {
 	words := make([dynamic]u32, context.temp_allocator)
 	append(&words, SPIRV_MAGIC, 0x00010500, 0, bound, 0)
@@ -73,7 +73,7 @@ test_module :: proc(bound: u32, instructions: ..[]u32) -> []u32 {
 	return words[:]
 }
 
-@(private = "file")
+@(private)
 op :: proc(code: u32, operands: ..u32) -> []u32 {
 	words := make([]u32, len(operands) + 1, context.temp_allocator)
 	words[0] = u32(len(words)) << 16 | code

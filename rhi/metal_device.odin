@@ -456,6 +456,7 @@ mtl_create_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	d.info.features.timestamps = false
 	d.info.features.clip_distance = true
 	d.info.features.fp16 = true
+	d.info.features.compute_quads = true
 
 	upload_size := desc.upload_bytes_per_frame if desc.upload_bytes_per_frame > 0 else 16 * 1024 * 1024
 

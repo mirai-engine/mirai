@@ -50,13 +50,16 @@ spirv_first_untyped :: proc "contextless" (op: Op) -> bool {
 	return false
 }
 
-// Whether SPIR-V declares 16-bit floats: the capabilities come first.
-spirv_declares_half :: proc "contextless" (words: []u32) -> bool {
+spirv_declares_half :: proc "contextless" (words: []u32) -> bool {return spirv_declares(words, CAPABILITY_FLOAT16)}
+
+// Whether SPIR-V declares a capability: they come first.
+@(private)
+spirv_declares :: proc "contextless" (words: []u32, capability: u32) -> bool {
 	if len(words) < 5 || words[0] != SPIRV_MAGIC {return false}
 	for at := 5; at < len(words); {
 		op, n := Op(words[at] & 0xFFFF), int(words[at] >> 16)
 		if n == 0 || at + n > len(words) || op != .Capability {return false}
-		if n >= 2 && words[at + 1] == CAPABILITY_FLOAT16 {return true}
+		if n >= 2 && words[at + 1] == capability {return true}
 		at += n
 	}
 	return false

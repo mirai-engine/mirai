@@ -712,15 +712,7 @@ vk_pick_physical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		d.ivk.EnumerateDeviceExtensionProperties(physical, nil, &ext_count, nil)
 		exts := make([]vk.ExtensionProperties, ext_count, context.temp_allocator)
 		d.ivk.EnumerateDeviceExtensionProperties(physical, nil, &ext_count, raw_data(exts))
-		if !has_extension(exts, "VK_KHR_push_descriptor") || !has_extension(exts, vk.KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) || surface != 0 && !has_extension(exts, "VK_KHR_swapchain") {continue}
-		subgroup := vk.PhysicalDeviceSubgroupProperties{sType = .PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}
-		props2 := vk.PhysicalDeviceProperties2{sType = .PHYSICAL_DEVICE_PROPERTIES_2, pNext = &subgroup}
-		d.ivk.GetPhysicalDeviceProperties2(physical, &props2)
-		if !(.COMPUTE in subgroup.supportedStages && .QUAD in subgroup.supportedOperations) {continue}
-		deriv := vk.PhysicalDeviceComputeShaderDerivativesFeaturesKHR{sType = .PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR}
-		feats2 := vk.PhysicalDeviceFeatures2{sType = .PHYSICAL_DEVICE_FEATURES_2, pNext = &deriv}
-		d.ivk.GetPhysicalDeviceFeatures2(physical, &feats2)
-		if !deriv.computeDerivativeGroupLinear {continue}
+		if !has_extension(exts, "VK_KHR_push_descriptor") || surface != 0 && !has_extension(exts, "VK_KHR_swapchain") {continue}
 		family_count: u32
 		d.ivk.GetPhysicalDeviceQueueFamilyProperties(physical, &family_count, nil)
 		families := make([]vk.QueueFamilyProperties, family_count, context.temp_allocator)
@@ -738,8 +730,8 @@ vk_pick_physical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if preferred == "" {preferred = desc.preferred_device}
 	best := vk_pick(candidates, preferred)
 	if best < 0 {
-		if surface != 0 {set_error(d, "no Vulkan 1.3 device with push descriptors and compute quad derivatives has a graphics+compute queue that presents to the window: update the GPU driver, or connect the display to a GPU that has one"); return false}
-		set_error(d, "no Vulkan 1.3 device with push descriptors, compute quad derivatives and a graphics+compute queue")
+		if surface != 0 {set_error(d, "no Vulkan 1.3 device with push descriptors has a graphics+compute queue that presents to the window: update the GPU driver, or connect the display to a GPU that has one"); return false}
+		set_error(d, "no Vulkan 1.3 device with push descriptors and a graphics+compute queue")
 		return false
 	}
 	d.physical = devices[best]
@@ -794,6 +786,13 @@ vk_calibrated_extension :: proc(d: ^Device, exts: []vk.ExtensionProperties) -> (
 	return name, khr
 }
 
+// Whether compute stages may read the lanes of a quad (Features.compute_quads):
+// linear, the device groups lanes in a row four at a time into them.
+@(private)
+vk_compute_quads :: proc "contextless" (linear: bool, subgroup: vk.PhysicalDeviceSubgroupProperties) -> bool {
+	return linear && .COMPUTE in subgroup.supportedStages && .QUAD in subgroup.supportedOperations
+}
+
 @(private)
 vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	ext_count: u32
@@ -805,11 +804,13 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	as_features := vk.PhysicalDeviceAccelerationStructureFeaturesKHR{sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR}
 	rq_features := vk.PhysicalDeviceRayQueryFeaturesKHR{sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, pNext = &as_features}
 	deriv_features := vk.PhysicalDeviceComputeShaderDerivativesFeaturesKHR{sType = .PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR}
-	v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, pNext = &deriv_features}
+	v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES}
 	v12 := vk.PhysicalDeviceVulkan12Features{sType = .PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, pNext = &v13}
 	v11 := vk.PhysicalDeviceVulkan11Features{sType = .PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, pNext = &v12}
 	rt_exts_present := has_extension(exts, "VK_KHR_acceleration_structure") && has_extension(exts, "VK_KHR_ray_query") && has_extension(exts, "VK_KHR_deferred_host_operations")
-	if rt_exts_present {deriv_features.pNext = &rq_features}
+	if rt_exts_present {v13.pNext = &rq_features}
+	derivatives_ext := has_extension(exts, vk.KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)
+	if derivatives_ext {deriv_features.pNext, v13.pNext = v13.pNext, &deriv_features}
 	supported := vk.PhysicalDeviceFeatures2{sType = .PHYSICAL_DEVICE_FEATURES_2, pNext = &v11}
 	// A loss then comes with what the driver says of its fault.
 	fault := vk.PhysicalDeviceFaultFeaturesEXT{sType = .PHYSICAL_DEVICE_FAULT_FEATURES_EXT, pNext = &v11}
@@ -823,10 +824,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	// GPU culling writes firstInstance = instance index into indirect draws.
 	if !v13.dynamicRendering || !v13.synchronization2 || !v12.timelineSemaphore || !supported.features.multiDrawIndirect || !supported.features.drawIndirectFirstInstance {
 		set_error(d, "device lacks dynamic rendering, synchronization2, timeline semaphores, multi draw indirect or indirect first instance")
-		return false
-	}
-	if !deriv_features.computeDerivativeGroupLinear {
-		set_error(d, "device lacks linear compute derivative groups required for compute quad operations")
 		return false
 	}
 	// A fragment stage reads which primitive of its draw it is of (SV_PrimitiveID), which SPIR-V has under this feature.
@@ -852,13 +849,17 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		return false
 	}
 	d.info.features.fp16 = bool(v12.shaderFloat16)
+	subgroup := vk.PhysicalDeviceSubgroupProperties{sType = .PHYSICAL_DEVICE_SUBGROUP_PROPERTIES}
+	subgroup_props := vk.PhysicalDeviceProperties2{sType = .PHYSICAL_DEVICE_PROPERTIES_2, pNext = &subgroup}
+	d.ivk.GetPhysicalDeviceProperties2(d.physical, &subgroup_props)
+	d.info.features.compute_quads = vk_compute_quads(derivatives_ext && bool(deriv_features.computeDerivativeGroupLinear), subgroup)
 	rt_env := env_flag("MIRAI_RT")
 	ray_query := rt_exts_present && bool(rq_features.rayQuery) && bool(as_features.accelerationStructure) && bool(v12.bufferDeviceAddress) && desc.allow_hardware_ray_tracing && rt_env != "software" && rt_env != "0"
 
 	// Linear derivative groups map 1D compute lanes 4 at a time into 2x2 quads (vis_shade).
 	enable_deriv := vk.PhysicalDeviceComputeShaderDerivativesFeaturesKHR{sType = .PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, computeDerivativeGroupLinear = true}
 	// Demote to helper: what a fragment stage asks of whether it is a helper of its quad (IsHelperLane).
-	enable_v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, pNext = &enable_deriv, dynamicRendering = true, synchronization2 = true, maintenance4 = v13.maintenance4, shaderDemoteToHelperInvocation = v13.shaderDemoteToHelperInvocation}
+	enable_v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, dynamicRendering = true, synchronization2 = true, maintenance4 = v13.maintenance4, shaderDemoteToHelperInvocation = v13.shaderDemoteToHelperInvocation}
 	enable_v12 := vk.PhysicalDeviceVulkan12Features{
 		sType = .PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, pNext = &enable_v13,
 		timelineSemaphore = true,
@@ -875,7 +876,8 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	enable_v11 := vk.PhysicalDeviceVulkan11Features{sType = .PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, pNext = &enable_v12, shaderDrawParameters = v11.shaderDrawParameters}
 	enable_as := vk.PhysicalDeviceAccelerationStructureFeaturesKHR{sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, accelerationStructure = true}
 	enable_rq := vk.PhysicalDeviceRayQueryFeaturesKHR{sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, pNext = &enable_as, rayQuery = true}
-	if ray_query {enable_deriv.pNext = &enable_rq}
+	if ray_query {enable_v13.pNext = &enable_rq}
+	if d.info.features.compute_quads {enable_deriv.pNext, enable_v13.pNext = enable_v13.pNext, &enable_deriv}
 	core_features := vk.PhysicalDeviceFeatures{
 		multiDrawIndirect = true,
 		drawIndirectFirstInstance = true,
@@ -899,7 +901,8 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if d.pipeline_statistics {enable.pNext = &enable_executables}
 
 	device_exts := make([dynamic]cstring, 0, 10, context.temp_allocator)
-	append(&device_exts, "VK_KHR_push_descriptor", vk.KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)
+	append(&device_exts, "VK_KHR_push_descriptor")
+	if d.info.features.compute_quads {append(&device_exts, vk.KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)}
 	// Headless devices (tests, offline capture) skip presentation entirely.
 	d.swapchain_ext = d.surface_ext && has_extension(exts, "VK_KHR_swapchain")
 	if d.swapchain_ext {append(&device_exts, "VK_KHR_swapchain")}

@@ -43,17 +43,23 @@
 
 // What a pixel shows the others of its quad; no plane where it holds no
 // surface, and no coat normal where it holds no coat.
-struct Quad_Pixel { float3 position, plane, normal, coat_normal; };
+struct Quad_Pixel { float3 position, plane, normal, coat_normal; uint2 surface; }; // surface: its instance and its material
 
 float3 quad_beside<let below : bool>(float3 value) {
     if (below) return QuadReadAcrossY(value);
     return QuadReadAcrossX(value);
 }
+uint2 quad_beside<let below : bool>(uint2 value) {
+    if (below) return QuadReadAcrossY(value);
+    return QuadReadAcrossX(value);
+}
 
 // The squares of the steps of the shading normal and of the coat's to the pixel
-// beside, or below. None over an edge: it is off the plane of the triangle, or
-// its own triangle faces another way. The shading normals do not say: those of
-// two sides of a steep bump are far apart. Every lane of the quad runs it.
+// beside, or below. None over an edge: it is off the plane of the triangle, its
+// own triangle faces another way, or it is of another instance or material. The
+// shading normals do not say: those of two sides of a steep bump are far apart.
+// Every lane of the quad runs it; on a device without quads (rhi.Features
+// compute_quads) each reads itself, and there are no steps.
 float2 quad_step<let below : bool>(Quad_Pixel here) {
     float3 way = quad_beside<below>(here.position) - here.position;
     float3 plane = quad_beside<below>(here.plane);
@@ -65,7 +71,8 @@ float2 quad_step<let below : bool>(Quad_Pixel here) {
             coat = there_coat - here.coat_normal;
         }
     }
-    bool joined = abs(dot(way, here.plane)) <= 0.25 * length(way) && dot(here.plane, plane) > 0.5;
+    bool joined = abs(dot(way, here.plane)) <= 0.25 * length(way) && dot(here.plane, plane) > 0.5
+        && all(quad_beside<below>(here.surface) == here.surface);
     return joined ? float2(dot(normal, normal), dot(coat, coat)) : 0.0;
 }
 
@@ -85,7 +92,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         f = visibility_surface(own, float2(pixel) + 0.5, input, plane);
         float3 coat_normal = (!MIRAI_MATERIAL_NO_LAYERS && f.values.layers.coat > 0.0)
             ? f.values.layers.coat_normal : 0.0;
-        shown = { input.in_world, plane, f.normal, coat_normal };
+        shown = { input.in_world, plane, f.normal, coat_normal, uint2(input.in_instance, input.in_material) };
     }
     // The steps of its quad, as the derivatives of a fragment. The lanes of a
     // tile all get here, those without a pixel too; loose pixels have no quad.

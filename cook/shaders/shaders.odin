@@ -748,12 +748,23 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         _,ok:=run(g,job,allocator,command[:])
         return ok
     }
-    // A stage with half floats runs as float on a device without them
-    // (rhi.spirv_widen_half): its SPIR-V widened is checked as its own is.
+    // A stage with half floats or that reads the lanes of a quad runs on a
+    // device without them with its SPIR-V changed (rhi.spirv_widen_half,
+    // rhi.spirv_drop_quads), which is checked as its own is.
     widens :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator,module,temporary:string) -> bool {
         bytes,read_error:=os.read_entire_file(module,context.temp_allocator)
         if read_error!=nil {job_fail(job,allocator,"%s: Slang did not write the SPIR-V",job.name);return false}
         words:=slice.reinterpret([]u32,bytes[:len(bytes)&~3])
+        if rhi.spirv_reads_quads(words) {
+            dropped,problem:=rhi.spirv_drop_quads(words,context.temp_allocator)
+            if problem!="" {
+                job_fail(job,allocator,"%s: it reads the lanes of a quad, which a device without them runs as each its own, and %s",job.name,problem)
+                return false
+            }
+            single:=path_join(temporary,"lanes.spv",allocator=context.temp_allocator)
+            if !write_file(single,slice.to_bytes(dropped)) {job_fail(job,allocator,"%s: could not write %s",job.name,single);return false}
+            if !validate(g,job,allocator,single) {return false}
+        }
         if !rhi.spirv_declares_half(words) {return true}
         widened,problem:=rhi.spirv_widen_half(words,context.temp_allocator)
         if problem!="" {

@@ -38,3 +38,27 @@ vk_pick_chooses_a_device_that_presents_to_the_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, vk_queue_family({}, nil), -1)
 	testing.expect_value(t, vk_queue_family({both, both}, {false}), -1)
 }
+
+// A device reads quads in compute only with all three; without them it still
+// runs, its pipelines kept apart from those of the code as it is.
+@(test)
+vk_compute_quads_need_linear_groups_and_subgroup_quads :: proc(t: ^testing.T) {
+	quads := vk.PhysicalDeviceSubgroupProperties{supportedStages = {.COMPUTE, .FRAGMENT}, supportedOperations = {.BASIC, .QUAD}}
+	Case :: struct {name: string, linear: bool, subgroup: vk.PhysicalDeviceSubgroupProperties, supported: bool}
+	for c in ([]Case{
+		{"all", true, quads, true},
+		{"without linear derivative groups", false, quads, false},
+		{"without quad operations", true, {supportedStages = {.COMPUTE}, supportedOperations = {.BASIC}}, false},
+		{"quads in fragments alone", true, {supportedStages = {.FRAGMENT}, supportedOperations = {.QUAD}}, false},
+	}) {
+		testing.expectf(t, vk_compute_quads(c.linear, c.subgroup) == c.supported, c.name)
+	}
+	keys: [4]u64
+	d := new(Device, context.temp_allocator)
+	for &key, i in keys {
+		d.info.features.fp16, d.info.features.compute_quads = i & 1 != 0, i & 2 != 0
+		key = vk_pipeline_key(d, 7)
+		for before in keys[:i] {testing.expect(t, key != before)}
+	}
+	testing.expect_value(t, keys[3], 7)
+}

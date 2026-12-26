@@ -726,6 +726,7 @@ Features :: struct {
 	pipeline_statistics: bool, // Vulkan: pipelines say the registers the driver gave them (Device_Desc.pipeline_statistics); Metal answers maxTotalThreadsPerThreadgroup always
 	stop_place:          bool, // the GPU marks where it goes, so a loss (device_failure) and a hang (the watchdog) name where it stopped; Vulkan with VK_AMD_buffer_marker
 	fp16:                bool, // shaders compute their half floats as half: Vulkan with shaderFloat16, Metal always; else as float (shader_half.odin)
+	compute_quads:       bool, // compute lanes read those beside them in a square of 2x2: Vulkan with linear derivative groups and subgroup quads, Metal always; else each reads itself (shader_quads.odin)
 }
 
 Device_Type :: enum u8 {Other, Integrated, Discrete, Virtual, CPU}

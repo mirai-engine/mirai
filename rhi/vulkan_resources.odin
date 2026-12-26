@@ -629,12 +629,14 @@ vk_stage_flags :: proc "contextless" (stages: Shader_Stages) -> vk.ShaderStageFl
 }
 
 // The key of a pipeline in the store of the device: the pipelines of its code
-// run as float (Features.fp16 false) are others than those of its code as it is.
+// run as float (Features.fp16 false) or without quads (compute_quads false)
+// are others than those of its code as it is.
 @(private)
 vk_pipeline_key :: proc(d: ^Device, key: u64) -> u64 {
-	if d.info.features.fp16 {return key}
 	salted := key
-	return base.hash64(([^]u8)(&salted)[:size_of(salted)], 0x6670_3332) // "fp32"
+	if !d.info.features.fp16 {salted = base.hash64(mem.ptr_to_bytes(&salted), 0x6670_3332)} // "fp32"
+	if !d.info.features.compute_quads {salted = base.hash64(mem.ptr_to_bytes(&salted), 0x6C61_6E65)} // "lane"
+	return salted
 }
 
 @(private)
@@ -654,6 +656,13 @@ vk_shader_module :: proc(d: ^Device, code: ^Shader_Code) -> vk.ShaderModule {
 		words = raw_data(aligned)
 	}
 	size := len(code.spirv)
+	// On a device without compute quads each lane is its own neighbor.
+	if !d.info.features.compute_quads && spirv_reads_quads(words[:size / 4]) {
+		dropped, problem := spirv_drop_quads(words[:size / 4], d.allocator)
+		if problem != "" {set_error(d, "shader %s reads the lanes of a quad, which this device does not, and %s", code.name, problem); return 0}
+		delete(aligned, d.allocator)
+		aligned, words, size = dropped, raw_data(dropped), len(dropped) * 4
+	}
 	// A device without half floats runs the halves of the code as floats.
 	if !d.info.features.fp16 && spirv_declares_half(words[:size / 4]) {
 		widened, problem := spirv_widen_half(words[:size / 4], d.allocator)
@@ -682,7 +691,7 @@ Vk_Module :: struct {
 @(private)
 vk_module_take :: proc(d: ^Device, code: ^Shader_Code) -> (module: vk.ShaderModule, key: u64) {
 	id := base.hash128(code.spirv)
-	if !d.info.features.fp16 {id[0] = vk_pipeline_key(d, id[0])} // a module of its halves widened
+	id[0] = vk_pipeline_key(d, id[0]) // a module changed for the device
 	sync.guard(&d.module_lock)
 	if m := base.hash_map_ptr(&d.modules, id[0]); m != nil && m.id == id {
 		m.refs += 1

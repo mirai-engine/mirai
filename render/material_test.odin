@@ -7,6 +7,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
+import "mirai:rhi/shared_device"
 import "mirai:std/geom"
 import mm "mirai:std/math"
 
@@ -521,6 +522,57 @@ a_normal_map_widens_the_roughness_of_a_flat_polygon :: proc(t: ^testing.T) {
 		if c.material == 4 {testing.expectf(t, apart >= 32 && least > 0.6, "%s: roughness %.3f at the least of %d steep steps", c.name, least, apart)}
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The bumps of a material stay its own where another lies beside it on the same
+// plane; and on a device without compute quads (rhi.Features.compute_quads) the
+// same stages draw both, widened by the normals of their triangles alone.
+@(test)
+the_bumps_of_a_material_widen_no_other_with_and_without_quads :: proc(t: ^testing.T) {
+	SIZE, TEXELS :: 64, 64
+	device := shared_device.take_or_skip(t)
+	if device == nil {return}
+	features := &rhi.device_info(device).features
+	had := features.compute_quads
+	defer features.compute_quads = had
+	for quads in ([]bool{true, false}) {
+		if quads && !had || !quads && ODIN_OS == .Darwin {continue}
+		features.compute_quads = quads
+		f: Fixture
+		if !fixture_init(t, &f, SIZE, SIZE, material_settings()) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		pixels: [TEXELS * TEXELS * 4]u8
+		for i in 0 ..< TEXELS * TEXELS {
+			side := (i % TEXELS / 2 + i / TEXELS / 2) % 2 == 0
+			pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3] = 190 if side else 65, 128, 238, 255
+		}
+		bumps, added := texture_add(r, {pixels = pixels[:], width = TEXELS, height = TEXELS, normal_map = true, name = "bumps"})
+		if !testing.expect(t, added, r.error) {return}
+		flat := DEFAULT_MATERIAL
+		flat.roughness = 0.2
+		bumpy := flat
+		bumpy.textures[.Normal] = bumps
+		if !testing.expect(t, materials_set(r, {bumpy, flat}), r.error) {return}
+		// The seam is one pixel left of the center, inside the squares of (30, y) and (31, y).
+		quad := ground_quad(r)
+		left := Instance_Desc{object_id = 1, mesh = quad, material = 1, transform = scale_matrix(2), tint = {1, 1, 1}}
+		right := Instance_Desc{object_id = 2, mesh = quad, material = 2, transform = scale_matrix(2), tint = {1, 1, 1}}
+		left.transform[0, 3], right.transform[0, 3] = -1.036, 0.964
+		if !testing.expect(t, scene_given(r, {left, right}, nil, {}, {}), r.error) {return}
+		frames(t, &f, OVERHEAD, 2, .Normal)
+		rhi.device_wait_idle(f.device)
+		seen := make([][4]f16, SIZE * SIZE, context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, seen)), rhi.device_error(f.device)) {return}
+		mean, most: f32
+		for y in 16 ..< 48 {
+			for x in 16 ..< 30 {mean += f32(seen[y * SIZE + x].w) / (32 * 14)}
+			most = max(most, f32(seen[y * SIZE + 31].w))
+		}
+		testing.expectf(t, mean > 0.35 if quads else abs(mean - 0.2) < 0.01, "quads %v: the bumps have roughness %.3f", quads, mean)
+		testing.expectf(t, most < 0.21, "quads %v: the flat side of the seam has roughness %.3f", quads, most)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+	}
 }
 
 // An uncoated stylized surface beside a smooth coated one on the same plane

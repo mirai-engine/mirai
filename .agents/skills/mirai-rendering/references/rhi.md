@@ -119,6 +119,11 @@ swapchains refuse pacing until toggled off.
   its SPIR-V widened (`spirv_widen_half`: half types merged into the float ones, constants
   converted, `OpFConvert` between equal widths made copies); module sharing and the pipeline store
   key on it.
+- **Compute quads (`rhi/shader_quads.odin`):** `Features.compute_quads` is linear derivative groups
+  and subgroup quads on Vulkan (never required) and always true on Metal. Without it a stage with
+  `[DerivativeGroupLinear]` runs with each lane as its own neighbor (`spirv_drop_quads`): a swap
+  gives its own value and a derivative zero. The generation validates that SPIR-V too, and refuses
+  a stage that reads a lane by its place (`QuadReadLaneAt`). Keys as half floats.
 - **Atomic counters:** `cmd_bind_buffer(..., atomic = true)` declares a slot whose shaders only
   update the buffer with atomics (`Access.Shader_Atomic`): consecutive atomic users take no barrier
   between them; the next other access waits for all of them.

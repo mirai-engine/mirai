@@ -168,9 +168,10 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   (`fragment_widen`), each by the larger of the triangle's normal gradients and, in 8x8 tiles, the
   steps of its final normal to the pixels beside and below in its 2x2 quad (`quad_step`, quad
   shuffles under `DerivativeGroupLinearKHR`, no group memory). A step counts by the geometry alone:
-  on the plane of the triangle, whose neighbor's faces the same way (and for coat, only when both
-  pixels carry a coat). Never gate it by the shading normals: opposite sides of a steep bump are
-  the worst fireflies. Loose pixels of mixed tiles have only the gradients.
+  on the plane of the triangle, whose neighbor's faces the same way, of one instance and material
+  (and for coat, only when both pixels carry a coat). Never gate it by the shading normals: opposite
+  sides of a steep bump are the worst fireflies. Loose pixels of mixed tiles, and devices without
+  [`compute_quads`](rhi.md), have only the gradients.
 
 ## Alpha
 
