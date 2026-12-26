@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "base:intrinsics"
 import cmath "core:math"
 import "core:mem"
 import "core:slice"
@@ -375,7 +376,42 @@ heightfield_cell :: proc "contextless" (field:^Heightfield,column,row:int) -> (t
 // Contact points of a convex shape against many triangles, grouped by normal. flat holds the contacts on
 // edges that cannot be hit, taken on the plane of their face: a direction takes them only when no triangle
 // gave it a contact of its own.
-@(private) Triangle_Collector :: struct {clusters,flat:[1+EXTRA_MANIFOLDS]Triangle_Cluster,count,flat_count:int}
+@(private) Triangle_Collector :: struct {
+    clusters,flat:[1+EXTRA_MANIFOLDS]Triangle_Cluster,
+    count,flat_count:int,
+    turn:Mat3,   // of the shape, in the frame of the mesh
+    middle:Vec3, // of the box of its hull, in the same frame
+    lanes:Hull_Lane_Storage, // of its hull, when it has none
+}
+
+// Leaves a collector empty, and `body` ready for many triangles.
+@(private)
+collector_begin :: proc "contextless" (collector:^Triangle_Collector,body:^Convex,xf:Transform) #no_bounds_check {
+    collector.count,collector.flat_count=0,0
+    if body.type!=.Box && body.type!=.Hull {return}
+    collector.turn=q_matrix(xf.q)
+    collector.middle=collector.turn*body.hull.reach.center+xf.p
+    if body.hull.lanes==nil {
+        hull_lanes_fill(&body.hull,raw_data(collector.lanes[:]))
+        body.hull.lanes=collector.lanes[:]
+    }
+}
+
+// Whether the box of the hull shows that it is all in front of a triangle by more than the speculative distance, all
+// behind it, or away from the box about the triangle in its own frame.
+@(private)
+triangle_far :: proc "contextless" (collector:^Triangle_Collector,hull:^Hull,a,b,c,normal:Vec3,speculative:f32) -> bool {
+    half:=hull.reach.half
+    back:=intrinsics.transpose(collector.turn)
+    across:=back*normal
+    height:=dot(collector.middle-a,normal)
+    extent:=abs(across.x)*half.x+abs(across.y)*half.y+abs(across.z)*half.z
+    if height-extent>speculative || height+extent<0 {return true}
+    p,q,r:=back*(a-collector.middle),back*(b-collector.middle),back*(c-collector.middle)
+    lo,hi:=vmin(p,vmin(q,r)),vmax(p,vmax(q,r))
+    half+=speculative
+    return lo.x>half.x || lo.y>half.y || lo.z>half.z || hi.x< -half.x || hi.y< -half.y || hi.z< -half.z
+}
 
 @(private)
 triangle_feature_active :: proc "contextless" (a,b,c,point:Vec3,flags:u8) -> bool {
@@ -397,10 +433,11 @@ triangle_feature_active :: proc "contextless" (a,b,c,point:Vec3,flags:u8) -> boo
 // `body` is the Convex of a box, hull or cylinder.
 @(private)
 triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,body:^Convex,xf:Transform,a,b,c:Vec3,flags:u8,index,surface:u32,speculative:f32,bounds:Aabb) #no_bounds_check {
+    normal:=normalize(cross(b-a,c-a))
+    if normal=={} {return}
+    if (shape.type==.Box || shape.type==.Hull) && triangle_far(collector,&body.hull,a,b,c,normal,speculative+shape.radius) {return}
     storage:Triangle_Hull=---
     triangle:=triangle_hull(&storage,a,b,c)
-    normal:=storage.planes[0].n
-    if normal=={} {return}
     m:Local_Manifold=---
     side_contact,edge_only:=false,false
     #partial switch shape.type {
@@ -608,9 +645,10 @@ mesh_collide :: proc(w:^World,mesh:^Mesh,shape:^Shape,xf:Transform,speculative:f
     scaled:Scaled_Hull=---
     points:[8]Vec3=---
     body:Convex=---
+    body.type=shape.type
     if shape.type>=.Box {body=convex_of(w,shape,&points,&storage,&scaled)}
     collector:Triangle_Collector=---
-    collector.count,collector.flat_count=0,0
+    collector_begin(&collector,&body,xf)
     query:=spatial.bvh_query(&mesh.bvh,box)
     for leaf in spatial.bvh_query_next(&query) {
         for index in leaf {
@@ -642,9 +680,10 @@ heightfield_collide :: proc(w:^World,field:^Heightfield,shape:^Shape,xf:Transfor
     scaled:Scaled_Hull=---
     points:[8]Vec3=---
     body:Convex=---
+    body.type=shape.type
     if shape.type>=.Box {body=convex_of(w,shape,&points,&storage,&scaled)}
     collector:Triangle_Collector=---
-    collector.count,collector.flat_count=0,0
+    collector_begin(&collector,&body,xf)
     for row in row0..=row1 {
         for column in column0..=column1 {
             triangles,flags,open:=heightfield_cell(field,column,row)

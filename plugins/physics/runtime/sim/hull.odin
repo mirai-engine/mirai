@@ -411,7 +411,7 @@ box_hull :: proc "contextless" (storage:^Box_Hull,half:Vec3) -> Hull #no_bounds_
     storage.planes={{{-1,0,0},half.x},{{1,0,0},half.x},{{0,-1,0},half.y},{{0,1,0},half.y},{{0,0,-1},half.z},{{0,0,1},half.z}}
     return {
         vertices=storage.vertices[:],planes=storage.planes[:],face_edges=BOX_FACE_EDGES[:],edges=BOX_EDGES[:],
-        volume=8*half.x*half.y*half.z,aabb={-half,half},inner_radius=min(half.x,half.y,half.z),
+        volume=8*half.x*half.y*half.z,aabb={-half,half},reach={radius=length(half),half=half},inner_radius=min(half.x,half.y,half.z),
     }
 }
 
