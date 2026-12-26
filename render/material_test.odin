@@ -523,6 +523,48 @@ a_normal_map_widens_the_roughness_of_a_flat_polygon :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// An uncoated stylized surface beside a smooth coated one on the same plane
+// must not widen the coat across their shared 2x2 quad seam.
+@(test)
+an_uncoated_neighbor_does_not_widen_a_smooth_coat :: proc(t: ^testing.T) {
+	SIZE :: 64
+	f: Fixture
+	if !fixture_init(t, &f, SIZE, SIZE, material_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	bare := DEFAULT_MATERIAL
+	bare.base_color, bare.specular_factor = {0, 0, 0}, 0
+	bare.stylized = {enabled = true, softness = 0.2, shade = {0.5, 0.25, 1}}
+	coated := DEFAULT_MATERIAL
+	coated.base_color, coated.specular_factor = {0, 0, 0}, 0
+	coated.coat.weight, coated.coat.roughness = 1, 0.12
+	if !testing.expect(t, materials_set(r, {bare, coated}), r.error) {return}
+	quad := ground_quad(r)
+	// Shift the seam one pixel left of center so (30, 32) and (31, 32) share a 2x2 quad.
+	left := Instance_Desc{object_id = 1, mesh = quad, transform = scale_matrix(2), tint = {1, 1, 1}}
+	right := Instance_Desc{object_id = 2, mesh = quad, material = 2, transform = scale_matrix(2), tint = {1, 1, 1}}
+	left.transform[0, 3] = -1.036
+	right.transform[0, 3] = 0.964
+	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 0.25 * math.PI, enabled = true}
+	measure :: proc(t: ^testing.T, f: ^Fixture, instances: []Instance_Desc, sun: Sun_Desc) -> (f32, f32) {
+		r := f.renderer
+		if !testing.expect(t, scene_given(r, instances, nil, sun, {}), r.error) {return 0, 0}
+		frames(t, f, OVERHEAD, 2)
+		rhi.device_wait_idle(f.device)
+		seen := make([][4]f16, SIZE * SIZE, context.temp_allocator)
+		if !testing.expect(t, golden_read_texture(f.device, r.targets.display, mem.slice_data_cast([]u8, seen)), rhi.device_error(f.device)) {return 0, 0}
+		return f32(seen[32 * SIZE + 30].y), f32(seen[32 * SIZE + 31].y)
+	}
+	left.material = 2
+	_, control := measure(t, &f, {left, right}, sun)
+	left.material = 1
+	uncoated, seam := measure(t, &f, {left, right}, sun)
+	testing.expectf(t, uncoated < 0.005, "uncoated stylized pixel is dark: %.4f", uncoated)
+	testing.expectf(t, control > 0.05, "smooth coat reflects overhead sun: %.4f", control)
+	testing.expectf(t, abs(seam - control) <= 0.05 * control, "uncoated neighbor widened coat: seam %.4f vs control %.4f", seam, control)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 @(test)
 material_gloss_adds_a_highlight_and_metal_tints_it :: proc(t: ^testing.T) {
 	f: Fixture

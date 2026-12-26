@@ -122,7 +122,8 @@ PROBE_OPTIMIZATION :: []string{
 SLANG_REFLECTION :: []string{"-O0"}
 @(private)
 // Demote to helper: a fragment stage asks whether it is a helper of its quad (IsHelperLane).
-SPIRV_FLAGS :: []string{"-target","spirv","-profile","sm_6_5","-fvk-use-scalar-layout","-capability","spirv_1_5+spvDemoteToHelperInvocationEXT"}
+// Compute shader derivatives: vis_shade pairs compute lanes linearly into 2x2 quads (DerivativeGroupLinearKHR).
+SPIRV_FLAGS :: []string{"-target","spirv","-profile","sm_6_5","-fvk-use-scalar-layout","-capability","spirv_1_5+spvDemoteToHelperInvocationEXT+SPV_KHR_compute_shader_derivatives"}
 @(private)
 VALIDATE_FLAGS :: []string{"--target-env","vulkan1.2","--scalar-block-layout"}
 // Descriptor set 1, the texture table, is an argument buffer in device memory,
