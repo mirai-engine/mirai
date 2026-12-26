@@ -103,7 +103,10 @@ takes jobs of the frame, the coarsest nodes first, and is refined behind them.
 
 One order covers every terrain (`pieces_order`): what is near a viewer goes before the distant roots
 of any source. Past `Terrain_Settings.samples` the pages of the farthest idle sources leave first,
-and never those a piece is reading or building from (`pages_reclaim`).
+and never those a piece is reading or building from (`pages_reclaim`). While a Volume covers nothing
+somewhere its detail leaves it half of the samples, unless that piece is blocked (`piece_blocked`):
+no room until a page moves, or more than the whole budget. A blocked piece holds back no other, nor
+`App.building`, which counts whatever still comes, with a job or without.
 
 A streamed world keeps thousands of pieces waiting, so no call looks at them all again. A page or a
 piece of a streamed Volume that arrives does not choose the levels again (`levels_follow`), a piece

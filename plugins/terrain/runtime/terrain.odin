@@ -343,7 +343,8 @@ Terrain_Job_Stats :: struct {
 Terrain_Pending :: struct {
     working:u32, // the job that builds it
     staged:u32,  // built: the pieces beside it that show with it (pieces_show)
-    pages:u32,   // its pages, read in jobs or past Terrain_Settings.samples
+    pages:u32,   // its pages, read in jobs
+    blocked:u32, // room for its pages in Terrain_Settings.samples: in no call until a page comes or goes, or in none (piece_blocked)
     slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
     turn:u32,    // a piece of a Volume waiting for room for its blocks
 }
@@ -368,7 +369,7 @@ Resident_Chunk :: struct {
     listed:bool,            // in Resident_Source.staged
     group:u64,              // Terrain_Resident.group when pieces_show last looked at it
     surface:u32,            // data_version when the directory of its Volume was found to hold a surface there; 0: not looked at
-    waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
+    waits:u64,              // pages_stamp when its pages were last found absent and not to be started, or budget_stamp when they would never fit: looked at again once it changes (terrain_schedule)
 }
 // What a node collides with, whatever piece shows there: of a Heightfield
 // its entity and the heights it takes (collision.odin); of a Volume its

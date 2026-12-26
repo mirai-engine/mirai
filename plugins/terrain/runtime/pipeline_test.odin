@@ -41,16 +41,19 @@ pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^ho
 
 // Ticks, each once the jobs of the one before ended, until what the terrain
 // wants is built and shows, and collides: a tick that asks for the tree of a
-// mesh makes its body in the next.
+// mesh makes its body in the next, and one that takes the last job of the ground
+// starts the next ones a tick later, so two in a row have nothing left.
 @(private="file")
 pipeline_built :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,ticks:=192) {
+    still:=0
     for _ in 0..<ticks {
         work_wait(&w.data)
         trees:=w.collision_meshes.built
         pipeline_tick(w,resident,app,settings)
         idle:=!work_busy(&w.data) && w.collision_meshes.built==trees
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
-        if idle {break}
+        still=idle?still+1:0
+        if still==2 {break}
     }
 }
 
@@ -784,7 +787,7 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
     slots[1].kind=.Page
     testing.expect(t,!work_room(&data) && work_slot(&data,false,false)==nil)
-    slots[1].urgent=true
+    slots[1].covers=true
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
 
     // Only one background build fits. A read may end during scheduling, before
@@ -1089,9 +1092,13 @@ volume_roots_page_together_when_they_fit_and_finish_at_a_cut :: proc(t:^testing.
         terrain_test_tick(&w,&fixed,&app,{playing=true,dt=1.0/60},view,settings)
         // Near the surface the first view reads near chunks synchronously and finishes distant roots across frames.
         if c.near {
-            for _ in 0..<16 {
+            for call in 0..<16 {
                 work_wait(&v.data)
                 if !testing.expect(t,test_visual(&v,&w,&app,settings,view)) {return}
+                // The call that opens the view waits for what is near, not for the pages of the distant root.
+                reading:=0
+                for slot in v.data.work {if slot.kind==.Page && !slot.urgent {reading+=1}}
+                if call==0 {testing.expectf(t,reading>0,"the first call waited for every page")}
                 if !work_busy(&v.data) && len(v.resident.sources)>0 && len(v.resident.sources[0].pending)==0 {break}
             }
             testing.expect_value(t,w.problems.count,0)
@@ -1426,4 +1433,72 @@ only_the_materials_of_a_terrain_make_its_draws_again :: proc(t:^testing.T) {
         testing.expectf(t,!visual_assets_changed(&v,&assets),"%v is taken once",case_)
     }
     resident_texture_release(&v.resident,v.resident.sources[0].table)
+}
+
+// A root that no budget of samples makes room for holds nothing back: a viewer comes to a Volume of which only
+// the root showed, and its detail is built as without the other, in Play as out of it. While anything that fits is still to come a capture
+// waits for it (App.building), and for nothing once only what does not fit is left, which the budget reports.
+@(test)
+a_root_that_never_fits_starves_no_detail_and_holds_no_capture :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    near,far:=base.Asset_Id{361,1},base.Asset_Id{361,2}
+    pipeline_hills(t,root,"near",{33,17,33},8,near)
+    pipeline_hills(t,root,"far",{65,17,65},8,far)
+    NEAR :: 33*17*33
+    FAR :: 65*17*65
+    Case :: struct {name:string,samples:u32,apart:f32,reported:bool}
+    for c in ([]Case{
+        {"both fit",NEAR+FAR,300,false},
+        {"the far root never fits",NEAR+NEAR/8,300,true},
+        {"a near root never fits",NEAR+NEAR/8,60,true},
+        {"the far root fits alone",FAR+FAR/64,300,false},
+    }) {
+        for playing in ([]bool{false,true}) {
+            context.allocator=runtime.heap_allocator()
+            assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+            app:=host.App{assets=&assets,allocator=context.allocator}
+            if !testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()})) {return}
+            defer jobs.system_destroy(&app.jobs)
+            w:Terrain_Test_World
+            if !terrain_test_world_init(t,&w) {return}
+            defer terrain_test_world_free(&w)
+            defer work_wait(&w.data)
+            fixed:Terrain_Resident;defer terrain_resident_free(&fixed)
+            v:Terrain_Visual;defer terrain_visual_free(&v)
+            settings:=Terrain_Settings{resident_distance=40,samples=c.samples,chunks=65536}
+            view:=core.VIEW_DEFAULT
+            view.size={1280,720}
+            for id,i in ([]base.Asset_Id{near,far}) {
+                place:=core.World_Transform{transform=mm.TRANSFORM_IDENTITY}
+                place.position.x=f32(i)*c.apart
+                core.add(&w.worlds,pipeline_owner(&w,id,solid=false),place)
+            }
+            test_world_settle(&w.w)
+            data,resident:=&w.data,&fixed
+            if playing {data,resident=&v.data,&v.resident}
+            ended:=-1
+            for x in ([]f32{-200,0}) {
+                view.position={x,4,0}
+                source_place(&w,view.position)
+                ended=-1
+                for call in 0..<256 {
+                    work_wait(data)
+                    app.stats.frames+=1
+                    app.building=0
+                    terrain_test_tick(&w,&fixed,&app,{playing=playing},view,settings)
+                    if playing {test_visual(&v,&w,&app,settings,view)}
+                    testing.expectf(t,int(data.samples)<=int(data.settings.samples),"%s: %d samples of %d",c.name,data.samples,data.settings.samples)
+                    if len(resident.owners)==2 && app.building==0 {ended=call;break}
+                }
+                testing.expectf(t,ended>=0,"%s, playing %v, at %v: a capture waits forever: %v",c.name,playing,x,resident.stats.pending)
+            }
+            shown:=0
+            owner:=&resident.owners[0]
+            if owner.source!=near {owner=&resident.owners[1]}
+            chunks:=owner.nodes[:owner.quad.first[1]]
+            for node in chunks {shown+=int(node.visible)}
+            testing.expectf(t,shown==len(chunks),"%s, playing %v: %d of %d chunks of the near Volume show when a capture stops waiting, in call %d: %v",c.name,playing,shown,len(chunks),ended,resident.stats.pending)
+            testing.expectf(t,(resident.stats.pending!={})==c.reported && (w.problems.count>0)==c.reported,"%s, playing %v: %v, %d problems",c.name,playing,resident.stats.pending,w.problems.count)
+        }
+    }
 }

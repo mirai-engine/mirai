@@ -37,7 +37,8 @@ Work_Kind :: enum u8 {
 Work_Slot :: struct {
     counter:jobs.Counter,
     kind:Work_Kind,
-    urgent:bool,      // a job of the frame, in any free slot: a piece where nothing shows, or its pages
+    urgent:bool,      // a job of the frame: a call that waits (Terrain_Resident.wait) ends with it
+    covers:bool,      // of a piece where nothing shows, or its pages: it takes any free slot, and counts against none of those that can wait (work_slot)
     patient:bool,     // Build: a piece shown in its levels (piece_levels) that no call waits for: they are a job of their own after the one that reads the source
     reads:bool,       // its job reads the source: what writes the source waits for it
     background:bool,  // its job runs as a background job (work_slot counts those of builds)
@@ -220,27 +221,27 @@ work_room :: proc "contextless" (data:^Terrain_Data) -> bool {
     for slot in data.work {
         if slot.ground {continue}
         all+=1
-        if slot.kind!=.None && !slot.urgent {used+=1}
+        if slot.kind!=.None && !slot.covers {used+=1}
     }
     return 2*used<all
 }
 
-// A free slot; urgent may take any, the others leave half of them free. One
+// A free slot; what covers may take any, the others leave half of them free. One
 // for a build in the background, while fewer of them than the share of the
 // workers WORK_BACKGROUND_SHARE gives run or wait to run.
 @(private)
-work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
+work_slot :: proc(data:^Terrain_Data,covers,background:bool) -> ^Work_Slot {
     used,running,all:=0,0,0
     for slot in data.work {
         if slot.ground {continue}
         all+=1
-        if slot.kind!=.None && !slot.urgent {used+=1}
+        if slot.kind!=.None && !slot.covers {used+=1}
         // A read that finished since work_due still needs its job for the levels.
         if slot.kind==.Build && slot.background {
             if work_pending(slot) || slot.patient && slot.reads && slot.ok {running+=1}
         }
     }
-    if !urgent && 2*used>=all {return nil}
+    if !covers && 2*used>=all {return nil}
     if background && data.jobs!=nil && running>=max(jobs.worker_count(data.jobs)/WORK_BACKGROUND_SHARE,1) {return nil}
     for slot in data.work {if slot.kind==.None && !slot.ground {return slot}}
     return nil
@@ -290,7 +291,7 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
 // The build of a chunk or a node, from its source as it is now; a node of a
 // Heightfield takes a copy of its border.
 @(private)
-work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={}) -> bool {
+work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,covers,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[SIDES]Edge_Read={}) -> bool {
     // Before the slot is taken: without room for the border it stays free.
     if border!=nil {for i in 0..<4 {
         if resize(&slot.border.sides[i],len(border.sides[i]))!=nil || resize(&slot.border.corners[i],len(border.corners[i]))!=nil {return false}
@@ -298,7 +299,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
         copy(slot.border.corners[i][:],border.corners[i][:])
     }}
     slot.owner=owner
-    slot.kind,slot.urgent,slot.phase,slot.epoch,slot.limits=.Build,urgent,phase,data.epoch,limits
+    slot.kind,slot.covers,slot.urgent,slot.phase,slot.epoch,slot.limits=.Build,covers,urgent,phase,data.epoch,limits
     slot.index,slot.version,slot.key,slot.ok=index,data_version(entry,index),key,false
     slot.reads=true
     // What a call waits for shows without its levels, and is built again with them (Resident_Chunk.bare).
@@ -377,7 +378,7 @@ work_solid :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
 // The reading of page index of a grid of a source from its block. False
 // without memory for its values.
 @(private)
-work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,urgent:=false) -> bool {
+work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Grid_Kind,index:int,phase:core.Phase,covers:=false,urgent:=false) -> bool {
     s:=&entry.source
     if slot.read.block==nil && !page_reader_init(&slot.read,slot.allocator) {return false}
     block:Page_Block
@@ -391,7 +392,7 @@ work_page :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,grid:Gri
     made:bool
     if slot.page,made=shared_make(u8,count*size,s.allocator);!made {return false}
     slot.band=field_limit(s.info)
-    slot.kind,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,urgent,false,true,phase,data.epoch
+    slot.kind,slot.covers,slot.urgent,slot.patient,slot.reads,slot.phase,slot.epoch=.Page,covers,urgent,false,true,phase,data.epoch
     slot.id,slot.reading,slot.index,slot.grid,slot.block,slot.file,slot.ok=entry.id,{0=entry.id},index,grid,block,s.file,false
     work_start(data,slot)
     return true
