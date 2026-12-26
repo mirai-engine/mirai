@@ -24,7 +24,7 @@ folder_link :: proc(target,link:string) -> os.Error {
     path:=([^]u16)(raw_data(data[size_of(Header):]))[:names]
     copy(path,substitute)
     copy(path[len(substitute)+1:],printed)
-    os.make_directory(link) or_return
+    folder_create_new(link) or_return
     handle:=win.CreateFileW(win.utf8_to_wstring(link,context.temp_allocator),win.GENERIC_WRITE,0,nil,win.OPEN_EXISTING,win.FILE_FLAG_OPEN_REPARSE_POINT|win.FILE_FLAG_BACKUP_SEMANTICS,nil)
     failed:os.Error
     if handle==win.INVALID_HANDLE_VALUE {failed=os.Platform_Error(win.GetLastError())} else {

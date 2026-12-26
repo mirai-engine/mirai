@@ -13,6 +13,8 @@ allocate per entry or compare through a pointer: `container/queue`, `priority_qu
 
 ## Folder copies
 
+`folder_create_new` claims a fresh directory in one operation. Use it before cleanup that assumes
+ownership. `os.make_directory` and `os.make_directory_all` also succeed for existing directories.
 `copy_directory_all` merges; with `skip_identical` it does not touch files with the same content.
 
 ## Listings of sources (`folders.odin`)

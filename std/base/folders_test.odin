@@ -6,6 +6,22 @@ import "core:slice"
 import "core:testing"
 
 @(test)
+only_a_new_folder_belongs_to_its_creator :: proc(t:^testing.T) {
+    root:=test_folder(t,"folder-new")
+    if root=="" {return}
+    folder:=fmt.tprintf("%s/owned",root)
+    file:=fmt.tprintf("%s/keep",folder)
+    testing.expect_value(t,folder_create_new(folder),nil)
+    testing.expect_value(t,os.write_entire_file(file,"kept"),nil)
+    for path in ([2]string{folder,file}) {
+        testing.expect_value(t,folder_create_new(path),os.Error(os.General_Error.Exist))
+    }
+    testing.expect(t,folder_create_new("")!=nil)
+    testing.expect(t,folder_create_new(fmt.tprintf("%s/bad\x00name",root))!=nil)
+    testing.expect(t,!os.exists(fmt.tprintf("%s/bad",root)) && os.is_file(file))
+}
+
+@(test)
 a_folder_is_made_and_filled_by_a_copy_also_when_it_is_already_there :: proc(t:^testing.T) {
     root:=test_folder(t,"folders")
     if root=="" {return}

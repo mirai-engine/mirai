@@ -369,7 +369,7 @@ package_plugins :: proc(out:string) -> bool {
 package_game_tools :: proc(root,out:string) -> (ok:bool) {
     archives:Game_Archives
     dest:=fmt.tprintf("%s.tools",out)
-    if os.make_directory(dest)!=nil {
+    if base.folder_create_new(dest)!=nil {
         fmt.eprintfln("Cannot create %s. Choose a fresh package output.",dest)
         return false
     }

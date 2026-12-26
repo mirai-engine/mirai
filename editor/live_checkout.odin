@@ -19,6 +19,7 @@ import "mirai:host"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:project"
+import "mirai:std/base"
 import "mirai:std/blake3"
 import "mirai:store"
 
@@ -57,7 +58,7 @@ live_checkout_new :: proc(parent:string,lock:^workspace.Lock) -> string {
     path:=strings.concatenate({root,".lock"},context.temp_allocator)
     held,taken,_,_:=workspace.lock_take(path,"live guest")
     if !taken {delete(root);return ""}
-    if os.make_directory(root,private)!=nil {
+    if base.folder_create_new(root,private)!=nil {
         workspace.lock_release(&held)
         os.remove(path)
         delete(root)

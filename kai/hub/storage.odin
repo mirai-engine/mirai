@@ -828,7 +828,9 @@ server_checkpoint :: proc(sv:^Server,dest:string) -> (error:authority.Error) {
     }
     if os.exists(dest) {return .Exists}
     state:=strings.concatenate({dest,".state"},context.temp_allocator)
-    if state=="" || os.make_directory(state)!=nil {return .Io}
+    if made:=base.folder_create_new(state);made!=nil {
+        return .Exists if made==.Exist else .Io
+    }
     defer {if error!=.None {os.remove_all(state)}}
     b:=sv.backing
     names:=b.list(b.data,"",context.temp_allocator) or_return

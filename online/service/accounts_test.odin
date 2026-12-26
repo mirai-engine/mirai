@@ -127,6 +127,14 @@ account_devices_and_checkpoint :: proc(t:^testing.T) {
     _,active:=authority.team_role(&o,key)
     testing.expect(t,oe==.None && !active && o.members[0].user==reg.user)
     snapshot:=fmt.tprintf("%s/accounts.db",folder)
+    // An interrupted backup may already own the state directory without a database.
+    previous:=fmt.tprintf("%s/previous.db",folder)
+    state:=fmt.tprintf("%s.state",previous)
+    marker:=fmt.tprintf("%s/keep",state)
+    testing.expect_value(t,os.make_directory(state),nil)
+    testing.expect_value(t,os.write_entire_file(marker,"previous"),nil)
+    testing.expect_value(t,hub.server_checkpoint(sv.server,previous),authority.Error.Exists)
+    testing.expect(t,!os.exists(previous) && os.is_file(marker))
     testing.expect_value(t,hub.server_checkpoint(sv.server,snapshot),authority.Error.None)
     checkpoint:=hub.Folder{root=fmt.tprintf("%s.state",snapshot)}
     saved,read:=authority.team_read(hub.folder_backing(&checkpoint),team)
