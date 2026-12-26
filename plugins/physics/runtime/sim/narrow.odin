@@ -68,7 +68,7 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
         fats_a[lane],fats_b[lane],frames_a[lane],frames_b[lane]=empty,empty,empty,empty
         poses_a[lane],poses_b[lane],olds[lane]=empty,empty,empty
     }
-    lanes:u8
+    lanes,carried:u8
     special,still:u8 // still: without points
     for i,lane in ids {
         contact:=&w.contacts[i]
@@ -100,23 +100,23 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
     p:=rotate_inverse4(q_a,p_b-p_a)
     q:=quat_mul4(quat_conj4(q_a),q_b)
     old_p,old_q:=[3]F{old[0],old[1],old[2]},[4]F{old[3],old[4],old[5],old[6]}
-    moved:=p-old_p
     cosine:=simd.abs(q[0]*old_q[0]+q[1]*old_q[1]+q[2]*old_q[2]+q[3]*old_q[3])
-    near:=meet&simd.lanes_le(dot4(moved,moved),F(CARRY_DISTANCE*CARRY_DISTANCE))&simd.lanes_ge(cosine,F(CARRY_COS))
-    carried:=transmute(u8)simd.extract_msbs(near)&lanes
-    apart:u8
-    if still&~carried!=0 {
-        // How far any point of B went in the frame of A since the gap was measured: as the center of its fat box
-        // did, and by the turn about it.
-        half:=[3]F{0.5*(fat_b[3]-fat_b[0]),0.5*(fat_b[4]-fat_b[1]),0.5*(fat_b[5]-fat_b[2])}
-        center:=[3]F{fat_b[0],fat_b[1],fat_b[2]}+half
-        from:=rotate4(old_q,rotate_inverse4(q_b,center-p_b))+old_p
-        travel:=rotate_inverse4(q_a,center-p_a)-from
-        sine:=simd.sqrt(simd.max(1-cosine*cosine,F(0)))
-        reach:=simd.sqrt(dot4(travel,travel))+2*sine*simd.sqrt(dot4(half,half))
-        clear:=meet&simd.lanes_gt(cosine,F(0.5))&simd.lanes_gt(old[7]-1.0001*reach,F(SPECULATIVE_DISTANCE+0.1*LINEAR_SLOP))
-        apart=transmute(u8)simd.extract_msbs(clear)&still&lanes
+    // How far any point of B went in the frame of A since its last narrow phase: as the center of its fat box did,
+    // and by the turn about it.
+    half:=[3]F{0.5*(fat_b[3]-fat_b[0]),0.5*(fat_b[4]-fat_b[1]),0.5*(fat_b[5]-fat_b[2])}
+    center:=rotate_inverse4(q_b,[3]F{fat_b[0],fat_b[1],fat_b[2]}+half-p_b)
+    travel:=(rotate4(q,center)+p)-(rotate4(old_q,center)+old_p)
+    sine:=simd.sqrt(simd.max(1-cosine*cosine,F(0)))
+    reach:=simd.sqrt(dot4(travel,travel))+2*sine*simd.sqrt(dot4(half,half))
+    valid:=meet&simd.lanes_ge(cosine,F(CARRY_COS))
+    carried=transmute(u8)simd.extract_msbs(valid&simd.lanes_lt(reach,F(CARRY_DISTANCE)))&lanes&~special
+    if special!=0 {
+        moved:=p-old_p
+        near:=valid&simd.lanes_le(dot4(moved,moved),F(CARRY_ROUND_DISTANCE*CARRY_ROUND_DISTANCE))&simd.lanes_ge(cosine,F(CARRY_ROUND_COS))
+        carried|=transmute(u8)simd.extract_msbs(near)&special
     }
+    // Those whose gap was wider than they went are still apart.
+    apart:=transmute(u8)simd.extract_msbs(valid&simd.lanes_gt(old[7]-1.0001*reach,F(SPECULATIVE_DISTANCE+0.1*LINEAR_SLOP)))&still&lanes
     settled=carried|apart
     if settled==0 {return}
     moving:=carried&~still

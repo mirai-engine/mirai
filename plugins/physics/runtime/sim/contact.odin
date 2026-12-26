@@ -501,8 +501,28 @@ manifold_to_world :: proc "contextless" (out:^Manifold,local:^Local_Manifold,xf:
     out.impulses,out.approaches={},{}
 }
 
-@(private) CARRY_DISTANCE :: 0.001 // m that B may move in the frame of A before its manifolds are collided again
-@(private) CARRY_COS :: 0.9998477 // cosine of half the 2 degrees that B may turn in the frame of A
+// How far any point of B may go in the frame of A before the pair collides again. Below the speculative distance
+// shapes without points cannot have come to touch. The point under a round shape rolls away from under it, so
+// that it goes less.
+@(private) CARRY_DISTANCE :: SPECULATIVE_DISTANCE
+@(private) CARRY_ROUND_DISTANCE :: 0.001 // m, of its origin, turning no more than CARRY_ROUND_COS
+@(private) CARRY_ROUND_COS :: 0.9998477  // cosine of half of 2 degrees
+@(private) CARRY_COS :: 0.5 // a null rotation carries nothing
+
+// Whether the narrow phase of a pair at `relative` still holds, as narrow_group does it.
+@(private)
+pair_carries :: #force_inline proc "contextless" (contact:^Contact,b:^Shape,xf_b,relative:Transform) -> bool {
+    old:=contact.relative
+    cosine:=abs(q_dot(relative.q,old.q))
+    if .Special in contact.flags {
+        return cosine>=CARRY_ROUND_COS && length2(relative.p-old.p)<=CARRY_ROUND_DISTANCE*CARRY_ROUND_DISTANCE
+    }
+    if cosine<CARRY_COS {return false}
+    half:=0.5*(b.fat.max-b.fat.min)
+    center:=xf_inv_point(xf_b,b.fat.min+half)
+    travel:=length(xf_point(relative,center)-xf_point(old,center))
+    return travel+2*cmath.sqrt(max(1-cosine*cosine,0))*length(half)<CARRY_DISTANCE
+}
 
 // The manifolds of the last narrow phase with B at `relative` in the frame of A: each point keeps its place on
 // A and its place on B moves with B, so the separation follows the motion along the normal.
@@ -549,7 +569,7 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
     // and cuts) always collides.
     carry:=!overlap && w.cut_count==0 && (a.flags+b.flags)&{.One_Way,.Twin}=={} && .Character not_in (body_a.flags+body_b.flags)
     count:int
-    if carry && length2(relative.p-contact.relative.p)<=CARRY_DISTANCE*CARRY_DISTANCE && abs(q_dot(relative.q,contact.relative.q))>=CARRY_COS {
+    if carry && pair_carries(contact,b,xf_b,relative) {
         count=int(contact.manifold_count)
         manifolds_carry(w,contact,relative,&locals,count)
         contact.flags+={.Carried}
