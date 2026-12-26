@@ -466,13 +466,21 @@ collide_hulls_lanes :: #force_inline proc "contextless" (m:^Local_Manifold,a,b:^
         }
     }
     // Only an axis of edges that parts them more than the faces matters, and a contact of the faces stands up to a
-    // slop beyond its deepest point; but where they gave no points any axis does.
+    // slop beyond its deepest point; but where they gave no points any axis does, once none is better than theirs.
     faces:=max(face_a.separation,face_b.separation)
-    bound:=touching?(exact?faces:max(faces,deepest+LINEAR_SLOP))-slack:min(f32)
+    bound:=(touching && !exact?max(faces,deepest+LINEAR_SLOP):faces)-slack
     edges_a,edges_b:Lane_Edges=---,---
-    hull_edges_gather(&edges_a,a,{},{},center_b,bound+b.inner_radius,false)
-    if edges_a.count>0 {hull_edges_gather(&edges_b,b,rotation,xf.p,origin_a+back*a.center,bound+a.inner_radius,true)} else {edges_b.count=0}
-    edge:=hull_edges_query(a,&edges_a,&edges_b,speculative)
+    edge:Sat_Axis
+    for {
+        edge={separation=min(f32),index_a=-1}
+        hull_edges_gather(&edges_a,a,{},{},center_b,bound+b.inner_radius,false)
+        if edges_a.count>0 {
+            hull_edges_gather(&edges_b,b,rotation,xf.p,origin_a+back*a.center,bound+a.inner_radius,true)
+            edge=hull_edges_query(a,&edges_a,&edges_b,speculative)
+        }
+        if touching || edge.separation>=faces || bound==min(f32) {break}
+        bound=min(f32)
+    }
     if edge.separation>speculative {
         m.count=0
         cache^={edge.separation,u16(edge.index_a),u16(edge.index_b),.Edges}
