@@ -105,6 +105,7 @@ Toi_Visit :: struct {
     best:^f32,
     keep,core:f32,
     center_start,center_end:Vec3, // of mass, as the poses
+    parallel:f32, // m that count as sliding over a face; zero for a bullet
     arc:f32, // how far the turn of the sweep takes a point from the straight way between its ends
 }
 
@@ -126,6 +127,10 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // next step.
     clear:=visit.arc+0.1*GJK_LINEAR_SLOP
     normal:=normalize(face)
+    // Nor does what is no bullet need stopping while its center barely comes closer to the plane and stays well in front
+    // of it, as sliding over the surface: the contacts hold it (Box3D's fast parallel movement).
+    center_start,center_end:=dot(visit.center_start-a,normal),dot(visit.center_end-a,normal)
+    if center_start-center_end<visit.parallel && center_end>visit.parallel {return true}
     height_start:=proxy_height(visit.proxy,visit.start,a,normal)
     height_end:=proxy_height(visit.proxy,visit.end,a,normal)
     if min(height_start,height_end)>clear {return true}
@@ -136,7 +141,7 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     }
     // The same for the core that a shape that starts touching sweeps.
     core:=visit.core
-    if min(dot(visit.center_start-a,normal),dot(visit.center_end-a,normal))-core>clear {core=0}
+    if min(center_start,center_end)-core>clear {core=0}
     triangle:=Proxy{points[:],0,0}
     out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
                         visit.best^,visit.keep,core)
@@ -305,7 +310,8 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                         for point in proxy.points {middle+=point/f32(len(proxy.points))}
                         visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
                                          xf_point(local_start,middle),&local,keep,core,
-                                         xf_point(local_start,sweep.local_center),xf_point(local_end,sweep.local_center),radius}
+                                         xf_point(local_start,sweep.local_center),xf_point(local_end,sweep.local_center),
+                                         .Bullet in body.flags?0:max(0.5*body.min_extent,SPECULATIVE_DISTANCE),radius}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {
