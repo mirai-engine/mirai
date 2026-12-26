@@ -128,12 +128,14 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
 // leaf. The split is the cheapest plane by surface area among the bins of the three axes; a range
 // that fits a leaf is split only when that is cheaper than testing its primitives.
 @(private) bvh_split :: proc(b:^Bvh_Builder, first,count:int, bounds,centroids:Aabb, depth:int) -> int {
+    // Half of the nodes of a tree of single leaves.
+    if b.quick && count==2 {return 1}
     boxes,order:=b.boxes[first:][:count],b.order[first:][:count]
     extent:=centroids.max-centroids.min
     // A path this deep can only stay within the limit by halving the range at every level.
     if depth+bits.len(uint(count-1))<b.depth_limit {
         Bin :: struct {lo,hi:F4, count,_:int}
-        bin_count:=min(BVH_BINS,count)
+        bin_count:=min(b.quick?BVH_BINS/2:BVH_BINS,count)
         // Equal costs go to the most even split, then the earliest axis and bin.
         best_cost,best_scale:=max(f32),f32(0)
         best_axis,best_bin,best_imbalance:=-1,0,0
