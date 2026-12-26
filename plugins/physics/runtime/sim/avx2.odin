@@ -22,7 +22,10 @@ when ODIN_ARCH==.amd64 {
     collide_hulls_avx2 :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache,exact:bool) -> f32 {
         return collide_hulls_lanes(m,a,b,xf,speculative,cache,exact)
     }
+    @(private,enable_target_feature="avx2")
+    joint_blocks_prepare_avx2_task :: proc(data:rawptr,first,last,worker:int) {joint_blocks_prepare_task(data,first,last,worker)}
 } else {
+    @(private) joint_blocks_prepare_avx2_task :: joint_blocks_prepare_task
     @(private) collide_hulls_avx2 :: collide_hulls_lanes
     @(private) solver_bodies_avx2_task :: solver_bodies_task
     @(private) integrate_positions_avx2_task :: integrate_positions_task
