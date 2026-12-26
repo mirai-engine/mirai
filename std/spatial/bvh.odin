@@ -27,8 +27,7 @@ Bvh_Desc :: struct {max_leaf_size,max_depth:int, allocator:mem.Allocator}
 // indices in leaf order.
 Bvh :: struct {nodes:[]Bvh_Node, order:[]u32, allocator:mem.Allocator}
 
-// quick: splits by the longest axis only, a third of the work for a tree that is soon built again.
-@(private) Bvh_Builder :: struct {nodes:[]Bvh_Node, node_count:int, boxes:[]Aabb, order:[]u32, max_leaf_size,depth_limit:int, quick:bool}
+@(private) Bvh_Builder :: struct {nodes:[]Bvh_Node, node_count:int, boxes:[]Aabb, order:[]u32, max_leaf_size,depth_limit:int}
 
 // A transaction: nodes and order come from desc.allocator, the scratch from context.temp_allocator.
 // Fails, leaving the Bvh empty, on a box that is not finite or has min above max.
@@ -80,7 +79,7 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     order,order_error:=make([]u32,count,allocator)
     if order_error!=nil||len(order)!=count {return false}
     for &primitive,i in order {primitive=u32(i)}
-    builder:=Bvh_Builder{scratch,1,boxes,order,desc.max_leaf_size>0?desc.max_leaf_size:4,desc.max_depth>0?desc.max_depth:BVH_STACK_CAPACITY,false}
+    builder:=Bvh_Builder{scratch,1,boxes,order,desc.max_leaf_size>0?desc.max_leaf_size:4,desc.max_depth>0?desc.max_depth:BVH_STACK_CAPACITY}
     bvh_node_build(&builder,0,0,count,0)
     nodes,nodes_error:=mem.make_aligned([]Bvh_Node,builder.node_count,64,allocator)
     if nodes_error!=nil||len(nodes)!=builder.node_count {delete(order,allocator);return false}
@@ -138,14 +137,12 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     // A path this deep can only stay within the limit by halving the range at every level.
     if depth+bits.len(uint(count-1))<b.depth_limit {
         Bin :: struct {lo,hi:F4, count,_:int}
-        bin_count:=min(b.quick?BVH_BINS/2:BVH_BINS,count)
+        bin_count:=min(BVH_BINS,count)
         // Equal costs go to the most even split, then the earliest axis and bin.
         best_cost,best_scale:=max(f32),f32(0)
         best_axis,best_bin,best_imbalance:=-1,0,0
-        longest:=extent.y>extent.x?1:0
-        if extent.z>extent[longest] {longest=2}
         for axis in 0..<3 {
-            if extent[axis]<=BVH_MIN_EXTENT || b.quick && axis!=longest {continue}
+            if extent[axis]<=BVH_MIN_EXTENT {continue}
             scale:=f32(bin_count)/extent[axis]
             if scale==0 {continue}
             bins:[BVH_BINS]Bin=---

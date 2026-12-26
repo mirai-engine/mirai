@@ -744,10 +744,8 @@ dynamic_tree_incremental_rebuild_preserves_unmoved_subtrees_and_matches_brute_fo
 @(test)
 dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: proc(t:^testing.T) {
     Collect :: struct {pairs:[dynamic]u64}
-    visit :: proc(data:rawptr, a,b:u64) {
-        c:=(^Collect)(data)
-        lo,hi:=min(a,b),max(a,b)
-        append(&c.pairs,(lo<<32)|hi)
+    visit :: proc(data:rawptr, pairs:[][2]u64) {
+        for pair in pairs {append(&(^Collect)(data).pairs,(min(pair[0],pair[1])<<32)|max(pair[0],pair[1]))}
     }
     // 1. Self-pairs and cross-tree pairs on random trees with partial moved sets.
     m_dyn,m_static:Model
@@ -781,7 +779,7 @@ dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: 
     defer {delete(got_self.pairs);delete(exp_self.pairs)}
     for idx in dyn_internals[:dyn_ic] {
         n:=&m_dyn.tree.nodes[idx]
-        dynamic_tree_collide_subtrees(&m_dyn.tree,&m_dyn.tree,n.child1,n.child2,dyn_bits,dyn_bits,&got_self,visit)
+        dynamic_tree_collide_subtrees(&m_dyn.tree,&m_dyn.tree,{{n.child1,n.child2}},dyn_bits,dyn_bits,&got_self,visit)
     }
     for i in 0..<MODEL_CAPACITY {
         if !m_dyn.live[i] {continue}
@@ -801,10 +799,8 @@ dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: 
     defer {delete(got_cross.pairs);delete(exp_cross.pairs)}
     seeds:[64]Tree_Node_Pair
     seed_count:=dynamic_tree_gather_cross_seeds(&m_dyn.tree,&m_static.tree,dyn_bits,static_bits,seeds[:])
-    for seed in seeds[:seed_count] {
-        dynamic_tree_collide_subtrees(&m_dyn.tree,&m_static.tree,seed.a,seed.b,dyn_bits,static_bits,&got_cross,
-            proc(data:rawptr, a,b:u64) {append(&(^Collect)(data).pairs,(a<<32)|b)})
-    }
+    dynamic_tree_collide_subtrees(&m_dyn.tree,&m_static.tree,seeds[:seed_count],dyn_bits,static_bits,&got_cross,
+        proc(data:rawptr, pairs:[][2]u64) {for pair in pairs {append(&(^Collect)(data).pairs,(pair[0]<<32)|pair[1])}})
     for i in 0..<MODEL_CAPACITY {
         if !m_dyn.live[i] {continue}
         for j in 0..<MODEL_CAPACITY {
@@ -838,7 +834,7 @@ dynamic_tree_cross_subtree_traversal_finds_every_overlapping_moved_pair_once :: 
     defer delete(got_deep.pairs)
     for idx in deep_internals[:deep_ic] {
         n:=&deep.nodes[idx]
-        dynamic_tree_collide_subtrees(&deep,&deep,n.child1,n.child2,deep_bits,deep_bits,&got_deep,visit)
+        dynamic_tree_collide_subtrees(&deep,&deep,{{n.child1,n.child2}},deep_bits,deep_bits,&got_deep,visit)
     }
     slice.sort(got_deep.pairs[:])
     expected_pairs:=DEEP*(DEEP-1)/2

@@ -281,17 +281,21 @@ Pair_Gather :: struct #align(64) {
 }
 
 @(private)
-pair_visit :: proc(data:rawptr,user_a,user_b:u64) #no_bounds_check {
+pair_visit :: proc(data:rawptr,pairs:[][2]u64) #no_bounds_check {
     g:=(^Pair_Gather)(data)
-    a,b:=i32(user_a),i32(user_b)
-    if a==b {return}
     w:=g.w
-    if math.aabb_overlaps(w.step.paired[a],w.step.paired[b]) {return}
-    if pair_set_find(&w.step.pair_set,a,b)>=0 {return}
-    if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {return}
-    if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
-    g.count+=1
+    for pair in pairs {
+        a,b:=i32(pair[0]),i32(pair[1])
+        if math.aabb_overlaps(w.step.paired[a],w.step.paired[b]) {continue}
+        if pair_set_find(&w.step.pair_set,a,b)>=0 {continue}
+        if !shapes_should_collide(w,&w.shapes[a],&w.shapes[b]) {continue}
+        if g.count<len(g.pairs) {g.pairs[g.count]=pair_set_key(a,b)}
+        g.count+=1
+    }
 }
+
+@(private) PAIR_SEEDS :: 16 // subtrees that a worker takes together
+@(private) pair_blocks :: #force_inline proc "contextless" (seeds:int) -> int {return (seeds+PAIR_SEEDS-1)/PAIR_SEEDS}
 
 // Each moved pair belongs to one subtree (its lowest common ancestor) or one cross-tree seed.
 @(private)
@@ -300,6 +304,7 @@ pairs_task :: proc(data:rawptr,first,last,worker:int) {
     st:=&w.step
     tree:=&w.trees[DYNAMIC_TREE]
     g:=&st.pair_workers[worker]
+    own:=pair_blocks(st.self_count)
     for i in first..<last {
         if st.pair_replay {
             g.pairs=st.pairs[st.pair_offsets[i]:st.pair_offsets[i+1]]
@@ -307,18 +312,20 @@ pairs_task :: proc(data:rawptr,first,last,worker:int) {
             g.count=0
         }
         start:=g.count
-        if i<st.self_count {
-            node:=&tree.nodes[st.dyn_internals[i]]
-            spatial.dynamic_tree_collide_subtrees(tree,tree,node.child1,node.child2,st.dyn_moved_bits,st.dyn_moved_bits,g,pair_visit)
+        if i<own {
+            seeds:[PAIR_SEEDS]spatial.Tree_Node_Pair=---
+            internals:=st.dyn_internals[i*PAIR_SEEDS:min((i+1)*PAIR_SEEDS,st.self_count)]
+            for index,k in internals {seeds[k]={tree.nodes[index].child1,tree.nodes[index].child2}}
+            spatial.dynamic_tree_collide_subtrees(tree,tree,seeds[:len(internals)],st.dyn_moved_bits,st.dyn_moved_bits,g,pair_visit)
         } else {
-            seed:=st.cross_seeds[i-st.self_count]
-            spatial.dynamic_tree_collide_subtrees(tree,&w.trees[STATIC_TREE],seed.a,seed.b,st.dyn_moved_bits,st.static_moved_bits,g,pair_visit)
+            seeds:=st.cross_seeds[(i-own)*PAIR_SEEDS:min((i-own+1)*PAIR_SEEDS,st.cross_seed_count)]
+            spatial.dynamic_tree_collide_subtrees(tree,&w.trees[STATIC_TREE],seeds,st.dyn_moved_bits,st.static_moved_bits,g,pair_visit)
         }
         if !st.pair_replay {st.pair_offsets[i]=g.count-start}
     }
 }
 
-// Worker slices compact in place. If any fills, prefix counts give each subtree its own output
+// Worker slices compact in place. If any fills, prefix counts give each block of subtrees its own output
 // range on a parallel retry, truncating in tree order even when the contact capacity is exceeded.
 @(private)
 pairs_gather :: proc(w:^World,self_count:int) -> (total:int,overflow:bool) {
@@ -329,8 +336,8 @@ pairs_gather :: proc(w:^World,self_count:int) -> (total:int,overflow:bool) {
     for &g,i in st.pair_workers {
         g={w=w,pairs=st.pairs[i*capacity/workers:(i+1)*capacity/workers]}
     }
-    count:=self_count+st.cross_seed_count
-    grain:=clamp(count/(4*workers),1,32)
+    count:=pair_blocks(self_count)+pair_blocks(st.cross_seed_count)
+    grain:=clamp(count/(4*workers),1,4)
     world_parallel(w,count,grain,w,pairs_task)
     for &g in st.pair_workers {
         if g.count>len(g.pairs) {
