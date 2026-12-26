@@ -126,7 +126,6 @@ sym_inverse4 :: #force_inline proc "contextless" (k:Sym3($N)) -> Sym3(N) {
 // (ma+mb) I - [ra]x Ia [ra]x - [rb]x Ib [rb]x: the mass that resists moving the anchors apart.
 @(private)
 point_mass4 :: #force_inline proc "contextless" (jb:^Joint_Block($N),ra,rb:[3]#simd[N]f32) -> (k:Sym3(N)) {
-    zero:#simd[N]f32=0
     m:=jb.ma+jb.mb
     k.xx,k.yy,k.zz=m,m,m
     add :: #force_inline proc "contextless" (k:^Sym3($N),i:Sym3(N),r:[3]#simd[N]f32) {
