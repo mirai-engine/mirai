@@ -103,6 +103,14 @@ Toi_Visit :: struct {
     middle:Vec3, // where the shape starts: the frame of a hull can be far from it
     best:^f32,
     keep,core:f32,
+    arc:f32, // how far the turn of the sweep takes a point from the straight way between its ends
+}
+
+// How high the lowest point of a proxy is over the plane through `a`.
+@(private)
+proxy_height :: proc "contextless" (proxy:Proxy,xf:Transform,a,n:Vec3) -> f32 {
+    _,support:=proxy_support_point(proxy,q_inv_rotate(xf.q,-n))
+    return dot(xf_point(xf,support)-a,n)-proxy.radius
 }
 
 @(private)
@@ -111,6 +119,11 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // One-sided, as the contacts of meshes: a bullet that starts behind a face goes through it.
     face:=cross(b-a,c-a)
     if dot(face,visit.middle-a)<0 {return true}
+    // Most triangles of the box that the shape sweeps are never reached: it ends in front of their plane too.
+    normal:=normalize(face)
+    height_start:=proxy_height(visit.proxy,visit.start,a,normal)
+    height_end:=proxy_height(visit.proxy,visit.end,a,normal)
+    if min(height_start,height_end)-visit.arc>2*GJK_LINEAR_SLOP {return true}
     points:=[3]Vec3{a,b,c}
     triangle:=Proxy{points[:],0,0}
     out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
@@ -119,13 +132,7 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // While traveling along a face, a sweep can enter the clearance of the
     // next triangle's inactive edge. Keep real crossings of the plane.
     if flags!=0b111 {
-        normal:=normalize(face)
-        gap :: proc "contextless" (proxy:Proxy,xf:Transform,a,n:Vec3) -> f32 {
-            _,support:=proxy_support_point(proxy,q_inv_rotate(xf.q,-n))
-            return dot(xf_point(xf,support)-a,n)-proxy.radius
-        }
-        if gap(visit.proxy,visit.start,a,normal)<=GJK_LINEAR_SLOP &&
-           gap(visit.proxy,visit.end,a,normal)>=-GJK_LINEAR_SLOP {
+        if height_start<=GJK_LINEAR_SLOP && height_end>=-GJK_LINEAR_SLOP {
             at:=xf_inv_mul(sweep_transform(visit.other,out.fraction),
                            sweep_transform(visit.sweep,out.fraction))
             hit:=gjk_distance(triangle,visit.proxy,at)
@@ -283,7 +290,7 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                         middle:Vec3
                         for point in proxy.points {middle+=point/f32(len(proxy.points))}
                         visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
-                                         xf_point(local_start,middle),&local,keep,core}
+                                         xf_point(local_start,middle),&local,keep,core,radius}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {
