@@ -26,6 +26,7 @@ Hull :: struct {
     volume:f32,
     inertia:Mat3,     // about the center, for unit density
     aabb:Aabb,
+    reach:Hull_Reach,
     inner_radius:f32, // largest sphere centered at `center` that fits inside
     // Collisions see `core`, every face moved in by convex_radius, inflated by it: the faces stay where
     // they are and the edges are rounded. The rest (bounds, mass, debug lines) is the hull as given.
@@ -36,6 +37,9 @@ Hull :: struct {
     edge_lanes:[]Hull_Edge_Lanes,
     share:^Geometry_Share, // nil while one holds it; that of its core stays nil
 }
+
+// The box of a hull as a row of eight floats, and the ball about its center that holds it.
+Hull_Reach :: struct {center:Vec3,radius:f32,half:Vec3,_:f32}
 
 // The planes of the two faces of eight edges, half edges 2k and 2k+1, and the cosine between them.
 @(private) Hull_Edge_Lanes :: struct {n1:[3]Wide,d1:Wide,n2:[3]Wide,d2,cosine:Wide}
@@ -223,6 +227,8 @@ hull_init :: proc(hull:^Hull,desc:Hull_Desc,allocator:mem.Allocator,convex_radiu
         hull_free(hull,allocator)
         return false
     }
+    hull.reach={center=0.5*(hull.aabb.min+hull.aabb.max),half=0.5*(hull.aabb.max-hull.aabb.min)}
+    for v in hull.vertices {hull.reach.radius=max(hull.reach.radius,length(v-hull.reach.center))}
     if convex_radius>0 && !hull_core_build(hull,convex_radius,allocator) {
         hull_free(hull,allocator)
         return false
@@ -329,6 +335,7 @@ hull_scaled :: proc "contextless" (hull:^Hull,scale:Vec3,out:^Scaled_Hull) -> ^H
     h.inertia=mat3_diagonal({trace,trace,trace})-covariance
     h.center,h.volume=hull.center*scale,hull.volume*det
     h.aabb={hull.aabb.min*scale,hull.aabb.max*scale}
+    h.reach={center=hull.reach.center*scale,radius=hull.reach.radius*max(scale.x,scale.y,scale.z),half=hull.reach.half*scale}
     least:=min(scale.x,scale.y,scale.z)
     h.inner_radius,h.convex_radius=hull.inner_radius*least,hull.convex_radius*least
     return h

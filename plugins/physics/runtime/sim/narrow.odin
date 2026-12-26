@@ -121,6 +121,7 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
     // Those whose gap was wider than they went are still apart.
     apart:=transmute(u8)simd.extract_msbs(valid&simd.lanes_gt(old[7]-1.0001*reach,F(SPECULATIVE_DISTANCE+0.1*LINEAR_SLOP)))&still&lanes
     settled=carried|apart
+    if rest:=still&lanes&~settled&transmute(u8)simd.extract_msbs(meet);rest!=0 {settled|=hulls_apart(w,ids,rest,p,q)}
     if settled==0 {return}
     moving:=carried&~still
     if moving!=0 {
@@ -172,4 +173,65 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
         contact.flags=flags
     }
     return
+}
+
+// Of the contacts in `lanes`, those of two hulls that the face of the last search still parts: the box and the ball
+// about the other hull are in front of it. As bbox3d keeps the plane between two shapes. p and q are the pose of B
+// in the frame of A.
+@(private)
+hulls_apart :: #force_inline proc "contextless" (w:^World,ids:[]i32,lanes:u8,p:[3]Wide,q:[4]Wide) -> u8 #no_bounds_check {
+    F :: Wide
+    normal:[3]F
+    offset:F
+    reaches:[WIDE]^Lane_Row=---
+    #unroll for lane in 0..<WIDE {reaches[lane]=(^Lane_Row)(&LANE_EMPTY)}
+    known,on_b:u8
+    for bits:=lanes;bits!=0;bits&=bits-1 {
+        lane:=int(intrinsics.count_trailing_zeros(bits))
+        contact:=&w.contacts[ids[lane]]
+        if contact.sat.kind!=.Face_A && contact.sat.kind!=.Face_B {continue}
+        a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
+        if a.type!=.Hull || b.type!=.Hull || a.radius+b.radius>0 || a.size!={1,1,1} || b.size!={1,1,1} {continue}
+        hull,other:=&w.hulls[a.resource].hull,&w.hulls[b.resource].hull
+        index:=int(contact.sat.index_a)
+        if contact.sat.kind==.Face_B {
+            hull,other=other,hull
+            index=int(contact.sat.index_b)
+            on_b|=1<<uint(lane)
+        }
+        if index>=len(hull.planes) {continue}
+        plane:=hull.planes[index]
+        lane_set3(&normal,lane,plane.n)
+        lane_set(&offset,lane,plane.d)
+        reaches[lane]=(^Lane_Row)(&other.reach)
+        known|=1<<uint(lane)
+    }
+    if known==0 {return 0}
+    reach:=rows_load(reaches)
+    center,half:=[3]F{reach[0],reach[1],reach[2]},[3]F{reach[4],reach[5],reach[6]}
+    // The way of the other hull from that of the face, and the normal in its frame, where its box is straight.
+    mask:=lanes_mask(on_b)
+    back:=quat_conj4(q)
+    away,home:=rotate4(q,center)+p,rotate4(back,center-p)
+    local_a,local_b:=rotate4(back,normal),rotate4(q,normal)
+    way,local:[3]F
+    #unroll for k in 0..<3 {way[k],local[k]=simd.select(mask,home[k],away[k]),simd.select(mask,local_b[k],local_a[k])}
+    extent:=simd.min(simd.abs(local.x)*half.x+simd.abs(local.y)*half.y+simd.abs(local.z)*half.z,reach[3])
+    gap:=dot4(way,normal)-offset-extent
+    front:=transmute(u8)simd.extract_msbs(simd.lanes_gt(gap,F(SPECULATIVE_DISTANCE+0.1*LINEAR_SLOP)))&known
+    // They are that far apart from here on, which is cheaper to know in the next steps.
+    kept:[WIDE]^Lane_Row
+    for bits:=front;bits!=0;bits&=bits-1 {
+        lane:=intrinsics.count_trailing_zeros(bits)
+        stamp(w,.Contacts,ids[lane])
+        kept[lane]=(^Lane_Row)(&w.contacts[ids[lane]].relative)
+    }
+    rows_store(kept,{p.x,p.y,p.z,q.x,q.y,q.z,q.w,gap})
+    return front
+}
+
+@(private)
+lanes_mask :: #force_inline proc "contextless" (bits:u8) -> #simd[WIDE]u32 {
+    all:#simd[WIDE]u32=u32(bits)
+    return simd.lanes_ne(all&{1,2,4,8,16,32,64,128},(#simd[WIDE]u32)(0))
 }
