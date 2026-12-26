@@ -308,11 +308,19 @@ dynamic_tree_rebuild :: proc(tree:^Dynamic_Tree) -> bool {
 Tree_Rebuild_Scratch :: struct {
     boxes:[]Aabb,
     order:[]u32,
-    built:[]Bvh_Node,
-    ids:[]i32,
-    abandoned:[]i32,
+    ids:[]i32,       // the node of each gathered leaf
+    abandoned:[]i32, // the internal nodes to use again, one less than leaves
     stack:[]i32,
+    ranges:[2*TREE_PARTS]Tree_Range, // the top of the build, children after their parent; the first is the root
+    parts:[TREE_PARTS]i32,           // the ranges left whole
+    range_count,part_count,leaf_count:int,
 }
+
+// Leaves [first,first+count) of a rebuild, below `depth` nodes. left: the first of its two children, or 0 when
+// the range is built whole; id: the node it became.
+@(private) Tree_Range :: struct {first,count,depth,left,id:i32}
+@(private) TREE_PARTS :: 32
+@(private) TREE_PART_LEAVES :: 128 // a range with more is worth splitting for another worker
 
 tree_rebuild_scratch_init :: proc(s:^Tree_Rebuild_Scratch, proxy_capacity:int, allocator:mem.Allocator) -> bool {
     s^={}
@@ -326,8 +334,7 @@ tree_rebuild_scratch_init :: proc(s:^Tree_Rebuild_Scratch, proxy_capacity:int, a
     }
     s.boxes=alloc(Aabb,proxy_capacity,a,&ok)
     s.order=alloc(u32,proxy_capacity,a,&ok)
-    s.built=alloc(Bvh_Node,2*proxy_capacity,a,&ok)
-    s.ids=alloc(i32,3*proxy_capacity,a,&ok)
+    s.ids=alloc(i32,proxy_capacity,a,&ok)
     s.abandoned=alloc(i32,proxy_capacity,a,&ok)
     s.stack=alloc(i32,proxy_capacity,a,&ok)
     if !ok {tree_rebuild_scratch_destroy(s,a);return false}
@@ -336,7 +343,7 @@ tree_rebuild_scratch_init :: proc(s:^Tree_Rebuild_Scratch, proxy_capacity:int, a
 
 tree_rebuild_scratch_destroy :: proc(s:^Tree_Rebuild_Scratch, allocator:mem.Allocator) {
     a:=allocator.procedure!=nil?allocator:context.allocator
-    delete(s.boxes,a);delete(s.order,a);delete(s.built,a)
+    delete(s.boxes,a);delete(s.order,a)
     delete(s.ids,a);delete(s.abandoned,a);delete(s.stack,a)
     s^={}
 }
@@ -381,12 +388,12 @@ dynamic_tree_clear_moved :: proc "contextless" (moved_proxies,internals:[]i32, m
     }
 }
 
-// Gives each of `proxies` its box in `boxes`, all at once, and rebuilds the internal nodes above them: what moving
-// them one by one does, for a tree where many leaves move together. moved_bits and internals (one per proxy of the
-// tree) come and go clear. A proxy that is not a leaf is ignored.
-dynamic_tree_move_all :: proc(tree:^Dynamic_Tree, proxies:[]i32, boxes:[]Aabb, moved_bits:[]u64, internals:[]i32, scratch:^Tree_Rebuild_Scratch) {
+// Gives each of `proxies` its box in `boxes`, all at once, and starts to rebuild the internal nodes above them: what
+// moving them one by one does, for a tree where many leaves move together. Until the parts it returns are built and
+// joined, as dynamic_tree_rebuild_begin says, the tree cannot be read. moved_bits and internals (one per proxy of the
+// tree) come clear and are left clear.
+dynamic_tree_move_all :: proc(tree:^Dynamic_Tree, proxies:[]i32, boxes:[]Aabb, moved_bits:[]u64, internals:[]i32, scratch:^Tree_Rebuild_Scratch) -> (parts:int) {
     assert(len(proxies)==len(boxes))
-    placed:=tree.placed
     count:=0
     for proxy,i in proxies {
         if !proxy_valid(tree,proxy) {continue}
@@ -394,36 +401,46 @@ dynamic_tree_move_all :: proc(tree:^Dynamic_Tree, proxies:[]i32, boxes:[]Aabb, m
         tree.nodes[proxy].aabb=boxes[i]
         dynamic_tree_mark_moved(tree,proxy,moved_bits,internals,&count)
     }
-    rebuilt,_:=dynamic_tree_rebuild_incremental(tree,moved_bits,scratch)
+    parts,_=dynamic_tree_rebuild_begin(tree,moved_bits,scratch)
     dynamic_tree_clear_moved(proxies,internals[:count],moved_bits)
-    // The nodes the caller placed one by one still wait for their rebuild.
-    tree.placed=placed
-    if rebuilt>0 {return}
+    if parts>0 {return}
     for proxy in proxies {
         if proxy_valid(tree,proxy) {ancestors_refit(tree,tree.nodes[proxy].parent)}
     }
+    return
 }
 
 // Incrementally rebuilds only the internal nodes whose bit is set in `moved_bits` (as produced by
 // dynamic_tree_mark_moved). Unmarked subtrees stay untouched in place and are treated as single
 // build leaves; abandoned internal slots are reused in place without touching the free list or
 // allocating. Returns the number of gathered build leaves (0 when nothing needed rebuilding).
-dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, scratch:^Tree_Rebuild_Scratch) -> (rebuilt:int, ok:bool) #no_bounds_check {
-    count:=int(tree.proxy_count)
-    if count<3||tree.root==NULL_NODE {
-        tree.placed=0
-        return 0,true
+dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, scratch:^Tree_Rebuild_Scratch) -> (rebuilt:int, ok:bool) {
+    parts:=dynamic_tree_rebuild_begin(tree,moved_bits,scratch) or_return
+    if parts>0 {
+        for part in 0..<parts {dynamic_tree_rebuild_part(tree,scratch,part)}
+        dynamic_tree_rebuild_end(tree,scratch)
+        rebuilt=scratch.leaf_count
     }
+    if parts>0||tree.proxy_count<3 {tree.placed=0}
+    return rebuilt,true
+}
+
+// The same in pieces: gathers what to rebuild and splits it into `parts`, which dynamic_tree_rebuild_part builds in
+// any order and from any threads, and dynamic_tree_rebuild_end then joins. The tree comes out the same whoever
+// builds each part. Without parts there is nothing to rebuild, and nothing to join.
+dynamic_tree_rebuild_begin :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, scratch:^Tree_Rebuild_Scratch) -> (parts:int, ok:bool) #no_bounds_check {
+    count:=int(tree.proxy_count)
+    if count<3||tree.root==NULL_NODE {return 0,true}
     if len(moved_bits)*64<int(tree.node_high) {return 0,false}
     if !moved_bit_test(moved_bits,tree.root) {return 0,true}
-    if len(scratch.boxes)<count||len(scratch.order)<count||len(scratch.built)<2*count||
-       len(scratch.ids)<3*count||len(scratch.abandoned)<count||len(scratch.stack)<count {
+    if len(scratch.boxes)<count||len(scratch.order)<count||len(scratch.ids)<count||
+       len(scratch.abandoned)<count||len(scratch.stack)<count {
         return 0,false
     }
     nodes:=tree.nodes[:tree.node_high]
-    leaves,abandoned_count,sp:=0,0,0
+    leaves,abandoned_count:=0,0
     scratch.stack[0]=tree.root
-    sp=1
+    sp:=1
     for sp>0 {
         sp-=1
         idx:=scratch.stack[sp]
@@ -444,37 +461,73 @@ dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, s
         leaves+=1
     }
     if abandoned_count!=leaves-1 {return 0,false}
-    if leaves<3 {
-        tree.placed=0
-        return 0,true
-    }
-    builder:=Bvh_Builder{scratch.built[:2*leaves],1,scratch.boxes[:leaves],scratch.order[:leaves],1,BVH_STACK_CAPACITY,true}
-    bvh_node_build(&builder,0,0,leaves,0)
-    made:=scratch.ids[leaves:][:builder.node_count]
-    slot:=0
-    for b,i in scratch.built[:builder.node_count] {
-        if i==1 {continue}
-        if b.count>0 {
-            made[i]=scratch.ids[scratch.order[b.first]]
-        } else {
-            if slot>=abandoned_count {return 0,false}
-            made[i]=scratch.abandoned[slot]
-            slot+=1
+    if leaves<3 {return 0,true}
+    scratch.leaf_count=leaves
+    scratch.ranges[0]={count=i32(leaves)}
+    scratch.range_count,scratch.part_count=1,0
+    builder:=tree_builder(scratch)
+    for i:=0;i<scratch.range_count;i+=1 {
+        range:=&scratch.ranges[i]
+        if range.count<=TREE_PART_LEAVES||scratch.range_count+2>len(scratch.ranges) {
+            scratch.parts[scratch.part_count]=i32(i)
+            scratch.part_count+=1
+            continue
         }
+        left:=i32(tree_range_split(&builder,int(range.first),int(range.count),int(range.depth)))
+        range.left=i32(scratch.range_count)
+        scratch.ranges[range.left]={first=range.first,count=left,depth=range.depth+1}
+        scratch.ranges[range.left+1]={first=range.first+left,count=range.count-left,depth=range.depth+1}
+        scratch.range_count+=2
     }
-    #reverse for b,i in scratch.built[:builder.node_count] {
-        if i==1||b.count>0 {continue}
-        id:=made[i]
-        a,c:=made[b.first],made[b.first+1]
-        node_written(tree,id)
-        nodes[id]={aabb=math.aabb_merge(nodes[a].aabb,nodes[c].aabb),child1=a,child2=c,height=1+max(nodes[a].height,nodes[c].height)}
-        if nodes[a].parent!=id {node_written(tree,a);nodes[a].parent=id}
-        if nodes[c].parent!=id {node_written(tree,c);nodes[c].parent=id}
+    return scratch.part_count,true
+}
+
+dynamic_tree_rebuild_part :: proc(tree:^Dynamic_Tree, scratch:^Tree_Rebuild_Scratch, part:int) {
+    range:=&scratch.ranges[scratch.parts[part]]
+    builder:=tree_builder(scratch)
+    range.id=tree_range_build(tree,scratch,&builder,int(range.first),int(range.count),int(range.depth))
+}
+
+dynamic_tree_rebuild_end :: proc(tree:^Dynamic_Tree, scratch:^Tree_Rebuild_Scratch) {
+    #reverse for &range in scratch.ranges[:scratch.range_count] {
+        if range.left==0 {continue}
+        a,b:=&scratch.ranges[range.left],&scratch.ranges[range.left+1]
+        range.id=scratch.abandoned[b.first-1]
+        tree_join(tree,range.id,a.id,b.id)
     }
-    tree.root=made[0]
-    nodes[tree.root].parent=NULL_NODE
-    tree.placed=0
-    return leaves,true
+    tree.root=scratch.ranges[0].id
+    node_written(tree,tree.root)
+    tree.nodes[tree.root].parent=NULL_NODE
+}
+
+@(private) tree_builder :: proc "contextless" (scratch:^Tree_Rebuild_Scratch) -> Bvh_Builder {
+    return {nil,0,scratch.boxes[:scratch.leaf_count],scratch.order[:scratch.leaf_count],1,BVH_STACK_CAPACITY,true}
+}
+
+// How many leaves of a range of three or more go to its first child.
+@(private) tree_range_split :: proc(b:^Bvh_Builder, first,count,depth:int) -> int {
+    bounds,centroids:=bvh_range_bounds(b.boxes[first:][:count])
+    return bvh_split(b,first,count,bounds,centroids,depth)
+}
+
+// The node of a range of leaves. The internal node that parts a range before leaf k takes the abandoned slot k-1:
+// no other parts there, so the slots do not depend on who builds what.
+@(private) tree_range_build :: proc(tree:^Dynamic_Tree, scratch:^Tree_Rebuild_Scratch, b:^Bvh_Builder, first,count,depth:int) -> i32 #no_bounds_check {
+    if count==1 {return scratch.ids[scratch.order[first]]}
+    left:=count==2?1:tree_range_split(b,first,count,depth)
+    id:=scratch.abandoned[first+left-1]
+    child1:=tree_range_build(tree,scratch,b,first,left,depth+1)
+    child2:=tree_range_build(tree,scratch,b,first+left,count-left,depth+1)
+    tree_join(tree,id,child1,child2)
+    return id
+}
+
+@(private) tree_join :: #force_inline proc(tree:^Dynamic_Tree, id,child1,child2:i32) #no_bounds_check {
+    a,b:=&tree.nodes[child1],&tree.nodes[child2]
+    node_written(tree,id)
+    tree.nodes[id]={aabb=math.aabb_merge(a.aabb,b.aabb),child1=child1,child2=child2,height=1+max(a.height,b.height)}
+    if a.parent!=id {node_written(tree,child1);a.parent=id}
+    if b.parent!=id {node_written(tree,child2);b.parent=id}
 }
 
 // A pair of node indices from two subtrees (in the same or different trees).

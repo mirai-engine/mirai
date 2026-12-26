@@ -94,21 +94,26 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     return {{lo[0],lo[1],lo[2]},{hi[0],hi[1],hi[2]}}
 }
 
+// The box of some boxes and that of their centers.
+@(private) bvh_range_bounds :: #force_inline proc "contextless" (boxes:[]Aabb) -> (bounds,centroids:Aabb) {
+    lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
+    first_center,last_center:=lo,hi
+    for &box in boxes {
+        a,c:=lanes(box.min),lanes(box.max)
+        lo,hi=min4(lo,a),max4(hi,c)
+        center:=a*0.5+c*0.5
+        first_center,last_center=min4(first_center,center),max4(last_center,center)
+    }
+    return bvh_box(lo,hi),bvh_box(first_center,last_center)
+}
+
 @(private) bvh_node_build :: proc(b:^Bvh_Builder, index,first,count,depth:int) {
     if count==1 {
         box:=b.boxes[first]
         b.nodes[index]={box.min,u32(first),box.max,1}
         return
     }
-    lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
-    first_center,last_center:=lo,hi
-    for &box in b.boxes[first:][:count] {
-        a,c:=lanes(box.min),lanes(box.max)
-        lo,hi=min4(lo,a),max4(hi,c)
-        center:=a*0.5+c*0.5
-        first_center,last_center=min4(first_center,center),max4(last_center,center)
-    }
-    bounds,centroids:=bvh_box(lo,hi),bvh_box(first_center,last_center)
+    bounds,centroids:=bvh_range_bounds(b.boxes[first:][:count])
     node:=&b.nodes[index]
     node.min=bounds.min;node.max=bounds.max
     left:=depth<b.depth_limit?bvh_split(b,first,count,bounds,centroids,depth):0
@@ -128,8 +133,6 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
 // leaf. The split is the cheapest plane by surface area among the bins of the three axes; a range
 // that fits a leaf is split only when that is cheaper than testing its primitives.
 @(private) bvh_split :: proc(b:^Bvh_Builder, first,count:int, bounds,centroids:Aabb, depth:int) -> int {
-    // Half of the nodes of a tree of single leaves.
-    if b.quick && count==2 {return 1}
     boxes,order:=b.boxes[first:][:count],b.order[first:][:count]
     extent:=centroids.max-centroids.min
     // A path this deep can only stay within the limit by halving the range at every level.

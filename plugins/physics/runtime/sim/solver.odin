@@ -892,7 +892,17 @@ proxies_update :: proc(w:^World) #no_bounds_check {
             shape_grown(w,s)
         }
     }
-    if count>0 {spatial.dynamic_tree_move_all(tree,st.dyn_moved[:count],st.moved_boxes[:count],st.dyn_moved_bits,st.dyn_internals,&st.tree_scratch)}
+    if count==0 {return}
+    if parts:=spatial.dynamic_tree_move_all(tree,st.dyn_moved[:count],st.moved_boxes[:count],st.dyn_moved_bits,st.dyn_internals,&st.tree_scratch);parts>0 {
+        world_parallel(w,parts,1,w,tree_parts_task)
+        spatial.dynamic_tree_rebuild_end(tree,&st.tree_scratch)
+    }
+}
+
+@(private)
+tree_parts_task :: proc(data:rawptr,first,last,worker:int) {
+    w:=(^World)(data)
+    for part in first..<last {spatial.dynamic_tree_rebuild_part(&w.trees[DYNAMIC_TREE],&w.step.tree_scratch,part)}
 }
 
 // The surface of shape A a manifold of a contact is on.
