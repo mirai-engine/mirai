@@ -3,6 +3,7 @@ package mirai_physics
 import "core:mem"
 import cmath "core:math"
 import "core:time"
+import sysinfo "core:sys/info"
 import "mirai:std/spatial"
 import math "mirai:std/math"
 
@@ -21,9 +22,9 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
 }
 
 // Velocity of an awake body and its motion since the start of the step.
-// Four rows of four floats, which the contact solver loads as lanes.
+// Two rows of eight floats, which the contact solver loads as lanes.
 @(private) Solver_Body :: struct {v:Vec3,flags:Body_Flags,w:Vec3,_:u32,dp:Vec3,_:u32,dq:Quat}
-#assert(size_of(Solver_Body)==64 && offset_of(Solver_Body,dq)==48)
+#assert(size_of(Solver_Body)==64 && offset_of(Solver_Body,w)==16 && offset_of(Solver_Body,dp)==32 && offset_of(Solver_Body,dq)==48)
 @(private) Solver_Params :: struct {
     inv_inertia:Mat3, // world
     inertia:Mat3,     // local
@@ -48,6 +49,7 @@ Step :: struct {
     dt,inv_dt,h,inv_h:f32,
     contact_softness,static_softness,joint_softness:Softness,
     use_bias:bool,
+    avx2:bool, // what the processor has
     awake:[]i32,
     awake_count:int,
     bodies:[]Solver_Body,
@@ -122,6 +124,7 @@ Step :: struct {
 @(private)
 step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     ok:=true
+    when ODIN_ARCH==.amd64 {st.avx2=.avx2 in sysinfo.cpu_features()}
     alloc :: proc($T:typeid,count:int,a:mem.Allocator,ok:^bool) -> []T {
         if count<=0 {return nil}
         slice,error:=make([]T,count,a)
@@ -160,7 +163,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     blocks:=(manifolds+WIDE-1)/WIDE+GRAPH_COLORS+2
     st.refs=alloc(Constraint_Ref,blocks*WIDE,a,&ok)
     st.ref_scratch=alloc(Constraint_Ref,manifolds,a,&ok)
-    // Blocks of four take a quarter of the bytes of a single per manifold, and the singles share the room.
+    // Wide blocks take the bytes of a single per manifold, and the singles share the room.
     st.block_memory=alloc(Contact_Block(WIDE),(manifolds*size_of(Contact_Block(1))+(GRAPH_COLORS+2)*size_of(Contact_Block(WIDE)))/size_of(Contact_Block(WIDE))+1,a,&ok)
     st.joint_order=alloc(i32,d.joint_capacity,a,&ok)
     st.joint_slots=alloc(i32,d.joint_capacity,a,&ok)
@@ -302,12 +305,23 @@ Solve_Color :: struct {
 
 // The three ranges share a color, so no two entries write the same dynamic body.
 @(private)
-solve_color_task :: proc(data:rawptr,first,last,worker:int) {
-    c:=(^Solve_Color)(data)
+solve_color :: #force_inline proc(c:^Solve_Color,first,last:int) {
     a,b:=len(c.scalar),len(c.scalar)+len(c.joints)
     if first<a {joints_scalar(&c.w.step,c.scalar[first:min(last,a)])}
     if first<b && last>a {joint_blocks(&c.w.step,c.joints[max(first-a,0):min(last,b)-a])}
     if last>b {contacts_pass(c.w,c.contacts[max(first-b,0):last-b])}
+}
+
+// The same code for processors with and without AVX2. It never fuses a product and a sum, so both give the
+// same bits. What a procedure with a target feature calls with lanes has to be inlined: the registers that
+// carry them are others.
+@(private)
+solve_color_task :: proc(data:rawptr,first,last,worker:int) {solve_color((^Solve_Color)(data),first,last)}
+when ODIN_ARCH==.amd64 {
+    @(private,enable_target_feature="avx2")
+    solve_color_avx2_task :: proc(data:rawptr,first,last,worker:int) {solve_color((^Solve_Color)(data),first,last)}
+} else {
+    @(private) solve_color_avx2_task :: solve_color_task
 }
 
 @(private)
@@ -327,7 +341,7 @@ solve_stage :: proc(w:^World,pass:Solve_Pass) {
             c.joints=st.joint_blocks[st.joint_block_start[color]:st.joint_block_start[color+1]]
         }
         c.contacts=st.wide[st.wide_start[color]:st.wide_start[color+1]]
-        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts),8,&c,solve_color_task)
+        world_parallel(w,len(c.scalar)+len(c.joints)+len(c.contacts),8,&c,st.avx2?solve_color_avx2_task:solve_color_task)
     }
 }
 

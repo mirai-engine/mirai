@@ -11,11 +11,12 @@ import "core:sync"
 @(private) TOI_RIGID_SEPARATION :: 0.01*LINEAR_SLOP
 @(private) TOI_RIGID_SEPARATION_LIMIT :: -2*LINEAR_SLOP
 
-// Contact constraints are solved four at a time: the manifolds of one graph color share no body they move,
+// Contact constraints are solved eight at a time: the manifolds of one graph color share no body they move,
 // so each lane of a block holds one of them. The manifolds that found no color share bodies and run in order,
-// one per block of a single lane, through the same code.
-@(private) WIDE :: 4
-@(private) F4 :: #simd[WIDE]f32
+// one per block of a single lane, through the same code. Without AVX2 the compiler makes two halves of each
+// operation, with the same bits.
+@(private) WIDE :: 8
+@(private) Wide :: #simd[WIDE]f32
 @(private) Sym3 :: struct($N:int) {xx,yy,zz,xy,xz,yz:#simd[N]f32}
 
 @(private) dot4 :: #force_inline proc "contextless" (a,b:[3]#simd[$N]f32) -> #simd[N]f32 {return a.x*b.x+a.y*b.y+a.z*b.z}
@@ -79,31 +80,44 @@ import "core:sync"
     turn:Quat,
     turn_side:i32,
 }
-#assert(offset_of(Contact_Block(WIDE),inv_mass_a)==80)
 
 // Velocities and motion of the bodies of the lanes. The tails carry what shares a row with a vector.
 @(private) Body_Wide :: struct($N:int) {v:[3]#simd[N]f32,v_tail:#simd[N]f32,w:[3]#simd[N]f32,w_tail:#simd[N]f32,dp:[3]#simd[N]f32,dq:[4]#simd[N]f32}
 
 @(private)
-rows_transpose :: #force_inline proc "contextless" (r0,r1,r2,r3:F4) -> (x,y,z,t:F4) {
-    t0:=simd.shuffle(r0,r1,0,4,1,5)
-    t1:=simd.shuffle(r0,r1,2,6,3,7)
-    t2:=simd.shuffle(r2,r3,0,4,1,5)
-    t3:=simd.shuffle(r2,r3,2,6,3,7)
-    return simd.shuffle(t0,t2,0,1,4,5),simd.shuffle(t0,t2,2,3,6,7),simd.shuffle(t1,t3,0,1,4,5),simd.shuffle(t1,t3,2,3,6,7)
+rows_transpose :: #force_inline proc "contextless" (r:[WIDE]Wide) -> (c:[WIDE]Wide) #no_bounds_check {
+    pairs,fours:[WIDE]Wide=---,---
+    #unroll for i in 0..<4 {
+        pairs[2*i]=simd.shuffle(r[2*i],r[2*i+1],0,8,1,9,4,12,5,13)
+        pairs[2*i+1]=simd.shuffle(r[2*i],r[2*i+1],2,10,3,11,6,14,7,15)
+    }
+    #unroll for i in 0..<2 {
+        fours[4*i]=simd.shuffle(pairs[4*i],pairs[4*i+2],0,1,8,9,4,5,12,13)
+        fours[4*i+1]=simd.shuffle(pairs[4*i],pairs[4*i+2],2,3,10,11,6,7,14,15)
+        fours[4*i+2]=simd.shuffle(pairs[4*i+1],pairs[4*i+3],0,1,8,9,4,5,12,13)
+        fours[4*i+3]=simd.shuffle(pairs[4*i+1],pairs[4*i+3],2,3,10,11,6,7,14,15)
+    }
+    #unroll for i in 0..<4 {
+        c[i]=simd.shuffle(fours[i],fours[i+4],0,1,2,3,8,9,10,11)
+        c[i+4]=simd.shuffle(fours[i],fours[i+4],4,5,6,7,12,13,14,15)
+    }
+    return
 }
 
 @(private)
 bodies_gather :: #force_inline proc "contextless" (bodies:[]Solver_Body,indices:[$N]i32,rest:^Solver_Body,$MOTION:bool) -> (out:Body_Wide(N)) #no_bounds_check {
     when N==WIDE {
-        load :: #force_inline proc "contextless" (p:rawptr) -> F4 {return intrinsics.unaligned_load((^F4)(p))}
-        p:[WIDE]^Solver_Body=---
-        for i in 0..<WIDE {p[i]=indices[i]>=0?&bodies[indices[i]]:rest}
-        out.v.x,out.v.y,out.v.z,out.v_tail=rows_transpose(load(&p[0].v),load(&p[1].v),load(&p[2].v),load(&p[3].v))
-        out.w.x,out.w.y,out.w.z,out.w_tail=rows_transpose(load(&p[0].w),load(&p[1].w),load(&p[2].w),load(&p[3].w))
+        speeds,motions:[WIDE]Wide=---,---
+        #unroll for i in 0..<WIDE {
+            p:=indices[i]>=0?&bodies[indices[i]]:rest
+            speeds[i]=intrinsics.unaligned_load((^Wide)(&p.v))
+            when MOTION {motions[i]=intrinsics.unaligned_load((^Wide)(&p.dp))}
+        }
+        c:=rows_transpose(speeds)
+        out.v,out.v_tail,out.w,out.w_tail={c[0],c[1],c[2]},c[3],{c[4],c[5],c[6]},c[7]
         when MOTION {
-            out.dp.x,out.dp.y,out.dp.z,_=rows_transpose(load(&p[0].dp),load(&p[1].dp),load(&p[2].dp),load(&p[3].dp))
-            out.dq[0],out.dq[1],out.dq[2],out.dq[3]=rows_transpose(load(&p[0].dq),load(&p[1].dq),load(&p[2].dq),load(&p[3].dq))
+            m:=rows_transpose(motions)
+            out.dp,out.dq={m[0],m[1],m[2]},{m[4],m[5],m[6],m[7]}
         }
     } else {
         for i in 0..<N {
@@ -144,14 +158,9 @@ body_unturn :: #force_inline proc "contextless" (body:^Body_Wide($N),q:Quat) #no
 @(private)
 bodies_scatter :: #force_inline proc "contextless" (bodies:[]Solver_Body,indices:[$N]i32,body:^Body_Wide(N)) #no_bounds_check {
     when N==WIDE {
-        v,w:[WIDE]F4=---,---
-        v[0],v[1],v[2],v[3]=rows_transpose(body.v.x,body.v.y,body.v.z,body.v_tail)
-        w[0],w[1],w[2],w[3]=rows_transpose(body.w.x,body.w.y,body.w.z,body.w_tail)
-        for i in 0..<WIDE {
-            if indices[i]<0 {continue}
-            target:=&bodies[indices[i]]
-            intrinsics.unaligned_store((^F4)(&target.v),v[i])
-            intrinsics.unaligned_store((^F4)(&target.w),w[i])
+        rows:=rows_transpose({body.v.x,body.v.y,body.v.z,body.v_tail,body.w.x,body.w.y,body.w.z,body.w_tail})
+        #unroll for i in 0..<WIDE {
+            if indices[i]>=0 {intrinsics.unaligned_store((^Wide)(&bodies[indices[i]].v),rows[i])}
         }
     } else {
         for i in 0..<N {
@@ -547,7 +556,7 @@ contacts_singles_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bou
 }
 
 @(private)
-contacts_pass :: proc(w:^World,blocks:[]Contact_Block($N)) {
+contacts_pass :: #force_inline proc(w:^World,blocks:[]Contact_Block($N)) {
     st:=&w.step
     switch st.pass {
     case .Warm_Start: for &c in blocks {contact_block_warm_start(st,&c)}
