@@ -438,8 +438,8 @@ joint_block_prepare :: proc(w:^World,jb:^Joint_Block($N),slots:[]i32) #no_bounds
         a,b:=body_a.solver_index,body_b.solver_index
         ma,mb:f32
         ia,ib:Mat3
-        if a>=0 {ma,ia=st.params[a].inv_mass,st.params[a].inv_inertia}
-        if b>=0 {mb,ib=st.params[b].inv_mass,st.params[b].inv_inertia}
+        if a>=0 {ma,ia=st.masses[a].inv_mass,solver_inv_inertia(&st.masses[a])}
+        if b>=0 {mb,ib=st.masses[b].inv_mass,solver_inv_inertia(&st.masses[b])}
         jb.kernel=joint.kernel
         jb.flags+=joint.flags
         jb.a[lane],jb.b[lane]=a<0 || ma>0?a:a|BODY_FIXED,b<0 || mb>0?b:b|BODY_FIXED

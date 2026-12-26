@@ -166,7 +166,7 @@ fluids_prepare_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check 
     st:=&w.step
     for i in first..<last {
         st.wet[i]={character=-1}
-        if st.params[i].inv_mass==0 {continue}
+        if st.masses[i].inv_mass==0 {continue}
         wet_find(w,&w.bodies[st.awake[i]],st.bodies[i].v*st.dt,&st.wet[i])
     }
 }
@@ -267,7 +267,7 @@ fluid_forces :: proc(w:^World,i:int,worker:int) -> (linear,angular:Vec3,k,angula
     st:=&w.step
     wet:=&st.wet[i]
     sb:=&st.bodies[i]
-    params:=&st.params[i]
+    mass:=&st.masses[i]
     body:=&w.bodies[st.awake[i]]
     g:=body.gravity_scale*body_gravity_of(w,body)
     reach:=body.max_extent
@@ -280,9 +280,9 @@ fluid_forces :: proc(w:^World,i:int,worker:int) -> (linear,angular:Vec3,k,angula
         if wet.character>=0 {
             load=character_load(w,wet,body,sb,flow)
         } else {
-            load=body_load(w,body,body.center+sb.dp,sb.dq*params.q0,wet,j,flow,&st.clips[worker])
+            load=body_load(w,body,body.center+sb.dp,sb.dq*st.params[i].q0,wet,j,flow,&st.clips[worker])
         }
-        drag:=0.5*rho*load.drag*params.inv_mass
+        drag:=0.5*rho*load.drag*mass.inv_mass
         k+=drag
         pulled+=drag*water.current
         if load.volume<=0 {continue}
@@ -307,8 +307,8 @@ fluid_forces :: proc(w:^World,i:int,worker:int) -> (linear,angular:Vec3,k,angula
     }
     wet.current=wet.water_count>1 && wet.character<0 && k>0?pulled/k:wet.waters[0].current
     if wet.volume<=0 {return}
-    linear=params.inv_mass*force
-    angular=params.inv_inertia*torque
+    linear=mass.inv_mass*force
+    angular=solver_inv_inertia(mass)*torque
     // Floating still is not enough to sleep: it must also stay so for the time to sleep.
     if !wet.supported && TIME_TO_SLEEP*max(length(linear+g),length(angular)*body.max_extent)>body.sleep_threshold {wet.restless=true}
     return

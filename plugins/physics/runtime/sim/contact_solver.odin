@@ -373,8 +373,8 @@ contact_block_prepare :: #force_inline proc(w:^World,c:^Contact_Block($N),warm:^
         if adjust || .Special in contact.flags || .Character in (body_a.flags&body_b.flags) {
             l:=&adjusted[lane]
             l^={center_a=body_a.center,center_b=body_b.center}
-            if a>=0 {l.ma,l.ia,l.v_a,l.w_a=st.params[a].inv_mass,st.params[a].inv_inertia,st.bodies[a].v,st.bodies[a].w}
-            if b>=0 {l.mb,l.ib,l.v_b,l.w_b=st.params[b].inv_mass,st.params[b].inv_inertia,st.bodies[b].v,st.bodies[b].w}
+            if a>=0 {l.ma,l.ia,l.v_a,l.w_a=st.masses[a].inv_mass,solver_inv_inertia(&st.masses[a]),st.bodies[a].v,st.bodies[a].w}
+            if b>=0 {l.mb,l.ib,l.v_b,l.w_b=st.masses[b].inv_mass,solver_inv_inertia(&st.masses[b]),st.bodies[b].v,st.bodies[b].w}
             contact_lane_adjust(w,contact,manifold,l)
             lane_set(&friction,lane,l.friction)
             lane_set(&restitution,lane,l.restitution)

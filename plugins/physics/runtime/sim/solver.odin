@@ -1,7 +1,9 @@
 package mirai_physics
 
 import "core:mem"
+import "base:intrinsics"
 import cmath "core:math"
+import "core:simd"
 import "core:time"
 import sysinfo "core:sys/info"
 import "mirai:std/spatial"
@@ -26,14 +28,12 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
 @(private) Solver_Body :: struct {v:Vec3,flags:Body_Flags,w:Vec3,_:u32,dp:Vec3,_:u32,dq:Quat}
 #assert(size_of(Solver_Body)==64 && offset_of(Solver_Body,w)==16 && offset_of(Solver_Body,dp)==32 && offset_of(Solver_Body,dq)==48)
 @(private) Solver_Params :: struct {
-    inv_inertia:Mat3, // world
-    inertia:Mat3,     // local
-    q0:Quat,
-    v0:Vec3,          // linear velocity at start of step
-    linear_acceleration,angular_acceleration:Vec3,
-    inv_mass,linear_damping,angular_damping:f32,
-    gyroscopic:bool,  // false when local inertia is isotropic or all angular axes are locked
+    q0:Quat,          // rotation at the start of the step
+    v0:Vec3,          // linear velocity at the start of the step
+    gyroscopic:b32,   // false when local inertia is isotropic or all angular axes are locked
+    inertia:Solver_Mass, // local; without the mass
 }
+#assert(size_of(Solver_Params)==64 && offset_of(Solver_Params,inertia)==32)
 // What a constraint reads of the mass of an awake body: a row of eight floats, which prepares lanes. The inverse
 // inertia is in the world.
 @(private) Solver_Mass :: struct {xx,yy,zz,xy,xz,yz,inv_mass:f32,_:u32}
@@ -41,6 +41,15 @@ soft_make :: proc "contextless" (hertz,zeta,h:f32) -> Softness {
 solver_mass :: #force_inline proc "contextless" (inv_mass:f32,i:Mat3) -> Solver_Mass {
     return {xx=i[0,0],yy=i[1,1],zz=i[2,2],xy=i[0,1],xz=i[0,2],yz=i[1,2],inv_mass=inv_mass}
 }
+// The world inverse inertia of an awake body.
+@(private)
+solver_inv_inertia :: #force_inline proc "contextless" (m:^Solver_Mass) -> Mat3 {return Mat3{m.xx,m.xy,m.xz, m.xy,m.yy,m.yz, m.xz,m.yz,m.zz}}
+
+// What a substep does to the velocities of an awake body, as rows of Solver_Body: v*scale+add. Between the vectors of
+// scale is what else its integration needs (Drive_Needs).
+@(private) Solver_Drive :: struct {scale,add:Lane_Row}
+@(private) Drive_Need :: enum u32 {Gyroscopic,Locks}
+@(private) Drive_Needs :: bit_set[Drive_Need;u32]
 @(private) SOLVER_BODY_REST :: Solver_Body{dq=QUAT_IDENTITY}
 @(private) RESTITUTION_ITERATIONS :: 2
 @(private) ISOTROPIC_INERTIA_EPS :: f32(1e-3) // relative principal-inertia deviation below which w x (I w) is negligible
@@ -64,6 +73,7 @@ Step :: struct {
     bodies:[]Solver_Body,
     params:[]Solver_Params,
     masses:[]Solver_Mass,
+    drives:[]Solver_Drive,
     island_time:[]f32,   // per island: the least time its bodies have been still
     island_bodies:[]i32, // bodies of the island being split
     island_stack:[]i32,
@@ -152,6 +162,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
     st.bodies=alloc(Solver_Body,d.body_capacity,a,&ok)
     st.params=alloc(Solver_Params,d.body_capacity,a,&ok)
     st.masses=alloc(Solver_Mass,d.body_capacity,a,&ok)
+    st.drives=alloc(Solver_Drive,d.body_capacity,a,&ok)
     st.island_bodies=alloc(i32,d.body_capacity,a,&ok)
     st.island_stack=alloc(i32,d.body_capacity,a,&ok)
     st.island_group=alloc(i32,d.body_capacity,a,&ok)
@@ -211,7 +222,7 @@ step_init :: proc(st:^Step,d:World_Desc,a:mem.Allocator) -> bool {
 
 @(private)
 step_destroy :: proc(st:^Step,a:mem.Allocator) {
-    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.masses,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
+    delete(st.awake,a);delete(st.bodies,a);delete(st.params,a);delete(st.masses,a);delete(st.drives,a);delete(st.island_bodies,a);delete(st.island_stack,a);delete(st.island_group,a);delete(st.island_local,a);delete(st.island_edges,a)
     delete(st.island_time,a);delete(st.island_head,a);delete(st.groups,a);delete(st.grouped,a);delete(st.moved,a);delete(st.woken,a)
     delete(st.dyn_moved,a);delete(st.moved_boxes,a);delete(st.static_moved,a);delete(st.dyn_internals,a);delete(st.static_internals,a)
     delete(st.dyn_moved_bits,a);delete(st.static_moved_bits,a)
@@ -263,7 +274,7 @@ world_step :: proc(w:^World,dt:f32) {
     profile_lap(&w.profile.prepare,&mark)
     st.moved_bodies=true
     for _ in 0..<w.desc.substeps {
-        world_parallel(w,st.awake_count,64,w,integrate_velocities_task)
+        world_parallel(w,st.awake_count,64,w,st.avx2?integrate_velocities_avx2_task:integrate_velocities_task)
         solve_stage(w,.Warm_Start)
         st.moved_bodies=false
         tire_joints_warm_start(w)
@@ -271,7 +282,7 @@ world_step :: proc(w:^World,dt:f32) {
         characters_solve(w)
         solve_stage(w,.Solve)
         tire_joints_solve(w,true)
-        world_parallel(w,st.awake_count,64,w,integrate_positions_task)
+        world_parallel(w,st.awake_count,64,w,st.avx2?integrate_positions_avx2_task:integrate_positions_task)
         st.use_bias=false
         st.moved_bodies=true
         characters_solve(w)
@@ -358,44 +369,107 @@ solve_stage :: proc(w:^World,pass:Solve_Pass) {
     }
 }
 
-// True when the local inertia tensor deviates enough from a scalar multiple of identity that
-// gyroscopic torque w x (I w) is non-negligible.
-@(private)
-inertia_is_anisotropic :: #force_inline proc "contextless" (inertia:Mat3,flags:Body_Flags) -> bool {
-    angular_locks::Body_Flags{.Lock_Angular_X,.Lock_Angular_Y,.Lock_Angular_Z}
-    if angular_locks<=flags {return false}
-    mean:=(inertia[0,0]+inertia[1,1]+inertia[2,2])*(1.0/3)
-    dx,dy,dz:=inertia[0,0]-mean,inertia[1,1]-mean,inertia[2,2]-mean
-    off:=inertia[0,1]*inertia[0,1]+inertia[0,2]*inertia[0,2]+inertia[1,2]*inertia[1,2]
-    deviation:=dx*dx+dy*dy+dz*dz+2*off
-    return 2*deviation>3*(ISOTROPIC_INERTIA_EPS*ISOTROPIC_INERTIA_EPS)*mean*mean
-}
-
 // Awake bodies in the order of their list, with their velocities and the constants of the step.
 @(private)
-solver_bodies_gather :: proc(w:^World) #no_bounds_check {
+solver_bodies_gather :: proc(w:^World) {
     st:=&w.step
     st.awake_count=bodies_awake(w,st.awake)
-    for i,count in st.awake[:st.awake_count] {
-        body:=&w.bodies[i]
-        body.solver_index=i32(count)
-        st.bodies[count]={v=body.linear_velocity,flags=body.flags,w=body.angular_velocity,dq=QUAT_IDENTITY}
-        params:=&st.params[count]
-        if body.type==.Dynamic {
-            inv_inertia:=body_inv_inertia_world(body)
-            params^={
-                inv_inertia=inv_inertia,inertia=body.inertia,q0=body.rotation,v0=body.linear_velocity,
-                linear_acceleration=body.inv_mass*body.force+body.gravity_scale*body_gravity_of(w,body),
-                angular_acceleration=inv_inertia*body.torque,
-                inv_mass=body.inv_mass,linear_damping=body.linear_damping,angular_damping=body.angular_damping,
-                gyroscopic=inertia_is_anisotropic(body.inertia,body.flags),
-            }
-            st.masses[count]=solver_mass(body.inv_mass,inv_inertia)
-        } else {
-            params^={q0=body.rotation}
-            st.masses[count]={}
+    world_parallel(w,st.awake_count,64,w,st.avx2?solver_bodies_avx2_task:solver_bodies_task)
+}
+
+@(private)
+solver_bodies_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    w:=(^World)(data)
+    for start:=first;start<last;start+=WIDE {solver_bodies_group(w,start,min(start+WIDE,last)-start)}
+}
+
+// Makes ready the solver bodies [start,start+count) from the rows of eight floats in which Body has its values.
+@(private)
+solver_bodies_group :: #force_inline proc "contextless" (w:^World,start,count:int) #no_bounds_check {
+    F :: Wide
+    ROWS :: 7
+    OFFSETS :: [ROWS]uintptr{0,32,76,108,140,172,204}
+    #assert(offset_of(Body,linear_velocity)==76 && offset_of(Body,force)==100 && offset_of(Body,inertia)==124)
+    #assert(offset_of(Body,inv_inertia)==160 && offset_of(Body,inv_mass)==200 && offset_of(Body,gravity_scale)==212)
+    st:=&w.step
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    sources:[ROWS][WIDE]^Lane_Row=---
+    speeds,motions,masses,scales,adds,poses,inertias:[WIDE]^Lane_Row
+    #unroll for lane in 0..<WIDE {#unroll for k in 0..<ROWS {sources[k][lane]=empty}}
+    gravity:=wide3_of(w.gravity)
+    kinds:[WIDE]u32
+    locked:=false
+    offsets:=OFFSETS
+    for lane in 0..<count {
+        i:=start+lane
+        body:=&w.bodies[st.awake[i]]
+        body.solver_index=i32(i)
+        #unroll for k in 0..<ROWS {sources[k][lane]=(^Lane_Row)(uintptr(body)+offsets[k])}
+        speeds[lane],motions[lane]=(^Lane_Row)(&st.bodies[i].v),(^Lane_Row)(&st.bodies[i].dp)
+        masses[lane]=(^Lane_Row)(&st.masses[i])
+        scales[lane],adds[lane]=&st.drives[i].scale,&st.drives[i].add
+        poses[lane],inertias[lane]=(^Lane_Row)(&st.params[i].q0),(^Lane_Row)(&st.params[i].inertia)
+        if body.type==.Dynamic {kinds[lane]=~u32(0)}
+        if .Own_Gravity in body.flags {lane_set3(&gravity,lane,body.gravity)}
+        if body.flags&BODY_LOCKS!={} {locked=true}
+    }
+    zero,one,h:F=0,1,st.h
+    pose,place,motion:=rows_load(sources[0]),rows_load(sources[1]),rows_load(sources[2])
+    a,b,c,d:=rows_load(sources[3]),rows_load(sources[4]),rows_load(sources[5]),rows_load(sources[6])
+    dynamic_lanes:=intrinsics.unaligned_load((^#simd[WIDE]u32)(&kinds))
+    keep :: #force_inline proc "contextless" (on:#simd[WIDE]u32,v:F) -> F {return simd.select(on,v,F(0))}
+    q:=[4]F{pose[3],pose[4],pose[5],pose[6]}
+    v,om:=[3]F{motion[0],motion[1],motion[2]},[3]F{motion[3],motion[4],motion[5]}
+    force,torque:=[3]F{motion[6],motion[7],a[0]},[3]F{a[1],a[2],a[3]}
+    local:=Sym3(WIDE){a[4],b[0],b[4],a[7],b[2],b[3]}
+    inverse:=Sym3(WIDE){b[5],c[1],c[5],c[0],c[3],c[4]}
+    inv_mass:=keep(dynamic_lanes,c[7])
+    // R I^-1 R^T, by the columns of R.
+    r0,r1,r2:=quat_axis4(q,0),quat_axis4(q,1),quat_axis4(q,2)
+    m0:=inverse.xx*r0+inverse.xy*r1+inverse.xz*r2
+    m1:=inverse.xy*r0+inverse.yy*r1+inverse.yz*r2
+    m2:=inverse.xz*r0+inverse.yz*r1+inverse.zz*r2
+    i:=Sym3(WIDE){
+        keep(dynamic_lanes,m0.x*r0.x+m1.x*r1.x+m2.x*r2.x),keep(dynamic_lanes,m0.y*r0.y+m1.y*r1.y+m2.y*r2.y),
+        keep(dynamic_lanes,m0.z*r0.z+m1.z*r1.z+m2.z*r2.z),keep(dynamic_lanes,m0.x*r0.y+m1.x*r1.y+m2.x*r2.y),
+        keep(dynamic_lanes,m0.x*r0.z+m1.x*r1.z+m2.x*r2.z),keep(dynamic_lanes,m0.y*r0.z+m1.y*r1.z+m2.y*r2.z),
+    }
+    needs:[WIDE]Drive_Needs
+    if locked {
+        for lane in 0..<count {
+            body:=&w.bodies[st.awake[start+lane]]
+            if body.type!=.Dynamic || body.flags&BODY_LOCKS=={} {continue}
+            needs[lane]+={.Locks}
+            lane_set_sym(&i,lane,body_inv_inertia_world(body))
         }
     }
+    // Whether the local inertia is far enough from a multiple of the identity for the gyroscopic torque w x (I w)
+    // to count.
+    mean:=(local.xx+local.yy+local.zz)*F(1.0/3)
+    dx,dy,dz:=local.xx-mean,local.yy-mean,local.zz-mean
+    off:=local.xy*local.xy+local.xz*local.xz+local.yz*local.yz
+    deviation:=dx*dx+dy*dy+dz*dz+2*off
+    turns:=transmute(u8)simd.extract_msbs(dynamic_lanes&simd.lanes_gt(2*deviation,3*(ISOTROPIC_INERTIA_EPS*ISOTROPIC_INERTIA_EPS)*mean*mean))
+    gyroscopic:[WIDE]u32
+    for bits:=turns;bits!=0;bits&=bits-1 {
+        lane:=intrinsics.count_trailing_zeros(bits)
+        angular_locks::Body_Flags{.Lock_Angular_X,.Lock_Angular_Y,.Lock_Angular_Z}
+        if angular_locks<=w.bodies[st.awake[start+int(lane)]].flags {continue}
+        needs[lane]+={.Gyroscopic}
+        gyroscopic[lane]=1
+    }
+    linear:=simd.select(dynamic_lanes,one/(one+h*d[0]),one)
+    angular:=simd.select(dynamic_lanes,one/(one+h*d[1]),one)
+    push:=inv_mass*force+(keep(dynamic_lanes,d[2]))*gravity
+    dv,dw:=(h*linear)*push,(h*angular)*sym_mul4(i,torque)
+    need:=transmute(F)intrinsics.unaligned_load((^#simd[WIDE]u32)(&needs))
+    rows_store(speeds,{v.x,v.y,v.z,place[3],om.x,om.y,om.z,zero})
+    rows_store(motions,{zero,zero,zero,zero,zero,zero,zero,one})
+    rows_store(masses,{i.xx,i.yy,i.zz,i.xy,i.xz,i.yz,inv_mass,zero})
+    rows_store(scales,{linear,linear,linear,need,angular,angular,angular,zero})
+    rows_store(adds,{dv.x,dv.y,dv.z,zero,dw.x,dw.y,dw.z,zero})
+    rows_store(poses,{q[0],q[1],q[2],q[3],v.x,v.y,v.z,transmute(F)intrinsics.unaligned_load((^#simd[WIDE]u32)(&gyroscopic))})
+    rows_store(inertias,{local.xx,local.yy,local.zz,local.xy,local.xz,local.yz,zero,zero})
 }
 
 // The root of the set of index, in a forest where parents[i]==i is a root. Halves the paths it walks.
@@ -418,8 +492,8 @@ union_join :: #force_inline proc "contextless" (parents:[]i32,a,b:i32) {
 // against static or kinematic bodies take the last colors, solved last, which keeps stacks firm.
 @(private)
 color_assign :: proc "contextless" (st:^Step,a,b:i32) -> int #no_bounds_check {
-    dynamic_a:=a>=0 && st.params[a].inv_mass>0
-    dynamic_b:=b>=0 && st.params[b].inv_mass>0
+    dynamic_a:=a>=0 && st.masses[a].inv_mass>0
+    dynamic_b:=b>=0 && st.masses[b].inv_mass>0
     words:=st.color_words
     if dynamic_a && dynamic_b {
         wa,ma:=int(a>>6),u64(1)<<u64(a&63)
@@ -596,43 +670,107 @@ constraints_gather :: proc(w:^World) #no_bounds_check {
 }
 
 @(private)
-integrate_velocities_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+integrate_velocities_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
     w:=(^World)(data)
     st:=&w.step
-    h:=st.h
-    for i in first..<last {
-        params:=&st.params[i]
-        if params.inv_mass==0 {continue}
-        body:=&st.bodies[i]
-        v,om:Vec3
-        if st.fluid_active && st.wet[i].water_count>0 {
-            // The fluid, with its drags implicit: v-u shrinks by 1+h k |v-u|, w by 1+h k_a |w| I^-1, each speed
-            // the one at the start of the substep.
-            linear,angular,k,angular_k:=fluid_forces(w,i,worker)
-            current:=st.wet[i].current
-            v=body.v+h*(params.linear_acceleration+linear)
-            if k>0 {v=current+(v-current)*(1/(1+h*k*length(body.v-current)))}
-            v*=1/(1+h*params.linear_damping)
-            om=body.w+h*(params.angular_acceleration+angular)
-            if angular_k>0 {om=mat3_solve(mat3_diagonal({1,1,1})+(h*angular_k*length(body.w))*params.inv_inertia,om)}
-            om*=1/(1+h*params.angular_damping)
-        } else {
-            v=(body.v+h*params.linear_acceleration)*(1/(1+h*params.linear_damping))
-            om=(body.w+h*params.angular_acceleration)*(1/(1+h*params.angular_damping))
-        }
-        // Gyroscopic torque, implicit: one Newton step of I(om2-om1)+h om2×Iom2=0 in body axes.
-        // Skipped for isotropic bodies and zero spin, where om x (I om) == 0.
-        if params.gyroscopic && om!={} {
-            q:=body.dq*params.q0
-            local:=q_inv_rotate(q,om)
-            momentum:=params.inertia*local
-            residual:=h*cross(local,momentum)
-            jacobian:=params.inertia+h*(mat3_skew(local)*params.inertia-mat3_skew(momentum))
-            om=q_rotate(q,local-mat3_solve(jacobian,residual))
-        }
-        if body.flags&BODY_LOCKS!={} {v,om=locks_apply(body.flags,v,om)}
-        body.v,body.w=v,om
+    if st.fluid_active {
+        for i in first..<last {integrate_wet_velocity(w,i,worker)}
+        return
     }
+    for start:=first;start<last;start+=WIDE {
+        gyroscopic:u8
+        for i in start..<min(start+WIDE,last) {
+            body,drive:=&st.bodies[i],&st.drives[i]
+            row:=intrinsics.unaligned_load((^Wide)(&body.v))
+            driven:=row*intrinsics.unaligned_load((^Wide)(&drive.scale))+intrinsics.unaligned_load((^Wide)(&drive.add))
+            intrinsics.unaligned_store((^Wide)(&body.v),simd.shuffle(driven,row,0,1,2,11,4,5,6,15))
+            needs:=transmute(Drive_Needs)drive.scale[3]
+            if needs=={} {continue}
+            if .Gyroscopic in needs && body.w!={} {gyroscopic|=1<<uint(i-start)}
+        }
+        if gyroscopic!=0 {gyroscopic_group(st,start,gyroscopic)}
+        for i in start..<min(start+WIDE,last) {
+            if .Locks not_in transmute(Drive_Needs)st.drives[i].scale[3] {continue}
+            body:=&st.bodies[i]
+            body.v,body.w=locks_apply(body.flags,body.v,body.w)
+        }
+    }
+}
+
+// Gyroscopic torque, implicit: one Newton step of I(om2-om1)+h om2×Iom2=0 in body axes, for the bodies of a group
+// whose spin and inertia make it count: isotropic bodies and those without spin have om x (I om) == 0.
+@(private)
+gyroscopic_group :: #force_inline proc "contextless" (st:^Step,start:int,lanes:u8) #no_bounds_check {
+    F :: Wide
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    speeds,motions,poses,inertias,out:[WIDE]^Lane_Row
+    #unroll for lane in 0..<WIDE {
+        on:=lanes&(1<<uint(lane))!=0
+        body,params:=&st.bodies[on?start+lane:start],&st.params[on?start+lane:start]
+        speeds[lane]=on?(^Lane_Row)(&body.v):empty
+        motions[lane]=on?(^Lane_Row)(&body.dp):empty
+        poses[lane]=on?(^Lane_Row)(&params.q0):empty
+        inertias[lane]=on?(^Lane_Row)(&params.inertia):empty
+        if on {out[lane]=(^Lane_Row)(&body.v)}
+    }
+    speed,motion,pose,sym:=rows_load(speeds),rows_load(motions),rows_load(poses),rows_load(inertias)
+    q:=quat_mul4([4]F{motion[4],motion[5],motion[6],motion[7]},[4]F{pose[0],pose[1],pose[2],pose[3]})
+    i:=Sym3(WIDE){sym[0],sym[1],sym[2],sym[3],sym[4],sym[5]}
+    om:=rotate_inverse4(q,[3]F{speed[4],speed[5],speed[6]})
+    momentum:=sym_mul4(i,om)
+    h:F=st.h
+    residual:=h*cross4(om,momentum)
+    // The columns of I + h ([om]x I - [I om]x).
+    c0:=[3]F{i.xx,i.xy,i.xz}
+    c1:=[3]F{i.xy,i.yy,i.yz}
+    c2:=[3]F{i.xz,i.yz,i.zz}
+    zero:F=0
+    c0+=h*(cross4(om,c0)-[3]F{zero,momentum.z,-momentum.y})
+    c1+=h*(cross4(om,c1)-[3]F{-momentum.z,zero,momentum.x})
+    c2+=h*(cross4(om,c2)-[3]F{momentum.y,-momentum.x,zero})
+    // To a largest diagonal of one, so that tensors of any size solve.
+    scale:=1/simd.max(simd.max(i.xx,simd.max(i.yy,i.zz)),F(1e-30))
+    c0*=scale
+    c1*=scale
+    c2*=scale
+    residual*=scale
+    c12:=cross4(c1,c2)
+    det:=dot4(c0,c12)
+    inv:=simd.select(simd.lanes_gt(simd.abs(det),F(MAT3_SINGULAR)),1/det,zero)
+    step:=[3]F{inv*dot4(residual,c12),inv*dot4(residual,cross4(c2,c0)),inv*dot4(residual,cross4(c0,c1))}
+    turned:=rotate4(q,om-step)
+    rows_store(out,{speed[0],speed[1],speed[2],speed[3],turned.x,turned.y,turned.z,speed[7]})
+}
+
+// The velocity of a body over a substep, in a world with fluids.
+@(private)
+integrate_wet_velocity :: proc(w:^World,i,worker:int) #no_bounds_check {
+    st:=&w.step
+    h:=st.h
+    mass:=&st.masses[i]
+    if mass.inv_mass==0 {return}
+    body,at:=&st.bodies[i],&w.bodies[st.awake[i]]
+    inv_inertia:=solver_inv_inertia(mass)
+    linear_acceleration,angular_acceleration:=at.inv_mass*at.force+at.gravity_scale*body_gravity_of(w,at),inv_inertia*at.torque
+    v,om:Vec3
+    if st.wet[i].water_count>0 {
+        // The fluid, with its drags implicit: v-u shrinks by 1+h k |v-u|, w by 1+h k_a |w| I^-1, each speed
+        // the one at the start of the substep.
+        linear,angular,k,angular_k:=fluid_forces(w,i,worker)
+        current:=st.wet[i].current
+        v=body.v+h*(linear_acceleration+linear)
+        if k>0 {v=current+(v-current)*(1/(1+h*k*length(body.v-current)))}
+        v*=1/(1+h*at.linear_damping)
+        om=body.w+h*(angular_acceleration+angular)
+        if angular_k>0 {om=mat3_solve(mat3_diagonal({1,1,1})+(h*angular_k*length(body.w))*inv_inertia,om)}
+        om*=1/(1+h*at.angular_damping)
+    } else {
+        v=(body.v+h*linear_acceleration)*(1/(1+h*at.linear_damping))
+        om=(body.w+h*angular_acceleration)*(1/(1+h*at.angular_damping))
+    }
+    body.v,body.w=v,om
+    if st.params[i].gyroscopic && om!={} {gyroscopic_group(st,i,1)}
+    if body.flags&BODY_LOCKS!={} {body.v,body.w=locks_apply(body.flags,body.v,body.w)}
 }
 
 @(private)
@@ -648,21 +786,41 @@ locks_apply :: proc "contextless" (flags:Body_Flags,v,om:Vec3) -> (Vec3,Vec3) {
 }
 
 @(private)
-integrate_positions_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+integrate_positions_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_check {
+    F :: Wide
     w:=(^World)(data)
     st:=&w.step
-    h:=st.h
-    max_linear:=w.desc.max_linear_speed
-    max_angular:=MAX_ROTATION*st.inv_dt
-    for i in first..<last {
-        body:=&st.bodies[i]
-        v,om:=body.v,body.w
-        if body.flags&BODY_LOCKS!={} && st.params[i].inv_mass>0 {v,om=locks_apply(body.flags,v,om)}
-        if s:=length2(v);s>max_linear*max_linear {v*=max_linear/cmath.sqrt(s)}
-        if s:=length2(om);s>max_angular*max_angular {om*=max_angular/cmath.sqrt(s)}
-        body.v,body.w=v,om
-        body.dp+=h*v
-        body.dq=q_integrate(body.dq,h*om)
+    h:F=st.h
+    one,half,least:F=1,0.5,1e-30
+    max_linear,max_angular:F=w.desc.max_linear_speed,MAX_ROTATION*st.inv_dt
+    empty:=(^Lane_Row)(&LANE_EMPTY)
+    for start:=first;start<last;start+=WIDE {
+        speeds,motions,moved:[WIDE]^Lane_Row
+        #unroll for lane in 0..<WIDE {speeds[lane],motions[lane]=empty,empty}
+        for i in start..<min(start+WIDE,last) {
+            body:=&st.bodies[i]
+            if .Locks in transmute(Drive_Needs)st.drives[i].scale[3] {body.v,body.w=locks_apply(body.flags,body.v,body.w)}
+            lane:=i-start
+            speeds[lane],motions[lane]=(^Lane_Row)(&body.v),(^Lane_Row)(&body.dp)
+            moved[lane]=motions[lane]
+        }
+        speed,motion:=rows_load(speeds),rows_load(motions)
+        v,om:=[3]F{speed[0],speed[1],speed[2]},[3]F{speed[4],speed[5],speed[6]}
+        v2,om2:=dot4(v,v),dot4(om,om)
+        fast,spins:=simd.lanes_gt(v2,max_linear*max_linear),simd.lanes_gt(om2,max_angular*max_angular)
+        if simd.reduce_or(fast|spins)!=0 {
+            v*=simd.select(fast,max_linear/simd.sqrt(simd.max(v2,least)),one)
+            om*=simd.select(spins,max_angular/simd.sqrt(simd.max(om2,least)),one)
+            for i in start..<min(start+WIDE,last) {
+                st.bodies[i].v,st.bodies[i].w=lane_get3(&v,i-start),lane_get3(&om,i-start)
+            }
+        }
+        dq:=[4]F{motion[4],motion[5],motion[6],motion[7]}
+        turn:=(half*h)*om
+        // dq advanced by the rotation vector h om, first order, as q_integrate.
+        q:=dq+quat_mul4([4]F{turn.x,turn.y,turn.z,F(0)},dq)
+        q*=one/simd.sqrt(simd.max(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3],least))
+        rows_store(moved,{motion[0]+h*v.x,motion[1]+h*v.y,motion[2]+h*v.z,motion[3],q[0],q[1],q[2],q[3]})
     }
 }
 
@@ -678,7 +836,7 @@ finalize_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
         stamp(w,body)
         solved:=&st.bodies[i]
         // The passes after the last move of the substeps leave velocity along locked axes that never moves the body.
-        if body.flags&BODY_LOCKS!={} && st.params[i].inv_mass>0 {solved.v,solved.w=locks_apply(body.flags,solved.v,solved.w)}
+        if body.flags&BODY_LOCKS!={} && st.masses[i].inv_mass>0 {solved.v,solved.w=locks_apply(body.flags,solved.v,solved.w)}
         body.linear_velocity,body.angular_velocity=solved.v,solved.w
         body.center+=solved.dp
         body.rotation=q_normalize(solved.dq*body.rotation)

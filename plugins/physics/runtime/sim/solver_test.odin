@@ -392,7 +392,7 @@ isotropic_bodies_skip_gyroscopic_solve_while_anisotropic_bodies_tumble :: proc(t
     gyro_of :: proc(w:^World,h:Body_Handle) -> bool {
         slot:=body_slot(h)
         for s,i in w.step.awake[:w.step.awake_count] {
-            if s==slot {return w.step.params[i].gyroscopic}
+            if s==slot {return bool(w.step.params[i].gyroscopic)}
         }
         return false
     }

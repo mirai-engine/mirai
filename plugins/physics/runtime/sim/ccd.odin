@@ -612,8 +612,7 @@ continuous_body_prepare :: proc(w:^World,index:i32) {
     i:=body.solver_index
     st.bodies[i]={v=body.linear_velocity,w=body.angular_velocity,flags=body.flags,dq=QUAT_IDENTITY}
     st.params[i]={q0=body.rotation}
-    if body.type==.Dynamic {st.params[i].inv_mass,st.params[i].inv_inertia=body.inv_mass,body_inv_inertia_world(body)}
-    st.masses[i]=solver_mass(st.params[i].inv_mass,st.params[i].inv_inertia)
+    if body.type==.Dynamic {st.masses[i]=solver_mass(body.inv_mass,body_inv_inertia_world(body))} else {st.masses[i]={}}
 }
 
 // Answers an accepted impact at the pose of the impact: updates the manifold and solves it at once with the

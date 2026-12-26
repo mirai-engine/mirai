@@ -12,7 +12,16 @@ when ODIN_ARCH==.amd64 {
     contacts_store_avx2_task :: proc(data:rawptr,first,last,worker:int) {contacts_store_task(data,first,last,worker)}
     @(private,enable_target_feature="avx2")
     narrow_avx2_task :: proc(data:rawptr,first,last,worker:int) {narrow_task(data,first,last,worker)}
+    @(private,enable_target_feature="avx2")
+    integrate_velocities_avx2_task :: proc(data:rawptr,first,last,worker:int) {integrate_velocities_task(data,first,last,worker)}
+    @(private,enable_target_feature="avx2")
+    integrate_positions_avx2_task :: proc(data:rawptr,first,last,worker:int) {integrate_positions_task(data,first,last,worker)}
+    @(private,enable_target_feature="avx2")
+    solver_bodies_avx2_task :: proc(data:rawptr,first,last,worker:int) {solver_bodies_task(data,first,last,worker)}
 } else {
+    @(private) solver_bodies_avx2_task :: solver_bodies_task
+    @(private) integrate_positions_avx2_task :: integrate_positions_task
+    @(private) integrate_velocities_avx2_task :: integrate_velocities_task
     @(private) narrow_avx2_task :: narrow_task
     @(private) solve_color_avx2_task :: solve_color_task
     @(private) contacts_prepare_avx2_task :: contacts_prepare_task
