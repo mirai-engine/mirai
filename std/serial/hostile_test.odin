@@ -992,7 +992,7 @@ hostile_huge_array_layout :: proc(t:^testing.T) {
 @(test)
 hostile_random_schemas_validate :: proc(t:^testing.T) {
     h:=base.Hostile{8+HOSTILE_SEED}
-    for _ in 0..<HOSTILE_ROUNDS {
+    for round in 0..<HOSTILE_ROUNDS {
         s:Schema
         schema_init(&s)
         types:=base.hostile_int(&h,8)
@@ -1010,12 +1010,13 @@ hostile_random_schemas_validate :: proc(t:^testing.T) {
             append(&s.fields,Field{type=Type_Index(base.hostile_int(&h,types+2)),offset=u32(base.hostile_int(&h,30)),required_component=u64(base.hostile_int(&h,2))})
         }
         for _ in 0..<base.hostile_int(&h,10) {append(&s.choices,Choice{value=hostile_i64(&h)})}
-        valid:=schema_validate(&s)==.None
+        checked:=schema_validate(&s)
         // What is read back from the bytes of any schema keeps what a read promises.
         r:=reader_init(hostile_schema_bytes(&s))
         loaded:Schema
         if schema_read(&r,&loaded)==.None {
-            testing.expect(t,valid && schema_validate(&loaded)==.None,"A schema that does not validate was read from its own bytes")
+            testing.expectf(t,checked==.None && schema_validate(&loaded)==.None,
+                "round %d: schema read after %v: %v, %d fields, %d choices",round,checked,s.types,len(s.fields),len(s.choices))
             schema_destroy(&loaded)
         }
         schema_destroy(&s)

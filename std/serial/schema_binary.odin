@@ -212,6 +212,7 @@ schema_validate :: proc(s:^Schema) -> Schema_Error {
     defer delete(depths,s.allocator)
     for &type,index in s.types {
         if type.align==0 || type.align&(type.align-1)!=0 || type.align>SCHEMA_MAX_ALIGN || type.size>SCHEMA_MAX_SIZE {return .Invalid_Type}
+        if type.count==0 {type.first=0}
         if type.kind!=.Array {type.elem=TYPE_NONE}
         if type.kind!=.Int && type.kind!=.Uint {type.named=.None}
         if type.named==.None {type.by_name=false}

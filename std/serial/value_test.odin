@@ -164,6 +164,15 @@ schema_built :: proc(types:[]Type,fields:[]Field,choices:[]Choice) -> Schema_Err
 schema_validation_rejects_what_a_walk_could_not_survive :: proc(t:^testing.T) {
     f32_type:=Type{kind=.Float,size=4,align=4,elem=TYPE_NONE}
     testing.expect_value(t,schema_built({f32_type},nil,nil),Schema_Error.None)
+    // An empty list has no start, as on disk. A nonempty one must still fit its table.
+    for kind in ([4]Type_Kind{.Struct,.Enum,.Bit_Set,.Uint}) {
+        entry:=Type{kind=kind,size=2,align=2,first=8,elem=TYPE_NONE}
+        if kind==.Uint {entry.named=.Values}
+        testing.expect_value(t,schema_built({entry},nil,nil),Schema_Error.None)
+        entry.count=1
+        expected:=Schema_Error.Invalid_Field if kind==.Struct else Schema_Error.Invalid_Choice
+        testing.expect_value(t,schema_built({entry},nil,nil),expected)
+    }
     testing.expect_value(t,schema_built({{kind=.Float,size=3,align=1}},nil,nil),Schema_Error.Invalid_Type)
     testing.expect_value(t,schema_built({{kind=.Float,size=4,align=3}},nil,nil),Schema_Error.Invalid_Type)
     testing.expect_value(t,schema_built({{kind=.Asset,size=8,align=8}},nil,nil),Schema_Error.Invalid_Type)
