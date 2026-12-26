@@ -565,7 +565,7 @@ manifolds_carry :: proc "contextless" (w:^World,contact:^Contact,relative:Transf
 
 // Narrow phase of one contact. Writes only to the contact and its manifolds, so contacts update in parallel.
 @(private)
-contact_update :: proc(w:^World,index:i32) #no_bounds_check {
+contact_update :: proc(w:^World,index:i32,moved:=false) #no_bounds_check {
     contact:=&w.contacts[index]
     a,b:=&w.shapes[contact.shape_a],&w.shapes[contact.shape_b]
     stamp(w,contact)
@@ -591,7 +591,7 @@ contact_update :: proc(w:^World,index:i32) #no_bounds_check {
     // and cuts) always collides.
     carry:=!overlap && w.cut_count==0 && (a.flags+b.flags)&{.One_Way,.Twin}=={} && .Character not_in (body_a.flags+body_b.flags)
     count:int
-    if carry && pair_carries(contact,b,xf_b,relative) {
+    if carry && !moved && pair_carries(contact,b,xf_b,relative) {
         count=int(contact.manifold_count)
         manifolds_carry(w,contact,relative,&locals,count)
         contact.flags+={.Carried}

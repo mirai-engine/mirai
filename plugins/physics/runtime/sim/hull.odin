@@ -361,10 +361,11 @@ lane_farthest_add :: #force_inline proc "contextless" (f:^Lane_Farthest,value:Wi
 }
 @(private)
 lane_farthest_index :: #force_inline proc "contextless" (f:^Lane_Farthest) -> int {
-    top:=simd.lanes_eq(f.most,Wide(simd.reduce_max(f.most)))
-    NONE :: 1e6 // no value is the greatest of some that do not compare
-    index:=simd.reduce_min(simd.select(top,f.at,Wide(NONE)))
-    return index<NONE?int(index):0
+    bits:=transmute(u8)simd.extract_msbs(simd.lanes_eq(f.most,Wide(simd.reduce_max(f.most))))
+    if bits==0 {return 0} // nothing is the greatest of what does not compare
+    index:=lane_get(&f.at,int(intrinsics.count_trailing_zeros(bits)))
+    for bits&=bits-1;bits!=0;bits&=bits-1 {index=min(index,lane_get(&f.at,int(intrinsics.count_trailing_zeros(bits))))}
+    return int(index)
 }
 @(private)
 lanes_farthest :: #force_inline proc "contextless" (v:Lane_Vectors,count:int,direction:Vec3) -> int #no_bounds_check {

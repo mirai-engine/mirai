@@ -52,18 +52,20 @@ narrow_task :: #force_inline proc(data:rawptr,first,last,worker:int) #no_bounds_
             intrinsics.prefetch_write_data(&w.manifolds[i],3)
             intrinsics.prefetch_write_data(&w.manifolds[i].points[2],3)
         }
-        settled:=w.cut_count==0?narrow_group(w,ids):0
+        settled,seen:u8
+        if w.cut_count==0 {settled,seen=narrow_group(w,ids)}
         for i,lane in ids {
             contact:=&w.contacts[i]
-            if settled&(1<<uint(lane))==0 {contact_update(w,i)}
+            if settled&(1<<uint(lane))==0 {contact_update(w,i,seen&(1<<uint(lane))!=0)}
             st.narrowed[start+lane]=narrow_result(w,contact)
         }
     }
 }
 
-// Settles the contacts of a group that carry their manifolds or stay apart; returns their lanes.
+// Settles the contacts of a group that carry their manifolds or stay apart, and returns their lanes, and those
+// it looked at: the others among them moved too far to carry anything.
 @(private)
-narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settled:u8) #no_bounds_check {
+narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settled,lanes:u8) #no_bounds_check {
     F :: Wide
     empty:=(^Lane_Row)(&LANE_EMPTY)
     fats_a,fats_b,frames_a,frames_b,poses_a,poses_b,olds:[WIDE]^Lane_Row=---,---,---,---,---,---,---
@@ -71,7 +73,7 @@ narrow_group :: #force_inline proc "contextless" (w:^World,ids:[]i32) -> (settle
         fats_a[lane],fats_b[lane],frames_a[lane],frames_b[lane]=empty,empty,empty,empty
         poses_a[lane],poses_b[lane],olds[lane]=empty,empty,empty
     }
-    lanes,carried:u8
+    carried:u8
     special,still:u8 // still: without points
     for i,lane in ids {
         contact:=&w.contacts[i]
