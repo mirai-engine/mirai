@@ -233,11 +233,13 @@ hull_hold :: proc(hull:^Hull,allocator:mem.Allocator) -> (held:Hull,ok:bool) {
 hull_core :: #force_inline proc "contextless" (hull:^Hull) -> ^Hull {return hull.core!=nil?hull.core:hull}
 
 // Where a hull scaled along its axes is made while it is used: the same topology, its points and planes here.
+// Without padding (docs/ODIN_WORKAROUNDS.md, padded_undefined): a local one is not to cost its 7 KB of zeros.
 Scaled_Hull :: struct {
-    vertices:[HULL_MAX_VERTICES]Vec3,
+    vertices:[HULL_MAX_VERTICES+1]Vec3,
     planes:[HULL_MAX_FACES]Plane,
     hull:Hull,
 }
+#assert(size_of(Scaled_Hull)==(HULL_MAX_VERTICES+1)*size_of(Vec3)+HULL_MAX_FACES*size_of(Plane)+size_of(Hull))
 
 // A hull scaled along its own axes, each scale above 0: hull itself at scale 1, otherwise made in out.
 // Its convex radius scales by the least of them, so the rounded hull stays within the scaled one; its core

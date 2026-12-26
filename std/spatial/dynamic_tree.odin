@@ -448,7 +448,6 @@ dynamic_tree_rebuild_incremental :: proc(tree:^Dynamic_Tree, moved_bits:[]u64, s
         tree.placed=0
         return 0,true
     }
-    mem.zero_slice(scratch.built[:2*leaves])
     builder:=Bvh_Builder{scratch.built[:2*leaves],1,scratch.boxes[:leaves],scratch.order[:leaves],1,BVH_STACK_CAPACITY,true}
     bvh_node_build(&builder,0,0,leaves,0)
     made:=scratch.ids[leaves:][:builder.node_count]
@@ -776,7 +775,10 @@ dynamic_tree_validate :: proc(tree:^Dynamic_Tree) -> bool {
 // In both kinds of iterator `node` is a node the volume touches and that is still to be entered, or
 // NULL_NODE to take the next pending one. While `deep` is set the walk is stackless under that node
 // and `node` is a candidate still to be tested.
-Tree_Query :: struct {nodes:[^]Tree_Node, lo,hi:F4, node,deep,count:i32, stack:[TREE_STACK_CAPACITY]i32}
+// It has no padding, as the other iterators: a local one left undefined is not to cost its zeros
+// (docs/ODIN_WORKAROUNDS.md, padded_undefined).
+Tree_Query :: struct {lo,hi:F4, nodes:[^]Tree_Node, node,deep,count:i32, _:[3]i32, stack:[TREE_STACK_CAPACITY]i32}
+#assert(size_of(Tree_Query)==64+size_of([TREE_STACK_CAPACITY]i32))
 
 dynamic_tree_query :: proc(tree:^Dynamic_Tree, aabb:Aabb) -> Tree_Query {
     q:Tree_Query=---
@@ -822,7 +824,8 @@ tree_query_next :: proc(q:^Tree_Query) -> (proxy:i32, user:u64, ok:bool) #no_bou
 @(private) Cast_Entry :: struct {node:i32, fraction:f32}
 
 // The caller may lower max_fraction between calls to clip what is left of the traversal.
-Tree_Ray :: struct {nodes:[^]Tree_Node, using segment:Segment, max_fraction:f32, node,deep,count:i32, stack:[TREE_STACK_CAPACITY]Cast_Entry}
+Tree_Ray :: struct {using segment:Segment, max_fraction:f32, node,deep,count:i32, nodes:[^]Tree_Node, _:u64, stack:[TREE_STACK_CAPACITY]Cast_Entry}
+#assert(size_of(Tree_Ray)==80+size_of([TREE_STACK_CAPACITY]Cast_Entry))
 Tree_Sweep :: distinct Tree_Ray
 
 @(private) tree_cast_init :: #force_inline proc(r:^Tree_Ray, tree:^Dynamic_Tree, segment:Segment, max_fraction:f32, $SWEEP:bool) {

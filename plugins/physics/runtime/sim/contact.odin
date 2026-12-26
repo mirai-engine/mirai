@@ -455,10 +455,19 @@ shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+
 // because clipping near-coincident edges names the same point differently from one step to the next.
 @(private)
 manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_Manifold) #no_bounds_check {
+    // Most pairs are apart and were.
+    if local.count==0 {
+        if state.count!=0 {
+            state.count,state.normal=0,{}
+            state.friction_impulse,state.twist_impulse,state.rolling_impulse={},0,{}
+        }
+        state.surface=local.surface
+        return
+    }
     old:=state^
     state.count=local.count
     state.surface=local.surface
-    state.normal=local.count>0?local.normal:{}
+    state.normal=local.normal
     used,matched:[MANIFOLD_MAX_POINTS]bool
     for i in 0..<int(local.count) {
         id:=local.points[i].id
@@ -486,7 +495,7 @@ manifold_state_update :: proc "contextless" (state:^Manifold_State,local:^Local_
             used[nearest]=true
         }
     }
-    if local.count==0 || old.count==0 {
+    if old.count==0 {
         state.friction_impulse={}
         state.twist_impulse=0
         state.rolling_impulse={}
