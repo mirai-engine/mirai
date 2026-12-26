@@ -368,8 +368,9 @@ hull_faces_query :: #force_inline proc "contextless" (hull,other:^Hull,own,point
 
 // The edges of a hull whose normals, those of the arc between its two faces, can reach `bound` in front of it at a
 // point: only they can be of the axis of an edge pair that parts the hulls by that much, with the point inside the
-// other one by the difference; and `corner_bound` in front of `corner`, a vertex of the other hull. After "Inscribed spheres" of Dirk Gregorius and Cairn Overturf, as in Box3D. With
-// `xf`, the edges come out in the frame it leads to; the point is in that of the hull.
+// other one by the difference. They also have to reach `corner_bound` in front of `corner`, a vertex of the other
+// hull. After "Inscribed spheres" of Dirk Gregorius and Cairn Overturf, as in Box3D. With `xf`, the edges come out in
+// the frame it leads to; the points are in that of the hull.
 @(private)
 hull_edges_gather :: #force_inline proc "contextless" (out:^Lane_Edges,hull:^Hull,rotation:Mat3,offset,point:Vec3,bound:f32,corner:Vec3,corner_bound:f32,$MOVED:bool) #no_bounds_check {
     out.count=0

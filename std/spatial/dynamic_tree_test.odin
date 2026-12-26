@@ -885,3 +885,36 @@ dynamic_tree_moves_many_leaves_at_once :: proc(t:^testing.T) {
     }
     testing.expect(t,most>2)
 }
+
+// Boxes that are all in one place, more pairs of nodes at once than the traversal has room for.
+@(test)
+dynamic_tree_collides_every_pair_of_a_crowd_once :: proc(t:^testing.T) {
+    COUNT :: 700
+    tree:Dynamic_Tree
+    testing.expect(t,dynamic_tree_init(&tree,{proxy_capacity=COUNT}))
+    defer dynamic_tree_destroy(&tree)
+    bits,internals:=make([]u64,dynamic_tree_moved_words(COUNT)),make([]i32,COUNT)
+    defer {delete(bits);delete(internals)}
+    proxies:[COUNT]i32
+    for &proxy,i in proxies {proxy,_=dynamic_tree_insert(&tree,{{0,0,0},{1,1,1}},u64(i))}
+    marked:=0
+    for proxy in proxies {dynamic_tree_mark_moved(&tree,proxy,bits,internals,&marked)}
+    seeds:=make([]Tree_Node_Pair,marked)
+    defer delete(seeds)
+    for index,k in internals[:marked] {seeds[k]={tree.nodes[index].child1,tree.nodes[index].child2}}
+    seen:=make([]bool,COUNT*COUNT)
+    defer delete(seen)
+    Seen :: struct {pairs:[]bool,count,twice:int}
+    found:=Seen{pairs=seen}
+    dynamic_tree_collide_subtrees(&tree,&tree,seeds,bits,bits,&found,proc(data:rawptr,pairs:[][2]u64) {
+        found:=(^Seen)(data)
+        for pair in pairs {
+            at:=min(pair[0],pair[1])*COUNT+max(pair[0],pair[1])
+            if found.pairs[at] {found.twice+=1}
+            found.pairs[at]=true
+            found.count+=1
+        }
+    })
+    testing.expect_value(t,found.count,COUNT*(COUNT-1)/2)
+    testing.expect_value(t,found.twice,0)
+}
