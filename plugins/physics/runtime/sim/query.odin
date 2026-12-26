@@ -407,12 +407,14 @@ proxy_aabb :: proc "contextless" (proxy:Proxy,xf:Transform) -> Aabb {
 triangles_visit :: proc(w:^World,shape:^Shape,box:Aabb,translation:Vec3,data:rawptr,visit:Triangle_Visit) {
     if shape.type==.Mesh {
         mesh:=&w.meshes[shape.resource].mesh
+        swept:=spatial.aabb_translate_extend(box,translation)
         sweep:=spatial.bvh_sweep(&mesh.bvh,box,translation,1)
         for leaf in spatial.bvh_sweep_next(&sweep) {
             for index in leaf {
                 triangle:=mesh.triangles[index]
-                if !visit(data,mesh.vertices[triangle[0]],mesh.vertices[triangle[1]],
-                          mesh.vertices[triangle[2]],{},mesh.flags[index]) {return}
+                a,b,c:=mesh.vertices[triangle[0]],mesh.vertices[triangle[1]],mesh.vertices[triangle[2]]
+                if !math.aabb_overlaps(swept,{vmin(a,vmin(b,c)),vmax(a,vmax(b,c))}) {continue}
+                if !visit(data,a,b,c,{},mesh.flags[index]) {return}
             }
         }
     } else if shape.type==.Heightfield {

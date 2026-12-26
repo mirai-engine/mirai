@@ -103,6 +103,7 @@ Toi_Visit :: struct {
     middle:Vec3, // where the shape starts: the frame of a hull can be far from it
     best:^f32,
     keep,core:f32,
+    center_start,center_end:Vec3, // of mass, as the poses
     arc:f32, // how far the turn of the sweep takes a point from the straight way between its ends
 }
 
@@ -119,15 +120,25 @@ toi_triangle :: proc(data:rawptr,a,b,c:Vec3,_:Surface,flags:u8) -> bool {
     // One-sided, as the contacts of meshes: a bullet that starts behind a face goes through it.
     face:=cross(b-a,c-a)
     if dot(face,visit.middle-a)<0 {return true}
-    // Most triangles of the box that the shape sweeps are never reached: it ends in front of their plane too.
+    // Most triangles of the box that the shape sweeps are never reached: at both ends it is in front of their plane, or
+    // past one of their sides. The clearance of the search does not count: what ends there meets the contacts of the
+    // next step.
+    clear:=visit.arc+0.1*GJK_LINEAR_SLOP
     normal:=normalize(face)
     height_start:=proxy_height(visit.proxy,visit.start,a,normal)
     height_end:=proxy_height(visit.proxy,visit.end,a,normal)
-    if min(height_start,height_end)-visit.arc>2*GJK_LINEAR_SLOP {return true}
+    if min(height_start,height_end)>clear {return true}
     points:=[3]Vec3{a,b,c}
+    for from,i in points {
+        side:=normalize(cross(points[(i+1)%3]-from,normal))
+        if proxy_height(visit.proxy,visit.start,from,side)>clear && proxy_height(visit.proxy,visit.end,from,side)>clear {return true}
+    }
+    // The same for the core that a shape that starts touching sweeps.
+    core:=visit.core
+    if min(dot(visit.center_start-a,normal),dot(visit.center_end-a,normal))-core>clear {core=0}
     triangle:=Proxy{points[:],0,0}
     out:=continuous_toi(visit.proxy,triangle,visit.sweep,visit.other,
-                        visit.best^,visit.keep,visit.core)
+                        visit.best^,visit.keep,core)
     if out.state!=.Hit || out.fraction>=visit.best^ {return true}
     // While traveling along a face, a sweep can enter the clearance of the
     // next triangle's inactive edge. Keep real crossings of the plane.
@@ -173,11 +184,13 @@ continuous_bound :: proc "contextless" (w:^World,shape:^Shape,body:^Body,sweep:S
 // the clearance `keep` of the gap there was at the start. Zero searches the real surfaces and leaves a start
 // in contact to the solver of the step; a bullet that resumes after an impact keeps half the gap, so that no
 // impact of the step leaves it touching what it would then go through unseen. Shapes that start touching sweep
-// a sphere of radius `core` at the center of mass instead, so a body in contact still cannot go through.
+// a sphere of radius `core` at the center of mass instead, so a body in contact still cannot go through; zero when it
+// is known to meet nothing.
 @(private)
 continuous_toi :: proc(a,b:Proxy,sa,sb:Sweep,fraction:f32,keep,core:f32) -> Toi_Output {
     out:=time_of_impact(a,b,sa,sb,fraction)
     if out.state==.Overlapped {
+        if core==0 {return out}
         center:=[1]Vec3{sa.local_center}
         out=time_of_impact({center[:],core,0},b,sa,sb,fraction)
         return out.state==.Hit && out.fraction>0?out:{.Overlapped,0}
@@ -290,7 +303,8 @@ continuous_task :: proc(data:rawptr,first,last,worker:int) #no_bounds_check {
                         middle:Vec3
                         for point in proxy.points {middle+=point/f32(len(proxy.points))}
                         visit:=Toi_Visit{proxy,sweep,other_sweep,local_start,local_end,
-                                         xf_point(local_start,middle),&local,keep,core,radius}
+                                         xf_point(local_start,middle),&local,keep,core,
+                                         xf_point(local_start,sweep.local_center),xf_point(local_end,sweep.local_center),radius}
                         triangles_visit(w,other,local_box,{},&visit,toi_triangle)
                     }
                     if local<limit {
