@@ -417,7 +417,7 @@ triangle_collide :: proc(w:^World,collector:^Triangle_Collector,shape:^Shape,bod
         collide_hull_capsule(&m,&triangle,xf.p-axis,xf.p+axis,shape.size.x,speculative)
     case .Box,.Hull:
         // A rounded shape collides as its core, inflated back.
-        collide_hulls(&m,&triangle,&body.hull,xf,speculative+shape.radius)
+        collide_hulls(&m,&triangle,&body.hull,xf,speculative+shape.radius,nil,w.step.avx2)
         if shape.radius>0 {manifold_inflate(&m,0,shape.radius)}
     case .Cylinder:
         // Above its plane by more than the speculative distance, or behind it, or away from its nearest point:

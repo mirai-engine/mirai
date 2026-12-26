@@ -439,7 +439,7 @@ shapes_collide :: proc(w:^World,a,b:^Shape,xf:Transform,speculative:f32,out:^[1+
                 break
             }
             hull_b:=b.type==.Box?box_hull(&storage_b,b.size):shape_hull_of(w,b,false,&scaled_b)^
-            gap=collide_hulls(m,&hull_a,&hull_b,xf,speculative,sat)
+            gap=collide_hulls(m,&hull_a,&hull_b,xf,speculative,sat,w.step.avx2)
         }
     case .Cylinder:
         collide_cylinder(w,m,a,b,xf,speculative)

@@ -411,7 +411,13 @@ hull_edges_query :: #force_inline proc "contextless" (a:^Hull,edges_a,edges_b:^L
 // SAT between two convex polyhedra with face clipping, in the frame of A; `xf` is B in that frame. Returns the
 // largest separation along the axes it tried, below the distance of the hulls; the axis of a cache that
 // decides returns its separation.
-collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache=nil) -> f32 #no_bounds_check {
+collide_hulls :: proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache=nil,avx2:=false) -> f32 {
+    if avx2 {return collide_hulls_avx2(m,a,b,xf,speculative,cache)}
+    return collide_hulls_lanes(m,a,b,xf,speculative,cache)
+}
+
+@(private)
+collide_hulls_lanes :: #force_inline proc "contextless" (m:^Local_Manifold,a,b:^Hull,xf:Transform,speculative:f32,cache:^Sat_Cache) -> f32 #no_bounds_check {
     m.count=0
     if cache!=nil {
         if decided,separation:=sat_cache_try(m,a,b,xf,speculative,cache);decided {return separation}
@@ -1156,7 +1162,7 @@ collide_rounded :: proc(w:^World,m:^Local_Manifold,a,b:^Shape,xf:Transform,specu
             separation=collide_boxes(m,a.size-ra,b.size-rb,xf,spec)
         } else {
             hull_b:=b.type==.Box?box_hull(&storage_b,b.size-rb):shape_hull_of(w,b,true,&scaled_b)^
-            separation=collide_hulls(m,&hull_a,&hull_b,xf,spec,sat)
+            separation=collide_hulls(m,&hull_a,&hull_b,xf,spec,sat,w.step.avx2)
         }
         if !sat_decides(m,separation,spec) {
             // The cores are apart and their nearest features are off the axes of the SAT: GJK.
