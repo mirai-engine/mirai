@@ -781,7 +781,6 @@ status_write :: proc(s:^Net_Session,w:core.World_Ref,frame:u64,tick:u64,problems
         }
     }
     os.write_string(file,"end\n")
-    os.flush(file)
 }
 
 // Whether this application serves a session now.
