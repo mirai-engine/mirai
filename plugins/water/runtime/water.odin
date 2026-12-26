@@ -5,6 +5,7 @@ import "core:math/linalg"
 import "core:os"
 import "mirai:asset"
 import "mirai:core"
+import "mirai:engine/camera"
 import "mirai:engine/input"
 import render "mirai:engine/render"
 import "mirai:engine/scene"
@@ -252,6 +253,7 @@ Water_Gpu :: struct {
     pipelines:struct {photons,caustics,band,focus,over:render.Pipeline},
     bodies:[CAPACITY]Gpu_Body,
     boxes:[CAPACITY]mm.Transform,
+    kept:[CAPACITY]phys.Fluid_Info,     // the fluid each body was made of
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     optics:[CAPACITY]Body_Optics,
     count:int,
@@ -734,7 +736,6 @@ water_render :: proc(
     near:=lens_reach(view)+LENS_WIDTH
     lens:bit_set[0..<CAPACITY]
     materials:[CAPACITY]u32
-    kept:[CAPACITY]phys.Fluid_Info
     pending:[CAPACITY]Body_Medium
     pending_count:=0
     for info,i in found[:count] {
@@ -789,7 +790,7 @@ water_render :: proc(
         pending[pending_count-1].size,pending[pending_count-1].speed=look.caustics_size,look.caustics_speed
         if abs(view.position.y-top)<=near+reach {lens+={state.count}}
         materials[state.count]=made.row
-        kept[state.count]=info
+        state.kept[state.count]=info
         state.waves[state.count]=desc.waves
         optics:=Body_Optics{linalg.clamp(look.scatter_color,0,1),water_maps(app.assets,info.entity,look,problems)}
         if was_wet && state.count<previous {
@@ -822,42 +823,13 @@ water_render :: proc(
         o.read=o.drawn || state.wet && view.position.y<=body.surface.x+body.absorption.w
     }
     state.sun_radius=render.sun_radius(app.renderer)
-    eye,eye_entity,eye_in:=phys.fluid_at(physics,view.position)
-    // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
-    // steps, or the clock of the application without Play), so the surface over the eye is found there.
-    if eye_in && eye.normal.y>0 {eye.height=eye_surface(state,kept[:state.count],eye_entity,view.position,eye.height)}
-    // Pass every water surface's wave top and higher-priority dry cuts so glass
-    // clips the surface per fragment and integrates only wet ray segments.
-    margins:[ROOMS]f32
-    clear:f32 // m from the eye, of the water it is under the surface of or in a dry room of
-    for &room,i in state.rooms[:state.room_count] {margins[i]=room_margin(&room,view.position)}
-    for info,i in kept[:state.count] {
-        cuts:[ROOMS]render.Media_Body
-        count:=0
-        inside:=false
-        for room,j in state.rooms[:state.room_count] {
-            if room.priority<=info.desc.priority {break}
-            inside||=margins[j]>=0
-            if margins[j]>near {lens-={i}}
-            cuts[count]=room.media
-            count+=1
-        }
-        follows:=eye_in && eye.normal.y>0 && info.entity==eye_entity
-        if !inside && !follows && count==0 {continue}
-        surface:=info.top
-        if inside {
-            if info.desc.shape!=.Plane && !phys.fluid_holds(physics,info.fluid,view.position) {continue}
-            surface=eye_surface(state,kept[:state.count],info.entity,view.position,info.top)
-        } else if follows {
-            surface=eye.height
-        }
-        if look,custom:=core.get(waters,info.entity);custom && (inside || follows) && view.position.y<surface {clear=max(clear,look.start_distance)}
-        render.frame_solid_top(app.renderer,u64(info.entity),base.name_hash("water"),view.position,surface,cuts[:count])
+    // Deep in a room that is cut out of it, the near plane crosses no line of a surface.
+    for &room in state.rooms[:state.room_count] {
+        if room_margin(&room,view.position)<=near {continue}
+        for info,i in state.kept[:state.count] {if room.priority>info.desc.priority {lens-={i}}}
     }
-    // The eye under the surface of a water: the view exposes for the light that comes down around it.
-    render.frame_eye_medium(app.renderer,eye_in && eye.density>0?eye.height-view.position.y:0,clear)
-    for info,i in kept[:state.count] {
-        lake:=info.desc.shape==.Plane?nil:&kept[i]
+    for info,i in state.kept[:state.count] {
+        lake:=info.desc.shape==.Plane?nil:&state.kept[i]
         seen:=views || band_seen(view,info.top,phys.waves_reach(info.desc.waves))
         sheet_place(state,app.assets,app.renderer,&app.extras,view,i,info.entity,materials[i],physics,lake,seen)
     }
@@ -879,6 +851,64 @@ water_render :: proc(
         state.pipelines.over=render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha})
         if state.pipelines.over!=0 {render.frame_node(app.renderer,{stage=.Blend,name="water over",record=over_record,user=state})}
     }
+}
+
+// The water over the eye of each view of the frame, once each has its camera (camera.camera_local_views): that
+// of the View, which a capture draws too, and those of the local players that share the screen.
+@(step="render",loops="game editor",after="camera_local_views")
+water_eyes :: proc(
+    state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),view:core.View,
+    locals:core.Ref(camera.Local_Views),seats:core.Ref(input.Seats),renderer:^render.Renderer,
+) {
+    if renderer==nil {return}
+    eye_place(state,waters,physics,renderer,view.position)
+    if locals.ptr==nil || seats.ptr==nil || seats.local_count<2 {return}
+    for &local in locals.items[:min(seats.local_count,len(locals.items))] {
+        if local.camera!=core.NONE && local.position!=view.position {eye_place(state,waters,physics,renderer,local.position)}
+    }
+}
+
+// Pass the wave top of every water surface over an eye and its higher-priority
+// dry cuts, so glass clips the surface per fragment and integrates only wet
+// ray segments, and what the water the eye is under does to its view.
+@(private)
+eye_place :: proc(state:^Water_Gpu,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),renderer:^render.Renderer,at:[3]f32) {
+    kept:=state.kept[:state.count]
+    eye,entity,found:=phys.fluid_at(physics,at)
+    // The physics answers at the time of the world; the waves are drawn at state.time (between its last two
+    // steps, or the clock of the application without Play), so the surface over the eye is found there.
+    if found && eye.normal.y>0 {eye.height=eye_surface(state,kept,entity,at,eye.height)}
+    margins:[ROOMS]f32
+    for &room,i in state.rooms[:state.room_count] {margins[i]=room_margin(&room,at)}
+    clear:f32 // m from the eye, of the first water in priority order it is under the surface of or in a dry room of
+    under:Maybe(i32) // its priority
+    for info in kept {
+        cuts:[ROOMS]render.Media_Body
+        count:=0
+        inside:=false
+        for room,j in state.rooms[:state.room_count] {
+            if room.priority<=info.desc.priority {break}
+            inside||=margins[j]>=0
+            cuts[count]=room.media
+            count+=1
+        }
+        follows:=found && eye.normal.y>0 && info.entity==entity
+        if !inside && !follows && count==0 {continue}
+        surface:=info.top
+        if inside {
+            if info.desc.shape!=.Plane && !phys.fluid_holds(physics,info.fluid,at) {continue}
+            surface=eye_surface(state,kept,info.entity,at,info.top)
+        } else if follows {
+            surface=eye.height
+        }
+        if first,held:=under.?;(inside || follows) && at.y<surface && (!held || info.desc.priority>first) {
+            look,custom:=core.get(waters,info.entity)
+            under,clear=info.desc.priority,custom?look.start_distance:WATER_DEFAULT.start_distance
+        }
+        render.frame_solid_top(renderer,u64(info.entity),base.name_hash("water"),at,surface,cuts[:count])
+    }
+    // The view exposes for the light that comes down around an eye under the surface.
+    render.frame_eye_medium(renderer,at,found && eye.density>0?eye.height-at.y:0,clear)
 }
 
 // The dry rooms of the frame, the nearest to the view, and what they take out of the fog. What of the light

@@ -195,10 +195,10 @@ float3 glass_composite(int2 p, float2 uv, float depth) {
     bool shared = seen.probes && glass_probes_shared(s);
     Solid_Way way = (Solid_Way)0;
     if (leaving && covered > 0.0) {
-        // What is left of the clear way from the eye goes on past the reflection.
+        // What is left of the clear way from the eye goes on past the reflection, as part of its way.
         float3 inside = reflect(-g.view, g.normal);
         float clear = max(media_clear() - eye_distance(g.position), 0.0);
-        way = solid_way(m, instance, g.position + clear * inside, inside, params.max_distance, params.medium_top);
+        way = solid_way(m, instance, g.position + clear * inside, inside, max(params.max_distance - clear, 0.0), params.medium_top);
     }
     // What the probes give a face the view enters and one it leaves, through
     // one call: a second would be a second copy of the read of the volume.

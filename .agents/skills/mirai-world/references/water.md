@@ -12,11 +12,13 @@ Simulated fluids are the external plugin `fluids`
   [glass](../../mirai-rendering/references/materials.md#glass) with the program `Water_Surface`.
 - **`Water.opacity`** is of the view that enters: it lowers the transmission of the derived glass
   and tints it, and `clear_exit` keeps the sky whole from below. At 1 the surface is no glass.
-- **`Water.start_distance`** is of the view from under the surface: `render.frame_eye_medium` gives
-  it for the eye (also in a dry room under it), and the ways of the view alone read it
-  (`media_clear`): the solid of the glass, its reflection from inside, blends and particles, and the
-  fog. The light coming down, the view from above and other cameras ignore it. A river has no medium
-  and a zone keeps the start of the water around it.
+- **`Water.start_distance`** is of the view from under the surface. `water_eyes` gives it to
+  `render.frame_eye_medium` for the eye of the View and of each local player (also in a dry room
+  under it), from the first water in priority order over that eye, with the wave top and the dry
+  cuts. The ways of the view alone read it (`media_clear`): the solid of the glass, its reflection
+  from inside as part of its way, blends and particles, and the fog. The light coming down, the view
+  from above and the cameras of textures and portals ignore it. A river has no medium and a zone
+  keeps the start of the water around it.
 - **One surface:** physics evaluates the waves and the shader repeats the same terms, so what floats
   matches what is drawn. Waves too short for the grid pass to the normal, and what does not fit in a
   pixel, to the roughness.

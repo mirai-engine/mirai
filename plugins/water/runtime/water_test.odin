@@ -414,6 +414,42 @@ the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
     }
 }
 
+// Where waters lie over each other the view from a dry room starts where the first of them in priority order
+// that is over the eye does, whichever comes first or is clear the farthest.
+@(test)
+the_water_that_wins_over_the_eye_says_where_it_starts :: proc(t:^testing.T) {
+    Body :: struct {priority:i32,top,start:f32}
+    sea,lake,deep:=Body{0,10,40},Body{2,8,5},Body{4,-3,60}
+    for c in ([]struct{name:string,bodies:[]Body,room:i32,clear:f32}{
+        {"the sea alone",{sea},9,40},
+        {"a lake in the sea",{sea,lake},9,5},
+        {"listed first",{lake,sea},9,5},
+        {"one under the eye does not count",{deep,sea,lake},9,5},
+        {"a room the lake outranks",{lake,sea},1,40},
+        {"no room",{lake,sea},-1,0},
+    }) {
+        state:=new(Water_Gpu)
+        defer free(state)
+        entities:core.Entities
+        waters:core.Table(Water)
+        defer {core.entities_destroy(&entities);core.table_destroy(&waters)}
+        for body,i in c.bodies {
+            entity:=core.create(&entities)
+            core.table_append(&waters,entity,Water{start_distance=body.start})
+            state.kept[i]={entity=entity,top=body.top,desc={shape=.Plane,density=1000,priority=body.priority,position={0,body.top,0}}}
+        }
+        state.count,state.ripple_body=len(c.bodies),-1
+        box:=mm.Transform{{0,0,0},mm.QUAT_IDENTITY,{4,4,4}}
+        state.rooms[0]={box=box,priority=c.room,media={to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(box)))}}
+        state.room_count=1
+        r:=new(render.Renderer)
+        defer free(r)
+        eye_place(state,core.read(&waters),{},r,{0.5,0.5,0})
+        got:=r.eye_media[0].clear if r.eye_medium_count>0 else 0
+        testing.expectf(t,got==c.clear,"%s: clear to %v m, not %v",c.name,got,c.clear)
+    }
+}
+
 // The surface over the eye takes the ripples the sheet draws: an eye 5 cm under the still surface but under
 // a crest of 20 cm is under the water, as the sheet it sees is over it.
 @(test)

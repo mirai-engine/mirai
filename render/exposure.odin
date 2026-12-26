@@ -237,7 +237,7 @@ pass_exposure :: proc(p: ^Pass) -> bool {
 	Adapt :: struct {manual: u32, ev100, compensation, adaptation: f32, range: [2]f32, dt, light_scale: f32, generation: u32, eye_depth: f32, pad: [2]u32}
 	adaptation := f32(0) if exposure_should_snap(r, view) else max(e.adaptation, 0)
 	adapt := Adapt{manual = 1 if e.mode == .Manual else 0, ev100 = e.ev100, compensation = e.compensation, adaptation = adaptation, range = e.range if e.range != {} else AUTO_EXPOSURE_RANGE, dt = r.delta_time, light_scale = scale, generation = view.exposure_generation}
-	if p.camera.position == r.frame_eye {adapt.eye_depth = r.eye_depth}
+	adapt.eye_depth = eye_medium_at(r, p.camera.position).depth
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Exposure_Adapt])
 	set_params(cmd, &adapt)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, view.exposure_histogram)

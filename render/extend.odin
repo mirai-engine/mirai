@@ -277,17 +277,38 @@ resource_declared :: proc "contextless" (r: ^Renderer, resource: Render_Resource
 	return at >= 0 && at < EXTENSION_RESOURCE_CAPACITY && r.resource_names[at] != 0
 }
 
-// Tells the next frame that the eye of its camera (Frame_Desc.camera) is this
-// many metres under the surface of a body of frame_media: the meter of every
-// view drawn from that eye takes the sky as what that water, as it is there,
-// lets down to it (sky_card of exposure_adapt.comp), so it exposes for what is
-// around it. Without asking, in the air. Ask in each frame it lasts.
+// Tells the next frame that an eye of its views, in the world as that of
+// frame_solid_top, is this many metres under the surface of a body of
+// frame_media: the meter of a view drawn from that eye takes the sky as what
+// that water, as it is there, lets down to it (sky_card of
+// exposure_adapt.comp), so it exposes for what is around it. A view whose eye
+// was not given is in the air. Ask for each eye, in each frame it lasts; past
+// EYE_MEDIA a frame, or not finite, ignored.
 // clear: metres from that eye the bodies take and scatter nothing of what the
 // view sees; the light that comes down through them stays. An eye in a dry
 // room under the surface gives it with a depth of 0.
-frame_eye_medium :: proc(r: ^Renderer, depth: f32, clear: f32 = 0) {
-	r.eye_depth = depth if depth > 0 && depth < 1e30 else 0
-	r.eye_clear = clear if clear > 0 && clear < 1e30 else 0
+EYE_MEDIA :: VIEW_CAPACITY + 1 // the views of the window, and the camera of the frame, which a capture draws
+Eye_Medium :: struct {
+	eye:          Vec3,
+	depth, clear: f32,
+}
+frame_eye_medium :: proc(r: ^Renderer, eye: Vec3, depth: f32, clear: f32 = 0) {
+	medium := Eye_Medium{eye, depth if depth > 0 && depth < 1e30 else 0, clear if clear > 0 && clear < 1e30 else 0}
+	if r.eye_medium_count >= EYE_MEDIA || eye - eye != {} || medium.depth + medium.clear == 0 {return}
+	r.eye_media[r.eye_medium_count] = medium
+	r.eye_medium_count += 1
+}
+
+// What frame_eye_medium said of the eye of a camera, from the origin of the
+// frame: the nearest within SOLID_TOP_EYE, else the air.
+@(private)
+eye_medium_at :: proc "contextless" (r: ^Renderer, camera: Vec3) -> (medium: Eye_Medium) {
+	nearest := SOLID_TOP_EYE
+	for given in r.eye_media[:r.eye_medium_count] {
+		gap := linalg.abs(origin_point(given.eye, r.origin) - camera)
+		if most := max(gap.x, gap.y, gap.z); most < nearest {nearest, medium = most, given}
+	}
+	return
 }
 
 // The height of the surface of a solid of glass over an eye of the next
@@ -300,8 +321,8 @@ frame_eye_medium :: proc(r: ^Renderer, depth: f32, clear: f32 = 0) {
 // object and owner: those of its instance (Instance_Desc.object_id,
 // copy_owner). Ask in each frame it lasts; past SOLID_TOPS a frame, or not
 // finite, ignored.
-SOLID_TOPS :: 8
-SOLID_TOP_EYE :: f32(0.05) // m: how near a pass's camera is to the eye a top was given for to take it
+SOLID_TOPS :: MEDIA_BODIES * EYE_MEDIA
+SOLID_TOP_EYE :: f32(0.05) // m: how near a pass's camera is to the eye a top or a medium was given for to take it
 // solid_cuts.slang.
 Solid_Cuts :: struct {
 	count: u32,

@@ -8,6 +8,8 @@ import "core:path/filepath"
 import "core:testing"
 import "core:slice"
 import "mirai:core"
+import "mirai:engine/camera"
+import "mirai:engine/input"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
@@ -51,6 +53,8 @@ Gpu_Fixture :: struct {
 	media:    fog.Fog_Media,
 	fog:      ^fog.Fog_Gpu, // with it the frames draw the fog of the water too
 	cube:     gpu.Mesh_Handle,
+	seats:    input.Seats,
+	locals:   camera.Local_Views,
 }
 
 @(private = "file")
@@ -105,18 +109,27 @@ Frame_Light :: struct {
 	sky: [3]f32,
 }
 
+// The water as the loop renders it, with the local views when players share the screen.
+@(private = "file")
+waters_render :: proc(f: ^Gpu_Fixture, view: core.View, settings := Water_Settings{}) {
+	w := &f.world
+	waters := core.read(&w.waters)
+	water_render(&f.state, &f.media, waters, {&w.state}, settings, view, &f.app, {}, {}, {}, core.read(&w.volumes), core.read(&w.worlds), {&f.seats}, core.read(&w.fluids), core.read(&w.parents), nil, &f.host.problems)
+	water_eyes(&f.state, waters, {&w.state}, view, {&f.locals}, {&f.seats}, &f.renderer)
+}
+
 // A frame of the water of the physics over a dark floor at y 0 and what is
 // shown with it, seen straight from above by default, and its pixels.
 @(private = "file")
 water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {0.4, 0.5, 0.6}}, shown: []gpu.Instance_Desc = nil, settings := Water_Settings{},
-	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}) -> (pixels: []u8, ok: bool) {
+	camera := gpu.Camera{position = {0, 14, 0.01}, forward = {0, -1, -0.001}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}, views: []gpu.Frame_View = nil) -> (pixels: []u8, ok: bool) {
 	view := core.View{position = camera.position, rotation = mm.quat_between({0, 0, -1}, camera.forward), fov = mm.PI / 3, near = camera.near, far = camera.far, size = {WIDTH, HEIGHT}}
 	for _ in 0 ..< 4 {
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		test_world_settle(&f.world)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+		waters_render(f, view, settings)
 		if f.fog != nil {
 			fogs: core.Table(fog.Fog_Volume)
 			splines: core.Table(volume.Spline)
@@ -131,7 +144,7 @@ water_frame :: proc(t: ^testing.T, f: ^Gpu_Fixture, light := Frame_Light{sky = {
 		sun := gpu.Sun_Desc{direction = light.sun, color = {1, 1, 1}, illuminance = 3, enabled = light.sun != {}, scattering = 1}
 		gpu.scene_set_environment(&f.renderer, sun, {sky = light.sky})
 		testing.expect(t, gpu.scene_update(&f.renderer, 0, instances[:], true), f.renderer.error)
-		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera}), f.renderer.error)
+		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, views = views}), f.renderer.error)
 	}
 	rhi.device_wait_idle(f.device)
 	pixels, _, _, ok = gpu.renderer_capture(&f.renderer)
@@ -690,6 +703,97 @@ a_water_begins_at_its_start_distance_for_a_view_under_it :: proc(t: ^testing.T) 
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Two players share the screen: each view has the clear way and the exposure depth of the water over its own
+// eye, whichever comes first, as when it has the screen for itself.
+@(test)
+each_view_of_a_split_screen_takes_the_water_over_its_own_eye :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	w := &f.world
+	look := Water{attenuation_color = {0.5, 0.7, 0.9}, attenuation_distance = 4, scatter_color = {0.2, 0.6, 0.8}, sun_scale = 1, ambient_scale = 1}
+	// Two lakes side by side, each clear to another distance, and a wall 8 m before each eye.
+	shown: [3]gpu.Instance_Desc
+	eyes := [3][3]f32{{-15, 14, 0}, {15, 14, 0}, {-15, 24, 0}} // under the first, under the second, over the first
+	for eye, i in eyes {
+		shown[i] = {object_id = u64(10 + i), mesh = f.cube, transform = mm.transform_matrix({eye - {0, 0, 8.5}, mm.QUAT_IDENTITY, {4, 4, 1}}), tint = {0.8, 0.8, 0.8}}
+		if i == 2 {continue}
+		lake := core.create(&w.entities)
+		core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
+		core.add(&w.volumes, lake, volume.box({12, 6, 20}))
+		core.add(&w.transforms, lake, core.Transform{{eye.x, 14, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+		look.start_distance = f32(1000) if i == 0 else 4
+		core.add(&w.waters, lake, look)
+	}
+	light := Frame_Light{sky = {1, 1, 1}}
+	camera_at :: proc(eye: [3]f32) -> gpu.Camera {
+		return {position = eye, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	}
+	halves := [2][4]i32{{0, 0, WIDTH / 2, HEIGHT}, {WIDTH / 2, 0, WIDTH / 2, HEIGHT}}
+	alone: [3][3]i32
+	for eye, i in eyes {
+		seen := []gpu.Frame_View{{camera = camera_at(eye), rect = halves[0]}}
+		pixels, ok := water_frame(t, f, light, shown[:], camera = camera_at(eye), views = seen)
+		if !ok {return}
+		defer delete(pixels)
+		alone[i] = pixel_at(pixels, WIDTH / 4, HEIGHT / 2)
+	}
+	testing.expectf(t, differs(alone[0], alone[1]) && differs(alone[0], alone[2]) && differs(alone[1], alone[2]), "the three eyes see the wall another way: %v", alone)
+	f.seats.local_count = 2
+	for pair in ([][2]int{{0, 1}, {1, 0}, {0, 2}, {2, 0}, {1, 2}, {2, 1}}) {
+		seen: [2]gpu.Frame_View
+		for eye, slot in pair {
+			seen[slot] = {camera = camera_at(eyes[eye]), rect = halves[slot]}
+			f.locals.items[slot] = {camera = core.Entity(1), slot = u8(slot + 1), position = eyes[eye]}
+		}
+		pixels, ok := water_frame(t, f, light, shown[:], camera = camera_at(eyes[pair[0]]), views = seen[:])
+		if !ok {return}
+		defer delete(pixels)
+		for eye, slot in pair {
+			got := pixel_at(pixels, WIDTH / 4 + slot * WIDTH / 2, HEIGHT / 2)
+			testing.expectf(t, !differs(got, alone[eye]), "views %v: slot %d sees the wall %v, alone %v", pair, slot, got, alone[eye])
+		}
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The clear way that is left at the surface is part of the way of its reflection, not more of it: where it is as
+// long as that way, the reflection takes and sends nothing.
+@(test)
+the_clear_way_is_part_of_the_reflection_under_the_surface :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	f.renderer.settings.gi_max_distance = 6
+	w := &f.world
+	sea := core.create(&w.entities)
+	core.add(&w.fluids, sea, phys.FLUID_DEFAULT)
+	core.add(&w.volumes, sea, volume.plane())
+	core.add(&w.transforms, sea, core.Transform{{0, 4, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
+	look := Water{attenuation_color = {0.5, 0.7, 0.9}, attenuation_distance = 4, scatter_color = {0.2, 0.6, 0.8}, sun_scale = 1, ambient_scale = 1}
+	// 1.1 rad from straight up, 1.1 m of water before the surface: past the critical angle.
+	camera := gpu.Camera{position = {0, 3.5, 0}, forward = {math.sin(f32(1.1)), math.cos(f32(1.1)), 0}, up = {0, 1, 0}, fov_y = 20, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
+	seen: [4][3]f32
+	for start, i in ([4]f32{1000, 7.5, 4, 0}) {
+		look.start_distance = start
+		core.add(&w.waters, sea, look)
+		pixels, ok := water_frame(t, f, {sky = {1, 1, 1}}, camera = camera)
+		if !ok {return}
+		delete(pixels)
+		seen[i] = light_at(t, f, f.renderer.main.targets.display, WIDTH / 2, HEIGHT / 2)
+	}
+	testing.expectf(t, linalg.length(seen[1] - seen[0]) < 1e-3, "past the whole way of the reflection a farther start changes nothing: %v, %v", seen[1], seen[0])
+	// The surface is clear to both: what is left of the way, 3.1 and 0 m of the 6, tells them apart.
+	loss := absorption(look)
+	for c in 0 ..< 3 {
+		kept := math.exp(-loss[c] * (6 - (4 - 0.5 / math.cos(f32(1.1)))))
+		testing.expectf(t, seen[2][c] >= kept * seen[0][c] - 0.02 && abs(seen[2][c] - seen[0][c]) > 0.01, "channel %d: %v of %v past a start at 4 m, no less than %v of it", c, seen[2][c], seen[0][c], kept)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // Past the critical angle the surface reflects the water its maps say, not its own scatter_color, though the
 // reflected view goes on far past the walls of a lake.
 @(test)
@@ -1172,7 +1276,7 @@ a_view_under_the_water_exposes_for_the_light_down_there :: proc(t: ^testing.T) {
 			core.queue_clear(&f.media.queue)
 			test_world_settle(&f.world)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+			waters_render(f, view)
 			host.assets_commit(&f.assets)
 			instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 			append(&instances, gpu.Instance_Desc{object_id = 1, mesh = f.cube, transform = mm.transform_matrix({{0, -0.5, 0}, mm.QUAT_IDENTITY, {40, 1, 40}}), tint = {0.5, 0.5, 0.5}})
@@ -1368,7 +1472,7 @@ ocean_storm :: proc(t: ^testing.T, f: ^Gpu_Fixture, s: phys.Fluid_Spectrum, fram
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+		waters_render(f, view)
 		erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
@@ -1475,7 +1579,7 @@ surface_heights :: proc(t: ^testing.T, f: ^Gpu_Fixture, desc: phys.Fluid_Desc, r
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+		waters_render(f, view)
 		run.pipeline = erender.stage_pipeline(&f.renderer, {stage = .Geometry, shader = "water_surface_test", name = "water surface test"})
 		if run.pipeline == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 		erender.frame_node(&f.renderer,{stage=.Geometry,name="surface run",record=surface_run_record,user=run})
@@ -1672,7 +1776,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 			clear(&f.app.extras.instances)
 			core.queue_clear(&f.media.queue)
 			phys.test_step(&f.world.physics, &f.host, 0)
-			water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, settings, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+			waters_render(f, view, settings)
 			// The pipelines of the light under the water, ready from the next frame.
 			if i == 0 {gpu.renderer_pipelines_wait(&f.renderer)}
 			host.assets_commit(&f.assets)
@@ -1829,7 +1933,7 @@ ocean_frames :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, frames:
 		clear(&f.app.extras.instances)
 		core.queue_clear(&f.media.queue)
 		phys.test_step(&f.world.physics, &f.host, 0)
-		water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+		waters_render(f, view)
 		host.assets_commit(&f.assets)
 		instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
 		append(&instances, ..f.app.extras.instances[:])
@@ -1895,7 +1999,7 @@ ocean_foam_after :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera, away: gpu.Camer
 	clear(&f.app.extras.instances)
 	core.queue_clear(&f.media.queue)
 	phys.test_step(&f.world.physics, &f.host, 0)
-	water_render(&f.state, &f.media, core.read(&f.world.waters), {&f.world.state}, {}, view, &f.app, {}, {}, {}, core.read(&f.world.volumes), core.read(&f.world.worlds), {}, core.read(&f.world.fluids), core.read(&f.world.parents), nil, &f.host.problems)
+	waters_render(f, view)
 	erender.frame_node(&f.renderer,{stage=.Geometry,name="record",record=record,user=rawptr(&read)})
 	host.assets_commit(&f.assets)
 	instances := make([dynamic]gpu.Instance_Desc, context.temp_allocator)
