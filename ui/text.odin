@@ -31,6 +31,7 @@ Text_Span :: struct {
 Text_Open :: struct {
     open,measure,hits,selectable:bool,
     style:Text_Style,
+    text_mark:int, // a measurement gives the bytes of its spans back at the end
 }
 
 @(private)
@@ -64,7 +65,7 @@ text_begin :: proc(ctx:^Context,style:Text_Style,line:f32=0,measure:=false) -> b
         ctx.stats.dropped_elements+=1
         return false
     }
-    o^={open=true,measure=measure,style=style}
+    o^={open=true,measure=measure,style=style,text_mark=ctx.text_length}
     return true
 }
 
@@ -116,7 +117,7 @@ text_link :: proc(ctx:^Context,id:Id,content:string,span:Text_Span={}) -> Intera
 text_span_widget :: proc(ctx:^Context,content:string,span:Text_Span,widget:i32) {
     o:=&ctx.text_open
     if !o.open || content=="" {return}
-    stored:=content if o.measure else text_store(ctx,content)
+    stored:=text_store(ctx,content)
     if stored!="" {text_put(ctx,{text=stored,look=span,widget=widget})}
 }
 // Room as wide as a space of the text begun, where a word ends: what joins two
@@ -148,6 +149,7 @@ text_end :: proc(ctx:^Context,layout:Layout={},id:Id=0,reveal:f32=1,fade:f32=0) 
     text:=&t.texts[t.text_count]
     if o.measure {
         t.span_count=int(text.spans_first)
+        ctx.text_length=o.text_mark
         return
     }
     revealed:i32
@@ -185,6 +187,7 @@ text_end_height :: proc(ctx:^Context,width:f32,fit:=true) -> f32 {
     }
     height:=layout_text_wrap(t,&ctx.font,text,room,false)
     t.span_count=int(text.spans_first)
+    if o.measure {ctx.text_length=o.text_mark}
     return context_whole(ctx,height)
 }
 
@@ -204,7 +207,8 @@ text :: proc(ctx:^Context,content:string,style:Text_Style,width:Size=FIT,height:
 // Height at the available width. Set fit=false for a GROW or fixed text.
 text_height :: proc(ctx:^Context,content:string,style:Text_Style,width:f32,fit:=true) -> f32 {
     if !text_begin(ctx,style,measure=true) {return 0}
-    text_span(ctx,content)
+    // This single span is consumed before the caller can reuse its buffer.
+    if content!="" {text_put(ctx,{text=content})}
     return text_end_height(ctx,width,fit)
 }
 

@@ -6,6 +6,26 @@ import "core:testing"
 // Text as a leaf of the layout, the baseline of a row and the rows of a grid.
 
 @(test)
+measuring_spans_keeps_their_bytes_until_the_end_and_releases_them :: proc(t:^testing.T) {
+    ctx:Context
+    if !testing.expect(t,test_context_init(&ctx,TEST_FONT)) {return}
+    defer context_destroy(&ctx)
+    style:=Text_Style{size=14,wrap=.Words}
+    width:=text_width(&ctx.font,"W",style.size)+1
+    wanted:=text_height(&ctx,"WWWW",style,width,fit=false)
+    prior:=text_store(&ctx,"previous")
+    for cancel in ([2]bool{false,true}) {
+        if !testing.expect(t,text_begin(&ctx,style,measure=true)) {return}
+        buffer:=[4]u8{'W','W','W','W'}
+        text_span(&ctx,string(buffer[:]))
+        buffer={'i','i','i','i'}
+        if cancel {text_end(&ctx)} else {testing.expect_value(t,text_end_height(&ctx,width,fit=false),wanted)}
+        testing.expect_value(t,ctx.text_length,len(prior))
+        testing.expect_value(t,prior,"previous")
+    }
+}
+
+@(test)
 a_text_breaks_to_the_width_the_layout_gives_it_in_the_same_frame :: proc(t:^testing.T) {
     ctx:Context
     testing.expect(t,test_context_init(&ctx,TEST_FONT))

@@ -148,7 +148,7 @@ Edit_Lines :: struct {
 text_edit_lines :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> (it:Edit_Lines) {
     it.text=text_edit_value(e)
     if !text_begin(ctx,{font=e.font,size=size,letter_spacing=e.spacing,line_height=e.line_height,wrap=.Words if e.multiline && e.wrap>0 else .None},measure=true) {return}
-    text_span(ctx,it.text)
+    if it.text!="" {text_put(ctx,{text=it.text})}
     ctx.text_open.open=false
     t:=&ctx.layout
     text:=&t.texts[t.text_count]

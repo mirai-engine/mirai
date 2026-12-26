@@ -61,6 +61,8 @@ leaf (`text.odin`). `FIT` asks for one line and keeps at least the widest word. 
 widths pass `fit=false` to `text_height` or `text_end_height`, which measures breaks inside long
 words. Fields scroll without an ellipsis, so every character stays reachable. `letter_spacing` is in
 em and is added after every character as in CSS, so a run measures the sum of its parts.
+Measured spans retain their text until the measurement ends. `text_end_height` returns their bytes
+to the frame buffer, so callers can reuse a formatting buffer between spans.
 
 ## Draw list
 
