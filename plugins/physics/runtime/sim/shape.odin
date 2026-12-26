@@ -57,7 +57,9 @@ hull_rebuild :: proc(w:^World,h:Hull_Handle,desc:Hull_Desc) -> bool {
         next:Hull
         if !hull_init(&next,desc,context.temp_allocator) {return false}
         copy(old.vertices,next.vertices);copy(old.planes,next.planes);copy(old.face_edges,next.face_edges);copy(old.edges,next.edges)
+        copy(old.lanes,next.lanes);copy(old.edge_lanes,next.edge_lanes)
         next.vertices,next.planes,next.face_edges,next.edges,next.share=old.vertices,old.planes,old.face_edges,old.edges,old.share
+        next.lanes,next.edge_lanes=old.lanes,old.edge_lanes
         old^=next
     } else {
         next:Hull

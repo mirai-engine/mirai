@@ -1,6 +1,7 @@
 package mirai_physics
 
 import "core:mem"
+import "core:simd"
 import "base:intrinsics"
 import "base:runtime"
 import "mirai:std/geom"
@@ -30,7 +31,67 @@ Hull :: struct {
     // they are and the edges are rounded. The rest (bounds, mass, debug lines) is the hull as given.
     convex_radius:f32,
     core:^Hull, // nil without a convex radius
+    // The same as lanes, for collisions; nil in the hulls made for one of them (boxes, triangles, scaled hulls).
+    lanes:[]f32, // x, y and z of the vertices, then of the normals (hull_lanes)
+    edge_lanes:[]Hull_Edge_Lanes,
     share:^Geometry_Share, // nil while one holds it; that of its core stays nil
+}
+
+// The planes of the two faces of eight edges, half edges 2k and 2k+1, and the cosine between them.
+@(private) Hull_Edge_Lanes :: struct {n1:[3]Wide,d1:Wide,n2:[3]Wide,d2,cosine:Wide}
+
+// Vectors as lanes. Past the last one up to a whole group come copies of the first one.
+@(private) Lane_Vectors :: struct {x,y,z:[^]f32}
+@(private)
+lane_vectors_at :: #force_inline proc "contextless" (v:Lane_Vectors,at:int) -> [3]Wide {return {wide_at(v.x,at),wide_at(v.y,at),wide_at(v.z,at)}}
+@(private) lanes_whole :: #force_inline proc "contextless" (count:int) -> int {return (count+WIDE-1)/WIDE*WIDE}
+
+@(private) Hull_Lanes :: struct {vertices,normals:Lane_Vectors}
+@(private) HULL_LANES_MAX :: 3*(HULL_MAX_VERTICES+1)+3*(HULL_MAX_FACES+1)
+@(private) Hull_Lane_Storage :: [HULL_LANES_MAX]f32
+
+@(private)
+hull_lanes_fill :: proc "contextless" (hull:^Hull,out:[^]f32) #no_bounds_check {
+    vertices,faces:=lanes_whole(len(hull.vertices)),lanes_whole(len(hull.planes))
+    for i in 0..<vertices {
+        v:=hull.vertices[i<len(hull.vertices)?i:0]
+        out[i],out[vertices+i],out[2*vertices+i]=v.x,v.y,v.z
+    }
+    for i in 0..<faces {
+        n:=hull.planes[i<len(hull.planes)?i:0].n
+        out[3*vertices+i],out[3*vertices+faces+i],out[3*vertices+2*faces+i]=n.x,n.y,n.z
+    }
+}
+
+// The lanes of a hull, its own or, without them, made in storage.
+@(private)
+hull_lanes :: #force_inline proc "contextless" (hull:^Hull,storage:^Hull_Lane_Storage) -> Hull_Lanes #no_bounds_check {
+    vertices,faces:=lanes_whole(len(hull.vertices)),lanes_whole(len(hull.planes))
+    base:=([^]f32)(raw_data(hull.lanes))
+    if base==nil {
+        base=raw_data(storage[:])
+        hull_lanes_fill(hull,base)
+    }
+    normals:=base[3*vertices:]
+    return {{base,base[vertices:],base[2*vertices:]},{normals,normals[faces:],normals[2*faces:]}}
+}
+
+@(private)
+hull_lanes_make :: proc(hull:^Hull,allocator:mem.Allocator) -> bool {
+    error:mem.Allocator_Error
+    if hull.lanes,error=make([]f32,3*lanes_whole(len(hull.vertices))+3*lanes_whole(len(hull.planes)),allocator);error!=nil {return false}
+    if hull.edge_lanes,error=make([]Hull_Edge_Lanes,lanes_whole(len(hull.edges)/2)/WIDE,allocator);error!=nil {return false}
+    hull_lanes_fill(hull,raw_data(hull.lanes))
+    for i in 0..<len(hull.edges)/2 {
+        group,lane:=&hull.edge_lanes[i/WIDE],i%WIDE
+        a,b:=hull.planes[hull.edges[2*i].face],hull.planes[hull.edges[2*i+1].face]
+        lane_set3(&group.n1,lane,a.n)
+        lane_set3(&group.n2,lane,b.n)
+        lane_set(&group.d1,lane,a.d)
+        lane_set(&group.d2,lane,b.d)
+        lane_set(&group.cosine,lane,dot(a.n,b.n))
+    }
+    return true
 }
 
 // Faces are loops of vertex indices, counter-clockwise seen from outside: face i has face_counts[i]
@@ -158,7 +219,7 @@ hull_init :: proc(hull:^Hull,desc:Hull_Desc,allocator:mem.Allocator,convex_radiu
     if hull.face_edges,error=make([]u16,face_count,allocator);error!=nil {hull_free(hull,allocator);return false}
     if hull.edges,error=make([]Half_Edge,len(desc.face_indices),allocator);error!=nil {hull_free(hull,allocator);return false}
     copy(hull.vertices,desc.vertices)
-    if !hull_topology_build(vertex_count,desc.face_counts,desc.face_indices,hull.edges,hull.face_edges) || !hull_finish(hull) {
+    if !hull_topology_build(vertex_count,desc.face_counts,desc.face_indices,hull.edges,hull.face_edges) || !hull_finish(hull) || !hull_lanes_make(hull,allocator) {
         hull_free(hull,allocator)
         return false
     }
@@ -213,6 +274,7 @@ hull_free :: proc(hull:^Hull,allocator:mem.Allocator) {
     if a,last:=share_release(&hull.share,allocator);last {
         delete(hull.vertices,a);delete(hull.planes,a)
         delete(hull.face_edges,a);delete(hull.edges,a)
+        delete(hull.lanes,a);delete(hull.edge_lanes,a)
         if hull.core!=nil {
             hull_free(hull.core,a)
             free(hull.core,a)
@@ -250,6 +312,7 @@ hull_scaled :: proc "contextless" (hull:^Hull,scale:Vec3,out:^Scaled_Hull) -> ^H
     h:=&out.hull
     h^=hull^
     h.vertices,h.planes,h.core=out.vertices[:len(hull.vertices)],out.planes[:len(hull.planes)],nil
+    h.lanes,h.edge_lanes=nil,nil
     for v,i in hull.vertices {h.vertices[i]=v*scale}
     inverse:=1/scale
     for plane,i in hull.planes {
@@ -280,8 +343,27 @@ shape_hull_of :: #force_inline proc "contextless" (w:^World,shape:^Shape,core:bo
 
 @(private) hull_proxy :: #force_inline proc "contextless" (hull:^Hull) -> Proxy {return {hull.vertices,0,0}}
 
+// The vertex farthest along a direction, the first of equal ones.
 @(private)
 hull_support :: proc "contextless" (hull:^Hull,direction:Vec3) -> int #no_bounds_check {
+    if hull.lanes!=nil {
+        lanes:=hull_lanes(hull,nil)
+        way:=wide3_of(direction)
+        most,at:Wide=min(f32),0
+        index:=Wide{0,1,2,3,4,5,6,7}
+        for i:=0;i<len(hull.vertices);i+=WIDE {
+            value:=dot4(lane_vectors_at(lanes.vertices,i),way)
+            better:=simd.lanes_gt(value,most)
+            most,at=simd.select(better,value,most),simd.select(better,index,at)
+            index+=WIDE
+        }
+        best:=0
+        for i in 1..<WIDE {
+            value,top:=lane_get(&most,i),lane_get(&most,best)
+            if value>top || value==top && lane_get(&at,i)<lane_get(&at,best) {best=i}
+        }
+        return int(lane_get(&at,best))
+    }
     best:=0
     best_value:=dot(hull.vertices[0],direction)
     for i in 1..<len(hull.vertices) {
